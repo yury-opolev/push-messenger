@@ -1949,6 +1949,314 @@ Check 'overlap: an external TURN provider has no relay to give a second secret' 
     $LASTEXITCODE -eq 0 -and $rendered -notmatch 'push-coturn|turn-shared-secret-secondary|TURN_SECRET_SECONDARY'
 }
 
+# A pod spec's containers and init containers by name: env as name -> value, mounts as
+# {name, mountPath, subPath, readOnly}, the readiness probe; plus the volume names. Kind is
+# Deployment or Pod. $null when the render fails.
+function PodView([string[]] $arguments, [string] $kind, [string] $name) {
+    $rendered = helm template push $chart @arguments 2>$null | Out-String
+    if ($LASTEXITCODE -ne 0) { return $null }
+    $script = @'
+import json, sys, yaml
+docs = [d for d in yaml.safe_load_all(sys.stdin.read()) if d]
+doc = next(d for d in docs if d["kind"] == sys.argv[1] and d["metadata"]["name"] == sys.argv[2])
+spec = doc["spec"]["template"]["spec"] if sys.argv[1] == "Deployment" else doc["spec"]
+def view(c):
+    return {"env": {e["name"]: e.get("value") for e in c.get("env", [])},
+            "mounts": [{"name": m["name"], "mountPath": m["mountPath"], "subPath": m.get("subPath"),
+                        "readOnly": m.get("readOnly", False)} for m in c.get("volumeMounts", [])],
+            "readiness": c.get("readinessProbe"), "command": c.get("command"),
+            "resources": c.get("resources")}
+print(json.dumps({
+    "containers": {c["name"]: view(c) for c in spec["containers"]},
+    "initContainers": {c["name"]: view(c) for c in spec.get("initContainers", [])},
+    "initOrder": [c["name"] for c in spec.get("initContainers", [])],
+    "volumes": [v["name"] for v in spec.get("volumes", [])],
+    "volumeSpecs": {v["name"]: v for v in spec.get("volumes", [])},
+    "annotations": doc["spec"].get("template", {}).get("metadata", {}).get("annotations", {}),
+}))
+'@
+    $json = $rendered | & $python.Source -c $script $kind $name
+    if ($LASTEXITCODE -ne 0) { return $null }
+    $json | ConvertFrom-Json -AsHashtable
+}
+# The application-keys mounts of a container view: exactly one, the whole directory.
+function WholeKeysMount($container, [string] $path = '/etc/push/application-keys', [string] $volume = 'application-keys') {
+    $keys = @($container.mounts | Where-Object { $_.name -eq $volume })
+    $keys.Count -eq 1 -and $keys[0].mountPath -ceq $path -and $null -eq $keys[0].subPath -and $keys[0].readOnly
+}
+$reloadVolume = @('--set-json', "secrets.volume=$csiVolume", '--set', 'secrets.reload=true')
+$services = [ordered]@{ 'push-auth' = 'PUSH_AUTH_SIGNING_KEY_FILE'; 'push-message-svc' = 'PUSH_MESSAGING_TOKEN_FILE'
+    'push-gateway' = 'PUSH_MESSAGING_TOKEN_FILE'; 'push-worker' = 'PUSH_ACCOUNTS_TOKEN_FILE' }
+Check 'reload: off by default: no reload variable, subPath binds, coturn without a database' {
+    $volume = helm template push $chart --set-json "secrets.volume=$csiVolume" | Out-String
+    $turn = helm template push $chart @turnArgs | Out-String
+    $default -notmatch 'PUSH_SECRET_RELOAD' -and $volume -notmatch 'PUSH_SECRET_RELOAD' -and
+        $volume -match 'subPath: "auth-signing-key"' -and
+        (Doc $turn 'Deployment' 'push-coturn') -notmatch 'userdb|turn-secrets-sync|turn-secrets-seed' -and
+        (Doc $turn 'ConfigMap' 'push-coturn') -notmatch 'userdb|turn-secret-sync.sh' -and
+        (Doc $turn 'Deployment' 'push-coturn') -match 'static-auth-secret='
+}
+Check 'reload: the services get the reload variables and mount the whole key directory' {
+    $all = $true
+    foreach ($service in $services.Keys) {
+        $view = PodView $reloadVolume 'Deployment' $service
+        $container = if ($view) { $view.containers[$service.Substring(5)] }
+        $all = $all -and $null -ne $container -and $container.env['PUSH_SECRET_RELOAD'] -ceq 'true' -and
+            $container.env['PUSH_SECRET_RELOAD_INTERVAL_SECONDS'] -ceq '30' -and
+            $container.env[$services[$service]] -like '/etc/push/application-keys/*' -and
+            (WholeKeysMount $container)
+    }
+    $custom = PodView ($reloadVolume + @('--set', 'secrets.reloadIntervalSeconds=120')) 'Deployment' 'push-gateway'
+    $smoke = PodView (@('-f', $minikube) + $reloadVolume) 'Pod' 'push-smoke'
+    $all -and $null -ne $custom -and $custom.containers['gateway'].env['PUSH_SECRET_RELOAD_INTERVAL_SECONDS'] -ceq '120' -and
+        $null -ne $smoke -and (WholeKeysMount $smoke.containers['smoke']) -and
+        -not $smoke.containers['smoke'].env.ContainsKey('PUSH_SECRET_RELOAD')
+}
+Check 'reload: no subPath anywhere, also with the relay, overlap and the admin API' {
+    $rendered = helm template push $chart -f $minikube @turnArgs @reloadVolume --set secrets.overlap=true --set auth.admin.enabled=true | Out-String
+    $coturn = PodView ($turnArgs + $reloadVolume) 'Deployment' 'push-coturn'
+    $LASTEXITCODE -eq 0 -and $rendered -notmatch 'subPath' -and $null -ne $coturn -and
+        (WholeKeysMount $coturn.initContainers['config']) -and
+        $coturn.initContainers['config'].env['TURN_SECRET_FILE'] -ceq '/etc/push/application-keys/turn-shared-secret'
+}
+Check 'reload: needs secrets.volume and a boolean; the interval is a whole number of seconds from 1 to 3600' {
+    $noVolume = helm template push $chart --set secrets.reload=true 2>&1 | Out-String
+    $existing = helm template push $chart --set secrets.reload=true --set secrets.existingSecret=push-creds 2>&1 | Out-String
+    $noVolume -match 'secrets.reload requires secrets.volume' -and
+        $existing -match 'secrets.reload requires secrets.volume' -and
+        (Render @('--set-json', "secrets.volume=$csiVolume", '--set', 'secrets.reload=yes')) -ne 0 -and
+        ((helm template push $chart @reloadVolume --set secrets.reloadIntervalSeconds=0 2>&1 | Out-String) -match
+            'secrets.reloadIntervalSeconds must be an integer from 1 to 3600') -and
+        (Render ($reloadVolume + @('--set', 'secrets.reloadIntervalSeconds=3601'))) -ne 0 -and
+        (Render ($reloadVolume + @('--set', 'secrets.reloadIntervalSeconds=1.5'))) -ne 0 -and
+        (Render ($reloadVolume + @('--set-string', 'secrets.reloadIntervalSeconds=30'))) -ne 0 -and
+        (Render ($reloadVolume + @('--set', 'secrets.reloadIntervalSeconds=3600'))) -eq 0 -and
+        # Validated also with reload off: a bad value never waits for the switch.
+        (Render @('--set', 'secrets.reloadIntervalSeconds=0')) -ne 0 -and
+        # The whole directory cannot share a path with the chart's own mounts.
+        ((helm template push $chart @reloadVolume --set secrets.mountPath=/etc/push 2>&1 | Out-String) -match
+            'secrets.mountPath must not overlap chart-reserved volume paths') -and
+        (Render ($turnArgs + @('--set-json', "secrets.volume=$csiVolume", '--set', 'calls.turn.internal.secretSource=database',
+            '--set', 'secrets.mountPath=/var/tmp'))) -ne 0 -and
+        (Render @('--set-json', "secrets.volume=$csiVolume", '--set', 'secrets.mountPath=/etc/push')) -eq 0
+}
+
+$database = $turnArgs + @('--set', 'calls.turn.internal.secretSource=database')
+# Database mode for one argument set: the configuration, no static secret anywhere, the
+# seed and sync containers with whole-directory secret mounts. $secretDir: where the files are.
+function DatabaseRelay([string[]] $arguments, [string] $secretDir, [string] $keysVolume, [bool] $secondary) {
+    $rendered = helm template push $chart @arguments | Out-String
+    if ($LASTEXITCODE -ne 0) { return $false }
+    $view = PodView $arguments 'Deployment' 'push-coturn'
+    if ($null -eq $view) { return $false }
+    $deployment = Doc $rendered 'Deployment' 'push-coturn'
+    $configMap = Doc $rendered 'ConfigMap' 'push-coturn'
+    $seed = $view.initContainers['turn-secrets-seed']
+    $sync = $view.containers['turn-secrets-sync']
+    $ok = $true
+    foreach ($container in @($seed, $sync)) {
+        $secretMounts = @($container.mounts | Where-Object { $_.name -eq $keysVolume })
+        $ok = $ok -and $null -ne $container -and $secretMounts.Count -eq 1 -and
+            $secretMounts[0].mountPath -ceq $secretDir -and $null -eq $secretMounts[0].subPath -and
+            $secretMounts[0].readOnly -and
+            @($container.mounts | Where-Object { $_.name -eq 'var-lib' -and $_.mountPath -eq '/var/lib/coturn' }).Count -eq 1 -and
+            @($container.mounts | Where-Object { $_.name -eq 'var-tmp' -and $_.mountPath -eq '/var/tmp' }).Count -eq 1 -and
+            @($container.mounts | Where-Object { $_.name -eq 'config' -and $_.mountPath -eq '/etc/coturn/config' }).Count -eq 1 -and
+            $container.env['TURN_SECRET_FILE'] -ceq "$secretDir/turn-shared-secret" -and
+            $container.env['TURN_REALM'] -ceq 'turn.example.com' -and
+            $container.env['TURN_DB'] -ceq '/var/lib/coturn/turndb' -and
+            $container.env.ContainsKey('TURN_SECRET_SECONDARY_FILE') -eq $secondary -and
+            (-not $secondary -or $container.env['TURN_SECRET_SECONDARY_FILE'] -ceq "$secretDir/turn-shared-secret-secondary")
+    }
+    $ok -and $configMap -match '(?m)^    use-auth-secret\r?$' -and $configMap -match '(?m)^    realm=turn.example.com\r?$' -and
+        $configMap -match '(?m)^    userdb=/var/lib/coturn/turndb\r?$' -and
+        $configMap -match '(?m)^  turn-secret-sync.sh: \|' -and
+        $rendered -notmatch 'static-auth-secret' -and $deployment -notmatch 'subPath' -and
+        ($seed.command -join ' ') -ceq 'sh /etc/coturn/config/turn-secret-sync.sh --once' -and
+        ($sync.command -join ' ') -ceq 'sh /etc/coturn/config/turn-secret-sync.sh' -and
+        $sync.env['TURN_SYNC_INTERVAL'] -ceq '30' -and
+        $sync.env['TURN_SYNC_MARKER'] -ceq '/var/tmp/turn-secrets-synced' -and
+        # The seed creates the readiness marker on the emptyDir it shares with the sidecar.
+        $seed.env['TURN_SYNC_MARKER'] -ceq '/var/tmp/turn-secrets-synced' -and
+        ($sync.readiness.exec.command -join ' ') -ceq 'test -f /var/tmp/turn-secrets-synced' -and
+        $sync.readiness.periodSeconds -eq 5 -and
+        $sync.resources.limits.memory -ceq '32Mi' -and $sync.resources.requests.cpu -ceq '10m' -and
+        $view.containers['coturn'].readiness.tcpSocket.port -eq 3478 -and
+        $view.initOrder[0] -ceq 'config' -and $view.initOrder -contains 'turn-secrets-seed' -and
+        $deployment -match '(?s)replicas: 1\s+strategy:\s+type: Recreate'
+}
+Check 'turn database: coturn reads the shared secrets from its SQLite database, synced by a sidecar' {
+    (DatabaseRelay ($database + @('--set', 'secrets.existingSecret=push-creds')) '/etc/coturn/secret' 'turn-secret' $false) -and
+        (DatabaseRelay ($database + @('--set', 'secrets.existingSecret=push-creds', '--set', 'secrets.overlap=true')) '/etc/coturn/secret' 'turn-secret' $true) -and
+        (DatabaseRelay $database '/etc/coturn/secret' 'turn-secret' $false) -and
+        (DatabaseRelay ($database + @('--set-json', "secrets.volume=$csiVolume", '--set', 'secrets.overlap=true')) '/etc/push/application-keys' 'application-keys' $true) -and
+        (DatabaseRelay ($database + $reloadVolume + @('--set', 'secrets.reloadIntervalSeconds=30')) '/etc/push/application-keys' 'application-keys' $false)
+}
+Check 'turn database: the sync interval follows secrets.reloadIntervalSeconds; the checksum covers the script' {
+    $view = PodView ($database + @('--set', 'secrets.reloadIntervalSeconds=7')) 'Deployment' 'push-coturn'
+    $config = PodView $turnArgs 'Deployment' 'push-coturn'
+    $null -ne $view -and $null -ne $config -and $view.containers.ContainsKey('turn-secrets-sync') -and
+        $view.containers['turn-secrets-sync'].env['TURN_SYNC_INTERVAL'] -ceq '7' -and
+        $view.annotations['checksum/config'] -cne $config.annotations['checksum/config']
+}
+Check 'turn database: secretSource config renders exactly as without the value' {
+    $unset = helm template push $chart @turnArgs --set secrets.existingSecret=push-creds --set secrets.overlap=true | Out-String
+    $config = helm template push $chart @turnArgs --set secrets.existingSecret=push-creds --set secrets.overlap=true `
+        --set calls.turn.internal.secretSource=config | Out-String
+    (Doc $unset 'Deployment' 'push-coturn') -ceq (Doc $config 'Deployment' 'push-coturn') -and
+        (Doc $unset 'ConfigMap' 'push-coturn') -ceq (Doc $config 'ConfigMap' 'push-coturn')
+}
+Check 'turn database: refused without the chart deploying coturn, or with an unknown source' {
+    $message = 'calls.turn.internal.secretSource database requires calls.turn.mode internal with calls.turn.internal.enabled'
+    $externalDb = helm template push $chart @external @externalUrls --set calls.turn.internal.secretSource=database 2>&1 | Out-String
+    $stunDb = helm template push $chart --set calls.enabled=true --set calls.turn.mode=stun-only `
+        --set 'calls.turn.stunUrls={stun:stun.example.net:3478}' --set calls.turn.internal.secretSource=database 2>&1 | Out-String
+    $disabledDb = helm template push $chart @database --set calls.turn.internal.enabled=false 2>&1 | Out-String
+    $externalDb -match [regex]::Escape($message) -and $stunDb -match [regex]::Escape($message) -and
+        $disabledDb -match [regex]::Escape($message) -and
+        ((helm template push $chart @turnArgs --set calls.turn.internal.secretSource=redis 2>&1 | Out-String) -match
+            'calls.turn.internal.secretSource must be config or database') -and
+        (Render ($turnArgs + @('--set', 'calls.turn.internal.secretSource=true'))) -ne 0 -and
+        # With calls off nothing reads it.
+        (Render @('--set', 'calls.turn.internal.secretSource=database')) -eq 0
+}
+Check 'turn database: the seed creates the readiness marker; the sidecar never removes it' {
+    $sync = Get-Content (Join-Path $chart 'files/coturn/turn-secret-sync.sh') -Raw
+    $once = [regex]::Match($sync, '(?s)if \[ "\$\{1:-\}" = "--once" \]; then(.*?)\nfi').Groups[1].Value
+    $once -match 'touch "\$marker"' -and $sync -notmatch 'rm -f "\$marker"' -and
+        # auth-svc's rules for the TURN secret: terminal CR/LF only, 16+ visible ASCII characters.
+        $sync -notmatch "tr -d '\\r\\n'" -and $sync -match '\*\[!!-~\]\*' -and $sync -match '\$\{#value\}'
+}
+
+# Per-component key volumes: with a secret source and a whole-directory mount, each pod
+# projects only the keys it reads.
+$secretSource = '{"secret":{"secretName":"push-keys","defaultMode":288}}'
+$reloadSecret = @('--set-json', "secrets.volume=$secretSource", '--set', 'secrets.reload=true')
+# The items of a pod's key volume as "key=path" strings, sorted; $null when the volume is
+# missing, not a secret volume, or not exactly the projected source.
+function KeyItems($view, [string] $volume) {
+    if ($null -eq $view -or -not $view.volumeSpecs.ContainsKey($volume)) { return $null }
+    $secret = $view.volumeSpecs[$volume].secret
+    if ($null -eq $secret -or $secret.secretName -cne 'push-keys' -or $secret.defaultMode -ne 288) { return $null }
+    @($secret.items | ForEach-Object { "$($_.key)=$($_.path)" } | Sort-Object)
+}
+function SameItems($actual, [string[]] $keys) {
+    $null -ne $actual -and (($actual -join ',') -ceq ((@($keys | ForEach-Object { "$_=$_" }) | Sort-Object) -join ','))
+}
+# Every volume a container mounts is declared by its pod, in every rendered pod spec.
+function MountsDeclared([string[]] $arguments) {
+    $rendered = helm template push $chart @arguments 2>$null | Out-String
+    if ($LASTEXITCODE -ne 0) { return $false }
+    $script = @'
+import sys, yaml
+bad = 0
+for d in yaml.safe_load_all(sys.stdin.read()):
+    if not d or d.get("kind") not in ("Deployment", "StatefulSet", "Job", "Pod"):
+        continue
+    spec = d["spec"] if d["kind"] == "Pod" else d["spec"]["template"]["spec"]
+    names = {v["name"] for v in spec.get("volumes", [])}
+    if d["kind"] == "StatefulSet":
+        names |= {t["metadata"]["name"] for t in d["spec"].get("volumeClaimTemplates", [])}
+    for c in spec.get("containers", []) + spec.get("initContainers", []):
+        for m in c.get("volumeMounts", []):
+            if m["name"] not in names:
+                bad += 1
+print(bad)
+'@
+    ($rendered | & $python.Source -c $script) -eq '0'
+}
+Check 'keys per component: a secret source with whole-directory mounts projects only the keys each pod reads' {
+    $arguments = @('-f', $minikube) + $turnArgs + $reloadSecret + @('--set', 'secrets.overlap=true', '--set', 'auth.admin.enabled=true')
+    $auth = PodView $arguments 'Deployment' 'push-auth'
+    $message = PodView $arguments 'Deployment' 'push-message-svc'
+    $gateway = PodView $arguments 'Deployment' 'push-gateway'
+    $worker = PodView $arguments 'Deployment' 'push-worker'
+    $smoke = PodView $arguments 'Pod' 'push-smoke'
+    $coturn = PodView $arguments 'Deployment' 'push-coturn'
+    $null -ne $auth -and $null -ne $coturn -and
+        (SameItems (KeyItems $gateway 'application-keys-gateway') @('messaging-token')) -and
+        # The minikube values receive Resend webhooks: the worker reads their secret too.
+        (SameItems (KeyItems $worker 'application-keys-worker') @('accounts-token', 'resend-webhook-secret')) -and
+        (SameItems (KeyItems $smoke 'application-keys-smoke') @('auth-signing-key')) -and
+        (SameItems (KeyItems $message 'application-keys-message-svc') @('accounts-token', 'directory-token', 'messaging-token',
+            'accounts-token-secondary', 'directory-token-secondary', 'messaging-token-secondary')) -and
+        (SameItems (KeyItems $auth 'application-keys-auth') @('auth-signing-key', 'auth-link-key', 'directory-token',
+            'auth-signing-key-secondary', 'auth-link-key-secondary', 'auth-admin-token-secondary', 'auth-admin-token',
+            'turn-shared-secret')) -and
+        (SameItems (KeyItems $coturn 'application-keys-coturn') @('turn-shared-secret', 'turn-shared-secret-secondary')) -and
+        -not $gateway.volumeSpecs.ContainsKey('application-keys') -and -not $auth.volumeSpecs.ContainsKey('application-keys') -and
+        (WholeKeysMount $gateway.containers['gateway'] '/etc/push/application-keys' 'application-keys-gateway') -and
+        @($auth.containers['auth'].mounts | Where-Object { $_.name -eq 'application-keys-auth' -and $null -eq $_.subPath }).Count -eq 1 -and
+        @($coturn.initContainers['config'].mounts | Where-Object { $_.name -eq 'application-keys-coturn' -and $null -eq $_.subPath }).Count -eq 1 -and
+        (MountsDeclared $arguments)
+}
+Check 'keys per component: custom filenames are the Secret keys; the TURN database relay gets its own volume' {
+    $custom = PodView ($reloadSecret + @('--set', 'secrets.files.messaging-token=msg')) 'Deployment' 'push-gateway'
+    $database = $turnArgs + @('--set', 'calls.turn.internal.secretSource=database', '--set-json', "secrets.volume=$secretSource", '--set', 'secrets.overlap=true')
+    $coturn = PodView $database 'Deployment' 'push-coturn'
+    # Without reload the services keep subPath binds of the shared volume.
+    $auth = PodView $database 'Deployment' 'push-auth'
+    $null -ne $custom -and $null -ne $coturn -and $null -ne $auth -and
+        (SameItems (KeyItems $custom 'application-keys-gateway') @('msg')) -and
+        $custom.containers['gateway'].env['PUSH_MESSAGING_TOKEN_FILE'] -ceq '/etc/push/application-keys/msg' -and
+        (DatabaseRelay $database '/etc/push/application-keys' 'application-keys-coturn' $true) -and
+        (SameItems (KeyItems $coturn 'application-keys-coturn') @('turn-shared-secret', 'turn-shared-secret-secondary')) -and
+        -not $coturn.volumeSpecs.ContainsKey('application-keys') -and
+        $auth.volumeSpecs.ContainsKey('application-keys') -and $null -eq $auth.volumeSpecs['application-keys'].secret.items -and
+        @($auth.containers['auth'].mounts | Where-Object { $_.name -eq 'application-keys' -and $_.subPath }).Count -ge 3 -and
+        (MountsDeclared $database)
+}
+Check 'keys per component: other sources, and a secret source with its own items, keep one shared volume' {
+    $items = '{"secret":{"secretName":"push-keys","items":[{"key":"a","path":"messaging-token"}]}}'
+    $csi = PodView ($turnArgs + $reloadVolume) 'Deployment' 'push-gateway'
+    $listed = PodView @('--set-json', "secrets.volume=$items", '--set', 'secrets.reload=true') 'Deployment' 'push-gateway'
+    $relay = PodView ($turnArgs + $reloadVolume + @('--set', 'calls.turn.internal.secretSource=database')) 'Deployment' 'push-coturn'
+    $null -ne $csi -and $null -ne $listed -and $null -ne $relay -and
+        $csi.volumeSpecs['application-keys'].csi.driver -ceq 'secrets-store.csi.k8s.io' -and
+        (WholeKeysMount $csi.containers['gateway']) -and
+        @($listed.volumeSpecs['application-keys'].secret.items).Count -eq 1 -and
+        $listed.volumeSpecs['application-keys'].secret.items[0].key -ceq 'a' -and
+        (WholeKeysMount $listed.containers['gateway']) -and
+        $relay.volumeSpecs.ContainsKey('application-keys') -and -not $relay.volumeSpecs.ContainsKey('application-keys-coturn') -and
+        (MountsDeclared ($turnArgs + $reloadVolume + @('-f', $minikube)))
+}
+
+# helm template never renders NOTES.txt and helm install --dry-run needs a cluster here, so
+# a copy of the chart renders the notes into a ConfigMap.
+$notesChart = Join-Path $PSScriptRoot '.notes-chart'
+function Notes([string[]] $arguments) {
+    $rendered = helm template push $notesChart @arguments --show-only templates/zz-notes.yaml 2>$null | Out-String
+    if ($LASTEXITCODE -ne 0) { return $null }
+    $rendered | & $python.Source -c 'import sys, yaml; sys.stdout.write(yaml.safe_load(sys.stdin.read())["data"]["notes"])' | Out-String
+}
+Remove-Item $notesChart -Recurse -Force -ErrorAction SilentlyContinue
+try {
+    Copy-Item $chart $notesChart -Recurse
+    Copy-Item (Join-Path $chart 'templates/NOTES.txt') (Join-Path $notesChart 'notes.txt')
+    Set-Content (Join-Path $notesChart 'templates/zz-notes.yaml') -Value @'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: notes
+data:
+  notes: {{ tpl (.Files.Get "notes.txt") . | quote }}
+'@
+    Check 'notes: reload with the chart coturn reading its secrets at start warns about the TURN secret' {
+        $warning = 'coturn reads its TURN shared secrets only at start'
+        $config = Notes ($turnArgs + $reloadVolume)
+        $database = Notes ($turnArgs + $reloadVolume + @('--set', 'calls.turn.internal.secretSource=database'))
+        $noReload = Notes ($turnArgs + @('--set-json', "secrets.volume=$csiVolume"))
+        $noRelay = Notes $reloadVolume
+        $null -ne $config -and $null -ne $database -and $null -ne $noReload -and $null -ne $noRelay -and
+            $config -match [regex]::Escape($warning) -and $config -match 'calls.turn.internal.secretSource database' -and
+            $config -match 'restart coturn' -and
+            $database -notmatch [regex]::Escape($warning) -and $noReload -notmatch [regex]::Escape($warning) -and
+            $noRelay -notmatch [regex]::Escape($warning) -and $config -match 'is installed as release "push"'
+    }
+} finally {
+    Remove-Item $notesChart -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 if ($failures -gt 0) {
     Write-Output "$failures check(s) failed"
     exit 1

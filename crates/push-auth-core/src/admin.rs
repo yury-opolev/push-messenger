@@ -18,6 +18,7 @@ use axum::http::{Extensions, HeaderMap, HeaderValue};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use push_credentials::ReloadableSecret;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -67,15 +68,50 @@ impl UserSelector {
     }
 }
 
+/// The admin tokens a call may present: SHA-256 of `PUSH_AUTH_ADMIN_TOKEN` and, while a
+/// rollover overlaps, of `PUSH_AUTH_ADMIN_TOKEN_SECONDARY`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AdminTokens {
+    primary: [u8; 32],
+    secondary: Option<[u8; 32]>,
+}
+
+impl std::fmt::Debug for AdminTokens {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("AdminTokens(<redacted>)")
+    }
+}
+
+impl AdminTokens {
+    pub fn new(primary: &str, secondary: Option<&str>) -> Self {
+        Self {
+            primary: Sha256::digest(primary.as_bytes()).into(),
+            secondary: secondary.map(|token| Sha256::digest(token.as_bytes()).into()),
+        }
+    }
+
+    /// Whether `presented` is one of the tokens, compared in constant time.
+    fn admits(&self, presented: &str) -> bool {
+        let digest: [u8; 32] = Sha256::digest(presented.as_bytes()).into();
+        let same = |expected: &[u8; 32]| {
+            digest
+                .iter()
+                .zip(expected)
+                .fold(0u8, |difference, (a, b)| difference | (a ^ b))
+                == 0
+        };
+        let secondary = self.secondary.as_ref().is_some_and(same);
+        same(&self.primary) | secondary
+    }
+}
+
 /// What the admin handlers share.
 #[derive(Clone)]
 pub struct AdminApi {
     auth: Auth,
     limits: Limits,
-    /// SHA-256 of `PUSH_AUTH_ADMIN_TOKEN`.
-    token: [u8; 32],
-    /// SHA-256 of `PUSH_AUTH_ADMIN_TOKEN_SECONDARY`, while a rollover overlaps.
-    secondary: Option<[u8; 32]>,
+    /// The accepted tokens, read at each call.
+    tokens: ReloadableSecret<AdminTokens>,
     /// message-svc's template registry.
     templates: Arc<dyn TemplateRegistry>,
 }
@@ -93,15 +129,22 @@ impl AdminApi {
         Self {
             auth,
             limits,
-            token: Sha256::digest(token.as_bytes()).into(),
-            secondary: None,
+            tokens: ReloadableSecret::fixed(AdminTokens::new(token, None)),
             templates: Arc::new(NoTemplates),
         }
     }
 
     /// Also accepts `token`, the standby admin token of a secret rollover.
     pub fn with_secondary_token(mut self, token: &str) -> Self {
-        self.secondary = Some(Sha256::digest(token.as_bytes()).into());
+        let mut tokens = AdminTokens::clone(&self.tokens.current());
+        tokens.secondary = Some(Sha256::digest(token.as_bytes()).into());
+        self.tokens = ReloadableSecret::fixed(tokens);
+        self
+    }
+
+    /// Accepts the current value of `tokens` instead, reloaded at run time.
+    pub fn with_reloadable_tokens(mut self, tokens: ReloadableSecret<AdminTokens>) -> Self {
+        self.tokens = tokens;
         self
     }
 
@@ -147,19 +190,7 @@ impl AdminApi {
     /// Whether `presented` is an admin token; constant time over the digests of every
     /// configured token, so neither the content, the length nor which token matched leaks.
     fn authorized(&self, presented: Option<&str>) -> bool {
-        let Some(presented) = presented else {
-            return false;
-        };
-        let digest: [u8; 32] = Sha256::digest(presented.as_bytes()).into();
-        let same = |expected: &[u8; 32]| {
-            digest
-                .iter()
-                .zip(expected)
-                .fold(0u8, |difference, (a, b)| difference | (a ^ b))
-                == 0
-        };
-        let secondary = self.secondary.as_ref().is_some_and(same);
-        same(&self.token) | secondary
+        presented.is_some_and(|presented| self.tokens.current().admits(presented))
     }
 }
 

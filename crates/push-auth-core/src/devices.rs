@@ -106,7 +106,7 @@ impl Auth {
             .bind(device_id)
             .execute(&mut *connection)
             .await?;
-        let (access_token, _) = self.tokens.issue(user_id, device_id, unix_now());
+        let (access_token, _) = self.tokens().issue(user_id, device_id, unix_now());
         Ok(Tokens {
             user_id,
             device_id,
@@ -140,7 +140,7 @@ impl Auth {
         platform: &str,
     ) -> Result<Tokens, AuthError> {
         let claims = self
-            .links
+            .link_signer()
             .verify(registration_token, Purpose::Register, unix_now())
             .map_err(|_| AuthError::Unauthorized)?;
         let name = rules::device_name(name)?;
@@ -379,7 +379,7 @@ impl Auth {
     /// after the reset only asks for one more sign-in).
     pub async fn authenticate(&self, access_token: &str) -> Result<Caller, AuthError> {
         let claims = self
-            .tokens
+            .tokens()
             .verify(access_token)
             .map_err(|error| match error {
                 TokenError::Expired => AuthError::TokenExpired,

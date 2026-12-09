@@ -28,6 +28,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, TimeDelta, Utc};
 use hmac::{Hmac, Mac};
+use push_credentials::ReloadableSecret;
 use sha1::Sha1;
 use uuid::Uuid;
 
@@ -221,13 +222,10 @@ fn rest(
     if urls.is_empty() {
         return Err(ConfigError::Missing("PUSH_TURN_URLS"));
     }
-    let secret = token(lookup, "PUSH_TURN_SHARED_SECRET")?;
-    if secret.expose().len() < MIN_SECRET_BYTES {
-        return Err(redacted(
-            "PUSH_TURN_SHARED_SECRET",
-            "use at least 16 visible ASCII characters".to_owned(),
-        ));
-    }
+    let value = push_credentials::required_application_secret(lookup, "PUSH_TURN_SHARED_SECRET")
+        .map_err(problem)?;
+    let secret =
+        shared_secret(&value).map_err(|reason| redacted("PUSH_TURN_SHARED_SECRET", reason))?;
     Ok(Source::Rest {
         internal,
         urls,
@@ -235,21 +233,31 @@ fn rest(
     })
 }
 
-/// A required secret of visible ASCII characters (also from `<name>_FILE`), without the
-/// line break a mounted file may end with.
+/// The TURN REST shared secret: at least 16 visible ASCII characters.
+pub(crate) fn shared_secret(value: &str) -> Result<Secret, String> {
+    let secret = visible(value)?;
+    if secret.expose().len() < MIN_SECRET_BYTES {
+        return Err("use at least 16 visible ASCII characters".to_owned());
+    }
+    Ok(secret)
+}
+
+/// Visible ASCII characters, without the line break a mounted file may end with.
+fn visible(value: &str) -> Result<Secret, String> {
+    let value = value.trim_end_matches(['\r', '\n']);
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("use visible ASCII characters only".to_owned());
+    }
+    Ok(Secret::new(value))
+}
+
+/// A required secret of visible ASCII characters (also from `<name>_FILE`).
 fn token(
     lookup: &dyn Fn(&str) -> Option<String>,
     name: &'static str,
 ) -> Result<Secret, ConfigError> {
     let value = push_credentials::required_application_secret(lookup, name).map_err(problem)?;
-    let value = value.trim_end_matches(['\r', '\n']);
-    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(redacted(
-            name,
-            "use visible ASCII characters only".to_owned(),
-        ));
-    }
-    Ok(Secret::new(value))
+    visible(&value).map_err(|reason| redacted(name, reason))
 }
 
 /// Comma-separated URLs, each with one of `schemes`.
@@ -358,6 +366,8 @@ struct TurnMetrics {
 /// Mints ICE servers for users.
 pub struct Turn {
     settings: Option<TurnSettings>,
+    /// The REST shared secret when it is reloaded; else the one in `settings`.
+    shared_secret: Option<ReloadableSecret<Secret>>,
     provider: Option<provider::Provider>,
     cache: Mutex<HashMap<Uuid, Slot>>,
     metrics: TurnMetrics,
@@ -378,6 +388,7 @@ impl Turn {
     pub fn disabled() -> Self {
         Self {
             settings: None,
+            shared_secret: None,
             provider: None,
             cache: Mutex::default(),
             metrics: TurnMetrics::default(),
@@ -398,6 +409,13 @@ impl Turn {
             provider,
             ..Self::disabled()
         })
+    }
+
+    /// Mints `internal` and `generic` credentials with the current value of `secret`, a
+    /// shared secret reloaded at run time, instead of the one in the settings.
+    pub fn with_shared_secret(mut self, secret: ReloadableSecret<Secret>) -> Self {
+        self.shared_secret = Some(secret);
+        self
     }
 
     /// Calls the provider at `base_url` instead (a stub in tests).
@@ -447,6 +465,8 @@ impl Turn {
         let ttl = TimeDelta::seconds(i64::from(settings.ttl_seconds));
         let (relay, expires_at) = match &settings.source {
             Source::Rest { urls, secret, .. } => {
+                let reloaded = self.shared_secret.as_ref().map(ReloadableSecret::current);
+                let secret = reloaded.as_deref().unwrap_or(secret);
                 let expires_at = whole_seconds(now + ttl);
                 let username = rest_username(expires_at.timestamp(), user);
                 let credential = rest_credential(secret.expose(), &username);

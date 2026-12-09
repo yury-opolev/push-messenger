@@ -1,11 +1,12 @@
 //! Configuration from environment variables.
 //!
-//! Internal API tokens also accept `_FILE` alternatives, read once at startup.
+//! Internal API tokens also accept `_FILE` alternatives, read at startup; with
+//! `PUSH_SECRET_RELOAD=true` their files are also read again while the service runs.
 
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use push_credentials::{AzureConfig, ConfigProblem, RedisTarget, azure_for};
+use push_credentials::{AzureConfig, ConfigProblem, RedisTarget, Rejected, azure_for};
 use push_store::{DatabaseTarget, DatabaseVars, StoreOptions, postgres_auth};
 
 /// How the service runs. Read from the environment by [`Config::from_env`]:
@@ -30,6 +31,8 @@ use push_store::{DatabaseTarget, DatabaseVars, StoreOptions, postgres_auth};
 /// | `PUSH_MESSAGING_TOKEN` | the gateway's token for the `Messaging` API, 32 to 256 visible ASCII characters and different from the other two; without it `Messaging` refuses every call | none |
 /// | `PUSH_SECRET_OVERLAP` | `true` or `false`: accept a second internal token per configured API during a secret rotation; read at start-up, so a restart applies a change | `false` |
 /// | `PUSH_ACCOUNTS_TOKEN_SECONDARY`, `PUSH_DIRECTORY_TOKEN_SECONDARY`, `PUSH_MESSAGING_TOKEN_SECONDARY` | the second token of each API, with the same rules; required when overlap is on and that API's primary token is set, refused otherwise, and all six tokens must be different | none |
+/// | `PUSH_SECRET_RELOAD` | `true` or `false`: read the internal tokens' `_FILE`s again while running, so a rotation needs no restart (a mounted Secret's atomic update); every configured token must then come from its `_FILE`. An API without a token at start-up stays off | `false` |
+/// | `PUSH_SECRET_RELOAD_INTERVAL_SECONDS` | reload only: how often the files are read, 1 to 3600 | `30` |
 /// | `PUSH_CALLS_ENABLED` | `1` or `0`: run the call engine (docs/calls.md); enable once every gateway and message-svc replica has calls | `0` |
 /// | `PUSH_CALLS_RING_SECONDS` | how long a call rings, 10 to 120 | `45` |
 /// | `PUSH_CALLS_DISCONNECT_GRACE_SECONDS` | how long a party device may be gone before its call fails, 5 to 120 | `30` |
@@ -58,7 +61,19 @@ pub struct Config {
     pub messaging_token_secondary: Option<String>,
     pub calls: CallsConfig,
     pub agents: AgentsConfig,
+    /// Runtime reload of the token files (`PUSH_SECRET_RELOAD`); none: read once.
+    pub reload: Option<push_credentials::ReloadSettings>,
 }
+
+/// The tokens message-svc can reload from their files at run time.
+const RELOADABLE: [&str; 6] = [
+    "PUSH_ACCOUNTS_TOKEN",
+    "PUSH_ACCOUNTS_TOKEN_SECONDARY",
+    "PUSH_DIRECTORY_TOKEN",
+    "PUSH_DIRECTORY_TOKEN_SECONDARY",
+    "PUSH_MESSAGING_TOKEN",
+    "PUSH_MESSAGING_TOKEN_SECONDARY",
+];
 
 /// Agent connections (spec 2026-11-06 agent connections §3.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -230,6 +245,7 @@ impl std::fmt::Debug for Config {
             )
             .field("calls", &self.calls)
             .field("agents", &self.agents)
+            .field("reload", &self.reload)
             .finish()
     }
 }
@@ -276,6 +292,7 @@ impl Config {
         let azure = azure_for(lookup_dyn, &[database.mode(), redis.mode()]).map_err(problem)?;
         let run_migrations = flag(&lookup, "PUSH_RUN_MIGRATIONS", true)?;
         let overlap = push_credentials::secret_overlap(&lookup).map_err(problem)?;
+        let reload = push_credentials::secret_reload(lookup_dyn, &RELOADABLE).map_err(problem)?;
         let accounts_token = token(&lookup, "PUSH_ACCOUNTS_TOKEN")?;
         let directory_token = token(&lookup, "PUSH_DIRECTORY_TOKEN")?;
         if accounts_token.is_some() && accounts_token == directory_token {
@@ -300,23 +317,20 @@ impl Config {
             secondary_token(
                 &lookup,
                 overlap,
-                "PUSH_ACCOUNTS_TOKEN",
+                ("PUSH_ACCOUNTS_TOKEN", accounts_token.as_deref()),
                 "PUSH_ACCOUNTS_TOKEN_SECONDARY",
-                accounts_token.is_some(),
             )?,
             secondary_token(
                 &lookup,
                 overlap,
-                "PUSH_DIRECTORY_TOKEN",
+                ("PUSH_DIRECTORY_TOKEN", directory_token.as_deref()),
                 "PUSH_DIRECTORY_TOKEN_SECONDARY",
-                directory_token.is_some(),
             )?,
             secondary_token(
                 &lookup,
                 overlap,
-                "PUSH_MESSAGING_TOKEN",
+                ("PUSH_MESSAGING_TOKEN", messaging_token.as_deref()),
                 "PUSH_MESSAGING_TOKEN_SECONDARY",
-                messaging_token.is_some(),
             )?,
         ];
         check_all_different(&[
@@ -358,6 +372,7 @@ impl Config {
             messaging_token_secondary,
             calls: CallsConfig::from_lookup(&lookup)?,
             agents: AgentsConfig::from_lookup(&lookup)?,
+            reload,
         })
     }
 }
@@ -369,7 +384,7 @@ fn token(
 ) -> Result<Option<String>, ConfigError> {
     let token = push_credentials::application_secret(lookup, name).map_err(problem)?;
     if let Some(token) = &token {
-        check_token(token).map_err(|reason| redacted(name, reason))?;
+        token_pair(token, None).map_err(|(_, reason)| redacted(name, reason))?;
     }
     Ok(token)
 }
@@ -379,20 +394,20 @@ fn token(
 fn secondary_token(
     lookup: &impl Fn(&str) -> Option<String>,
     overlap: bool,
-    primary: &'static str,
+    (primary, primary_value): (&'static str, Option<&str>),
     secondary: &'static str,
-    primary_set: bool,
 ) -> Result<Option<String>, ConfigError> {
     let token = push_credentials::secondary_application_secret(
         lookup,
         primary,
         secondary,
         overlap,
-        primary_set,
+        primary_value.is_some(),
     )
     .map_err(problem)?;
-    if let Some(token) = &token {
-        check_token(token).map_err(|reason| redacted(secondary, reason))?;
+    if let (Some(primary_value), Some(token)) = (primary_value, &token) {
+        token_pair(primary_value, Some(token))
+            .map_err(|(_, reason)| redacted(secondary, reason))?;
     }
     Ok(token)
 }
@@ -421,6 +436,25 @@ fn check_token(token: &str) -> Result<(), String> {
     } else {
         Err("use 32 to 256 visible ASCII characters".to_owned())
     }
+}
+
+/// One internal API's token and its optional standby, by the rules of start-up and of a
+/// reload: each passes [`check_token`] and the standby differs from the primary. Says
+/// which value is refused, and why, never showing it. That every API's tokens differ
+/// from the other APIs' is checked by `check_all_different` at start-up and against the
+/// other APIs' current tokens on a reload.
+pub(crate) fn token_pair(primary: &str, secondary: Option<&str>) -> Result<(), (Rejected, String)> {
+    check_token(primary).map_err(|reason| (Rejected::Primary, reason))?;
+    if let Some(secondary) = secondary {
+        check_token(secondary).map_err(|reason| (Rejected::Secondary, reason))?;
+        if secondary == primary {
+            return Err((
+                Rejected::Secondary,
+                "must differ from the primary".to_owned(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// What `push-message-svc migrate` reads: the database variables above, the identity,
@@ -474,7 +508,7 @@ fn runtime_role(lookup: &impl Fn(&str) -> Option<String>) -> Result<Option<Strin
 }
 
 /// A datastore or identity variable that is missing or invalid; values are never shown.
-fn problem(problem: ConfigProblem) -> ConfigError {
+pub(crate) fn problem(problem: ConfigProblem) -> ConfigError {
     match problem {
         ConfigProblem::Missing(name) => ConfigError::Missing(name),
         ConfigProblem::Invalid { name, reason } => redacted(name, reason),
@@ -885,6 +919,100 @@ mod tests {
                 assert!(error.to_string().contains(name), "{error}");
                 assert!(!error.to_string().contains(other_value), "{error}");
             }
+        }
+    }
+
+    #[test]
+    fn secret_reload_is_off_by_default() {
+        assert_eq!(config(&REQUIRED).unwrap().reload, None);
+        assert_eq!(overlap(&[]).unwrap().reload, None);
+    }
+
+    #[test]
+    fn secret_reload_refuses_direct_token_values() {
+        for (name, value) in INTERNAL {
+            let error = overlap(&[
+                ("PUSH_SECRET_RELOAD", Some("true")),
+                // Only `name` is given directly; the others are unset.
+                (INTERNAL[0].0, None),
+                (INTERNAL[1].0, None),
+                (INTERNAL[2].0, None),
+                (INTERNAL[3].0, None),
+                (INTERNAL[4].0, None),
+                (INTERNAL[5].0, None),
+                ("PUSH_SECRET_OVERLAP", None),
+                (name, Some(value)),
+            ])
+            .unwrap_err();
+            let shown = format!("{error:?} {error}");
+            assert!(shown.contains(name), "{shown}");
+            assert!(shown.contains("_FILE"), "{shown}");
+            assert!(!shown.contains(value), "{shown}");
+        }
+    }
+
+    #[test]
+    fn secret_reload_collects_the_token_files() {
+        let directory = std::path::PathBuf::from("target")
+            .join(format!("message-reload-files-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let mut variables: Vec<(String, String)> = REQUIRED
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
+        let mut files = std::collections::BTreeMap::new();
+        for (name, value) in INTERNAL {
+            let path = directory.join(name);
+            std::fs::write(&path, format!("{value}\n")).unwrap();
+            variables.push((format!("{name}_FILE"), path.to_str().unwrap().to_owned()));
+            files.insert(name, path);
+        }
+        variables.extend([
+            ("PUSH_SECRET_OVERLAP".to_owned(), "true".to_owned()),
+            ("PUSH_SECRET_RELOAD".to_owned(), "true".to_owned()),
+            (
+                "PUSH_SECRET_RELOAD_INTERVAL_SECONDS".to_owned(),
+                "7".to_owned(),
+            ),
+        ]);
+        let variables: HashMap<String, String> = variables.into_iter().collect();
+        let configured = Config::from_lookup(|name| variables.get(name).cloned());
+        std::fs::remove_dir_all(&directory).unwrap();
+        let configured = configured.unwrap();
+        assert_eq!(configured.accounts_token.as_deref(), Some(INTERNAL[0].1));
+        assert_eq!(
+            configured.messaging_token_secondary.as_deref(),
+            Some(INTERNAL[5].1)
+        );
+        assert_eq!(
+            configured.reload,
+            Some(push_credentials::ReloadSettings {
+                interval: Duration::from_secs(7),
+                files,
+            })
+        );
+        let shown = format!("{configured:?}");
+        assert!(shown.contains("reload"), "{shown}");
+        assert!(INTERNAL.iter().all(|(_, value)| !shown.contains(value)));
+    }
+
+    #[test]
+    fn a_token_pair_follows_the_start_up_rules() {
+        let (primary, secondary) = (INTERNAL[0].1, INTERNAL[3].1);
+        assert!(token_pair(primary, None).is_ok());
+        assert!(token_pair(primary, Some(secondary)).is_ok());
+        assert_eq!(
+            token_pair("too-short", Some(secondary)).unwrap_err().0,
+            push_credentials::Rejected::Primary
+        );
+        for bad in [
+            "too-short",
+            "with a space but long enough to pass 32",
+            primary,
+        ] {
+            let (rejected, reason) = token_pair(primary, Some(bad)).unwrap_err();
+            assert_eq!(rejected, push_credentials::Rejected::Secondary);
+            assert!(!reason.contains(bad), "{reason}");
         }
     }
 

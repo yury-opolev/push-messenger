@@ -61,6 +61,11 @@ struct Running {
 
 /// Starts Postgres, Redis and the service on free local ports.
 async fn start() -> Running {
+    start_with(|_| {}).await
+}
+
+/// Like [`start`], with the configuration changed by `adjust`.
+async fn start_with(adjust: impl FnOnce(&mut Config)) -> Running {
     let _ = tracing_subscriber::fmt().with_test_writer().try_init();
     let postgres = Postgres::default()
         .with_tag("17-alpine")
@@ -86,7 +91,7 @@ async fn start() -> Running {
         grpc_listener.local_addr().unwrap(),
         health_listener.local_addr().unwrap(),
     );
-    let config = Config {
+    let mut config = Config {
         database: push_store::DatabaseTarget::Url(format!(
             "postgres://postgres:postgres@127.0.0.1:{postgres_port}/postgres"
         )),
@@ -115,7 +120,9 @@ async fn start() -> Running {
             refusal_max: Duration::from_secs(1),
             sweep: Duration::from_secs(1),
         },
+        reload: None,
     };
+    adjust(&mut config);
     let shutdown = CancellationToken::new();
     let server = tokio::spawn(serve(
         config,
@@ -269,6 +276,7 @@ async fn shutdown_is_honoured_while_the_database_is_unreachable() {
         messaging_token_secondary: None,
         calls: CallsConfig::default(),
         agents: AgentsConfig::default(),
+        reload: None,
     };
     let shutdown = CancellationToken::new();
     let server = tokio::spawn(serve(
@@ -424,6 +432,113 @@ async fn a_message_goes_from_send_to_ack_and_rings_the_recipient() {
         .expect("the service stops within 10 s")
         .unwrap()
         .expect("a clean stop");
+}
+
+/// Replaces the file at `path` with `value` at once, as a mounted Secret's update does.
+fn replace(path: &std::path::Path, value: &str) {
+    let staged = path.with_extension("staged");
+    std::fs::write(&staged, format!("{value}\n")).unwrap();
+    std::fs::rename(&staged, path).unwrap();
+}
+
+#[tokio::test]
+async fn reloaded_accounts_tokens_apply_without_a_restart() {
+    const OLD: &str = "accounts-token-old-for-the-reload-test";
+    const STANDBY: &str = "accounts-token-standby-for-the-reload-test";
+    const NEW: &str = "accounts-token-new-for-the-reload-test-0";
+    const NEWER: &str = "accounts-token-newer-for-the-reload-test";
+    let directory = std::path::PathBuf::from("target")
+        .join(format!("message-service-reload-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let (primary, secondary) = (directory.join("primary"), directory.join("secondary"));
+    replace(&primary, OLD);
+    replace(&secondary, STANDBY);
+    let files = [
+        ("PUSH_ACCOUNTS_TOKEN", primary.clone()),
+        ("PUSH_ACCOUNTS_TOKEN_SECONDARY", secondary.clone()),
+    ];
+    let running = start_with(|config| {
+        config.accounts_token = Some(OLD.to_owned());
+        config.accounts_token_secondary = Some(STANDBY.to_owned());
+        config.reload = Some(push_credentials::ReloadSettings {
+            interval: Duration::from_secs(1),
+            files: files.into_iter().collect(),
+        });
+    })
+    .await;
+    let channel = Channel::from_shared(format!("http://{}", running.accounts))
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
+    let admitted = |token: &'static str| {
+        let channel = channel.clone();
+        async move {
+            let mut request = Request::new(AccountDevice {
+                user_id: id_bytes(Uuid::now_v7()),
+                device_id: id_bytes(Uuid::now_v7()),
+            });
+            request
+                .metadata_mut()
+                .insert("authorization", format!("Bearer {token}").parse().unwrap());
+            match AccountsClient::new(channel)
+                .device_registered(request)
+                .await
+            {
+                Ok(_) => true,
+                Err(status) if status.code() == tonic::Code::Unauthenticated => false,
+                Err(status) => panic!("unexpected {status:?}"),
+            }
+        }
+    };
+    let eventually = |token: &'static str| {
+        let admitted = &admitted;
+        async move {
+            for _ in 0..100 {
+                if admitted(token).await {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            false
+        }
+    };
+    let before = (
+        admitted(OLD).await,
+        admitted(STANDBY).await,
+        admitted(NEW).await,
+    );
+
+    // The new token becomes the primary; the old one stays as the standby. The standby is
+    // written first: a poll in between sees two equal tokens and keeps the previous pair.
+    replace(&secondary, OLD);
+    replace(&primary, NEW);
+    let new_accepted = eventually(NEW).await;
+    let during = (admitted(OLD).await, admitted(STANDBY).await);
+
+    // The old token leaves both slots.
+    replace(&secondary, NEWER);
+    let newer_accepted = eventually(NEWER).await;
+    let after = (admitted(NEW).await, admitted(OLD).await);
+    let (_, metrics) = get(running.health, "/metrics").await;
+
+    running.shutdown.cancel();
+    running.server.await.unwrap().unwrap();
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert_eq!(before, (true, true, false));
+    assert!(new_accepted, "the new primary was never accepted");
+    assert_eq!(during, (true, false));
+    assert!(newer_accepted, "the new standby was never accepted");
+    assert_eq!(after, (true, false));
+    assert!(
+        metrics.contains(
+            "push_secret_reload_total{secret=\"PUSH_ACCOUNTS_TOKEN_SECONDARY\",result=\"changed\"} 2"
+        ),
+        "{metrics}"
+    );
+    for token in [OLD, STANDBY, NEW, NEWER] {
+        assert!(!metrics.contains(token), "{metrics}");
+    }
 }
 
 #[tokio::test]

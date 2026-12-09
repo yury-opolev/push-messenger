@@ -34,3 +34,11 @@ To wipe a LOCAL minikube installation, deploy/minikube/down.ps1 (or down.sh) als
 the volumes and the provisioner's data directory. This DELETES ALL DATA: never use it to
 repair or upgrade an installation with data worth keeping (docs/deployment-upgrade.md).
 {{- end }}
+{{- if and .Values.secrets.reload (include "push.coturnEnabled" .) (not (include "push.coturnSecretDatabase" .)) }}
+
+WARNING: coturn reads its TURN shared secrets only at start (calls.turn.internal.secretSource
+config), while secrets.reload makes auth-svc issue TURN credentials from a new
+turn-shared-secret without a restart: after a flip coturn refuses them until it restarts.
+Use calls.turn.internal.secretSource database, or restart coturn after updating
+turn-shared-secret-secondary and before the flip (docs/deployment-configuration.md).
+{{- end }}

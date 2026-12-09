@@ -10,7 +10,9 @@ use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use push_credentials::startup::{redis_permanent, retry};
-use push_credentials::{AuthMode, AzureConfig, RedisConnector};
+use push_credentials::{
+    AuthMode, AzureConfig, RedisConnector, Rejected, ReloadableSecret, SecretReloader,
+};
 use push_domain::{DomainError, Messaging, SystemClock};
 use push_proto::internal::v1::accounts_server::AccountsServer;
 use push_proto::internal::v1::agent_owners_server::AgentOwnersServer;
@@ -25,8 +27,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::Listeners;
 use crate::calls::{CallHistory, CallHistoryApi, CallService, CallsApi, RedisCalls};
-use crate::config::{Config, MigrateConfig};
-use crate::grpc::{AccountsApi, DirectoryApi, InternalToken, MessagingApi};
+use crate::config::{Config, MigrateConfig, token_pair};
+use crate::grpc::{AccountsApi, DirectoryApi, InternalToken, InternalTokens, MessagingApi};
 use crate::metrics::Metrics;
 use crate::notify::RedisNotifier;
 use crate::owners::{AgentOwnersApi, run_refusal_sweeper};
@@ -42,8 +44,10 @@ const RETRY_DELAY: Duration = Duration::from_secs(2);
 /// database is migrated and answers a ping, Redis has connected and the built-in templates
 /// are seeded, and never after shutdown began. Postgres, Redis and seeding are retried
 /// until they succeed, so the service may start before its datastores. `/metrics` serves
-/// the call history metrics, and the call metrics with calls enabled, in the Prometheus
-/// text format. The call history retention purge runs beside the APIs until shutdown, and
+/// the call history metrics, the call metrics with calls enabled and the secret reload
+/// metrics with `PUSH_SECRET_RELOAD`, in the Prometheus text format. The internal tokens
+/// are reread from their files with `PUSH_SECRET_RELOAD` until shutdown. The call history
+/// retention purge runs beside the APIs until shutdown, and
 /// with calls enabled the call sweeper too.
 pub async fn serve(
     config: Config,
@@ -56,17 +60,54 @@ pub async fn serve(
         directory,
         health,
     } = listeners;
+    // Each API checks the tokens of its handle at every call, so a reloaded file takes
+    // effect at once; with reload off the handles never change.
+    let reloader = SecretReloader::new(config.reload.clone());
+    let [accounts_tokens, directory_tokens, messaging_tokens] = watch_internal_tokens(
+        &reloader,
+        [
+            [
+                ("PUSH_ACCOUNTS_TOKEN", config.accounts_token.as_deref()),
+                (
+                    "PUSH_ACCOUNTS_TOKEN_SECONDARY",
+                    config.accounts_token_secondary.as_deref(),
+                ),
+            ],
+            [
+                ("PUSH_DIRECTORY_TOKEN", config.directory_token.as_deref()),
+                (
+                    "PUSH_DIRECTORY_TOKEN_SECONDARY",
+                    config.directory_token_secondary.as_deref(),
+                ),
+            ],
+            [
+                ("PUSH_MESSAGING_TOKEN", config.messaging_token.as_deref()),
+                (
+                    "PUSH_MESSAGING_TOKEN_SECONDARY",
+                    config.messaging_token_secondary.as_deref(),
+                ),
+            ],
+        ],
+    )?;
     let ready = Health {
         store: Arc::new(OnceLock::new()),
         shutdown: shutdown.clone(),
         metrics: Arc::new(Metrics::new()),
         calls: config.calls.enabled.then(|| Arc::new(OnceLock::new())),
+        reloader: reloader.clone(),
     };
     let health_server = tokio::spawn(
         axum::serve(health, health_router(ready.clone()))
             .with_graceful_shutdown(shutdown.clone().cancelled_owned())
             .into_future(),
     );
+    let reload_task = reloader.spawn(shutdown.clone());
+    if let Some(interval) = reloader.interval() {
+        tracing::info!(
+            interval_seconds = interval.as_secs(),
+            "the internal tokens are reloaded from their files"
+        );
+    }
 
     if config.accounts_token.is_none() {
         tracing::warn!(
@@ -196,8 +237,11 @@ pub async fn serve(
         tonic::transport::Server::builder()
             .add_service(MessagingServer::with_interceptor(
                 messaging_api,
-                InternalToken::messaging(config.messaging_token)
-                    .with_secondary(config.messaging_token_secondary),
+                with_tokens(
+                    InternalToken::messaging(config.messaging_token)
+                        .with_secondary(config.messaging_token_secondary),
+                    messaging_tokens,
+                ),
             ))
             .serve_with_incoming_shutdown(
                 TcpListenerStream::new(grpc),
@@ -209,8 +253,11 @@ pub async fn serve(
         tonic::transport::Server::builder()
             .add_service(AccountsServer::with_interceptor(
                 AccountsApi::new(Arc::clone(&messaging)),
-                InternalToken::accounts(config.accounts_token)
-                    .with_secondary(config.accounts_token_secondary),
+                with_tokens(
+                    InternalToken::accounts(config.accounts_token)
+                        .with_secondary(config.accounts_token_secondary),
+                    accounts_tokens,
+                ),
             ))
             .serve_with_incoming_shutdown(
                 TcpListenerStream::new(accounts),
@@ -218,8 +265,11 @@ pub async fn serve(
             ),
     );
     tracing::info!(addr = %config.directory_grpc_addr, "serving Directory, Templates, Calls and AgentOwners gRPC");
-    let directory_token = InternalToken::directory(config.directory_token)
-        .with_secondary(config.directory_token_secondary);
+    let directory_token = with_tokens(
+        InternalToken::directory(config.directory_token)
+            .with_secondary(config.directory_token_secondary),
+        directory_tokens,
+    );
     servers.spawn(
         tonic::transport::Server::builder()
             .add_service(DirectoryServer::with_interceptor(
@@ -268,6 +318,9 @@ pub async fn serve(
     }
     let result = supervise(servers, &shutdown).await;
     store.close().await;
+    if let Some(reload_task) = reload_task {
+        let _ = reload_task.await;
+    }
     let health_result = finish(health_server).await;
     tracing::info!("stopped");
     if let Err(error) = &health_result {
@@ -280,6 +333,75 @@ pub async fn serve(
 /// A configured duration as a domain time span.
 fn delta(duration: Duration) -> chrono::TimeDelta {
     chrono::TimeDelta::from_std(duration).unwrap_or(chrono::TimeDelta::MAX)
+}
+
+/// One internal API's token variables, primary then secondary, with their start-up values.
+type ApiTokens<'a> = [(&'static str, Option<&'a str>); 2];
+
+/// The current tokens of one internal API.
+type Tokens = ReloadableSecret<InternalTokens>;
+
+/// The tokens of each internal API registered with `reloader`, which follow their files
+/// when reload is on; none for an API without a token (it stays off). As at start-up,
+/// every token is used for one API only: a reloaded value another API currently accepts
+/// (its primary or secondary) is refused, keeping the previous pair.
+fn watch_internal_tokens<const N: usize>(
+    reloader: &SecretReloader,
+    apis: [ApiTokens<'_>; N],
+) -> anyhow::Result<[Option<Tokens>; N]> {
+    // Filled once every API is watched, so each `build` sees the others' current tokens.
+    let registry: Arc<OnceLock<Vec<(usize, Tokens)>>> = Arc::default();
+    let mut handles: [Option<Tokens>; N] = std::array::from_fn(|_| None);
+    for (index, [(primary, primary_value), (secondary, secondary_value)]) in
+        apis.into_iter().enumerate()
+    {
+        let Some(primary_value) = primary_value else {
+            continue;
+        };
+        let registry = Arc::clone(&registry);
+        let elsewhere = move |value: &str| {
+            registry.get().is_some_and(|apis| {
+                apis.iter()
+                    .any(|(api, tokens)| *api != index && tokens.current().accept(value))
+            })
+        };
+        let tokens = reloader
+            .watch(
+                (primary, primary_value),
+                secondary_value.map(|value| (secondary, value)),
+                move |primary, secondary| {
+                    token_pair(primary, secondary).map_err(|(rejected, _)| rejected)?;
+                    if elsewhere(primary) {
+                        return Err(Rejected::Primary);
+                    }
+                    if secondary.is_some_and(&elsewhere) {
+                        return Err(Rejected::Secondary);
+                    }
+                    Ok(InternalTokens::new(primary, secondary))
+                },
+            )
+            .map_err(crate::config::problem)?;
+        handles[index] = Some(tokens);
+    }
+    let _ = registry.set(
+        handles
+            .iter()
+            .enumerate()
+            .filter_map(|(index, tokens)| tokens.clone().map(|tokens| (index, tokens)))
+            .collect(),
+    );
+    Ok(handles)
+}
+
+/// `guard` checking the current value of `tokens`, when the API has any.
+fn with_tokens(
+    guard: InternalToken,
+    tokens: Option<ReloadableSecret<InternalTokens>>,
+) -> InternalToken {
+    match tokens {
+        Some(tokens) => guard.with_tokens(tokens),
+        None => guard,
+    }
 }
 
 /// Cancels and drains every API before the caller releases shared resources.
@@ -359,6 +481,8 @@ struct Health {
     metrics: Arc<Metrics>,
     /// With calls enabled: the call store once Redis connected.
     calls: Option<Arc<OnceLock<RedisCalls>>>,
+    /// The secret reload counters, with `PUSH_SECRET_RELOAD`.
+    reloader: SecretReloader,
 }
 
 fn health_router(health: Health) -> Router {
@@ -369,8 +493,9 @@ fn health_router(health: Health) -> Router {
         .with_state(health)
 }
 
-/// Prometheus text: the call history families, and the call families with calls enabled
-/// (`push_calls_live` while Redis answers).
+/// Prometheus text: the call history families, the call families with calls enabled
+/// (`push_calls_live` while Redis answers) and the secret reload families with
+/// `PUSH_SECRET_RELOAD`.
 async fn metrics(State(health): State<Health>) -> impl IntoResponse {
     let mut body = health.metrics.render_history();
     if let Some(redis) = &health.calls {
@@ -386,6 +511,7 @@ async fn metrics(State(health): State<Health>) -> impl IntoResponse {
         };
         body.push_str(&health.metrics.render(live));
     }
+    body.push_str(&health.reloader.render_metrics());
     ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], body)
 }
 
@@ -482,6 +608,102 @@ mod tests {
             assert!(shutdown.is_cancelled());
             assert_eq!(drained.load(Ordering::SeqCst), 2);
         }
+    }
+
+    #[test]
+    fn a_reload_never_gives_one_api_another_apis_token() {
+        let token = |letter: &str| letter.repeat(32);
+        let directory = std::path::PathBuf::from("target")
+            .join(format!("message-cross-reload-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let file = |name: &str| directory.join(name);
+        let write = |name: &str, letter: &str| std::fs::write(file(name), token(letter)).unwrap();
+        write("accounts", "a");
+        write("accounts-secondary", "b");
+        write("messaging", "m");
+        let reloader = SecretReloader::new(Some(push_credentials::ReloadSettings {
+            interval: Duration::from_secs(30),
+            files: [
+                ("PUSH_ACCOUNTS_TOKEN", file("accounts")),
+                ("PUSH_ACCOUNTS_TOKEN_SECONDARY", file("accounts-secondary")),
+                ("PUSH_MESSAGING_TOKEN", file("messaging")),
+            ]
+            .into_iter()
+            .collect(),
+        }));
+        let [accounts, directory_api, messaging] = watch_internal_tokens(
+            &reloader,
+            [
+                [
+                    ("PUSH_ACCOUNTS_TOKEN", Some(token("a").as_str())),
+                    ("PUSH_ACCOUNTS_TOKEN_SECONDARY", Some(token("b").as_str())),
+                ],
+                [
+                    ("PUSH_DIRECTORY_TOKEN", None),
+                    ("PUSH_DIRECTORY_TOKEN_SECONDARY", None),
+                ],
+                [
+                    ("PUSH_MESSAGING_TOKEN", Some(token("m").as_str())),
+                    ("PUSH_MESSAGING_TOKEN_SECONDARY", None),
+                ],
+            ],
+        )
+        .unwrap();
+        assert!(directory_api.is_none());
+        let (accounts, messaging) = (accounts.unwrap(), messaging.unwrap());
+        let accepts = |tokens: &ReloadableSecret<InternalTokens>, letters: &str| {
+            letters
+                .chars()
+                .map(|letter| tokens.current().accept(&token(&letter.to_string())))
+                .collect::<Vec<_>>()
+        };
+        let invalid = |name: &str| {
+            format!("push_secret_reload_total{{secret=\"{name}\",result=\"invalid\"}} ")
+        };
+        let count = |metrics: &str, prefix: &str| {
+            metrics
+                .lines()
+                .find_map(|line| line.strip_prefix(prefix))
+                .unwrap()
+                .to_owned()
+        };
+
+        // Accounts' primary, then its secondary, may not become Messaging's token.
+        write("accounts", "m");
+        reloader.poll();
+        let after_primary = (accepts(&accounts, "abm"), reloader.render_metrics());
+        write("accounts", "a");
+        write("accounts-secondary", "m");
+        reloader.poll();
+        let after_secondary = (accepts(&accounts, "abm"), reloader.render_metrics());
+        // A valid rotation still applies; Messaging may not take Accounts' new standby.
+        write("accounts", "b");
+        write("accounts-secondary", "c");
+        write("messaging", "c");
+        reloader.poll();
+        let rotated = (
+            accepts(&accounts, "abc"),
+            accepts(&messaging, "mc"),
+            reloader.render_metrics(),
+        );
+        std::fs::remove_dir_all(&directory).unwrap();
+
+        assert_eq!(after_primary.0, [true, true, false]);
+        assert_eq!(
+            count(&after_primary.1, &invalid("PUSH_ACCOUNTS_TOKEN")),
+            "1"
+        );
+        assert_eq!(after_secondary.0, [true, true, false]);
+        assert_eq!(
+            count(
+                &after_secondary.1,
+                &invalid("PUSH_ACCOUNTS_TOKEN_SECONDARY")
+            ),
+            "1"
+        );
+        assert_eq!(rotated.0, [false, true, true]);
+        assert_eq!(rotated.1, [true, false]);
+        assert_eq!(count(&rotated.2, &invalid("PUSH_MESSAGING_TOKEN")), "1");
     }
 
     #[tokio::test]

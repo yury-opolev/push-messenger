@@ -3,7 +3,10 @@
 # then a real helm upgrade --install (twice: install, upgrade) of internal TURN in a namespace
 # enforcing the restricted Pod Security Standard, waiting for coturn to be Ready and running
 # one TURN allocation against it. A second install runs secrets.overlap: coturn must then
-# authenticate allocations made with either of its two shared secrets, and no other. CI runs
+# authenticate allocations made with either of its two shared secrets, and no other. A third
+# runs calls.turn.internal.secretSource database: an allocation held over TCP (through
+# kubectl port-forward, deploy/helm/turn-tcp.ps1) survives a full rotation of the consumer's
+# Secret while coturn keeps its pod and never restarts. CI runs
 # it on kind for each Kubernetes version AKS supports (.github/workflows/ci.yml, chart-cluster).
 # Requires Helm and kubectl; use a disposable cluster, such as kind:
 #
@@ -23,6 +26,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $chart = Join-Path $PSScriptRoot 'push-messenger'
+. (Join-Path $PSScriptRoot 'turn-tcp.ps1')
 $failures = 0
 
 function Check([string] $name, [scriptblock] $test) {
@@ -74,7 +78,9 @@ function TurnAllocation([string] $password, [string] $secret) {
         $encoded = kubectl --context $Context --namespace $Namespace get secret push-secrets -o jsonpath='{.data.turn-shared-secret}'
         $secret = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded))
     }
-    $username = "$([DateTimeOffset]::UtcNow.AddMinutes(10).ToUnixTimeSeconds()):chart-cluster"
+    # A user of its own per allocation: coturn's user-quota (calls.turn.internal.quotas.user)
+    # counts the allocations still alive, and a UDP allocation lives until its lifetime ends.
+    $username = "$([DateTimeOffset]::UtcNow.AddMinutes(10).ToUnixTimeSeconds()):chart-cluster-$(Get-Random)"
     if (-not $password) {
         $hmac = [Security.Cryptography.HMACSHA1]::new([Text.Encoding]::UTF8.GetBytes($secret))
         $password = [Convert]::ToBase64String($hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes($username)))
@@ -149,6 +155,15 @@ $scenarios = [ordered]@{
     'internal TURN, secrets.overlap with a consumer-managed Secret' = $turn + @(
         '--set', 'calls.turn.internal.deniedPeerCidrs={10.244.0.0/16,10.96.0.0/12}',
         '--set', 'secrets.existingSecret=push-overlap-keys', '--set', 'secrets.overlap=true')
+    'internal TURN, secretSource database with secrets.overlap' = $turn + @(
+        '--set', 'calls.turn.internal.deniedPeerCidrs={10.244.0.0/16,10.96.0.0/12}',
+        '--set', 'secrets.existingSecret=push-rotation-keys', '--set', 'secrets.overlap=true',
+        '--set', 'calls.turn.internal.secretSource=database', '--set', 'secrets.reloadIntervalSeconds=5')
+    'internal TURN, secrets.reload and secretSource database with a mounted Secret volume' = $turn + @(
+        '--set', 'calls.turn.internal.deniedPeerCidrs={10.244.0.0/16,10.96.0.0/12}',
+        '--set-json', 'secrets.volume={"secret":{"secretName":"push-rotation-keys"}}',
+        '--set', 'secrets.overlap=true', '--set', 'secrets.reload=true',
+        '--set', 'calls.turn.internal.secretSource=database')
 }
 
 # The control: the API server refuses what the coturn NetworkPolicy held before the fix,
@@ -293,6 +308,133 @@ try {
 } finally {
     helm uninstall push --kube-context $Context --namespace $Namespace --wait 2>&1 | Out-Null
     kubectl --context $Context --namespace $Namespace delete secret $overlapSecret --ignore-not-found | Out-Null
+}
+
+# Seamless rotation (calls.turn.internal.secretSource database): coturn keeps its TURN REST
+# secrets in its SQLite userdb, which the turn-secrets-sync sidecar keeps equal to the
+# mounted primary and secondary. A full rotation of the consumer's Secret (new secondary
+# first, then the flip, then the old secret retired) must neither restart coturn nor end an
+# allocation held open over TCP through kubectl port-forward.
+$rotationSecret = 'push-rotation-keys'
+$rotationKeys = @{}
+foreach ($key in $applicationKeys) { $rotationKeys[$key] = RandomSecret; $rotationKeys["$key-secondary"] = RandomSecret }
+$s0, $s1, $s2, $s3 = (RandomSecret), (RandomSecret), (RandomSecret), (RandomSecret)
+function ApplyRotationSecret([string] $primary, [string] $secondary) {
+    $arguments = @("--from-literal=turn-shared-secret=$primary", "--from-literal=turn-shared-secret-secondary=$secondary")
+    foreach ($entry in $rotationKeys.GetEnumerator()) { $arguments += "--from-literal=$($entry.Key)=$($entry.Value)" }
+    kubectl --context $Context --namespace $Namespace create secret generic $rotationSecret @arguments `
+        --dry-run=client -o yaml | kubectl --context $Context --namespace $Namespace apply -f - | Out-Null
+}
+# The coturn pod's UID and the restart counts of all its containers.
+function CoturnIdentity {
+    $pods = @((kubectl --context $Context --namespace $Namespace get pods -l app.kubernetes.io/name=coturn -o json |
+        ConvertFrom-Json).items)
+    $restarts = 0
+    foreach ($status in @($pods[0].status.containerStatuses) + @($pods[0].status.initContainerStatuses)) {
+        if ($status) { $restarts += $status.restartCount }
+    }
+    "pods=$($pods.Count) uid=$($pods[0].metadata.uid) restarts=$restarts"
+}
+$forwardPort = 13478
+# A new allocation over TCP through the port-forward with a credential minted from $secret.
+function TcpAllocates([string] $secret) {
+    $credential = New-TurnRestCredential $secret "chart-cluster-$(Get-Random)"
+    $session = $null
+    try {
+        $session = New-TurnSession '127.0.0.1' $forwardPort $credential.username $credential.password
+        (Invoke-TurnAllocate $session).ok
+    } catch {
+        $false
+    } finally {
+        Close-TurnSession $session
+    }
+}
+# A refresh of the held allocation; a closed connection is a failed refresh.
+function SafeRefresh {
+    try { Invoke-TurnRefresh $script:held } catch { @{ ok = $false; code = "error: $($_.Exception.Message)" } }
+}
+# Waits up to 240 s (the kubelet's Secret propagation plus one sync interval) for
+# TcpAllocates $secret to become $expected, refreshing the held allocation meanwhile.
+function WaitForSync([string] $secret, [bool] $expected) {
+    $deadline = (Get-Date).AddSeconds(240)
+    do {
+        if ((TcpAllocates $secret) -eq $expected) { return $true }
+        $refresh = SafeRefresh
+        if (-not $refresh.ok) { Write-Host "the held allocation's refresh failed (code $($refresh.code))" }
+        Start-Sleep -Seconds 3
+    } while ((Get-Date) -lt $deadline)
+    $false
+}
+$rotationInstalled = $scenarios['internal TURN, secretSource database with secrets.overlap'] +
+    @('--set', "calls.turn.internal.copyBinary=$($CopyBinary.ToString().ToLower())")
+$forward = $null
+$script:held = $null
+try {
+    ApplyRotationSecret $s1 $s0
+    Check 'helm upgrade --install creates the internal TURN release with secretSource database' {
+        $result = helm upgrade --install @release @rotationInstalled 2>&1 | Out-String
+        $passed = $LASTEXITCODE -eq 0
+        if (-not $passed) { Write-Host $result }
+        $passed
+    }
+    Check 'database: the coturn pod (with its seed and sync containers) becomes Ready' { CoturnReady }
+    Check 'database: the seeded secrets authenticate allocations from the primary and the secondary' {
+        (TurnAllocationSucceeds $s1) -and (TurnAllocationSucceeds $s0)
+    }
+    $identity = CoturnIdentity
+    Write-Output "coturn before the rotation: $identity"
+    $forward = Start-Process kubectl -PassThru -NoNewWindow -ArgumentList @('--context', $Context,
+        '--namespace', $Namespace, 'port-forward', 'deploy/push-coturn', "${forwardPort}:3478")
+    Check 'database: an allocation with an S1 credential is held open over TCP' {
+        $deadline = (Get-Date).AddSeconds(30)
+        $credential = New-TurnRestCredential $s1
+        do {
+            Start-Sleep -Seconds 1
+            try {
+                $script:held = New-TurnSession '127.0.0.1' $forwardPort $credential.username $credential.password
+            } catch {
+                $script:held = $null
+            }
+        } while (-not $script:held -and (Get-Date) -lt $deadline)
+        $script:held -and (Invoke-TurnAllocate $script:held).ok
+    }
+    ApplyRotationSecret $s2 $s1
+    Check 'rotation {S2, S1}: the sidecar syncs, and a new S2 allocation over TCP succeeds' { WaitForSync $s2 $true }
+    Check 'rotation {S2, S1}: an S2 allocation and refresh through the Service succeed' { TurnAllocationSucceeds $s2 }
+    Check 'rotation {S2, S1}: the S1 allocation held since before the rotation still refreshes' {
+        $refresh = SafeRefresh
+        if (-not $refresh.ok) { Write-Host "refresh code $($refresh.code)" }
+        $refresh.ok
+    }
+    ApplyRotationSecret $s2 $s3
+    Check 'rotation {S2, S3}: once synced, a new S1 allocation over TCP is refused' { WaitForSync $s1 $false }
+    Check 'rotation {S2, S3}: a new S1 allocation through the Service is refused' {
+        $allocation = TurnAllocation '' $s1
+        $passed = $allocation.exit -ne '0' -and $allocation.log -match 'Cannot complete Allocation'
+        if (-not $passed) { Write-Host "exit code $($allocation.exit)"; Write-Host $allocation.log }
+        $passed
+    }
+    Check 'rotation {S2, S3}: S2 still works and S3 is accepted' {
+        (TurnAllocationSucceeds $s2) -and (TcpAllocates $s3)
+    }
+    Check 'rotation: coturn kept its pod and restarted nothing' {
+        $after = CoturnIdentity
+        if ($after -ne $identity) { Write-Host "before: $identity; after: $after" }
+        $after -eq $identity
+    }
+    Check 'rotation: the seed and sync containers never logged a secret' {
+        $logs = (kubectl --context $Context --namespace $Namespace logs deploy/push-coturn -c turn-secrets-seed 2>&1 | Out-String) +
+            (kubectl --context $Context --namespace $Namespace logs deploy/push-coturn -c turn-secrets-sync 2>&1 | Out-String)
+        $leaked = @($s0, $s1, $s2, $s3) | Where-Object { $logs.Contains($_) }
+        $passed = $logs -match 'turn secrets synced' -and -not $leaked
+        if (-not $passed) { Write-Host "synced line present: $($logs -match 'turn secrets synced'); leaked: $($leaked.Count)" }
+        $passed
+    }
+} finally {
+    Close-TurnSession $script:held
+    if ($forward -and -not $forward.HasExited) { Stop-Process -Id $forward.Id }
+    helm uninstall push --kube-context $Context --namespace $Namespace --wait 2>&1 | Out-Null
+    kubectl --context $Context --namespace $Namespace delete secret $rotationSecret --ignore-not-found | Out-Null
 }
 
 if ($failures) {

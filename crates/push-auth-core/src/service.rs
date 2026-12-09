@@ -9,6 +9,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use push_credentials::ReloadableSecret;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
@@ -94,8 +95,8 @@ pub struct Auth {
     pub(crate) pool: PgPool,
     passwords: Arc<Passwords>,
     hashing: Arc<HashGate>,
-    pub(crate) links: LinkSigner,
-    pub(crate) tokens: AccessTokens,
+    pub(crate) links: ReloadableSecret<LinkSigner>,
+    pub(crate) tokens: ReloadableSecret<AccessTokens>,
     public_url: String,
     sign_in: SignIn,
     identity: Identity,
@@ -130,8 +131,8 @@ impl Auth {
                 settings.hash_queue,
                 settings.hash_wait,
             )),
-            links: settings.links,
-            tokens: settings.tokens,
+            links: ReloadableSecret::fixed(settings.links),
+            tokens: ReloadableSecret::fixed(settings.tokens),
             public_url: settings.public_url.trim_end_matches('/').to_owned(),
             sign_in: SignIn::default(),
             identity: Identity::default(),
@@ -139,9 +140,29 @@ impl Auth {
         }
     }
 
-    /// The access-token issuer, for the JWKS.
-    pub fn tokens(&self) -> &AccessTokens {
-        &self.tokens
+    /// The access-token issuer now, for the JWKS: a reloaded signing key takes effect at
+    /// once.
+    pub fn tokens(&self) -> Arc<AccessTokens> {
+        self.tokens.current()
+    }
+
+    /// The link signer now.
+    pub(crate) fn link_signer(&self) -> Arc<LinkSigner> {
+        self.links.current()
+    }
+
+    /// The service issuing and checking access tokens with the current value of `tokens`,
+    /// reloaded at run time, instead of `Settings::tokens`.
+    pub fn with_reloadable_tokens(mut self, tokens: ReloadableSecret<AccessTokens>) -> Self {
+        self.tokens = tokens;
+        self
+    }
+
+    /// The service signing and checking links with the current value of `links`, reloaded
+    /// at run time, instead of `Settings::links`.
+    pub fn with_reloadable_links(mut self, links: ReloadableSecret<LinkSigner>) -> Self {
+        self.links = links;
+        self
     }
 
     /// The database pool, for readiness checks.
@@ -314,7 +335,7 @@ impl Auth {
     }
 
     fn verify_link(&self, user_id: Uuid, email: &str, password_hash: &str) -> String {
-        let token = self.links.sign(&LinkClaims {
+        let token = self.link_signer().sign(&LinkClaims {
             sub: user_id,
             purpose: Purpose::Verify,
             exp: unix_now() + LINK_SECONDS,
@@ -421,7 +442,7 @@ impl Auth {
     /// (spec §5.2). Opening it again changes nothing. It never signs the user in.
     pub async fn verify_email(&self, token: &str) -> Result<(), AuthError> {
         let claims = self
-            .links
+            .link_signer()
             .verify(token, Purpose::Verify, unix_now())
             .map_err(link_error)?;
         let (Some(email), Some(stamp)) = (claims.email, claims.pw) else {
@@ -555,7 +576,7 @@ impl Auth {
     /// makes it worthless.
     pub async fn login(&self, email: &str, password: &str) -> Result<RegistrationToken, AuthError> {
         let (user_id, password_hash) = self.sign_in(email, password).await?;
-        let token = self.links.sign(&LinkClaims {
+        let token = self.link_signer().sign(&LinkClaims {
             sub: user_id,
             purpose: Purpose::Register,
             exp: unix_now() + REGISTRATION_TOKEN_SECONDS,
@@ -584,7 +605,7 @@ impl Auth {
         .await?;
         if let Some(account) = account {
             let user_id: Uuid = account.get(0);
-            let token = self.links.sign(&LinkClaims {
+            let token = self.link_signer().sign(&LinkClaims {
                 sub: user_id,
                 purpose: Purpose::Reset,
                 exp: unix_now() + LINK_SECONDS,
@@ -612,7 +633,7 @@ impl Auth {
     /// not, `user.verified` is written too. Returns the user's id.
     pub async fn reset_password(&self, token: &str, password: &str) -> Result<Uuid, AuthError> {
         let claims = self
-            .links
+            .link_signer()
             .verify(token, Purpose::Reset, unix_now())
             .map_err(link_error)?;
         rules::password(password)?;

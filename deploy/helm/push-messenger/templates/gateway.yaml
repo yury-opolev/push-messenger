@@ -63,6 +63,9 @@ spec:
               value: {{ printf "http://%s:50051" (include "push.name" (dict "root" . "component" "message-svc")) | quote }}
             # message-svc's Messaging API takes calls only with this token.
             {{- include "push.applicationEnv" (dict "root" . "name" "PUSH_MESSAGING_TOKEN" "key" "messaging-token") | nindent 12 }}
+            {{- with (include "push.secretReloadEnv" . | trim) }}
+            {{- . | nindent 12 }}
+            {{- end }}
             {{- include "push.redisEnv" . | trim | nindent 12 }}
             - name: PUSH_HEARTBEAT_MS
               value: {{ .Values.gateway.heartbeatMs | quote }}
@@ -109,7 +112,7 @@ spec:
           volumeMounts:
             {{- . | trim | nindent 12 }}
           {{- end }}
-      {{- with (printf "%s%s" (include "push.identityVolumes" (dict "root" . "key" "gateway" "postgres" false "redis" true)) (include "push.applicationVolumes" .)) }}
+      {{- with (printf "%s%s" (include "push.identityVolumes" (dict "root" . "key" "gateway" "postgres" false "redis" true)) (include "push.applicationVolumes" (dict "root" . "component" "gateway"))) }}
       volumes:
         {{- . | trim | nindent 8 }}
       {{- end }}

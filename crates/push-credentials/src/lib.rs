@@ -4,13 +4,15 @@
 //! [`RedisConnector`]). Tokens are fetched with plain OAuth 2.0 requests over rustls: no
 //! Azure SDK and no OpenSSL. Tokens and assertions are never logged.
 //!
-//! [`application_secret`] separately supports startup-only mounted application keys;
-//! it does not change datastore authentication or identity-token refresh.
+//! [`application_secret`] separately supports mounted application keys, read at start-up
+//! and, opt-in, reloaded while running by [`SecretReloader`]; neither changes datastore
+//! authentication or identity-token refresh.
 
 mod application;
 mod azure;
 mod mode;
 mod redis_connect;
+mod reload;
 pub mod startup;
 mod token;
 mod tokens;
@@ -33,6 +35,10 @@ pub use mode::AuthMode;
 pub use redis_connect::{
     OpenError, REDIS_SCOPE, RedisConnector, RedisTarget, is_dropped_connection, is_permanent_redis,
     is_refused, retry_if_dropped,
+};
+pub use reload::{
+    DEFAULT_RELOAD_INTERVAL, Rejected, ReloadSettings, ReloadableSecret, SecretReloader,
+    secret_reload,
 };
 pub use startup::azure_for;
 pub use token::{AccessToken, TokenError, TokenSource};
