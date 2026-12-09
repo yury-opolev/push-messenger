@@ -76,7 +76,7 @@ pub struct PgTx {
 }
 
 impl PgTx {
-    fn conn(&mut self) -> &mut PgConnection {
+    pub(crate) fn conn(&mut self) -> &mut PgConnection {
         &mut self.tx
     }
 

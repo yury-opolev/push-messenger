@@ -37,6 +37,11 @@ pub(crate) fn conversation_positions(conversation: ConversationId) -> i64 {
     fnv1a(b"conversation-positions", &[conversation.0])
 }
 
+/// The lock one replica holds while it collects expired uploads, so the others skip.
+pub(crate) fn attachment_gc() -> i64 {
+    fnv1a(b"attachment-gc", &[])
+}
+
 /// The locks serialising device registrations with conversation joins, one per user,
 /// sorted and without duplicates: every transaction takes them in the same order.
 pub(crate) fn users(users: &[UserId]) -> Vec<i64> {
