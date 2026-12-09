@@ -493,7 +493,7 @@ assert sum(d["kind"] == "NetworkPolicy" for d in docs) == 7
         annotations = $null; resources = @{}; metricsPeers = @(); volume = $null
         secretFile = '/etc/coturn/secret/turn-shared-secret'; secretName = 'push-secrets'
         copyBinary = $true
-        image = 'ghcr.io/yury-opolev/push-coturn:4.18.0-alpine-r2@sha256:8e37911d206a3352c49dd6861ceb19e34af0cfc58043504c56403c7c21534971'
+        image = 'ghcr.io/yury-opolev/push-coturn:4.18.0-alpine-r3@sha256:dcea7d02f37fc49b811786319ea84b66d31d76ad38b6ed2240e182952fe2f5b0'
     }
     foreach ($key in $case.Keys) { $values[$key] = $case[$key] }
     $result = $values | ConvertTo-Json -Depth 10 -Compress | & $python.Source -c $validator 2>&1
