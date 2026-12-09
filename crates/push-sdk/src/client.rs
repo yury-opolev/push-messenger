@@ -6,6 +6,7 @@
 //! and can be awaited from any executor; its plain methods read or change the local store
 //! at once. It is cheap to clone, and every clone is the same client.
 
+mod attachments;
 mod calls;
 mod owners;
 mod presence;
@@ -25,6 +26,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::SdkError;
 use crate::agent_key::{AgentClaims, AgentSigner};
+use crate::attachments::AttachmentApi;
 use crate::auth::{AuthApi, Platform, Tokens};
 use crate::connection::{Command, Connection, Endpoint, set_state};
 use crate::credentials::{Credentials, MIN_ACCESS_LIFETIME_S, is_refused, unix_now};
@@ -350,6 +352,8 @@ struct Inner {
     request_timeout: Duration,
     /// Whether `Identify` advertises calls; shared with the connection task.
     calls_advertised: Arc<AtomicBool>,
+    /// The gateway's HTTP side, for downloads.
+    attachments: AttachmentApi,
 }
 
 impl Drop for Inner {
@@ -377,6 +381,7 @@ impl Client {
     pub fn open(config: Config, secrets: Arc<dyn SecretStore>) -> Result<(Self, Events), SdkError> {
         config.check_transport()?;
         let auth = AuthApi::new(&config.auth_url, config.host.as_deref())?;
+        let attachments = AttachmentApi::new(&config.socket_url, config.host.as_deref())?;
         let credentials = Arc::new(Credentials::new(secrets, auth.clone()));
         let mut store = Store::open(&config.database_path, config.database_key.as_ref())?;
         if let Some(session) = credentials.session()? {
@@ -404,6 +409,7 @@ impl Client {
             shared.clone(),
             credentials.clone(),
             endpoint,
+            attachments.clone(),
             calls_advertised.clone(),
             state_sender.clone(),
             command_receiver,
@@ -420,6 +426,7 @@ impl Client {
             state_sender,
             request_timeout: config.request_timeout,
             calls_advertised,
+            attachments,
         };
         Ok((
             Self {
@@ -1083,12 +1090,18 @@ mod tests {
     #[tokio::test]
     async fn calls_advertising_changes_reconnect_with_the_new_capability() {
         let calls = || vec![i32::from(push_proto::v1::Capability::Calls)];
+        let advertised = || {
+            vec![
+                i32::from(push_proto::v1::Capability::Calls),
+                i32::from(push_proto::v1::Capability::Attachments),
+            ]
+        };
         let within = Duration::from_secs(5);
         let mut f = Fixture::with_calls().await;
         assert!(f.client.calls_advertised());
         f.client.connect().unwrap();
         let (_first, identify) = f.ready_with(calls()).await;
-        assert_eq!(identify.capabilities, calls());
+        assert_eq!(identify.capabilities, advertised());
         f.client.wait_connected(within).await.unwrap();
         assert!(f.client.calls().available());
 
@@ -1097,7 +1110,11 @@ mod tests {
         let (_second, identify) = tokio::time::timeout(within, f.ready_with(calls()))
             .await
             .expect("a new Identify within 5 s");
-        assert!(identify.capabilities.is_empty());
+        assert_eq!(
+            identify.capabilities,
+            vec![i32::from(push_proto::v1::Capability::Attachments)],
+            "attachments stay advertised"
+        );
         f.client.wait_connected(within).await.unwrap();
         assert!(!f.client.calls().available(), "not advertised any more");
 
@@ -1110,7 +1127,7 @@ mod tests {
         let (_third, identify) = tokio::time::timeout(within, f.ready_with(calls()))
             .await
             .expect("a new Identify within 5 s");
-        assert_eq!(identify.capabilities, calls());
+        assert_eq!(identify.capabilities, advertised());
         f.client.wait_connected(within).await.unwrap();
         assert!(f.client.calls().available());
     }
@@ -1124,7 +1141,10 @@ mod tests {
         let (_socket, identify) = f.ready_with(Vec::new()).await;
         assert_eq!(
             identify.capabilities,
-            vec![i32::from(push_proto::v1::Capability::Calls)]
+            vec![
+                i32::from(push_proto::v1::Capability::Calls),
+                i32::from(push_proto::v1::Capability::Attachments)
+            ]
         );
     }
 

@@ -11,6 +11,7 @@ use push_domain::{ClientMsgId, ConversationId, MessageId, UserId};
 use push_proto::v1;
 
 use crate::SdkError;
+use crate::attachments::AttachmentInfo;
 use crate::calls::CallEvent;
 use crate::outgoing::{AgentSettings, OutgoingAction};
 
@@ -203,6 +204,11 @@ pub struct Message {
     pub answer_seq: Option<i64>,
     /// Answers ([`MessageKind::Answer`]): the `seq` of the card they answer, once known.
     pub card_seq: Option<i64>,
+    /// Text: its images, in order, with their thumbnails (docs/attachments.md); the body
+    /// is their caption and may be empty. Empty for a message without images, a deleted
+    /// one, and the user's own until the server delivers it back (`send_images` holds
+    /// the images until then).
+    pub attachments: Vec<AttachmentInfo>,
 }
 
 impl std::fmt::Debug for Message {
@@ -223,6 +229,7 @@ impl std::fmt::Debug for Message {
             .field("status", &self.status)
             .field("answer_seq", &self.answer_seq)
             .field("card_seq", &self.card_seq)
+            .field("attachments", &self.attachments)
             .finish()
     }
 }

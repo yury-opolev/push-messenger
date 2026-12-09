@@ -630,6 +630,7 @@ impl TestMessenger {
             status: MessageStatus::Received,
             answer_seq: None,
             card_seq: None,
+            attachments: Vec::new(),
         }
     }
 

@@ -182,6 +182,32 @@ The protocol, the rules and an agent recipe: [activity-presence.md](activity-pre
   users, so a change the server sent just before the switch is not shown; the user's own
   presence still arrives.
 
+### Image attachments
+
+The protocol and the HTTP routes: [attachments.md](attachments.md). The Rust core has them;
+the Node and C bindings do not expose them yet (their `Message` has no attachments).
+
+- `send_images(conversation, images, caption)` queues a text message with 1 to 4 images
+  (`ImageUpload {bytes, media_type}`; PNG, JPEG, WebP or GIF, at most 10 MiB each; the
+  caption may be empty), all checked first (`invalid`). The outbox keeps the images until
+  the message's `SendAck`: once connected to a server that offers attachments it uploads
+  each one (`POST /v1/attachments` on the socket's origin, `https://host` for
+  `wss://host/v1/socket`, with the access token), records each finished upload so a
+  restart never repeats it, then sends with the same `clientMsgId`. Uploads are retried
+  with backoff on 408, 429 (`Retry-After`), 503 and network errors; an image the server
+  refuses (`too_large`, `unsupported_type`, `too_many_pixels`, …) fails the message with
+  `sendFailed`, and so does a server without attachments (`not_available`). A send refused
+  because its uploads expired or are unknown is uploaded again once.
+- `Message.attachments` lists the images (`{id, media_type, size, width, height,
+  thumbnail, sha256}`, the thumbnail a WebP image), on events, `messages` and
+  `fetch_history`. The local store keeps their metadata and thumbnails, never the full
+  images, and drops them when the message is deleted. The user's own message gets them
+  when the server delivers it back.
+- `attachment_link(message_id, attachment_id)` answers `{url, expires_at}`: an absolute,
+  signed URL that works with no token until it expires (5 minutes by default).
+  `download_attachment(message_id, attachment_id)` fetches the image through a new link,
+  renewing it once on a 403, and checks it against the stored size and SHA-256.
+
 ### Calls
 
 push-sdk carries the signalling of 1:1 audio calls (the protocol: [calls.md](calls.md)).

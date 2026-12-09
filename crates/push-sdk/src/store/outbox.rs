@@ -1,13 +1,14 @@
 //! The outbox (spec §8.4): sends, edits and deletes waiting for their `SendAck`, sent in
 //! order per conversation, one at a time, with the same `client_msg_id` on every attempt.
 
-use push_domain::{ClientMsgId, ConversationId, MessageId};
+use push_domain::{AttachmentId, ClientMsgId, ConversationId, MessageId, UserId};
 use push_proto::v1;
 use rusqlite::{OptionalExtension, Row, params};
 use uuid::Uuid;
 
 use super::{Store, bytes, id_of, uuid_at};
 use crate::SdkError;
+use crate::attachments::ImageUpload;
 use crate::model::{Message, MessageKind, OutboxKind, redacted};
 
 /// A row of the outbox.
@@ -47,8 +48,15 @@ impl std::fmt::Debug for OutboxRow {
 }
 
 impl OutboxRow {
-    /// The frame that sends this row.
+    /// The frame that sends this row, with no attachments.
+    #[cfg(test)]
     pub fn frame(&self) -> v1::frame::Body {
+        self.frame_with(&[])
+    }
+
+    /// The frame that sends this row; a send carries `attachments`, the uploads of its
+    /// images.
+    pub fn frame_with(&self, attachments: &[AttachmentId]) -> v1::frame::Body {
         let conversation_id = bytes(self.conversation_id.0);
         let client_msg_id = bytes(self.client_msg_id.0);
         match self.kind {
@@ -58,7 +66,12 @@ impl OutboxRow {
                 content_type: self.content.content_type().into(),
                 body: self.body.clone().unwrap_or_default().into_bytes(),
                 client_ts: Some(self.enqueued_at),
-                attachments: Vec::new(),
+                attachments: attachments
+                    .iter()
+                    .map(|id| v1::AttachmentRef {
+                        attachment_id: bytes(id.0),
+                    })
+                    .collect(),
             }),
             OutboxKind::Edit => v1::frame::Body::Edit(v1::Edit {
                 client_msg_id,
@@ -110,33 +123,121 @@ impl Store {
     ) -> Result<Message, SdkError> {
         let me = self.me()?;
         let tx = self.conn.transaction()?;
-        tx.execute(
-            "INSERT INTO outbox (client_msg_id, conversation_id, kind, content_type, body, enqueued_at)
-             VALUES (?1, ?2, 1, ?3, ?4, ?5)",
-            params![
-                bytes(client_msg_id.0),
-                bytes(id.0),
-                kind.code(),
-                body.as_bytes(),
-                now_us
-            ],
-        )?;
-        tx.execute(
-            "INSERT INTO message (conversation_id, client_msg_id, sender_id, content_type, body,
-                 client_ts, card_seq)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                bytes(id.0),
-                bytes(client_msg_id.0),
-                bytes(me.0),
-                kind.code(),
-                body.as_bytes(),
-                now_us,
-                card_seq
-            ],
-        )?;
+        insert_send(&tx, me, id, client_msg_id, kind, body, card_seq, now_us)?;
         tx.commit()?;
         Ok(self.message(id, client_msg_id)?.expect("just queued"))
+    }
+
+    /// Queues a text message carrying `images` (`caption` may be empty) and stores its
+    /// local echo, in one transaction. The images wait in the outbox to be uploaded.
+    pub fn queue_images(
+        &mut self,
+        id: ConversationId,
+        client_msg_id: ClientMsgId,
+        caption: &str,
+        images: &[ImageUpload],
+        now_us: i64,
+    ) -> Result<Message, SdkError> {
+        let me = self.me()?;
+        let tx = self.conn.transaction()?;
+        insert_send(
+            &tx,
+            me,
+            id,
+            client_msg_id,
+            MessageKind::Text,
+            caption,
+            None,
+            now_us,
+        )?;
+        for (ordinal, image) in images.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO outbox_attachments (client_msg_id, ordinal, media_type, bytes)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    bytes(client_msg_id.0),
+                    i64::try_from(ordinal).unwrap_or(i64::MAX),
+                    image.media_type,
+                    image.bytes
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(self.message(id, client_msg_id)?.expect("just queued"))
+    }
+
+    /// The images a queued message carries, in order, with their uploads.
+    pub fn outbox_images(&self, client_msg_id: ClientMsgId) -> Result<Vec<PendingImage>, SdkError> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT ordinal, upload_id, upload_expires_at FROM outbox_attachments
+             WHERE client_msg_id = ?1 ORDER BY ordinal",
+        )?;
+        let rows = statement.query_map(params![bytes(client_msg_id.0)], |row| {
+            let upload: Option<Vec<u8>> = row.get(1)?;
+            let expires_at: Option<i64> = row.get(2)?;
+            let upload = upload
+                .and_then(|id| Uuid::from_slice(&id).ok())
+                .zip(expires_at)
+                .map(|(id, expires_at)| (AttachmentId(id), expires_at));
+            Ok(PendingImage {
+                ordinal: row.get(0)?,
+                upload,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The media type and bytes of a queued message's image.
+    pub fn outbox_image_bytes(
+        &self,
+        client_msg_id: ClientMsgId,
+        ordinal: u32,
+    ) -> Result<Option<(String, Vec<u8>)>, SdkError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT media_type, bytes FROM outbox_attachments
+                 WHERE client_msg_id = ?1 AND ordinal = ?2",
+                params![bytes(client_msg_id.0), ordinal],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// Records the upload of a queued message's image; `expires_at` in microseconds.
+    pub fn set_upload(
+        &mut self,
+        client_msg_id: ClientMsgId,
+        ordinal: u32,
+        upload: AttachmentId,
+        expires_at: i64,
+    ) -> Result<(), SdkError> {
+        self.conn.execute(
+            "UPDATE outbox_attachments SET upload_id = ?3, upload_expires_at = ?4
+             WHERE client_msg_id = ?1 AND ordinal = ?2",
+            params![bytes(client_msg_id.0), ordinal, bytes(upload.0), expires_at],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets the uploads of a queued message's images (expired or refused): they are
+    /// uploaded again.
+    pub fn clear_uploads(&mut self, client_msg_id: ClientMsgId) -> Result<(), SdkError> {
+        self.conn.execute(
+            "UPDATE outbox_attachments SET upload_id = NULL, upload_expires_at = NULL
+             WHERE client_msg_id = ?1",
+            params![bytes(client_msg_id.0)],
+        )?;
+        Ok(())
+    }
+
+    /// A queued message's images are uploading: it is not due until they are done.
+    pub fn mark_uploading(&mut self, client_msg_id: ClientMsgId) -> Result<(), SdkError> {
+        self.conn.execute(
+            "UPDATE outbox SET state = 2 WHERE client_msg_id = ?1",
+            params![bytes(client_msg_id.0)],
+        )?;
+        Ok(())
     }
 
     /// Whether an answer of the user's to the card at `card_seq` still waits in the outbox.
@@ -212,7 +313,8 @@ impl Store {
     ) -> Result<bool, SdkError> {
         let tx = self.conn.transaction()?;
         let changed = tx.execute(
-            "UPDATE outbox SET body = ?2 WHERE client_msg_id = ?1 AND kind = 1 AND attempts = 0 AND state = 0",
+            "UPDATE outbox SET body = ?2
+             WHERE client_msg_id = ?1 AND kind = 1 AND attempts = 0 AND state IN (0, 2)",
             params![bytes(client_msg_id.0), body.as_bytes()],
         )?;
         if changed > 0 {
@@ -225,17 +327,22 @@ impl Store {
         Ok(changed > 0)
     }
 
-    /// An unsent queued message is dropped with its local echo (spec §8.4: cancel, or a
-    /// delete before sending); false if it was sent at least once already.
+    /// An unsent queued message is dropped with its local echo and its images (spec §8.4:
+    /// cancel, or a delete before sending), even while they upload; false if it was sent
+    /// at least once already.
     pub fn drop_unsent(&mut self, client_msg_id: ClientMsgId) -> Result<bool, SdkError> {
         let tx = self.conn.transaction()?;
         let changed = tx.execute(
-            "DELETE FROM outbox WHERE client_msg_id = ?1 AND attempts = 0 AND state = 0",
+            "DELETE FROM outbox WHERE client_msg_id = ?1 AND attempts = 0 AND state IN (0, 2)",
             params![bytes(client_msg_id.0)],
         )?;
         if changed > 0 {
             tx.execute(
                 "DELETE FROM message WHERE client_msg_id = ?1 AND seq IS NULL",
+                params![bytes(client_msg_id.0)],
+            )?;
+            tx.execute(
+                "DELETE FROM outbox_attachments WHERE client_msg_id = ?1",
                 params![bytes(client_msg_id.0)],
             )?;
         }
@@ -272,10 +379,11 @@ impl Store {
     }
 
     /// The connection dropped: rows in flight are queued again, to be sent again with the
-    /// same `client_msg_id`.
+    /// same `client_msg_id`, and so are rows whose images were uploading (the uploads
+    /// that finished are kept).
     pub fn requeue_in_flight(&mut self) -> Result<(), SdkError> {
         self.conn
-            .execute("UPDATE outbox SET state = 0 WHERE state = 1", [])?;
+            .execute("UPDATE outbox SET state = 0 WHERE state IN (1, 2)", [])?;
         Ok(())
     }
 
@@ -287,8 +395,8 @@ impl Store {
         Ok(())
     }
 
-    /// The server stored the row: it leaves the outbox, and a message's local echo gets
-    /// its server id and position. The row, if it was still there.
+    /// The server stored the row: it leaves the outbox with its images, and a message's
+    /// local echo gets its server id and position. The row, if it was still there.
     pub fn acknowledged(&mut self, ack: &v1::SendAck) -> Result<Option<OutboxRow>, SdkError> {
         let client_msg_id = ClientMsgId(id_of(&ack.client_msg_id)?);
         let Some(row) = self.outbox_row(client_msg_id)? else {
@@ -297,6 +405,10 @@ impl Store {
         let tx = self.conn.transaction()?;
         tx.execute(
             "DELETE FROM outbox WHERE client_msg_id = ?1",
+            params![bytes(client_msg_id.0)],
+        )?;
+        tx.execute(
+            "DELETE FROM outbox_attachments WHERE client_msg_id = ?1",
             params![bytes(client_msg_id.0)],
         )?;
         if row.kind == OutboxKind::Send {
@@ -340,6 +452,10 @@ impl Store {
                 "DELETE FROM outbox WHERE client_msg_id = ?1",
                 params![bytes(gone.client_msg_id.0)],
             )?;
+            tx.execute(
+                "DELETE FROM outbox_attachments WHERE client_msg_id = ?1",
+                params![bytes(gone.client_msg_id.0)],
+            )?;
         }
         if row.kind == OutboxKind::Send {
             tx.execute(
@@ -354,6 +470,54 @@ impl Store {
 
 const OUTBOX_COLUMNS: &str = "SELECT client_msg_id, conversation_id, kind, target_message_id,
     target_client_msg_id, body, state, enqueued_at, attempts, parent_id, content_type FROM outbox";
+
+/// An image of a queued message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PendingImage {
+    pub ordinal: u32,
+    /// Its upload and when that expires (microseconds, server clock), once uploaded.
+    pub upload: Option<(AttachmentId, i64)>,
+}
+
+/// The outbox row of a message and its local echo.
+#[allow(clippy::too_many_arguments)]
+fn insert_send(
+    tx: &rusqlite::Transaction<'_>,
+    me: UserId,
+    id: ConversationId,
+    client_msg_id: ClientMsgId,
+    kind: MessageKind,
+    body: &str,
+    card_seq: Option<i64>,
+    now_us: i64,
+) -> Result<(), SdkError> {
+    tx.execute(
+        "INSERT INTO outbox (client_msg_id, conversation_id, kind, content_type, body, enqueued_at)
+         VALUES (?1, ?2, 1, ?3, ?4, ?5)",
+        params![
+            bytes(client_msg_id.0),
+            bytes(id.0),
+            kind.code(),
+            body.as_bytes(),
+            now_us
+        ],
+    )?;
+    tx.execute(
+        "INSERT INTO message (conversation_id, client_msg_id, sender_id, content_type, body,
+             client_ts, card_seq)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            bytes(id.0),
+            bytes(client_msg_id.0),
+            bytes(me.0),
+            kind.code(),
+            body.as_bytes(),
+            now_us,
+            card_seq
+        ],
+    )?;
+    Ok(())
+}
 
 fn outbox_row(row: &Row<'_>) -> rusqlite::Result<OutboxRow> {
     let optional_id = |index: usize| -> rusqlite::Result<Option<Uuid>> {
@@ -380,10 +544,11 @@ fn outbox_row(row: &Row<'_>) -> rusqlite::Result<OutboxRow> {
 
 #[cfg(test)]
 mod tests {
-    use push_domain::UserId;
+    use push_domain::{AttachmentId, UserId};
     use push_proto::v1::EntryKind;
 
     use super::*;
+    use crate::attachments::ImageUpload;
     use crate::model::MessageStatus;
     use crate::store::Applied;
     use crate::store::tests::{Fixture, entry, fixture};
@@ -563,6 +728,70 @@ mod tests {
             0,
             "the user's own message is not unread"
         );
+    }
+
+    fn image(marker: u8) -> ImageUpload {
+        ImageUpload {
+            bytes: vec![marker; 100],
+            media_type: "image/webp".to_owned(),
+        }
+    }
+
+    #[test]
+    fn queued_images_keep_their_uploads_and_leave_with_the_ack() {
+        let mut f = fixture();
+        let id = ClientMsgId::new();
+        let queued = f
+            .store
+            .queue_images(f.conversation, id, "caption", &[image(1), image(2)], 10)
+            .unwrap();
+        assert_eq!(queued.body.as_deref(), Some("caption"));
+        let pending = f.store.outbox_images(id).unwrap();
+        assert_eq!(pending.len(), 2);
+        assert!(pending.iter().all(|image| image.upload.is_none()));
+        assert_eq!(
+            f.store.outbox_image_bytes(id, 1).unwrap(),
+            Some(("image/webp".to_owned(), vec![2; 100]))
+        );
+
+        let upload = AttachmentId(Uuid::now_v7());
+        f.store.set_upload(id, 0, upload, 5_000).unwrap();
+        let pending = f.store.outbox_images(id).unwrap();
+        assert_eq!(pending[0].upload, Some((upload, 5_000)));
+        assert_eq!(pending[1].upload, None);
+        f.store.clear_uploads(id).unwrap();
+        assert!(
+            f.store
+                .outbox_images(id)
+                .unwrap()
+                .iter()
+                .all(|image| image.upload.is_none())
+        );
+
+        // Uploading, the message can still be taken back; a dropped connection queues it
+        // again.
+        f.store.mark_uploading(id).unwrap();
+        assert!(f.store.due(0).unwrap().is_empty());
+        f.store.requeue_in_flight().unwrap();
+        assert_eq!(f.store.due(0).unwrap()[0].client_msg_id, id);
+
+        let ack = v1::SendAck {
+            client_msg_id: bytes(id.0),
+            message_id: bytes(Uuid::now_v7()),
+            seq: 1,
+            server_ts: 20,
+        };
+        f.store.acknowledged(&ack).unwrap();
+        assert!(f.store.outbox_images(id).unwrap().is_empty());
+        assert_eq!(f.store.outbox_image_bytes(id, 0).unwrap(), None);
+
+        let other = ClientMsgId::new();
+        f.store
+            .queue_images(f.conversation, other, "", &[image(3)], 30)
+            .unwrap();
+        f.store.mark_uploading(other).unwrap();
+        assert!(f.store.drop_unsent(other).unwrap());
+        assert!(f.store.outbox_images(other).unwrap().is_empty());
     }
 
     #[test]

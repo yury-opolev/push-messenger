@@ -428,17 +428,108 @@ impl FakeAuth {
 /// The invite code [`AutoGateway`] answers `invite_not_found` for; it redeems any other.
 pub const UNKNOWN_INVITE: &str = "NOSUCHCODE";
 
+/// The thumbnail [`AutoGateway`] gives every attachment.
+pub const FAKE_THUMBNAIL: &[u8] = b"RIFF\x0c\0\0\0WEBPfake";
+
 /// A gateway that answers by itself, for tests that drive the SDK from outside Rust (the
 /// bindings'): `Identify` gets `Ready` for the identity [`FakeAuth`] issues, `Ping` gets
-/// `Pong`, every send, edit and delete is stored with the next `seq` of its conversation,
-/// and every text message or card sent is answered by the peer with the same content,
-/// delivered next (answers are not echoed).
-/// `OpenDirect`, `CreateInvite`, `RedeemInvite` and the listings are answered; so are
-/// `GetPresence` (every user offline, last seen this minute; unknown while sharing is
-/// off) and `SetPresenceSharing` (on until switched off, per gateway). Activity frames are
-/// taken silently. Any other request is refused with `rejected`.
+/// `Pong`, every send, edit and delete is stored with the next `seq` of its conversation
+/// (a send again with the same `client_msg_id` gets its first `SendAck`), and every text
+/// message or card sent is answered by the peer with the same content, delivered next
+/// (answers are not echoed).
+/// `OpenDirect`, `CreateInvite`, `RedeemInvite`, `FetchHistory` and the listings are
+/// answered; so are `GetPresence` (every user offline, last seen this minute; unknown while
+/// sharing is off) and `SetPresenceSharing` (on until switched off, per gateway). Activity
+/// frames are taken silently. Any other request is refused with `rejected`.
+///
+/// Image attachments ([`FakeAttachments`]) are served on the socket's listener, as the
+/// gateway does: `POST /v1/attachments`, `GET /v1/attachments/{id}` and `AttachmentLink`;
+/// `Ready` offers them to a client that lists them. A send with images is delivered back
+/// to its sender too, with each attachment's metadata and [`FAKE_THUMBNAIL`].
 pub struct AutoGateway {
     pub url: String,
+    pub attachments: Arc<FakeAttachments>,
+    log: Arc<Mutex<Log>>,
+}
+
+/// The attachments side of [`AutoGateway`], with its counters and the faults a test asks
+/// for. The `*_next` counters each apply to that many requests, then stop.
+#[derive(Default)]
+pub struct FakeAttachments {
+    /// Attachments are off: `Ready` never offers them.
+    pub disabled: AtomicBool,
+    /// Uploads stored.
+    pub uploads: AtomicUsize,
+    /// Downloads answered with the image.
+    pub downloads: AtomicUsize,
+    /// `AttachmentLink` requests answered.
+    pub links: AtomicUsize,
+    /// Sends taken and dropped without an answer, as if lost on the way.
+    pub lose_sends_next: AtomicUsize,
+    /// Sends stored but not acknowledged, as if the connection dropped before the ack.
+    pub drop_acks_next: AtomicUsize,
+    /// Sends with attachments refused with `invalid` `expired`.
+    pub expire_sends_next: AtomicUsize,
+    /// Downloads answered `403 forbidden`.
+    pub forbid_downloads_next: AtomicUsize,
+    /// Answers for the next uploads, in order: `(status, error code)`; `Retry-After: 0`.
+    pub upload_failures: Mutex<std::collections::VecDeque<(u16, String)>>,
+    stored: Mutex<HashMap<Uuid, Upload>>,
+}
+
+struct Upload {
+    media_type: String,
+    bytes: Vec<u8>,
+    /// The message that claimed it.
+    message: Option<Uuid>,
+}
+
+impl FakeAttachments {
+    fn attachment(&self, id: Uuid) -> Option<push_proto::v1::Attachment> {
+        use sha2::Digest;
+
+        let stored = self.stored.lock().unwrap();
+        let upload = stored.get(&id)?;
+        Some(push_proto::v1::Attachment {
+            attachment_id: id_bytes(id),
+            media_type: upload.media_type.clone(),
+            size: upload.bytes.len() as u64,
+            width: 1,
+            height: 1,
+            thumbnail: FAKE_THUMBNAIL.to_vec(),
+            sha256: sha2::Sha256::digest(&upload.bytes).to_vec(),
+        })
+    }
+
+    /// Claims the uploads for `message`: `Err` names why one cannot be.
+    fn claim(&self, ids: &[Uuid], message: Uuid) -> Result<(), &'static str> {
+        let mut stored = self.stored.lock().unwrap();
+        for id in ids {
+            match stored.get(id) {
+                None => return Err("unknown attachment"),
+                Some(upload) if upload.message.is_some() => return Err("already used"),
+                Some(_) => {}
+            }
+        }
+        for id in ids {
+            if let Some(upload) = stored.get_mut(id) {
+                upload.message = Some(message);
+            }
+        }
+        Ok(())
+    }
+
+    fn take(counter: &AtomicUsize) -> bool {
+        let mut current = counter.load(Ordering::SeqCst);
+        while current > 0 {
+            match counter.compare_exchange(current, current - 1, Ordering::SeqCst, Ordering::SeqCst)
+            {
+                Ok(_) => return true,
+                Err(now) => current = now,
+            }
+        }
+        false
+    }
 }
 
 #[derive(Default)]
@@ -446,25 +537,175 @@ struct Log {
     /// Each conversation's peer and last `seq`.
     conversations: HashMap<ConversationId, (UserId, i64)>,
     presence_hidden: bool,
+    /// Every entry, per conversation, oldest first.
+    entries: HashMap<ConversationId, Vec<Deliver>>,
+    /// The `SendAck` of every stored send, by `client_msg_id`.
+    acks: HashMap<Vec<u8>, SendAck>,
+}
+
+/// Hands the connections axum serves to it: the HTTP requests of the socket's listener.
+struct Handed {
+    streams: mpsc::UnboundedReceiver<TcpStream>,
+    address: std::net::SocketAddr,
+}
+
+impl axum::serve::Listener for Handed {
+    type Io = TcpStream;
+    type Addr = std::net::SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        match self.streams.recv().await {
+            Some(stream) => (stream, self.address),
+            None => std::future::pending().await,
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        Ok(self.address)
+    }
+}
+
+/// Whether the connection asks for `/v1/attachments` rather than the socket.
+async fn wants_attachments(stream: &TcpStream) -> bool {
+    let mut head = [0u8; 32];
+    for _ in 0..200 {
+        let Ok(read) = stream.peek(&mut head).await else {
+            return false;
+        };
+        let line = &head[..read];
+        if let Some(path) = line
+            .iter()
+            .position(|byte| *byte == b' ')
+            .map(|space| &line[space + 1..])
+        {
+            if path.len() >= b"/v1/attachments".len() || line.contains(&b'\n') {
+                return path.starts_with(b"/v1/attachments");
+            }
+        }
+        if read == 0 {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    false
 }
 
 impl AutoGateway {
     pub async fn start(identity: Arc<Mutex<(UserId, DeviceId)>>) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}/v1/socket", listener.local_addr().unwrap());
+        let address = listener.local_addr().unwrap();
+        let url = format!("ws://{address}/v1/socket");
         let log = Arc::new(Mutex::new(Log::default()));
+        let attachments = Arc::new(FakeAttachments::default());
+        let (http, streams) = mpsc::unbounded_channel();
+        let router = attachment_routes(attachments.clone());
+        tokio::spawn(async move {
+            let _ = axum::serve(Handed { streams, address }, router).await;
+        });
+        let (served_log, served) = (log.clone(), attachments.clone());
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
-                let (identity, log) = (identity.clone(), log.clone());
+                let (identity, log, attachments) =
+                    (identity.clone(), served_log.clone(), served.clone());
+                let http = http.clone();
                 tokio::spawn(async move {
-                    if let Ok(socket) = accept_async(stream).await {
-                        serve(socket, &identity, &log).await;
+                    if wants_attachments(&stream).await {
+                        let _ = http.send(stream);
+                    } else if let Ok(socket) = accept_async(stream).await {
+                        serve(socket, &identity, &log, &attachments).await;
                     }
                 });
             }
         });
-        Self { url }
+        Self {
+            url,
+            attachments,
+            log,
+        }
     }
+
+    /// The sends stored, each once.
+    pub fn stored_sends(&self) -> usize {
+        self.log.lock().unwrap().acks.len()
+    }
+}
+
+fn attachment_error(status: StatusCode, code: &str) -> axum::response::Response {
+    let body = json!({"error": code, "message": format!("the fake refused: {code}")});
+    (status, [("retry-after", "0")], Json(body)).into_response()
+}
+
+fn attachment_routes(attachments: Arc<FakeAttachments>) -> Router {
+    use axum::body::Bytes;
+    use axum::extract::Path;
+    use axum::http::HeaderMap;
+    use axum::routing::get;
+
+    let uploads = attachments.clone();
+    Router::new()
+        .route(
+            "/v1/attachments",
+            post(move |headers: HeaderMap, body: Bytes| {
+                let attachments = uploads.clone();
+                async move {
+                    let bearer = headers
+                        .get("authorization")
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|value| value.strip_prefix("Bearer "));
+                    if bearer.is_none_or(str::is_empty) {
+                        return attachment_error(StatusCode::UNAUTHORIZED, "unauthenticated");
+                    }
+                    let failure = attachments.upload_failures.lock().unwrap().pop_front();
+                    if let Some((status, code)) = failure {
+                        let status = StatusCode::from_u16(status).unwrap();
+                        return attachment_error(status, &code);
+                    }
+                    let media_type = headers
+                        .get("content-type")
+                        .and_then(|value| value.to_str().ok())
+                        .unwrap_or("application/octet-stream")
+                        .to_owned();
+                    let id = Uuid::now_v7();
+                    attachments.stored.lock().unwrap().insert(
+                        id,
+                        Upload {
+                            media_type,
+                            bytes: body.to_vec(),
+                            message: None,
+                        },
+                    );
+                    attachments.uploads.fetch_add(1, Ordering::SeqCst);
+                    let answer = json!({
+                        "attachment_id": id,
+                        "expires_at": now_us() + 24 * 3_600_000_000,
+                    });
+                    (StatusCode::CREATED, Json(answer)).into_response()
+                }
+            }),
+        )
+        .route(
+            "/v1/attachments/{id}",
+            get(move |Path(id): Path<String>| {
+                let attachments = attachments.clone();
+                async move {
+                    if FakeAttachments::take(&attachments.forbid_downloads_next) {
+                        return attachment_error(StatusCode::FORBIDDEN, "forbidden");
+                    }
+                    let stored = attachments.stored.lock().unwrap();
+                    let upload = Uuid::parse_str(&id)
+                        .ok()
+                        .and_then(|id| stored.get(&id))
+                        .filter(|upload| upload.message.is_some());
+                    let Some(upload) = upload else {
+                        return attachment_error(StatusCode::NOT_FOUND, "not_found");
+                    };
+                    attachments.downloads.fetch_add(1, Ordering::SeqCst);
+                    let content_type = [("content-type", upload.media_type.clone())];
+                    (StatusCode::OK, content_type, upload.bytes.clone()).into_response()
+                }
+            }),
+        )
+        .layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024))
 }
 
 fn now_us() -> i64 {
@@ -493,16 +734,141 @@ fn append(log: &Mutex<Log>, conversation: ConversationId) -> (i64, UserId) {
     (*seq, *peer)
 }
 
-fn ack(client_msg_id: Vec<u8>, seq: i64) -> Body {
-    Body::SendAck(SendAck {
+fn ack(client_msg_id: Vec<u8>, seq: i64) -> SendAck {
+    SendAck {
         client_msg_id,
         message_id: id_bytes(Uuid::now_v7()),
         seq,
         server_ts: now_us(),
+    }
+}
+
+fn refusal_of_send(client_msg_id: Vec<u8>, code: ErrorCode, message: &str) -> Body {
+    Body::Error(push_proto::v1::Error {
+        code: code.into(),
+        message: message.to_owned(),
+        retryable: false,
+        client_msg_id: Some(client_msg_id),
+        ..Default::default()
     })
 }
 
-async fn serve(mut socket: Server, identity: &Mutex<(UserId, DeviceId)>, log: &Mutex<Log>) {
+/// What a send gets: stored with its echoes, or refused.
+fn on_send(
+    send: push_proto::v1::Send,
+    active: bool,
+    me: UserId,
+    log: &Mutex<Log>,
+    attachments: &FakeAttachments,
+) -> Vec<Body> {
+    if FakeAttachments::take(&attachments.lose_sends_next) {
+        return Vec::new();
+    }
+    if let Some(first) = log.lock().unwrap().acks.get(&send.client_msg_id) {
+        return vec![Body::SendAck(first.clone())];
+    }
+    let ids: Vec<Uuid> = send
+        .attachments
+        .iter()
+        .map(|reference| Uuid::from_slice(&reference.attachment_id).unwrap_or_default())
+        .collect();
+    let id = send.client_msg_id.clone();
+    let stored_ack = ack(send.client_msg_id.clone(), 0);
+    if !ids.is_empty() {
+        if !active {
+            return vec![refusal_of_send(
+                id,
+                ErrorCode::NotAvailable,
+                "attachments are not available on this connection",
+            )];
+        }
+        if FakeAttachments::take(&attachments.expire_sends_next) {
+            return vec![refusal_of_send(id, ErrorCode::Invalid, "expired")];
+        }
+        let message = Uuid::from_slice(&stored_ack.message_id).unwrap_or_default();
+        if let Err(why) = attachments.claim(&ids, message) {
+            return vec![refusal_of_send(id, ErrorCode::Invalid, why)];
+        }
+    }
+    let carried: Vec<_> = ids
+        .iter()
+        .filter_map(|id| attachments.attachment(*id))
+        .collect();
+    let conversation = conversation_of(&send.conversation_id);
+    let (seq, _) = append(log, conversation);
+    let stored_ack = SendAck { seq, ..stored_ack };
+    let own = Deliver {
+        conversation_id: send.conversation_id.clone(),
+        seq,
+        message_id: stored_ack.message_id.clone(),
+        client_msg_id: send.client_msg_id.clone(),
+        kind: EntryKind::Message.into(),
+        target_seq: None,
+        sender_id: id_bytes(me.0),
+        content_type: send.content_type,
+        body: Some(send.body.clone()),
+        client_ts: send.client_ts,
+        server_ts: stored_ack.server_ts,
+        edited_at: None,
+        edit_seq: None,
+        deleted: false,
+        answer_seq: None,
+        attachments: carried.clone(),
+    };
+    {
+        let mut log = log.lock().unwrap();
+        log.acks.insert(id, stored_ack.clone());
+        log.entries
+            .entry(conversation)
+            .or_default()
+            .push(own.clone());
+    }
+    let mut answers = Vec::new();
+    if !FakeAttachments::take(&attachments.drop_acks_next) {
+        answers.push(Body::SendAck(stored_ack));
+    }
+    if !carried.is_empty() {
+        answers.push(Body::Deliver(own));
+    }
+    // Text and cards are echoed by the peer; an answer is not.
+    if send.content_type() != ContentType::Answer {
+        let (reply_seq, peer) = append(log, conversation);
+        let echo = Deliver {
+            conversation_id: send.conversation_id,
+            seq: reply_seq,
+            message_id: id_bytes(Uuid::now_v7()),
+            client_msg_id: id_bytes(Uuid::now_v7()),
+            kind: EntryKind::Message.into(),
+            target_seq: None,
+            sender_id: id_bytes(peer.0),
+            content_type: send.content_type,
+            body: Some(send.body),
+            client_ts: None,
+            server_ts: now_us(),
+            edited_at: None,
+            edit_seq: None,
+            deleted: false,
+            answer_seq: None,
+            attachments: carried,
+        };
+        log.lock()
+            .unwrap()
+            .entries
+            .entry(conversation)
+            .or_default()
+            .push(echo.clone());
+        answers.push(Body::Deliver(echo));
+    }
+    answers
+}
+
+async fn serve(
+    mut socket: Server,
+    identity: &Mutex<(UserId, DeviceId)>,
+    log: &Mutex<Log>,
+    attachments: &FakeAttachments,
+) {
+    let mut active = false;
     while let Some(Ok(message)) = socket.next().await {
         let Message::Binary(bytes) = message else {
             continue;
@@ -511,54 +877,32 @@ async fn serve(mut socket: Server, identity: &Mutex<(UserId, DeviceId)>, log: &M
             return;
         };
         let answers = match body {
-            Body::Identify(_) => {
+            Body::Identify(identify) => {
                 let (user, device) = *identity.lock().unwrap();
+                let wanted = i32::from(push_proto::v1::Capability::Attachments);
+                active = identify.capabilities.contains(&wanted)
+                    && !attachments.disabled.load(Ordering::SeqCst);
                 vec![Body::Ready(Ready {
                     user_id: id_bytes(user.0),
                     device_id: id_bytes(device.0),
                     heartbeat_ms: 30_000,
-                    capabilities: Vec::new(),
+                    capabilities: if active { vec![wanted] } else { Vec::new() },
                 })]
             }
             Body::Ping(_) => vec![Body::Pong(Pong {})],
             Body::Send(send) => {
-                let conversation = conversation_of(&send.conversation_id);
-                let (seq, _) = append(log, conversation);
-                let echoed = send.content_type() != ContentType::Answer;
-                let mut answers = vec![ack(send.client_msg_id, seq)];
-                // Text and cards are echoed by the peer; an answer is not.
-                if echoed {
-                    let (reply_seq, peer) = append(log, conversation);
-                    answers.push(Body::Deliver(Deliver {
-                        conversation_id: send.conversation_id,
-                        seq: reply_seq,
-                        message_id: id_bytes(Uuid::now_v7()),
-                        client_msg_id: id_bytes(Uuid::now_v7()),
-                        kind: EntryKind::Message.into(),
-                        target_seq: None,
-                        sender_id: id_bytes(peer.0),
-                        content_type: send.content_type,
-                        body: Some(send.body),
-                        client_ts: None,
-                        server_ts: now_us(),
-                        edited_at: None,
-                        edit_seq: None,
-                        deleted: false,
-                        answer_seq: None,
-                        attachments: Vec::new(),
-                    }));
-                }
-                answers
+                let (me, _) = *identity.lock().unwrap();
+                on_send(send, active, me, log, attachments)
             }
             Body::Edit(edit) => {
                 let (seq, _) = append(log, conversation_of(&edit.conversation_id));
-                vec![ack(edit.client_msg_id, seq)]
+                vec![Body::SendAck(ack(edit.client_msg_id, seq))]
             }
             Body::Delete(delete) => {
                 let (seq, _) = append(log, conversation_of(&delete.conversation_id));
-                vec![ack(delete.client_msg_id, seq)]
+                vec![Body::SendAck(ack(delete.client_msg_id, seq))]
             }
-            Body::Request(request) => vec![answer(request, log)],
+            Body::Request(request) => vec![answer(request, log, attachments)],
             _ => Vec::new(),
         };
         for answer in answers {
@@ -573,7 +917,7 @@ async fn serve(mut socket: Server, identity: &Mutex<(UserId, DeviceId)>, log: &M
     }
 }
 
-fn answer(request: Request, log: &Mutex<Log>) -> Body {
+fn answer(request: Request, log: &Mutex<Log>, attachments: &FakeAttachments) -> Body {
     let request_id = request.request_id;
     let refuse = |code: ErrorCode, message: &str| {
         Body::Error(push_proto::v1::Error {
@@ -659,6 +1003,45 @@ fn answer(request: Request, log: &Mutex<Log>) -> Body {
             }
             response::Body::PresenceSharing(PresenceSharing {
                 share: !log.presence_hidden,
+            })
+        }
+        Some(request::Body::FetchHistory(fetch)) => {
+            let conversation = conversation_of(&fetch.conversation_id);
+            let log = log.lock().unwrap();
+            let before = fetch.before_seq.unwrap_or(i64::MAX);
+            let older: Vec<&Deliver> = log
+                .entries
+                .get(&conversation)
+                .map(|entries| entries.iter().filter(|entry| entry.seq < before).collect())
+                .unwrap_or_default();
+            let limit = match fetch.limit {
+                0 => 100,
+                limit => limit.min(100) as usize,
+            };
+            let skip = older.len().saturating_sub(limit);
+            response::Body::History(push_proto::v1::HistoryPage {
+                entries: older[skip..].iter().map(|entry| (*entry).clone()).collect(),
+                has_more: skip > 0,
+            })
+        }
+        Some(request::Body::AttachmentLink(link)) => {
+            let message = Uuid::from_slice(&link.message_id).unwrap_or_default();
+            let id = Uuid::from_slice(&link.attachment_id).unwrap_or_default();
+            let carried = log.lock().unwrap().entries.values().flatten().any(|entry| {
+                entry.message_id == id_bytes(message)
+                    && entry
+                        .attachments
+                        .iter()
+                        .any(|attachment| attachment.attachment_id == id_bytes(id))
+            });
+            if !carried {
+                return refuse(ErrorCode::TargetNotFound, "no such attachment");
+            }
+            attachments.links.fetch_add(1, Ordering::SeqCst);
+            let expires_at = now_us() + 300_000_000;
+            response::Body::AttachmentLink(push_proto::v1::AttachmentLinkReply {
+                url: format!("/v1/attachments/{id}?exp={expires_at}&u=fake&sig=fake"),
+                expires_at,
             })
         }
         _ => return refuse(ErrorCode::Rejected, "the fake gateway does not answer this"),

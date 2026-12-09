@@ -614,6 +614,7 @@ mod tests {
             status: MessageStatus::Received,
             answer_seq: None,
             card_seq: None,
+            attachments: Vec::new(),
         };
         let added = event(&Event::MessageAdded(text.clone()));
         assert_eq!(added["message"]["senderId"], sender.to_string());
@@ -920,6 +921,7 @@ mod tests {
             status: MessageStatus::Pending,
             answer_seq: None,
             card_seq: None,
+            attachments: Vec::new(),
         };
         let events = [
             Event::ConnectionStateChanged(ConnectionState::Offline),

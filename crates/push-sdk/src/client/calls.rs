@@ -346,6 +346,11 @@ mod tests {
         )
     }
 
+    /// Whether `Identify` advertised calls (attachments are always advertised too).
+    fn lists_calls(identify: &push_proto::v1::Identify) -> bool {
+        identify.capabilities.contains(&Capability::Calls.into())
+    }
+
     fn not_available(result: Result<(), SdkError>) -> bool {
         matches!(result, Err(SdkError::Server { code, retryable: false, .. }) if code == "not_available")
     }
@@ -355,7 +360,7 @@ mod tests {
         let mut f = Fixture::new().await;
         f.client.connect().unwrap();
         let (_socket, identify) = f.ready_with(offered()).await;
-        assert!(identify.capabilities.is_empty());
+        assert!(!lists_calls(&identify));
         f.client
             .wait_connected(Duration::from_secs(10))
             .await
@@ -366,7 +371,7 @@ mod tests {
         assert!(!f.client.calls().available(), "not connected");
         f.client.connect().unwrap();
         let (_socket, identify) = f.ready_with(offered()).await;
-        assert_eq!(identify.capabilities, offered());
+        assert!(lists_calls(&identify));
         f.client
             .wait_connected(Duration::from_secs(10))
             .await
@@ -385,7 +390,7 @@ mod tests {
         let mut f = Fixture::with_calls().await;
         f.client.connect().unwrap();
         let (_socket, identify) = f.ready_with(Vec::new()).await;
-        assert_eq!(identify.capabilities, offered());
+        assert!(lists_calls(&identify));
         f.client
             .wait_connected(Duration::from_secs(10))
             .await

@@ -203,6 +203,7 @@ mod tests {
             status: MessageStatus::Received,
             answer_seq: None,
             card_seq: Some(1),
+            attachments: Vec::new(),
         }
     }
 
