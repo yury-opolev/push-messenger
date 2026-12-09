@@ -108,16 +108,20 @@ Notable changes for consumers of push-messenger. Newest first.
     `Response.attachment_link = 15` (`AttachmentLinkReply`: a relative URL and its expiry,
     5 minutes by default). Sends with attachments: `CONTENT_TYPE_TEXT` only, distinct
     uploads of the sender's own, unclaimed and under 24 hours old, claimed once in the
-    send's transaction (`INVALID` naming the problem; `NOT_AVAILABLE` when disabled). A
-    message with attachments may be edited to an empty caption.
+    send's transaction (`INVALID` naming the problem; `NOT_AVAILABLE` when disabled, and
+    from the gateway on a connection that is not attachments-active). A message with
+    attachments may be edited to an empty caption. History pages are trimmed to fit a
+    frame and sync batches to 2 MiB (`has_more` / `more` set); the owner view labels
+    images like the fallback and counts them in `attachments`. **Upgrade order:**
+    message-svc before the gateway.
   - Gateway: `POST /v1/attachments` (bearer access token, raw body streamed to
     message-svc, `201 {"attachment_id", "expires_at"}`; 401, 408, 413, 415, 422, 429 with
     `Retry-After`, 503 as JSON `{"error", "message"}`) and `GET /v1/attachments/{id}?exp&u&sig`
     (no token: the signature covers the user; 403 for a bad or expired link, 404 for a
     deleted image; `nosniff`, a restrictive CSP and `Cache-Control: private`), on the
     `/v1/socket` listener when `PUSH_ATTACHMENTS_ENABLED=true`, at most
-    `PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS` (64) at once; new `PUSH_ATTACHMENT_MAX_BYTES`
-    (10 MiB).
+    `PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS` (64) at once, and 4 downloads per link user
+    (429); new `PUSH_ATTACHMENT_MAX_BYTES` (10 MiB).
   - message-svc: a new `Attachments` gRPC API beside `Messaging` (same token). Types are
     sniffed from the bytes (PNG, JPEG, WebP, GIF; SVG and all else refused), dimensions
     checked from the header before decoding (40 MP, 16 384 px), decodes bounded (frames,

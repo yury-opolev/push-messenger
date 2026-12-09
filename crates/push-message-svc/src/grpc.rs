@@ -28,6 +28,7 @@ use crate::convert::{
 };
 use crate::presence::{self, OfflinePresence, PresenceStates};
 use crate::requests;
+use crate::sizes::{SYNC_BUDGET, oldest_within};
 
 /// The `Messaging` service: what the gateway calls for a connected device. The gateway
 /// passes the user and device it verified.
@@ -154,9 +155,11 @@ where
             .sync(device, limit)
             .await
             .map_err(domain_error)?;
+        let (entries, cut) =
+            oldest_within(delivers(&self.messaging, batch.entries).await?, SYNC_BUDGET);
         Ok(Response::new(SyncResponse {
-            entries: delivers(&self.messaging, batch.entries).await?,
-            more: batch.more,
+            entries,
+            more: batch.more || cut,
         }))
     }
 

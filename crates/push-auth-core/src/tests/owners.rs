@@ -19,7 +19,7 @@ use crate::owners::{AgentOwnerApi, AgentSettings, OutgoingAction, Resolve};
 use crate::service::Auth;
 use push_proto::id_bytes;
 use push_proto::internal::v1 as internal;
-use push_proto::v1::{ContentType, ConversationKind, Deliver, EntryKind, HistoryPage};
+use push_proto::v1::{Attachment, ContentType, ConversationKind, Deliver, EntryKind, HistoryPage};
 
 /// Records every call; answers from what it holds.
 #[derive(Debug, Default)]
@@ -592,18 +592,33 @@ async fn the_owner_view_shows_the_agents_chats_and_has_no_write_path() {
             },
         }],
         page: HistoryPage {
-            entries: vec![Deliver {
-                conversation_id: id_bytes(chat),
-                seq: 3,
-                message_id: id_bytes(message),
-                client_msg_id: id_bytes(client),
-                kind: EntryKind::Message.into(),
-                sender_id: id_bytes(peer.user_id),
-                content_type: ContentType::Text.into(),
-                body: Some(b"secret words".to_vec()),
-                server_ts: 1_790_000_000_000_000,
-                ..Deliver::default()
-            }],
+            entries: vec![
+                Deliver {
+                    conversation_id: id_bytes(chat),
+                    seq: 3,
+                    message_id: id_bytes(message),
+                    client_msg_id: id_bytes(client),
+                    kind: EntryKind::Message.into(),
+                    sender_id: id_bytes(peer.user_id),
+                    content_type: ContentType::Text.into(),
+                    body: Some(b"secret words".to_vec()),
+                    server_ts: 1_790_000_000_000_000,
+                    ..Deliver::default()
+                },
+                Deliver {
+                    conversation_id: id_bytes(chat),
+                    seq: 4,
+                    message_id: id_bytes(message),
+                    client_msg_id: id_bytes(client),
+                    kind: EntryKind::Message.into(),
+                    sender_id: id_bytes(peer.user_id),
+                    content_type: ContentType::Text.into(),
+                    body: Some(Vec::new()),
+                    server_ts: 1_790_000_000_000_000,
+                    attachments: vec![Attachment::default(); 2],
+                    ..Deliver::default()
+                },
+            ],
             has_more: true,
         },
         ..Stub::default()
@@ -639,8 +654,14 @@ async fn the_owner_view_shows_the_agents_chats_and_has_no_write_path() {
         json!({"seq": 3, "message_id": message, "client_msg_id": client, "kind": "message",
                "sender_id": peer.user_id, "content_type": "text", "body": "secret words",
                "deleted": false, "target_seq": null, "answer_seq": null, "client_ts": null,
-               "server_ts": "2026-09-21T14:13:20.000Z", "edited_at": null, "edit_seq": null})
+               "server_ts": "2026-09-21T14:13:20.000Z", "edited_at": null, "edit_seq": null,
+               "attachments": 0})
     );
+    assert_eq!(
+        page["entries"][1]["body"], "[2 images]",
+        "an image without a caption"
+    );
+    assert_eq!(page["entries"][1]["attachments"], 2);
     let (status, calls) = call(
         &api,
         "GET",
@@ -688,7 +709,7 @@ async fn the_owner_view_shows_the_agents_chats_and_has_no_write_path() {
     };
     let read = named("agent.view.history");
     assert_eq!(read["conversation_id"], chat.to_string());
-    assert_eq!(read["count"], 1);
+    assert_eq!(read["count"], 2);
     assert_eq!(read["user_id"], owner.user_id.to_string());
     assert_eq!(named("agent.view.conversations")["count"], 1);
     assert_eq!(named("agent.view.calls")["count"], 1);

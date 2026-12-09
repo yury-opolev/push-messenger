@@ -41,7 +41,7 @@ use tonic::transport::{Channel, Endpoint};
 use uuid::Uuid;
 
 use crate::activity::ActivityLimiter;
-use crate::attachments::Attachments;
+use crate::attachments::{Attachments, DOWNLOADS_PER_USER, UserDownloads};
 use crate::config::{Config, messaging_token};
 use crate::drain::Drain;
 use crate::fallback;
@@ -78,6 +78,8 @@ const SWEEP_INTERVAL: Duration = Duration::from_secs(300);
 const IDLE_ON_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long an upload to message-svc may take, from the first byte to its answer.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+/// The largest answer the gateway takes from message-svc's Messaging API.
+const MAX_MESSAGING_DECODE_BYTES: usize = 8 * 1024 * 1024;
 /// How long telling message-svc that a calls-active connection closed may take.
 const DETACH_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -158,7 +160,9 @@ pub async fn serve(
     // Uploads stream for as long as the client takes to send its image.
     let uploads = endpoint.clone().timeout(UPLOAD_TIMEOUT).connect_lazy();
     let attachments_api = AttachmentsClient::with_interceptor(uploads, BearerToken(token.clone()));
-    let messaging = MessagingClient::with_interceptor(endpoint.connect_lazy(), BearerToken(token));
+    // message-svc keeps sync batches within 2 MiB; the margin covers an older replica.
+    let messaging = MessagingClient::with_interceptor(endpoint.connect_lazy(), BearerToken(token))
+        .max_decoding_message_size(MAX_MESSAGING_DECODE_BYTES);
     push_credentials::install_crypto_provider();
     let azure = config
         .azure
@@ -220,6 +224,7 @@ pub async fn serve(
         verifier: verifier.clone(),
         max_bytes: config.attachment_max_bytes,
         max_concurrent_requests: config.attachment_max_concurrent_requests,
+        downloads: UserDownloads::new(DOWNLOADS_PER_USER),
     });
     let app = App {
         config: Arc::new(config),
@@ -1050,6 +1055,20 @@ impl Connected {
             Step::ReAuth(token) => self.reauth(&token).await,
             Step::Send(frame) => {
                 let client_msg_id = frame.client_msg_id.clone();
+                // Without the capability on this connection, message-svc may not serve
+                // attachments either (an older replica during a rolling upgrade).
+                if !self.attachments_active && !frame.attachments.is_empty() {
+                    let error = Error {
+                        code: ErrorCode::NotAvailable.into(),
+                        message: "attachments are not available on this connection".to_owned(),
+                        retryable: false,
+                        client_msg_id: Some(client_msg_id),
+                        request_id: None,
+                        retry_after_s: None,
+                        action_id: None,
+                    };
+                    return send(&mut self.socket, Body::Error(error)).await;
+                }
                 if !self.may_write(&client_msg_id).await? {
                     return Ok(());
                 }

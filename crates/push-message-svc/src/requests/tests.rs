@@ -383,6 +383,104 @@ async fn history_pages_back_through_messages_in_their_current_state() {
 }
 
 #[tokio::test]
+async fn a_history_page_of_long_messages_fits_a_frame_and_pages_back_through_all() {
+    let world = world();
+    let (alice, bob, chat) = world.chat().await;
+    let long = "x".repeat(push_domain::MAX_TEXT_BYTES);
+    for _ in 0..push_domain::MAX_HISTORY_PAGE {
+        world.send(&alice, chat, &long).await;
+    }
+
+    let mut seen = Vec::new();
+    let mut before_seq = None;
+    loop {
+        let body = world
+            .request(
+                &bob,
+                request::Body::FetchHistory(FetchHistory {
+                    conversation_id: id_bytes(chat.0),
+                    before_seq,
+                    limit: 0,
+                }),
+            )
+            .await
+            .unwrap();
+        let frame = push_proto::encode_frame(v1::frame::Body::Response(v1::Response {
+            request_id: 42,
+            body: Some(body.clone()),
+        }));
+        assert!(
+            frame.len() <= push_proto::MAX_FRAME_BYTES,
+            "{} bytes",
+            frame.len()
+        );
+        let response::Body::History(page) = body else {
+            panic!("not a history page");
+        };
+        let seqs: Vec<i64> = page.entries.iter().map(|entry| entry.seq).collect();
+        if before_seq.is_none() {
+            assert!(page.has_more, "a full page does not fit one frame");
+            assert_eq!(seqs.last(), Some(&i64::from(push_domain::MAX_HISTORY_PAGE)));
+        }
+        before_seq = seqs.first().copied();
+        seen.splice(0..0, seqs);
+        if !page.has_more {
+            break;
+        }
+    }
+    let all: Vec<i64> = (1..=i64::from(push_domain::MAX_HISTORY_PAGE)).collect();
+    assert_eq!(seen, all);
+}
+
+#[tokio::test]
+async fn a_sync_of_long_messages_is_bounded_and_the_next_continues() {
+    use prost::Message;
+    use push_proto::internal::v1::{AckRequest, SyncRequest};
+
+    let world = world();
+    let (alice, bob, chat) = world.chat().await;
+    let long = "x".repeat(push_domain::MAX_TEXT_BYTES);
+    for _ in 0..push_domain::MAX_SYNC_BATCH {
+        world.send(&alice, chat, &long).await;
+    }
+    let sync = || async {
+        world
+            .api
+            .sync(Request::new(SyncRequest {
+                device_id: id_bytes(bob.device.0),
+                limit: 0,
+            }))
+            .await
+            .unwrap()
+            .into_inner()
+    };
+
+    let first = sync().await;
+    assert!(
+        first.encoded_len() <= 2 * 1024 * 1024,
+        "{} bytes",
+        first.encoded_len()
+    );
+    assert!(first.more);
+    assert_eq!(first.entries[0].seq, 1);
+    let last = first.entries.last().unwrap().seq;
+    world
+        .api
+        .ack(Request::new(AckRequest {
+            device_id: id_bytes(bob.device.0),
+            ack: Some(v1::Ack {
+                conversation_id: id_bytes(chat.0),
+                seq: last,
+            }),
+        }))
+        .await
+        .unwrap();
+
+    let next = sync().await;
+    assert_eq!(next.entries[0].seq, last + 1);
+}
+
+#[tokio::test]
 async fn a_failed_request_carries_its_request_id() {
     let world = world();
     let alice = world.person().await;

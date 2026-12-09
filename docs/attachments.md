@@ -158,6 +158,7 @@ Errors:
 |---|---|---|
 | `403` | `forbidden` | the signature is wrong, the link has expired, or a query parameter is missing or malformed: ask for a new link |
 | `404` | `not_found` | the path is not a UUID, the attachment does not exist or was deleted, its message was deleted, or the link's user can no longer see the message |
+| `429` | `rate_limited` | the link's user already has 4 downloads streaming from this gateway; `Retry-After: 1` |
 | `503` | `unavailable` | too many attachment requests at once, or message-svc is unreachable; `Retry-After: 1` |
 
 ## 4. Protocol
@@ -212,7 +213,9 @@ text fallback instead: on the live path and in history, edit entries included, t
 gateway clears `Deliver.attachments` and sets the body to `[image]` (one attachment) or
 `[n images]` (two to four, such as `[3 images]`), followed by `" "` and the caption when
 there is one. A photo captioned `look` reads `[image] look`; an uncaptioned pair reads
-`[2 images]`. Deleted entries (no body) pass through unchanged.
+`[2 images]`. Deleted entries (no body) pass through unchanged. The owner view of an
+agent's chats (`GET /v1/agents/{agent_id}/conversations/{conversation_id}/messages`) shows
+bodies the same way and counts the images in each entry's `attachments`.
 
 ### 4.2 Send
 
@@ -235,6 +238,7 @@ A refusal is an `Error` frame carrying the `client_msg_id`, and stores nothing:
 | `ERROR_CODE_INVALID` | `unknown attachment` (no such upload, including one already collected), `not your upload`, `already used`, `expired` |
 | `ERROR_CODE_INVALID` | an `attachment_id` that is not 16 bytes |
 | `ERROR_CODE_NOT_AVAILABLE` | `attachments are not available on this server` |
+| `ERROR_CODE_NOT_AVAILABLE` | `attachments are not available on this connection`: the gateway's answer, without asking message-svc, when the connection is not attachments-active ([§4.1](#41-capability-and-fallback)); never retryable |
 
 Retries: a `Send` sent again with the same `client_msg_id` returns the original `SendAck`,
 as it always does; the uploads are claimed only once, in the transaction that stores the
@@ -254,6 +258,12 @@ ids.
   message it changes, so a client (and the fallback) can treat it like the message.
 - **Deletes** remove the attachments and their bytes in the delete's transaction: a
   deleted entry carries no attachments, and its links stop working (`404`).
+- **Sizes.** An entry with 64 KiB of text and four 8 KiB thumbnails still fits one frame
+  (128 KiB), but a page of them would not. message-svc trims a `FetchHistory` page to
+  what fits a frame with room to spare (112 KiB of entries), keeping the newest, and sets
+  `has_more`: page on with `before_seq` as always, and expect fewer than `limit` entries.
+  A sync batch (the gateway's catch-up) is likewise trimmed to 2 MiB of entries, keeping
+  the oldest; the rest follows once the device acks.
 
 ### 4.4 AttachmentLink
 
@@ -328,6 +338,7 @@ message-svc processes every upload in the `push-media` crate (no I/O, fuzzed; se
 | Uploads in progress | 2 | per user, per message-svc replica | `429`, `Retry-After: 1` |
 | Image decodes | 2 at once (`PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES`) | per message-svc replica | none: further uploads wait their turn |
 | Attachment HTTP requests | 64 at once (`PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS`) | per gateway replica | `503` + `Retry-After: 1` |
+| Downloads streaming | 4 at once | per link user, per gateway replica | `429` + `Retry-After: 1` |
 | Attachments per message | 4 | per `Send` | `ERROR_CODE_INVALID` |
 | Unclaimed upload lifetime | 24 hours | per upload | `ERROR_CODE_INVALID` `expired` / `unknown attachment` |
 | Link lifetime | 5 minutes (`PUSH_ATTACHMENT_LINK_TTL_S`) | per link | `403` |
@@ -382,7 +393,12 @@ Deleted rows free space for reuse inside PostgreSQL; the files shrink only after
 
 Attachments are off by default in both binaries. To enable them, set
 `PUSH_ATTACHMENTS_ENABLED=true` and a link key in every message-svc replica, then
-`PUSH_ATTACHMENTS_ENABLED=true` in every gateway replica. Keep `PUSH_ATTACHMENT_MAX_BYTES`
+`PUSH_ATTACHMENTS_ENABLED=true` in every gateway replica. **Upgrade order:** roll out
+this release of message-svc to every replica before the gateway, and enable attachments
+in message-svc before the gateway. A new gateway refuses a `Send` with attachments on any
+connection that is not attachments-active, but an old message-svc replica would accept
+one and drop its attachments, and the gateway's sync relies on message-svc bounding its
+batches (§4.3). Keep `PUSH_ATTACHMENT_MAX_BYTES`
 the same in both, and let the ingress accept request bodies a little larger (10 MiB plus
 headers). Operators set the variables below directly; chart support:
 [docs/deployment-configuration.md](deployment-configuration.md). Invalid values are

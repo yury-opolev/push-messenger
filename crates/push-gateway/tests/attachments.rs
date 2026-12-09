@@ -407,6 +407,38 @@ async fn ready_offers_attachments_only_when_the_gateway_serves_them() {
 }
 
 #[tokio::test]
+async fn a_send_with_attachments_on_a_connection_without_the_capability_is_not_available() {
+    let stack = stack(true, 60).await;
+    let (alice, alice_device) = person(&stack).await;
+    let (bob, _) = person(&stack).await;
+    let conversation = direct_chat(&stack, alice, bob).await;
+    let attachment = uploaded(&stack, alice, alice_device, png(8)).await;
+    let mut old_socket = ready(&stack, alice, alice_device, &[]).await;
+
+    let send_frame = message(&conversation, "look", &[attachment]);
+    let Body::Send(Send { client_msg_id, .. }) = &send_frame else {
+        unreachable!();
+    };
+    let client_msg_id = client_msg_id.clone();
+    send(&mut old_socket, send_frame).await;
+    let Body::Error(error) = wait_for(&mut old_socket, |frame| {
+        matches!(frame, Body::Error(_) | Body::SendAck(_))
+    })
+    .await
+    else {
+        panic!("the send was accepted");
+    };
+    assert_eq!(error.code(), v1::ErrorCode::NotAvailable);
+    assert!(!error.retryable);
+    assert_eq!(error.client_msg_id, Some(client_msg_id));
+    assert!(
+        history(&mut old_socket, 1, &conversation).await.is_empty(),
+        "nothing was stored"
+    );
+    stack.stop().await;
+}
+
+#[tokio::test]
 async fn an_image_reaches_new_clients_whole_and_old_clients_as_text_and_downloads_by_link() {
     let stack = stack(true, 60).await;
     let (alice, alice_device) = person(&stack).await;

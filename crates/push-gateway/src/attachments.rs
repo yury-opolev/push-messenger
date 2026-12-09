@@ -9,13 +9,15 @@
 //!   The body must be sent within what is left of the link, from 1 to 10 minutes.
 //!
 //! At most `PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS` requests are served at once, each
-//! until its response body is sent; one more is answered 503 with `Retry-After: 1`.
+//! until its response body is sent; one more is answered 503 with `Retry-After: 1`. A
+//! link's user streams at most [`DOWNLOADS_PER_USER`] downloads at once; one more is
+//! answered 429 with `Retry-After: 1`.
 //!
 //! Errors are JSON `{"error": "<code>", "message": "..."}`. Tokens, signatures and image
 //! bytes are never logged.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
@@ -58,6 +60,9 @@ const MIN_BODY_TIME: Duration = Duration::from_secs(60);
 /// The most time a download's body gets.
 const MAX_BODY_TIME: Duration = Duration::from_secs(10 * 60);
 
+/// The downloads one link user streams at once, from this gateway.
+pub(crate) const DOWNLOADS_PER_USER: usize = 4;
+
 /// What the routes need.
 #[derive(Clone)]
 pub(crate) struct Attachments {
@@ -67,6 +72,73 @@ pub(crate) struct Attachments {
     pub(crate) max_bytes: u64,
     /// The attachment requests served at once.
     pub(crate) max_concurrent_requests: usize,
+    /// The downloads each user is streaming.
+    pub(crate) downloads: UserDownloads,
+}
+
+/// The downloads in progress per user, each up to a maximum.
+#[derive(Clone)]
+pub(crate) struct UserDownloads {
+    held: Arc<Mutex<HashMap<Uuid, usize>>>,
+    max: usize,
+}
+
+impl UserDownloads {
+    pub(crate) fn new(max: usize) -> Self {
+        Self {
+            held: Arc::default(),
+            max,
+        }
+    }
+
+    /// A place for one more download of `user`, held until dropped; `None` when the user
+    /// already has the maximum.
+    fn try_hold(&self, user: Uuid) -> Option<DownloadPlace> {
+        let mut held = self
+            .held
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let count = held.entry(user).or_default();
+        if *count >= self.max {
+            return None;
+        }
+        *count += 1;
+        Some(DownloadPlace {
+            downloads: self.clone(),
+            user,
+        })
+    }
+}
+
+/// One download's place among its user's.
+struct DownloadPlace {
+    downloads: UserDownloads,
+    user: Uuid,
+}
+
+impl Drop for DownloadPlace {
+    fn drop(&mut self) {
+        let mut held = self
+            .downloads
+            .held
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(count) = held.get_mut(&self.user) {
+            *count -= 1;
+            if *count == 0 {
+                held.remove(&self.user);
+            }
+        }
+    }
+}
+
+fn too_many_downloads() -> Response {
+    retry_later(
+        StatusCode::TOO_MANY_REQUESTS,
+        "rate_limited",
+        "too many downloads at once; retry",
+        1,
+    )
 }
 
 /// The two routes, behind [`admitted`]. The upload route has no body limit of axum's: it
@@ -437,7 +509,15 @@ async fn download(
         tracing::warn!("message-svc named a media type unfit for a header");
         return unavailable();
     };
-    let chunks = parts.map(|part| match part {
+    // Counted once message-svc has verified the link, so a forged `u` takes no one's place.
+    let Some(place) = attachments.downloads.try_hold(user) else {
+        return too_many_downloads();
+    };
+    let chunks = parts.map(move |part| {
+        let _held = &place;
+        part
+    });
+    let chunks = chunks.map(|part| match part {
         Ok(DownloadPart {
             part: Some(download_part::Part::Chunk(chunk)),
         }) => Ok(chunk),
@@ -643,6 +723,25 @@ mod tests {
             .collect()
             .await;
         assert_eq!(body, ["a", "b"]);
+    }
+
+    #[test]
+    fn a_user_holds_at_most_its_downloads_until_one_ends() {
+        let downloads = UserDownloads::new(2);
+        let (alice, bob) = (Uuid::now_v7(), Uuid::now_v7());
+        let first = downloads.try_hold(alice).unwrap();
+        let _second = downloads.try_hold(alice).unwrap();
+        assert!(downloads.try_hold(alice).is_none());
+        assert!(downloads.try_hold(bob).is_some(), "each user has their own");
+        drop(first);
+        assert!(downloads.try_hold(alice).is_some());
+    }
+
+    #[test]
+    fn a_user_over_the_downloads_is_told_to_retry_in_a_second() {
+        let refused = too_many_downloads();
+        assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(refused.headers()[header::RETRY_AFTER], "1");
     }
 
     #[tokio::test]

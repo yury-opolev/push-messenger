@@ -28,6 +28,7 @@ use crate::convert::{
     self, Viewer, contact_state, domain_error, from_micros, invalid, micros, parse_id, send_ack,
 };
 use crate::presence::{self, PresenceRead, PresenceStates, PresenceUnavailable};
+use crate::sizes::{HISTORY_BUDGET, newest_within};
 
 /// `Edit`: the edit entry's receipt, after commit.
 pub(crate) async fn edit<S: Store, C: Clock, N: Notifier>(
@@ -182,9 +183,11 @@ async fn answer<S: Store, C: Clock, N: Notifier>(
                 .history(user, conversation, fetch.before_seq, limit)
                 .await
                 .map_err(domain_error)?;
+            let (entries, cut) =
+                newest_within(delivers(messaging, page.entries).await?, HISTORY_BUDGET);
             response::Body::History(HistoryPage {
-                entries: delivers(messaging, page.entries).await?,
-                has_more: page.has_more,
+                entries,
+                has_more: page.has_more || cut,
             })
         }
         request::Body::OpenDirect(open) => {

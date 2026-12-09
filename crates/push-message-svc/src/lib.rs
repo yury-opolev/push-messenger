@@ -21,6 +21,7 @@ mod owners;
 mod presence;
 mod requests;
 mod server;
+mod sizes;
 mod templates;
 
 pub use attachments::{
