@@ -850,6 +850,7 @@ field. Values under `calls.turn`:
 | `internal.quotas` | `{user: 12, total: 1200, maxBps: 512000}` | integers 1–1000, 1–100000, 8000–1000000000 |
 | `internal.image` | `ghcr.io/yury-opolev/push-coturn:4.18.0-alpine-r3@sha256:dcea7d02…`: quick starts only; production builds [`deploy/docker/coturn.Dockerfile`](../deploy/docker/coturn.Dockerfile) into its own registry ([§13.7](#137-building-and-upgrading-coturn)) | `<repository>:<tag>@sha256:<digest>` |
 | `internal.copyBinary` | `true` | `true`: an init container copies `/usr/bin/turnserver` without its file capabilities (any coturn image). `false`: no init step, coturn runs the image's `/opt/coturn/bin/turnserver` (images built from `coturn.Dockerfile`) |
+| `internal.secretSource` | `config` | `config` or `database` (see "Secrets in coturn's database" in [§13.4](#134-coturn-in-the-chart)); `database` needs `mode: internal` with `internal.enabled` ("calls.turn.internal.secretSource database requires calls.turn.mode internal with calls.turn.internal.enabled") |
 | `internal.metricsPeers` | `[]` | peers allowed to scrape coturn's port 9641 (both label maps, like `networkPolicy.adminPeers`) |
 | `external.provider` | `generic` | `generic`, `cloudflare` or `twilio` |
 | `external.urls` | `[]` | `generic`: required `turn:`/`turns:` URLs |
@@ -885,7 +886,8 @@ With `calls.enabled`, `mode: internal` and `internal.enabled`, the chart renders
   in one process), `Recreate` updates, the pinned image as user 65534 with a read-only
   root, no capabilities and no service account token. An init container writes the
   configuration with `static-auth-secret` into memory (`/run/coturn`), so the secret is
-  never in a ConfigMap or on a command line. With `copyBinary` (the default) a second one
+  never in a ConfigMap or on a command line (with `secretSource: database` the secrets
+  live in coturn's database instead, see below). With `copyBinary` (the default) a second one
   copies `/usr/bin/turnserver` to an `emptyDir` (`/opt/coturn/bin`), and coturn runs that
   copy; with `copyBinary: false` coturn runs the image's own `/opt/coturn/bin/turnserver`
   (see "Operating internal TURN" below). TCP readiness and liveness probes on 3478.
@@ -957,6 +959,49 @@ operators:
 - With `copyBinary`, the copy is about 3 MB on the node's ephemeral storage (`emptyDir`, `sizeLimit:
   16Mi`), made at every pod start; a node mounting `emptyDir` volumes `noexec` would
   prevent it from running (not the case on AKS or kind).
+
+**Secrets in coturn's database (`secretSource: database`).** With the default
+`calls.turn.internal.secretSource: config`, the `config` init container writes the shared
+secrets as `static-auth-secret` lines, so changing a secret restarts coturn and drops the
+calls it relays. With `database`, coturn runs with `use-auth-secret`, `realm` and
+`userdb=/var/lib/coturn/turndb` (SQLite on the `var-lib` `emptyDir`) and no
+`static-auth-secret`, and consults the realm's secrets on every authentication:
+
+- The init container `turn-secrets-seed` fills the database before coturn starts and fails
+  the pod when the secret files are invalid, so coturn never starts with an empty set.
+- The sidecar `turn-secrets-sync` (the same pinned image and hardened security context)
+  runs [`files/coturn/turn-secret-sync.sh`](../deploy/helm/push-messenger/files/coturn/turn-secret-sync.sh)
+  every `secrets.reloadIntervalSeconds`: it reads the mounted primary and, with
+  `secrets.overlap`, secondary (nonempty and distinct), adds the missing ones before
+  deleting the others, so the realm's set equals {primary, secondary}. It uses `turnadmin`,
+  with flags verified for coturn 4.18.0: `turnadmin -s <secret> -r <realm> -b <db>` adds,
+  `turnadmin -S -r <realm> -b <db>` lists (`<secret>[<realm>]` lines), `turnadmin -X
+  <secret> -r <realm> -b <db>` deletes. It never prints a secret (turnadmin's output is
+  discarded; logs carry counts and exit codes). turnadmin exits 0 even when it fails, so
+  the sidecar lists the set again after a change to verify it; on any error it keeps the
+  database and retries on the next pass.
+- The pod is Ready only after the sidecar's first sync: its readiness probe tests a marker
+  file the first successful pass creates.
+- The secret files are mounted as whole directories, never through `subPath`, so a rotated
+  Secret reaches the sidecar: the chart Secret or `secrets.existingSecret` at
+  `/etc/coturn/secret`, or the `secrets.volume` at `secrets.mountPath`. This does not need
+  `secrets.reload`, but auth-svc issues credentials with a new primary only after its own
+  reload or a restart: combine it with `secrets.reload`
+  ([deployment-configuration.md](deployment-configuration.md#secret-rotation-without-restarts-secretsreload))
+  for a rotation that restarts nothing.
+- Refused unless the chart deploys coturn (`calls.turn.mode: internal`,
+  `internal.enabled: true`), e.g. with an external TURN provider.
+- The database holds several secrets per realm at once, which gives the overlap. An
+  allocation made with the previous secret keeps refreshing (coturn keeps its session
+  key); the credential's expiry (`calls.turn.ttlSeconds`) bounds it. After the secret is
+  removed, new allocations with its credentials fail.
+- The strategy stays `Recreate` with one replica, now used only for image or configuration
+  changes: rotations no longer restart coturn or drop calls. `test-chart-cluster.ps1`
+  proves it on kind: it holds an allocation made with S1 open over TCP (through `kubectl
+  port-forward`, [`deploy/helm/turn-tcp.ps1`](../deploy/helm/turn-tcp.ps1)), rotates the
+  Secret to {S2, S1} (S2 allocates, the S1 allocation still refreshes) and then to {S2, S3}
+  (new S1 allocations fail, S2 and S3 work), and checks that the coturn pod's UID and
+  restart counts are unchanged and that no secret appears in the sync containers' logs.
 
 **Security updates of the chart's images.** Every third-party image the chart deploys
 (coturn, PostgreSQL, Redis; listed by
@@ -1132,6 +1177,16 @@ and refreshed, and restarting coturn drops its allocations, so calls in progress
 break at any restart. coturn 4.18.0 accepting two `static-auth-secret` entries is
 unverified locally; only `test-chart-cluster.ps1` (CI, on kind) shows relay allocations
 authenticating with each secret.
+
+With `calls.turn.internal.secretSource: database` ([§13.4](#134-coturn-in-the-chart))
+coturn needs no restart: its sidecar follows the Secret within the kubelet's update delay
+plus `secrets.reloadIntervalSeconds`, and allocations made with the previous secret keep
+refreshing. With `secrets.reload` auth-svc also follows without a restart; rotate in the
+order of [deployment-configuration.md](deployment-configuration.md#secret-rotation-without-restarts-secretsreload):
+the incoming secret as `turn-shared-secret-secondary`, then one update swapping the two,
+then, after `calls.turn.ttlSeconds`, a fresh secondary. If allocations fail with 401 after
+a rotation, check the `turn-secrets-sync` container's log ("turn secrets synced", or the
+failure it retries).
 
 ## 14. Browser recipe
 
