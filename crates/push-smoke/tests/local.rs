@@ -30,7 +30,8 @@ async fn the_smoke_test_passes_against_the_whole_stack() {
     let data_dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("push-smoke-{}", uuid::Uuid::now_v7()));
     std::fs::create_dir_all(&data_dir).unwrap();
-    let target = stack.smoke_target(data_dir.to_string_lossy().into_owned());
+    let mut target = stack.smoke_target(data_dir.to_string_lossy().into_owned());
+    target.attachments = true;
     tokio::time::timeout(Duration::from_secs(300), run(&target))
         .await
         .expect("the smoke test finishes within 300 s")

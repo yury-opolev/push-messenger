@@ -352,7 +352,8 @@ impl Stack {
             host: None,
             signing_key: self.signing_key.to_owned(),
             data_dir,
-            attachments: true,
+            // The images scenario runs only where a test enabled attachments on the stack.
+            attachments: false,
         }
     }
 
