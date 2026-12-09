@@ -10,7 +10,7 @@ use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use push_credentials::startup::{redis_permanent, retry};
-use push_credentials::{AuthMode, AzureConfig, RedisConnector};
+use push_credentials::{AuthMode, AzureConfig, RedisConnector, ReloadableSecret, SecretReloader};
 use push_domain::{DomainError, Messaging, SystemClock};
 use push_proto::internal::v1::accounts_server::AccountsServer;
 use push_proto::internal::v1::agent_owners_server::AgentOwnersServer;
@@ -25,8 +25,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::Listeners;
 use crate::calls::{CallHistory, CallHistoryApi, CallService, CallsApi, RedisCalls};
-use crate::config::{Config, MigrateConfig};
-use crate::grpc::{AccountsApi, DirectoryApi, InternalToken, MessagingApi};
+use crate::config::{Config, MigrateConfig, token_pair};
+use crate::grpc::{AccountsApi, DirectoryApi, InternalToken, InternalTokens, MessagingApi};
 use crate::metrics::Metrics;
 use crate::notify::RedisNotifier;
 use crate::owners::{AgentOwnersApi, run_refusal_sweeper};
@@ -42,8 +42,10 @@ const RETRY_DELAY: Duration = Duration::from_secs(2);
 /// database is migrated and answers a ping, Redis has connected and the built-in templates
 /// are seeded, and never after shutdown began. Postgres, Redis and seeding are retried
 /// until they succeed, so the service may start before its datastores. `/metrics` serves
-/// the call history metrics, and the call metrics with calls enabled, in the Prometheus
-/// text format. The call history retention purge runs beside the APIs until shutdown, and
+/// the call history metrics, the call metrics with calls enabled and the secret reload
+/// metrics with `PUSH_SECRET_RELOAD`, in the Prometheus text format. The internal tokens
+/// are reread from their files with `PUSH_SECRET_RELOAD` until shutdown. The call history
+/// retention purge runs beside the APIs until shutdown, and
 /// with calls enabled the call sweeper too.
 pub async fn serve(
     config: Config,
@@ -56,17 +58,52 @@ pub async fn serve(
         directory,
         health,
     } = listeners;
+    // Each API checks the tokens of its handle at every call, so a reloaded file takes
+    // effect at once; with reload off the handles never change.
+    let reloader = SecretReloader::new(config.reload.clone());
+    let accounts_tokens = watch_tokens(
+        &reloader,
+        ("PUSH_ACCOUNTS_TOKEN", config.accounts_token.as_deref()),
+        (
+            "PUSH_ACCOUNTS_TOKEN_SECONDARY",
+            config.accounts_token_secondary.as_deref(),
+        ),
+    )?;
+    let directory_tokens = watch_tokens(
+        &reloader,
+        ("PUSH_DIRECTORY_TOKEN", config.directory_token.as_deref()),
+        (
+            "PUSH_DIRECTORY_TOKEN_SECONDARY",
+            config.directory_token_secondary.as_deref(),
+        ),
+    )?;
+    let messaging_tokens = watch_tokens(
+        &reloader,
+        ("PUSH_MESSAGING_TOKEN", config.messaging_token.as_deref()),
+        (
+            "PUSH_MESSAGING_TOKEN_SECONDARY",
+            config.messaging_token_secondary.as_deref(),
+        ),
+    )?;
     let ready = Health {
         store: Arc::new(OnceLock::new()),
         shutdown: shutdown.clone(),
         metrics: Arc::new(Metrics::new()),
         calls: config.calls.enabled.then(|| Arc::new(OnceLock::new())),
+        reloader: reloader.clone(),
     };
     let health_server = tokio::spawn(
         axum::serve(health, health_router(ready.clone()))
             .with_graceful_shutdown(shutdown.clone().cancelled_owned())
             .into_future(),
     );
+    let reload_task = reloader.spawn(shutdown.clone());
+    if let Some(interval) = reloader.interval() {
+        tracing::info!(
+            interval_seconds = interval.as_secs(),
+            "the internal tokens are reloaded from their files"
+        );
+    }
 
     if config.accounts_token.is_none() {
         tracing::warn!(
@@ -196,8 +233,11 @@ pub async fn serve(
         tonic::transport::Server::builder()
             .add_service(MessagingServer::with_interceptor(
                 messaging_api,
-                InternalToken::messaging(config.messaging_token)
-                    .with_secondary(config.messaging_token_secondary),
+                with_tokens(
+                    InternalToken::messaging(config.messaging_token)
+                        .with_secondary(config.messaging_token_secondary),
+                    messaging_tokens,
+                ),
             ))
             .serve_with_incoming_shutdown(
                 TcpListenerStream::new(grpc),
@@ -209,8 +249,11 @@ pub async fn serve(
         tonic::transport::Server::builder()
             .add_service(AccountsServer::with_interceptor(
                 AccountsApi::new(Arc::clone(&messaging)),
-                InternalToken::accounts(config.accounts_token)
-                    .with_secondary(config.accounts_token_secondary),
+                with_tokens(
+                    InternalToken::accounts(config.accounts_token)
+                        .with_secondary(config.accounts_token_secondary),
+                    accounts_tokens,
+                ),
             ))
             .serve_with_incoming_shutdown(
                 TcpListenerStream::new(accounts),
@@ -218,8 +261,11 @@ pub async fn serve(
             ),
     );
     tracing::info!(addr = %config.directory_grpc_addr, "serving Directory, Templates, Calls and AgentOwners gRPC");
-    let directory_token = InternalToken::directory(config.directory_token)
-        .with_secondary(config.directory_token_secondary);
+    let directory_token = with_tokens(
+        InternalToken::directory(config.directory_token)
+            .with_secondary(config.directory_token_secondary),
+        directory_tokens,
+    );
     servers.spawn(
         tonic::transport::Server::builder()
             .add_service(DirectoryServer::with_interceptor(
@@ -268,6 +314,9 @@ pub async fn serve(
     }
     let result = supervise(servers, &shutdown).await;
     store.close().await;
+    if let Some(reload_task) = reload_task {
+        let _ = reload_task.await;
+    }
     let health_result = finish(health_server).await;
     tracing::info!("stopped");
     if let Err(error) = &health_result {
@@ -280,6 +329,40 @@ pub async fn serve(
 /// A configured duration as a domain time span.
 fn delta(duration: Duration) -> chrono::TimeDelta {
     chrono::TimeDelta::from_std(duration).unwrap_or(chrono::TimeDelta::MAX)
+}
+
+/// The tokens of one internal API registered with `reloader`, which follow their files
+/// when reload is on; none when the API has no token (it stays off).
+fn watch_tokens(
+    reloader: &SecretReloader,
+    (primary, primary_value): (&'static str, Option<&str>),
+    (secondary, secondary_value): (&'static str, Option<&str>),
+) -> anyhow::Result<Option<ReloadableSecret<InternalTokens>>> {
+    let Some(primary_value) = primary_value else {
+        return Ok(None);
+    };
+    let tokens = reloader
+        .watch(
+            (primary, primary_value),
+            secondary_value.map(|value| (secondary, value)),
+            |primary, secondary| {
+                token_pair(primary, secondary).map_err(|(rejected, _)| rejected)?;
+                Ok(InternalTokens::new(primary, secondary))
+            },
+        )
+        .map_err(crate::config::problem)?;
+    Ok(Some(tokens))
+}
+
+/// `guard` checking the current value of `tokens`, when the API has any.
+fn with_tokens(
+    guard: InternalToken,
+    tokens: Option<ReloadableSecret<InternalTokens>>,
+) -> InternalToken {
+    match tokens {
+        Some(tokens) => guard.with_tokens(tokens),
+        None => guard,
+    }
 }
 
 /// Cancels and drains every API before the caller releases shared resources.
@@ -359,6 +442,8 @@ struct Health {
     metrics: Arc<Metrics>,
     /// With calls enabled: the call store once Redis connected.
     calls: Option<Arc<OnceLock<RedisCalls>>>,
+    /// The secret reload counters, with `PUSH_SECRET_RELOAD`.
+    reloader: SecretReloader,
 }
 
 fn health_router(health: Health) -> Router {
@@ -369,8 +454,9 @@ fn health_router(health: Health) -> Router {
         .with_state(health)
 }
 
-/// Prometheus text: the call history families, and the call families with calls enabled
-/// (`push_calls_live` while Redis answers).
+/// Prometheus text: the call history families, the call families with calls enabled
+/// (`push_calls_live` while Redis answers) and the secret reload families with
+/// `PUSH_SECRET_RELOAD`.
 async fn metrics(State(health): State<Health>) -> impl IntoResponse {
     let mut body = health.metrics.render_history();
     if let Some(redis) = &health.calls {
@@ -386,6 +472,7 @@ async fn metrics(State(health): State<Health>) -> impl IntoResponse {
         };
         body.push_str(&health.metrics.render(live));
     }
+    body.push_str(&health.reloader.render_metrics());
     ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], body)
 }
 

@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use push_credentials::ReloadableSecret;
 use push_domain::{
     ClientMsgId, Clock, ConversationId, DeviceId, MAX_SYNC_BATCH, Messaging, Notifier, SendMessage,
     Store, UserId,
@@ -425,11 +426,13 @@ where
 /// gateway cannot register devices, read relationships or review templates, and nobody
 /// but the gateway can act as a user, even though they can all reach message-svc. Without
 /// a configured token every call is refused.
+///
+/// The tokens are read at every call, so a pair reloaded from its files
+/// (`PUSH_SECRET_RELOAD`) is checked from the next call on.
 #[derive(Clone)]
 pub struct InternalToken {
-    expected: Option<Arc<str>>,
-    /// A second token accepted next to `expected` while a rotation overlaps.
-    secondary: Option<Arc<str>>,
+    /// The accepted tokens; none: the API is off.
+    tokens: Option<ReloadableSecret<InternalTokens>>,
     /// The API it guards, for the security log.
     api: &'static str,
     /// Why every call is refused without a configured token.
@@ -438,54 +441,25 @@ pub struct InternalToken {
     refused: &'static str,
 }
 
-impl InternalToken {
-    /// The worker's token for `Accounts` (`PUSH_ACCOUNTS_TOKEN`).
-    pub fn accounts(expected: Option<String>) -> Self {
-        Self {
-            expected: expected.map(Arc::from),
-            secondary: None,
-            api: "Accounts",
-            off: "the Accounts API is off: PUSH_ACCOUNTS_TOKEN is not set",
-            refused: "the Accounts API needs the internal token",
-        }
-    }
-
-    /// auth-svc's token for `Directory` and `Templates` (`PUSH_DIRECTORY_TOKEN`).
-    pub fn directory(expected: Option<String>) -> Self {
-        Self {
-            expected: expected.map(Arc::from),
-            secondary: None,
-            api: "Directory",
-            off: "the Directory API is off: PUSH_DIRECTORY_TOKEN is not set",
-            refused: "the Directory API needs the internal token",
-        }
-    }
-
-    /// The gateway's token for `Messaging` (`PUSH_MESSAGING_TOKEN`): `Messaging` trusts
-    /// the user and device ids it is given, so only the gateway, which checked the access
-    /// token, may call it.
-    pub fn messaging(expected: Option<String>) -> Self {
-        Self {
-            expected: expected.map(Arc::from),
-            secondary: None,
-            api: "Messaging",
-            off: "the Messaging API is off: PUSH_MESSAGING_TOKEN is not set",
-            refused: "the Messaging API needs the internal token",
-        }
-    }
-
-    /// Also accepts `secondary` while a secret rotation overlaps. It does nothing for an
-    /// API without a primary token, which stays off.
-    pub fn with_secondary(mut self, secondary: Option<String>) -> Self {
-        self.secondary = secondary.map(Arc::from);
-        self
-    }
+/// The tokens an internal API accepts: its primary and, while a rotation overlaps, a
+/// second one.
+#[derive(Clone)]
+pub struct InternalTokens {
+    primary: Arc<str>,
+    secondary: Option<Arc<str>>,
 }
 
-impl InternalToken {
+impl InternalTokens {
+    pub fn new(primary: &str, secondary: Option<&str>) -> Self {
+        Self {
+            primary: Arc::from(primary),
+            secondary: secondary.map(Arc::from),
+        }
+    }
+
     /// Checks both tokens without stopping at the first match.
-    fn accepts(&self, presented: &str, expected: &str) -> bool {
-        let primary = same(presented.as_bytes(), expected.as_bytes());
+    fn accept(&self, presented: &str) -> bool {
+        let primary = same(presented.as_bytes(), self.primary.as_bytes());
         let secondary = self
             .secondary
             .as_deref()
@@ -494,12 +468,93 @@ impl InternalToken {
     }
 }
 
+impl std::fmt::Debug for InternalTokens {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("InternalTokens")
+            .field("primary", &"<redacted>")
+            .field("secondary", &self.secondary.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+impl InternalToken {
+    fn guard(
+        expected: Option<String>,
+        api: &'static str,
+        off: &'static str,
+        refused: &'static str,
+    ) -> Self {
+        Self {
+            tokens: expected
+                .map(|token| ReloadableSecret::fixed(InternalTokens::new(&token, None))),
+            api,
+            off,
+            refused,
+        }
+    }
+
+    /// The worker's token for `Accounts` (`PUSH_ACCOUNTS_TOKEN`).
+    pub fn accounts(expected: Option<String>) -> Self {
+        Self::guard(
+            expected,
+            "Accounts",
+            "the Accounts API is off: PUSH_ACCOUNTS_TOKEN is not set",
+            "the Accounts API needs the internal token",
+        )
+    }
+
+    /// auth-svc's token for `Directory` and `Templates` (`PUSH_DIRECTORY_TOKEN`).
+    pub fn directory(expected: Option<String>) -> Self {
+        Self::guard(
+            expected,
+            "Directory",
+            "the Directory API is off: PUSH_DIRECTORY_TOKEN is not set",
+            "the Directory API needs the internal token",
+        )
+    }
+
+    /// The gateway's token for `Messaging` (`PUSH_MESSAGING_TOKEN`): `Messaging` trusts
+    /// the user and device ids it is given, so only the gateway, which checked the access
+    /// token, may call it.
+    pub fn messaging(expected: Option<String>) -> Self {
+        Self::guard(
+            expected,
+            "Messaging",
+            "the Messaging API is off: PUSH_MESSAGING_TOKEN is not set",
+            "the Messaging API needs the internal token",
+        )
+    }
+
+    /// Also accepts `secondary` while a secret rotation overlaps. It does nothing for an
+    /// API without a primary token, which stays off.
+    pub fn with_secondary(mut self, secondary: Option<String>) -> Self {
+        if let Some(tokens) = &self.tokens {
+            let primary = Arc::clone(&tokens.current().primary);
+            self.tokens = Some(ReloadableSecret::fixed(InternalTokens {
+                primary,
+                secondary: secondary.map(Arc::from),
+            }));
+        }
+        self
+    }
+
+    /// Accepts the current value of `tokens` at every call instead, so a reloaded pair
+    /// applies at once. It does nothing for an API without a primary token, which stays
+    /// off.
+    pub fn with_tokens(mut self, tokens: ReloadableSecret<InternalTokens>) -> Self {
+        if self.tokens.is_some() {
+            self.tokens = Some(tokens);
+        }
+        self
+    }
+}
+
 impl std::fmt::Debug for InternalToken {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("InternalToken")
-            .field("expected", &self.expected.as_ref().map(|_| "<redacted>"))
-            .field("secondary", &self.secondary.as_ref().map(|_| "<redacted>"))
+            .field("tokens", &self.tokens.as_ref().map(|_| "<redacted>"))
             .field("api", &self.api)
             .field("off", &self.off)
             .finish()
@@ -508,7 +563,7 @@ impl std::fmt::Debug for InternalToken {
 
 impl Interceptor for InternalToken {
     fn call(&mut self, request: Request<()>) -> Result<Request<()>, Status> {
-        let Some(expected) = &self.expected else {
+        let Some(tokens) = &self.tokens else {
             return Err(Status::unauthenticated(self.off));
         };
         let presented = request
@@ -517,7 +572,7 @@ impl Interceptor for InternalToken {
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.strip_prefix("Bearer "));
         match presented {
-            Some(token) if self.accepts(token, expected) => Ok(request),
+            Some(token) if tokens.current().accept(token) => Ok(request),
             _ => {
                 // A caller inside the cluster without the right token: a misconfiguration
                 // or a compromised pod. Never the token itself.
@@ -548,6 +603,7 @@ fn same(presented: &[u8], expected: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use push_credentials::SecretReloader;
     use push_domain::{Event, InMemoryStore, KickReason, RecordingNotifier, SystemClock};
     use push_proto::internal::v1::accounts_server::Accounts as AccountsRpc;
     use push_proto::internal::v1::directory_server::Directory as DirectoryRpc;
@@ -1343,5 +1399,57 @@ mod tests {
         }
         let mut off = InternalToken::accounts(None).with_secondary(Some(token("A")));
         assert!(off.call(bearer(&token("A"))).is_err());
+    }
+
+    #[test]
+    fn a_reloaded_pair_is_checked_at_the_next_call() {
+        let token = |letter: &str| letter.repeat(32);
+        let bearer = |token: &str| with_authorization(&format!("Bearer {token}"));
+        let pair = ReloadableSecret::fixed(InternalTokens::new(&token("a"), None));
+        let mut guard = InternalToken::accounts(Some(token("a"))).with_tokens(pair.clone());
+        assert!(guard.call(bearer(&token("a"))).is_ok());
+        assert!(guard.call(bearer(&token("b"))).is_err());
+
+        let directory = std::path::PathBuf::from("target")
+            .join(format!("message-internal-reload-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let (primary, secondary) = (directory.join("primary"), directory.join("secondary"));
+        std::fs::write(&primary, token("a")).unwrap();
+        std::fs::write(&secondary, token("b")).unwrap();
+        let reloader = SecretReloader::new(Some(push_credentials::ReloadSettings {
+            interval: std::time::Duration::from_secs(30),
+            files: [
+                ("PUSH_ACCOUNTS_TOKEN", primary.clone()),
+                ("PUSH_ACCOUNTS_TOKEN_SECONDARY", secondary.clone()),
+            ]
+            .into_iter()
+            .collect(),
+        }));
+        let pair = reloader
+            .watch(
+                ("PUSH_ACCOUNTS_TOKEN", &token("a")),
+                Some(("PUSH_ACCOUNTS_TOKEN_SECONDARY", &token("b"))),
+                |primary, secondary| Ok(InternalTokens::new(primary, secondary)),
+            )
+            .unwrap();
+        let mut guard = InternalToken::accounts(Some(token("a"))).with_tokens(pair);
+        let admitted =
+            |guard: &mut InternalToken, letter: &str| guard.call(bearer(&token(letter))).is_ok();
+        assert!(admitted(&mut guard, "a") && admitted(&mut guard, "b"));
+        assert!(!admitted(&mut guard, "c"));
+        // The standby becomes the primary and a new standby arrives.
+        std::fs::write(&primary, token("b")).unwrap();
+        std::fs::write(&secondary, token("c")).unwrap();
+        reloader.poll();
+        let results = ["a", "b", "c"].map(|letter| admitted(&mut guard, letter));
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert_eq!(results, [false, true, true]);
+        assert!(!format!("{guard:?}").contains(&token("b")));
+
+        // An API without a token stays off whatever it is given.
+        let mut off = InternalToken::accounts(None).with_tokens(ReloadableSecret::fixed(
+            InternalTokens::new(&token("a"), None),
+        ));
+        assert!(off.call(bearer(&token("a"))).is_err());
     }
 }

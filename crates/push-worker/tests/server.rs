@@ -51,6 +51,7 @@ fn config(database_url: String, auth_database_url: String, message_svc_url: Stri
         health_addr: "127.0.0.1:0".parse().unwrap(),
         store: StoreOptions::default(),
         dev_mailbox: true,
+        reload: None,
     }
 }
 

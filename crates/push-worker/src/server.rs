@@ -9,8 +9,8 @@ use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::get;
-use push_credentials::AzureConfig;
 use push_credentials::startup::retry;
+use push_credentials::{AzureConfig, Rejected, SecretReloader};
 use push_email::{EmailSender, LogSender, ResendSender, ResendWebhooks, Templates};
 use push_store::{Connector, grant_runtime_access, is_permanent_startup, tokens_for};
 use sqlx::PgPool;
@@ -18,9 +18,9 @@ use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
-use crate::accounts::Accounts;
+use crate::accounts::{Accounts, bearer};
 use crate::cleanup::{Cleanup, Retention, periodic_jobs};
-use crate::config::{Config, MigrateConfig, Sender};
+use crate::config::{Config, MigrateConfig, Sender, accounts_token};
 use crate::db::MIGRATOR;
 use crate::deliveries::Deliveries;
 use crate::email::{Mailbox, MailboxSender, Mailer};
@@ -54,22 +54,44 @@ const CLEANUP_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// The health endpoints answer at once: `/healthz` always, `/readyz` once both databases
 /// answer (its own migrated, auth-svc's with the outbox readable), and never after
 /// shutdown began. Both databases are retried until they answer; message-svc is not
-/// waited for: its events wait in the queue.
+/// waited for: its events wait in the queue. With `PUSH_SECRET_RELOAD` the Accounts token
+/// is reread from its file until shutdown and the health listener also serves `/metrics`.
 pub async fn serve(
     config: Config,
     http: TcpListener,
     health: TcpListener,
     shutdown: CancellationToken,
 ) -> anyhow::Result<()> {
+    // The Accounts token is read through its handle at every call, so a reloaded file
+    // takes effect at once; with reload off the handle never changes.
+    let reloader = SecretReloader::new(config.reload.clone());
+    let token = reloader
+        .watch(
+            ("PUSH_ACCOUNTS_TOKEN", &config.accounts_token),
+            None,
+            |primary, _| {
+                accounts_token(primary).map_err(|_| Rejected::Primary)?;
+                bearer(primary).map_err(|_| Rejected::Primary)
+            },
+        )
+        .map_err(crate::config::problem)?;
     let ready = Health {
         pool: Arc::new(OnceLock::new()),
         shutdown: shutdown.clone(),
+        reloader: reloader.clone(),
     };
     let health_server = tokio::spawn(
         axum::serve(health, health_router(ready.clone()))
             .with_graceful_shutdown(shutdown.clone().cancelled_owned())
             .into_future(),
     );
+    let reload_task = reloader.spawn(shutdown.clone());
+    if let Some(interval) = reloader.interval() {
+        tracing::info!(
+            interval_seconds = interval.as_secs(),
+            "the Accounts token is reloaded from its file"
+        );
+    }
     if config.dev_mailbox {
         tracing::warn!(
             "DEV ONLY: PUSH_DEV_MAILBOX=1 serves GET /dev/mailbox, which shows anyone every \
@@ -77,8 +99,8 @@ pub async fn serve(
              a local cluster."
         );
     }
-    let accounts = Accounts::new(&config.message_svc_url, &config.accounts_token)
-        .map_err(anyhow::Error::msg)?;
+    let accounts =
+        Accounts::with_bearer(&config.message_svc_url, token).map_err(anyhow::Error::msg)?;
     let mailbox = config.dev_mailbox.then(Mailbox::default);
     let sender: Option<Arc<dyn EmailSender>> = match (&config.sender, &mailbox) {
         (Sender::Off, _) => None,
@@ -201,6 +223,9 @@ pub async fn serve(
     .await;
     relay_loop.await?;
     job_loop.await?;
+    if let Some(reload_task) = reload_task {
+        let _ = reload_task.await;
+    }
     auth.close().await;
     pool.close().await;
     tracing::info!("stopped");
@@ -354,13 +379,32 @@ async fn finish(health_server: tokio::task::JoinHandle<std::io::Result<()>>) -> 
 struct Health {
     pool: Arc<OnceLock<PgPool>>,
     shutdown: CancellationToken,
+    /// The secret reload counters, with `PUSH_SECRET_RELOAD`.
+    reloader: SecretReloader,
 }
 
+/// `/healthz`, `/readyz` and, with `PUSH_SECRET_RELOAD` only, `/metrics`: the secret
+/// reload counters in the Prometheus text format 0.0.4.
 fn health_router(health: Health) -> Router {
-    Router::new()
+    let router = Router::new()
         .route("/healthz", get(|| async { "ok" }))
-        .route("/readyz", get(readyz))
-        .with_state(health)
+        .route("/readyz", get(readyz));
+    let router = if health.reloader.enabled() {
+        router.route("/metrics", get(metrics))
+    } else {
+        router
+    };
+    router.with_state(health)
+}
+
+async fn metrics(State(health): State<Health>) -> impl axum::response::IntoResponse {
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        health.reloader.render_metrics(),
+    )
 }
 
 /// Ready once both databases answered at start-up and the worker's own answers now.
@@ -410,5 +454,69 @@ pub async fn terminated() {
     tokio::select! {
         () = interrupt => {}
         () = terminate => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    use super::*;
+
+    async fn metrics(reloader: SecretReloader) -> (StatusCode, Option<String>, String) {
+        let health = Health {
+            pool: Arc::new(OnceLock::new()),
+            shutdown: CancellationToken::new(),
+            reloader,
+        };
+        let request = axum::http::Request::get("/metrics")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = health_router(health).oneshot(request).await.unwrap();
+        let status = response.status();
+        let content_type = response
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .map(|value| value.to_str().unwrap().to_owned());
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            content_type,
+            String::from_utf8(body.to_vec()).unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn metrics_are_served_only_with_reload() {
+        let (status, _, _) = metrics(SecretReloader::new(None)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let reloader = SecretReloader::new(Some(push_credentials::ReloadSettings {
+            interval: Duration::from_secs(30),
+            files: [(
+                "PUSH_ACCOUNTS_TOKEN",
+                std::path::PathBuf::from("target").join("never-read"),
+            )]
+            .into_iter()
+            .collect(),
+        }));
+        let _token = reloader
+            .watch(
+                ("PUSH_ACCOUNTS_TOKEN", "the-accounts-token-value"),
+                None,
+                |primary, _| Ok(primary.to_owned()),
+            )
+            .unwrap();
+        let (status, content_type, body) = metrics(reloader).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            content_type.as_deref(),
+            Some("text/plain; version=0.0.4; charset=utf-8")
+        );
+        assert!(
+            body.contains("push_secret_reload_total{secret=\"PUSH_ACCOUNTS_TOKEN\""),
+            "{body}"
+        );
+        assert!(!body.contains("the-accounts-token-value"), "{body}");
     }
 }

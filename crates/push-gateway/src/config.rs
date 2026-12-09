@@ -1,6 +1,7 @@
 //! Configuration from environment variables.
 //!
-//! `PUSH_MESSAGING_TOKEN_FILE` supplies the token from a file read once at startup.
+//! `PUSH_MESSAGING_TOKEN_FILE` supplies the token from a file read at startup and, with
+//! `PUSH_SECRET_RELOAD=true`, again while the gateway runs.
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -29,6 +30,8 @@ use push_credentials::{AzureConfig, ConfigProblem, RedisTarget, azure_for};
 /// | `PUSH_PRESENCE_GRACE_MS` | how long a closed connection still counts as online, so a reconnect within it is never shown offline; 0 to 120000 | `10000` |
 /// | `PUSH_CALLS_ENABLED` | `1` offers 1:1 audio calls (docs/calls.md) to clients that advertise them, when message-svc offers them too; `0` answers call frames `NOT_AVAILABLE` | `0` |
 /// | `PUSH_CALLS_ATTEMPTS_PER_HOUR` | `CallInvite` frames a user may send per hour, refused or not; 1 to 1000 | `30` |
+/// | `PUSH_SECRET_RELOAD` | `true` or `false`: read `PUSH_MESSAGING_TOKEN_FILE` again while running, so a rotation needs no restart (a mounted Secret's atomic update); the token must then come from its `_FILE`, and the health listener serves `/metrics` | `false` |
+/// | `PUSH_SECRET_RELOAD_INTERVAL_SECONDS` | reload only: how often the file is read, 1 to 3600 | `30` |
 ///
 /// `PUSH_DEV_AUTH=1` (the DEV ONLY identities without a token, removed in Plan 8) is
 /// refused, so a deployment that still expects it fails at start-up.
@@ -55,6 +58,8 @@ pub struct Config {
     pub calls: bool,
     /// `CallInvite` frames a user may send per hour.
     pub call_attempts_per_hour: u32,
+    /// Runtime reload of the token file (`PUSH_SECRET_RELOAD`); none: read once.
+    pub reload: Option<push_credentials::ReloadSettings>,
 }
 
 // The Redis URL carries a password and the token is a secret, so neither appears in debug
@@ -77,6 +82,7 @@ impl std::fmt::Debug for Config {
             .field("presence_grace", &self.presence_grace)
             .field("calls", &self.calls)
             .field("call_attempts_per_hour", &self.call_attempts_per_hour)
+            .field("reload", &self.reload)
             .finish()
     }
 }
@@ -164,21 +170,18 @@ impl Config {
         let lookup_dyn: &dyn Fn(&str) -> Option<String> = &lookup;
         let redis = RedisTarget::from_lookup(lookup_dyn).map_err(problem)?;
         let azure = azure_for(lookup_dyn, &[redis.mode()]).map_err(problem)?;
-        let messaging_token =
-            push_credentials::required_application_secret(&lookup, "PUSH_MESSAGING_TOKEN")
-                .map_err(problem)?;
-        if !((32..=256).contains(&messaging_token.len())
-            && messaging_token.bytes().all(|byte| byte.is_ascii_graphic()))
-        {
-            return Err(ConfigError::Invalid {
-                name: "PUSH_MESSAGING_TOKEN",
-                value: "<redacted>".to_owned(),
-                reason: "use 32 to 256 visible ASCII characters".to_owned(),
-            });
-        }
+        let token = push_credentials::required_application_secret(&lookup, "PUSH_MESSAGING_TOKEN")
+            .map_err(problem)?;
+        messaging_token(&token).map_err(|reason| ConfigError::Invalid {
+            name: "PUSH_MESSAGING_TOKEN",
+            value: "<redacted>".to_owned(),
+            reason,
+        })?;
+        let reload = push_credentials::secret_reload(lookup_dyn, &["PUSH_MESSAGING_TOKEN"])
+            .map_err(problem)?;
         Ok(Self {
             message_svc_url: required("PUSH_MESSAGE_SVC_URL")?,
-            messaging_token,
+            messaging_token: token,
             redis,
             azure,
             auth_url,
@@ -191,6 +194,7 @@ impl Config {
             presence_grace: Duration::from_millis(presence_grace_ms),
             calls: flag(&lookup, "PUSH_CALLS_ENABLED")?,
             call_attempts_per_hour,
+            reload,
         })
     }
 
@@ -200,8 +204,18 @@ impl Config {
     }
 }
 
+/// `PUSH_MESSAGING_TOKEN`, at start-up and when reloaded: 32 to 256 visible ASCII
+/// characters. The reason never shows the value.
+pub(crate) fn messaging_token(value: &str) -> Result<(), String> {
+    if (32..=256).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_graphic()) {
+        Ok(())
+    } else {
+        Err("use 32 to 256 visible ASCII characters".to_owned())
+    }
+}
+
 /// A datastore or identity variable that is missing or invalid; values are never shown.
-fn problem(problem: ConfigProblem) -> ConfigError {
+pub(crate) fn problem(problem: ConfigProblem) -> ConfigError {
     match problem {
         ConfigProblem::Missing(name) => ConfigError::Missing(name),
         ConfigProblem::Invalid { name, reason } => ConfigError::Invalid {
@@ -268,6 +282,63 @@ mod tests {
         let error = config(&variables).unwrap_err();
         assert!(!format!("{error:?} {error}").contains(&expected.messaging_token));
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn secret_reload_is_off_by_default() {
+        assert_eq!(config(&REQUIRED).unwrap().reload, None);
+    }
+
+    #[test]
+    fn secret_reload_refuses_a_direct_messaging_token() {
+        let mut variables = REQUIRED.to_vec();
+        variables.push(("PUSH_SECRET_RELOAD", "true"));
+        let error = config(&variables).unwrap_err();
+        let shown = format!("{error:?} {error}");
+        assert!(shown.contains("PUSH_MESSAGING_TOKEN"), "{shown}");
+        assert!(shown.contains("_FILE"), "{shown}");
+        assert!(!shown.contains(REQUIRED[1].1), "{shown}");
+    }
+
+    #[test]
+    fn secret_reload_collects_the_token_file() {
+        let directory = std::path::PathBuf::from("target")
+            .join(format!("gateway-reload-files-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("token");
+        std::fs::write(&path, format!("{}\n", REQUIRED[1].1)).unwrap();
+        let mut variables = REQUIRED.to_vec();
+        variables.retain(|(name, _)| *name != "PUSH_MESSAGING_TOKEN");
+        variables.extend([
+            ("PUSH_MESSAGING_TOKEN_FILE", path.to_str().unwrap()),
+            ("PUSH_SECRET_RELOAD", "true"),
+            ("PUSH_SECRET_RELOAD_INTERVAL_SECONDS", "9"),
+        ]);
+        let configured = config(&variables);
+        std::fs::remove_dir_all(&directory).unwrap();
+        let configured = configured.unwrap();
+        assert_eq!(configured.messaging_token, REQUIRED[1].1);
+        assert_eq!(
+            configured.reload,
+            Some(push_credentials::ReloadSettings {
+                interval: Duration::from_secs(9),
+                files: [("PUSH_MESSAGING_TOKEN", path.clone())]
+                    .into_iter()
+                    .collect(),
+            })
+        );
+        let shown = format!("{configured:?}");
+        assert!(shown.contains("reload"), "{shown}");
+        assert!(!shown.contains(REQUIRED[1].1), "{shown}");
+    }
+
+    #[test]
+    fn a_reloaded_messaging_token_follows_the_start_up_rules() {
+        assert!(messaging_token(REQUIRED[1].1).is_ok());
+        for bad in ["too-short", "with a space but long enough to pass 32"] {
+            let reason = messaging_token(bad).unwrap_err();
+            assert!(!reason.contains(bad), "{reason}");
+        }
     }
 
     fn config(variables: &[(&str, &str)]) -> Result<Config, ConfigError> {

@@ -1,6 +1,7 @@
 //! Configuration from environment variables.
 //!
-//! Accounts and Resend keys also accept `_FILE` alternatives, read once at startup.
+//! Accounts and Resend keys also accept `_FILE` alternatives, read at startup; with
+//! `PUSH_SECRET_RELOAD=true` the Accounts token's file is also read again while running.
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -65,6 +66,8 @@ impl std::fmt::Debug for Sender {
 /// | `PUSH_HEALTH_ADDR` | address of `/healthz` and `/readyz` | `0.0.0.0:8081` |
 /// | `PUSH_DB_MAX_CONNECTIONS` | size of each of the two pools, at least 1 | `5` |
 /// | `PUSH_DEV_MAILBOX` | `1` serves the DEV ONLY `GET /dev/mailbox` (log sender only) | off |
+/// | `PUSH_SECRET_RELOAD` | `true` or `false`: read `PUSH_ACCOUNTS_TOKEN_FILE` again while running, so a rotation needs no restart (a mounted Secret's atomic update); the token must then come from its `_FILE`, and the health listener serves `/metrics` | `false` |
+/// | `PUSH_SECRET_RELOAD_INTERVAL_SECONDS` | reload only: how often the file is read, 1 to 3600 | `30` |
 #[derive(Clone, PartialEq, Eq)]
 pub struct Config {
     pub database: DatabaseTarget,
@@ -84,6 +87,8 @@ pub struct Config {
     pub health_addr: SocketAddr,
     pub store: StoreOptions,
     pub dev_mailbox: bool,
+    /// Runtime reload of the Accounts token file (`PUSH_SECRET_RELOAD`); none: read once.
+    pub reload: Option<push_credentials::ReloadSettings>,
 }
 
 impl std::fmt::Debug for Config {
@@ -110,6 +115,7 @@ impl std::fmt::Debug for Config {
             .field("health_addr", &self.health_addr)
             .field("store", &self.store)
             .field("dev_mailbox", &self.dev_mailbox)
+            .field("reload", &self.reload)
             .finish()
     }
 }
@@ -178,14 +184,10 @@ impl Config {
         let accounts_token =
             push_credentials::required_application_secret(&lookup, "PUSH_ACCOUNTS_TOKEN")
                 .map_err(problem)?;
-        if !((32..=256).contains(&accounts_token.len())
-            && accounts_token.bytes().all(|byte| byte.is_ascii_graphic()))
-        {
-            return Err(redacted(
-                "PUSH_ACCOUNTS_TOKEN",
-                "use 32 to 256 visible ASCII characters".to_owned(),
-            ));
-        }
+        self::accounts_token(&accounts_token)
+            .map_err(|reason| redacted("PUSH_ACCOUNTS_TOKEN", reason))?;
+        let reload = push_credentials::secret_reload(lookup_dyn, &["PUSH_ACCOUNTS_TOKEN"])
+            .map_err(problem)?;
         let resend_api_key = push_credentials::application_secret(&lookup, "PUSH_RESEND_API_KEY")
             .map_err(problem)?;
         let sender = match set("PUSH_EMAIL_SENDER").as_deref() {
@@ -295,7 +297,18 @@ impl Config {
             health_addr: parsed(&lookup, "PUSH_HEALTH_ADDR", ([0, 0, 0, 0], 8081).into())?,
             store,
             dev_mailbox,
+            reload,
         })
+    }
+}
+
+/// `PUSH_ACCOUNTS_TOKEN`, at start-up and when reloaded: 32 to 256 visible ASCII
+/// characters. The reason never shows the value.
+pub(crate) fn accounts_token(value: &str) -> Result<(), String> {
+    if (32..=256).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_graphic()) {
+        Ok(())
+    } else {
+        Err("use 32 to 256 visible ASCII characters".to_owned())
     }
 }
 
@@ -346,7 +359,7 @@ fn runtime_role(lookup: &impl Fn(&str) -> Option<String>) -> Result<Option<Strin
 }
 
 /// A datastore or identity variable that is missing or invalid; values are never shown.
-fn problem(problem: ConfigProblem) -> ConfigError {
+pub(crate) fn problem(problem: ConfigProblem) -> ConfigError {
     match problem {
         ConfigProblem::Missing(name) => ConfigError::Missing(name),
         ConfigProblem::Invalid { name, reason } => redacted(name, reason),
@@ -474,6 +487,61 @@ mod tests {
             ("PUSH_RESEND_API_KEY_FILE", "missing-application-key-file"),
         ]);
         assert!(config(&variables).is_err());
+    }
+
+    #[test]
+    fn secret_reload_is_off_by_default() {
+        assert_eq!(config(&REQUIRED).unwrap().reload, None);
+    }
+
+    #[test]
+    fn secret_reload_refuses_a_direct_accounts_token() {
+        let error = config(&with(&[("PUSH_SECRET_RELOAD", "true")])).unwrap_err();
+        let shown = format!("{error:?} {error}");
+        assert!(shown.contains("PUSH_ACCOUNTS_TOKEN"), "{shown}");
+        assert!(shown.contains("_FILE"), "{shown}");
+        assert!(!shown.contains(TOKEN), "{shown}");
+    }
+
+    #[test]
+    fn secret_reload_collects_the_token_file() {
+        let directory = std::path::PathBuf::from("target")
+            .join(format!("worker-reload-files-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("token");
+        std::fs::write(&path, format!("{TOKEN}\n")).unwrap();
+        let mut variables = REQUIRED.to_vec();
+        variables.retain(|(name, _)| *name != "PUSH_ACCOUNTS_TOKEN");
+        variables.extend([
+            ("PUSH_ACCOUNTS_TOKEN_FILE", path.to_str().unwrap()),
+            ("PUSH_SECRET_RELOAD", "true"),
+            ("PUSH_SECRET_RELOAD_INTERVAL_SECONDS", "3600"),
+        ]);
+        let configured = config(&variables);
+        std::fs::remove_dir_all(&directory).unwrap();
+        let configured = configured.unwrap();
+        assert_eq!(configured.accounts_token, TOKEN);
+        assert_eq!(
+            configured.reload,
+            Some(push_credentials::ReloadSettings {
+                interval: Duration::from_secs(3600),
+                files: [("PUSH_ACCOUNTS_TOKEN", path.clone())]
+                    .into_iter()
+                    .collect(),
+            })
+        );
+        let shown = format!("{configured:?}");
+        assert!(shown.contains("reload"), "{shown}");
+        assert!(!shown.contains(TOKEN), "{shown}");
+    }
+
+    #[test]
+    fn a_reloaded_accounts_token_follows_the_start_up_rules() {
+        assert!(accounts_token(TOKEN).is_ok());
+        for bad in ["too-short", "with a space but long enough to pass 32"] {
+            let reason = accounts_token(bad).unwrap_err();
+            assert!(!reason.contains(bad), "{reason}");
+        }
     }
 
     fn config(variables: &[(&str, &str)]) -> Result<Config, ConfigError> {

@@ -14,7 +14,9 @@ use axum::response::Response;
 use axum::routing::get;
 use prost::Message as _;
 use push_credentials::startup::{redis_permanent, retry};
-use push_credentials::{AuthMode, AzureConfig, RedisConnector};
+use push_credentials::{
+    AuthMode, AzureConfig, RedisConnector, Rejected, ReloadableSecret, SecretReloader,
+};
 use push_proto::internal::v1::messaging_client::MessagingClient;
 use push_proto::internal::v1::{
     AckRequest, ActivityRequest, CallDeviceRequest, CallRequest, DeleteRequest, EditRequest,
@@ -38,7 +40,7 @@ use tonic::transport::{Channel, Endpoint};
 use uuid::Uuid;
 
 use crate::activity::ActivityLimiter;
-use crate::config::Config;
+use crate::config::{Config, messaging_token};
 use crate::drain::Drain;
 use crate::hub::{Hub, Membership, Signal};
 use crate::limits::{Action, FrameBudget, Limits, RedisCounter, Refused, Subject};
@@ -78,20 +80,31 @@ const DETACH_TIMEOUT: Duration = Duration::from_secs(2);
 pub(crate) type MessagingApi = MessagingClient<InterceptedService<Channel, BearerToken>>;
 
 /// Puts `authorization: Bearer <token>` on every call. message-svc compares it in
-/// constant time and refuses `Messaging` calls without it: they act as any user.
+/// constant time and refuses `Messaging` calls without it: they act as any user. The
+/// token is read at every call, so a reloaded one is sent at once.
 #[derive(Clone)]
-pub(crate) struct BearerToken(MetadataValue<Ascii>);
+pub(crate) struct BearerToken(ReloadableSecret<MetadataValue<Ascii>>);
 
 impl Interceptor for BearerToken {
     fn call(
         &mut self,
         mut request: tonic::Request<()>,
     ) -> Result<tonic::Request<()>, tonic::Status> {
-        request
-            .metadata_mut()
-            .insert("authorization", self.0.clone());
+        let bearer = MetadataValue::clone(&self.0.current());
+        request.metadata_mut().insert("authorization", bearer);
         Ok(request)
     }
+}
+
+/// `authorization` metadata presenting the Messaging token, checked like at start-up;
+/// never indexed by HTTP/2 or shown in header dumps.
+fn bearer(token: &str) -> Result<MetadataValue<Ascii>, String> {
+    messaging_token(token)?;
+    let mut bearer: MetadataValue<Ascii> = format!("Bearer {token}")
+        .parse()
+        .map_err(|_| "PUSH_MESSAGING_TOKEN is not fit for a header".to_owned())?;
+    bearer.set_sensitive(true);
+    Ok(bearer)
 }
 
 #[derive(Clone)]
@@ -129,11 +142,15 @@ pub async fn serve(
         .keep_alive_timeout(Duration::from_secs(10))
         .keep_alive_while_idle(true)
         .tcp_keepalive(Some(Duration::from_secs(60)));
-    let mut bearer: MetadataValue<Ascii> = format!("Bearer {}", config.messaging_token)
-        .parse()
-        .map_err(|_| anyhow::anyhow!("PUSH_MESSAGING_TOKEN is not fit for a header"))?;
-    bearer.set_sensitive(true);
-    let messaging = MessagingClient::with_interceptor(endpoint.connect_lazy(), BearerToken(bearer));
+    let reloader = SecretReloader::new(config.reload.clone());
+    let token = reloader
+        .watch(
+            ("PUSH_MESSAGING_TOKEN", &config.messaging_token),
+            None,
+            |primary, _| bearer(primary).map_err(|_| Rejected::Primary),
+        )
+        .map_err(crate::config::problem)?;
+    let messaging = MessagingClient::with_interceptor(endpoint.connect_lazy(), BearerToken(token));
     push_credentials::install_crypto_provider();
     let azure = config
         .azure
@@ -207,8 +224,15 @@ pub async fn serve(
         shutdown: shutdown.clone(),
     };
 
+    let reload_task = reloader.spawn(shutdown.clone());
+    if let Some(interval) = reloader.interval() {
+        tracing::info!(
+            interval_seconds = interval.as_secs(),
+            "the Messaging token is reloaded from its file"
+        );
+    }
     let health_server = tokio::spawn(
-        axum::serve(health, health_router(verifier, shutdown.clone()))
+        axum::serve(health, health_router(verifier, shutdown.clone(), reloader))
             .with_graceful_shutdown(shutdown.clone().cancelled_owned())
             .into_future(),
     );
@@ -234,6 +258,9 @@ pub async fn serve(
     }
     subscriber.await?;
     keys.await?;
+    if let Some(reload_task) = reload_task {
+        let _ = reload_task.await;
+    }
     health_server.await??;
     tracing::info!("stopped");
     Ok(())
@@ -270,9 +297,14 @@ async fn refresh_keys(verifier: Verifier, shutdown: CancellationToken) {
 /// shutdown begins. Readiness does not depend on Redis: without it devices still get
 /// their entries, only later (after `Ready`, after acks and on retries), while an unready
 /// gateway would refuse every client. The subscriber reconnects by itself, so liveness
-/// does not depend on it either.
-fn health_router(verifier: Verifier, shutdown: CancellationToken) -> Router {
-    Router::new()
+/// does not depend on it either. With `PUSH_SECRET_RELOAD`, `/metrics` serves the secret
+/// reload counters in the Prometheus text format 0.0.4; without, there is no `/metrics`.
+fn health_router(
+    verifier: Verifier,
+    shutdown: CancellationToken,
+    reloader: SecretReloader,
+) -> Router {
+    let router = Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route(
             "/readyz",
@@ -285,7 +317,22 @@ fn health_router(verifier: Verifier, shutdown: CancellationToken) -> Router {
                     (StatusCode::OK, "ready")
                 }
             }),
-        )
+        );
+    if !reloader.enabled() {
+        return router;
+    }
+    router.route(
+        "/metrics",
+        get(move || async move {
+            (
+                [(
+                    axum::http::header::CONTENT_TYPE,
+                    "text/plain; version=0.0.4; charset=utf-8",
+                )],
+                reloader.render_metrics(),
+            )
+        }),
+    )
 }
 
 /// A message is at most [`MAX_FRAME_BYTES`]. A WebSocket frame may be bigger, up to

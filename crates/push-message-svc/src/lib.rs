@@ -24,7 +24,9 @@ mod templates;
 
 pub use calls::{CallHistory, CallHistoryApi, CallService, CallsApi, RedisCalls};
 pub use config::{AgentsConfig, CallsConfig, Config, ConfigError, MigrateConfig};
-pub use grpc::{AccountsApi, DirectoryApi, InternalToken, MAX_VISIBLE_USERS, MessagingApi};
+pub use grpc::{
+    AccountsApi, DirectoryApi, InternalToken, InternalTokens, MAX_VISIBLE_USERS, MessagingApi,
+};
 pub use listeners::Listeners;
 pub use metrics::{Metrics, SignalFrame};
 pub use notify::RedisNotifier;

@@ -38,6 +38,7 @@ use tokio_stream::wrappers::TcpListenerStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use tokio_util::sync::CancellationToken;
+use tonic::service::Interceptor;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
@@ -144,6 +145,10 @@ struct Stack {
     /// auth-svc's token issuer, whose key set the gateway fetches.
     issuer: AccessTokens,
     gateway: SocketAddr,
+    /// The gateway's health listener.
+    health: SocketAddr,
+    /// The `authorization` of the last call message-svc received.
+    presented: Arc<Mutex<Option<String>>>,
     shutdown: CancellationToken,
     server: JoinHandle<anyhow::Result<()>>,
 }
@@ -152,6 +157,8 @@ struct Stack {
 const AUDIENCE: &str = "ws://push.test/v1/socket";
 /// The gateway's token for message-svc's `Messaging` API.
 const MESSAGING_TOKEN: &str = "messaging-token-for-the-gateway-tests";
+/// The token that replaces [`MESSAGING_TOKEN`] in the rotation test.
+const ROTATED_TOKEN: &str = "messaging-token-rotated-for-the-gateway-tests";
 /// How long a closed connection keeps its presence lease: short, so tests see offline.
 const PRESENCE_GRACE: Duration = Duration::from_millis(300);
 
@@ -164,6 +171,16 @@ async fn stack() -> Stack {
 /// As [`stack`], with message-svc failing its first `sync_failures` syncs, and the
 /// gateway announcing `heartbeat`.
 async fn stack_with(sync_failures: u32, heartbeat: Duration) -> Stack {
+    stack_from(sync_failures, heartbeat, None).await
+}
+
+/// As [`stack_with`]; with `reload`, the gateway reads its token from that file and
+/// reloads it every second, and message-svc also accepts [`ROTATED_TOKEN`].
+async fn stack_from(
+    sync_failures: u32,
+    heartbeat: Duration,
+    reload: Option<std::path::PathBuf>,
+) -> Stack {
     let redis = Redis::default()
         .with_tag("7-alpine")
         .start()
@@ -183,6 +200,12 @@ async fn stack_with(sync_failures: u32, heartbeat: Duration) -> Stack {
     ));
     let grpc = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let message_svc = format!("http://{}", grpc.local_addr().unwrap());
+    let presented = Arc::new(Mutex::new(None));
+    let mut guard = InternalToken::messaging(Some(MESSAGING_TOKEN.to_owned()));
+    if reload.is_some() {
+        guard = guard.with_secondary(Some(ROTATED_TOKEN.to_owned()));
+    }
+    let record = Arc::clone(&presented);
     tokio::spawn(
         tonic::transport::Server::builder()
             .add_service(MessagingServer::with_interceptor(
@@ -190,7 +213,14 @@ async fn stack_with(sync_failures: u32, heartbeat: Duration) -> Stack {
                     api: MessagingApi::with_presence(Arc::clone(&messaging), presence),
                     sync_failures: Mutex::new(sync_failures),
                 },
-                InternalToken::messaging(Some(MESSAGING_TOKEN.to_owned())),
+                move |request: Request<()>| {
+                    *record.lock().unwrap() = request
+                        .metadata()
+                        .get("authorization")
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_owned);
+                    guard.call(request)
+                },
             ))
             .serve_with_incoming(TcpListenerStream::new(grpc)),
     );
@@ -224,7 +254,12 @@ async fn stack_with(sync_failures: u32, heartbeat: Duration) -> Stack {
         presence_grace: PRESENCE_GRACE,
         calls: false,
         call_attempts_per_hour: 30,
+        reload: reload.map(|path| push_credentials::ReloadSettings {
+            interval: Duration::from_secs(1),
+            files: [("PUSH_MESSAGING_TOKEN", path)].into_iter().collect(),
+        }),
     };
+    let health_addr = config.health_addr;
     let shutdown = CancellationToken::new();
     let server = tokio::spawn(serve(config, listener, health, shutdown.clone()));
     Stack {
@@ -233,6 +268,8 @@ async fn stack_with(sync_failures: u32, heartbeat: Duration) -> Stack {
         message_svc,
         issuer,
         gateway,
+        health: health_addr,
+        presented,
         shutdown,
         server,
     }
@@ -330,6 +367,66 @@ async fn close_code(socket: &mut Socket) -> u16 {
             other => panic!("expected a close frame, got {other:?}"),
         }
     }
+}
+
+#[tokio::test]
+async fn a_reloaded_messaging_token_is_sent_without_a_restart() {
+    let directory = std::path::PathBuf::from("target")
+        .join(format!("gateway-token-reload-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let file = directory.join("messaging-token");
+    std::fs::write(&file, format!("{MESSAGING_TOKEN}\n")).unwrap();
+    let stack = stack_from(0, Duration::from_secs(30), Some(file.clone())).await;
+    let (user, device) = person(&stack).await;
+    let presented = || stack.presented.lock().unwrap().clone();
+    drop(ready(&stack, user, device).await);
+    let before = presented();
+
+    let staged = directory.join("staged");
+    std::fs::write(&staged, ROTATED_TOKEN).unwrap();
+    std::fs::rename(&staged, &file).unwrap();
+    let rotated = Some(format!("Bearer {ROTATED_TOKEN}"));
+    let mut after = None;
+    for _ in 0..50 {
+        let (user, device) = person(&stack).await;
+        drop(ready(&stack, user, device).await);
+        after = presented();
+        if after == rotated {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let metrics = reqwest::get(format!("http://{}/metrics", stack.health))
+        .await
+        .unwrap();
+    let content_type = metrics.headers()[reqwest::header::CONTENT_TYPE].clone();
+    let metrics = metrics.text().await.unwrap();
+
+    stack.shutdown.cancel();
+    stack.server.await.unwrap().unwrap();
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert_eq!(before, Some(format!("Bearer {MESSAGING_TOKEN}")));
+    assert_eq!(after, rotated, "the gateway never sent the reloaded token");
+    assert_eq!(content_type, "text/plain; version=0.0.4; charset=utf-8");
+    assert!(
+        metrics.contains(
+            "push_secret_reload_total{secret=\"PUSH_MESSAGING_TOKEN\",result=\"changed\"} 1\n"
+        ),
+        "{metrics}"
+    );
+    assert!(!metrics.contains(MESSAGING_TOKEN) && !metrics.contains(ROTATED_TOKEN));
+}
+
+#[tokio::test]
+async fn without_reload_the_health_listener_serves_no_metrics() {
+    let stack = stack().await;
+    let status = reqwest::get(format!("http://{}/metrics", stack.health))
+        .await
+        .unwrap()
+        .status();
+    stack.shutdown.cancel();
+    stack.server.await.unwrap().unwrap();
+    assert_eq!(status, reqwest::StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use push_credentials::ReloadableSecret;
 use push_proto::id_bytes;
 use push_proto::internal::v1::accounts_client::AccountsClient;
 use push_proto::internal::v1::{AccountAgent, AccountDevice, AccountUser};
@@ -108,12 +109,15 @@ impl Accounts {
     /// shared internal token message-svc requires for this API. It connects on first use
     /// and reconnects by itself.
     pub fn new(url: &str, token: &str) -> Result<Self, String> {
-        let bearer = format!("Bearer {token}")
-            .parse()
-            .map_err(|_| "the Accounts token cannot be sent as metadata".to_owned())?;
-        let mut bearer: MetadataValue<Ascii> = bearer;
-        // Never indexed by HTTP/2 or shown in header dumps.
-        bearer.set_sensitive(true);
+        Self::with_bearer(url, ReloadableSecret::fixed(bearer(token)?))
+    }
+
+    /// Like [`Accounts::new`], presenting the current value of `bearer` (see [`bearer`])
+    /// on every call, so a reloaded token is used at once.
+    pub fn with_bearer(
+        url: &str,
+        bearer: ReloadableSecret<MetadataValue<Ascii>>,
+    ) -> Result<Self, String> {
         let channel = Endpoint::from_shared(url.to_owned())
             .map_err(|_| "not a valid message-svc URL".to_owned())?
             .connect_timeout(CONNECT_TIMEOUT)
@@ -172,9 +176,19 @@ impl Accounts {
     }
 }
 
-/// Adds `authorization: Bearer <token>` to every call.
+/// `authorization` metadata presenting `token`, never indexed by HTTP/2 or shown in header
+/// dumps.
+pub fn bearer(token: &str) -> Result<MetadataValue<Ascii>, String> {
+    let mut bearer: MetadataValue<Ascii> = format!("Bearer {token}")
+        .parse()
+        .map_err(|_| "the Accounts token cannot be sent as metadata".to_owned())?;
+    bearer.set_sensitive(true);
+    Ok(bearer)
+}
+
+/// Adds `authorization: Bearer <token>` to every call: its value at the time of the call.
 #[derive(Clone)]
-struct Bearer(MetadataValue<Ascii>);
+struct Bearer(ReloadableSecret<MetadataValue<Ascii>>);
 
 impl std::fmt::Debug for Bearer {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -184,9 +198,8 @@ impl std::fmt::Debug for Bearer {
 
 impl Interceptor for Bearer {
     fn call(&mut self, mut request: Request<()>) -> Result<Request<()>, Status> {
-        request
-            .metadata_mut()
-            .insert("authorization", self.0.clone());
+        let bearer = MetadataValue::clone(&self.0.current());
+        request.metadata_mut().insert("authorization", bearer);
         Ok(request)
     }
 }
@@ -276,6 +289,69 @@ mod tests {
             AccountEvent::parse("user.verified", &json!({"user_id": "nope"})),
             Some(Err(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn a_reloaded_token_is_presented_from_the_next_call() {
+        use std::sync::Arc;
+
+        use push_credentials::{ReloadSettings, ReloadableSecret, SecretReloader};
+        use push_domain::{InMemoryStore, Messaging, RecordingNotifier, SystemClock};
+        use push_message_svc::{AccountsApi, InternalToken};
+        use push_proto::internal::v1::accounts_server::AccountsServer;
+        use tokio_stream::wrappers::TcpListenerStream;
+
+        const OLD: &str = "accounts-token-old-of-the-accounts-tests";
+        const NEW: &str = "accounts-token-new-of-the-accounts-tests";
+        // message-svc already accepts only the new token.
+        let messaging = Arc::new(Messaging::new(
+            InMemoryStore::default(),
+            SystemClock,
+            Arc::new(RecordingNotifier::default()),
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(
+            tonic::transport::Server::builder()
+                .add_service(AccountsServer::with_interceptor(
+                    AccountsApi::new(messaging),
+                    InternalToken::accounts(Some(NEW.to_owned())),
+                ))
+                .serve_with_incoming(TcpListenerStream::new(listener)),
+        );
+
+        let directory = std::path::PathBuf::from("target")
+            .join(format!("worker-accounts-reload-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let file = directory.join("token");
+        std::fs::write(&file, OLD).unwrap();
+        let reloader = SecretReloader::new(Some(ReloadSettings {
+            interval: Duration::from_secs(30),
+            files: [("PUSH_ACCOUNTS_TOKEN", file.clone())]
+                .into_iter()
+                .collect(),
+        }));
+        let token: ReloadableSecret<MetadataValue<Ascii>> = reloader
+            .watch(("PUSH_ACCOUNTS_TOKEN", OLD), None, |primary, _| {
+                bearer(primary).map_err(|_| push_credentials::Rejected::Primary)
+            })
+            .unwrap();
+        let accounts = Accounts::with_bearer(&url, token).unwrap();
+        let event = |user: Uuid| AccountEvent::DeviceRegistered {
+            user,
+            device: Uuid::now_v7(),
+        };
+        let before = accounts.apply(event(Uuid::now_v7())).await;
+        std::fs::write(&file, format!("{NEW}\n")).unwrap();
+        reloader.poll();
+        let after = accounts.apply(event(Uuid::now_v7())).await;
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert!(
+            matches!(&before, Outcome::Failed { reason, .. } if reason.contains("Unauthenticated")),
+            "{before:?}"
+        );
+        assert_eq!(after, Outcome::Done);
+        assert!(!format!("{accounts:?}").contains(NEW));
     }
 
     #[test]

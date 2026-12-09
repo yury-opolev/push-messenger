@@ -228,6 +228,7 @@ async fn gateway(
         presence_grace: Duration::from_millis(300),
         calls: true,
         call_attempts_per_hour: ATTEMPTS,
+        reload: None,
     };
     tokio::spawn(serve(config, listener, health, shutdown.clone()));
     address
