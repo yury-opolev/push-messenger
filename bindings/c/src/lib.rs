@@ -11,6 +11,8 @@
 //!   anything with fields, shaped by [`push_sdk_ffi::json`]) that the caller owns and frees
 //!   with `push_string_free`. JSON keeps the ABI stable as the SDK grows: a new field is
 //!   not a new struct layout.
+//! - **Bytes** out (a downloaded image) come with their length; the caller frees them with
+//!   `push_bytes_free`. Inside JSON, bytes are base64.
 //! - **Blocking.** A call that talks to the servers blocks the calling thread until it ends;
 //!   the SDK's own time limits bound every one (requests: 15 s for the connection and 15 s
 //!   for the answer). Callbacks and completions would hand the app's context pointer to
@@ -439,6 +441,14 @@ pub unsafe extern "C" fn push_error_free(error: *mut PushError) {
 pub unsafe extern "C" fn push_string_free(value: *mut c_char) {
     if !value.is_null() {
         drop(unsafe { CString::from_raw(value) });
+    }
+}
+
+/// Frees bytes the SDK returned (`data_len` as it said); NULL is ignored.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn push_bytes_free(data: *mut u8, data_len: usize) {
+    if !data.is_null() {
+        drop(unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(data, data_len)) });
     }
 }
 

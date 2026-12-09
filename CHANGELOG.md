@@ -145,8 +145,8 @@ Notable changes for consumers of push-messenger. Newest first.
     by the new CI job `media-fuzz` (nightly, 60 s each); the crate's proptest no-panic
     tests run in the normal test suite.
 
-- **Image attachments in push-sdk** ([guide](docs/sdk-bindings.md#image-attachments); the
-  Node and C bindings follow). `Client::send_images(conversation, images, caption)` queues
+- **Image attachments in push-sdk** ([guide](docs/sdk-bindings.md#image-attachments)).
+  `Client::send_images(conversation, images, caption)` queues
   1 to 4 images (PNG, JPEG, WebP or GIF, ≤ 10 MiB each, checked locally) with an optional
   caption; the outbox uploads them to `POST /v1/attachments` on the socket's origin with
   the access token (backoff on 408, 429, 503 and network errors; a refused image or a
@@ -159,6 +159,12 @@ Notable changes for consumers of push-messenger. Newest first.
   `Identify` now always advertises `CAPABILITY_ATTACHMENTS`. Local store schema 5 adds
   `outbox_attachments` (pending images, until the `SendAck`) and `message_attachments`
   (metadata and thumbnails only; removed with the message).
+
+- **Image attachments in the Node and C bindings**: `sendImages` / `push_client_send_images`,
+  `attachmentLink` / `push_client_attachment_link`, `downloadAttachment` /
+  `push_client_download_attachment` (bytes freed with the new `push_bytes_free`), and
+  `attachments` on every message (`{id, mediaType, size, width, height, thumbnail,
+  sha256}`; base64 in the JSON, Buffers in Node).
 
 - **Secret rotation without restarts** (opt-in;
   [design](docs/superpowers/specs/2026-12-09-seamless-secret-rotation-design.md),

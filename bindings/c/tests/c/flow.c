@@ -317,6 +317,93 @@ int main(int argc, char **argv) {
     push_string_free(text);
     step("sent a message: messageSent (seq 1), the peer's answer (seq 2), both stored");
 
+    {
+        static const uint8_t png[] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n',
+                                      1,    2,   3,   4,   5,    6,    7,    8};
+        const char *images = "[{\"mediaType\":\"image/png\",\"data\":\"iVBORw0KGgoBAgMEBQYHCA==\"}]";
+        char image_msg_id[64];
+        char message_id[64];
+        char attachment_id[64];
+        uint8_t *data = (uint8_t *)"not the SDK's";
+        size_t data_len = 0;
+        int image_sent = 0;
+
+        if (push_client_send_images(client, conversation, images, "look from C", &text, &error) !=
+            PUSH_OK)
+            fail("send an image", error);
+        if (!field(text, "clientMsgId", image_msg_id, sizeof image_msg_id) ||
+            !strstr(text, "\"body\":\"look from C\"") || !strstr(text, "\"status\":\"pending\"") ||
+            !strstr(text, "\"attachments\":[]"))
+            fail("the image message's local echo", NULL);
+        push_string_free(text);
+        expect_code("images that are not JSON",
+                    push_client_send_images(client, conversation, "[{", NULL, &text, &error),
+                    &error, "invalid");
+        if (text != NULL) fail("a failed send_images leaves its result place NULL", NULL);
+        expect_code("an image of a type the server does not take",
+                    push_client_send_images(client, conversation,
+                                            "[{\"mediaType\":\"image/svg+xml\",\"data\":\"PHN2Zy8+\"}]",
+                                            NULL, &text, &error),
+                    &error, "invalid");
+        for (waited = 0; waited < 100 && !image_sent; waited++) {
+            char *event = NULL;
+            if (push_client_next_event(client, 100, &event, &error) != PUSH_OK)
+                fail("next event", error);
+            if (!event) continue;
+            if (strstr(event, "\"type\":\"messageSent\"") && strstr(event, image_msg_id)) {
+                if (!field(event, "messageId", message_id, sizeof message_id))
+                    fail("the image message's id", NULL);
+                image_sent = 1;
+            }
+            push_string_free(event);
+        }
+        if (!image_sent) fail("the image message was sent", NULL);
+        /* The message gets its attachments when the server delivers it back. */
+        attachment_id[0] = '\0';
+        for (waited = 0; waited < 100 && !attachment_id[0]; waited++) {
+            const char *own;
+            if (push_client_messages(client, conversation, NULL, 10, &text, &error) != PUSH_OK)
+                fail("messages with an image", error);
+            own = strstr(text, message_id);
+            if (own && strstr(own, "\"attachments\":[{")) {
+                if (!strstr(own, "\"mediaType\":\"image/png\"") ||
+                    !strstr(own, "\"thumbnail\":\"UklGRgwAAABXRUJQZmFrZQ==\"") ||
+                    !strstr(own, "\"size\":16") ||
+                    !field(strstr(own, "\"attachments\":[{"), "id", attachment_id, sizeof attachment_id))
+                    fail("the attachment's metadata and thumbnail", NULL);
+            }
+            push_string_free(text);
+            if (!attachment_id[0]) pause_ms(100);
+        }
+        if (!attachment_id[0]) fail("the image message's attachments", NULL);
+        step("sent an image: the local echo, messageSent, then its attachment and thumbnail");
+
+        if (push_client_attachment_link(client, message_id, attachment_id, &text, &error) != PUSH_OK)
+            fail("an attachment link", error);
+        if (!strstr(text, "\"url\":\"http") || !strstr(text, attachment_id) ||
+            !strstr(text, "\"expiresAt\":"))
+            fail("the link is absolute and expires", NULL);
+        push_string_free(text);
+        if (push_client_download_attachment(client, message_id, attachment_id, &data, &data_len,
+                                            &error) != PUSH_OK)
+            fail("download an image", error);
+        if (data_len != sizeof png || memcmp(data, png, sizeof png) != 0)
+            fail("the downloaded image is the one sent", NULL);
+        push_bytes_free(data, data_len);
+        push_bytes_free(NULL, 0);
+        data = (uint8_t *)"not the SDK's";
+        expect_code("a download with no place for the length",
+                    push_client_download_attachment(client, message_id, attachment_id, &data, NULL,
+                                                    &error),
+                    &error, "invalid");
+        if (data != NULL) fail("a failed download leaves its data place NULL", NULL);
+        expect_code("a link to an attachment that is not an id",
+                    push_client_attachment_link(client, message_id, "x", &text, &error), &error,
+                    "invalid");
+        if (text != NULL) fail("a failed link leaves its result place NULL", NULL);
+        step("got a link to the image and downloaded it");
+    }
+
     if (push_client_send_rich(client, conversation,
                               "{\"tpl\":\"agent.approval@1\",\"params\":{},\"fallback\":\"Deploy?\"}",
                               &text, &error) != PUSH_OK)

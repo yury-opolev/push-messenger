@@ -3,6 +3,9 @@
 import {
   Account,
   ActivityState,
+  Attachment,
+  AttachmentLink,
+  ImageUpload,
   Client,
   Presence,
   PresenceState,
@@ -73,6 +76,19 @@ async function app(): Promise<void> {
     console.log(cardSeq);
   }
   const history = await client.messages(conversation.id, null, 50);
+  const photo: ImageUpload = { mediaType: 'image/png', data: new Uint8Array([0x89, 0x50, 0x4e, 0x47]) };
+  const withImage = await client.sendImages(conversation.id, [photo], 'look');
+  await client.sendImages(conversation.id, [photo]);
+  for (const message of history) {
+    const shown: Attachment | undefined = message.attachments[0];
+    if (shown && message.messageId) {
+      const thumbnail: Uint8Array = shown.thumbnail;
+      const link: AttachmentLink = await client.attachmentLink(message.messageId, shown.id);
+      const image: Uint8Array = await client.downloadAttachment(message.messageId, shown.id);
+      console.log(thumbnail.length, shown.sha256.length, shown.width, link.url, link.expiresAt, image.length);
+    }
+  }
+  console.log(withImage.attachments.length);
   console.log(echo.seq, history.length);
   const doing: ActivityState = 'working';
   await client.sendActivity(conversation.id, doing, 'Running tests');

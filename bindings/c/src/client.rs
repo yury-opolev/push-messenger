@@ -3,7 +3,9 @@
 use std::ffi::c_char;
 use std::time::Duration;
 
-use push_sdk::{ClientMsgId, ConversationId, DatabaseKey, DeviceId, SdkError, UserId};
+use push_sdk::{
+    AttachmentId, ClientMsgId, ConversationId, DatabaseKey, DeviceId, MessageId, SdkError, UserId,
+};
 use push_sdk_ffi::json;
 
 use crate::{
@@ -472,6 +474,98 @@ pub unsafe extern "C" fn push_client_mark_read(
         let this = unsafe { handle(client) }?;
         let id = unsafe { conversation_id(conversation_id_text) }?;
         this.client.mark_read(id, seq)
+    })
+}
+
+// ----- image attachments -----
+
+unsafe fn message_id(value: *const c_char) -> Result<MessageId, SdkError> {
+    json::id(unsafe { text(value, "message_id") }?, "message_id")
+}
+
+unsafe fn attachment_id(value: *const c_char) -> Result<AttachmentId, SdkError> {
+    json::id(unsafe { text(value, "attachment_id") }?, "attachment_id")
+}
+
+/// Queues a text message with 1 to 4 images: `images_json` is `[{"mediaType", "data"}]`,
+/// `data` the image's bytes as base64 (PNG, JPEG, WebP or GIF, at most 10 MiB each);
+/// `caption` may be NULL or empty. All are checked first (`invalid`). `*message_json` gets
+/// the local echo, as with `push_client_send`; the images are uploaded, then the message
+/// sent, once connected. Its `attachments` come with the server's delivery of it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn push_client_send_images(
+    client: *const PushClient,
+    conversation_id_text: *const c_char,
+    images_json: *const c_char,
+    caption: *const c_char,
+    message_json: *mut *mut c_char,
+    error: *mut *mut PushError,
+) -> i32 {
+    guard(error, || {
+        let out = place(message_json, "message_json")?;
+        let this = unsafe { handle(client) }?;
+        let id = unsafe { conversation_id(conversation_id_text) }?;
+        let images: serde_json::Value =
+            serde_json::from_str(unsafe { text(images_json, "images_json") }?)
+                .map_err(|_| SdkError::Invalid("images_json is not JSON".to_owned()))?;
+        let images = json::images(images)?;
+        let caption = if caption.is_null() {
+            ""
+        } else {
+            unsafe { text(caption, "caption") }?
+        };
+        let message = wait(this.client.send_images(id, images, caption))?;
+        put_json(out, &json::message(&message));
+        Ok(())
+    })
+}
+
+/// A short-lived link to the full image of an attachment on a message, as `{"url",
+/// "expiresAt"}`: an absolute URL that needs no token until it expires (5 minutes by
+/// default). Never log or share it; ask again once it expired.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn push_client_attachment_link(
+    client: *const PushClient,
+    message_id_text: *const c_char,
+    attachment_id_text: *const c_char,
+    link_json: *mut *mut c_char,
+    error: *mut *mut PushError,
+) -> i32 {
+    guard(error, || {
+        let out = place(link_json, "link_json")?;
+        let this = unsafe { handle(client) }?;
+        let message = unsafe { message_id(message_id_text) }?;
+        let attachment = unsafe { attachment_id(attachment_id_text) }?;
+        let link = wait(this.client.attachment_link(message, attachment))?;
+        put_json(out, &json::attachment_link(&link));
+        Ok(())
+    })
+}
+
+/// Downloads the full image of an attachment on a message (through a new link, renewed
+/// once if refused), checked against its stored size and SHA-256. `*data` gets the bytes
+/// and `*data_len` their length; free them with `push_bytes_free(data, data_len)`.
+/// `not_found`: the image is gone (its message was deleted).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn push_client_download_attachment(
+    client: *const PushClient,
+    message_id_text: *const c_char,
+    attachment_id_text: *const c_char,
+    data: *mut *mut u8,
+    data_len: *mut usize,
+    error: *mut *mut PushError,
+) -> i32 {
+    guard(error, || {
+        let out = place(data, "data")?;
+        let out_len = buffer(data_len, "data_len")?;
+        let this = unsafe { handle(client) }?;
+        let message = unsafe { message_id(message_id_text) }?;
+        let attachment = unsafe { attachment_id(attachment_id_text) }?;
+        let image = wait(this.client.download_attachment(message, attachment))?;
+        let image = image.into_boxed_slice();
+        unsafe { *out_len = image.len() };
+        unsafe { *out = Box::into_raw(image).cast::<u8>() };
+        Ok(())
     })
 }
 

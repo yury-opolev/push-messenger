@@ -7,7 +7,8 @@
 //! codes keep the SDK's snake_case (`"wrong_key"`). Ids are UUID strings; times are
 //! microseconds since the Unix epoch, as in the SDK (they stay below 2^53, so JavaScript
 //! numbers hold them exactly), except fields named `…Ms` (activity, presence and calls),
-//! which are milliseconds. The schema is documented in `docs/sdk-bindings.md`.
+//! which are milliseconds. Bytes (an image's thumbnail and SHA-256, an image to send) are
+//! standard, padded base64. The schema is documented in `docs/sdk-bindings.md`.
 //!
 //! Nothing here logs. The database key never passes through JSON: the bindings take it as
 //! bytes ([`config`]).
@@ -16,11 +17,11 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use push_sdk::{
-    Account, Activity, ActivityState, AgentSettings, CallDirection, CallEvent, CallState,
-    CallStatus, ConnectionState, Contact, ContactState, Conversation, ConversationKind,
-    DatabaseKey, Device, Event, IceCandidate, InboundPolicy, Invite, Message, MessageKind,
-    MessageStatus, OutboxKind, OutgoingAction, OutgoingKind, OutgoingPolicy, OutgoingState,
-    Platform, Presence, PresenceState, Profile, SdkError, SdpKind,
+    Account, Activity, ActivityState, AgentSettings, AttachmentInfo, AttachmentLink, CallDirection,
+    CallEvent, CallState, CallStatus, ConnectionState, Contact, ContactState, Conversation,
+    ConversationKind, DatabaseKey, Device, Event, IceCandidate, ImageUpload, InboundPolicy, Invite,
+    Message, MessageKind, MessageStatus, OutboxKind, OutgoingAction, OutgoingKind, OutgoingPolicy,
+    OutgoingState, Platform, Presence, PresenceState, Profile, SdkError, SdpKind,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -101,7 +102,98 @@ pub fn message(message: &Message) -> Value {
         "status": status,
         "answerSeq": message.answer_seq,
         "cardSeq": message.card_seq,
+        "attachments": list(&message.attachments, attachment),
     })
+}
+
+/// An image on a message: `{id, mediaType, size, width, height, thumbnail, sha256}`, the
+/// thumbnail (a WebP image) and the SHA-256 (32 bytes) as base64.
+pub fn attachment(attachment: &AttachmentInfo) -> Value {
+    json!({
+        "id": attachment.id.to_string(),
+        "mediaType": attachment.media_type,
+        "size": attachment.size,
+        "width": attachment.width,
+        "height": attachment.height,
+        "thumbnail": base64(&attachment.thumbnail),
+        "sha256": base64(&attachment.sha256),
+    })
+}
+
+/// `{url, expiresAt}`: a link to a full image that needs no token until it expires; never
+/// log it.
+pub fn attachment_link(link: &AttachmentLink) -> Value {
+    json!({ "url": link.url, "expiresAt": link.expires_at })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ImageFields {
+    media_type: String,
+    data: String,
+}
+
+/// The images to send from `[{"mediaType", "data"}]`, `data` the image's bytes as base64
+/// (standard alphabet, padded). The SDK checks the images themselves.
+pub fn images(value: Value) -> Result<Vec<ImageUpload>, SdkError> {
+    let fields: Vec<ImageFields> = serde_json::from_value(value)
+        .map_err(|error| SdkError::Invalid(format!("images: {error}")))?;
+    fields
+        .into_iter()
+        .map(|image| {
+            let bytes = from_base64(&image.data)
+                .ok_or_else(|| SdkError::Invalid("an image's data is not base64".to_owned()))?;
+            Ok(ImageUpload {
+                bytes,
+                media_type: image.media_type,
+            })
+        })
+        .collect()
+}
+
+const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// `bytes` as standard, padded base64.
+fn base64(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let group = chunk.iter().enumerate().fold(0u32, |group, (i, byte)| {
+            group | u32::from(*byte) << (16 - 8 * i)
+        });
+        for i in 0..4 {
+            if i <= chunk.len() {
+                text.push(char::from(BASE64[(group >> (18 - 6 * i)) as usize & 63]));
+            } else {
+                text.push('=');
+            }
+        }
+    }
+    text
+}
+
+/// The bytes of standard, padded base64; `None` for anything else.
+fn from_base64(text: &str) -> Option<Vec<u8>> {
+    let text = text.as_bytes();
+    if text.len() % 4 != 0 {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(text.len() / 4 * 3);
+    let groups = text.len() / 4;
+    for (n, chunk) in text.chunks(4).enumerate() {
+        let padding = chunk.iter().rev().take_while(|c| **c == b'=').count();
+        if padding > 2 || (padding > 0 && n + 1 != groups) {
+            return None;
+        }
+        let mut group = 0u32;
+        for (i, c) in chunk[..4 - padding].iter().enumerate() {
+            let value = BASE64.iter().position(|known| known == c)?;
+            group |= (value as u32) << (18 - 6 * i);
+        }
+        for i in 0..3 - padding {
+            bytes.push((group >> (16 - 8 * i)) as u8);
+        }
+    }
+    Some(bytes)
 }
 
 pub fn conversation(conversation: &Conversation) -> Value {
@@ -645,6 +737,111 @@ mod tests {
             device_id: DeviceId::new(),
         });
         assert_eq!(account["userId"], sender.to_string());
+    }
+
+    #[test]
+    fn a_message_lists_its_attachments_with_the_bytes_as_base64() {
+        let id = push_sdk::AttachmentId::new();
+        let shown = message(&Message {
+            conversation_id: ConversationId::new(),
+            client_msg_id: ClientMsgId::new(),
+            message_id: None,
+            seq: Some(1),
+            sender_id: UserId::new(),
+            kind: MessageKind::Text,
+            body: Some("look".to_owned()),
+            client_ts: None,
+            server_ts: None,
+            edited_at: None,
+            deleted: false,
+            status: MessageStatus::Received,
+            answer_seq: None,
+            card_seq: None,
+            attachments: vec![AttachmentInfo {
+                id,
+                media_type: "image/png".to_owned(),
+                size: 70,
+                width: 3,
+                height: 2,
+                thumbnail: b"RIFF\x0c\0\0\0WEBPfake".to_vec(),
+                sha256: vec![0xff; 32],
+            }],
+        });
+        assert_eq!(
+            shown["attachments"],
+            json!([{
+                "id": id.to_string(),
+                "mediaType": "image/png",
+                "size": 70,
+                "width": 3,
+                "height": 2,
+                "thumbnail": "UklGRgwAAABXRUJQZmFrZQ==",
+                "sha256": "//////////////////////////////////////////8=",
+            }])
+        );
+        assert_eq!(
+            attachment_link(&AttachmentLink {
+                url: "https://push.example/v1/attachments/x?sig=s".to_owned(),
+                expires_at: 1_760_000_300_000_000,
+            }),
+            json!({"url": "https://push.example/v1/attachments/x?sig=s",
+                   "expiresAt": 1_760_000_300_000_000_i64})
+        );
+    }
+
+    #[test]
+    fn images_to_send_come_as_media_types_and_base64_data() {
+        let parsed = images(json!([
+            {"mediaType": "image/png", "data": "iVBORw0KGgo="},
+            {"mediaType": "image/gif", "data": "R0lG"},
+        ]))
+        .unwrap();
+        assert_eq!(
+            parsed,
+            vec![
+                ImageUpload {
+                    bytes: b"\x89PNG\r\n\x1a\n".to_vec(),
+                    media_type: "image/png".to_owned(),
+                },
+                ImageUpload {
+                    bytes: b"GIF".to_vec(),
+                    media_type: "image/gif".to_owned(),
+                },
+            ]
+        );
+        for refused in [
+            json!({"mediaType": "image/png", "data": "R0lG"}),
+            json!([{"mediaType": "image/png"}]),
+            json!([{"mediaType": "image/png", "data": "not base64!"}]),
+            json!([{"mediaType": "image/png", "data": "R0lG", "name": "a.png"}]),
+        ] {
+            assert_eq!(
+                images(refused.clone()).unwrap_err().code(),
+                "invalid",
+                "{refused}"
+            );
+        }
+    }
+
+    #[test]
+    fn base64_round_trips_every_length_and_refuses_what_is_not_base64() {
+        let data: Vec<u8> = (0..=255).collect();
+        for len in 0..data.len() {
+            let text = base64(&data[..len]);
+            assert_eq!(text.len() % 4, 0);
+            assert_eq!(from_base64(&text).as_deref(), Some(&data[..len]), "{len}");
+        }
+        assert_eq!(base64(b"GIF8"), "R0lGOA==");
+        for refused in [
+            "R0lGOA=",
+            "R0lGOA=x",
+            "R0l=OA==",
+            "R0lG\nOA==",
+            "=AAA",
+            "R0lGO===",
+        ] {
+            assert_eq!(from_base64(refused), None, "{refused}");
+        }
     }
 
     #[test]
