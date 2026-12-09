@@ -393,6 +393,7 @@ fn attachment_settings(
             bytes_per_day: config.bytes_per_day,
         },
         link_ttl: delta(config.link_ttl),
+        max_concurrent_decodes: config.max_concurrent_decodes,
     }))
 }
 

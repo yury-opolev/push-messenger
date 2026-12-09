@@ -576,6 +576,76 @@ async fn an_upload_over_quota_is_resource_exhausted_with_the_wait() {
 }
 
 #[tokio::test]
+async fn a_third_concurrent_upload_of_a_user_is_rate_limited_until_one_ends() {
+    let world = world();
+    let (alice, bob) = (world.person().await, world.person().await);
+    let image = png(8, 8);
+    // Two uploads that started and wait for their bytes.
+    let waiting = |person: &Person| {
+        let start = futures_util::stream::iter([Ok(world.start(person, None))]);
+        world
+            .attachments
+            .upload_parts(start.chain(futures_util::stream::pending()))
+    };
+    let mut first = Box::pin(waiting(&alice));
+    let mut second = Box::pin(waiting(&alice));
+    for upload in [&mut first, &mut second] {
+        tokio::time::timeout(std::time::Duration::from_millis(50), upload)
+            .await
+            .unwrap_err();
+    }
+
+    let status = world.upload(&alice, &image).await.unwrap_err();
+    assert_eq!(status.code(), Code::ResourceExhausted);
+    let error = error_from_status(&status);
+    assert_eq!(error.code(), ErrorCode::RateLimited);
+    assert_eq!(error.retry_after_s, Some(1));
+    // Another user is not limited by alice's uploads.
+    world.upload(&bob, &image).await.unwrap();
+
+    drop(first);
+    world.upload(&alice, &image).await.unwrap();
+    drop(second);
+}
+
+#[test]
+fn upload_slots_admit_two_per_user_and_free_on_drop() {
+    let slots = UploadSlots::default();
+    let (alice, bob) = (UserId::new(), UserId::new());
+    let first = slots.try_acquire(alice).unwrap();
+    let second = slots.try_acquire(alice).unwrap();
+    assert!(slots.try_acquire(alice).is_none());
+    let other = slots.try_acquire(bob).unwrap();
+    drop(first);
+    let third = slots.try_acquire(alice).unwrap();
+    drop((second, third, other));
+    assert!(slots.is_empty());
+}
+
+#[tokio::test]
+async fn decodes_run_at_most_their_permits_at_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for permits in [1, 2] {
+        let decodes = Decodes::new(permits);
+        let running = Arc::new(AtomicUsize::new(0));
+        let most = Arc::new(AtomicUsize::new(0));
+        let work = (0..6).map(|_| {
+            let (running, most) = (Arc::clone(&running), Arc::clone(&most));
+            decodes.run(move || {
+                let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+                most.fetch_max(now, Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(30));
+                running.fetch_sub(1, Ordering::SeqCst);
+            })
+        });
+        for done in futures_util::future::join_all(work).await {
+            done.unwrap();
+        }
+        assert_eq!(most.load(Ordering::SeqCst), permits);
+    }
+}
+
+#[tokio::test]
 async fn an_upload_must_start_with_who_uploads() {
     let world = world();
     let alice = world.person().await;

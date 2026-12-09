@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -30,6 +30,7 @@ use push_proto::internal::v1::{
 use push_proto::v1::{self, AttachmentLinkReply, Deliver, ErrorCode};
 use push_proto::{error_status, id, id_bytes};
 use sha2::Sha256;
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use tonic::{Code, Request, Response, Status, Streaming};
 use uuid::Uuid;
@@ -38,6 +39,10 @@ use crate::convert::{deliver, domain_error, invalid, micros, parse_id};
 
 /// The bytes of one streamed chunk, both ways.
 const CHUNK: usize = 64 * 1024;
+/// The most bytes reserved up front for an upload from its declared length.
+const PREALLOCATE_AT_MOST: usize = 1024 * 1024;
+/// The uploads one user may have in progress at once.
+const UPLOADS_IN_FLIGHT_PER_USER: u32 = 2;
 /// How often expired uploads are collected.
 const GC_EVERY: Duration = Duration::from_secs(10 * 60);
 /// The first collection, shortly after start-up.
@@ -150,11 +155,13 @@ pub struct AttachmentSettings {
     pub quota: Quota,
     /// How long a link works.
     pub link_ttl: TimeDelta,
+    /// Images decoded at once by this process.
+    pub max_concurrent_decodes: usize,
 }
 
 impl AttachmentSettings {
-    /// With `keys` and the default limits: 10 MiB, 40 MP, the default quota and
-    /// 5-minute links.
+    /// With `keys` and the default limits: 10 MiB, 40 MP, the default quota,
+    /// 5-minute links and 2 decodes at once.
     pub fn new(keys: ReloadableSecret<LinkKeys>) -> Self {
         Self {
             keys,
@@ -162,6 +169,7 @@ impl AttachmentSettings {
             max_pixels: Limits::default().max_pixels,
             quota: Quota::default(),
             link_ttl: TimeDelta::seconds(300),
+            max_concurrent_decodes: 2,
         }
     }
 
@@ -237,11 +245,102 @@ fn not_found() -> Status {
     )
 }
 
+/// The uploads in progress per user, at most [`UPLOADS_IN_FLIGHT_PER_USER`] each, so one
+/// user cannot hold many uploads (and their bytes) at once.
+#[derive(Debug, Default)]
+pub(crate) struct UploadSlots {
+    in_flight: Arc<Mutex<HashMap<UserId, u32>>>,
+}
+
+impl UploadSlots {
+    /// A slot for an upload of `user`, or none while they have the most in progress.
+    pub(crate) fn try_acquire(&self, user: UserId) -> Option<UploadSlot> {
+        let mut in_flight = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let count = in_flight.entry(user).or_default();
+        if *count >= UPLOADS_IN_FLIGHT_PER_USER {
+            return None;
+        }
+        *count += 1;
+        Some(UploadSlot {
+            in_flight: Arc::clone(&self.in_flight),
+            user,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.in_flight
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+    }
+}
+
+/// One upload in progress, freed when dropped.
+#[derive(Debug)]
+pub(crate) struct UploadSlot {
+    in_flight: Arc<Mutex<HashMap<UserId, u32>>>,
+    user: UserId,
+}
+
+impl Drop for UploadSlot {
+    fn drop(&mut self) {
+        let mut in_flight = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = in_flight.get_mut(&self.user) {
+            *count -= 1;
+            if *count == 0 {
+                in_flight.remove(&self.user);
+            }
+        }
+    }
+}
+
+/// The image decodes of this process, at most a fixed number at once: each may hold up
+/// to 8 bytes per allowed pixel, whoever sends the images.
+#[derive(Debug)]
+pub(crate) struct Decodes {
+    permits: Arc<Semaphore>,
+}
+
+impl Decodes {
+    pub(crate) fn new(permits: usize) -> Self {
+        Self {
+            permits: Arc::new(Semaphore::new(permits)),
+        }
+    }
+
+    /// Runs `work` on the blocking pool once a permit is free, holding it until done.
+    pub(crate) async fn run<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, Status> {
+        let failed = || Status::internal("the image could not be processed");
+        let permit = Arc::clone(&self.permits)
+            .acquire_owned()
+            .await
+            .map_err(|_| failed())?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            work()
+        })
+        .await
+        .map_err(|_| failed())
+    }
+}
+
 /// The `Attachments` service: uploads and downloads for the gateway's HTTP routes. Served
 /// beside `Messaging`, behind the gateway's messaging token.
 pub struct AttachmentsApi<S, C, N> {
     messaging: Arc<Messaging<S, C, N>>,
     settings: Option<AttachmentSettings>,
+    uploads: UploadSlots,
+    decodes: Decodes,
 }
 
 impl<S, C, N> AttachmentsApi<S, C, N>
@@ -253,9 +352,16 @@ where
     /// Serving attachments with `settings`; none, or a `messaging` without attachments,
     /// answers every call `FAILED_PRECONDITION` `NOT_AVAILABLE`.
     pub fn new(messaging: Arc<Messaging<S, C, N>>, settings: Option<AttachmentSettings>) -> Self {
+        let decodes = Decodes::new(
+            settings
+                .as_ref()
+                .map_or(1, |settings| settings.max_concurrent_decodes.max(1)),
+        );
         Self {
             messaging,
             settings,
+            uploads: UploadSlots::default(),
+            decodes,
         }
     }
 
@@ -284,6 +390,11 @@ where
             .identify(device, user, issued_at)
             .await
             .map_err(domain_error)?;
+        // Held for the whole upload, the bytes received included.
+        let _slot = self
+            .uploads
+            .try_acquire(user)
+            .ok_or_else(|| domain_error(DomainError::RateLimited { retry_after_s: 1 }))?;
         let store = self.messaging.attachment_store();
         // Cheap, before reading the image: a user already over quota is refused at once.
         let now = self.messaging.now();
@@ -294,7 +405,9 @@ where
         if declared > settings.max_bytes {
             return Err(too_large());
         }
-        let mut body = Vec::with_capacity(usize::try_from(declared).unwrap_or(0));
+        let mut body = Vec::with_capacity(
+            usize::try_from(declared).map_or(0, |declared| declared.min(PREALLOCATE_AT_MOST)),
+        );
         while let Some(part) = parts.next().await {
             match part?.part {
                 Some(upload_part::Part::Chunk(chunk)) => {
@@ -314,9 +427,10 @@ where
             max_pixels: settings.max_pixels,
             ..Limits::default()
         };
-        let processed = tokio::task::spawn_blocking(move || push_media::process(&body, &limits))
-            .await
-            .map_err(|_| Status::internal("the image could not be processed"))?
+        let processed = self
+            .decodes
+            .run(move || push_media::process(&body, &limits))
+            .await?
             .map_err(|error| media_error(&error))?;
         let now = self.messaging.now();
         let attachment = Attachment {
