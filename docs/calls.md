@@ -848,7 +848,7 @@ field. Values under `calls.turn`:
 | `internal.externalIp` | `""` | the public IP coturn advertises as its relay address; empty: `service.loadBalancerIP`, else `publicHost` when it is an IP. One of them is required ("calls.turn.internal.externalIp must be set …") |
 | `internal.deniedPeerCidrs` | `[]` | required: the cluster's pod and service CIDRs (IPv4 and IPv6 network addresses, at least /8 and /16) ("calls.turn.internal.deniedPeerCidrs must list the cluster's pod and service CIDRs") |
 | `internal.quotas` | `{user: 12, total: 1200, maxBps: 512000}` | integers 1–1000, 1–100000, 8000–1000000000 |
-| `internal.image` | `ghcr.io/yury-opolev/push-coturn:4.18.0-alpine-r2@sha256:8e37911d…`: quick starts only; production builds [`deploy/docker/coturn.Dockerfile`](../deploy/docker/coturn.Dockerfile) into its own registry ([§13.7](#137-building-and-upgrading-coturn)) | `<repository>:<tag>@sha256:<digest>` |
+| `internal.image` | `ghcr.io/yury-opolev/push-coturn:4.18.0-alpine-r3@sha256:dcea7d02…`: quick starts only; production builds [`deploy/docker/coturn.Dockerfile`](../deploy/docker/coturn.Dockerfile) into its own registry ([§13.7](#137-building-and-upgrading-coturn)) | `<repository>:<tag>@sha256:<digest>` |
 | `internal.copyBinary` | `true` | `true`: an init container copies `/usr/bin/turnserver` without its file capabilities (any coturn image). `false`: no init step, coturn runs the image's `/opt/coturn/bin/turnserver` (images built from `coturn.Dockerfile`) |
 | `internal.metricsPeers` | `[]` | peers allowed to scrape coturn's port 9641 (both label maps, like `networkPolicy.adminPeers`) |
 | `external.provider` | `generic` | `generic`, `cloudflare` or `twilio` |
@@ -968,9 +968,11 @@ so is the runtime base of this repository's own images:
   `deploy/docker/coturn.Dockerfile`) runs Trivy with a current database and fails
   on any HIGH or CRITICAL vulnerability that has a fix (`--severity HIGH,CRITICAL
   --ignore-unfixed --exit-code 1`). A finding is accepted only in
-  `deploy/helm/trivyignore/<image name>.yaml`, with a reason, limited to the affected
-  file where possible, and an expiry, so it is reviewed again; an entry is not a way to
-  wait for a fix.
+  `deploy/helm/trivyignore/<image name>.yaml` (`cc-debian13.yaml` for the runtime base
+  of the images built here), with a reason, limited to the affected file (`paths`) or
+  package version (`purls`, for OS packages, so a fixed digest no longer matches) where
+  possible, and an expiry, so it is reviewed again; an entry is not a way to wait for a
+  fix.
 - **Rescan.** `.github/workflows/image-rescan.yml` scans the same pins, and a fresh
   build of `deploy/docker/coturn.Dockerfile`, on main every Monday (and on demand, `gh workflow run image-rescan.yml`), so a CVE published after an
   image was pinned fails the run and opens (or comments on) an issue labelled

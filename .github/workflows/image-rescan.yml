@@ -36,8 +36,14 @@ jobs:
             echo "deploy/docker/Dockerfile: no runtime stage pinned by digest" >&2
             exit 1
           fi
+          # The ignore file by the rule of deploy/helm/chart-images.sh: <repository basename>.yaml.
+          name="${base%%@*}"
+          name="${name%:*}"
+          ignorefile="deploy/helm/trivyignore/${name##*/}.yaml"
+          [ -f "$ignorefile" ] || ignorefile=""
           matrix=$(bash deploy/helm/chart-images.sh --matrix |
-            jq -c --arg base "$base" '.include += [{"image": $base, "ignorefile": ""}]')
+            jq -c --arg base "$base" --arg ignorefile "$ignorefile" \
+              '.include += [{"image": $base, "ignorefile": $ignorefile}]')
           echo "$matrix" | jq .
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 

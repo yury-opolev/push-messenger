@@ -233,12 +233,21 @@ jobs:
             docker build -f deploy/docker/Dockerfile --target "$target" \
               -t "push-messenger/$target:ci" .
           done
+      # Findings of the runtime base are accepted only in
+      # deploy/helm/trivyignore/cc-debian13.yaml (docs/calls.md, "Security updates of the
+      # chart's images").
       - name: Scan the images the chart deploys
         run: |
+          ignore=()
+          if [ -f deploy/helm/trivyignore/cc-debian13.yaml ]; then
+            ignore=(--ignorefile /trivyignore/cc-debian13.yaml)
+          fi
           for target in auth message-svc gateway worker smoke; do
             docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache \
+              -v "$PWD/deploy/helm/trivyignore:/trivyignore:ro" \
               aquasec/trivy:0.76.1@sha256:790fd66d1697395d8693d1acaa1ea702406a20f109b6fc7bac8db623eca6c06c \
               image --quiet --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
+              "${ignore[@]}" \
               "push-messenger/$target:ci"
           done
 
@@ -331,7 +340,8 @@ jobs:
 
   # Every third-party image the chart deploys (deploy/helm/chart-images.sh: coturn, PostgreSQL,
   # Redis) is pinned by digest and has no HIGH or CRITICAL vulnerability with a fix, unless
-  # accepted with a reason, a path and an expiry in deploy/helm/trivyignore/<name>.yaml.
+  # accepted with a reason, a path or package version and an expiry in
+  # deploy/helm/trivyignore/<name>.yaml.
   # Trivy downloads a current vulnerability database each run. The same scan runs weekly on
   # main (.github/workflows/image-rescan.yml); docs/calls.md, "Security updates of the
   # chart's images".
