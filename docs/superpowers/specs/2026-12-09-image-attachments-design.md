@@ -166,8 +166,10 @@ Usage is kept in a separate log, so deleting messages does not reset a quota.
   caller cannot see.
 - The TTL is `PUSH_ATTACHMENT_LINK_TTL_S` (default 300).
 - Download re-checks that the attachment is claimed and that its message is not deleted.
-- If the seamless-rotation work (`ReloadableSecret`) has landed when the chart and secret
-  PR is made, the key joins the reloadable set.
+- The key is reloadable: under `PUSH_SECRET_RELOAD=true` message-svc reads it through
+  `SecretReloader::watch` / `ReloadableSecret::current()`. The chart mounts it with
+  `secrets.reload` and `secrets.volume` through the whole-directory mount and the
+  per-component key lists.
 
 Service configuration:
 
