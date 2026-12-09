@@ -78,7 +78,9 @@ function TurnAllocation([string] $password, [string] $secret) {
         $encoded = kubectl --context $Context --namespace $Namespace get secret push-secrets -o jsonpath='{.data.turn-shared-secret}'
         $secret = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded))
     }
-    $username = "$([DateTimeOffset]::UtcNow.AddMinutes(10).ToUnixTimeSeconds()):chart-cluster"
+    # A user of its own per allocation: coturn's user-quota (calls.turn.internal.quotas.user)
+    # counts the allocations still alive, and a UDP allocation lives until its lifetime ends.
+    $username = "$([DateTimeOffset]::UtcNow.AddMinutes(10).ToUnixTimeSeconds()):chart-cluster-$(Get-Random)"
     if (-not $password) {
         $hmac = [Security.Cryptography.HMACSHA1]::new([Text.Encoding]::UTF8.GetBytes($secret))
         $password = [Convert]::ToBase64String($hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes($username)))
@@ -336,7 +338,7 @@ function CoturnIdentity {
 $forwardPort = 13478
 # A new allocation over TCP through the port-forward with a credential minted from $secret.
 function TcpAllocates([string] $secret) {
-    $credential = New-TurnRestCredential $secret
+    $credential = New-TurnRestCredential $secret "chart-cluster-$(Get-Random)"
     $session = $null
     try {
         $session = New-TurnSession '127.0.0.1' $forwardPort $credential.username $credential.password
