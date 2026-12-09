@@ -826,6 +826,21 @@ impl Tx for InMemoryTx {
         Ok(())
     }
 
+    async fn message_ids_at(
+        &mut self,
+        targets: &[(ConversationId, i64)],
+    ) -> DomainResult<Vec<(ConversationId, i64, MessageId)>> {
+        Ok(targets
+            .iter()
+            .filter_map(|key| {
+                self.work
+                    .entries
+                    .get(key)
+                    .map(|entry| (key.0, key.1, entry.message_id))
+            })
+            .collect())
+    }
+
     async fn erase_edit_bodies(
         &mut self,
         conversation: ConversationId,

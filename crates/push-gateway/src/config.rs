@@ -32,6 +32,7 @@ use push_credentials::{AzureConfig, ConfigProblem, RedisTarget, azure_for};
 /// | `PUSH_CALLS_ATTEMPTS_PER_HOUR` | `CallInvite` frames a user may send per hour, refused or not; 1 to 1000 | `30` |
 /// | `PUSH_ATTACHMENTS_ENABLED` | `true` or `false`: serve image attachments (docs/attachments.md): mount `POST /v1/attachments` and `GET /v1/attachments/{id}` beside `/v1/socket` and offer them in `Ready` when message-svc serves them too; off, clients without them see `[image]` text instead | `false` |
 /// | `PUSH_ATTACHMENT_MAX_BYTES` | the largest upload body in bytes, refused with 413 before message-svc sees more; 1 to 104857600 | `10485760` |
+/// | `PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS` | attachment requests (uploads and downloads together) served at once, each until its response body is sent; one more is answered 503 with `Retry-After: 1`; 1 to 4096 | `64` |
 /// | `PUSH_SECRET_RELOAD` | `true` or `false`: read `PUSH_MESSAGING_TOKEN_FILE` again while running, so a rotation needs no restart (a mounted Secret's atomic update); the token must then come from its `_FILE`, and the health listener serves `/metrics` | `false` |
 /// | `PUSH_SECRET_RELOAD_INTERVAL_SECONDS` | reload only: how often the file is read, 1 to 3600 | `30` |
 ///
@@ -65,6 +66,8 @@ pub struct Config {
     pub attachments: bool,
     /// The largest upload body, in bytes.
     pub attachment_max_bytes: u64,
+    /// Attachment requests served at once.
+    pub attachment_max_concurrent_requests: usize,
     /// Runtime reload of the token file (`PUSH_SECRET_RELOAD`); none: read once.
     pub reload: Option<push_credentials::ReloadSettings>,
 }
@@ -91,6 +94,10 @@ impl std::fmt::Debug for Config {
             .field("call_attempts_per_hour", &self.call_attempts_per_hour)
             .field("attachments", &self.attachments)
             .field("attachment_max_bytes", &self.attachment_max_bytes)
+            .field(
+                "attachment_max_concurrent_requests",
+                &self.attachment_max_concurrent_requests,
+            )
             .field("reload", &self.reload)
             .finish()
     }
@@ -154,6 +161,15 @@ impl Config {
                 reason: "use 1 to 104857600 bytes".to_owned(),
             });
         }
+        let attachment_max_concurrent_requests: usize =
+            parsed(&lookup, "PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS", 64)?;
+        if !(1..=4096).contains(&attachment_max_concurrent_requests) {
+            return Err(ConfigError::Invalid {
+                name: "PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS",
+                value: attachment_max_concurrent_requests.to_string(),
+                reason: "use 1 to 4096 requests".to_owned(),
+            });
+        }
         match lookup("PUSH_DEV_AUTH").as_deref() {
             None | Some("") | Some("0") => {}
             Some(other) => {
@@ -214,6 +230,7 @@ impl Config {
             call_attempts_per_hour,
             attachments: true_or_false(&lookup, "PUSH_ATTACHMENTS_ENABLED")?,
             attachment_max_bytes,
+            attachment_max_concurrent_requests,
             reload,
         })
     }
@@ -489,6 +506,38 @@ mod tests {
             assert!(
                 matches!(config(&variables), Err(ConfigError::Invalid { name: n, .. }) if n == name),
                 "{name}={value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn concurrent_attachment_requests_are_capped_at_64_by_default() {
+        assert_eq!(
+            config(&REQUIRED)
+                .unwrap()
+                .attachment_max_concurrent_requests,
+            64
+        );
+        let mut variables = REQUIRED.to_vec();
+        variables.push(("PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS", "4096"));
+        let configured = config(&variables).unwrap();
+        assert_eq!(configured.attachment_max_concurrent_requests, 4096);
+        assert!(
+            format!("{configured:?}").contains("attachment_max_concurrent_requests: 4096"),
+            "{configured:?}"
+        );
+        for value in ["0", "4097", "many"] {
+            let mut variables = REQUIRED.to_vec();
+            variables.push(("PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS", value));
+            assert!(
+                matches!(
+                    config(&variables),
+                    Err(ConfigError::Invalid {
+                        name: "PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS",
+                        ..
+                    })
+                ),
+                "{value:?}"
             );
         }
     }

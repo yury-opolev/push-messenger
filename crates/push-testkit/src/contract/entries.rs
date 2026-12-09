@@ -37,6 +37,31 @@ async fn a_reused_client_msg_id_is_a_duplicate<B: Backend>(backend: &B) {
     );
 }
 
+/// Only entries that exist are found, each in its own conversation.
+async fn message_ids_are_found_by_conversation_and_seq<B: Backend>(backend: &B) {
+    let (first, second) = (conversation(), conversation());
+    let (one, two) = (first.id, second.id);
+    let store = store_with(backend, first).await;
+    let mut tx = store.begin().await.unwrap();
+    tx.insert_conversation(second).await.unwrap();
+    let a = entry(one, 1, ClientMsgId::new());
+    let b = entry(one, 2, ClientMsgId::new());
+    let c = entry(two, 1, ClientMsgId::new());
+    for stored in [&a, &b, &c] {
+        tx.insert_entry(stored.clone()).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+
+    let mut tx = store.begin().await.unwrap();
+    let mut found = tx
+        .message_ids_at(&[(one, 2), (two, 1), (two, 2), (ConversationId::new(), 1)])
+        .await
+        .unwrap();
+    found.sort_by_key(|(conversation, seq, _)| (*seq, *conversation == two));
+    assert_eq!(found, vec![(two, 1, c.message_id), (one, 2, b.message_id)]);
+    assert_eq!(tx.message_ids_at(&[]).await, Ok(Vec::new()));
+}
+
 async fn every_field_of_an_entry_is_read_back<B: Backend>(backend: &B) {
     let conversation = conversation();
     let id = conversation.id;
@@ -486,5 +511,6 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         erasing_edit_bodies_touches_only_edits_of_that_target,
         entries_after_skips_changes_to_messages_below_targets_from,
         the_first_live_message_skips_changes_deleted_messages_and_the_excluded_sender,
+        message_ids_are_found_by_conversation_and_seq,
     ]
 }

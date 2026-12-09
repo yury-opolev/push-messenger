@@ -6,27 +6,35 @@
 //!   `201 {"attachment_id", "expires_at"}`.
 //! - `GET /v1/attachments/{id}?exp&u&sig` streams an attachment back from
 //!   `Attachments/Download`. It takes no token: message-svc checks the link's signature.
+//!   The body must be sent within what is left of the link, from 1 to 10 minutes.
+//!
+//! At most `PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS` requests are served at once, each
+//! until its response body is sent; one more is answered 503 with `Retry-After: 1`.
 //!
 //! Errors are JSON `{"error": "<code>", "message": "..."}`. Tokens, signatures and image
 //! bytes are never logged.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::rejection::QueryRejection;
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use futures_util::{Stream, stream};
+use http_body_util::BodyExt as _;
 use push_proto::internal::v1::attachments_client::AttachmentsClient;
 use push_proto::internal::v1::{
     DownloadPart, DownloadRequest, UploadPart, UploadStart, download_part, upload_part,
 };
 use push_proto::v1::ErrorCode;
 use push_proto::{error_from_status, id, id_bytes};
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 use tokio_stream::StreamExt as _;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::Code;
@@ -45,6 +53,11 @@ const CHUNK: usize = 64 * 1024;
 
 const SECURITY_POLICY: &str = "default-src 'none'; img-src 'self'";
 
+/// The least time a download's body gets, however soon its link expires.
+const MIN_BODY_TIME: Duration = Duration::from_secs(60);
+/// The most time a download's body gets.
+const MAX_BODY_TIME: Duration = Duration::from_secs(10 * 60);
+
 /// What the routes need.
 #[derive(Clone)]
 pub(crate) struct Attachments {
@@ -52,18 +65,48 @@ pub(crate) struct Attachments {
     pub(crate) verifier: Verifier,
     /// The largest upload body, in bytes.
     pub(crate) max_bytes: u64,
+    /// The attachment requests served at once.
+    pub(crate) max_concurrent_requests: usize,
 }
 
-/// The two routes. The upload route has no body limit of axum's: it counts the bytes
-/// itself.
+/// The two routes, behind [`admitted`]. The upload route has no body limit of axum's: it
+/// counts the bytes itself.
 pub(crate) fn router(attachments: Attachments) -> Router {
-    Router::new()
+    let max_concurrent_requests = attachments.max_concurrent_requests;
+    let routes = Router::new()
         .route(
             "/v1/attachments",
             post(upload).layer(DefaultBodyLimit::disable()),
         )
         .route("/v1/attachments/{id}", get(download))
-        .with_state(attachments)
+        .with_state(attachments);
+    admitted(routes, max_concurrent_requests)
+}
+
+/// `routes` serving at most `max` requests at once: each holds its place until its
+/// response body is sent (or dropped); one more is answered 503 with `Retry-After: 1`.
+fn admitted(routes: Router, max: usize) -> Router {
+    routes.layer(middleware::from_fn_with_state(
+        Arc::new(Semaphore::new(max)),
+        admit,
+    ))
+}
+
+async fn admit(State(places): State<Arc<Semaphore>>, request: Request, next: Next) -> Response {
+    let Ok(place) = places.try_acquire_owned() else {
+        return retry_later(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "unavailable",
+            "too many attachment requests now; retry",
+            1,
+        );
+    };
+    next.run(request).await.map(|body| {
+        Body::new(body.map_frame(move |frame| {
+            let _held = &place;
+            frame
+        }))
+    })
 }
 
 /// An error answer: never cached, never sniffed.
@@ -275,8 +318,25 @@ fn unavailable() -> Response {
     )
 }
 
+/// Whether `status` says the upload's deadline passed: message-svc's deadline, or the
+/// channel's own timeout (which tonic reports as `CANCELLED`, "Timeout expired").
+fn timed_out(status: &tonic::Status) -> bool {
+    match status.code() {
+        Code::DeadlineExceeded => true,
+        Code::Cancelled => status.message() == tonic::TimeoutExpired(()).to_string(),
+        _ => false,
+    }
+}
+
 /// The HTTP answer to an upload message-svc refused.
 fn upload_refused(status: &tonic::Status) -> Response {
+    if timed_out(status) {
+        return refusal(
+            StatusCode::REQUEST_TIMEOUT,
+            "timeout",
+            "the upload took too long",
+        );
+    }
     let error = error_from_status(status);
     let code = snake(error.code());
     match status.code() {
@@ -380,11 +440,13 @@ async fn download(
     let chunks = parts.map(|part| match part {
         Ok(DownloadPart {
             part: Some(download_part::Part::Chunk(chunk)),
-        }) => Ok(Bytes::from(chunk)),
+        }) => Ok(chunk),
         Ok(_) => Err(std::io::Error::other("an unexpected part in a download")),
         Err(status) => Err(std::io::Error::other(status)),
     });
-    let max_age = cache_seconds(head.link_expires_at, unix_micros());
+    let now = unix_micros();
+    let chunks = within(chunks, body_deadline(head.link_expires_at, now));
+    let max_age = cache_seconds(head.link_expires_at, now);
     let headers = [
         (header::CONTENT_TYPE, media_type),
         (header::CONTENT_LENGTH, HeaderValue::from(head.size)),
@@ -428,6 +490,37 @@ fn download_refused(status: &tonic::Status) -> Response {
 /// Whole seconds from `now` until the link expires (both µs), at least 0.
 fn cache_seconds(link_expires_at: i64, now: i64) -> i64 {
     (link_expires_at.saturating_sub(now) / 1_000_000).max(0)
+}
+
+/// How long a download's body may take to send: what is left of the link's lifetime at
+/// `now` (both µs), from [`MIN_BODY_TIME`] to [`MAX_BODY_TIME`].
+fn body_deadline(link_expires_at: i64, now: i64) -> Duration {
+    let left = u64::try_from(link_expires_at.saturating_sub(now)).unwrap_or(0);
+    Duration::from_micros(left).clamp(MIN_BODY_TIME, MAX_BODY_TIME)
+}
+
+/// `chunks` until they end or `deadline` passes, whichever is first; at the deadline a
+/// `TimedOut` error ends the stream, so the response is cut off rather than ended short.
+fn within<S>(chunks: S, deadline: Duration) -> impl Stream<Item = std::io::Result<Bytes>> + Send
+where
+    S: Stream<Item = std::io::Result<Bytes>> + Send + 'static,
+{
+    let timer = Box::pin(tokio::time::sleep(deadline));
+    stream::unfold(Some((Box::pin(chunks), timer)), |state| async move {
+        let (mut chunks, mut timer) = state?;
+        tokio::select! {
+            biased;
+            chunk = chunks.next() => chunk.map(|chunk| (chunk, Some((chunks, timer)))),
+            () = &mut timer => {
+                tracing::info!("a download outlasted its deadline and was cut off");
+                let late = std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "the download outlasted its deadline",
+                );
+                Some((Err(late), None))
+            }
+        }
+    })
 }
 
 fn unix_micros() -> i64 {
@@ -516,5 +609,85 @@ mod tests {
         let not_ready = refused(Code::Unavailable, ErrorCode::DeviceNotReady, "x", None);
         assert_eq!(not_ready.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(not_ready.headers()[header::RETRY_AFTER], "1");
+    }
+
+    #[test]
+    fn a_download_body_gets_what_is_left_of_its_link_from_a_minute_to_ten() {
+        let now = 1_000_000_000;
+        let at = |seconds: i64| now + seconds * 1_000_000;
+        assert_eq!(body_deadline(at(300), now), Duration::from_secs(300));
+        assert_eq!(body_deadline(at(5), now), Duration::from_secs(60));
+        assert_eq!(body_deadline(at(-5), now), Duration::from_secs(60));
+        assert_eq!(body_deadline(at(3600), now), Duration::from_secs(600));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_still_streaming_at_its_deadline_is_cut_off() {
+        let chunks =
+            tokio_stream::iter([Ok(Bytes::from_static(b"first"))]).chain(tokio_stream::pending());
+        let mut body = std::pin::pin!(within(chunks, Duration::from_secs(60)));
+        let started = tokio::time::Instant::now();
+        assert_eq!(body.next().await.unwrap().unwrap(), "first");
+        let error = body.next().await.unwrap().unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert_eq!(started.elapsed(), Duration::from_secs(60));
+        assert!(body.next().await.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_done_before_its_deadline_is_passed_whole() {
+        let chunks =
+            tokio_stream::iter([Ok(Bytes::from_static(b"a")), Ok(Bytes::from_static(b"b"))]);
+        let body: Vec<_> = within(chunks, Duration::from_secs(60))
+            .map(Result::unwrap)
+            .collect()
+            .await;
+        assert_eq!(body, ["a", "b"]);
+    }
+
+    #[tokio::test]
+    async fn requests_over_the_cap_are_refused_until_a_body_is_sent() {
+        use tower::ServiceExt as _;
+        let routes = Router::new().route("/", get(|| async { "ok" }));
+        let app = admitted(routes, 1);
+        let get = || axum::http::Request::get("/").body(Body::empty()).unwrap();
+        // The first answer's body is not read yet: its place is still taken.
+        let first = app.clone().oneshot(get()).await.unwrap();
+        assert_eq!(first.status(), StatusCode::OK);
+        let refused = app.clone().oneshot(get()).await.unwrap();
+        assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(refused.headers()[header::RETRY_AFTER], "1");
+        let bytes = axum::body::to_bytes(refused.into_body(), 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"], "unavailable");
+
+        let sent = axum::body::to_bytes(first.into_body(), 1024).await.unwrap();
+        assert_eq!(sent, "ok");
+        let next = app.oneshot(get()).await.unwrap();
+        assert_eq!(next.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn an_upload_past_its_deadline_is_a_timeout() {
+        let error_code = |response: Response| async move {
+            let bytes = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap();
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["error"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        // A deadline message-svc reports, and the channel's own timeout as tonic reports it.
+        let elapsed = tonic::Status::from_error(Box::new(tonic::TimeoutExpired(())));
+        for status in [tonic::Status::deadline_exceeded("late"), elapsed] {
+            let answer = upload_refused(&status);
+            assert_eq!(answer.status(), StatusCode::REQUEST_TIMEOUT, "{status:?}");
+            assert_eq!(error_code(answer).await, "timeout");
+        }
+        let cancelled = upload_refused(&tonic::Status::cancelled("gone"));
+        assert_eq!(cancelled.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 }

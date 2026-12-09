@@ -829,6 +829,39 @@ impl Tx for PgTx {
         Ok(())
     }
 
+    async fn message_ids_at(
+        &mut self,
+        targets: &[(ConversationId, i64)],
+    ) -> DomainResult<Vec<(ConversationId, i64, MessageId)>> {
+        if targets.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (conversations, seqs): (Vec<Uuid>, Vec<i64>) = targets
+            .iter()
+            .map(|(conversation, seq)| (conversation.0, *seq))
+            .unzip();
+        let rows = sqlx::query(
+            "SELECT e.conversation_id, e.seq, e.message_id FROM messaging.message e \
+             JOIN UNNEST($1::uuid[], $2::bigint[]) AS t(conversation_id, seq) \
+             ON e.conversation_id = t.conversation_id AND e.seq = t.seq",
+        )
+        .bind(conversations)
+        .bind(seqs)
+        .fetch_all(self.conn())
+        .await
+        .map_err(store_error)?;
+        rows.iter()
+            .map(|row| {
+                Ok((
+                    ConversationId(row.try_get("conversation_id")?),
+                    row.try_get("seq")?,
+                    MessageId(row.try_get("message_id")?),
+                ))
+            })
+            .collect::<Result<_, sqlx::Error>>()
+            .map_err(store_error)
+    }
+
     async fn erase_edit_bodies(
         &mut self,
         conversation: ConversationId,

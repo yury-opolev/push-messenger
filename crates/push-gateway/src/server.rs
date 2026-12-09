@@ -219,6 +219,7 @@ pub async fn serve(
         api: attachments_api,
         verifier: verifier.clone(),
         max_bytes: config.attachment_max_bytes,
+        max_concurrent_requests: config.attachment_max_concurrent_requests,
     });
     let app = App {
         config: Arc::new(config),
@@ -257,12 +258,12 @@ pub async fn serve(
         router = router.merge(crate::attachments::router(attachments));
     }
     tracing::info!(addr = %listen_addr, "serving WebSockets");
-    axum::serve(
+    let http = axum::serve(
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown.clone().cancelled_owned())
-    .await?;
+    .with_graceful_shutdown(shutdown.clone().cancelled_owned());
+    until_drained(http, shutdown.clone()).await?;
 
     // Upgraded connections outlive the HTTP server; each closes itself with 4005, a
     // hundred every 50 ms.
@@ -281,6 +282,28 @@ pub async fn serve(
     health_server.await??;
     tracing::info!("stopped");
     Ok(())
+}
+
+/// Runs the HTTP server `http` until it ends: by itself, or once it has finished the
+/// requests it was serving when `shutdown` was cancelled (graceful shutdown). A request
+/// still running [`DRAIN_TIMEOUT`] after shutdown (a stalled download or upload) is given
+/// up, so it cannot hold the gateway up. Upgraded WebSockets are not its requests: they
+/// drain on their own afterwards.
+async fn until_drained<F>(http: F, shutdown: CancellationToken) -> std::io::Result<()>
+where
+    F: IntoFuture<Output = std::io::Result<()>>,
+{
+    let drained = async {
+        shutdown.cancelled().await;
+        tokio::time::sleep(DRAIN_TIMEOUT).await;
+    };
+    tokio::select! {
+        served = http.into_future() => served,
+        () = drained => {
+            tracing::warn!("HTTP requests still running 10 s after shutdown were dropped");
+            Ok(())
+        }
+    }
 }
 
 /// Keeps the token keys fresh: fetches them every 2 s until it has them, then every
@@ -1603,6 +1626,33 @@ mod tests {
     use super::*;
 
     const PEER: &str = "192.0.2.1:4000";
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_http_server_is_given_up_the_drain_after_shutdown() {
+        let shutdown = CancellationToken::new();
+        let stalled = std::future::pending::<std::io::Result<()>>();
+        let mut serving = std::pin::pin!(until_drained(stalled, shutdown.clone()));
+        assert!(
+            tokio::time::timeout(Duration::from_secs(60), &mut serving)
+                .await
+                .is_err(),
+            "it serves until shutdown"
+        );
+        shutdown.cancel();
+        let cancelled = tokio::time::Instant::now();
+        serving.await.unwrap();
+        assert_eq!(cancelled.elapsed(), DRAIN_TIMEOUT);
+    }
+
+    #[tokio::test]
+    async fn a_server_that_ends_by_itself_ends_with_its_result() {
+        let failed = async { Err(std::io::Error::other("bind")) };
+        assert!(
+            until_drained(failed, CancellationToken::new())
+                .await
+                .is_err()
+        );
+    }
 
     fn peer() -> SocketAddr {
         PEER.parse().unwrap()

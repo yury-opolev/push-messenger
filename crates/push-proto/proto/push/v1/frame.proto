@@ -329,7 +329,9 @@ message Deliver {
   // The message's images, in the order they were sent. Fetch a full image with
   // Request.attachment_link. A connection without CAPABILITY_ATTACHMENTS never sees
   // this: the gateway clears it and sets the body to "[image]" (or "[n images]"), then " "
-  // and the caption when there is one. Deleted entries carry none.
+  // and the caption when there is one. Deleted entries carry none. On edit entries: the
+  // attachments of the message the edit changes, unchanged by it (so the fallback labels
+  // the edit like the message).
   repeated Attachment attachments = 18;
 }
 

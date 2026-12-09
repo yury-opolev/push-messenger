@@ -36,12 +36,14 @@ Rules:
 - A Send retry (same `client_msg_id`) returns the original receipt, just as it does today.
   The claim happens only once.
 - An edit changes the caption only. A message that has attachments may be edited to an
-  empty caption.
+  empty caption. An edit entry carries, in `Deliver.attachments`, the attachments of the
+  message it changes (an edit never changes them), so the fallback below labels it the
+  same way as the message.
 - Fallback for older clients: when a connection did not list `CAPABILITY_ATTACHMENTS`, the
   gateway rewrites each `Deliver` that has attachments, on both the live and the history
-  path. It clears `attachments` and sets the body to `[image]` (or `[n images]`), followed
-  by `" " + caption` when there is a caption. Deleted entries (no body) pass through
-  unchanged.
+  path, edit entries included. It clears `attachments` and sets the body to `[image]` (or
+  `[n images]`), followed by `" " + caption` when there is a caption. Deleted entries (no
+  body) pass through unchanged.
 - The link URL is a relative reference,
   `/v1/attachments/<uuid>?exp=<µs>&u=<user uuid>&sig=<base64url>`, resolved against the
   gateway's HTTP origin (the host serving `/v1/socket`). The SDK returns it as an absolute
@@ -62,7 +64,8 @@ when `PUSH_ATTACHMENTS_ENABLED=true`.
   - The answer is `201 {"attachment_id": "<uuid>", "expires_at": <µs>}`.
   - Error statuses map as follows: `RESOURCE_EXHAUSTED` becomes 429 with `Retry-After`;
     `INVALID_ARGUMENT` becomes 415 (bad type) or 422 (pixels, undecodable); `OUT_OF_RANGE`
-    becomes 413; `UNAUTHENTICATED` becomes 401; `PERMISSION_DENIED` becomes 403;
+    becomes 413; `UNAUTHENTICATED` becomes 401; `PERMISSION_DENIED` becomes 403; a
+    `DEADLINE_EXCEEDED` (the upload's deadline passed) becomes 408 `timeout`;
     everything else becomes 503.
   - Every error body is JSON `{"error": "<code>", "message": "..."}`.
 - `GET /v1/attachments/{id}?exp&u&sig` needs no token. message-svc
@@ -73,6 +76,15 @@ when `PUSH_ATTACHMENTS_ENABLED=true`.
     `Content-Security-Policy: default-src 'none'; img-src 'self'`,
     `Cache-Control: private, max-age=<remaining link seconds>`,
     `Cross-Origin-Resource-Policy: same-site`.
+  - The body has a total deadline: what is left of the link's lifetime, at least 60 s and
+    at most 10 minutes. A body still streaming then is cut off.
+- At most `PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS` (default 64) attachment requests,
+  uploads and downloads together, are served at once; each holds its place until its
+  response body has been sent. One more is answered 503 `unavailable` with
+  `Retry-After: 1`.
+- On shutdown the HTTP server stops accepting at once; requests still running get the same
+  10 s drain as WebSockets and are then dropped, so a stalled response cannot hold the
+  gateway up.
 
 ## 3. message-svc
 

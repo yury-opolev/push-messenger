@@ -14,12 +14,12 @@ use push_domain::{
 use push_proto::internal::v1::attachments_server::Attachments as AttachmentsRpc;
 use push_proto::internal::v1::messaging_server::Messaging as MessagingRpc;
 use push_proto::internal::v1::{
-    DeleteRequest, DownloadHead, DownloadRequest, IdentifyRequest, RequestCall, SendRequest,
-    SyncRequest, UploadPart, UploadReply, UploadStart, download_part, upload_part,
+    DeleteRequest, DownloadHead, DownloadRequest, EditRequest, IdentifyRequest, RequestCall,
+    SendRequest, SyncRequest, UploadPart, UploadReply, UploadStart, download_part, upload_part,
 };
 use push_proto::v1::{
     self, AttachmentLink, AttachmentLinkReply, AttachmentRef, Capability, ContentType, Deliver,
-    ErrorCode, FetchHistory, SendAck, delete, request, response,
+    ErrorCode, FetchHistory, SendAck, delete, edit, request, response,
 };
 use push_proto::{error_from_status, id, id_bytes};
 use sha2::{Digest, Sha256};
@@ -473,6 +473,53 @@ async fn an_uploaded_image_is_sent_and_delivered_with_its_attachment() {
 }
 
 #[tokio::test]
+async fn an_edit_of_an_image_message_carries_the_attachments_of_the_message() {
+    let world = world();
+    let (alice, bob, chat, ack, uploaded) = world.image_message(&png(8, 8)).await;
+    let plain = world.send(&alice, chat, "plain", &[]).await.unwrap();
+    let change = |target: &SendAck, body: &str| {
+        let request = EditRequest {
+            user_id: id_bytes(alice.user.0),
+            device_id: id_bytes(alice.device.0),
+            edit: Some(v1::Edit {
+                client_msg_id: id_bytes(ClientMsgId::new().0),
+                conversation_id: id_bytes(chat.0),
+                target: Some(edit::Target::TargetMessageId(target.message_id.clone())),
+                body: body.as_bytes().to_vec(),
+                client_ts: None,
+            }),
+        };
+        world.api.edit(Request::new(request))
+    };
+    change(&ack, "new caption").await.unwrap();
+    change(&plain, "plain, edited").await.unwrap();
+
+    let entries = world.sync(bob.device).await;
+    let edits: Vec<&Deliver> = entries
+        .iter()
+        .filter(|entry| entry.kind == i32::from(v1::EntryKind::Edit))
+        .collect();
+    let [image_edit, plain_edit] = edits[..] else {
+        panic!("two edits: {entries:?}");
+    };
+    assert_eq!(image_edit.target_seq, Some(ack.seq));
+    assert_eq!(image_edit.body.as_deref(), Some(b"new caption".as_slice()));
+    let [attachment] = &image_edit.attachments[..] else {
+        panic!("one attachment: {:?}", image_edit.attachments);
+    };
+    assert_eq!(attachment.attachment_id, uploaded.attachment_id);
+    assert_eq!(
+        entries
+            .iter()
+            .find(|entry| entry.message_id == ack.message_id)
+            .unwrap()
+            .attachments,
+        image_edit.attachments
+    );
+    assert!(plain_edit.attachments.is_empty());
+}
+
+#[tokio::test]
 async fn a_send_with_a_malformed_attachment_id_is_invalid() {
     let world = world();
     let (alice, _bob, chat) = world.chat().await;
@@ -606,6 +653,21 @@ async fn a_third_concurrent_upload_of_a_user_is_rate_limited_until_one_ends() {
     drop(first);
     world.upload(&alice, &image).await.unwrap();
     drop(second);
+}
+
+#[test]
+fn download_chunks_are_slices_of_the_loaded_bytes() {
+    let data = Bytes::from(vec![7u8; 2 * 64 * 1024 + 10]);
+    let pieces: Vec<Bytes> = chunks(data.clone()).collect();
+    assert_eq!(
+        pieces.iter().map(Bytes::len).collect::<Vec<_>>(),
+        [64 * 1024, 64 * 1024, 10]
+    );
+    // No copy: each chunk points into the loaded buffer.
+    for (index, piece) in pieces.iter().enumerate() {
+        assert_eq!(piece.as_ptr(), data[index * 64 * 1024..].as_ptr());
+    }
+    assert_eq!(chunks(Bytes::new()).count(), 0);
 }
 
 #[test]

@@ -6,7 +6,7 @@
 //! transaction. An unclaimed upload expires after [`UPLOAD_TTL`] and is then deleted by
 //! [`AttachmentStore::collect_garbage`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -201,6 +201,70 @@ where
                 by_message.entry(message).or_default().push(attachment);
             }
         }
+        Ok(by_message)
+    }
+
+    /// The attachments these entries are delivered with, by the entry's own message id, in
+    /// one read: a live message's own, and an edit's (with a body) those of the message it
+    /// changes, which an edit never changes. Other entries have no key, nor do entries
+    /// without attachments.
+    pub async fn attachments_for_entries(
+        &self,
+        entries: &[Entry],
+    ) -> DomainResult<HashMap<MessageId, Vec<Attachment>>> {
+        let live = |entry: &&Entry| entry.deleted_at.is_none();
+        let mut messages: Vec<MessageId> = entries
+            .iter()
+            .filter(live)
+            .filter(|entry| entry.kind == EntryKind::Message)
+            .map(|entry| entry.message_id)
+            .collect();
+        let edits: Vec<&Entry> = entries
+            .iter()
+            .filter(live)
+            .filter(|entry| entry.kind == EntryKind::Edit && entry.body.is_some())
+            .collect();
+        if messages.is_empty() && edits.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut tx = self.store.begin().await?;
+        let targets: Vec<(ConversationId, i64)> = edits
+            .iter()
+            .filter_map(|edit| Some((edit.conversation_id, edit.target_seq?)))
+            .collect();
+        let target_ids: HashMap<(ConversationId, i64), MessageId> = if targets.is_empty() {
+            HashMap::new()
+        } else {
+            tx.message_ids_at(&targets)
+                .await?
+                .into_iter()
+                .map(|(conversation, seq, message)| ((conversation, seq), message))
+                .collect()
+        };
+        messages.extend(target_ids.values().copied());
+        let found = if messages.is_empty() {
+            Vec::new()
+        } else {
+            tx.attachments_of(&messages).await?
+        };
+        tx.rollback().await?;
+        let mut by_message: HashMap<MessageId, Vec<Attachment>> = HashMap::new();
+        for attachment in found {
+            if let Some(message) = attachment.message {
+                by_message.entry(message).or_default().push(attachment);
+            }
+        }
+        for edit in edits {
+            let target = edit
+                .target_seq
+                .and_then(|seq| target_ids.get(&(edit.conversation_id, seq)));
+            if let Some(attachments) = target.and_then(|target| by_message.get(target)) {
+                let attachments = attachments.clone();
+                by_message.insert(edit.message_id, attachments);
+            }
+        }
+        let delivered: HashSet<MessageId> = entries.iter().map(|entry| entry.message_id).collect();
+        by_message.retain(|message, _| delivered.contains(message));
         Ok(by_message)
     }
 

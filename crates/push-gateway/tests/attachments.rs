@@ -19,7 +19,7 @@ use push_proto::internal::v1::attachments_server::AttachmentsServer;
 use push_proto::internal::v1::messaging_server::MessagingServer;
 use push_proto::v1::frame::Body;
 use push_proto::v1::{
-    self, AttachmentRef, Capability, ContentType, Deliver, Identify, Send, SendAck, delete,
+    self, AttachmentRef, Capability, ContentType, Deliver, Identify, Send, SendAck, delete, edit,
     request, response,
 };
 use push_proto::{decode_frame, encode_frame, id_bytes};
@@ -140,6 +140,7 @@ async fn stack(gateway_attachments: bool, uploads_per_hour: u32) -> Stack {
         call_attempts_per_hour: 30,
         attachments: gateway_attachments,
         attachment_max_bytes: MAX_BYTES,
+        attachment_max_concurrent_requests: 64,
         reload: None,
     };
     let shutdown = CancellationToken::new();
@@ -530,6 +531,83 @@ async fn an_image_reaches_new_clients_whole_and_old_clients_as_text_and_download
     assert_eq!(gone.status(), 404);
     assert_eq!(error_of(gone).await, "not_found");
     stack.stop().await;
+}
+
+#[tokio::test]
+async fn an_edit_of_an_image_message_keeps_the_image_label_for_old_clients() {
+    let stack = stack(true, 60).await;
+    let (alice, alice_device) = person(&stack).await;
+    let (bob, bob_new) = person(&stack).await;
+    let bob_old = another_device(&stack, bob).await;
+    let conversation = direct_chat(&stack, alice, bob).await;
+    let mut alice_socket = ready(&stack, alice, alice_device, &[Capability::Attachments]).await;
+    let mut new_socket = ready(&stack, bob, bob_new, &[Capability::Attachments]).await;
+    let mut old_socket = ready(&stack, bob, bob_old, &[]).await;
+
+    let attachment = uploaded(&stack, alice, alice_device, png(8)).await;
+    send(
+        &mut alice_socket,
+        message(&conversation, "look", &[attachment]),
+    )
+    .await;
+    let Body::SendAck(SendAck { message_id, .. }) =
+        wait_for(&mut alice_socket, |frame| matches!(frame, Body::SendAck(_))).await
+    else {
+        unreachable!();
+    };
+    let original = deliver(&mut new_socket).await;
+    deliver(&mut old_socket).await;
+
+    for (caption, label) in [("new caption", "[image] new caption"), ("", "[image]")] {
+        let edit_id = id_bytes(Uuid::now_v7());
+        send(
+            &mut alice_socket,
+            Body::Edit(v1::Edit {
+                client_msg_id: edit_id.clone(),
+                conversation_id: conversation.clone(),
+                target: Some(edit::Target::TargetMessageId(message_id.clone())),
+                body: caption.as_bytes().to_vec(),
+                client_ts: None,
+            }),
+        )
+        .await;
+        wait_for(
+            &mut alice_socket,
+            |frame| matches!(frame, Body::SendAck(ack) if ack.client_msg_id == edit_id),
+        )
+        .await;
+
+        let whole = deliver(&mut new_socket).await;
+        assert_eq!(whole.kind, i32::from(v1::EntryKind::Edit));
+        assert_eq!(whole.target_seq, Some(original.seq));
+        assert_eq!(whole.body.as_deref(), Some(caption.as_bytes()));
+        assert_eq!(whole.attachments, original.attachments);
+        let text = deliver(&mut old_socket).await;
+        assert_eq!(text.kind, i32::from(v1::EntryKind::Edit));
+        assert_eq!(text.body.as_deref(), Some(label.as_bytes()));
+        assert!(text.attachments.is_empty());
+    }
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn a_stalled_upload_does_not_hold_up_shutdown() {
+    let stack = stack(true, 60).await;
+    let (user, device) = person(&stack).await;
+    let mut stalled = TcpStream::connect(stack.gateway).await.unwrap();
+    let head = format!(
+        "POST /v1/attachments HTTP/1.1\r\nHost: push.test\r\nAuthorization: Bearer {}\r\n\
+         Content-Type: image/png\r\nContent-Length: 1000\r\n\r\n",
+        stack.token(user, device)
+    );
+    stalled.write_all(head.as_bytes()).await.unwrap();
+    stalled.write_all(&[0x89; 10]).await.unwrap();
+    // The upload is under way, waiting for the rest of its body.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::timeout(Duration::from_secs(20), stack.stop())
+        .await
+        .expect("stopped within the drain");
+    drop(stalled);
 }
 
 #[tokio::test]

@@ -318,6 +318,12 @@ pub trait Tx: Send {
     /// `body`, `edited_at`, `edit_seq`, `deleted_at` and `answer_seq`. Every other field of
     /// `entry` is ignored. Fails with `DomainError::Store` if no such entry exists.
     async fn update_entry(&mut self, entry: Entry) -> DomainResult<()>;
+    /// The message ids of the entries at these `(conversation, seq)`s, in no particular
+    /// order. A target without an entry is left out.
+    async fn message_ids_at(
+        &mut self,
+        targets: &[(ConversationId, i64)],
+    ) -> DomainResult<Vec<(ConversationId, i64, MessageId)>>;
     /// Sets `body` to null on every `Edit` entry whose `target_seq` is `target_seq`.
     /// A no-op if there are none. Postgres serves it from the index on
     /// `(conversation_id, target_seq)`.

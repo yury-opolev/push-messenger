@@ -17,10 +17,11 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use chrono::{DateTime, TimeDelta, Utc};
 use futures_util::{Stream, StreamExt, stream};
 use hmac::{Hmac, Mac};
+use prost::bytes::Bytes;
 use push_credentials::{Rejected, ReloadableSecret};
 use push_domain::{
     Attachment, AttachmentId, AttachmentStore, Clock, DeviceId, DomainError, DomainResult, Entry,
-    EntryKind, GcReport, Messaging, Notifier, Quota, Store, UPLOAD_TTL, UserId, check_quota,
+    GcReport, Messaging, Notifier, Quota, Store, UPLOAD_TTL, UserId, check_quota,
 };
 use push_media::{Limits, MediaError};
 use push_proto::internal::v1::{
@@ -514,6 +515,7 @@ where
             .await
             .map_err(domain_error)?
             .ok_or_else(not_found)?;
+        let data = Bytes::from(data);
         let head = DownloadPart {
             part: Some(download_part::Part::Head(DownloadHead {
                 media_type: target.media_type,
@@ -521,15 +523,21 @@ where
                 link_expires_at: request.expires_at,
             })),
         };
-        let chunks: Vec<DownloadPart> = data
-            .chunks(CHUNK)
-            .map(|chunk| DownloadPart {
-                part: Some(download_part::Part::Chunk(chunk.to_vec())),
-            })
-            .collect();
-        let parts = std::iter::once(head).chain(chunks).map(Ok);
+        let parts = std::iter::once(head)
+            .chain(chunks(data).map(|chunk| DownloadPart {
+                part: Some(download_part::Part::Chunk(chunk)),
+            }))
+            .map(Ok);
         Ok(Response::new(Box::pin(stream::iter(parts))))
     }
+}
+
+/// `data` in chunks of at most [`CHUNK`] bytes, each a slice of it (no copy), made as
+/// they are taken.
+fn chunks(data: Bytes) -> impl Iterator<Item = Bytes> + Send + 'static {
+    (0..data.len())
+        .step_by(CHUNK)
+        .map(move |start| data.slice(start..data.len().min(start + CHUNK)))
 }
 
 /// An attachment as clients receive it on `Deliver`.
@@ -545,8 +553,9 @@ fn wire(attachment: Attachment) -> v1::Attachment {
     }
 }
 
-/// `entries` as clients receive them, each message with its attachments, read in one
-/// batch. Deleted entries carry none.
+/// `entries` as clients receive them, read in one batch: each message with its
+/// attachments, and each edit with those of the message it changes. Deleted entries
+/// carry none.
 pub(crate) async fn delivers<S, C, N>(
     messaging: &Messaging<S, C, N>,
     entries: Vec<Entry>,
@@ -556,23 +565,14 @@ where
     C: Clock,
     N: Notifier,
 {
-    let messages: Vec<_> = entries
-        .iter()
-        .filter(|entry| entry.kind == EntryKind::Message && entry.deleted_at.is_none())
-        .map(|entry| entry.message_id)
-        .collect();
     let mut attachments: HashMap<_, Vec<Attachment>> = messaging
-        .attachments_for(&messages)
+        .attachments_for_entries(&entries)
         .await
         .map_err(domain_error)?;
     Ok(entries
         .into_iter()
         .map(|entry| {
-            let found = if entry.deleted_at.is_none() {
-                attachments.remove(&entry.message_id).unwrap_or_default()
-            } else {
-                Vec::new()
-            };
+            let found = attachments.remove(&entry.message_id).unwrap_or_default();
             let mut delivered = deliver(entry);
             delivered.attachments = found.into_iter().map(wire).collect();
             delivered
