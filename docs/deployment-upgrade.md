@@ -560,7 +560,7 @@ then upgrade again with it enabled.
 Before enabling, check the ingress controller's request body limit on `/v1/attachments`
 (`ingress.attachmentAnnotations`, e.g. ingress-nginx's
 `nginx.ingress.kubernetes.io/proxy-body-size: "12m"`), message-svc's memory limit (the
-chart default rises to `1Gi`) and the database growth to expect
+chart default rises to `1Gi`, and its request to `256Mi`) and the database growth to expect
 ([deployment-configuration.md](deployment-configuration.md#image-attachments)). To
 disable attachments again, set `attachments.enabled: false`: stored images stay in the
 database, and clients see `[image]` text instead.

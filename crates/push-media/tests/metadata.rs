@@ -94,6 +94,24 @@ fn rotated_png_is_re_encoded_upright() {
     assert_eq!((decoded.width(), decoded.height()), (30, 40));
 }
 
+#[test]
+fn rotated_16_bit_png_is_re_encoded_upright_in_8_bits() {
+    let wide = image::ImageBuffer::<image::Rgba<u16>, _>::from_fn(40, 30, |x, y| {
+        image::Rgba([(x * 1000) as u16, (y * 1000) as u16, 30_000, 65_535])
+    });
+    let mut plain = Vec::new();
+    image::DynamicImage::ImageRgba16(wide)
+        .write_to(&mut Cursor::new(&mut plain), ImageFormat::Png)
+        .unwrap();
+    let input =
+        common::png_insert_after_ihdr(&plain, &[common::png_chunk(b"eXIf", &common::exif_tiff(6))]);
+    let out = process(&input, &Limits::default()).unwrap();
+    assert_eq!((out.width, out.height), (30, 40));
+    let decoded = decode(&out.data, ImageFormat::Png);
+    assert_eq!((decoded.width(), decoded.height()), (30, 40));
+    assert_eq!(decoded.color(), image::ColorType::Rgba8);
+}
+
 fn gif_frames(bytes: &[u8]) -> usize {
     GifDecoder::new(Cursor::new(bytes))
         .unwrap()

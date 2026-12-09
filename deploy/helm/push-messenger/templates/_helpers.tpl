@@ -1147,7 +1147,7 @@ numbers in the ranges the services accept at start, also with attachments off.
 {{- if not (kindIs "bool" $attachments.enabled) -}}
 {{- fail "attachments.enabled must be true or false" -}}
 {{- end -}}
-{{- range $limit := list (list "maxBytes" 1 104857600) (list "maxPixels" 1 1000000000) (list "uploadsPerHour" 1 4294967295) (list "bytesPerDay" 1 1099511627776) (list "linkTtlSeconds" 30 3600) (list "maxConcurrentDecodes" 1 64) (list "maxConcurrentRequests" 1 4096) -}}
+{{- range $limit := list (list "maxBytes" 1 104857600) (list "maxPixels" 1 1000000000) (list "uploadsPerHour" 1 4294967295) (list "bytesPerDay" 1 1099511627776) (list "linkTtlSeconds" 30 3600) (list "maxConcurrentDecodes" 1 64) (list "maxConcurrentUploads" 1 256) (list "maxConcurrentRequests" 1 4096) -}}
 {{- include "push.checkInteger" (dict "name" (printf "attachments.%s" (index $limit 0)) "value" (index $attachments (index $limit 0)) "min" (index $limit 1) "max" (index $limit 2)) -}}
 {{- end -}}
 {{- end -}}

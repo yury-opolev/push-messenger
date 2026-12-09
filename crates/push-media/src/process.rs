@@ -1,4 +1,8 @@
 //! The whole pipeline: sniff, probe, decode under limits, strip or re-orient, thumbnail.
+//!
+//! A still image with an EXIF orientation is re-encoded upright from an 8-bit copy: a 16-bit
+//! or float image that needs rotating or flipping comes out as 8-bit RGB or RGBA, so that
+//! orientation never holds more than [`crate::PEAK_BYTES_PER_PIXEL`] per pixel.
 
 use std::io::Cursor;
 
@@ -30,7 +34,8 @@ pub fn process(bytes: &[u8], limits: &Limits) -> Result<Processed, MediaError> {
         Error::Image(e) => MediaError::Undecodable(e.to_string()),
     })?;
     let (data, image) = match decoded {
-        Decoded::Still(mut image, orientation) if orientation != Orientation::NoTransforms => {
+        Decoded::Still(image, orientation) if orientation != Orientation::NoTransforms => {
+            let mut image = narrow(image);
             image.apply_orientation(orientation);
             (encode(media_type, &image)?, image)
         }
@@ -84,6 +89,23 @@ fn image_limits(limits: &Limits) -> image::Limits {
 /// Eight bytes per pixel: 16-bit RGBA, or the two RGBA canvases of an APNG.
 fn max_alloc(limits: &Limits) -> u64 {
     limits.max_pixels.saturating_mul(8)
+}
+
+/// Converts an image of more than four bytes per pixel (16-bit or float) to 8 bits, keeping
+/// its alpha, and drops the original before it is rotated: a rotation copies the pixels, so
+/// rotating the wide original would hold two 8-byte buffers at once. The peak stays at the
+/// decoded 8 bytes plus the 4-byte copy, then two 4-byte buffers: [`crate::PEAK_BYTES_PER_PIXEL`].
+fn narrow(image: DynamicImage) -> DynamicImage {
+    if u64::from(image.color().bytes_per_pixel()) <= 4 {
+        return image;
+    }
+    let narrowed = if image.color().has_alpha() {
+        DynamicImage::ImageRgba8(image.to_rgba8())
+    } else {
+        DynamicImage::ImageRgb8(image.to_rgb8())
+    };
+    drop(image);
+    narrowed
 }
 
 fn decode(media_type: MediaType, bytes: &[u8], limits: &Limits) -> Result<Decoded, Error> {

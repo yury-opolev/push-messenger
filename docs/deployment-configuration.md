@@ -594,7 +594,8 @@ attachments off) and stop the service at start-up.
 | `attachments.uploadsPerHour` | `60` | "attachments.uploadsPerHour must be an integer from 1 to 4294967295" | message-svc `PUSH_ATTACHMENT_UPLOADS_PER_HOUR` (per user, rolling hour) |
 | `attachments.bytesPerDay` | `209715200` (200 MiB) | "attachments.bytesPerDay must be an integer from 1 to 1099511627776" | message-svc `PUSH_ATTACHMENT_BYTES_PER_DAY` (per user, rolling 24 hours) |
 | `attachments.linkTtlSeconds` | `300` | "attachments.linkTtlSeconds must be an integer from 30 to 3600" | message-svc `PUSH_ATTACHMENT_LINK_TTL_S` |
-| `attachments.maxConcurrentDecodes` | `2` | "attachments.maxConcurrentDecodes must be an integer from 1 to 64" | message-svc `PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES` (per replica) |
+| `attachments.maxConcurrentDecodes` | `1` | "attachments.maxConcurrentDecodes must be an integer from 1 to 64" | message-svc `PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES` (per replica) |
+| `attachments.maxConcurrentUploads` | `8` | "attachments.maxConcurrentUploads must be an integer from 1 to 256" | message-svc `PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS` (per replica) |
 | `attachments.maxConcurrentRequests` | `64` | "attachments.maxConcurrentRequests must be an integer from 1 to 4096" | gateway `PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS` (per replica) |
 
 **The link key.** message-svc signs download links with `attachment-link-key` and checks
@@ -610,10 +611,15 @@ consumer-managed Secret, so a missing key shows only as message-svc's
 Changing the key without overlap only breaks the links issued within the last
 `linkTtlSeconds`: clients then ask for new ones.
 
-**Memory.** Decoding an image holds up to 8 bytes per allowed pixel (320 MB at the default
-40 MP), once per concurrent decode. The chart's default message-svc memory limit is
-therefore `1Gi`; keep `messageSvc.resources.limits.memory` above
-`maxConcurrentDecodes × 8 × maxPixels` plus about 100 MiB when changing these values.
+**Memory.** Decoding and re-orienting an image holds up to 12 bytes per allowed pixel
+(480 MB at the default 40 MP), once per concurrent decode, and each upload being received
+holds up to `maxBytes`. message-svc's memory is therefore about
+`maxConcurrentDecodes × 12 × maxPixels + maxConcurrentUploads × maxBytes` plus about
+100 MiB: 1 × 480 MB + 8 × 10 MiB + 100 MiB ≈ 660 MB with the defaults, under the chart's
+default limit of `1Gi`. Keep `messageSvc.resources.limits.memory` above that sum when
+changing these values (two concurrent decodes at the defaults need about 1.2 GB). The
+default memory request is `256Mi`, above message-svc's idle footprint, so the scheduler
+does not pack it onto a node that cannot spare memory for an upload.
 
 **Request bodies at the ingress.** Controllers often limit request bodies (ingress-nginx
 to 1m by default), which refuses larger uploads with `413` before they reach the gateway.

@@ -252,9 +252,13 @@ messageSvc:
   resources:
     requests:
       cpu: 50m
-      memory: 64Mi
-    # Room for attachments.maxConcurrentDecodes image decodes of up to
-    # 8 x attachments.maxPixels bytes each (2 x 320 MB with the defaults).
+      # Above the idle footprint, so the scheduler places message-svc where an image
+      # upload and decode (hundreds of MB, see the limit) is unlikely to starve the node.
+      memory: 256Mi
+    # Room for image attachments: memory is about
+    #   attachments.maxConcurrentDecodes x 12 x attachments.maxPixels
+    #   + attachments.maxConcurrentUploads x attachments.maxBytes + ~100 MiB baseline,
+    # 1 x 480 MB + 8 x 10 MiB + 100 MiB = about 660 MB with the defaults.
     limits:
       cpu: 500m
       memory: 1Gi
@@ -278,8 +282,8 @@ attachments:
   # both enforce it. The ingress controller must accept bodies a little larger
   # (ingress.attachmentAnnotations).
   maxBytes: 10485760
-  # The most pixels (width x height) of an image, 1 to 1000000000. Decoding holds up to 8
-  # bytes per allowed pixel: see maxConcurrentDecodes.
+  # The most pixels (width x height) of an image, 1 to 1000000000. Decoding and
+  # re-orienting hold up to 12 bytes per allowed pixel: see maxConcurrentDecodes.
   maxPixels: 40000000
   # Uploads per user per rolling hour, 1 to 4294967295.
   uploadsPerHour: 60
@@ -287,10 +291,14 @@ attachments:
   bytesPerDay: 209715200
   # How long a download link works, 30 to 3600 seconds.
   linkTtlSeconds: 300
-  # Images each message-svc replica decodes at once, 1 to 64. Each may hold up to
-  # 8 x maxPixels bytes (320 MB at 40 MP): keep messageSvc.resources.limits.memory above
-  # maxConcurrentDecodes x 8 x maxPixels plus the service's own needs.
-  maxConcurrentDecodes: 2
+  # Images each message-svc replica decodes at once, 1 to 64; further uploads wait their
+  # turn. Each may hold up to 12 x maxPixels bytes (480 MB at 40 MP): keep
+  # messageSvc.resources.limits.memory above maxConcurrentDecodes x 12 x maxPixels
+  # + maxConcurrentUploads x maxBytes + about 100 MiB.
+  maxConcurrentDecodes: 1
+  # Upload bodies each message-svc replica buffers at once, 1 to 256, each up to maxBytes;
+  # one more is refused RESOURCE_EXHAUSTED (the gateway answers 429, retry after 1 s).
+  maxConcurrentUploads: 8
   # Attachment requests (uploads and downloads) each gateway replica serves at once,
   # 1 to 4096; one more is answered 503 with Retry-After.
   maxConcurrentRequests: 64

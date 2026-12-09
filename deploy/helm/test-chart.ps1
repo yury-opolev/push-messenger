@@ -2227,7 +2227,8 @@ Check 'keys per component: other sources, and a secret source with its own items
 $attachmentLimits = [ordered]@{
     PUSH_ATTACHMENT_MAX_BYTES = '10485760'; PUSH_ATTACHMENT_MAX_PIXELS = '40000000'
     PUSH_ATTACHMENT_UPLOADS_PER_HOUR = '60'; PUSH_ATTACHMENT_BYTES_PER_DAY = '209715200'
-    PUSH_ATTACHMENT_LINK_TTL_S = '300'; PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES = '2'
+    PUSH_ATTACHMENT_LINK_TTL_S = '300'; PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES = '1'
+    PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS = '8'
 }
 # No container but message-svc's mentions the link key, by variable, Secret key or file.
 function LinkKeyOnlyInMessageSvc([string] $rendered) {
@@ -2254,11 +2255,16 @@ Check 'attachments: on by default in message-svc and the gateway, with the defau
     foreach ($name in $attachmentLimits.Keys) { $ok = $ok -and $message.env[$name] -ceq $attachmentLimits[$name] }
     $ok
 }
+Check 'attachments: message-svc requests 256Mi and is limited to 1Gi, room for one decode and the uploads' {
+    $doc = Doc $default 'Deployment' 'push-message-svc'
+    $doc -match '(?ms)requests:\s*\n\s*cpu: 50m\s*\n\s*memory: 256Mi' -and
+        $doc -match '(?ms)limits:\s*\n\s*cpu: 500m\s*\n\s*memory: 1Gi'
+}
 Check 'attachments: every value reaches its service' {
     $arguments = @('--set', 'attachments.maxBytes=104857600', '--set', 'attachments.maxPixels=1000000',
         '--set', 'attachments.uploadsPerHour=5', '--set', 'attachments.bytesPerDay=1024',
         '--set', 'attachments.linkTtlSeconds=30', '--set', 'attachments.maxConcurrentDecodes=64',
-        '--set', 'attachments.maxConcurrentRequests=4096')
+        '--set', 'attachments.maxConcurrentUploads=256', '--set', 'attachments.maxConcurrentRequests=4096')
     $message = WorkloadView $arguments 'push-message-svc'
     $gateway = WorkloadView $arguments 'push-gateway'
     $null -ne $message -and $null -ne $gateway -and
@@ -2268,6 +2274,7 @@ Check 'attachments: every value reaches its service' {
         $message.env['PUSH_ATTACHMENT_BYTES_PER_DAY'] -ceq '1024' -and
         $message.env['PUSH_ATTACHMENT_LINK_TTL_S'] -ceq '30' -and
         $message.env['PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES'] -ceq '64' -and
+        $message.env['PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS'] -ceq '256' -and
         $gateway.env['PUSH_ATTACHMENT_MAX_BYTES'] -ceq '104857600' -and
         $gateway.env['PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS'] -ceq '4096'
 }
@@ -2373,6 +2380,8 @@ foreach ($invalid in @(
     @('attachments.linkTtlSeconds=29', 'attachments.linkTtlSeconds must be an integer from 30 to 3600'),
     @('attachments.linkTtlSeconds=3601', 'attachments.linkTtlSeconds must be an integer from 30 to 3600'),
     @('attachments.maxConcurrentDecodes=65', 'attachments.maxConcurrentDecodes must be an integer from 1 to 64'),
+    @('attachments.maxConcurrentUploads=0', 'attachments.maxConcurrentUploads must be an integer from 1 to 256'),
+    @('attachments.maxConcurrentUploads=257', 'attachments.maxConcurrentUploads must be an integer from 1 to 256'),
     @('attachments.maxConcurrentRequests=0', 'attachments.maxConcurrentRequests must be an integer from 1 to 4096')
 )) {
     Check "attachments: $($invalid[0]) is refused" {

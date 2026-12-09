@@ -125,11 +125,13 @@ Notable changes for consumers of push-messenger. Newest first.
   - message-svc: a new `Attachments` gRPC API beside `Messaging` (same token). Types are
     sniffed from the bytes (PNG, JPEG, WebP, GIF; SVG and all else refused), dimensions
     checked from the header before decoding (40 MP, 16 384 px), decodes bounded (frames,
-    allocation, `PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES`), metadata (EXIF, GPS, XMP,
+    allocation, `PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES`, default 1, at most 12 bytes per
+    allowed pixel each: a 16-bit image is turned upright in 8 bits), metadata (EXIF, GPS, XMP,
     comments) stripped by allowlist with animations kept, EXIF orientation applied.
     Per-user quotas of 60 uploads per hour and 200 MiB per 24 hours
     (`PUSH_ATTACHMENT_UPLOADS_PER_HOUR`, `PUSH_ATTACHMENT_BYTES_PER_DAY`) and 2 uploads in
-    progress. Links are HMAC-SHA256-signed, `PUSH_ATTACHMENT_LINK_TTL_S` (300). Images are
+    progress; at most `PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS` (8) upload bodies buffered
+    per replica, more refused `RESOURCE_EXHAUSTED` `RATE_LIMITED` (429). Links are HMAC-SHA256-signed, `PUSH_ATTACHMENT_LINK_TTL_S` (300). Images are
     deleted with their message and with their uploader's account; a garbage collector
     deletes unclaimed uploads after 24 hours (every 10 minutes, one replica at a time).
   - Storage: migration `0012_attachments.sql` adds `messaging.attachments`,
@@ -188,7 +190,8 @@ Notable changes for consumers of push-messenger. Newest first.
   `attachments.enabled` (default `true`), `attachments.maxBytes` (10485760),
   `attachments.maxPixels` (40000000), `attachments.uploadsPerHour` (60),
   `attachments.bytesPerDay` (209715200), `attachments.linkTtlSeconds` (300),
-  `attachments.maxConcurrentDecodes` (2) and `attachments.maxConcurrentRequests` (64),
+  `attachments.maxConcurrentDecodes` (1), `attachments.maxConcurrentUploads` (8) and
+  `attachments.maxConcurrentRequests` (64),
   validated at render time and rendered as the `PUSH_ATTACHMENT*` variables of message-svc
   and the gateway. New application secret `attachment-link-key`, read by message-svc only
   (never the gateway): generated (32 random bytes) and kept on upgrades in a chart-managed
@@ -199,8 +202,9 @@ Notable changes for consumers of push-messenger. Newest first.
   its own `ingress.attachmentAnnotations`; `values-minikube.yaml` raises ingress-nginx's
   body limit there to `12m`. The helm test runs the smoke test's images scenario
   (`PUSH_SMOKE_ATTACHMENTS` follows `attachments.enabled`). message-svc's default memory
-  limit rises from `256Mi` to `1Gi` for image decoding (up to 8 bytes per allowed pixel
-  per concurrent decode).
+  limit rises from `256Mi` to `1Gi` and its request from `64Mi` to `256Mi` for image
+  attachments: memory ≈ `maxConcurrentDecodes` × 12 B × `maxPixels` +
+  `maxConcurrentUploads` × `maxBytes` + ~100 MiB, about 660 MB with the defaults.
   **Release notes:**
   - Consumers using `secrets.existingSecret` or `secrets.volume` must add
     `attachment-link-key` (standard base64 of 32 random bytes, e.g.

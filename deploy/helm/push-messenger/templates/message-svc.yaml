@@ -120,6 +120,8 @@ spec:
               value: {{ int64 .linkTtlSeconds | quote }}
             - name: PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES
               value: {{ int64 .maxConcurrentDecodes | quote }}
+            - name: PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS
+              value: {{ int64 .maxConcurrentUploads | quote }}
             {{- end }}
             # The download links' HMAC key: only message-svc, which signs and checks them, has it.
             {{- include "push.applicationEnv" (dict "root" . "name" "PUSH_ATTACHMENT_LINK_KEY" "key" "attachment-link-key") | nindent 12 }}

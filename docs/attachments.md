@@ -323,8 +323,10 @@ message-svc processes every upload in the `push-media` crate (no I/O, fuzzed; se
     that does not match the file, or a file left without image data, is refused.
 - **Orientation.** A still image whose EXIF orientation is not 1 is decoded, rotated or
   flipped upright, and re-encoded in its own format (JPEG at quality 90, PNG, or lossless
-  WebP), so clients never need to read EXIF. Animated images keep their frames; their
-  orientation is ignored. `width` and `height` are those of the upright image.
+  WebP), so clients never need to read EXIF. A 16-bit or floating-point image is
+  converted to 8 bits (RGB or RGBA) before it is turned, so turning never holds more than
+  12 bytes per allowed pixel; its re-encoded file is 8-bit. Animated images keep their
+  frames; their orientation is ignored. `width` and `height` are those of the upright image.
 - **Thumbnail.** The first frame, upright, resized so its longest side is at most 160 px
   and encoded as WebP of at most 8 KiB: lossless first, then quantised to 256, 64, 16 and
   4 colours, then smaller (120, 96, 64, 48 and 32 px) until it fits.
@@ -340,7 +342,8 @@ message-svc processes every upload in the `push-media` crate (no I/O, fuzzed; se
 | Uploads | 60 per rolling hour (`PUSH_ATTACHMENT_UPLOADS_PER_HOUR`) | per user | `429` + `Retry-After` |
 | Received bytes | 200 MiB per rolling 24 hours (`PUSH_ATTACHMENT_BYTES_PER_DAY`) | per user | `429` + `Retry-After` |
 | Uploads in progress | 2 | per user, per message-svc replica | `429`, `Retry-After: 1` |
-| Image decodes | 2 at once (`PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES`) | per message-svc replica | none: further uploads wait their turn |
+| Uploads being received | 8 at once (`PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS`) | per message-svc replica | `429`, `Retry-After: 1` |
+| Image decodes | 1 at once (`PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES`) | per message-svc replica | none: further uploads wait their turn |
 | Attachment HTTP requests | 64 at once (`PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS`) | per gateway replica | `503` + `Retry-After: 1` |
 | Downloads streaming | 4 at once | per link user, per gateway replica | `429` + `Retry-After: 1` |
 | Attachments per message | 4 | per `Send` | `ERROR_CODE_INVALID` |
@@ -416,7 +419,8 @@ The Helm chart sets all of these from its `attachments` values, on by default:
 | `attachments.uploadsPerHour` | `60` | `PUSH_ATTACHMENT_UPLOADS_PER_HOUR` |
 | `attachments.bytesPerDay` | `209715200` | `PUSH_ATTACHMENT_BYTES_PER_DAY` |
 | `attachments.linkTtlSeconds` | `300` | `PUSH_ATTACHMENT_LINK_TTL_S` |
-| `attachments.maxConcurrentDecodes` | `2` | `PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES` |
+| `attachments.maxConcurrentDecodes` | `1` | `PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES` |
+| `attachments.maxConcurrentUploads` | `8` | `PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS` |
 | `attachments.maxConcurrentRequests` | `64` | the gateway's `PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS` |
 
 It generates `attachment-link-key` when it owns the Secret, and reads it (and
@@ -437,7 +441,8 @@ ingress, memory and database growth:
 | `PUSH_ATTACHMENT_UPLOADS_PER_HOUR` | uploads per user per rolling hour, at least 1 | `60` |
 | `PUSH_ATTACHMENT_BYTES_PER_DAY` | bytes received per user per rolling 24 hours, at least 1 | `209715200` (200 MiB) |
 | `PUSH_ATTACHMENT_LINK_TTL_S` | how long a download link works, 30 to 3600 seconds | `300` |
-| `PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES` | images decoded at once by this process, 1 to 64; each may hold up to 8 bytes per allowed pixel (320 MB at 40 MP), so size the pod's memory to this times that | `2` |
+| `PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES` | images decoded at once by this process, 1 to 64; each may hold up to 12 bytes per allowed pixel (480 MB at 40 MP), so size the pod's memory to this times that plus the uploads below | `1` |
+| `PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS` | upload bodies buffered at once by this process, 1 to 256, each up to `PUSH_ATTACHMENT_MAX_BYTES`; one more is refused `RESOURCE_EXHAUSTED` `RATE_LIMITED` with `retry_after_s` 1 (the gateway's `429`, `Retry-After: 1`) | `8` |
 | `PUSH_ATTACHMENT_LINK_KEY` (or `_FILE`) | the HMAC key of download links: base64 of at least 32 random bytes (`openssl rand -base64 32`) | required when attachments are enabled |
 | `PUSH_ATTACHMENT_LINK_KEY_SECONDARY` (or `_FILE`) | with `PUSH_SECRET_OVERLAP=true` only: the standby link key, same rules, different from the primary; links signed with it still verify | required with overlap and a link key, refused otherwise |
 
