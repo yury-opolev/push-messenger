@@ -458,7 +458,7 @@ impl InternalTokens {
     }
 
     /// Checks both tokens without stopping at the first match.
-    fn accept(&self, presented: &str) -> bool {
+    pub(crate) fn accept(&self, presented: &str) -> bool {
         let primary = same(presented.as_bytes(), self.primary.as_bytes());
         let secondary = self
             .secondary

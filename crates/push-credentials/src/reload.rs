@@ -229,7 +229,9 @@ impl<T: Send + Sync + 'static> Watched for Pair<T> {
         }
         match (self.build)(&primary, secondary.as_deref()) {
             Err(Rejected::Primary) => self.refuse(true, false),
-            Err(Rejected::Secondary) => self.refuse(false, self.secondary.is_some()),
+            // A primary-only pair has no secondary to blame.
+            Err(Rejected::Secondary) if self.secondary.is_none() => self.refuse(true, false),
+            Err(Rejected::Secondary) => self.refuse(false, true),
             Ok(value) => {
                 self.target.replace(value);
                 *raw = (primary, secondary);
@@ -355,13 +357,31 @@ impl SecretReloader {
             Some((name, _)) => Some(variable(name, file(name)?)),
             None => None,
         };
+        // The files' own text, when it still builds, so a start-up value written differently
+        // (a re-encoded key, say) never counts as a change on the first poll.
+        let mut raw = (
+            primary.1.to_owned(),
+            secondary.map(|(_, value)| value.to_owned()),
+        );
+        let files_text =
+            read_secret_file(primary_path)
+                .ok()
+                .and_then(|text| match &secondary_variable {
+                    Some(variable) => read_secret_file(&variable.path)
+                        .ok()
+                        .map(|second| (text, Some(second))),
+                    None => Some((text, None)),
+                });
+        if let Some((text, second)) = files_text {
+            if let Ok(value) = build(&text, second.as_deref()) {
+                target.replace(value);
+                raw = (text, second);
+            }
+        }
         let pair = Pair {
             primary: variable(primary.0, primary_path.clone()),
             secondary: secondary_variable,
-            raw: Mutex::new((
-                primary.1.to_owned(),
-                secondary.map(|(_, value)| value.to_owned()),
-            )),
+            raw: Mutex::new(raw),
             target: target.clone(),
             build: Box::new(build),
         };

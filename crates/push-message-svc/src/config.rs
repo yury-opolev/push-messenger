@@ -441,7 +441,8 @@ fn check_token(token: &str) -> Result<(), String> {
 /// One internal API's token and its optional standby, by the rules of start-up and of a
 /// reload: each passes [`check_token`] and the standby differs from the primary. Says
 /// which value is refused, and why, never showing it. That every API's tokens differ
-/// from the other APIs' is checked at start-up only.
+/// from the other APIs' is checked by `check_all_different` at start-up and against the
+/// other APIs' current tokens on a reload.
 pub(crate) fn token_pair(primary: &str, secondary: Option<&str>) -> Result<(), (Rejected, String)> {
     check_token(primary).map_err(|reason| (Rejected::Primary, reason))?;
     if let Some(secondary) = secondary {

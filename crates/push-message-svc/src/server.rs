@@ -10,7 +10,9 @@ use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use push_credentials::startup::{redis_permanent, retry};
-use push_credentials::{AuthMode, AzureConfig, RedisConnector, ReloadableSecret, SecretReloader};
+use push_credentials::{
+    AuthMode, AzureConfig, RedisConnector, Rejected, ReloadableSecret, SecretReloader,
+};
 use push_domain::{DomainError, Messaging, SystemClock};
 use push_proto::internal::v1::accounts_server::AccountsServer;
 use push_proto::internal::v1::agent_owners_server::AgentOwnersServer;
@@ -61,29 +63,31 @@ pub async fn serve(
     // Each API checks the tokens of its handle at every call, so a reloaded file takes
     // effect at once; with reload off the handles never change.
     let reloader = SecretReloader::new(config.reload.clone());
-    let accounts_tokens = watch_tokens(
+    let [accounts_tokens, directory_tokens, messaging_tokens] = watch_internal_tokens(
         &reloader,
-        ("PUSH_ACCOUNTS_TOKEN", config.accounts_token.as_deref()),
-        (
-            "PUSH_ACCOUNTS_TOKEN_SECONDARY",
-            config.accounts_token_secondary.as_deref(),
-        ),
-    )?;
-    let directory_tokens = watch_tokens(
-        &reloader,
-        ("PUSH_DIRECTORY_TOKEN", config.directory_token.as_deref()),
-        (
-            "PUSH_DIRECTORY_TOKEN_SECONDARY",
-            config.directory_token_secondary.as_deref(),
-        ),
-    )?;
-    let messaging_tokens = watch_tokens(
-        &reloader,
-        ("PUSH_MESSAGING_TOKEN", config.messaging_token.as_deref()),
-        (
-            "PUSH_MESSAGING_TOKEN_SECONDARY",
-            config.messaging_token_secondary.as_deref(),
-        ),
+        [
+            [
+                ("PUSH_ACCOUNTS_TOKEN", config.accounts_token.as_deref()),
+                (
+                    "PUSH_ACCOUNTS_TOKEN_SECONDARY",
+                    config.accounts_token_secondary.as_deref(),
+                ),
+            ],
+            [
+                ("PUSH_DIRECTORY_TOKEN", config.directory_token.as_deref()),
+                (
+                    "PUSH_DIRECTORY_TOKEN_SECONDARY",
+                    config.directory_token_secondary.as_deref(),
+                ),
+            ],
+            [
+                ("PUSH_MESSAGING_TOKEN", config.messaging_token.as_deref()),
+                (
+                    "PUSH_MESSAGING_TOKEN_SECONDARY",
+                    config.messaging_token_secondary.as_deref(),
+                ),
+            ],
+        ],
     )?;
     let ready = Health {
         store: Arc::new(OnceLock::new()),
@@ -331,27 +335,62 @@ fn delta(duration: Duration) -> chrono::TimeDelta {
     chrono::TimeDelta::from_std(duration).unwrap_or(chrono::TimeDelta::MAX)
 }
 
-/// The tokens of one internal API registered with `reloader`, which follow their files
-/// when reload is on; none when the API has no token (it stays off).
-fn watch_tokens(
+/// One internal API's token variables, primary then secondary, with their start-up values.
+type ApiTokens<'a> = [(&'static str, Option<&'a str>); 2];
+
+/// The current tokens of one internal API.
+type Tokens = ReloadableSecret<InternalTokens>;
+
+/// The tokens of each internal API registered with `reloader`, which follow their files
+/// when reload is on; none for an API without a token (it stays off). As at start-up,
+/// every token is used for one API only: a reloaded value another API currently accepts
+/// (its primary or secondary) is refused, keeping the previous pair.
+fn watch_internal_tokens<const N: usize>(
     reloader: &SecretReloader,
-    (primary, primary_value): (&'static str, Option<&str>),
-    (secondary, secondary_value): (&'static str, Option<&str>),
-) -> anyhow::Result<Option<ReloadableSecret<InternalTokens>>> {
-    let Some(primary_value) = primary_value else {
-        return Ok(None);
-    };
-    let tokens = reloader
-        .watch(
-            (primary, primary_value),
-            secondary_value.map(|value| (secondary, value)),
-            |primary, secondary| {
-                token_pair(primary, secondary).map_err(|(rejected, _)| rejected)?;
-                Ok(InternalTokens::new(primary, secondary))
-            },
-        )
-        .map_err(crate::config::problem)?;
-    Ok(Some(tokens))
+    apis: [ApiTokens<'_>; N],
+) -> anyhow::Result<[Option<Tokens>; N]> {
+    // Filled once every API is watched, so each `build` sees the others' current tokens.
+    let registry: Arc<OnceLock<Vec<(usize, Tokens)>>> = Arc::default();
+    let mut handles: [Option<Tokens>; N] = std::array::from_fn(|_| None);
+    for (index, [(primary, primary_value), (secondary, secondary_value)]) in
+        apis.into_iter().enumerate()
+    {
+        let Some(primary_value) = primary_value else {
+            continue;
+        };
+        let registry = Arc::clone(&registry);
+        let elsewhere = move |value: &str| {
+            registry.get().is_some_and(|apis| {
+                apis.iter()
+                    .any(|(api, tokens)| *api != index && tokens.current().accept(value))
+            })
+        };
+        let tokens = reloader
+            .watch(
+                (primary, primary_value),
+                secondary_value.map(|value| (secondary, value)),
+                move |primary, secondary| {
+                    token_pair(primary, secondary).map_err(|(rejected, _)| rejected)?;
+                    if elsewhere(primary) {
+                        return Err(Rejected::Primary);
+                    }
+                    if secondary.is_some_and(&elsewhere) {
+                        return Err(Rejected::Secondary);
+                    }
+                    Ok(InternalTokens::new(primary, secondary))
+                },
+            )
+            .map_err(crate::config::problem)?;
+        handles[index] = Some(tokens);
+    }
+    let _ = registry.set(
+        handles
+            .iter()
+            .enumerate()
+            .filter_map(|(index, tokens)| tokens.clone().map(|tokens| (index, tokens)))
+            .collect(),
+    );
+    Ok(handles)
 }
 
 /// `guard` checking the current value of `tokens`, when the API has any.
@@ -569,6 +608,102 @@ mod tests {
             assert!(shutdown.is_cancelled());
             assert_eq!(drained.load(Ordering::SeqCst), 2);
         }
+    }
+
+    #[test]
+    fn a_reload_never_gives_one_api_another_apis_token() {
+        let token = |letter: &str| letter.repeat(32);
+        let directory = std::path::PathBuf::from("target")
+            .join(format!("message-cross-reload-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let file = |name: &str| directory.join(name);
+        let write = |name: &str, letter: &str| std::fs::write(file(name), token(letter)).unwrap();
+        write("accounts", "a");
+        write("accounts-secondary", "b");
+        write("messaging", "m");
+        let reloader = SecretReloader::new(Some(push_credentials::ReloadSettings {
+            interval: Duration::from_secs(30),
+            files: [
+                ("PUSH_ACCOUNTS_TOKEN", file("accounts")),
+                ("PUSH_ACCOUNTS_TOKEN_SECONDARY", file("accounts-secondary")),
+                ("PUSH_MESSAGING_TOKEN", file("messaging")),
+            ]
+            .into_iter()
+            .collect(),
+        }));
+        let [accounts, directory_api, messaging] = watch_internal_tokens(
+            &reloader,
+            [
+                [
+                    ("PUSH_ACCOUNTS_TOKEN", Some(token("a").as_str())),
+                    ("PUSH_ACCOUNTS_TOKEN_SECONDARY", Some(token("b").as_str())),
+                ],
+                [
+                    ("PUSH_DIRECTORY_TOKEN", None),
+                    ("PUSH_DIRECTORY_TOKEN_SECONDARY", None),
+                ],
+                [
+                    ("PUSH_MESSAGING_TOKEN", Some(token("m").as_str())),
+                    ("PUSH_MESSAGING_TOKEN_SECONDARY", None),
+                ],
+            ],
+        )
+        .unwrap();
+        assert!(directory_api.is_none());
+        let (accounts, messaging) = (accounts.unwrap(), messaging.unwrap());
+        let accepts = |tokens: &ReloadableSecret<InternalTokens>, letters: &str| {
+            letters
+                .chars()
+                .map(|letter| tokens.current().accept(&token(&letter.to_string())))
+                .collect::<Vec<_>>()
+        };
+        let invalid = |name: &str| {
+            format!("push_secret_reload_total{{secret=\"{name}\",result=\"invalid\"}} ")
+        };
+        let count = |metrics: &str, prefix: &str| {
+            metrics
+                .lines()
+                .find_map(|line| line.strip_prefix(prefix))
+                .unwrap()
+                .to_owned()
+        };
+
+        // Accounts' primary, then its secondary, may not become Messaging's token.
+        write("accounts", "m");
+        reloader.poll();
+        let after_primary = (accepts(&accounts, "abm"), reloader.render_metrics());
+        write("accounts", "a");
+        write("accounts-secondary", "m");
+        reloader.poll();
+        let after_secondary = (accepts(&accounts, "abm"), reloader.render_metrics());
+        // A valid rotation still applies; Messaging may not take Accounts' new standby.
+        write("accounts", "b");
+        write("accounts-secondary", "c");
+        write("messaging", "c");
+        reloader.poll();
+        let rotated = (
+            accepts(&accounts, "abc"),
+            accepts(&messaging, "mc"),
+            reloader.render_metrics(),
+        );
+        std::fs::remove_dir_all(&directory).unwrap();
+
+        assert_eq!(after_primary.0, [true, true, false]);
+        assert_eq!(
+            count(&after_primary.1, &invalid("PUSH_ACCOUNTS_TOKEN")),
+            "1"
+        );
+        assert_eq!(after_secondary.0, [true, true, false]);
+        assert_eq!(
+            count(
+                &after_secondary.1,
+                &invalid("PUSH_ACCOUNTS_TOKEN_SECONDARY")
+            ),
+            "1"
+        );
+        assert_eq!(rotated.0, [false, true, true]);
+        assert_eq!(rotated.1, [true, false]);
+        assert_eq!(count(&rotated.2, &invalid("PUSH_MESSAGING_TOKEN")), "1");
     }
 
     #[tokio::test]

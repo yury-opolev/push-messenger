@@ -291,6 +291,44 @@ fn a_secondary_without_a_file_is_refused_with_reload() {
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
+#[test]
+fn registration_starts_from_the_files_text_so_the_first_poll_is_unchanged() {
+    let directory = directory("seed");
+    let file = directory.join("key");
+    std::fs::write(&file, "ok-from-file\n").unwrap();
+    let reloader = SecretReloader::new(Some(settings(&[(PRIMARY, &file)])));
+    let secret = reloader
+        .watch((PRIMARY, "ok-re-encoded"), None, build)
+        .unwrap();
+    assert_eq!(value(&secret).0, "ok-from-file");
+    reloader.poll();
+    assert_eq!(metric(&reloader, PRIMARY, "unchanged"), 1);
+    assert_eq!(metric(&reloader, PRIMARY, "changed"), 0);
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn a_secondary_refusal_of_a_primary_only_pair_counts_against_the_primary() {
+    let directory = directory("primary-only");
+    let file = directory.join("key");
+    std::fs::write(&file, "ok-a").unwrap();
+    let reloader = SecretReloader::new(Some(settings(&[(PRIMARY, &file)])));
+    let secret = reloader
+        .watch((PRIMARY, "ok-a"), None, |primary, _| {
+            if primary == "ok-blamed-on-secondary" {
+                Err(Rejected::Secondary)
+            } else {
+                Ok((primary.to_owned(), None))
+            }
+        })
+        .unwrap();
+    std::fs::write(&file, "ok-blamed-on-secondary").unwrap();
+    reloader.poll();
+    assert_eq!(value(&secret).0, "ok-a");
+    assert_eq!(metric(&reloader, PRIMARY, "invalid"), 1);
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
 #[derive(Clone, Default)]
 struct Captured(Arc<Mutex<Vec<u8>>>);
 

@@ -370,8 +370,8 @@ How a reload behaves:
 - The new pair is checked with the start-up rules: well-formed signing and link keys,
   token lengths, a secondary that differs from its primary. An unreadable or invalid file
   keeps the previous value, logs a warning naming the variable, counts `invalid` and is
-  retried on the next poll. That message-svc's three APIs use distinct tokens is checked
-  at start-up only.
+  retried on the next poll. message-svc also refuses a reloaded token that another of its
+  three APIs currently accepts (its primary or secondary), as at start-up.
 - Issuers use the current primary at the moment of use (access tokens, links, TURN
   credentials, outbound bearer tokens); validators accept the current primary and
   secondary. auth-svc's JWKS serves the current primary and secondary public keys, and
