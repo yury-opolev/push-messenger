@@ -1,7 +1,8 @@
 use super::slice;
 
 /// Copies the marker segments but APPn other than JFIF (APP0), ICC (APP2) and Adobe (APP14),
-/// and COM; the entropy-coded data is copied as is. Anything after EOI is dropped.
+/// and COM; a JFIF APP0 loses its embedded thumbnail. The entropy-coded data is copied as is.
+/// Anything after EOI is dropped.
 pub(super) fn strip(bytes: &[u8]) -> Option<Vec<u8>> {
     if !bytes.starts_with(&[0xFF, 0xD8]) {
         return None;
@@ -34,7 +35,14 @@ pub(super) fn strip(bytes: &[u8]) -> Option<Vec<u8>> {
                     return None;
                 }
                 let segment = slice(bytes, at, len + 2)?;
-                if keep(marker, &segment[4..]) {
+                let payload = &segment[4..];
+                if marker == 0xE0 {
+                    if let Some(header) = jfif_header(payload) {
+                        out.extend_from_slice(&[0xFF, 0xE0, 0, 16]);
+                        out.extend_from_slice(header);
+                        out.extend_from_slice(&[0, 0]);
+                    }
+                } else if keep(marker, payload) {
                     out.extend_from_slice(segment);
                 }
                 at += segment.len();
@@ -48,9 +56,14 @@ pub(super) fn strip(bytes: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
+/// The JFIF identifier, version, units and density of a JFIF APP0 payload, without the
+/// thumbnail size and the embedded thumbnail that follow.
+fn jfif_header(payload: &[u8]) -> Option<&[u8]> {
+    payload.starts_with(b"JFIF\0").then(|| payload.get(..12))?
+}
+
 fn keep(marker: u8, payload: &[u8]) -> bool {
     match marker {
-        0xE0 => payload.starts_with(b"JFIF\0"),
         0xE2 => payload.starts_with(b"ICC_PROFILE\0"),
         0xEE => payload.starts_with(b"Adobe"),
         0xE1..=0xEF | 0xFE => false,

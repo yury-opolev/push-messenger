@@ -11,7 +11,7 @@ use image::{AnimationDecoder, DynamicImage, Frames, ImageDecoder, ImageError};
 use sha2::{Digest, Sha256};
 
 use crate::probe::check;
-use crate::strip::strip;
+use crate::strip::{Gif, strip};
 use crate::thumbnail::thumbnail;
 use crate::{Limits, MediaError, MediaType, Processed, probe};
 
@@ -101,6 +101,7 @@ fn decode(media_type: MediaType, bytes: &[u8], limits: &Limits) -> Result<Decode
             }
         }
         MediaType::Gif => {
+            check_gif_frames(bytes, limits)?;
             let mut decoder = GifDecoder::new(cursor)?;
             prepare(&mut decoder, limits)?;
             frames(decoder.into_frames(), limits)
@@ -115,6 +116,36 @@ fn decode(media_type: MediaType, bytes: &[u8], limits: &Limits) -> Result<Decode
             }
         }
     }
+}
+
+/// Every GIF frame is decoded at its own size, whatever the logical screen: before decoding,
+/// refuses a frame that is not inside the screen, and counts the frames and their pixels
+/// against the limits.
+fn check_gif_frames(bytes: &[u8], limits: &Limits) -> Result<(), MediaError> {
+    let gif = Gif::parse(bytes).ok_or_else(|| MediaError::Undecodable("malformed GIF".into()))?;
+    let (screen_width, screen_height) = gif.screen();
+    let mut count: u32 = 0;
+    let mut pixels: u64 = 0;
+    for frame in gif.frames() {
+        let inside = |offset: u16, size: u16, screen: u16| {
+            u32::from(offset)
+                .checked_add(u32::from(size))
+                .is_some_and(|end| end <= u32::from(screen))
+        };
+        if !inside(frame.left, frame.width, screen_width)
+            || !inside(frame.top, frame.height, screen_height)
+        {
+            return Err(MediaError::Undecodable(
+                "a GIF frame outside the logical screen".into(),
+            ));
+        }
+        count = count.saturating_add(1);
+        pixels = pixels.saturating_add(u64::from(frame.width) * u64::from(frame.height));
+        if count > limits.max_frames || pixels > limits.max_total_frame_pixels {
+            return Err(MediaError::TooManyFrames);
+        }
+    }
+    Ok(())
 }
 
 /// Applies the limits, and re-checks the decoder's own idea of the dimensions.

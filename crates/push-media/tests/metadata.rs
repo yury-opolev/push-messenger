@@ -212,3 +212,111 @@ fn markup_is_refused_whatever_it_claims_to_be() {
         assert_eq!(process(bytes, &limits), Err(MediaError::UnsupportedType));
     }
 }
+
+fn set_riff_size(webp: &mut [u8], size: u32) {
+    webp[4..8].copy_from_slice(&size.to_le_bytes());
+}
+
+fn is_undecodable(result: Result<push_media::Processed, MediaError>) -> bool {
+    matches!(result, Err(MediaError::Undecodable(_)))
+}
+
+#[test]
+fn webp_with_a_riff_size_under_four_is_refused() {
+    let mut input = common::webp(&frame(30));
+    set_riff_size(&mut input, 0);
+    assert!(is_undecodable(process(&input, &Limits::default())));
+}
+
+#[test]
+fn webp_with_an_understated_riff_size_is_refused() {
+    let mut simple = common::webp(&frame(30));
+    set_riff_size(&mut simple, 4);
+    assert!(is_undecodable(process(&simple, &Limits::default())));
+
+    // The RIFF ends right after VP8X, before the image chunk.
+    let vp8x = common::vp8x(common::VP8X_ALPHA, 12, 8);
+    let mut extended = common::riff(&[vp8x.clone(), common::vp8l_chunk(&frame(30))]);
+    set_riff_size(&mut extended, 4 + vp8x.len() as u32);
+    assert!(is_undecodable(process(&extended, &Limits::default())));
+}
+
+#[test]
+fn webp_with_bytes_after_the_riff_is_refused() {
+    let mut input = common::webp(&frame(30));
+    input.extend_from_slice(b"TRAILING");
+    assert!(is_undecodable(process(&input, &Limits::default())));
+}
+
+#[test]
+fn webp_unknown_chunks_are_removed() {
+    let still = frame(90);
+    let input = common::riff(&[
+        common::vp8x(common::VP8X_ALPHA, 12, 8),
+        common::vp8l_chunk(&still),
+        common::riff_chunk(b"ABCD", b"SECRET-ABCD"),
+    ]);
+    decode(&input, ImageFormat::WebP);
+    let out = process(&input, &Limits::default()).unwrap();
+    assert!(!contains(&out.data, b"ABCD"));
+    assert!(!contains(&out.data, b"SECRET-ABCD"));
+    let riff_size = u32::from_le_bytes(out.data[4..8].try_into().unwrap()) as usize;
+    assert_eq!(riff_size, out.data.len() - 8);
+    assert_eq!(decode(&out.data, ImageFormat::WebP).to_rgba8(), still);
+}
+
+#[test]
+fn gif_frame_outside_the_logical_screen_is_refused() {
+    let mut input = common::gif_animation(2, 8, 8);
+    input[6..10].copy_from_slice(&[1, 0, 1, 0]);
+    assert!(is_undecodable(process(&input, &Limits::default())));
+}
+
+#[test]
+fn gif_frame_pixels_are_counted_before_decoding() {
+    // The third frame cannot be decoded, but the limits refuse the animation first.
+    let mut input = common::gif_animation(3, 20, 10);
+    let third = common::gif_image_offsets(&input)[2];
+    let code_size = third
+        + 10
+        + if input[third + 9] & 0x80 != 0 {
+            3 << ((input[third + 9] & 0x07) + 1)
+        } else {
+            0
+        };
+    input[code_size] = 0x20;
+    let few_pixels = Limits {
+        max_total_frame_pixels: 500,
+        ..Limits::default()
+    };
+    assert_eq!(process(&input, &few_pixels), Err(MediaError::TooManyFrames));
+    let few_frames = Limits {
+        max_frames: 2,
+        ..Limits::default()
+    };
+    assert_eq!(process(&input, &few_frames), Err(MediaError::TooManyFrames));
+}
+
+#[test]
+fn jfif_thumbnail_is_removed() {
+    let plain = common::jpeg(&common::gradient(16, 16));
+    assert_eq!(&plain[2..4], &[0xFF, 0xE0]);
+    let app0_end = 4 + u16::from_be_bytes([plain[4], plain[5]]) as usize;
+    let mut app0 = b"JFIF\0\x01\x02\x01\0\x48\0\x48\x02\x02".to_vec();
+    app0.extend_from_slice(b"THUMBSECRET!");
+    let mut input = plain[..2].to_vec();
+    input.extend_from_slice(&[0xFF, 0xE0]);
+    input.extend_from_slice(&u16::try_from(app0.len() + 2).unwrap().to_be_bytes());
+    input.extend_from_slice(&app0);
+    input.extend_from_slice(&plain[app0_end..]);
+    decode(&input, ImageFormat::Jpeg);
+
+    let out = process(&input, &Limits::default()).unwrap();
+    assert!(!contains(&out.data, b"THUMBSECRET!"));
+    assert_eq!(
+        &out.data[2..20],
+        b"\xFF\xE0\0\x10JFIF\0\x01\x02\x01\0\x48\0\x48\0\0"
+    );
+    assert_eq!(common::jpeg_scan(&out.data), common::jpeg_scan(&plain));
+    decode(&out.data, ImageFormat::Jpeg);
+}
