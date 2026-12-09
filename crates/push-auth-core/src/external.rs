@@ -81,7 +81,7 @@ impl Auth {
         let mut tx = self.pool.begin().await?;
         self.lock_enabled_account(&mut tx, account.user_id).await?;
         let now = unix_now();
-        let token = self.links.sign(&LinkClaims {
+        let token = self.link_signer().sign(&LinkClaims {
             sub: account.user_id,
             purpose: Purpose::Register,
             exp: now + REGISTRATION_TOKEN_SECONDS,

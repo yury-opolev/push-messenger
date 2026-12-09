@@ -26,6 +26,7 @@ pub mod owners;
 pub mod password;
 mod profiles;
 pub mod rules;
+mod secrets;
 mod server;
 mod service;
 pub mod templates;

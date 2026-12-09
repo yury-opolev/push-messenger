@@ -1,7 +1,9 @@
 //! Configuration from environment variables.
 //!
-//! Application keys also accept `_FILE` alternatives, read once at startup through
-//! `push_credentials`; see `docs/deployment-configuration.md` for formats and rotation.
+//! Application keys also accept `_FILE` alternatives, read at startup through
+//! `push_credentials`; with `PUSH_SECRET_RELOAD=true` their files are also read again
+//! while the service runs (see `secrets`). See `docs/deployment-configuration.md` for
+//! formats and rotation.
 
 use std::net::SocketAddr;
 
@@ -66,6 +68,8 @@ use crate::turn::TurnSettings;
 /// | `PUSH_AUTH_ADMIN_TOKEN` | the admin API's bearer token, 32 to 256 visible ASCII characters; unset: no admin listener (spec 2026-10-19 D15) | none |
 /// | `PUSH_AUTH_ADMIN_ADDR` | address of the admin listener; never expose it publicly | `0.0.0.0:8082` |
 /// | `PUSH_SECRET_OVERLAP` | `true` or `false`: opt in to two simultaneous generations of the application secrets during a rollover; auth then accepts the `_SECONDARY` values below next to the primary ones and keeps issuing with the primary | `false` |
+/// | `PUSH_SECRET_RELOAD` | `true` or `false`: read the application secrets' `_FILE`s again while running, so a rotation needs no restart (a mounted Secret's atomic update); every reloaded secret must then come from its `_FILE` | `false` |
+/// | `PUSH_SECRET_RELOAD_INTERVAL_SECONDS` | reload only: how often the files are read, 1 to 3600 | `30` |
 /// | `PUSH_AUTH_SIGNING_KEY_SECONDARY` | overlap only: base64 of the standby 32-byte Ed25519 seed; its public key is published in the JWKS and its tokens are accepted; must differ from the primary | required with overlap, refused without |
 /// | `PUSH_AUTH_LINK_KEY_SECONDARY` | overlap only: base64 of the standby link HMAC key, at least 32 bytes; links signed with it are accepted; must differ from the primary | required with overlap, refused without |
 /// | `PUSH_AUTH_ADMIN_TOKEN_SECONDARY` | overlap only: the standby admin bearer token, 32 to 256 visible ASCII characters, accepted next to the primary; must differ from it | required with overlap and an admin token, refused otherwise |
@@ -124,7 +128,21 @@ pub struct Config {
     pub admin_addr: SocketAddr,
     /// Voice call relays (TURN); none: `GET /v1/calls/ice-servers` answers unavailable.
     pub turn: Option<TurnSettings>,
+    /// Runtime reload of the secrets' files (`PUSH_SECRET_RELOAD`); none: read once.
+    pub reload: Option<push_credentials::ReloadSettings>,
 }
+
+/// The secrets auth-svc can reload from their files at run time.
+pub(crate) const RELOADABLE: [&str; 8] = [
+    "PUSH_AUTH_SIGNING_KEY",
+    "PUSH_AUTH_SIGNING_KEY_SECONDARY",
+    "PUSH_AUTH_LINK_KEY",
+    "PUSH_AUTH_LINK_KEY_SECONDARY",
+    "PUSH_AUTH_ADMIN_TOKEN",
+    "PUSH_AUTH_ADMIN_TOKEN_SECONDARY",
+    "PUSH_DIRECTORY_TOKEN",
+    "PUSH_TURN_SHARED_SECRET",
+];
 
 impl std::fmt::Debug for Config {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -173,6 +191,7 @@ impl std::fmt::Debug for Config {
             )
             .field("admin_addr", &self.admin_addr)
             .field("turn", &self.turn)
+            .field("reload", &self.reload)
             .finish()
     }
 }
@@ -232,68 +251,30 @@ impl Config {
             value: token_audience.clone(),
             reason,
         })?;
-        let signing_key = key(
+        let signing_key = signing_seed(
             &push_credentials::required_application_secret(&lookup, "PUSH_AUTH_SIGNING_KEY")
                 .map_err(problem)?,
-            "PUSH_AUTH_SIGNING_KEY",
-        )?;
-        if signing_key.len() != 32 {
-            return Err(redacted(
-                "PUSH_AUTH_SIGNING_KEY",
-                "must be base64 of a 32-byte Ed25519 seed".to_owned(),
-            ));
-        }
-        let link_key = key(
+        )
+        .map_err(|reason| redacted("PUSH_AUTH_SIGNING_KEY", reason))?;
+        let link_key = link_secret(
             &push_credentials::required_application_secret(&lookup, "PUSH_AUTH_LINK_KEY")
                 .map_err(problem)?,
-            "PUSH_AUTH_LINK_KEY",
-        )?;
-        if link_key.len() < 32 {
-            return Err(redacted(
-                "PUSH_AUTH_LINK_KEY",
-                "must be base64 of at least 32 bytes".to_owned(),
-            ));
-        }
+        )
+        .map_err(|reason| redacted("PUSH_AUTH_LINK_KEY", reason))?;
         let signing_key_secondary = secondary_key(
             &lookup,
             overlap,
-            "PUSH_AUTH_SIGNING_KEY",
+            ("PUSH_AUTH_SIGNING_KEY", &signing_key),
             "PUSH_AUTH_SIGNING_KEY_SECONDARY",
+            signing_seed,
         )?;
-        if let Some(secondary) = &signing_key_secondary {
-            if secondary.len() != 32 {
-                return Err(redacted(
-                    "PUSH_AUTH_SIGNING_KEY_SECONDARY",
-                    "must be base64 of a 32-byte Ed25519 seed".to_owned(),
-                ));
-            }
-            if *secondary == signing_key {
-                return Err(redacted(
-                    "PUSH_AUTH_SIGNING_KEY_SECONDARY",
-                    "must differ from the primary".to_owned(),
-                ));
-            }
-        }
         let link_key_secondary = secondary_key(
             &lookup,
             overlap,
-            "PUSH_AUTH_LINK_KEY",
+            ("PUSH_AUTH_LINK_KEY", &link_key),
             "PUSH_AUTH_LINK_KEY_SECONDARY",
+            link_secret,
         )?;
-        if let Some(secondary) = &link_key_secondary {
-            if secondary.len() < 32 {
-                return Err(redacted(
-                    "PUSH_AUTH_LINK_KEY_SECONDARY",
-                    "must be base64 of at least 32 bytes".to_owned(),
-                ));
-            }
-            if *secondary == link_key {
-                return Err(redacted(
-                    "PUSH_AUTH_LINK_KEY_SECONDARY",
-                    "must differ from the primary".to_owned(),
-                ));
-            }
-        }
         let client_ip_header =
             match lookup("PUSH_AUTH_CLIENT_IP_HEADER").filter(|v| !v.is_empty()) {
                 None => None,
@@ -334,12 +315,7 @@ impl Config {
             _ => {}
         }
         if let Some(token) = &directory_token {
-            if !((32..=256).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_graphic())) {
-                return Err(redacted(
-                    "PUSH_DIRECTORY_TOKEN",
-                    "use 32 to 256 visible ASCII characters".to_owned(),
-                ));
-            }
+            bearer_token(token).map_err(|reason| redacted("PUSH_DIRECTORY_TOKEN", reason))?;
         }
         let providers_value = lookup("PUSH_AUTH_PROVIDERS");
         let providers = Providers::parse(providers_value.as_deref()).map_err(|reason| {
@@ -400,12 +376,7 @@ impl Config {
         let admin_token = push_credentials::application_secret(&lookup, "PUSH_AUTH_ADMIN_TOKEN")
             .map_err(problem)?;
         if let Some(token) = &admin_token {
-            if !((32..=256).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_graphic())) {
-                return Err(redacted(
-                    "PUSH_AUTH_ADMIN_TOKEN",
-                    "use 32 to 256 visible ASCII characters".to_owned(),
-                ));
-            }
+            bearer_token(token).map_err(|reason| redacted("PUSH_AUTH_ADMIN_TOKEN", reason))?;
         }
         let admin_token_secondary = push_credentials::secondary_application_secret(
             &lookup,
@@ -416,22 +387,12 @@ impl Config {
         )
         .map_err(problem)?;
         if let Some(secondary) = &admin_token_secondary {
-            if !((32..=256).contains(&secondary.len())
-                && secondary.bytes().all(|b| b.is_ascii_graphic()))
-            {
-                return Err(redacted(
-                    "PUSH_AUTH_ADMIN_TOKEN_SECONDARY",
-                    "use 32 to 256 visible ASCII characters".to_owned(),
-                ));
-            }
-            if admin_token.as_ref() == Some(secondary) {
-                return Err(redacted(
-                    "PUSH_AUTH_ADMIN_TOKEN_SECONDARY",
-                    "must differ from the primary".to_owned(),
-                ));
-            }
+            bearer_token(secondary)
+                .and_then(|()| differs(admin_token.as_deref(), secondary.as_str()))
+                .map_err(|reason| redacted("PUSH_AUTH_ADMIN_TOKEN_SECONDARY", reason))?;
         }
         let turn = TurnSettings::from_lookup(lookup_dyn)?;
+        let reload = push_credentials::secret_reload(lookup_dyn, &RELOADABLE).map_err(problem)?;
         Ok(Self {
             database,
             redis,
@@ -461,29 +422,75 @@ impl Config {
             admin_token_secondary,
             admin_addr: parsed(&lookup, "PUSH_AUTH_ADMIN_ADDR", ([0, 0, 0, 0], 8082).into())?,
             turn,
+            reload,
         })
     }
 }
 
-/// A key variable, base64-decoded; the value is never shown.
-fn key(value: &str, name: &'static str) -> Result<Vec<u8>, ConfigError> {
-    STANDARD
-        .decode(value.trim())
-        .map_err(|_| redacted(name, "not valid base64".to_owned()))
+/// `PUSH_AUTH_SIGNING_KEY` and its standby: base64 of a 32-byte Ed25519 seed.
+pub(crate) fn signing_seed(value: &str) -> Result<Vec<u8>, String> {
+    let seed = decode_key(value)?;
+    if seed.len() != 32 {
+        return Err("must be base64 of a 32-byte Ed25519 seed".to_owned());
+    }
+    Ok(seed)
 }
 
-/// The base64-decoded standby of the key `primary`: required with `overlap`, refused
-/// without it.
+/// `PUSH_AUTH_LINK_KEY` and its standby: base64 of at least 32 bytes.
+pub(crate) fn link_secret(value: &str) -> Result<Vec<u8>, String> {
+    let key = decode_key(value)?;
+    if key.len() < 32 {
+        return Err("must be base64 of at least 32 bytes".to_owned());
+    }
+    Ok(key)
+}
+
+/// The admin and directory tokens: 32 to 256 visible ASCII characters.
+pub(crate) fn bearer_token(value: &str) -> Result<(), String> {
+    if (32..=256).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_graphic()) {
+        Ok(())
+    } else {
+        Err("use 32 to 256 visible ASCII characters".to_owned())
+    }
+}
+
+/// A standby must differ from its primary.
+pub(crate) fn differs<T: PartialEq + ?Sized>(
+    primary: Option<&T>,
+    secondary: &T,
+) -> Result<(), String> {
+    if primary == Some(secondary) {
+        Err("must differ from the primary".to_owned())
+    } else {
+        Ok(())
+    }
+}
+
+/// A key variable, base64-decoded; the value is never shown.
+fn decode_key(value: &str) -> Result<Vec<u8>, String> {
+    STANDARD
+        .decode(value.trim())
+        .map_err(|_| "not valid base64".to_owned())
+}
+
+/// The standby of the key `primary` checked by `check`: required with `overlap`, refused
+/// without it, and different from the primary.
 fn secondary_key(
     lookup: &impl Fn(&str) -> Option<String>,
     overlap: bool,
-    primary: &'static str,
+    (primary, primary_value): (&'static str, &[u8]),
     secondary: &'static str,
+    check: fn(&str) -> Result<Vec<u8>, String>,
 ) -> Result<Option<Vec<u8>>, ConfigError> {
     push_credentials::secondary_application_secret(lookup, primary, secondary, overlap, true)
         .map_err(problem)?
-        .map(|value| key(&value, secondary))
+        .map(|value| {
+            let key = check(&value)?;
+            differs(Some(primary_value), &key[..])?;
+            Ok(key)
+        })
         .transpose()
+        .map_err(|reason| redacted(secondary, reason))
 }
 
 /// Checks a public URL: `secure` scheme, or `local` only for a local host.
@@ -1349,6 +1356,62 @@ mod tests {
         let error = overlap(&[("PUSH_AUTH_ADMIN_TOKEN", None)]).unwrap_err();
         assert!(format!("{error}").contains("PUSH_AUTH_ADMIN_TOKEN_SECONDARY"));
         assert!(config(&with("PUSH_SECRET_OVERLAP", "yes")).is_err());
+    }
+
+    #[test]
+    fn secret_reload_is_off_by_default() {
+        assert_eq!(config(&REQUIRED).unwrap().reload, None);
+    }
+
+    #[test]
+    fn secret_reload_refuses_direct_values() {
+        let mut variables = REQUIRED.to_vec();
+        variables.push(("PUSH_SECRET_RELOAD", "true"));
+        let error = config(&variables).unwrap_err();
+        let shown = format!("{error:?} {error}");
+        assert!(shown.contains("PUSH_AUTH_SIGNING_KEY"), "{shown}");
+        assert!(shown.contains("_FILE"), "{shown}");
+        assert!(!shown.contains(SIGNING_KEY), "{shown}");
+        assert!(!shown.contains(LINK_KEY), "{shown}");
+    }
+
+    #[test]
+    fn secret_reload_collects_the_secret_files() {
+        let directory = std::path::PathBuf::from("target")
+            .join(format!("auth-reload-files-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let signing = directory.join("signing");
+        let link = directory.join("link");
+        std::fs::write(&signing, format!("{SIGNING_KEY}\n")).unwrap();
+        std::fs::write(&link, LINK_KEY).unwrap();
+        let mut variables = REQUIRED.to_vec();
+        variables.retain(|(name, _)| !name.starts_with("PUSH_AUTH_SIGNING_KEY"));
+        variables.retain(|(name, _)| !name.starts_with("PUSH_AUTH_LINK_KEY"));
+        variables.extend([
+            ("PUSH_SECRET_RELOAD", "true"),
+            ("PUSH_SECRET_RELOAD_INTERVAL_SECONDS", "5"),
+            ("PUSH_AUTH_SIGNING_KEY_FILE", signing.to_str().unwrap()),
+            ("PUSH_AUTH_LINK_KEY_FILE", link.to_str().unwrap()),
+        ]);
+        let configured = config(&variables);
+        std::fs::remove_dir_all(&directory).unwrap();
+        let configured = configured.unwrap();
+        assert_eq!(configured.signing_key, [7; 32]);
+        assert_eq!(
+            configured.reload,
+            Some(push_credentials::ReloadSettings {
+                interval: std::time::Duration::from_secs(5),
+                files: [
+                    ("PUSH_AUTH_LINK_KEY", link.clone()),
+                    ("PUSH_AUTH_SIGNING_KEY", signing.clone()),
+                ]
+                .into_iter()
+                .collect(),
+            })
+        );
+        let shown = format!("{configured:?}");
+        assert!(shown.contains("reload"), "{shown}");
+        assert!(!shown.contains(SIGNING_KEY) && !shown.contains(LINK_KEY));
     }
 
     #[test]

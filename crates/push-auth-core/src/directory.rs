@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
+use push_credentials::ReloadableSecret;
 use push_proto::internal::v1::VisibleUsersRequest;
 use push_proto::internal::v1::directory_client::DirectoryClient;
 use push_proto::{id, id_bytes};
@@ -42,11 +43,25 @@ pub(crate) type MessageSvc = InterceptedService<Channel, Bearer>;
 /// internal token for its APIs. It connects on first use and reconnects by itself, so
 /// auth-svc starts without waiting for message-svc. Clones share the connection.
 pub(crate) fn message_svc(url: &str, token: &str) -> Result<MessageSvc, String> {
+    message_svc_with_bearer(url, ReloadableSecret::fixed(bearer(token)?))
+}
+
+/// `authorization` metadata presenting `token`, never indexed by HTTP/2 or shown in header
+/// dumps.
+pub(crate) fn bearer(token: &str) -> Result<MetadataValue<Ascii>, String> {
     let mut bearer: MetadataValue<Ascii> = format!("Bearer {token}")
         .parse()
         .map_err(|_| "the Directory token cannot be sent as metadata".to_owned())?;
-    // Never indexed by HTTP/2 or shown in header dumps.
     bearer.set_sensitive(true);
+    Ok(bearer)
+}
+
+/// Like [`message_svc`], presenting the current value of `bearer` (see [`bearer`]) on
+/// every call, so a reloaded token is used at once.
+pub(crate) fn message_svc_with_bearer(
+    url: &str,
+    bearer: ReloadableSecret<MetadataValue<Ascii>>,
+) -> Result<MessageSvc, String> {
     let channel = Endpoint::from_shared(url.to_owned())
         .map_err(|_| "not a valid message-svc URL".to_owned())?
         .connect_timeout(CONNECT_TIMEOUT)
@@ -123,9 +138,10 @@ impl Directory for NoDirectory {
     }
 }
 
-/// Adds auth-svc's internal token, as `authorization: Bearer <token>`, to every call.
+/// Adds auth-svc's internal token, as `authorization: Bearer <token>`, to every call: its
+/// value at the time of the call.
 #[derive(Clone)]
-pub(crate) struct Bearer(MetadataValue<Ascii>);
+pub(crate) struct Bearer(ReloadableSecret<MetadataValue<Ascii>>);
 
 impl std::fmt::Debug for Bearer {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -135,9 +151,8 @@ impl std::fmt::Debug for Bearer {
 
 impl Interceptor for Bearer {
     fn call(&mut self, mut request: Request<()>) -> Result<Request<()>, Status> {
-        request
-            .metadata_mut()
-            .insert("authorization", self.0.clone());
+        let bearer = MetadataValue::clone(&self.0.current());
+        request.metadata_mut().insert("authorization", bearer);
         Ok(request)
     }
 }

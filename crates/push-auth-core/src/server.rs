@@ -10,7 +10,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::get;
 use push_credentials::startup::{redis_permanent, retry};
-use push_credentials::{AuthMode, AzureConfig, RedisConnector};
+use push_credentials::{AuthMode, AzureConfig, RedisConnector, SecretReloader};
 use push_store::{Connector, grant_runtime_access, is_permanent_startup, tokens_for};
 use sqlx::PgPool;
 use tokio::net::TcpListener;
@@ -22,7 +22,7 @@ use crate::api::{Api, router};
 use crate::calls::{CallLog, GrpcCalls, NoCalls};
 use crate::config::{Config, MigrateConfig};
 use crate::db::{MIGRATOR, grant_worker_access_on};
-use crate::directory::{Directory, GrpcDirectory, NoDirectory, message_svc};
+use crate::directory::{Directory, GrpcDirectory, NoDirectory, message_svc_with_bearer};
 use crate::entra::{EntraSignIn, Providers};
 use crate::identity::{
     AGENT_PROVIDERS, Admission, Authenticator, ENTRA_PROVIDER, MAX_SESSION_LIMIT,
@@ -32,6 +32,7 @@ use crate::limits::{Limits, RedisCounter};
 use crate::links::LinkSigner;
 use crate::owners::{AgentOwnerApi, GrpcAgentOwners, NoAgentOwners};
 use crate::password::Passwords;
+use crate::secrets::Secrets;
 use crate::service::{Auth, Settings, SignIn};
 use crate::templates::{GrpcTemplates, NoTemplates, TemplateRegistry};
 use crate::tokens::AccessTokens;
@@ -88,20 +89,18 @@ pub async fn serve_with(
     overrides: Overrides,
 ) -> anyhow::Result<()> {
     check_overrides(&config.providers, &overrides).map_err(anyhow::Error::msg)?;
-    let tokens = AccessTokens::from_seeds(
-        &config.signing_key,
-        config.signing_key_secondary.as_deref(),
-        config.token_audience.clone(),
-    )
-    .map_err(anyhow::Error::msg)?;
-    let links =
-        LinkSigner::with_secondary(config.link_key.clone(), config.link_key_secondary.clone())
-            .map_err(anyhow::Error::msg)?;
+    // Every secret is read through its handle when used, so a reloaded file takes effect
+    // at once; with reload off the handles never change.
+    let reloader = SecretReloader::new(config.reload.clone());
+    let secrets = Secrets::watch(&config, &reloader).map_err(crate::config::problem)?;
+    let tokens = AccessTokens::clone(&secrets.tokens.current());
+    let links = LinkSigner::clone(&secrets.links.current());
     let (directory, templates, call_history, agent_owners): MessageSvcApis =
-        match (&config.message_svc_url, &config.directory_token) {
-            (Some(url), Some(token)) => {
+        match (&config.message_svc_url, &secrets.directory) {
+            (Some(url), Some(bearer)) => {
                 // One channel for every API: they are served on the same listener.
-                let channel = message_svc(url, token).map_err(anyhow::Error::msg)?;
+                let channel =
+                    message_svc_with_bearer(url, bearer.clone()).map_err(anyhow::Error::msg)?;
                 (
                     Arc::new(GrpcDirectory::over(channel.clone())),
                     Arc::new(GrpcTemplates::over(channel.clone())),
@@ -123,7 +122,11 @@ pub async fn serve_with(
                 )
             }
         };
-    let turn = Arc::new(Turn::new(config.turn.clone()).map_err(anyhow::Error::msg)?);
+    let turn = Turn::new(config.turn.clone()).map_err(anyhow::Error::msg)?;
+    let turn = Arc::new(match secrets.turn.clone() {
+        Some(secret) => turn.with_shared_secret(secret),
+        None => turn,
+    });
     match turn.mode() {
         Some(mode) => tracing::info!(
             mode,
@@ -133,10 +136,18 @@ pub async fn serve_with(
             "PUSH_TURN_MODE is not set: GET /v1/calls/ice-servers answers turn_unavailable"
         ),
     }
+    let reload_task = reloader.spawn(shutdown.clone());
+    if let Some(interval) = reloader.interval() {
+        tracing::info!(
+            interval_seconds = interval.as_secs(),
+            "the application secrets are reloaded from their files"
+        );
+    }
     let ready = Health {
         pool: Arc::new(OnceLock::new()),
         shutdown: shutdown.clone(),
         turn: Arc::clone(&turn),
+        reloader: reloader.clone(),
     };
     let health_server = tokio::spawn(
         axum::serve(health, health_router(ready.clone()))
@@ -235,6 +246,8 @@ pub async fn serve_with(
         },
     )
     .with_agents_per_user(config.agents_per_user)
+    .with_reloadable_tokens(secrets.tokens.clone())
+    .with_reloadable_links(secrets.links.clone())
     .with_sign_in(SignIn {
         password: config.providers.password,
         entra,
@@ -312,6 +325,9 @@ pub async fn serve_with(
             if let Some(secondary) = &config.admin_token_secondary {
                 admin_api = admin_api.with_secondary_token(secondary);
             }
+            if let Some(tokens) = &secrets.admin {
+                admin_api = admin_api.with_reloadable_tokens(tokens.clone());
+            }
             let admin = admin_router(admin_api.with_templates(templates));
             Some(tokio::spawn(
                 axum::serve(
@@ -337,6 +353,9 @@ pub async fn serve_with(
     pool.close().await;
     if let Some(admin_server) = admin_server {
         admin_server.await??;
+    }
+    if let Some(reload_task) = reload_task {
+        let _ = reload_task.await;
     }
     tracing::info!("stopped");
     result?;
@@ -464,6 +483,7 @@ struct Health {
     pool: Arc<OnceLock<PgPool>>,
     shutdown: CancellationToken,
     turn: Arc<Turn>,
+    reloader: SecretReloader,
 }
 
 fn health_router(health: Health) -> Router {
@@ -474,15 +494,17 @@ fn health_router(health: Health) -> Router {
         .with_state(health)
 }
 
-/// The TURN credential counters in the Prometheus text format 0.0.4; empty without TURN
-/// settings.
+/// The TURN credential counters and, with `PUSH_SECRET_RELOAD`, the secret reload counters
+/// in the Prometheus text format 0.0.4; empty without either.
 async fn metrics(State(health): State<Health>) -> impl axum::response::IntoResponse {
+    let mut body = health.turn.render_metrics();
+    body.push_str(&health.reloader.render_metrics());
     (
         [(
             axum::http::header::CONTENT_TYPE,
             "text/plain; version=0.0.4; charset=utf-8",
         )],
-        health.turn.render_metrics(),
+        body,
     )
 }
 
@@ -600,6 +622,50 @@ mod tests {
 
     fn providers(names: &str) -> Providers {
         Providers::parse(Some(names)).unwrap()
+    }
+
+    async fn metrics_body(reloader: SecretReloader) -> String {
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+        let health = Health {
+            pool: Arc::new(OnceLock::new()),
+            shutdown: CancellationToken::new(),
+            turn: Arc::new(Turn::disabled()),
+            reloader,
+        };
+        let request = axum::http::Request::get("/metrics")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = health_router(health).oneshot(request).await.unwrap();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        String::from_utf8(body.to_vec()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn metrics_carry_the_reload_counters_only_with_reload() {
+        assert_eq!(metrics_body(SecretReloader::new(None)).await, "");
+        let reloader = SecretReloader::new(Some(push_credentials::ReloadSettings {
+            interval: Duration::from_secs(30),
+            files: [(
+                "PUSH_AUTH_ADMIN_TOKEN",
+                std::path::PathBuf::from("target").join("never-read"),
+            )]
+            .into_iter()
+            .collect(),
+        }));
+        let _admin = reloader
+            .watch(
+                ("PUSH_AUTH_ADMIN_TOKEN", "the-admin-token-value"),
+                None,
+                |primary, _| Ok(primary.to_owned()),
+            )
+            .unwrap();
+        let body = metrics_body(reloader).await;
+        assert!(
+            body.contains("push_secret_reload_total{secret=\"PUSH_AUTH_ADMIN_TOKEN\""),
+            "{body}"
+        );
+        assert!(!body.contains("the-admin-token-value"), "{body}");
     }
 
     fn with(provider: &'static str, session: Duration) -> Overrides {
