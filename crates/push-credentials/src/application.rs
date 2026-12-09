@@ -7,7 +7,8 @@ use crate::ConfigProblem;
 /// Direct values are unchanged (an empty value remains unset). Files must contain
 /// nonempty UTF-8; only terminal CR/LF bytes are removed. Both variables being set,
 /// even to empty strings, is an error. Errors never include values or file paths.
-/// Files are read once at startup; replacing a mounted key requires a rollout.
+/// Files are read once here; with `PUSH_SECRET_RELOAD=true` the services reread the
+/// reloadable ones through [`crate::SecretReloader`].
 pub fn application_secret(
     lookup: &dyn Fn(&str) -> Option<String>,
     name: &'static str,
@@ -21,16 +22,31 @@ pub fn application_secret(
     match (value, file) {
         (Some(_), Some(_)) => Err(invalid("set the value or its _FILE alternative, not both")),
         (value, None) => Ok(value.filter(|value| !value.is_empty())),
-        (None, Some(path)) => {
-            let contents = std::fs::read_to_string(path)
-                .map_err(|_| invalid("_FILE must name a readable UTF-8 file"))?;
-            let value = contents.trim_end_matches(['\r', '\n']);
-            if value.is_empty() {
-                return Err(invalid("_FILE must contain a nonempty secret"));
+        (None, Some(path)) => match read_secret_file(std::path::Path::new(&path)) {
+            Ok(value) => Ok(Some(value)),
+            Err(SecretFileError::Unreadable) => {
+                Err(invalid("_FILE must name a readable UTF-8 file"))
             }
-            Ok(Some(value.to_owned()))
-        }
+            Err(SecretFileError::Empty) => Err(invalid("_FILE must contain a nonempty secret")),
+        },
     }
+}
+
+/// Why a secret file was not usable. Never carries the path or the contents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SecretFileError {
+    Unreadable,
+    Empty,
+}
+
+/// A secret file's contents: nonempty UTF-8 without terminal CR/LF bytes.
+pub(crate) fn read_secret_file(path: &std::path::Path) -> Result<String, SecretFileError> {
+    let contents = std::fs::read_to_string(path).map_err(|_| SecretFileError::Unreadable)?;
+    let value = contents.trim_end_matches(['\r', '\n']);
+    if value.is_empty() {
+        return Err(SecretFileError::Empty);
+    }
+    Ok(value.to_owned())
 }
 
 /// Like [`application_secret`], but absence is an error.
