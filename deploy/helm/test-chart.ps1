@@ -1971,6 +1971,7 @@ print(json.dumps({
     "initContainers": {c["name"]: view(c) for c in spec.get("initContainers", [])},
     "initOrder": [c["name"] for c in spec.get("initContainers", [])],
     "volumes": [v["name"] for v in spec.get("volumes", [])],
+    "volumeSpecs": {v["name"]: v for v in spec.get("volumes", [])},
     "annotations": doc["spec"].get("template", {}).get("metadata", {}).get("annotations", {}),
 }))
 '@
@@ -1979,8 +1980,8 @@ print(json.dumps({
     $json | ConvertFrom-Json -AsHashtable
 }
 # The application-keys mounts of a container view: exactly one, the whole directory.
-function WholeKeysMount($container, [string] $path = '/etc/push/application-keys') {
-    $keys = @($container.mounts | Where-Object { $_.name -eq 'application-keys' })
+function WholeKeysMount($container, [string] $path = '/etc/push/application-keys', [string] $volume = 'application-keys') {
+    $keys = @($container.mounts | Where-Object { $_.name -eq $volume })
     $keys.Count -eq 1 -and $keys[0].mountPath -ceq $path -and $null -eq $keys[0].subPath -and $keys[0].readOnly
 }
 $reloadVolume = @('--set-json', "secrets.volume=$csiVolume", '--set', 'secrets.reload=true')
@@ -2075,6 +2076,8 @@ function DatabaseRelay([string[]] $arguments, [string] $secretDir, [string] $key
         ($sync.command -join ' ') -ceq 'sh /etc/coturn/config/turn-secret-sync.sh' -and
         $sync.env['TURN_SYNC_INTERVAL'] -ceq '30' -and
         $sync.env['TURN_SYNC_MARKER'] -ceq '/var/tmp/turn-secrets-synced' -and
+        # The seed creates the readiness marker on the emptyDir it shares with the sidecar.
+        $seed.env['TURN_SYNC_MARKER'] -ceq '/var/tmp/turn-secrets-synced' -and
         ($sync.readiness.exec.command -join ' ') -ceq 'test -f /var/tmp/turn-secrets-synced' -and
         $sync.readiness.periodSeconds -eq 5 -and
         $sync.resources.limits.memory -ceq '32Mi' -and $sync.resources.requests.cpu -ceq '10m' -and
@@ -2116,6 +2119,142 @@ Check 'turn database: refused without the chart deploying coturn, or with an unk
         (Render ($turnArgs + @('--set', 'calls.turn.internal.secretSource=true'))) -ne 0 -and
         # With calls off nothing reads it.
         (Render @('--set', 'calls.turn.internal.secretSource=database')) -eq 0
+}
+Check 'turn database: the seed creates the readiness marker; the sidecar never removes it' {
+    $sync = Get-Content (Join-Path $chart 'files/coturn/turn-secret-sync.sh') -Raw
+    $once = [regex]::Match($sync, '(?s)if \[ "\$\{1:-\}" = "--once" \]; then(.*?)\nfi').Groups[1].Value
+    $once -match 'touch "\$marker"' -and $sync -notmatch 'rm -f "\$marker"' -and
+        # auth-svc's rules for the TURN secret: terminal CR/LF only, 16+ visible ASCII characters.
+        $sync -notmatch "tr -d '\\r\\n'" -and $sync -match '\*\[!!-~\]\*' -and $sync -match '\$\{#value\}'
+}
+
+# Per-component key volumes: with a secret source and a whole-directory mount, each pod
+# projects only the keys it reads.
+$secretSource = '{"secret":{"secretName":"push-keys","defaultMode":288}}'
+$reloadSecret = @('--set-json', "secrets.volume=$secretSource", '--set', 'secrets.reload=true')
+# The items of a pod's key volume as "key=path" strings, sorted; $null when the volume is
+# missing, not a secret volume, or not exactly the projected source.
+function KeyItems($view, [string] $volume) {
+    if ($null -eq $view -or -not $view.volumeSpecs.ContainsKey($volume)) { return $null }
+    $secret = $view.volumeSpecs[$volume].secret
+    if ($null -eq $secret -or $secret.secretName -cne 'push-keys' -or $secret.defaultMode -ne 288) { return $null }
+    @($secret.items | ForEach-Object { "$($_.key)=$($_.path)" } | Sort-Object)
+}
+function SameItems($actual, [string[]] $keys) {
+    $null -ne $actual -and (($actual -join ',') -ceq ((@($keys | ForEach-Object { "$_=$_" }) | Sort-Object) -join ','))
+}
+# Every volume a container mounts is declared by its pod, in every rendered pod spec.
+function MountsDeclared([string[]] $arguments) {
+    $rendered = helm template push $chart @arguments 2>$null | Out-String
+    if ($LASTEXITCODE -ne 0) { return $false }
+    $script = @'
+import sys, yaml
+bad = 0
+for d in yaml.safe_load_all(sys.stdin.read()):
+    if not d or d.get("kind") not in ("Deployment", "StatefulSet", "Job", "Pod"):
+        continue
+    spec = d["spec"] if d["kind"] == "Pod" else d["spec"]["template"]["spec"]
+    names = {v["name"] for v in spec.get("volumes", [])}
+    if d["kind"] == "StatefulSet":
+        names |= {t["metadata"]["name"] for t in d["spec"].get("volumeClaimTemplates", [])}
+    for c in spec.get("containers", []) + spec.get("initContainers", []):
+        for m in c.get("volumeMounts", []):
+            if m["name"] not in names:
+                bad += 1
+print(bad)
+'@
+    ($rendered | & $python.Source -c $script) -eq '0'
+}
+Check 'keys per component: a secret source with whole-directory mounts projects only the keys each pod reads' {
+    $arguments = @('-f', $minikube) + $turnArgs + $reloadSecret + @('--set', 'secrets.overlap=true', '--set', 'auth.admin.enabled=true')
+    $auth = PodView $arguments 'Deployment' 'push-auth'
+    $message = PodView $arguments 'Deployment' 'push-message-svc'
+    $gateway = PodView $arguments 'Deployment' 'push-gateway'
+    $worker = PodView $arguments 'Deployment' 'push-worker'
+    $smoke = PodView $arguments 'Pod' 'push-smoke'
+    $coturn = PodView $arguments 'Deployment' 'push-coturn'
+    $null -ne $auth -and $null -ne $coturn -and
+        (SameItems (KeyItems $gateway 'application-keys-gateway') @('messaging-token')) -and
+        # The minikube values receive Resend webhooks: the worker reads their secret too.
+        (SameItems (KeyItems $worker 'application-keys-worker') @('accounts-token', 'resend-webhook-secret')) -and
+        (SameItems (KeyItems $smoke 'application-keys-smoke') @('auth-signing-key')) -and
+        (SameItems (KeyItems $message 'application-keys-message-svc') @('accounts-token', 'directory-token', 'messaging-token',
+            'accounts-token-secondary', 'directory-token-secondary', 'messaging-token-secondary')) -and
+        (SameItems (KeyItems $auth 'application-keys-auth') @('auth-signing-key', 'auth-link-key', 'directory-token',
+            'auth-signing-key-secondary', 'auth-link-key-secondary', 'auth-admin-token-secondary', 'auth-admin-token',
+            'turn-shared-secret')) -and
+        (SameItems (KeyItems $coturn 'application-keys-coturn') @('turn-shared-secret', 'turn-shared-secret-secondary')) -and
+        -not $gateway.volumeSpecs.ContainsKey('application-keys') -and -not $auth.volumeSpecs.ContainsKey('application-keys') -and
+        (WholeKeysMount $gateway.containers['gateway'] '/etc/push/application-keys' 'application-keys-gateway') -and
+        @($auth.containers['auth'].mounts | Where-Object { $_.name -eq 'application-keys-auth' -and $null -eq $_.subPath }).Count -eq 1 -and
+        @($coturn.initContainers['config'].mounts | Where-Object { $_.name -eq 'application-keys-coturn' -and $null -eq $_.subPath }).Count -eq 1 -and
+        (MountsDeclared $arguments)
+}
+Check 'keys per component: custom filenames are the Secret keys; the TURN database relay gets its own volume' {
+    $custom = PodView ($reloadSecret + @('--set', 'secrets.files.messaging-token=msg')) 'Deployment' 'push-gateway'
+    $database = $turnArgs + @('--set', 'calls.turn.internal.secretSource=database', '--set-json', "secrets.volume=$secretSource", '--set', 'secrets.overlap=true')
+    $coturn = PodView $database 'Deployment' 'push-coturn'
+    # Without reload the services keep subPath binds of the shared volume.
+    $auth = PodView $database 'Deployment' 'push-auth'
+    $null -ne $custom -and $null -ne $coturn -and $null -ne $auth -and
+        (SameItems (KeyItems $custom 'application-keys-gateway') @('msg')) -and
+        $custom.containers['gateway'].env['PUSH_MESSAGING_TOKEN_FILE'] -ceq '/etc/push/application-keys/msg' -and
+        (DatabaseRelay $database '/etc/push/application-keys' 'application-keys-coturn' $true) -and
+        (SameItems (KeyItems $coturn 'application-keys-coturn') @('turn-shared-secret', 'turn-shared-secret-secondary')) -and
+        -not $coturn.volumeSpecs.ContainsKey('application-keys') -and
+        $auth.volumeSpecs.ContainsKey('application-keys') -and $null -eq $auth.volumeSpecs['application-keys'].secret.items -and
+        @($auth.containers['auth'].mounts | Where-Object { $_.name -eq 'application-keys' -and $_.subPath }).Count -ge 3 -and
+        (MountsDeclared $database)
+}
+Check 'keys per component: other sources, and a secret source with its own items, keep one shared volume' {
+    $items = '{"secret":{"secretName":"push-keys","items":[{"key":"a","path":"messaging-token"}]}}'
+    $csi = PodView ($turnArgs + $reloadVolume) 'Deployment' 'push-gateway'
+    $listed = PodView @('--set-json', "secrets.volume=$items", '--set', 'secrets.reload=true') 'Deployment' 'push-gateway'
+    $relay = PodView ($turnArgs + $reloadVolume + @('--set', 'calls.turn.internal.secretSource=database')) 'Deployment' 'push-coturn'
+    $null -ne $csi -and $null -ne $listed -and $null -ne $relay -and
+        $csi.volumeSpecs['application-keys'].csi.driver -ceq 'secrets-store.csi.k8s.io' -and
+        (WholeKeysMount $csi.containers['gateway']) -and
+        @($listed.volumeSpecs['application-keys'].secret.items).Count -eq 1 -and
+        $listed.volumeSpecs['application-keys'].secret.items[0].key -ceq 'a' -and
+        (WholeKeysMount $listed.containers['gateway']) -and
+        $relay.volumeSpecs.ContainsKey('application-keys') -and -not $relay.volumeSpecs.ContainsKey('application-keys-coturn') -and
+        (MountsDeclared ($turnArgs + $reloadVolume + @('-f', $minikube)))
+}
+
+# helm template never renders NOTES.txt and helm install --dry-run needs a cluster here, so
+# a copy of the chart renders the notes into a ConfigMap.
+$notesChart = Join-Path $PSScriptRoot '.notes-chart'
+function Notes([string[]] $arguments) {
+    $rendered = helm template push $notesChart @arguments --show-only templates/zz-notes.yaml 2>$null | Out-String
+    if ($LASTEXITCODE -ne 0) { return $null }
+    $rendered | & $python.Source -c 'import sys, yaml; sys.stdout.write(yaml.safe_load(sys.stdin.read())["data"]["notes"])' | Out-String
+}
+Remove-Item $notesChart -Recurse -Force -ErrorAction SilentlyContinue
+try {
+    Copy-Item $chart $notesChart -Recurse
+    Copy-Item (Join-Path $chart 'templates/NOTES.txt') (Join-Path $notesChart 'notes.txt')
+    Set-Content (Join-Path $notesChart 'templates/zz-notes.yaml') -Value @'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: notes
+data:
+  notes: {{ tpl (.Files.Get "notes.txt") . | quote }}
+'@
+    Check 'notes: reload with the chart coturn reading its secrets at start warns about the TURN secret' {
+        $warning = 'coturn reads its TURN shared secrets only at start'
+        $config = Notes ($turnArgs + $reloadVolume)
+        $database = Notes ($turnArgs + $reloadVolume + @('--set', 'calls.turn.internal.secretSource=database'))
+        $noReload = Notes ($turnArgs + @('--set-json', "secrets.volume=$csiVolume"))
+        $noRelay = Notes $reloadVolume
+        $null -ne $config -and $null -ne $database -and $null -ne $noReload -and $null -ne $noRelay -and
+            $config -match [regex]::Escape($warning) -and $config -match 'calls.turn.internal.secretSource database' -and
+            $config -match 'restart coturn' -and
+            $database -notmatch [regex]::Escape($warning) -and $noReload -notmatch [regex]::Escape($warning) -and
+            $noRelay -notmatch [regex]::Escape($warning) -and $config -match 'is installed as release "push"'
+    }
+} finally {
+    Remove-Item $notesChart -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 if ($failures -gt 0) {

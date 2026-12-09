@@ -962,8 +962,9 @@ operators:
 
 **Secrets in coturn's database (`secretSource: database`).** With the default
 `calls.turn.internal.secretSource: config`, the `config` init container writes the shared
-secrets as `static-auth-secret` lines, so changing a secret restarts coturn and drops the
-calls it relays. With `database`, coturn runs with `use-auth-secret`, `realm` and
+secrets as `static-auth-secret` lines, read only at start, so changing a secret needs a
+coturn restart (which drops relayed calls); the chart never restarts coturn on a Secret
+change by itself. With `database`, coturn runs with `use-auth-secret`, `realm` and
 `userdb=/var/lib/coturn/turndb` (SQLite on the `var-lib` `emptyDir`) and no
 `static-auth-secret`, and consults the realm's secrets on every authentication:
 
@@ -972,19 +973,34 @@ calls it relays. With `database`, coturn runs with `use-auth-secret`, `realm` an
 - The sidecar `turn-secrets-sync` (the same pinned image and hardened security context)
   runs [`files/coturn/turn-secret-sync.sh`](../deploy/helm/push-messenger/files/coturn/turn-secret-sync.sh)
   every `secrets.reloadIntervalSeconds`: it reads the mounted primary and, with
-  `secrets.overlap`, secondary (nonempty and distinct), adds the missing ones before
-  deleting the others, so the realm's set equals {primary, secondary}. It uses `turnadmin`,
+  `secrets.overlap`, secondary (distinct), adds the missing ones before
+  deleting the others, so the realm's set equals {primary, secondary}. It reads a file as
+  auth-svc does (only terminal CR/LF characters are removed) and rejects what auth-svc
+  would refuse: a secret must be at least 16 visible ASCII characters (0x21 to 0x7E), so
+  an embedded newline or space, a short or a non-ASCII value is refused with a message
+  naming the key only, and the database is kept. It uses `turnadmin`,
   with flags verified for coturn 4.18.0: `turnadmin -s <secret> -r <realm> -b <db>` adds,
   `turnadmin -S -r <realm> -b <db>` lists (`<secret>[<realm>]` lines), `turnadmin -X
   <secret> -r <realm> -b <db>` deletes. It never prints a secret (turnadmin's output is
-  discarded; logs carry counts and exit codes). turnadmin exits 0 even when it fails, so
+  discarded; logs carry counts and exit codes). turnadmin has no other input for a
+  secret, so it receives the secret on its command line: visible only inside the sync
+  container's process namespace (the pod does not share process namespaces), for as long
+  as that turnadmin runs. turnadmin exits 0 even when it fails, so
   the sidecar lists the set again after a change to verify it; on any error it keeps the
   database and retries on the next pass.
-- The pod is Ready only after the sidecar's first sync: its readiness probe tests a marker
-  file the first successful pass creates.
+- The pod is Ready only after a sync succeeded: the seed creates a marker file on the
+  shared `var-tmp` `emptyDir` after its pass, and the sidecar's readiness probe tests it.
+  The sidecar never removes the marker (it creates it again after a successful pass if it
+  is missing), so a sidecar crash or restart never makes the pod NotReady, which would
+  take coturn out of its Service endpoints.
 - The secret files are mounted as whole directories, never through `subPath`, so a rotated
   Secret reaches the sidecar: the chart Secret or `secrets.existingSecret` at
-  `/etc/coturn/secret`, or the `secrets.volume` at `secrets.mountPath`. This does not need
+  `/etc/coturn/secret` (only the TURN keys), or the `secrets.volume` at
+  `secrets.mountPath` (with a `secret` source without `items`, a coturn volume
+  `application-keys-coturn` projecting only `turn-shared-secret` and, with
+  `secrets.overlap`, its secondary; see
+  [deployment-configuration.md](deployment-configuration.md#secret-rotation-without-restarts-secretsreload)).
+  This does not need
   `secrets.reload`, but auth-svc issues credentials with a new primary only after its own
   reload or a restart: combine it with `secrets.reload`
   ([deployment-configuration.md](deployment-configuration.md#secret-rotation-without-restarts-secretsreload))
@@ -1187,6 +1203,12 @@ the incoming secret as `turn-shared-secret-secondary`, then one update swapping 
 then, after `calls.turn.ttlSeconds`, a fresh secondary. If allocations fail with 401 after
 a rotation, check the `turn-secrets-sync` container's log ("turn secrets synced", or the
 failure it retries).
+
+With `secrets.reload` but `secretSource: config`, auth-svc switches to a new
+`turn-shared-secret` by itself while coturn still has the secrets it read at start (the
+chart's install notes warn about this combination): restart coturn after writing the
+incoming secret as `turn-shared-secret-secondary` and before the flip, or allocations fail
+with 401 until coturn restarts. Prefer `secretSource: database`.
 
 ## 14. Browser recipe
 

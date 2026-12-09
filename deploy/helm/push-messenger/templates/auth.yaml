@@ -155,7 +155,7 @@ spec:
         # auth.extraContainers, verbatim (e.g. an external token validator sidecar).
         {{- toYaml . | nindent 8 }}
         {{- end }}
-      {{- with (printf "%s%s%s%s" (include "push.identityVolumes" (dict "root" . "key" "auth" "postgres" true "redis" true)) (include "push.signInVolumes" .) (include "push.applicationVolumes" .) $extraVolumes) | trim }}
+      {{- with (printf "%s%s%s%s" (include "push.identityVolumes" (dict "root" . "key" "auth" "postgres" true "redis" true)) (include "push.signInVolumes" .) (include "push.applicationVolumes" (dict "root" . "component" "auth")) $extraVolumes) | trim }}
       volumes:
         {{- . | nindent 8 }}
       {{- end }}

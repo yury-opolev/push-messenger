@@ -112,7 +112,7 @@ spec:
           volumeMounts:
             {{- . | trim | nindent 12 }}
           {{- end }}
-      {{- with (printf "%s%s" (include "push.identityVolumes" (dict "root" . "key" "gateway" "postgres" false "redis" true)) (include "push.applicationVolumes" .)) }}
+      {{- with (printf "%s%s" (include "push.identityVolumes" (dict "root" . "key" "gateway" "postgres" false "redis" true)) (include "push.applicationVolumes" (dict "root" . "component" "gateway"))) }}
       volumes:
         {{- . | trim | nindent 8 }}
       {{- end }}

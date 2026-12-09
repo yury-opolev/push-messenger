@@ -246,7 +246,7 @@ spec:
         - name: var-lib
           emptyDir: {}
         {{- if .Values.secrets.volume }}
-        {{- include "push.applicationVolumes" . | nindent 8 }}
+        {{- include "push.applicationVolumes" $context | nindent 8 }}
         {{- else }}
         - name: turn-secret
           secret:

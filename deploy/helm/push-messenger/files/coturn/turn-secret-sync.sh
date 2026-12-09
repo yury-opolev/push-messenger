@@ -7,8 +7,9 @@
 #   turn-secret-sync.sh          a pass every TURN_SYNC_INTERVAL seconds (the sidecar)
 #
 # Environment: TURN_SECRET_FILE, optional TURN_SECRET_SECONDARY_FILE, TURN_REALM, TURN_DB,
-# TURN_SYNC_INTERVAL, TURN_SYNC_MARKER (created after the first successful pass, for the
-# readiness probe), TURN_LOG_DIR (where turnadmin writes a log file per run: /var/tmp).
+# TURN_SYNC_INTERVAL, TURN_SYNC_MARKER (the readiness probe's file: created by a successful
+# --once pass, and by the loop after a successful pass when missing; never removed),
+# TURN_LOG_DIR (where turnadmin writes a log file per run: /var/tmp).
 # Secret values are never printed: turnadmin's output is discarded when it is given a
 # secret, and messages name the keys only.
 set -u
@@ -22,6 +23,7 @@ logdir="${TURN_LOG_DIR:-/var/tmp}"
 suffix="[$realm]"
 nl='
 '
+cr="$(printf '\r')"
 
 log() {
     printf '%s\n' "$*" >&2
@@ -64,14 +66,29 @@ EOF
     return 0
 }
 
-# Reads a secret file into $value with CR and LF removed, as secretSource config does.
+# Reads a secret file into $value as auth-svc does: only terminal CR and LF characters are
+# removed. The TURN secret rule is auth-svc's too: at least 16 visible ASCII characters
+# (0x21 to 0x7E), so the database never holds a secret auth-svc would refuse.
 read_secret() {
-    value="$( { tr -d '\r\n' < "$1"; } 2>/dev/null )" || {
+    value="$(cat -- "$1" 2>/dev/null)" || {
         log "turn secret sync: $2 is unreadable; keeping the database"
         return 1
     }
-    if [ -z "$value" ]; then
-        log "turn secret sync: $2 is empty; keeping the database"
+    # $(...) drops trailing LFs only; a CR before them ("a\r\n\r\n") goes here.
+    while :; do
+        case "$value" in
+            *"$cr" | *"$nl") value="${value%?}" ;;
+            *) break ;;
+        esac
+    done
+    case "$value" in
+        *[!!-~]*)
+            log "turn secret sync: $2 must be at least 16 visible ASCII characters; keeping the database"
+            return 1
+            ;;
+    esac
+    if [ "${#value}" -lt 16 ]; then
+        log "turn secret sync: $2 must be at least 16 visible ASCII characters; keeping the database"
         return 1
     fi
 }
@@ -186,13 +203,16 @@ run_pass() {
     return "$result"
 }
 
+# The seed creates the readiness marker after its pass; the sidecar only creates it again
+# after a successful pass (an emptyDir outlives the sidecar's restarts, so a crash never
+# makes the pod NotReady and drops relayed calls).
 if [ "${1:-}" = "--once" ]; then
     run_pass || exit 1
+    touch "$marker" || exit 1
     exit 0
 fi
 
 trap 'exit 0' TERM INT
-rm -f "$marker"
 while :; do
     if run_pass && [ ! -e "$marker" ]; then
         touch "$marker"

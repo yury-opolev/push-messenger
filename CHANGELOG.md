@@ -95,7 +95,10 @@ Notable changes for consumers of push-messenger. Newest first.
   [design](docs/superpowers/specs/2026-12-09-seamless-secret-rotation-design.md),
   [guide](docs/deployment-configuration.md#secret-rotation-without-restarts-secretsreload)).
   With `PUSH_SECRET_RELOAD=true` (chart: `secrets.reload`, which needs `secrets.volume` and
-  then mounts the key directory whole instead of `subPath` binds) auth-svc (signing, link
+  then mounts the key directory whole instead of `subPath` binds; a `secret` source
+  without `items` becomes one volume per pod, `application-keys-<component>`, whose
+  `items` list only the keys that pod reads, while any other source is mounted whole and
+  shows every container all its files) auth-svc (signing, link
   and admin keys with their secondaries, Directory token, TURN shared secret), message-svc
   (Accounts, Directory and Messaging tokens with their secondaries), the gateway (Messaging
   token) and the worker (Accounts token) read their `_FILE`s again every
@@ -107,17 +110,21 @@ Notable changes for consumers of push-messenger. Newest first.
   `push_secret_reload_total{secret,result}` and
   `push_secret_last_change_timestamp_seconds{secret}` (the gateway and worker serve
   `/metrics` only with reload on). Nothing logs a value or a hash. The guide gives the
-  Secret update order for a rotation controller. Off by default: rendering and behaviour
-  are unchanged.
+  Secret update order for a rotation controller; reload without `secrets.overlap` is not
+  seamless. With the chart's coturn and `secretSource: config` coturn still reads its TURN
+  secrets only at start: the install notes warn, and the guide restarts it before the flip.
+  Off by default: rendering and behaviour are unchanged.
 
 - **coturn secrets in its database** (opt-in;
   [calls.md §13.4](docs/calls.md#134-coturn-in-the-chart)). New value
   **`calls.turn.internal.secretSource`**: `config` (default, unchanged: `static-auth-secret`
-  lines, a rotation restarts coturn) or `database`: coturn reads its TURN REST secrets from
+  lines read at start, so a rotation needs a coturn restart, which drops relayed calls) or
+  `database`: coturn reads its TURN REST secrets from
   a SQLite `userdb`, seeded by the `turn-secrets-seed` init container and kept equal to the
   mounted primary and secondary by the `turn-secrets-sync` sidecar (`turnadmin`, every
-  `secrets.reloadIntervalSeconds`, add before remove, never printing a secret); the pod is
-  Ready after the first sync. Rotations no longer restart coturn or drop relayed calls:
+  `secrets.reloadIntervalSeconds`, add before remove, never printing a secret, refusing
+  values auth-svc would refuse); the pod is Ready once the seed has synced, and a sidecar
+  restart never makes it NotReady. Rotations no longer restart coturn or drop relayed calls:
   allocations made with the previous secret keep refreshing until their credential
   expires. Needs the chart's coturn (`calls.turn.mode: internal`, `internal.enabled`).
   `test-chart-cluster.ps1` rotates the Secret twice on kind while an allocation stays open

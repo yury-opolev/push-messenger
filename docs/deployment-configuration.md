@@ -112,9 +112,10 @@ Set `secrets.volume` to a consumer-supplied Kubernetes **VolumeSource**, without
 `name`. The chart supplies its name, `application-keys`, and read-only **individual
 file** mounts using `subPath` on auth, message-svc, gateway and worker. Each container
 can read only the application-key files it consumes, not the volume root or other
-workloads' keys (except with
-[`secrets.reload`](#secret-rotation-without-restarts-secretsreload), which mounts the volume
-whole). It neither creates a CSI driver nor creates a `SecretProviderClass`.
+workloads' keys (with
+[`secrets.reload`](#secret-rotation-without-restarts-secretsreload), which mounts the key
+directory whole, this holds for a `secret` source without `items` only).
+It neither creates a CSI driver nor creates a `SecretProviderClass`.
 Example values:
 
 ```yaml
@@ -186,7 +187,7 @@ strings, fails startup. Missing, unreadable, empty and non-UTF-8 files fail star
 there is no fallback, secret content or path in configuration errors.
 
 Only the files in the consumer table are bound into each workload (with `secrets.reload`
-the whole volume is mounted instead, see below), at
+the key directory is mounted whole instead, see below), at
 `<mountPath>/<filename>` matching its `_FILE` variables; the signing seed and link key
 are not mounted into gateway, message-svc or worker. The DEV password smoke hook
 mounts only the signing key. The consumer still owns the source volume's contents,
@@ -318,12 +319,25 @@ is refused. Requirements:
 - `secrets.volume`. Reload is refused with `secrets.existingSecret` (whose keys reach the
   services as environment variables) and with chart-managed inline keys: environment
   variables cannot change in a running process.
-- The `application-keys` volume is mounted whole, read-only, at `secrets.mountPath` in
-  every container that reads application keys, instead of the per-file `subPath` binds
-  above: a `subPath` bind never sees an update. This is a trade-off: every such container
-  then sees every file of the volume, not only the keys it consumes. Let the volume hold
-  the application keys only, and narrow it where the source allows (a `secret` or
-  `projected` source with `items`). `secrets.mountPath` must also stay clear of coturn's
+- The key directory is mounted whole, read-only, at `secrets.mountPath` in every
+  container that reads application keys, instead of the per-file `subPath` binds above: a
+  `subPath` bind never sees an update. coturn's TURN secret sync
+  (`calls.turn.internal.secretSource: database`) mounts it whole too, also without reload.
+  What such a container sees depends on the source:
+  - A `secret` source without `items` (the recommended one): each pod gets a volume of its
+    own, `application-keys-<component>` (`auth`, `message-svc`, `gateway`, `worker`,
+    `smoke`, `coturn`), with your `secret` settings (`secretName`, `defaultMode`,
+    `optional`) plus `items` listing exactly the files that component reads, each with
+    `key` and `path` equal to its `secrets.files` filename (the Secret's keys are the
+    filenames, as with the `subPath` binds). The gateway sees only the Messaging token,
+    auth-svc only its keys (with their secondaries, the admin token when enabled, the TURN
+    secret with calls), coturn only `turn-shared-secret` (and its secondary).
+  - Any other source (`csi`, `projected`, `configMap`, ...) or a `secret` source with its
+    own `items`: the one shared `application-keys` volume is mounted whole, so every such
+    container sees every file of the volume, not only the keys it consumes. Let the
+    volume hold the application keys only, and narrow it where the source allows.
+
+  `secrets.mountPath` must also stay clear of coturn's
   `/etc/coturn`, `/run/coturn`, `/var/tmp`, `/var/lib/coturn` and `/opt/coturn`.
 - Every reloadable variable a service reads comes from its `_FILE` (as the chart renders
   it); a direct value is refused at start-up, since it could never change.
@@ -376,6 +390,20 @@ updates the Secret in this order:
 4. Wait for what was issued with the old value to expire: access tokens (30 minutes),
    links (their expiry), TURN credentials (`calls.turn.ttlSeconds`).
 5. Replace the secondary with a fresh standby (or the next value).
+
+The chart's coturn with `calls.turn.internal.secretSource: config` (the default) reads
+its TURN secrets only at start, and the chart never restarts it on a Secret change, while
+auth-svc issues TURN credentials from the new primary right after the flip: restart coturn
+(`kubectl rollout restart deploy/<release>-coturn`, which drops relayed calls) after
+step 1 has propagated and before the flip in step 3, or allocations fail with 401 until
+it restarts (the install notes warn about this combination). With `secretSource:
+database` nothing restarts: its sidecar follows the Secret like the services.
+
+`secrets.reload` without `secrets.overlap` is not seamless: each secret has one value, and
+issuers and validators pick up a change independently, each within its own propagation
+time, so requests signed with the new value can meet a validator that still holds the old
+one (and the reverse); a signing-key change also invalidates every access token and link
+issued with the old key, which signs users out. Use `secrets.overlap` for rotations.
 
 Never set both slots to the same value, not even for a moment: the files of one Secret
 update land together atomically, but separate updates can be seen a poll apart, and an

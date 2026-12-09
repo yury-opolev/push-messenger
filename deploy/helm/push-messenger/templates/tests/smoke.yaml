@@ -72,7 +72,7 @@ spec:
       emptyDir:
         sizeLimit: 64Mi
     {{- if not .Values.smoke.entraAccountsSecret }}
-    {{- include "push.applicationVolumes" . | nindent 4 }}
+    {{- include "push.applicationVolumes" (dict "root" . "component" "smoke") | nindent 4 }}
     {{- end }}
     {{- if .Values.smoke.entraAccountsSecret }}
     - name: operator-accounts

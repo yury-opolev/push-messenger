@@ -303,7 +303,7 @@ reaches the sidecar. Arguments: root, name, once.
 {{- $primary := "turn-shared-secret" -}}
 {{- $secondary := "turn-shared-secret-secondary" -}}
 {{- if $root.Values.secrets.volume -}}
-{{- $volume = "application-keys" -}}
+{{- $volume = include "push.keysVolumeName" (dict "root" $root "component" "coturn") -}}
 {{- $directory = $root.Values.secrets.mountPath -}}
 {{- $primary = index $root.Values.secrets.files "turn-shared-secret" -}}
 {{- $secondary = index $root.Values.secrets.files "turn-shared-secret-secondary" -}}
@@ -329,7 +329,7 @@ reaches the sidecar. Arguments: root, name, once.
       value: "/var/tmp/turn-secrets-synced"
   {{- include "push.coturnSecurity" $root | nindent 2 }}
   {{- if not .once }}
-  # Ready once the database holds the configured secrets.
+  # Ready once a sync succeeded: the seed creates the marker on var-tmp, nothing removes it.
   readinessProbe:
     exec:
       command: ["test", "-f", "/var/tmp/turn-secrets-synced"]

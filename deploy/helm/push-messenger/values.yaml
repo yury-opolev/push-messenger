@@ -337,7 +337,8 @@ calls:
       # step; needs an image built from deploy/docker/coturn.Dockerfile (the default is).
       copyBinary: true
       # Where coturn reads its shared secrets. config: static-auth-secret lines written into
-      # its configuration at start (changing a secret restarts coturn). database: coturn's
+      # its configuration at start (changing a secret needs a coturn restart, which drops
+      # relayed calls; the chart does not restart it). database: coturn's
       # SQLite user database, kept equal to the secret files by a sidecar every
       # secrets.reloadIntervalSeconds, so a rotation needs no restart.
       secretSource: config
@@ -503,7 +504,8 @@ secrets:
   # true: needs secrets.volume (environment variables cannot change in a running process);
   # the key directory is mounted whole instead of per-file subPath binds (those never see
   # an update), and auth-svc, message-svc, the gateway and the worker read the files again
-  # every reloadIntervalSeconds.
+  # every reloadIntervalSeconds. A secret volume source without items becomes one volume per
+  # pod listing only that pod's keys; other sources show each container every file.
   reload: false
   # 1 to 3600 seconds; also how often a TURN relay with calls.turn.internal.secretSource
   # database syncs its secrets.
