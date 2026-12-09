@@ -31,7 +31,7 @@ pub(super) struct Harness {
     pub(super) messenger: Arc<TestMessenger>,
     pub(super) backend: Arc<TestBackend>,
     pub(super) state: Arc<StateFile>,
-    root: PathBuf,
+    pub(super) root: PathBuf,
     pub(super) work: PathBuf,
     other: PathBuf,
     channels: Option<Channels>,
@@ -207,6 +207,11 @@ impl Harness {
             "start folder={} session={session} mode=default",
             folder.display()
         )
+    }
+
+    /// The test's scratch folder (the roots are inside it).
+    pub(super) fn dir(&self) -> &Path {
+        self._dir.path()
     }
 
     /// Asks the bridge to do `action` over the control channel.

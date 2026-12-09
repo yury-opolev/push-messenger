@@ -23,6 +23,7 @@ guide and the spec differ, this guide describes what the code does.
 |---|---|
 | Protocol (`Send.attachments`, `Deliver.attachments`, `CAPABILITY_ATTACHMENTS`, `AttachmentLink`), the gateway's HTTP routes, message-svc's validation, storage, quotas and garbage collection | available in this release, **off by default** in both services ([§8](#8-configuration)) |
 | push-sdk, the C and Node bindings | SDK support: see [docs/sdk-bindings.md](sdk-bindings.md). Opt in with `attachments: true` in the client config (Rust: `Config::attachments`) once your UI renders attachments; without it you receive the `[image]` text fallback |
+| The agent bridge | the owner's images reach the backend (Coda as images), and the backend sends images with `send_image`: [docs/agent-bridge.md §25](agent-bridge.md#25-images) |
 | Chart values and the `attachment-link-key` secret | chart support: [docs/deployment-configuration.md](deployment-configuration.md) |
 
 Only images ship (PNG, JPEG, WebP and GIF). Nothing in the protocol or the storage is

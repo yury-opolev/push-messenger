@@ -8,7 +8,7 @@ use push_sdk::{
 };
 use tokio::time::Instant;
 
-use super::{BridgeError, Core, Internal, PRIVATE, SEEN, STRANGER_QUIET, retry_delay};
+use super::{BridgeError, Core, Input, Internal, PRIVATE, SEEN, STRANGER_QUIET, retry_delay};
 use crate::backend::{Answer, BackendError, Capability, ErrorKind, SteerOutcome};
 use crate::cards::{self, TypedOutcome};
 use crate::commands;
@@ -101,6 +101,9 @@ impl<M: Messenger> Core<M> {
                 if self.before_start(&message) {
                     tracing::info!(event = "old_text_skipped");
                     return;
+                }
+                if !message.attachments.is_empty() {
+                    return self.owner_images(message).await;
                 }
                 if let Some(text) = message.body {
                     let time = self.clock.now_ms();
@@ -206,35 +209,41 @@ impl<M: Messenger> Core<M> {
     /// Steers the running turn (or waits for it to end without steering); waits for a
     /// slot-holding command; else prompts.
     pub(super) async fn send_to_agent(&mut self, text: String) {
-        self.deliver(text, 0).await;
+        self.deliver(text.into(), 0).await;
     }
 
     /// [`Self::send_to_agent`] for the `attempt`th time (from 0). While paused, the text
     /// is held until the backend is back.
-    pub(super) async fn deliver(&mut self, text: String, attempt: u32) {
+    pub(super) async fn deliver(&mut self, input: Input, attempt: u32) {
         if self.pause.is_some() {
-            self.hold(text);
+            self.hold(input);
         } else if self.turn.is_some() {
             if self.has(Capability::Steer) {
-                self.steer(text, attempt).await;
+                self.steer(input, attempt).await;
             } else {
-                self.queued.push(text);
+                self.queued.push(input);
             }
         } else if self.slot_commands > 0 {
-            self.queued.push(text);
+            self.queued.push(input);
         } else {
-            self.prompt(text, attempt);
+            self.prompt(input, attempt);
         }
     }
 
-    pub(super) fn prompt(&self, text: String, attempt: u32) {
-        tracing::info!(event = "prompt", attempt);
+    pub(super) fn prompt(&self, input: Input, attempt: u32) {
+        tracing::info!(event = "prompt", attempt, images = input.images.len());
         let backend = self.backend.clone();
         let internal = self.internal.clone();
         tokio::spawn(async move {
-            let result = backend.prompt(&text).await;
+            let result = if input.images.is_empty() {
+                backend.prompt(&input.text).await
+            } else {
+                backend
+                    .prompt_with_images(&input.text, input.images.clone())
+                    .await
+            };
             let _ = internal.send(Internal::Prompted {
-                text,
+                input,
                 attempt,
                 result,
             });
@@ -243,7 +252,7 @@ impl<M: Messenger> Core<M> {
 
     pub(super) async fn prompted(
         &mut self,
-        text: String,
+        input: Input,
         attempt: u32,
         result: Result<(), BackendError>,
     ) {
@@ -251,25 +260,32 @@ impl<M: Messenger> Core<M> {
             Ok(()) => {}
             Err(error) if error.kind == ErrorKind::Busy => {
                 if self.has(Capability::Steer) {
-                    self.steer(text, attempt).await;
+                    self.steer(input, attempt).await;
                 } else {
-                    self.wait_or_retry(text, attempt);
+                    self.wait_or_retry(input, attempt);
                 }
             }
             Err(error) if error.kind == ErrorKind::RestartPending && self.pause.is_some() => {
-                self.hold(text);
+                self.hold(input);
             }
             Err(error) => self.backend_failed(&error),
         }
     }
 
     /// Steers; a turn that is ending (or none) gets the text as a prompt later.
-    async fn steer(&mut self, text: String, attempt: u32) {
-        tracing::info!(event = "steer");
-        match self.backend.steer(&text).await {
+    async fn steer(&mut self, input: Input, attempt: u32) {
+        tracing::info!(event = "steer", images = input.images.len());
+        let outcome = if input.images.is_empty() {
+            self.backend.steer(&input.text).await
+        } else {
+            self.backend
+                .steer_with_images(&input.text, input.images.clone())
+                .await
+        };
+        match outcome {
             Ok(SteerOutcome::Accepted) => {}
             Ok(SteerOutcome::TurnEnding | SteerOutcome::NoActiveTurn) => {
-                self.wait_or_retry(text, attempt);
+                self.wait_or_retry(input, attempt);
             }
             Ok(SteerOutcome::Rejected(reason)) => {
                 self.reply(&format!("{} did not take it: {reason}", self.name));
@@ -282,18 +298,22 @@ impl<M: Messenger> Core<M> {
     /// here, which sends it when it ends. With nothing here to wait for (Coda reports a
     /// turn's end before it is free again), it is prompted again after a pause, never
     /// at once; when the pauses are spent, the owner hears it was not delivered.
-    fn wait_or_retry(&mut self, text: String, attempt: u32) {
+    fn wait_or_retry(&mut self, input: Input, attempt: u32) {
         if self.turn.is_some() || self.slot_commands > 0 {
-            self.queued.push(text);
+            self.queued.push(input);
             return;
         }
         let retry = attempt + 1;
         let Some(delay) = retry_delay(retry) else {
             tracing::warn!(event = "prompt_undelivered", attempts = retry);
+            let shown = cap(&input.text, UNDELIVERED_SHOWN);
+            let shown = match input.images.len() {
+                0 => shown,
+                count => crate::images::peek_text(count, &shown),
+            };
             return self.reply(&format!(
-                "{} stayed busy; this was not delivered, send it again:\n{}",
+                "{} stayed busy; this was not delivered, send it again:\n{shown}",
                 self.name,
-                cap(&text, UNDELIVERED_SHOWN)
             ));
         };
         tracing::info!(
@@ -305,7 +325,7 @@ impl<M: Messenger> Core<M> {
         tokio::spawn(async move {
             tokio::time::sleep(delay).await;
             let _ = internal.send(Internal::Retry {
-                text,
+                input,
                 attempt: retry,
             });
         });

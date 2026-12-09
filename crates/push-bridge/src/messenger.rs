@@ -9,9 +9,10 @@ use std::time::Duration;
 
 use push_domain::templates::{RichBody, builtins};
 use push_sdk::{
-    ActivityState, AgentSettings, Client, ClientMsgId, ContactState, ConversationId,
-    ConversationKind, Event, Events, InboundPolicy, Message, MessageId, MessageKind, MessageStatus,
-    OutboxKind, OutgoingAction, OutgoingPolicy, Profile, SdkError, UserId,
+    ActivityState, AgentSettings, AttachmentId, AttachmentInfo, Client, ClientMsgId, ContactState,
+    ConversationId, ConversationKind, Event, Events, ImageUpload, InboundPolicy, Message,
+    MessageId, MessageKind, MessageStatus, OutboxKind, OutgoingAction, OutgoingPolicy, Profile,
+    SdkError, UserId,
 };
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc};
@@ -120,6 +121,23 @@ pub trait Messenger: Send + Sync + 'static {
     /// The agent's actions waiting for its owner and those resolved lately, oldest first.
     async fn outgoing_actions(&self) -> Result<Vec<OutgoingAction>, SdkError> {
         Err(not_available("outgoing_actions"))
+    }
+    /// The full image of `attachment` on `message` (its size and SHA-256 checked).
+    async fn download_attachment(
+        &self,
+        _message: MessageId,
+        _attachment: AttachmentId,
+    ) -> Result<Vec<u8>, SdkError> {
+        Err(not_available("attachments"))
+    }
+    /// Queues a message of `images` (checked already) with `caption` in `conversation`.
+    async fn send_images(
+        &self,
+        _conversation: ConversationId,
+        _images: Vec<ImageUpload>,
+        _caption: &str,
+    ) -> Result<ClientMsgId, SdkError> {
+        Err(not_available("attachments"))
     }
 }
 
@@ -359,6 +377,26 @@ impl Messenger for SdkMessenger {
     async fn outgoing_actions(&self) -> Result<Vec<OutgoingAction>, SdkError> {
         self.client.outgoing_actions().await
     }
+
+    async fn download_attachment(
+        &self,
+        message: MessageId,
+        attachment: AttachmentId,
+    ) -> Result<Vec<u8>, SdkError> {
+        self.client.download_attachment(message, attachment).await
+    }
+
+    async fn send_images(
+        &self,
+        conversation: ConversationId,
+        images: Vec<ImageUpload>,
+        caption: &str,
+    ) -> Result<ClientMsgId, SdkError> {
+        self.client
+            .send_images(conversation, images, caption)
+            .await
+            .map(|message| message.client_msg_id)
+    }
 }
 
 /// One call the core made on a [`TestMessenger`].
@@ -409,6 +447,16 @@ pub enum Call {
         users: Vec<UserId>,
     },
     AgentSettings,
+    /// The full image of an attachment was fetched.
+    DownloadAttachment {
+        message: MessageId,
+        attachment: AttachmentId,
+    },
+    SendImages {
+        conversation: ConversationId,
+        images: Vec<ImageUpload>,
+        caption: String,
+    },
 }
 
 #[derive(Default)]
@@ -436,6 +484,8 @@ struct Recorded {
     /// The owner's `chats` policy is not `allowed`: opening a direct chat that does not
     /// exist yet (with anyone but the owner) fails with this error.
     chats_gate: Option<SdkError>,
+    /// The full images of the attachments delivered, by id.
+    attachments: HashMap<AttachmentId, Vec<u8>>,
 }
 
 /// The agent's settings with `inbound`, the outgoing policies at the server's defaults.
@@ -645,6 +695,55 @@ impl TestMessenger {
         let message = self.message(conversation, sender, MessageKind::Text, text);
         self.inject(Event::MessageAdded(message.clone()));
         message
+    }
+
+    /// The owner sends `images` (`(media type, bytes)`, the type as the server says it)
+    /// with `caption`; returns the delivered message. Their full images are what
+    /// `download_attachment` gives.
+    pub fn owner_sends_images(&self, caption: &str, images: &[(&str, Vec<u8>)]) -> Message {
+        self.sends_images(self.owner, caption, images)
+    }
+
+    /// `sender` sends `images` with `caption` in their direct conversation with the
+    /// agent (see [`TestMessenger::owner_sends_images`]).
+    pub fn sends_images(
+        &self,
+        sender: UserId,
+        caption: &str,
+        images: &[(&str, Vec<u8>)],
+    ) -> Message {
+        let conversation = self.conversation_with(sender);
+        let mut message = self.message(conversation, sender, MessageKind::Text, caption);
+        for (media_type, bytes) in images {
+            let id = AttachmentId::new();
+            self.lock().attachments.insert(id, bytes.clone());
+            message.attachments.push(AttachmentInfo {
+                id,
+                media_type: (*media_type).to_owned(),
+                size: bytes.len() as u64,
+                width: 1,
+                height: 1,
+                thumbnail: Vec::new(),
+                sha256: Vec::new(),
+            });
+        }
+        self.inject(Event::MessageAdded(message.clone()));
+        message
+    }
+
+    /// The images sent: `(conversation, images, caption)`.
+    pub fn sent_images(&self) -> Vec<(ConversationId, Vec<ImageUpload>, String)> {
+        self.calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                Call::SendImages {
+                    conversation,
+                    images,
+                    caption,
+                } => Some((conversation, images, caption)),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Sets the agent's relationship with `user`.
@@ -1003,6 +1102,44 @@ impl Messenger for TestMessenger {
         }
         let inbound = self.lock().inbound.unwrap_or(InboundPolicy::OwnerOnly);
         Ok(settings(inbound))
+    }
+
+    async fn download_attachment(
+        &self,
+        message: MessageId,
+        attachment: AttachmentId,
+    ) -> Result<Vec<u8>, SdkError> {
+        self.record(Call::DownloadAttachment {
+            message,
+            attachment,
+        });
+        if let Some(error) = self.failure("download_attachment") {
+            return Err(error);
+        }
+        self.lock()
+            .attachments
+            .get(&attachment)
+            .cloned()
+            .ok_or_else(|| server_error("not_found"))
+    }
+
+    async fn send_images(
+        &self,
+        conversation: ConversationId,
+        images: Vec<ImageUpload>,
+        caption: &str,
+    ) -> Result<ClientMsgId, SdkError> {
+        self.record(Call::SendImages {
+            conversation,
+            images,
+            caption: caption.to_owned(),
+        });
+        if let Some(error) = self.failure("send_images") {
+            return Err(error);
+        }
+        let id = ClientMsgId::new();
+        self.stored(conversation, id, MessageKind::Text, caption, None);
+        Ok(id)
     }
 
     async fn outgoing_actions(&self) -> Result<Vec<OutgoingAction>, SdkError> {

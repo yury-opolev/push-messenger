@@ -112,6 +112,13 @@ pub enum Action {
     },
     /// The agent's actions waiting for the owner, and those resolved lately.
     Outgoing,
+    /// Sends the image file at `path` (inside the allowed roots; PNG, JPEG, WebP or GIF
+    /// by its content, at most 10 MiB) to the owner's chat, with `caption`.
+    SendImage {
+        path: String,
+        #[serde(default)]
+        caption: Option<String>,
+    },
 }
 
 impl Action {
@@ -125,6 +132,7 @@ impl Action {
             Self::Invite { .. } => "invite",
             Self::Call { .. } => "call",
             Self::Outgoing => "outgoing",
+            Self::SendImage { .. } => "send_image",
         }
     }
 }

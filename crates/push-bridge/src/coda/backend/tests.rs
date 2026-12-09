@@ -1462,3 +1462,67 @@ async fn a_contact_s_text_is_a_prompt_and_a_steer_while_busy() {
     fake.respond(&id, json!({"ok": true})).await;
     within(steered).await.unwrap().unwrap();
 }
+
+fn image(media_type: &str, bytes: &[u8]) -> PromptImage {
+    PromptImage {
+        media_type: media_type.into(),
+        bytes: bytes.to_vec(),
+    }
+}
+
+#[tokio::test]
+async fn images_go_with_a_prompt_and_a_steer_in_coda_s_shape() {
+    use base64::Engine as _;
+    let encoded = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+    let mut h = harness();
+    let mut fake = h.running().await;
+    assert!(h.backend.accepts_images());
+
+    let backend = Arc::clone(&h.backend);
+    let prompt = tokio::spawn(async move {
+        let images = vec![image("image/png", b"png-bytes"), image("image/gif", b"gif")];
+        backend.prompt_with_images("look at this", images).await
+    });
+    let (id, params) = within(fake.expect("session/prompt")).await;
+    assert_eq!(
+        params,
+        json!({
+            "text": "look at this",
+            "images": [
+                {"mediaType": "image/png", "base64": encoded(b"png-bytes")},
+                {"mediaType": "image/gif", "base64": encoded(b"gif")},
+            ]
+        })
+    );
+    fake.respond(&id, json!({"ok": true})).await;
+    within(prompt).await.unwrap().unwrap();
+
+    // Without a caption Coda gets the images alone (its text is optional).
+    let backend = Arc::clone(&h.backend);
+    let prompt = tokio::spawn(async move {
+        backend
+            .prompt_with_images("", vec![image("image/jpeg", b"jpg")])
+            .await
+    });
+    let (id, params) = within(fake.expect("session/prompt")).await;
+    assert_eq!(
+        params,
+        json!({"images": [{"mediaType": "image/jpeg", "base64": encoded(b"jpg")}]})
+    );
+    fake.respond(&id, json!({"ok": true})).await;
+    within(prompt).await.unwrap().unwrap();
+
+    let backend = Arc::clone(&h.backend);
+    let steer = tokio::spawn(async move {
+        backend
+            .steer_with_images("", vec![image("image/webp", b"webp")])
+            .await
+    });
+    let (id, params) = within(fake.expect("session/steer")).await;
+    assert_eq!(
+        params,
+        json!({"text": "", "images": [{"mediaType": "image/webp", "base64": encoded(b"webp")}]})
+    );
+    fake.respond(&id, json!({"ok": true})).await;
+    assert_eq!(within(steer).await.unwrap(), Ok(SteerOutcome::Accepted));
+}

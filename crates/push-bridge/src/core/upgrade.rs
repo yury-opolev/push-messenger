@@ -15,7 +15,7 @@ use serde_json::json;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
-use super::{Core, Internal};
+use super::{Core, Input, Internal};
 use crate::backend::{
     BackendError, ErrorKind, PermissionMode, PrepareOptions, Prepared, Restored, Started,
 };
@@ -310,8 +310,8 @@ impl<M: Messenger> Core<M> {
 
     /// Holds the owner's text until the backend is back; the first one of a pause is
     /// answered.
-    pub(super) fn hold(&mut self, text: String) {
-        self.queued.push(text);
+    pub(super) fn hold(&mut self, input: Input) {
+        self.queued.push(input);
         let first = self
             .pause
             .as_mut()

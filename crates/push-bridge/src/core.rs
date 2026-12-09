@@ -8,6 +8,7 @@ mod contact_calls;
 mod contacts;
 mod control;
 mod conversation;
+mod images;
 mod inbound;
 mod loop_guard;
 mod report;
@@ -20,6 +21,8 @@ mod voice;
 mod actions_tests;
 #[cfg(test)]
 mod echo_tests;
+#[cfg(test)]
+mod images_tests;
 #[cfg(test)]
 mod inbound_tests;
 #[cfg(test)]
@@ -46,7 +49,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 use crate::actions::ActionResult;
 use crate::backend::{
     ActivityLabels, Backend, BackendCommand, BackendError, BackendEvent, Capability, CommandReply,
-    PermissionMode, Prepared, Responder, TextFormat,
+    PermissionMode, Prepared, PromptImage, Responder, TextFormat,
 };
 use crate::backoff::Backoff;
 use crate::cards::CardKind;
@@ -290,15 +293,34 @@ enum Flow {
     Stop,
 }
 
+/// What goes to the backend for the owner: a text and, for a backend that takes them,
+/// images (checked by their content).
+#[derive(Clone, Default)]
+struct Input {
+    text: String,
+    images: Vec<PromptImage>,
+}
+
+impl From<String> for Input {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            images: Vec::new(),
+        }
+    }
+}
+
 /// Results of backend calls the core does not wait for.
 enum Internal {
     Prompted {
-        text: String,
+        input: Input,
         attempt: u32,
         result: Result<(), BackendError>,
     },
-    /// The pause before prompting `text` again is over.
-    Retry { text: String, attempt: u32 },
+    /// The pause before prompting `input` again is over.
+    Retry { input: Input, attempt: u32 },
+    /// The owner's images were downloaded (or not): `input` goes to the backend.
+    Downloaded { input: Input },
     Commanded {
         command: BackendCommand,
         /// The folder and session the command ran in.
@@ -431,7 +453,7 @@ struct Core<M: Messenger> {
 
     turn: Option<Turn>,
     /// The owner's texts waiting for the turn (or a slot-holding command) to end.
-    queued: Vec<String>,
+    queued: Vec<Input>,
     /// Backend commands running that keep the agent busy without a turn (`/compact`,
     /// `/fork`): texts wait for them.
     slot_commands: usize,
@@ -696,11 +718,12 @@ impl<M: Messenger> Core<M> {
     async fn on_internal(&mut self, done: Internal) {
         match done {
             Internal::Prompted {
-                text,
+                input,
                 attempt,
                 result,
-            } => self.prompted(text, attempt, result).await,
-            Internal::Retry { text, attempt } => self.deliver(text, attempt).await,
+            } => self.prompted(input, attempt, result).await,
+            Internal::Retry { input, attempt } => self.deliver(input, attempt).await,
+            Internal::Downloaded { input } => self.deliver(input, 0).await,
             Internal::Commanded {
                 command,
                 folder,

@@ -19,8 +19,8 @@ use super::rpc::{Incoming, RpcError, RpcPeer};
 use crate::backend::{
     Answer, Backend, BackendCommand, BackendError, BackendEvent, BackendRequest, BackendStatus,
     Capability, CommandReply, ContactId, ContactInfo, ErrorKind, NotRestored, PendingMessages,
-    PermissionMode, PrepareOptions, Prepared, RequestKind, Responder, Restored, ScheduleWhen,
-    StartOptions, Started, SteerOutcome, TaskStatus, TextFormat, TurnSource,
+    PermissionMode, PrepareOptions, Prepared, PromptImage, RequestKind, Responder, Restored,
+    ScheduleWhen, StartOptions, Started, SteerOutcome, TaskStatus, TextFormat, TurnSource,
 };
 use crate::config::CodaConfig;
 use crate::mask;
@@ -1094,6 +1094,60 @@ impl CodaBackend {
         }
         Ok(result)
     }
+
+    /// Runs one `session/prompt` with `params`; resolves when its turn ends.
+    async fn prompt_params(&self, params: Value) -> Result<(), BackendError> {
+        const METHOD: &str = "session/prompt";
+        let session = self.session(METHOD)?;
+        lock(&session.tracker).prompt_pending = true;
+        let result = session.call(METHOD, params, None).await;
+        lock(&session.tracker).prompt_pending = false;
+        let result = result?;
+        if is_refusal(&result) && !flag(&result, "interrupted") {
+            if let Some(error) = optional_text(&result, "error") {
+                return Err(BackendError {
+                    method: METHOD.to_owned(),
+                    code: "turn".to_owned(),
+                    message: error,
+                    kind: ErrorKind::Other,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// One `session/steer` with `params`.
+    async fn steer_params(&self, params: Value) -> Result<SteerOutcome, BackendError> {
+        const METHOD: &str = "session/steer";
+        let session = self.session(METHOD)?;
+        let result = session.call(METHOD, params, Some(CALL_TIMEOUT)).await?;
+        if flag(&result, "ok") {
+            return Ok(SteerOutcome::Accepted);
+        }
+        Ok(match optional_text(&result, "rejectedReason").as_deref() {
+            Some("noActiveTurn") => SteerOutcome::NoActiveTurn,
+            Some("turnEnding") => SteerOutcome::TurnEnding,
+            Some(reason) => SteerOutcome::Rejected(reason.to_owned()),
+            None => SteerOutcome::Rejected("rejected".to_owned()),
+        })
+    }
+}
+
+/// Images as Coda's serve protocol takes them: `[{mediaType, base64}]` (coda-proto's
+/// `WireImage`).
+fn wire_images(images: &[PromptImage]) -> Value {
+    use base64::Engine as _;
+    Value::Array(
+        images
+            .iter()
+            .map(|image| {
+                json!({
+                    "mediaType": image.media_type,
+                    "base64": base64::engine::general_purpose::STANDARD.encode(&image.bytes),
+                })
+            })
+            .collect(),
+    )
 }
 
 #[async_trait::async_trait]
@@ -1265,40 +1319,39 @@ impl Backend for CodaBackend {
     }
 
     async fn prompt(&self, text: &str) -> Result<(), BackendError> {
-        const METHOD: &str = "session/prompt";
-        let session = self.session(METHOD)?;
-        lock(&session.tracker).prompt_pending = true;
-        let result = session.call(METHOD, json!({ "text": text }), None).await;
-        lock(&session.tracker).prompt_pending = false;
-        let result = result?;
-        if is_refusal(&result) && !flag(&result, "interrupted") {
-            if let Some(error) = optional_text(&result, "error") {
-                return Err(BackendError {
-                    method: METHOD.to_owned(),
-                    code: "turn".to_owned(),
-                    message: error,
-                    kind: ErrorKind::Other,
-                });
-            }
-        }
-        Ok(())
+        self.prompt_params(json!({ "text": text })).await
     }
 
     async fn steer(&self, text: &str) -> Result<SteerOutcome, BackendError> {
-        const METHOD: &str = "session/steer";
-        let session = self.session(METHOD)?;
-        let result = session
-            .call(METHOD, json!({ "text": text }), Some(CALL_TIMEOUT))
-            .await?;
-        if flag(&result, "ok") {
-            return Ok(SteerOutcome::Accepted);
+        self.steer_params(json!({ "text": text })).await
+    }
+
+    fn accepts_images(&self) -> bool {
+        true
+    }
+
+    /// `session/prompt {text?, images: [{mediaType, base64}]}`: the text only when there
+    /// is one (Coda's is optional).
+    async fn prompt_with_images(
+        &self,
+        text: &str,
+        images: Vec<PromptImage>,
+    ) -> Result<(), BackendError> {
+        let mut params = json!({ "images": wire_images(&images) });
+        if !text.is_empty() {
+            params["text"] = json!(text);
         }
-        Ok(match optional_text(&result, "rejectedReason").as_deref() {
-            Some("noActiveTurn") => SteerOutcome::NoActiveTurn,
-            Some("turnEnding") => SteerOutcome::TurnEnding,
-            Some(reason) => SteerOutcome::Rejected(reason.to_owned()),
-            None => SteerOutcome::Rejected("rejected".to_owned()),
-        })
+        self.prompt_params(params).await
+    }
+
+    /// `session/steer {text, images: [{mediaType, base64}]}`.
+    async fn steer_with_images(
+        &self,
+        text: &str,
+        images: Vec<PromptImage>,
+    ) -> Result<SteerOutcome, BackendError> {
+        self.steer_params(json!({ "text": text, "images": wire_images(&images) }))
+            .await
     }
 
     async fn interrupt(&self) -> Result<(), BackendError> {

@@ -11,7 +11,8 @@ use tokio::time::Instant;
 use crate::backend::{
     Answer, Backend, BackendCommand, BackendError, BackendEvent, BackendRequest, BackendStatus,
     Capability, CommandReply, ContactId, ContactInfo, ErrorKind, PendingMessages, PrepareOptions,
-    Prepared, RequestKind, Responder, StartOptions, Started, SteerOutcome, TextFormat, TurnSource,
+    Prepared, PromptImage, RequestKind, Responder, StartOptions, Started, SteerOutcome, TextFormat,
+    TurnSource, without_images,
 };
 use crate::messenger::wait;
 
@@ -57,6 +58,10 @@ struct Script {
     accepts_contacts: bool,
     /// Who each contact prompt was from, in order.
     contact_infos: Vec<ContactInfo>,
+    /// Takes images with prompts and steers.
+    accepts_images: bool,
+    /// The images prompted or steered with, in order.
+    images: Vec<PromptImage>,
 }
 
 /// A [`Backend`] a test scripts.
@@ -92,6 +97,8 @@ impl TestBackend {
                 text_format: TextFormat::Plain,
                 accepts_contacts: false,
                 contact_infos: Vec::new(),
+                accepts_images: false,
+                images: Vec::new(),
             }),
             changed: Notify::new(),
         }
@@ -116,6 +123,18 @@ impl TestBackend {
     /// once, at its start.
     pub fn set_accepts_contacts(&self, accepts: bool) {
         self.lock().accepts_contacts = accepts;
+    }
+
+    /// Takes images: a prompt or steer with images is recorded as
+    /// `prompt <text> [image/png 16 B, …]` and its images kept ([TestBackend::images]).
+    /// Without (the default) it is prompted with the text and a note, as by default.
+    pub fn set_accepts_images(&self, accepts: bool) {
+        self.lock().accepts_images = accepts;
+    }
+
+    /// The images prompted or steered with so far, in order.
+    pub fn images(&self) -> Vec<PromptImage> {
+        self.lock().images.clone()
     }
 
     /// The engine instance the next starts report.
@@ -256,6 +275,15 @@ impl TestBackend {
     }
 }
 
+/// `image/png 16 B, image/gif 9 B`.
+fn described(images: &[PromptImage]) -> String {
+    images
+        .iter()
+        .map(|image| format!("{} {} B", image.media_type, image.bytes.len()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// A [`BackendError`] of `kind` from `method`.
 pub fn error(method: &str, kind: ErrorKind) -> BackendError {
     let (code, message) = match kind {
@@ -347,6 +375,41 @@ impl Backend for TestBackend {
     async fn steer(&self, text: &str) -> Result<SteerOutcome, BackendError> {
         self.record(format!("steer {text}"));
         self.lock()
+            .steers
+            .pop_front()
+            .unwrap_or(Ok(SteerOutcome::Accepted))
+    }
+
+    fn accepts_images(&self) -> bool {
+        self.lock().accepts_images
+    }
+
+    async fn prompt_with_images(
+        &self,
+        text: &str,
+        images: Vec<PromptImage>,
+    ) -> Result<(), BackendError> {
+        if !self.accepts_images() {
+            return self.prompt(&without_images(text, images.len())).await;
+        }
+        self.record(format!("prompt {text} [{}]", described(&images)));
+        let mut script = self.lock();
+        script.images.extend(images);
+        script.prompts.pop_front().unwrap_or(Ok(()))
+    }
+
+    async fn steer_with_images(
+        &self,
+        text: &str,
+        images: Vec<PromptImage>,
+    ) -> Result<SteerOutcome, BackendError> {
+        if !self.accepts_images() {
+            return self.steer(&without_images(text, images.len())).await;
+        }
+        self.record(format!("steer {text} [{}]", described(&images)));
+        let mut script = self.lock();
+        script.images.extend(images);
+        script
             .steers
             .pop_front()
             .unwrap_or(Ok(SteerOutcome::Accepted))

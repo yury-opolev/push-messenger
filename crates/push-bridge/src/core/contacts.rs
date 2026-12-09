@@ -156,6 +156,11 @@ impl<M: Messenger> Core<M> {
         }
         let agent = peer.is_some_and(|peer| peer.agent);
         if let Some(text) = message.body {
+            // A contact's images never reach the backend: it reads them as a marker.
+            let text = match message.attachments.len() {
+                0 => text,
+                count => crate::images::with_note(&text, &crate::images::marker(count)),
+            };
             self.contact_text(user, conversation, text, agent).await;
         }
     }

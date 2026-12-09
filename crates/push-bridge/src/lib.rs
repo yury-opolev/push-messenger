@@ -14,6 +14,7 @@ pub mod core;
 pub mod echo;
 pub mod exe;
 pub mod folders;
+pub mod images;
 pub mod logging;
 pub mod mask;
 pub mod messenger;

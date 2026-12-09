@@ -20,6 +20,21 @@ pub enum FolderError {
 /// against `current`. On Windows the result has no `\\?\` prefix (`\\?\UNC\server\…`
 /// becomes `\\server\…`).
 pub fn resolve(requested: &str, current: &Path, roots: &[PathBuf]) -> Result<PathBuf, FolderError> {
+    let real = real_inside(requested, current, roots)?;
+    if !real.is_dir() {
+        return Err(FolderError::NotADirectory);
+    }
+    Ok(real)
+}
+
+/// The real path of `requested` (a folder or a file; symlinks, junctions and `..`
+/// resolved, relative to `current`) when it is equal to or inside one of `roots`, without
+/// the verbatim prefix (see [`resolve`]).
+pub fn real_inside(
+    requested: &str,
+    current: &Path,
+    roots: &[PathBuf],
+) -> Result<PathBuf, FolderError> {
     let real = std::fs::canonicalize(current.join(requested)).map_err(|_| FolderError::NotFound)?;
     // Component-wise: `C:\src2` is not inside `C:\src`.
     let inside = roots
@@ -28,9 +43,6 @@ pub fn resolve(requested: &str, current: &Path, roots: &[PathBuf]) -> Result<Pat
         .any(|root| real.starts_with(root));
     if !inside {
         return Err(FolderError::OutsideRoots);
-    }
-    if !real.is_dir() {
-        return Err(FolderError::NotADirectory);
     }
     Ok(simplified(real))
 }
