@@ -99,7 +99,7 @@ pub trait AttachmentStore: Send + Sync {
     /// Stores an unclaimed upload and its bytes and logs `received_bytes` for the quota, in
     /// one transaction holding the uploader's user lock, after checking [`check_quota`]
     /// on the uploader's usage at `now`. Over quota: `RateLimited` with the seconds until
-    /// enough of the window frees.
+    /// enough of the window frees. An uploader whose account is deleted: `UnknownDevice`.
     async fn put(
         &self,
         attachment: Attachment,
@@ -140,9 +140,17 @@ pub fn check_quota(
 ) -> Result<(), u32> {
     let mut wait: Option<u32> = None;
     if usage.uploads_last_hour >= quota.uploads_per_hour {
+        // One more fits once `uploads_last_hour - uploads_per_hour + 1` uploads have left
+        // the hour: the wait is for the youngest of those.
+        let excess = (usage.uploads_last_hour - quota.uploads_per_hour) as usize;
         let frees = usage
-            .oldest_upload_in_hour
-            .map_or(now + QUOTA_HOUR, |oldest| oldest + QUOTA_HOUR);
+            .day_log
+            .iter()
+            .map(|(at, _)| *at)
+            .filter(|at| *at > now - QUOTA_HOUR)
+            .nth(excess)
+            .or(usage.oldest_upload_in_hour)
+            .map_or(now + QUOTA_HOUR, |at| at + QUOTA_HOUR);
         wait = Some(seconds_until(frees, now));
     }
     let wanted = usage.bytes_last_day.saturating_add(received);
@@ -320,6 +328,21 @@ mod tests {
             (TimeDelta::minutes(1), 1),
         ]);
         assert_eq!(check_quota(&usage, &quota(), 1, now()), Err(600));
+    }
+
+    #[test]
+    fn far_over_the_hourly_count_waits_until_enough_uploads_leave_the_hour() {
+        // 70 uploads in the hour, 10 s apart, the oldest 3 500 s ago; with room for 60,
+        // the 11th oldest (3 400 s ago) must leave the hour before one more fits.
+        let log: Vec<(TimeDelta, u64)> = (0..70)
+            .map(|i| (TimeDelta::seconds(3_500 - i * 10), 1))
+            .collect();
+        let usage = usage(&log);
+        let quota = Quota {
+            uploads_per_hour: 60,
+            bytes_per_day: 1_000_000,
+        };
+        assert_eq!(check_quota(&usage, &quota, 1, now()), Err(200));
     }
 
     #[test]

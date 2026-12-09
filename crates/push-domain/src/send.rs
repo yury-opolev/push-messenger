@@ -148,6 +148,12 @@ where
             Prepared::Retry(receipt) => return Ok(receipt),
             Prepared::Ready(append) => *append,
         };
+        // After the retry: a retry gets its receipt even once attachments are switched off.
+        if !command.attachments.is_empty() && !self.attachments_enabled {
+            return Err(DomainError::NotAvailable(
+                "attachments are not available on this server",
+            ));
+        }
         let card = match &content {
             Content::Text => None,
             Content::Rich(body) => {
@@ -257,11 +263,6 @@ where
     /// attachments §1): the server accepts them, the message is a text, and it names at
     /// most [`MAX_ATTACHMENTS_PER_MESSAGE`] distinct uploads.
     fn check_attachments(&self, command: &SendMessage) -> DomainResult<()> {
-        if !self.attachments_enabled {
-            return Err(DomainError::NotAvailable(
-                "attachments are not available on this server",
-            ));
-        }
         let problem = if command.content_type != ContentType::Text {
             "only a text message carries attachments"
         } else if command.attachments.len() > MAX_ATTACHMENTS_PER_MESSAGE {

@@ -417,10 +417,78 @@ async fn an_upload_over_quota_is_refused<B: Backend>(backend: &B) {
     assert!(store.get(third.id).await.unwrap().is_some());
 }
 
+/// An upload racing the uploader's account deletion: once the user is marked deleted,
+/// nothing more is stored for them.
+async fn an_upload_of_a_deleted_user_is_refused<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let alice = UserId::new();
+    add_users(&store, &[alice]).await;
+    let mut tx = store.begin().await.unwrap();
+    assert!(tx.mark_user_deleted(alice, start()).await.unwrap());
+    tx.commit().await.unwrap();
+
+    let late = upload(alice, start());
+    assert_eq!(
+        store.put(late.clone(), vec![1], &roomy(), 1, start()).await,
+        Err(DomainError::UnknownDevice)
+    );
+    assert_eq!(store.get(late.id).await, Ok(None));
+    assert_eq!(
+        store.quota_usage(alice, start()).await,
+        Ok(QuotaUsage::default())
+    );
+}
+
+/// Two uploads at once for the last slot of the hour: exactly one is stored.
+async fn concurrent_uploads_for_the_last_slot_store_one<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let alice = UserId::new();
+    add_users(&store, &[alice]).await;
+    let quota = Quota {
+        uploads_per_hour: 2,
+        bytes_per_day: 1 << 40,
+    };
+    store
+        .put(upload(alice, start()), vec![1], &quota, 1, start())
+        .await
+        .unwrap();
+
+    let racers: Vec<_> = (0..2)
+        .map(|_| {
+            let store = store.clone();
+            tokio::spawn(async move {
+                store
+                    .put(upload(alice, start()), vec![1], &quota, 1, start())
+                    .await
+            })
+        })
+        .collect();
+    let mut results = Vec::new();
+    for racer in racers {
+        results.push(racer.await.unwrap());
+    }
+    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+    assert!(
+        results
+            .iter()
+            .any(|result| matches!(result, Err(DomainError::RateLimited { .. })))
+    );
+    assert_eq!(
+        store
+            .quota_usage(alice, start())
+            .await
+            .unwrap()
+            .uploads_last_hour,
+        2
+    );
+}
+
 pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
     case_list![
         an_upload_is_stored_read_and_deleted,
         an_upload_of_an_unknown_user_is_refused,
+        an_upload_of_a_deleted_user_is_refused,
+        concurrent_uploads_for_the_last_slot_store_one,
         an_upload_is_claimed_once,
         a_claim_of_another_users_upload_is_refused,
         a_claim_of_an_unknown_upload_is_refused,

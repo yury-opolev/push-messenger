@@ -238,6 +238,11 @@ impl AttachmentStore for PgStore {
         let mut tx = self.begin().await?;
         // The uploader's lock serialises their uploads, so two cannot both pass the quota.
         tx.lock_users(&[attachment.uploader]).await?;
+        // Under the lock `user_deleted` takes: an upload racing the account's deletion
+        // either commits first (and is deleted with the account) or sees it and stops.
+        if tx.is_user_deleted(attachment.uploader).await? {
+            return Err(DomainError::UnknownDevice);
+        }
         let conn = tx.conn();
         let usage = quota_usage(&mut *conn, attachment.uploader, now).await?;
         check_quota(&usage, quota, received_bytes, now)

@@ -1906,6 +1906,9 @@ impl AttachmentStore for InMemoryStore {
         if !state.users.contains(&attachment.uploader) {
             return Err(missing("user"));
         }
+        if state.deleted_users.contains_key(&attachment.uploader) {
+            return Err(DomainError::UnknownDevice);
+        }
         if state.attachments.contains_key(&attachment.id) {
             return Err(DomainError::Store(
                 "unique violation: the attachment exists".into(),

@@ -1,10 +1,12 @@
 //! Image attachments (spec 2026-12-09 image attachments §1 and §3): uploads claimed by a
 //! send, the refusals, the deletes, the quotas, and who may link to or download them.
 
+use std::sync::Arc;
+
 use chrono::TimeDelta;
 use push_domain::{
     Attachment, AttachmentId, AttachmentStore, Clock, ContentType, ConversationId, DomainError,
-    MessageRef, Quota, SendMessage, SendReceipt, Store, ValidationError,
+    MessageRef, Messaging, Policy, Quota, SendMessage, SendReceipt, Store, ValidationError,
 };
 
 use crate::{Backend, Case, Person, World, case_list, delete, edit, message};
@@ -288,6 +290,46 @@ async fn a_retry_returns_the_original_receipt<B: Backend>(backend: &B) {
     assert_eq!(ids_of(&world, &first).await, [image]);
 }
 
+/// A retry still gets its original receipt after the server stopped accepting attachments;
+/// a new send with attachments is then `NotAvailable`.
+async fn a_retry_after_attachments_are_switched_off_returns_the_original_receipt<B: Backend>(
+    backend: &B,
+) {
+    let (world, alice, _bob, chat) = chat(backend).await;
+    let image = upload(&world, &alice).await;
+    let command = images(&alice, chat, "look", &[image]);
+    let first = world.svc.send_message(command.clone()).await.unwrap();
+
+    let off = Messaging::with_policy(
+        world.store.clone(),
+        Arc::clone(&world.clock),
+        Arc::clone(&world.notifier),
+        Policy::default(),
+    )
+    .with_attachments(false);
+    assert_eq!(off.send_message(command).await, Ok(first));
+    let another = upload(&world, &alice).await;
+    assert!(matches!(
+        off.send_message(images(&alice, chat, "new", &[another]))
+            .await,
+        Err(DomainError::NotAvailable(_))
+    ));
+}
+
+/// The upload log is apart from the uploads: deleting a message gives no quota back.
+async fn deleting_a_message_keeps_the_quota_usage<B: Backend>(backend: &B) {
+    let (world, alice, _bob, chat, receipt, _ids) = chat_with_images(backend).await;
+    let now = world.clock.now();
+    let before = world.store.quota_usage(alice.user, now).await.unwrap();
+    assert_eq!(before.uploads_last_hour, 2);
+    world
+        .svc
+        .delete_message(delete(&alice, chat, MessageRef::Id(receipt.message_id)))
+        .await
+        .unwrap();
+    assert_eq!(world.store.quota_usage(alice.user, now).await, Ok(before));
+}
+
 async fn deleting_a_message_deletes_its_attachments<B: Backend>(backend: &B) {
     let (world, alice, bob, chat, receipt, ids) = chat_with_images(backend).await;
     assert!(
@@ -511,6 +553,8 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         only_a_text_message_carries_attachments,
         attachments_are_not_available_when_disabled,
         a_retry_returns_the_original_receipt,
+        a_retry_after_attachments_are_switched_off_returns_the_original_receipt,
+        deleting_a_message_keeps_the_quota_usage,
         deleting_a_message_deletes_its_attachments,
         deleting_a_user_deletes_their_uploads,
         the_hourly_upload_quota_refuses_the_61st_upload,
