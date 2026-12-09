@@ -529,3 +529,38 @@ Never run old images against newly changed ownership/schema as an assumed rollba
 Never restore an old backup over new writes without the explicit data-loss decision.
 Any failed prerequisite, SQL, password/Secret check, restore comparison, readiness,
 history, new-message or network check means **KEEP MAINTENANCE**, not success fallback.
+
+## Image attachments
+
+A chart with image attachments ([attachments.md](attachments.md)) enables them by default
+(`attachments.enabled: true`), adds migration `0012_attachments.sql` (new tables only,
+no change to existing data) and a new application secret, `attachment-link-key`, which
+only message-svc reads:
+
+- **Chart-managed Secret** (no `secrets.existingSecret`, no `secrets.volume`): the upgrade
+  generates the key (32 random bytes) into the kept `<release>-secrets` and keeps it from
+  then on. Nothing to do.
+- **`secrets.existingSecret` or `secrets.volume`**: add `attachment-link-key` **before
+  upgrading** (standard base64 of 32 random bytes, e.g. `openssl rand -base64 32`; as a
+  file under `secrets.files.attachment-link-key` with a volume), or set
+  `attachments.enabled: false`. Without it message-svc does not start
+  (`CreateContainerConfigError`, or a start-up error naming
+  `PUSH_ATTACHMENT_LINK_KEY_FILE`). With `secrets.overlap` also add
+  `attachment-link-key-secondary` (a different value). Add the key to a CSI
+  `SecretProviderClass` as well.
+
+Order: message-svc must serve attachments before the gateways offer them. The gateway
+offers attachments only to connections for which message-svc lists them and refuses a
+`Send` with attachments otherwise, so one `helm upgrade` with both enabled is safe; only
+while message-svc rolls with several replicas can a `Send` reach an old replica, which
+keeps the text and drops the images. To rule that out, upgrade with
+`attachments.enabled: false`, wait for every message-svc replica to run the new version,
+then upgrade again with it enabled.
+
+Before enabling, check the ingress controller's request body limit on `/v1/attachments`
+(`ingress.attachmentAnnotations`, e.g. ingress-nginx's
+`nginx.ingress.kubernetes.io/proxy-body-size: "12m"`), message-svc's memory limit (the
+chart default rises to `1Gi`, and its request to `256Mi`) and the database growth to expect
+([deployment-configuration.md](deployment-configuration.md#image-attachments)). To
+disable attachments again, set `attachments.enabled: false`: stored images stay in the
+database, and clients see `[image]` text instead.

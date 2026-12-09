@@ -18,6 +18,7 @@ ServiceAccount, so each can have its own identity.
 
 The application keys come from a Secret (chart-managed or `secrets.existingSecret`)
 by default: `auth-signing-key`, `auth-link-key`, the three internal API tokens,
+`attachment-link-key` (message-svc, with `attachments.enabled`, the default),
 `auth-admin-token` when enabled and, with Resend, `resend-api-key` and
 `resend-webhook-secret`. Alternatively, `secrets.volume` mounts consumer-delivered
 files (for example Secrets Store CSI with a `SecretProviderClass`, **without Secret

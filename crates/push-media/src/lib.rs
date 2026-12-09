@@ -62,10 +62,17 @@ impl FromStr for MediaType {
     }
 }
 
+/// The most bytes per pixel of [`Limits::max_pixels`] that processing one image holds at
+/// once: the decoder may allocate eight (16-bit RGBA, or an APNG's two RGBA canvases), and
+/// re-orienting adds a four-byte 8-bit copy. A process's image memory is about
+/// concurrent decodes × this × `max_pixels`.
+pub const PEAK_BYTES_PER_PIXEL: u64 = 12;
+
 /// The resource limits on one image.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// The most pixels (width × height) of the image or animation canvas.
+    /// The most pixels (width × height) of the image or animation canvas; one image's peak
+    /// memory is this × [`PEAK_BYTES_PER_PIXEL`] bytes.
     pub max_pixels: u64,
     /// The longest side, in pixels.
     pub max_side: u32,

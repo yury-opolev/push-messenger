@@ -284,6 +284,7 @@ function New-FixtureSecret([string] $Name, [string] $Namespace, [string] $Releas
         'accounts-token' = New-FixturePassword
         'directory-token' = New-FixturePassword
         'messaging-token' = New-FixturePassword
+        'attachment-link-key' = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
         'resend-api-key' = 're_fixture_' + (New-FixturePassword)
         'resend-webhook-secret' = 'whsec_' + [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
     }

@@ -90,6 +90,16 @@ spec:
               value: {{ ternary "1" "0" (eq (toString .Values.calls.enabled) "true") | quote }}
             - name: PUSH_CALLS_ATTEMPTS_PER_HOUR
               value: {{ int .Values.calls.attemptsPerHour | quote }}
+            # Image attachments (docs/attachments.md): /v1/attachments, offered only when
+            # message-svc serves them too.
+            - name: PUSH_ATTACHMENTS_ENABLED
+              value: {{ ternary "true" "false" (eq (include "push.attachmentsEnabled" .) "true") | quote }}
+            {{- if include "push.attachmentsEnabled" . }}
+            - name: PUSH_ATTACHMENT_MAX_BYTES
+              value: {{ int64 .Values.attachments.maxBytes | quote }}
+            - name: PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS
+              value: {{ int64 .Values.attachments.maxConcurrentRequests | quote }}
+            {{- end }}
           ports:
             - name: http
               containerPort: 8080

@@ -103,6 +103,32 @@ spec:
               value: {{ int .Values.agents.refusalMinSeconds | quote }}
             - name: PUSH_AGENT_REFUSAL_MAX_S
               value: {{ int .Values.agents.refusalMaxSeconds | quote }}
+            # Image attachments (docs/attachments.md); the gateway is switched by the same value.
+            - name: PUSH_ATTACHMENTS_ENABLED
+              value: {{ ternary "true" "false" (eq (include "push.attachmentsEnabled" .) "true") | quote }}
+            {{- if include "push.attachmentsEnabled" . }}
+            {{- with .Values.attachments }}
+            - name: PUSH_ATTACHMENT_MAX_BYTES
+              value: {{ int64 .maxBytes | quote }}
+            - name: PUSH_ATTACHMENT_MAX_PIXELS
+              value: {{ int64 .maxPixels | quote }}
+            - name: PUSH_ATTACHMENT_UPLOADS_PER_HOUR
+              value: {{ int64 .uploadsPerHour | quote }}
+            - name: PUSH_ATTACHMENT_BYTES_PER_DAY
+              value: {{ int64 .bytesPerDay | quote }}
+            - name: PUSH_ATTACHMENT_LINK_TTL_S
+              value: {{ int64 .linkTtlSeconds | quote }}
+            - name: PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES
+              value: {{ int64 .maxConcurrentDecodes | quote }}
+            - name: PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS
+              value: {{ int64 .maxConcurrentUploads | quote }}
+            {{- end }}
+            # The download links' HMAC key: only message-svc, which signs and checks them, has it.
+            {{- include "push.applicationEnv" (dict "root" . "name" "PUSH_ATTACHMENT_LINK_KEY" "key" "attachment-link-key") | nindent 12 }}
+            {{- if include "push.secretOverlap" . }}
+            {{- include "push.applicationEnv" (dict "root" . "name" "PUSH_ATTACHMENT_LINK_KEY_SECONDARY" "key" "attachment-link-key-secondary") | nindent 12 }}
+            {{- end }}
+            {{- end }}
           ports:
             - name: messaging
               containerPort: 50051

@@ -125,11 +125,13 @@ Notable changes for consumers of push-messenger. Newest first.
   - message-svc: a new `Attachments` gRPC API beside `Messaging` (same token). Types are
     sniffed from the bytes (PNG, JPEG, WebP, GIF; SVG and all else refused), dimensions
     checked from the header before decoding (40 MP, 16 384 px), decodes bounded (frames,
-    allocation, `PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES`), metadata (EXIF, GPS, XMP,
+    allocation, `PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES`, default 1, at most 12 bytes per
+    allowed pixel each: a 16-bit image is turned upright in 8 bits), metadata (EXIF, GPS, XMP,
     comments) stripped by allowlist with animations kept, EXIF orientation applied.
     Per-user quotas of 60 uploads per hour and 200 MiB per 24 hours
     (`PUSH_ATTACHMENT_UPLOADS_PER_HOUR`, `PUSH_ATTACHMENT_BYTES_PER_DAY`) and 2 uploads in
-    progress. Links are HMAC-SHA256-signed, `PUSH_ATTACHMENT_LINK_TTL_S` (300). Images are
+    progress; at most `PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS` (8) upload bodies buffered
+    per replica, more refused `RESOURCE_EXHAUSTED` `RATE_LIMITED` (429). Links are HMAC-SHA256-signed, `PUSH_ATTACHMENT_LINK_TTL_S` (300). Images are
     deleted with their message and with their uploader's account; a garbage collector
     deletes unclaimed uploads after 24 hours (every 10 minutes, one replica at a time).
   - Storage: migration `0012_attachments.sql` adds `messaging.attachments`,
@@ -182,6 +184,44 @@ Notable changes for consumers of push-messenger. Newest first.
   sniffed, never by its name) to the owner's chat. The peek and logs show `[image]` /
   `[n images]` and never bytes, base64 or paths outside the roots; images are never spoken
   in calls, and a contact's images reach the backend as `(image)` / `(n images)` only.
+
+- **Image attachments in the Helm chart, on by default**
+  ([guide](docs/deployment-configuration.md#image-attachments)). New values
+  `attachments.enabled` (default `true`), `attachments.maxBytes` (10485760),
+  `attachments.maxPixels` (40000000), `attachments.uploadsPerHour` (60),
+  `attachments.bytesPerDay` (209715200), `attachments.linkTtlSeconds` (300),
+  `attachments.maxConcurrentDecodes` (1), `attachments.maxConcurrentUploads` (8) and
+  `attachments.maxConcurrentRequests` (64),
+  validated at render time and rendered as the `PUSH_ATTACHMENT*` variables of message-svc
+  and the gateway. New application secret `attachment-link-key`, read by message-svc only
+  (never the gateway): generated (32 random bytes) and kept on upgrades in a chart-managed
+  Secret, read from `secrets.existingSecret` / `secrets.volume`
+  (`secrets.files.attachment-link-key`) otherwise, with `attachment-link-key-secondary`
+  under `secrets.overlap` and in the whole-directory mount of `secrets.reload`. A new
+  Ingress `<release>-attachments` routes `/v1/attachments` (Prefix) to the gateway with
+  its own `ingress.attachmentAnnotations`; `values-minikube.yaml` raises ingress-nginx's
+  body limit there to `12m`. The helm test runs the smoke test's images scenario
+  (`PUSH_SMOKE_ATTACHMENTS` follows `attachments.enabled`). message-svc's default memory
+  limit rises from `256Mi` to `1Gi` and its request from `64Mi` to `256Mi` for image
+  attachments: memory ≈ `maxConcurrentDecodes` × 12 B × `maxPixels` +
+  `maxConcurrentUploads` × `maxBytes` + ~100 MiB, about 660 MB with the defaults.
+  **Release notes:**
+  - Consumers using `secrets.existingSecret` or `secrets.volume` must add
+    `attachment-link-key` (standard base64 of 32 random bytes, e.g.
+    `openssl rand -base64 32`; and `attachment-link-key-secondary` with
+    `secrets.overlap`) **before upgrading**, or set `attachments.enabled: false`;
+    otherwise message-svc does not start. Chart-managed Secrets get the key generated.
+  - Images are stored in PostgreSQL (`messaging.attachment_data`), so the
+    `push_messaging` database grows with use, bounded per image by `maxBytes`, per user by
+    the quotas, and by garbage collection of unsent uploads; size volumes and backups for
+    it and watch it
+    ([how](docs/deployment-configuration.md#image-attachments)). Object storage can
+    follow later behind the same storage interface.
+  - Ingress controllers often limit request bodies (ingress-nginx: 1m by default): raise
+    the limit on `/v1/attachments` to `maxBytes` plus headroom
+    (`nginx.ingress.kubernetes.io/proxy-body-size: "12m"`).
+  - Upgrade order and a strictly ordered alternative:
+    [deployment-upgrade.md](docs/deployment-upgrade.md#image-attachments).
 
 - **Secret rotation without restarts** (opt-in;
   [design](docs/superpowers/specs/2026-12-09-seamless-secret-rotation-design.md),

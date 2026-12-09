@@ -655,6 +655,42 @@ async fn a_third_concurrent_upload_of_a_user_is_rate_limited_until_one_ends() {
     drop(second);
 }
 
+#[tokio::test]
+async fn uploads_over_the_process_wide_cap_are_rate_limited_until_one_ends() {
+    let mut capped = settings(keys(1, None));
+    capped.max_concurrent_uploads = 2;
+    let world = world_with(Some(capped));
+    let (alice, bob, carol) = (
+        world.person().await,
+        world.person().await,
+        world.person().await,
+    );
+    let image = png(8, 8);
+    let waiting = |person: &Person| {
+        let start = futures_util::stream::iter([Ok(world.start(person, None))]);
+        world
+            .attachments
+            .upload_parts(start.chain(futures_util::stream::pending()))
+    };
+    let mut first = Box::pin(waiting(&alice));
+    let mut second = Box::pin(waiting(&bob));
+    for upload in [&mut first, &mut second] {
+        tokio::time::timeout(std::time::Duration::from_millis(50), upload)
+            .await
+            .unwrap_err();
+    }
+
+    let status = world.upload(&carol, &image).await.unwrap_err();
+    assert_eq!(status.code(), Code::ResourceExhausted);
+    let error = error_from_status(&status);
+    assert_eq!(error.code(), ErrorCode::RateLimited);
+    assert_eq!(error.retry_after_s, Some(1));
+
+    drop(first);
+    world.upload(&carol, &image).await.unwrap();
+    drop(second);
+}
+
 #[test]
 fn download_chunks_are_slices_of_the_loaded_bytes() {
     let data = Bytes::from(vec![7u8; 2 * 64 * 1024 + 10]);

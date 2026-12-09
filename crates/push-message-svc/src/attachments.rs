@@ -158,11 +158,13 @@ pub struct AttachmentSettings {
     pub link_ttl: TimeDelta,
     /// Images decoded at once by this process.
     pub max_concurrent_decodes: usize,
+    /// Upload bodies buffered at once by this process, each up to `max_bytes`.
+    pub max_concurrent_uploads: usize,
 }
 
 impl AttachmentSettings {
     /// With `keys` and the default limits: 10 MiB, 40 MP, the default quota,
-    /// 5-minute links and 2 decodes at once.
+    /// 5-minute links, 1 decode and 8 buffered uploads at once.
     pub fn new(keys: ReloadableSecret<LinkKeys>) -> Self {
         Self {
             keys,
@@ -170,7 +172,8 @@ impl AttachmentSettings {
             max_pixels: Limits::default().max_pixels,
             quota: Quota::default(),
             link_ttl: TimeDelta::seconds(300),
-            max_concurrent_decodes: 2,
+            max_concurrent_decodes: 1,
+            max_concurrent_uploads: 8,
         }
     }
 
@@ -303,7 +306,7 @@ impl Drop for UploadSlot {
 }
 
 /// The image decodes of this process, at most a fixed number at once: each may hold up
-/// to 8 bytes per allowed pixel, whoever sends the images.
+/// to [`push_media::PEAK_BYTES_PER_PIXEL`] bytes per allowed pixel, whoever sends the images.
 #[derive(Debug)]
 pub(crate) struct Decodes {
     permits: Arc<Semaphore>,
@@ -341,6 +344,8 @@ pub struct AttachmentsApi<S, C, N> {
     messaging: Arc<Messaging<S, C, N>>,
     settings: Option<AttachmentSettings>,
     uploads: UploadSlots,
+    /// The upload bodies being buffered, at most `max_concurrent_uploads` at once.
+    buffers: Arc<Semaphore>,
     decodes: Decodes,
 }
 
@@ -358,10 +363,16 @@ where
                 .as_ref()
                 .map_or(1, |settings| settings.max_concurrent_decodes.max(1)),
         );
+        let buffers = Arc::new(Semaphore::new(
+            settings
+                .as_ref()
+                .map_or(1, |settings| settings.max_concurrent_uploads.max(1)),
+        ));
         Self {
             messaging,
             settings,
             uploads: UploadSlots::default(),
+            buffers,
             decodes,
         }
     }
@@ -396,6 +407,10 @@ where
             .uploads
             .try_acquire(user)
             .ok_or_else(|| domain_error(DomainError::RateLimited { retry_after_s: 1 }))?;
+        // Process-wide, so buffered bodies stay bounded whatever the number of users.
+        let _buffer = Arc::clone(&self.buffers)
+            .try_acquire_owned()
+            .map_err(|_| domain_error(DomainError::RateLimited { retry_after_s: 1 }))?;
         let store = self.messaging.attachment_store();
         // Cheap, before reading the image: a user already over quota is refused at once.
         let now = self.messaging.now();

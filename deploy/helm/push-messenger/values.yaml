@@ -252,10 +252,16 @@ messageSvc:
   resources:
     requests:
       cpu: 50m
-      memory: 64Mi
+      # Above the idle footprint, so the scheduler places message-svc where an image
+      # upload and decode (hundreds of MB, see the limit) is unlikely to starve the node.
+      memory: 256Mi
+    # Room for image attachments: memory is about
+    #   attachments.maxConcurrentDecodes x 12 x attachments.maxPixels
+    #   + attachments.maxConcurrentUploads x attachments.maxBytes + ~100 MiB baseline,
+    # 1 x 480 MB + 8 x 10 MiB + 100 MiB = about 660 MB with the defaults.
     limits:
       cpu: 500m
-      memory: 256Mi
+      memory: 1Gi
 
 # Agent connections (docs/superpowers/specs/2026-11-06-agent-connections-and-owner-view.md):
 # a request an agent's policy refuses stays pending for a random time between these, then
@@ -264,6 +270,38 @@ messageSvc:
 agents:
   refusalMinSeconds: 600
   refusalMaxSeconds: 21600
+
+# Image attachments (docs/attachments.md): uploads through the gateway's /v1/attachments,
+# stored by message-svc in PostgreSQL. On by default; message-svc then needs the
+# attachment-link-key application secret (generated when the chart owns the Secret; with
+# secrets.existingSecret or secrets.volume the consumer provides it). false: both services
+# refuse attachments and clients see "[image]" text instead. Whole numbers only.
+attachments:
+  enabled: true
+  # The largest upload in bytes, 1 to 104857600 (100 MiB); the gateway and message-svc
+  # both enforce it. The ingress controller must accept bodies a little larger
+  # (ingress.attachmentAnnotations).
+  maxBytes: 10485760
+  # The most pixels (width x height) of an image, 1 to 1000000000. Decoding and
+  # re-orienting hold up to 12 bytes per allowed pixel: see maxConcurrentDecodes.
+  maxPixels: 40000000
+  # Uploads per user per rolling hour, 1 to 4294967295.
+  uploadsPerHour: 60
+  # Bytes received per user per rolling 24 hours, 1 to 1099511627776 (1 TiB).
+  bytesPerDay: 209715200
+  # How long a download link works, 30 to 3600 seconds.
+  linkTtlSeconds: 300
+  # Images each message-svc replica decodes at once, 1 to 64; further uploads wait their
+  # turn. Each may hold up to 12 x maxPixels bytes (480 MB at 40 MP): keep
+  # messageSvc.resources.limits.memory above maxConcurrentDecodes x 12 x maxPixels
+  # + maxConcurrentUploads x maxBytes + about 100 MiB.
+  maxConcurrentDecodes: 1
+  # Upload bodies each message-svc replica buffers at once, 1 to 256, each up to maxBytes;
+  # one more is refused RESOURCE_EXHAUSTED (the gateway answers 429, retry after 1 s).
+  maxConcurrentUploads: 8
+  # Attachment requests (uploads and downloads) each gateway replica serves at once,
+  # 1 to 4096; one more is answered 503 with Retry-After.
+  maxConcurrentRequests: 64
 
 # Voice calls (docs/calls.md). Off by default; enable once every gateway and message-svc
 # replica runs a version with calls.
@@ -523,6 +561,8 @@ secrets:
     turn-shared-secret: turn-shared-secret
     turn-cloudflare-token: turn-cloudflare-token
     turn-twilio-token: turn-twilio-token
+    # message-svc only, with attachments.enabled.
+    attachment-link-key: attachment-link-key
     # Read only with overlap: true.
     auth-signing-key-secondary: auth-signing-key-secondary
     auth-link-key-secondary: auth-link-key-secondary
@@ -531,6 +571,7 @@ secrets:
     messaging-token-secondary: messaging-token-secondary
     auth-admin-token-secondary: auth-admin-token-secondary
     turn-shared-secret-secondary: turn-shared-secret-secondary
+    attachment-link-key-secondary: attachment-link-key-secondary
 
 # Ingress isolation for the application components (the bundled datastores' policies
 # only when they are enabled); egress is unrestricted unless egress.enabled.
@@ -588,11 +629,16 @@ ingress:
   # String-valued annotations for the consumer's controller. `annotations` goes on every
   # public Ingress; a per-route key overrides a common one. authLinkAnnotations applies
   # only to the token-bearing email link routes (e.g. to keep tokens out of access logs).
+  # attachmentAnnotations applies to /v1/attachments (attachments.enabled): controllers often
+  # limit request bodies (ingress-nginx to 1m by default), so raise the limit there to
+  # attachments.maxBytes plus headroom, e.g.
+  # nginx.ingress.kubernetes.io/proxy-body-size: "12m" for the 10 MiB default.
   annotations: {}
   gatewayAnnotations: {}
   authAnnotations: {}
   authLinkAnnotations: {}
   webhookAnnotations: {}
+  attachmentAnnotations: {}
 
 smoke:
   # Helm test: DEV mode, or operator Entra accounts from a consumer-managed Secret.

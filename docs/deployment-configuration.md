@@ -80,6 +80,7 @@ Each workload receives only the keys it uses, as individual `secretKeyRef`s (nev
 | `turn-shared-secret` | auth-svc and coturn when `calls.enabled` with `calls.turn.mode` `internal`; auth-svc with `external` `generic` | the TURN REST shared secret, at least 16 visible ASCII characters (letters and digits recommended); generated (48 characters) for a chart-managed Secret in `internal` mode |
 | `turn-cloudflare-token` | auth-svc with `external` `cloudflare` | the Cloudflare TURN key's API token |
 | `turn-twilio-token` | auth-svc with `external` `twilio` | the Twilio account's auth token |
+| `attachment-link-key` | message-svc only, when `attachments.enabled` (the default) | the HMAC key of attachment download links: standard base64 of at least 32 bytes, e.g. `openssl rand -base64 32`; generated (32 random bytes) for a chart-managed Secret |
 
 The three `turn-*` keys may be named otherwise in a consumer-managed Secret:
 `calls.turn.external.sharedSecret`, `.cloudflare.apiTokenSecret` and
@@ -140,6 +141,7 @@ secrets:
     turn-shared-secret: turn-shared-secret
     turn-cloudflare-token: turn-cloudflare-token
     turn-twilio-token: turn-twilio-token
+    attachment-link-key: attachment-link-key
 ```
 
 `mountPath` defaults as shown and must be an absolute, non-root path with no traversal
@@ -153,7 +155,8 @@ File mount paths must not overlap chart-reserved volume trees: `/etc/push/entra-
 `/var/run/secrets`, `/data` and `/operator-accounts`.
 Required files cannot have empty filenames. Admin and email filenames are
 required only when those features are enabled; absent admin configuration remains
-disabled and the chart neither references nor mounts its file. Inline application
+disabled and the chart neither references nor mounts its file; the same holds for
+`attachment-link-key` with `attachments.enabled: false`. Inline application
 key values and `secrets.existingSecret` conflict with mounted mode and are refused.
 
 | Existing key / default filename | File environment variable | Consumers |
@@ -169,6 +172,7 @@ key values and `secrets.existingSecret` conflict with mounted mode and are refus
 | `turn-shared-secret` | `PUSH_TURN_SHARED_SECRET_FILE` | auth and coturn (its init container, or with `secretSource: database` its seed and sync containers), when calls use `internal` or `external` `generic` TURN |
 | `turn-cloudflare-token` | `PUSH_TURN_CLOUDFLARE_TOKEN_FILE` | auth, with `external` `cloudflare` |
 | `turn-twilio-token` | `PUSH_TURN_TWILIO_TOKEN_FILE` | auth, with `external` `twilio` |
+| `attachment-link-key` | `PUSH_ATTACHMENT_LINK_KEY_FILE` | message-svc, when attachments enabled |
 
 The DEV password smoke hook also uses `auth-signing-key`, via
 `PUSH_SMOKE_SIGNING_KEY_FILE`. Operator Entra smoke receives **no application keys**.
@@ -239,6 +243,10 @@ spec:
           objectName: messaging-token
           objectType: secret
           objectAlias: messaging-token
+        - |
+          objectName: attachment-link-key
+          objectType: secret
+          objectAlias: attachment-link-key
 ```
 
 Add objects for admin and Resend only when needed, matching the filenames above.
@@ -271,7 +279,7 @@ credential read a second value beside the first, held under the same name with a
 | Component | Keys read in addition to the primary ones |
 |---|---|
 | auth-svc | `auth-signing-key-secondary`, `auth-link-key-secondary`, and `auth-admin-token-secondary` when `auth.admin.enabled` |
-| message-svc | `accounts-token-secondary`, `directory-token-secondary`, `messaging-token-secondary` |
+| message-svc | `accounts-token-secondary`, `directory-token-secondary`, `messaging-token-secondary`, and `attachment-link-key-secondary` when `attachments.enabled` |
 | coturn (internal TURN only) | `turn-shared-secret-secondary` |
 
 The runtime keeps one primary and one secondary per credential:
@@ -281,7 +289,9 @@ The runtime keeps one primary and one secondary per credential:
   JWKS; tokens without a `kid` are verified against the primary. Links and the admin token
   are accepted when they match either value.
 - message-svc accepts either value of each of the Accounts, Directory and Messaging tokens
-  from its callers. Callers present their primary only. All six values must differ.
+  from its callers. Callers present their primary only. All six values must differ. It
+  signs attachment download links with the primary link key and accepts links signed
+  with either.
 - coturn gets both TURN secrets (two `static-auth-secret` entries), so credentials minted
   with either authenticate. auth-svc has no secondary TURN value: the issuer is the
   consumer's rollout to coordinate.
@@ -329,7 +339,8 @@ is refused. Requirements:
     `smoke`, `coturn`), with your `secret` settings (`secretName`, `defaultMode`,
     `optional`) plus `items` listing exactly the files that component reads, each with
     `key` and `path` equal to its `secrets.files` filename (the Secret's keys are the
-    filenames, as with the `subPath` binds). The gateway sees only the Messaging token,
+    filenames, as with the `subPath` binds). The gateway sees only the Messaging token
+    (`attachment-link-key` is message-svc's alone),
     auth-svc only its keys (with their secondaries, the admin token when enabled, the TURN
     secret with calls), coturn only `turn-shared-secret` (and its secondary).
   - Any other source (`csi`, `projected`, `configMap`, ...) or a `secret` source with its
@@ -355,7 +366,7 @@ secrets:
 | Service | Reloaded from their files |
 |---|---|
 | auth-svc | `PUSH_AUTH_SIGNING_KEY`, `PUSH_AUTH_LINK_KEY`, `PUSH_AUTH_ADMIN_TOKEN` and their `_SECONDARY`; `PUSH_DIRECTORY_TOKEN`; `PUSH_TURN_SHARED_SECRET` (`internal` and `generic` TURN) |
-| message-svc | `PUSH_ACCOUNTS_TOKEN`, `PUSH_DIRECTORY_TOKEN`, `PUSH_MESSAGING_TOKEN` and their `_SECONDARY` (an API without a token at start-up stays off) |
+| message-svc | `PUSH_ACCOUNTS_TOKEN`, `PUSH_DIRECTORY_TOKEN`, `PUSH_MESSAGING_TOKEN` and their `_SECONDARY` (an API without a token at start-up stays off); `PUSH_ATTACHMENT_LINK_KEY` and its `_SECONDARY` (attachments) |
 | gateway | `PUSH_MESSAGING_TOKEN` |
 | worker | `PUSH_ACCOUNTS_TOKEN` |
 
@@ -388,7 +399,8 @@ updates the Secret in this order:
 3. Flip primary and secondary in **one** Secret update: the new value as primary, the old
    one as secondary. Issuers switch while validators still accept the old value.
 4. Wait for what was issued with the old value to expire: access tokens (30 minutes),
-   links (their expiry), TURN credentials (`calls.turn.ttlSeconds`).
+   links (their expiry), attachment download links (`attachments.linkTtlSeconds`), TURN
+   credentials (`calls.turn.ttlSeconds`).
 5. Replace the secondary with a fresh standby (or the next value).
 
 The chart's coturn with `calls.turn.internal.secretSource: config` (the default) reads
@@ -483,6 +495,7 @@ ingress:
   authAnnotations: {}         # /v1/auth, /v1/devices, /v1/users, /v1/agents, /v1/templates, /v1/calls
   authLinkAnnotations: {}     # /v1/auth/verify, /v1/auth/password/reset (token-bearing)
   webhookAnnotations: {}      # /v1/webhooks/resend
+  attachmentAnnotations: {}   # /v1/attachments (Prefix), with attachments.enabled
 ```
 
 All annotation values are strings. A route-specific key overrides the common key;
@@ -564,6 +577,95 @@ a public IP (`externalIp`, `service.loadBalancerIP` or an IP `publicHost`) and
 uses a provider; `stun-only` needs `calls.turn.stunUrls`. Every value, its validation
 message and the AKS notes: [calls.md, TURN](calls.md#13-turn). auth-svc serves its TURN
 credential counters at `GET /metrics` on its health port (8081) too.
+
+### Image attachments
+
+Image attachments ([attachments.md](attachments.md)) are **on by default**: clients
+upload images to the gateway's `POST /v1/attachments`, message-svc checks and stores them,
+and recipients download them through short-lived signed links (`GET /v1/attachments/{id}`).
+Out-of-range values fail the render with the message shown (they are checked also with
+attachments off) and stop the service at start-up.
+
+| Value | Default | Validation | Renders |
+|---|---|---|---|
+| `attachments.enabled` | `true` | "attachments.enabled must be true or false" | `PUSH_ATTACHMENTS_ENABLED` (`true`/`false`) on message-svc and the gateway; with `true` also the variables below, `attachment-link-key`, the `/v1/attachments` Ingress and the smoke test's images scenario (`PUSH_SMOKE_ATTACHMENTS`) |
+| `attachments.maxBytes` | `10485760` (10 MiB) | "attachments.maxBytes must be an integer from 1 to 104857600" | `PUSH_ATTACHMENT_MAX_BYTES` on message-svc and the gateway (one value, so both enforce the same limit) |
+| `attachments.maxPixels` | `40000000` | "attachments.maxPixels must be an integer from 1 to 1000000000" | message-svc `PUSH_ATTACHMENT_MAX_PIXELS` |
+| `attachments.uploadsPerHour` | `60` | "attachments.uploadsPerHour must be an integer from 1 to 4294967295" | message-svc `PUSH_ATTACHMENT_UPLOADS_PER_HOUR` (per user, rolling hour) |
+| `attachments.bytesPerDay` | `209715200` (200 MiB) | "attachments.bytesPerDay must be an integer from 1 to 1099511627776" | message-svc `PUSH_ATTACHMENT_BYTES_PER_DAY` (per user, rolling 24 hours) |
+| `attachments.linkTtlSeconds` | `300` | "attachments.linkTtlSeconds must be an integer from 30 to 3600" | message-svc `PUSH_ATTACHMENT_LINK_TTL_S` |
+| `attachments.maxConcurrentDecodes` | `1` | "attachments.maxConcurrentDecodes must be an integer from 1 to 64" | message-svc `PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES` (per replica) |
+| `attachments.maxConcurrentUploads` | `8` | "attachments.maxConcurrentUploads must be an integer from 1 to 256" | message-svc `PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS` (per replica) |
+| `attachments.maxConcurrentRequests` | `64` | "attachments.maxConcurrentRequests must be an integer from 1 to 4096" | gateway `PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS` (per replica) |
+
+**The link key.** message-svc signs download links with `attachment-link-key` and checks
+them on download; only message-svc gets it (the gateway passes links on and never sees
+the key). A chart-managed Secret gets one generated (32 random bytes) and keeps it on
+upgrades; an installation from before attachments gets one on its next upgrade. With
+`secrets.existingSecret` or `secrets.volume` the consumer must provide it (standard base64
+of at least 32 random bytes, e.g. `openssl rand -base64 32`): the chart never reads a
+consumer-managed Secret, so a missing key shows only as message-svc's
+`CreateContainerConfigError` (Secret) or as its start-up error naming
+`PUSH_ATTACHMENT_LINK_KEY_FILE` (volume). With `secrets.overlap` add
+`attachment-link-key-secondary`; with `secrets.reload` both are read again while running.
+Changing the key without overlap only breaks the links issued within the last
+`linkTtlSeconds`: clients then ask for new ones.
+
+**Memory.** Decoding and re-orienting an image holds up to 12 bytes per allowed pixel
+(480 MB at the default 40 MP), once per concurrent decode, and each upload being received
+holds up to `maxBytes`. message-svc's memory is therefore about
+`maxConcurrentDecodes × 12 × maxPixels + maxConcurrentUploads × maxBytes` plus about
+100 MiB: 1 × 480 MB + 8 × 10 MiB + 100 MiB ≈ 660 MB with the defaults, under the chart's
+default limit of `1Gi`. Keep `messageSvc.resources.limits.memory` above that sum when
+changing these values (two concurrent decodes at the defaults need about 1.2 GB). The
+default memory request is `256Mi`, above message-svc's idle footprint, so the scheduler
+does not pack it onto a node that cannot spare memory for an upload.
+
+**Request bodies at the ingress.** Controllers often limit request bodies (ingress-nginx
+to 1m by default), which refuses larger uploads with `413` before they reach the gateway.
+The chart renders `/v1/attachments` as an Ingress of its own, `<release>-attachments`, so
+`ingress.attachmentAnnotations` can raise the limit for that route alone, to `maxBytes`
+plus headroom for headers. For ingress-nginx (as `values-minikube.yaml` does):
+
+```yaml
+ingress:
+  attachmentAnnotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "12m"
+```
+
+Consumer-supplied routes (`ingress.enabled: false`) need the same path, Prefix
+`/v1/attachments` to the gateway Service's `http` port, with the same allowance. The
+gateway itself refuses bodies over `maxBytes` with `413`.
+
+**Database growth.** Images live in PostgreSQL, in the `push_messaging` database:
+`messaging.attachment_data` holds the stored bytes (`bytea`, one row per image),
+`messaging.attachments` the metadata and thumbnails (at most 8 KiB each),
+`messaging.attachment_uploads` the quota log. Growth is bounded by `maxBytes` per image,
+the per-user quotas (`uploadsPerHour`, `bytesPerDay`) and garbage collection: uploads
+never sent are deleted after 24 hours, and images go with their message or their sender's
+account. Sent images otherwise stay as long as their messages, so the database grows
+with use: size the volume and the backups for it, and watch it:
+
+```sql
+-- in push_messaging
+SELECT pg_size_pretty(pg_total_relation_size('messaging.attachment_data')) AS image_bytes,
+       pg_size_pretty(pg_total_relation_size('messaging.attachments')) AS metadata_and_thumbnails,
+       (SELECT count(*) FROM messaging.attachments) AS attachments;
+```
+
+With the bundled PostgreSQL:
+`kubectl exec <release>-postgres-0 -- psql -U push -d push_messaging -c "<query>"`.
+Deleted rows free space for reuse; the files shrink only after `VACUUM FULL` (which locks
+the table). The storage interface allows moving the bytes to object storage later; this
+release stores them in PostgreSQL only.
+
+**Upgrade order.** message-svc must serve attachments before any gateway offers them: the
+gateway offers attachments only when message-svc lists them, and refuses a `Send` with
+attachments on any connection that is not attachments-active. Enabling both in the same
+`helm upgrade` is therefore safe, with one narrow window while message-svc rolls with
+several replicas: a `Send` reaching an old replica keeps its text but loses its images.
+To avoid it, upgrade with `attachments.enabled: false` first, then enable it
+([deployment-upgrade.md](deployment-upgrade.md#image-attachments)).
 
 ## In-cluster transport
 

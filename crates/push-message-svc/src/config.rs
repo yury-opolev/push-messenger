@@ -45,7 +45,8 @@ use push_store::{DatabaseTarget, DatabaseVars, StoreOptions, postgres_auth};
 /// | `PUSH_ATTACHMENT_UPLOADS_PER_HOUR` | uploads per user per rolling hour, at least 1 | `60` |
 /// | `PUSH_ATTACHMENT_BYTES_PER_DAY` | bytes received per user per rolling 24 hours, at least 1 | `209715200` |
 /// | `PUSH_ATTACHMENT_LINK_TTL_S` | how long a download link works, 30 to 3600 seconds | `300` |
-/// | `PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES` | images decoded at once by this process, 1 to 64; each may hold up to 8 bytes per allowed pixel | `2` |
+/// | `PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES` | images decoded at once by this process, 1 to 64; each may hold up to 12 bytes per allowed pixel | `1` |
+/// | `PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS` | upload bodies buffered at once by this process, 1 to 256; each may hold up to `PUSH_ATTACHMENT_MAX_BYTES`, and an upload over the cap is refused `RESOURCE_EXHAUSTED` `RATE_LIMITED` (retry after 1 s) | `8` |
 /// | `PUSH_ATTACHMENT_LINK_KEY` (or `_FILE`) | base64 of at least 32 bytes, the HMAC key of download links; reloadable like the internal tokens | required when attachments are enabled |
 /// | `PUSH_ATTACHMENT_LINK_KEY_SECONDARY` (or `_FILE`) | overlap only: the standby link key, same rules, different from the primary; links signed with it still verify | required with overlap and a link key, refused otherwise |
 #[derive(Clone, PartialEq, Eq)]
@@ -106,6 +107,9 @@ pub struct AttachmentsConfig {
     /// Images decoded at once by this process
     /// (`PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES`).
     pub max_concurrent_decodes: usize,
+    /// Upload bodies buffered at once by this process
+    /// (`PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS`).
+    pub max_concurrent_uploads: usize,
     /// The link HMAC key, base64 as configured (`PUSH_ATTACHMENT_LINK_KEY`).
     pub link_key: Option<String>,
     /// Its standby during a rotation (`PUSH_ATTACHMENT_LINK_KEY_SECONDARY`).
@@ -121,7 +125,8 @@ impl Default for AttachmentsConfig {
             uploads_per_hour: 60,
             bytes_per_day: 200 * 1024 * 1024,
             link_ttl: Duration::from_secs(300),
-            max_concurrent_decodes: 2,
+            max_concurrent_decodes: 1,
+            max_concurrent_uploads: 8,
             link_key: None,
             link_key_secondary: None,
         }
@@ -139,6 +144,7 @@ impl std::fmt::Debug for AttachmentsConfig {
             .field("bytes_per_day", &self.bytes_per_day)
             .field("link_ttl", &self.link_ttl)
             .field("max_concurrent_decodes", &self.max_concurrent_decodes)
+            .field("max_concurrent_uploads", &self.max_concurrent_uploads)
             .field("link_key", &self.link_key.as_ref().map(|_| "<redacted>"))
             .field(
                 "link_key_secondary",
@@ -211,8 +217,14 @@ impl AttachmentsConfig {
             max_concurrent_decodes: number_in(
                 lookup,
                 "PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES",
-                2,
+                1,
                 1..=64,
+            )?,
+            max_concurrent_uploads: number_in(
+                lookup,
+                "PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS",
+                8,
+                1..=256,
             )?,
             link_key,
             link_key_secondary,
@@ -1288,7 +1300,8 @@ mod tests {
                 uploads_per_hour: 60,
                 bytes_per_day: 209_715_200,
                 link_ttl: Duration::from_secs(300),
-                max_concurrent_decodes: 2,
+                max_concurrent_decodes: 1,
+                max_concurrent_uploads: 8,
                 link_key: None,
                 link_key_secondary: None,
             }
@@ -1311,6 +1324,7 @@ mod tests {
             ("PUSH_ATTACHMENT_BYTES_PER_DAY", "1024"),
             ("PUSH_ATTACHMENT_LINK_TTL_S", "30"),
             ("PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES", "64"),
+            ("PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS", "256"),
         ])
         .unwrap();
         let attachments = &configured.attachments;
@@ -1322,6 +1336,7 @@ mod tests {
         assert_eq!(attachments.bytes_per_day, 1024);
         assert_eq!(attachments.link_ttl, Duration::from_secs(30));
         assert_eq!(attachments.max_concurrent_decodes, 64);
+        assert_eq!(attachments.max_concurrent_uploads, 256);
         assert!(!format!("{configured:?}").contains(&key));
         for off in ["false", ""] {
             assert!(
@@ -1352,6 +1367,8 @@ mod tests {
             ("PUSH_ATTACHMENT_LINK_TTL_S", "five"),
             ("PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES", "0"),
             ("PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES", "65"),
+            ("PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS", "0"),
+            ("PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS", "257"),
             ("PUSH_ATTACHMENT_LINK_KEY", short.as_str()),
             ("PUSH_ATTACHMENT_LINK_KEY", "not base64!"),
         ];
