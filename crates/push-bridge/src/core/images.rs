@@ -2,19 +2,52 @@
 //! the backend's `send_image` to the owner. Logs carry counts and codes only: never an
 //! image's bytes, a caption or a path.
 
+use std::time::Duration;
+
 use push_sdk::{AttachmentInfo, ClientMsgId, MessageId};
 
 use super::{Arriving, Core, Input, Internal};
 use crate::actions::{ActionCode, ActionResult};
 use crate::backend::PromptImage;
-use crate::images::{self, ImageError, MAX_IMAGE_BYTES, MAX_INBOUND_IMAGES};
+use crate::images::{self, ImageError, MAX_IMAGE_BYTES, MAX_INBOUND_IMAGES, MAX_QUEUED_IMAGES};
 use crate::messenger::Messenger;
+
+/// The longest the owner's images of one message may take to download: the owner's
+/// later messages wait for them.
+const DOWNLOAD_DEADLINE: Duration = Duration::from_secs(90);
+
+impl Arriving {
+    /// The images it holds or may hold.
+    fn images(&self) -> usize {
+        match self {
+            Self::Downloading { images, .. } => *images,
+            Self::Ready(input) => input.images.len(),
+        }
+    }
+}
+
+/// `inputs` as one: their texts as paragraphs, their images (at most
+/// [`MAX_QUEUED_IMAGES`]) in order.
+pub(super) fn merged(inputs: Vec<Input>) -> Input {
+    let text = inputs
+        .iter()
+        .map(|input| input.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let images = inputs
+        .into_iter()
+        .flat_map(|input| input.images)
+        .take(MAX_QUEUED_IMAGES)
+        .collect();
+    Input { text, images }
+}
 
 impl<M: Messenger> Core<M> {
     /// An owner's message with images: never a command or a card's answer, whatever its
     /// caption. A backend that takes images gets them once downloaded and checked (in
-    /// the background; the owner's later messages wait for it, so they reach the backend
-    /// in order), then as any text: a prompt, a steer or queued. Any other backend
+    /// the background, for at most [`DOWNLOAD_DEADLINE`]; the owner's later messages wait
+    /// for it, so they reach the backend in order; beyond [`MAX_QUEUED_IMAGES`] waiting,
+    /// a message's images are dropped), then as any text: a prompt, a steer or queued. Any other backend
     /// gets the caption and a note, and nothing is downloaded.
     pub(super) async fn owner_images(&mut self, message: push_sdk::Message) {
         let caption = message.body.unwrap_or_default();
@@ -27,16 +60,36 @@ impl<M: Messenger> Core<M> {
             let text = images::with_note(&caption, &images::not_shown(count));
             return self.send_input(text.into()).await;
         }
+        let waiting: usize = self.arriving.iter().map(Arriving::images).sum();
+        if waiting + count.min(MAX_INBOUND_IMAGES) > MAX_QUEUED_IMAGES {
+            tracing::info!(event = "arriving_images_dropped", count);
+            self.reply(&images::too_many_waiting(count, &self.name));
+            if caption.trim().is_empty() {
+                return;
+            }
+            let text = images::with_note(&caption, &images::dropped(count));
+            return self.send_input(text.into()).await;
+        }
         let messenger = self.messenger.clone();
         let internal = self.internal.clone();
         let max_bytes = self.backend.max_image_bytes();
         let id = self.next_download;
         self.next_download += 1;
-        self.arriving.push_back(Arriving::Downloading(id));
+        self.arriving.push_back(Arriving::Downloading {
+            id,
+            images: count.min(MAX_INBOUND_IMAGES),
+        });
         let (message, attachments) = (message.message_id, message.attachments);
         tokio::spawn(async move {
-            let input =
-                download(messenger.as_ref(), message, attachments, caption, max_bytes).await;
+            let fallback = images::with_note(&caption, &images::not_loaded(count));
+            let download = download(messenger.as_ref(), message, attachments, caption, max_bytes);
+            let input = match tokio::time::timeout(DOWNLOAD_DEADLINE, download).await {
+                Ok(input) => input,
+                Err(_) => {
+                    tracing::warn!(event = "image_download_timed_out", count);
+                    fallback.into()
+                }
+            };
             let _ = internal.send(Internal::Downloaded { id, input });
         });
     }
@@ -51,20 +104,25 @@ impl<M: Messenger> Core<M> {
         }
     }
 
-    /// Download `id` is done: it and whatever was waiting for it go on, in order.
+    /// Download `id` is done: it and whatever was waiting for it go on, in order, as one
+    /// input (delivered back to back, an idle agent could take them in either order).
     pub(super) async fn downloaded(&mut self, id: u64, input: Input) {
         let slot = self
             .arriving
             .iter_mut()
-            .find(|slot| matches!(slot, Arriving::Downloading(slot) if *slot == id));
+            .find(|slot| matches!(slot, Arriving::Downloading { id: slot, .. } if *slot == id));
         match slot {
             Some(slot) => *slot = Arriving::Ready(input),
             None => return self.deliver(input, 0).await,
         }
-        while matches!(self.arriving.front(), Some(Arriving::Ready(_))) {
+        let mut ready = Vec::new();
+        while let Some(Arriving::Ready(_)) = self.arriving.front() {
             if let Some(Arriving::Ready(input)) = self.arriving.pop_front() {
-                self.deliver(input, 0).await;
+                ready.push(input);
             }
+        }
+        if !ready.is_empty() {
+            self.deliver(merged(ready), 0).await;
         }
     }
 

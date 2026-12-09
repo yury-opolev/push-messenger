@@ -7,7 +7,7 @@ use push_sdk::ClientMsgId;
 use tokio::time::Instant;
 
 use super::upgrade::lost_sentence;
-use super::{Core, Input, Turn, folder_key};
+use super::{Core, Turn, folder_key};
 use crate::backend::{
     BackendError, BackendEvent, Capability, ErrorKind, PermissionMode, StartOptions, Started,
     TaskStatus, TurnSource,
@@ -202,13 +202,7 @@ impl<M: Messenger> Core<M> {
             && !self.queued.is_empty()
         {
             let queued = std::mem::take(&mut self.queued);
-            let text = queued
-                .iter()
-                .map(|input| input.text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n\n");
-            let images = queued.into_iter().flat_map(|input| input.images).collect();
-            self.prompt(Input { text, images }, 0);
+            self.prompt(super::images::merged(queued), 0);
         }
     }
 

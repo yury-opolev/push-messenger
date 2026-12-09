@@ -176,7 +176,7 @@ pub fn inside_roots(requested: &str, current: &Path, roots: &[PathBuf]) -> Optio
 /// (its real path), a regular file of at most [`MAX_IMAGE_BYTES`] whose content is a
 /// PNG, JPEG, WebP or GIF image. Returns its real path and the image.
 ///
-/// The file is opened first and checked by its handle (a regular file, its size); then
+/// The file is opened first (on Unix without blocking, so a FIFO cannot stall it) and checked by its handle (a regular file, its size); then
 /// its path is resolved again, must still be the same real path inside the roots, and
 /// must still name the opened file ([`still_at`]). The bytes are read from the handle,
 /// at most one more than the limit. What remains: a file swapped out and back between
@@ -195,7 +195,7 @@ pub fn load(
         })
     };
     let real = resolve()?;
-    let file = std::fs::File::open(&real).map_err(|_| match std::fs::metadata(&real) {
+    let file = open(&real).map_err(|_| match std::fs::metadata(&real) {
         Ok(metadata) if !metadata.is_file() => ImageError::NotAFile,
         Ok(_) => ImageError::Unreadable,
         Err(_) => ImageError::NotFound,
@@ -225,6 +225,20 @@ pub fn load(
             media_type: media_type.to_owned(),
         },
     ))
+}
+
+/// Opens `path` for reading. On Unix without blocking: opening a FIFO would wait for a
+/// writer (the handle is then refused as no regular file; reads of a regular file never
+/// block anyway).
+fn open(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    options.open(path)
 }
 
 /// Whether the file at `path` is still the `file` opened from it: the same size and
@@ -402,6 +416,31 @@ pub(crate) mod tests {
             return;
         }
         assert!(!still_at(&canonical, &file));
+    }
+
+    /// Opening a FIFO for reading blocks until a writer comes: it is refused at once.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_is_refused_without_blocking() {
+        let fixture = fixture();
+        let fifo = fixture.root.join("pipe.png");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .is_ok_and(|status| status.success());
+        if !made {
+            eprintln!("note: this host has no mkfifo; skipped");
+            return;
+        }
+        let root = fixture.root.clone();
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(load("pipe.png", &root, std::slice::from_ref(&root)).map(|_| ()));
+        });
+        let result = result
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("refused without blocking");
+        assert_eq!(result.unwrap_err(), ImageError::NotAFile);
     }
 
     #[test]

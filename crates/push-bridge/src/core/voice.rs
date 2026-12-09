@@ -402,7 +402,8 @@ impl<M: Messenger> Core<M> {
         if let Some(call) = &mut self.call {
             call.unmute();
         }
-        self.send_to_agent(text).await;
+        // Speech during a call never waits behind the owner's image downloads.
+        self.deliver(text.into(), 0).await;
     }
 
     /// Posts `text` as the owner's `agent.transcript@1`; in the peek it is the owner's

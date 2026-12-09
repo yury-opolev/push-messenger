@@ -273,10 +273,60 @@ async fn a_text_after_an_image_waits_for_the_image_s_download() {
     settle().await;
     assert!(prompts(&h).is_empty(), "{:?}", prompts(&h));
     let _ = release.send(());
-    h.backend.wait_for("prompt", 2).await;
+    h.backend.wait_for("prompt", 1).await;
+    settle().await;
+    settle().await;
+    assert_eq!(prompts(&h), ["prompt first\n\nsecond [image/png 21 B]"]);
+    assert_eq!(h.backend.images().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stalled_download_gives_up_after_ninety_seconds_with_a_note() {
+    let h = Harness::started().await;
+    h.backend.set_accepts_images(true);
+    let _release = h.messenger.hold_next_download();
+    h.messenger
+        .owner_sends_images("first", &[("image/png", png())]);
+    h.messenger.owner_says("second");
+    tokio::time::sleep(Duration::from_secs(89)).await;
+    assert!(prompts(&h).is_empty(), "{:?}", prompts(&h));
+    h.backend.wait_for("prompt", 1).await;
     assert_eq!(
         prompts(&h),
-        ["prompt first [image/png 21 B]", "prompt second"]
+        ["prompt first\n(1 image could not be loaded)\n\nsecond"]
+    );
+    assert!(h.backend.images().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn at_most_eight_images_wait_for_downloads() {
+    let h = Harness::started().await;
+    h.backend.set_accepts_images(true);
+    let first = h.messenger.hold_next_download();
+    let second = h.messenger.hold_next_download();
+    let four: Vec<(&str, Vec<u8>)> = (0..4).map(|_| ("image/png", png())).collect();
+    for caption in ["a", "b"] {
+        h.messenger.owner_sends_images(caption, &four);
+        settle().await;
+    }
+    h.messenger.owner_sends_images("c", &[("image/png", png())]);
+    settle().await;
+    settle().await;
+    let replies = told(&h);
+    assert_eq!(replies.len(), 1, "{replies:?}");
+    assert!(replies[0].contains("1 image was dropped"), "{replies:?}");
+    assert_eq!(downloads(&h), 2, "only the first images of a and b");
+    let _ = second.send(());
+    settle().await;
+    assert!(prompts(&h).is_empty(), "{:?}", prompts(&h));
+    let _ = first.send(());
+    h.backend.wait_for("prompt", 1).await;
+    settle().await;
+    assert_eq!(h.backend.images().len(), 8);
+    let prompt = prompts(&h).remove(0);
+    assert!(
+        prompt.starts_with("prompt a\n\nb\n\nc\n(1 image dropped: too many were waiting)"),
+        "{prompt}"
     );
 }
 

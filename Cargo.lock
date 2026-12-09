@@ -2817,6 +2817,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "chrono",
+ "libc",
  "push-agent-key",
  "push-bridge-control",
  "push-domain",

@@ -316,6 +316,26 @@ async fn an_utterance_is_posted_and_prompted_or_steered_into_a_running_turn() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_utterance_does_not_wait_for_an_image_s_download() {
+    let v = Voice::new().await;
+    v.h.backend.set_accepts_images(true);
+    let call = v.call().await;
+    let _release = v.h.messenger.hold_next_download();
+    v.h.messenger
+        .owner_sends_images("look", &[("image/png", crate::images::tests::png())]);
+    settle().await;
+    say(&call, &fixture("prompt").audio()).await;
+    v.h.backend.wait_for("prompt", 1).await;
+    let first =
+        v.h.backend
+            .calls()
+            .into_iter()
+            .find(|call| call.starts_with("prompt"))
+            .unwrap();
+    assert_eq!(first, "prompt run the tests");
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_reply_is_spoken_sentence_by_sentence_and_still_posted() {
     let v = Voice::new().await;
     let _call = v.call().await;

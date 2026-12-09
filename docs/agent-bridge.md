@@ -2633,7 +2633,15 @@ any text:
 - At most 8 images wait for a turn's end (all waiting messages together); beyond that a
   message waits without its images (with a note), and the owner hears they were dropped.
 - **Order.** The owner's messages reach the backend in the order they were sent: a text
-  sent while an earlier message's images are downloading waits for them.
+  sent while an earlier message's images are downloading waits for them, and when the
+  download is done the message and those waiting for it go on as **one** input (texts as
+  paragraphs, images in order), so an idle agent cannot take them out of order. A
+  message's download has a **90-second deadline**: past it the caption goes on with
+  `(n images could not be loaded)` and nothing waits longer. The owner's speech in a call
+  never waits for downloads: a transcript goes to the backend at once.
+- At most 8 images wait for downloads (still downloading, or downloaded and waiting for an
+  earlier message); beyond that a message's images are dropped (its caption goes on with
+  a note) and the owner hears they were dropped because too many are waiting.
 - Images that are refused (another type, too large, or beyond 4) or that cannot be
   downloaded are left out, and the caption gets a note: `(1 image refused: only up to 4
   PNG, JPEG, WebP or GIF images of up to 5 MiB each)` (the backend's limit),
@@ -2650,8 +2658,8 @@ history only images' metadata), so `send_image` ([actions](#21-bridge-actions), 
 `mcp__push__send_image`) is the only way out. The path is resolved (symlinks, junctions
 and `..` included) and must be inside one of the configured `roots`; the file must be a
 regular file of at most 10 MiB, and its bytes must sniff as PNG, JPEG, WebP or GIF: the
-name never counts. The file is opened first and checked by its handle (regular file,
-size); the path is then resolved again and must still be the same real path inside the
+name never counts. The file is opened first (on Unix with `O_NONBLOCK`, so a FIFO
+cannot stall the bridge) and checked by its handle (regular file, size); the path is then resolved again and must still be the same real path inside the
 roots and name the opened file (same size and times; on Unix the same inode); the bytes
 are read from the handle with the 10 MiB cap. A file swapped out and back in between with
 identical size and times would go unnoticed (std has no stable file id on Windows); that
@@ -2661,7 +2669,8 @@ roots.
 
 **Masking and the peek.** The chat peek shows an image message as `[image]` or
 `[n images]` and its caption (masked), the owner's and the agent's alike; logs carry
-counts and codes only (`owner_images`, `owner_images_dropped`, `agent_action`
+counts and codes only (`owner_images`, `owner_images_dropped`,
+`arriving_images_dropped`, `image_download_timed_out`, `agent_action`
 `send_image`). Bytes, base64 and paths outside the roots are never shown: a
 `send_image` step in a reply shows its path only when it is inside the roots, else
 `[outside roots]`.

@@ -312,8 +312,11 @@ impl From<String> for Input {
 
 /// An owner's message on its way to the agent ([`Core::arriving`]).
 enum Arriving {
-    /// Its images are downloading (download id).
-    Downloading(u64),
+    /// Its images are downloading (download `id`, at most `images` of them).
+    Downloading {
+        id: u64,
+        images: usize,
+    },
     Ready(Input),
 }
 
