@@ -6,6 +6,7 @@
 //! and can be awaited from any executor; its plain methods read or change the local store
 //! at once. It is cheap to clone, and every clone is the same client.
 
+mod attachments;
 mod calls;
 mod owners;
 mod presence;
@@ -25,6 +26,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::SdkError;
 use crate::agent_key::{AgentClaims, AgentSigner};
+use crate::attachments::AttachmentApi;
 use crate::auth::{AuthApi, Platform, Tokens};
 use crate::connection::{Command, Connection, Endpoint, set_state};
 use crate::credentials::{Credentials, MIN_ACCESS_LIFETIME_S, is_refused, unix_now};
@@ -65,6 +67,11 @@ pub struct Config {
     /// only such connections ring and may use [`Client::calls`]. Off by default. The
     /// starting value: [`Client::set_calls_advertised`] changes it at runtime.
     pub calls: bool,
+    /// Advertises that this app shows image attachments ([`Message::attachments`]): turn
+    /// it on once the UI renders them. Off by default: the server then sends `[image]`
+    /// text in place of the images, and [`Client::send_images`] fails with
+    /// `not_available`.
+    pub attachments: bool,
 }
 
 impl Config {
@@ -78,6 +85,7 @@ impl Config {
             request_timeout: Duration::from_secs(15),
             allow_insecure_transport: false,
             calls: false,
+            attachments: false,
         }
     }
 
@@ -350,6 +358,10 @@ struct Inner {
     request_timeout: Duration,
     /// Whether `Identify` advertises calls; shared with the connection task.
     calls_advertised: Arc<AtomicBool>,
+    /// [`Config::attachments`]: whether this app takes attachments.
+    attachments_enabled: bool,
+    /// The gateway's HTTP side, for downloads.
+    attachments: AttachmentApi,
 }
 
 impl Drop for Inner {
@@ -377,6 +389,7 @@ impl Client {
     pub fn open(config: Config, secrets: Arc<dyn SecretStore>) -> Result<(Self, Events), SdkError> {
         config.check_transport()?;
         let auth = AuthApi::new(&config.auth_url, config.host.as_deref())?;
+        let attachments = AttachmentApi::new(&config.socket_url, config.host.as_deref())?;
         let credentials = Arc::new(Credentials::new(secrets, auth.clone()));
         let mut store = Store::open(&config.database_path, config.database_key.as_ref())?;
         if let Some(session) = credentials.session()? {
@@ -404,10 +417,12 @@ impl Client {
             shared.clone(),
             credentials.clone(),
             endpoint,
+            attachments.clone(),
             calls_advertised.clone(),
             state_sender.clone(),
             command_receiver,
-        );
+        )
+        .with_attachments(config.attachments);
         runtime.spawn(connection.run());
         let inner = Inner {
             runtime: Some(runtime),
@@ -420,6 +435,8 @@ impl Client {
             state_sender,
             request_timeout: config.request_timeout,
             calls_advertised,
+            attachments_enabled: config.attachments,
+            attachments,
         };
         Ok((
             Self {
@@ -986,13 +1003,16 @@ mod tests {
         }
 
         async fn start(calls: bool) -> Self {
+            Self::start_with(|config| config.calls = calls).await
+        }
+
+        /// Like [`Fixture::new`], with the config changed by `change`.
+        pub async fn start_with(change: impl FnOnce(&mut Config)) -> Self {
             let database = format!("file:client-{}?mode=memory&cache=shared", Uuid::now_v7());
             let (auth, gateway) = (FakeAuth::start().await, FakeGateway::start().await);
             let secrets = Arc::new(MemorySecretStore::new());
-            let config = Config {
-                calls,
-                ..test_config(&auth, &gateway, &database)
-            };
+            let mut config = test_config(&auth, &gateway, &database);
+            change(&mut config);
             let (client, events) = Client::open(config, secrets.clone()).unwrap();
             client
                 .sign_in("a@example.com", "password", "phone", Platform::Ios)
@@ -1083,12 +1103,13 @@ mod tests {
     #[tokio::test]
     async fn calls_advertising_changes_reconnect_with_the_new_capability() {
         let calls = || vec![i32::from(push_proto::v1::Capability::Calls)];
+        let advertised = calls;
         let within = Duration::from_secs(5);
         let mut f = Fixture::with_calls().await;
         assert!(f.client.calls_advertised());
         f.client.connect().unwrap();
         let (_first, identify) = f.ready_with(calls()).await;
-        assert_eq!(identify.capabilities, calls());
+        assert_eq!(identify.capabilities, advertised());
         f.client.wait_connected(within).await.unwrap();
         assert!(f.client.calls().available());
 
@@ -1097,7 +1118,7 @@ mod tests {
         let (_second, identify) = tokio::time::timeout(within, f.ready_with(calls()))
             .await
             .expect("a new Identify within 5 s");
-        assert!(identify.capabilities.is_empty());
+        assert!(identify.capabilities.is_empty(), "nothing advertised");
         f.client.wait_connected(within).await.unwrap();
         assert!(!f.client.calls().available(), "not advertised any more");
 
@@ -1110,7 +1131,7 @@ mod tests {
         let (_third, identify) = tokio::time::timeout(within, f.ready_with(calls()))
             .await
             .expect("a new Identify within 5 s");
-        assert_eq!(identify.capabilities, calls());
+        assert_eq!(identify.capabilities, advertised());
         f.client.wait_connected(within).await.unwrap();
         assert!(f.client.calls().available());
     }
@@ -1125,6 +1146,29 @@ mod tests {
         assert_eq!(
             identify.capabilities,
             vec![i32::from(push_proto::v1::Capability::Calls)]
+        );
+    }
+
+    #[tokio::test]
+    async fn attachments_are_advertised_only_when_enabled() {
+        use push_proto::v1::Capability;
+
+        let mut f = Fixture::new().await;
+        f.client.connect().unwrap();
+        let (_socket, identify) = f.ready_with(Vec::new()).await;
+        assert!(
+            !identify
+                .capabilities
+                .contains(&i32::from(Capability::Attachments)),
+            "off by default"
+        );
+
+        let mut f = Fixture::start_with(|config| config.attachments = true).await;
+        f.client.connect().unwrap();
+        let (_socket, identify) = f.ready_with(Vec::new()).await;
+        assert_eq!(
+            identify.capabilities,
+            vec![i32::from(Capability::Attachments)]
         );
     }
 

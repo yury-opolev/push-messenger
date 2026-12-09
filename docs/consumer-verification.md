@@ -277,6 +277,22 @@ cargo run -p push-smoke --bin push-dev-accounts -- --auth http://127.0.0.1:18080
 18081). Then prepare and run against `http://push.local:18080` with
 `--connect-to 127.0.0.1`.
 
+## DEV smoke test: images
+
+The DEV password smoke test ends with an images scenario: two push-sdk apps opted in to
+attachments exchange a generated 640×480 PNG with a caption, check its metadata and
+WebP thumbnail, download it (SHA-256 as announced), and fetch it through its signed link
+(200, `image/png`, `nosniff`; 403 once the signature is tampered with). It expects the
+deployment to serve attachments ([docs/attachments.md](attachments.md) §8) and fails,
+saying so, when it does not:
+
+| Setting | Values | Default |
+|---|---|---|
+| `--attachments` / `PUSH_SMOKE_ATTACHMENTS` | `true`: run the images scenario; `false`: skip it (a deployment without attachments) | `true` |
+
+The chart's smoke hook sets `PUSH_SMOKE_ATTACHMENTS=false` until the chart can enable
+attachments. The operator Entra smoke test does not run the images scenario.
+
 ## Operator Entra smoke test
 
 Use an accounts JSONL file in the format above containing **exactly two distinct,

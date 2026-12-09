@@ -5,6 +5,7 @@
 
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -20,9 +21,9 @@ after(() => fakes.stop());
 const PEER = '0199e1c2-0000-7000-8000-000000000001';
 
 /** A client signed in and connected, closed after the test (a listener keeps Node running). */
-async function connected(t) {
+async function connected(t, settings = {}) {
   const client = await Client.open(
-    { authUrl: fakes.authUrl, socketUrl: fakes.socketUrl, databasePath: ':memory:' },
+    { authUrl: fakes.authUrl, socketUrl: fakes.socketUrl, databasePath: ':memory:', ...settings },
     memoryStore(),
   );
   t.after(() => client.close());
@@ -148,6 +149,70 @@ test('activity and presence: sendActivity, getPresence, presence sharing', async
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
   await assert.rejects(client.sendActivity(conversation.id, 'typing'), code('offline'));
+  await client.close();
+});
+
+test('images: sendImages, attachments with thumbnails as Buffers, a link and the download', async (t) => {
+  const { client, events } = await connected(t, { attachments: true });
+  const conversation = await client.openDirect(PEER);
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4, 5, 6, 7, 8]);
+  const echo = await client.sendImages(conversation.id, [{ mediaType: 'image/png', data: png }], 'look');
+  assert.equal(echo.body, 'look');
+  assert.equal(echo.status, 'pending');
+  assert.deepEqual(echo.attachments, []);
+  const sent = await events.next((event) => event.type === 'messageSent' && event.message.clientMsgId === echo.clientMsgId);
+  const theirs = await events.next(
+    (event) => event.type === 'messageAdded' && event.message.senderId === PEER && event.message.attachments.length > 0,
+  );
+  const [shown] = theirs.message.attachments;
+  assert.equal(shown.mediaType, 'image/png');
+  assert.equal(shown.size, png.length);
+  assert.ok(Buffer.isBuffer(shown.thumbnail));
+  assert.deepEqual(shown.thumbnail, Buffer.from('RIFF\x0c\0\0\0WEBPfake', 'latin1'));
+  assert.ok(Buffer.isBuffer(shown.sha256));
+  assert.deepEqual(shown.sha256, crypto.createHash('sha256').update(png).digest());
+
+  // The user's own message gets its attachments when the server delivers it back.
+  let own = null;
+  for (let i = 0; i < 250 && !own; i++) {
+    own = (await client.messages(conversation.id, null, 10)).find(
+      (message) => message.messageId === sent.message.messageId && message.attachments.length === 1,
+    );
+    if (!own) await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.ok(own, 'the own message has its attachment');
+  assert.ok(Buffer.isBuffer(own.attachments[0].thumbnail));
+  const history = await client.fetchHistory(conversation.id, null, 10);
+  assert.ok(history.every((message) => message.attachments.every((attachment) => Buffer.isBuffer(attachment.thumbnail))));
+
+  const attachmentId = own.attachments[0].id;
+  const link = await client.attachmentLink(own.messageId, attachmentId);
+  assert.match(link.url, new RegExp(`^http://.+/v1/attachments/${attachmentId}\\?`));
+  assert.equal(typeof link.expiresAt, 'number');
+  const image = await client.downloadAttachment(own.messageId, attachmentId);
+  assert.ok(Buffer.isBuffer(image));
+  assert.deepEqual(image, png);
+
+  const again = await client.sendImages(conversation.id, [{ mediaType: 'image/png', data: new Uint8Array(png) }]);
+  assert.equal(again.body, '');
+  await assert.rejects(client.sendImages(conversation.id, [], 'none'), code('invalid'));
+  await assert.rejects(
+    client.sendImages(conversation.id, [{ mediaType: 'image/svg+xml', data: Buffer.from('<svg/>') }]),
+    code('invalid'),
+  );
+  await assert.rejects(client.sendImages(conversation.id, 'not images'), code('invalid'));
+  await assert.rejects(client.sendImages(conversation.id, [{ mediaType: 'image/png', data: 'not bytes' }]), code('invalid'));
+  await assert.rejects(client.attachmentLink(own.messageId, 'not an id'), code('invalid'));
+  await assert.rejects(client.downloadAttachment('not an id', attachmentId), code('invalid'));
+  await client.close();
+});
+
+test('images: without opting in to attachments, sendImages fails with not_available', async (t) => {
+  const { client } = await connected(t);
+  const conversation = await client.openDirect(PEER);
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+  await assert.rejects(client.sendImages(conversation.id, [{ mediaType: 'image/png', data: png }]), code('not_available'));
+  assert.deepEqual(await client.messages(conversation.id, null, 10), []);
   await client.close();
 });
 

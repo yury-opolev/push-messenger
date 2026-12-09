@@ -68,19 +68,27 @@ holds it.
 
 Data is JSON-shaped: field names and enum values are camelCase, ids are UUID strings, times
 are microseconds since the Unix epoch (they fit JavaScript numbers exactly) except fields
-ending in `Ms`, which are milliseconds, and absent values are `null`.
+ending in `Ms`, which are milliseconds, and absent values are `null`. Bytes are standard,
+padded base64 in the JSON (C); Node hands them over as Buffers.
 
 - **Account:** `{userId, deviceId}`.
 - **Connection state:** `{state}` — `offline`, `connecting`, `connected`, `signedOut`,
   `deviceRemoved`, `openedElsewhere`, or `reconnecting` with `attempt` and `retryInMs`.
 - **Message:** `{conversationId, clientMsgId, messageId, seq, senderId, kind, body,
-  clientTs, serverTs, editedAt, deleted, status, answerSeq, cardSeq}`; `kind` is `text`,
+  clientTs, serverTs, editedAt, deleted, status, answerSeq, cardSeq, attachments}`; `kind` is `text`,
   `system`, `rich` (a card from a template; `body` is JSON `{tpl, params, fallback}`) or
   `answer` (an answer to a card; `body` is JSON `{card, values, fallback}`); `status`
   is `pending`, `sent`, `delivered`, `read` (the user's own) or `received` (others');
   `body` is `null` once deleted. `clientMsgId` is the handle for edit, delete and cancel.
   `answerSeq` (cards) is the `seq` of the answer that closed the card, once answered;
   `cardSeq` (answers) is the `seq` of the card answered. Both are `null` otherwise.
+  `attachments` lists the message's images (empty for none; [below](#image-attachments)).
+- **Attachment:** `{id, mediaType, size, width, height, thumbnail, sha256}`; `mediaType` is
+  `image/png`, `image/jpeg`, `image/webp` or `image/gif`, `size` the full image's bytes,
+  `width` and `height` its upright pixels, `thumbnail` a WebP image (longest side at most
+  160 px) and `sha256` the full image's 32-byte SHA-256, both bytes.
+- **Attachment link:** `{url, expiresAt}`; an absolute URL that needs no token until
+  `expiresAt`: never log or share it.
 - **Conversation:** `{id, kind, peer, title, lastSeq, readSeq, unread, peerDeliveredSeq,
   peerReadSeq, updatedAt, hidden, peerDeleted}`; `kind` is `direct`, `group` or `unknown`.
   `hidden`: the user hid this direct conversation (on any of their devices; a new message
@@ -182,6 +190,45 @@ The protocol, the rules and an agent recipe: [activity-presence.md](activity-pre
   users, so a change the server sent just before the switch is not shown; the user's own
   presence still arrives.
 
+### Image attachments
+
+The protocol and the HTTP routes: [attachments.md](attachments.md).
+
+Attachments are opt-in: set `attachments: true` in the config (Rust:
+`Config::attachments`; Node and C: the `attachments` field of the config, default
+`false`) once your UI renders `Message.attachments`. Only then does the client list
+`CAPABILITY_ATTACHMENTS` in `Identify`. Without it you receive the gateway's `[image]`
+text fallback in the body instead of attachments, and `send_images` fails at once with
+`not_available` (nothing is queued or uploaded).
+
+- `send_images(conversation, images, caption)` (`sendImages`, `push_client_send_images`)
+  queues a text message with 1 to 4 images
+  (`ImageUpload {bytes, media_type}`; Node: `{mediaType, data}` with `data` bytes; C: JSON
+  `[{"mediaType", "data"}]` with `data` base64; PNG, JPEG, WebP or GIF, at most 10 MiB each; the
+  caption may be empty or absent), all checked first (`invalid`). It returns the local echo,
+  as `send` does. The outbox keeps the images until
+  the message's `SendAck`: once connected to a server that offers attachments it uploads
+  each one (`POST /v1/attachments` on the socket's origin, `https://host` for
+  `wss://host/v1/socket`, with the access token), records each finished upload so a
+  restart never repeats it, then sends with the same `clientMsgId`. Uploads are retried
+  with backoff on 408, 429 (`Retry-After`), 503 and network errors; an image the server
+  refuses (`too_large`, `unsupported_type`, `too_many_pixels`, …) fails the message with
+  `sendFailed`, and so does a server without attachments (`not_available`). A send refused
+  because its uploads expired or are unknown is uploaded again once.
+- `Message.attachments` lists the images (`{id, mediaType, size, width, height,
+  thumbnail, sha256}` in the bindings, `AttachmentInfo` in Rust; the thumbnail a WebP
+  image), on events, `messages` and
+  `fetch_history`. The local store keeps their metadata and thumbnails, never the full
+  images, and drops them when the message is deleted. The user's own message gets them
+  when the server delivers it back.
+- `attachment_link(message_id, attachment_id)` (`attachmentLink`,
+  `push_client_attachment_link`) answers `{url, expiresAt}`: an absolute,
+  signed URL that works with no token until it expires (5 minutes by default).
+  `download_attachment(message_id, attachment_id)` (`downloadAttachment`, which resolves to
+  a Buffer; `push_client_download_attachment`, which hands over the bytes and their length,
+  freed with `push_bytes_free`) fetches the image through a new link,
+  renewing it once on a 403, and checks it against the stored size and SHA-256.
+
 ### Calls
 
 push-sdk carries the signalling of 1:1 audio calls (the protocol: [calls.md](calls.md)).
@@ -247,6 +294,10 @@ if (!client.account()) await client.signIn(email, password, 'Alice laptop', 'des
 client.connect();
 const chat = await client.openDirect(bobUserId);
 await client.send(chat.id, 'hello');
+await client.sendImages(chat.id, [{ mediaType: 'image/png', data: fs.readFileSync('cat.png') }], 'my cat');
+// Later, for a message with attachments: the thumbnail at once, the full image on demand.
+const [image] = message.attachments; // image.thumbnail is a Buffer (WebP)
+const full = await client.downloadAttachment(message.messageId, image.id); // a Buffer
 try {
   await client.redeemInvite(code);
 } catch (error) {
@@ -357,8 +408,8 @@ when it is stale (CI runs it); regenerate it with
   (`invalid`) a store with `load` but no `free_value`, and a NULL key pointer with a
   non-zero length.
 - **Outputs.** A failed call sets every output pointer it was given (`char **`,
-  `PushClient **`) to NULL, so freeing it is always safe; plain-data outputs (`bool *`,
-  the bytes `push_derive_database_key` writes) are left as they were.
+  `uint8_t **`, `PushClient **`) to NULL, so freeing it is always safe; plain-data outputs
+  (`bool *`, `size_t *`, the bytes `push_derive_database_key` writes) are left as they were.
 - **Errors.** A function that can fail returns `PUSH_OK` (0) or `PUSH_ERROR` (-1). Given a
   non-NULL `PushError **error`, it stores an error the caller reads with
   `push_error_code`, `push_error_message`, `push_error_retryable` and
@@ -369,6 +420,11 @@ when it is stale (CI runs it); regenerate it with
   frees them with `push_string_free`. JSON keeps the ABI stable as the SDK grows: a new
   field is not a new struct layout. Every output pointer is checked before the call does
   anything, so a call never acts and then fails to report.
+- **Bytes.** In: a pointer and a length, borrowed for the call, or base64 inside JSON
+  (`push_client_send_images`'s images). Out: `push_client_download_attachment` stores the
+  image in `uint8_t **data` and its length in `size_t *data_len`; the caller owns it and
+  frees it with `push_bytes_free(data, data_len)`. Inside JSON (a thumbnail, a SHA-256),
+  bytes are base64.
 - **Blocking calls.** Calls that talk to a server (`push_client_sign_in`,
   `push_client_open_direct`, …) block the calling thread until they end. Each has the SDK's
   own limits (a request waits 15 s for the connection and 15 s for the answer), so none
@@ -415,7 +471,8 @@ The functions are called on SDK threads and on the threads that call the SDK, so
 must be thread-safe; a call into the SDK from inside them fails with `invalid`. The store
 is the client's from `push_client_open` on and is released even when the open fails.
 `bindings/c/tests/c/flow.c` is a complete program: an in-memory store, sign-in, events by
-polling and by callback, sending, activity and presence, and an encrypted database.
+polling and by callback, sending, an image sent, linked and downloaded, activity and
+presence, and an encrypted database.
 
 ## Scope of the first release
 
@@ -430,7 +487,8 @@ polling and by callback, sending, activity and presence, and an encrypted databa
 ## Testing the bindings
 
 `push-sdk`'s `testing` feature exposes its fake auth-svc and a gateway that answers by
-itself (every send is stored and answered by the peer with the same text);
+itself (every send is stored and answered by the peer with the same text and images; it
+also takes uploads, answers attachment links and serves the images);
 `push-sdk-fakes` runs both and prints their URLs. `cargo test -p push-sdk-c` compiles
 `tests/c/flow.c` with the platform's C compiler (MSVC or cc) and runs it against them;
 `npm test` in `bindings/node` runs the Node tests against the binary. The CI's `bindings`

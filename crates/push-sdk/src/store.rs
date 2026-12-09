@@ -13,13 +13,14 @@
 
 use std::time::Duration;
 
-use push_domain::{ClientMsgId, ConversationId, MAX_UNREAD, MessageId, UserId};
+use push_domain::{AttachmentId, ClientMsgId, ConversationId, MAX_UNREAD, MessageId, UserId};
 use push_proto::v1::{self, ContentType, Deliver, EntryKind};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::SdkError;
+use crate::attachments::AttachmentInfo;
 use crate::key::DatabaseKey;
 use crate::model::{
     Contact, ContactState, Conversation, ConversationKind, Message, MessageKind, MessageStatus,
@@ -29,7 +30,7 @@ pub(crate) mod outbox;
 
 /// The schema steps: `SCHEMA_STEPS[n]` brings a database from version `n` to `n + 1`.
 /// Each runs in one transaction with the version bump, so a crash leaves the old version.
-const SCHEMA_STEPS: &[&str] = &[SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4];
+const SCHEMA_STEPS: &[&str] = &[SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5];
 
 const SCHEMA_V1: &str = "
 CREATE TABLE meta (
@@ -111,6 +112,35 @@ ALTER TABLE conversation ADD COLUMN peer_deleted INTEGER NOT NULL DEFAULT 0;
 /// created (as the server lists it).
 const SCHEMA_V4: &str = "
 ALTER TABLE conversation ADD COLUMN started_by_agent INTEGER NOT NULL DEFAULT 0;
+";
+
+/// Image attachments (docs/attachments.md). `outbox_attachments`: the images of a queued
+/// message, held until its `SendAck`, with the upload each got (an outbox row is in state
+/// 2 while its images upload). `message_attachments`: what messages carry, metadata and
+/// thumbnails only, never the full images.
+const SCHEMA_V5: &str = "
+CREATE TABLE outbox_attachments (
+    client_msg_id     BLOB NOT NULL,
+    ordinal           INTEGER NOT NULL,
+    media_type        TEXT NOT NULL,
+    bytes             BLOB NOT NULL,
+    upload_id         BLOB,
+    -- Microseconds since the Unix epoch, by the server's clock.
+    upload_expires_at INTEGER,
+    PRIMARY KEY (client_msg_id, ordinal)
+);
+CREATE TABLE message_attachments (
+    message_id    BLOB NOT NULL,
+    ordinal       INTEGER NOT NULL,
+    attachment_id BLOB NOT NULL,
+    media_type    TEXT NOT NULL,
+    size          INTEGER NOT NULL,
+    width         INTEGER NOT NULL,
+    height        INTEGER NOT NULL,
+    thumbnail     BLOB NOT NULL,
+    sha256        BLOB NOT NULL,
+    PRIMARY KEY (message_id, ordinal)
+);
 ";
 
 /// Refuses to go on with a key unless the linked SQLite is SQLite3 Multiple Ciphers: on a
@@ -288,7 +318,9 @@ impl Store {
     fn wipe(&mut self, owner: Option<UserId>) -> Result<(), SdkError> {
         let tx = self.conn.transaction()?;
         tx.execute_batch(
-            "DELETE FROM outbox; DELETE FROM message; DELETE FROM conversation; DELETE FROM contact; DELETE FROM meta;",
+            "DELETE FROM outbox; DELETE FROM outbox_attachments; DELETE FROM message;
+             DELETE FROM message_attachments; DELETE FROM conversation; DELETE FROM contact;
+             DELETE FROM meta;",
         )?;
         if let Some(owner) = owner {
             tx.execute(
@@ -618,9 +650,15 @@ impl Store {
                         entry.deleted,
                     ],
                 )?;
+                // A message deleted here never takes its images back from a stale page.
+                let added = !held.deleted && self.store_attachments(entry)?;
                 let now = self.message(id, client_msg_id)?.expect("just updated");
                 Ok(if held.seq.is_none() {
                     Applied::Confirmed(now)
+                } else if added {
+                    // The user's own message, acknowledged before it came back with the
+                    // images' metadata.
+                    Applied::Edited(now)
                 } else {
                     Applied::Duplicate
                 })
@@ -651,11 +689,100 @@ impl Store {
                 if inserted == 0 {
                     return Ok(Applied::Duplicate);
                 }
+                self.store_attachments(entry)?;
                 Ok(Applied::Added(
                     self.message(id, client_msg_id)?.expect("just inserted"),
                 ))
             }
         }
+    }
+
+    /// Keeps a message entry's attachments (an edit entry's are its target's, which never
+    /// change); a deleted message keeps none. Whether the message had none held before
+    /// and has some now.
+    fn store_attachments(&mut self, entry: &Deliver) -> Result<bool, SdkError> {
+        if entry.kind() != EntryKind::Message {
+            return Ok(false);
+        }
+        if entry.deleted {
+            self.conn.execute(
+                "DELETE FROM message_attachments WHERE message_id = ?1",
+                params![entry.message_id],
+            )?;
+            return Ok(false);
+        }
+        if entry.attachments.is_empty() {
+            return Ok(false);
+        }
+        let held: i64 = self.conn.query_row(
+            "SELECT count(*) FROM message_attachments WHERE message_id = ?1",
+            params![entry.message_id],
+            |row| row.get(0),
+        )?;
+        for (ordinal, attachment) in entry.attachments.iter().enumerate() {
+            let Some(info) = AttachmentInfo::from_wire(attachment) else {
+                tracing::warn!("skipped an attachment whose id is not an id");
+                continue;
+            };
+            self.conn.execute(
+                "INSERT OR REPLACE INTO message_attachments (message_id, ordinal, attachment_id,
+                     media_type, size, width, height, thumbnail, sha256)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    entry.message_id,
+                    i64::try_from(ordinal).unwrap_or(i64::MAX),
+                    bytes(info.id.0),
+                    info.media_type,
+                    i64::try_from(info.size).unwrap_or(i64::MAX),
+                    info.width,
+                    info.height,
+                    info.thumbnail,
+                    info.sha256,
+                ],
+            )?;
+        }
+        Ok(held == 0)
+    }
+
+    /// The attachments held for a message, in order.
+    fn attachments_of(
+        &self,
+        message_id: Option<MessageId>,
+    ) -> Result<Vec<AttachmentInfo>, SdkError> {
+        let Some(message_id) = message_id else {
+            return Ok(Vec::new());
+        };
+        let mut statement = self.conn.prepare_cached(&format!(
+            "{ATTACHMENT_COLUMNS} WHERE message_id = ?1 ORDER BY ordinal"
+        ))?;
+        let rows = statement.query_map(params![bytes(message_id.0)], attachment_row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// `message` with its attachments.
+    fn with_attachments(&self, message: Option<Message>) -> Result<Option<Message>, SdkError> {
+        message
+            .map(|mut message| {
+                message.attachments = self.attachments_of(message.message_id)?;
+                Ok(message)
+            })
+            .transpose()
+    }
+
+    /// One attachment of a message, if held.
+    pub fn attachment(
+        &self,
+        message_id: MessageId,
+        attachment_id: AttachmentId,
+    ) -> Result<Option<AttachmentInfo>, SdkError> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!("{ATTACHMENT_COLUMNS} WHERE message_id = ?1 AND attachment_id = ?2"),
+                params![bytes(message_id.0), bytes(attachment_id.0)],
+                attachment_row,
+            )
+            .optional()?)
     }
 
     fn target_at(
@@ -746,6 +873,11 @@ impl Store {
         if changed == 0 {
             return Ok(Applied::Skipped);
         }
+        self.conn.execute(
+            "DELETE FROM message_attachments WHERE message_id =
+                 (SELECT message_id FROM message WHERE conversation_id = ?1 AND client_msg_id = ?2)",
+            params![bytes(id.0), bytes(target.0)],
+        )?;
         self.recount_unread(id)?;
         Ok(Applied::Deleted(
             self.message(id, target)?.expect("just erased"),
@@ -804,14 +936,15 @@ impl Store {
     /// The message at `seq`, if held.
     pub fn message_at(&self, id: ConversationId, seq: i64) -> Result<Option<Message>, SdkError> {
         let me = self.me()?;
-        Ok(self
+        let message = self
             .conn
             .query_row(
                 &format!("{MESSAGE_COLUMNS} WHERE m.conversation_id = ?1 AND m.seq = ?2"),
                 params![bytes(id.0), seq],
                 |row| message_row(row, me),
             )
-            .optional()?)
+            .optional()?;
+        self.with_attachments(message)
     }
 
     /// The message the server stored as `message_id`, if held.
@@ -821,14 +954,15 @@ impl Store {
         message_id: MessageId,
     ) -> Result<Option<Message>, SdkError> {
         let me = self.me()?;
-        Ok(self
+        let message = self
             .conn
             .query_row(
                 &format!("{MESSAGE_COLUMNS} WHERE m.conversation_id = ?1 AND m.message_id = ?2"),
                 params![bytes(id.0), bytes(message_id.0)],
                 |row| message_row(row, me),
             )
-            .optional()?)
+            .optional()?;
+        self.with_attachments(message)
     }
 
     pub fn message(
@@ -837,14 +971,15 @@ impl Store {
         client_msg_id: ClientMsgId,
     ) -> Result<Option<Message>, SdkError> {
         let me = self.me()?;
-        Ok(self
+        let message = self
             .conn
             .query_row(
                 &format!("{MESSAGE_COLUMNS} WHERE m.conversation_id = ?1 AND m.client_msg_id = ?2"),
                 params![bytes(id.0), bytes(client_msg_id.0)],
                 |row| message_row(row, me),
             )
-            .optional()?)
+            .optional()?;
+        self.with_attachments(message)
     }
 
     /// Up to `limit` stored messages before `before_seq`, oldest first; without
@@ -872,6 +1007,9 @@ impl Store {
             ))?;
             let pending = statement.query_map(params![bytes(id.0)], |row| message_row(row, me))?;
             messages.extend(pending.collect::<Result<Vec<_>, _>>()?);
+        }
+        for message in &mut messages {
+            message.attachments = self.attachments_of(message.message_id)?;
         }
         Ok(messages)
     }
@@ -982,6 +1120,23 @@ fn message_row(row: &Row<'_>, me: UserId) -> rusqlite::Result<Message> {
         status,
         answer_seq: row.get(13)?,
         card_seq: row.get(14)?,
+        attachments: Vec::new(),
+    })
+}
+
+const ATTACHMENT_COLUMNS: &str = "SELECT attachment_id, media_type, size, width, height, thumbnail,
+    sha256 FROM message_attachments";
+
+fn attachment_row(row: &Row<'_>) -> rusqlite::Result<AttachmentInfo> {
+    let size: i64 = row.get(2)?;
+    Ok(AttachmentInfo {
+        id: AttachmentId(uuid_at(row, 0)?),
+        media_type: row.get(1)?,
+        size: u64::try_from(size).unwrap_or(0),
+        width: row.get(3)?,
+        height: row.get(4)?,
+        thumbnail: row.get(5)?,
+        sha256: row.get(6)?,
     })
 }
 
@@ -1431,6 +1586,68 @@ pub(crate) mod tests {
         let shown = format!("{:?}", crate::model::Event::MessageAdded(message));
         assert!(!shown.contains("a private text"), "{shown}");
         assert!(shown.contains("<14 bytes>"), "{shown}");
+    }
+
+    pub(crate) fn attachment(marker: u8) -> v1::Attachment {
+        v1::Attachment {
+            attachment_id: bytes(Uuid::now_v7()),
+            media_type: "image/png".to_owned(),
+            size: 1_000 + u64::from(marker),
+            width: 640,
+            height: 480,
+            thumbnail: vec![marker; 8],
+            sha256: vec![marker; 32],
+        }
+    }
+
+    #[test]
+    fn delivered_attachments_are_kept_until_their_message_is_deleted() {
+        let mut f = fixture();
+        let mut delivered = entry(f.conversation, f.peer, 1, EntryKind::Message);
+        delivered.attachments = vec![attachment(1), attachment(2)];
+        let (Applied::Added(message), _, _) = f.store.apply_deliver(&delivered).unwrap() else {
+            panic!("a new message");
+        };
+        assert_eq!(message.attachments.len(), 2);
+        let first = &message.attachments[0];
+        assert_eq!(
+            (
+                first.media_type.as_str(),
+                first.size,
+                first.width,
+                first.height
+            ),
+            ("image/png", 1_001, 640, 480)
+        );
+        assert_eq!(
+            (first.thumbnail.clone(), first.sha256.len()),
+            (vec![1; 8], 32)
+        );
+        assert_eq!(message.attachments[1].thumbnail, vec![2; 8]);
+        let message_id = message.message_id.unwrap();
+        let found = f.store.attachment(message_id, first.id).unwrap();
+        assert_eq!(found.as_ref(), Some(first));
+
+        // An edit entry carries its target's attachments: they do not change.
+        let mut edit = entry(f.conversation, f.peer, 2, EntryKind::Edit);
+        edit.target_seq = Some(1);
+        edit.attachments = delivered.attachments.clone();
+        let (Applied::Edited(edited), _, _) = f.store.apply_deliver(&edit).unwrap() else {
+            panic!("an edit");
+        };
+        assert_eq!(edited.attachments, message.attachments);
+        // History brings them again: still two.
+        f.store.store_history(&[delivered]).unwrap();
+        assert_eq!(message_at(&f, 1).attachments.len(), 2);
+
+        let mut delete = entry(f.conversation, f.peer, 3, EntryKind::Delete);
+        delete.target_seq = Some(1);
+        delete.body = None;
+        let (Applied::Deleted(deleted), _, _) = f.store.apply_deliver(&delete).unwrap() else {
+            panic!("a delete");
+        };
+        assert!(deleted.attachments.is_empty());
+        assert_eq!(f.store.attachment(message_id, first.id).unwrap(), None);
     }
 
     pub(crate) const CARD: &str =

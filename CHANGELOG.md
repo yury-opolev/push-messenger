@@ -145,6 +145,30 @@ Notable changes for consumers of push-messenger. Newest first.
     by the new CI job `media-fuzz` (nightly, 60 s each); the crate's proptest no-panic
     tests run in the normal test suite.
 
+- **Image attachments in push-sdk** ([guide](docs/sdk-bindings.md#image-attachments)).
+  `Client::send_images(conversation, images, caption)` queues
+  1 to 4 images (PNG, JPEG, WebP or GIF, ≤ 10 MiB each, checked locally) with an optional
+  caption; the outbox uploads them to `POST /v1/attachments` on the socket's origin with
+  the access token (backoff on 408, 429, 503 and network errors; a refused image or a
+  server without attachments fails the message with `SendFailed`), records each finished
+  upload, then sends with the same `client_msg_id`, so a restart neither uploads nor sends
+  twice; an expired or unknown upload is uploaded again once. `Message::attachments`
+  (`AttachmentInfo`: id, media type, size, dimensions, thumbnail, SHA-256) on events,
+  `messages` and `fetch_history`; `Client::attachment_link` (an absolute, signed URL) and
+  `Client::download_attachment` (renews the link once on 403, checks size and SHA-256).
+  Attachments are opt-in: `Config::attachments` (default `false`; `attachments` in the
+  bindings' config) makes `Identify` advertise `CAPABILITY_ATTACHMENTS`; without it the
+  app gets the `[image]` text fallback and `send_images` fails with `not_available`.
+  Local store schema 5 adds
+  `outbox_attachments` (pending images, until the `SendAck`) and `message_attachments`
+  (metadata and thumbnails only; removed with the message).
+
+- **Image attachments in the Node and C bindings**: `sendImages` / `push_client_send_images`,
+  `attachmentLink` / `push_client_attachment_link`, `downloadAttachment` /
+  `push_client_download_attachment` (bytes freed with the new `push_bytes_free`), and
+  `attachments` on every message (`{id, mediaType, size, width, height, thumbnail,
+  sha256}`; base64 in the JSON, Buffers in Node).
+
 - **Secret rotation without restarts** (opt-in;
   [design](docs/superpowers/specs/2026-12-09-seamless-secret-rotation-design.md),
   [guide](docs/deployment-configuration.md#secret-rotation-without-restarts-secretsreload)).

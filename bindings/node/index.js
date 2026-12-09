@@ -121,6 +121,29 @@ function asBytes(result) {
   throw new TypeError(`load returned ${typeof result}, not bytes`);
 }
 
+/** A message with its attachments' thumbnail and SHA-256 as Buffers (base64 in the native JSON). */
+function withBytes(message) {
+  if (message && Array.isArray(message.attachments)) {
+    for (const attachment of message.attachments) {
+      attachment.thumbnail = Buffer.from(attachment.thumbnail, 'base64');
+      attachment.sha256 = Buffer.from(attachment.sha256, 'base64');
+    }
+  }
+  return message;
+}
+
+/** Images to send, their bytes as Buffers; anything else is left for the native layer to refuse (`invalid`). */
+function toImages(images) {
+  if (!Array.isArray(images)) return images;
+  return images.map((image) => {
+    const data = image && image.data;
+    return {
+      mediaType: image && image.mediaType,
+      data: data instanceof Uint8Array ? Buffer.from(data.buffer, data.byteOffset, data.byteLength) : data,
+    };
+  });
+}
+
 function checkStore(store) {
   for (const name of ['load', 'save', 'delete']) {
     if (!store || typeof store[name] !== 'function') {
@@ -163,6 +186,7 @@ class Client {
     now(() =>
       this.#native.onEvent((event) => {
         try {
+          if (event && event.message) withBytes(event.message);
           listener(event);
         } catch (error) {
           // A listener's own failure is the app's: reported like any uncaught exception.
@@ -257,7 +281,7 @@ class Client {
    * the outbox), oldest first.
    */
   messages(conversationId, beforeSeq, limit) {
-    return settled(() => this.#native.messages(conversationId, beforeSeq ?? null, limit));
+    return settled(() => this.#native.messages(conversationId, beforeSeq ?? null, limit)).then((list) => list.map(withBytes));
   }
 
   contacts() {
@@ -268,17 +292,37 @@ class Client {
 
   /** Queues a message; resolves to the local echo, whose `clientMsgId` is its handle. */
   send(conversationId, text) {
-    return settled(() => this.#native.send(conversationId, text));
+    return settled(() => this.#native.send(conversationId, text)).then(withBytes);
   }
 
   /** Queues a card, a RICH body as a JSON string; resolves to the local echo. */
   sendRich(conversationId, body) {
-    return settled(() => this.#native.sendRich(conversationId, body));
+    return settled(() => this.#native.sendRich(conversationId, body)).then(withBytes);
   }
 
   /** Queues an answer to a held card, an ANSWER body as a JSON string; resolves to the local echo. */
   sendAnswer(conversationId, body) {
-    return settled(() => this.#native.sendAnswer(conversationId, body));
+    return settled(() => this.#native.sendAnswer(conversationId, body)).then(withBytes);
+  }
+
+  /**
+   * Queues a text message with 1 to 4 images (`{mediaType, data}`: PNG, JPEG, WebP or GIF, at
+   * most 10 MiB each; the caption may be empty); resolves to the local echo. The images are
+   * uploaded, then the message sent, once connected; its `attachments` come with the server's
+   * delivery of it.
+   */
+  sendImages(conversationId, images, caption) {
+    return settled(() => this.#native.sendImages(conversationId, toImages(images), caption ?? null)).then(withBytes);
+  }
+
+  /** A short-lived link to the full image: `{url, expiresAt}`. Anyone holding it can fetch the image: never log it. */
+  attachmentLink(messageId, attachmentId) {
+    return settled(() => this.#native.attachmentLink(messageId, attachmentId));
+  }
+
+  /** The full image, as a Buffer, checked against its size and SHA-256. */
+  downloadAttachment(messageId, attachmentId) {
+    return settled(() => this.#native.downloadAttachment(messageId, attachmentId));
   }
 
   /** Resolves to the change's own id. */
@@ -307,7 +351,7 @@ class Client {
   }
 
   fetchHistory(conversationId, beforeSeq, limit) {
-    return settled(() => this.#native.fetchHistory(conversationId, beforeSeq ?? null, limit));
+    return settled(() => this.#native.fetchHistory(conversationId, beforeSeq ?? null, limit)).then((list) => list.map(withBytes));
   }
 
   openDirect(userId) {

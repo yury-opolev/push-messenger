@@ -11,7 +11,7 @@ use crate::connection::{Command, unix_ms};
 use crate::model::{Event, Message, MessageKind, OutboxKind};
 
 impl Client {
-    fn me(&self) -> Result<UserId, SdkError> {
+    pub(super) fn me(&self) -> Result<UserId, SdkError> {
         self.inner
             .shared
             .store()
@@ -19,7 +19,7 @@ impl Client {
             .ok_or(SdkError::NotSignedIn)
     }
 
-    fn wake(&self) {
+    pub(super) fn wake(&self) {
         let _ = self.inner.commands.send(Command::Wake);
     }
 

@@ -4,12 +4,13 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use napi::bindgen_prelude::{Buffer, Function, Object};
+use napi::bindgen_prelude::{Buffer, Function, Object, ToNapiValue};
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi::{Env, Status};
 use napi_derive::napi;
 use push_sdk::{
-    Client, ClientMsgId, ConversationId, DatabaseKey, DeviceId, Events, SdkError, UserId,
+    AttachmentId, Client, ClientMsgId, ConversationId, DatabaseKey, DeviceId, Events, ImageUpload,
+    MessageId, SdkError, UserId,
 };
 use push_sdk_ffi::{block_on, json};
 use serde_json::Value;
@@ -45,6 +46,13 @@ fn user_id(text: &str) -> Result<UserId, SdkError> {
     json::id(text, "userId")
 }
 
+/// An image to send, as `index.js` passes it.
+#[napi(object)]
+pub struct NativeImage {
+    pub media_type: String,
+    pub data: Buffer,
+}
+
 impl NativeClient {
     pub fn new((client, events): (Client, Events)) -> Self {
         Self {
@@ -63,13 +71,14 @@ impl NativeClient {
     }
 
     /// Runs `work` on the client's runtime; its result settles the promise.
-    fn promise<'env, F>(
+    fn promise<'env, T, F>(
         &self,
         env: &'env Env,
         work: impl FnOnce(Client) -> F,
     ) -> napi::Result<Object<'env>>
     where
-        F: Future<Output = Result<Value, SdkError>> + Send + 'static,
+        T: ToNapiValue + Send + 'static,
+        F: Future<Output = Result<T, SdkError>> + Send + 'static,
     {
         let client = self.client()?;
         let registration = self
@@ -389,6 +398,63 @@ impl NativeClient {
         self.promise(env, |client| async move {
             let message = client.send_answer(conversation_id(&conversation)?, &body)?;
             Ok(json::message(&message))
+        })
+    }
+
+    /// Queues a text message with 1 to 4 images; resolves to the local echo.
+    #[napi(catch_unwind)]
+    pub fn send_images<'env>(
+        &self,
+        env: &'env Env,
+        conversation: String,
+        images: Vec<NativeImage>,
+        caption: Option<String>,
+    ) -> napi::Result<Object<'env>> {
+        let images: Vec<ImageUpload> = images
+            .into_iter()
+            .map(|image| ImageUpload {
+                bytes: image.data.to_vec(),
+                media_type: image.media_type,
+            })
+            .collect();
+        self.promise(env, |client| async move {
+            let id = conversation_id(&conversation)?;
+            let caption = caption.unwrap_or_default();
+            let message = client.send_images(id, images, &caption).await?;
+            Ok(json::message(&message))
+        })
+    }
+
+    /// Resolves to `{url, expiresAt}`, a short-lived link to the full image.
+    #[napi(catch_unwind)]
+    pub fn attachment_link<'env>(
+        &self,
+        env: &'env Env,
+        message: String,
+        attachment: String,
+    ) -> napi::Result<Object<'env>> {
+        self.promise(env, |client| async move {
+            let message: MessageId = json::id(&message, "messageId")?;
+            let attachment: AttachmentId = json::id(&attachment, "attachmentId")?;
+            Ok(json::attachment_link(
+                &client.attachment_link(message, attachment).await?,
+            ))
+        })
+    }
+
+    /// Resolves to the full image's bytes.
+    #[napi(catch_unwind)]
+    pub fn download_attachment<'env>(
+        &self,
+        env: &'env Env,
+        message: String,
+        attachment: String,
+    ) -> napi::Result<Object<'env>> {
+        self.promise(env, |client| async move {
+            let message: MessageId = json::id(&message, "messageId")?;
+            let attachment: AttachmentId = json::id(&attachment, "attachmentId")?;
+            let image = client.download_attachment(message, attachment).await?;
+            Ok(Buffer::from(image))
         })
     }
 

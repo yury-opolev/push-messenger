@@ -5,15 +5,16 @@
  *
  * Rules (docs/sdk-bindings.md has the whole guide):
  * - Strings in are UTF-8, NUL-terminated, borrowed for the call. Strings out are UTF-8 JSON
- *   or ids the caller owns and frees with push_string_free.
+ *   or ids the caller owns and frees with push_string_free. Bytes out (a downloaded image)
+ *   come with their length and are freed with push_bytes_free.
  * - A function that can fail returns PUSH_OK or PUSH_ERROR and, given a non-NULL
  *   `PushError **error`, stores an error the caller frees with push_error_free. Its code
  *   (push_error_code) is the SDK's stable code, the same as in Rust and Node.
  * - Calls that talk to the servers block the calling thread until they end (each has the
  *   SDK's own time limits): call them off the UI thread, never from a secret store callback.
  * - Events come to one callback on an SDK thread, or from push_client_next_event.
- * - A failed call leaves every output place it was given (a char ** or a PushClient **) NULL, so
- *   freeing it is always safe. When push_client_destroy returns, no event callback runs and its
+ * - A failed call leaves every output place it was given (a char **, a uint8_t ** or a
+ *   PushClient **) NULL, so freeing it is always safe. When push_client_destroy returns, no event callback runs and its
  *   release callback has been called, unless push_client_destroy was called from inside the
  *   event callback: then release is called after that callback returns. Keep the context
  *   alive until release runs. push_client_destroy from a secret store function does nothing.
@@ -112,13 +113,18 @@ void push_error_free(PushError *error);
 // Frees a string the SDK returned; NULL is ignored.
 void push_string_free(char *value);
 
+// Frees bytes the SDK returned (`data_len` as it said); NULL is ignored.
+void push_bytes_free(uint8_t *data, size_t data_len);
+
 // Opens a client: the local database (SQLite at `databasePath`) and the SDK's runtime.
 // It does not connect until `push_client_connect`. May take a second (a database key is
 // checked, the schema migrated): call it off the UI thread.
 //
 // `config_json`: `{"authUrl", "socketUrl", "databasePath", "host"?, "requestTimeoutMs"?,
-// "allowInsecureTransport"?}`; http:// and ws:// URLs beyond this machine are `invalid`
-// unless `allowInsecureTransport` is true (development clusters only).
+// "allowInsecureTransport"?, "attachments"?}`; http:// and ws:// URLs beyond this machine
+// are `invalid` unless `allowInsecureTransport` is true (development clusters only).
+// `attachments`: true once the app shows image attachments (false: `[image]` text
+// instead, and `push_client_send_images` fails with `not_available`).
 // `database_key`: NULL for a plain database, or `PUSH_DATABASE_KEY_LEN` bytes that
 // encrypt the whole file (`wrong_key` if they do not open it); copied, never stored or
 // logged. A non-zero `database_key_len` with a NULL key is `invalid`. `store`: the app's secret store, owned by the client from now on (released
@@ -325,6 +331,38 @@ int32_t push_client_mark_read(const PushClient *client,
                               const char *conversation_id_text,
                               int64_t seq,
                               PushError **error);
+
+// Queues a text message with 1 to 4 images: `images_json` is `[{"mediaType", "data"}]`,
+// `data` the image's bytes as base64 (PNG, JPEG, WebP or GIF, at most 10 MiB each);
+// `caption` may be NULL or empty. All are checked first (`invalid`). `*message_json` gets
+// the local echo, as with `push_client_send`; the images are uploaded, then the message
+// sent, once connected. Its `attachments` come with the server's delivery of it.
+int32_t push_client_send_images(const PushClient *client,
+                                const char *conversation_id_text,
+                                const char *images_json,
+                                const char *caption,
+                                char **message_json,
+                                PushError **error);
+
+// A short-lived link to the full image of an attachment on a message, as `{"url",
+// "expiresAt"}`: an absolute URL that needs no token until it expires (5 minutes by
+// default). Never log or share it; ask again once it expired.
+int32_t push_client_attachment_link(const PushClient *client,
+                                    const char *message_id_text,
+                                    const char *attachment_id_text,
+                                    char **link_json,
+                                    PushError **error);
+
+// Downloads the full image of an attachment on a message (through a new link, renewed
+// once if refused), checked against its stored size and SHA-256. `*data` gets the bytes
+// and `*data_len` their length; free them with `push_bytes_free(data, data_len)`.
+// `not_found`: the image is gone (its message was deleted).
+int32_t push_client_download_attachment(const PushClient *client,
+                                        const char *message_id_text,
+                                        const char *attachment_id_text,
+                                        uint8_t **data,
+                                        size_t *data_len,
+                                        PushError **error);
 
 // Lists the conversations from the server, stores what changed and returns all, as a
 // JSON array.

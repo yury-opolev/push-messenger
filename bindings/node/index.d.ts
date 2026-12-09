@@ -1,6 +1,6 @@
 // Types of push-sdk for Node.js (index.js). docs/sdk-bindings.md describes every call.
 // Ids are UUID strings; times are microseconds since the Unix epoch, except fields ending in
-// `Ms` (activity and presence), which are milliseconds.
+// `Ms` (activity and presence), which are milliseconds. Bytes are Buffers (typed Uint8Array).
 
 /** The servers and the database of one app profile. */
 export interface Config {
@@ -20,6 +20,12 @@ export interface Config {
    * plaintext. Development clusters only (false).
    */
   allowInsecureTransport?: boolean;
+  /**
+   * Advertises that this app shows image attachments (`Message.attachments`): turn it on
+   * once the UI renders them. Off (false), the server sends `[image]` text in place of
+   * images and `sendImages` fails with `not_available`.
+   */
+  attachments?: boolean;
   /** 32 bytes that encrypt the whole database; never stored or logged by the SDK. */
   databaseKey?: Uint8Array;
 }
@@ -75,6 +81,38 @@ export interface Message {
   answerSeq: number | null;
   /** Answers: the seq of the card they answer. */
   cardSeq: number | null;
+  /** The images on the message; the user's own message gets them when the server delivers it back. */
+  attachments: Attachment[];
+}
+
+/** An image on a message. */
+export interface Attachment {
+  id: string;
+  /** `image/png`, `image/jpeg`, `image/webp` or `image/gif`. */
+  mediaType: string;
+  /** Bytes of the full image. */
+  size: number;
+  /** Pixels of the upright image. */
+  width: number;
+  height: number;
+  /** A WebP image, its longest side at most 160 px, to show at once. */
+  thumbnail: Uint8Array;
+  /** The SHA-256 of the full image: 32 bytes. */
+  sha256: Uint8Array;
+}
+
+/** An image to send: PNG, JPEG, WebP or GIF, at most 10 MiB. */
+export interface ImageUpload {
+  mediaType: string;
+  data: Uint8Array;
+}
+
+/** A link to a full image that needs no token until it expires: never log or share it. */
+export interface AttachmentLink {
+  /** Absolute, on the gateway's origin. */
+  url: string;
+  /** Microseconds since the Unix epoch. */
+  expiresAt: number;
 }
 
 export interface Conversation {
@@ -272,6 +310,21 @@ export class Client {
    * conversation, from someone else and not answered yet; `invalid` otherwise.
    */
   sendAnswer(conversationId: string, body: string): Promise<Message>;
+  /**
+   * Queues a text message with 1 to 4 images; the caption may be empty or absent. Rejects with
+   * `invalid` for no image or more than four, another type, an empty image or one over 10 MiB.
+   * The images are uploaded, then the message sent, once connected; an image the server refuses
+   * (`too_large`, `unsupported_type`, `too_many_pixels`, …) or a server without attachments
+   * (`not_available`) fails it with `sendFailed`.
+   */
+  sendImages(conversationId: string, images: ImageUpload[], caption?: string | null): Promise<Message>;
+  /** A short-lived link to the full image of an attachment (5 minutes by default); ask again once it expired. */
+  attachmentLink(messageId: string, attachmentId: string): Promise<AttachmentLink>;
+  /**
+   * The full image (a Buffer), through a new link, checked against its size and SHA-256. Rejects
+   * with `not_found` once its message was deleted.
+   */
+  downloadAttachment(messageId: string, attachmentId: string): Promise<Uint8Array>;
   /** Changes a text, or a card's whole RICH body (not an answer, nor an answered card). */
   edit(conversationId: string, clientMsgId: string, text: string): Promise<string>;
   delete(conversationId: string, clientMsgId: string): Promise<string>;

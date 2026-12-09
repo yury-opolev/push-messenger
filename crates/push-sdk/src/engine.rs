@@ -8,6 +8,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use push_domain::{CallId, ClientMsgId, ConversationId, DeviceId, UserId};
 use push_proto::v1::frame::Body;
@@ -18,6 +19,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::SdkError;
+use crate::attachments::UploadOutcome;
 use crate::calls::{CallEndReason, CallErrorCode, CallEvent, CallState, IceCandidate, SdpKind};
 use crate::error::{action_id, error_code_name};
 use crate::model::{Activity, ActivityState, Contact, ContactState, Event, OutboxKind, Presence};
@@ -265,6 +267,31 @@ impl Shared {
     }
 }
 
+/// How long before its uploads expire a message is no longer sent with them: they are
+/// uploaded again (allowing for the server's clock).
+const UPLOAD_MARGIN_MS: i64 = 10 * 60 * 1000;
+
+/// The messages of the server's refusals of a send whose uploads cannot be used
+/// (docs/attachments.md §4.2): the images are uploaded again.
+const UPLOAD_REFUSALS: [&str; 4] = [
+    "unknown attachment",
+    "not your upload",
+    "already used",
+    "expired",
+];
+
+/// The error of a message with images where attachments are not available: the app did
+/// not opt in ([`crate::Config::attachments`]), or the server does not offer them.
+pub(crate) fn attachments_not_available() -> SdkError {
+    SdkError::Server {
+        code: "not_available".to_owned(),
+        message: "attachments are not available on this connection".to_owned(),
+        retryable: false,
+        retry_after_s: None,
+        action_id: None,
+    }
+}
+
 /// Most outbox rows one wake sends: the rest follow as `SendAck`s come back, so a full
 /// outbox never holds the connection in the frame budget for long.
 const MAX_SENDS_AT_ONCE: usize = 20;
@@ -297,6 +324,14 @@ pub(crate) struct Engine {
     broken: bool,
     /// The last wake left read positions unsent: it is wanted again.
     backlog: bool,
+    /// Whether the connection serves attachments (both sides list the capability).
+    attachments: bool,
+    /// Outbox rows whose images must be uploaded now (see [`Engine::take_uploads`]).
+    uploads: Vec<ClientMsgId>,
+    /// Failed upload attempts in a row, per outbox row: the backoff.
+    upload_failures: HashMap<ClientMsgId, u32>,
+    /// Outbox rows whose uploads were refused by a send and uploaded again: once only.
+    reuploaded: BTreeSet<ClientMsgId>,
 }
 
 impl Engine {
@@ -310,7 +345,80 @@ impl Engine {
             relist: false,
             broken: false,
             backlog: false,
+            attachments: false,
+            uploads: Vec::new(),
+            upload_failures: HashMap::new(),
+            reuploaded: BTreeSet::new(),
         }
+    }
+
+    /// Whether the connection about to start serves attachments; set before
+    /// [`Engine::start`].
+    pub fn set_attachments(&mut self, available: bool) {
+        self.attachments = available;
+    }
+
+    /// The outbox rows whose images to upload now, each once: the connection uploads them
+    /// and reports with [`Engine::on_uploaded`].
+    pub fn take_uploads(&mut self) -> Vec<ClientMsgId> {
+        std::mem::take(&mut self.uploads)
+    }
+
+    /// The images of outbox row `id` were uploaded, or could not be.
+    pub fn on_uploaded(
+        &mut self,
+        id: ClientMsgId,
+        outcome: UploadOutcome,
+        now_ms: i64,
+        out: &mut Vec<Body>,
+    ) {
+        match outcome {
+            UploadOutcome::Done => {
+                self.upload_failures.remove(&id);
+                if let Err(error) = self.shared.store().retry_at(id, now_ms) {
+                    tracing::warn!(code = error.code(), "could not queue an uploaded message");
+                }
+            }
+            UploadOutcome::Retry { retry_after_s } => {
+                let failures = self.upload_failures.entry(id).or_insert(0);
+                let delay = match retry_after_s {
+                    Some(seconds) => Duration::from_secs(u64::from(seconds)),
+                    None => Backoff::OUTBOX.delay(*failures),
+                };
+                *failures = failures.saturating_add(1);
+                let at = now_ms + i64::try_from(delay.as_millis()).unwrap_or(i64::MAX / 2);
+                if let Err(error) = self.shared.store().retry_at(id, at) {
+                    tracing::warn!(code = error.code(), "could not schedule an upload");
+                }
+            }
+            UploadOutcome::Failed(error) => self.give_up(id, &error),
+        }
+        self.pump(now_ms, out);
+    }
+
+    /// Outbox row `id` cannot be sent: it leaves the outbox (with whatever depended on
+    /// it) and the UI is told.
+    fn give_up(&mut self, id: ClientMsgId, error: &SdkError) {
+        self.forget_uploads(id);
+        let removed = self.shared.store().refused(id);
+        match removed {
+            Ok(removed) => {
+                for row in removed {
+                    self.shared.emit(Event::SendFailed {
+                        conversation_id: row.conversation_id,
+                        client_msg_id: row.client_msg_id,
+                        kind: row.kind,
+                        error: error.clone(),
+                    });
+                }
+            }
+            Err(error) => tracing::warn!(code = error.code(), "could not record a failed send"),
+        }
+    }
+
+    fn forget_uploads(&mut self, id: ClientMsgId) {
+        self.upload_failures.remove(&id);
+        self.reuploaded.remove(&id);
     }
 
     /// A wake left read positions unsent; call [`Engine::wake`] again once the frames it
@@ -346,6 +454,7 @@ impl Engine {
         self.relist = false;
         self.broken = false;
         self.backlog = false;
+        self.uploads.clear();
     }
 
     /// The app queued something or marked something read.
@@ -381,22 +490,80 @@ impl Engine {
     }
 
     /// Sends the outbox rows that are due: the first of each conversation, one in flight
-    /// at a time (spec §4.2, §8.4).
+    /// at a time (spec §4.2, §8.4). A message whose images are not all uploaded (or whose
+    /// uploads expire soon) waits for its uploads instead, holding its conversation back.
     fn pump(&mut self, now_ms: i64, out: &mut Vec<Body>) {
-        let mut store = self.shared.store();
-        let due = match store.due(now_ms) {
-            Ok(due) => due,
-            Err(error) => {
-                tracing::warn!(code = error.code(), "could not read the outbox");
-                return;
+        let mut unavailable = Vec::new();
+        {
+            let mut store = self.shared.store();
+            let due = match store.due(now_ms) {
+                Ok(due) => due,
+                Err(error) => {
+                    tracing::warn!(code = error.code(), "could not read the outbox");
+                    return;
+                }
+            };
+            for row in due.into_iter().take(MAX_SENDS_AT_ONCE) {
+                let id = row.client_msg_id;
+                let images = if row.kind == OutboxKind::Send {
+                    match store.outbox_images(id) {
+                        Ok(images) => images,
+                        Err(error) => {
+                            tracing::warn!(code = error.code(), "could not read the outbox");
+                            return;
+                        }
+                    }
+                } else {
+                    Vec::new()
+                };
+                let fresh_until = now_ms.saturating_add(UPLOAD_MARGIN_MS).saturating_mul(1000);
+                let uploads: Option<Vec<_>> = images
+                    .iter()
+                    .map(|image| image.upload.filter(|(_, expires)| *expires > fresh_until))
+                    .map(|upload| upload.map(|(upload, _)| upload))
+                    .collect();
+                let marked = match uploads {
+                    _ if !images.is_empty() && !self.attachments => {
+                        unavailable.push(id);
+                        continue;
+                    }
+                    Some(uploads) => store.mark_in_flight(id).map(|()| row.frame_with(&uploads)),
+                    None => {
+                        // Uploads about to expire are not worth sending: upload again.
+                        let stale = images.iter().any(|image| {
+                            image
+                                .upload
+                                .is_some_and(|(_, expires)| expires <= fresh_until)
+                        });
+                        let cleared = if stale {
+                            store.clear_uploads(id)
+                        } else {
+                            Ok(())
+                        };
+                        if let Err(error) = cleared.and_then(|()| store.mark_uploading(id)) {
+                            tracing::warn!(code = error.code(), "could not mark an outbox row");
+                            return;
+                        }
+                        self.uploads.push(id);
+                        continue;
+                    }
+                };
+                match marked {
+                    Ok(frame) => out.push(frame),
+                    Err(error) => {
+                        tracing::warn!(code = error.code(), "could not mark an outbox row");
+                        return;
+                    }
+                }
             }
-        };
-        for row in due.into_iter().take(MAX_SENDS_AT_ONCE) {
-            if let Err(error) = store.mark_in_flight(row.client_msg_id) {
-                tracing::warn!(code = error.code(), "could not mark an outbox row");
-                return;
+        }
+        if !unavailable.is_empty() {
+            let error = attachments_not_available();
+            for id in unavailable {
+                self.give_up(id, &error);
             }
-            out.push(row.frame());
+            // The next rows of those conversations are due now.
+            self.pump(now_ms, out);
         }
     }
 
@@ -582,6 +749,7 @@ impl Engine {
                 return;
             }
         };
+        self.forget_uploads(row.client_msg_id);
         let events = {
             let mut store = self.shared.store();
             match (row.kind, row.target_client_msg_id) {
@@ -640,6 +808,10 @@ impl Engine {
         else {
             return;
         };
+        if self.reupload(id, error, now_ms) {
+            self.pump(now_ms, out);
+            return;
+        }
         let outcome = {
             let mut store = self.shared.store();
             match store.outbox_row(id) {
@@ -653,7 +825,11 @@ impl Engine {
                     };
                     store.retry_at(id, now_ms + delay_ms).map(|()| Vec::new())
                 }
-                Ok(Some(_)) => store.refused(id),
+                Ok(Some(_)) => {
+                    drop(store);
+                    self.forget_uploads(id);
+                    self.shared.store().refused(id)
+                }
                 Ok(None) => Ok(Vec::new()),
                 Err(error) => Err(error),
             }
@@ -672,6 +848,39 @@ impl Engine {
             Err(error) => tracing::warn!(code = error.code(), "could not record a failed send"),
         }
         self.pump(now_ms, out);
+    }
+
+    /// A send refused because its uploads are gone (expired, collected, or not usable):
+    /// the images are uploaded again and the message sent with the same `client_msg_id`,
+    /// once. Whether it was.
+    fn reupload(&mut self, id: ClientMsgId, error: &v1::Error, now_ms: i64) -> bool {
+        let refused_uploads = error.code() == v1::ErrorCode::Invalid
+            && UPLOAD_REFUSALS.contains(&error.message.as_str());
+        if !refused_uploads || self.reuploaded.contains(&id) {
+            return false;
+        }
+        let mut store = self.shared.store();
+        let has_images = store
+            .outbox_images(id)
+            .is_ok_and(|images| !images.is_empty());
+        if !has_images {
+            return false;
+        }
+        match store
+            .clear_uploads(id)
+            .and_then(|()| store.retry_at(id, now_ms))
+        {
+            Ok(()) => {
+                drop(store);
+                tracing::info!(reason = error.message, "uploading a message's images again");
+                self.reuploaded.insert(id);
+                true
+            }
+            Err(failure) => {
+                tracing::warn!(code = failure.code(), "could not upload images again");
+                false
+            }
+        }
     }
 
     fn on_listing(

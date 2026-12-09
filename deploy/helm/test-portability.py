@@ -198,7 +198,8 @@ def mounted():
         "messaging-token", "auth-admin-token", "resend-api-key", "resend-webhook-secret"])
     smoke = document(docs, "Pod", "smoke")["spec"]
     assert smoke["containers"][0]["env"] == [
-        {"name": "PUSH_SMOKE_SIGNING_KEY_FILE", "value": "/consumer/keys/signing-seed"}]
+        {"name": "PUSH_SMOKE_SIGNING_KEY_FILE", "value": "/consumer/keys/signing-seed"},
+        {"name": "PUSH_SMOKE_ATTACHMENTS", "value": "false"}]
     assert [m for m in smoke["containers"][0]["volumeMounts"]
             if m["name"] == "application-keys"] == [
         {"name": "application-keys", "mountPath": "/consumer/keys/signing-seed",

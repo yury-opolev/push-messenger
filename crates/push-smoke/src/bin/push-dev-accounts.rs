@@ -58,6 +58,7 @@ async fn create(args: Vec<String>) -> anyhow::Result<()> {
         host,
         signing_key: String::new(),
         data_dir: String::new(),
+        attachments: false,
     };
     let accounts = push_smoke::create_verified_accounts(&target, count).await?;
     push_load::state::write_private(&out, push_load::accounts::to_lines(&accounts)?.as_bytes())?;

@@ -136,6 +136,24 @@ pub async fn calls_datastores() -> (Datastores, Containers) {
     (datastores, containers)
 }
 
+/// Password-mode datastores with image attachments enabled on message-svc (with its link
+/// key) and the gateway, as the chart's attachments settings set them.
+pub async fn attachments_datastores() -> (Datastores, Containers) {
+    let (mut datastores, containers) = password_datastores().await;
+    datastores
+        .gateway
+        .extend(owned(&[("PUSH_ATTACHMENTS_ENABLED", "true")]));
+    datastores.message_svc.extend(owned(&[
+        ("PUSH_ATTACHMENTS_ENABLED", "true"),
+        // base64 of 32 bytes of 0x0b.
+        (
+            "PUSH_ATTACHMENT_LINK_KEY",
+            "CwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCws=",
+        ),
+    ]));
+    (datastores, containers)
+}
+
 pub struct Stack {
     pub auth_url: String,
     pub socket_url: String,
@@ -334,6 +352,8 @@ impl Stack {
             host: None,
             signing_key: self.signing_key.to_owned(),
             data_dir,
+            // The images scenario runs only where a test enabled attachments on the stack.
+            attachments: false,
         }
     }
 

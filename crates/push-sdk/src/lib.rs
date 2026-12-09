@@ -6,7 +6,8 @@
 //! [`SecretStore`] the app provides), the WebSocket
 //! connection to the gateway with its reconnects, a local SQLite store of conversations,
 //! messages and contacts (encrypted as a whole when the app gives a key), the outbox that
-//! sends messages, edits and deletes exactly once, and one stream of events for the UI.
+//! sends messages, edits and deletes exactly once (with the images a message carries,
+//! uploaded first), and one stream of events for the UI.
 //!
 //! The Node and C bindings (Plan 10) wrap this crate and add no logic. The public types
 //! are therefore plain data: identifiers, strings, numbers and enums, with no lifetimes
@@ -16,6 +17,7 @@
 //! calls (Rust 1.89 and CMake; docs/calls.md, "Media helper").
 
 mod agent_key;
+mod attachments;
 mod auth;
 mod calls;
 mod cards;
@@ -41,6 +43,9 @@ pub use agent_key::{
     AGENT_ASSERTION_LIFETIME_S, AgentClaims, AgentPublicKey, AgentSigner, SignerError,
     assemble_assertion,
 };
+pub use attachments::{
+    AttachmentInfo, AttachmentLink, IMAGE_MEDIA_TYPES, ImageUpload, MAX_IMAGE_BYTES,
+};
 pub use auth::{Device, Platform, Profile};
 pub use calls::{
     CallDirection, CallEndReason, CallErrorCode, CallEvent, CallLogEntry, CallPage, CallState,
@@ -62,7 +67,9 @@ pub use owners::{
     AgentContact, AgentConversation, AgentHistoryEntry, AgentHistoryPage, AgentPolicy,
     AgentRequest, OutgoingPolicies, OutgoingPolicyUpdate, OwnerOutgoingAction,
 };
-pub use push_domain::{CallId, ClientMsgId, ConversationId, DeviceId, MessageId, UserId};
+pub use push_domain::{
+    AttachmentId, CallId, ClientMsgId, ConversationId, DeviceId, MessageId, UserId,
+};
 pub use secrets::{MemorySecretStore, SECRET_KEYS, SecretError, SecretStore};
 
 #[cfg(test)]

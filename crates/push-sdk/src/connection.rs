@@ -33,7 +33,7 @@ use push_proto::v1::{self, Capability, Identify, Ping, ReAuth, request, response
 use push_proto::{decode_frame, encode_frame, id_bytes};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -43,6 +43,7 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 use crate::SdkError;
+use crate::attachments::{AttachmentApi, UploadOutcome, upload_pending};
 use crate::credentials::Credentials;
 use crate::engine::{Engine, Shared};
 use crate::model::{ConnectionState, Event};
@@ -145,6 +146,10 @@ pub(crate) struct Connection {
     state: Arc<watch::Sender<ConnectionState>>,
     commands: mpsc::UnboundedReceiver<Command>,
     engine: Engine,
+    /// Where the outbox uploads images.
+    attachments: AttachmentApi,
+    /// [`crate::Config::attachments`]: advertise attachments in `Identify`.
+    advertise_attachments: bool,
     pong_timeout: Duration,
     /// How long a connection must stay up to reset the backoff.
     stable: Duration,
@@ -155,6 +160,7 @@ impl Connection {
         shared: Arc<Shared>,
         credentials: Arc<Credentials>,
         endpoint: Endpoint,
+        attachments: AttachmentApi,
         calls: Arc<AtomicBool>,
         state: Arc<watch::Sender<ConnectionState>>,
         commands: mpsc::UnboundedReceiver<Command>,
@@ -164,12 +170,20 @@ impl Connection {
             shared,
             credentials,
             endpoint,
+            attachments,
+            advertise_attachments: false,
             calls,
             state,
             commands,
             pong_timeout: PONG_TIMEOUT,
             stable: STABLE,
         }
+    }
+
+    /// Advertises attachments in `Identify` ([`crate::Config::attachments`]).
+    pub fn with_attachments(mut self, advertise: bool) -> Self {
+        self.advertise_attachments = advertise;
+        self
     }
 
     fn set_state(&self, state: ConnectionState) {
@@ -329,7 +343,7 @@ impl Connection {
             self.credentials.clone(),
             self.shared.clone(),
             self.endpoint.clone(),
-            calls,
+            capabilities(calls, self.advertise_attachments),
         ));
         let shaken = loop {
             tokio::select! {
@@ -368,7 +382,7 @@ impl Connection {
         credentials: Arc<Credentials>,
         shared: Arc<Shared>,
         endpoint: Endpoint,
-        calls: bool,
+        capabilities: Vec<i32>,
     ) -> Result<(Socket, Session, v1::Ready), Ended> {
         let session = match credentials.fresh().await {
             Ok(session) => session,
@@ -425,11 +439,7 @@ impl Connection {
         };
         let identify = Body::Identify(Identify {
             token: token.clone(),
-            capabilities: if calls {
-                vec![Capability::Calls.into()]
-            } else {
-                Vec::new()
-            },
+            capabilities,
         });
         if send_now(&mut socket, identify).await.is_err() {
             return Err(lost(AfterClose::Reconnect, None, token));
@@ -481,13 +491,24 @@ impl Connection {
             refresh: None,
             refresh_at: None,
             reauth_at: None,
+            uploads: JoinSet::new(),
         };
         let calls = advertised_calls && ready.capabilities.contains(&Capability::Calls.into());
         self.shared.set_calls_offered(Some(calls));
         self.set_state(ConnectionState::Connected);
         let mut out = Vec::new();
+        self.engine.set_attachments(
+            self.advertise_attachments
+                && ready.capabilities.contains(&Capability::Attachments.into()),
+        );
         self.engine.start(unix_ms(), &mut out);
         let after = loop {
+            for id in self.engine.take_uploads() {
+                let (shared, credentials) = (self.shared.clone(), self.credentials.clone());
+                let api = self.attachments.clone();
+                live.uploads
+                    .spawn(async move { (id, upload_pending(shared, credentials, api, id).await) });
+            }
             if live.send_ready(&mut out).await.is_err() {
                 break AfterClose::Reconnect;
             }
@@ -589,6 +610,12 @@ impl Connection {
                     let (credentials, token) = (self.credentials.clone(), live.token.clone());
                     live.refresh = Some(tokio::spawn(async move { credentials.refresh(&token).await }));
                 }
+                Some(uploaded) = live.uploads.join_next(), if !live.uploads.is_empty() => match uploaded {
+                    Ok((id, outcome)) => self.engine.on_uploaded(id, outcome, unix_ms(), &mut out),
+                    Err(error) => {
+                        tracing::warn!(%error, "an upload task failed");
+                    }
+                },
                 () = sleep_until(live.reauth_at.unwrap_or_else(far_future)), if live.reauth_at.is_some() => {
                     live.reauth_at = None;
                     out.push(Body::ReAuth(ReAuth { token: live.token.clone() }));
@@ -674,6 +701,8 @@ impl Connection {
         }
         // Dropping the handle detaches the task.
         drop(live.refresh.take());
+        // Each finished upload is recorded already; the next connection uploads the rest.
+        live.uploads.abort_all();
     }
 }
 
@@ -691,6 +720,8 @@ struct Live {
     refresh: Option<JoinHandle<Result<Session, SdkError>>>,
     refresh_at: Option<Instant>,
     reauth_at: Option<Instant>,
+    /// The outbox's image uploads in progress.
+    uploads: JoinSet<(push_domain::ClientMsgId, UploadOutcome)>,
 }
 
 impl Live {
@@ -715,6 +746,18 @@ impl Live {
         };
         let _ = timeout(Duration::from_secs(2), self.socket.close(Some(frame))).await;
     }
+}
+
+/// What `Identify` advertises: calls and attachments, each when the app asked for it.
+fn capabilities(calls: bool, attachments: bool) -> Vec<i32> {
+    let mut capabilities = Vec::new();
+    if calls {
+        capabilities.push(Capability::Calls.into());
+    }
+    if attachments {
+        capabilities.push(Capability::Attachments.into());
+    }
+    capabilities
 }
 
 fn lost(after: AfterClose, ready_for: Option<Duration>, token: String) -> Ended {
@@ -886,6 +929,7 @@ mod tests {
             shared,
             credentials,
             endpoint,
+            AttachmentApi::new(&gateway.url, None).unwrap(),
             Arc::new(AtomicBool::new(false)),
             state_sender,
             receiver,
