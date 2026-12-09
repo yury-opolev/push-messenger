@@ -13,6 +13,8 @@ anyhow.workspace = true
 axum.workspace = true
 base64.workspace = true
 futures-util.workspace = true
+# The images scenario: a generated PNG, and checking what comes back.
+image.workspace = true
 jsonwebtoken.workspace = true
 # DEV ONLY: push-dev-entra's sign-in mode serves the stub OpenID issuer and mints user
 # tokens with its public test key (Plan 13B). Never in a service image.
@@ -27,6 +29,7 @@ redis.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 sqlx.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }
 tokio-tungstenite.workspace = true

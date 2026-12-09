@@ -20,9 +20,12 @@ async fn start() -> (Stack, Containers) {
     (Stack::start(datastores).await, containers)
 }
 
+/// The whole smoke test, its images scenario included: attachments are enabled on
+/// message-svc and the gateway, as the chart's `attachments.enabled` sets them.
 #[tokio::test]
 async fn the_smoke_test_passes_against_the_whole_stack() {
-    let (stack, _containers) = start().await;
+    let (datastores, _containers) = common::attachments_datastores().await;
+    let stack = Stack::start(datastores).await;
     // The SDK apps' databases, fresh for every run.
     let data_dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("push-smoke-{}", uuid::Uuid::now_v7()));

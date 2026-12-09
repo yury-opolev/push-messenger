@@ -19,7 +19,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, bail};
 use push_sdk::{
     Client, ClientMsgId, Config, ConnectionState, ContactState, ConversationId, DatabaseKey, Event,
-    Events, MemorySecretStore, MessageStatus, Platform, SECRET_KEYS, SecretStore, UserId,
+    Events, ImageUpload, MemorySecretStore, MessageStatus, Platform, SECRET_KEYS, SecretStore,
+    UserId,
 };
 use uuid::Uuid;
 
@@ -45,12 +46,13 @@ impl App {
     /// Signs `name` up with the SDK, verifies the address with the link the worker
     /// delivered, signs in (registering the device) and connects. `encrypted`: the
     /// database is encrypted with a key derived from a passphrase, as an app asking for a
-    /// PIN would.
+    /// PIN would. `attachments`: the app opts in to image attachments.
     async fn enroll(
         target: &Target,
         auth: &Auth<'_>,
         name: &'static str,
         encrypted: bool,
+        attachments: bool,
     ) -> anyhow::Result<Self> {
         let started = Instant::now();
         let suffix = Uuid::now_v7().simple().to_string();
@@ -65,6 +67,7 @@ impl App {
         config.host = target.host.clone();
         // The smoke test reaches the cluster's Services over plain HTTP, inside the cluster.
         config.allow_insecure_transport = true;
+        config.attachments = attachments;
         if encrypted {
             let passphrase = format!("{name}'s passphrase {suffix}");
             let salt = DatabaseKey::new_salt();
@@ -174,23 +177,9 @@ impl App {
 
 /// Runs the SDK scenario.
 pub(crate) async fn run(target: &Target, auth: &Auth<'_>) -> anyhow::Result<()> {
-    let mut dana = App::enroll(target, auth, "dana", false).await?;
-    let mut erin = App::enroll(target, auth, "erin", true).await?;
-
-    let invite = dana.client.create_invite(600, 1).await?;
-    let creator = erin.client.redeem_invite(&invite.code).await?;
-    if creator != dana.user {
-        bail!("erin's redeem named someone other than dana");
-    }
-    let erin_user = erin.user;
-    dana.wait_for("the new contact", STEP_TIMEOUT, |event| {
-        matches!(event, Event::ContactChanged(contact)
-            if contact.user_id == erin_user && contact.state == ContactState::Accepted)
-    })
-    .await?;
-    sdk_step("erin redeemed dana's invite; dana's app heard the new contact");
-
-    let chat = dana.client.open_direct(erin.user).await?.id;
+    let mut dana = App::enroll(target, auth, "dana", false, false).await?;
+    let mut erin = App::enroll(target, auth, "erin", true, false).await?;
+    let chat = become_contacts(&mut dana, &mut erin).await?;
     let (seq, sent_id) = chat_and_read(&mut dana, &mut erin, chat).await?;
     edit_and_delete(&mut dana, &mut erin, chat, sent_id).await?;
     let next = restart_resumes_the_outbox(&mut dana, &mut erin, chat, seq).await?;
@@ -199,6 +188,269 @@ pub(crate) async fn run(target: &Target, auth: &Auth<'_>) -> anyhow::Result<()> 
     removed_and_signed_out(auth, &mut copy, &mut erin, chat).await?;
     let _ = (dana.database, erin.database, dana.password, copy.password);
     Ok(())
+}
+
+/// `invitee` redeems an invite of `inviter`'s, whose app hears the new contact; their
+/// direct conversation.
+async fn become_contacts(inviter: &mut App, invitee: &mut App) -> anyhow::Result<ConversationId> {
+    let invite = inviter.client.create_invite(600, 1).await?;
+    let creator = invitee.client.redeem_invite(&invite.code).await?;
+    if creator != inviter.user {
+        bail!(
+            "{}'s redeem named someone other than {}",
+            invitee.name,
+            inviter.name
+        );
+    }
+    let invitee_user = invitee.user;
+    inviter
+        .wait_for("the new contact", STEP_TIMEOUT, |event| {
+            matches!(event, Event::ContactChanged(contact)
+                if contact.user_id == invitee_user && contact.state == ContactState::Accepted)
+        })
+        .await?;
+    sdk_step(&format!(
+        "{} redeemed {}'s invite; {}'s app heard the new contact",
+        invitee.name, inviter.name, inviter.name
+    ));
+    Ok(inviter.client.open_direct(invitee.user).await?.id)
+}
+
+/// The image the images scenario sends.
+const IMAGE_WIDTH: u32 = 640;
+const IMAGE_HEIGHT: u32 = 480;
+const CAPTION: &str = "smoke image";
+/// The most a thumbnail may hold, and its longest side (docs/attachments.md).
+const MAX_THUMBNAIL_BYTES: usize = 8192;
+const MAX_THUMBNAIL_SIDE: u32 = 160;
+/// How long uploading an image and storing its message may take: the server decodes it
+/// and makes its thumbnail first.
+const IMAGE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Runs the images scenario: Fay and Gus, apps opted in to attachments, become contacts;
+/// Fay sends a generated 640×480 PNG with a caption; Gus's app receives it with its
+/// metadata and a WebP thumbnail, downloads the image (its SHA-256 as announced), and
+/// fetches it through a signed link as a browser would: 200 with the image's type and
+/// `nosniff`, and 403 once the signature is tampered with. A deployment that does not
+/// serve attachments fails it, saying so.
+pub(crate) async fn images(target: &Target, auth: &Auth<'_>) -> anyhow::Result<()> {
+    let mut fay = App::enroll(target, auth, "fay", false, true).await?;
+    let mut gus = App::enroll(target, auth, "gus", false, true).await?;
+    let chat = become_contacts(&mut fay, &mut gus).await?;
+
+    let started = Instant::now();
+    let png = generated_png()?;
+    let upload = ImageUpload {
+        bytes: png.clone(),
+        media_type: "image/png".to_owned(),
+    };
+    let echo = fay
+        .client
+        .send_images(chat, vec![upload], CAPTION)
+        .await
+        .map_err(|error| images_refused(&error))?;
+    let id = echo.client_msg_id;
+    let sent = fay
+        .wait_for("fay's MessageSent with the image", IMAGE_TIMEOUT, |event| {
+            matches!(event, Event::MessageSent(message) if message.client_msg_id == id)
+                || matches!(event, Event::SendFailed { client_msg_id, .. } if *client_msg_id == id)
+        })
+        .await?;
+    if let Event::SendFailed { error, .. } = sent {
+        return Err(images_refused(&error));
+    }
+    let Event::MessageAdded(received) = gus
+        .wait_for(
+            "gus's MessageAdded with the image",
+            STEP_TIMEOUT,
+            |event| matches!(event, Event::MessageAdded(message) if message.client_msg_id == id),
+        )
+        .await?
+    else {
+        unreachable!("the wait accepts only MessageAdded");
+    };
+    if received.body.as_deref() != Some(CAPTION) {
+        bail!("gus's app received the image without its caption");
+    }
+    let [attachment] = received.attachments.as_slice() else {
+        bail!(
+            "gus's app received {} attachments, not 1",
+            received.attachments.len()
+        );
+    };
+    if attachment.media_type != "image/png"
+        || (attachment.width, attachment.height) != (IMAGE_WIDTH, IMAGE_HEIGHT)
+        || attachment.size != png.len() as u64
+    {
+        bail!("gus's app received the wrong image: {attachment:?}");
+    }
+    let thumbnail = check_thumbnail(&attachment.thumbnail)?;
+    sdk_step(&format!(
+        "fay sent a {IMAGE_WIDTH}x{IMAGE_HEIGHT} PNG ({} bytes) and gus's app received it with a {}x{} WebP thumbnail ({} bytes) after {} ms",
+        png.len(),
+        thumbnail.0,
+        thumbnail.1,
+        attachment.thumbnail.len(),
+        started.elapsed().as_millis()
+    ));
+
+    let message = received
+        .message_id
+        .context("a received message has a message id")?;
+    let downloaded = gus
+        .client
+        .download_attachment(message, attachment.id)
+        .await
+        .context("gus downloads the image")?;
+    if sha256(&downloaded) != attachment.sha256 {
+        bail!("the downloaded image does not match its SHA-256");
+    }
+    check_png(&downloaded)?;
+    sdk_step(&format!(
+        "gus downloaded the image: {} bytes, its SHA-256 as announced, a {IMAGE_WIDTH}x{IMAGE_HEIGHT} PNG",
+        downloaded.len()
+    ));
+
+    let link = gus
+        .client
+        .attachment_link(message, attachment.id)
+        .await
+        .context("gus asks for a link to the image")?;
+    fetch_through_link(target, &link.url, &downloaded).await?;
+    sdk_step("the image's link serves it as image/png with nosniff; a tampered link is refused");
+    let _ = (fay.database, gus.database, fay.password, gus.password);
+    Ok(())
+}
+
+/// What a refused send of images means: `not_available` is a deployment without
+/// attachments, which the smoke test was told to expect.
+fn images_refused(error: &push_sdk::SdkError) -> anyhow::Error {
+    let code = error.code();
+    if code == "not_available" {
+        anyhow::anyhow!(
+            "attachments are not available on the target ({code}): enable them in message-svc and the gateway (PUSH_ATTACHMENTS_ENABLED=true), or skip the images scenario with --attachments false (PUSH_SMOKE_ATTACHMENTS=false)"
+        )
+    } else {
+        anyhow::anyhow!("fay's image was not sent: {code}")
+    }
+}
+
+/// A 640×480 PNG of gradients.
+fn generated_png() -> anyhow::Result<Vec<u8>> {
+    let image = image::RgbImage::from_fn(IMAGE_WIDTH, IMAGE_HEIGHT, |x, y| {
+        let [x, y] = [x, y].map(|value| (value % 256) as u8);
+        image::Rgb([x, y, x ^ y])
+    });
+    let mut png = Vec::new();
+    image.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
+    Ok(png)
+}
+
+/// A WebP thumbnail within the limits; its size.
+fn check_thumbnail(thumbnail: &[u8]) -> anyhow::Result<(u32, u32)> {
+    if thumbnail.len() > MAX_THUMBNAIL_BYTES
+        || !thumbnail.starts_with(b"RIFF")
+        || thumbnail.get(8..12) != Some(b"WEBP".as_slice())
+    {
+        bail!(
+            "the thumbnail is not a WebP image of at most {MAX_THUMBNAIL_BYTES} bytes ({} bytes)",
+            thumbnail.len()
+        );
+    }
+    let decoded = image::load_from_memory_with_format(thumbnail, image::ImageFormat::WebP)
+        .context("decode the thumbnail")?;
+    let (width, height) = (decoded.width(), decoded.height());
+    if width == 0 || height == 0 || width.max(height) > MAX_THUMBNAIL_SIDE {
+        bail!("the thumbnail is {width}x{height}, not at most {MAX_THUMBNAIL_SIDE} px a side");
+    }
+    Ok((width, height))
+}
+
+/// The image sent: a 640×480 PNG.
+fn check_png(bytes: &[u8]) -> anyhow::Result<()> {
+    if image::guess_format(bytes).ok() != Some(image::ImageFormat::Png) {
+        bail!("the downloaded image is not a PNG");
+    }
+    let decoded = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+        .context("decode the downloaded image")?;
+    if (decoded.width(), decoded.height()) != (IMAGE_WIDTH, IMAGE_HEIGHT) {
+        bail!(
+            "the downloaded image is {}x{}, not {IMAGE_WIDTH}x{IMAGE_HEIGHT}",
+            decoded.width(),
+            decoded.height()
+        );
+    }
+    Ok(())
+}
+
+fn sha256(bytes: &[u8]) -> Vec<u8> {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes).to_vec()
+}
+
+/// Fetches the image through `url` with no token, as a browser would: 200, the image's
+/// bytes, `image/png` and `nosniff`; with its signature changed, 403. The link is never
+/// shown.
+async fn fetch_through_link(target: &Target, url: &str, image: &[u8]) -> anyhow::Result<()> {
+    let http = reqwest::Client::builder().timeout(STEP_TIMEOUT).build()?;
+    let get = |url: String| {
+        let mut request = http.get(url);
+        if let Some(host) = &target.host {
+            request = request.header(reqwest::header::HOST, host);
+        }
+        request.send()
+    };
+    let response = get(url.to_owned())
+        .await
+        .map_err(|error| anyhow::anyhow!("fetch the image's link: {}", error.without_url()))?;
+    let header = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+    };
+    let (status, content_type, nosniff) = (
+        response.status().as_u16(),
+        header("content-type"),
+        header("x-content-type-options"),
+    );
+    if status != 200 {
+        bail!("the image's link answered {status}, not 200");
+    }
+    if content_type.as_deref() != Some("image/png") || nosniff.as_deref() != Some("nosniff") {
+        bail!(
+            "the image's link answered Content-Type {content_type:?} and X-Content-Type-Options {nosniff:?}, not image/png and nosniff"
+        );
+    }
+    let body = response
+        .bytes()
+        .await
+        .map_err(|error| anyhow::anyhow!("read the image's link: {}", error.without_url()))?;
+    if body.as_ref() != image {
+        bail!("the image's link served other bytes than the download");
+    }
+
+    let tampered = tamper_signature(url).context("the image's link has no signature")?;
+    let status = get(tampered)
+        .await
+        .map_err(|error| anyhow::anyhow!("fetch a tampered link: {}", error.without_url()))?
+        .status()
+        .as_u16();
+    if status != 403 {
+        bail!("a link with a tampered signature answered {status}, not 403");
+    }
+    Ok(())
+}
+
+/// `url` with the first character of its `sig` changed.
+fn tamper_signature(url: &str) -> Option<String> {
+    let start = url.find("sig=")? + "sig=".len();
+    let first = url[start..].chars().next()?;
+    let other = if first == 'A' { 'B' } else { 'A' };
+    let mut tampered = url.to_owned();
+    tampered.replace_range(start..start + first.len_utf8(), &other.to_string());
+    Some(tampered)
 }
 
 /// Whether the database file or its write-ahead log holds `text`.

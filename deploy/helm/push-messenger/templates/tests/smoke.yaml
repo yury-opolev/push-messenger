@@ -59,6 +59,9 @@ spec:
         {{- else }}
       env:
         {{- include "push.applicationEnv" (dict "root" . "name" "PUSH_SMOKE_SIGNING_KEY" "key" "auth-signing-key") | nindent 8 }}
+        # The chart does not enable image attachments yet: skip the images scenario.
+        - name: PUSH_SMOKE_ATTACHMENTS
+          value: "false"
         {{- end }}
       resources:
         requests:
