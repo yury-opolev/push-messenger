@@ -11,7 +11,8 @@ Notable changes for consumers of push-messenger. Newest first.
   - Rust: `serde_json` 1.0.154 → 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650: a crafted
     JSON request could overflow a request handler's stack; RUSTSEC-2026-0659), `serde`,
     `serde_core`, `serde_derive` 1.0.229 (yanked) → 1.0.230, `pin-project-lite` 0.2.17
-    (yanked) → 0.2.19. Still builds with Rust 1.85.
+    (yanked) → 0.2.19, in the workspace and in the tray app's and the voice adapter fuzz
+    targets' lockfiles. Still builds with Rust 1.85.
   - Runtime base of the service images: `gcr.io/distroless/cc-debian13:nonroot` moves to
     `sha256:46bae195…` (libssl3t64 3.5.10, CVE-2026-107494, CVE-2026-124709). Its libc6
     fix (2.41-12+deb13u6, CVE-2026-136270) is not in a distroless build yet; accepted until

@@ -340,7 +340,8 @@ jobs:
 
   # Every third-party image the chart deploys (deploy/helm/chart-images.sh: coturn, PostgreSQL,
   # Redis) is pinned by digest and has no HIGH or CRITICAL vulnerability with a fix, unless
-  # accepted with a reason, a path and an expiry in deploy/helm/trivyignore/<name>.yaml.
+  # accepted with a reason, a path or package version and an expiry in
+  # deploy/helm/trivyignore/<name>.yaml.
   # Trivy downloads a current vulnerability database each run. The same scan runs weekly on
   # main (.github/workflows/image-rescan.yml); docs/calls.md, "Security updates of the
   # chart's images".

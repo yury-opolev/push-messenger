@@ -21,7 +21,7 @@ vulnerabilities:
       - "pkg:apk/alpine/busybox@1.37.0-r20"
       - "pkg:apk/alpine/busybox-binsh@1.37.0-r20"
       - "pkg:apk/alpine/ssl_client@1.37.0-r20"
-    statement: BusyBox httpd started by busybox-extras-openrc; neither is in the image
+    statement: BusyBox httpd launched by busybox-extras-openrc; neither busybox-extras nor OpenRC is in the image
     expired_at: 2027-01-15
   - id: CVE-2026-107494
     purls:

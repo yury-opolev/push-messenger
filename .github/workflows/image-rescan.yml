@@ -36,6 +36,7 @@ jobs:
             echo "deploy/docker/Dockerfile: no runtime stage pinned by digest" >&2
             exit 1
           fi
+          # The ignore file by the rule of deploy/helm/chart-images.sh: <repository basename>.yaml.
           name="${base%%@*}"
           name="${name%:*}"
           ignorefile="deploy/helm/trivyignore/${name##*/}.yaml"
