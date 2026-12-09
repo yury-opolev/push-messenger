@@ -1,0 +1,37 @@
+# Accepted findings of the Trivy scans of the chart's pinned Redis image (redis.image;
+# chart-images in .github/workflows/ci.yml and .github/workflows/image-rescan.yml). Each entry
+# says why it does not apply to the image as the chart runs it, is limited to the affected
+# package version (purls: a newer digest no longer matches) and expires, so it is reviewed
+# again. Prefer moving to a digest that fixes it; add an entry only with a reason
+# (docs/calls.md, "Security updates of the chart's images").
+#
+# The fixes are in Alpine 3.22 (busybox 1.37.0-r21, openssl 3.5.10-r0) but not yet in an
+# official redis:7-alpine build: the newest (7.4.12, Alpine 3.22.8, 2026-11-12) is pinned.
+#
+# busybox (CVE-2026-140044): busybox-extras-openrc starting BusyBox httpd as root with / as
+# its document root. The image has neither OpenRC nor busybox-extras, and the chart runs
+# redis-server only, as a non-root user.
+#
+# openssl (CVE-2026-107494, CVE-2026-124709): denial of service in OpenSSL's QUIC stack.
+# Redis uses OpenSSL for TLS over TCP only (and the chart does not turn TLS on); no QUIC
+# code is reachable.
+vulnerabilities:
+  - id: CVE-2026-140044
+    purls:
+      - "pkg:apk/alpine/busybox@1.37.0-r20"
+      - "pkg:apk/alpine/busybox-binsh@1.37.0-r20"
+      - "pkg:apk/alpine/ssl_client@1.37.0-r20"
+    statement: BusyBox httpd started by busybox-extras-openrc; neither is in the image
+    expired_at: 2027-01-15
+  - id: CVE-2026-107494
+    purls:
+      - "pkg:apk/alpine/libcrypto3@3.5.9-r0"
+      - "pkg:apk/alpine/libssl3@3.5.9-r0"
+    statement: OpenSSL QUIC stack; Redis does not use QUIC
+    expired_at: 2027-01-15
+  - id: CVE-2026-124709
+    purls:
+      - "pkg:apk/alpine/libcrypto3@3.5.9-r0"
+      - "pkg:apk/alpine/libssl3@3.5.9-r0"
+    statement: OpenSSL QUIC stack; Redis does not use QUIC
+    expired_at: 2027-01-15

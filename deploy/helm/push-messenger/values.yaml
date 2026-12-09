@@ -367,7 +367,7 @@ postgres:
   enabled: true
   # Pinned by digest (the multi-arch index of postgres:17-alpine), so every install runs
   # the same bytes; set another tag@digest to move.
-  image: postgres:17-alpine@sha256:3540c0362c809df084ffac0ae69fe794515f9de92692f02178bcdce0ef0302ac
+  image: postgres:17-alpine@sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0
   # Bootstrap administrator password, used only by bundled PostgreSQL.
   # Empty: generated on install and kept on upgrades. Use letters and digits only.
   password: ""
@@ -415,7 +415,7 @@ redis:
   # true: the bundled Redis below. false: an external one (redis.external).
   enabled: true
   # Pinned by digest (the multi-arch index of redis:7-alpine), like postgres.image.
-  image: redis:7-alpine@sha256:c5d34a98396a4775e223c74e929162c35c5a2182901ba26b50ade939941ce14b
+  image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
   # Empty: generated on install and kept on upgrades. Letters and digits only.
   password: ""
   resources:

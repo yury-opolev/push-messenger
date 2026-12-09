@@ -1,0 +1,18 @@
+# Accepted findings of the Trivy scans of the runtime base of this repository's own images
+# (gcr.io/distroless/cc-debian13:nonroot, the runtime stage of deploy/docker/Dockerfile; the
+# images job of .github/workflows/ci.yml and .github/workflows/image-rescan.yml). Each entry
+# says why it does not apply to the images as the chart runs them, is limited to the affected
+# package version (purls: a newer base no longer matches) and expires, so it is reviewed
+# again. Prefer moving to a digest that fixes it; add an entry only with a reason
+# (docs/calls.md, "Security updates of the chart's images").
+#
+# libc6 2.41-12+deb13u5: the fix (2.41-12+deb13u6) is in Debian, not yet in a distroless
+# cc-debian13 build (newest nonroot digest on 2026-12-09 still has deb13u5). The flaw lets
+# OUTPUT_CHARSET through to AT_SECURE (setuid/setgid/file-capability) programs; the image has
+# no such program and no shell, and the chart runs it as uid 65532 with no privilege
+# escalation, so no process can gain privileges from it.
+vulnerabilities:
+  - id: CVE-2026-136270
+    purls: ["pkg:deb/debian/libc6@2.41-12%2Bdeb13u5"]
+    statement: glibc OUTPUT_CHARSET to AT_SECURE programs; distroless has no setuid program
+    expired_at: 2027-01-15
