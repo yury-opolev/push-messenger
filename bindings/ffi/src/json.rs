@@ -16,6 +16,8 @@
 use std::str::FromStr;
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use push_sdk::{
     Account, Activity, ActivityState, AgentSettings, AttachmentInfo, AttachmentLink, CallDirection,
     CallEvent, CallState, CallStatus, ConnectionState, Contact, ContactState, Conversation,
@@ -151,49 +153,14 @@ pub fn images(value: Value) -> Result<Vec<ImageUpload>, SdkError> {
         .collect()
 }
 
-const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
 /// `bytes` as standard, padded base64.
 fn base64(bytes: &[u8]) -> String {
-    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let group = chunk.iter().enumerate().fold(0u32, |group, (i, byte)| {
-            group | u32::from(*byte) << (16 - 8 * i)
-        });
-        for i in 0..4 {
-            if i <= chunk.len() {
-                text.push(char::from(BASE64[(group >> (18 - 6 * i)) as usize & 63]));
-            } else {
-                text.push('=');
-            }
-        }
-    }
-    text
+    STANDARD.encode(bytes)
 }
 
 /// The bytes of standard, padded base64; `None` for anything else.
 fn from_base64(text: &str) -> Option<Vec<u8>> {
-    let text = text.as_bytes();
-    if text.len() % 4 != 0 {
-        return None;
-    }
-    let mut bytes = Vec::with_capacity(text.len() / 4 * 3);
-    let groups = text.len() / 4;
-    for (n, chunk) in text.chunks(4).enumerate() {
-        let padding = chunk.iter().rev().take_while(|c| **c == b'=').count();
-        if padding > 2 || (padding > 0 && n + 1 != groups) {
-            return None;
-        }
-        let mut group = 0u32;
-        for (i, c) in chunk[..4 - padding].iter().enumerate() {
-            let value = BASE64.iter().position(|known| known == c)?;
-            group |= (value as u32) << (18 - 6 * i);
-        }
-        for i in 0..3 - padding {
-            bytes.push((group >> (16 - 8 * i)) as u8);
-        }
-    }
-    Some(bytes)
+    STANDARD.decode(text).ok()
 }
 
 pub fn conversation(conversation: &Conversation) -> Value {
@@ -568,12 +535,14 @@ struct ConfigFields {
     request_timeout_ms: Option<u64>,
     #[serde(default)]
     allow_insecure_transport: bool,
+    #[serde(default)]
+    attachments: bool,
 }
 
 /// A [`push_sdk::Config`] from `{"authUrl", "socketUrl", "databasePath", "host"?,
-/// "requestTimeoutMs"?, "allowInsecureTransport"?}` and, apart from the JSON so it never
-/// sits in a string, the database key's 32 bytes. An unknown field is refused, so a
-/// misspelt setting is not silently dropped.
+/// "requestTimeoutMs"?, "allowInsecureTransport"?, "attachments"?}` and, apart from the
+/// JSON so it never sits in a string, the database key's 32 bytes. An unknown field is
+/// refused, so a misspelt setting is not silently dropped.
 pub fn config(value: Value, database_key: Option<&[u8]>) -> Result<push_sdk::Config, SdkError> {
     let fields: ConfigFields = serde_json::from_value(value)
         .map_err(|error| SdkError::Invalid(format!("config: {error}")))?;
@@ -584,6 +553,7 @@ pub fn config(value: Value, database_key: Option<&[u8]>) -> Result<push_sdk::Con
         config.request_timeout = Duration::from_millis(timeout);
     }
     config.allow_insecure_transport = fields.allow_insecure_transport;
+    config.attachments = fields.attachments;
     config.database_key = database_key.map(DatabaseKey::from_bytes).transpose()?;
     Ok(config)
 }
@@ -1058,6 +1028,10 @@ mod tests {
         let mut insecure = value.clone();
         insecure["allowInsecureTransport"] = json!(true);
         assert!(config(insecure, None).unwrap().allow_insecure_transport);
+        assert!(!opened.attachments, "off by default");
+        let mut attachments = value.clone();
+        attachments["attachments"] = json!(true);
+        assert!(config(attachments, None).unwrap().attachments);
         assert!(opened.database_key.is_some());
         assert_eq!(config(value.clone(), None).unwrap().database_key, None);
         assert_eq!(

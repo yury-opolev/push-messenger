@@ -10,6 +10,7 @@ use super::{Client, blocking};
 use crate::SdkError;
 use crate::attachments::{AttachmentLink, ImageUpload, check_images};
 use crate::connection::unix_ms;
+use crate::engine::attachments_not_available;
 use crate::model::{Event, Message};
 use crate::store::bytes;
 
@@ -23,13 +24,17 @@ impl Client {
     /// fails it with `not_available` ([`Event::SendFailed`]), as does an image the server
     /// refuses (`too_large`, `unsupported_type`, `too_many_pixels`, …). The local echo is
     /// returned and reported as [`Event::MessageAdded`]; its `attachments` come with the
-    /// server's delivery of it.
+    /// server's delivery of it. Without [`crate::Config::attachments`] it fails at once
+    /// with `not_available`, queuing and uploading nothing.
     pub async fn send_images(
         &self,
         conversation: ConversationId,
         images: Vec<ImageUpload>,
         caption: &str,
     ) -> Result<Message, SdkError> {
+        if !self.inner.attachments_enabled {
+            return Err(attachments_not_available());
+        }
         check_images(&images)?;
         if !caption.is_empty() {
             validate_text(caption.as_bytes())
@@ -193,8 +198,19 @@ mod tests {
             database: &str,
             secrets: &Arc<MemorySecretStore>,
         ) -> (Client, Events) {
+            Self::open_with(auth, gateway, database, secrets, true)
+        }
+
+        fn open_with(
+            auth: &FakeAuth,
+            gateway: &AutoGateway,
+            database: &str,
+            secrets: &Arc<MemorySecretStore>,
+            attachments: bool,
+        ) -> (Client, Events) {
             let config = Config {
                 request_timeout: Duration::from_secs(5),
+                attachments,
                 ..Config::new(&auth.url, &gateway.url, database)
             };
             Client::open(config, secrets.clone()).unwrap()
@@ -485,6 +501,93 @@ mod tests {
         };
         assert_eq!(error.code(), "not_available");
         assert_eq!(f.gateway.attachments.uploads.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn without_opting_in_sending_images_fails_at_once_without_uploading() {
+        let f = Auto::start().await;
+        let elsewhere = format!("file:images-{}?mode=memory&cache=shared", Uuid::now_v7());
+        let (client, _events) = Auto::open_with(&f.auth, &f.gateway, &elsewhere, &f.secrets, false);
+        client.connect().unwrap();
+        let conversation = client.open_direct(UserId::new()).await.unwrap().id;
+        let error = client
+            .send_images(conversation, vec![png(1)], "")
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "not_available");
+        assert!(!error.is_retryable());
+        assert!(client.messages(conversation, None, 10).unwrap().is_empty());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(f.gateway.attachments.uploads.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn an_upload_refused_as_token_expired_refreshes_once_and_stores_one_upload() {
+        let mut f = Auto::start().await;
+        let conversation = f.conversation().await;
+        let refreshes = f.auth.refreshes.load(Ordering::SeqCst);
+        f.gateway
+            .attachments
+            .upload_failures
+            .lock()
+            .unwrap()
+            .push_back((401, "token_expired".to_owned()));
+        let queued = f
+            .client
+            .send_images(conversation, vec![png(1)], "")
+            .await
+            .unwrap();
+        f.sent(&queued).await;
+        assert_eq!(f.auth.refreshes.load(Ordering::SeqCst), refreshes + 1);
+        assert_eq!(f.gateway.attachments.uploads.load(Ordering::SeqCst), 1);
+        assert_eq!(f.gateway.stored_sends(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_download_that_does_not_match_its_sha256_is_refused() {
+        let mut f = Auto::start().await;
+        let conversation = f.conversation().await;
+        let queued = f
+            .client
+            .send_images(conversation, vec![png(3)], "")
+            .await
+            .unwrap();
+        let message = f.sent(&queued).await.message_id.unwrap();
+        until("the own message's attachments", || {
+            f.client
+                .messages(conversation, None, 10)
+                .unwrap()
+                .iter()
+                .any(|m| m.message_id == Some(message) && !m.attachments.is_empty())
+        })
+        .await;
+        let attachment = f
+            .client
+            .messages(conversation, None, 10)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.message_id == Some(message))
+            .unwrap()
+            .attachments[0]
+            .id;
+
+        f.gateway
+            .attachments
+            .corrupt_downloads_next
+            .store(1, Ordering::SeqCst);
+        let refused = f
+            .client
+            .download_attachment(message, attachment)
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("SHA-256"), "{refused}");
+        assert_eq!(
+            f.gateway
+                .attachments
+                .corrupt_downloads_next
+                .load(Ordering::SeqCst),
+            0
+        );
     }
 
     #[tokio::test]

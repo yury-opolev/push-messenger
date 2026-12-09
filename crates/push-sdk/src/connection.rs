@@ -148,6 +148,8 @@ pub(crate) struct Connection {
     engine: Engine,
     /// Where the outbox uploads images.
     attachments: AttachmentApi,
+    /// [`crate::Config::attachments`]: advertise attachments in `Identify`.
+    advertise_attachments: bool,
     pong_timeout: Duration,
     /// How long a connection must stay up to reset the backoff.
     stable: Duration,
@@ -169,12 +171,19 @@ impl Connection {
             credentials,
             endpoint,
             attachments,
+            advertise_attachments: false,
             calls,
             state,
             commands,
             pong_timeout: PONG_TIMEOUT,
             stable: STABLE,
         }
+    }
+
+    /// Advertises attachments in `Identify` ([`crate::Config::attachments`]).
+    pub fn with_attachments(mut self, advertise: bool) -> Self {
+        self.advertise_attachments = advertise;
+        self
     }
 
     fn set_state(&self, state: ConnectionState) {
@@ -334,7 +343,7 @@ impl Connection {
             self.credentials.clone(),
             self.shared.clone(),
             self.endpoint.clone(),
-            calls,
+            capabilities(calls, self.advertise_attachments),
         ));
         let shaken = loop {
             tokio::select! {
@@ -373,7 +382,7 @@ impl Connection {
         credentials: Arc<Credentials>,
         shared: Arc<Shared>,
         endpoint: Endpoint,
-        calls: bool,
+        capabilities: Vec<i32>,
     ) -> Result<(Socket, Session, v1::Ready), Ended> {
         let session = match credentials.fresh().await {
             Ok(session) => session,
@@ -430,7 +439,7 @@ impl Connection {
         };
         let identify = Body::Identify(Identify {
             token: token.clone(),
-            capabilities: capabilities(calls),
+            capabilities,
         });
         if send_now(&mut socket, identify).await.is_err() {
             return Err(lost(AfterClose::Reconnect, None, token));
@@ -488,8 +497,10 @@ impl Connection {
         self.shared.set_calls_offered(Some(calls));
         self.set_state(ConnectionState::Connected);
         let mut out = Vec::new();
-        self.engine
-            .set_attachments(ready.capabilities.contains(&Capability::Attachments.into()));
+        self.engine.set_attachments(
+            self.advertise_attachments
+                && ready.capabilities.contains(&Capability::Attachments.into()),
+        );
         self.engine.start(unix_ms(), &mut out);
         let after = loop {
             for id in self.engine.take_uploads() {
@@ -737,14 +748,15 @@ impl Live {
     }
 }
 
-/// What `Identify` advertises: calls when asked, attachments always (the SDK shows
-/// them).
-fn capabilities(calls: bool) -> Vec<i32> {
+/// What `Identify` advertises: calls and attachments, each when the app asked for it.
+fn capabilities(calls: bool, attachments: bool) -> Vec<i32> {
     let mut capabilities = Vec::new();
     if calls {
         capabilities.push(Capability::Calls.into());
     }
-    capabilities.push(Capability::Attachments.into());
+    if attachments {
+        capabilities.push(Capability::Attachments.into());
+    }
     capabilities
 }
 

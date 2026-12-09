@@ -21,9 +21,9 @@ after(() => fakes.stop());
 const PEER = '0199e1c2-0000-7000-8000-000000000001';
 
 /** A client signed in and connected, closed after the test (a listener keeps Node running). */
-async function connected(t) {
+async function connected(t, settings = {}) {
   const client = await Client.open(
-    { authUrl: fakes.authUrl, socketUrl: fakes.socketUrl, databasePath: ':memory:' },
+    { authUrl: fakes.authUrl, socketUrl: fakes.socketUrl, databasePath: ':memory:', ...settings },
     memoryStore(),
   );
   t.after(() => client.close());
@@ -153,7 +153,7 @@ test('activity and presence: sendActivity, getPresence, presence sharing', async
 });
 
 test('images: sendImages, attachments with thumbnails as Buffers, a link and the download', async (t) => {
-  const { client, events } = await connected(t);
+  const { client, events } = await connected(t, { attachments: true });
   const conversation = await client.openDirect(PEER);
   const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4, 5, 6, 7, 8]);
   const echo = await client.sendImages(conversation.id, [{ mediaType: 'image/png', data: png }], 'look');
@@ -204,6 +204,15 @@ test('images: sendImages, attachments with thumbnails as Buffers, a link and the
   await assert.rejects(client.sendImages(conversation.id, [{ mediaType: 'image/png', data: 'not bytes' }]), code('invalid'));
   await assert.rejects(client.attachmentLink(own.messageId, 'not an id'), code('invalid'));
   await assert.rejects(client.downloadAttachment('not an id', attachmentId), code('invalid'));
+  await client.close();
+});
+
+test('images: without opting in to attachments, sendImages fails with not_available', async (t) => {
+  const { client } = await connected(t);
+  const conversation = await client.openDirect(PEER);
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+  await assert.rejects(client.sendImages(conversation.id, [{ mediaType: 'image/png', data: png }]), code('not_available'));
+  assert.deepEqual(await client.messages(conversation.id, null, 10), []);
   await client.close();
 });
 

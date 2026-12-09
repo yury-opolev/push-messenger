@@ -22,7 +22,7 @@ guide and the spec differ, this guide describes what the code does.
 | Part | Status |
 |---|---|
 | Protocol (`Send.attachments`, `Deliver.attachments`, `CAPABILITY_ATTACHMENTS`, `AttachmentLink`), the gateway's HTTP routes, message-svc's validation, storage, quotas and garbage collection | available in this release, **off by default** in both services ([§8](#8-configuration)) |
-| push-sdk, the C and Node bindings | SDK support: see [docs/sdk-bindings.md](sdk-bindings.md) |
+| push-sdk, the C and Node bindings | SDK support: see [docs/sdk-bindings.md](sdk-bindings.md). Opt in with `attachments: true` in the client config (Rust: `Config::attachments`) once your UI renders attachments; without it you receive the `[image]` text fallback |
 | Chart values and the `attachment-link-key` secret | chart support: [docs/deployment-configuration.md](deployment-configuration.md) |
 
 Only images ship (PNG, JPEG, WebP and GIF). Nothing in the protocol or the storage is
@@ -205,7 +205,10 @@ enum Capability {
 - The gateway lists it in `Ready.capabilities` when its own `PUSH_ATTACHMENTS_ENABLED` is
   on (the HTTP routes are mounted) and message-svc offers it. Without it in `Ready`, hide
   the attach button.
-- A client lists it in `Identify.capabilities` when it can show attachments.
+- A client lists it in `Identify.capabilities` when it can show attachments. push-sdk and
+  its bindings list it only when the app opts in with `attachments: true` in the client
+  config (Rust: `Config::attachments`); do so once your UI renders attachments. Without
+  it you receive the `[image]` text fallback below.
 
 A connection is attachments-active when both its `Identify` and its `Ready` list it.
 Every other connection (an older client, or a server with attachments off) receives the

@@ -174,8 +174,8 @@ static PushClient *open_client(struct store *store, const char *database, const 
     PushClient *client = NULL;
     PushError *error = NULL;
     snprintf(config, sizeof config,
-             "{\"authUrl\":\"%s\",\"socketUrl\":\"%s\",\"databasePath\":\"%s\"}", auth_url,
-             socket_url, database);
+             "{\"authUrl\":\"%s\",\"socketUrl\":\"%s\",\"databasePath\":\"%s\",\"attachments\":true}",
+             auth_url, socket_url, database);
     if (push_client_open(config, key, key ? PUSH_DATABASE_KEY_LEN : 0, secret_store(store), &client,
                          &error) != PUSH_OK)
         fail("open", error);

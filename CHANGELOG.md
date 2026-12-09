@@ -156,7 +156,10 @@ Notable changes for consumers of push-messenger. Newest first.
   (`AttachmentInfo`: id, media type, size, dimensions, thumbnail, SHA-256) on events,
   `messages` and `fetch_history`; `Client::attachment_link` (an absolute, signed URL) and
   `Client::download_attachment` (renews the link once on 403, checks size and SHA-256).
-  `Identify` now always advertises `CAPABILITY_ATTACHMENTS`. Local store schema 5 adds
+  Attachments are opt-in: `Config::attachments` (default `false`; `attachments` in the
+  bindings' config) makes `Identify` advertise `CAPABILITY_ATTACHMENTS`; without it the
+  app gets the `[image]` text fallback and `send_images` fails with `not_available`.
+  Local store schema 5 adds
   `outbox_attachments` (pending images, until the `SendAck`) and `message_attachments`
   (metadata and thumbnails only; removed with the message).
 

@@ -457,8 +457,10 @@ pub unsafe extern "C" fn push_bytes_free(data: *mut u8, data_len: usize) {
 /// checked, the schema migrated): call it off the UI thread.
 ///
 /// `config_json`: `{"authUrl", "socketUrl", "databasePath", "host"?, "requestTimeoutMs"?,
-/// "allowInsecureTransport"?}`; http:// and ws:// URLs beyond this machine are `invalid`
-/// unless `allowInsecureTransport` is true (development clusters only).
+/// "allowInsecureTransport"?, "attachments"?}`; http:// and ws:// URLs beyond this machine
+/// are `invalid` unless `allowInsecureTransport` is true (development clusters only).
+/// `attachments`: true once the app shows image attachments (false: `[image]` text
+/// instead, and `push_client_send_images` fails with `not_available`).
 /// `database_key`: NULL for a plain database, or `PUSH_DATABASE_KEY_LEN` bytes that
 /// encrypt the whole file (`wrong_key` if they do not open it); copied, never stored or
 /// logged. A non-zero `database_key_len` with a NULL key is `invalid`. `store`: the app's secret store, owned by the client from now on (released

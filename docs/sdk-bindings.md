@@ -194,6 +194,13 @@ The protocol, the rules and an agent recipe: [activity-presence.md](activity-pre
 
 The protocol and the HTTP routes: [attachments.md](attachments.md).
 
+Attachments are opt-in: set `attachments: true` in the config (Rust:
+`Config::attachments`; Node and C: the `attachments` field of the config, default
+`false`) once your UI renders `Message.attachments`. Only then does the client list
+`CAPABILITY_ATTACHMENTS` in `Identify`. Without it you receive the gateway's `[image]`
+text fallback in the body instead of attachments, and `send_images` fails at once with
+`not_available` (nothing is queued or uploaded).
+
 - `send_images(conversation, images, caption)` (`sendImages`, `push_client_send_images`)
   queues a text message with 1 to 4 images
   (`ImageUpload {bytes, media_type}`; Node: `{mediaType, data}` with `data` bytes; C: JSON

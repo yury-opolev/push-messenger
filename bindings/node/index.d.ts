@@ -20,6 +20,12 @@ export interface Config {
    * plaintext. Development clusters only (false).
    */
   allowInsecureTransport?: boolean;
+  /**
+   * Advertises that this app shows image attachments (`Message.attachments`): turn it on
+   * once the UI renders them. Off (false), the server sends `[image]` text in place of
+   * images and `sendImages` fails with `not_available`.
+   */
+  attachments?: boolean;
   /** 32 bytes that encrypt the whole database; never stored or logged by the SDK. */
   databaseKey?: Uint8Array;
 }

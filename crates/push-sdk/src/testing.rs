@@ -472,6 +472,8 @@ pub struct FakeAttachments {
     pub expire_sends_next: AtomicUsize,
     /// Downloads answered `403 forbidden`.
     pub forbid_downloads_next: AtomicUsize,
+    /// Downloads answered with the image's bytes altered (its last byte flipped).
+    pub corrupt_downloads_next: AtomicUsize,
     /// Answers for the next uploads, in order: `(status, error code)`; `Retry-After: 0`.
     pub upload_failures: Mutex<std::collections::VecDeque<(u16, String)>>,
     stored: Mutex<HashMap<Uuid, Upload>>,
@@ -701,7 +703,13 @@ fn attachment_routes(attachments: Arc<FakeAttachments>) -> Router {
                     };
                     attachments.downloads.fetch_add(1, Ordering::SeqCst);
                     let content_type = [("content-type", upload.media_type.clone())];
-                    (StatusCode::OK, content_type, upload.bytes.clone()).into_response()
+                    let mut bytes = upload.bytes.clone();
+                    if FakeAttachments::take(&attachments.corrupt_downloads_next) {
+                        if let Some(last) = bytes.last_mut() {
+                            *last ^= 0xff;
+                        }
+                    }
+                    (StatusCode::OK, content_type, bytes).into_response()
                 }
             }),
         )

@@ -280,6 +280,18 @@ const UPLOAD_REFUSALS: [&str; 4] = [
     "expired",
 ];
 
+/// The error of a message with images where attachments are not available: the app did
+/// not opt in ([`crate::Config::attachments`]), or the server does not offer them.
+pub(crate) fn attachments_not_available() -> SdkError {
+    SdkError::Server {
+        code: "not_available".to_owned(),
+        message: "attachments are not available on this connection".to_owned(),
+        retryable: false,
+        retry_after_s: None,
+        action_id: None,
+    }
+}
+
 /// Most outbox rows one wake sends: the rest follow as `SendAck`s come back, so a full
 /// outbox never holds the connection in the frame budget for long.
 const MAX_SENDS_AT_ONCE: usize = 20;
@@ -546,13 +558,7 @@ impl Engine {
             }
         }
         if !unavailable.is_empty() {
-            let error = SdkError::Server {
-                code: "not_available".to_owned(),
-                message: "attachments are not available on this connection".to_owned(),
-                retryable: false,
-                retry_after_s: None,
-                action_id: None,
-            };
+            let error = attachments_not_available();
             for id in unavailable {
                 self.give_up(id, &error);
             }
