@@ -5,16 +5,17 @@ use chrono::{DateTime, Utc};
 use push_domain::calls::{CallDirection, CallHistoryRow, EndReason, HistoryCursor};
 use push_domain::templates::TemplateRef;
 use push_domain::{
-    AgentPolicy, AgentSettings, ClientMsgId, ContactState, Conversation, ConversationFlags,
-    ConversationId, ConversationOverview, DeviceId, DeviceState, DomainError, DomainResult, Entry,
-    EntryKind, GroupPositions, InboundPolicy, InsertOutcome, InviteRecord, Member, MessageId,
-    OutgoingAction, OutgoingError, OutgoingKind, OutgoingPolicy, OutgoingState, PublisherOwner,
-    Store, StoredTemplate, TemplateEvent, TemplateStatus, Tx, UserId,
+    AgentPolicy, AgentSettings, Attachment, AttachmentId, ClientMsgId, ContactState, Conversation,
+    ConversationFlags, ConversationId, ConversationOverview, DeviceId, DeviceState, DomainError,
+    DomainResult, Entry, EntryKind, GroupPositions, InboundPolicy, InsertOutcome, InviteRecord,
+    Member, MessageId, OutgoingAction, OutgoingError, OutgoingKind, OutgoingPolicy, OutgoingState,
+    PublisherOwner, Store, StoredTemplate, TemplateEvent, TemplateStatus, Tx, UserId,
 };
 use sqlx::postgres::{PgPool, PgRow};
 use sqlx::{PgConnection, Postgres, Row, Transaction};
 use uuid::Uuid;
 
+use crate::attachments;
 use crate::codes::{Code, decode, encode};
 use crate::error::store_error;
 use crate::locks;
@@ -2200,6 +2201,29 @@ impl Tx for PgTx {
         .map_err(store_error)?
         .rows_affected();
         Ok(deleted)
+    }
+
+    async fn claim_attachments(
+        &mut self,
+        ids: &[AttachmentId],
+        uploader: UserId,
+        conversation: ConversationId,
+        message: MessageId,
+        now: DateTime<Utc>,
+    ) -> DomainResult<Vec<Attachment>> {
+        attachments::claim(self.conn(), ids, uploader, conversation, message, now).await
+    }
+
+    async fn attachments_of(&mut self, messages: &[MessageId]) -> DomainResult<Vec<Attachment>> {
+        attachments::of_messages(self.conn(), messages).await
+    }
+
+    async fn delete_message_attachments(&mut self, message: MessageId) -> DomainResult<()> {
+        attachments::delete_of_message(self.conn(), message).await
+    }
+
+    async fn delete_user_attachments(&mut self, user: UserId) -> DomainResult<()> {
+        attachments::delete_of_user(self.conn(), user).await
     }
 }
 

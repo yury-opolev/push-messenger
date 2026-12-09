@@ -87,12 +87,9 @@ where
     /// The body is checked as the message's content type (spec 2026-10-26,
     /// "Enforcement"): a text as text; a card as a full RICH body the sender may send now
     /// (any approved template), unless the card is answered (`CardAnswered`). An answer
-    /// cannot be edited.
+    /// cannot be edited. A text with attachments may be edited to an empty caption.
     pub async fn edit_text(&self, command: EditText) -> DomainResult<SendReceipt> {
         // The content type is known only with the target: here only what no type allows.
-        if command.body.is_empty() {
-            return Err(ValidationError::EmptyBody.into());
-        }
         if command.body.len() > MAX_EDIT_BYTES {
             return Err(ValidationError::BodyTooLarge {
                 actual: command.body.len(),
@@ -118,7 +115,8 @@ where
     ///
     /// The delete is a log entry of its own. In the same transaction the message row is
     /// marked deleted and its text, and the text of every edit entry targeting it, is
-    /// erased. A retry with the same `client_msg_id` returns the original receipt; a new
+    /// erased, and its attachments are deleted with their bytes. A retry with the same
+    /// `client_msg_id` returns the original receipt; a new
     /// delete of a deleted message fails with `AlreadyDeleted`. If the deleted message held
     /// a group's group-wide positions back, its members get the new ones.
     ///
@@ -209,6 +207,7 @@ where
         }
 
         // An edit stores the new text; a delete stores none.
+        let target_message = target.message_id;
         target.body = body;
         if kind == EntryKind::Edit {
             target.edited_at = Some(now);
@@ -217,6 +216,9 @@ where
             target.deleted_at = Some(now);
         }
         tx.update_entry(target).await?;
+        if kind == EntryKind::Delete {
+            tx.delete_message_attachments(target_message).await?;
+        }
         let group = group_receipt(&mut tx, &conversation, seq, group_before).await?;
         tx.commit().await?;
 
@@ -252,6 +254,15 @@ async fn check_edit_body<T: Tx>(
     sender: UserId,
     body: &[u8],
 ) -> DomainResult<()> {
+    if body.is_empty() {
+        // Only a caption may be empty: the text of a message with attachments.
+        if target.content_type == ContentType::Text
+            && !tx.attachments_of(&[target.message_id]).await?.is_empty()
+        {
+            return Ok(());
+        }
+        return Err(ValidationError::EmptyBody.into());
+    }
     match target.content_type {
         ContentType::Text => Ok(validate_text(body)?),
         ContentType::Rich => {

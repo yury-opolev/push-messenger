@@ -96,6 +96,9 @@ pub enum DomainError {
     /// already decided.
     #[error("outgoing action not found")]
     OutgoingNotFound,
+    /// The server does not offer this feature (attachments while they are disabled).
+    #[error("{0}")]
+    NotAvailable(&'static str),
     #[error("a concurrent change conflicted; retry the operation")]
     Conflict,
     /// A revocation or password reset was stored, but its kick could not be delivered to

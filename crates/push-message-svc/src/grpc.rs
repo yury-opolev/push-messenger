@@ -117,6 +117,7 @@ where
             content_type,
             client_ts: send.client_ts.map(from_micros).transpose()?,
             body: send.body,
+            attachments: Vec::new(),
         };
         let receipt = self
             .messaging
