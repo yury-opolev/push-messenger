@@ -101,7 +101,8 @@ def mounted():
                      "PUSH_DIRECTORY_TOKEN_FILE": "directory-token"},
             "message-svc": {"PUSH_ACCOUNTS_TOKEN_FILE": "accounts-token",
                             "PUSH_DIRECTORY_TOKEN_FILE": "directory-token",
-                            "PUSH_MESSAGING_TOKEN_FILE": "messaging-token"},
+                            "PUSH_MESSAGING_TOKEN_FILE": "messaging-token",
+                            "PUSH_ATTACHMENT_LINK_KEY_FILE": "attachment-link-key"},
             "gateway": {"PUSH_MESSAGING_TOKEN_FILE": "messaging-token"},
             "worker": {"PUSH_ACCOUNTS_TOKEN_FILE": "accounts-token"},
         }
@@ -114,7 +115,7 @@ def mounted():
         application_names = {
             "PUSH_AUTH_SIGNING_KEY", "PUSH_AUTH_LINK_KEY", "PUSH_ACCOUNTS_TOKEN",
             "PUSH_DIRECTORY_TOKEN", "PUSH_MESSAGING_TOKEN", "PUSH_AUTH_ADMIN_TOKEN",
-            "PUSH_RESEND_API_KEY", "PUSH_RESEND_WEBHOOK_SECRET",
+            "PUSH_RESEND_API_KEY", "PUSH_RESEND_WEBHOOK_SECRET", "PUSH_ATTACHMENT_LINK_KEY",
         }
         for component, keys in expected.items():
             pod = document(docs, "Deployment", component)["spec"]["template"]["spec"]
@@ -195,11 +196,12 @@ def mounted():
     generated = document(docs, "Secret", "secrets")["stringData"]
     assert not any(key in generated for key in [
         "auth-signing-key", "auth-link-key", "accounts-token", "directory-token",
-        "messaging-token", "auth-admin-token", "resend-api-key", "resend-webhook-secret"])
+        "messaging-token", "auth-admin-token", "resend-api-key", "resend-webhook-secret",
+        "attachment-link-key"])
     smoke = document(docs, "Pod", "smoke")["spec"]
     assert smoke["containers"][0]["env"] == [
         {"name": "PUSH_SMOKE_SIGNING_KEY_FILE", "value": "/consumer/keys/signing-seed"},
-        {"name": "PUSH_SMOKE_ATTACHMENTS", "value": "false"}]
+        {"name": "PUSH_SMOKE_ATTACHMENTS", "value": "true"}]
     assert [m for m in smoke["containers"][0]["volumeMounts"]
             if m["name"] == "application-keys"] == [
         {"name": "application-keys", "mountPath": "/consumer/keys/signing-seed",
@@ -249,7 +251,7 @@ def secrets():
                      "auth-db-password", "worker-db-password"},
         "redis": {"redis-password"},
         "message-svc": {"database-url", "redis-url", "accounts-token",
-                        "directory-token", "messaging-token"},
+                        "directory-token", "messaging-token", "attachment-link-key"},
         "auth": {"auth-database-url", "redis-url", "auth-signing-key",
                  "auth-link-key", "directory-token"},
         "gateway": {"redis-url", "messaging-token"},
@@ -343,7 +345,7 @@ def ingress():
     }
     docs = render(values)
     routes = [doc for doc in docs if doc["kind"] == "Ingress"]
-    assert len(routes) == 4
+    assert len(routes) == 5
     for route in routes:
         spec = route["spec"]
         assert spec["ingressClassName"] == "consumer"
@@ -365,6 +367,7 @@ def ingress():
         "portable-auth-links": [(p, "Exact", "portable-auth")
                                 for p in ("/v1/auth/verify", "/v1/auth/password/reset")],
         "portable-worker": [("/v1/webhooks/resend", "Exact", "portable-worker")],
+        "portable-attachments": [("/v1/attachments", "Prefix", "portable-gateway")],
     }
     for route in routes:
         actual = [(p["path"], p["pathType"], p["backend"]["service"]["name"])

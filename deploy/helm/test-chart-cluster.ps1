@@ -265,7 +265,7 @@ try {
 $overlapSecret = 'push-overlap-keys'
 $primaryTurn = RandomSecret
 $secondaryTurn = RandomSecret
-$applicationKeys = 'auth-signing-key', 'auth-link-key', 'accounts-token', 'directory-token', 'messaging-token'
+$applicationKeys = 'auth-signing-key', 'auth-link-key', 'accounts-token', 'directory-token', 'messaging-token', 'attachment-link-key'
 function ApplyOverlapSecret([bool] $withStandby) {
     $arguments = @("--from-literal=turn-shared-secret=$primaryTurn")
     foreach ($key in $applicationKeys) { $arguments += "--from-literal=$key=$(RandomSecret)" }

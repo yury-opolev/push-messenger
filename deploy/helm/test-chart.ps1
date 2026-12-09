@@ -2179,7 +2179,8 @@ Check 'keys per component: a secret source with whole-directory mounts projects 
         (SameItems (KeyItems $worker 'application-keys-worker') @('accounts-token', 'resend-webhook-secret')) -and
         (SameItems (KeyItems $smoke 'application-keys-smoke') @('auth-signing-key')) -and
         (SameItems (KeyItems $message 'application-keys-message-svc') @('accounts-token', 'directory-token', 'messaging-token',
-            'accounts-token-secondary', 'directory-token-secondary', 'messaging-token-secondary')) -and
+            'accounts-token-secondary', 'directory-token-secondary', 'messaging-token-secondary',
+            'attachment-link-key', 'attachment-link-key-secondary')) -and
         (SameItems (KeyItems $auth 'application-keys-auth') @('auth-signing-key', 'auth-link-key', 'directory-token',
             'auth-signing-key-secondary', 'auth-link-key-secondary', 'auth-admin-token-secondary', 'auth-admin-token',
             'turn-shared-secret')) -and
@@ -2219,6 +2220,169 @@ Check 'keys per component: other sources, and a secret source with its own items
         (WholeKeysMount $listed.containers['gateway']) -and
         $relay.volumeSpecs.ContainsKey('application-keys') -and -not $relay.volumeSpecs.ContainsKey('application-keys-coturn') -and
         (MountsDeclared ($turnArgs + $reloadVolume + @('-f', $minikube)))
+}
+
+# Image attachments (docs/attachments.md): values, the attachment-link-key secret held by
+# message-svc alone, the public route and the smoke test's images scenario.
+$attachmentLimits = [ordered]@{
+    PUSH_ATTACHMENT_MAX_BYTES = '10485760'; PUSH_ATTACHMENT_MAX_PIXELS = '40000000'
+    PUSH_ATTACHMENT_UPLOADS_PER_HOUR = '60'; PUSH_ATTACHMENT_BYTES_PER_DAY = '209715200'
+    PUSH_ATTACHMENT_LINK_TTL_S = '300'; PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES = '2'
+}
+# No container but message-svc's mentions the link key, by variable, Secret key or file.
+function LinkKeyOnlyInMessageSvc([string] $rendered) {
+    $ok = $true
+    foreach ($kind in 'Deployment', 'StatefulSet', 'Job', 'Pod') {
+        foreach ($doc in ($rendered -split "(?m)^---\s*$" | Where-Object { $_ -match "(?m)^kind: $kind\s*$" })) {
+            if ($doc -notmatch '(?m)^  name: push-message-svc\s*$') {
+                $ok = $ok -and $doc -notmatch 'attachment-link-key|ATTACHMENT_LINK_KEY'
+            }
+        }
+    }
+    $ok
+}
+Check 'attachments: on by default in message-svc and the gateway, with the default limits' {
+    $message = WorkloadView @() 'push-message-svc'
+    $gateway = WorkloadView @() 'push-gateway'
+    $ok = $null -ne $message -and $null -ne $gateway -and
+        $message.env['PUSH_ATTACHMENTS_ENABLED'] -ceq 'true' -and
+        $message.env['PUSH_ATTACHMENT_LINK_KEY'] -ceq 'secret:push-secrets/attachment-link-key' -and
+        -not $message.env.ContainsKey('PUSH_ATTACHMENT_LINK_KEY_SECONDARY') -and
+        $gateway.env['PUSH_ATTACHMENTS_ENABLED'] -ceq 'true' -and
+        $gateway.env['PUSH_ATTACHMENT_MAX_BYTES'] -ceq '10485760' -and
+        $gateway.env['PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS'] -ceq '64'
+    foreach ($name in $attachmentLimits.Keys) { $ok = $ok -and $message.env[$name] -ceq $attachmentLimits[$name] }
+    $ok
+}
+Check 'attachments: every value reaches its service' {
+    $arguments = @('--set', 'attachments.maxBytes=104857600', '--set', 'attachments.maxPixels=1000000',
+        '--set', 'attachments.uploadsPerHour=5', '--set', 'attachments.bytesPerDay=1024',
+        '--set', 'attachments.linkTtlSeconds=30', '--set', 'attachments.maxConcurrentDecodes=64',
+        '--set', 'attachments.maxConcurrentRequests=4096')
+    $message = WorkloadView $arguments 'push-message-svc'
+    $gateway = WorkloadView $arguments 'push-gateway'
+    $null -ne $message -and $null -ne $gateway -and
+        $message.env['PUSH_ATTACHMENT_MAX_BYTES'] -ceq '104857600' -and
+        $message.env['PUSH_ATTACHMENT_MAX_PIXELS'] -ceq '1000000' -and
+        $message.env['PUSH_ATTACHMENT_UPLOADS_PER_HOUR'] -ceq '5' -and
+        $message.env['PUSH_ATTACHMENT_BYTES_PER_DAY'] -ceq '1024' -and
+        $message.env['PUSH_ATTACHMENT_LINK_TTL_S'] -ceq '30' -and
+        $message.env['PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES'] -ceq '64' -and
+        $gateway.env['PUSH_ATTACHMENT_MAX_BYTES'] -ceq '104857600' -and
+        $gateway.env['PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS'] -ceq '4096'
+}
+Check 'attachments: a generated attachment-link-key (32 random bytes), its own, read by message-svc alone' {
+    $key = [regex]::Match($default, 'attachment-link-key: "([^"]+)"').Groups[1].Value
+    $authLink = [regex]::Match($default, 'auth-link-key: "([^"]+)"').Groups[1].Value
+    $other = [regex]::Match((helm template push $chart | Out-String), 'attachment-link-key: "([^"]+)"').Groups[1].Value
+    $bytes = try { [Convert]::FromBase64String($key) } catch { @() }
+    $bytes.Count -eq 32 -and [Convert]::ToBase64String($bytes) -ceq $key -and $key -cne $authLink -and
+        $other -and $key -cne $other -and -not $default.Replace((Doc $default 'Secret' 'push-secrets'), '').Contains($key) -and
+        (LinkKeyOnlyInMessageSvc $default) -and (LinkKeyOnlyInMessageSvc $dev)
+}
+Check 'attachments: a consumer-managed Secret is referenced for message-svc, never generated' {
+    $rendered = helm template push $chart --set secrets.existingSecret=push-creds | Out-String
+    $message = WorkloadView @('--set', 'secrets.existingSecret=push-creds') 'push-message-svc'
+    $LASTEXITCODE -eq 0 -and $null -ne $message -and
+        $message.env['PUSH_ATTACHMENT_LINK_KEY'] -ceq 'secret:push-creds/attachment-link-key' -and
+        $rendered -notmatch 'attachment-link-key: ' -and (LinkKeyOnlyInMessageSvc $rendered)
+}
+Check 'attachments: secrets.volume binds the key file into message-svc only; a filename is required' {
+    $volume = @('--set-json', "secrets.volume=$csiVolume")
+    $message = WorkloadView $volume 'push-message-svc'
+    $gateway = WorkloadView $volume 'push-gateway'
+    $custom = WorkloadView ($volume + @('--set', 'secrets.files.attachment-link-key=links')) 'push-message-svc'
+    $blank = helm template push $chart @volume --set secrets.files.attachment-link-key= 2>&1 | Out-String
+    $null -ne $message -and $null -ne $gateway -and $null -ne $custom -and
+        $message.env['PUSH_ATTACHMENT_LINK_KEY_FILE'] -ceq '/etc/push/application-keys/attachment-link-key' -and
+        -not $message.env.ContainsKey('PUSH_ATTACHMENT_LINK_KEY') -and
+        @($message.subPaths) -contains 'attachment-link-key' -and
+        @($gateway.subPaths) -notcontains 'attachment-link-key' -and
+        $custom.env['PUSH_ATTACHMENT_LINK_KEY_FILE'] -ceq '/etc/push/application-keys/links' -and
+        @($custom.subPaths) -contains 'links' -and
+        $blank -match 'secrets.files.attachment-link-key needs a filename' -and
+        (LinkKeyOnlyInMessageSvc (helm template push $chart @volume -f $minikube | Out-String))
+}
+Check 'attachments: overlap gives message-svc alone attachment-link-key-secondary' {
+    $message = WorkloadView $overlap 'push-message-svc'
+    $mounted = WorkloadView $overlapVolume 'push-message-svc'
+    $rendered = helm template push $chart @overlap -f $minikube | Out-String
+    $blank = helm template push $chart @overlapVolume --set secrets.files.attachment-link-key-secondary= 2>&1 | Out-String
+    $null -ne $message -and $null -ne $mounted -and
+        $message.env['PUSH_ATTACHMENT_LINK_KEY_SECONDARY'] -ceq 'secret:push-creds/attachment-link-key-secondary' -and
+        $mounted.env['PUSH_ATTACHMENT_LINK_KEY_SECONDARY_FILE'] -ceq '/etc/push/application-keys/attachment-link-key-secondary' -and
+        @($mounted.subPaths) -contains 'attachment-link-key-secondary' -and
+        (LinkKeyOnlyInMessageSvc $rendered) -and
+        $blank -match 'secrets.files.attachment-link-key-secondary needs a filename'
+}
+Check 'attachments: reload reads the key files from message-svc''s whole-directory mount' {
+    $csi = PodView $reloadVolume 'Deployment' 'push-message-svc'
+    $secret = PodView ($reloadSecret + @('--set', 'secrets.overlap=true')) 'Deployment' 'push-message-svc'
+    $gateway = PodView ($reloadSecret + @('--set', 'secrets.overlap=true')) 'Deployment' 'push-gateway'
+    $null -ne $csi -and $null -ne $secret -and $null -ne $gateway -and
+        $csi.containers['message-svc'].env['PUSH_ATTACHMENT_LINK_KEY_FILE'] -ceq '/etc/push/application-keys/attachment-link-key' -and
+        $csi.containers['message-svc'].env['PUSH_SECRET_RELOAD'] -ceq 'true' -and
+        (WholeKeysMount $csi.containers['message-svc']) -and
+        $secret.containers['message-svc'].env['PUSH_ATTACHMENT_LINK_KEY_SECONDARY_FILE'] -ceq '/etc/push/application-keys/attachment-link-key-secondary' -and
+        (KeyItems $secret 'application-keys-message-svc') -contains 'attachment-link-key=attachment-link-key' -and
+        (KeyItems $secret 'application-keys-message-svc') -contains 'attachment-link-key-secondary=attachment-link-key-secondary' -and
+        (SameItems (KeyItems $gateway 'application-keys-gateway') @('messaging-token'))
+}
+Check 'attachments: the ingress routes /v1/attachments (Prefix) to the gateway, with its own annotations' {
+    $ingress = Doc $default 'Ingress' 'push-attachments'
+    $annotated = Doc (helm template push $chart --set-string 'ingress.attachmentAnnotations.example\.com/body=12m' | Out-String) 'Ingress' 'push-attachments'
+    $ingress -and ([regex]::Matches($ingress, '- path: ')).Count -eq 1 -and
+        $ingress -match 'path: /v1/attachments\s+pathType: Prefix\s+backend:\s+service:\s+name: push-gateway\s+port:\s+name: http' -and
+        $ingress -notmatch 'annotations:' -and $annotated -match 'example.com/body: "?12m"?\s' -and
+        (Render @('--set', 'ingress.attachmentAnnotations.example\.com/body=12')) -ne 0 -and
+        # The socket route keeps its own Exact path and annotations.
+        (Doc $default 'Ingress' 'push-gateway') -match 'path: /v1/socket\s+pathType: Exact'
+}
+Check 'minikube: ingress-nginx takes attachment bodies up to 12m on that route only; the smoke test expects images' {
+    $smoke = Doc $dev 'Pod' 'push-smoke'
+    (Doc $dev 'Ingress' 'push-attachments') -match 'nginx.ingress.kubernetes.io/proxy-body-size: "?12m"?\s' -and
+        (Doc $dev 'Ingress' 'push-auth') -match 'nginx.ingress.kubernetes.io/proxy-body-size: "?16k"?\s' -and
+        (Doc $dev 'Ingress' 'push-gateway') -notmatch 'proxy-body-size' -and
+        $smoke -match 'name: PUSH_SMOKE_ATTACHMENTS\s+value: "true"'
+}
+Check 'attachments: off renders "false" on both services and nothing else of them' {
+    $arguments = @('--set', 'attachments.enabled=false')
+    $off = helm template push $chart @arguments -f $minikube | Out-String
+    $message = WorkloadView $arguments 'push-message-svc'
+    $gateway = WorkloadView $arguments 'push-gateway'
+    $volume = @('--set-json', "secrets.volume=$csiVolume", '--set', 'attachments.enabled=false', '--set', 'secrets.overlap=true',
+        '--set', 'secrets.files.attachment-link-key=', '--set', 'secrets.files.attachment-link-key-secondary=')
+    $overlapOff = helm template push $chart @overlap @arguments | Out-String
+    $null -ne $message -and $null -ne $gateway -and
+        $message.env['PUSH_ATTACHMENTS_ENABLED'] -ceq 'false' -and $gateway.env['PUSH_ATTACHMENTS_ENABLED'] -ceq 'false' -and
+        @($message.env.Keys | Where-Object { $_ -like 'PUSH_ATTACHMENT_*' }).Count -eq 0 -and
+        @($gateway.env.Keys | Where-Object { $_ -like 'PUSH_ATTACHMENT_*' }).Count -eq 0 -and
+        $off -notmatch 'attachment-link-key' -and $overlapOff -notmatch 'attachment-link-key' -and
+        -not (Doc $off 'Ingress' 'push-attachments') -and
+        (Doc $off 'Pod' 'push-smoke') -match 'name: PUSH_SMOKE_ATTACHMENTS\s+value: "false"' -and
+        (Render $volume) -eq 0
+}
+foreach ($invalid in @(
+    @('attachments.enabled=yes', 'attachments.enabled must be true or false'),
+    @('attachments.maxBytes=0', 'attachments.maxBytes must be an integer from 1 to 104857600'),
+    @('attachments.maxBytes=104857601', 'attachments.maxBytes must be an integer from 1 to 104857600'),
+    @('attachments.maxPixels=0', 'attachments.maxPixels must be an integer from 1 to 1000000000'),
+    @('attachments.uploadsPerHour=0', 'attachments.uploadsPerHour must be an integer from 1 to 4294967295'),
+    @('attachments.bytesPerDay=0', 'attachments.bytesPerDay must be an integer from 1 to 1099511627776'),
+    @('attachments.bytesPerDay=1.5', 'attachments.bytesPerDay must be an integer from 1 to 1099511627776'),
+    @('attachments.linkTtlSeconds=29', 'attachments.linkTtlSeconds must be an integer from 30 to 3600'),
+    @('attachments.linkTtlSeconds=3601', 'attachments.linkTtlSeconds must be an integer from 30 to 3600'),
+    @('attachments.maxConcurrentDecodes=65', 'attachments.maxConcurrentDecodes must be an integer from 1 to 64'),
+    @('attachments.maxConcurrentRequests=0', 'attachments.maxConcurrentRequests must be an integer from 1 to 4096')
+)) {
+    Check "attachments: $($invalid[0]) is refused" {
+        $errorText = helm template push $chart --set $invalid[0] 2>&1 | Out-String
+        $LASTEXITCODE -ne 0 -and $errorText.Contains($invalid[1])
+    }
+}
+Check 'attachments: a string limit is refused, also with attachments off' {
+    (Render @('--set-string', 'attachments.maxBytes=10485760')) -ne 0 -and
+        (Render @('--set', 'attachments.enabled=false', '--set', 'attachments.linkTtlSeconds=5')) -ne 0
 }
 
 # helm template never renders NOTES.txt and helm install --dry-run needs a cluster here, so

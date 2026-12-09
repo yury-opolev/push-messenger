@@ -137,7 +137,7 @@ inside another mount of the containers. */ -}}
 {{- if not (kindIs "map" $secrets.files) -}}
 {{- fail "secrets.files must be a map of application key names to filenames" -}}
 {{- end -}}
-{{- $keys := list "auth-signing-key" "auth-link-key" "accounts-token" "directory-token" "messaging-token" "auth-admin-token" "resend-api-key" "resend-webhook-secret" "turn-shared-secret" "turn-cloudflare-token" "turn-twilio-token" "auth-signing-key-secondary" "auth-link-key-secondary" "accounts-token-secondary" "directory-token-secondary" "messaging-token-secondary" "auth-admin-token-secondary" "turn-shared-secret-secondary" -}}
+{{- $keys := list "auth-signing-key" "auth-link-key" "accounts-token" "directory-token" "messaging-token" "auth-admin-token" "resend-api-key" "resend-webhook-secret" "turn-shared-secret" "turn-cloudflare-token" "turn-twilio-token" "attachment-link-key" "auth-signing-key-secondary" "auth-link-key-secondary" "accounts-token-secondary" "directory-token-secondary" "messaging-token-secondary" "auth-admin-token-secondary" "turn-shared-secret-secondary" "attachment-link-key-secondary" -}}
 {{- $filenames := dict -}}
 {{- range $key, $filename := $secrets.files -}}
 {{- if or (not (has $key $keys)) (not (kindIs "string" $filename)) -}}
@@ -162,6 +162,7 @@ inside another mount of the containers. */ -}}
 {{- $required := list "auth-signing-key" "auth-link-key" "accounts-token" "directory-token" "messaging-token" -}}
 {{- if .Values.auth.admin.enabled -}}{{- $required = append $required "auth-admin-token" -}}{{- end -}}
 {{- if eq .Values.worker.email.sender "resend" -}}{{- $required = append $required "resend-api-key" -}}{{- end -}}
+{{- if include "push.attachmentsEnabled" . -}}{{- $required = append $required "attachment-link-key" -}}{{- end -}}
 {{- if include "push.hasWebhook" . -}}{{- $required = append $required "resend-webhook-secret" -}}{{- end -}}
 {{- with include "push.turnSecretKey" . -}}{{- $required = append $required . -}}{{- end -}}
 {{- $overlapRoot := . -}}
@@ -214,6 +215,7 @@ Arguments: root, component.
 {{- if .root.Values.auth.admin.enabled -}}{{- $keys = append $keys "auth-admin-token-secondary" -}}{{- end -}}
 {{- else if eq .component "message-svc" -}}
 {{- $keys = list "accounts-token-secondary" "directory-token-secondary" "messaging-token-secondary" -}}
+{{- if include "push.attachmentsEnabled" .root -}}{{- $keys = append $keys "attachment-link-key-secondary" -}}{{- end -}}
 {{- else if and (eq .component "coturn") (include "push.coturnEnabled" .root) -}}
 {{- $keys = list "turn-shared-secret-secondary" -}}
 {{- end -}}
@@ -236,6 +238,9 @@ Arguments: root, component.
 {{- end -}}
 {{- if and (eq .component "auth") $root.Values.auth.admin.enabled -}}
 {{- $keys = append $keys "auth-admin-token" -}}
+{{- end -}}
+{{- if and (eq .component "message-svc") (include "push.attachmentsEnabled" $root) -}}
+{{- $keys = append $keys "attachment-link-key" -}}
 {{- end -}}
 {{- if eq .component "auth" -}}
 {{- with include "push.turnSecretKey" $root -}}{{- $keys = append $keys . -}}{{- end -}}
@@ -929,7 +934,7 @@ annotation maps are string-valued, trusted client-IP headers are header names.
 {{- if and $ingress.enabled (eq $ingress.scheme "https") (not $ingress.tls.secretName) -}}
 {{- fail "ingress.tls.secretName is required for HTTPS chart Ingress" -}}
 {{- end -}}
-{{- range $name := list "annotations" "gatewayAnnotations" "authAnnotations" "authLinkAnnotations" "webhookAnnotations" -}}
+{{- range $name := list "annotations" "gatewayAnnotations" "authAnnotations" "authLinkAnnotations" "webhookAnnotations" "attachmentAnnotations" -}}
 {{- $map := index $ingress $name -}}
 {{- if not (kindIs "map" $map) -}}
 {{- fail (printf "ingress.%s must be a string-valued annotation map" $name) -}}
@@ -1126,6 +1131,25 @@ ranges the services accept at start (strings and fractions are refused).
 {{- end -}}
 {{- end -}}
 {{- include "push.checkTurn" . -}}
+{{- end -}}
+
+{{/* "true" when image attachments are on (attachments.enabled). */}}
+{{- define "push.attachmentsEnabled" -}}
+{{- if eq (toString .Values.attachments.enabled) "true" -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+Checks the image attachment settings (docs/attachments.md): a boolean switch and whole
+numbers in the ranges the services accept at start, also with attachments off.
+*/}}
+{{- define "push.checkAttachments" -}}
+{{- $attachments := .Values.attachments -}}
+{{- if not (kindIs "bool" $attachments.enabled) -}}
+{{- fail "attachments.enabled must be true or false" -}}
+{{- end -}}
+{{- range $limit := list (list "maxBytes" 1 104857600) (list "maxPixels" 1 1000000000) (list "uploadsPerHour" 1 4294967295) (list "bytesPerDay" 1 1099511627776) (list "linkTtlSeconds" 30 3600) (list "maxConcurrentDecodes" 1 64) (list "maxConcurrentRequests" 1 4096) -}}
+{{- include "push.checkInteger" (dict "name" (printf "attachments.%s" (index $limit 0)) "value" (index $attachments (index $limit 0)) "min" (index $limit 1) "max" (index $limit 2)) -}}
+{{- end -}}
 {{- end -}}
 
 {{/*
