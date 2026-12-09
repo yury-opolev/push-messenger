@@ -88,17 +88,21 @@ push-media is a small crate with no I/O, which keeps the fuzzing surface isolate
   `max_pixels` (default 40 MP) or a side over 16 384 px.
 - The full decode then runs under `image::Limits` (max width and height, and an allocation
   cap). Animations are decoded frame by frame: at most 1 000 frames, and at most 400 MP of
-  cumulative frame pixels.
+  cumulative frame pixels. GIF frames are counted from their image descriptors before
+  decoding, and a frame that is not inside the logical screen is refused.
 - Metadata stripping is done by allowlist rewriting at the container level, so pixels and
   animation frames are kept byte-exact:
   - PNG keeps only the critical chunks plus `tRNS`, `PLTE`, `gAMA`, `cHRM`, `sRGB`, `iCCP`,
     `sBIT`, `pHYs`, `acTL`, `fcTL` and `fdAT`. It drops `eXIf`, `tEXt`, `zTXt`, `iTXt`,
     `tIME` and the rest.
   - JPEG drops `APP1` (EXIF/XMP), `APP13`, `COM` and every APPn except `APP0` (JFIF),
-    `APP2` (ICC) and `APP14` (Adobe).
+    `APP2` (ICC) and `APP14` (Adobe). A kept JFIF `APP0` is cut to its 16-byte header,
+    without its embedded thumbnail.
   - GIF keeps the graphics control and NETSCAPE2.0/ANIMEXTS1.0 loop extensions and drops
     comment, plain text and other application extensions.
-  - WebP removes the `EXIF` and `XMP ` chunks and clears their VP8X flags.
+  - WebP keeps only the `VP8X`, `ICCP`, `ANIM`, `ANMF`, `ALPH`, `VP8 ` and `VP8L` chunks,
+    so `EXIF`, `XMP ` and unknown chunks are dropped, and clears the VP8X EXIF and XMP flags.
+    A RIFF size that does not match the file, or a file left without an image chunk, is refused.
 - Orientation: when the EXIF orientation of a still image is not 1, the image is decoded,
   `apply_orientation` is applied, and the result is re-encoded in the same format (JPEG at
   quality 90, PNG, or lossless WebP). Animated images keep their frames, and orientation is

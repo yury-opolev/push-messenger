@@ -7,6 +7,8 @@ mod jpeg;
 mod png;
 mod webp;
 
+pub(crate) use gif::Gif;
+
 use crate::{MediaError, MediaType};
 
 /// The image without its metadata.

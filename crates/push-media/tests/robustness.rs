@@ -23,8 +23,15 @@ fn samples() -> Vec<Vec<u8>> {
         common::png_insert_after_ihdr(&common::png(&image), &[common::png_chunk(b"tEXt", b"a\0b")]),
         common::gif_animation(2, 24, 16),
         common::webp(&rgba),
-        common::webp_animation(&[rgba.clone(), rgba]),
+        common::webp_animation(&[rgba.clone(), rgba.clone()]),
+        zero_riff_size(common::webp(&rgba)),
     ]
+}
+
+/// A simple WebP decodes whatever its RIFF size says.
+fn zero_riff_size(mut webp: Vec<u8>) -> Vec<u8> {
+    webp[4..8].fill(0);
+    webp
 }
 
 fn run(bytes: &[u8]) {
@@ -73,7 +80,7 @@ proptest! {
 
     #[test]
     fn mutated_images_are_handled(
-        sample in 0usize..5,
+        sample in 0usize..6,
         edits in proptest::collection::vec((any::<prop::sample::Index>(), any::<u8>()), 1..8),
     ) {
         let mut input = samples().swap_remove(sample);

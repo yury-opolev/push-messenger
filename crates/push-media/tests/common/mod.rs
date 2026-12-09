@@ -260,3 +260,34 @@ pub fn webp_animation(frames: &[RgbaImage]) -> Vec<u8> {
 pub fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
+
+/// The offsets of the GIF's image descriptors (0x2C), walking the block structure.
+pub fn gif_image_offsets(gif: &[u8]) -> Vec<usize> {
+    let table = |packed: u8| {
+        if packed & 0x80 != 0 {
+            3 << ((packed & 0x07) + 1)
+        } else {
+            0
+        }
+    };
+    let sub_blocks = |mut at: usize| loop {
+        let len = gif[at] as usize;
+        at += 1 + len;
+        if len == 0 {
+            return at;
+        }
+    };
+    let mut offsets = Vec::new();
+    let mut at = 13 + table(gif[10]);
+    loop {
+        match gif[at] {
+            0x3B => return offsets,
+            0x2C => {
+                offsets.push(at);
+                at = sub_blocks(at + 10 + table(gif[at + 9]) + 1);
+            }
+            0x21 => at = sub_blocks(at + 2),
+            other => panic!("unexpected GIF block {other:#x}"),
+        }
+    }
+}
