@@ -85,6 +85,7 @@ pub(crate) fn domain_error(error: DomainError) -> Status {
         }
         DomainError::NotAllowedByOwner => (Code::FailedPrecondition, ErrorCode::NotAllowedByOwner),
         DomainError::OutgoingNotFound => (Code::NotFound, ErrorCode::TargetNotFound),
+        DomainError::NotAvailable(_) => (Code::FailedPrecondition, ErrorCode::NotAvailable),
         DomainError::Conflict => (Code::Aborted, ErrorCode::Unavailable),
         DomainError::KickFailed(_) => (Code::Unavailable, ErrorCode::Unavailable),
         DomainError::Store(_) => (Code::Unavailable, ErrorCode::Unavailable),
@@ -136,6 +137,7 @@ pub(crate) fn deliver(entry: Entry) -> Deliver {
         edit_seq: entry.edit_seq,
         deleted: entry.deleted_at.is_some(),
         answer_seq: entry.answer_seq,
+        attachments: Vec::new(),
     }
 }
 
@@ -643,6 +645,11 @@ mod tests {
                 Code::NotFound,
                 ErrorCode::TargetNotFound,
             ),
+            (
+                DomainError::NotAvailable("attachments are not available on this server"),
+                Code::FailedPrecondition,
+                ErrorCode::NotAvailable,
+            ),
             (DomainError::Conflict, Code::Aborted, ErrorCode::Unavailable),
             (
                 DomainError::KickFailed("redis down".into()),
@@ -675,7 +682,7 @@ mod tests {
         }
         // Only the retryable errors, the template errors, an unknown agent (as an unknown
         // user) and an action that does not wait (as a missing target) share a client code.
-        assert_eq!(client_codes.len(), 28);
+        assert_eq!(client_codes.len(), 29);
         let limited = error_from_status(&domain_error(DomainError::RateLimited {
             retry_after_s: 42,
         }));

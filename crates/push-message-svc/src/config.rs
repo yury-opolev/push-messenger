@@ -39,6 +39,15 @@ use push_store::{DatabaseTarget, DatabaseVars, StoreOptions, postgres_auth};
 /// | `PUSH_CALLS_HISTORY_DAYS` | how many days call history is kept, 1 to 3650; applies whether calls are enabled or not | `90` |
 /// | `PUSH_AGENT_REFUSAL_MIN_S`, `PUSH_AGENT_REFUSAL_MAX_S` | a request an agent's policy refused stays pending a random time between these, in seconds (0 to 604800, min ≤ max), then ends like a decline | `600`, `21600` |
 /// | `PUSH_AGENT_SWEEP_SECONDS` | how often due refusals are released, 1 to 300 | `30` |
+/// | `PUSH_ATTACHMENTS_ENABLED` | `true` or `false`: serve image attachments (uploads, sends with attachments, links and downloads; docs/attachments.md) | `false` |
+/// | `PUSH_ATTACHMENT_MAX_BYTES` | the largest upload in bytes, 1 to 104857600 | `10485760` |
+/// | `PUSH_ATTACHMENT_MAX_PIXELS` | the most pixels of an image, at least 1 | `40000000` |
+/// | `PUSH_ATTACHMENT_UPLOADS_PER_HOUR` | uploads per user per rolling hour, at least 1 | `60` |
+/// | `PUSH_ATTACHMENT_BYTES_PER_DAY` | bytes received per user per rolling 24 hours, at least 1 | `209715200` |
+/// | `PUSH_ATTACHMENT_LINK_TTL_S` | how long a download link works, 30 to 3600 seconds | `300` |
+/// | `PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES` | images decoded at once by this process, 1 to 64; each may hold up to 8 bytes per allowed pixel | `2` |
+/// | `PUSH_ATTACHMENT_LINK_KEY` (or `_FILE`) | base64 of at least 32 bytes, the HMAC key of download links; reloadable like the internal tokens | required when attachments are enabled |
+/// | `PUSH_ATTACHMENT_LINK_KEY_SECONDARY` (or `_FILE`) | overlap only: the standby link key, same rules, different from the primary; links signed with it still verify | required with overlap and a link key, refused otherwise |
 #[derive(Clone, PartialEq, Eq)]
 pub struct Config {
     pub database: DatabaseTarget,
@@ -61,19 +70,182 @@ pub struct Config {
     pub messaging_token_secondary: Option<String>,
     pub calls: CallsConfig,
     pub agents: AgentsConfig,
+    pub attachments: AttachmentsConfig,
     /// Runtime reload of the token files (`PUSH_SECRET_RELOAD`); none: read once.
     pub reload: Option<push_credentials::ReloadSettings>,
 }
 
-/// The tokens message-svc can reload from their files at run time.
-const RELOADABLE: [&str; 6] = [
+/// The secrets message-svc can reload from their files at run time.
+const RELOADABLE: [&str; 8] = [
     "PUSH_ACCOUNTS_TOKEN",
     "PUSH_ACCOUNTS_TOKEN_SECONDARY",
     "PUSH_DIRECTORY_TOKEN",
     "PUSH_DIRECTORY_TOKEN_SECONDARY",
     "PUSH_MESSAGING_TOKEN",
     "PUSH_MESSAGING_TOKEN_SECONDARY",
+    "PUSH_ATTACHMENT_LINK_KEY",
+    "PUSH_ATTACHMENT_LINK_KEY_SECONDARY",
 ];
+
+/// Image attachments (spec 2026-12-09 image attachments §3).
+#[derive(Clone, PartialEq, Eq)]
+pub struct AttachmentsConfig {
+    /// Whether uploads, sends with attachments and links are served
+    /// (`PUSH_ATTACHMENTS_ENABLED`).
+    pub enabled: bool,
+    /// The largest upload, in bytes received (`PUSH_ATTACHMENT_MAX_BYTES`).
+    pub max_bytes: u64,
+    /// The most pixels of an image (`PUSH_ATTACHMENT_MAX_PIXELS`).
+    pub max_pixels: u64,
+    /// Uploads per user per rolling hour (`PUSH_ATTACHMENT_UPLOADS_PER_HOUR`).
+    pub uploads_per_hour: u32,
+    /// Bytes received per user per rolling 24 hours (`PUSH_ATTACHMENT_BYTES_PER_DAY`).
+    pub bytes_per_day: u64,
+    /// How long a download link works (`PUSH_ATTACHMENT_LINK_TTL_S`).
+    pub link_ttl: Duration,
+    /// Images decoded at once by this process
+    /// (`PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES`).
+    pub max_concurrent_decodes: usize,
+    /// The link HMAC key, base64 as configured (`PUSH_ATTACHMENT_LINK_KEY`).
+    pub link_key: Option<String>,
+    /// Its standby during a rotation (`PUSH_ATTACHMENT_LINK_KEY_SECONDARY`).
+    pub link_key_secondary: Option<String>,
+}
+
+impl Default for AttachmentsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_bytes: 10 * 1024 * 1024,
+            max_pixels: 40_000_000,
+            uploads_per_hour: 60,
+            bytes_per_day: 200 * 1024 * 1024,
+            link_ttl: Duration::from_secs(300),
+            max_concurrent_decodes: 2,
+            link_key: None,
+            link_key_secondary: None,
+        }
+    }
+}
+
+impl std::fmt::Debug for AttachmentsConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AttachmentsConfig")
+            .field("enabled", &self.enabled)
+            .field("max_bytes", &self.max_bytes)
+            .field("max_pixels", &self.max_pixels)
+            .field("uploads_per_hour", &self.uploads_per_hour)
+            .field("bytes_per_day", &self.bytes_per_day)
+            .field("link_ttl", &self.link_ttl)
+            .field("max_concurrent_decodes", &self.max_concurrent_decodes)
+            .field("link_key", &self.link_key.as_ref().map(|_| "<redacted>"))
+            .field(
+                "link_key_secondary",
+                &self.link_key_secondary.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
+}
+
+impl AttachmentsConfig {
+    fn from_lookup(
+        lookup: &impl Fn(&str) -> Option<String>,
+        overlap: bool,
+    ) -> Result<Self, ConfigError> {
+        const KEY: &str = "PUSH_ATTACHMENT_LINK_KEY";
+        const SECONDARY: &str = "PUSH_ATTACHMENT_LINK_KEY_SECONDARY";
+        let enabled = flag(lookup, "PUSH_ATTACHMENTS_ENABLED", false)?;
+        let link_key = push_credentials::application_secret(lookup, KEY).map_err(problem)?;
+        if enabled && link_key.is_none() {
+            return Err(ConfigError::Missing(KEY));
+        }
+        let link_key_secondary = push_credentials::secondary_application_secret(
+            lookup,
+            KEY,
+            SECONDARY,
+            overlap,
+            link_key.is_some(),
+        )
+        .map_err(problem)?;
+        if let Some(key) = &link_key {
+            crate::attachments::LinkKeys::checked(key, link_key_secondary.as_deref()).map_err(
+                |(rejected, reason)| {
+                    redacted(
+                        match rejected {
+                            Rejected::Primary => KEY,
+                            Rejected::Secondary => SECONDARY,
+                        },
+                        reason,
+                    )
+                },
+            )?;
+        }
+        Ok(Self {
+            enabled,
+            max_bytes: number_in(
+                lookup,
+                "PUSH_ATTACHMENT_MAX_BYTES",
+                10 * 1024 * 1024,
+                1..=100 * 1024 * 1024,
+            )?,
+            max_pixels: number_in(
+                lookup,
+                "PUSH_ATTACHMENT_MAX_PIXELS",
+                40_000_000,
+                1..=u64::MAX,
+            )?,
+            uploads_per_hour: number_in(
+                lookup,
+                "PUSH_ATTACHMENT_UPLOADS_PER_HOUR",
+                60,
+                1..=u32::MAX,
+            )?,
+            bytes_per_day: number_in(
+                lookup,
+                "PUSH_ATTACHMENT_BYTES_PER_DAY",
+                200 * 1024 * 1024,
+                1..=u64::MAX,
+            )?,
+            link_ttl: seconds_in(lookup, "PUSH_ATTACHMENT_LINK_TTL_S", 300, 30..=3600)?,
+            max_concurrent_decodes: number_in(
+                lookup,
+                "PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES",
+                2,
+                1..=64,
+            )?,
+            link_key,
+            link_key_secondary,
+        })
+    }
+}
+
+/// A whole number within `range`, or `default` when unset or empty.
+fn number_in<T>(
+    lookup: &impl Fn(&str) -> Option<String>,
+    name: &'static str,
+    default: T,
+    range: std::ops::RangeInclusive<T>,
+) -> Result<T, ConfigError>
+where
+    T: std::str::FromStr + PartialOrd + std::fmt::Display + Copy,
+    T::Err: std::fmt::Display,
+{
+    let value: T = parsed(lookup, name, default)?;
+    if range.contains(&value) {
+        Ok(value)
+    } else {
+        Err(ConfigError::Invalid {
+            name,
+            value: value.to_string(),
+            reason: format!(
+                "expected an integer from {} to {}",
+                range.start(),
+                range.end()
+            ),
+        })
+    }
+}
 
 /// Agent connections (spec 2026-11-06 agent connections §3.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,6 +417,7 @@ impl std::fmt::Debug for Config {
             )
             .field("calls", &self.calls)
             .field("agents", &self.agents)
+            .field("attachments", &self.attachments)
             .field("reload", &self.reload)
             .finish()
     }
@@ -372,6 +545,7 @@ impl Config {
             messaging_token_secondary,
             calls: CallsConfig::from_lookup(&lookup)?,
             agents: AgentsConfig::from_lookup(&lookup)?,
+            attachments: AttachmentsConfig::from_lookup(&lookup, overlap)?,
             reload,
         })
     }
@@ -1088,6 +1262,195 @@ mod tests {
                 Err(ConfigError::Invalid { name: bad, .. }) if bad == name
             ));
         }
+    }
+
+    /// Base64 of 32 bytes of `byte`: a link key.
+    fn link_key(byte: u8) -> String {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode([byte; 32])
+    }
+
+    fn with(extra: &[(&str, &str)]) -> Result<Config, ConfigError> {
+        let mut variables = REQUIRED.to_vec();
+        variables.extend_from_slice(extra);
+        config(&variables)
+    }
+
+    #[test]
+    fn attachments_are_off_by_default_with_the_spec_limits() {
+        let attachments = config(&REQUIRED).unwrap().attachments;
+        assert_eq!(
+            attachments,
+            AttachmentsConfig {
+                enabled: false,
+                max_bytes: 10_485_760,
+                max_pixels: 40_000_000,
+                uploads_per_hour: 60,
+                bytes_per_day: 209_715_200,
+                link_ttl: Duration::from_secs(300),
+                max_concurrent_decodes: 2,
+                link_key: None,
+                link_key_secondary: None,
+            }
+        );
+    }
+
+    #[test]
+    fn enabling_attachments_requires_the_link_key() {
+        assert_eq!(
+            with(&[("PUSH_ATTACHMENTS_ENABLED", "true")]).unwrap_err(),
+            ConfigError::Missing("PUSH_ATTACHMENT_LINK_KEY")
+        );
+        let key = link_key(7);
+        let configured = with(&[
+            ("PUSH_ATTACHMENTS_ENABLED", "true"),
+            ("PUSH_ATTACHMENT_LINK_KEY", &key),
+            ("PUSH_ATTACHMENT_MAX_BYTES", "104857600"),
+            ("PUSH_ATTACHMENT_MAX_PIXELS", "1000000"),
+            ("PUSH_ATTACHMENT_UPLOADS_PER_HOUR", "5"),
+            ("PUSH_ATTACHMENT_BYTES_PER_DAY", "1024"),
+            ("PUSH_ATTACHMENT_LINK_TTL_S", "30"),
+            ("PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES", "64"),
+        ])
+        .unwrap();
+        let attachments = &configured.attachments;
+        assert!(attachments.enabled);
+        assert_eq!(attachments.link_key.as_deref(), Some(key.as_str()));
+        assert_eq!(attachments.max_bytes, 104_857_600);
+        assert_eq!(attachments.max_pixels, 1_000_000);
+        assert_eq!(attachments.uploads_per_hour, 5);
+        assert_eq!(attachments.bytes_per_day, 1024);
+        assert_eq!(attachments.link_ttl, Duration::from_secs(30));
+        assert_eq!(attachments.max_concurrent_decodes, 64);
+        assert!(!format!("{configured:?}").contains(&key));
+        for off in ["false", ""] {
+            assert!(
+                !with(&[("PUSH_ATTACHMENTS_ENABLED", off)])
+                    .unwrap()
+                    .attachments
+                    .enabled
+            );
+        }
+    }
+
+    #[test]
+    fn attachment_settings_out_of_range_name_their_variable() {
+        let key = link_key(7);
+        let short = {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD.encode([7u8; 31])
+        };
+        let cases = [
+            ("PUSH_ATTACHMENTS_ENABLED", "yes"),
+            ("PUSH_ATTACHMENT_MAX_BYTES", "0"),
+            ("PUSH_ATTACHMENT_MAX_BYTES", "104857601"),
+            ("PUSH_ATTACHMENT_MAX_PIXELS", "0"),
+            ("PUSH_ATTACHMENT_UPLOADS_PER_HOUR", "0"),
+            ("PUSH_ATTACHMENT_BYTES_PER_DAY", "0"),
+            ("PUSH_ATTACHMENT_LINK_TTL_S", "29"),
+            ("PUSH_ATTACHMENT_LINK_TTL_S", "3601"),
+            ("PUSH_ATTACHMENT_LINK_TTL_S", "five"),
+            ("PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES", "0"),
+            ("PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES", "65"),
+            ("PUSH_ATTACHMENT_LINK_KEY", short.as_str()),
+            ("PUSH_ATTACHMENT_LINK_KEY", "not base64!"),
+        ];
+        for (name, value) in cases {
+            let mut variables = vec![("PUSH_ATTACHMENTS_ENABLED", "true")];
+            if name != "PUSH_ATTACHMENT_LINK_KEY" {
+                variables.push(("PUSH_ATTACHMENT_LINK_KEY", &key));
+            }
+            variables.retain(|(set, _)| *set != name);
+            variables.push((name, value));
+            let error = with(&variables).unwrap_err();
+            assert!(
+                matches!(&error, ConfigError::Invalid { name: named, .. } if *named == name),
+                "{name}={value}: {error}"
+            );
+            if name == "PUSH_ATTACHMENT_LINK_KEY" {
+                assert!(!format!("{error:?} {error}").contains(value), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_link_key_standby_follows_the_overlap_rules() {
+        let (key, standby) = (link_key(7), link_key(8));
+        let on = [
+            ("PUSH_ATTACHMENTS_ENABLED", "true"),
+            ("PUSH_ATTACHMENT_LINK_KEY", key.as_str()),
+        ];
+        let mut overlap = on.to_vec();
+        overlap.push(("PUSH_SECRET_OVERLAP", "true"));
+        assert_eq!(
+            with(&overlap).unwrap_err(),
+            ConfigError::Missing("PUSH_ATTACHMENT_LINK_KEY_SECONDARY")
+        );
+        let mut both = overlap.clone();
+        both.push(("PUSH_ATTACHMENT_LINK_KEY_SECONDARY", &standby));
+        let configured = with(&both).unwrap();
+        assert_eq!(
+            configured.attachments.link_key_secondary.as_deref(),
+            Some(standby.as_str())
+        );
+        assert!(!format!("{configured:?}").contains(&standby));
+
+        let mut same = overlap.clone();
+        same.push(("PUSH_ATTACHMENT_LINK_KEY_SECONDARY", &key));
+        let error = with(&same).unwrap_err();
+        assert!(matches!(
+            error,
+            ConfigError::Invalid {
+                name: "PUSH_ATTACHMENT_LINK_KEY_SECONDARY",
+                ..
+            }
+        ));
+        assert!(!error.to_string().contains(&key), "{error}");
+
+        let mut stray = on.to_vec();
+        stray.push(("PUSH_ATTACHMENT_LINK_KEY_SECONDARY", &standby));
+        let error = with(&stray).unwrap_err();
+        assert!(error.to_string().contains("PUSH_SECRET_OVERLAP"), "{error}");
+    }
+
+    #[test]
+    fn secret_reload_takes_the_link_keys_from_their_files_only() {
+        let key = link_key(7);
+        let error = with(&[
+            ("PUSH_SECRET_RELOAD", "true"),
+            ("PUSH_ATTACHMENTS_ENABLED", "true"),
+            ("PUSH_ATTACHMENT_LINK_KEY", &key),
+        ])
+        .unwrap_err();
+        let shown = format!("{error:?} {error}");
+        assert!(shown.contains("PUSH_ATTACHMENT_LINK_KEY"), "{shown}");
+        assert!(shown.contains("_FILE"), "{shown}");
+        assert!(!shown.contains(&key), "{shown}");
+
+        let directory = std::path::PathBuf::from("target")
+            .join(format!("message-link-key-files-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("link-key");
+        std::fs::write(&path, format!("{key}\n")).unwrap();
+        let configured = with(&[
+            ("PUSH_SECRET_RELOAD", "true"),
+            ("PUSH_ATTACHMENTS_ENABLED", "true"),
+            ("PUSH_ATTACHMENT_LINK_KEY_FILE", path.to_str().unwrap()),
+        ]);
+        std::fs::remove_dir_all(&directory).unwrap();
+        let configured = configured.unwrap();
+        assert_eq!(
+            configured.attachments.link_key.as_deref(),
+            Some(key.as_str())
+        );
+        assert_eq!(
+            configured
+                .reload
+                .unwrap()
+                .files
+                .get("PUSH_ATTACHMENT_LINK_KEY"),
+            Some(&path)
+        );
     }
 
     #[test]

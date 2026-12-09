@@ -402,6 +402,7 @@ async fn chat(
             content_type: ContentType::Text.into(),
             body: text.clone().into_bytes(),
             client_ts: None,
+            attachments: Vec::new(),
         }))
         .await?;
     let Body::SendAck(ack) = alice

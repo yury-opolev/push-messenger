@@ -7,8 +7,9 @@
 // - `seq` is a signed 64-bit integer, per conversation, starting at 1.
 //
 // Field numbers set aside for features the spec reserves (§7) are `reserved` below:
-// ephemeral and urgent messages, media attachments, and private reads. A later plan
-// removes the `reserved` line when it adds the field, keeping the number. Activity and
+// ephemeral and urgent messages, and private reads. A later plan removes the `reserved`
+// line when it adds the field, keeping the number (media attachments took their reserved
+// field 18 on Send and Deliver this way, docs/attachments.md). Activity and
 // presence are frames of their own, not the reserved `ephemeral` field, which stays
 // reserved for ephemeral (disappearing) messages.
 
@@ -105,7 +106,8 @@ message Ready {
   uint32 heartbeat_ms = 3;
   // What this server offers on this connection. CAPABILITY_CALLS: calls are available;
   // the connection is calls-active when Identify listed it too. Hide call UI without it
-  // (servers from before calls never list anything).
+  // (servers from before calls never list anything). CAPABILITY_ATTACHMENTS: the server
+  // takes and serves image attachments; hide the attach button without it.
   repeated Capability capabilities = 4;
 }
 
@@ -114,6 +116,11 @@ enum Capability {
   CAPABILITY_UNSPECIFIED = 0;
   // 1:1 audio calls (docs/calls.md).
   CAPABILITY_CALLS = 1;
+  // Image attachments (docs/attachments.md). In Identify: the client can show attachments
+  // on Deliver. In Ready: the server takes uploads and serves attachments. Unless both
+  // sides list it, the client receives the text fallback ("[image]" or "[n images]", then
+  // " " and the caption) with `attachments` cleared.
+  CAPABILITY_ATTACHMENTS = 2;
 }
 
 // A fresh access token for an identified connection (spec §7.3), sent after
@@ -268,9 +275,22 @@ message Send {
   ContentType content_type = 3;
   bytes body = 4;
   optional int64 client_ts = 5;
-  // 16 ephemeral, 17 urgent, 18 attachments (media).
-  reserved 16, 17, 18;
-  reserved "ephemeral", "urgent", "attachments";
+  // 16 ephemeral, 17 urgent.
+  reserved 16, 17;
+  reserved "ephemeral", "urgent";
+  // Uploaded images (docs/attachments.md), at most 4, distinct. A message with
+  // attachments must be CONTENT_TYPE_TEXT; its body is the caption and may be empty. Each
+  // upload must be the sender's own, unclaimed and unexpired; any violation is
+  // ERROR_CODE_INVALID naming the problem. ERROR_CODE_NOT_AVAILABLE when the server has
+  // attachments disabled. A retry with the same client_msg_id returns the original
+  // SendAck; the uploads are claimed once.
+  repeated AttachmentRef attachments = 18;
+}
+
+// An upload to attach to a message.
+message AttachmentRef {
+  // 16 bytes: the id `POST /v1/attachments` answered.
+  bytes attachment_id = 1;
 }
 
 // The entry is durably stored. Also the answer to Edit and Delete.
@@ -303,9 +323,33 @@ message Deliver {
   // Cards (RICH messages with a button or choice block): the seq of the first valid
   // answer, once answered. Later answers are refused.
   optional int64 answer_seq = 19;
-  // 16 ephemeral, 17 urgent, 18 attachments (media).
-  reserved 16, 17, 18;
-  reserved "ephemeral", "urgent", "attachments";
+  // 16 ephemeral, 17 urgent.
+  reserved 16, 17;
+  reserved "ephemeral", "urgent";
+  // The message's images, in the order they were sent. Fetch a full image with
+  // Request.attachment_link. A connection without CAPABILITY_ATTACHMENTS never sees
+  // this: the gateway clears it and sets the body to "[image]" (or "[n images]"), then " "
+  // and the caption when there is one. Deleted entries carry none. On edit entries: the
+  // attachments of the message the edit changes, unchanged by it (so the fallback labels
+  // the edit like the message).
+  repeated Attachment attachments = 18;
+}
+
+// An image attached to a message (docs/attachments.md).
+message Attachment {
+  // 16 bytes.
+  bytes attachment_id = 1;
+  // The stored image's type, such as "image/jpeg".
+  string media_type = 2;
+  // Bytes of the stored image (after metadata was stripped).
+  uint64 size = 3;
+  // Pixels, after orientation was applied.
+  uint32 width = 4;
+  uint32 height = 5;
+  // An inline preview: image/webp, longest side at most 160 px, at most 8 KiB.
+  bytes thumbnail = 6;
+  // SHA-256 of the stored image, 32 bytes.
+  bytes sha256 = 7;
 }
 
 // "I have everything up to seq in this conversation."
@@ -378,6 +422,8 @@ message Request {
     GetAgentSettings get_agent_settings = 24;
     // An agent's own actions; NOT_ALLOWED for people.
     ListOutgoingActions list_outgoing_actions = 25;
+    // A short-lived link to a full attachment.
+    AttachmentLink attachment_link = 26;
   }
 }
 
@@ -402,10 +448,29 @@ message Response {
     AgentSettings agent_settings = 13;
     // ListOutgoingActions.
     OutgoingActionList outgoing_actions = 14;
+    // AttachmentLink.
+    AttachmentLinkReply attachment_link = 15;
   }
 }
 
 message Done {}
+
+// Asks for a link to the full image of an attachment on a message the caller can read.
+// Errors: TARGET_NOT_FOUND (no such message or attachment on it, or the message is
+// deleted), NOT_MEMBER or CONVERSATION_NOT_FOUND.
+message AttachmentLink {
+  bytes message_id = 1;
+  bytes attachment_id = 2;
+}
+
+message AttachmentLinkReply {
+  // A relative reference, `/v1/attachments/<uuid>?exp=<µs>&u=<user uuid>&sig=<base64url>`,
+  // to resolve against the gateway's HTTP origin (the host serving /v1/socket). It needs
+  // no token: the signature covers the user it was issued to. Valid 5 minutes by default.
+  string url = 1;
+  // When the link stops working, microseconds by the server's clock.
+  int64 expires_at = 2;
+}
 
 // Proactive agents (spec 2026-11-09 proactive agents): what an agent starts on its own (a
 // contact request, a new direct chat, a group or an invite to one, a call to someone other

@@ -15,6 +15,7 @@
 //! a database of its own (message-svc: `push_messaging`), so sqlx's migrations table
 //! never mixes two services' migrations.
 
+mod attachments;
 mod codes;
 mod connect;
 mod error;

@@ -70,7 +70,8 @@ where
     /// auth-svc deleted `user`'s account (`user.deleted`, relayed by the worker): records
     /// it once, keeping the first time, and tells the other member of each of `user`'s
     /// direct conversations that its peer is deleted. Records an unknown user too, so the
-    /// relay is order-independent. A repeat changes and publishes nothing.
+    /// relay is order-independent. A repeat changes and publishes nothing. Everything the
+    /// user uploaded, claimed or not, and their upload log are deleted.
     pub async fn user_deleted(&self, user: UserId) -> DomainResult<()> {
         let mut tx = self.store.begin().await?;
         tx.lock_users(&[user]).await?;
@@ -84,6 +85,7 @@ where
             }
             return Ok(());
         }
+        tx.delete_user_attachments(user).await?;
         let mut events = Vec::new();
         for (conversation, peer) in tx.direct_peers(user).await? {
             let hidden = tx

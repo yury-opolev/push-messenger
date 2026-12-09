@@ -545,6 +545,7 @@ async fn serve(mut socket: Server, identity: &Mutex<(UserId, DeviceId)>, log: &M
                         edit_seq: None,
                         deleted: false,
                         answer_seq: None,
+                        attachments: Vec::new(),
                     }));
                 }
                 answers

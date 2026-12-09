@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use push_credentials::ReloadableSecret;
 use push_domain::{
-    ClientMsgId, Clock, ConversationId, DeviceId, MAX_SYNC_BATCH, Messaging, Notifier, SendMessage,
-    Store, UserId,
+    AttachmentId, ClientMsgId, Clock, ConversationId, DeviceId, MAX_SYNC_BATCH, Messaging,
+    Notifier, SendMessage, Store, UserId,
 };
 use push_proto::id_bytes;
 use push_proto::internal::v1::{
@@ -21,12 +21,14 @@ use push_proto::v1::{CallSync, Capability, ContentType, ErrorCode, SendAck};
 use tonic::service::Interceptor;
 use tonic::{Request, Response, Status};
 
+use crate::attachments::{AttachmentSettings, delivers};
 use crate::calls::CallsApi;
 use crate::convert::{
-    activity_state_from_wire, deliver, domain_error, from_micros, invalid, parse_id, send_ack,
+    activity_state_from_wire, domain_error, from_micros, invalid, parse_id, send_ack,
 };
 use crate::presence::{self, OfflinePresence, PresenceStates};
 use crate::requests;
+use crate::sizes::{SYNC_BUDGET, oldest_within};
 
 /// The `Messaging` service: what the gateway calls for a connected device. The gateway
 /// passes the user and device it verified.
@@ -34,6 +36,7 @@ pub struct MessagingApi<S, C, N> {
     messaging: Arc<Messaging<S, C, N>>,
     presence: Arc<dyn PresenceStates>,
     calls: Option<Arc<dyn CallsApi>>,
+    attachments: Option<AttachmentSettings>,
 }
 
 impl<S, C, N> MessagingApi<S, C, N> {
@@ -52,7 +55,15 @@ impl<S, C, N> MessagingApi<S, C, N> {
             messaging,
             presence,
             calls: None,
+            attachments: None,
         }
+    }
+
+    /// With image attachments: `AttachmentLink` issues links signed with the settings'
+    /// keys. Served only while the domain service has attachments enabled too.
+    pub fn with_attachments(mut self, settings: AttachmentSettings) -> Self {
+        self.attachments = Some(settings);
+        self
     }
 
     /// With the call engine: `Identify` offers `CAPABILITY_CALLS` and the call RPCs run
@@ -87,13 +98,14 @@ where
             .identify(device, user, issued_at)
             .await
             .map_err(domain_error)?;
-        Ok(Response::new(IdentifyResponse {
-            capabilities: if self.calls.is_some() {
-                vec![Capability::Calls.into()]
-            } else {
-                Vec::new()
-            },
-        }))
+        let mut capabilities = Vec::new();
+        if self.calls.is_some() {
+            capabilities.push(Capability::Calls.into());
+        }
+        if self.messaging.attachments_enabled() {
+            capabilities.push(Capability::Attachments.into());
+        }
+        Ok(Response::new(IdentifyResponse { capabilities }))
     }
 
     async fn send(&self, request: Request<SendRequest>) -> Result<Response<SendAck>, Status> {
@@ -117,6 +129,11 @@ where
             content_type,
             client_ts: send.client_ts.map(from_micros).transpose()?,
             body: send.body,
+            attachments: send
+                .attachments
+                .iter()
+                .map(|reference| parse_id(&reference.attachment_id, "attachment_id", AttachmentId))
+                .collect::<Result<_, _>>()?,
         };
         let receipt = self
             .messaging
@@ -138,9 +155,11 @@ where
             .sync(device, limit)
             .await
             .map_err(domain_error)?;
+        let (entries, cut) =
+            oldest_within(delivers(&self.messaging, batch.entries).await?, SYNC_BUDGET);
         Ok(Response::new(SyncResponse {
-            entries: batch.entries.into_iter().map(deliver).collect(),
-            more: batch.more,
+            entries,
+            more: batch.more || cut,
         }))
     }
 
@@ -185,6 +204,7 @@ where
         requests::request(
             &self.messaging,
             self.presence.as_ref(),
+            self.attachments.as_ref(),
             request.into_inner(),
         )
         .await
@@ -705,6 +725,7 @@ mod tests {
                 content_type: ContentType::Text.into(),
                 body: body.as_bytes().to_vec(),
                 client_ts: None,
+                attachments: Vec::new(),
             }),
         }
     }

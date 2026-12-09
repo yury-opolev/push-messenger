@@ -76,6 +76,10 @@ id_type!(
     /// A 1:1 call; the caller chooses its id (UUIDv7: `CallId::new()`).
     CallId
 );
+id_type!(
+    /// An uploaded attachment, assigned by the server.
+    AttachmentId
+);
 
 #[cfg(test)]
 mod tests {

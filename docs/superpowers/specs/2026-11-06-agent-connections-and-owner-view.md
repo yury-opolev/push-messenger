@@ -198,8 +198,12 @@ enum AgentPolicy { AGENT_POLICY_UNSPECIFIED = 0; AGENT_POLICY_ASK = 1;
   `{"entries":[…],"has_more":bool}`, oldest first, the same page `FetchHistory` gives the
   agent. Each entry: `seq, message_id, client_msg_id, kind ("message"|"system"),
   sender_id, content_type ("text"|"rich"|"answer"|"system"), body (UTF-8 string, null once
-  deleted), deleted, client_ts, server_ts, edited_at, edit_seq, answer_seq` (absent fields
-  are null). A conversation the agent is not a member of is `not_found`.
+  deleted), deleted, client_ts, server_ts, edited_at, edit_seq, answer_seq, attachments`
+  (absent fields are null). `attachments` counts the entry's images; they are not shown,
+  and the body labels them as clients without attachments see them (`[image] caption`,
+  `[2 images]`; image attachments guide §4.1). A page may hold fewer than `limit`
+  entries, with `has_more`, when they would not fit a frame. A conversation the agent is
+  not a member of is `not_found`.
 - `GET …/calls?before=<cursor>&limit=<1..100>`: the agent's call history, the same shape as
   `GET /v1/calls` (`peer_user_id, direction, started_at, answered_at, ended_at, duration_s,
   outcome, cursor`), as the agent's own `GET /v1/calls` would answer it.

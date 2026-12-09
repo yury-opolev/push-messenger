@@ -228,6 +228,9 @@ async fn gateway(
         presence_grace: Duration::from_millis(300),
         calls: true,
         call_attempts_per_hour: ATTEMPTS,
+        attachments: false,
+        attachment_max_bytes: 10 * 1024 * 1024,
+        attachment_max_concurrent_requests: 64,
         reload: None,
     };
     tokio::spawn(serve(config, listener, health, shutdown.clone()));

@@ -1069,6 +1069,7 @@ pub(crate) mod tests {
             edit_seq: None,
             deleted: false,
             answer_seq: None,
+            attachments: Vec::new(),
         }
     }
 

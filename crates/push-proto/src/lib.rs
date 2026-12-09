@@ -20,12 +20,14 @@ pub mod internal {
 }
 
 mod codec;
+mod fallback;
 
 pub use codec::{
     ERROR_TYPE_URL, FrameError, InvalidId, MAX_FRAME_BYTES, carried_error, decode_frame,
     encode_frame, error_from_status, error_status, id, id_bytes, kick_channel, notify_channel,
     presence_conns_key, presence_state_key,
 };
+pub use fallback::fallback_text;
 
 /// WebSocket close codes (spec §7.4). Codes from 4000 are the protocol's own; the others
 /// are RFC 6455's. A client signs out only on 4001; it never reconnects by itself after

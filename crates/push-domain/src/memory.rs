@@ -12,9 +12,13 @@ use chrono::{DateTime, Utc};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use uuid::Uuid;
 
+use crate::attachments::{
+    Attachment, AttachmentStore, GcReport, QUOTA_DAY, QUOTA_HOUR, Quota, QuotaUsage, UPLOAD_TTL,
+    check_quota,
+};
 use crate::calls::{CallHistoryRow, HistoryCursor};
 use crate::error::{DomainError, DomainResult};
-use crate::ids::{ClientMsgId, ConversationId, DeviceId, MessageId, UserId};
+use crate::ids::{AttachmentId, ClientMsgId, ConversationId, DeviceId, MessageId, UserId};
 use crate::model::{
     AgentPolicy, AgentSettings, ContactState, ContentType, Conversation, ConversationFlags,
     ConversationKind, ConversationOverview, DeviceState, Entry, EntryKind, GroupPositions,
@@ -23,6 +27,7 @@ use crate::model::{
 };
 use crate::store::{InsertOutcome, Store, Tx};
 use crate::templates::TemplateRef;
+use crate::validation::ValidationError;
 
 fn missing(what: &str) -> DomainError {
     DomainError::Store(format!("foreign key violation: {what} does not exist"))
@@ -100,6 +105,39 @@ struct State {
     outgoing: BTreeMap<Uuid, OutgoingAction>,
     /// Agents' actions: `(agent, kind, count, at)`.
     agent_actions: Vec<(UserId, OutgoingKind, u32, DateTime<Utc>)>,
+    attachments: BTreeMap<AttachmentId, Attachment>,
+    attachment_data: HashMap<AttachmentId, Vec<u8>>,
+    /// The upload log of the quotas: `(user, at, received bytes)`.
+    attachment_uploads: Vec<(UserId, DateTime<Utc>, u64)>,
+}
+
+impl State {
+    /// See [`AttachmentStore::quota_usage`].
+    fn quota_usage(&self, user: UserId, now: DateTime<Utc>) -> QuotaUsage {
+        let mut day_log: Vec<(DateTime<Utc>, u64)> = self
+            .attachment_uploads
+            .iter()
+            .filter(|(uploader, at, _)| *uploader == user && *at > now - QUOTA_DAY)
+            .map(|(_, at, bytes)| (*at, *bytes))
+            .collect();
+        day_log.sort_by_key(|(at, _)| *at);
+        let hour: Vec<DateTime<Utc>> = day_log
+            .iter()
+            .map(|(at, _)| *at)
+            .filter(|at| *at > now - QUOTA_HOUR)
+            .collect();
+        QuotaUsage {
+            uploads_last_hour: hour.len() as u32,
+            oldest_upload_in_hour: hour.first().copied(),
+            bytes_last_day: day_log.iter().map(|(_, bytes)| bytes).sum(),
+            day_log,
+        }
+    }
+
+    fn delete_attachment(&mut self, id: AttachmentId) {
+        self.attachments.remove(&id);
+        self.attachment_data.remove(&id);
+    }
 }
 
 impl State {
@@ -786,6 +824,21 @@ impl Tx for InMemoryTx {
         stored.deleted_at = entry.deleted_at;
         stored.answer_seq = entry.answer_seq;
         Ok(())
+    }
+
+    async fn message_ids_at(
+        &mut self,
+        targets: &[(ConversationId, i64)],
+    ) -> DomainResult<Vec<(ConversationId, i64, MessageId)>> {
+        Ok(targets
+            .iter()
+            .filter_map(|key| {
+                self.work
+                    .entries
+                    .get(key)
+                    .map(|entry| (key.0, key.1, entry.message_id))
+            })
+            .collect())
     }
 
     async fn erase_edit_bodies(
@@ -1763,5 +1816,167 @@ impl Tx for InMemoryTx {
             self.work.call_history.remove(key);
         }
         Ok(old.len() as u64)
+    }
+
+    async fn claim_attachments(
+        &mut self,
+        ids: &[AttachmentId],
+        uploader: UserId,
+        conversation: ConversationId,
+        message: MessageId,
+        now: DateTime<Utc>,
+    ) -> DomainResult<Vec<Attachment>> {
+        let mut claimed = Vec::with_capacity(ids.len());
+        for (ordinal, id) in ids.iter().enumerate() {
+            let attachment = self
+                .work
+                .attachments
+                .get_mut(id)
+                .ok_or(ValidationError::Attachment("unknown attachment"))?;
+            check_claim(attachment, uploader, now)?;
+            attachment.conversation = Some(conversation);
+            attachment.message = Some(message);
+            attachment.ordinal = i16::try_from(ordinal)
+                .map_err(|_| DomainError::Store("too many attachments".into()))?;
+            attachment.claimed_at = Some(now);
+            claimed.push(attachment.clone());
+        }
+        Ok(claimed)
+    }
+
+    async fn attachments_of(&mut self, messages: &[MessageId]) -> DomainResult<Vec<Attachment>> {
+        let mut found: Vec<Attachment> = self
+            .work
+            .attachments
+            .values()
+            .filter(|attachment| {
+                attachment
+                    .message
+                    .is_some_and(|message| messages.contains(&message))
+            })
+            .cloned()
+            .collect();
+        found.sort_by_key(|attachment| (attachment.message, attachment.ordinal));
+        Ok(found)
+    }
+
+    async fn delete_message_attachments(&mut self, message: MessageId) -> DomainResult<()> {
+        let ids: Vec<AttachmentId> = self
+            .work
+            .attachments
+            .values()
+            .filter(|attachment| attachment.message == Some(message))
+            .map(|attachment| attachment.id)
+            .collect();
+        for id in ids {
+            self.work.delete_attachment(id);
+        }
+        Ok(())
+    }
+
+    async fn delete_user_attachments(&mut self, user: UserId) -> DomainResult<()> {
+        let ids: Vec<AttachmentId> = self
+            .work
+            .attachments
+            .values()
+            .filter(|attachment| attachment.uploader == user)
+            .map(|attachment| attachment.id)
+            .collect();
+        for id in ids {
+            self.work.delete_attachment(id);
+        }
+        self.work
+            .attachment_uploads
+            .retain(|(uploader, _, _)| *uploader != user);
+        Ok(())
+    }
+}
+
+/// Whether `uploader` may claim `attachment` at `now`.
+fn check_claim(attachment: &Attachment, uploader: UserId, now: DateTime<Utc>) -> DomainResult<()> {
+    let problem = if attachment.uploader != uploader {
+        "not your upload"
+    } else if attachment.message.is_some() {
+        "already used"
+    } else if attachment.created_at <= now - UPLOAD_TTL {
+        "expired"
+    } else {
+        return Ok(());
+    };
+    Err(ValidationError::Attachment(problem).into())
+}
+
+#[async_trait]
+impl AttachmentStore for InMemoryStore {
+    async fn put(
+        &self,
+        attachment: Attachment,
+        data: Vec<u8>,
+        quota: &Quota,
+        received_bytes: u64,
+        now: DateTime<Utc>,
+    ) -> DomainResult<()> {
+        let mut tx = self.begin().await?;
+        let state = &mut tx.work;
+        if !state.users.contains(&attachment.uploader) {
+            return Err(missing("user"));
+        }
+        if state.deleted_users.contains_key(&attachment.uploader) {
+            return Err(DomainError::UnknownDevice);
+        }
+        if state.attachments.contains_key(&attachment.id) {
+            return Err(DomainError::Store(
+                "unique violation: the attachment exists".into(),
+            ));
+        }
+        let usage = state.quota_usage(attachment.uploader, now);
+        check_quota(&usage, quota, received_bytes, now)
+            .map_err(|retry_after_s| DomainError::RateLimited { retry_after_s })?;
+        state
+            .attachment_uploads
+            .push((attachment.uploader, now, received_bytes));
+        state.attachment_data.insert(attachment.id, data);
+        state.attachments.insert(attachment.id, attachment);
+        tx.commit().await
+    }
+
+    async fn quota_usage(&self, user: UserId, now: DateTime<Utc>) -> DomainResult<QuotaUsage> {
+        Ok(self.state.lock().await.quota_usage(user, now))
+    }
+
+    async fn get(&self, id: AttachmentId) -> DomainResult<Option<Attachment>> {
+        Ok(self.state.lock().await.attachments.get(&id).cloned())
+    }
+
+    async fn data(&self, id: AttachmentId) -> DomainResult<Option<Vec<u8>>> {
+        Ok(self.state.lock().await.attachment_data.get(&id).cloned())
+    }
+
+    async fn delete(&self, id: AttachmentId) -> DomainResult<()> {
+        self.state.lock().await.delete_attachment(id);
+        Ok(())
+    }
+
+    async fn collect_garbage(&self, now: DateTime<Utc>) -> DomainResult<GcReport> {
+        let mut state = self.state.lock().await;
+        let expired: Vec<AttachmentId> = state
+            .attachments
+            .values()
+            .filter(|attachment| {
+                attachment.claimed_at.is_none() && attachment.created_at <= now - UPLOAD_TTL
+            })
+            .map(|attachment| attachment.id)
+            .collect();
+        for id in &expired {
+            state.delete_attachment(*id);
+        }
+        let before = state.attachment_uploads.len();
+        state
+            .attachment_uploads
+            .retain(|(_, at, _)| *at > now - QUOTA_DAY);
+        Ok(GcReport {
+            uploads: expired.len() as u64,
+            log_rows: (before - state.attachment_uploads.len()) as u64,
+        })
     }
 }

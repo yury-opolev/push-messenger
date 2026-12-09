@@ -69,6 +69,11 @@
 //! conversation lock and inserts versions nobody can use yet; and the messaging paths take
 //! the version share lock last, holding no user lock when they take it.
 //!
+//! Attachments: [`AttachmentStore::put`] runs in a transaction of its own that takes only
+//! the uploader's user lock ([`Tx::lock_users`]). A send claims its uploads
+//! ([`Tx::claim_attachments`], row locks) after its conversation lock; nothing else locks
+//! upload rows, so no cycle can form.
+//!
 //! # Delivery positions
 //!
 //! Positions are created eagerly, so a device has one for every membership of its user:
@@ -83,9 +88,10 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::attachments::{Attachment, AttachmentStore};
 use crate::calls::{CallHistoryRow, HistoryCursor};
 use crate::error::DomainResult;
-use crate::ids::{ClientMsgId, ConversationId, DeviceId, MessageId, UserId};
+use crate::ids::{AttachmentId, ClientMsgId, ConversationId, DeviceId, MessageId, UserId};
 use crate::model::{
     AgentPolicy, AgentSettings, ContactState, Conversation, ConversationFlags,
     ConversationOverview, DeviceState, Entry, GroupPositions, InviteRecord, Member, OutgoingAction,
@@ -103,7 +109,7 @@ pub enum InsertOutcome {
 }
 
 #[async_trait]
-pub trait Store: Send + Sync {
+pub trait Store: AttachmentStore + Send + Sync {
     type Tx: Tx;
 
     async fn begin(&self) -> DomainResult<Self::Tx>;
@@ -312,6 +318,12 @@ pub trait Tx: Send {
     /// `body`, `edited_at`, `edit_seq`, `deleted_at` and `answer_seq`. Every other field of
     /// `entry` is ignored. Fails with `DomainError::Store` if no such entry exists.
     async fn update_entry(&mut self, entry: Entry) -> DomainResult<()>;
+    /// The message ids of the entries at these `(conversation, seq)`s, in no particular
+    /// order. A target without an entry is left out.
+    async fn message_ids_at(
+        &mut self,
+        targets: &[(ConversationId, i64)],
+    ) -> DomainResult<Vec<(ConversationId, i64, MessageId)>>;
     /// Sets `body` to null on every `Edit` entry whose `target_seq` is `target_seq`.
     /// A no-op if there are none. Postgres serves it from the index on
     /// `(conversation_id, target_seq)`.
@@ -754,4 +766,29 @@ pub trait Tx: Send {
         cutoff: DateTime<Utc>,
         batch: u32,
     ) -> DomainResult<u64>;
+
+    // --- Attachments -------------------------------------------------------------------
+
+    /// Claims the uploads `ids` for `message` of `conversation`, locking their rows
+    /// (Postgres: `FOR UPDATE`): each must exist, be `uploader`'s, unclaimed, and created
+    /// after `now - UPLOAD_TTL`. Each gets the conversation, the message, its index in
+    /// `ids` as `ordinal` and `claimed_at = now`. Returns them in the order of `ids`. Any
+    /// failure is `DomainError::Invalid` naming the problem ("unknown attachment", "not
+    /// your upload", "already used", "expired"); the caller rolls back.
+    async fn claim_attachments(
+        &mut self,
+        ids: &[AttachmentId],
+        uploader: UserId,
+        conversation: ConversationId,
+        message: MessageId,
+        now: DateTime<Utc>,
+    ) -> DomainResult<Vec<Attachment>>;
+    /// The attachments claimed by these messages, metadata and thumbnail only, ordered by
+    /// message id, then ordinal.
+    async fn attachments_of(&mut self, messages: &[MessageId]) -> DomainResult<Vec<Attachment>>;
+    /// Deletes the attachments `message` claimed, with their bytes.
+    async fn delete_message_attachments(&mut self, message: MessageId) -> DomainResult<()>;
+    /// Deletes every upload of `user`, claimed or not, with its bytes, and the user's
+    /// upload log.
+    async fn delete_user_attachments(&mut self, user: UserId) -> DomainResult<()>;
 }

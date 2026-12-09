@@ -17,6 +17,7 @@ use push_credentials::startup::{redis_permanent, retry};
 use push_credentials::{
     AuthMode, AzureConfig, RedisConnector, Rejected, ReloadableSecret, SecretReloader,
 };
+use push_proto::internal::v1::attachments_client::AttachmentsClient;
 use push_proto::internal::v1::messaging_client::MessagingClient;
 use push_proto::internal::v1::{
     AckRequest, ActivityRequest, CallDeviceRequest, CallRequest, DeleteRequest, EditRequest,
@@ -40,8 +41,10 @@ use tonic::transport::{Channel, Endpoint};
 use uuid::Uuid;
 
 use crate::activity::ActivityLimiter;
+use crate::attachments::{Attachments, DOWNLOADS_PER_USER, UserDownloads};
 use crate::config::{Config, messaging_token};
 use crate::drain::Drain;
+use crate::fallback;
 use crate::hub::{Hub, Membership, Signal};
 use crate::limits::{Action, FrameBudget, Limits, RedisCounter, Refused, Subject};
 use crate::presence::{self, PresenceContext};
@@ -73,6 +76,10 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 const SWEEP_INTERVAL: Duration = Duration::from_secs(300);
 /// How long each idle announcement of a closed connection may take.
 const IDLE_ON_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long an upload to message-svc may take, from the first byte to its answer.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+/// The largest answer the gateway takes from message-svc's Messaging API.
+const MAX_MESSAGING_DECODE_BYTES: usize = 8 * 1024 * 1024;
 /// How long telling message-svc that a calls-active connection closed may take.
 const DETACH_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -150,7 +157,12 @@ pub async fn serve(
             |primary, _| bearer(primary).map_err(|_| Rejected::Primary),
         )
         .map_err(crate::config::problem)?;
-    let messaging = MessagingClient::with_interceptor(endpoint.connect_lazy(), BearerToken(token));
+    // Uploads stream for as long as the client takes to send its image.
+    let uploads = endpoint.clone().timeout(UPLOAD_TIMEOUT).connect_lazy();
+    let attachments_api = AttachmentsClient::with_interceptor(uploads, BearerToken(token.clone()));
+    // message-svc keeps sync batches within 2 MiB; the margin covers an older replica.
+    let messaging = MessagingClient::with_interceptor(endpoint.connect_lazy(), BearerToken(token))
+        .max_decoding_message_size(MAX_MESSAGING_DECODE_BYTES);
     push_credentials::install_crypto_provider();
     let azure = config
         .azure
@@ -207,6 +219,13 @@ pub async fn serve(
     );
     let listen_addr = config.listen_addr;
     let call_attempts = config.call_attempts_per_hour;
+    let attachments = config.attachments.then(|| Attachments {
+        api: attachments_api,
+        verifier: verifier.clone(),
+        max_bytes: config.attachment_max_bytes,
+        max_concurrent_requests: config.attachment_max_concurrent_requests,
+        downloads: UserDownloads::new(DOWNLOADS_PER_USER),
+    });
     let app = App {
         config: Arc::new(config),
         messaging,
@@ -236,16 +255,20 @@ pub async fn serve(
             .with_graceful_shutdown(shutdown.clone().cancelled_owned())
             .into_future(),
     );
-    let router = Router::new()
+    let mut router = Router::new()
         .route("/v1/socket", get(upgrade))
         .with_state(app);
+    if let Some(attachments) = attachments {
+        tracing::info!("serving attachments");
+        router = router.merge(crate::attachments::router(attachments));
+    }
     tracing::info!(addr = %listen_addr, "serving WebSockets");
-    axum::serve(
+    let http = axum::serve(
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown.clone().cancelled_owned())
-    .await?;
+    .with_graceful_shutdown(shutdown.clone().cancelled_owned());
+    until_drained(http, shutdown.clone()).await?;
 
     // Upgraded connections outlive the HTTP server; each closes itself with 4005, a
     // hundred every 50 ms.
@@ -264,6 +287,28 @@ pub async fn serve(
     health_server.await??;
     tracing::info!("stopped");
     Ok(())
+}
+
+/// Runs the HTTP server `http` until it ends: by itself, or once it has finished the
+/// requests it was serving when `shutdown` was cancelled (graceful shutdown). A request
+/// still running [`DRAIN_TIMEOUT`] after shutdown (a stalled download or upload) is given
+/// up, so it cannot hold the gateway up. Upgraded WebSockets are not its requests: they
+/// drain on their own afterwards.
+async fn until_drained<F>(http: F, shutdown: CancellationToken) -> std::io::Result<()>
+where
+    F: IntoFuture<Output = std::io::Result<()>>,
+{
+    let drained = async {
+        shutdown.cancelled().await;
+        tokio::time::sleep(DRAIN_TIMEOUT).await;
+    };
+    tokio::select! {
+        served = http.into_future() => served,
+        () = drained => {
+            tracing::warn!("HTTP requests still running 10 s after shutdown were dropped");
+            Ok(())
+        }
+    }
 }
 
 /// Keeps the token keys fresh: fetches them every 2 s until it has them, then every
@@ -379,12 +424,15 @@ async fn connection(mut socket: WebSocket, app: App, ip: IpAddr) {
     let Admitted {
         claims,
         mut membership,
-        offered,
-        calls_active,
+        offer,
     } = admitted;
     membership.join_user(claims.user).await;
-    let Some(ready) = session.identified(&claims, app.config.heartbeat, &offered, calls_active)
-    else {
+    let Some(ready) = session.identified(
+        &claims,
+        app.config.heartbeat,
+        &offer.capabilities,
+        offer.calls_active,
+    ) else {
         return;
     };
     take_over(&app, claims.device, membership.connection()).await;
@@ -408,6 +456,7 @@ async fn connection(mut socket: WebSocket, app: App, ip: IpAddr) {
         attached: false,
         attach_retry: RetryDelay::default(),
         attach_retry_at: None,
+        attachments_active: offer.attachments_active,
     };
     let kicked = converse(&mut connected, &mut membership, &app, ready).await;
     // A newer connection of the device took over: it is live and keeps its own activity
@@ -470,7 +519,8 @@ async fn converse(
                 let done = match signal {
                     Signal::Ring => connected.deliver().await,
                     Signal::Frame(frame) if connected.session.forwards(&frame) => {
-                        send(&mut connected.socket, *frame).await
+                        let frame = connected.shown(*frame);
+                        send(&mut connected.socket, frame).await
                     }
                     // A call frame for a connection that does not serve calls.
                     Signal::Frame(_) => Ok(()),
@@ -572,28 +622,48 @@ fn far_future() -> Instant {
 struct Admitted {
     claims: Claims,
     membership: Membership,
-    /// What the server offers on the connection (`Ready.capabilities`).
-    offered: Vec<Capability>,
-    /// Whether calls are offered and the client advertised them.
-    calls_active: bool,
+    offer: Offer,
 }
 
-/// What the server offers a connection: calls when the gateway has them enabled and
-/// message-svc offered them; and whether the connection is calls-active, the client
-/// having `advertised` calls too.
+/// What the server offers a connection, and which offers the client takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Offer {
+    /// `Ready.capabilities`.
+    capabilities: Vec<Capability>,
+    /// Calls are offered and the client advertised them.
+    calls_active: bool,
+    /// Attachments are offered and the client advertised them; otherwise every `Deliver`
+    /// goes through the fallback ([`crate::fallback`]).
+    attachments_active: bool,
+}
+
+/// What the server offers a connection: each feature the gateway has enabled
+/// (`calls_enabled`, `attachments_enabled`) and message-svc offered; and which of them
+/// are active, the client having `advertised` them too.
 fn offer(
     calls_enabled: bool,
+    attachments_enabled: bool,
     response: &IdentifyResponse,
     advertised: &[i32],
-) -> (Vec<Capability>, bool) {
-    let calls = i32::from(Capability::Calls);
-    let offered = if calls_enabled && response.capabilities.contains(&calls) {
-        vec![Capability::Calls]
-    } else {
-        Vec::new()
+) -> Offer {
+    let served = |enabled: bool, capability: Capability| {
+        enabled && response.capabilities.contains(&i32::from(capability))
     };
-    let calls_active = !offered.is_empty() && advertised.contains(&calls);
-    (offered, calls_active)
+    let mut capabilities = Vec::new();
+    let mut active = |enabled: bool, capability: Capability| {
+        if !served(enabled, capability) {
+            return false;
+        }
+        capabilities.push(capability);
+        advertised.contains(&i32::from(capability))
+    };
+    let calls_active = active(calls_enabled, Capability::Calls);
+    let attachments_active = active(attachments_enabled, Capability::Attachments);
+    Offer {
+        capabilities,
+        calls_active,
+        attachments_active,
+    }
 }
 
 /// Waits for the first frame, checks its token and asks message-svc whether the device it
@@ -699,13 +769,23 @@ async fn identify(
         .await;
     match admit(&mut app.messaging.clone(), &claims).await {
         Ok(response) => {
-            let (offered, calls_active) = offer(app.config.calls, &response, &advertised);
-            tracing::info!(user = %claims.user, device = %claims.device, calls_active, "device connected");
+            let offer = offer(
+                app.config.calls,
+                app.config.attachments,
+                &response,
+                &advertised,
+            );
+            tracing::info!(
+                user = %claims.user,
+                device = %claims.device,
+                calls_active = offer.calls_active,
+                attachments_active = offer.attachments_active,
+                "device connected"
+            );
             Some(Admitted {
                 claims,
                 membership,
-                offered,
-                calls_active,
+                offer,
             })
         }
         Err(refusal) => {
@@ -733,7 +813,7 @@ async fn identify(
 /// The claims of `token` if it passes and its 4002 deadline (`exp` + [`REAUTH_GRACE`]) is
 /// still ahead. A token past the deadline but inside the leeway would be admitted only to
 /// be closed with 4002 at once, so it is `Expired` here.
-async fn verify(verifier: &Verifier, token: &str) -> Result<Claims, TokenError> {
+pub(crate) async fn verify(verifier: &Verifier, token: &str) -> Result<Claims, TokenError> {
     let claims = verifier.verify(token).await?;
     if unix_now() >= claims.expires_at + REAUTH_GRACE.as_secs() as i64 {
         return Err(TokenError::Expired);
@@ -950,9 +1030,24 @@ struct Connected {
     attach_retry: RetryDelay,
     /// When to retry a failed attach; `None` unless the last one failed.
     attach_retry_at: Option<Instant>,
+    /// Whether the client takes attachments; otherwise entries go out through the
+    /// fallback.
+    attachments_active: bool,
 }
 
 impl Connected {
+    /// `body` as this connection may see it: without attachments unless it takes them.
+    fn shown(&self, mut body: Body) -> Body {
+        if !self.attachments_active {
+            match &mut body {
+                Body::Deliver(deliver) => fallback::rewrite_deliver(deliver),
+                Body::Response(response) => fallback::rewrite_response(response),
+                _ => {}
+            }
+        }
+        body
+    }
+
     /// Does what the session asked for a client frame.
     async fn run(&mut self, step: Step) -> Result<(), Closed> {
         match step {
@@ -960,6 +1055,20 @@ impl Connected {
             Step::ReAuth(token) => self.reauth(&token).await,
             Step::Send(frame) => {
                 let client_msg_id = frame.client_msg_id.clone();
+                // Without the capability on this connection, message-svc may not serve
+                // attachments either (an older replica during a rolling upgrade).
+                if !self.attachments_active && !frame.attachments.is_empty() {
+                    let error = Error {
+                        code: ErrorCode::NotAvailable.into(),
+                        message: "attachments are not available on this connection".to_owned(),
+                        retryable: false,
+                        client_msg_id: Some(client_msg_id),
+                        request_id: None,
+                        retry_after_s: None,
+                        action_id: None,
+                    };
+                    return send(&mut self.socket, Body::Error(error)).await;
+                }
                 if !self.may_write(&client_msg_id).await? {
                     return Ok(());
                 }
@@ -1056,7 +1165,7 @@ impl Connected {
                     request: Some(request),
                 };
                 let body = match self.messaging.request(call).await {
-                    Ok(response) => Body::Response(response.into_inner()),
+                    Ok(response) => self.shown(Body::Response(response.into_inner())),
                     Err(status) => {
                         self.end_if_over(&status).await?;
                         let mut error = error_from_status(&status);
@@ -1411,7 +1520,8 @@ impl Connected {
             let fresh = self.session.fresh(batch.entries);
             let progressed = !fresh.is_empty();
             for entry in fresh {
-                send(&mut self.socket, Body::Deliver(entry)).await?;
+                let entry = self.shown(Body::Deliver(entry));
+                send(&mut self.socket, entry).await?;
             }
             // Without acks a repeated sync returns the same batch: stop here. The ack that
             // moves the position syncs again (`Session::sync_after_ack`).
@@ -1536,6 +1646,33 @@ mod tests {
 
     const PEER: &str = "192.0.2.1:4000";
 
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_http_server_is_given_up_the_drain_after_shutdown() {
+        let shutdown = CancellationToken::new();
+        let stalled = std::future::pending::<std::io::Result<()>>();
+        let mut serving = std::pin::pin!(until_drained(stalled, shutdown.clone()));
+        assert!(
+            tokio::time::timeout(Duration::from_secs(60), &mut serving)
+                .await
+                .is_err(),
+            "it serves until shutdown"
+        );
+        shutdown.cancel();
+        let cancelled = tokio::time::Instant::now();
+        serving.await.unwrap();
+        assert_eq!(cancelled.elapsed(), DRAIN_TIMEOUT);
+    }
+
+    #[tokio::test]
+    async fn a_server_that_ends_by_itself_ends_with_its_result() {
+        let failed = async { Err(std::io::Error::other("bind")) };
+        assert!(
+            until_drained(failed, CancellationToken::new())
+                .await
+                .is_err()
+        );
+    }
+
     fn peer() -> SocketAddr {
         PEER.parse().unwrap()
     }
@@ -1562,13 +1699,44 @@ mod tests {
             capabilities: vec![calls],
         };
         let old = IdentifyResponse::default();
+        let offered = |enabled, response: &IdentifyResponse, advertised: &[i32]| {
+            let offer = offer(enabled, false, response, advertised);
+            (offer.capabilities, offer.calls_active)
+        };
         assert_eq!(
-            offer(true, &serving, &[calls]),
+            offered(true, &serving, &[calls]),
             (vec![Capability::Calls], true)
         );
-        assert_eq!(offer(true, &serving, &[]), (vec![Capability::Calls], false));
-        assert_eq!(offer(false, &serving, &[calls]), (Vec::new(), false));
-        assert_eq!(offer(true, &old, &[calls]), (Vec::new(), false));
+        assert_eq!(
+            offered(true, &serving, &[]),
+            (vec![Capability::Calls], false)
+        );
+        assert_eq!(offered(false, &serving, &[calls]), (Vec::new(), false));
+        assert_eq!(offered(true, &old, &[calls]), (Vec::new(), false));
+    }
+
+    #[test]
+    fn attachments_are_offered_when_both_services_serve_them_and_active_when_advertised() {
+        let (calls, images) = (
+            i32::from(Capability::Calls),
+            i32::from(Capability::Attachments),
+        );
+        let serving = IdentifyResponse {
+            capabilities: vec![calls, images],
+        };
+        let both = offer(true, true, &serving, &[calls, images]);
+        assert_eq!(
+            both.capabilities,
+            vec![Capability::Calls, Capability::Attachments]
+        );
+        assert!(both.calls_active && both.attachments_active);
+        let old_client = offer(false, true, &serving, &[]);
+        assert_eq!(old_client.capabilities, vec![Capability::Attachments]);
+        assert!(!old_client.attachments_active);
+        let gateway_off = offer(false, false, &serving, &[images]);
+        assert!(gateway_off.capabilities.is_empty() && !gateway_off.attachments_active);
+        let svc_off = offer(true, true, &IdentifyResponse::default(), &[images]);
+        assert!(svc_off.capabilities.is_empty() && !svc_off.attachments_active);
     }
 
     #[test]

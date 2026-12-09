@@ -6,6 +6,7 @@
 
 mod activity;
 mod agents;
+pub mod attachments;
 pub mod calls;
 pub mod clock;
 mod contacts;
@@ -40,11 +41,15 @@ pub use agents::{
     AGENT_PENDING_OUT_MAX, AGENT_REQUESTS_PER_DAY, AGENT_REQUESTS_PER_HOUR, AGENT_WAITING_IN_MAX,
     AGENT_WAITING_OUT_MAX, AgentConversation, OwnerAction, RefusalDelay,
 };
+pub use attachments::{
+    Attachment, AttachmentStore, GcReport, MAX_ATTACHMENTS_PER_MESSAGE, Quota, QuotaUsage,
+    UPLOAD_TTL, check_quota,
+};
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use edit::{DeleteMessage, EditText, MessageRef};
 pub use error::{DomainError, DomainResult};
 pub use history::HistoryPage;
-pub use ids::{CallId, ClientMsgId, ConversationId, DeviceId, MessageId, UserId};
+pub use ids::{AttachmentId, CallId, ClientMsgId, ConversationId, DeviceId, MessageId, UserId};
 pub use memory::InMemoryStore;
 pub use model::{
     AgentPolicy, AgentSettings, ContactState, ContactSummary, ContentType, Conversation,

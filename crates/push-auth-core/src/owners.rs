@@ -22,7 +22,7 @@ use push_proto::v1::{
     self as v1, ContactState, ContentType, ConversationKind, Deliver, EntryKind, ErrorCode,
     HistoryPage, InboundPolicy, OutgoingKind, OutgoingPolicy, OutgoingState,
 };
-use push_proto::{error_from_status, id, id_bytes};
+use push_proto::{error_from_status, fallback_text, id, id_bytes};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -1061,8 +1061,10 @@ fn time(micros: i64) -> Result<String, AuthError> {
         .ok_or_else(|| malformed("a time"))
 }
 
-/// One history entry as the owner view shows it: exactly what the agent's client gets,
-/// with the body as text (every body is UTF-8: text, a card, an answer or a system event).
+/// One history entry as the owner view shows it: what the agent's client gets, with the
+/// body as text (every body is UTF-8: text, a card, an answer or a system event). Images
+/// are not shown: the body labels them as clients without attachments see them
+/// (`[image] caption`), and `attachments` counts them.
 fn entry_json(entry: &Deliver) -> Result<Value, AuthError> {
     let kind = match entry.kind() {
         EntryKind::Message => "message",
@@ -1080,7 +1082,8 @@ fn entry_json(entry: &Deliver) -> Result<Value, AuthError> {
     };
     let body = match &entry.body {
         Some(body) => Some(
-            String::from_utf8(body.clone()).map_err(|_| malformed("a body that is not UTF-8"))?,
+            String::from_utf8(fallback_text(entry.attachments.len(), body))
+                .map_err(|_| malformed("a body that is not UTF-8"))?,
         ),
         None => None,
     };
@@ -1099,6 +1102,7 @@ fn entry_json(entry: &Deliver) -> Result<Value, AuthError> {
         "server_ts": time(entry.server_ts)?,
         "edited_at": entry.edited_at.map(time).transpose()?,
         "edit_seq": entry.edit_seq,
+        "attachments": entry.attachments.len(),
     }))
 }
 

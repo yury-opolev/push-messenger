@@ -59,6 +59,9 @@ pub enum ValidationError {
     PresenceBatch,
     #[error("only a direct conversation can be hidden")]
     NotDirect,
+    /// An attachment of a send was refused; the message names the problem.
+    #[error("{0}")]
+    Attachment(&'static str),
 }
 
 /// Checks a text message body.

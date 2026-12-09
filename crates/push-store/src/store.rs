@@ -5,16 +5,17 @@ use chrono::{DateTime, Utc};
 use push_domain::calls::{CallDirection, CallHistoryRow, EndReason, HistoryCursor};
 use push_domain::templates::TemplateRef;
 use push_domain::{
-    AgentPolicy, AgentSettings, ClientMsgId, ContactState, Conversation, ConversationFlags,
-    ConversationId, ConversationOverview, DeviceId, DeviceState, DomainError, DomainResult, Entry,
-    EntryKind, GroupPositions, InboundPolicy, InsertOutcome, InviteRecord, Member, MessageId,
-    OutgoingAction, OutgoingError, OutgoingKind, OutgoingPolicy, OutgoingState, PublisherOwner,
-    Store, StoredTemplate, TemplateEvent, TemplateStatus, Tx, UserId,
+    AgentPolicy, AgentSettings, Attachment, AttachmentId, ClientMsgId, ContactState, Conversation,
+    ConversationFlags, ConversationId, ConversationOverview, DeviceId, DeviceState, DomainError,
+    DomainResult, Entry, EntryKind, GroupPositions, InboundPolicy, InsertOutcome, InviteRecord,
+    Member, MessageId, OutgoingAction, OutgoingError, OutgoingKind, OutgoingPolicy, OutgoingState,
+    PublisherOwner, Store, StoredTemplate, TemplateEvent, TemplateStatus, Tx, UserId,
 };
 use sqlx::postgres::{PgPool, PgRow};
 use sqlx::{PgConnection, Postgres, Row, Transaction};
 use uuid::Uuid;
 
+use crate::attachments;
 use crate::codes::{Code, decode, encode};
 use crate::error::store_error;
 use crate::locks;
@@ -75,7 +76,7 @@ pub struct PgTx {
 }
 
 impl PgTx {
-    fn conn(&mut self) -> &mut PgConnection {
+    pub(crate) fn conn(&mut self) -> &mut PgConnection {
         &mut self.tx
     }
 
@@ -826,6 +827,39 @@ impl Tx for PgTx {
             ));
         }
         Ok(())
+    }
+
+    async fn message_ids_at(
+        &mut self,
+        targets: &[(ConversationId, i64)],
+    ) -> DomainResult<Vec<(ConversationId, i64, MessageId)>> {
+        if targets.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (conversations, seqs): (Vec<Uuid>, Vec<i64>) = targets
+            .iter()
+            .map(|(conversation, seq)| (conversation.0, *seq))
+            .unzip();
+        let rows = sqlx::query(
+            "SELECT e.conversation_id, e.seq, e.message_id FROM messaging.message e \
+             JOIN UNNEST($1::uuid[], $2::bigint[]) AS t(conversation_id, seq) \
+             ON e.conversation_id = t.conversation_id AND e.seq = t.seq",
+        )
+        .bind(conversations)
+        .bind(seqs)
+        .fetch_all(self.conn())
+        .await
+        .map_err(store_error)?;
+        rows.iter()
+            .map(|row| {
+                Ok((
+                    ConversationId(row.try_get("conversation_id")?),
+                    row.try_get("seq")?,
+                    MessageId(row.try_get("message_id")?),
+                ))
+            })
+            .collect::<Result<_, sqlx::Error>>()
+            .map_err(store_error)
     }
 
     async fn erase_edit_bodies(
@@ -2200,6 +2234,29 @@ impl Tx for PgTx {
         .map_err(store_error)?
         .rows_affected();
         Ok(deleted)
+    }
+
+    async fn claim_attachments(
+        &mut self,
+        ids: &[AttachmentId],
+        uploader: UserId,
+        conversation: ConversationId,
+        message: MessageId,
+        now: DateTime<Utc>,
+    ) -> DomainResult<Vec<Attachment>> {
+        attachments::claim(self.conn(), ids, uploader, conversation, message, now).await
+    }
+
+    async fn attachments_of(&mut self, messages: &[MessageId]) -> DomainResult<Vec<Attachment>> {
+        attachments::of_messages(self.conn(), messages).await
+    }
+
+    async fn delete_message_attachments(&mut self, message: MessageId) -> DomainResult<()> {
+        attachments::delete_of_message(self.conn(), message).await
+    }
+
+    async fn delete_user_attachments(&mut self, user: UserId) -> DomainResult<()> {
+        attachments::delete_of_user(self.conn(), user).await
     }
 }
 

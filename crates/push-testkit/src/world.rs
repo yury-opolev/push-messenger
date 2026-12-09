@@ -36,6 +36,15 @@ impl<S: Store + Clone> World<S> {
     }
 
     pub async fn with_policy<B: Backend<Store = S>>(backend: &B, policy: Policy) -> Self {
+        Self::build(backend, policy, false).await
+    }
+
+    /// A world whose service accepts sends with attachments.
+    pub async fn with_attachments<B: Backend<Store = S>>(backend: &B) -> Self {
+        Self::build(backend, Policy::default(), true).await
+    }
+
+    async fn build<B: Backend<Store = S>>(backend: &B, policy: Policy, attachments: bool) -> Self {
         let clock = Arc::new(ManualClock::new(
             Utc.with_ymd_and_hms(2026, 1, 1, 12, 0, 0).unwrap(),
         ));
@@ -46,7 +55,8 @@ impl<S: Store + Clone> World<S> {
             Arc::clone(&clock),
             Arc::clone(&notifier),
             policy,
-        );
+        )
+        .with_attachments(attachments);
         Self {
             svc,
             store,
@@ -260,6 +270,7 @@ pub fn message(
         content_type,
         body: body.as_bytes().to_vec(),
         client_ts: None,
+        attachments: Vec::new(),
     }
 }
 

@@ -38,6 +38,8 @@ pub struct Messaging<S, C, N> {
     pub(crate) policy: Policy,
     /// How long a refused request to an agent stays pending before it disappears.
     pub(crate) refusal_delay: crate::agents::RefusalDelay,
+    /// Whether sends may carry attachments; off by default.
+    pub(crate) attachments_enabled: bool,
 }
 
 impl<S, C, N> Messaging<S, C, N>
@@ -58,7 +60,25 @@ where
             notifier,
             policy,
             refusal_delay: crate::agents::RefusalDelay::default(),
+            attachments_enabled: false,
         }
+    }
+
+    /// The same service, accepting sends with attachments when `enabled` (spec
+    /// 2026-12-09 image attachments). Off, a send with attachments is `NotAvailable`.
+    pub fn with_attachments(mut self, enabled: bool) -> Self {
+        self.attachments_enabled = enabled;
+        self
+    }
+
+    /// Whether sends may carry attachments ([`Self::with_attachments`]).
+    pub fn attachments_enabled(&self) -> bool {
+        self.attachments_enabled
+    }
+
+    /// The time now, by the service's clock.
+    pub fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        self.clock.now()
     }
 
     /// The same service, releasing refused requests to agents after a uniformly random

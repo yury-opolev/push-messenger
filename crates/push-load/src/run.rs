@@ -564,6 +564,7 @@ async fn session(shared: &Shared, plan: &Plan, mut socket: Socket, ready: Ready)
                     content_type: ContentType::Text.into(),
                     body: format!("push-load {}", Uuid::now_v7()).into_bytes(),
                     client_ts: None,
+                    attachments: Vec::new(),
                 })]
             }
             _ = acks.tick() => to_ack

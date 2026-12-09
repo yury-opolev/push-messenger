@@ -21,11 +21,13 @@ use push_proto::v1::{self, Contact, ContactList, HistoryPage};
 use tokio_util::sync::CancellationToken;
 use tonic::{Request, Response, Status};
 
+use crate::attachments::delivers;
 use crate::calls::history::{cursor, entry};
 use crate::convert::{
-    Viewer, agent_settings, contact_state, deliver, domain_error, inbound_policy_from_wire,
-    invalid, micros, outgoing_action, outgoing_policy_from_wire, parse_id,
+    Viewer, agent_settings, contact_state, domain_error, inbound_policy_from_wire, invalid, micros,
+    outgoing_action, outgoing_policy_from_wire, parse_id,
 };
+use crate::sizes::{HISTORY_BUDGET, newest_within};
 
 /// Serves `AgentOwners` over the messaging service.
 pub struct AgentOwnersApi<S, C, N> {
@@ -235,9 +237,13 @@ where
             .owner_history(owner, agent, conversation, request.before_seq, limit)
             .await
             .map_err(domain_error)?;
+        let (entries, cut) = newest_within(
+            delivers(&self.messaging, page.entries).await?,
+            HISTORY_BUDGET,
+        );
         Ok(Response::new(HistoryPage {
-            entries: page.entries.into_iter().map(deliver).collect(),
-            has_more: page.has_more,
+            entries,
+            has_more: page.has_more || cut,
         }))
     }
 
