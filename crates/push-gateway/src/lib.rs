@@ -3,8 +3,10 @@
 //! their user's channel. It holds no database credentials and no business rules.
 
 mod activity;
+mod attachments;
 mod config;
 mod drain;
+mod fallback;
 mod hub;
 mod limits;
 mod presence;

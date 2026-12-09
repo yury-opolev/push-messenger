@@ -36,6 +36,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 futures-util.workspace = true
+image.workspace = true
 push-auth-core.workspace = true
 push-credentials = { workspace = true, features = ["testing"] }
 push-domain.workspace = true

@@ -254,6 +254,8 @@ async fn stack_from(
         presence_grace: PRESENCE_GRACE,
         calls: false,
         call_attempts_per_hour: 30,
+        attachments: false,
+        attachment_max_bytes: 10 * 1024 * 1024,
         reload: reload.map(|path| push_credentials::ReloadSettings {
             interval: Duration::from_secs(1),
             files: [("PUSH_MESSAGING_TOKEN", path)].into_iter().collect(),

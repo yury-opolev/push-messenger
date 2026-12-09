@@ -30,6 +30,8 @@ use push_credentials::{AzureConfig, ConfigProblem, RedisTarget, azure_for};
 /// | `PUSH_PRESENCE_GRACE_MS` | how long a closed connection still counts as online, so a reconnect within it is never shown offline; 0 to 120000 | `10000` |
 /// | `PUSH_CALLS_ENABLED` | `1` offers 1:1 audio calls (docs/calls.md) to clients that advertise them, when message-svc offers them too; `0` answers call frames `NOT_AVAILABLE` | `0` |
 /// | `PUSH_CALLS_ATTEMPTS_PER_HOUR` | `CallInvite` frames a user may send per hour, refused or not; 1 to 1000 | `30` |
+/// | `PUSH_ATTACHMENTS_ENABLED` | `true` or `false`: serve image attachments (docs/attachments.md): mount `POST /v1/attachments` and `GET /v1/attachments/{id}` beside `/v1/socket` and offer them in `Ready` when message-svc serves them too; off, clients without them see `[image]` text instead | `false` |
+/// | `PUSH_ATTACHMENT_MAX_BYTES` | the largest upload body in bytes, refused with 413 before message-svc sees more; 1 to 104857600 | `10485760` |
 /// | `PUSH_SECRET_RELOAD` | `true` or `false`: read `PUSH_MESSAGING_TOKEN_FILE` again while running, so a rotation needs no restart (a mounted Secret's atomic update); the token must then come from its `_FILE`, and the health listener serves `/metrics` | `false` |
 /// | `PUSH_SECRET_RELOAD_INTERVAL_SECONDS` | reload only: how often the file is read, 1 to 3600 | `30` |
 ///
@@ -58,6 +60,11 @@ pub struct Config {
     pub calls: bool,
     /// `CallInvite` frames a user may send per hour.
     pub call_attempts_per_hour: u32,
+    /// Whether the attachment routes are mounted and attachments offered (when message-svc
+    /// offers them too).
+    pub attachments: bool,
+    /// The largest upload body, in bytes.
+    pub attachment_max_bytes: u64,
     /// Runtime reload of the token file (`PUSH_SECRET_RELOAD`); none: read once.
     pub reload: Option<push_credentials::ReloadSettings>,
 }
@@ -82,6 +89,8 @@ impl std::fmt::Debug for Config {
             .field("presence_grace", &self.presence_grace)
             .field("calls", &self.calls)
             .field("call_attempts_per_hour", &self.call_attempts_per_hour)
+            .field("attachments", &self.attachments)
+            .field("attachment_max_bytes", &self.attachment_max_bytes)
             .field("reload", &self.reload)
             .finish()
     }
@@ -134,6 +143,15 @@ impl Config {
                 name: "PUSH_CALLS_ATTEMPTS_PER_HOUR",
                 value: call_attempts_per_hour.to_string(),
                 reason: "use 1 to 1000 attempts".to_owned(),
+            });
+        }
+        let attachment_max_bytes: u64 =
+            parsed(&lookup, "PUSH_ATTACHMENT_MAX_BYTES", 10 * 1024 * 1024)?;
+        if !(1..=100 * 1024 * 1024).contains(&attachment_max_bytes) {
+            return Err(ConfigError::Invalid {
+                name: "PUSH_ATTACHMENT_MAX_BYTES",
+                value: attachment_max_bytes.to_string(),
+                reason: "use 1 to 104857600 bytes".to_owned(),
             });
         }
         match lookup("PUSH_DEV_AUTH").as_deref() {
@@ -194,6 +212,8 @@ impl Config {
             presence_grace: Duration::from_millis(presence_grace_ms),
             calls: flag(&lookup, "PUSH_CALLS_ENABLED")?,
             call_attempts_per_hour,
+            attachments: true_or_false(&lookup, "PUSH_ATTACHMENTS_ENABLED")?,
+            attachment_max_bytes,
             reload,
         })
     }
@@ -256,6 +276,22 @@ fn flag(lookup: &impl Fn(&str) -> Option<String>, name: &'static str) -> Result<
             name,
             value: other.to_owned(),
             reason: "use 1 to enable or 0 to disable".to_owned(),
+        }),
+    }
+}
+
+/// `true` or `false` (as message-svc reads the same variable); off when unset or empty.
+fn true_or_false(
+    lookup: &impl Fn(&str) -> Option<String>,
+    name: &'static str,
+) -> Result<bool, ConfigError> {
+    match lookup(name).as_deref() {
+        None | Some("") | Some("false") => Ok(false),
+        Some("true") => Ok(true),
+        Some(other) => Err(ConfigError::Invalid {
+            name,
+            value: other.to_owned(),
+            reason: "use true or false".to_owned(),
         }),
     }
 }
@@ -411,6 +447,48 @@ mod tests {
                     })
                 ),
                 "{value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn attachments_are_off_by_default_and_switched_on_with_true() {
+        let defaults = config(&REQUIRED).unwrap();
+        assert!(!defaults.attachments);
+        assert_eq!(defaults.attachment_max_bytes, 10 * 1024 * 1024);
+        let mut variables = REQUIRED.to_vec();
+        variables.push(("PUSH_ATTACHMENTS_ENABLED", "true"));
+        variables.push(("PUSH_ATTACHMENT_MAX_BYTES", "104857600"));
+        let on = config(&variables).unwrap();
+        assert!(on.attachments);
+        assert_eq!(on.attachment_max_bytes, 104_857_600);
+        let output = format!("{on:?}");
+        assert!(output.contains("attachments: true"), "{output}");
+        assert!(
+            output.contains("attachment_max_bytes: 104857600"),
+            "{output}"
+        );
+        for (value, expected) in [("false", false), ("", false), ("true", true)] {
+            let mut variables = REQUIRED.to_vec();
+            variables.push(("PUSH_ATTACHMENTS_ENABLED", value));
+            assert_eq!(
+                config(&variables).unwrap().attachments,
+                expected,
+                "{value:?}"
+            );
+        }
+        for (name, value) in [
+            ("PUSH_ATTACHMENTS_ENABLED", "1"),
+            ("PUSH_ATTACHMENTS_ENABLED", "yes"),
+            ("PUSH_ATTACHMENT_MAX_BYTES", "0"),
+            ("PUSH_ATTACHMENT_MAX_BYTES", "104857601"),
+            ("PUSH_ATTACHMENT_MAX_BYTES", "big"),
+        ] {
+            let mut variables = REQUIRED.to_vec();
+            variables.push((name, value));
+            assert!(
+                matches!(config(&variables), Err(ConfigError::Invalid { name: n, .. }) if n == name),
+                "{name}={value:?}"
             );
         }
     }

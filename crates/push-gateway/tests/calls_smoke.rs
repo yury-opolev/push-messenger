@@ -135,6 +135,8 @@ async fn stack() -> Stack {
         presence_grace: Duration::from_millis(300),
         calls: true,
         call_attempts_per_hour: 30,
+        attachments: false,
+        attachment_max_bytes: 10 * 1024 * 1024,
         reload: None,
     };
     tokio::spawn(serve(config, listener, health, shutdown.clone()));
