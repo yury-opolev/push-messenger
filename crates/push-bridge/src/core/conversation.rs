@@ -9,14 +9,22 @@ use push_sdk::{
 use tokio::time::Instant;
 
 use super::{BridgeError, Core, Input, Internal, PRIVATE, SEEN, STRANGER_QUIET, retry_delay};
-use crate::backend::{Answer, BackendError, Capability, ErrorKind, SteerOutcome};
+use crate::backend::{
+    Answer, BackendError, Capability, ErrorKind, STEERING_IMAGES_UNSUPPORTED, SteerOutcome,
+};
 use crate::cards::{self, TypedOutcome};
 use crate::commands;
+use crate::images::{self, MAX_QUEUED_IMAGES};
 use crate::mask::cap;
 use crate::messenger::Messenger;
 
 /// Characters of an undelivered text quoted back to the owner.
 const UNDELIVERED_SHOWN: usize = 500;
+/// Coda's refusals of a steer's images (serve protocol, image steering): its queue has
+/// no room for them now; its model cannot see images; an image is not valid.
+const ATTACHMENT_CAPACITY: &str = "attachmentCapacity";
+const IMAGES_UNSUPPORTED: &str = "imagesUnsupported";
+const INVALID_IMAGE: &str = "invalidImage";
 
 impl<M: Messenger> Core<M> {
     pub(super) async fn on_messenger(&mut self, event: Event) -> Result<(), BridgeError> {
@@ -207,9 +215,10 @@ impl<M: Messenger> Core<M> {
     }
 
     /// Steers the running turn (or waits for it to end without steering); waits for a
-    /// slot-holding command; else prompts.
+    /// slot-holding command; else prompts. After the owner's messages whose images are
+    /// still downloading.
     pub(super) async fn send_to_agent(&mut self, text: String) {
-        self.deliver(text.into(), 0).await;
+        self.send_input(text.into()).await;
     }
 
     /// [`Self::send_to_agent`] for the `attempt`th time (from 0). While paused, the text
@@ -221,13 +230,31 @@ impl<M: Messenger> Core<M> {
             if self.has(Capability::Steer) {
                 self.steer(input, attempt).await;
             } else {
-                self.queued.push(input);
+                self.queue(input);
             }
         } else if self.slot_commands > 0 {
-            self.queued.push(input);
+            self.queue(input);
         } else {
             self.prompt(input, attempt);
         }
+    }
+
+    /// `input` waits in [`Core::queued`]. At most [`MAX_QUEUED_IMAGES`] images wait: an
+    /// input whose images would go beyond waits without them (with a note; not at all
+    /// without a caption), and the owner hears they were dropped.
+    pub(super) fn queue(&mut self, mut input: Input) {
+        let count = input.images.len();
+        let waiting: usize = self.queued.iter().map(|input| input.images.len()).sum();
+        if count > 0 && waiting + count > MAX_QUEUED_IMAGES {
+            tracing::info!(event = "queued_images_dropped", count);
+            input.images = Vec::new();
+            self.reply(&images::too_many_waiting(count, &self.name));
+            if input.text.trim().is_empty() {
+                return;
+            }
+            input.text = images::with_note(&input.text, &images::dropped(count));
+        }
+        self.queued.push(input);
     }
 
     pub(super) fn prompt(&self, input: Input, attempt: u32) {
@@ -238,9 +265,7 @@ impl<M: Messenger> Core<M> {
             let result = if input.images.is_empty() {
                 backend.prompt(&input.text).await
             } else {
-                backend
-                    .prompt_with_images(&input.text, input.images.clone())
-                    .await
+                backend.prompt_with_images(&input.text, &input.images).await
             };
             let _ = internal.send(Internal::Prompted {
                 input,
@@ -272,20 +297,43 @@ impl<M: Messenger> Core<M> {
         }
     }
 
-    /// Steers; a turn that is ending (or none) gets the text as a prompt later.
+    /// Steers; a turn that is ending (or none) gets the text as a prompt later. Images go
+    /// with the next prompt instead when the backend cannot steer with them, or its
+    /// steering queue has no room for them now.
     async fn steer(&mut self, input: Input, attempt: u32) {
+        if !input.images.is_empty() && !self.backend.steers_images() {
+            tracing::info!(event = "steer_images_deferred", images = input.images.len());
+            return self.wait_or_retry(input, attempt);
+        }
         tracing::info!(event = "steer", images = input.images.len());
         let outcome = if input.images.is_empty() {
             self.backend.steer(&input.text).await
         } else {
             self.backend
-                .steer_with_images(&input.text, input.images.clone())
+                .steer_with_images(&input.text, &input.images)
                 .await
         };
         match outcome {
             Ok(SteerOutcome::Accepted) => {}
             Ok(SteerOutcome::TurnEnding | SteerOutcome::NoActiveTurn) => {
                 self.wait_or_retry(input, attempt);
+            }
+            Ok(SteerOutcome::Rejected(reason)) if !input.images.is_empty() => {
+                match reason.as_str() {
+                    ATTACHMENT_CAPACITY | STEERING_IMAGES_UNSUPPORTED => {
+                        tracing::info!(
+                            event = "steer_images_deferred",
+                            images = input.images.len()
+                        );
+                        self.wait_or_retry(input, attempt);
+                    }
+                    IMAGES_UNSUPPORTED | INVALID_IMAGE => {
+                        tracing::info!(event = "steer_images_refused", reason = reason.as_str());
+                        let why = images::refusal(&reason, input.images.len());
+                        self.reply(&format!("{} {why}", self.name));
+                    }
+                    _ => self.reply(&format!("{} did not take it: {reason}", self.name)),
+                }
             }
             Ok(SteerOutcome::Rejected(reason)) => {
                 self.reply(&format!("{} did not take it: {reason}", self.name));
@@ -300,7 +348,7 @@ impl<M: Messenger> Core<M> {
     /// at once; when the pauses are spent, the owner hears it was not delivered.
     fn wait_or_retry(&mut self, input: Input, attempt: u32) {
         if self.turn.is_some() || self.slot_commands > 0 {
-            self.queued.push(input);
+            self.queue(input);
             return;
         }
         let retry = attempt + 1;

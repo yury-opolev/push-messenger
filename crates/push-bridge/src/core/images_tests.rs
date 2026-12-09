@@ -10,7 +10,7 @@ use push_sdk::{ImageUpload, SdkError};
 
 use super::tests::{Harness, peeked, permission, settle};
 use crate::actions::{Action, ActionCode, ActionRequest, ActionResult};
-use crate::backend::{BackendEvent, PromptImage, TurnSource};
+use crate::backend::{BackendEvent, PromptImage, SteerOutcome, TurnSource};
 use crate::images::tests::png;
 use crate::images::{MAX_IMAGE_BYTES, refused};
 use crate::messenger::Call;
@@ -128,7 +128,10 @@ async fn a_download_that_is_no_image_is_refused_and_the_others_go_on() {
     h.backend.wait_for("prompt", 1).await;
     assert_eq!(
         last_prompt(&h),
-        format!("prompt two\n{} [image/png 21 B]", refused(1))
+        format!(
+            "prompt two\n{} [image/png 21 B]",
+            refused(1, MAX_IMAGE_BYTES)
+        )
     );
     assert_eq!(h.backend.images().len(), 1);
 }
@@ -142,7 +145,7 @@ async fn at_most_four_images_reach_the_backend() {
     h.backend.wait_for("prompt", 1).await;
     assert_eq!(h.backend.images().len(), 4);
     assert_eq!(downloads(&h), 4);
-    assert!(last_prompt(&h).starts_with(&format!("prompt many\n{}", refused(1))));
+    assert!(last_prompt(&h).starts_with(&format!("prompt many\n{}", refused(1, MAX_IMAGE_BYTES))));
 }
 
 #[tokio::test(start_paused = true)]
@@ -155,6 +158,149 @@ async fn an_image_during_a_turn_steers_it_with_the_image() {
         .owner_sends_images("also this", &[("image/png", png())]);
     h.backend.wait_for("steer", 1).await;
     assert_eq!(last_prompt(&h), "steer also this [image/png 21 B]");
+}
+
+/// The replies so far, without a turn's placeholder.
+fn told(h: &Harness) -> Vec<String> {
+    h.replies()
+        .into_iter()
+        .filter(|reply| reply != "…")
+        .collect()
+}
+
+/// The prompts so far, in order.
+fn prompts(h: &Harness) -> Vec<String> {
+    h.backend
+        .calls()
+        .into_iter()
+        .filter(|call| call.starts_with("prompt"))
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_image_waits_for_the_turn_when_the_backend_cannot_steer_images() {
+    let h = Harness::started().await;
+    h.backend.set_accepts_images(true);
+    h.backend.set_steers_images(false);
+    h.backend.turn_started(TurnSource::Prompt);
+    settle().await;
+    h.messenger
+        .owner_sends_images("also this", &[("image/png", png())]);
+    settle().await;
+    settle().await;
+    assert!(
+        !h.backend
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("steer")),
+        "{:?}",
+        h.backend.calls()
+    );
+    h.backend.turn_ended(false);
+    h.backend.wait_for("prompt", 1).await;
+    assert_eq!(prompts(&h), ["prompt also this [image/png 21 B]"]);
+    assert!(told(&h).is_empty(), "{:?}", told(&h));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_image_steer_refused_for_queue_capacity_becomes_the_next_prompt() {
+    let h = Harness::started().await;
+    h.backend.set_accepts_images(true);
+    h.backend
+        .next_steer(Ok(SteerOutcome::Rejected("attachmentCapacity".into())));
+    h.backend.turn_started(TurnSource::Prompt);
+    settle().await;
+    h.messenger
+        .owner_sends_images("also this", &[("image/png", png())]);
+    h.backend.wait_for("steer", 1).await;
+    settle().await;
+    h.backend.turn_ended(false);
+    h.backend.wait_for("prompt", 1).await;
+    assert_eq!(prompts(&h), ["prompt also this [image/png 21 B]"]);
+    assert!(told(&h).is_empty(), "{:?}", told(&h));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_image_steer_refused_for_the_image_tells_the_owner_plainly() {
+    for reason in ["imagesUnsupported", "invalidImage"] {
+        let h = Harness::started().await;
+        h.backend.set_accepts_images(true);
+        h.backend
+            .next_steer(Ok(SteerOutcome::Rejected(reason.into())));
+        h.backend.turn_started(TurnSource::Prompt);
+        settle().await;
+        h.messenger
+            .owner_sends_images("also this", &[("image/png", png())]);
+        h.backend.wait_for("steer", 1).await;
+        settle().await;
+        let replies = told(&h);
+        assert_eq!(replies.len(), 1, "{replies:?}");
+        assert!(
+            replies[0].starts_with("Test could not take the image"),
+            "{replies:?}"
+        );
+        assert!(!replies[0].contains(reason), "{replies:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_image_larger_than_the_backend_takes_is_refused_unread() {
+    let h = Harness::started().await;
+    h.backend.set_accepts_images(true);
+    h.backend.set_max_image_bytes(1024 * 1024);
+    let mut big = png();
+    big.resize(1024 * 1024 + 1, 0);
+    h.messenger
+        .owner_sends_images("look", &[("image/png", big), ("image/png", png())]);
+    h.backend.wait_for("prompt", 1).await;
+    assert_eq!(
+        last_prompt(&h),
+        format!("prompt look\n{} [image/png 21 B]", refused(1, 1024 * 1024))
+    );
+    assert!(refused(1, 1024 * 1024).contains("of up to 1 MiB each"));
+    assert_eq!(downloads(&h), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_text_after_an_image_waits_for_the_image_s_download() {
+    let h = Harness::started().await;
+    h.backend.set_accepts_images(true);
+    let release = h.messenger.hold_next_download();
+    h.messenger
+        .owner_sends_images("first", &[("image/png", png())]);
+    h.messenger.owner_says("second");
+    settle().await;
+    settle().await;
+    assert!(prompts(&h).is_empty(), "{:?}", prompts(&h));
+    let _ = release.send(());
+    h.backend.wait_for("prompt", 2).await;
+    assert_eq!(
+        prompts(&h),
+        ["prompt first [image/png 21 B]", "prompt second"]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn at_most_eight_images_wait_for_a_turn() {
+    let h = Harness::started().await;
+    h.backend.set_accepts_images(true);
+    h.backend.set_steers_images(false);
+    h.backend.turn_started(TurnSource::Prompt);
+    settle().await;
+    let four: Vec<(&str, Vec<u8>)> = (0..4).map(|_| ("image/png", png())).collect();
+    for caption in ["a", "b", "c"] {
+        h.messenger.owner_sends_images(caption, &four);
+        settle().await;
+        settle().await;
+    }
+    let replies = told(&h);
+    assert_eq!(replies.len(), 1, "{replies:?}");
+    assert!(replies[0].contains("4 images were dropped"), "{replies:?}");
+    h.backend.turn_ended(false);
+    h.backend.wait_for("prompt", 1).await;
+    assert_eq!(h.backend.images().len(), 8);
+    let prompt = prompts(&h).remove(0);
+    assert!(prompt.starts_with("prompt a\n\nb\n\nc"), "{prompt}");
 }
 
 #[tokio::test(start_paused = true)]

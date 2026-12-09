@@ -2611,15 +2611,32 @@ the `[image]` text fallback ([design](superpowers/specs/2026-12-09-image-attachm
 its caption (an image alone is not an empty prompt). For a backend that takes images
 (`Backend::accepts_images`; Coda does) the bridge downloads them in the background
 (`download_attachment`, size and SHA-256 checked), at most 4 per message and each at most
-10 MiB, sniffs each one again and keeps only PNG, JPEG, WebP and GIF, by their content.
-Then they go with the caption as one prompt, or a steer while a turn runs, like any text:
+the backend's limit (`Backend::max_image_bytes`: 10 MiB by default, **5 MiB for Coda**,
+whose serve protocol takes at most 5 MB per image; an image the server says is larger is
+not downloaded), sniffs each one again and keeps only PNG, JPEG, WebP and GIF, by their
+content. Then they go with the caption as one prompt, or a steer while a turn runs, like
+any text:
 
 - Coda: `session/prompt {"text"?, "images": [{"mediaType": "image/png", "base64": "…"}]}`
   (the text only when there is a caption) and `session/steer {"text", "images": […]}`.
   The shape is coda-proto's `PromptParams`/`WireImage` and Coda's
   `docs/serve-protocol.md`.
+- **Steering with images** needs Coda's `steering.images` capability (read from
+  `initialize`'s `capabilities`, as `state.turnEvents` is; `Backend::steers_images`). A
+  Coda without it would ignore the images and take the text alone, so the bridge never
+  steers it with images: the message waits for the turn's end and goes with the next
+  `session/prompt` (prompts always take images). When Coda refuses an image steer with
+  `attachmentCapacity` (its steering queue holds at most 32 MiB of base64), the message
+  waits the same way. `imagesUnsupported` (the model cannot see images) and
+  `invalidImage` are told to the owner in plain words ("Coda could not take the image:
+  …"); Coda queues nothing of such a message.
+- At most 8 images wait for a turn's end (all waiting messages together); beyond that a
+  message waits without its images (with a note), and the owner hears they were dropped.
+- **Order.** The owner's messages reach the backend in the order they were sent: a text
+  sent while an earlier message's images are downloading waits for them.
 - Images that are refused (another type, too large, or beyond 4) or that cannot be
-  downloaded are left out, and the caption gets a note: `(1 image refused: …)`,
+  downloaded are left out, and the caption gets a note: `(1 image refused: only up to 4
+  PNG, JPEG, WebP or GIF images of up to 5 MiB each)` (the backend's limit),
   `(2 images could not be loaded)`.
 - Any other backend (the echo agent) gets the caption and `(1 image not shown: this
   backend cannot take images)` (`(2 images not shown: …)`; the note alone without a
@@ -2632,8 +2649,13 @@ or `(n images)` after it.
 history only images' metadata), so `send_image` ([actions](#21-bridge-actions), Coda's
 `mcp__push__send_image`) is the only way out. The path is resolved (symlinks, junctions
 and `..` included) and must be inside one of the configured `roots`; the file must be a
-regular file of at most 10 MiB (checked before it is read, and read with that cap), and its
-bytes must sniff as PNG, JPEG, WebP or GIF: the name never counts. It goes to the owner's
+regular file of at most 10 MiB, and its bytes must sniff as PNG, JPEG, WebP or GIF: the
+name never counts. The file is opened first and checked by its handle (regular file,
+size); the path is then resolved again and must still be the same real path inside the
+roots and name the opened file (same size and times; on Unix the same inode); the bytes
+are read from the handle with the 10 MiB cap. A file swapped out and back in between with
+identical size and times would go unnoticed (std has no stable file id on Windows); that
+takes write access inside the roots. It goes to the owner's
 direct chat through `send_images`. Refusals are short and never name a path outside the
 roots.
 

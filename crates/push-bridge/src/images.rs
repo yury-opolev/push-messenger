@@ -17,6 +17,9 @@ use crate::folders::{self, FolderError};
 /// The most images of one message handed to the backend.
 pub const MAX_INBOUND_IMAGES: usize = 4;
 
+/// The most images that may wait for the agent's turn to end (all queued messages).
+pub const MAX_QUEUED_IMAGES: usize = 8;
+
 /// The media type of `bytes` when they are an image the backend may take: 1 to
 /// [`MAX_IMAGE_BYTES`] bytes of PNG, JPEG, WebP or GIF, by their content.
 pub fn sniffed(bytes: &[u8]) -> Option<&'static str> {
@@ -50,13 +53,61 @@ pub fn not_loaded(count: usize) -> String {
     format!("({} could not be loaded)", images(count))
 }
 
-/// The note for images refused by their content or size, or beyond
-/// [`MAX_INBOUND_IMAGES`].
-pub fn refused(count: usize) -> String {
+/// The note for images refused by their content or size (`max_bytes`: the largest the
+/// backend takes), or beyond [`MAX_INBOUND_IMAGES`].
+pub fn refused(count: usize, max_bytes: usize) -> String {
     format!(
-        "({} refused: only up to {MAX_INBOUND_IMAGES} PNG, JPEG, WebP or GIF images of up to 10 MiB each)",
-        images(count)
+        "({} refused: only up to {MAX_INBOUND_IMAGES} PNG, JPEG, WebP or GIF images of up to {} each)",
+        images(count),
+        size_text(max_bytes)
     )
+}
+
+/// `5 MiB`, `512 KiB` or `100 bytes`.
+fn size_text(bytes: usize) -> String {
+    const KIB: usize = 1024;
+    const MIB: usize = 1024 * KIB;
+    match bytes {
+        bytes if bytes >= MIB && bytes % MIB == 0 => format!("{} MiB", bytes / MIB),
+        bytes if bytes >= KIB && bytes % KIB == 0 => format!("{} KiB", bytes / KIB),
+        bytes => format!("{bytes} bytes"),
+    }
+}
+
+/// The note for images dropped because [`MAX_QUEUED_IMAGES`] were waiting.
+pub fn dropped(count: usize) -> String {
+    format!("({} dropped: too many were waiting)", images(count))
+}
+
+/// The owner's reply when `count` images were dropped because [`MAX_QUEUED_IMAGES`]
+/// were waiting for `agent`.
+pub fn too_many_waiting(count: usize, agent: &str) -> String {
+    let verb = if count == 1 { "was" } else { "were" };
+    format!(
+        "{} {verb} dropped: too many images are already waiting for {agent}. Send {} again once it answers.",
+        images(count),
+        if count == 1 { "it" } else { "them" },
+    )
+}
+
+/// After the agent's name: why it refused a steer's `count` images (Coda's
+/// `imagesUnsupported`, else `invalidImage`). Nothing of the message was delivered.
+pub fn refusal(reason: &str, count: usize) -> String {
+    let (what, it) = if count == 1 {
+        ("the image", "it")
+    } else {
+        ("the images", "them")
+    };
+    if reason == "imagesUnsupported" {
+        format!(
+            "could not take {what}: its current model cannot see images, so this message was not delivered. Switch to a model that can, then send {it} again."
+        )
+    } else {
+        format!(
+            "could not take {what}: {} is not a valid image, so this message was not delivered.",
+            if count == 1 { "it" } else { "one of them" }
+        )
+    }
 }
 
 /// `(image)` or `(n images)`: a message's images where it reads as text.
@@ -124,23 +175,41 @@ pub fn inside_roots(requested: &str, current: &Path, roots: &[PathBuf]) -> Optio
 /// The image file `requested` (relative to `current`) to send: inside one of `roots`
 /// (its real path), a regular file of at most [`MAX_IMAGE_BYTES`] whose content is a
 /// PNG, JPEG, WebP or GIF image. Returns its real path and the image.
+///
+/// The file is opened first and checked by its handle (a regular file, its size); then
+/// its path is resolved again, must still be the same real path inside the roots, and
+/// must still name the opened file ([`still_at`]). The bytes are read from the handle,
+/// at most one more than the limit. What remains: a file swapped out and back between
+/// the first resolution and the second, with the same size and times (on Windows,
+/// where std has no stable file id), would go unnoticed; that takes write access
+/// inside the roots, where the backend's own tools write anyway.
 pub fn load(
     requested: &str,
     current: &Path,
     roots: &[PathBuf],
 ) -> Result<(PathBuf, ImageUpload), ImageError> {
-    let real = folders::real_inside(requested, current, roots).map_err(|error| match error {
-        FolderError::OutsideRoots => ImageError::OutsideRoots,
-        _ => ImageError::NotFound,
+    let resolve = || {
+        folders::real_inside(requested, current, roots).map_err(|error| match error {
+            FolderError::OutsideRoots => ImageError::OutsideRoots,
+            _ => ImageError::NotFound,
+        })
+    };
+    let real = resolve()?;
+    let file = std::fs::File::open(&real).map_err(|_| match std::fs::metadata(&real) {
+        Ok(metadata) if !metadata.is_file() => ImageError::NotAFile,
+        Ok(_) => ImageError::Unreadable,
+        Err(_) => ImageError::NotFound,
     })?;
-    let metadata = std::fs::metadata(&real).map_err(|_| ImageError::NotFound)?;
+    let metadata = file.metadata().map_err(|_| ImageError::Unreadable)?;
     if !metadata.is_file() {
         return Err(ImageError::NotAFile);
     }
     if metadata.len() > MAX_IMAGE_BYTES as u64 {
         return Err(ImageError::TooLarge);
     }
-    let file = std::fs::File::open(&real).map_err(|_| ImageError::Unreadable)?;
+    if resolve()? != real || !still_at(&real, &file) {
+        return Err(ImageError::Unreadable);
+    }
     let mut bytes = Vec::new();
     file.take(MAX_IMAGE_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
@@ -156,6 +225,26 @@ pub fn load(
             media_type: media_type.to_owned(),
         },
     ))
+}
+
+/// Whether the file at `path` is still the `file` opened from it: the same size and
+/// times (and, on Unix, the same device and inode). A file replaced after it was opened
+/// (renamed over, or the path pointed elsewhere) differs.
+fn still_at(path: &Path, file: &std::fs::File) -> bool {
+    let (Ok(at_path), Ok(opened)) = (std::fs::metadata(path), file.metadata()) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (at_path.dev(), at_path.ino()) != (opened.dev(), opened.ino()) {
+            return false;
+        }
+    }
+    at_path.is_file()
+        && at_path.len() == opened.len()
+        && at_path.modified().ok() == opened.modified().ok()
+        && at_path.created().ok() == opened.created().ok()
 }
 
 #[cfg(test)]
@@ -295,6 +384,24 @@ pub(crate) mod tests {
             load_in(&fixture, "huge.png").unwrap_err(),
             ImageError::TooLarge
         );
+    }
+
+    #[test]
+    fn a_file_replaced_after_it_was_opened_is_not_taken() {
+        let fixture = fixture();
+        let path = fixture.root.join("shot.png");
+        let canonical = std::fs::canonicalize(&path).unwrap();
+        let file = std::fs::File::open(&canonical).unwrap();
+        assert!(still_at(&canonical, &file));
+        let other = fixture.root.join("other.png");
+        let mut bytes = png();
+        bytes.extend_from_slice(b"-replaced");
+        std::fs::write(&other, bytes).unwrap();
+        if std::fs::rename(&other, &path).is_err() {
+            eprintln!("note: this host does not replace an open file; skipped");
+            return;
+        }
+        assert!(!still_at(&canonical, &file));
     }
 
     #[test]

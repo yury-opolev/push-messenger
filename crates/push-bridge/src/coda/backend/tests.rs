@@ -1475,13 +1475,13 @@ async fn images_go_with_a_prompt_and_a_steer_in_coda_s_shape() {
     use base64::Engine as _;
     let encoded = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
     let mut h = harness();
-    let mut fake = h.running().await;
+    let mut fake = start_with_image_steering(&mut h, Some(true)).await;
     assert!(h.backend.accepts_images());
 
     let backend = Arc::clone(&h.backend);
     let prompt = tokio::spawn(async move {
         let images = vec![image("image/png", b"png-bytes"), image("image/gif", b"gif")];
-        backend.prompt_with_images("look at this", images).await
+        backend.prompt_with_images("look at this", &images).await
     });
     let (id, params) = within(fake.expect("session/prompt")).await;
     assert_eq!(
@@ -1501,7 +1501,7 @@ async fn images_go_with_a_prompt_and_a_steer_in_coda_s_shape() {
     let backend = Arc::clone(&h.backend);
     let prompt = tokio::spawn(async move {
         backend
-            .prompt_with_images("", vec![image("image/jpeg", b"jpg")])
+            .prompt_with_images("", &[image("image/jpeg", b"jpg")])
             .await
     });
     let (id, params) = within(fake.expect("session/prompt")).await;
@@ -1515,7 +1515,7 @@ async fn images_go_with_a_prompt_and_a_steer_in_coda_s_shape() {
     let backend = Arc::clone(&h.backend);
     let steer = tokio::spawn(async move {
         backend
-            .steer_with_images("", vec![image("image/webp", b"webp")])
+            .steer_with_images("", &[image("image/webp", b"webp")])
             .await
     });
     let (id, params) = within(fake.expect("session/steer")).await;
@@ -1525,4 +1525,86 @@ async fn images_go_with_a_prompt_and_a_steer_in_coda_s_shape() {
     );
     fake.respond(&id, json!({"ok": true})).await;
     assert_eq!(within(steer).await.unwrap(), Ok(SteerOutcome::Accepted));
+}
+
+/// Starts a new process whose `initialize` result advertises `steering.images` (or not).
+async fn start_with_image_steering(h: &mut Harness, supported: Option<bool>) -> FakeCoda {
+    let backend = Arc::clone(&h.backend);
+    let start = tokio::spawn(async move {
+        backend
+            .start(options("/work/a", None, PermissionMode::Default))
+            .await
+    });
+    let mut fake = within(h.fakes.recv()).await.expect("a spawn");
+    let (id, _) = within(fake.expect("initialize")).await;
+    let mut result = FakeCoda::initialize_result("s-1");
+    if let Some(supported) = supported {
+        result["capabilities"]["steering.images"] = json!({ "supported": supported });
+    }
+    fake.respond(&id, result).await;
+    within(start).await.unwrap().unwrap();
+    fake
+}
+
+#[tokio::test]
+async fn images_steer_only_a_coda_that_advertises_steering_images() {
+    let mut h = harness();
+    let mut fake = start_with_image_steering(&mut h, Some(true)).await;
+    assert!(h.backend.steers_images());
+    let backend = Arc::clone(&h.backend);
+    let steer = tokio::spawn(async move {
+        backend
+            .steer_with_images("see", &[image("image/png", b"png")])
+            .await
+    });
+    let (id, params) = within(fake.expect("session/steer")).await;
+    assert_eq!(params["images"][0]["mediaType"], "image/png");
+    fake.respond(&id, json!({"ok": true})).await;
+    assert_eq!(within(steer).await.unwrap(), Ok(SteerOutcome::Accepted));
+}
+
+#[tokio::test]
+async fn a_coda_without_steering_images_is_never_steered_with_images() {
+    for supported in [None, Some(false)] {
+        let mut h = harness();
+        let mut fake = start_with_image_steering(&mut h, supported).await;
+        assert!(!h.backend.steers_images(), "{supported:?}");
+        // Refused here: such a Coda would drop the images and take the text alone.
+        let outcome = within(
+            h.backend
+                .steer_with_images("see", &[image("image/png", b"png")]),
+        )
+        .await;
+        assert_eq!(
+            outcome,
+            Ok(SteerOutcome::Rejected(STEERING_IMAGES_UNSUPPORTED.into()))
+        );
+        let backend = Arc::clone(&h.backend);
+        let steer = tokio::spawn(async move { backend.steer("text only").await });
+        let (id, params) = within(fake.expect("session/steer")).await;
+        assert_eq!(
+            params,
+            json!({"text": "text only"}),
+            "nothing was sent before"
+        );
+        fake.respond(&id, json!({"ok": true})).await;
+        within(steer).await.unwrap().unwrap();
+        // A prompt takes images whatever the capability.
+        let backend = Arc::clone(&h.backend);
+        let prompt = tokio::spawn(async move {
+            backend
+                .prompt_with_images("", &[image("image/png", b"png")])
+                .await
+        });
+        let (id, params) = within(fake.expect("session/prompt")).await;
+        assert_eq!(params["images"][0]["mediaType"], "image/png");
+        fake.respond(&id, json!({"ok": true})).await;
+        within(prompt).await.unwrap().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn coda_takes_images_of_up_to_5_mib() {
+    let h = harness();
+    assert_eq!(h.backend.max_image_bytes(), 5 * 1024 * 1024);
 }

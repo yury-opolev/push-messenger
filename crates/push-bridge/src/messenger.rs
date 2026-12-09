@@ -15,7 +15,7 @@ use push_sdk::{
     SdkError, UserId,
 };
 use serde_json::{Value, json};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, mpsc, oneshot};
 
 /// Events waiting for the core, as the SDK's own queue.
 pub const EVENT_QUEUE: usize = 10_000;
@@ -486,6 +486,8 @@ struct Recorded {
     chats_gate: Option<SdkError>,
     /// The full images of the attachments delivered, by id.
     attachments: HashMap<AttachmentId, Vec<u8>>,
+    /// The next downloads wait for these before they return.
+    download_holds: VecDeque<oneshot::Receiver<()>>,
 }
 
 /// The agent's settings with `inbound`, the outgoing policies at the server's defaults.
@@ -729,6 +731,14 @@ impl TestMessenger {
         }
         self.inject(Event::MessageAdded(message.clone()));
         message
+    }
+
+    /// The next download (recorded at once) returns only once the sender is used or
+    /// dropped.
+    pub fn hold_next_download(&self) -> oneshot::Sender<()> {
+        let (release, hold) = oneshot::channel();
+        self.lock().download_holds.push_back(hold);
+        release
     }
 
     /// The images sent: `(conversation, images, caption)`.
@@ -1113,6 +1123,10 @@ impl Messenger for TestMessenger {
             message,
             attachment,
         });
+        let hold = self.lock().download_holds.pop_front();
+        if let Some(hold) = hold {
+            let _ = hold.await;
+        }
         if let Some(error) = self.failure("download_attachment") {
             return Err(error);
         }

@@ -310,6 +310,13 @@ impl From<String> for Input {
     }
 }
 
+/// An owner's message on its way to the agent ([`Core::arriving`]).
+enum Arriving {
+    /// Its images are downloading (download id).
+    Downloading(u64),
+    Ready(Input),
+}
+
 /// Results of backend calls the core does not wait for.
 enum Internal {
     Prompted {
@@ -319,8 +326,9 @@ enum Internal {
     },
     /// The pause before prompting `input` again is over.
     Retry { input: Input, attempt: u32 },
-    /// The owner's images were downloaded (or not): `input` goes to the backend.
-    Downloaded { input: Input },
+    /// The owner's images were downloaded (or not): `input` goes to the backend in its
+    /// turn (download `id`).
+    Downloaded { id: u64, input: Input },
     Commanded {
         command: BackendCommand,
         /// The folder and session the command ran in.
@@ -454,6 +462,11 @@ struct Core<M: Messenger> {
     turn: Option<Turn>,
     /// The owner's texts waiting for the turn (or a slot-holding command) to end.
     queued: Vec<Input>,
+    /// The owner's messages for the agent in the order they came, while an earlier one's
+    /// images are downloading: each goes on once everything ahead of it has.
+    arriving: VecDeque<Arriving>,
+    /// The id of the next download.
+    next_download: u64,
     /// Backend commands running that keep the agent busy without a turn (`/compact`,
     /// `/fork`): texts wait for them.
     slot_commands: usize,
@@ -576,6 +589,8 @@ impl<M: Messenger> Core<M> {
             engine_instance: None,
             turn: None,
             queued: Vec::new(),
+            arriving: VecDeque::new(),
+            next_download: 0,
             slot_commands: 0,
             new_after_turn: false,
             open: Vec::new(),
@@ -723,7 +738,7 @@ impl<M: Messenger> Core<M> {
                 result,
             } => self.prompted(input, attempt, result).await,
             Internal::Retry { input, attempt } => self.deliver(input, attempt).await,
-            Internal::Downloaded { input } => self.deliver(input, 0).await,
+            Internal::Downloaded { id, input } => self.downloaded(id, input).await,
             Internal::Commanded {
                 command,
                 folder,

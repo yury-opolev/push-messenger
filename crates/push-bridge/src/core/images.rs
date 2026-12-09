@@ -4,7 +4,7 @@
 
 use push_sdk::{AttachmentInfo, ClientMsgId, MessageId};
 
-use super::{Core, Input, Internal};
+use super::{Arriving, Core, Input, Internal};
 use crate::actions::{ActionCode, ActionResult};
 use crate::backend::PromptImage;
 use crate::images::{self, ImageError, MAX_IMAGE_BYTES, MAX_INBOUND_IMAGES};
@@ -13,7 +13,8 @@ use crate::messenger::Messenger;
 impl<M: Messenger> Core<M> {
     /// An owner's message with images: never a command or a card's answer, whatever its
     /// caption. A backend that takes images gets them once downloaded and checked (in
-    /// the background, then as any text: a prompt, a steer or queued); any other backend
+    /// the background; the owner's later messages wait for it, so they reach the backend
+    /// in order), then as any text: a prompt, a steer or queued. Any other backend
     /// gets the caption and a note, and nothing is downloaded.
     pub(super) async fn owner_images(&mut self, message: push_sdk::Message) {
         let caption = message.body.unwrap_or_default();
@@ -24,15 +25,47 @@ impl<M: Messenger> Core<M> {
         tracing::info!(event = "owner_images", count);
         if !self.backend.accepts_images() {
             let text = images::with_note(&caption, &images::not_shown(count));
-            return self.deliver(text.into(), 0).await;
+            return self.send_input(text.into()).await;
         }
         let messenger = self.messenger.clone();
         let internal = self.internal.clone();
-        let (id, attachments) = (message.message_id, message.attachments);
+        let max_bytes = self.backend.max_image_bytes();
+        let id = self.next_download;
+        self.next_download += 1;
+        self.arriving.push_back(Arriving::Downloading(id));
+        let (message, attachments) = (message.message_id, message.attachments);
         tokio::spawn(async move {
-            let input = download(messenger.as_ref(), id, attachments, caption).await;
-            let _ = internal.send(Internal::Downloaded { input });
+            let input =
+                download(messenger.as_ref(), message, attachments, caption, max_bytes).await;
+            let _ = internal.send(Internal::Downloaded { id, input });
         });
+    }
+
+    /// `input` for the agent: at once, or after the owner's messages ahead of it whose
+    /// images are still downloading.
+    pub(super) async fn send_input(&mut self, input: Input) {
+        if self.arriving.is_empty() {
+            self.deliver(input, 0).await;
+        } else {
+            self.arriving.push_back(Arriving::Ready(input));
+        }
+    }
+
+    /// Download `id` is done: it and whatever was waiting for it go on, in order.
+    pub(super) async fn downloaded(&mut self, id: u64, input: Input) {
+        let slot = self
+            .arriving
+            .iter_mut()
+            .find(|slot| matches!(slot, Arriving::Downloading(slot) if *slot == id));
+        match slot {
+            Some(slot) => *slot = Arriving::Ready(input),
+            None => return self.deliver(input, 0).await,
+        }
+        while matches!(self.arriving.front(), Some(Arriving::Ready(_))) {
+            if let Some(Arriving::Ready(input)) = self.arriving.pop_front() {
+                self.deliver(input, 0).await;
+            }
+        }
     }
 
     /// The backend's image was queued as message `id`: it shows in the peek.
@@ -46,18 +79,22 @@ impl<M: Messenger> Core<M> {
 }
 
 /// The owner's images, downloaded and checked: at most [`MAX_INBOUND_IMAGES`], each at
-/// most [`MAX_IMAGE_BYTES`] and a PNG, JPEG, WebP or GIF by its content (the type sent on
-/// is the one sniffed). The caption carries a note for those refused or not loaded.
+/// most `max_bytes` (the backend's limit, never above [`MAX_IMAGE_BYTES`]) and a PNG,
+/// JPEG, WebP or GIF by its content (the type sent on is the one sniffed). An image the
+/// server says is larger is not downloaded. The caption carries a note for those refused
+/// or not loaded.
 async fn download<M: Messenger + ?Sized>(
     messenger: &M,
     message: Option<MessageId>,
     attachments: Vec<AttachmentInfo>,
     caption: String,
+    max_bytes: usize,
 ) -> Input {
+    let max_bytes = max_bytes.min(MAX_IMAGE_BYTES);
     let mut images = Vec::new();
     let (mut failed, mut refused) = (0, 0);
     for (index, attachment) in attachments.into_iter().enumerate() {
-        if index >= MAX_INBOUND_IMAGES || attachment.size > MAX_IMAGE_BYTES as u64 {
+        if index >= MAX_INBOUND_IMAGES || attachment.size > max_bytes as u64 {
             refused += 1;
             continue;
         }
@@ -66,6 +103,7 @@ async fn download<M: Messenger + ?Sized>(
             continue;
         };
         match messenger.download_attachment(message, attachment.id).await {
+            Ok(bytes) if bytes.len() > max_bytes => refused += 1,
             Ok(bytes) => match images::sniffed(&bytes) {
                 Some(media_type) => images.push(PromptImage {
                     media_type: media_type.to_owned(),
@@ -87,7 +125,7 @@ async fn download<M: Messenger + ?Sized>(
         text = images::with_note(&text, &images::not_loaded(failed));
     }
     if refused > 0 {
-        text = images::with_note(&text, &images::refused(refused));
+        text = images::with_note(&text, &images::refused(refused, max_bytes));
     }
     Input { text, images }
 }

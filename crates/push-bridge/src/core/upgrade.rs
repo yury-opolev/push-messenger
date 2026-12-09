@@ -311,7 +311,7 @@ impl<M: Messenger> Core<M> {
     /// Holds the owner's text until the backend is back; the first one of a pause is
     /// answered.
     pub(super) fn hold(&mut self, input: Input) {
-        self.queued.push(input);
+        self.queue(input);
         let first = self
             .pause
             .as_mut()

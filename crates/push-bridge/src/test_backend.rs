@@ -11,8 +11,8 @@ use tokio::time::Instant;
 use crate::backend::{
     Answer, Backend, BackendCommand, BackendError, BackendEvent, BackendRequest, BackendStatus,
     Capability, CommandReply, ContactId, ContactInfo, ErrorKind, PendingMessages, PrepareOptions,
-    Prepared, PromptImage, RequestKind, Responder, StartOptions, Started, SteerOutcome, TextFormat,
-    TurnSource, without_images,
+    Prepared, PromptImage, RequestKind, Responder, STEERING_IMAGES_UNSUPPORTED, StartOptions,
+    Started, SteerOutcome, TextFormat, TurnSource, without_images,
 };
 use crate::messenger::wait;
 
@@ -62,6 +62,10 @@ struct Script {
     accepts_images: bool,
     /// The images prompted or steered with, in order.
     images: Vec<PromptImage>,
+    /// Takes images with steers too.
+    steers_images: bool,
+    /// The largest image it takes.
+    max_image_bytes: usize,
 }
 
 /// A [`Backend`] a test scripts.
@@ -99,6 +103,8 @@ impl TestBackend {
                 contact_infos: Vec::new(),
                 accepts_images: false,
                 images: Vec::new(),
+                steers_images: true,
+                max_image_bytes: push_sdk::MAX_IMAGE_BYTES,
             }),
             changed: Notify::new(),
         }
@@ -130,6 +136,17 @@ impl TestBackend {
     /// Without (the default) it is prompted with the text and a note, as by default.
     pub fn set_accepts_images(&self, accepts: bool) {
         self.lock().accepts_images = accepts;
+    }
+
+    /// Takes images with steers too (the default); without, a steer with images is
+    /// refused as [`STEERING_IMAGES_UNSUPPORTED`] (and recorded as `steer refused …`).
+    pub fn set_steers_images(&self, steers: bool) {
+        self.lock().steers_images = steers;
+    }
+
+    /// The largest image it takes (by default push-sdk's limit).
+    pub fn set_max_image_bytes(&self, max: usize) {
+        self.lock().max_image_bytes = max;
     }
 
     /// The images prompted or steered with so far, in order.
@@ -384,31 +401,45 @@ impl Backend for TestBackend {
         self.lock().accepts_images
     }
 
+    fn steers_images(&self) -> bool {
+        self.lock().steers_images
+    }
+
+    fn max_image_bytes(&self) -> usize {
+        self.lock().max_image_bytes
+    }
+
     async fn prompt_with_images(
         &self,
         text: &str,
-        images: Vec<PromptImage>,
+        images: &[PromptImage],
     ) -> Result<(), BackendError> {
         if !self.accepts_images() {
             return self.prompt(&without_images(text, images.len())).await;
         }
-        self.record(format!("prompt {text} [{}]", described(&images)));
+        self.record(format!("prompt {text} [{}]", described(images)));
         let mut script = self.lock();
-        script.images.extend(images);
+        script.images.extend_from_slice(images);
         script.prompts.pop_front().unwrap_or(Ok(()))
     }
 
     async fn steer_with_images(
         &self,
         text: &str,
-        images: Vec<PromptImage>,
+        images: &[PromptImage],
     ) -> Result<SteerOutcome, BackendError> {
         if !self.accepts_images() {
             return self.steer(&without_images(text, images.len())).await;
         }
-        self.record(format!("steer {text} [{}]", described(&images)));
+        if !self.steers_images() {
+            self.record(format!("steer refused {text} [{}]", described(images)));
+            return Ok(SteerOutcome::Rejected(
+                STEERING_IMAGES_UNSUPPORTED.to_owned(),
+            ));
+        }
+        self.record(format!("steer {text} [{}]", described(images)));
         let mut script = self.lock();
-        script.images.extend(images);
+        script.images.extend_from_slice(images);
         script
             .steers
             .pop_front()

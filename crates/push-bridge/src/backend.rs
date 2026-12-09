@@ -483,6 +483,10 @@ pub fn without_images(text: &str, count: usize) -> String {
     crate::images::with_note(text, &crate::images::not_shown(count))
 }
 
+/// The [`SteerOutcome::Rejected`] reason of a steer with images to a backend that does
+/// not [`Backend::steers_images`]: nothing was steered.
+pub const STEERING_IMAGES_UNSUPPORTED: &str = "steeringImagesUnsupported";
+
 /// An agent backend the core drives.
 #[async_trait::async_trait]
 pub trait Backend: Send + Sync + 'static {
@@ -541,20 +545,33 @@ pub trait Backend: Send + Sync + 'static {
     fn accepts_images(&self) -> bool {
         false
     }
+    /// Takes images with a steer too ([`Backend::steer_with_images`]); `false`: the core
+    /// never steers with images, they wait for the turn's end and go with the next
+    /// prompt. Asked for each steer (Coda's depends on the process running).
+    fn steers_images(&self) -> bool {
+        true
+    }
+    /// The largest image (in bytes) the backend takes; larger ones are refused before
+    /// they are downloaded (or once their bytes turn out larger).
+    fn max_image_bytes(&self) -> usize {
+        push_sdk::MAX_IMAGE_BYTES
+    }
     /// [`Backend::prompt`] with `images` (checked by their content); `text` may be
     /// empty. By default the text and a note that the images are not shown.
     async fn prompt_with_images(
         &self,
         text: &str,
-        images: Vec<PromptImage>,
+        images: &[PromptImage],
     ) -> Result<(), BackendError> {
         self.prompt(&without_images(text, images.len())).await
     }
-    /// [`Backend::steer`] with `images`; by default the text and a note.
+    /// [`Backend::steer`] with `images`; by default the text and a note. A backend that
+    /// does not [`Backend::steers_images`] answers
+    /// `Rejected(`[`STEERING_IMAGES_UNSUPPORTED`]`)` without steering.
     async fn steer_with_images(
         &self,
         text: &str,
-        images: Vec<PromptImage>,
+        images: &[PromptImage],
     ) -> Result<SteerOutcome, BackendError> {
         self.steer(&without_images(text, images.len())).await
     }
