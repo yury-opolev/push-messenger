@@ -9,6 +9,7 @@
 //! built-in templates, and, with calls enabled, runs the call engine (voice calls design,
 //! docs/superpowers/specs/2026-11-03-voice-calls-design.md).
 
+mod attachments;
 pub mod calls;
 mod config;
 mod convert;
@@ -22,8 +23,14 @@ mod requests;
 mod server;
 mod templates;
 
+pub use attachments::{
+    AttachmentSettings, AttachmentsApi, LinkKeys, collect_garbage, link_path,
+    run_garbage_collection,
+};
 pub use calls::{CallHistory, CallHistoryApi, CallService, CallsApi, RedisCalls};
-pub use config::{AgentsConfig, CallsConfig, Config, ConfigError, MigrateConfig};
+pub use config::{
+    AgentsConfig, AttachmentsConfig, CallsConfig, Config, ConfigError, MigrateConfig,
+};
 pub use grpc::{
     AccountsApi, DirectoryApi, InternalToken, InternalTokens, MAX_VISIBLE_USERS, MessagingApi,
 };

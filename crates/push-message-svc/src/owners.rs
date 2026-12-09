@@ -21,10 +21,11 @@ use push_proto::v1::{self, Contact, ContactList, HistoryPage};
 use tokio_util::sync::CancellationToken;
 use tonic::{Request, Response, Status};
 
+use crate::attachments::delivers;
 use crate::calls::history::{cursor, entry};
 use crate::convert::{
-    Viewer, agent_settings, contact_state, deliver, domain_error, inbound_policy_from_wire,
-    invalid, micros, outgoing_action, outgoing_policy_from_wire, parse_id,
+    Viewer, agent_settings, contact_state, domain_error, inbound_policy_from_wire, invalid, micros,
+    outgoing_action, outgoing_policy_from_wire, parse_id,
 };
 
 /// Serves `AgentOwners` over the messaging service.
@@ -236,7 +237,7 @@ where
             .await
             .map_err(domain_error)?;
         Ok(Response::new(HistoryPage {
-            entries: page.entries.into_iter().map(deliver).collect(),
+            entries: delivers(&self.messaging, page.entries).await?,
             has_more: page.has_more,
         }))
     }

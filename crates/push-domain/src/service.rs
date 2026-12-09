@@ -76,6 +76,11 @@ where
         self.attachments_enabled
     }
 
+    /// The time now, by the service's clock.
+    pub fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        self.clock.now()
+    }
+
     /// The same service, releasing refused requests to agents after a uniformly random
     /// delay between `min` and `max` (spec 2026-11-06 agent connections §3.2).
     pub fn with_refusal_delay(mut self, min: TimeDelta, max: TimeDelta) -> Self {

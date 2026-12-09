@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use prost::Message;
-use push_message_svc::{AgentsConfig, CallsConfig, Config, Listeners, serve};
+use push_message_svc::{AgentsConfig, AttachmentsConfig, CallsConfig, Config, Listeners, serve};
 use push_proto::internal::v1::accounts_client::AccountsClient;
 use push_proto::internal::v1::directory_client::DirectoryClient;
 use push_proto::internal::v1::messaging_client::MessagingClient;
@@ -120,6 +120,7 @@ async fn start_with(adjust: impl FnOnce(&mut Config)) -> Running {
             refusal_max: Duration::from_secs(1),
             sweep: Duration::from_secs(1),
         },
+        attachments: AttachmentsConfig::default(),
         reload: None,
     };
     adjust(&mut config);
@@ -276,6 +277,7 @@ async fn shutdown_is_honoured_while_the_database_is_unreachable() {
         messaging_token_secondary: None,
         calls: CallsConfig::default(),
         agents: AgentsConfig::default(),
+        attachments: AttachmentsConfig::default(),
         reload: None,
     };
     let shutdown = CancellationToken::new();
@@ -1043,6 +1045,161 @@ async fn activity_rpc_refuses_a_non_member() {
         push_proto::error_from_status(&status).code(),
         v1::ErrorCode::ConversationNotFound
     );
+
+    running.shutdown.cancel();
+    running.server.await.unwrap().unwrap();
+}
+
+/// A PNG of `side` × `side` pixels.
+fn png(side: u32) -> Vec<u8> {
+    let image = image::RgbImage::from_fn(side, side, |x, y| image::Rgb([x as u8, y as u8, 7]));
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    bytes.into_inner()
+}
+
+/// The `Attachments` API sits beside `Messaging` behind the gateway's token: an upload,
+/// a send that claims it, a link and the download, on Postgres.
+#[tokio::test]
+async fn attachments_are_uploaded_linked_and_downloaded_with_the_gateways_token() {
+    use base64::Engine as _;
+    use push_proto::internal::v1::attachments_client::AttachmentsClient;
+    use push_proto::internal::v1::{
+        DownloadRequest, UploadPart, UploadStart, download_part, upload_part,
+    };
+    use push_proto::v1::{AttachmentLink, AttachmentRef};
+
+    let running = start_with(|config| {
+        config.attachments = AttachmentsConfig {
+            enabled: true,
+            link_key: Some(base64::engine::general_purpose::STANDARD.encode([5u8; 32])),
+            ..AttachmentsConfig::default()
+        };
+    })
+    .await;
+    let (alice, bob, conversation) = direct_chat(&running).await;
+    let url = format!("http://{}", running.grpc);
+    let channel = Channel::from_shared(url.clone())
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
+    let bearer: MetadataValue<_> = format!("Bearer {MESSAGING_TOKEN}").parse().unwrap();
+    let mut attachments =
+        AttachmentsClient::with_interceptor(channel.clone(), move |mut request: Request<()>| {
+            request
+                .metadata_mut()
+                .insert("authorization", bearer.clone());
+            Ok(request)
+        });
+    let mut messaging = messaging_client(url).await;
+    let identified = messaging
+        .identify(IdentifyRequest {
+            user_id: id_bytes(alice.0),
+            device_id: id_bytes(alice.1),
+            issued_at: chrono::Utc::now().timestamp(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(
+        identified
+            .capabilities
+            .contains(&(push_proto::v1::Capability::Attachments as i32))
+    );
+
+    let image = png(40);
+    let parts = |image: &[u8]| {
+        let start = UploadPart {
+            part: Some(upload_part::Part::Start(UploadStart {
+                user_id: id_bytes(alice.0),
+                device_id: id_bytes(alice.1),
+                issued_at: chrono::Utc::now().timestamp(),
+                declared_type: "image/png".to_owned(),
+                content_length: Some(image.len() as u64),
+            })),
+        };
+        let chunk = UploadPart {
+            part: Some(upload_part::Part::Chunk(image.to_vec())),
+        };
+        tokio_stream::iter([start, chunk])
+    };
+    let status = AttachmentsClient::new(channel)
+        .upload(parts(&image))
+        .await
+        .unwrap_err();
+    assert_eq!(status.code(), tonic::Code::Unauthenticated);
+    let uploaded = attachments
+        .upload(parts(&image))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(uploaded.media_type, "image/png");
+
+    let ack = messaging
+        .send(SendRequest {
+            user_id: id_bytes(alice.0),
+            device_id: id_bytes(alice.1),
+            send: Some(v1::Send {
+                client_msg_id: id_bytes(Uuid::now_v7()),
+                conversation_id: conversation,
+                content_type: v1::ContentType::Text.into(),
+                body: b"look".to_vec(),
+                client_ts: None,
+                attachments: vec![AttachmentRef {
+                    attachment_id: uploaded.attachment_id.clone(),
+                }],
+            }),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let synced = messaging
+        .sync(SyncRequest {
+            device_id: id_bytes(bob.1),
+            limit: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(synced.entries[0].attachments.len(), 1);
+    assert_eq!(synced.entries[0].attachments[0].width, 40);
+
+    let linked = messaging
+        .request(call(
+            bob.0,
+            request::Body::AttachmentLink(AttachmentLink {
+                message_id: ack.message_id,
+                attachment_id: uploaded.attachment_id.clone(),
+            }),
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    let Some(response::Body::AttachmentLink(link)) = linked.body else {
+        panic!("not a link");
+    };
+    let signature = link.url.rsplit_once("&sig=").unwrap().1.to_owned();
+    let mut downloaded = attachments
+        .download(DownloadRequest {
+            attachment_id: uploaded.attachment_id,
+            expires_at: link.expires_at,
+            user_id: id_bytes(bob.0),
+            signature,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let mut bytes = Vec::new();
+    let mut size = None;
+    while let Some(part) = downloaded.next().await {
+        match part.unwrap().part.unwrap() {
+            download_part::Part::Head(head) => size = Some(head.size),
+            download_part::Part::Chunk(chunk) => bytes.extend(chunk),
+        }
+    }
+    assert_eq!(size, Some(bytes.len() as u64));
+    assert_eq!(bytes.len() as u64, uploaded.size);
 
     running.shutdown.cancel();
     running.server.await.unwrap().unwrap();

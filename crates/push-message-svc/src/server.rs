@@ -13,9 +13,10 @@ use push_credentials::startup::{redis_permanent, retry};
 use push_credentials::{
     AuthMode, AzureConfig, RedisConnector, Rejected, ReloadableSecret, SecretReloader,
 };
-use push_domain::{DomainError, Messaging, SystemClock};
+use push_domain::{DomainError, Messaging, Quota, SystemClock};
 use push_proto::internal::v1::accounts_server::AccountsServer;
 use push_proto::internal::v1::agent_owners_server::AgentOwnersServer;
+use push_proto::internal::v1::attachments_server::AttachmentsServer;
 use push_proto::internal::v1::calls_server::CallsServer;
 use push_proto::internal::v1::directory_server::DirectoryServer;
 use push_proto::internal::v1::messaging_server::MessagingServer;
@@ -26,8 +27,9 @@ use tokio_stream::wrappers::TcpListenerStream;
 use tokio_util::sync::CancellationToken;
 
 use crate::Listeners;
+use crate::attachments::{AttachmentSettings, AttachmentsApi, LinkKeys, run_garbage_collection};
 use crate::calls::{CallHistory, CallHistoryApi, CallService, CallsApi, RedisCalls};
-use crate::config::{Config, MigrateConfig, token_pair};
+use crate::config::{AttachmentsConfig, Config, MigrateConfig, token_pair};
 use crate::grpc::{AccountsApi, DirectoryApi, InternalToken, InternalTokens, MessagingApi};
 use crate::metrics::Metrics;
 use crate::notify::RedisNotifier;
@@ -46,9 +48,11 @@ const RETRY_DELAY: Duration = Duration::from_secs(2);
 /// until they succeed, so the service may start before its datastores. `/metrics` serves
 /// the call history metrics, the call metrics with calls enabled and the secret reload
 /// metrics with `PUSH_SECRET_RELOAD`, in the Prometheus text format. The internal tokens
-/// are reread from their files with `PUSH_SECRET_RELOAD` until shutdown. The call history
-/// retention purge runs beside the APIs until shutdown, and
-/// with calls enabled the call sweeper too.
+/// are reread from their files with `PUSH_SECRET_RELOAD` until shutdown, and so is the
+/// attachment link key. The call history
+/// retention purge and the attachment garbage collection run beside the APIs until
+/// shutdown, and with calls enabled the call sweeper too. `Attachments` is served on the
+/// `Messaging` listener behind the same token.
 pub async fn serve(
     config: Config,
     listeners: Listeners,
@@ -89,6 +93,7 @@ pub async fn serve(
             ],
         ],
     )?;
+    let attachments = attachment_settings(&reloader, &config.attachments)?;
     let ready = Health {
         store: Arc::new(OnceLock::new()),
         shutdown: shutdown.clone(),
@@ -176,10 +181,12 @@ pub async fn serve(
     let presence = Arc::new(notifier.presence());
     let call_notifier = notifier.clone();
     let messaging = Arc::new(
-        Messaging::new(store.clone(), SystemClock, notifier).with_refusal_delay(
-            delta(config.agents.refusal_min),
-            delta(config.agents.refusal_max),
-        ),
+        Messaging::new(store.clone(), SystemClock, notifier)
+            .with_refusal_delay(
+                delta(config.agents.refusal_min),
+                delta(config.agents.refusal_max),
+            )
+            .with_attachments(attachments.is_some()),
     );
     // Before readiness and serving, so clients find the built-ins in the first catalog.
     let seeding_fatal = |error: &anyhow::Error| {
@@ -228,20 +235,35 @@ pub async fn serve(
     if let Some(calls) = &calls {
         messaging_api = messaging_api.with_calls(Arc::clone(calls) as Arc<dyn CallsApi>);
     }
+    if let Some(attachments) = &attachments {
+        tracing::info!(
+            max_bytes = attachments.max_bytes,
+            link_ttl_s = attachments.link_ttl.num_seconds(),
+            "attachments are enabled"
+        );
+        messaging_api = messaging_api.with_attachments(attachments.clone());
+    }
+    let attachments_api = AttachmentsApi::new(Arc::clone(&messaging), attachments);
 
     // Every socket is already listening, so connections wait in the backlog until
     // the corresponding tonic server starts accepting.
     let mut servers = JoinSet::new();
-    tracing::info!(addr = %config.grpc_addr, "serving Messaging gRPC");
+    tracing::info!(addr = %config.grpc_addr, "serving Messaging and Attachments gRPC");
+    // The gateway's token guards both: each trusts the user and device ids it is given.
+    let messaging_token = with_tokens(
+        InternalToken::messaging(config.messaging_token)
+            .with_secondary(config.messaging_token_secondary),
+        messaging_tokens,
+    );
     servers.spawn(
         tonic::transport::Server::builder()
             .add_service(MessagingServer::with_interceptor(
                 messaging_api,
-                with_tokens(
-                    InternalToken::messaging(config.messaging_token)
-                        .with_secondary(config.messaging_token_secondary),
-                    messaging_tokens,
-                ),
+                messaging_token.clone(),
+            ))
+            .add_service(AttachmentsServer::with_interceptor(
+                attachments_api,
+                messaging_token,
             ))
             .serve_with_incoming_shutdown(
                 TcpListenerStream::new(grpc),
@@ -303,6 +325,14 @@ pub async fn serve(
     }
     {
         let shutdown = shutdown.clone();
+        let messaging = Arc::clone(&messaging);
+        servers.spawn(async move {
+            run_garbage_collection(messaging, shutdown).await;
+            Ok(())
+        });
+    }
+    {
+        let shutdown = shutdown.clone();
         let every = config.agents.sweep;
         servers.spawn(async move {
             run_refusal_sweeper(messaging, every, shutdown).await;
@@ -333,6 +363,37 @@ pub async fn serve(
 /// A configured duration as a domain time span.
 fn delta(duration: Duration) -> chrono::TimeDelta {
     chrono::TimeDelta::from_std(duration).unwrap_or(chrono::TimeDelta::MAX)
+}
+
+/// The attachment settings when attachments are enabled, their link keys registered with
+/// `reloader` so a rotated key file applies from the next link on.
+fn attachment_settings(
+    reloader: &SecretReloader,
+    config: &AttachmentsConfig,
+) -> anyhow::Result<Option<AttachmentSettings>> {
+    let (true, Some(key)) = (config.enabled, config.link_key.as_deref()) else {
+        return Ok(None);
+    };
+    let keys = reloader
+        .watch(
+            ("PUSH_ATTACHMENT_LINK_KEY", key),
+            config
+                .link_key_secondary
+                .as_deref()
+                .map(|secondary| ("PUSH_ATTACHMENT_LINK_KEY_SECONDARY", secondary)),
+            LinkKeys::build,
+        )
+        .map_err(crate::config::problem)?;
+    Ok(Some(AttachmentSettings {
+        keys,
+        max_bytes: config.max_bytes,
+        max_pixels: config.max_pixels,
+        quota: Quota {
+            uploads_per_hour: config.uploads_per_hour,
+            bytes_per_day: config.bytes_per_day,
+        },
+        link_ttl: delta(config.link_ttl),
+    }))
 }
 
 /// One internal API's token variables, primary then secondary, with their start-up values.

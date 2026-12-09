@@ -6,9 +6,10 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::TimeDelta;
 use push_domain::{
-    ClientMsgId, Clock, ConversationId, ConversationKind, ConversationSummary, DeleteMessage,
-    DeviceId, DomainResult, EditText, MAX_HISTORY_PAGE, MAX_PRESENCE_BATCH, MessageId, MessageRef,
-    Messaging, Notifier, PresenceView, Receipts, Role, Store, UserId, ValidationError,
+    AttachmentId, ClientMsgId, Clock, ConversationId, ConversationKind, ConversationSummary,
+    DeleteMessage, DeviceId, DomainResult, EditText, MAX_HISTORY_PAGE, MAX_PRESENCE_BATCH,
+    MessageId, MessageRef, Messaging, Notifier, PresenceView, Receipts, Role, Store, UserId,
+    ValidationError,
 };
 use push_proto::internal::v1::{
     DeleteRequest, EditRequest, ReadUpToRequest, ReadUpToResponse, RequestCall,
@@ -22,9 +23,9 @@ use push_proto::v1::{
 use push_proto::{error_from_status, error_status, id_bytes};
 use tonic::Status;
 
+use crate::attachments::{AttachmentSettings, delivers, not_available};
 use crate::convert::{
-    self, Viewer, contact_state, deliver, domain_error, from_micros, invalid, micros, parse_id,
-    send_ack,
+    self, Viewer, contact_state, domain_error, from_micros, invalid, micros, parse_id, send_ack,
 };
 use crate::presence::{self, PresenceRead, PresenceStates, PresenceUnavailable};
 
@@ -117,6 +118,7 @@ pub(crate) async fn read_up_to<S: Store, C: Clock, N: Notifier>(
 pub(crate) async fn request<S: Store, C: Clock, N: Notifier>(
     messaging: &Messaging<S, C, N>,
     presence: &dyn PresenceStates,
+    attachments: Option<&AttachmentSettings>,
     call: RequestCall,
 ) -> Result<v1::Response, Status> {
     let request = call.request.ok_or_else(|| invalid("request is required"))?;
@@ -126,7 +128,7 @@ pub(crate) async fn request<S: Store, C: Clock, N: Notifier>(
         let body = request
             .body
             .ok_or_else(|| invalid("the request has no body"))?;
-        answer(messaging, presence, user, body).await
+        answer(messaging, presence, attachments, user, body).await
     }
     .await;
     match answered {
@@ -146,6 +148,7 @@ pub(crate) async fn request<S: Store, C: Clock, N: Notifier>(
 async fn answer<S: Store, C: Clock, N: Notifier>(
     messaging: &Messaging<S, C, N>,
     presence: &dyn PresenceStates,
+    attachments: Option<&AttachmentSettings>,
     user: UserId,
     body: request::Body,
 ) -> Result<response::Body, Status> {
@@ -180,7 +183,7 @@ async fn answer<S: Store, C: Clock, N: Notifier>(
                 .await
                 .map_err(domain_error)?;
             response::Body::History(HistoryPage {
-                entries: page.entries.into_iter().map(deliver).collect(),
+                entries: delivers(messaging, page.entries).await?,
                 has_more: page.has_more,
             })
         }
@@ -337,21 +340,19 @@ async fn answer<S: Store, C: Clock, N: Notifier>(
                     .collect(),
             })
         }
-        request::Body::AttachmentLink(_) => return Err(attachments_not_available()),
+        request::Body::AttachmentLink(link) => {
+            let message = parse_id(&link.message_id, "message_id", MessageId)?;
+            let attachment = parse_id(&link.attachment_id, "attachment_id", AttachmentId)?;
+            let settings = attachments
+                .filter(|_| messaging.attachments_enabled())
+                .ok_or_else(not_available)?;
+            let target = messaging
+                .attachment_link_target(user, message, attachment)
+                .await
+                .map_err(domain_error)?;
+            response::Body::AttachmentLink(settings.link(target.id, user, messaging.now()))
+        }
     })
-}
-
-/// The answer to `AttachmentLink` while attachments are not served.
-fn attachments_not_available() -> Status {
-    error_status(
-        tonic::Code::FailedPrecondition,
-        v1::Error {
-            code: v1::ErrorCode::NotAvailable.into(),
-            message: "attachments are not available".to_owned(),
-            retryable: false,
-            ..v1::Error::default()
-        },
-    )
 }
 
 /// `GetPresence`: one presence per distinct id, in request order. Users the viewer may not
