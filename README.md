@@ -263,7 +263,8 @@ Live activity (typing, working, waiting) and presence (online, last seen):
 [docs/activity-presence.md](docs/activity-presence.md).
 Voice calls (1:1 WebRTC audio signalling, off by default, chart: `calls`):
 [docs/calls.md](docs/calls.md).
-Image attachments (uploads, thumbnails, signed download links, off by default; the image
+Image attachments (uploads, thumbnails, signed download links; off by default in the
+services, on by default in the chart: `attachments`; the image
 checks, metadata stripping and thumbnails are in `crates/push-media`):
 [docs/attachments.md](docs/attachments.md).
 auth-svc is a

@@ -24,7 +24,7 @@ guide and the spec differ, this guide describes what the code does.
 | Protocol (`Send.attachments`, `Deliver.attachments`, `CAPABILITY_ATTACHMENTS`, `AttachmentLink`), the gateway's HTTP routes, message-svc's validation, storage, quotas and garbage collection | available in this release, **off by default** in both services ([§8](#8-configuration)) |
 | push-sdk, the C and Node bindings | SDK support: see [docs/sdk-bindings.md](sdk-bindings.md). Opt in with `attachments: true` in the client config (Rust: `Config::attachments`) once your UI renders attachments; without it you receive the `[image]` text fallback |
 | The agent bridge | the owner's images reach the backend (Coda as images), and the backend sends images with `send_image`: [docs/agent-bridge.md §25](agent-bridge.md#25-images) |
-| Chart values and the `attachment-link-key` secret | chart support: [docs/deployment-configuration.md](deployment-configuration.md) |
+| The Helm chart | available, **on by default** (`attachments.enabled: true`): the `attachments.*` values, the `attachment-link-key` secret (message-svc only), the `/v1/attachments` Ingress and the smoke test's images scenario; see [docs/deployment-configuration.md](deployment-configuration.md#image-attachments) |
 
 Only images ship (PNG, JPEG, WebP and GIF). Nothing in the protocol or the storage is
 specific to images, so documents, audio and video can follow without a protocol break.
@@ -404,9 +404,28 @@ connection that is not attachments-active, but an old message-svc replica would 
 one and drop its attachments, and the gateway's sync relies on message-svc bounding its
 batches (§4.3). Keep `PUSH_ATTACHMENT_MAX_BYTES`
 the same in both, and let the ingress accept request bodies a little larger (10 MiB plus
-headers). Operators set the variables below directly; chart support:
-[docs/deployment-configuration.md](deployment-configuration.md). Invalid values are
-refused at start-up with the variable's name.
+headers). Invalid values are refused at start-up with the variable's name.
+
+The Helm chart sets all of these from its `attachments` values, on by default:
+
+| Chart value | Default | Variable |
+|---|---|---|
+| `attachments.enabled` | `true` | `PUSH_ATTACHMENTS_ENABLED` in message-svc and the gateway |
+| `attachments.maxBytes` | `10485760` | `PUSH_ATTACHMENT_MAX_BYTES` in message-svc and the gateway |
+| `attachments.maxPixels` | `40000000` | `PUSH_ATTACHMENT_MAX_PIXELS` |
+| `attachments.uploadsPerHour` | `60` | `PUSH_ATTACHMENT_UPLOADS_PER_HOUR` |
+| `attachments.bytesPerDay` | `209715200` | `PUSH_ATTACHMENT_BYTES_PER_DAY` |
+| `attachments.linkTtlSeconds` | `300` | `PUSH_ATTACHMENT_LINK_TTL_S` |
+| `attachments.maxConcurrentDecodes` | `2` | `PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES` |
+| `attachments.maxConcurrentRequests` | `64` | the gateway's `PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS` |
+
+It generates `attachment-link-key` when it owns the Secret, and reads it (and
+`attachment-link-key-secondary` with `secrets.overlap`) from `secrets.existingSecret` or
+`secrets.volume` otherwise; it routes `/v1/attachments` (Prefix) to the gateway with its
+own `ingress.attachmentAnnotations` for the body size limit. Values, the secret, the
+ingress, memory and database growth:
+[deployment-configuration.md](deployment-configuration.md#image-attachments); upgrading:
+[deployment-upgrade.md](deployment-upgrade.md#image-attachments).
 
 `push-message-svc`:
 

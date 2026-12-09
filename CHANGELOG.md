@@ -183,6 +183,42 @@ Notable changes for consumers of push-messenger. Newest first.
   `[n images]` and never bytes, base64 or paths outside the roots; images are never spoken
   in calls, and a contact's images reach the backend as `(image)` / `(n images)` only.
 
+- **Image attachments in the Helm chart, on by default**
+  ([guide](docs/deployment-configuration.md#image-attachments)). New values
+  `attachments.enabled` (default `true`), `attachments.maxBytes` (10485760),
+  `attachments.maxPixels` (40000000), `attachments.uploadsPerHour` (60),
+  `attachments.bytesPerDay` (209715200), `attachments.linkTtlSeconds` (300),
+  `attachments.maxConcurrentDecodes` (2) and `attachments.maxConcurrentRequests` (64),
+  validated at render time and rendered as the `PUSH_ATTACHMENT*` variables of message-svc
+  and the gateway. New application secret `attachment-link-key`, read by message-svc only
+  (never the gateway): generated (32 random bytes) and kept on upgrades in a chart-managed
+  Secret, read from `secrets.existingSecret` / `secrets.volume`
+  (`secrets.files.attachment-link-key`) otherwise, with `attachment-link-key-secondary`
+  under `secrets.overlap` and in the whole-directory mount of `secrets.reload`. A new
+  Ingress `<release>-attachments` routes `/v1/attachments` (Prefix) to the gateway with
+  its own `ingress.attachmentAnnotations`; `values-minikube.yaml` raises ingress-nginx's
+  body limit there to `12m`. The helm test runs the smoke test's images scenario
+  (`PUSH_SMOKE_ATTACHMENTS` follows `attachments.enabled`). message-svc's default memory
+  limit rises from `256Mi` to `1Gi` for image decoding (up to 8 bytes per allowed pixel
+  per concurrent decode).
+  **Release notes:**
+  - Consumers using `secrets.existingSecret` or `secrets.volume` must add
+    `attachment-link-key` (standard base64 of 32 random bytes, e.g.
+    `openssl rand -base64 32`; and `attachment-link-key-secondary` with
+    `secrets.overlap`) **before upgrading**, or set `attachments.enabled: false`;
+    otherwise message-svc does not start. Chart-managed Secrets get the key generated.
+  - Images are stored in PostgreSQL (`messaging.attachment_data`), so the
+    `push_messaging` database grows with use, bounded per image by `maxBytes`, per user by
+    the quotas, and by garbage collection of unsent uploads; size volumes and backups for
+    it and watch it
+    ([how](docs/deployment-configuration.md#image-attachments)). Object storage can
+    follow later behind the same storage interface.
+  - Ingress controllers often limit request bodies (ingress-nginx: 1m by default): raise
+    the limit on `/v1/attachments` to `maxBytes` plus headroom
+    (`nginx.ingress.kubernetes.io/proxy-body-size: "12m"`).
+  - Upgrade order and a strictly ordered alternative:
+    [deployment-upgrade.md](docs/deployment-upgrade.md#image-attachments).
+
 - **Secret rotation without restarts** (opt-in;
   [design](docs/superpowers/specs/2026-12-09-seamless-secret-rotation-design.md),
   [guide](docs/deployment-configuration.md#secret-rotation-without-restarts-secretsreload)).
