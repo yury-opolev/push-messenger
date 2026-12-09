@@ -25,9 +25,14 @@ and performant.
 **In v1:** requirements 1–9. Groups are fully designed and modelled; whether group
 endpoints ship in the first release or the second is an implementation-plan decision.
 
-**Out of scope, but not precluded:** media (images, documents, audio), end-to-end
-encryption, push notifications, typing indicators, email change, "delete for me",
-per-member read lists in groups.
+**Out of scope, but not precluded:** media other than images (documents, audio, video),
+end-to-end encryption, push notifications, typing indicators, email change, "delete for
+me", per-member read lists in groups.
+
+Image attachments are now in scope: uploads, inline thumbnails and signed download links
+([`docs/attachments.md`](../../attachments.md), design
+[2026-12-09](2026-12-09-image-attachments-design.md)). Their protocol and storage are not
+specific to images, so the other media can follow without a protocol break.
 
 Research behind these decisions: `docs/research/2026-10-11-prior-art.md` and
 `docs/research/2026-10-11-email-providers.md`.

@@ -263,6 +263,9 @@ Live activity (typing, working, waiting) and presence (online, last seen):
 [docs/activity-presence.md](docs/activity-presence.md).
 Voice calls (1:1 WebRTC audio signalling, off by default, chart: `calls`):
 [docs/calls.md](docs/calls.md).
+Image attachments (uploads, thumbnails, signed download links, off by default; the image
+checks, metadata stripping and thumbnails are in `crates/push-media`):
+[docs/attachments.md](docs/attachments.md).
 auth-svc is a
 library, `push-auth-core`, and a thin binary, `push-auth`: a binary of your own can replace
 or restrict the sign-in check
@@ -294,6 +297,8 @@ at start-up.
 | `PUSH_CALLS_ENABLED` | `1` or `0`: run the call engine and offer calls ([docs/calls.md](docs/calls.md)); enable once every gateway and message-svc replica has calls | `0` |
 | `PUSH_CALLS_RING_SECONDS` | how long a call rings before it ends as missed, 10 to 120 | `45` |
 | `PUSH_CALLS_DISCONNECT_GRACE_SECONDS` | how long a party device may be gone before its call fails, 5 to 120 | `30` |
+| `PUSH_ATTACHMENTS_ENABLED` | `true` or `false`: serve image attachments ([docs/attachments.md](docs/attachments.md), which lists the limits, quotas and link TTL variables) | `false` |
+| `PUSH_ATTACHMENT_LINK_KEY` (or `_FILE`) | base64 of at least 32 bytes, the HMAC key of attachment download links | required when attachments are enabled |
 
 `push-gateway`:
 
@@ -312,6 +317,7 @@ at start-up.
 | `PUSH_PRESENCE_GRACE_MS` | how long a closed connection still counts as online, so a reconnect within it (a network blip, a gateway rollout) is never shown offline; 0 to 120000 | `10000` |
 | `PUSH_CALLS_ENABLED` | `1` offers 1:1 audio calls ([docs/calls.md](docs/calls.md)) to clients that advertise them, when message-svc offers them too; `0` answers call frames `NOT_AVAILABLE` | `0` |
 | `PUSH_CALLS_ATTEMPTS_PER_HOUR` | `CallInvite` frames a user may send per hour, refused or not; 1 to 1000 | `30` |
+| `PUSH_ATTACHMENTS_ENABLED` | `true` or `false`: serve `POST /v1/attachments` and `GET /v1/attachments/{id}` and offer image attachments when message-svc does too ([docs/attachments.md](docs/attachments.md), which lists the size and concurrency variables) | `false` |
 
 `push-auth`:
 

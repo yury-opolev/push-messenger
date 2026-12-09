@@ -91,6 +91,56 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Image attachments, server side** (off by default;
+  [guide](docs/attachments.md),
+  [design](docs/superpowers/specs/2026-12-09-image-attachments-design.md); the SDK,
+  bindings, agent bridge and chart follow). Messages carry up to 4 images: a client
+  uploads each over HTTPS, then sends a text message (the caption, may be empty) that
+  references the uploads; recipients get an inline WebP thumbnail and load the full image
+  through a short-lived signed link.
+  - Protocol (`push.v1`): field 18, reserved until now, becomes `Send.attachments`
+    (`AttachmentRef`) and `Deliver.attachments` (`Attachment`: id, media type, size,
+    dimensions, thumbnail ≤ 160 px and ≤ 8 KiB, SHA-256), live and in history; edit
+    entries carry the attachments of the message they change. New
+    `Capability.CAPABILITY_ATTACHMENTS = 2`; connections whose `Identify` and `Ready` do
+    not both list it get `[image]` / `[n images]` plus the caption instead. New
+    `Request.attachment_link = 26` (`AttachmentLink`) answered by
+    `Response.attachment_link = 15` (`AttachmentLinkReply`: a relative URL and its expiry,
+    5 minutes by default). Sends with attachments: `CONTENT_TYPE_TEXT` only, distinct
+    uploads of the sender's own, unclaimed and under 24 hours old, claimed once in the
+    send's transaction (`INVALID` naming the problem; `NOT_AVAILABLE` when disabled). A
+    message with attachments may be edited to an empty caption.
+  - Gateway: `POST /v1/attachments` (bearer access token, raw body streamed to
+    message-svc, `201 {"attachment_id", "expires_at"}`; 401, 408, 413, 415, 422, 429 with
+    `Retry-After`, 503 as JSON `{"error", "message"}`) and `GET /v1/attachments/{id}?exp&u&sig`
+    (no token: the signature covers the user; 403 for a bad or expired link, 404 for a
+    deleted image; `nosniff`, a restrictive CSP and `Cache-Control: private`), on the
+    `/v1/socket` listener when `PUSH_ATTACHMENTS_ENABLED=true`, at most
+    `PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS` (64) at once; new `PUSH_ATTACHMENT_MAX_BYTES`
+    (10 MiB).
+  - message-svc: a new `Attachments` gRPC API beside `Messaging` (same token). Types are
+    sniffed from the bytes (PNG, JPEG, WebP, GIF; SVG and all else refused), dimensions
+    checked from the header before decoding (40 MP, 16 384 px), decodes bounded (frames,
+    allocation, `PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES`), metadata (EXIF, GPS, XMP,
+    comments) stripped by allowlist with animations kept, EXIF orientation applied.
+    Per-user quotas of 60 uploads per hour and 200 MiB per 24 hours
+    (`PUSH_ATTACHMENT_UPLOADS_PER_HOUR`, `PUSH_ATTACHMENT_BYTES_PER_DAY`) and 2 uploads in
+    progress. Links are HMAC-SHA256-signed, `PUSH_ATTACHMENT_LINK_TTL_S` (300). Images are
+    deleted with their message and with their uploader's account; a garbage collector
+    deletes unclaimed uploads after 24 hours (every 10 minutes, one replica at a time).
+  - Storage: migration `0012_attachments.sql` adds `messaging.attachments`,
+    `messaging.attachment_data` (the bytes, in PostgreSQL: watch the database's size) and
+    `messaging.attachment_uploads`; no existing data changes.
+  - New application secret `attachment-link-key`: message-svc reads
+    `PUSH_ATTACHMENT_LINK_KEY` (or `_FILE`; base64 of at least 32 bytes), with
+    `PUSH_ATTACHMENT_LINK_KEY_SECONDARY` under `PUSH_SECRET_OVERLAP`, reloadable under
+    `PUSH_SECRET_RELOAD`. It is required only once `PUSH_ATTACHMENTS_ENABLED=true`:
+    attachments are off by default at the service level until enabled.
+  - New crate `push-media` (image sniffing, probing, stripping and thumbnails, no I/O) with
+    cargo-fuzz targets `sniff_probe` and `process` in `crates/push-media/fuzz`, smoke-run
+    by the new CI job `media-fuzz` (nightly, 60 s each); the crate's proptest no-panic
+    tests run in the normal test suite.
+
 - **Secret rotation without restarts** (opt-in;
   [design](docs/superpowers/specs/2026-12-09-seamless-secret-rotation-design.md),
   [guide](docs/deployment-configuration.md#secret-rotation-without-restarts-secretsreload)).
