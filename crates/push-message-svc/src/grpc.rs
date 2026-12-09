@@ -705,6 +705,7 @@ mod tests {
                 content_type: ContentType::Text.into(),
                 body: body.as_bytes().to_vec(),
                 client_ts: None,
+                attachments: Vec::new(),
             }),
         }
     }

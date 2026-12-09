@@ -337,7 +337,21 @@ async fn answer<S: Store, C: Clock, N: Notifier>(
                     .collect(),
             })
         }
+        request::Body::AttachmentLink(_) => return Err(attachments_not_available()),
     })
+}
+
+/// The answer to `AttachmentLink` while attachments are not served.
+fn attachments_not_available() -> Status {
+    error_status(
+        tonic::Code::FailedPrecondition,
+        v1::Error {
+            code: v1::ErrorCode::NotAvailable.into(),
+            message: "attachments are not available".to_owned(),
+            retryable: false,
+            ..v1::Error::default()
+        },
+    )
 }
 
 /// `GetPresence`: one presence per distinct id, in request order. Users the viewer may not

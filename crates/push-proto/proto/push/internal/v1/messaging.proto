@@ -69,6 +69,84 @@ service Messaging {
   rpc CallDetach(CallDeviceRequest) returns (CallDetachResponse);
 }
 
+// Image attachments (docs/attachments.md), called by the gateway's HTTP routes
+// (POST and GET /v1/attachments). Never exposed outside the cluster.
+service Attachments {
+  // The first message is `start`, then the body's `chunk`s in order. Answers once the
+  // upload is validated and stored. Errors (statuses carrying a push.v1.Error as for
+  // Messaging): UNAUTHENTICATED / PERMISSION_DENIED (the device check of Identify),
+  // RESOURCE_EXHAUSTED (a quota: RATE_LIMITED with retry_after_s), OUT_OF_RANGE (over the
+  // size limit), INVALID_ARGUMENT (a refused type, too many pixels, undecodable: INVALID
+  // with a message), FAILED_PRECONDITION (attachments disabled: NOT_AVAILABLE).
+  rpc Upload(stream UploadPart) returns (UploadReply);
+  // Verifies the signed link, then streams the stored bytes: `head` first, then `chunk`s.
+  // PERMISSION_DENIED: a bad or expired signature; NOT_FOUND: no such attachment, not
+  // claimed, or its message is deleted.
+  rpc Download(DownloadRequest) returns (stream DownloadPart);
+}
+
+// Who uploads, as the gateway verified from the bearer token.
+message UploadStart {
+  bytes user_id = 1;
+  bytes device_id = 2;
+  // The access token's `iat`, in seconds since the Unix epoch.
+  int64 issued_at = 3;
+  // The request's Content-Type; informational only (the bytes decide the type).
+  string declared_type = 4;
+  // The request's Content-Length, when it declared one.
+  optional uint64 content_length = 5;
+}
+
+message UploadPart {
+  oneof part {
+    // Always first, exactly once.
+    UploadStart start = 1;
+    // The body, in order (the gateway sends 64 KiB chunks).
+    bytes chunk = 2;
+  }
+}
+
+message UploadReply {
+  // 16 bytes.
+  bytes attachment_id = 1;
+  // When the upload is dropped unless a message claims it, microseconds.
+  int64 expires_at = 2;
+  // The type the bytes were recognised as, such as "image/jpeg".
+  string media_type = 3;
+  // Bytes of the stored (cleaned) image.
+  uint64 size = 4;
+}
+
+// The parts of a link that `Response.attachment_link` issued.
+message DownloadRequest {
+  // 16 bytes, from the path.
+  bytes attachment_id = 1;
+  // `exp`: microseconds.
+  int64 expires_at = 2;
+  // `u`: the user the link was issued to, 16 bytes.
+  bytes user_id = 3;
+  // `sig`, base64url as in the link.
+  string signature = 4;
+}
+
+message DownloadHead {
+  // The stored type: the response's Content-Type.
+  string media_type = 1;
+  // Bytes to follow: the response's Content-Length.
+  uint64 size = 2;
+  // The link's expiry, microseconds, for Cache-Control.
+  int64 link_expires_at = 3;
+}
+
+message DownloadPart {
+  oneof part {
+    // Always first, exactly once.
+    DownloadHead head = 1;
+    // The stored bytes, in order.
+    bytes chunk = 2;
+  }
+}
+
 // auth-svc's user and device events, relayed by the worker from auth-svc's outbox
 // (spec §2, §5.3). Delivery is at least once and in no particular order, so every call is
 // idempotent and any order of calls ends in the same state. A device id that belongs to
@@ -337,8 +415,8 @@ message IdentifyRequest {
 }
 
 message IdentifyResponse {
-  // The features message-svc serves (CAPABILITY_CALLS when calls are enabled); empty from
-  // versions before calls. The gateway offers a feature in Ready only when it serves it
+  // The features message-svc serves (CAPABILITY_CALLS when calls are enabled,
+  // CAPABILITY_ATTACHMENTS when attachments are); empty from versions before calls. The gateway offers a feature in Ready only when it serves it
   // too.
   repeated push.v1.Capability capabilities = 1;
 }

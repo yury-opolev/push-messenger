@@ -58,6 +58,7 @@ impl OutboxRow {
                 content_type: self.content.content_type().into(),
                 body: self.body.clone().unwrap_or_default().into_bytes(),
                 client_ts: Some(self.enqueued_at),
+                attachments: Vec::new(),
             }),
             OutboxKind::Edit => v1::frame::Body::Edit(v1::Edit {
                 client_msg_id,

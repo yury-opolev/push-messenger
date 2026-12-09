@@ -163,6 +163,7 @@ mod tests {
             content_type: ContentType::Text.into(),
             body: b"hello".to_vec(),
             client_ts: Some(1_700_000_000_000_000),
+            attachments: Vec::new(),
         });
         assert_eq!(decode_frame(&encode_frame(send.clone())), Ok(send));
         assert_eq!(

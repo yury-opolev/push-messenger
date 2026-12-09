@@ -389,6 +389,7 @@ async fn a_message_goes_from_send_to_ack_and_rings_the_recipient() {
                 content_type: ContentType::Text.into(),
                 body: b"hello".to_vec(),
                 client_ts: None,
+                attachments: Vec::new(),
             }),
         })
         .await
@@ -726,6 +727,7 @@ async fn the_client_requests_and_the_directory_run_on_postgres() {
                 content_type: ContentType::Text.into(),
                 body: b"helo".to_vec(),
                 client_ts: None,
+                attachments: Vec::new(),
             }),
         })
         .await

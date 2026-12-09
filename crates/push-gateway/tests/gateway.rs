@@ -455,6 +455,7 @@ async fn a_message_reaches_the_other_device_and_the_sender_gets_its_ack() {
             content_type: ContentType::Text.into(),
             body: b"hello Bob".to_vec(),
             client_ts: None,
+            attachments: Vec::new(),
         }),
     )
     .await;
@@ -725,6 +726,7 @@ async fn a_revoked_device_whose_kick_was_lost_is_closed_on_its_next_call() {
             content_type: ContentType::Text.into(),
             body: b"still here?".to_vec(),
             client_ts: None,
+            attachments: Vec::new(),
         }),
     )
     .await;
@@ -795,6 +797,7 @@ async fn contact_events_receipts_and_read_positions_reach_the_sockets() {
             content_type: ContentType::Text.into(),
             body: b"hello".to_vec(),
             client_ts: None,
+            attachments: Vec::new(),
         }),
     )
     .await;
@@ -996,6 +999,7 @@ async fn requests_edits_deletes_and_reads_go_through_and_group_requests_are_refu
             content_type: ContentType::Text.into(),
             body: b"hello".to_vec(),
             client_ts: None,
+            attachments: Vec::new(),
         }),
     )
     .await;
@@ -1140,6 +1144,7 @@ async fn writes_past_the_users_quota_are_refused_for_their_client_msg_id() {
             content_type: ContentType::Text.into(),
             body: b"hello".to_vec(),
             client_ts: None,
+            attachments: Vec::new(),
         })
     };
     // Paced under the frame budget (100 at once, then 20 a second).
@@ -1246,6 +1251,7 @@ async fn chat_with_backlog(stack: &Stack, count: u32) -> ((Uuid, Uuid), (Uuid, U
                     content_type: ContentType::Text.into(),
                     body: format!("message {n}").into_bytes(),
                     client_ts: None,
+                    attachments: Vec::new(),
                 }),
             })
             .await
