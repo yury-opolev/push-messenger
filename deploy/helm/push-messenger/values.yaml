@@ -336,6 +336,11 @@ calls:
       # included). false: coturn runs /opt/coturn/bin/turnserver from the image, no init
       # step; needs an image built from deploy/docker/coturn.Dockerfile (the default is).
       copyBinary: true
+      # Where coturn reads its shared secrets. config: static-auth-secret lines written into
+      # its configuration at start (changing a secret restarts coturn). database: coturn's
+      # SQLite user database, kept equal to the secret files by a sidecar every
+      # secrets.reloadIntervalSeconds, so a rotation needs no restart.
+      secretSource: config
       # Peers allowed to scrape coturn's Prometheus port 9641, each with both non-empty
       # label maps, like networkPolicy.adminPeers. Empty: nobody.
       metricsPeers: []
@@ -480,7 +485,8 @@ secrets:
   existingSecret: ""
   # Optional consumer-supplied Kubernetes VolumeSource (without name), e.g. CSI.
   # Application keys only: bundled datastore credentials remain in the chart Secret.
-  # Workloads mount only consumed files via read-only subPath binds, never the root.
+  # Workloads mount only consumed files via read-only subPath binds, never the root
+  # (unless reload, below).
   # CSI rotation does not update subPath binds; coordinate consumer rollouts.
   # Mutually exclusive with existingSecret and inline application keys.
   volume: {}
@@ -493,6 +499,15 @@ secrets:
   # or empty secondary, or one equal to its primary, stops the container; the chart never
   # invents a standby.
   overlap: false
+  # Secret rotation without restarts. false: the containers read their keys at start-up.
+  # true: needs secrets.volume (environment variables cannot change in a running process);
+  # the key directory is mounted whole instead of per-file subPath binds (those never see
+  # an update), and auth-svc, message-svc, the gateway and the worker read the files again
+  # every reloadIntervalSeconds.
+  reload: false
+  # 1 to 3600 seconds; also how often a TURN relay with calls.turn.internal.secretSource
+  # database syncs its secrets.
+  reloadIntervalSeconds: 30
   # Distinct filenames, not paths. Contents match the existing Secret stringData contract.
   files:
     auth-signing-key: auth-signing-key

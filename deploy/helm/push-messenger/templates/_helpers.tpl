@@ -37,6 +37,13 @@ values would be silently ignored, so they are refused by name, never by value.
 {{- if and .Values.secrets.overlap (not (or .Values.secrets.existingSecret .Values.secrets.volume)) -}}
 {{- fail "secrets.overlap needs secrets.existingSecret or secrets.volume holding the -secondary keys: the chart never generates a standby" -}}
 {{- end -}}
+{{- if not (kindIs "bool" .Values.secrets.reload) -}}
+{{- fail "secrets.reload must be true or false" -}}
+{{- end -}}
+{{- include "push.checkInteger" (dict "name" "secrets.reloadIntervalSeconds" "value" .Values.secrets.reloadIntervalSeconds "min" 1 "max" 3600) -}}
+{{- if and .Values.secrets.reload (not .Values.secrets.volume) -}}
+{{- fail "secrets.reload requires secrets.volume: environment variables cannot change in a running process" -}}
+{{- end -}}
 {{- $name := .Values.secrets.existingSecret -}}
 {{- if not (kindIs "string" $name) -}}
 {{- fail "secrets.existingSecret must be a string" -}}
@@ -117,6 +124,15 @@ values would be silently ignored, so they are refused by name, never by value.
 {{- end -}}
 {{- if not (and (kindIs "string" $secrets.mountPath) (regexMatch "^/([A-Za-z0-9_-][A-Za-z0-9._-]*)(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$" $secrets.mountPath)) -}}
 {{- fail "secrets.mountPath must be an absolute non-root path without traversal or trailing slash" -}}
+{{- end -}}
+{{- /* A whole-directory mount (secrets.reload, or the TURN secret sync) must not hold or sit
+inside another mount of the containers. */ -}}
+{{- if or $secrets.reload (and (include "push.coturnEnabled" .) (eq (toString .Values.calls.turn.internal.secretSource) "database")) -}}
+{{- range list "/etc/push/entra-ca" "/etc/push/authority-ca" "/etc/push/postgres-ca" "/etc/push/redis-ca" "/var/run/secrets" "/data" "/operator-accounts" "/etc/coturn" "/run/coturn" "/var/tmp" "/var/lib/coturn" "/opt/coturn" -}}
+{{- if or (eq $secrets.mountPath .) (hasPrefix (printf "%s/" .) $secrets.mountPath) (hasPrefix (printf "%s/" $secrets.mountPath) .) -}}
+{{- fail "secrets.mountPath must not overlap chart-reserved volume paths: the key directory is mounted whole" -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- if not (kindIs "map" $secrets.files) -}}
 {{- fail "secrets.files must be a map of application key names to filenames" -}}
@@ -232,6 +248,12 @@ Arguments: root, component.
 {{- $keys = append $keys "resend-webhook-secret" -}}
 {{- end -}}
 {{- end -}}
+{{- if $root.Values.secrets.reload }}
+{{- /* Rotation without restarts: a subPath bind never sees an updated file. */}}
+- name: application-keys
+  mountPath: {{ $root.Values.secrets.mountPath | quote }}
+  readOnly: true
+{{- else }}
 {{- range $keys -}}
 {{- $filename := index $root.Values.secrets.files . }}
 - name: application-keys
@@ -239,6 +261,18 @@ Arguments: root, component.
   subPath: {{ $filename | quote }}
   readOnly: true
 {{- end }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/* The variables of secrets.reload for a service container, as env list entries. */}}
+{{- define "push.secretReloadEnv" -}}
+{{- if .Values.secrets.reload }}
+# Rotation without restarts (secrets.reload): the key files are read again on this interval.
+- name: PUSH_SECRET_RELOAD
+  value: "true"
+- name: PUSH_SECRET_RELOAD_INTERVAL_SECONDS
+  value: {{ int64 .Values.secrets.reloadIntervalSeconds | quote }}
 {{- end }}
 {{- end -}}
 

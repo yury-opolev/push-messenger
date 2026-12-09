@@ -85,6 +85,9 @@ spec:
             {{- include "push.applicationEnv" (dict "root" . "name" "PUSH_AUTH_ADMIN_TOKEN_SECONDARY" "key" "auth-admin-token-secondary") | nindent 12 }}
             {{- end }}
             {{- end }}
+            {{- with (include "push.secretReloadEnv" . | trim) }}
+            {{- . | nindent 12 }}
+            {{- end }}
             # Email links are built from this, never from a request's Host header.
             - name: PUSH_AUTH_PUBLIC_URL
               value: {{ include "push.publicUrl" . | quote }}

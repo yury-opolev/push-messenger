@@ -1,8 +1,11 @@
 {{- /*
 The chart's TURN relay (calls.turn.mode internal, docs/calls.md "TURN"): coturn with TURN
 REST credentials that auth-svc hands out. Its shared secret never enters the ConfigMap: an
-init container appends it to a copy of the configuration in memory. One replica: a relay
-allocation lives in one process, and the relay ports cannot be shared across pods.
+init container appends it to a copy of the configuration in memory (secretSource config), or
+coturn reads it from its SQLite database, which the turn-secrets-seed init container fills
+and the turn-secrets-sync sidecar keeps equal to the secret files (secretSource database:
+rotation without restarts). One replica: a relay allocation lives in one process, and the
+relay ports cannot be shared across pods.
 */ -}}
 {{- if include "push.coturnEnabled" . -}}
 {{- include "push.checkTurn" . -}}
@@ -14,6 +17,12 @@ allocation lives in one process, and the relay ports cannot be shared across pod
 {{- $minPort := int (index $relay 0) -}}
 {{- $maxPort := int (index $relay 1) -}}
 {{- $config := include "push.coturnConfig" . -}}
+{{- $database := include "push.coturnSecretDatabase" . -}}
+{{- $sync := .Files.Get "files/coturn/turn-secret-sync.sh" | replace "\r" "" -}}
+{{- $checksummed := $config -}}
+{{- if $database -}}
+{{- $checksummed = printf "%s\n%s" $config $sync -}}
+{{- end -}}
 {{- $secretFile := "/etc/coturn/secret/turn-shared-secret" -}}
 {{- $secondaryFile := "/etc/coturn/secret/turn-shared-secret-secondary" -}}
 {{- $overlap := include "push.secretOverlap" . -}}
@@ -30,6 +39,10 @@ metadata:
 data:
   turnserver.conf: |
     {{- $config | nindent 4 }}
+  {{- if $database }}
+  turn-secret-sync.sh: |
+    {{- $sync | trimSuffix "\n" | nindent 4 }}
+  {{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -50,7 +63,7 @@ spec:
       labels:
         {{- include "push.labels" $context | nindent 8 }}
       annotations:
-        checksum/config: {{ sha256sum $config }}
+        checksum/config: {{ sha256sum $checksummed }}
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
@@ -58,6 +71,29 @@ spec:
         # Secret files are group-readable by coturn's user only.
         fsGroup: 65534
       initContainers:
+        {{- if $database }}
+        # Copies the configuration to /run/coturn; the secrets live in the database.
+        - name: config
+          image: {{ $internal.image }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          command: ["cp", "/etc/coturn/config/turnserver.conf", "/run/coturn/turnserver.conf"]
+          {{- include "push.coturnSecurity" . | nindent 10 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/coturn/config
+              readOnly: true
+            - name: run
+              mountPath: /run/coturn
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 32Mi
+        # Writes the shared secrets to the database before coturn starts.
+        {{- include "push.coturnSyncContainer" (dict "root" . "name" "turn-secrets-seed" "once" true) | nindent 8 }}
+        {{- else }}
         # Writes the configuration with static-auth-secret to the in-memory /run/coturn.
         - name: config
           image: {{ $internal.image }}
@@ -113,6 +149,7 @@ spec:
             limits:
               cpu: 100m
               memory: 32Mi
+        {{- end }}
         {{- if $internal.copyBinary }}
         # The image's /usr/bin/turnserver has file capabilities (cap_net_bind_service=ep):
         # with drop ALL and allowPrivilegeEscalation false (no_new_privs) execve refuses it
@@ -187,6 +224,10 @@ spec:
               mountPath: /etc/coturn/tls
               readOnly: true
             {{- end }}
+        {{- if $database }}
+        # Keeps the database equal to the secret files every secrets.reloadIntervalSeconds.
+        {{- include "push.coturnSyncContainer" (dict "root" . "name" "turn-secrets-sync" "once" false) | nindent 8 }}
+        {{- end }}
       volumes:
         - name: config
           configMap:

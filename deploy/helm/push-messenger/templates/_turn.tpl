@@ -234,13 +234,20 @@ the IPv4 excepts under 0.0.0.0/0 cover the addresses they embed. coturn keeps de
 {{- join "\n" $cidrs -}}
 {{- end -}}
 
-{{/* coturn's configuration without the shared secret (the init container appends it). */}}
+{{/*
+coturn's configuration without the shared secret: the config init container appends it
+(secretSource config), or coturn reads it from its SQLite database (secretSource database).
+*/}}
 {{- define "push.coturnConfig" -}}
 {{- $internal := .Values.calls.turn.internal -}}
 {{- $relay := splitList "-" (toString $internal.relayPortRange) -}}
 {{- .Files.Get "files/coturn/turnserver.conf" | replace "\r" "" | trimSuffix "\n" }}
 # Set by the chart from calls.turn.internal.
 realm={{ $internal.realm | default $internal.publicHost }}
+{{- if include "push.coturnSecretDatabase" . }}
+# The shared secrets of the realm, kept equal to the secret files by turn-secrets-sync.
+userdb=/var/lib/coturn/turndb
+{{- end }}
 external-ip={{ include "push.turnExternalIp" . }}
 min-port={{ int (index $relay 0) }}
 max-port={{ int (index $relay 1) }}
@@ -275,6 +282,77 @@ securityContext:
     drop: ["ALL"]
   seccompProfile:
     type: RuntimeDefault
+{{- end -}}
+
+{{/* "true" when the chart's coturn reads its shared secrets from its SQLite database. */}}
+{{- define "push.coturnSecretDatabase" -}}
+{{- if and (include "push.coturnEnabled" .) (eq (toString .Values.calls.turn.internal.secretSource) "database") -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+A container running files/coturn/turn-secret-sync.sh (calls.turn.internal.secretSource
+database): the turn-secrets-seed init container (once) or the turn-secrets-sync sidecar.
+The secret files come from whole-directory mounts, never subPath binds, so a rotated Secret
+reaches the sidecar. Arguments: root, name, once.
+*/}}
+{{- define "push.coturnSyncContainer" -}}
+{{- $root := .root -}}
+{{- $internal := $root.Values.calls.turn.internal -}}
+{{- $volume := "turn-secret" -}}
+{{- $directory := "/etc/coturn/secret" -}}
+{{- $primary := "turn-shared-secret" -}}
+{{- $secondary := "turn-shared-secret-secondary" -}}
+{{- if $root.Values.secrets.volume -}}
+{{- $volume = "application-keys" -}}
+{{- $directory = $root.Values.secrets.mountPath -}}
+{{- $primary = index $root.Values.secrets.files "turn-shared-secret" -}}
+{{- $secondary = index $root.Values.secrets.files "turn-shared-secret-secondary" -}}
+{{- end -}}
+- name: {{ .name }}
+  image: {{ $internal.image }}
+  imagePullPolicy: {{ $root.Values.images.pullPolicy }}
+  command: ["sh", "/etc/coturn/config/turn-secret-sync.sh"{{ if .once }}, "--once"{{ end }}]
+  env:
+    - name: TURN_SECRET_FILE
+      value: {{ printf "%s/%s" $directory $primary | quote }}
+    {{- if include "push.secretOverlap" $root }}
+    - name: TURN_SECRET_SECONDARY_FILE
+      value: {{ printf "%s/%s" $directory $secondary | quote }}
+    {{- end }}
+    - name: TURN_REALM
+      value: {{ $internal.realm | default $internal.publicHost | quote }}
+    - name: TURN_DB
+      value: "/var/lib/coturn/turndb"
+    - name: TURN_SYNC_INTERVAL
+      value: {{ int64 $root.Values.secrets.reloadIntervalSeconds | quote }}
+    - name: TURN_SYNC_MARKER
+      value: "/var/tmp/turn-secrets-synced"
+  {{- include "push.coturnSecurity" $root | nindent 2 }}
+  {{- if not .once }}
+  # Ready once the database holds the configured secrets.
+  readinessProbe:
+    exec:
+      command: ["test", "-f", "/var/tmp/turn-secrets-synced"]
+    periodSeconds: 5
+  {{- end }}
+  volumeMounts:
+    - name: config
+      mountPath: /etc/coturn/config
+      readOnly: true
+    - name: var-lib
+      mountPath: /var/lib/coturn
+    - name: var-tmp
+      mountPath: /var/tmp
+    - name: {{ $volume }}
+      mountPath: {{ $directory | quote }}
+      readOnly: true
+  resources:
+    requests:
+      cpu: 10m
+      memory: 16Mi
+    limits:
+      cpu: 100m
+      memory: 32Mi
 {{- end -}}
 
 {{/* A Secret key name in a calls.turn.external field, never a secret value. */}}
@@ -435,6 +513,13 @@ denies ::ffff:0:0/96 to coturn. */ -}}
 {{- if not (or .Values.secrets.existingSecret .Values.secrets.volume) -}}
 {{- fail "calls.turn.mode external needs the provider's secret in a consumer-managed Secret: set secrets.existingSecret or secrets.volume" -}}
 {{- end -}}
+{{- end -}}
+{{- $source := $turn.internal.secretSource -}}
+{{- if not (and (kindIs "string" $source) (has $source (list "config" "database"))) -}}
+{{- fail "calls.turn.internal.secretSource must be config or database" -}}
+{{- end -}}
+{{- if and (eq $source "database") (not (include "push.coturnEnabled" .)) -}}
+{{- fail "calls.turn.internal.secretSource database requires calls.turn.mode internal with calls.turn.internal.enabled" -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

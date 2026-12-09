@@ -75,6 +75,9 @@ spec:
             - name: PUSH_MESSAGE_SVC_URL
               value: {{ printf "http://%s:50052" (include "push.name" (dict "root" . "component" "message-svc")) | quote }}
             {{- include "push.applicationEnv" (dict "root" . "name" "PUSH_ACCOUNTS_TOKEN" "key" "accounts-token") | nindent 12 }}
+            {{- with (include "push.secretReloadEnv" . | trim) }}
+            {{- . | nindent 12 }}
+            {{- end }}
             {{- /* none when email and password sign-in is off: nothing writes an email then. */}}
             - name: PUSH_EMAIL_SENDER
               value: {{ include "push.emailSender" . | quote }}
