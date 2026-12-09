@@ -14,6 +14,7 @@ members = [
     "crates/push-email",
     "crates/push-gateway",
     "crates/push-load",
+    "crates/push-media",
     "crates/push-message-svc",
     "crates/push-proto",
     "crates/push-sdk",
@@ -26,7 +27,11 @@ members = [
     "crates/push-worker",
 ]
 # The tray app's Tauri shell is its own workspace (apps/push-agent-tray/Cargo.toml).
-exclude = ["apps/push-agent-tray", "crates/push-voice-adapter-proto/fuzz"]
+exclude = [
+    "apps/push-agent-tray",
+    "crates/push-media/fuzz",
+    "crates/push-voice-adapter-proto/fuzz",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -42,8 +47,11 @@ async-trait = "0.1"
 axum = "0.8"
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+color_quant = "1.1"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 hmac = "0.12"
+# 0.25.10 needs Rust 1.88; the workspace MSRV is 1.85.
+image = { version = "=0.25.9", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 http-body-util = "0.1"
 hyper = "1"
 hyper-util = "0.1"
@@ -62,6 +70,7 @@ push-domain = { path = "crates/push-domain" }
 push-email = { path = "crates/push-email" }
 push-gateway = { path = "crates/push-gateway" }
 push-load = { path = "crates/push-load" }
+push-media = { path = "crates/push-media" }
 push-message-svc = { path = "crates/push-message-svc" }
 push-proto = { path = "crates/push-proto" }
 push-sdk = { path = "crates/push-sdk" }
