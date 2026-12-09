@@ -23,7 +23,9 @@ pub mod testing;
 #[cfg(test)]
 mod tests;
 
-pub use application::{application_secret, required_application_secret};
+pub use application::{
+    application_secret, required_application_secret, secondary_application_secret, secret_overlap,
+};
 pub use azure::{
     AzureConfig, DEFAULT_AUTHORITY_HOST, IMDS_ENDPOINT, ManagedIdentity, WorkloadIdentity,
 };

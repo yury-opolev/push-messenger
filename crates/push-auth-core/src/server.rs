@@ -88,9 +88,15 @@ pub async fn serve_with(
     overrides: Overrides,
 ) -> anyhow::Result<()> {
     check_overrides(&config.providers, &overrides).map_err(anyhow::Error::msg)?;
-    let tokens = AccessTokens::from_seed(&config.signing_key, config.token_audience.clone())
-        .map_err(anyhow::Error::msg)?;
-    let links = LinkSigner::new(config.link_key.clone()).map_err(anyhow::Error::msg)?;
+    let tokens = AccessTokens::from_seeds(
+        &config.signing_key,
+        config.signing_key_secondary.as_deref(),
+        config.token_audience.clone(),
+    )
+    .map_err(anyhow::Error::msg)?;
+    let links =
+        LinkSigner::with_secondary(config.link_key.clone(), config.link_key_secondary.clone())
+            .map_err(anyhow::Error::msg)?;
     let (directory, templates, call_history, agent_owners): MessageSvcApis =
         match (&config.message_svc_url, &config.directory_token) {
             (Some(url), Some(token)) => {
@@ -302,9 +308,11 @@ pub async fn serve_with(
                 .await
                 .with_context(|| format!("bind the admin listener {}", config.admin_addr))?;
             tracing::info!(addr = %config.admin_addr, "serving the admin API");
-            let admin = admin_router(
-                AdminApi::new(auth.clone(), limits.clone(), token).with_templates(templates),
-            );
+            let mut admin_api = AdminApi::new(auth.clone(), limits.clone(), token);
+            if let Some(secondary) = &config.admin_token_secondary {
+                admin_api = admin_api.with_secondary_token(secondary);
+            }
+            let admin = admin_router(admin_api.with_templates(templates));
             Some(tokio::spawn(
                 axum::serve(
                     listener,

@@ -196,7 +196,8 @@ pub async fn serve(
         tonic::transport::Server::builder()
             .add_service(MessagingServer::with_interceptor(
                 messaging_api,
-                InternalToken::messaging(config.messaging_token),
+                InternalToken::messaging(config.messaging_token)
+                    .with_secondary(config.messaging_token_secondary),
             ))
             .serve_with_incoming_shutdown(
                 TcpListenerStream::new(grpc),
@@ -208,7 +209,8 @@ pub async fn serve(
         tonic::transport::Server::builder()
             .add_service(AccountsServer::with_interceptor(
                 AccountsApi::new(Arc::clone(&messaging)),
-                InternalToken::accounts(config.accounts_token),
+                InternalToken::accounts(config.accounts_token)
+                    .with_secondary(config.accounts_token_secondary),
             ))
             .serve_with_incoming_shutdown(
                 TcpListenerStream::new(accounts),
@@ -216,7 +218,8 @@ pub async fn serve(
             ),
     );
     tracing::info!(addr = %config.directory_grpc_addr, "serving Directory, Templates, Calls and AgentOwners gRPC");
-    let directory_token = InternalToken::directory(config.directory_token);
+    let directory_token = InternalToken::directory(config.directory_token)
+        .with_secondary(config.directory_token_secondary);
     servers.spawn(
         tonic::transport::Server::builder()
             .add_service(DirectoryServer::with_interceptor(

@@ -485,6 +485,14 @@ secrets:
   # Mutually exclusive with existingSecret and inline application keys.
   volume: {}
   mountPath: /etc/push/application-keys
+  # Two-slot secret rotation (docs/deployment-configuration.md, "Secret rotation"). false:
+  # every credential has one value, as always. true: opt in with secrets.existingSecret or
+  # secrets.volume holding a second "<key>-secondary" value for the credentials auth-svc,
+  # message-svc and the internal TURN relay verify, so a rotation can run in stages. The
+  # containers read their keys at start-up: restart them after a Secret changes. A missing
+  # or empty secondary, or one equal to its primary, stops the container; the chart never
+  # invents a standby.
+  overlap: false
   # Distinct filenames, not paths. Contents match the existing Secret stringData contract.
   files:
     auth-signing-key: auth-signing-key
@@ -498,6 +506,14 @@ secrets:
     turn-shared-secret: turn-shared-secret
     turn-cloudflare-token: turn-cloudflare-token
     turn-twilio-token: turn-twilio-token
+    # Read only with overlap: true.
+    auth-signing-key-secondary: auth-signing-key-secondary
+    auth-link-key-secondary: auth-link-key-secondary
+    accounts-token-secondary: accounts-token-secondary
+    directory-token-secondary: directory-token-secondary
+    messaging-token-secondary: messaging-token-secondary
+    auth-admin-token-secondary: auth-admin-token-secondary
+    turn-shared-secret-secondary: turn-shared-secret-secondary
 
 # Ingress isolation for the application components (the bundled datastores' policies
 # only when they are enabled); egress is unrestricted unless egress.enabled.

@@ -74,6 +74,8 @@ pub struct AdminApi {
     limits: Limits,
     /// SHA-256 of `PUSH_AUTH_ADMIN_TOKEN`.
     token: [u8; 32],
+    /// SHA-256 of `PUSH_AUTH_ADMIN_TOKEN_SECONDARY`, while a rollover overlaps.
+    secondary: Option<[u8; 32]>,
     /// message-svc's template registry.
     templates: Arc<dyn TemplateRegistry>,
 }
@@ -92,8 +94,15 @@ impl AdminApi {
             auth,
             limits,
             token: Sha256::digest(token.as_bytes()).into(),
+            secondary: None,
             templates: Arc::new(NoTemplates),
         }
+    }
+
+    /// Also accepts `token`, the standby admin token of a secret rollover.
+    pub fn with_secondary_token(mut self, token: &str) -> Self {
+        self.secondary = Some(Sha256::digest(token.as_bytes()).into());
+        self
     }
 
     /// Reviews templates in `templates`.
@@ -135,18 +144,22 @@ impl AdminApi {
         Ok(ip)
     }
 
-    /// Whether `presented` is the admin token; constant time over the digests, so neither
-    /// the content nor the length leaks.
+    /// Whether `presented` is an admin token; constant time over the digests of every
+    /// configured token, so neither the content, the length nor which token matched leaks.
     fn authorized(&self, presented: Option<&str>) -> bool {
         let Some(presented) = presented else {
             return false;
         };
         let digest: [u8; 32] = Sha256::digest(presented.as_bytes()).into();
-        digest
-            .iter()
-            .zip(&self.token)
-            .fold(0u8, |difference, (a, b)| difference | (a ^ b))
-            == 0
+        let same = |expected: &[u8; 32]| {
+            digest
+                .iter()
+                .zip(expected)
+                .fold(0u8, |difference, (a, b)| difference | (a ^ b))
+                == 0
+        };
+        let secondary = self.secondary.as_ref().is_some_and(same);
+        same(&self.token) | secondary
     }
 }
 
@@ -453,5 +466,75 @@ impl Auth {
             }
         };
         found.ok_or(AuthError::UserNotFound)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::Body;
+    use axum::http::{Method, Request, StatusCode};
+    use sqlx::PgPool;
+    use tower::ServiceExt;
+
+    use super::*;
+    use crate::limits::MemoryCounter;
+    use crate::service::SignIn;
+
+    const PRIMARY: &str = "primary-admin-token-0123456789-abcdefghijkl";
+    const SECONDARY: &str = "secondary-admin-token-0123456789-abcdefghij";
+
+    fn router(secondary: Option<&str>) -> Router {
+        // Never connected: the template routes do not touch the database.
+        let pool = PgPool::connect_lazy("postgres://nobody:nothing@127.0.0.1:1/none").unwrap();
+        let mut admin = AdminApi::new(
+            crate::tests::service(pool, SignIn::default()),
+            Limits::new(Arc::new(MemoryCounter::default())),
+            PRIMARY,
+        );
+        if let Some(secondary) = secondary {
+            admin = admin.with_secondary_token(secondary);
+        }
+        admin_router(admin)
+    }
+
+    async fn status(router: &Router, bearer: Option<&str>) -> StatusCode {
+        let mut request = Request::builder()
+            .method(Method::GET)
+            .uri("/v1/admin/templates");
+        if let Some(token) = bearer {
+            request = request.header("authorization", format!("Bearer {token}"));
+        }
+        router
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+            .status()
+    }
+
+    #[tokio::test]
+    async fn admin_accepts_primary_and_secondary_tokens_and_refuses_others() {
+        let overlap = router(Some(SECONDARY));
+        // An admitted call reaches the template registry, which is absent here.
+        assert_eq!(
+            status(&overlap, Some(PRIMARY)).await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            status(&overlap, Some(SECONDARY)).await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        for refused in [Some("another-token"), Some(""), None] {
+            assert_eq!(status(&overlap, refused).await, StatusCode::UNAUTHORIZED);
+        }
+        let single = router(None);
+        assert_eq!(
+            status(&single, Some(PRIMARY)).await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            status(&single, Some(SECONDARY)).await,
+            StatusCode::UNAUTHORIZED
+        );
     }
 }

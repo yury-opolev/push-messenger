@@ -31,6 +31,12 @@ values would be silently ignored, so they are refused by name, never by value.
 */}}
 {{- define "push.checkSecretSelection" -}}
 {{- include "push.checkSecretVolume" . -}}
+{{- if not (kindIs "bool" .Values.secrets.overlap) -}}
+{{- fail "secrets.overlap must be true or false" -}}
+{{- end -}}
+{{- if and .Values.secrets.overlap (not (or .Values.secrets.existingSecret .Values.secrets.volume)) -}}
+{{- fail "secrets.overlap needs secrets.existingSecret or secrets.volume holding the -secondary keys: the chart never generates a standby" -}}
+{{- end -}}
 {{- $name := .Values.secrets.existingSecret -}}
 {{- if not (kindIs "string" $name) -}}
 {{- fail "secrets.existingSecret must be a string" -}}
@@ -115,7 +121,7 @@ values would be silently ignored, so they are refused by name, never by value.
 {{- if not (kindIs "map" $secrets.files) -}}
 {{- fail "secrets.files must be a map of application key names to filenames" -}}
 {{- end -}}
-{{- $keys := list "auth-signing-key" "auth-link-key" "accounts-token" "directory-token" "messaging-token" "auth-admin-token" "resend-api-key" "resend-webhook-secret" "turn-shared-secret" "turn-cloudflare-token" "turn-twilio-token" -}}
+{{- $keys := list "auth-signing-key" "auth-link-key" "accounts-token" "directory-token" "messaging-token" "auth-admin-token" "resend-api-key" "resend-webhook-secret" "turn-shared-secret" "turn-cloudflare-token" "turn-twilio-token" "auth-signing-key-secondary" "auth-link-key-secondary" "accounts-token-secondary" "directory-token-secondary" "messaging-token-secondary" "auth-admin-token-secondary" "turn-shared-secret-secondary" -}}
 {{- $filenames := dict -}}
 {{- range $key, $filename := $secrets.files -}}
 {{- if or (not (has $key $keys)) (not (kindIs "string" $filename)) -}}
@@ -142,6 +148,12 @@ values would be silently ignored, so they are refused by name, never by value.
 {{- if eq .Values.worker.email.sender "resend" -}}{{- $required = append $required "resend-api-key" -}}{{- end -}}
 {{- if include "push.hasWebhook" . -}}{{- $required = append $required "resend-webhook-secret" -}}{{- end -}}
 {{- with include "push.turnSecretKey" . -}}{{- $required = append $required . -}}{{- end -}}
+{{- $overlapRoot := . -}}
+{{- range $component := list "auth" "message-svc" "coturn" -}}
+{{- range splitList "\n" (include "push.overlapKeys" (dict "root" $overlapRoot "component" $component)) -}}
+{{- if . -}}{{- $required = append $required . -}}{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- range $required -}}
 {{- if not (index $secrets.files .) -}}
 {{- fail (printf "secrets.files.%s needs a filename" .) -}}
@@ -167,6 +179,32 @@ values would be silently ignored, so they are refused by name, never by value.
 {{- end }}
 {{- end -}}
 
+{{/* "true" when secrets.overlap opts in to two-slot secret rotation. */}}
+{{- define "push.secretOverlap" -}}
+{{- if .Values.secrets.overlap -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+The "-secondary" application keys a component reads when secrets.overlap is on, one per
+line. Only validators have them: the issuers (gateway, worker, smoke) hold primaries, and
+auth-svc's TURN issuer secret has no secondary. The relay needs one whenever it is deployed.
+Arguments: root, component.
+*/}}
+{{- define "push.overlapKeys" -}}
+{{- if include "push.secretOverlap" .root -}}
+{{- $keys := list -}}
+{{- if eq .component "auth" -}}
+{{- $keys = list "auth-signing-key-secondary" "auth-link-key-secondary" -}}
+{{- if .root.Values.auth.admin.enabled -}}{{- $keys = append $keys "auth-admin-token-secondary" -}}{{- end -}}
+{{- else if eq .component "message-svc" -}}
+{{- $keys = list "accounts-token-secondary" "directory-token-secondary" "messaging-token-secondary" -}}
+{{- else if and (eq .component "coturn") (include "push.coturnEnabled" .root) -}}
+{{- $keys = list "turn-shared-secret-secondary" -}}
+{{- end -}}
+{{- join "\n" $keys -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "push.applicationMounts" -}}
 {{- $root := .root -}}
 {{- if $root.Values.secrets.volume -}}
@@ -177,6 +215,9 @@ values would be silently ignored, so they are refused by name, never by value.
   "worker" (list "accounts-token")
   "smoke" (list "auth-signing-key")
   "coturn" (list "turn-shared-secret")) .component -}}
+{{- range splitList "\n" (include "push.overlapKeys" .) -}}
+{{- if . -}}{{- $keys = append $keys . -}}{{- end -}}
+{{- end -}}
 {{- if and (eq .component "auth") $root.Values.auth.admin.enabled -}}
 {{- $keys = append $keys "auth-admin-token" -}}
 {{- end -}}

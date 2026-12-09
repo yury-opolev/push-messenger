@@ -69,10 +69,12 @@ pub enum LinkError {
 /// Domain separation: the MAC covers this prefix and the payload.
 const CONTEXT: &[u8] = b"push-link-v1.";
 
-/// Signs and checks tokens with one HMAC key.
+/// Signs tokens with one HMAC key and checks them with that key and, during a secret
+/// rollover, an optional secondary one.
 #[derive(Clone)]
 pub struct LinkSigner {
     key: Vec<u8>,
+    secondary: Option<Vec<u8>>,
 }
 
 impl std::fmt::Debug for LinkSigner {
@@ -87,42 +89,67 @@ impl LinkSigner {
 
     /// A signer with `key`, which must have at least [`Self::MIN_KEY_BYTES`] bytes.
     pub fn new(key: Vec<u8>) -> Result<Self, String> {
+        Self::with_secondary(key, None)
+    }
+
+    /// A signer with `key` that also accepts tokens signed with `secondary`. Both must
+    /// have at least [`Self::MIN_KEY_BYTES`] bytes, and they must differ.
+    pub fn with_secondary(key: Vec<u8>, secondary: Option<Vec<u8>>) -> Result<Self, String> {
         if key.len() < Self::MIN_KEY_BYTES {
             return Err(format!(
                 "the link key must have at least {} bytes",
                 Self::MIN_KEY_BYTES
             ));
         }
-        Ok(Self { key })
+        if let Some(secondary) = &secondary {
+            if secondary.len() < Self::MIN_KEY_BYTES {
+                return Err(format!(
+                    "the secondary link key must have at least {} bytes",
+                    Self::MIN_KEY_BYTES
+                ));
+            }
+            if *secondary == key {
+                return Err("the secondary link key must differ from the primary".to_owned());
+            }
+        }
+        Ok(Self { key, secondary })
     }
 
-    fn mac(&self, payload: &str) -> Hmac<Sha256> {
-        let mut mac =
-            Hmac::<Sha256>::new_from_slice(&self.key).expect("HMAC accepts keys of any length");
+    fn mac(key: &[u8], payload: &str) -> Hmac<Sha256> {
+        let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts keys of any length");
         mac.update(CONTEXT);
         mac.update(payload.as_bytes());
         mac
     }
 
-    /// The token for `claims`.
+    /// The token for `claims`, signed with the primary key.
     pub fn sign(&self, claims: &LinkClaims) -> String {
         let json = serde_json::to_vec(claims).expect("claims serialise");
         let payload = URL_SAFE_NO_PAD.encode(json);
-        let signature = URL_SAFE_NO_PAD.encode(self.mac(&payload).finalize().into_bytes());
+        let signature =
+            URL_SAFE_NO_PAD.encode(Self::mac(&self.key, &payload).finalize().into_bytes());
         format!("{payload}.{signature}")
     }
 
-    /// The claims of `token` if its signature matches, it is for `purpose` and it has not
-    /// expired at `now` (seconds since the Unix epoch). The signature is checked first,
-    /// in constant time, so a forged token reveals nothing about its claims.
+    /// The claims of `token` if its signature matches either key, it is for `purpose`
+    /// and it has not expired at `now` (seconds since the Unix epoch). The signature is
+    /// checked first, against every key in constant time, so a forged token reveals
+    /// nothing about its claims or which key came closest.
     pub fn verify(&self, token: &str, purpose: Purpose, now: i64) -> Result<LinkClaims, LinkError> {
         let (payload, signature) = token.split_once('.').ok_or(LinkError::Malformed)?;
         let signature = URL_SAFE_NO_PAD
             .decode(signature)
             .map_err(|_| LinkError::Malformed)?;
-        self.mac(payload)
+        let primary = Self::mac(&self.key, payload)
             .verify_slice(&signature)
-            .map_err(|_| LinkError::Forged)?;
+            .is_ok();
+        let secondary = self
+            .secondary
+            .as_deref()
+            .is_some_and(|key| Self::mac(key, payload).verify_slice(&signature).is_ok());
+        if !(primary | secondary) {
+            return Err(LinkError::Forged);
+        }
         let json = URL_SAFE_NO_PAD
             .decode(payload)
             .map_err(|_| LinkError::Malformed)?;
@@ -223,6 +250,61 @@ mod tests {
     fn short_keys_are_refused_and_never_shown() {
         assert!(LinkSigner::new(vec![1; 31]).is_err());
         assert_eq!(format!("{:?}", signer()), "LinkSigner(<redacted>)");
+    }
+
+    fn overlap() -> LinkSigner {
+        LinkSigner::with_secondary(vec![8; 32], Some(vec![7; 32])).unwrap()
+    }
+
+    #[test]
+    fn overlap_accepts_links_from_either_key_and_signs_with_the_primary() {
+        let claims = verify_claims();
+        let from_secondary = signer().sign(&claims);
+        let from_primary = LinkSigner::new(vec![8; 32]).unwrap().sign(&claims);
+        assert_eq!(
+            overlap().verify(&from_secondary, Purpose::Verify, 0),
+            Ok(claims.clone())
+        );
+        assert_eq!(
+            overlap().verify(&from_primary, Purpose::Verify, 0),
+            Ok(claims.clone())
+        );
+        let issued = overlap().sign(&claims);
+        assert_eq!(issued, from_primary);
+        assert_eq!(
+            signer().verify(&issued, Purpose::Verify, 0),
+            Err(LinkError::Forged)
+        );
+    }
+
+    #[test]
+    fn overlap_still_rejects_wrong_purpose_expired_and_unknown_key_links() {
+        let from_secondary = signer().sign(&verify_claims());
+        assert_eq!(
+            overlap().verify(&from_secondary, Purpose::Reset, 0),
+            Err(LinkError::WrongPurpose)
+        );
+        assert_eq!(
+            overlap().verify(&from_secondary, Purpose::Verify, 1_000),
+            Err(LinkError::Expired)
+        );
+        let stranger = LinkSigner::new(vec![9; 32]).unwrap().sign(&verify_claims());
+        assert_eq!(
+            overlap().verify(&stranger, Purpose::Verify, 0),
+            Err(LinkError::Forged)
+        );
+        assert_eq!(
+            overlap().verify("abc.***", Purpose::Verify, 0),
+            Err(LinkError::Malformed)
+        );
+    }
+
+    #[test]
+    fn equal_or_short_secondary_is_refused_and_never_shown() {
+        assert!(LinkSigner::with_secondary(vec![7; 32], Some(vec![7; 32])).is_err());
+        assert!(LinkSigner::with_secondary(vec![7; 32], Some(vec![8; 31])).is_err());
+        assert!(LinkSigner::with_secondary(vec![7; 31], Some(vec![8; 32])).is_err());
+        assert_eq!(format!("{:?}", overlap()), "LinkSigner(<redacted>)");
     }
 
     #[test]

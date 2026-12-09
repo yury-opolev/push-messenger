@@ -65,6 +65,10 @@ use crate::turn::TurnSettings;
 /// | `PUSH_AGENTS_PER_USER` | active + unexpired pending agents per human owner, 0 to 100; 0 disables reservation/redemption | `2` |
 /// | `PUSH_AUTH_ADMIN_TOKEN` | the admin API's bearer token, 32 to 256 visible ASCII characters; unset: no admin listener (spec 2026-10-19 D15) | none |
 /// | `PUSH_AUTH_ADMIN_ADDR` | address of the admin listener; never expose it publicly | `0.0.0.0:8082` |
+/// | `PUSH_SECRET_OVERLAP` | `true` or `false`: opt in to two simultaneous generations of the application secrets during a rollover; auth then accepts the `_SECONDARY` values below next to the primary ones and keeps issuing with the primary | `false` |
+/// | `PUSH_AUTH_SIGNING_KEY_SECONDARY` | overlap only: base64 of the standby 32-byte Ed25519 seed; its public key is published in the JWKS and its tokens are accepted; must differ from the primary | required with overlap, refused without |
+/// | `PUSH_AUTH_LINK_KEY_SECONDARY` | overlap only: base64 of the standby link HMAC key, at least 32 bytes; links signed with it are accepted; must differ from the primary | required with overlap, refused without |
+/// | `PUSH_AUTH_ADMIN_TOKEN_SECONDARY` | overlap only: the standby admin bearer token, 32 to 256 visible ASCII characters, accepted next to the primary; must differ from it | required with overlap and an admin token, refused otherwise |
 /// | `PUSH_TURN_MODE` | voice call relays: `internal`, `external` or `stun-only`; unset: `GET /v1/calls/ice-servers` answers `turn_unavailable` | none |
 /// | `PUSH_TURN_TTL_SECONDS` | credential lifetime, 60 to 86400 | `600` |
 /// | `PUSH_TURN_STUN_URLS` | comma-separated `stun:`/`stuns:` URLs listed first; required with `stun-only` | none |
@@ -89,6 +93,10 @@ pub struct Config {
     pub token_audience: String,
     pub signing_key: Vec<u8>,
     pub link_key: Vec<u8>,
+    /// Overlap only: the standby signing key, which tokens are also accepted and published for.
+    pub signing_key_secondary: Option<Vec<u8>>,
+    /// Overlap only: the standby link key.
+    pub link_key_secondary: Option<Vec<u8>>,
     pub client_ip_header: Option<HeaderName>,
     pub hash_concurrency: usize,
     pub hash_queue: usize,
@@ -110,6 +118,8 @@ pub struct Config {
     pub agents_per_user: u32,
     /// The admin API's bearer token; without it there is no admin listener.
     pub admin_token: Option<String>,
+    /// Overlap only: the standby admin token, required with `admin_token`.
+    pub admin_token_secondary: Option<String>,
     /// Where the admin listener listens.
     pub admin_addr: SocketAddr,
     /// Voice call relays (TURN); none: `GET /v1/calls/ice-servers` answers unavailable.
@@ -128,6 +138,14 @@ impl std::fmt::Debug for Config {
             .field("token_audience", &self.token_audience)
             .field("signing_key", &"<redacted>")
             .field("link_key", &"<redacted>")
+            .field(
+                "signing_key_secondary",
+                &self.signing_key_secondary.as_ref().map(|_| "<redacted>"),
+            )
+            .field(
+                "link_key_secondary",
+                &self.link_key_secondary.as_ref().map(|_| "<redacted>"),
+            )
             .field("client_ip_header", &self.client_ip_header)
             .field("hash_concurrency", &self.hash_concurrency)
             .field("hash_queue", &self.hash_queue)
@@ -148,6 +166,10 @@ impl std::fmt::Debug for Config {
             .field(
                 "admin_token",
                 &self.admin_token.as_ref().map(|_| "<redacted>"),
+            )
+            .field(
+                "admin_token_secondary",
+                &self.admin_token_secondary.as_ref().map(|_| "<redacted>"),
             )
             .field("admin_addr", &self.admin_addr)
             .field("turn", &self.turn)
@@ -197,6 +219,7 @@ impl Config {
         let redis = RedisTarget::from_lookup(lookup_dyn).map_err(problem)?;
         let azure = azure_for(lookup_dyn, &[database.mode(), redis.mode()]).map_err(problem)?;
         let run_migrations = flag(&lookup, "PUSH_RUN_MIGRATIONS", true)?;
+        let overlap = push_credentials::secret_overlap(&lookup).map_err(problem)?;
         let public_url = required("PUSH_AUTH_PUBLIC_URL")?;
         check_url(&public_url, "https://", "http://").map_err(|reason| ConfigError::Invalid {
             name: "PUSH_AUTH_PUBLIC_URL",
@@ -230,6 +253,46 @@ impl Config {
                 "PUSH_AUTH_LINK_KEY",
                 "must be base64 of at least 32 bytes".to_owned(),
             ));
+        }
+        let signing_key_secondary = secondary_key(
+            &lookup,
+            overlap,
+            "PUSH_AUTH_SIGNING_KEY",
+            "PUSH_AUTH_SIGNING_KEY_SECONDARY",
+        )?;
+        if let Some(secondary) = &signing_key_secondary {
+            if secondary.len() != 32 {
+                return Err(redacted(
+                    "PUSH_AUTH_SIGNING_KEY_SECONDARY",
+                    "must be base64 of a 32-byte Ed25519 seed".to_owned(),
+                ));
+            }
+            if *secondary == signing_key {
+                return Err(redacted(
+                    "PUSH_AUTH_SIGNING_KEY_SECONDARY",
+                    "must differ from the primary".to_owned(),
+                ));
+            }
+        }
+        let link_key_secondary = secondary_key(
+            &lookup,
+            overlap,
+            "PUSH_AUTH_LINK_KEY",
+            "PUSH_AUTH_LINK_KEY_SECONDARY",
+        )?;
+        if let Some(secondary) = &link_key_secondary {
+            if secondary.len() < 32 {
+                return Err(redacted(
+                    "PUSH_AUTH_LINK_KEY_SECONDARY",
+                    "must be base64 of at least 32 bytes".to_owned(),
+                ));
+            }
+            if *secondary == link_key {
+                return Err(redacted(
+                    "PUSH_AUTH_LINK_KEY_SECONDARY",
+                    "must differ from the primary".to_owned(),
+                ));
+            }
         }
         let client_ip_header =
             match lookup("PUSH_AUTH_CLIENT_IP_HEADER").filter(|v| !v.is_empty()) {
@@ -344,6 +407,30 @@ impl Config {
                 ));
             }
         }
+        let admin_token_secondary = push_credentials::secondary_application_secret(
+            &lookup,
+            "PUSH_AUTH_ADMIN_TOKEN",
+            "PUSH_AUTH_ADMIN_TOKEN_SECONDARY",
+            overlap,
+            admin_token.is_some(),
+        )
+        .map_err(problem)?;
+        if let Some(secondary) = &admin_token_secondary {
+            if !((32..=256).contains(&secondary.len())
+                && secondary.bytes().all(|b| b.is_ascii_graphic()))
+            {
+                return Err(redacted(
+                    "PUSH_AUTH_ADMIN_TOKEN_SECONDARY",
+                    "use 32 to 256 visible ASCII characters".to_owned(),
+                ));
+            }
+            if admin_token.as_ref() == Some(secondary) {
+                return Err(redacted(
+                    "PUSH_AUTH_ADMIN_TOKEN_SECONDARY",
+                    "must differ from the primary".to_owned(),
+                ));
+            }
+        }
         let turn = TurnSettings::from_lookup(lookup_dyn)?;
         Ok(Self {
             database,
@@ -354,6 +441,8 @@ impl Config {
             token_audience,
             signing_key,
             link_key,
+            signing_key_secondary,
+            link_key_secondary,
             client_ip_header,
             hash_concurrency,
             hash_queue: parsed(&lookup, "PUSH_AUTH_HASH_QUEUE", 32)?,
@@ -369,6 +458,7 @@ impl Config {
             agent_key,
             agents_per_user,
             admin_token,
+            admin_token_secondary,
             admin_addr: parsed(&lookup, "PUSH_AUTH_ADMIN_ADDR", ([0, 0, 0, 0], 8082).into())?,
             turn,
         })
@@ -380,6 +470,20 @@ fn key(value: &str, name: &'static str) -> Result<Vec<u8>, ConfigError> {
     STANDARD
         .decode(value.trim())
         .map_err(|_| redacted(name, "not valid base64".to_owned()))
+}
+
+/// The base64-decoded standby of the key `primary`: required with `overlap`, refused
+/// without it.
+fn secondary_key(
+    lookup: &impl Fn(&str) -> Option<String>,
+    overlap: bool,
+    primary: &'static str,
+    secondary: &'static str,
+) -> Result<Option<Vec<u8>>, ConfigError> {
+    push_credentials::secondary_application_secret(lookup, primary, secondary, overlap, true)
+        .map_err(problem)?
+        .map(|value| key(&value, secondary))
+        .transpose()
 }
 
 /// Checks a public URL: `secure` scheme, or `local` only for a local host.
@@ -1102,5 +1206,163 @@ mod tests {
             assert!(message.contains("PUSH_AUTH_ADMIN_TOKEN"), "{message}");
             assert!(!message.contains(weak), "{message}");
         }
+    }
+
+    const SIGNING_SECONDARY: &str = "CwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCws=";
+    const LINK_SECONDARY: &str = "DQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0=";
+    const ADMIN_PRIMARY: &str = "admin-primary-token-0123456789-abcdefgh";
+    const ADMIN_SECONDARY: &str = "admin-secondary-token-0123456789-abcdefg";
+
+    /// A complete overlap configuration with an admin API; `changes` replace or, with
+    /// `None`, remove variables.
+    fn overlap(changes: &[(&str, Option<&str>)]) -> Result<Config, ConfigError> {
+        let mut variables: HashMap<String, String> = REQUIRED
+            .iter()
+            .chain(&[
+                ("PUSH_SECRET_OVERLAP", "true"),
+                ("PUSH_AUTH_ADMIN_TOKEN", ADMIN_PRIMARY),
+                ("PUSH_AUTH_SIGNING_KEY_SECONDARY", SIGNING_SECONDARY),
+                ("PUSH_AUTH_LINK_KEY_SECONDARY", LINK_SECONDARY),
+                ("PUSH_AUTH_ADMIN_TOKEN_SECONDARY", ADMIN_SECONDARY),
+            ])
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
+        for (name, value) in changes {
+            match value {
+                Some(value) => variables.insert(name.to_string(), value.to_string()),
+                None => variables.remove(*name),
+            };
+        }
+        Config::from_lookup(|name| variables.get(name).cloned())
+    }
+
+    #[test]
+    fn overlap_reads_the_secondary_signing_link_and_admin_keys() {
+        let configured = overlap(&[]).unwrap();
+        assert_eq!(configured.signing_key, [7; 32]);
+        assert_eq!(configured.signing_key_secondary, Some(vec![0x0b; 32]));
+        assert_eq!(configured.link_key_secondary, Some(vec![0x0d; 32]));
+        assert_eq!(
+            configured.admin_token_secondary.as_deref(),
+            Some(ADMIN_SECONDARY)
+        );
+        let single = config(&REQUIRED).unwrap();
+        assert_eq!(single.signing_key_secondary, None);
+        assert_eq!(single.link_key_secondary, None);
+        assert_eq!(single.admin_token_secondary, None);
+        // The admin API is optional, and so is its standby.
+        let without_admin = overlap(&[
+            ("PUSH_AUTH_ADMIN_TOKEN", None),
+            ("PUSH_AUTH_ADMIN_TOKEN_SECONDARY", None),
+        ])
+        .unwrap();
+        assert_eq!(without_admin.admin_token_secondary, None);
+    }
+
+    #[test]
+    fn overlap_requires_distinct_secondary_signing_link_and_admin_keys() {
+        for name in [
+            "PUSH_AUTH_SIGNING_KEY_SECONDARY",
+            "PUSH_AUTH_LINK_KEY_SECONDARY",
+            "PUSH_AUTH_ADMIN_TOKEN_SECONDARY",
+        ] {
+            assert_eq!(
+                overlap(&[(name, None)]).unwrap_err(),
+                ConfigError::Missing(name)
+            );
+            assert_eq!(
+                overlap(&[(name, Some(""))]).unwrap_err(),
+                ConfigError::Missing(name)
+            );
+        }
+        for (name, value) in [
+            ("PUSH_AUTH_SIGNING_KEY_SECONDARY", "AAAA"),
+            ("PUSH_AUTH_SIGNING_KEY_SECONDARY", "not base64!"),
+            ("PUSH_AUTH_SIGNING_KEY_SECONDARY", SIGNING_KEY),
+            ("PUSH_AUTH_LINK_KEY_SECONDARY", "AAAA"),
+            ("PUSH_AUTH_LINK_KEY_SECONDARY", "not base64!"),
+            ("PUSH_AUTH_LINK_KEY_SECONDARY", LINK_KEY),
+            ("PUSH_AUTH_ADMIN_TOKEN_SECONDARY", "short"),
+            (
+                "PUSH_AUTH_ADMIN_TOKEN_SECONDARY",
+                "a token with spaces in it, long enough",
+            ),
+            ("PUSH_AUTH_ADMIN_TOKEN_SECONDARY", ADMIN_PRIMARY),
+        ] {
+            let error = overlap(&[(name, Some(value))]).unwrap_err();
+            let shown = format!("{error:?} {error}");
+            assert!(shown.contains(name), "{name}={value}: {shown}");
+            assert!(!shown.contains(value), "{name}={value}: {shown}");
+        }
+    }
+
+    #[test]
+    fn overlap_secondaries_can_come_from_files_and_fail_closed() {
+        let directory = std::path::PathBuf::from("target")
+            .join(format!("auth-secondary-keys-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("secondary");
+        let path_text = path.to_str().unwrap();
+        for (name, value) in [
+            ("PUSH_AUTH_SIGNING_KEY_SECONDARY", SIGNING_SECONDARY),
+            ("PUSH_AUTH_LINK_KEY_SECONDARY", LINK_SECONDARY),
+            ("PUSH_AUTH_ADMIN_TOKEN_SECONDARY", ADMIN_SECONDARY),
+        ] {
+            let file_name = format!("{name}_FILE");
+            let from_file = [(name, None), (file_name.as_str(), Some(path_text))];
+            std::fs::write(&path, format!("{value}\r\n")).unwrap();
+            assert_eq!(
+                overlap(&from_file).unwrap(),
+                overlap(&[]).unwrap(),
+                "{name}"
+            );
+            for content in ["", "\r\n", "sensitive-invalid-content"] {
+                std::fs::write(&path, content).unwrap();
+                let error = overlap(&from_file).unwrap_err();
+                assert!(!format!("{error:?} {error}").contains("sensitive-invalid-content"));
+            }
+            std::fs::remove_file(&path).unwrap();
+            assert!(overlap(&from_file).is_err(), "missing {name} file");
+        }
+        std::fs::remove_dir(&directory).unwrap();
+    }
+
+    #[test]
+    fn secondaries_without_overlap_are_refused() {
+        let mut stray = REQUIRED.to_vec();
+        stray.push(("PUSH_AUTH_ADMIN_TOKEN", ADMIN_PRIMARY));
+        for (name, value) in [
+            ("PUSH_AUTH_SIGNING_KEY_SECONDARY", SIGNING_SECONDARY),
+            ("PUSH_AUTH_LINK_KEY_SECONDARY", LINK_SECONDARY),
+            ("PUSH_AUTH_ADMIN_TOKEN_SECONDARY", ADMIN_SECONDARY),
+        ] {
+            let mut variables = stray.clone();
+            variables.push((name, value));
+            let error = config(&variables).unwrap_err();
+            let shown = format!("{error:?} {error}");
+            assert!(shown.contains("PUSH_SECRET_OVERLAP"), "{shown}");
+            assert!(!shown.contains(value), "{shown}");
+            variables.push(("PUSH_SECRET_OVERLAP", "false"));
+            assert!(config(&variables).is_err(), "{name} with overlap=false");
+        }
+        // A standby admin token without an admin token has no primary to stand by for.
+        let error = overlap(&[("PUSH_AUTH_ADMIN_TOKEN", None)]).unwrap_err();
+        assert!(format!("{error}").contains("PUSH_AUTH_ADMIN_TOKEN_SECONDARY"));
+        assert!(config(&with("PUSH_SECRET_OVERLAP", "yes")).is_err());
+    }
+
+    #[test]
+    fn debug_output_hides_the_secondary_secrets() {
+        let shown = format!("{:?}", overlap(&[]).unwrap());
+        for secret in [
+            SIGNING_SECONDARY,
+            LINK_SECONDARY,
+            ADMIN_SECONDARY,
+            "[11, 11",
+            "[13, 13",
+        ] {
+            assert!(!shown.contains(secret), "{shown}");
+        }
+        assert!(shown.contains("admin_token_secondary"), "{shown}");
     }
 }

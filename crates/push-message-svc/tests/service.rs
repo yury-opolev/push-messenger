@@ -103,6 +103,9 @@ async fn start() -> Running {
         accounts_token: Some(ACCOUNTS_TOKEN.to_owned()),
         directory_token: Some(DIRECTORY_TOKEN.to_owned()),
         messaging_token: Some(MESSAGING_TOKEN.to_owned()),
+        accounts_token_secondary: None,
+        directory_token_secondary: None,
+        messaging_token_secondary: None,
         calls: CallsConfig {
             enabled: true,
             ..CallsConfig::default()
@@ -261,6 +264,9 @@ async fn shutdown_is_honoured_while_the_database_is_unreachable() {
         accounts_token: None,
         directory_token: None,
         messaging_token: None,
+        accounts_token_secondary: None,
+        directory_token_secondary: None,
+        messaging_token_secondary: None,
         calls: CallsConfig::default(),
         agents: AgentsConfig::default(),
     };

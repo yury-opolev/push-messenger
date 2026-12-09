@@ -74,6 +74,17 @@ spec:
             {{- include "push.redisEnv" . | trim | nindent 12 }}
             {{- include "push.applicationEnv" (dict "root" . "name" "PUSH_AUTH_SIGNING_KEY" "key" "auth-signing-key") | nindent 12 }}
             {{- include "push.applicationEnv" (dict "root" . "name" "PUSH_AUTH_LINK_KEY" "key" "auth-link-key") | nindent 12 }}
+            {{- if include "push.secretOverlap" . }}
+            # Two-slot rotation (secrets.overlap): the second key of each credential auth-svc
+            # verifies. It issues with the first only.
+            - name: PUSH_SECRET_OVERLAP
+              value: "true"
+            {{- include "push.applicationEnv" (dict "root" . "name" "PUSH_AUTH_SIGNING_KEY_SECONDARY" "key" "auth-signing-key-secondary") | nindent 12 }}
+            {{- include "push.applicationEnv" (dict "root" . "name" "PUSH_AUTH_LINK_KEY_SECONDARY" "key" "auth-link-key-secondary") | nindent 12 }}
+            {{- if .Values.auth.admin.enabled }}
+            {{- include "push.applicationEnv" (dict "root" . "name" "PUSH_AUTH_ADMIN_TOKEN_SECONDARY" "key" "auth-admin-token-secondary") | nindent 12 }}
+            {{- end }}
+            {{- end }}
             # Email links are built from this, never from a request's Host header.
             - name: PUSH_AUTH_PUBLIC_URL
               value: {{ include "push.publicUrl" . | quote }}

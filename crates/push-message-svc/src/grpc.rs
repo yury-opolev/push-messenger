@@ -428,6 +428,8 @@ where
 #[derive(Clone)]
 pub struct InternalToken {
     expected: Option<Arc<str>>,
+    /// A second token accepted next to `expected` while a rotation overlaps.
+    secondary: Option<Arc<str>>,
     /// The API it guards, for the security log.
     api: &'static str,
     /// Why every call is refused without a configured token.
@@ -441,6 +443,7 @@ impl InternalToken {
     pub fn accounts(expected: Option<String>) -> Self {
         Self {
             expected: expected.map(Arc::from),
+            secondary: None,
             api: "Accounts",
             off: "the Accounts API is off: PUSH_ACCOUNTS_TOKEN is not set",
             refused: "the Accounts API needs the internal token",
@@ -451,6 +454,7 @@ impl InternalToken {
     pub fn directory(expected: Option<String>) -> Self {
         Self {
             expected: expected.map(Arc::from),
+            secondary: None,
             api: "Directory",
             off: "the Directory API is off: PUSH_DIRECTORY_TOKEN is not set",
             refused: "the Directory API needs the internal token",
@@ -463,10 +467,30 @@ impl InternalToken {
     pub fn messaging(expected: Option<String>) -> Self {
         Self {
             expected: expected.map(Arc::from),
+            secondary: None,
             api: "Messaging",
             off: "the Messaging API is off: PUSH_MESSAGING_TOKEN is not set",
             refused: "the Messaging API needs the internal token",
         }
+    }
+
+    /// Also accepts `secondary` while a secret rotation overlaps. It does nothing for an
+    /// API without a primary token, which stays off.
+    pub fn with_secondary(mut self, secondary: Option<String>) -> Self {
+        self.secondary = secondary.map(Arc::from);
+        self
+    }
+}
+
+impl InternalToken {
+    /// Checks both tokens without stopping at the first match.
+    fn accepts(&self, presented: &str, expected: &str) -> bool {
+        let primary = same(presented.as_bytes(), expected.as_bytes());
+        let secondary = self
+            .secondary
+            .as_deref()
+            .is_some_and(|secondary| same(presented.as_bytes(), secondary.as_bytes()));
+        primary | secondary
     }
 }
 
@@ -475,6 +499,7 @@ impl std::fmt::Debug for InternalToken {
         formatter
             .debug_struct("InternalToken")
             .field("expected", &self.expected.as_ref().map(|_| "<redacted>"))
+            .field("secondary", &self.secondary.as_ref().map(|_| "<redacted>"))
             .field("api", &self.api)
             .field("off", &self.off)
             .finish()
@@ -492,7 +517,7 @@ impl Interceptor for InternalToken {
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.strip_prefix("Bearer "));
         match presented {
-            Some(token) if same(token.as_bytes(), expected.as_bytes()) => Ok(request),
+            Some(token) if self.accepts(token, expected) => Ok(request),
             _ => {
                 // A caller inside the cluster without the right token: a misconfiguration
                 // or a compromised pod. Never the token itself.
@@ -1280,5 +1305,43 @@ mod tests {
             "the Directory API is off: PUSH_DIRECTORY_TOKEN is not set"
         );
         assert!(!format!("{directory:?}").contains(&directory_token));
+    }
+
+    #[test]
+    fn each_api_accepts_its_primary_and_secondary_and_refuses_other_apis_tokens() {
+        let token = |letter: &str| letter.repeat(32);
+        let bearer = |token: &str| with_authorization(&format!("Bearer {token}"));
+        let guards = [
+            (
+                "a",
+                "A",
+                InternalToken::accounts(Some(token("a"))).with_secondary(Some(token("A"))),
+            ),
+            (
+                "d",
+                "D",
+                InternalToken::directory(Some(token("d"))).with_secondary(Some(token("D"))),
+            ),
+            (
+                "m",
+                "M",
+                InternalToken::messaging(Some(token("m"))).with_secondary(Some(token("M"))),
+            ),
+        ];
+        let letters = ["a", "A", "d", "D", "m", "M"];
+        for (primary, secondary, mut guard) in guards {
+            for letter in letters {
+                let admitted = guard.call(bearer(&token(letter))).is_ok();
+                assert_eq!(
+                    admitted,
+                    letter == primary || letter == secondary,
+                    "guard for {primary}: presented {letter}"
+                );
+            }
+            let debug = format!("{guard:?}");
+            assert!(!debug.contains(&token(secondary)) && !debug.contains(&token(primary)));
+        }
+        let mut off = InternalToken::accounts(None).with_secondary(Some(token("A")));
+        assert!(off.call(bearer(&token("A"))).is_err());
     }
 }

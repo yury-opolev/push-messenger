@@ -1118,7 +1118,18 @@ change) or when the Dockerfile moves. To move to a new coturn release:
 | Corporate networks block UDP | use `turns:` on 443 (`ports.tls: 443` with `tlsSecret`) or a provider that offers TCP/TLS on 443 |
 
 Rotate `turn-shared-secret` by changing it in the Secret and restarting auth-svc and
-coturn together; credentials minted with the old secret stop working.
+coturn together; credentials minted with the old secret stop working. With
+`secrets.overlap` ([deployment-configuration.md](deployment-configuration.md#two-slot-secret-rotation-secretsoverlap))
+coturn also reads `turn-shared-secret-secondary` and authenticates credentials minted with
+either secret, so auth-svc can switch in between: restart coturn with the incoming secret
+as the second; then swap the two values in the Secret and restart auth-svc (which issues
+with `turn-shared-secret`) and coturn, which still accepts both; drop the old one after the
+longest TURN credential minted with it (`calls.turn.ttlSeconds`, 60 to 86400) has expired.
+This gives no guarantee for active calls: an allocation is authenticated when it is made
+and refreshed, and restarting coturn drops its allocations, so calls in progress can
+break at any restart. coturn 4.18.0 accepting two `static-auth-secret` entries is
+unverified locally; only `test-chart-cluster.ps1` (CI, on kind) shows relay allocations
+authenticating with each secret.
 
 ## 14. Browser recipe
 

@@ -15,8 +15,11 @@ allocation lives in one process, and the relay ports cannot be shared across pod
 {{- $maxPort := int (index $relay 1) -}}
 {{- $config := include "push.coturnConfig" . -}}
 {{- $secretFile := "/etc/coturn/secret/turn-shared-secret" -}}
+{{- $secondaryFile := "/etc/coturn/secret/turn-shared-secret-secondary" -}}
+{{- $overlap := include "push.secretOverlap" . -}}
 {{- if .Values.secrets.volume -}}
 {{- $secretFile = printf "%s/%s" .Values.secrets.mountPath (index .Values.secrets.files "turn-shared-secret") -}}
+{{- $secondaryFile = printf "%s/%s" .Values.secrets.mountPath (index .Values.secrets.files "turn-shared-secret-secondary") -}}
 {{- end -}}
 apiVersion: v1
 kind: ConfigMap
@@ -70,10 +73,25 @@ spec:
                 echo "the TURN shared secret (turn-shared-secret) is empty" >&2
                 exit 1
               fi
-              { cat /etc/coturn/config/turnserver.conf; printf 'static-auth-secret=%s\n' "$secret"; } > /run/coturn/turnserver.conf
+              {{- if $overlap }}
+              secondary="$(tr -d '\r\n' < "$TURN_SECRET_SECONDARY_FILE")"
+              if [ -z "$secondary" ]; then
+                echo "the second TURN shared secret (turn-shared-secret-secondary) is empty" >&2
+                exit 1
+              fi
+              if [ "$secondary" = "$secret" ]; then
+                echo "turn-shared-secret-secondary must differ from turn-shared-secret" >&2
+                exit 1
+              fi
+              {{- end }}
+              { cat /etc/coturn/config/turnserver.conf; printf 'static-auth-secret=%s\n' "$secret";{{ if $overlap }} printf 'static-auth-secret=%s\n' "$secondary";{{ end }} } > /run/coturn/turnserver.conf
           env:
             - name: TURN_SECRET_FILE
               value: {{ $secretFile | quote }}
+            {{- if $overlap }}
+            - name: TURN_SECRET_SECONDARY_FILE
+              value: {{ $secondaryFile | quote }}
+            {{- end }}
           {{- include "push.coturnSecurity" . | nindent 10 }}
           volumeMounts:
             - name: config
@@ -196,6 +214,10 @@ spec:
             items:
               - key: turn-shared-secret
                 path: turn-shared-secret
+              {{- if $overlap }}
+              - key: turn-shared-secret-secondary
+                path: turn-shared-secret-secondary
+              {{- end }}
         {{- end }}
         {{- if $tls }}
         - name: tls

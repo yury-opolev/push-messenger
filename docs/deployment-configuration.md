@@ -17,8 +17,9 @@ release-scoped NetworkPolicies into one namespace. Consumers own:
 
 The chart installs no controller, CRD, Gateway API resource, certificate issuer,
 ExternalSecret/CSI object, registry or pipeline, and nothing cluster-scoped. Managed
-databases, multi-node HA and automatic or zero-downtime secret rotation are out of
-scope (the chart can use managed PostgreSQL and Redis the consumer provisions, see
+databases, multi-node HA and automatic secret rotation are out of scope; rotation in
+stages is opt-in, see [Two-slot secret rotation](#two-slot-secret-rotation-secretsoverlap)
+(the chart can use managed PostgreSQL and Redis the consumer provisions, see
 [Managed datastores with Microsoft Entra ID](#managed-datastores-with-microsoft-entra-id)).
 Using the chart requires no GitHub Actions, GHCR or particular cloud.
 
@@ -247,9 +248,53 @@ affected Deployments, verifying that replacement pods mount the new values.
 containers**; checking an existing container's bound file does not verify delivery
 of the rotated value. Running processes also read files only at startup, not on
 changes. A coordinated rollout is required even when CSI auto-rotation is enabled.
-Coordinate internal-token readers and callers; mixed generations can reject calls.
-Signing/link key replacement can invalidate existing tokens or links. The chart promises neither
-overlapping key generations nor zero-downtime rotation.
+Without `secrets.overlap` every credential has one value: coordinate internal-token
+readers and callers, because mixed generations can reject calls, and signing/link key
+replacement invalidates existing tokens or links.
+
+#### Two-slot secret rotation (`secrets.overlap`)
+
+`secrets.overlap: true` is an explicit opt-in, off by default, and needs
+`secrets.existingSecret` or `secrets.volume`: the chart never generates a standby, and an
+inline or generated Secret cannot enable it. With it, the components that verify a
+credential read a second value beside the first, held under the same name with a
+`-secondary` suffix (also a file name under `secrets.files`):
+
+| Component | Keys read in addition to the primary ones |
+|---|---|
+| auth-svc | `auth-signing-key-secondary`, `auth-link-key-secondary`, and `auth-admin-token-secondary` when `auth.admin.enabled` |
+| message-svc | `accounts-token-secondary`, `directory-token-secondary`, `messaging-token-secondary` |
+| coturn (internal TURN only) | `turn-shared-secret-secondary` |
+
+The runtime keeps one primary and one secondary per credential:
+
+- auth-svc issues access tokens, links and TURN credentials with the primary only. It
+  verifies access tokens by `kid` against both keys and publishes both public keys in its
+  JWKS; tokens without a `kid` are verified against the primary. Links and the admin token
+  are accepted when they match either value.
+- message-svc accepts either value of each of the Accounts, Directory and Messaging tokens
+  from its callers. Callers present their primary only. All six values must differ.
+- coturn gets both TURN secrets (two `static-auth-secret` entries), so credentials minted
+  with either authenticate. auth-svc has no secondary TURN value: the issuer is the
+  consumer's rollout to coordinate.
+- A missing or empty secondary, one equal to its primary, or a secondary set without the
+  opt-in stops the container at start. Error messages name the setting, never a value or
+  path. Existing single-primary deployments render and behave as before.
+
+Every container reads its keys at start-up only: restart the workloads after a Secret
+changes (`subPath` binds and environment variables do not update in place, and the chart's
+pod checksum does not cover application Secrets). A rotation runs in stages, each a
+rollout, so that no verifier is ever behind its issuer: first give every verifier the
+incoming value as its secondary; then, once every verifier has restarted and any remaining
+issuer-side cache has aged out, make it the primary on the issuers and verifiers; finally
+drop the old value after the longest credential issued with it has expired. The gateway
+and worker, which only present or verify through auth-svc's JWKS, hold primaries only.
+Credential lifetimes are not shortened by rotation, and a vault's expiry date is metadata,
+not a cutoff the services enforce. Rotation gives no continuity guarantee to active calls;
+see [calls.md](calls.md#138-troubleshooting-turn).
+
+`test-chart.ps1` checks the rendering; `test-chart-cluster.ps1` makes allocations against
+coturn with credentials from both secrets and from a third, unrelated one, in CI on kind.
 
 ### Managed datastores with Microsoft Entra ID
 

@@ -1835,6 +1835,120 @@ Check 'sign-in: the DEV ONLY smoke test runs in Entra mode with a token endpoint
         (helm template push $chart --set smoke.entraTokenUrl=http://x/dev/token | Out-String) -notmatch 'entra-token-url'
 }
 
+# A Deployment's first container: env as name -> "value" or "secret:<Secret>/<key>", and the
+# subPath of every mount. $null when the render fails.
+function WorkloadView([string[]] $arguments, [string] $deployment) {
+    $rendered = helm template push $chart @arguments 2>$null | Out-String
+    if ($LASTEXITCODE -ne 0) { return $null }
+    $script = @'
+import json, sys, yaml
+docs = [d for d in yaml.safe_load_all(sys.stdin.read()) if d]
+workload = next(d for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"] == sys.argv[1])
+container = workload["spec"]["template"]["spec"]["containers"][0]
+env = {}
+for entry in container.get("env", []):
+    ref = entry.get("valueFrom", {}).get("secretKeyRef")
+    env[entry["name"]] = f"secret:{ref['name']}/{ref['key']}" if ref else entry.get("value")
+print(json.dumps({"env": env, "subPaths": [m["subPath"] for m in container.get("volumeMounts", []) if "subPath" in m]}))
+'@
+    $json = $rendered | & $python.Source -c $script $deployment
+    if ($LASTEXITCODE -ne 0) { return $null }
+    $json | ConvertFrom-Json -AsHashtable
+}
+$overlap = @('--set', 'secrets.existingSecret=push-creds', '--set', 'secrets.overlap=true')
+$overlapVolume = @('--set-json', "secrets.volume=$csiVolume", '--set', 'secrets.overlap=true')
+Check 'overlap: off renders no standby, no overlap variable and one static-auth-secret' {
+    $default = helm template push $chart @turnArgs --set secrets.existingSecret=push-creds | Out-String
+    $off = helm template push $chart @turnArgs --set secrets.existingSecret=push-creds --set secrets.overlap=false | Out-String
+    $default -ceq $off -and $default -notmatch 'SECONDARY|-secondary|PUSH_SECRET_OVERLAP' -and
+        ([regex]::Matches((Doc $default 'Deployment' 'push-coturn'), 'static-auth-secret=')).Count -eq 1
+}
+Check 'overlap: opt-in needs a consumer-managed Secret or volume and a boolean' {
+    $message = helm template push $chart --set secrets.overlap=true 2>&1 | Out-String
+    $message -match 'secrets.overlap needs secrets.existingSecret or secrets.volume' -and
+        (Render @('--set', 'secrets.existingSecret=push-creds', '--set', 'secrets.overlap=yes')) -ne 0 -and
+        (Render $overlap) -eq 0 -and (Render $overlapVolume) -eq 0
+}
+Check 'overlap: auth-svc and message-svc read the secondary keys; the admin one follows auth.admin.enabled' {
+    $auth = WorkloadView ($overlap + @('--set', 'auth.admin.enabled=true')) 'push-auth'
+    $noAdmin = WorkloadView $overlap 'push-auth'
+    $message = WorkloadView $overlap 'push-message-svc'
+    $null -ne $auth -and $null -ne $noAdmin -and $null -ne $message -and
+        $auth.env['PUSH_SECRET_OVERLAP'] -ceq 'true' -and $message.env['PUSH_SECRET_OVERLAP'] -ceq 'true' -and
+        $auth.env['PUSH_AUTH_SIGNING_KEY'] -ceq 'secret:push-creds/auth-signing-key' -and
+        $auth.env['PUSH_AUTH_SIGNING_KEY_SECONDARY'] -ceq 'secret:push-creds/auth-signing-key-secondary' -and
+        $auth.env['PUSH_AUTH_LINK_KEY_SECONDARY'] -ceq 'secret:push-creds/auth-link-key-secondary' -and
+        $auth.env['PUSH_AUTH_ADMIN_TOKEN_SECONDARY'] -ceq 'secret:push-creds/auth-admin-token-secondary' -and
+        -not $noAdmin.env.ContainsKey('PUSH_AUTH_ADMIN_TOKEN_SECONDARY') -and
+        $noAdmin.env['PUSH_AUTH_LINK_KEY_SECONDARY'] -ceq 'secret:push-creds/auth-link-key-secondary' -and
+        # auth-svc only presents its Directory token: the validator there is message-svc.
+        $auth.env['PUSH_DIRECTORY_TOKEN'] -ceq 'secret:push-creds/directory-token' -and
+        -not $auth.env.ContainsKey('PUSH_DIRECTORY_TOKEN_SECONDARY') -and
+        $message.env['PUSH_ACCOUNTS_TOKEN_SECONDARY'] -ceq 'secret:push-creds/accounts-token-secondary' -and
+        $message.env['PUSH_DIRECTORY_TOKEN_SECONDARY'] -ceq 'secret:push-creds/directory-token-secondary' -and
+        $message.env['PUSH_MESSAGING_TOKEN_SECONDARY'] -ceq 'secret:push-creds/messaging-token-secondary' -and
+        $message.env['PUSH_MESSAGING_TOKEN'] -ceq 'secret:push-creds/messaging-token'
+}
+Check 'overlap: the issuers (gateway, worker) get no secondary' {
+    $rendered = helm template push $chart @overlap --set auth.admin.enabled=true | Out-String
+    $LASTEXITCODE -eq 0 -and
+        (Doc $rendered 'Deployment' 'push-gateway') -notmatch 'SECONDARY|secondary|PUSH_SECRET_OVERLAP' -and
+        (Doc $rendered 'Deployment' 'push-worker') -notmatch 'SECONDARY|secondary|PUSH_SECRET_OVERLAP'
+}
+Check 'overlap: secrets.volume reads and mounts the secondary files for the validators only' {
+    $auth = WorkloadView ($overlapVolume + @('--set', 'auth.admin.enabled=true')) 'push-auth'
+    $message = WorkloadView $overlapVolume 'push-message-svc'
+    $gateway = WorkloadView $overlapVolume 'push-gateway'
+    $null -ne $auth -and $null -ne $message -and $null -ne $gateway -and
+        $auth.env['PUSH_AUTH_SIGNING_KEY_SECONDARY_FILE'] -ceq '/etc/push/application-keys/auth-signing-key-secondary' -and
+        $auth.env['PUSH_AUTH_ADMIN_TOKEN_SECONDARY_FILE'] -ceq '/etc/push/application-keys/auth-admin-token-secondary' -and
+        @($auth.subPaths) -contains 'auth-link-key-secondary' -and
+        $message.env['PUSH_MESSAGING_TOKEN_SECONDARY_FILE'] -ceq '/etc/push/application-keys/messaging-token-secondary' -and
+        @($message.subPaths) -contains 'accounts-token-secondary' -and
+        @($message.subPaths) -contains 'directory-token-secondary' -and
+        @($gateway.subPaths | Where-Object { $_ -match 'secondary' }).Count -eq 0
+}
+Check 'overlap: a missing secondary file name is refused where the container needs it' {
+    $relay = @('--set', 'calls.enabled=true', '--set', 'calls.turn.internal.publicHost=turn.example.com',
+        '--set', 'calls.turn.internal.externalIp=203.0.113.10',
+        '--set', 'calls.turn.internal.deniedPeerCidrs={10.244.0.0/14}')
+    function Blank([string] $key, [string[]] $extra) {
+        helm template push $chart @overlapVolume @extra --set "secrets.files.$key=" 2>&1 | Out-String
+    }
+    (Blank 'auth-signing-key-secondary' @()) -match 'secrets.files.auth-signing-key-secondary needs a filename' -and
+        (Blank 'messaging-token-secondary' @()) -match 'secrets.files.messaging-token-secondary needs a filename' -and
+        (Blank 'auth-admin-token-secondary' @('--set', 'auth.admin.enabled=true')) -match 'secrets.files.auth-admin-token-secondary needs a filename' -and
+        (Blank 'turn-shared-secret-secondary' $relay) -match 'secrets.files.turn-shared-secret-secondary needs a filename' -and
+        # Without a relay or the admin API nothing reads those files.
+        (Render ($overlapVolume + @('--set', 'secrets.files.turn-shared-secret-secondary=', '--set', 'secrets.files.auth-admin-token-secondary='))) -eq 0
+}
+Check 'overlap: coturn accepts two static-auth-secret entries from files and refuses an empty or equal secondary' {
+    $rendered = helm template push $chart @turnArgs @overlap | Out-String
+    $mounted = helm template push $chart @turnArgs @overlapVolume | Out-String
+    $coturn = Doc $rendered 'Deployment' 'push-coturn'
+    $fromVolume = Doc $mounted 'Deployment' 'push-coturn'
+    $LASTEXITCODE -eq 0 -and
+        ([regex]::Matches($coturn, 'static-auth-secret=')).Count -eq 2 -and
+        $coturn -match '(?s)TURN_SECRET_SECONDARY_FILE\s+value: "/etc/coturn/secret/turn-shared-secret-secondary"' -and
+        $coturn -match '(?s)key: turn-shared-secret-secondary\s+path: turn-shared-secret-secondary' -and
+        $coturn -match 'secondary" = "\$secret"' -and $coturn -match '-z "\$secondary"' -and
+        (Doc $rendered 'ConfigMap' 'push-coturn') -notmatch 'static-auth-secret' -and
+        ([regex]::Matches($fromVolume, 'static-auth-secret=')).Count -eq 2 -and
+        $fromVolume -match '(?s)TURN_SECRET_SECONDARY_FILE\s+value: "/etc/push/application-keys/turn-shared-secret-secondary"' -and
+        $fromVolume -match 'subPath: "turn-shared-secret-secondary"' -and
+        # auth-svc issues TURN credentials with the first secret only.
+        (TurnEnv $rendered @{
+            PUSH_TURN_MODE = 'internal'; PUSH_TURN_TTL_SECONDS = '600'
+            PUSH_TURN_STUN_URLS = 'stun:turn.example.com:3478'
+            PUSH_TURN_URLS = 'turn:turn.example.com:3478?transport=udp,turn:turn.example.com:3478?transport=tcp'
+            PUSH_TURN_SHARED_SECRET = 'secret:push-creds/turn-shared-secret'
+        })
+}
+Check 'overlap: an external TURN provider has no relay to give a second secret' {
+    $rendered = helm template push $chart @external @externalUrls --set secrets.overlap=true | Out-String
+    $LASTEXITCODE -eq 0 -and $rendered -notmatch 'push-coturn|turn-shared-secret-secondary|TURN_SECRET_SECONDARY'
+}
+
 if ($failures -gt 0) {
     Write-Output "$failures check(s) failed"
     exit 1

@@ -28,6 +28,8 @@ use push_store::{DatabaseTarget, DatabaseVars, StoreOptions, postgres_auth};
 /// | `PUSH_ACCOUNTS_TOKEN` | the worker's token for the `Accounts` API, 32 to 256 visible ASCII characters; without it `Accounts` refuses every call | none |
 /// | `PUSH_DIRECTORY_TOKEN` | auth-svc's token for the `Directory` API, 32 to 256 visible ASCII characters and different from `PUSH_ACCOUNTS_TOKEN`; without it `Directory` refuses every call | none |
 /// | `PUSH_MESSAGING_TOKEN` | the gateway's token for the `Messaging` API, 32 to 256 visible ASCII characters and different from the other two; without it `Messaging` refuses every call | none |
+/// | `PUSH_SECRET_OVERLAP` | `true` or `false`: accept a second internal token per configured API during a secret rotation; read at start-up, so a restart applies a change | `false` |
+/// | `PUSH_ACCOUNTS_TOKEN_SECONDARY`, `PUSH_DIRECTORY_TOKEN_SECONDARY`, `PUSH_MESSAGING_TOKEN_SECONDARY` | the second token of each API, with the same rules; required when overlap is on and that API's primary token is set, refused otherwise, and all six tokens must be different | none |
 /// | `PUSH_CALLS_ENABLED` | `1` or `0`: run the call engine (docs/calls.md); enable once every gateway and message-svc replica has calls | `0` |
 /// | `PUSH_CALLS_RING_SECONDS` | how long a call rings, 10 to 120 | `45` |
 /// | `PUSH_CALLS_DISCONNECT_GRACE_SECONDS` | how long a party device may be gone before its call fails, 5 to 120 | `30` |
@@ -50,6 +52,10 @@ pub struct Config {
     pub accounts_token: Option<String>,
     pub directory_token: Option<String>,
     pub messaging_token: Option<String>,
+    /// Second internal tokens accepted during a secret rotation overlap.
+    pub accounts_token_secondary: Option<String>,
+    pub directory_token_secondary: Option<String>,
+    pub messaging_token_secondary: Option<String>,
     pub calls: CallsConfig,
     pub agents: AgentsConfig,
 }
@@ -204,6 +210,24 @@ impl std::fmt::Debug for Config {
                 "messaging_token",
                 &self.messaging_token.as_ref().map(|_| "<redacted>"),
             )
+            .field(
+                "accounts_token_secondary",
+                &self.accounts_token_secondary.as_ref().map(|_| "<redacted>"),
+            )
+            .field(
+                "directory_token_secondary",
+                &self
+                    .directory_token_secondary
+                    .as_ref()
+                    .map(|_| "<redacted>"),
+            )
+            .field(
+                "messaging_token_secondary",
+                &self
+                    .messaging_token_secondary
+                    .as_ref()
+                    .map(|_| "<redacted>"),
+            )
             .field("calls", &self.calls)
             .field("agents", &self.agents)
             .finish()
@@ -251,6 +275,7 @@ impl Config {
         let redis = RedisTarget::from_lookup(lookup_dyn).map_err(problem)?;
         let azure = azure_for(lookup_dyn, &[database.mode(), redis.mode()]).map_err(problem)?;
         let run_migrations = flag(&lookup, "PUSH_RUN_MIGRATIONS", true)?;
+        let overlap = push_credentials::secret_overlap(&lookup).map_err(problem)?;
         let accounts_token = token(&lookup, "PUSH_ACCOUNTS_TOKEN")?;
         let directory_token = token(&lookup, "PUSH_DIRECTORY_TOKEN")?;
         if accounts_token.is_some() && accounts_token == directory_token {
@@ -271,6 +296,42 @@ impl Config {
                     .to_owned(),
             ));
         }
+        let secondaries = [
+            secondary_token(
+                &lookup,
+                overlap,
+                "PUSH_ACCOUNTS_TOKEN",
+                "PUSH_ACCOUNTS_TOKEN_SECONDARY",
+                accounts_token.is_some(),
+            )?,
+            secondary_token(
+                &lookup,
+                overlap,
+                "PUSH_DIRECTORY_TOKEN",
+                "PUSH_DIRECTORY_TOKEN_SECONDARY",
+                directory_token.is_some(),
+            )?,
+            secondary_token(
+                &lookup,
+                overlap,
+                "PUSH_MESSAGING_TOKEN",
+                "PUSH_MESSAGING_TOKEN_SECONDARY",
+                messaging_token.is_some(),
+            )?,
+        ];
+        check_all_different(&[
+            ("PUSH_ACCOUNTS_TOKEN", &accounts_token),
+            ("PUSH_DIRECTORY_TOKEN", &directory_token),
+            ("PUSH_MESSAGING_TOKEN", &messaging_token),
+            ("PUSH_ACCOUNTS_TOKEN_SECONDARY", &secondaries[0]),
+            ("PUSH_DIRECTORY_TOKEN_SECONDARY", &secondaries[1]),
+            ("PUSH_MESSAGING_TOKEN_SECONDARY", &secondaries[2]),
+        ])?;
+        let [
+            accounts_token_secondary,
+            directory_token_secondary,
+            messaging_token_secondary,
+        ] = secondaries;
         Ok(Self {
             database,
             redis,
@@ -292,6 +353,9 @@ impl Config {
             accounts_token,
             directory_token,
             messaging_token,
+            accounts_token_secondary,
+            directory_token_secondary,
+            messaging_token_secondary,
             calls: CallsConfig::from_lookup(&lookup)?,
             agents: AgentsConfig::from_lookup(&lookup)?,
         })
@@ -308,6 +372,46 @@ fn token(
         check_token(token).map_err(|reason| redacted(name, reason))?;
     }
     Ok(token)
+}
+
+/// The second token of an internal API: required during an overlap when the API is on,
+/// refused when it is not, and checked like the first.
+fn secondary_token(
+    lookup: &impl Fn(&str) -> Option<String>,
+    overlap: bool,
+    primary: &'static str,
+    secondary: &'static str,
+    primary_set: bool,
+) -> Result<Option<String>, ConfigError> {
+    let token = push_credentials::secondary_application_secret(
+        lookup,
+        primary,
+        secondary,
+        overlap,
+        primary_set,
+    )
+    .map_err(problem)?;
+    if let Some(token) = &token {
+        check_token(token).map_err(|reason| redacted(secondary, reason))?;
+    }
+    Ok(token)
+}
+
+/// Every set token must differ from every other, so a token proves one API and one slot.
+fn check_all_different(tokens: &[(&'static str, &Option<String>)]) -> Result<(), ConfigError> {
+    for (index, (name, value)) in tokens.iter().enumerate() {
+        let Some(value) = value else { continue };
+        if let Some((other, _)) = tokens[..index]
+            .iter()
+            .find(|(_, other)| other.as_ref() == Some(value))
+        {
+            return Err(redacted(
+                name,
+                format!("must differ from {other}: every internal token is used for one API only"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// A shared token fit for a header: 32 to 256 visible ASCII characters.
@@ -663,6 +767,125 @@ mod tests {
         let mut variables = REQUIRED.to_vec();
         variables.push(("PUSH_MESSAGING_TOKEN", "too-short"));
         assert!(config(&variables).is_err());
+    }
+
+    const INTERNAL: [(&str, &str); 6] = [
+        (
+            "PUSH_ACCOUNTS_TOKEN",
+            "accounts-primary-0123456789abcdef-0123",
+        ),
+        (
+            "PUSH_DIRECTORY_TOKEN",
+            "directory-primary-0123456789abcdef-012",
+        ),
+        (
+            "PUSH_MESSAGING_TOKEN",
+            "messaging-primary-0123456789abcdef-012",
+        ),
+        (
+            "PUSH_ACCOUNTS_TOKEN_SECONDARY",
+            "accounts-standby-0123456789abcdef-0123",
+        ),
+        (
+            "PUSH_DIRECTORY_TOKEN_SECONDARY",
+            "directory-standby-0123456789abcdef-012",
+        ),
+        (
+            "PUSH_MESSAGING_TOKEN_SECONDARY",
+            "messaging-standby-0123456789abcdef-012",
+        ),
+    ];
+
+    fn overlap(changes: &[(&str, Option<&str>)]) -> Result<Config, ConfigError> {
+        let mut variables: HashMap<String, String> = REQUIRED
+            .iter()
+            .chain(&INTERNAL)
+            .chain(&[("PUSH_SECRET_OVERLAP", "true")])
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
+        for (name, value) in changes {
+            match value {
+                Some(value) => variables.insert(name.to_string(), value.to_string()),
+                None => variables.remove(*name),
+            };
+        }
+        Config::from_lookup(|name| variables.get(name).cloned())
+    }
+
+    #[test]
+    fn overlap_reads_the_secondary_of_every_configured_api() {
+        let configured = overlap(&[]).unwrap();
+        assert_eq!(
+            configured.accounts_token_secondary.as_deref(),
+            Some(INTERNAL[3].1)
+        );
+        assert_eq!(
+            configured.directory_token_secondary.as_deref(),
+            Some(INTERNAL[4].1)
+        );
+        assert_eq!(
+            configured.messaging_token_secondary.as_deref(),
+            Some(INTERNAL[5].1)
+        );
+        let shown = format!("{configured:?}");
+        assert!(INTERNAL.iter().all(|(_, value)| !shown.contains(value)));
+        let single = config(&REQUIRED).unwrap();
+        assert_eq!(single.accounts_token_secondary, None);
+        assert_eq!(single.directory_token_secondary, None);
+        assert_eq!(single.messaging_token_secondary, None);
+    }
+
+    #[test]
+    fn overlap_requires_secondaries_for_configured_apis() {
+        for (primary, secondary) in [(0, 3), (1, 4), (2, 5)] {
+            let (secondary_name, primary_name) = (INTERNAL[secondary].0, INTERNAL[primary].0);
+            for missing in [None, Some("")] {
+                assert_eq!(
+                    overlap(&[(secondary_name, missing)]).unwrap_err(),
+                    ConfigError::Missing(secondary_name)
+                );
+            }
+            let error = overlap(&[(secondary_name, Some("too-short"))]).unwrap_err();
+            assert!(error.to_string().contains(secondary_name), "{error}");
+            assert!(!error.to_string().contains("too-short"), "{error}");
+            // A secondary whose API is off would otherwise be silently ignored.
+            let orphan = overlap(&[(primary_name, None)]).unwrap_err();
+            assert!(orphan.to_string().contains(secondary_name), "{orphan}");
+            assert!(overlap(&[(primary_name, None), (secondary_name, None)]).is_ok());
+        }
+    }
+
+    #[test]
+    fn secondaries_without_overlap_are_refused() {
+        for overlap_setting in [Some("false"), None] {
+            let error = overlap(&[("PUSH_SECRET_OVERLAP", overlap_setting)]).unwrap_err();
+            assert!(error.to_string().contains("_SECONDARY"), "{error}");
+            assert!(error.to_string().contains("PUSH_SECRET_OVERLAP"), "{error}");
+            for (_, value) in &INTERNAL[3..] {
+                assert!(!error.to_string().contains(value), "{error}");
+            }
+        }
+        let primaries_only = [
+            ("PUSH_SECRET_OVERLAP", None),
+            (INTERNAL[3].0, None),
+            (INTERNAL[4].0, None),
+            (INTERNAL[5].0, None),
+        ];
+        assert!(overlap(&primaries_only).is_ok());
+    }
+
+    #[test]
+    fn all_six_internal_tokens_must_differ() {
+        for (index, (name, _)) in INTERNAL.iter().enumerate().skip(3) {
+            for (other_index, (_, other_value)) in INTERNAL.iter().enumerate() {
+                if other_index == index {
+                    continue;
+                }
+                let error = overlap(&[(name, Some(other_value))]).unwrap_err();
+                assert!(error.to_string().contains(name), "{error}");
+                assert!(!error.to_string().contains(other_value), "{error}");
+            }
+        }
     }
 
     #[test]

@@ -2,8 +2,9 @@
 # (test-chart.ps1) never reaches: kubectl apply --dry-run=server of every scenario below,
 # then a real helm upgrade --install (twice: install, upgrade) of internal TURN in a namespace
 # enforcing the restricted Pod Security Standard, waiting for coturn to be Ready and running
-# one TURN allocation against it. CI runs it on kind for each Kubernetes version AKS supports
-# (.github/workflows/ci.yml, chart-cluster).
+# one TURN allocation against it. A second install runs secrets.overlap: coturn must then
+# authenticate allocations made with either of its two shared secrets, and no other. CI runs
+# it on kind for each Kubernetes version AKS supports (.github/workflows/ci.yml, chart-cluster).
 # Requires Helm and kubectl; use a disposable cluster, such as kind:
 #
 #   kind create cluster --name push-chart
@@ -67,10 +68,12 @@ function CoturnReady {
 # minted from the chart's shared secret: username "<expiry>:<user>", password
 # base64(HMAC-SHA1(secret, username)). turnutils_uclient runs from coturn's own image in a
 # restricted pod; -n 0 sends no data, so the peer is never contacted. Returns the exit code
-# and the log.
-function TurnAllocation([string] $password) {
-    $encoded = kubectl --context $Context --namespace $Namespace get secret push-secrets -o jsonpath='{.data.turn-shared-secret}'
-    $secret = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded))
+# and the log. $secret defaults to the chart's generated one.
+function TurnAllocation([string] $password, [string] $secret) {
+    if (-not $secret) {
+        $encoded = kubectl --context $Context --namespace $Namespace get secret push-secrets -o jsonpath='{.data.turn-shared-secret}'
+        $secret = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded))
+    }
     $username = "$([DateTimeOffset]::UtcNow.AddMinutes(10).ToUnixTimeSeconds()):chart-cluster"
     if (-not $password) {
         $hmac = [Security.Cryptography.HMACSHA1]::new([Text.Encoding]::UTF8.GetBytes($secret))
@@ -104,6 +107,28 @@ function TurnAllocation([string] $password) {
     @{ exit = "$exit"; log = $log }
 }
 
+# A successful allocation and refresh with credentials minted from $secret (default: the
+# chart's). The Service's UDP forwarding can lag the pod's readiness by a few seconds
+# ("recv: Connection refused"): a bounded retry.
+function TurnAllocationSucceeds([string] $secret) {
+    for ($attempt = 1; $attempt -le 10; $attempt++) {
+        $allocation = TurnAllocation '' $secret
+        $passed = $allocation.exit -eq '0' -and $allocation.log -match 'Received relay addr: 203\.0\.113\.10:' -and
+            $allocation.log -match 'refresh response received: \s*\S*\s*INFO success'
+        if ($passed) { return $true }
+        Write-Host "allocation attempt $attempt failed (exit code $($allocation.exit))"
+        Start-Sleep -Seconds 3
+    }
+    Write-Host $allocation.log
+    $false
+}
+
+function RandomSecret {
+    $bytes = [byte[]]::new(24)
+    [Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+    [BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
+}
+
 $coturnPeers = '[{"namespaceSelector":{"kubernetes.io/metadata.name":"monitoring"},"podSelector":{"app":"prometheus"}}]'
 $turn = @('--set', "calls.turn.internal.image=$coturnImage",
     '--set', 'calls.enabled=true', '--set', 'calls.turn.internal.publicHost=turn.example.com',
@@ -121,6 +146,9 @@ $scenarios = [ordered]@{
     'internal TURN, non-canonical deniedPeerCidrs overrides, TLS, metrics peers' = $turn + @(
         '--set', 'calls.turn.internal.deniedPeerCidrs={10.244.0.0/14,FD00:10:244:0:0:0:0:0/56,fd00:0010:0096::/112,2001:db8:0:0:1::/80}',
         '--set', 'calls.turn.internal.tlsSecret=turn-tls', '--set-json', "calls.turn.internal.metricsPeers=$coturnPeers")
+    'internal TURN, secrets.overlap with a consumer-managed Secret' = $turn + @(
+        '--set', 'calls.turn.internal.deniedPeerCidrs={10.244.0.0/16,10.96.0.0/12}',
+        '--set', 'secrets.existingSecret=push-overlap-keys', '--set', 'secrets.overlap=true')
 }
 
 # The control: the API server refuses what the coturn NetworkPolicy held before the fix,
@@ -193,18 +221,7 @@ try {
         $spec -eq $expected
     }
     Check 'a TURN allocation and refresh against the coturn Service succeed with REST credentials' {
-        # The Service's UDP forwarding can lag the pod's readiness by a few seconds
-        # ("recv: Connection refused"): a bounded retry.
-        for ($attempt = 1; $attempt -le 10; $attempt++) {
-            $allocation = TurnAllocation
-            $passed = $allocation.exit -eq '0' -and $allocation.log -match 'Received relay addr: 203\.0\.113\.10:' -and
-                $allocation.log -match 'refresh response received: \s*\S*\s*INFO success'
-            if ($passed) { break }
-            Write-Host "allocation attempt $attempt failed (exit code $($allocation.exit))"
-            Start-Sleep -Seconds 3
-        }
-        if (-not $passed) { Write-Host $allocation.log }
-        $passed
+        TurnAllocationSucceeds
     }
     Check 'coturn refuses an allocation with a wrong password (control)' {
         $allocation = TurnAllocation 'not-the-hmac'
@@ -223,7 +240,59 @@ try {
     }
     Check 'the upgraded coturn pod becomes Ready' { CoturnReady }
 } finally {
-    helm uninstall push --kube-context $Context --namespace $Namespace 2>&1 | Out-Null
+    helm uninstall push --kube-context $Context --namespace $Namespace --wait 2>&1 | Out-Null
+}
+
+# Two-slot rotation: the consumer's Secret holds a standby next to each primary, and coturn
+# is given both TURN secrets (static-auth-secret twice). Allocations made with either
+# credential must be accepted, one made with any other secret refused. The standby is
+# removed last: coturn must then not roll out, since the chart never invents one.
+$overlapSecret = 'push-overlap-keys'
+$primaryTurn = RandomSecret
+$secondaryTurn = RandomSecret
+$applicationKeys = 'auth-signing-key', 'auth-link-key', 'accounts-token', 'directory-token', 'messaging-token'
+function ApplyOverlapSecret([bool] $withStandby) {
+    $arguments = @("--from-literal=turn-shared-secret=$primaryTurn")
+    foreach ($key in $applicationKeys) { $arguments += "--from-literal=$key=$(RandomSecret)" }
+    if ($withStandby) {
+        $arguments += "--from-literal=turn-shared-secret-secondary=$secondaryTurn"
+        foreach ($key in $applicationKeys) { $arguments += "--from-literal=$key-secondary=$(RandomSecret)" }
+    }
+    kubectl --context $Context --namespace $Namespace create secret generic $overlapSecret @arguments `
+        --dry-run=client -o yaml | kubectl --context $Context --namespace $Namespace apply -f - | Out-Null
+}
+$overlapInstalled = $scenarios['internal TURN, secrets.overlap with a consumer-managed Secret'] +
+    @('--set', "calls.turn.internal.copyBinary=$($CopyBinary.ToString().ToLower())")
+try {
+    ApplyOverlapSecret $true
+    Check 'helm upgrade --install creates the internal TURN release with secrets.overlap' {
+        $result = helm upgrade --install @release @overlapInstalled 2>&1 | Out-String
+        $passed = $LASTEXITCODE -eq 0
+        if (-not $passed) { Write-Host $result }
+        $passed
+    }
+    Check 'the overlap coturn pod becomes Ready with both secrets configured' { CoturnReady }
+    Check 'overlap: an allocation with a credential from the primary TURN secret succeeds' {
+        TurnAllocationSucceeds $primaryTurn
+    }
+    Check 'overlap: an allocation with a credential from the secondary TURN secret succeeds' {
+        TurnAllocationSucceeds $secondaryTurn
+    }
+    Check 'overlap: coturn refuses a credential from a secret it was not given (control)' {
+        $allocation = TurnAllocation '' (RandomSecret)
+        $passed = $allocation.exit -ne '0' -and $allocation.log -match 'Cannot complete Allocation'
+        if (-not $passed) { Write-Host "exit code $($allocation.exit)"; Write-Host $allocation.log }
+        $passed
+    }
+    Check 'overlap: without the secondary key coturn does not roll out' {
+        ApplyOverlapSecret $false
+        kubectl --context $Context --namespace $Namespace rollout restart deploy/push-coturn | Out-Null
+        kubectl --context $Context --namespace $Namespace rollout status deploy/push-coturn --timeout=60s 2>&1 | Out-Null
+        $LASTEXITCODE -ne 0
+    }
+} finally {
+    helm uninstall push --kube-context $Context --namespace $Namespace --wait 2>&1 | Out-Null
+    kubectl --context $Context --namespace $Namespace delete secret $overlapSecret --ignore-not-found | Out-Null
 }
 
 if ($failures) {
