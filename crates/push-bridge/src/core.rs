@@ -8,6 +8,7 @@ mod contact_calls;
 mod contacts;
 mod control;
 mod conversation;
+mod images;
 mod inbound;
 mod loop_guard;
 mod report;
@@ -20,6 +21,8 @@ mod voice;
 mod actions_tests;
 #[cfg(test)]
 mod echo_tests;
+#[cfg(test)]
+mod images_tests;
 #[cfg(test)]
 mod inbound_tests;
 #[cfg(test)]
@@ -46,7 +49,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 use crate::actions::ActionResult;
 use crate::backend::{
     ActivityLabels, Backend, BackendCommand, BackendError, BackendEvent, Capability, CommandReply,
-    PermissionMode, Prepared, Responder, TextFormat,
+    PermissionMode, Prepared, PromptImage, Responder, TextFormat,
 };
 use crate::backoff::Backoff;
 use crate::cards::CardKind;
@@ -290,15 +293,45 @@ enum Flow {
     Stop,
 }
 
+/// What goes to the backend for the owner: a text and, for a backend that takes them,
+/// images (checked by their content).
+#[derive(Clone, Default)]
+struct Input {
+    text: String,
+    images: Vec<PromptImage>,
+}
+
+impl From<String> for Input {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            images: Vec::new(),
+        }
+    }
+}
+
+/// An owner's message on its way to the agent ([`Core::arriving`]).
+enum Arriving {
+    /// Its images are downloading (download `id`, at most `images` of them).
+    Downloading {
+        id: u64,
+        images: usize,
+    },
+    Ready(Input),
+}
+
 /// Results of backend calls the core does not wait for.
 enum Internal {
     Prompted {
-        text: String,
+        input: Input,
         attempt: u32,
         result: Result<(), BackendError>,
     },
-    /// The pause before prompting `text` again is over.
-    Retry { text: String, attempt: u32 },
+    /// The pause before prompting `input` again is over.
+    Retry { input: Input, attempt: u32 },
+    /// The owner's images were downloaded (or not): `input` goes to the backend in its
+    /// turn (download `id`).
+    Downloaded { id: u64, input: Input },
     Commanded {
         command: BackendCommand,
         /// The folder and session the command ran in.
@@ -431,7 +464,12 @@ struct Core<M: Messenger> {
 
     turn: Option<Turn>,
     /// The owner's texts waiting for the turn (or a slot-holding command) to end.
-    queued: Vec<String>,
+    queued: Vec<Input>,
+    /// The owner's messages for the agent in the order they came, while an earlier one's
+    /// images are downloading: each goes on once everything ahead of it has.
+    arriving: VecDeque<Arriving>,
+    /// The id of the next download.
+    next_download: u64,
     /// Backend commands running that keep the agent busy without a turn (`/compact`,
     /// `/fork`): texts wait for them.
     slot_commands: usize,
@@ -554,6 +592,8 @@ impl<M: Messenger> Core<M> {
             engine_instance: None,
             turn: None,
             queued: Vec::new(),
+            arriving: VecDeque::new(),
+            next_download: 0,
             slot_commands: 0,
             new_after_turn: false,
             open: Vec::new(),
@@ -696,11 +736,12 @@ impl<M: Messenger> Core<M> {
     async fn on_internal(&mut self, done: Internal) {
         match done {
             Internal::Prompted {
-                text,
+                input,
                 attempt,
                 result,
-            } => self.prompted(text, attempt, result).await,
-            Internal::Retry { text, attempt } => self.deliver(text, attempt).await,
+            } => self.prompted(input, attempt, result).await,
+            Internal::Retry { input, attempt } => self.deliver(input, attempt).await,
+            Internal::Downloaded { id, input } => self.downloaded(id, input).await,
             Internal::Commanded {
                 command,
                 folder,

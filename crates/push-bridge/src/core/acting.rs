@@ -12,7 +12,9 @@
 //! Logs carry the action's kind and result code only (`agent_action`): never a text, a
 //! handle or a group's name.
 
-use push_sdk::{ContactState, ConversationId, OutgoingAction, OutgoingState, SdkError, UserId};
+use push_sdk::{
+    ClientMsgId, ContactState, ConversationId, OutgoingAction, OutgoingState, SdkError, UserId,
+};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
@@ -54,6 +56,8 @@ pub(super) enum Acted {
     CallOwner { reason: Option<String> },
     /// A call to someone else.
     CallContact { peer: Peer, reason: Option<String> },
+    /// The backend's image was queued as message `id` in the owner's chat.
+    ImageSent { id: ClientMsgId, caption: String },
 }
 
 impl<M: Messenger> Core<M> {
@@ -78,6 +82,34 @@ impl<M: Messenger> Core<M> {
                 ActionCode::NotAllowed,
                 "a group cannot be called",
             )),
+            Action::SendImage { path, caption } => {
+                let (folder, roots) = (self.folder.clone(), self.options.roots.clone());
+                let messenger = self.messenger.clone();
+                let internal = self.internal.clone();
+                let conversation = self.conversation;
+                tokio::spawn(async move {
+                    let caption = caption.unwrap_or_default();
+                    let loaded = tokio::task::spawn_blocking(move || {
+                        crate::images::load(&path, &folder, &roots)
+                    })
+                    .await;
+                    let acted = match loaded {
+                        Ok(Ok((_, image))) => {
+                            match messenger
+                                .send_images(conversation, vec![image], &caption)
+                                .await
+                            {
+                                Ok(id) => Acted::ImageSent { id, caption },
+                                Err(error) => Acted::Finished(ActionResult::from_sdk(&error)),
+                            }
+                        }
+                        Ok(Err(error)) => Acted::Finished(super::images::image_refused(&error)),
+                        Err(_) => Acted::Finished(ActionResult::failed("the file cannot be read")),
+                    };
+                    let _ = internal.send(Internal::Acted { kind, reply, acted });
+                });
+                return;
+            }
             action => {
                 let messenger = self.messenger.clone();
                 let internal = self.internal.clone();
@@ -114,6 +146,7 @@ impl<M: Messenger> Core<M> {
                 text,
             } => self.deliver_text(conversation, &to, agent, &text),
             Acted::ToOwner { text } => self.send_to_owner(&text),
+            Acted::ImageSent { id, caption } => self.image_sent(id, &caption),
             Acted::CallOwner { reason } => self.call_owner_for_agent(reason).await,
             Acted::CallContact { peer, reason } => {
                 // Answered once the server took or refused the invite.
@@ -585,6 +618,9 @@ async fn run_checked<M: Messenger + ?Sized>(
         Action::Outgoing => Acted::Finished(outgoing(messenger).await),
         Action::NotifyOwner { .. } => {
             Acted::Finished(ActionResult::failed("notify_owner runs in the core"))
+        }
+        Action::SendImage { .. } => {
+            Acted::Finished(ActionResult::failed("send_image runs in the core"))
         }
     })
 }

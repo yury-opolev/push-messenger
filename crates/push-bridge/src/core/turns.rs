@@ -39,10 +39,12 @@ impl<M: Messenger> Core<M> {
                 tool,
                 target,
                 task,
-            } => self
-                .turn()
-                .renderer
-                .tool_started(&id, &tool, &target, task.as_deref(), now),
+            } => {
+                let target = self.tool_target(&tool, target);
+                self.turn()
+                    .renderer
+                    .tool_started(&id, &tool, &target, task.as_deref(), now);
+            }
             BackendEvent::ToolFinished { id, failed } => {
                 self.turn().renderer.tool_finished(&id, failed, now);
             }
@@ -177,6 +179,20 @@ impl<M: Messenger> Core<M> {
         self.release_when_idle().await;
     }
 
+    /// What a step shows of a tool's target: send_image's path only when it is inside
+    /// the roots, else `[outside roots]`.
+    fn tool_target(&self, tool: &str, target: String) -> String {
+        let send_image =
+            tool == "send_image" || tool.ends_with("__send_image") || tool.ends_with(".send_image");
+        if !send_image
+            || target.is_empty()
+            || crate::images::inside_roots(&target, &self.folder, &self.options.roots).is_some()
+        {
+            return target;
+        }
+        "[outside roots]".to_owned()
+    }
+
     /// The owner's texts that waited for the turn (or a slot-holding command) to end, as
     /// one prompt; while paused they wait for the backend to be back.
     pub(super) fn send_queued(&mut self) {
@@ -185,8 +201,8 @@ impl<M: Messenger> Core<M> {
             && self.slot_commands == 0
             && !self.queued.is_empty()
         {
-            let text = std::mem::take(&mut self.queued).join("\n\n");
-            self.prompt(text, 0);
+            let queued = std::mem::take(&mut self.queued);
+            self.prompt(super::images::merged(queued), 0);
         }
     }
 

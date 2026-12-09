@@ -19,10 +19,12 @@ voice = ["push-sdk/calls-media"]
 
 [dependencies]
 async-trait.workspace = true
+base64.workspace = true
 chrono.workspace = true
 push-agent-key.workspace = true
 push-bridge-control.workspace = true
 push-domain.workspace = true
+push-media.workspace = true
 push-sdk.workspace = true
 push-voice-adapter-proto.workspace = true
 rand.workspace = true
@@ -34,6 +36,9 @@ tokio = { workspace = true, features = ["io-std", "io-util", "macros", "process"
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects"] }

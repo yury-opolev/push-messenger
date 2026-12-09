@@ -34,6 +34,7 @@ and the plan differ, this guide describes what the code does.
 - [22. Inbound policy and agent turns](#22-inbound-policy-and-agent-turns)
 - [23. Loop guard](#23-loop-guard)
 - [24. Coda tools](#24-coda-tools)
+- [25. Images](#25-images)
 
 Design of the tray, the control channel and upgrade mode: the plan
 [2026-11-02-agent-tray-upgrade-mode](superpowers/plans/2026-11-02-agent-tray-upgrade-mode.md);
@@ -2447,6 +2448,7 @@ on the oneshot. The echo agent offers them as [commands](#19-echo-backend).
 | `invite` (`group:<id>`, `handle`) | adds the contact to the group |
 | `call` (`owner` or a handle, optional `reason`) | the owner: dialed as for a request, with the reason said on pickup; it ignores `calls.notify_by_call` and the quiet hours but not the minimum interval, one call at a time, or a missing voice adapter (`unavailable`). A person who is an accepted contact: dialed under the owner's `calls` policy ([the agent calls a contact](#the-agent-calls-a-contact)); the result comes once the server took the invite (`done`, "calling @bob") or refused it. Agents are never called (`not_allowed`) |
 | `outgoing` | the agent's actions waiting for the owner and those resolved lately, one line each |
+| `send_image` (`path`, optional `caption`) | sends the image file to the owner's chat ([images](#25-images)): the path must be inside the roots and the file a PNG, JPEG, WebP or GIF of at most 10 MiB by its content; `not_allowed` outside the roots, `not_found` for no such file, `failed` otherwise |
 
 **Results** (stable codes): `done`, `waiting_for_owner` (with `action_id`),
 `not_allowed_by_owner`, `rate_limited` (with `retry_after_s`), `paused`, `not_found` (an
@@ -2563,6 +2565,7 @@ tools, without any change to Coda
 | `invite` | `group` (`group:<id>`), `member` (a handle) |
 | `call` | `to` (`owner` or `@handle`), `reason` (optional) |
 | `outgoing` | none |
+| `send_image` | `path` (inside the allowed roots; relative to the working folder), `caption` (optional) |
 
 **Results.** The tool's text is the action's result as JSON (`{"code": "done", "detail":
 "…", "conversation": "…"}`, [codes](#21-bridge-actions)); it is a tool error for every
@@ -2596,3 +2599,82 @@ contact sees only what Coda sends them.
 closes the connection and is logged `tools_refused`. The token lives in the bridge's
 memory and in `coda-mcp\.mcp.json` only; it is never logged and changes with every run of
 the bridge. Set `"tools": false` to turn the endpoint, the tools and contacts' texts off.
+
+## 25. Images
+
+The bridge opts in to image attachments (push-sdk `Config::attachments`,
+[docs/attachments.md](attachments.md)), so the owner's images arrive as images rather than
+the `[image]` text fallback ([design](superpowers/specs/2026-12-09-image-attachments-design.md)
+§5).
+
+**From the owner.** A message with images is never a command or a card's answer, whatever
+its caption (an image alone is not an empty prompt). For a backend that takes images
+(`Backend::accepts_images`; Coda does) the bridge downloads them in the background
+(`download_attachment`, size and SHA-256 checked), at most 4 per message and each at most
+the backend's limit (`Backend::max_image_bytes`: 10 MiB by default, **5 MiB for Coda**,
+whose serve protocol takes at most 5 MB per image; an image the server says is larger is
+not downloaded), sniffs each one again and keeps only PNG, JPEG, WebP and GIF, by their
+content. Then they go with the caption as one prompt, or a steer while a turn runs, like
+any text:
+
+- Coda: `session/prompt {"text"?, "images": [{"mediaType": "image/png", "base64": "…"}]}`
+  (the text only when there is a caption) and `session/steer {"text", "images": […]}`.
+  The shape is coda-proto's `PromptParams`/`WireImage` and Coda's
+  `docs/serve-protocol.md`.
+- **Steering with images** needs Coda's `steering.images` capability (read from
+  `initialize`'s `capabilities`, as `state.turnEvents` is; `Backend::steers_images`). A
+  Coda without it would ignore the images and take the text alone, so the bridge never
+  steers it with images: the message waits for the turn's end and goes with the next
+  `session/prompt` (prompts always take images). When Coda refuses an image steer with
+  `attachmentCapacity` (its steering queue holds at most 32 MiB of base64), the message
+  waits the same way. `imagesUnsupported` (the model cannot see images) and
+  `invalidImage` are told to the owner in plain words ("Coda could not take the image:
+  …"); Coda queues nothing of such a message.
+- At most 8 images wait for a turn's end (all waiting messages together); beyond that a
+  message waits without its images (with a note), and the owner hears they were dropped.
+- **Order.** The owner's messages reach the backend in the order they were sent: a text
+  sent while an earlier message's images are downloading waits for them, and when the
+  download is done the message and those waiting for it go on as **one** input (texts as
+  paragraphs, images in order), so an idle agent cannot take them out of order. A
+  message's download has a **90-second deadline**: past it the caption goes on with
+  `(n images could not be loaded)` and nothing waits longer. The owner's speech in a call
+  never waits for downloads: a transcript goes to the backend at once.
+- At most 8 images wait for downloads (still downloading, or downloaded and waiting for an
+  earlier message); beyond that a message's images are dropped (its caption goes on with
+  a note) and the owner hears they were dropped because too many are waiting.
+- Images that are refused (another type, too large, or beyond 4) or that cannot be
+  downloaded are left out, and the caption gets a note: `(1 image refused: only up to 4
+  PNG, JPEG, WebP or GIF images of up to 5 MiB each)` (the backend's limit),
+  `(2 images could not be loaded)`.
+- Any other backend (the echo agent) gets the caption and `(1 image not shown: this
+  backend cannot take images)` (`(2 images not shown: …)`; the note alone without a
+  caption). Nothing is downloaded for it.
+
+A contact's images never reach the backend: it reads the contact's text with `(image)`
+or `(n images)` after it.
+
+**To the owner.** Coda does not return images in its replies (its events carry text and its
+history only images' metadata), so `send_image` ([actions](#21-bridge-actions), Coda's
+`mcp__push__send_image`) is the only way out. The path is resolved (symlinks, junctions
+and `..` included) and must be inside one of the configured `roots`; the file must be a
+regular file of at most 10 MiB, and its bytes must sniff as PNG, JPEG, WebP or GIF: the
+name never counts. The file is opened first (on Unix with `O_NONBLOCK`, so a FIFO
+cannot stall the bridge) and checked by its handle (regular file, size); the path is then resolved again and must still be the same real path inside the
+roots and name the opened file (same size and times; on Unix the same inode); the bytes
+are read from the handle with the 10 MiB cap. A file swapped out and back in between with
+identical size and times would go unnoticed (std has no stable file id on Windows); that
+takes write access inside the roots. It goes to the owner's
+direct chat through `send_images`. Refusals are short and never name a path outside the
+roots.
+
+**Masking and the peek.** The chat peek shows an image message as `[image]` or
+`[n images]` and its caption (masked), the owner's and the agent's alike; logs carry
+counts and codes only (`owner_images`, `owner_images_dropped`,
+`arriving_images_dropped`, `image_download_timed_out`, `agent_action`
+`send_image`). Bytes, base64 and paths outside the roots are never shown: a
+`send_image` step in a reply shows its path only when it is inside the roots, else
+`[outside roots]`.
+
+**Calls.** Images are never spoken. In a call the owner's images go to the backend as in
+chat, and where an image message reads as text (a contact's) it shows `(image)` or
+`(n images)`.

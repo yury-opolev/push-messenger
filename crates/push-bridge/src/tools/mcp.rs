@@ -35,8 +35,8 @@ const METHOD_NOT_FOUND: i64 = -32601;
 
 /// What the model is told about the tools' results.
 const INSTRUCTIONS: &str = "\
-These tools act on push-messenger for your owner: messages, contact requests, groups and \
-calls. Each returns JSON {code, detail, ...}. code \"done\": carried out. \
+These tools act on push-messenger for your owner: messages, images, contact requests, groups \
+and calls. Each returns JSON {code, detail, ...}. code \"done\": carried out. \
 \"waiting_for_owner\": your owner decides; the bridge finishes it once approved (do not \
 retry; \"outgoing\" lists what waits). Errors: \"not_allowed_by_owner\" (your owner turned \
 it off), \"rate_limited\" (retry after retry_after_s seconds), \"paused\" (the chat is \
@@ -289,6 +289,20 @@ pub fn tools() -> Vec<Value> {
             "inputSchema": object_schema(json!({}), &[]),
             "annotations": { "readOnlyHint": true },
         }),
+        json!({
+            "name": "send_image",
+            "description": "Send an image file to your owner, in their direct chat with \
+                you. Only PNG, JPEG, WebP or GIF images (recognised by their content, not \
+                their name) of at most 10 MiB, inside the allowed roots (your working \
+                folders); a relative path is relative to your working folder.",
+            "inputSchema": object_schema(
+                json!({
+                    "path": text_property("The image file's path."),
+                    "caption": text_property("A caption shown with the image."),
+                }),
+                &["path"],
+            ),
+        }),
     ]
 }
 
@@ -493,7 +507,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tools_list_has_the_seven_actions_with_schemas() {
+    async fn tools_list_has_the_eight_actions_with_schemas() {
         let mut client = Client::start(endpoint(&[]));
         let response = client.request("tools/list", Value::Null).await;
         let tools = response["result"]["tools"].as_array().unwrap().clone();
@@ -507,7 +521,8 @@ mod tests {
                 "create_group",
                 "invite",
                 "call",
-                "outgoing"
+                "outgoing",
+                "send_image"
             ]
         );
         for tool in &tools {
@@ -520,6 +535,47 @@ mod tests {
             "array"
         );
         assert_eq!(tools[5]["inputSchema"]["required"], json!(["to"]));
+        let image = &tools[7];
+        assert_eq!(image["inputSchema"]["required"], json!(["path"]));
+        assert_eq!(image["inputSchema"]["properties"]["path"]["type"], "string");
+        assert_eq!(
+            image["inputSchema"]["properties"]["caption"]["type"],
+            "string"
+        );
+        let description = image["description"].as_str().unwrap();
+        for words in [
+            "PNG",
+            "JPEG",
+            "WebP",
+            "GIF",
+            "allowed roots",
+            "10 MiB",
+            "owner",
+        ] {
+            assert!(description.contains(words), "{description}");
+        }
+    }
+
+    #[tokio::test]
+    async fn send_image_forwards_its_path_and_caption() {
+        let fake = endpoint(&[json!({"result": {"code": "done", "detail": "sent"}})]);
+        let mut client = Client::start(Arc::clone(&fake));
+        let response = client
+            .call(
+                "send_image",
+                json!({"path": "out/chart.png", "caption": "the chart"}),
+            )
+            .await;
+        assert_eq!(response["result"]["isError"], false, "{response}");
+        let seen = fake.seen.lock().unwrap().clone();
+        let action: Action = serde_json::from_value(seen[0]["action"].clone()).unwrap();
+        assert_eq!(
+            action,
+            Action::SendImage {
+                path: "out/chart.png".into(),
+                caption: Some("the chart".into())
+            }
+        );
     }
 
     #[tokio::test]

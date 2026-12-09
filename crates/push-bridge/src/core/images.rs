@@ -1,0 +1,199 @@
+//! Images (spec 2026-12-09 image attachments §5): the owner's images to the backend, and
+//! the backend's `send_image` to the owner. Logs carry counts and codes only: never an
+//! image's bytes, a caption or a path.
+
+use std::time::Duration;
+
+use push_sdk::{AttachmentInfo, ClientMsgId, MessageId};
+
+use super::{Arriving, Core, Input, Internal};
+use crate::actions::{ActionCode, ActionResult};
+use crate::backend::PromptImage;
+use crate::images::{self, ImageError, MAX_IMAGE_BYTES, MAX_INBOUND_IMAGES, MAX_QUEUED_IMAGES};
+use crate::messenger::Messenger;
+
+/// The longest the owner's images of one message may take to download: the owner's
+/// later messages wait for them.
+const DOWNLOAD_DEADLINE: Duration = Duration::from_secs(90);
+
+impl Arriving {
+    /// The images it holds or may hold.
+    fn images(&self) -> usize {
+        match self {
+            Self::Downloading { images, .. } => *images,
+            Self::Ready(input) => input.images.len(),
+        }
+    }
+}
+
+/// `inputs` as one: their texts as paragraphs, their images (at most
+/// [`MAX_QUEUED_IMAGES`]) in order.
+pub(super) fn merged(inputs: Vec<Input>) -> Input {
+    let text = inputs
+        .iter()
+        .map(|input| input.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let images = inputs
+        .into_iter()
+        .flat_map(|input| input.images)
+        .take(MAX_QUEUED_IMAGES)
+        .collect();
+    Input { text, images }
+}
+
+impl<M: Messenger> Core<M> {
+    /// An owner's message with images: never a command or a card's answer, whatever its
+    /// caption. A backend that takes images gets them once downloaded and checked (in
+    /// the background, for at most [`DOWNLOAD_DEADLINE`]; the owner's later messages wait
+    /// for it, so they reach the backend in order; beyond [`MAX_QUEUED_IMAGES`] waiting,
+    /// a message's images are dropped), then as any text: a prompt, a steer or queued. Any other backend
+    /// gets the caption and a note, and nothing is downloaded.
+    pub(super) async fn owner_images(&mut self, message: push_sdk::Message) {
+        let caption = message.body.unwrap_or_default();
+        let count = message.attachments.len();
+        let time = self.clock.now_ms();
+        self.control
+            .record(|ring| ring.owner_text(time, &images::peek_text(count, &caption)));
+        tracing::info!(event = "owner_images", count);
+        if !self.backend.accepts_images() {
+            let text = images::with_note(&caption, &images::not_shown(count));
+            return self.send_input(text.into()).await;
+        }
+        let waiting: usize = self.arriving.iter().map(Arriving::images).sum();
+        if waiting + count.min(MAX_INBOUND_IMAGES) > MAX_QUEUED_IMAGES {
+            tracing::info!(event = "arriving_images_dropped", count);
+            self.reply(&images::too_many_waiting(count, &self.name));
+            if caption.trim().is_empty() {
+                return;
+            }
+            let text = images::with_note(&caption, &images::dropped(count));
+            return self.send_input(text.into()).await;
+        }
+        let messenger = self.messenger.clone();
+        let internal = self.internal.clone();
+        let max_bytes = self.backend.max_image_bytes();
+        let id = self.next_download;
+        self.next_download += 1;
+        self.arriving.push_back(Arriving::Downloading {
+            id,
+            images: count.min(MAX_INBOUND_IMAGES),
+        });
+        let (message, attachments) = (message.message_id, message.attachments);
+        tokio::spawn(async move {
+            let fallback = images::with_note(&caption, &images::not_loaded(count));
+            let download = download(messenger.as_ref(), message, attachments, caption, max_bytes);
+            let input = match tokio::time::timeout(DOWNLOAD_DEADLINE, download).await {
+                Ok(input) => input,
+                Err(_) => {
+                    tracing::warn!(event = "image_download_timed_out", count);
+                    fallback.into()
+                }
+            };
+            let _ = internal.send(Internal::Downloaded { id, input });
+        });
+    }
+
+    /// `input` for the agent: at once, or after the owner's messages ahead of it whose
+    /// images are still downloading.
+    pub(super) async fn send_input(&mut self, input: Input) {
+        if self.arriving.is_empty() {
+            self.deliver(input, 0).await;
+        } else {
+            self.arriving.push_back(Arriving::Ready(input));
+        }
+    }
+
+    /// Download `id` is done: it and whatever was waiting for it go on, in order, as one
+    /// input (delivered back to back, an idle agent could take them in either order).
+    pub(super) async fn downloaded(&mut self, id: u64, input: Input) {
+        let slot = self
+            .arriving
+            .iter_mut()
+            .find(|slot| matches!(slot, Arriving::Downloading { id: slot, .. } if *slot == id));
+        match slot {
+            Some(slot) => *slot = Arriving::Ready(input),
+            None => return self.deliver(input, 0).await,
+        }
+        let mut ready = Vec::new();
+        while let Some(Arriving::Ready(_)) = self.arriving.front() {
+            if let Some(Arriving::Ready(input)) = self.arriving.pop_front() {
+                ready.push(input);
+            }
+        }
+        if !ready.is_empty() {
+            self.deliver(merged(ready), 0).await;
+        }
+    }
+
+    /// The backend's image was queued as message `id`: it shows in the peek.
+    pub(super) fn image_sent(&self, id: ClientMsgId, caption: &str) -> ActionResult {
+        let time = self.clock.now_ms();
+        self.control
+            .record(|ring| ring.agent_text(time, Some(id), &images::peek_text(1, caption)));
+        ActionResult::done("the image was sent to the owner")
+            .with_conversation(self.conversation.to_string())
+    }
+}
+
+/// The owner's images, downloaded and checked: at most [`MAX_INBOUND_IMAGES`], each at
+/// most `max_bytes` (the backend's limit, never above [`MAX_IMAGE_BYTES`]) and a PNG,
+/// JPEG, WebP or GIF by its content (the type sent on is the one sniffed). An image the
+/// server says is larger is not downloaded. The caption carries a note for those refused
+/// or not loaded.
+async fn download<M: Messenger + ?Sized>(
+    messenger: &M,
+    message: Option<MessageId>,
+    attachments: Vec<AttachmentInfo>,
+    caption: String,
+    max_bytes: usize,
+) -> Input {
+    let max_bytes = max_bytes.min(MAX_IMAGE_BYTES);
+    let mut images = Vec::new();
+    let (mut failed, mut refused) = (0, 0);
+    for (index, attachment) in attachments.into_iter().enumerate() {
+        if index >= MAX_INBOUND_IMAGES || attachment.size > max_bytes as u64 {
+            refused += 1;
+            continue;
+        }
+        let Some(message) = message else {
+            failed += 1;
+            continue;
+        };
+        match messenger.download_attachment(message, attachment.id).await {
+            Ok(bytes) if bytes.len() > max_bytes => refused += 1,
+            Ok(bytes) => match images::sniffed(&bytes) {
+                Some(media_type) => images.push(PromptImage {
+                    media_type: media_type.to_owned(),
+                    bytes,
+                }),
+                None => refused += 1,
+            },
+            Err(error) => {
+                tracing::warn!(event = "image_download_failed", code = error.code());
+                failed += 1;
+            }
+        }
+    }
+    if failed + refused > 0 {
+        tracing::info!(event = "owner_images_dropped", failed, refused);
+    }
+    let mut text = caption;
+    if failed > 0 {
+        text = images::with_note(&text, &images::not_loaded(failed));
+    }
+    if refused > 0 {
+        text = images::with_note(&text, &images::refused(refused, max_bytes));
+    }
+    Input { text, images }
+}
+
+/// `send_image`'s refusal of a file.
+pub(super) fn image_refused(error: &ImageError) -> ActionResult {
+    let code = match error {
+        ImageError::OutsideRoots => ActionCode::NotAllowed,
+        ImageError::NotFound => ActionCode::NotFound,
+        _ => ActionCode::Failed,
+    };
+    ActionResult::new(code, error.to_string())
+}

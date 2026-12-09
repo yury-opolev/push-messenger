@@ -57,6 +57,24 @@ impl PeekRing {
         self.push(owner(time, PeekKind::Text, masked(text, PEEK_TEXT_MAX)));
     }
 
+    /// The agent sent the plain `text` as message `id` (an image's label and caption),
+    /// masked here.
+    pub fn agent_text(&mut self, time: i64, id: Option<ClientMsgId>, text: &str) {
+        self.push(Stored {
+            entry: PeekEntry {
+                time,
+                from: PeekFrom::Agent,
+                kind: PeekKind::Reply,
+                text: masked(text, PEEK_TEXT_MAX),
+                card_state: None,
+            },
+            id,
+            text_kind: PeekKind::Reply,
+            choices: Vec::new(),
+            hidden: false,
+        });
+    }
+
     /// The owner answered `card` with `values`: the chosen choices' labels (unknown
     /// values masked, as they are), and the card is answered.
     pub fn owner_answer(&mut self, time: i64, card: ClientMsgId, values: &[String]) {

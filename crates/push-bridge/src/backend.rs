@@ -457,6 +457,36 @@ impl Default for ActivityLabels {
     }
 }
 
+/// An image for the backend, its type checked by its content. `Debug` shows its type and
+/// size, never its bytes.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PromptImage {
+    /// `image/png`, `image/jpeg`, `image/webp` or `image/gif`.
+    pub media_type: String,
+    pub bytes: Vec<u8>,
+}
+
+impl fmt::Debug for PromptImage {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "PromptImage({}, {} bytes)",
+            self.media_type,
+            self.bytes.len()
+        )
+    }
+}
+
+/// `text` with the note that its `count` images are not shown: what a backend that
+/// cannot take images is prompted with.
+pub fn without_images(text: &str, count: usize) -> String {
+    crate::images::with_note(text, &crate::images::not_shown(count))
+}
+
+/// The [`SteerOutcome::Rejected`] reason of a steer with images to a backend that does
+/// not [`Backend::steers_images`]: nothing was steered.
+pub const STEERING_IMAGES_UNSUPPORTED: &str = "steeringImagesUnsupported";
+
 /// An agent backend the core drives.
 #[async_trait::async_trait]
 pub trait Backend: Send + Sync + 'static {
@@ -509,6 +539,42 @@ pub trait Backend: Send + Sync + 'static {
     /// running.
     async fn prompt(&self, text: &str) -> Result<(), BackendError>;
     async fn steer(&self, text: &str) -> Result<SteerOutcome, BackendError>;
+    /// Takes images with a prompt or a steer ([`Backend::prompt_with_images`]); `false`
+    /// (the default): the core does not download the owner's images, and prompts with
+    /// their caption and a note instead.
+    fn accepts_images(&self) -> bool {
+        false
+    }
+    /// Takes images with a steer too ([`Backend::steer_with_images`]); `false`: the core
+    /// never steers with images, they wait for the turn's end and go with the next
+    /// prompt. Asked for each steer (Coda's depends on the process running).
+    fn steers_images(&self) -> bool {
+        true
+    }
+    /// The largest image (in bytes) the backend takes; larger ones are refused before
+    /// they are downloaded (or once their bytes turn out larger).
+    fn max_image_bytes(&self) -> usize {
+        push_sdk::MAX_IMAGE_BYTES
+    }
+    /// [`Backend::prompt`] with `images` (checked by their content); `text` may be
+    /// empty. By default the text and a note that the images are not shown.
+    async fn prompt_with_images(
+        &self,
+        text: &str,
+        images: &[PromptImage],
+    ) -> Result<(), BackendError> {
+        self.prompt(&without_images(text, images.len())).await
+    }
+    /// [`Backend::steer`] with `images`; by default the text and a note. A backend that
+    /// does not [`Backend::steers_images`] answers
+    /// `Rejected(`[`STEERING_IMAGES_UNSUPPORTED`]`)` without steering.
+    async fn steer_with_images(
+        &self,
+        text: &str,
+        images: &[PromptImage],
+    ) -> Result<SteerOutcome, BackendError> {
+        self.steer(&without_images(text, images.len())).await
+    }
     async fn interrupt(&self) -> Result<(), BackendError>;
     async fn command(&self, command: BackendCommand) -> Result<CommandReply, BackendError>;
     async fn status(&self) -> Result<BackendStatus, BackendError>;
@@ -728,6 +794,15 @@ mod tests {
         let (responder, answer) = Responder::new();
         drop(responder);
         assert!(answer.await.is_err());
+    }
+
+    #[test]
+    fn an_image_s_debug_output_shows_its_type_and_size_only() {
+        let image = PromptImage {
+            media_type: "image/png".into(),
+            bytes: b"secret-pixels".to_vec(),
+        };
+        assert_eq!(format!("{image:?}"), "PromptImage(image/png, 13 bytes)");
     }
 
     #[test]

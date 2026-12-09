@@ -169,6 +169,20 @@ Notable changes for consumers of push-messenger. Newest first.
   `attachments` on every message (`{id, mediaType, size, width, height, thumbnail,
   sha256}`; base64 in the JSON, Buffers in Node).
 
+- **Images to and from the agent bridge's backend**
+  ([guide](docs/agent-bridge.md#25-images)). The bridge opts in to attachments. The
+  owner's images (at most 4, each ≤ 10 MiB, sniffed again: PNG, JPEG, WebP or GIF only)
+  reach a backend that takes them (`Backend::accepts_images`, `prompt_with_images`,
+  `steer_with_images`): Coda gets `session/prompt` / `session/steer` with
+  `images: [{mediaType, base64}]`; other backends get the caption and
+  `(n images not shown: this backend cannot take images)`. Images refused or not loaded
+  are noted in the caption; an image message is never a command or a card's answer. The
+  new tool `send_image {path, caption?}` (Coda: `mcp__push__send_image`; action
+  `send_image`) sends an image file inside the allowed roots (symlinks resolved, ≤ 10 MiB,
+  sniffed, never by its name) to the owner's chat. The peek and logs show `[image]` /
+  `[n images]` and never bytes, base64 or paths outside the roots; images are never spoken
+  in calls, and a contact's images reach the backend as `(image)` / `(n images)` only.
+
 - **Secret rotation without restarts** (opt-in;
   [design](docs/superpowers/specs/2026-12-09-seamless-secret-rotation-design.md),
   [guide](docs/deployment-configuration.md#secret-rotation-without-restarts-secretsreload)).
