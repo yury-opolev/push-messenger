@@ -109,6 +109,8 @@ message Ready {
   // (servers from before calls never list anything). CAPABILITY_ATTACHMENTS: the server
   // takes and serves image attachments; hide the attach button without it.
   repeated Capability capabilities = 4;
+  // Maximum bytes per image when CAPABILITY_ATTACHMENTS is offered; zero means unknown.
+  uint64 attachment_max_bytes = 5;
 }
 
 // A feature a client advertises in Identify and a server offers in Ready.

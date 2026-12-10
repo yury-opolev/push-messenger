@@ -898,7 +898,16 @@ async fn serve(
                     user_id: id_bytes(user.0),
                     device_id: id_bytes(device.0),
                     heartbeat_ms: 30_000,
-                    capabilities: if active { vec![wanted] } else { Vec::new() },
+                    capabilities: if !attachments.disabled.load(Ordering::SeqCst) {
+                        vec![wanted]
+                    } else {
+                        Vec::new()
+                    },
+                    attachment_max_bytes: if !attachments.disabled.load(Ordering::SeqCst) {
+                        10 * 1024 * 1024
+                    } else {
+                        0
+                    },
                 })]
             }
             Body::Ping(_) => vec![Body::Pong(Pong {})],

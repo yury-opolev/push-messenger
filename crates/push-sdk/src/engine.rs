@@ -6,7 +6,7 @@
 //! engine asks for.
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -42,6 +42,7 @@ pub(crate) struct Shared {
     /// Whether a connection serves, and whether calls are available on it: one of
     /// [`NOT_SERVING`], [`SERVING`] and [`SERVING_CALLS`].
     calls_offered: AtomicU8,
+    pub attachment_max_bytes: AtomicU64,
     /// The calls this client knows to be live, for [`CallEvent::Synced`]'s `gone`.
     live_calls: Mutex<LiveCalls>,
 }
@@ -86,6 +87,7 @@ impl Shared {
             }),
             presence_sharing: Mutex::new(None),
             calls_offered: AtomicU8::new(NOT_SERVING),
+            attachment_max_bytes: AtomicU64::new(0),
             live_calls: Mutex::new(LiveCalls::default()),
         }
     }
@@ -271,8 +273,8 @@ impl Shared {
 /// uploaded again (allowing for the server's clock).
 const UPLOAD_MARGIN_MS: i64 = 10 * 60 * 1000;
 
-/// The messages of the server's refusals of a send whose uploads cannot be used
-/// (docs/attachments.md §4.2): the images are uploaded again.
+/// Legacy INVALID diagnostics for expired or collected uploads. Ownership and reuse
+/// refusals are final; only these reasons call for uploading again.
 const UPLOAD_REFUSALS: [&str; 3] = [
     "unknown attachment",
     "expired",
@@ -849,13 +851,16 @@ impl Engine {
         self.pump(now_ms, out);
     }
 
-    /// A send refused because its uploads are gone (expired, collected, or not usable):
+    /// A send refused because its uploads are gone (expired or collected):
     /// the images are uploaded again and the message sent with the same `client_msg_id`,
     /// once. Whether it was.
     fn reupload(&mut self, id: ClientMsgId, error: &v1::Error, now_ms: i64) -> bool {
+        let legacy_reason = error
+            .message
+            .strip_prefix("invalid input: ")
+            .unwrap_or(&error.message);
         let refused_uploads = error.code() == v1::ErrorCode::AttachmentExpired
-            || (error.code() == v1::ErrorCode::Invalid
-                && UPLOAD_REFUSALS.contains(&error.message.as_str()));
+            || (error.code() == v1::ErrorCode::Invalid && UPLOAD_REFUSALS.contains(&legacy_reason));
         if !refused_uploads || self.reuploaded.contains(&id) {
             return false;
         }

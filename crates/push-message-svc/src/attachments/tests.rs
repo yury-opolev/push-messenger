@@ -1368,6 +1368,68 @@ async fn a_link_to_a_deleted_message_is_not_found() {
 }
 
 #[tokio::test]
+async fn expired_and_collected_uploads_can_be_replaced_without_changing_client_id() {
+    for collected in [false, true] {
+        let world = world();
+        let (alice, _bob, chat) = world.chat().await;
+        let uploaded = world.upload(&alice, &png(8, 8)).await.unwrap();
+        let client_id = ClientMsgId::new();
+        let request = |attachment_id| SendRequest {
+            user_id: id_bytes(alice.user.0),
+            device_id: id_bytes(alice.device.0),
+            send: Some(v1::Send {
+                client_msg_id: id_bytes(client_id.0),
+                conversation_id: id_bytes(chat.0),
+                content_type: ContentType::Text.into(),
+                body: b"same message".to_vec(),
+                attachments: vec![AttachmentRef { attachment_id }],
+                ..Default::default()
+            }),
+        };
+        world.clock.advance(TimeDelta::hours(25));
+        if collected {
+            assert_eq!(
+                collect_garbage(world.svc.as_ref()).await.unwrap().uploads,
+                1
+            );
+        }
+        let status = world
+            .api
+            .send(Request::new(request(uploaded.attachment_id)))
+            .await
+            .unwrap_err();
+        let error = error_from_status(&status);
+        assert_eq!(status.code(), Code::InvalidArgument);
+        assert_eq!(error.code(), ErrorCode::AttachmentExpired);
+        assert_eq!(
+            error.message,
+            if collected {
+                "invalid input: unknown attachment"
+            } else {
+                "invalid input: expired"
+            }
+        );
+        assert!(!error.retryable);
+        let replacement = world.upload(&alice, &png(8, 8)).await.unwrap();
+        let send = request(replacement.attachment_id);
+        let first = world
+            .api
+            .send(Request::new(send.clone()))
+            .await
+            .unwrap()
+            .into_inner();
+        let retry = world
+            .api
+            .send(Request::new(send))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(first, retry);
+        assert_eq!(first.client_msg_id, id_bytes(client_id.0));
+    }
+}
+
+#[tokio::test]
 async fn garbage_collection_deletes_expired_uploads() {
     let world = world();
     let alice = world.person().await;

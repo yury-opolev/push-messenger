@@ -80,15 +80,18 @@ test('connects and reports the states as events, in order', async (t) => {
   // A listener keeps Node running until the client is closed, even when the test fails.
   t.after(() => client.close());
   const events = eventQueue(client);
+  assert.equal(client.attachmentMaxBytes(), null);
   await client.signIn('a@example.com', 'password', 'node test', 'desktop');
   client.connect();
   assert.equal(client.connectionState().state, 'connecting');
   await events.next((event) => event.type === 'connectionStateChanged' && event.state === 'connected');
   await client.waitConnected(5000);
+  assert.equal(client.attachmentMaxBytes(), 10 * 1024 * 1024);
   const states = events.seen.filter((event) => event.type === 'connectionStateChanged').map((event) => event.state);
   assert.deepEqual(states.slice(0, 2), ['connecting', 'connected']);
   client.disconnect();
   await events.next((event) => event.type === 'connectionStateChanged' && event.state === 'offline');
+  assert.equal(client.attachmentMaxBytes(), null);
   await client.close();
   await assert.rejects(client.signOut(), code('closed'));
   assert.throws(() => client.connect(), code('closed'));

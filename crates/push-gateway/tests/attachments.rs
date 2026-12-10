@@ -236,7 +236,7 @@ async fn connect(
     user: Uuid,
     device: Uuid,
     capabilities: &[Capability],
-) -> (Socket, Vec<i32>) {
+) -> (Socket, v1::Ready) {
     let (mut socket, _) = connect_async(format!("ws://{}/v1/socket", stack.gateway))
         .await
         .expect("connect to the gateway");
@@ -248,7 +248,7 @@ async fn connect(
     let Body::Ready(ready) = next(&mut socket).await else {
         panic!("expected Ready");
     };
-    (socket, ready.capabilities)
+    (socket, ready)
 }
 
 async fn ready(stack: &Stack, user: Uuid, device: Uuid, capabilities: &[Capability]) -> Socket {
@@ -393,8 +393,11 @@ async fn ready_offers_attachments_only_when_the_gateway_serves_them() {
     let on = stack(true, 60).await;
     let (user, device) = person(&on).await;
     let (_, offered) = connect(&on, user, device, &[]).await;
+    assert_eq!(offered.attachment_max_bytes, MAX_BYTES);
     assert!(
-        offered.contains(&Capability::Attachments.into()),
+        offered
+            .capabilities
+            .contains(&Capability::Attachments.into()),
         "{offered:?}"
     );
     on.stop().await;
@@ -402,8 +405,11 @@ async fn ready_offers_attachments_only_when_the_gateway_serves_them() {
     let off = stack(false, 60).await;
     let (user, device) = person(&off).await;
     let (_, offered) = connect(&off, user, device, &[Capability::Attachments]).await;
+    assert_eq!(offered.attachment_max_bytes, 0);
     assert!(
-        !offered.contains(&Capability::Attachments.into()),
+        !offered
+            .capabilities
+            .contains(&Capability::Attachments.into()),
         "{offered:?}"
     );
     let refused = upload(&off, Some(&off.token(user, device)), "image/png", png(4)).await;

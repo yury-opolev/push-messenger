@@ -101,7 +101,7 @@ export interface Attachment {
   sha256: Uint8Array;
 }
 
-/** An image to send: PNG, JPEG, WebP or GIF, at most 10 MiB. */
+/** An image to send: PNG, JPEG, WebP or GIF, within attachmentMaxBytes() (10 MiB if unknown). */
 export interface ImageUpload {
   mediaType: string;
   data: Uint8Array;
@@ -289,6 +289,8 @@ export class Client {
   signOut(): Promise<void>;
 
   connect(): void;
+  /** Maximum bytes per image on the current connection; null offline or if unknown. */
+  attachmentMaxBytes(): number | null;
   disconnect(): void;
   connectionState(): ConnectionState;
   waitConnected(timeoutMs: number): Promise<void>;
@@ -312,7 +314,8 @@ export class Client {
   sendAnswer(conversationId: string, body: string): Promise<Message>;
   /**
    * Queues a text message with 1 to 4 images; the caption may be empty or absent. Rejects with
-   * `invalid` for no image or more than four, another type, an empty image or one over 10 MiB.
+   * `invalid` for no image or more than four, another type, an empty image or one over
+   * attachmentMaxBytes() (10 MiB if unknown).
    * The images are uploaded, then the message sent, once connected; an image the server refuses
    * (`too_large`, `unsupported_type`, `too_many_pixels`, …) or a server without attachments
    * (`not_available`) fails it with `sendFailed`.
