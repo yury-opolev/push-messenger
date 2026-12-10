@@ -2751,7 +2751,7 @@ dependencies = [
 name = "push-agent-key"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "push-auth-core",
  "push-sdk",
  "ring",
@@ -2780,7 +2780,7 @@ dependencies = [
  "argon2",
  "async-trait",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "hmac",
  "http-body-util",
@@ -2856,7 +2856,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "futures-util",
  "hyper",
  "hyper-util",
@@ -2900,7 +2900,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "hmac",
  "reqwest",
@@ -2953,7 +2953,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "futures-util",
  "push-proto",
  "redis",
@@ -3029,7 +3029,7 @@ version = "0.1.0"
 dependencies = [
  "argon2",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "cc",
  "chrono",
  "futures-util",
@@ -3095,7 +3095,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "futures-util",
  "hmac",
  "image",
