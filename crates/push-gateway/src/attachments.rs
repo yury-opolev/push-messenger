@@ -13,8 +13,8 @@
 //! link's user streams at most [`DOWNLOADS_PER_USER`] downloads at once; one more is
 //! answered 429 with `Retry-After: 1`.
 //!
-//! Errors are JSON `{"error": "<code>", "message": "...", "retryable": false}`. Tokens, signatures and image
-//! bytes are never logged.
+//! Errors are JSON `{"error": "<code>", "message": "...", "retryable": false}`.
+//! Tokens, signatures and image bytes are never logged.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -185,7 +185,9 @@ async fn admit(State(places): State<Arc<Semaphore>>, request: Request, next: Nex
 fn refusal(status: StatusCode, code: &str, message: &str) -> Response {
     let retryable = matches!(
         status,
-        StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+        StatusCode::REQUEST_TIMEOUT
+            | StatusCode::TOO_MANY_REQUESTS
+            | StatusCode::SERVICE_UNAVAILABLE
     ) && code != "not_available";
     let body = serde_json::json!({
         "error": code,
@@ -631,7 +633,11 @@ mod tests {
             (StatusCode::NOT_FOUND, "not_found", false),
             (StatusCode::REQUEST_TIMEOUT, "timeout", true),
             (StatusCode::PAYLOAD_TOO_LARGE, "too_large", false),
-            (StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_type", false),
+            (
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "unsupported_type",
+                false,
+            ),
             (StatusCode::UNPROCESSABLE_ENTITY, "undecodable", false),
             (StatusCode::TOO_MANY_REQUESTS, "rate_limited", true),
             (StatusCode::SERVICE_UNAVAILABLE, "unavailable", true),

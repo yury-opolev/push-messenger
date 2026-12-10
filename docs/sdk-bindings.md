@@ -201,10 +201,17 @@ Attachments are opt-in: set `attachments: true` in the config (Rust:
 text fallback in the body instead of attachments, and `send_images` fails at once with
 `not_available` (nothing is queued or uploaded).
 
+- `attachment_max_bytes()` (`attachmentMaxBytes()`,
+  `push_client_attachment_max_bytes`) reads the connected server's advertised upload
+  limit without a network request. Rust returns `Option<u64>`, Node a number or `null`;
+  C writes a `uint64_t`, with zero meaning unknown. It is unknown while disconnected,
+  when the server does not offer attachments, or with an older server that does not
+  send the field. Never display a hardcoded default as the server's advertised limit.
 - `send_images(conversation, images, caption)` (`sendImages`, `push_client_send_images`)
   queues a text message with 1 to 4 images
   (`ImageUpload {bytes, media_type}`; Node: `{mediaType, data}` with `data` bytes; C: JSON
-  `[{"mediaType", "data"}]` with `data` base64; PNG, JPEG, WebP or GIF, at most 10 MiB each; the
+  `[{"mediaType", "data"}]` with `data` base64; PNG, JPEG, WebP or GIF, bounded by the
+  advertised upload limit when known, otherwise a 10 MiB local validation fallback; the
   caption may be empty or absent), all checked first (`invalid`). It returns the local echo,
   as `send` does. The outbox keeps the images until
   the message's `SendAck`: once connected to a server that offers attachments it uploads
@@ -214,7 +221,11 @@ text fallback in the body instead of attachments, and `send_images` fails at onc
   with backoff on 408, 429 (`Retry-After`), 503 and network errors; an image the server
   refuses (`too_large`, `unsupported_type`, `too_many_pixels`, …) fails the message with
   `sendFailed`, and so does a server without attachments (`not_available`). A send refused
-  because its uploads expired or are unknown is uploaded again once.
+  because its uploads expired or are unknown (`attachment_expired`) is uploaded again
+  once, retaining the same `clientMsgId`. Legacy servers' `invalid` errors with
+  `expired` / `unknown attachment` / `expired or unknown attachment` reasons, with or
+  without the production `invalid input: ` prefix, are also understood. `not your upload` and
+  `already used` are final refusals, never an automatic re-upload trigger.
 - `Message.attachments` lists the images (`{id, mediaType, size, width, height,
   thumbnail, sha256}` in the bindings, `AttachmentInfo` in Rust; the thumbnail a WebP
   image), on events, `messages` and
@@ -314,8 +325,8 @@ send passwords, tokens and messages in plaintext; anything else fails `Client.op
 development clusters only.
 - `Client.open` loads the credentials from the store, then opens the database on a thread
   of its own (a key is stretched, the schema migrated): the JavaScript thread never waits.
-- `account()`, `connectionState()`, `connect()`, `disconnect()` and `onEvent()` answer at
-  once; everything else returns a promise.
+- `account()`, `connectionState()`, `attachmentMaxBytes()`, `connect()`, `disconnect()`
+  and `onEvent()` answer at once; everything else returns a promise.
 - One listener per client, called on the JavaScript thread, in order. While it is set,
   Node keeps running, as with an open socket: call `close()` when done. An exception
   thrown by the listener is reported as an uncaught exception.

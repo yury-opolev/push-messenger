@@ -59,12 +59,21 @@ has `PUSH_ATTACHMENTS_ENABLED=true`. The gateway sends no CORS headers: a browse
 that calls them must be served from the gateway's origin (or behind the same reverse
 proxy).
 
-Every error answer is JSON with `Content-Type: application/json`,
+Upload and download error answers are JSON with `Content-Type: application/json`,
 `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`:
 
 ```json
-{"error": "<code>", "message": "<human-readable text>"}
+{"error": "<code>", "message": "<human-readable text>", "retryable": false}
 ```
+
+The flat `error` string and `message` fields are unchanged for older clients.
+`retryable` is additive: it is `true` for `timeout` (408), `rate_limited` (429),
+`unavailable` and `device_not_ready` (503), and `false` for all other errors,
+including `not_available` (503, attachments disabled). A retryable error means the
+same operation may succeed later; respect `Retry-After` when present. Token errors
+require refreshing or signing in before retrying; malformed input and invalid images
+require correction. An expired download link requires a new link rather than retrying
+the old URL.
 
 At most `PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS` (default 64) attachment requests, uploads
 and downloads together, are served by one gateway at once; each holds its place until its
@@ -135,7 +144,11 @@ rebuild or reorder the query. `exp` is the expiry in microseconds, `u` the user 
 was issued to and `sig` the HMAC-SHA256 signature over the attachment id, `exp` and `u`
 (base64url without padding). The signature is what authorizes the request: the download
 takes no `Authorization` header and no cookie. Anyone who holds the URL can fetch the
-image until it expires, so do not log or share links.
+image until it expires, so do not log or share links. Owner-view links
+([§3.3](#33-agent-owner-message-attachments)) use an opaque
+`sig=owner.<owner UUID>.<MAC>` and `u=<agent UUID>` instead: the signature binds both
+identities and downloads re-check current ownership and the agent's message visibility.
+Do not parse or construct either form of signature in clients.
 
 Success is `200 OK`, the image streamed with these headers:
 
@@ -162,6 +175,41 @@ Errors:
 | `429` | `rate_limited` | the link's user already has 4 downloads streaming from this gateway; `Retry-After: 1` |
 | `503` | `unavailable` | too many attachment requests at once, or message-svc is unreachable; `Retry-After: 1` |
 
+### 3.3 Agent-owner message attachments
+
+The authenticated agent-owner messages endpoint,
+`GET /v1/agents/{agent_id}/conversations/{conversation_id}/messages`, retains its
+fallback body (`[image]` / `[n images]` plus the masked caption) and image count.
+Its additive `attachment_metadata` array exposes each image's `attachment_id`,
+`media_type`, `size`, `width`, `height`, `thumbnail` and `sha256`.
+`attachment_id` is a UUID string; `thumbnail` and `sha256` use standard padded base64.
+The existing numeric `attachments` field is unchanged.
+Deleted entries have an empty `attachment_metadata` array.
+
+To open one image, the owner uses the authenticated REST route:
+
+```
+GET /v1/agents/{agent_id}/conversations/{conversation_id}/messages/{message_id}/attachments/{attachment_id}/link
+Authorization: Bearer <owner access token>
+```
+
+Like the other agent-management routes, this is served by auth-svc; the resulting
+download URL is served by the gateway.
+Success is `200` with `{"url":"…","expires_at":1765400000000000}`, matching
+`AttachmentLinkReply`. Resolve `url` and download as in [§3.2](#32-get-v1attachmentsid);
+the link is a bearer secret with the same short lifetime.
+The route binds the caller to the agent's owner and checks the conversation, message
+and attachment together. A non-owner, another agent's owner, a mismatched path, or a
+deleted/inaccessible message or attachment receives `404`, without revealing which
+part failed. Owner visibility does not make the owner a conversation member or grant
+the owner's ordinary `AttachmentLink` request access to the agent's messages.
+Issuance and download both require a live owner and agent and the agent's continued
+visibility of the message. Deleting either principal revokes the link even when another
+participant uploaded the image and its bytes still exist.
+This owner-management route uses the usual REST error envelope
+`{"error":{"code":"…","message":"…","retryable":false}}`, not the legacy flat
+upload/download envelope.
+
 ## 4. Protocol
 
 All in [`frame.proto`](../crates/push-proto/proto/push/v1/frame.proto) (`push.v1`). The
@@ -169,6 +217,11 @@ release uses field 18 of `Send` and `Deliver`, reserved for attachments until no
 other field number is unchanged.
 
 ```proto
+message Ready {
+  // Existing fields 1–4 are unchanged.
+  uint64 attachment_max_bytes = 5; // configured limit; zero if not offered/unknown
+}
+
 message AttachmentRef {            // on Send.attachments = 18
   bytes attachment_id = 1;         // 16 bytes, from POST /v1/attachments
 }
@@ -206,6 +259,15 @@ enum Capability {
 - The gateway lists it in `Ready.capabilities` when its own `PUSH_ATTACHMENTS_ENABLED` is
   on (the HTTP routes are mounted) and message-svc offers it. Without it in `Ready`, hide
   the attach button.
+- `Ready.attachment_max_bytes` is an additive `uint64`: when `Ready.capabilities`
+  offers `CAPABILITY_ATTACHMENTS`, it reports the gateway's configured
+  `PUSH_ATTACHMENT_MAX_BYTES`, not a hardcoded default. Without that capability it is
+  zero. Old servers also omit the field (zero); clients must treat zero as unknown,
+  not as a zero-byte upload limit. Keep the gateway and message-svc limits aligned
+  ([§8](#8-configuration)).
+  Rust reads it with `Client::attachment_max_bytes() -> Option<u64>`; Node uses
+  `attachmentMaxBytes()` and C `push_client_attachment_max_bytes`
+  ([binding semantics](sdk-bindings.md#image-attachments)).
 - A client lists it in `Identify.capabilities` when it can show attachments. push-sdk and
   its bindings list it only when the app opts in with `attachments: true` in the client
   config (Rust: `Config::attachments`); do so once your UI renders attachments. Without
@@ -219,7 +281,8 @@ gateway clears `Deliver.attachments` and sets the body to `[image]` (one attachm
 there is one. A photo captioned `look` reads `[image] look`; an uncaptioned pair reads
 `[2 images]`. Deleted entries (no body) pass through unchanged. The owner view of an
 agent's chats (`GET /v1/agents/{agent_id}/conversations/{conversation_id}/messages`) shows
-bodies the same way and counts the images in each entry's `attachments`.
+bodies the same way and counts the images in each entry's numeric `attachments`, with
+metadata in the additive `attachment_metadata` array ([§3.3](#33-agent-owner-message-attachments)).
 
 ### 4.2 Send
 
@@ -239,7 +302,8 @@ A refusal is an `Error` frame carrying the `client_msg_id`, and stores nothing:
 | `ERROR_CODE_INVALID` | `only a text message carries attachments` |
 | `ERROR_CODE_INVALID` | `a message carries at most 4 attachments` |
 | `ERROR_CODE_INVALID` | `an attachment is referenced twice` |
-| `ERROR_CODE_INVALID` | `unknown attachment` (no such upload, including one already collected), `not your upload`, `already used`, `expired` |
+| `ERROR_CODE_ATTACHMENT_EXPIRED` (35) | `invalid input: expired` or `invalid input: unknown attachment` (expired, missing or already collected upload); existing diagnostic text is retained |
+| `ERROR_CODE_INVALID` | `invalid input: not your upload`, `invalid input: already used` |
 | `ERROR_CODE_INVALID` | an `attachment_id` that is not 16 bytes |
 | `ERROR_CODE_NOT_AVAILABLE` | `attachments are not available on this server` |
 | `ERROR_CODE_NOT_AVAILABLE` | `attachments are not available on this connection`: the gateway's answer, without asking message-svc, when the connection is not attachments-active ([§4.1](#41-capability-and-fallback)); never retryable |
@@ -249,6 +313,15 @@ as it always does; the uploads are claimed only once, in the transaction that st
 message. Since a refused `Send` stores nothing, a client whose uploads expired (or were
 collected) can upload the images again and send with the same `client_msg_id` and the new
 ids.
+Use `ERROR_CODE_ATTACHMENT_EXPIRED` as the machine-readable signal for this repair:
+upload again, then resend the **same `client_msg_id`** with the replacement ids. Merely
+resending the stale ids cannot help. `not your upload` and `already used` are final
+validation refusals, not a reason to upload and resend automatically. Older servers
+may return `ERROR_CODE_INVALID` with the expired/unknown text instead.
+The SDK understands the legacy reasons `expired`, `unknown attachment` and
+`expired or unknown attachment`, with or without the `invalid input: ` prefix.
+The compound wording is accepted defensively; current production paths emit the
+separate expired and unknown messages above.
 
 ### 4.3 Deliver, history, edits and deletes
 
@@ -347,7 +420,7 @@ message-svc processes every upload in the `push-media` crate (no I/O, fuzzed; se
 | Attachment HTTP requests | 64 at once (`PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS`) | per gateway replica | `503` + `Retry-After: 1` |
 | Downloads streaming | 4 at once | per link user, per gateway replica | `429` + `Retry-After: 1` |
 | Attachments per message | 4 | per `Send` | `ERROR_CODE_INVALID` |
-| Unclaimed upload lifetime | 24 hours | per upload | `ERROR_CODE_INVALID` `expired` / `unknown attachment` |
+| Unclaimed upload lifetime | 24 hours | per upload | `ERROR_CODE_ATTACHMENT_EXPIRED` `expired` / `unknown attachment` |
 | Link lifetime | 5 minutes (`PUSH_ATTACHMENT_LINK_TTL_S`) | per link | `403` |
 
 The quotas count every upload message-svc stores, by the bytes received (before
@@ -401,13 +474,16 @@ Deleted rows free space for reuse inside PostgreSQL; the files shrink only after
 Attachments are off by default in both binaries. To enable them, set
 `PUSH_ATTACHMENTS_ENABLED=true` and a link key in every message-svc replica, then
 `PUSH_ATTACHMENTS_ENABLED=true` in every gateway replica. **Upgrade order:** roll out
-this release of message-svc to every replica before the gateway, and enable attachments
-in message-svc before the gateway. A new gateway refuses a `Send` with attachments on any
+this release of message-svc to every replica before auth-svc and the gateway, and enable
+attachments in message-svc before the gateway. A new gateway refuses a `Send` with attachments on any
 connection that is not attachments-active, but an old message-svc replica would accept
 one and drop its attachments, and the gateway's sync relies on message-svc bounding its
 batches (§4.3). Keep `PUSH_ATTACHMENT_MAX_BYTES`
 the same in both, and let the ingress accept request bodies a little larger (10 MiB plus
 headers). Invalid values are refused at start-up with the variable's name.
+
+The scoped owner-link RPC and owner-signature verifier must also be present on every
+message-svc replica before auth-svc starts issuing owner links.
 
 The Helm chart sets all of these from its `attachments` values, on by default:
 

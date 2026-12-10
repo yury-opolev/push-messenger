@@ -8,7 +8,10 @@ mod attachment_errors {
     fn only_expired_or_collected_uploads_require_reupload() {
         for (reason, code) in [
             ("expired", "ERROR_CODE_ATTACHMENT_EXPIRED"),
-            ("expired or unknown attachment", "ERROR_CODE_ATTACHMENT_EXPIRED"),
+            (
+                "expired or unknown attachment",
+                "ERROR_CODE_ATTACHMENT_EXPIRED",
+            ),
             ("unknown attachment", "ERROR_CODE_ATTACHMENT_EXPIRED"),
             ("not your upload", "ERROR_CODE_INVALID"),
             ("already used", "ERROR_CODE_INVALID"),
