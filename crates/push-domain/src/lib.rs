@@ -7,6 +7,7 @@
 mod activity;
 mod agents;
 pub mod attachments;
+pub mod blob;
 pub mod calls;
 pub mod clock;
 mod contacts;
@@ -45,6 +46,7 @@ pub use attachments::{
     Attachment, AttachmentStore, GcReport, MAX_ATTACHMENTS_PER_MESSAGE, Quota, QuotaUsage,
     UPLOAD_TTL, check_quota,
 };
+pub use blob::{BlobPage, BlobRead, BlobStore, ByteStream};
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use edit::{DeleteMessage, EditText, MessageRef};
 pub use error::{DomainError, DomainResult};

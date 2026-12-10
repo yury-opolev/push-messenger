@@ -274,10 +274,10 @@ pub struct LinkClosed(watch::Receiver<Option<LinkEnd>>);
 impl LinkClosed {
     /// How the link ended, once it has.
     pub async fn wait(&mut self) -> LinkEnd {
-        if let Ok(end) = self.0.wait_for(Option::is_some).await {
-            if let Some(end) = end.clone() {
-                return end;
-            }
+        if let Ok(end) = self.0.wait_for(Option::is_some).await
+            && let Some(end) = end.clone()
+        {
+            return end;
         }
         self.get().unwrap_or(LinkEnd::Shutdown)
     }
@@ -699,11 +699,12 @@ impl<R: AsyncRead + Unpin> Reader<R> {
     fn on_control(&mut self, json: &[u8]) -> Result<(), LinkEnd> {
         let now = Instant::now();
         let decoded = decode::<AdapterMessage>(json);
-        if let Ok(Decoded::Known(AdapterMessage::Transcript(transcript))) = &decoded {
-            if !transcript.is_final && !self.partials.admit(now) {
-                bump(&self.shared.stats.partials_dropped);
-                return Ok(());
-            }
+        if let Ok(Decoded::Known(AdapterMessage::Transcript(transcript))) = &decoded
+            && !transcript.is_final
+            && !self.partials.admit(now)
+        {
+            bump(&self.shared.stats.partials_dropped);
+            return Ok(());
         }
         if !self.controls.admit(now) {
             tracing::warn!(event = "adapter_overloaded");

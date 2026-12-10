@@ -535,10 +535,11 @@ pub unsafe extern "C" fn push_client_destroy(client: *mut PushClient) {
         }
         // Not from the events thread itself (the callback called this), nor from a runtime
         // thread, where waiting could hold up the runtime.
-        if let Some(thread) = delivering {
-            if !on_runtime && thread.thread().id() != std::thread::current().id() {
-                let _ = thread.join();
-            }
+        if let Some(thread) = delivering
+            && !on_runtime
+            && thread.thread().id() != std::thread::current().id()
+        {
+            let _ = thread.join();
         }
     }));
 }

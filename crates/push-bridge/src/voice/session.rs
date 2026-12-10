@@ -219,13 +219,13 @@ impl Drop for Session {
         for task in &self.tasks {
             task.abort();
         }
-        if !self.ctx.ended() {
-            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                let control = self.control.clone();
-                runtime.spawn(async move {
-                    control.hangup().await;
-                });
-            }
+        if !self.ctx.ended()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let control = self.control.clone();
+            runtime.spawn(async move {
+                control.hangup().await;
+            });
         }
     }
 }

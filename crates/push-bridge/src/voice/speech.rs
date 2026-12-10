@@ -229,12 +229,11 @@ impl SpeechText {
         if !rest.is_empty() {
             sentences.push(rest.to_owned());
         }
-        if period {
-            if let Some(last) = sentences.last_mut() {
-                if !last.ends_with(['.', '!', '?', '…', ':', ';']) {
-                    last.push('.');
-                }
-            }
+        if period
+            && let Some(last) = sentences.last_mut()
+            && !last.ends_with(['.', '!', '?', '…', ':', ';'])
+        {
+            last.push('.');
         }
         for sentence in sentences {
             self.say(&sentence);

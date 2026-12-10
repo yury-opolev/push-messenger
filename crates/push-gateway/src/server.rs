@@ -560,11 +560,10 @@ async fn converse(
                 }
             }
             () = tokio::time::sleep_until(activity_due.unwrap_or_else(far_future)), if activity_due.is_some() => {
-                if let Some(activity) = connected.activity.take_due(Instant::now()) {
-                    if connected.publish_activity(activity).await.is_err() {
+                if let Some(activity) = connected.activity.take_due(Instant::now())
+                    && connected.publish_activity(activity).await.is_err() {
                         return None;
                     }
-                }
             }
             () = tokio::time::sleep_until(warn_at), if !warned => {
                 if connected.warn_expiry().await.is_err() {
@@ -800,19 +799,19 @@ async fn identify(
         }
         Err(refusal) => {
             let (code, reason) = refusal.close();
-            if let Refusal::Close(code, reason) = refusal {
-                if code != close::NOT_READY_YET {
-                    tracing::warn!(
-                        target: "security",
-                        event = "gateway.identify.refused",
-                        %ip,
-                        user_id = %claims.user,
-                        device_id = %claims.device,
-                        close_code = code,
-                        reason,
-                        "a connection was refused"
-                    );
-                }
+            if let Refusal::Close(code, reason) = refusal
+                && code != close::NOT_READY_YET
+            {
+                tracing::warn!(
+                    target: "security",
+                    event = "gateway.identify.refused",
+                    %ip,
+                    user_id = %claims.user,
+                    device_id = %claims.device,
+                    close_code = code,
+                    reason,
+                    "a connection was refused"
+                );
             }
             close_with(socket, code, reason).await;
             None

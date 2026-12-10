@@ -91,6 +91,7 @@ const RELOADABLE: [&str; 8] = [
 /// Image attachments (spec 2026-12-09 image attachments §3).
 #[derive(Clone, PartialEq, Eq)]
 pub struct AttachmentsConfig {
+    pub bytes: crate::ByteConfig,
     /// Whether uploads, sends with attachments and links are served
     /// (`PUSH_ATTACHMENTS_ENABLED`).
     pub enabled: bool,
@@ -119,6 +120,7 @@ pub struct AttachmentsConfig {
 impl Default for AttachmentsConfig {
     fn default() -> Self {
         Self {
+            bytes: crate::ByteConfig::default(),
             enabled: false,
             max_bytes: 10 * 1024 * 1024,
             max_pixels: 40_000_000,
@@ -188,6 +190,12 @@ impl AttachmentsConfig {
             )?;
         }
         Ok(Self {
+            bytes: crate::ByteConfig::from_lookup(lookup).map_err(|_| {
+                redacted(
+                    "PUSH_ATTACHMENT_STORE",
+                    "incomplete or invalid byte storage configuration".into(),
+                )
+            })?,
             enabled,
             max_bytes: number_in(
                 lookup,
@@ -1294,6 +1302,7 @@ mod tests {
         assert_eq!(
             attachments,
             AttachmentsConfig {
+                bytes: crate::ByteConfig::default(),
                 enabled: false,
                 max_bytes: 10_485_760,
                 max_pixels: 40_000_000,

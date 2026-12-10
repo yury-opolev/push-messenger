@@ -192,10 +192,10 @@ pub(crate) fn event(
         return None;
     }
     let ok = status.is_success();
-    if status != StatusCode::UNAUTHORIZED {
-        if let Some(event) = owner_event(method, route, ok) {
-            return Some(event);
-        }
+    if status != StatusCode::UNAUTHORIZED
+        && let Some(event) = owner_event(method, route, ok)
+    {
+        return Some(event);
     }
     let bad_link = matches!(code, Some("link_invalid" | "link_expired"));
     let event = match (method.as_str(), route) {

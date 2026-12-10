@@ -580,10 +580,9 @@ async fn wants_attachments(stream: &TcpStream) -> bool {
             .iter()
             .position(|byte| *byte == b' ')
             .map(|space| &line[space + 1..])
+            && (path.len() >= b"/v1/attachments".len() || line.contains(&b'\n'))
         {
-            if path.len() >= b"/v1/attachments".len() || line.contains(&b'\n') {
-                return path.starts_with(b"/v1/attachments");
-            }
+            return path.starts_with(b"/v1/attachments");
         }
         if read == 0 {
             return false;
@@ -705,10 +704,10 @@ fn attachment_routes(attachments: Arc<FakeAttachments>) -> Router {
                     attachments.downloads.fetch_add(1, Ordering::SeqCst);
                     let content_type = [("content-type", upload.media_type.clone())];
                     let mut bytes = upload.bytes.clone();
-                    if FakeAttachments::take(&attachments.corrupt_downloads_next) {
-                        if let Some(last) = bytes.last_mut() {
-                            *last ^= 0xff;
-                        }
+                    if FakeAttachments::take(&attachments.corrupt_downloads_next)
+                        && let Some(last) = bytes.last_mut()
+                    {
+                        *last ^= 0xff;
                     }
                     (StatusCode::OK, content_type, bytes).into_response()
                 }

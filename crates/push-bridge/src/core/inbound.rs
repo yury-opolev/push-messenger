@@ -62,10 +62,10 @@ impl<M: Messenger> Core<M> {
     /// `user`'s profile (`None` when the agent may not see it), kept for a while.
     pub(super) async fn peer(&mut self, user: UserId) -> Option<Peer> {
         let now = Instant::now();
-        if let Some((peer, at)) = self.contacts.peers.get(&user) {
-            if now.saturating_duration_since(*at) < CONTACT_FRESH {
-                return peer.clone();
-            }
+        if let Some((peer, at)) = self.contacts.peers.get(&user)
+            && now.saturating_duration_since(*at) < CONTACT_FRESH
+        {
+            return peer.clone();
         }
         let peer = match self.messenger.peers(vec![user]).await {
             Ok(peers) => peers.into_iter().find(|peer| peer.user_id == user),

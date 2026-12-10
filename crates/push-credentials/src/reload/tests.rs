@@ -30,10 +30,10 @@ fn build(primary: &str, secondary: Option<&str>) -> Result<(String, Option<Strin
     if !primary.starts_with("ok-") {
         return Err(Rejected::Primary);
     }
-    if let Some(secondary) = secondary {
-        if !secondary.starts_with("ok-") || secondary == primary {
-            return Err(Rejected::Secondary);
-        }
+    if let Some(secondary) = secondary
+        && (!secondary.starts_with("ok-") || secondary == primary)
+    {
+        return Err(Rejected::Secondary);
     }
     Ok((primary.to_owned(), secondary.map(str::to_owned)))
 }

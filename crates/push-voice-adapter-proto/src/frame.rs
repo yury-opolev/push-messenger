@@ -201,7 +201,7 @@ fn decode_payload(kind: Kind, payload: &[u8]) -> Result<Frame, FrameError> {
         Kind::Control => Ok(Frame::Control(payload.to_vec())),
         Kind::Audio => {
             let len = payload.len();
-            if len < AUDIO_HEADER_LEN + 2 || (len - AUDIO_HEADER_LEN) % 2 != 0 {
+            if len < AUDIO_HEADER_LEN + 2 || !(len - AUDIO_HEADER_LEN).is_multiple_of(2) {
                 return Err(FrameError::BadAudio { len });
             }
             let stream =
@@ -209,7 +209,9 @@ fn decode_payload(kind: Kind, payload: &[u8]) -> Result<Frame, FrameError> {
             let seq = u32::from_be_bytes([payload[1], payload[2], payload[3], payload[4]]);
             let timestamp_ms = u32::from_be_bytes([payload[5], payload[6], payload[7], payload[8]]);
             let samples = payload[AUDIO_HEADER_LEN..]
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
                 .collect();
             Ok(Frame::Audio(AudioFrame {

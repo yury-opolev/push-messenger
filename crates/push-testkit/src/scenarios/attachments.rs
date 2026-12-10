@@ -35,9 +35,16 @@ async fn upload_of<S: Store + Clone>(
         claimed_at: None,
     };
     let id = attachment.id;
+    world.store.reserve_blob(id).await?;
     world
         .store
-        .put(attachment, vec![1, 2, 3, 4], quota, received, now)
+        .put(
+            attachment,
+            push_domain::attachments::BlobRecord::postgres(id),
+            quota,
+            received,
+            now,
+        )
         .await?;
     Ok(id)
 }
@@ -349,7 +356,7 @@ async fn deleting_a_message_deletes_its_attachments<B: Backend>(backend: &B) {
     assert!(ids_of(&world, &receipt).await.is_empty());
     for id in &ids {
         assert_eq!(world.store.get(*id).await, Ok(None));
-        assert_eq!(world.store.data(*id).await, Ok(None));
+        assert_eq!(world.store.blob_record(*id).await, Ok(None));
         assert_eq!(world.svc.download_target(*id, bob.user).await, Ok(None));
     }
 }

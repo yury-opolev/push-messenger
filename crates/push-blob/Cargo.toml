@@ -1,0 +1,44 @@
+[package]
+name = "push-blob"
+description = "Private streaming blob providers for push-messenger."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+aes = { version = "0.8", features = ["zeroize"] }
+aes-gcm = { version = "0.10", features = ["zeroize"] }
+aes-kw = { version = "0.2", features = ["std"] }
+async-trait.workspace = true
+aws-config = "=1.8.18"
+aws-sdk-kms = { version = "=1.111.0", default-features = false, features = ["default-https-client", "rt-tokio"] }
+aws-types = "1"
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+hkdf = "0.12"
+# Last official authentication release declaring Rust 1.85 support.
+google-cloud-auth = { version = "=1.7.0", default-features = false }
+google-cloud-token = "0.1.2"
+object_store = { version = "0.14.2", default-features = false, features = ["fs", "aws", "azure", "gcp"] }
+push-domain.workspace = true
+push-credentials.workspace = true
+rand.workspace = true
+reqwest = { workspace = true, features = ["rustls-tls-native-roots"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "rt", "macros", "time"] }
+tokio-stream.workspace = true
+url = "2"
+uuid.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+
+[lints]
+workspace = true

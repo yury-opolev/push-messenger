@@ -602,10 +602,10 @@ pub async fn run(
     }
     let pairs = &pairs[..options.calls];
     // A Redis that cannot be read stops the run before any token is refreshed.
-    if let Some(redis) = &options.redis {
-        if let Err(error) = redis.read_commandstats().await {
-            bail!("the Redis of --redis-url-file could not be read: {error}");
-        }
+    if let Some(redis) = &options.redis
+        && let Err(error) = redis.read_commandstats().await
+    {
+        bail!("the Redis of --redis-url-file could not be read: {error}");
     }
     let selected: Vec<DeviceRef> = pairs
         .iter()

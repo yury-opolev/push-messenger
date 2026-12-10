@@ -277,11 +277,11 @@ async fn converse(sender: &mut Socket, recipient: &mut Socket, conversation: &[u
         }
     }
     loop {
-        if let Body::Deliver(entry) = next(recipient).await {
-            if entry.client_msg_id == client_msg_id {
-                assert_eq!(entry.body.as_deref(), Some(text.as_bytes()));
-                break;
-            }
+        if let Body::Deliver(entry) = next(recipient).await
+            && entry.client_msg_id == client_msg_id
+        {
+            assert_eq!(entry.body.as_deref(), Some(text.as_bytes()));
+            break;
         }
     }
 }
@@ -427,10 +427,10 @@ async fn agents_connect_under_their_owners_policy_and_the_owner_reads_their_chat
     );
     let waiting = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            if let Body::AgentContactEvent(event) = next(&mut owner_socket).await {
-                if event.agent_user_id == id_bytes(coda.user) {
-                    break event;
-                }
+            if let Body::AgentContactEvent(event) = next(&mut owner_socket).await
+                && event.agent_user_id == id_bytes(coda.user)
+            {
+                break event;
             }
         }
     })
@@ -712,10 +712,10 @@ async fn agents_connect_under_their_owners_policy_and_the_owner_reads_their_chat
     .await;
     let refused = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            if let Body::CallError(error) = next(&mut echo_socket).await {
-                if error.call_id == call_id {
-                    break error;
-                }
+            if let Body::CallError(error) = next(&mut echo_socket).await
+                && error.call_id == call_id
+            {
+                break error;
             }
         }
     })

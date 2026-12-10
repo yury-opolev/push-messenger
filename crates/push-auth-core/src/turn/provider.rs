@@ -228,11 +228,12 @@ fn push(servers: &mut Vec<IceServer>, urls: Vec<String>, credentials: Option<(St
         Some((username, credential)) => (Some(username), Some(credential)),
         None => (None, None),
     };
-    if let Some(last) = servers.last_mut() {
-        if last.username == username && last.credential == credential {
-            last.urls.extend(urls);
-            return;
-        }
+    if let Some(last) = servers.last_mut()
+        && last.username == username
+        && last.credential == credential
+    {
+        last.urls.extend(urls);
+        return;
     }
     servers.push(IceServer {
         urls,

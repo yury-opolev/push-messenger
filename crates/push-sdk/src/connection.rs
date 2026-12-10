@@ -540,11 +540,10 @@ impl Connection {
                             if self.engine.broken() {
                                 break AfterClose::Reconnect;
                             }
-                            if let Some(body) = back {
-                                if let Some(ended) = self.on_own_frame(&mut live, body, &mut out) {
+                            if let Some(body) = back
+                                && let Some(ended) = self.on_own_frame(&mut live, body, &mut out) {
                                     break ended;
                                 }
-                            }
                         }
                         Err(error) => tracing::warn!(%error, "an unreadable frame"),
                     },
@@ -1238,10 +1237,10 @@ mod tests {
             .request(request::Body::ListContacts(ListContacts {}))
             .await;
         let request_id = loop {
-            if let Body::Request(request) = recv(&mut socket).await {
-                if request.request_id < crate::engine::INTERNAL_REQUESTS {
-                    break request.request_id;
-                }
+            if let Body::Request(request) = recv(&mut socket).await
+                && request.request_id < crate::engine::INTERNAL_REQUESTS
+            {
+                break request.request_id;
             }
         };
         send(
@@ -1258,10 +1257,10 @@ mod tests {
             .request(request::Body::ListContacts(ListContacts {}))
             .await;
         loop {
-            if let Body::Request(request) = recv(&mut socket).await {
-                if request.request_id < crate::engine::INTERNAL_REQUESTS {
-                    break;
-                }
+            if let Body::Request(request) = recv(&mut socket).await
+                && request.request_id < crate::engine::INTERNAL_REQUESTS
+            {
+                break;
             }
         }
         drop(socket);

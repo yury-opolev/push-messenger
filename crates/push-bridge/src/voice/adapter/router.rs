@@ -890,10 +890,10 @@ impl Router {
             }
             let now = Instant::now();
             let mut latency = None;
-            if let Some(speak) = state.unfinished.front_mut() {
-                if !std::mem::replace(&mut speak.sounded, true) {
-                    latency = Some(now.saturating_duration_since(speak.sent));
-                }
+            if let Some(speak) = state.unfinished.front_mut()
+                && !std::mem::replace(&mut speak.sounded, true)
+            {
+                latency = Some(now.saturating_duration_since(speak.sent));
             }
             if let Some(latency) = latency {
                 state.call.speak_to_audio.record(latency);
@@ -1722,10 +1722,10 @@ mod tests {
                     let Ok(Some(frame)) = reader.read_frame().await else {
                         return;
                     };
-                    if let WireFrame::Control(json) = frame {
-                        if let Ok(Decoded::Known(BridgeMessage::Hello(_))) = decode(&json) {
-                            break;
-                        }
+                    if let WireFrame::Control(json) = frame
+                        && let Ok(Decoded::Known(BridgeMessage::Hello(_))) = decode(&json)
+                    {
+                        break;
                     }
                 }
                 let hello = AdapterHello::new("manual", "1", capabilities);

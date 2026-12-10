@@ -4,6 +4,11 @@ push-messenger is a reusable core: consumers include it (for example as a Git
 submodule) and build their own scaffolding around it. This guide is the contract of the
 Helm chart `deploy/helm/push-messenger` for such consumers.
 
+Source builds require **Rust 1.91.1 or newer** (the workspace MSRV); the optional
+`calls-media`/`voice` features additionally require CMake.
+Use matching service images built from the same source revision. Merely deploying
+prebuilt images with Helm does not require a Rust toolchain.
+
 ## Ownership
 
 The chart deploys the four services, bundled PostgreSQL 17 and Redis, and their
@@ -108,6 +113,12 @@ Secret's content does not roll workloads or rotate database roles; coordinate
 backing-service changes and rollouts yourself.
 
 ### Consumer-mounted application keys (CSI, without Secret sync)
+
+Attachment encryption KEKs and static object-store credentials use the separate
+message-svc-only `attachments.storageSecrets.volume`, not this application-key source.
+In particular, global CSI/projected sources with reload enabled expose their whole
+directory to all services: never include attachment storage credentials there. Use a
+dedicated Secret/SecretProviderClass; see [attachment storage isolation](attachments.md#local-files-and-development-helm-rehearsal).
 
 Set `secrets.volume` to a consumer-supplied Kubernetes **VolumeSource**, without a
 `name`. The chart supplies its name, `application-keys`, and read-only **individual
@@ -637,7 +648,7 @@ Consumer-supplied routes (`ingress.enabled: false`) need the same path, Prefix
 `/v1/attachments` to the gateway Service's `http` port, with the same allowance. The
 gateway itself refuses bodies over `maxBytes` with `413`.
 
-**Database growth.** Images live in PostgreSQL, in the `push_messaging` database:
+**Database growth (default storage).** Images live in PostgreSQL, in the `push_messaging` database:
 `messaging.attachment_data` holds the stored bytes (`bytea`, one row per image),
 `messaging.attachments` the metadata and thumbnails (at most 8 KiB each),
 `messaging.attachment_uploads` the quota log. Growth is bounded by `maxBytes` per image,
@@ -656,8 +667,14 @@ SELECT pg_size_pretty(pg_total_relation_size('messaging.attachment_data')) AS im
 With the bundled PostgreSQL:
 `kubectl exec <release>-postgres-0 -- psql -U push -d push_messaging -c "<query>"`.
 Deleted rows free space for reuse; the files shrink only after `VACUUM FULL` (which locks
-the table). The storage interface allows moving the bytes to object storage later; this
-release stores them in PostgreSQL only.
+the table). Opt-in `attachments.store` and `attachments.encryption` settings now support
+private Azure Blob, S3/S3-compatible, GCS or local byte storage and envelope encryption,
+without changing default manifests. Metadata/thumbnails remain in PostgreSQL.
+See [storage configuration](attachments.md#81-byte-storage-and-key-providers-message-svc-only)
+for file-secret/identity/egress hooks and
+[migration and rotation](attachments.md#10-migration-rotation-and-recovery) before
+switching an existing deployment. Streaming storage does not remove bounded image input,
+decode and processed-output memory; allow active streams' segment/provider buffers too.
 
 **Upgrade order.** message-svc must serve attachments before any gateway offers them: the
 gateway offers attachments only when message-svc lists them, and refuses a `Send` with

@@ -179,6 +179,7 @@ pub async fn serve(
         return finish(health_server).await;
     };
     let presence = Arc::new(notifier.presence());
+    let attachment_bytes = config.attachments.bytes.build(store.clone()).await?;
     let call_notifier = notifier.clone();
     let messaging = Arc::new(
         Messaging::new(store.clone(), SystemClock, notifier)
@@ -247,11 +248,39 @@ pub async fn serve(
     if let Some(settings) = &attachments {
         owners_api = owners_api.with_attachments(settings.clone());
     }
-    let attachments_api = AttachmentsApi::new(Arc::clone(&messaging), attachments);
+    let attachments_api = AttachmentsApi::new(Arc::clone(&messaging), attachments)
+        .with_bytes(attachment_bytes.clone());
 
     // Every socket is already listening, so connections wait in the backlog until
     // the corresponding tonic server starts accepting.
     let mut servers = JoinSet::new();
+    {
+        let bytes = attachment_bytes;
+        let shutdown = shutdown.clone();
+        let store = store.clone();
+        servers.spawn(async move {
+            let mut last_repair = tokio::time::Instant::now() - Duration::from_secs(86400);
+            loop {
+                tokio::select! {
+                    () = shutdown.cancelled() => break,
+                    () = tokio::time::sleep(Duration::from_secs(2)) => {}
+                }
+                if bytes.drain(&store, chrono::Utc::now()).await.is_err() {
+                    tracing::warn!(
+                        class = "metadata_unavailable",
+                        "attachment deletion drain deferred"
+                    );
+                }
+                if last_repair.elapsed() >= Duration::from_secs(86400) {
+                    if bytes.repair(&store, chrono::Utc::now()).await.is_err() {
+                        tracing::warn!(class = "store_unavailable", "attachment repair deferred");
+                    }
+                    last_repair = tokio::time::Instant::now();
+                }
+            }
+            Ok::<(), tonic::transport::Error>(())
+        });
+    }
     tracing::info!(addr = %config.grpc_addr, "serving Messaging and Attachments gRPC");
     // The gateway's token guards both: each trusts the user and device ids it is given.
     let messaging_token = with_tokens(
@@ -579,6 +608,7 @@ async fn metrics(State(health): State<Health>) -> impl IntoResponse {
         body.push_str(&health.metrics.render(live));
     }
     body.push_str(&health.reloader.render_metrics());
+    body.push_str(&crate::attachment_bytes::render_metrics());
     ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], body)
 }
 

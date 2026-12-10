@@ -1,7 +1,7 @@
 //! Attachments on PostgreSQL (spec 2026-12-09 image attachments §3, "Storage").
 //!
-//! Metadata lives in `messaging.attachments`, the bytes only in `messaging.attachment_data`,
-//! which no metadata query reads. The quotas count rows of `messaging.attachment_uploads`.
+//! Metadata lives in `messaging.attachments`; byte I/O belongs to `PgBlobStore`.
+//! The quotas count rows of `messaging.attachment_uploads`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -19,6 +19,30 @@ use uuid::Uuid;
 use crate::error::store_error;
 use crate::locks;
 use crate::store::PgStore;
+use push_domain::attachments::{BlobDeletion, BlobRecord};
+
+async fn lock_blob(conn: &mut PgConnection, id: AttachmentId) -> DomainResult<()> {
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('attachment-blob:' || $1::uuid::text,0))",
+    )
+    .bind(id.0)
+    .execute(conn)
+    .await
+    .map_err(store_error)?;
+    Ok(())
+}
+
+async fn consume_intent(conn: &mut PgConnection, id: AttachmentId) -> DomainResult<()> {
+    lock_blob(&mut *conn, id).await?;
+    let consumed: Option<Uuid> = sqlx::query_scalar("DELETE FROM messaging.attachment_blob_intents WHERE id=$1 AND state='uploading' AND expires_at>clock_timestamp() RETURNING id")
+        .bind(id.0).fetch_optional(conn).await.map_err(store_error)?;
+    if consumed.is_none() {
+        return Err(DomainError::Store(
+            "attachment publication reservation expired".into(),
+        ));
+    }
+    Ok(())
+}
 
 /// The metadata columns [`attachment`] reads; never the bytes.
 const COLUMNS: &str = "id, uploader_id, conversation_id, message_id, ordinal, media_type, \
@@ -227,58 +251,224 @@ pub(crate) async fn delete_of_user(conn: &mut PgConnection, user: UserId) -> Dom
 
 #[async_trait]
 impl AttachmentStore for PgStore {
+    async fn reserve_blob(&self, object_id: AttachmentId) -> DomainResult<()> {
+        let mut tx = self.pool().begin().await.map_err(store_error)?;
+        lock_blob(&mut tx, object_id).await?;
+        let live: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM messaging.attachments WHERE id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_records WHERE object_id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_deletions WHERE id=$1)")
+            .bind(object_id.0).fetch_one(&mut *tx).await.map_err(store_error)?;
+        if live {
+            return Err(DomainError::Conflict);
+        }
+        sqlx::query("INSERT INTO messaging.attachment_blob_intents(id,state,expires_at) VALUES($1,'uploading',clock_timestamp()+interval '1 hour')")
+            .bind(object_id.0).execute(&mut *tx).await.map_err(|_| DomainError::Conflict)?;
+        tx.commit().await.map_err(store_error)?;
+        Ok(())
+    }
+
+    async fn claim_orphan(&self, object_id: AttachmentId) -> DomainResult<bool> {
+        let mut tx = self.pool().begin().await.map_err(store_error)?;
+        lock_blob(&mut tx, object_id).await?;
+        // A fresh snapshot AFTER the shared publication lock sees the winner's commit.
+        let protected: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM messaging.attachments WHERE id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_records WHERE object_id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_deletions WHERE id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_intents WHERE id=$1 AND state='uploading' AND expires_at>clock_timestamp())")
+            .bind(object_id.0).fetch_one(&mut *tx).await.map_err(store_error)?;
+        if protected {
+            return Ok(false);
+        }
+        sqlx::query("INSERT INTO messaging.attachment_blob_intents(id,state,expires_at) VALUES($1,'deleting',clock_timestamp()) ON CONFLICT(id) DO UPDATE SET state='deleting',expires_at=excluded.expires_at")
+            .bind(object_id.0).execute(&mut *tx).await.map_err(store_error)?;
+        tx.commit().await.map_err(store_error)?;
+        Ok(true)
+    }
+
+    async fn finish_orphan(&self, object_id: AttachmentId) -> DomainResult<()> {
+        sqlx::query(
+            "DELETE FROM messaging.attachment_blob_intents WHERE id=$1 AND state='deleting'",
+        )
+        .bind(object_id.0)
+        .execute(self.pool())
+        .await
+        .map_err(store_error)?;
+        Ok(())
+    }
+
+    async fn repair_cursor(
+        &self,
+        backend: &str,
+        now: DateTime<Utc>,
+    ) -> DomainResult<(DateTime<Utc>, Option<String>)> {
+        Ok(sqlx::query_as(
+            "SELECT cutoff,cursor FROM messaging.attachment_blob_repair_cursors WHERE backend=$1",
+        )
+        .bind(backend)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(store_error)?
+        .unwrap_or((now - chrono::TimeDelta::hours(24), None)))
+    }
+
+    async fn save_repair_cursor(
+        &self,
+        backend: &str,
+        cutoff: DateTime<Utc>,
+        cursor: Option<String>,
+    ) -> DomainResult<()> {
+        if cursor.is_none() {
+            sqlx::query("DELETE FROM messaging.attachment_blob_repair_cursors WHERE backend=$1")
+                .bind(backend)
+                .execute(self.pool())
+                .await
+                .map_err(store_error)?;
+        } else {
+            sqlx::query("INSERT INTO messaging.attachment_blob_repair_cursors(backend,cutoff,cursor) VALUES($1,$2,$3) ON CONFLICT(backend) DO UPDATE SET cutoff=excluded.cutoff,cursor=excluded.cursor")
+                .bind(backend).bind(cutoff).bind(cursor).execute(self.pool()).await.map_err(store_error)?;
+        }
+        Ok(())
+    }
+
     async fn put(
         &self,
         attachment: Attachment,
-        data: Vec<u8>,
+        blob: BlobRecord,
         quota: &Quota,
         received_bytes: u64,
         now: DateTime<Utc>,
     ) -> DomainResult<()> {
-        let mut tx = self.begin().await?;
-        // The uploader's lock serialises their uploads, so two cannot both pass the quota.
-        tx.lock_users(&[attachment.uploader]).await?;
-        // Under the lock `user_deleted` takes: an upload racing the account's deletion
-        // either commits first (and is deleted with the account) or sees it and stops.
-        if tx.is_user_deleted(attachment.uploader).await? {
-            return Err(DomainError::UnknownDevice);
+        insert_upload(self, attachment, blob, quota, received_bytes, now).await
+    }
+
+    async fn blob_record(&self, id: AttachmentId) -> DomainResult<Option<BlobRecord>> {
+        let row: Option<(Option<String>, Option<Uuid>, Option<String>)> = sqlx::query_as(
+            "SELECT r.backend,r.object_id,r.envelope FROM messaging.attachments a LEFT JOIN messaging.attachment_blob_records r ON r.id=a.id WHERE a.id=$1")
+            .bind(id.0).fetch_optional(self.pool()).await.map_err(store_error)?;
+        Ok(row.map(|(backend, object_id, envelope)| BlobRecord {
+            backend: backend.unwrap_or_else(|| "postgres".into()),
+            object_id: AttachmentId(object_id.unwrap_or(id.0)),
+            envelope,
+        }))
+    }
+
+    async fn replace_blob(
+        &self,
+        id: AttachmentId,
+        expected: BlobRecord,
+        replacement: BlobRecord,
+    ) -> DomainResult<bool> {
+        let mut tx = self.pool().begin().await.map_err(store_error)?;
+        let live: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM messaging.attachments WHERE id=$1 FOR UPDATE")
+                .bind(id.0)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(store_error)?;
+        if live.is_none() {
+            return Ok(false);
         }
-        let conn = tx.conn();
-        let usage = quota_usage(&mut *conn, attachment.uploader, now).await?;
-        check_quota(&usage, quota, received_bytes, now)
-            .map_err(|retry_after_s| DomainError::RateLimited { retry_after_s })?;
-        sqlx::query(
-            "INSERT INTO messaging.attachments (id, uploader_id, media_type, size, width, \
-             height, sha256, thumbnail, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        let current: Option<(String, Uuid, Option<String>)> = sqlx::query_as(
+            "SELECT backend,object_id,envelope FROM messaging.attachment_blob_records WHERE id=$1",
         )
-        .bind(attachment.id.0)
-        .bind(attachment.uploader.0)
-        .bind(&attachment.media_type)
-        .bind(convert::<i64, u64>(attachment.size, "size")?)
-        .bind(convert::<i32, u32>(attachment.width, "width")?)
-        .bind(convert::<i32, u32>(attachment.height, "height")?)
-        .bind(&attachment.sha256)
-        .bind(&attachment.thumbnail)
-        .bind(attachment.created_at)
-        .execute(&mut *conn)
+        .bind(id.0)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(store_error)?;
-        sqlx::query("INSERT INTO messaging.attachment_data (id, data) VALUES ($1, $2)")
-            .bind(attachment.id.0)
-            .bind(data)
-            .execute(&mut *conn)
-            .await
-            .map_err(store_error)?;
-        sqlx::query(
-            "INSERT INTO messaging.attachment_uploads (user_id, at, bytes) VALUES ($1, $2, $3)",
-        )
-        .bind(attachment.uploader.0)
-        .bind(now)
-        .bind(convert::<i64, u64>(received_bytes, "received bytes")?)
-        .execute(&mut *conn)
+        let current = current
+            .map(|(backend, id, envelope)| BlobRecord {
+                backend,
+                object_id: AttachmentId(id),
+                envelope,
+            })
+            .unwrap_or_else(|| BlobRecord::postgres(id));
+        if current != expected {
+            return Ok(false);
+        }
+        if expected.object_id != replacement.object_id || expected.backend != replacement.backend {
+            consume_intent(&mut tx, replacement.object_id).await?;
+        }
+        sqlx::query("INSERT INTO messaging.attachment_blob_records(id,backend,object_id,envelope) VALUES($1,$2,$3,$4) ON CONFLICT(id) DO UPDATE SET backend=excluded.backend,object_id=excluded.object_id,envelope=excluded.envelope")
+            .bind(id.0).bind(&replacement.backend).bind(replacement.object_id.0).bind(&replacement.envelope)
+            .execute(&mut *tx).await.map_err(store_error)?;
+        if expected.object_id != replacement.object_id || expected.backend != replacement.backend {
+            if expected.backend == "postgres" {
+                sqlx::query("DELETE FROM messaging.attachment_data WHERE id=$1")
+                    .bind(expected.object_id.0)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(store_error)?;
+                sqlx::query("DELETE FROM messaging.attachment_blob_objects WHERE id=$1")
+                    .bind(expected.object_id.0)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(store_error)?;
+            } else {
+                sqlx::query("INSERT INTO messaging.attachment_blob_deletions(id,backend) VALUES($1,$2) ON CONFLICT DO NOTHING")
+                    .bind(expected.object_id.0).bind(expected.backend).execute(&mut *tx).await.map_err(store_error)?;
+            }
+        }
+        tx.commit().await.map_err(store_error)?;
+        Ok(true)
+    }
+
+    async fn scan_attachments(
+        &self,
+        after: Option<AttachmentId>,
+        limit: u32,
+    ) -> DomainResult<Vec<Attachment>> {
+        let rows = sqlx::query(&format!(
+            "SELECT {COLUMNS} FROM messaging.attachments WHERE id>$1 ORDER BY id LIMIT $2"
+        ))
+        .bind(after.map(|id| id.0).unwrap_or(Uuid::nil()))
+        .bind(i64::from(limit.min(1000)))
+        .fetch_all(self.pool())
         .await
         .map_err(store_error)?;
-        tx.commit().await
+        read_all(&rows)
+    }
+
+    async fn claim_blob_deletions(
+        &self,
+        now: DateTime<Utc>,
+        limit: u32,
+    ) -> DomainResult<Vec<BlobDeletion>> {
+        let lease = Uuid::new_v4();
+        let rows: Vec<(Uuid,String,i32)> = sqlx::query_as(
+            "WITH due AS (SELECT id FROM messaging.attachment_blob_deletions WHERE next_attempt<=$1 ORDER BY next_attempt LIMIT $2 FOR UPDATE SKIP LOCKED) \
+             UPDATE messaging.attachment_blob_deletions d SET lease=$3,attempts=least(d.attempts+1,1000000),next_attempt=$1+interval '5 minutes' FROM due WHERE d.id=due.id RETURNING d.id,d.backend,d.attempts")
+            .bind(now).bind(i64::from(limit.min(1000))).bind(lease).fetch_all(self.pool()).await.map_err(store_error)?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, backend, attempts)| BlobDeletion {
+                object_id: AttachmentId(id),
+                backend,
+                attempts: attempts as u32,
+                lease,
+            })
+            .collect())
+    }
+
+    async fn finish_blob_deletion(
+        &self,
+        deletion: BlobDeletion,
+        success: bool,
+        now: DateTime<Utc>,
+    ) -> DomainResult<()> {
+        if success {
+            sqlx::query("DELETE FROM messaging.attachment_blob_deletions WHERE id=$1 AND lease=$2")
+                .bind(deletion.object_id.0)
+                .bind(deletion.lease)
+                .execute(self.pool())
+                .await
+                .map_err(store_error)?;
+        } else {
+            sqlx::query("UPDATE messaging.attachment_blob_deletions SET next_attempt=$3,last_error='store_unavailable' WHERE id=$1 AND lease=$2")
+                .bind(deletion.object_id.0).bind(deletion.lease)
+                .bind(now + chrono::TimeDelta::seconds(1_i64 << deletion.attempts.min(12)))
+                .execute(self.pool()).await.map_err(store_error)?;
+        }
+        Ok(())
+    }
+
+    async fn blob_referenced(&self, object_id: AttachmentId) -> DomainResult<bool> {
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM messaging.attachments WHERE id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_records WHERE object_id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_deletions WHERE id=$1)")
+            .bind(object_id.0).fetch_one(self.pool()).await.map_err(store_error)
     }
 
     async fn quota_usage(&self, user: UserId, now: DateTime<Utc>) -> DomainResult<QuotaUsage> {
@@ -298,14 +488,6 @@ impl AttachmentStore for PgStore {
             .transpose()
     }
 
-    async fn data(&self, id: AttachmentId) -> DomainResult<Option<Vec<u8>>> {
-        sqlx::query_scalar("SELECT data FROM messaging.attachment_data WHERE id = $1")
-            .bind(id.0)
-            .fetch_optional(self.pool())
-            .await
-            .map_err(store_error)
-    }
-
     async fn delete(&self, id: AttachmentId) -> DomainResult<()> {
         sqlx::query("DELETE FROM messaging.attachments WHERE id = $1")
             .bind(id.0)
@@ -318,7 +500,6 @@ impl AttachmentStore for PgStore {
     async fn collect_garbage(&self, now: DateTime<Utc>) -> DomainResult<GcReport> {
         let mut tx = self.begin().await?;
         let conn = tx.conn();
-        // One replica collects at a time; the others find the lock taken and skip.
         let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
             .bind(locks::attachment_gc())
             .fetch_one(&mut *conn)
@@ -342,7 +523,61 @@ impl AttachmentStore for PgStore {
             .await
             .map_err(store_error)?
             .rows_affected();
+        sqlx::query("DELETE FROM messaging.attachment_blob_intents WHERE state='uploading' AND expires_at<clock_timestamp()-interval '24 hours'")
+            .execute(&mut *conn).await.map_err(store_error)?;
         tx.commit().await?;
         Ok(GcReport { uploads, log_rows })
     }
+}
+
+async fn insert_upload(
+    store: &PgStore,
+    attachment: Attachment,
+    blob: BlobRecord,
+    quota: &Quota,
+    received_bytes: u64,
+    now: DateTime<Utc>,
+) -> DomainResult<()> {
+    let mut tx = store.begin().await?;
+    consume_intent(tx.conn(), blob.object_id).await?;
+    // The uploader's lock serialises their uploads, so two cannot both pass the quota.
+    tx.lock_users(&[attachment.uploader]).await?;
+    // Under the lock `user_deleted` takes: an upload racing the account's deletion
+    // either commits first (and is deleted with the account) or sees it and stops.
+    if tx.is_user_deleted(attachment.uploader).await? {
+        return Err(DomainError::UnknownDevice);
+    }
+    let conn = tx.conn();
+    let usage = quota_usage(&mut *conn, attachment.uploader, now).await?;
+    check_quota(&usage, quota, received_bytes, now)
+        .map_err(|retry_after_s| DomainError::RateLimited { retry_after_s })?;
+    sqlx::query(
+        "INSERT INTO messaging.attachments (id, uploader_id, media_type, size, width, \
+             height, sha256, thumbnail, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+    )
+    .bind(attachment.id.0)
+    .bind(attachment.uploader.0)
+    .bind(&attachment.media_type)
+    .bind(convert::<i64, u64>(attachment.size, "size")?)
+    .bind(convert::<i32, u32>(attachment.width, "width")?)
+    .bind(convert::<i32, u32>(attachment.height, "height")?)
+    .bind(&attachment.sha256)
+    .bind(&attachment.thumbnail)
+    .bind(attachment.created_at)
+    .execute(&mut *conn)
+    .await
+    .map_err(store_error)?;
+    sqlx::query("INSERT INTO messaging.attachment_blob_records(id,backend,object_id,envelope) VALUES($1,$2,$3,$4)")
+                .bind(attachment.id.0).bind(blob.backend).bind(blob.object_id.0).bind(blob.envelope)
+                .execute(&mut *conn).await.map_err(store_error)?;
+    sqlx::query(
+        "INSERT INTO messaging.attachment_uploads (user_id, at, bytes) VALUES ($1, $2, $3)",
+    )
+    .bind(attachment.uploader.0)
+    .bind(now)
+    .bind(convert::<i64, u64>(received_bytes, "received bytes")?)
+    .execute(&mut *conn)
+    .await
+    .map_err(store_error)?;
+    tx.commit().await
 }

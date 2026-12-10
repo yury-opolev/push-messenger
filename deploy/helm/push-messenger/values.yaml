@@ -258,6 +258,8 @@ messageSvc:
     # Room for image attachments: memory is about
     #   attachments.maxConcurrentDecodes x 12 x attachments.maxPixels
     #   + attachments.maxConcurrentUploads x attachments.maxBytes + ~100 MiB baseline,
+    # plus processed outputs and active storage streams x segment/provider buffers.
+    # Storage/download streaming does not remove bounded image-processing buffers.
     # 1 x 480 MB + 8 x 10 MiB + 100 MiB = about 660 MB with the defaults.
     limits:
       cpu: 500m
@@ -278,6 +280,39 @@ agents:
 # refuse attachments and clients see "[image]" text instead. Whole numbers only.
 attachments:
   enabled: true
+  # Dedicated Secret/CSI/projected VolumeSource containing only local KEKs and optional
+  # static S3 credentials. Mounted read-only ONLY in message-svc, never secrets.volume.
+  storageSecrets:
+    volume: {}
+    mountPath: /run/push-attachment-secrets
+  store:
+    type: postgres
+    postgresFallback: false
+    objectStore:
+      url: ""
+      prefix: attachments/
+      allowHttp: false
+      azure:
+        accountName: ""
+        endpoint: ""
+      s3:
+        region: ""
+        endpoint: ""
+        pathStyle: false
+        staticCredentials: false
+      # Optional VolumeSource for local development; shared cloud storage needs no mount.
+      volume: {}
+      mountPath: /var/lib/push/attachment-blobs
+  encryption:
+    keyProvider: ""
+    keyId: ""
+    unwrapKeyIds: []
+    segmentBytes: 4194304
+    minRsaBits: 4096
+    dekCache: { size: 0, ttlSeconds: 300 }
+    legacyPlaintext: false
+    allowUnencrypted: false
+    localSecondary: false
   # The largest upload in bytes, 1 to 104857600 (100 MiB); the gateway and message-svc
   # both enforce it. The ingress controller must accept bodies a little larger
   # (ingress.attachmentAnnotations).
@@ -481,8 +516,8 @@ redis:
     # As postgres.external.caConfigMap.
     caConfigMap: ""
 
-# The workload identities of an Entra ID datastore (postgres.external.auth or
-# redis.external.auth azure-entra). The chart creates one ServiceAccount per workload,
+# Workload identities for Entra datastores or Azure attachment storage/key wrapping.
+# The chart creates one ServiceAccount per workload,
 # <release>-<component>; the Azure identities and their federated credentials are the
 # consumer's (docs/deployment-azure-entra.md).
 azure:
@@ -505,8 +540,11 @@ azure:
     authorityCaConfigMap: ""
 
 serviceAccounts:
-  # Extra annotations on every ServiceAccount the chart creates (Entra ID mode only).
+  # Extra annotations on every ServiceAccount the chart creates.
   annotations: {}
+  # Opt-in message-svc account annotations, e.g. IRSA or GKE workload identity.
+  # Creates that ServiceAccount even when both datastores use passwords.
+  messageSvcAnnotations: {}
 
 migrations:
   job:
@@ -563,6 +601,11 @@ secrets:
     turn-twilio-token: turn-twilio-token
     # message-svc only, with attachments.enabled.
     attachment-link-key: attachment-link-key
+    # Filenames inside attachments.storageSecrets.volume, NOT secrets.volume.
+    attachment-kek: attachment-kek
+    attachment-kek-secondary: attachment-kek-secondary
+    attachment-s3-access-key: attachment-s3-access-key
+    attachment-s3-secret-key: attachment-s3-secret-key
     # Read only with overlap: true.
     auth-signing-key-secondary: auth-signing-key-secondary
     auth-link-key-secondary: auth-link-key-secondary
@@ -610,6 +653,8 @@ networkPolicy:
     # proxy (auth.signIn.entra.httpsProxy) needs a rule of its own in extra instead.
     entraSignInCidrs: []
     # Raw NetworkPolicyEgressRule objects added to every application policy.
+    # Use httpsCidrs for attachment storage, KMS/Key Vault and identity endpoints on 443;
+    # use extra for non-443 endpoints (e.g. development MinIO or IMDS).
     extra: []
 
 ingress:

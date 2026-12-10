@@ -263,10 +263,10 @@ impl FakeCoda {
     }
 
     async fn write(&mut self, value: Value) {
-        if let Some(writer) = self.writer.as_mut() {
-            if write_frame(writer, &value).await.is_err() {
-                self.writer = None;
-            }
+        if let Some(writer) = self.writer.as_mut()
+            && write_frame(writer, &value).await.is_err()
+        {
+            self.writer = None;
         }
     }
 }

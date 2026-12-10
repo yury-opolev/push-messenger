@@ -1336,10 +1336,10 @@ async fn activities_within(socket: &mut Socket, window: Duration) -> Vec<v1::Act
         let message = message
             .expect("the connection is open")
             .expect("a WebSocket message");
-        if let Message::Binary(bytes) = message {
-            if let Body::ActivityEvent(event) = decode_frame(&bytes).expect("a valid frame") {
-                events.push(event);
-            }
+        if let Message::Binary(bytes) = message
+            && let Body::ActivityEvent(event) = decode_frame(&bytes).expect("a valid frame")
+        {
+            events.push(event);
         }
     }
     events
@@ -1544,10 +1544,10 @@ async fn next_presence(socket: &mut Socket, window: Duration) -> v1::Presence {
             .expect("a PresenceEvent in time")
             .expect("the connection is open")
             .expect("a WebSocket message");
-        if let Message::Binary(bytes) = message {
-            if let Body::PresenceEvent(event) = decode_frame(&bytes).expect("a valid frame") {
-                return event.presence.expect("a presence");
-            }
+        if let Message::Binary(bytes) = message
+            && let Body::PresenceEvent(event) = decode_frame(&bytes).expect("a valid frame")
+        {
+            return event.presence.expect("a presence");
         }
     }
 }
@@ -1561,10 +1561,10 @@ async fn presences_within(socket: &mut Socket, window: Duration) -> Vec<v1::Pres
         let message = message
             .expect("the connection is open")
             .expect("a WebSocket message");
-        if let Message::Binary(bytes) = message {
-            if let Body::PresenceEvent(event) = decode_frame(&bytes).expect("a valid frame") {
-                presences.push(event.presence.expect("a presence"));
-            }
+        if let Message::Binary(bytes) = message
+            && let Body::PresenceEvent(event) = decode_frame(&bytes).expect("a valid frame")
+        {
+            presences.push(event.presence.expect("a presence"));
         }
     }
     presences

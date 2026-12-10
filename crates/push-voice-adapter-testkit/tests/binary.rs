@@ -63,10 +63,10 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Bridge<R, W> {
                 .await
                 .expect("the adapter answers")
                 .ok()??;
-            if let Frame::Control(json) = frame {
-                if let Decoded::Known(message) = decode::<AdapterMessage>(&json).unwrap() {
-                    return Some(message);
-                }
+            if let Frame::Control(json) = frame
+                && let Decoded::Known(message) = decode::<AdapterMessage>(&json).unwrap()
+            {
+                return Some(message);
             }
         }
     }

@@ -9,12 +9,13 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use futures_util::StreamExt;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use uuid::Uuid;
 
 use crate::attachments::{
-    Attachment, AttachmentStore, GcReport, QUOTA_DAY, QUOTA_HOUR, Quota, QuotaUsage, UPLOAD_TTL,
-    check_quota,
+    Attachment, AttachmentStore, BlobDeletion, BlobRecord, GcReport, QUOTA_DAY, QUOTA_HOUR, Quota,
+    QuotaUsage, UPLOAD_TTL, check_quota,
 };
 use crate::calls::{CallHistoryRow, HistoryCursor};
 use crate::error::{DomainError, DomainResult};
@@ -107,6 +108,11 @@ struct State {
     agent_actions: Vec<(UserId, OutgoingKind, u32, DateTime<Utc>)>,
     attachments: BTreeMap<AttachmentId, Attachment>,
     attachment_data: HashMap<AttachmentId, Vec<u8>>,
+    attachment_data_created: BTreeMap<AttachmentId, DateTime<Utc>>,
+    attachment_blobs: HashMap<AttachmentId, BlobRecord>,
+    blob_deletions: HashMap<AttachmentId, (BlobDeletion, DateTime<Utc>)>,
+    blob_intents: HashMap<AttachmentId, (bool, DateTime<Utc>)>,
+    blob_repair_cursors: HashMap<String, (DateTime<Utc>, Option<String>)>,
     /// The upload log of the quotas: `(user, at, received bytes)`.
     attachment_uploads: Vec<(UserId, DateTime<Utc>, u64)>,
 }
@@ -137,6 +143,23 @@ impl State {
     fn delete_attachment(&mut self, id: AttachmentId) {
         self.attachments.remove(&id);
         self.attachment_data.remove(&id);
+        self.attachment_data_created.remove(&id);
+        if let Some(record) = self.attachment_blobs.remove(&id) {
+            if record.backend != "postgres" {
+                self.blob_deletions.entry(record.object_id).or_insert((
+                    BlobDeletion {
+                        object_id: record.object_id,
+                        backend: record.backend,
+                        attempts: 0,
+                        lease: Uuid::nil(),
+                    },
+                    DateTime::<Utc>::MIN_UTC,
+                ));
+            } else {
+                self.attachment_data.remove(&record.object_id);
+                self.attachment_data_created.remove(&record.object_id);
+            }
+        }
     }
 }
 
@@ -811,12 +834,12 @@ impl Tx for InMemoryTx {
         if stored.answer_seq.is_some() && entry.answer_seq != stored.answer_seq {
             return Err(DomainError::Store("a card's answer never changes".into()));
         }
-        if let Some(answer_seq) = entry.answer_seq {
-            if stored.content_type != ContentType::Rich || answer_seq <= stored.seq {
-                return Err(DomainError::Store(
-                    "only a card is answered, by a later entry".into(),
-                ));
-            }
+        if let Some(answer_seq) = entry.answer_seq
+            && (stored.content_type != ContentType::Rich || answer_seq <= stored.seq)
+        {
+            return Err(DomainError::Store(
+                "only a card is answered, by a later entry".into(),
+            ));
         }
         stored.body = entry.body;
         stored.edited_at = entry.edited_at;
@@ -1717,10 +1740,10 @@ impl Tx for InMemoryTx {
         if let Some(recorded) = self.work.publishers.get(publisher) {
             return Ok(*recorded);
         }
-        if let PublisherOwner::User(user) = owner {
-            if !self.work.users.contains(&user) {
-                return Err(missing("user"));
-            }
+        if let PublisherOwner::User(user) = owner
+            && !self.work.users.contains(&user)
+        {
+            return Err(missing("user"));
         }
         self.work.publishers.insert(publisher.to_owned(), owner);
         Ok(owner)
@@ -1907,17 +1930,196 @@ fn check_claim(attachment: &Attachment, uploader: UserId, now: DateTime<Utc>) ->
 }
 
 #[async_trait]
+impl crate::BlobStore for InMemoryStore {
+    async fn put(
+        &self,
+        id: AttachmentId,
+        mut body: crate::ByteStream,
+        max_bytes: u64,
+    ) -> DomainResult<u64> {
+        let mut data = Vec::new();
+        while let Some(part) = body.next().await {
+            let part = part?;
+            if (data.len() as u64).saturating_add(part.len() as u64) > max_bytes {
+                return Err(missing("valid byte length"));
+            }
+            data.extend_from_slice(&part);
+        }
+        let mut state = self.state.lock().await;
+        if state.attachment_data.contains_key(&id) {
+            return Err(DomainError::Conflict);
+        }
+        let size = data.len() as u64;
+        state.attachment_data.insert(id, data);
+        state.attachment_data_created.insert(id, Utc::now());
+        Ok(size)
+    }
+
+    async fn get(
+        &self,
+        id: AttachmentId,
+        range: Option<std::ops::Range<u64>>,
+    ) -> DomainResult<Option<crate::BlobRead>> {
+        let state = self.state.lock().await;
+        let Some(data) = state.attachment_data.get(&id) else {
+            return Ok(None);
+        };
+        let size = data.len() as u64;
+        let range = range.unwrap_or(0..size);
+        if range.start > range.end || range.end > size {
+            return Err(missing("valid byte range"));
+        }
+        let data = data[range.start as usize..range.end as usize].to_vec();
+        let parts: Vec<_> = data
+            .chunks(64 * 1024)
+            .map(|part| Ok(part.to_vec().into()))
+            .collect();
+        Ok(Some(crate::BlobRead {
+            body: Box::pin(futures_util::stream::iter(parts)),
+            size: range.end - range.start,
+            total_size: size,
+        }))
+    }
+
+    async fn delete(&self, id: AttachmentId) -> DomainResult<()> {
+        let mut state = self.state.lock().await;
+        state.attachment_data.remove(&id);
+        state.attachment_data_created.remove(&id);
+        Ok(())
+    }
+
+    async fn list(
+        &self,
+        before: DateTime<Utc>,
+        page: Option<String>,
+    ) -> DomainResult<crate::BlobPage> {
+        let after = page
+            .map(|value| Uuid::parse_str(&value))
+            .transpose()
+            .map_err(|_| missing("valid byte cursor"))?
+            .unwrap_or(Uuid::nil());
+        let state = self.state.lock().await;
+        let entries: Vec<_> = state
+            .attachment_data_created
+            .range((
+                std::ops::Bound::Excluded(AttachmentId(after)),
+                std::ops::Bound::Unbounded,
+            ))
+            .take(256)
+            .collect();
+        let next = entries
+            .last()
+            .filter(|_| entries.len() == 256)
+            .map(|(id, _)| id.0.to_string());
+        let ids = entries
+            .into_iter()
+            .filter(|(_, at)| **at < before)
+            .map(|(id, _)| *id)
+            .collect();
+        Ok(crate::BlobPage { ids, next })
+    }
+}
+
+#[async_trait]
 impl AttachmentStore for InMemoryStore {
+    async fn reserve_blob(&self, object_id: AttachmentId) -> DomainResult<()> {
+        let mut state = self.state.lock().await;
+        if state.blob_intents.contains_key(&object_id)
+            || state.attachments.contains_key(&object_id)
+            || state
+                .attachment_blobs
+                .values()
+                .any(|b| b.object_id == object_id)
+            || state.blob_deletions.contains_key(&object_id)
+        {
+            return Err(DomainError::Conflict);
+        }
+        state
+            .blob_intents
+            .insert(object_id, (true, Utc::now() + chrono::TimeDelta::hours(1)));
+        Ok(())
+    }
+
+    async fn claim_orphan(&self, object_id: AttachmentId) -> DomainResult<bool> {
+        let mut state = self.state.lock().await;
+        if state.attachments.contains_key(&object_id)
+            || state
+                .attachment_blobs
+                .values()
+                .any(|b| b.object_id == object_id)
+            || state.blob_deletions.contains_key(&object_id)
+            || state
+                .blob_intents
+                .get(&object_id)
+                .is_some_and(|(uploading, until)| *uploading && *until > Utc::now())
+        {
+            return Ok(false);
+        }
+        state.blob_intents.insert(object_id, (false, Utc::now()));
+        Ok(true)
+    }
+
+    async fn finish_orphan(&self, object_id: AttachmentId) -> DomainResult<()> {
+        let mut state = self.state.lock().await;
+        if state
+            .blob_intents
+            .get(&object_id)
+            .is_some_and(|(uploading, _)| !uploading)
+        {
+            state.blob_intents.remove(&object_id);
+        }
+        Ok(())
+    }
+
+    async fn repair_cursor(
+        &self,
+        backend: &str,
+        now: DateTime<Utc>,
+    ) -> DomainResult<(DateTime<Utc>, Option<String>)> {
+        Ok(self
+            .state
+            .lock()
+            .await
+            .blob_repair_cursors
+            .get(backend)
+            .cloned()
+            .unwrap_or((now - chrono::TimeDelta::hours(24), None)))
+    }
+
+    async fn save_repair_cursor(
+        &self,
+        backend: &str,
+        cutoff: DateTime<Utc>,
+        cursor: Option<String>,
+    ) -> DomainResult<()> {
+        let mut state = self.state.lock().await;
+        if cursor.is_none() {
+            state.blob_repair_cursors.remove(backend);
+        } else {
+            state
+                .blob_repair_cursors
+                .insert(backend.into(), (cutoff, cursor));
+        }
+        Ok(())
+    }
+
     async fn put(
         &self,
         attachment: Attachment,
-        data: Vec<u8>,
+        blob: BlobRecord,
         quota: &Quota,
         received_bytes: u64,
         now: DateTime<Utc>,
     ) -> DomainResult<()> {
         let mut tx = self.begin().await?;
         let state = &mut tx.work;
+        if !state
+            .blob_intents
+            .get(&blob.object_id)
+            .is_some_and(|(uploading, until)| *uploading && *until > Utc::now())
+        {
+            return Err(missing("unexpired blob reservation"));
+        }
         if !state.users.contains(&attachment.uploader) {
             return Err(missing("user"));
         }
@@ -1925,19 +2127,151 @@ impl AttachmentStore for InMemoryStore {
             return Err(DomainError::UnknownDevice);
         }
         if state.attachments.contains_key(&attachment.id) {
-            return Err(DomainError::Store(
-                "unique violation: the attachment exists".into(),
-            ));
+            return Err(missing("unique attachment"));
         }
-        let usage = state.quota_usage(attachment.uploader, now);
-        check_quota(&usage, quota, received_bytes, now)
-            .map_err(|retry_after_s| DomainError::RateLimited { retry_after_s })?;
+        check_quota(
+            &state.quota_usage(attachment.uploader, now),
+            quota,
+            received_bytes,
+            now,
+        )
+        .map_err(|retry_after_s| DomainError::RateLimited { retry_after_s })?;
         state
             .attachment_uploads
             .push((attachment.uploader, now, received_bytes));
-        state.attachment_data.insert(attachment.id, data);
+        state.blob_intents.remove(&blob.object_id);
+        state.attachment_blobs.insert(attachment.id, blob);
         state.attachments.insert(attachment.id, attachment);
         tx.commit().await
+    }
+
+    async fn blob_record(&self, id: AttachmentId) -> DomainResult<Option<BlobRecord>> {
+        let state = self.state.lock().await;
+        Ok(state.attachments.get(&id).map(|_| {
+            state
+                .attachment_blobs
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(|| BlobRecord::postgres(id))
+        }))
+    }
+
+    async fn replace_blob(
+        &self,
+        id: AttachmentId,
+        expected: BlobRecord,
+        replacement: BlobRecord,
+    ) -> DomainResult<bool> {
+        let mut state = self.state.lock().await;
+        if !state.attachments.contains_key(&id)
+            || state
+                .attachment_blobs
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(|| BlobRecord::postgres(id))
+                != expected
+        {
+            return Ok(false);
+        }
+        if (expected.object_id != replacement.object_id || expected.backend != replacement.backend)
+            && !state
+                .blob_intents
+                .get(&replacement.object_id)
+                .is_some_and(|(uploading, until)| *uploading && *until > Utc::now())
+        {
+            return Err(missing("unexpired blob reservation"));
+        }
+        if expected.object_id != replacement.object_id || expected.backend != replacement.backend {
+            if expected.backend == "postgres" {
+                state.attachment_data.remove(&expected.object_id);
+                state.attachment_data_created.remove(&expected.object_id);
+            } else {
+                state.blob_deletions.insert(
+                    expected.object_id,
+                    (
+                        BlobDeletion {
+                            object_id: expected.object_id,
+                            backend: expected.backend,
+                            attempts: 0,
+                            lease: Uuid::nil(),
+                        },
+                        DateTime::<Utc>::MIN_UTC,
+                    ),
+                );
+            }
+        }
+        state.blob_intents.remove(&replacement.object_id);
+        state.attachment_blobs.insert(id, replacement);
+        Ok(true)
+    }
+
+    async fn scan_attachments(
+        &self,
+        after: Option<AttachmentId>,
+        limit: u32,
+    ) -> DomainResult<Vec<Attachment>> {
+        Ok(self
+            .state
+            .lock()
+            .await
+            .attachments
+            .values()
+            .filter(|a| after.is_none_or(|id| a.id > id))
+            .take(limit.min(1000) as usize)
+            .cloned()
+            .collect())
+    }
+
+    async fn claim_blob_deletions(
+        &self,
+        now: DateTime<Utc>,
+        limit: u32,
+    ) -> DomainResult<Vec<BlobDeletion>> {
+        let mut state = self.state.lock().await;
+        let mut result = Vec::new();
+        for (deletion, next) in state
+            .blob_deletions
+            .values_mut()
+            .filter(|(_, next)| *next <= now)
+            .take(limit.min(1000) as usize)
+        {
+            deletion.attempts = deletion.attempts.saturating_add(1);
+            deletion.lease = Uuid::new_v4();
+            *next = now + chrono::TimeDelta::minutes(5);
+            result.push(deletion.clone());
+        }
+        Ok(result)
+    }
+
+    async fn finish_blob_deletion(
+        &self,
+        deletion: BlobDeletion,
+        success: bool,
+        now: DateTime<Utc>,
+    ) -> DomainResult<()> {
+        let mut state = self.state.lock().await;
+        let Some((current, next)) = state.blob_deletions.get_mut(&deletion.object_id) else {
+            return Ok(());
+        };
+        if current.lease != deletion.lease {
+            return Ok(());
+        }
+        if success {
+            state.blob_deletions.remove(&deletion.object_id);
+        } else {
+            *next = now + chrono::TimeDelta::seconds(1_i64 << deletion.attempts.min(12));
+        }
+        Ok(())
+    }
+
+    async fn blob_referenced(&self, object_id: AttachmentId) -> DomainResult<bool> {
+        let state = self.state.lock().await;
+        Ok(state.attachments.contains_key(&object_id)
+            || state
+                .attachment_blobs
+                .values()
+                .any(|b| b.object_id == object_id)
+            || state.blob_deletions.contains_key(&object_id))
     }
 
     async fn quota_usage(&self, user: UserId, now: DateTime<Utc>) -> DomainResult<QuotaUsage> {
@@ -1946,10 +2280,6 @@ impl AttachmentStore for InMemoryStore {
 
     async fn get(&self, id: AttachmentId) -> DomainResult<Option<Attachment>> {
         Ok(self.state.lock().await.attachments.get(&id).cloned())
-    }
-
-    async fn data(&self, id: AttachmentId) -> DomainResult<Option<Vec<u8>>> {
-        Ok(self.state.lock().await.attachment_data.get(&id).cloned())
     }
 
     async fn delete(&self, id: AttachmentId) -> DomainResult<()> {
@@ -1971,6 +2301,9 @@ impl AttachmentStore for InMemoryStore {
             state.delete_attachment(*id);
         }
         let before = state.attachment_uploads.len();
+        state.blob_intents.retain(|_, (uploading, until)| {
+            !*uploading || *until >= Utc::now() - chrono::TimeDelta::hours(24)
+        });
         state
             .attachment_uploads
             .retain(|(_, at, _)| *at > now - QUOTA_DAY);

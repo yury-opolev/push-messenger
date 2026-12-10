@@ -1,0 +1,19 @@
+# Opt-in single-replica local rehearsal, layered after values-minikube.yaml.
+# Before installing, create dedicated Secret push-attachment-keys containing only
+# attachment-kek (exactly 32 random binary bytes); see docs/attachments.md.
+# emptyDir loses images when message-svc restarts: never use this in production.
+messageSvc:
+  replicas: 1
+attachments:
+  storageSecrets:
+    volume:
+      secret:
+        secretName: push-attachment-keys
+  store:
+    type: objectStore
+    objectStore:
+      url: file:///var/lib/push/attachment-blobs
+      volume:
+        emptyDir: {}
+  encryption:
+    keyProvider: local

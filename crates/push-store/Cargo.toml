@@ -11,6 +11,7 @@ repository.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
+futures-util.workspace = true
 push-credentials.workspace = true
 push-domain.workspace = true
 sqlx.workspace = true
@@ -20,6 +21,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+tokio-stream.workspace = true
 push-credentials = { workspace = true, features = ["testing"] }
 push-testkit.workspace = true
 rustls.workspace = true

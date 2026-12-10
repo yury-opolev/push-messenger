@@ -86,6 +86,17 @@ fn world() -> World {
     world_with(Some(settings(keys(1, None))))
 }
 
+async fn data(store: &InMemoryStore, id: AttachmentId) -> Option<Vec<u8>> {
+    let mut read = push_domain::BlobStore::get(store, id, None)
+        .await
+        .unwrap()?;
+    let mut data = Vec::new();
+    while let Some(part) = read.body.next().await {
+        data.extend_from_slice(&part.unwrap());
+    }
+    Some(data)
+}
+
 #[derive(Clone, Copy)]
 struct Person {
     user: UserId,
@@ -427,12 +438,7 @@ async fn an_uploaded_image_is_sent_and_delivered_with_its_attachment() {
         uploaded.expires_at,
         micros(world.clock.now() + TimeDelta::hours(24))
     );
-    let stored = world
-        .store
-        .data(AttachmentId(attachment))
-        .await
-        .unwrap()
-        .unwrap();
+    let stored = data(&world.store, AttachmentId(attachment)).await.unwrap();
     assert_eq!(uploaded.size, stored.len() as u64);
 
     let ack = world
@@ -852,12 +858,7 @@ async fn a_member_gets_a_link_that_downloads_the_stored_bytes() {
     );
 
     let (head, bytes) = world.download(download_request(&link.url)).await.unwrap();
-    let stored = world
-        .store
-        .data(AttachmentId(attachment))
-        .await
-        .unwrap()
-        .unwrap();
+    let stored = data(&world.store, AttachmentId(attachment)).await.unwrap();
     assert!(stored.len() > 64 * 1024);
     assert_eq!(bytes, stored);
     assert_eq!(head.media_type, "image/png");
@@ -918,12 +919,12 @@ async fn owner_attachment_links_bind_the_scope_and_download_as_the_agent() {
         .code(),
         ErrorCode::NotMember
     );
-    let stored = world
-        .store
-        .data(AttachmentId(id(&uploaded.attachment_id).unwrap()))
-        .await
-        .unwrap()
-        .unwrap();
+    let stored = data(
+        &world.store,
+        AttachmentId(id(&uploaded.attachment_id).unwrap()),
+    )
+    .await
+    .unwrap();
     assert_eq!(bytes, stored);
 
     let history = AgentHistoryRequest {
@@ -1488,7 +1489,7 @@ async fn an_owner_tombstone_revokes_links_to_third_party_uploads_before_agent_de
     assert!(world.download(download_request(&link.url)).await.is_ok());
 
     world.svc.user_deleted(owner.user).await.unwrap();
-    assert!(world.store.data(attachment).await.unwrap().is_some());
+    assert!(data(&world.store, attachment).await.is_some());
     let history = world.svc.history(agent, chat, None, 50).await.unwrap();
     assert_eq!(history.entries.len(), 1);
     assert_eq!(

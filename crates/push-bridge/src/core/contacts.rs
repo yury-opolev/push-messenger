@@ -181,10 +181,10 @@ impl<M: Messenger> Core<M> {
     /// way and strangers are not).
     pub(super) async fn is_contact(&mut self, user: UserId) -> bool {
         let now = Instant::now();
-        if let Some((state, at)) = self.contacts.states.get(&user) {
-            if now.saturating_duration_since(*at) < CONTACT_FRESH {
-                return *state == ContactState::Accepted;
-            }
+        if let Some((state, at)) = self.contacts.states.get(&user)
+            && now.saturating_duration_since(*at) < CONTACT_FRESH
+        {
+            return *state == ContactState::Accepted;
         }
         let state = match self.messenger.contact_state(user).await {
             Ok(state) => state,

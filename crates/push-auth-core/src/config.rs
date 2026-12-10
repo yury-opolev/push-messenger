@@ -296,16 +296,16 @@ impl Config {
         }
         let worker_role = worker_role(&lookup, mode)?;
         let message_svc_url = lookup("PUSH_MESSAGE_SVC_URL").filter(|v| !v.is_empty());
-        if let Some(url) = &message_svc_url {
-            if !url.starts_with("http://") {
-                return Err(ConfigError::Invalid {
-                    name: "PUSH_MESSAGE_SVC_URL",
-                    value: url.clone(),
-                    reason: "must start with http:// (auth-svc speaks plain gRPC to \
+        if let Some(url) = &message_svc_url
+            && !url.starts_with("http://")
+        {
+            return Err(ConfigError::Invalid {
+                name: "PUSH_MESSAGE_SVC_URL",
+                value: url.clone(),
+                reason: "must start with http:// (auth-svc speaks plain gRPC to \
                              message-svc inside the cluster and is built without TLS)"
-                        .to_owned(),
-                });
-            }
+                    .to_owned(),
+            });
         }
         let directory_token = push_credentials::application_secret(&lookup, "PUSH_DIRECTORY_TOKEN")
             .map_err(problem)?;

@@ -456,13 +456,14 @@ impl Session<'_> {
             return Ok(());
         };
         self.frames_received += 1;
-        if let Some(limit) = self.script.crash_after_frames {
-            if self.frames_received >= limit && crash_now(self.script) {
-                self.log.push(Event::Crashed {
-                    frames: self.frames_received,
-                });
-                return Err(AdapterError::Crashed);
-            }
+        if let Some(limit) = self.script.crash_after_frames
+            && self.frames_received >= limit
+            && crash_now(self.script)
+        {
+            self.log.push(Event::Crashed {
+                frames: self.frames_received,
+            });
+            return Err(AdapterError::Crashed);
         }
         self.log.push(Event::Audio {
             call_id: call.id.clone(),

@@ -905,10 +905,11 @@ impl Store {
         }
         // An answer later in the page may have closed a card earlier in it.
         for message in &mut stored {
-            if message.kind == MessageKind::Rich && message.answer_seq.is_none() {
-                if let Some(now) = self.message(message.conversation_id, message.client_msg_id)? {
-                    *message = now;
-                }
+            if message.kind == MessageKind::Rich
+                && message.answer_seq.is_none()
+                && let Some(now) = self.message(message.conversation_id, message.client_msg_id)?
+            {
+                *message = now;
             }
         }
         Ok(stored)

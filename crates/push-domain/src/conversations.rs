@@ -43,14 +43,11 @@ where
         // Both users' locks in one call, before the gate takes the agent's again.
         tx.lock_users(&[me, peer]).await?;
         let by_agent = tx.agent_owner(me).await?.is_some_and(|owner| owner != peer);
-        if by_agent {
-            if let Some(owner) = acting_agent(&mut tx, me).await? {
-                if let Gate::Waiting { action, new } =
-                    gate(&mut tx, me, Ask::chat(peer), now).await?
-                {
-                    return self.wait_for_owner(tx, owner, action, new).await;
-                }
-            }
+        if by_agent
+            && let Some(owner) = acting_agent(&mut tx, me).await?
+            && let Gate::Waiting { action, new } = gate(&mut tx, me, Ask::chat(peer), now).await?
+        {
+            return self.wait_for_owner(tx, owner, action, new).await;
         }
         if let Some(id) = create_direct(&mut tx, me, peer, by_agent, now).await? {
             tx.commit().await?;

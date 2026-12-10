@@ -812,10 +812,10 @@ fn reconnect(
 
 /// The next control action while no bridge runs; never without a control channel.
 async fn next_call(calls: Option<&Calls>) -> ControlCall {
-    if let Some(calls) = calls {
-        if let Some(call) = calls.lock().await.recv().await {
-            return call;
-        }
+    if let Some(calls) = calls
+        && let Some(call) = calls.lock().await.recv().await
+    {
+        return call;
     }
     std::future::pending().await
 }

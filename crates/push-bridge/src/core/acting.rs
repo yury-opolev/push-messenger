@@ -271,11 +271,10 @@ impl<M: Messenger> Core<M> {
                 }),
                 PendingKind::Send { target, texts, .. },
             ) = (state.pending_actions.get_mut(id), &kind)
+                && *held_for == *target
             {
-                if *held_for == *target {
-                    held.extend(texts.iter().cloned());
-                    return;
-                }
+                held.extend(texts.iter().cloned());
+                return;
             }
             state.pending_actions.insert(
                 id.to_owned(),

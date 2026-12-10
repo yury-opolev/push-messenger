@@ -126,17 +126,17 @@ impl<M: Messenger> Core<M> {
         tracing::info!(event = "agent_action", kind, code = result.code.as_str());
         // Waiting for the owner (again, even after an approval): kept, so the owner's
         // approval dials.
-        if result.code == ActionCode::WaitingForOwner {
-            if let Some(id) = &result.action_id {
-                self.keep_pending(
-                    id,
-                    PendingKind::Call {
-                        target: peer.to_string(),
-                        handle: handle.clone(),
-                        reason,
-                    },
-                );
-            }
+        if result.code == ActionCode::WaitingForOwner
+            && let Some(id) = &result.action_id
+        {
+            self.keep_pending(
+                id,
+                PendingKind::Call {
+                    target: peer.to_string(),
+                    handle: handle.clone(),
+                    reason,
+                },
+            );
         }
         let Some(reply) = reply else {
             return self.reply(&match result.code {
@@ -229,11 +229,11 @@ impl<M: Messenger> Core<M> {
         }
         // The notice is for the contact's chat; the owner's chat needs none.
         let (peer, conversation) = (*peer, chat.direct());
-        if let Some(conversation) = conversation {
-            if self.contacts.noticed.insert(peer) {
-                let notice = self.contacts.notice.clone();
-                self.contact_reply(conversation, &notice);
-            }
+        if let Some(conversation) = conversation
+            && self.contacts.noticed.insert(peer)
+        {
+            let notice = self.contacts.notice.clone();
+            self.contact_reply(conversation, &notice);
         }
     }
 

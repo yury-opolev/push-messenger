@@ -18,6 +18,7 @@ futures-util = { workspace = true, features = ["alloc"] }
 hmac.workspace = true
 prost.workspace = true
 push-credentials.workspace = true
+push-blob.workspace = true
 push-domain.workspace = true
 push-media.workspace = true
 push-proto.workspace = true

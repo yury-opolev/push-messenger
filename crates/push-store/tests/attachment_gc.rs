@@ -53,8 +53,15 @@ async fn a_second_collector_skips_while_one_is_working() {
         created_at: created,
         claimed_at: None,
     };
+    store.reserve_blob(expired.id).await.unwrap();
     store
-        .put(expired.clone(), vec![1], &Quota::default(), 1, created)
+        .put(
+            expired.clone(),
+            push_domain::attachments::BlobRecord::postgres(expired.id),
+            &Quota::default(),
+            1,
+            created,
+        )
         .await
         .unwrap();
 

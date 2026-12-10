@@ -204,11 +204,10 @@ impl Messages {
             .lock()
             .expect("messages lock")
             .get_mut(client_msg_id)
+            && !message.delivered
         {
-            if !message.delivered {
-                message.delivered = true;
-                self.delivery.record(message.sent_at.elapsed());
-            }
+            message.delivered = true;
+            self.delivery.record(message.sent_at.elapsed());
         }
     }
 

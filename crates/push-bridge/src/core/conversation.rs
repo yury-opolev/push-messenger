@@ -77,10 +77,10 @@ impl<M: Messenger> Core<M> {
         if message.sender_id == self.messenger.me() || message.deleted {
             return;
         }
-        if let Some(seq) = message.seq {
-            if !self.first_delivery(message.conversation_id, seq) {
-                return;
-            }
+        if let Some(seq) = message.seq
+            && !self.first_delivery(message.conversation_id, seq)
+        {
+            return;
         }
         self.loop_message(message.conversation_id, message.sender_id)
             .await;
@@ -138,10 +138,10 @@ impl<M: Messenger> Core<M> {
             return false;
         }
         self.seen_order.push_back((conversation, seq));
-        if self.seen_order.len() > SEEN {
-            if let Some(oldest) = self.seen_order.pop_front() {
-                self.seen.remove(&oldest);
-            }
+        if self.seen_order.len() > SEEN
+            && let Some(oldest) = self.seen_order.pop_front()
+        {
+            self.seen.remove(&oldest);
         }
         true
     }

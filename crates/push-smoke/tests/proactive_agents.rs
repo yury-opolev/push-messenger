@@ -289,10 +289,10 @@ async fn action_event(socket: &mut Socket, action: Uuid) -> OutgoingAction {
 async fn call_error(socket: &mut Socket, call: &[u8]) -> v1::CallError {
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            if let Body::CallError(error) = next(socket).await {
-                if error.call_id == call {
-                    break error;
-                }
+            if let Body::CallError(error) = next(socket).await
+                && error.call_id == call
+            {
+                break error;
             }
         }
     })
@@ -337,11 +337,11 @@ async fn converse(sender: &mut Socket, recipient: &mut Socket, conversation: &[u
         }
     }
     loop {
-        if let Body::Deliver(entry) = next(recipient).await {
-            if entry.client_msg_id == client_msg_id {
-                assert_eq!(entry.body.as_deref(), Some(text.as_bytes()));
-                break;
-            }
+        if let Body::Deliver(entry) = next(recipient).await
+            && entry.client_msg_id == client_msg_id
+        {
+            assert_eq!(entry.body.as_deref(), Some(text.as_bytes()));
+            break;
         }
     }
 }
@@ -767,11 +767,11 @@ async fn agents_act_under_their_owners_policies() {
     send(&mut alpha_socket, invite(&call)).await;
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            if let Body::CallIncoming(incoming) = next(&mut friend_socket).await {
-                if incoming.call_id == call {
-                    assert_eq!(incoming.caller_user_id, id_bytes(alpha.user));
-                    break;
-                }
+            if let Body::CallIncoming(incoming) = next(&mut friend_socket).await
+                && incoming.call_id == call
+            {
+                assert_eq!(incoming.caller_user_id, id_bytes(alpha.user));
+                break;
             }
         }
     })
