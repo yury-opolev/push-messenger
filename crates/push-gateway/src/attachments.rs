@@ -13,7 +13,7 @@
 //! link's user streams at most [`DOWNLOADS_PER_USER`] downloads at once; one more is
 //! answered 429 with `Retry-After: 1`.
 //!
-//! Errors are JSON `{"error": "<code>", "message": "..."}`. Tokens, signatures and image
+//! Errors are JSON `{"error": "<code>", "message": "...", "retryable": false}`. Tokens, signatures and image
 //! bytes are never logged.
 
 use std::collections::HashMap;
@@ -183,7 +183,15 @@ async fn admit(State(places): State<Arc<Semaphore>>, request: Request, next: Nex
 
 /// An error answer: never cached, never sniffed.
 fn refusal(status: StatusCode, code: &str, message: &str) -> Response {
-    let body = serde_json::json!({ "error": code, "message": message });
+    let retryable = matches!(
+        status,
+        StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+    ) && code != "not_available";
+    let body = serde_json::json!({
+        "error": code,
+        "message": message,
+        "retryable": retryable,
+    });
     (
         status,
         [
@@ -613,6 +621,36 @@ fn unix_micros() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn http_errors_preserve_the_flat_shape_and_advertise_retryability() {
+        let cases = [
+            (StatusCode::BAD_REQUEST, "bad_request", false),
+            (StatusCode::UNAUTHORIZED, "token_expired", false),
+            (StatusCode::FORBIDDEN, "forbidden", false),
+            (StatusCode::NOT_FOUND, "not_found", false),
+            (StatusCode::REQUEST_TIMEOUT, "timeout", true),
+            (StatusCode::PAYLOAD_TOO_LARGE, "too_large", false),
+            (StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_type", false),
+            (StatusCode::UNPROCESSABLE_ENTITY, "undecodable", false),
+            (StatusCode::TOO_MANY_REQUESTS, "rate_limited", true),
+            (StatusCode::SERVICE_UNAVAILABLE, "unavailable", true),
+            (StatusCode::SERVICE_UNAVAILABLE, "device_not_ready", true),
+            (StatusCode::SERVICE_UNAVAILABLE, "not_available", false),
+        ];
+        for (status, code, retryable) in cases {
+            let response = refusal(status, code, "reason");
+            assert_eq!(response.status(), status);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["error"], code);
+            assert_eq!(body["message"], "reason");
+            assert_eq!(body["retryable"], retryable, "{code}");
+        }
+    }
 
     #[test]
     fn the_bearer_token_is_read_whatever_the_case_of_the_scheme() {
