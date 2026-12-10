@@ -52,7 +52,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 color_quant = "1.1"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 hmac = "0.12"
-image = { version = "=0.25.9", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+image = { version = "=0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 http-body-util = "0.1"
 hyper = "1"
 hyper-util = "0.1"
