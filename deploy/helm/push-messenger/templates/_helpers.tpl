@@ -139,6 +139,7 @@ inside another mount of the containers. */ -}}
 {{- end -}}
 {{- $keys := list "auth-signing-key" "auth-link-key" "accounts-token" "directory-token" "messaging-token" "auth-admin-token" "resend-api-key" "resend-webhook-secret" "turn-shared-secret" "turn-cloudflare-token" "turn-twilio-token" "attachment-link-key" "auth-signing-key-secondary" "auth-link-key-secondary" "accounts-token-secondary" "directory-token-secondary" "messaging-token-secondary" "auth-admin-token-secondary" "turn-shared-secret-secondary" "attachment-link-key-secondary" -}}
 {{- $filenames := dict -}}
+{{- $keys = concat $keys (list "attachment-kek" "attachment-kek-secondary" "attachment-s3-access-key" "attachment-s3-secret-key") -}}
 {{- range $key, $filename := $secrets.files -}}
 {{- if or (not (has $key $keys)) (not (kindIs "string" $filename)) -}}
 {{- fail "secrets.files must contain only known application keys and string filenames" -}}
@@ -767,7 +768,7 @@ bundle (injection chart). Arguments: root, key.
 */}}
 {{- define "push.authorityCa" -}}
 {{- $wi := .root.Values.azure.workloadIdentity -}}
-{{- if and (include "push.anyEntra" .root) (eq $wi.injection "chart") (index $wi.clientIds .key) $wi.authorityCaConfigMap -}}true{{- end -}}
+{{- if and (include "push.identityEnabled" .) (eq $wi.injection "chart") (index $wi.clientIds .key) $wi.authorityCaConfigMap -}}true{{- end -}}
 {{- end -}}
 
 {{/*
@@ -975,9 +976,14 @@ annotations:
 {{- if and (not .Values.redis.enabled) (eq .Values.redis.external.auth "azure-entra") -}}true{{- end -}}
 {{- end -}}
 
-{{/* "true" when any datastore uses Entra ID: identities and ServiceAccounts are needed. */}}
+{{/* "true" when a datastore requires the existing per-workload Entra identities. */}}
 {{- define "push.anyEntra" -}}
 {{- if or (include "push.entraPostgres" .) (include "push.entraRedis" .) -}}true{{- end -}}
+{{- end -}}
+
+{{/* Attachment-only Azure identity belongs exclusively to message-svc. Arguments: root, key. */}}
+{{- define "push.identityEnabled" -}}
+{{- if or (include "push.anyEntra" .root) (and (eq .key "messageSvc") (include "push.attachmentAzureIdentity" .root)) -}}true{{- end -}}
 {{- end -}}
 
 {{/* A PostgreSQL role or database name the services accept: 1-63 of A-Z a-z 0-9 _ - . @ */}}
@@ -1037,7 +1043,7 @@ every identity that reaches it; password mode needs a consumer-managed Secret wi
 {{- fail "redis.external.auth password needs secrets.existingSecret holding redis-url" -}}
 {{- end -}}
 {{- end -}}
-{{- if include "push.anyEntra" . -}}
+{{- if or (include "push.anyEntra" .) (include "push.attachmentAzureIdentity" .) -}}
 {{- if not (has $wi.injection (list "webhook" "chart")) -}}
 {{- fail (printf "azure.workloadIdentity.injection must be webhook or chart, not %q" (toString $wi.injection)) -}}
 {{- end -}}
@@ -1150,6 +1156,7 @@ numbers in the ranges the services accept at start, also with attachments off.
 {{- range $limit := list (list "maxBytes" 1 104857600) (list "maxPixels" 1 1000000000) (list "uploadsPerHour" 1 4294967295) (list "bytesPerDay" 1 1099511627776) (list "linkTtlSeconds" 30 3600) (list "maxConcurrentDecodes" 1 64) (list "maxConcurrentUploads" 1 256) (list "maxConcurrentRequests" 1 4096) -}}
 {{- include "push.checkInteger" (dict "name" (printf "attachments.%s" (index $limit 0)) "value" (index $attachments (index $limit 0)) "min" (index $limit 1) "max" (index $limit 2)) -}}
 {{- end -}}
+{{- include "push.checkAttachmentStorage" . -}}
 {{- end -}}
 
 {{/*
@@ -1211,14 +1218,14 @@ mode), or the Entra ID variables of Plan 12A. Arguments: root, secretKey, databa
 {{/* Pod label: the AKS webhook mutates only pods that opt in. Arguments: root, key. */}}
 {{- define "push.identityLabels" -}}
 {{- $root := .root -}}
-{{- if and (include "push.anyEntra" $root) (eq $root.Values.azure.workloadIdentity.injection "webhook") (index $root.Values.azure.workloadIdentity.clientIds .key) }}
+{{- if and (include "push.identityEnabled" .) (eq $root.Values.azure.workloadIdentity.injection "webhook") (index $root.Values.azure.workloadIdentity.clientIds .key) }}
 azure.workload.identity/use: "true"
 {{- end }}
 {{- end -}}
 
 {{/* Pod spec line: the workload's ServiceAccount in Entra ID mode. Arguments: root, component. */}}
 {{- define "push.serviceAccount" -}}
-{{- if include "push.anyEntra" .root }}
+{{- if or (include "push.anyEntra" .root) (and (eq .component "message-svc") (or .root.Values.serviceAccounts.messageSvcAnnotations (include "push.attachmentAzureIdentity" .root))) }}
 serviceAccountName: {{ include "push.name" (dict "root" .root "component" .component) }}
 {{- end }}
 {{- end -}}
@@ -1227,7 +1234,7 @@ serviceAccountName: {{ include "push.name" (dict "root" .root "component" .compo
 {{- define "push.identityEnv" -}}
 {{- $root := .root -}}
 {{- $wi := $root.Values.azure.workloadIdentity -}}
-{{- if and (include "push.anyEntra" $root) (eq $wi.injection "chart") (index $wi.clientIds .key) }}
+{{- if and (include "push.identityEnabled" .) (eq $wi.injection "chart") (index $wi.clientIds .key) }}
 - name: AZURE_CLIENT_ID
   value: {{ index $wi.clientIds .key | quote }}
 - name: AZURE_TENANT_ID
@@ -1250,7 +1257,7 @@ datastores this workload reaches. Arguments: root, key, postgres, redis (boolean
 {{- define "push.identityMounts" -}}
 {{- $root := .root -}}
 {{- $wi := $root.Values.azure.workloadIdentity -}}
-{{- if and (include "push.anyEntra" $root) (eq $wi.injection "chart") (index $wi.clientIds .key) }}
+{{- if and (include "push.identityEnabled" .) (eq $wi.injection "chart") (index $wi.clientIds .key) }}
 - name: azure-identity-token
   mountPath: /var/run/secrets/azure/tokens
   readOnly: true
@@ -1276,7 +1283,7 @@ datastores this workload reaches. Arguments: root, key, postgres, redis (boolean
 {{- define "push.identityVolumes" -}}
 {{- $root := .root -}}
 {{- $wi := $root.Values.azure.workloadIdentity -}}
-{{- if and (include "push.anyEntra" $root) (eq $wi.injection "chart") (index $wi.clientIds .key) }}
+{{- if and (include "push.identityEnabled" .) (eq $wi.injection "chart") (index $wi.clientIds .key) }}
 - name: azure-identity-token
   projected:
     sources:

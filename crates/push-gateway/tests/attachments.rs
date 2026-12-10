@@ -511,11 +511,14 @@ async fn a_scoped_owner_link_downloads_over_http_and_revokes_when_the_agent_is_d
     let stored = stack
         .messaging
         .attachment_store()
-        .data(AttachmentId(attachment))
+        .get(AttachmentId(attachment))
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(response.bytes().await.unwrap().as_ref(), stored);
+    assert_eq!(
+        sha2::Sha256::digest(response.bytes().await.unwrap()).to_vec(),
+        stored.sha256
+    );
 
     stack.messaging.user_deleted(agent).await.unwrap();
     let response = reqwest::get(stack.url(&link.url)).await.unwrap();

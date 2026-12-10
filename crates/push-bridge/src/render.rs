@@ -665,10 +665,10 @@ fn clean_cut(rest: &[char], at: usize) -> bool {
     if next.trim().is_empty() {
         return false;
     }
-    if let Some(begin) = page.rfind("-----BEGIN") {
-        if !page[begin..].contains("-----END") {
-            return false;
-        }
+    if let Some(begin) = page.rfind("-----BEGIN")
+        && !page[begin..].contains("-----END")
+    {
+        return false;
     }
     mask(&format!("{page}{next}")) == mask(&page) + &mask(&next)
 }

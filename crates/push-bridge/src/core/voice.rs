@@ -114,11 +114,11 @@ impl<M: Messenger> Core<M> {
             tracing::debug!(event = "call_ignored");
             return;
         }
-        if let Some((call_id, buffered)) = &mut self.answering {
-            if is_about(&event, *call_id) {
-                buffered.push(event);
-                return;
-            }
+        if let Some((call_id, buffered)) = &mut self.answering
+            && is_about(&event, *call_id)
+        {
+            buffered.push(event);
+            return;
         }
         if self
             .asking

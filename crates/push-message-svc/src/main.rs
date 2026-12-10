@@ -6,6 +6,12 @@ use tokio_util::sync::CancellationToken;
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     init_logging();
+    if std::env::args().nth(1).as_deref() == Some("attachments") {
+        return push_message_svc::attachment_operation(
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        )
+        .await;
+    }
     if std::env::args().nth(1).as_deref() == Some("migrate") {
         return push_message_svc::migrate(push_message_svc::MigrateConfig::from_env()?).await;
     }

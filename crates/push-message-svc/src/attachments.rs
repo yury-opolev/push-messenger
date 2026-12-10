@@ -22,8 +22,8 @@ use hmac::{Hmac, Mac};
 use prost::bytes::Bytes;
 use push_credentials::{Rejected, ReloadableSecret};
 use push_domain::{
-    Attachment, AttachmentId, AttachmentStore, Clock, DeviceId, DomainError, DomainResult, Entry,
-    GcReport, Messaging, Notifier, Quota, Store, UPLOAD_TTL, UserId, check_quota,
+    Attachment, AttachmentId, Clock, DeviceId, DomainError, DomainResult, Entry, GcReport,
+    Messaging, Notifier, Quota, Store, UPLOAD_TTL, UserId, check_quota,
 };
 use push_media::{Limits, MediaError};
 use push_proto::internal::v1::{
@@ -408,6 +408,7 @@ pub struct AttachmentsApi<S, C, N> {
     /// The upload bodies being buffered, at most `max_concurrent_uploads` at once.
     buffers: Arc<Semaphore>,
     decodes: Decodes,
+    bytes: crate::AttachmentBytes,
 }
 
 impl<S, C, N> AttachmentsApi<S, C, N>
@@ -418,7 +419,19 @@ where
 {
     /// Serving attachments with `settings`; none, or a `messaging` without attachments,
     /// answers every call `FAILED_PRECONDITION` `NOT_AVAILABLE`.
-    pub fn new(messaging: Arc<Messaging<S, C, N>>, settings: Option<AttachmentSettings>) -> Self {
+    pub fn new(messaging: Arc<Messaging<S, C, N>>, settings: Option<AttachmentSettings>) -> Self
+    where
+        S: push_domain::BlobStore + Clone,
+    {
+        let bytes = crate::AttachmentBytes::new(
+            Arc::new(messaging.attachment_store().clone()),
+            None,
+            None,
+            4 * 1024 * 1024,
+            false,
+            false,
+        )
+        .expect("valid default attachment segment size");
         let decodes = Decodes::new(
             settings
                 .as_ref()
@@ -435,7 +448,13 @@ where
             uploads: UploadSlots::default(),
             buffers,
             decodes,
+            bytes,
         }
+    }
+
+    pub fn with_bytes(mut self, bytes: crate::AttachmentBytes) -> Self {
+        self.bytes = bytes;
+        self
     }
 
     fn settings(&self) -> Result<&AttachmentSettings, Status> {
@@ -533,7 +552,18 @@ where
             size: attachment.size,
         };
         store
-            .put(attachment, processed.data, &settings.quota, received, now)
+            .reserve_blob(attachment.id)
+            .await
+            .map_err(domain_error)?;
+        let body = Bytes::from(processed.data);
+        let body = Box::pin(stream::iter(chunks(body).map(Ok)));
+        let blob = self
+            .bytes
+            .put(&attachment, body)
+            .await
+            .map_err(domain_error)?;
+        store
+            .put(attachment, blob, &settings.quota, received, now)
             .await
             .map_err(domain_error)?;
         Ok(reply)
@@ -608,27 +638,56 @@ where
         }
         .map_err(domain_error)?
         .ok_or_else(not_found)?;
-        let data = self
-            .messaging
-            .attachment_store()
-            .data(target.id)
-            .await
-            .map_err(domain_error)?
-            .ok_or_else(not_found)?;
-        let data = Bytes::from(data);
+        let metadata = self.messaging.attachment_store();
+        let bytes = &self.bytes;
+        let read = {
+            let record = metadata
+                .blob_record(target.id)
+                .await
+                .map_err(domain_error)?
+                .ok_or_else(not_found)?;
+            let read = bytes.read(target.id, &record).await.map_err(domain_error)?;
+            if read.is_none() {
+                // A verified online migration may have switched and retired the old generation
+                // between the metadata lookup and opening the byte stream.
+                let current = metadata
+                    .blob_record(target.id)
+                    .await
+                    .map_err(domain_error)?
+                    .ok_or_else(not_found)?;
+                if current != record {
+                    bytes
+                        .read(target.id, &current)
+                        .await
+                        .map_err(domain_error)?
+                } else {
+                    None
+                }
+            } else {
+                read
+            }
+        }
+        .ok_or_else(not_found)?;
         let head = DownloadPart {
             part: Some(download_part::Part::Head(DownloadHead {
                 media_type: target.media_type,
-                size: data.len() as u64,
+                size: read.size,
                 link_expires_at: request.expires_at,
             })),
         };
-        let parts = std::iter::once(head)
-            .chain(chunks(data).map(|chunk| DownloadPart {
-                part: Some(download_part::Part::Chunk(chunk)),
-            }))
-            .map(Ok);
-        Ok(Response::new(Box::pin(stream::iter(parts))))
+        let parts = stream::once(async { Ok(head) }).chain(read.body.flat_map(|part| {
+            stream::iter(match part {
+                Ok(part) => chunks(part)
+                    .map(|chunk| {
+                        Ok(DownloadPart {
+                            part: Some(download_part::Part::Chunk(chunk)),
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+                Err(error) => vec![Err(domain_error(error))],
+            })
+        }));
+        Ok(Response::new(Box::pin(parts)))
     }
 }
 

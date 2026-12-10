@@ -7,6 +7,7 @@ members = [
     "crates/push-agent-key",
     "crates/push-auth",
     "crates/push-auth-core",
+    "crates/push-blob",
     "crates/push-bridge",
     "crates/push-bridge-control",
     "crates/push-credentials",
@@ -36,7 +37,7 @@ exclude = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.91.1"
 license = "MIT"
 repository = "https://github.com/yury-opolev/push-messenger"
 
@@ -46,11 +47,11 @@ argon2 = { version = "0.5", features = ["std"] }
 async-trait = "0.1"
 axum = "0.8"
 base64 = "0.22"
+bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 color_quant = "1.1"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 hmac = "0.12"
-# 0.25.10 needs Rust 1.88; the workspace MSRV is 1.85.
 image = { version = "=0.25.9", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 http-body-util = "0.1"
 hyper = "1"
@@ -63,6 +64,7 @@ protoc-bin-vendored = "3"
 pulldown-cmark = { version = "0.13.5", default-features = false }
 push-agent-key = { path = "crates/push-agent-key" }
 push-auth-core = { path = "crates/push-auth-core" }
+push-blob = { path = "crates/push-blob" }
 push-bridge = { path = "crates/push-bridge" }
 push-bridge-control = { path = "crates/push-bridge-control" }
 push-credentials = { path = "crates/push-credentials" }

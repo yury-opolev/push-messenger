@@ -329,10 +329,10 @@ pub fn execute_switch(
 /// adding it if absent. Every other instance (one added while the switch ran, say) is kept.
 pub fn apply_switch(plan: &SwitchPlan, config: &mut TrayConfig) {
     for step in &plan.steps {
-        if let Step::MarkAutostart(dir) = step {
-            if !config.set_autostart(dir, true) {
-                config.instances.push(Instance::new(dir.clone()));
-            }
+        if let Step::MarkAutostart(dir) = step
+            && !config.set_autostart(dir, true)
+        {
+            config.instances.push(Instance::new(dir.clone()));
         }
     }
 }

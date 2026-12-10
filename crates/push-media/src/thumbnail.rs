@@ -61,7 +61,7 @@ fn fit(image: &DynamicImage, side: u32) -> DynamicImage {
 fn quantize(image: &RgbaImage, colors: usize) -> RgbaImage {
     let quantizer = NeuQuant::new(SAMPLE_FACTOR, colors, image.as_raw());
     let mut out = image.clone();
-    for pixel in out.chunks_exact_mut(4) {
+    for pixel in out.as_chunks_mut::<4>().0 {
         quantizer.map_pixel(pixel);
     }
     out

@@ -286,11 +286,10 @@ async fn mapped_address(socket: &UdpSocket, stun: &[Endpoint]) -> Option<SocketA
                 // An ICMP error from an unreachable server: keep waiting for the others.
                 Ok(Err(_)) => {}
                 Ok(Ok((length, source))) => {
-                    if servers.contains(&source) {
-                        if let Some(mapped) = ice::binding_response(&buffer[..length], transaction)
-                        {
-                            return Some(mapped);
-                        }
+                    if servers.contains(&source)
+                        && let Some(mapped) = ice::binding_response(&buffer[..length], transaction)
+                    {
+                        return Some(mapped);
                     }
                 }
             }
@@ -365,11 +364,11 @@ impl<S: Signalling> Driver<S> {
                 }
                 () = tokio::time::sleep_until(deadline) => self.on_timeout().await,
             }
-            if self.ended.is_none() {
-                if let Err(error) = self.drain().await {
-                    tracing::debug!(%error, "calls media: the WebRTC session failed");
-                    self.fail().await;
-                }
+            if self.ended.is_none()
+                && let Err(error) = self.drain().await
+            {
+                tracing::debug!(%error, "calls media: the WebRTC session failed");
+                self.fail().await;
             }
         }
         if let Some(relay) = &mut self.relay {
@@ -387,10 +386,10 @@ impl<S: Signalling> Driver<S> {
         if let Some(at) = self.connect_deadline {
             deadline = deadline.min(at);
         }
-        if let Some(since) = self.broken_since {
-            if let Some(at) = since.checked_add(self.options.disconnect_timeout) {
-                deadline = deadline.min(at);
-            }
+        if let Some(since) = self.broken_since
+            && let Some(at) = since.checked_add(self.options.disconnect_timeout)
+        {
+            deadline = deadline.min(at);
         }
         deadline
     }
@@ -539,20 +538,20 @@ impl<S: Signalling> Driver<S> {
 
     /// One input for `rtc` (drained by the caller); inputs it does not take are dropped.
     fn feed(&mut self, input: Input<'_>) {
-        if self.rtc.accepts(&input) {
-            if let Err(error) = self.rtc.handle_input(input) {
-                tracing::debug!(%error, "calls media: an input was refused");
-            }
+        if self.rtc.accepts(&input)
+            && let Err(error) = self.rtc.handle_input(input)
+        {
+            tracing::debug!(%error, "calls media: an input was refused");
         }
     }
 
     async fn on_timeout(&mut self) {
         let now = Instant::now();
         self.feed(Input::Timeout(now));
-        if let Some(relay) = self.relay.as_mut() {
-            if let Err(error) = relay.flush().await {
-                tracing::debug!(%error, "calls media: writing to the TURN server failed");
-            }
+        if let Some(relay) = self.relay.as_mut()
+            && let Err(error) = relay.flush().await
+        {
+            tracing::debug!(%error, "calls media: writing to the TURN server failed");
         }
         let never_connected = self.connect_deadline.is_some_and(|at| at <= now);
         let broken = self

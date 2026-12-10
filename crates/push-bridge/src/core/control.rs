@@ -138,11 +138,11 @@ impl<M: Messenger> Core<M> {
         if !self.allowed_while_paused(&command) {
             return;
         }
-        if let Some(capability) = needs(&command) {
-            if !self.has(capability) {
-                self.reply(&format!("Not supported by {}.", self.name));
-                return;
-            }
+        if let Some(capability) = needs(&command)
+            && !self.has(capability)
+        {
+            self.reply(&format!("Not supported by {}.", self.name));
+            return;
         }
         let busy = self.turn.is_some();
         match command {

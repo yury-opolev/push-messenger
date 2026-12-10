@@ -190,15 +190,15 @@ pub(crate) async fn owner_events<T: Tx>(tx: &mut T, events: &mut Vec<Event>) -> 
         let Event::ContactChanged { user, peer, state } = event else {
             continue;
         };
-        if let Some(owner) = tx.agent_owner(*user).await? {
-            if owner != *peer {
-                added.push(Event::AgentContact {
-                    owner,
-                    agent: *user,
-                    user: *peer,
-                    state: *state,
-                });
-            }
+        if let Some(owner) = tx.agent_owner(*user).await?
+            && owner != *peer
+        {
+            added.push(Event::AgentContact {
+                owner,
+                agent: *user,
+                user: *peer,
+                state: *state,
+            });
         }
     }
     events.extend(added);

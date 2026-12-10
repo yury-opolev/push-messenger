@@ -137,15 +137,15 @@ async fn converse(sender: &mut Socket, recipient: &mut Socket, conversation: &[u
         }
     }
     loop {
-        if let Body::Deliver(entry) = next(recipient).await {
-            if entry.client_msg_id == client_msg_id {
-                assert_eq!(entry.sender_id, id_bytes(author));
-                assert_eq!(
-                    entry.body.as_deref(),
-                    Some(b"owned agent conversation".as_slice())
-                );
-                break;
-            }
+        if let Body::Deliver(entry) = next(recipient).await
+            && entry.client_msg_id == client_msg_id
+        {
+            assert_eq!(entry.sender_id, id_bytes(author));
+            assert_eq!(
+                entry.body.as_deref(),
+                Some(b"owned agent conversation".as_slice())
+            );
+            break;
         }
     }
 }

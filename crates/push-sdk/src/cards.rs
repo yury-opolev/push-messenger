@@ -82,10 +82,10 @@ impl CardBook {
         let Some(id) = message.message_id else {
             return;
         };
-        if let Some(card) = self.cards.get_mut(&message.client_msg_id) {
-            if card.conversation == message.conversation_id {
-                card.message_id = Some(id);
-            }
+        if let Some(card) = self.cards.get_mut(&message.client_msg_id)
+            && card.conversation == message.conversation_id
+        {
+            card.message_id = Some(id);
         }
     }
 

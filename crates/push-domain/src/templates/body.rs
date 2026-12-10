@@ -162,10 +162,10 @@ impl RichBody {
             }
         }
         for block in definition.layout() {
-            if let Block::Markdown { param } = block {
-                if let Some(ParamValue::String(text)) = self.params.get(param) {
-                    check_markdown(text).map_err(|e| at(&join("params", param), e))?;
-                }
+            if let Block::Markdown { param } = block
+                && let Some(ParamValue::String(text)) = self.params.get(param)
+            {
+                check_markdown(text).map_err(|e| at(&join("params", param), e))?;
             }
         }
         let needed = match definition.interactive() {

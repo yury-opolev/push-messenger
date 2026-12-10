@@ -651,10 +651,10 @@ impl Supervisor {
             return;
         }
         let now = Instant::now();
-        if let Some(dir) = command.action_dir() {
-            if let Some(index) = self.index_of_dir(dir) {
-                self.instances[index].refusal = None;
-            }
+        if let Some(dir) = command.action_dir()
+            && let Some(index) = self.index_of_dir(dir)
+        {
+            self.instances[index].refusal = None;
         }
         match command {
             Command::SetInstances(specs) => self.set_instances(specs),
@@ -1218,18 +1218,19 @@ impl Supervisor {
             self.launch_connect(index);
         }
         let instance = &mut self.instances[index];
-        if let Some(client) = instance.client.clone() {
-            if !instance.status_pending && instance.next_status.is_some_and(|at| at <= now) {
-                instance.status_pending = true;
-                instance.next_status = Some(now + PROBE_EVERY);
-                let inbox = self.inbox.clone();
-                let id = instance.id.clone();
-                let conn = instance.conn;
-                tokio::spawn(async move {
-                    let result = Box::new(client.status().await);
-                    let _ = inbox.send(Internal::Status { id, conn, result });
-                });
-            }
+        if let Some(client) = instance.client.clone()
+            && !instance.status_pending
+            && instance.next_status.is_some_and(|at| at <= now)
+        {
+            instance.status_pending = true;
+            instance.next_status = Some(now + PROBE_EVERY);
+            let inbox = self.inbox.clone();
+            let id = instance.id.clone();
+            let conn = instance.conn;
+            tokio::spawn(async move {
+                let result = Box::new(client.status().await);
+                let _ = inbox.send(Internal::Status { id, conn, result });
+            });
         }
     }
 
@@ -1313,10 +1314,10 @@ impl Supervisor {
                 })
             }
         };
-        if let Some(notice) = notice {
-            if self.notices.try_send(notice).is_err() {
-                tracing::warn!(event = "supervisor_notice_dropped");
-            }
+        if let Some(notice) = notice
+            && self.notices.try_send(notice).is_err()
+        {
+            tracing::warn!(event = "supervisor_notice_dropped");
         }
     }
 

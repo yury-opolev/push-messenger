@@ -837,10 +837,10 @@ impl TestMessenger {
     pub fn activities(&self) -> Vec<(ActivityState, Option<String>)> {
         let mut shown: Vec<(ActivityState, Option<String>)> = Vec::new();
         for call in self.calls() {
-            if let Call::Activity { state, label, .. } = call {
-                if shown.last() != Some(&(state, label.clone())) {
-                    shown.push((state, label));
-                }
+            if let Call::Activity { state, label, .. } = call
+                && shown.last() != Some(&(state, label.clone()))
+            {
+                shown.push((state, label));
             }
         }
         shown

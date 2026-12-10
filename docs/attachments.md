@@ -16,6 +16,8 @@ guide and the spec differ, this guide describes what the code does.
 - [7. Storage and lifecycle](#7-storage-and-lifecycle)
 - [8. Configuration](#8-configuration)
 - [9. Client recipes](#9-client-recipes)
+- [10. Migration, rotation and recovery](#10-migration-rotation-and-recovery)
+- [11. Storage validation](#11-storage-validation)
 
 ## 1. Status
 
@@ -432,42 +434,100 @@ kept in a separate log: deleting messages does not give quota back.
 
 ## 7. Storage and lifecycle
 
-Migration `0012_attachments.sql` adds three tables to the `messaging` schema of the
-`push_messaging` database. It only adds tables, so it changes no existing data.
+The default is unchanged: PostgreSQL plaintext bytes, no key provider and no new chart
+environment variables. Opt in independently to envelope encryption and a private
+`object_store` backend: Azure Blob, S3/S3-compatible, GCS or a local directory.
+The byte interface is media-independent and streamed, with authenticated byte ranges;
+the public HTTP route still serves whole images, not HTTP Range responses.
+Clients never receive a bucket URL, SAS or presigned object URL.
+
+Metadata authorization, claims, quotas, thumbnails and plaintext SHA-256 remain in
+PostgreSQL. Migration `0012` is unchanged. Additive migrations `0013` and `0014` add:
 
 | Table | Holds |
 |---|---|
-| `attachments` | one row per upload: uploader, media type, size, dimensions, SHA-256, thumbnail, `created_at`; once claimed, its conversation, message, position (`ordinal`) and `claimed_at` |
-| `attachment_data` | the stored image bytes (`bytea`), one row per attachment, deleted with it (`ON DELETE CASCADE`); metadata reads never touch it |
-| `attachment_uploads` | the quota log: user, time and bytes received per upload |
+| `attachments`, `attachment_uploads` | existing metadata/thumbnails and quota log |
+| `attachment_data` | default/legacy plaintext bytes, deleted transactionally with metadata |
+| `attachment_blob_records` | per-attachment backend, physical object UUID and optional encryption envelope |
+| `attachment_blob_objects`, `attachment_blob_chunks` | bounded streaming PostgreSQL objects for the new byte path |
+| `attachment_blob_deletions` | external deletion outbox, lease, retry time and attempt count |
+| `attachment_blob_intents`, `attachment_blob_repair_cursors` | publication fences and resumable orphan scan progress |
 
-Lifecycle:
+Object names contain only the configured prefix and a UUID, never names, users or
+conversations. Verified migration copies use fresh physical UUIDs; do not assume the
+object UUID equals the attachment UUID.
 
-- **Upload** inserts an unclaimed `attachments` row, its `attachment_data` row and a quota
-  log row.
-- **Send** claims the uploads (locking their rows, checking owner, unclaimed and age) in
-  the same transaction that stores the message: either both happen or neither.
-- **Message delete** deletes the message's attachments and their bytes in the delete's
-  transaction.
-- **User delete** deletes every attachment the user uploaded, the images in messages they
-  sent included, and their quota log.
-- **Garbage collection** runs in every message-svc replica 30 seconds after start-up and
-  then every 10 minutes; a PostgreSQL advisory lock lets only one replica work at a time.
-  It deletes unclaimed uploads older than 24 hours and quota log rows older than 24 hours.
+- **Upload:** process the image in bounded buffers, wrap a fresh 32-byte DEK seed, and
+  publish a completed ciphertext object before committing metadata, envelope and quota.
+  A failed quota/metadata commit cannot acknowledge the upload. A crash can leave an
+  orphan, which repair removes after the grace period.
+- **Send:** claim uploads and insert the message in the same transaction, as before.
+- **Message/user delete and unclaimed-upload GC:** remove metadata and its live envelope
+  in the transaction. PostgreSQL bytes are removed transactionally; a database trigger
+  enqueues external deletion in that same transaction, including cascades. Metadata
+  authorization rejects a deleted attachment before any object read.
+- **Drain:** every two seconds, replicas claim bounded batches with database leases,
+  delete external bytes and acknowledge success. Failures retain the outbox entry and
+  back off; another replica can recover expired leases. Store downtime delays physical
+  erasure, not the message delete.
+- **Repair:** an age-gated sweep runs at startup and daily, with bounded pages and
+  persisted progress. It cleans objects/staging older than 24 hours with no live
+  reference or publication fence. Do not share a prefix between independent databases.
+- **Upload GC:** still starts after 30 seconds, then runs every ten minutes under a
+  PostgreSQL advisory lock, expiring 24-hour unclaimed uploads and quota records.
 
-Images live in PostgreSQL, so the database grows with them, up to the byte quota per
-active uploader per day (with the defaults, 200 MiB each). Watch it and size the volume
-and backups accordingly:
+### 7.1 Encryption and deletion threat model
+
+With any key provider configured, every new byte object is encrypted before storage.
+Each attachment gets a zeroized random 256-bit seed; HKDF-SHA256 derives a distinct
+single-use AES-256-GCM key per segment (default 4 MiB), binding format, attachment,
+position and finality. GCM uses a constant zero nonce only with those single-use keys.
+The versioned header is authenticated. The envelope (wrapped seed, immutable KEK
+identifier/version, cipher and segment size) lives in PostgreSQL, not in the object.
+This format is **not wire-compatible** with Azure client-side encryption v2.
+
+One wrap per upload and one unwrap per download add key-service latency. There is no
+unwrapped-DEK cache: `dekCache.size` must be `0`. Key operations have bounded deadlines,
+retries and per-replica concurrency. A configured provider never falls back to plaintext
+when credentials, a key service or authentication fails. Segment authentication failure
+terminates the download; a late failure can occur after earlier authenticated segments
+have streamed. Monitor attachment failure metrics and class-only logs, never bytes or keys.
+
+Deleting the **live** envelope prevents subsequent authorized reads of lingering
+ciphertext, but is not universal crypto-erasure: database backups retain old envelopes,
+provider snapshots/versioning may retain objects, and a download already holding a DEK
+can finish. Anyone with an old envelope, ciphertext and access to its KEK can decrypt.
+Apply retention and access controls to all three. Prefer disabled object versioning/soft
+delete for disposable attachments, or explicitly bound their retention; legal retention
+and recovery requirements may require a different policy. Thumbnails, text and captions
+are intentionally plaintext; this is server-side encryption, not end-to-end encryption.
+
+### 7.2 Sizing and monitoring
+
+Streaming storage/downloads use bounded chunks and encryption segments, not a complete
+image per storage request. **Image upload processing still buffers the input and processed
+output** and decodes pixels. Budget at least `maxConcurrentUploads × maxBytes` for received
+inputs, `maxConcurrentDecodes × 12 × maxPixels` for decode/orientation, plus processing
+outputs, active streams × segment/provider buffers and the service baseline (~100 MiB).
+Measure peak RSS under your image mix and concurrency; streaming does not remove decode
+memory or justify reducing the existing 1 GiB default blindly.
+
+PostgreSQL default storage and its backups grow with retained uploads (the default quota
+allows 200 MiB per active uploader per day). Object storage moves full images out of
+database backups, not metadata/thumbnails, and temporarily duplicates bytes during moves.
+Budget ciphertext tags/header, staging/multipart requests, deletion backlog and provider
+retention. Track outbox age/count, errors, database and bucket growth and key-service quota.
 
 ```sql
--- the stored images
 SELECT pg_size_pretty(pg_total_relation_size('messaging.attachment_data'));
--- metadata and thumbnails
+SELECT pg_size_pretty(pg_total_relation_size('messaging.attachment_blob_chunks'));
 SELECT pg_size_pretty(pg_total_relation_size('messaging.attachments'));
+SELECT count(*), min(enqueued_at), max(attempts)
+FROM messaging.attachment_blob_deletions;
 ```
 
-Deleted rows free space for reuse inside PostgreSQL; the files shrink only after a
-`VACUUM FULL` (which locks the table).
+Deletes free PostgreSQL space for reuse, not immediately back to the filesystem.
+Schedule ordinary vacuum; `VACUUM FULL` shrinks files but locks the table.
 
 ## 8. Configuration
 
@@ -506,6 +566,162 @@ own `ingress.attachmentAnnotations` for the body size limit. Values, the secret,
 ingress, memory and database growth:
 [deployment-configuration.md](deployment-configuration.md#image-attachments); upgrading:
 [deployment-upgrade.md](deployment-upgrade.md#image-attachments).
+
+### 8.1 Byte storage and key providers (message-svc only)
+
+The corresponding chart keys are `attachments.store.*` and `attachments.encryption.*`.
+They affect message-svc only; gateway authorization, URLs and wire messages are unchanged.
+Fresh installations need no migration or legacy flags.
+
+| Variable | Default / meaning |
+|---|---|
+| `PUSH_ATTACHMENT_STORE` | `postgres`; chart `store.type: objectStore` emits `object-store` |
+| `PUSH_ATTACHMENT_STORE_URL` | required for object storage: `az://container`, `s3://bucket/prefix`, `gs://bucket`, `file:///absolute/directory` |
+| `PUSH_ATTACHMENT_STORE_PREFIX` | chart `store.objectStore.prefix: attachments/`; use a dedicated prefix per database |
+| `PUSH_ATTACHMENT_STORE_AZURE_ACCOUNT`, `PUSH_ATTACHMENT_STORE_AZURE_ENDPOINT` | Azure account name and optional endpoint override |
+| `PUSH_ATTACHMENT_STORE_S3_REGION`, `PUSH_ATTACHMENT_STORE_S3_ENDPOINT` | AWS region and optional S3-compatible endpoint |
+| `PUSH_ATTACHMENT_STORE_S3_PATH_STYLE`, `PUSH_ATTACHMENT_STORE_ALLOW_HTTP` | `false`; HTTP is development-only, not a way to disable TLS checking |
+| `PUSH_ATTACHMENT_STORE_S3_ACCESS_KEY_FILE`, `PUSH_ATTACHMENT_STORE_S3_SECRET_KEY_FILE`, `PUSH_ATTACHMENT_STORE_S3_SESSION_TOKEN_FILE` | optional mounted credential files for S3-compatible development servers; session token optional (binary config only) |
+| `PUSH_ATTACHMENT_KEY_PROVIDER` | empty; `azure-key-vault`, `aws-kms`, `gcp-kms`, `local` |
+| `PUSH_ATTACHMENT_KEY_ID` | Key Vault key URL, AWS KMS key ARN/alias or GCP CryptoKey name; omit for local |
+| `PUSH_ATTACHMENT_KEY_UNWRAP_IDS` | comma-separated additional trusted KEK identifiers, unwrap-only, within the configured provider |
+| `PUSH_ATTACHMENT_KEY_FILE`, `PUSH_ATTACHMENT_KEY_FILE_SECONDARY` | local KEKs, each **exactly 32 binary bytes**, not base64 or newline-terminated text |
+| `PUSH_ATTACHMENT_SEGMENT_BYTES` | `4194304`, allowed 1–16777216 |
+| `PUSH_ATTACHMENT_KEK_MIN_RSA_BITS` | `4096`; configurable minimum 4096–16384, not an algorithm-strength equivalence |
+| `PUSH_ATTACHMENT_DEK_CACHE`, `PUSH_ATTACHMENT_DEK_CACHE_TTL_S` | `0`, `300`; cache size must remain zero (TTL 1–300, reserved) |
+| `PUSH_ATTACHMENT_LEGACY_PLAINTEXT` | `false`; explicitly allow old unencrypted reads during migration |
+| `PUSH_ATTACHMENT_POSTGRES_FALLBACK` | `false`; allow reads whose recorded source is PostgreSQL while target is object storage |
+| `PUSH_ATTACHMENT_ALLOW_UNENCRYPTED` | `false`; explicit development-only bypass of the object-store encryption requirement |
+
+Storage configuration is validated at startup and cloud KEK properties are inspected
+before serving. Readiness is not a continuous proof of private endpoint reachability;
+test an upload, authorized download and deletion, not just a ready pod.
+
+#### Cloud identities, permissions and egress
+
+- **Azure Blob:** workload identity (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`,
+  `AZURE_FEDERATED_TOKEN_FILE`), or managed identity when no federated token is configured.
+  Grant container-scoped read/write/create/delete/list access (e.g. Storage Blob Data
+  Contributor), not account keys or SAS.
+- **Azure Key Vault:** use RSA/RSA-HSM of at least 4096 bits and only RSA-OAEP-256 for
+  wrapping. Enable `wrapKey` and `unwrapKey` key operations. The identity also needs
+  authenticated **key-properties read** permission to inspect type, modulus and allowed
+  operations at startup and for a newly encountered version. A strict wrap/unwrap-only
+  identity cannot meet that inspection requirement; RBAC/access-policy grants must
+  include read/get. For example, provisioning (not the runtime identity):
+
+  ```sh
+  az keyvault key create --vault-name <vault> --name push-attachments \
+    --kty RSA --size 4096 --ops wrapKey unwrapKey
+  # Use --kty RSA-HSM on a compatible premium/HSM-backed vault.
+  ```
+
+  RSA-4096 is the required minimum, **not AES-256-equivalent security strength**.
+  Enable vault soft delete and purge protection to protect against accidental key loss.
+- **AWS:** S3 uses the standard credential chain, including IRSA/web identity, role
+  credentials and shared profiles. Grant bucket list and object get/put/delete for the
+  dedicated prefix; multipart creation/cleanup also needs multipart permissions.
+  KMS requires an enabled symmetric `SYMMETRIC_DEFAULT` encryption key and
+  `kms:DescribeKey`, `kms:Encrypt`, `kms:Decrypt`. Automatic symmetric KMS rotation
+  preserves a logical key ARN; moving to a different key ARN/alias target requires a
+  restart with the new target and explicit trust for the old key, followed by rewrap.
+- **GCS:** use workload identity/application default credentials
+  (`GOOGLE_APPLICATION_CREDENTIALS` for a mounted credential configuration when needed).
+  Grant object create/get/delete/list. Cloud KMS needs encrypt/decrypt plus CryptoKey
+  and CryptoKeyVersion get permission for properties validation, and an enabled
+  `GOOGLE_SYMMETRIC_ENCRYPTION` AES-256 version.
+
+For attachment-only Azure workload identity, set
+`azure.workloadIdentity.clientIds.messageSvc` even when both datastores use passwords.
+The existing webhook or chart injection mechanism then supplies message-svc's identity.
+`serviceAccounts.messageSvcAnnotations` supports IRSA (`eks.amazonaws.com/role-arn`)
+or GKE (`iam.gke.io/gcp-service-account`) annotations without Entra datastores; the
+cluster's identity webhook/metadata setup remains the operator's responsibility.
+
+With `networkPolicy.egress.enabled`, permit DNS, storage, key service and token endpoints
+using `networkPolicy.egress.httpsCidrs` (TCP 443) and `extra` (raw rules, e.g. development
+MinIO TCP 9000 or explicitly permitted IMDS TCP 80). These generic hooks affect all
+application policies: use separate consumer policies if message-svc-only egress is
+required. Kubernetes CIDR rules do not resolve FQDNs; maintain private endpoint ranges,
+private DNS and provider identity endpoint ranges/proxy rules. A private Blob endpoint
+does not make the Key Vault or token endpoint private automatically.
+
+Example (existing Azure identity and private endpoints; no credentials in values):
+
+```yaml
+attachments:
+  store:
+    type: objectStore
+    objectStore:
+      url: az://attachments
+      azure:
+        accountName: mystorageaccount
+  encryption:
+    keyProvider: azure-key-vault
+    keyId: https://myvault.vault.azure.net/keys/push-attachments
+azure:
+  workloadIdentity:
+    clientIds:
+      messageSvc: "<message-svc managed-identity client id>"
+networkPolicy:
+  egress:
+    enabled: true
+    httpsCidrs:
+      - 10.1.0.4/32 # storage private endpoint
+      - 10.1.0.5/32 # key-service private endpoint
+      # Also include identity token endpoint ranges, or explicit proxy rules.
+```
+
+#### Local files and development Helm rehearsal
+
+Source builds, including the container targets used by this rehearsal, require
+**Rust 1.91.1 or newer**. Optional media/voice builds additionally require CMake;
+the attachment-storage feature does not preserve the older compiler baseline.
+
+Local KEKs use RFC3394 AES-KW. In Helm, set `attachments.storageSecrets.volume` to a
+**dedicated** consumer-owned Secret/CSI/projected VolumeSource containing only
+`attachment-kek` and optionally `attachment-kek-secondary` (`encryption.localSecondary`).
+The chart mounts this source read-only **only into message-svc**, at
+`attachments.storageSecrets.mountPath` (default `/run/push-attachment-secrets`), with
+filenames from `secrets.files`. Application keys keep their independent existing source.
+`store.objectStore.s3.staticCredentials: true` similarly mounts `attachment-s3-access-key`
+and `attachment-s3-secret-key` from that dedicated volume. The chart never generates KEKs or embeds static store
+credentials. File KEKs and store credentials are startup-loaded, even with
+`secrets.reload: true`; rotate via coordinated message-svc rollouts.
+
+**Isolation requirement:** never put attachment KEKs or static store credentials in the
+global `secrets.volume` source. Existing global CSI/projected sources with
+`secrets.reload: true` mount their **entire directory into every application service**;
+the chart cannot filter provider contents or stop an operator referencing the same
+underlying secret twice. Use a separate Secret or SecretProviderClass whose backing
+objects contain only attachment storage credentials; do not reference it from the
+global source. The dedicated volume does not redesign that existing reload behavior.
+
+Layer `values-attachments-local.yaml` after `values-minikube.yaml` for the opt-in local
+scenario, after creating the dedicated `push-attachment-keys` Secret with
+`attachment-kek` containing exactly 32 random **binary** bytes (not a base64 string).
+For example, `kubectl create secret generic push-attachment-keys
+--from-file=attachment-kek=<protected-binary-key-file> -n <namespace>`; do not print or
+commit that file. Application keys can remain chart-managed for this disposable
+rehearsal. It uses a single replica and
+`emptyDir`, so images are **lost on pod replacement**. A persistent local setup needs a
+consumer PVC/VolumeSource at `store.objectStore.volume`, consistent absolute file URL/
+`mountPath`, writable ownership (the chart requests pod `fsGroup: 65532` for this volume),
+persistent backups and a single writer/shared filesystem
+strategy; independent per-replica disks are not an object-storage substitute.
+
+On an **already running local Docker-driver minikube profile** with its ingress-nginx
+addon ready, run `pwsh -File deploy\minikube\attachment-rehearsal.ps1 -Cluster <profile>
+-Build`. This optional deployed rehearsal builds the existing container targets, creates
+a unique namespace/release and dedicated random binary KEK, runs `helm test` (SDK image
+delivery, thumbnail, SHA-256, valid/tampered signed links), checks ciphertext headers in
+the node's disposable local volume and verifies PostgreSQL contains metadata but no
+attachment byte/chunk rows. It removes its namespace, including kept Secrets/PVCs, in
+`finally`; it never starts a cluster or provisions cloud resources. Without `-Build`,
+it requires current `push-messenger/*:dev` images already built in that profile. A missing
+or stopped local profile is an explicit blocker, not evidence of deployed acceptance.
+
+### 8.2 Image processing and signed-link settings
 
 `push-message-svc`:
 
@@ -720,3 +936,138 @@ Optionally compare the SHA-256 of the blob
 The link URL can also be used directly as an `<img src>` on a page of the same site, but
 then a `403` shows only as an `error` event, so renew the link on `error` before giving
 up.
+
+## 10. Migration, rotation and recovery
+
+### 10.1 Move existing bytes, or encrypt PostgreSQL in place
+
+Back up the database, objects and keys first; validate restore access in a disposable
+environment. Apply the additive schema migrations with the normal release rollout.
+Keep old binaries from writing during the change: all message-svc replicas must
+understand explicit backend/envelope records before enabling a new byte path.
+
+1. Provision the private destination, identity/permissions and KEK. For an existing
+   deployment moving to objects, deploy `store.type: objectStore` with
+   `store.postgresFallback: true` and `encryption.legacyPlaintext: true`. New uploads go
+   to the encrypted target; old records remain readable from PostgreSQL.
+   To encrypt in place, keep `store.type: postgres`, configure a key provider and enable
+   `legacyPlaintext`; PostgreSQL fallback is unnecessary.
+2. Run the new binary with the **same database, storage, key and identity configuration**
+   as message-svc (including file mounts and network access):
+
+   ```sh
+   push-message-svc attachments migrate-store --to object-store
+   # Or, for encryption without moving off PostgreSQL:
+   push-message-svc attachments migrate-store --to postgres
+   ```
+
+   `--to` must match `PUSH_ATTACHMENT_STORE`; it does not supply missing configuration.
+   The command needs database credentials, not gateway/internal application tokens or
+   Redis. This is an operator invocation, not the chart's ordinary schema-migration Job.
+3. The command scans batches of 100, copies with a fresh DEK/generation, reads back and
+   checks plaintext length/SHA-256, then compare-and-swaps the metadata reference.
+   It releases the source only after commit; concurrent deletion wins safely.
+   Interrupt/restart using the same configuration: already-migrated rows are verified
+   and skipped. Progress reports counts/bytes, never contents. Retain the source config
+   until its deletion backlog has drained.
+4. Repeat the command to completion, test signed downloads of old and new uploads and
+   check for remaining source/plaintext records:
+
+   ```sql
+   SELECT coalesce(r.backend, 'postgres-legacy') AS backend,
+          (r.envelope IS NOT NULL) AS encrypted, count(*)
+   FROM messaging.attachments a
+   LEFT JOIN messaging.attachment_blob_records r ON r.id = a.id
+   GROUP BY 1, 2;
+   SELECT count(*) FROM messaging.attachment_data;
+   SELECT count(*) FROM messaging.attachment_blob_deletions;
+   ```
+
+5. Once no source/plaintext records remain and the relevant cleanup has completed,
+   disable `store.postgresFallback` and `encryption.legacyPlaintext` and roll every
+   replica. Check signed downloads again. New installations start with both off.
+
+Neither flag means “try any store if an encrypted object is corrupt or missing”:
+the recorded location is authoritative; missing/corrupt target data is an error,
+not a downgrade. Never switch to the old default chart/binary to roll back a completed
+move: it cannot interpret the encrypted records. Preserve the current binary and keys.
+The current command is not a generic reverse mover: a PostgreSQL target does not build
+an external source adapter. Recovery to the old layout therefore needs a separately
+verified reverse-copy procedure or coordinated pre-migration database/object restore;
+do not assume that changing `--to` alone moves object-store rows back.
+Do not delete source buckets or disable source credentials until all old references and
+outbox work are gone. A database restore also needs the matching objects and KEKs;
+database-only restore is insufficient with external storage.
+
+### 10.2 Rotate a KEK without rewriting image objects
+
+- **Azure/GCP:** use a versionless key identifier to follow the current version for new
+  wraps. Existing envelopes retain their immutable version. Keep old versions enabled
+  and accessible. Startup/new-version validation still requires properties-read access.
+- **Local:** create a new random 32-byte primary file, retain the previous primary as
+  `PUSH_ATTACHMENT_KEY_FILE_SECONDARY` (`encryption.localSecondary: true`), and restart
+  every message-svc replica before running rewrap. Only one secondary is supported;
+  finish a rotation before starting another.
+- **Different cloud key id:** list the old trusted key in `unwrapKeyIds`, configure the
+  new `keyId`, and restart all writers. This is within one configured provider;
+  the list does not transparently combine Azure/AWS/GCP key providers.
+
+Then run with the new production target configuration:
+
+```sh
+push-message-svc attachments rewrap
+```
+
+Rewrap unwraps/wraps only 32-byte seeds and compare-and-swaps envelopes, not image
+objects. It is batched and resumable. Repeat until no live envelope references the old
+key id/version (inspect counts locally without exporting envelope bodies), and test old
+and new signed downloads. **Backups still contain envelopes using the old KEK.**
+Keep old versions/secondary files recoverable for the full backup retention/restore
+window, even after live rewrap completes. Disabling/deleting them earlier deliberately
+breaks those restores; key purge/loss is irreversible. Key-service soft delete/purge
+protection is recommended even if object soft delete is disabled.
+
+## 11. Storage validation
+
+The existing local/default PostgreSQL scenario remains unchanged. Encrypted local/MinIO
+tests are explicit opt-ins outside CI and require Docker for PostgreSQL and Redis:
+
+```sh
+cargo test -p push-smoke --test blob_images --locked encrypted_local_images -- --ignored --nocapture
+```
+
+For MinIO, `.github/workflows/ci.yml`'s `attachment-storage` job builds the disposable
+server from the immutable upstream commit in
+`deploy/docker/minio-smoke.Dockerfile`, starts it on loopback, waits for readiness and
+creates a disposable bucket using synthetic credentials. This avoids discontinued
+upstream binary/image downloads. It sets:
+
+```text
+PUSH_BLOB_MINIO_BUCKET
+PUSH_BLOB_MINIO_ENDPOINT
+PUSH_BLOB_MINIO_ACCESS_KEY_FILE
+PUSH_BLOB_MINIO_SECRET_KEY_FILE
+```
+
+Run against your own **disposable** loopback bucket with those variables set:
+
+```sh
+cargo test -p push-blob --test contract --locked minio_contract -- --ignored --nocapture
+cargo test -p push-smoke --test blob_images --locked -- --ignored --nocapture --test-threads 1
+```
+
+The raw MinIO contract covers no-overwrite publication, failed/aborted writes, ranges,
+listing and idempotent deletion. The whole-stack local/MinIO tests send a PNG through
+the SDK/gateway, verify delivery/thumbnail, SHA-256 and signed links/tampered-link refusal,
+inspect raw ciphertext, assert no `attachment_data` bytes, and delete metadata to verify
+eventual object removal. They do not prove cloud identity/RBAC or private networking.
+`deploy/helm/test-chart.ps1` includes storage render/validation tests, identity injection,
+key-file isolation and default storage omission; the local Helm overlay can also be exercised
+with minikube's normal image-enabled smoke.
+
+**External Azure acceptance remains a deployment-owner task**, with authorized real
+resources: private Blob and key-service endpoints/DNS, actual workload identity,
+container-scoped storage access, RSA-4096 key with properties-read + wrap/unwrap,
+signed upload/delivery/download/delete, direct ciphertext inspection, version rotation
+and rewrap, migration with no remaining source bytes, and restore/retention checks.
+Emulators/fakes and a ready pod are not acceptance evidence for these conditions.

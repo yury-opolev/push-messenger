@@ -155,8 +155,8 @@ speaks replies and cards, and takes spoken answers; nothing in it knows Coda.
   message-svc of this release or later (it seeds `agent.choose@1` and
   `agent.plan-approval@1`).
 - An owner account on that deployment, and an app that renders cards and sends answers.
-- To build: Rust 1.85 or later and the MSVC build tools (push-sdk compiles its bundled
-  SQLite); with `--features voice` (voice calls), Rust 1.89 and CMake.
+- To build: Rust 1.91.1 or later and the MSVC build tools (push-sdk compiles its bundled
+  SQLite); with `--features voice` (voice calls), CMake is also required.
 - For [voice calls](#18-voice-calls): calls enabled on the deployment
   ([enabling calls](calls.md#2-enabling-calls)), a message-svc that seeds
   `agent.transcript@1`, an owner's app that places calls, and a
@@ -175,7 +175,7 @@ Copy-Item target\release\push-agent-bridge.exe C:\Tools\push-agent-bridge.exe
 ```
 
 For voice calls with the owner (the `calls` section), build with `--features voice`
-(push-sdk's media helper: Rust 1.89 and CMake). A build without it ignores `calls`, warns
+(push-sdk's media helper: Rust 1.91.1 and CMake). A build without it ignores `calls`, warns
 once, and does not advertise calls, so the owner's app shows the agent as unreachable.
 `status` prints a `Voice:` line saying which applies ([voice calls](#build-with-voice)).
 
@@ -1593,8 +1593,8 @@ cargo build --release -p push-bridge --features voice
 ```
 
 The feature `voice` brings push-sdk's [media helper](calls.md#19-media-helper) (feature
-`calls-media`: ICE, DTLS-SRTP and Opus natively) and nothing else; it needs **Rust 1.89**
-and **CMake** with the MSVC build tools; the bridge without it keeps Rust 1.85. The bridge
+`calls-media`: ICE, DTLS-SRTP and Opus natively) and nothing else; it needs **Rust 1.91.1**
+and **CMake** with the MSVC build tools; the bridge without it also needs Rust 1.91.1. The bridge
 has no speech engine of its own. Everything else of the pipeline (the
 [voice adapter](#voice-adapter) client, spoken text, voice answers, the policies) builds
 and is tested without the feature; without it no adapter is started and calls are not

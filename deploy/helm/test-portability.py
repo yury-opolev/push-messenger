@@ -17,7 +17,7 @@ import yaml
 
 CHART = Path(__file__).resolve().parent / "push-messenger"
 parser = argparse.ArgumentParser()
-parser.add_argument("--case", choices=["secrets", "mounted", "email", "ingress", "images"])
+parser.add_argument("--case", choices=["secrets", "mounted", "email", "ingress", "images", "storage"])
 args = parser.parse_args()
 
 
@@ -422,7 +422,138 @@ def images():
         "containers"][0]["image"] == "push-messenger/gateway:dev"
 
 
-tests = {"secrets": secrets, "mounted": mounted, "email": email, "ingress": ingress, "images": images}
+def storage():
+    from copy import deepcopy
+
+    defaults = render({})
+    assert not any(d["kind"] == "ServiceAccount" for d in defaults)
+    for _, container in containers(defaults):
+        assert not any(e["name"].startswith(("PUSH_ATTACHMENT_STORE", "PUSH_ATTACHMENT_KEY",
+                                            "PUSH_ATTACHMENT_SEGMENT", "PUSH_ATTACHMENT_KEK"))
+                       for e in container.get("env", []))
+
+    case = {
+        "attachments": {"store": {"type": "objectStore", "objectStore": {
+            "url": "az://attachments", "azure": {"accountName": "synthetic"}}},
+            "encryption": {"keyProvider": "azure-key-vault",
+                "keyId": "https://synthetic.vault.azure.net/keys/images"}},
+        "azure": {"workloadIdentity": {"clientIds": {"messageSvc": "synthetic-client"}}},
+        "networkPolicy": {"egress": {"enabled": True,
+            "httpsCidrs": ["10.0.0.4/32", "10.0.0.5/32"]}},
+    }
+    for injection in ("webhook", "chart"):
+        case["azure"]["workloadIdentity"].update({
+            "injection": injection, "tenantId": "synthetic-tenant"})
+        docs = render(case)
+        comparison = render({"networkPolicy": case["networkPolicy"]})
+        for component in ("auth", "gateway", "worker"):
+            assert document(docs, "Deployment", component) == document(comparison, "Deployment", component)
+        assert [d["metadata"]["name"] for d in docs if d["kind"] == "ServiceAccount"] == ["portable-message-svc"]
+        pod = document(docs, "Deployment", "message-svc")["spec"]["template"]
+        assert pod["spec"]["serviceAccountName"] == "portable-message-svc"
+        sa = document(docs, "ServiceAccount", "message-svc")
+        assert sa["metadata"]["annotations"]["azure.workload.identity/client-id"] == "synthetic-client"
+        env = {v["name"]: v.get("value") for v in pod["spec"]["containers"][0]["env"]}
+        assert env["PUSH_ATTACHMENT_STORE"] == "object-store"
+        assert env["PUSH_ATTACHMENT_KEY_PROVIDER"] == "azure-key-vault"
+        if injection == "webhook":
+            assert pod["metadata"]["labels"]["azure.workload.identity/use"] == "true"
+        else:
+            assert env["AZURE_CLIENT_ID"] == "synthetic-client"
+            assert any("projected" in v for v in pod["spec"]["volumes"])
+        policy = document(docs, "NetworkPolicy", "message-svc")["spec"]
+        for cidr in ("10.0.0.4/32", "10.0.0.5/32"):
+            assert any(r.get("to") == [{"ipBlock": {"cidr": cidr}}] and
+                       r["ports"] == [{"protocol": "TCP", "port": 443}]
+                       for r in policy["egress"])
+        for doc, container in containers(docs):
+            if doc["metadata"]["name"] != "portable-message-svc":
+                assert not any(e["name"].startswith("PUSH_ATTACHMENT_STORE") or
+                               e["name"].startswith("PUSH_ATTACHMENT_KEY") for e in container.get("env", []))
+
+    local = {"attachments": {"store": {"type": "objectStore", "objectStore": {
+        "url": "file:///var/lib/push/attachment-blobs", "volume": {"emptyDir": {}}}},
+        "encryption": {"keyProvider": "local", "localSecondary": True},
+        "storageSecrets": {"volume": {"secret": {"secretName": "attachment-only-keys"}}}}}
+    docs = render(local)
+    pod = document(docs, "Deployment", "message-svc")["spec"]["template"]["spec"]
+    assert pod["securityContext"]["fsGroup"] == 65532, "local volume must be writable by the non-root service"
+    container = pod["containers"][0]
+    env = {v["name"]: v.get("value") for v in container["env"]}
+    assert env["PUSH_ATTACHMENT_KEY_FILE"] == "/run/push-attachment-secrets/attachment-kek"
+    assert env["PUSH_ATTACHMENT_KEY_FILE_SECONDARY"].endswith("/attachment-kek-secondary")
+    assert any(v["name"] == "attachment-bytes" for v in pod["volumes"])
+    assert any(v["name"] == "attachment-storage-keys" and
+               v["secret"]["secretName"] == "attachment-only-keys" for v in pod["volumes"])
+    for doc, other in containers(docs):
+        if doc["metadata"]["name"] != "portable-message-svc":
+            assert "attachment-kek" not in json.dumps(other.get("volumeMounts", []))
+            workload = doc["spec"] if doc["kind"] == "Pod" else doc["spec"]["template"]["spec"]
+            assert "attachment-only-keys" not in json.dumps(workload.get("volumes", []))
+
+    for source in ({"secret": {"secretName": "application-only-keys"}},
+                   {"csi": {"driver": "secrets-store.csi.k8s.io", "readOnly": True,
+                            "volumeAttributes": {"secretProviderClass": "application-only"}}}):
+        reload_case = deepcopy(local)
+        reload_case["secrets"] = {"reload": True, "volume": source}
+        docs = render(reload_case)
+        for doc, other in containers(docs):
+            workload = doc["spec"] if doc["kind"] == "Pod" else doc["spec"]["template"]["spec"]
+            dedicated = [v for v in workload.get("volumes", []) if v["name"] == "attachment-storage-keys"]
+            if doc["metadata"]["name"] == "portable-message-svc":
+                assert len(dedicated) == 1
+            else:
+                assert not dedicated
+        del reload_case["attachments"]["storageSecrets"]
+        render(reload_case, "attachments.storageSecrets.volume")
+
+    static = deepcopy(local)
+    static["attachments"]["store"]["objectStore"]["s3"] = {"staticCredentials": True}
+    static["attachments"]["storageSecrets"]["volume"] = {
+        "csi": {"driver": "secrets-store.csi.k8s.io", "readOnly": True,
+                "volumeAttributes": {"secretProviderClass": "attachment-only"}}}
+    pod = document(render(static), "Deployment", "message-svc")["spec"]["template"]["spec"]
+    env = {v["name"]: v.get("value") for v in pod["containers"][0]["env"]}
+    assert env["PUSH_ATTACHMENT_STORE_S3_SECRET_KEY_FILE"] == "/run/push-attachment-secrets/attachment-s3-secret-key"
+    assert any(v.get("csi", {}).get("volumeAttributes", {}).get("secretProviderClass")
+               == "attachment-only" for v in pod["volumes"])
+
+    for changes, error in [
+        ({"encryption": {"keyProvider": "invalid"}}, "encryption.keyProvider"),
+        ({"encryption": {"keyProvider": "azure-key-vault"}}, "encryption.keyId"),
+        ({"encryption": {"segmentBytes": 0}}, "encryption.segmentBytes"),
+        ({"encryption": {"minRsaBits": 2048}}, "encryption.minRsaBits"),
+        ({"encryption": {"dekCache": {"size": 1}}}, "encryption.dekCache.size"),
+        ({"store": {"type": "objectStore"}}, "objectStore.url"),
+        ({"store": {"type": "objectStore", "objectStore": {"url": "s3://bucket"}}}, "requires encryption"),
+    ]:
+        render({"attachments": changes}, error)
+    bad = deepcopy(local)
+    bad["attachments"]["store"]["objectStore"]["mountPath"] = "/etc/push/application-keys"
+    render(bad, "mountPath")
+    bad = deepcopy(local)
+    bad["secrets"] = {"files": {"attachment-kek": ""}}
+    render(bad, "attachment-kek")
+    bad = deepcopy(local)
+    bad["attachments"]["storageSecrets"]["mountPath"] = "/etc/push/application-keys"
+    render(bad, "storageSecrets.mountPath")
+    bad = deepcopy(local)
+    bad["attachments"]["storageSecrets"]["volume"] = {"emptyDir": {}}
+    render(bad, "storageSecrets.volume")
+    disabled = deepcopy(local)
+    disabled["attachments"]["enabled"] = False
+    pod = document(render(disabled), "Deployment", "message-svc")["spec"]["template"]["spec"]
+    assert not any(v["name"] in ("attachment-bytes", "attachment-storage-keys")
+                   for v in pod.get("volumes", []))
+
+    docs = render({"serviceAccounts": {"messageSvcAnnotations": {"eks.amazonaws.com/role-arn": "synthetic-role"}}})
+    sa = document(docs, "ServiceAccount", "message-svc")
+    assert sa["metadata"]["annotations"]["eks.amazonaws.com/role-arn"] == "synthetic-role"
+    pod = document(docs, "Deployment", "message-svc")["spec"]["template"]["spec"]
+    assert pod["serviceAccountName"] == "portable-message-svc"
+
+
+tests = {"secrets": secrets, "mounted": mounted, "email": email, "ingress": ingress, "images": images, "storage": storage}
 for name, test in tests.items():
     if args.case is None or args.case == name:
         test()

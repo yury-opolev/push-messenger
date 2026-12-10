@@ -562,10 +562,10 @@ impl Config {
         if !(self.api_url.starts_with("https://") || self.api_url.starts_with("http://")) {
             return invalid("api_url must start with https:// (or http://)");
         }
-        if let Some(socket_url) = &self.socket_url {
-            if !(socket_url.starts_with("wss://") || socket_url.starts_with("ws://")) {
-                return invalid("socket_url must start with wss:// (or ws://)");
-            }
+        if let Some(socket_url) = &self.socket_url
+            && !(socket_url.starts_with("wss://") || socket_url.starts_with("ws://"))
+        {
+            return invalid("socket_url must start with wss:// (or ws://)");
         }
         if self.key.name.trim().is_empty() {
             return invalid("key.name must not be empty");

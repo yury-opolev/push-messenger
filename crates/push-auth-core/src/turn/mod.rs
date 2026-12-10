@@ -513,10 +513,10 @@ impl Turn {
         };
         let mut kept = slot.lock().await;
         let now = (self.clock)();
-        if let Some(minted) = kept.as_ref() {
-            if minted.expires_at - margin > now {
-                return Ok(minted.clone());
-            }
+        if let Some(minted) = kept.as_ref()
+            && minted.expires_at - margin > now
+        {
+            return Ok(minted.clone());
         }
         let provider = self.provider.as_ref().ok_or(AuthError::TurnUnavailable)?;
         match provider.mint(settings, now).await {

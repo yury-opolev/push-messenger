@@ -234,13 +234,13 @@ pub fn judge(report: &CallsReport, interrupted: bool) -> (Status, Vec<String>) {
             ));
         }
     }
-    if let Some(p95) = report.latency.setup.p95_ms {
-        if u64::from(p95) > report.workload.setup_p95_limit_ms {
-            failures.push(format!(
-                "call setup p95 {p95} ms is above {} ms",
-                report.workload.setup_p95_limit_ms
-            ));
-        }
+    if let Some(p95) = report.latency.setup.p95_ms
+        && u64::from(p95) > report.workload.setup_p95_limit_ms
+    {
+        failures.push(format!(
+            "call setup p95 {p95} ms is above {} ms",
+            report.workload.setup_p95_limit_ms
+        ));
     }
     if let Some(error) = report.redis.as_ref().and_then(|redis| redis.error.as_ref()) {
         failures.push(format!(

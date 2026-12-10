@@ -28,6 +28,49 @@ jobs:
       - run: docker pull redis:7-alpine
       - run: cargo test --workspace --locked
 
+  # Opt-in outside CI: actual signed gateway/SDK image downloads over encrypted local
+  # and MinIO storage, plus the same raw streaming contract used for other providers.
+  attachment-storage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - run: docker pull postgres:17-alpine && docker pull redis:7-alpine
+      - run: docker build -f deploy/docker/minio-smoke.Dockerfile -t push-minio-smoke deploy/docker
+      - name: Start disposable loopback MinIO and credential files
+        shell: bash
+        run: |
+          mkdir -p .minio-smoke
+          # Synthetic credentials for this disposable server only.
+          printf %s smoke-access > .minio-smoke/access-key
+          printf %s smoke-secret-key > .minio-smoke/secret-key
+          docker run -d --name push-minio-smoke -p 127.0.0.1:19000:9000 \
+            -e MINIO_ROOT_USER=smoke-access -e MINIO_ROOT_PASSWORD=smoke-secret-key \
+            --tmpfs /data:rw,uid=1000,gid=1000,mode=0700 push-minio-smoke
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent http://127.0.0.1:19000/minio/health/ready >/dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent http://127.0.0.1:19000/minio/health/ready >/dev/null
+          # Root credentials are used only to create a disposable test bucket.
+          curl --fail --silent --aws-sigv4 aws:amz:us-east-1:s3 \
+            --user smoke-access:smoke-secret-key -X PUT http://127.0.0.1:19000/attachments
+          echo "PUSH_BLOB_MINIO_BUCKET=attachments" >> "$GITHUB_ENV"
+          echo "PUSH_BLOB_MINIO_ENDPOINT=http://127.0.0.1:19000" >> "$GITHUB_ENV"
+          echo "PUSH_BLOB_MINIO_ACCESS_KEY_FILE=$GITHUB_WORKSPACE/.minio-smoke/access-key" >> "$GITHUB_ENV"
+          echo "PUSH_BLOB_MINIO_SECRET_KEY_FILE=$GITHUB_WORKSPACE/.minio-smoke/secret-key" >> "$GITHUB_ENV"
+      - run: cargo test -p push-blob --test contract --locked minio_contract -- --ignored --nocapture
+      - run: cargo test -p push-smoke --test blob_images --locked -- --ignored --nocapture --test-threads 1
+      - name: Clean up disposable server and keys
+        if: always()
+        run: |
+          docker rm -f push-minio-smoke >/dev/null 2>&1 || true
+          rm -rf .minio-smoke
+
   # The crates build with the oldest supported Rust (rust-version). Tests run on stable
   # above: their dev-dependencies (testcontainers) need a newer Rust, which consumers
   # never compile.
@@ -38,9 +81,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
-          toolchain: "1.85"
+          toolchain: "1.91.1"
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      - run: cargo build --workspace --locked
+      - run: cargo +1.91.1 build --workspace --locked
 
   # The voice adapter protocol's decoders under libFuzzer (docs/voice-adapter-protocol.md):
   # a short smoke run of each cargo-fuzz target on nightly. The crate's own tests run the

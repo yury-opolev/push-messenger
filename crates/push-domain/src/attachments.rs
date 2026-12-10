@@ -29,7 +29,7 @@ pub const QUOTA_HOUR: TimeDelta = TimeDelta::hours(1);
 /// The window of the received bytes quota.
 pub const QUOTA_DAY: TimeDelta = TimeDelta::hours(24);
 
-/// An upload's metadata. The bytes are read apart ([`AttachmentStore::data`]).
+/// An upload's metadata. Bytes are stored and read separately through [`crate::BlobStore`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attachment {
     pub id: AttachmentId,
@@ -93,27 +93,104 @@ pub struct GcReport {
     pub log_rows: u64,
 }
 
-/// Where uploads and their bytes are kept. Every [`Store`](crate::Store) is one.
+/// Physical location and optional serialized envelope. Never exposed on the wire.
+#[derive(Clone, PartialEq, Eq)]
+pub struct BlobRecord {
+    pub backend: String,
+    pub object_id: AttachmentId,
+    pub envelope: Option<String>,
+}
+
+impl std::fmt::Debug for BlobRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BlobRecord")
+            .field("backend", &self.backend)
+            .field("object_id", &self.object_id)
+            .field("envelope", &self.envelope.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+impl BlobRecord {
+    pub fn postgres(id: AttachmentId) -> Self {
+        Self {
+            backend: "postgres".into(),
+            object_id: id,
+            envelope: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct BlobDeletion {
+    pub object_id: AttachmentId,
+    pub backend: String,
+    pub attempts: u32,
+    /// Opaque lease generation: stale workers must not acknowledge a new lease.
+    pub lease: uuid::Uuid,
+}
+
+/// Upload metadata, quota accounting and byte references. Every [`Store`](crate::Store) is one.
 #[async_trait]
 pub trait AttachmentStore: Send + Sync {
-    /// Stores an unclaimed upload and its bytes and logs `received_bytes` for the quota, in
-    /// one transaction holding the uploader's user lock, after checking [`check_quota`]
-    /// on the uploader's usage at `now`. Over quota: `RateLimited` with the seconds until
-    /// enough of the window frees. An uploader whose account is deleted: `UnknownDevice`.
+    async fn reserve_blob(&self, object_id: AttachmentId) -> DomainResult<()>;
+    /// Atomically fence a genuinely unreferenced generation against late publication.
+    async fn claim_orphan(&self, object_id: AttachmentId) -> DomainResult<bool>;
+    async fn finish_orphan(&self, object_id: AttachmentId) -> DomainResult<()>;
+    async fn repair_cursor(
+        &self,
+        backend: &str,
+        now: DateTime<Utc>,
+    ) -> DomainResult<(DateTime<Utc>, Option<String>)>;
+    async fn save_repair_cursor(
+        &self,
+        backend: &str,
+        cutoff: DateTime<Utc>,
+        cursor: Option<String>,
+    ) -> DomainResult<()>;
+    /// Commits unclaimed metadata and its byte reference with quota accounting after bytes
+    /// publish. Holds the uploader's user lock and checks [`check_quota`] against
+    /// `received_bytes`. A deleted uploader is refused with `UnknownDevice`.
     async fn put(
         &self,
         attachment: Attachment,
-        data: Vec<u8>,
+        blob: BlobRecord,
         quota: &Quota,
         received_bytes: u64,
         now: DateTime<Utc>,
     ) -> DomainResult<()>;
+    /// `None` also for deleted metadata; absence of an envelope record on a live legacy row
+    /// means PostgreSQL plaintext, not permission to guess a format from object bytes.
+    async fn blob_record(&self, id: AttachmentId) -> DomainResult<Option<BlobRecord>>;
+    /// Compare-and-swap used by migration/rotation; never recreates deleted metadata.
+    async fn replace_blob(
+        &self,
+        id: AttachmentId,
+        expected: BlobRecord,
+        replacement: BlobRecord,
+    ) -> DomainResult<bool>;
+    async fn scan_attachments(
+        &self,
+        after: Option<AttachmentId>,
+        limit: u32,
+    ) -> DomainResult<Vec<Attachment>>;
+    async fn claim_blob_deletions(
+        &self,
+        now: DateTime<Utc>,
+        limit: u32,
+    ) -> DomainResult<Vec<BlobDeletion>>;
+    async fn finish_blob_deletion(
+        &self,
+        deletion: BlobDeletion,
+        success: bool,
+        now: DateTime<Utc>,
+    ) -> DomainResult<()>;
+    /// Whether repair must retain an object (live reference or pending deletion).
+    async fn blob_referenced(&self, object_id: AttachmentId) -> DomainResult<bool>;
     /// The user's upload log at `now`.
     async fn quota_usage(&self, user: UserId, now: DateTime<Utc>) -> DomainResult<QuotaUsage>;
     /// The metadata of an upload, without its bytes.
     async fn get(&self, id: AttachmentId) -> DomainResult<Option<Attachment>>;
-    /// The bytes of an upload.
-    async fn data(&self, id: AttachmentId) -> DomainResult<Option<Vec<u8>>>;
     /// Deletes an upload and its bytes. A no-op for an unknown id.
     async fn delete(&self, id: AttachmentId) -> DomainResult<()>;
     /// Deletes unclaimed uploads created at or before `now - UPLOAD_TTL` and upload log
@@ -178,8 +255,8 @@ where
     C: Clock,
     N: Notifier,
 {
-    /// The store of uploads and their bytes (it is the messaging store).
-    pub fn attachment_store(&self) -> &impl AttachmentStore {
+    /// The upload metadata store (it is the messaging store).
+    pub fn attachment_store(&self) -> &S {
         &self.store
     }
 
@@ -394,6 +471,44 @@ mod tests {
     use chrono::TimeZone;
 
     use super::*;
+
+    #[tokio::test]
+    async fn in_memory_blob_listing_advances_past_257_young_entries_with_bounded_pages() {
+        let store = crate::InMemoryStore::default();
+        let cutoff = Utc::now() - TimeDelta::hours(1);
+        let mut uploaded = std::collections::HashSet::new();
+        for _ in 0..257 {
+            let id = AttachmentId::new();
+            crate::BlobStore::put(&store, id, Box::pin(futures_util::stream::empty()), 0)
+                .await
+                .unwrap();
+            uploaded.insert(id);
+        }
+
+        let first = crate::BlobStore::list(&store, cutoff, None).await.unwrap();
+        assert!(first.ids.is_empty());
+        assert!(
+            first.next.is_some(),
+            "young entries still consume the scan budget"
+        );
+        let second = crate::BlobStore::list(&store, cutoff, first.next)
+            .await
+            .unwrap();
+        assert!(second.ids.is_empty());
+        assert!(second.next.is_none());
+
+        let cutoff = Utc::now() + TimeDelta::hours(1);
+        let first = crate::BlobStore::list(&store, cutoff, None).await.unwrap();
+        assert_eq!(first.ids.len(), 256);
+        assert!(first.next.is_some());
+        let second = crate::BlobStore::list(&store, cutoff, first.next)
+            .await
+            .unwrap();
+        assert_eq!(second.ids.len(), 1);
+        assert!(second.next.is_none());
+        let found: std::collections::HashSet<_> = first.ids.into_iter().chain(second.ids).collect();
+        assert_eq!(found, uploaded);
+    }
 
     fn now() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 1, 1, 12, 0, 0).unwrap()

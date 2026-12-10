@@ -53,10 +53,10 @@ impl Jobs {
                 ),
             };
         }
-        if let Some(cleanup) = &self.cleanup {
-            if let Some(outcome) = cleanup.run(&job.kind).await {
-                return outcome;
-            }
+        if let Some(cleanup) = &self.cleanup
+            && let Some(outcome) = cleanup.run(&job.kind).await
+        {
+            return outcome;
         }
         match AccountEvent::parse(&job.kind, &job.payload) {
             Some(Ok(event)) => self.accounts.apply(event).await,

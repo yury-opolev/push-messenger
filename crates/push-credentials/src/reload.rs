@@ -372,11 +372,11 @@ impl SecretReloader {
                         .map(|second| (text, Some(second))),
                     None => Some((text, None)),
                 });
-        if let Some((text, second)) = files_text {
-            if let Ok(value) = build(&text, second.as_deref()) {
-                target.replace(value);
-                raw = (text, second);
-            }
+        if let Some((text, second)) = files_text
+            && let Ok(value) = build(&text, second.as_deref())
+        {
+            target.replace(value);
+            raw = (text, second);
         }
         let pair = Pair {
             primary: variable(primary.0, primary_path.clone()),

@@ -704,10 +704,10 @@ impl Message for AdapterMessage {
                 check_id("call_id", &transcript.call_id)?;
                 check_id("utterance_id", &transcript.utterance_id)?;
                 check_text("text", &transcript.text)?;
-                if let Some(confidence) = transcript.confidence {
-                    if !(0.0..=1.0).contains(&confidence) {
-                        return invalid("confidence", Problem::OutOfRange);
-                    }
+                if let Some(confidence) = transcript.confidence
+                    && !(0.0..=1.0).contains(&confidence)
+                {
+                    return invalid("confidence", Problem::OutOfRange);
                 }
                 match &transcript.language {
                     Some(language) => check_language("language", language),

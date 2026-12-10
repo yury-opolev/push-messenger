@@ -1110,15 +1110,16 @@ impl CodaBackend {
         let result = session.call(METHOD, params, None).await;
         lock(&session.tracker).prompt_pending = false;
         let result = result?;
-        if is_refusal(&result) && !flag(&result, "interrupted") {
-            if let Some(error) = optional_text(&result, "error") {
-                return Err(BackendError {
-                    method: METHOD.to_owned(),
-                    code: "turn".to_owned(),
-                    message: error,
-                    kind: ErrorKind::Other,
-                });
-            }
+        if is_refusal(&result)
+            && !flag(&result, "interrupted")
+            && let Some(error) = optional_text(&result, "error")
+        {
+            return Err(BackendError {
+                method: METHOD.to_owned(),
+                code: "turn".to_owned(),
+                message: error,
+                kind: ErrorKind::Other,
+            });
         }
         Ok(())
     }

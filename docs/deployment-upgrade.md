@@ -26,7 +26,9 @@ and trusted client-IP headers. Moving to a consumer-managed Secret is a separate
 ## 0. Preconditions and explicit target
 
 The examples use **PowerShell 7 on Windows**, kubectl, Helm, Docker and a checked-out
-new source tree. Linux/macOS operators need equivalent fail-closed automation,
+new source tree. Building the new service images requires **Rust 1.91.1 or newer**;
+optional media/voice builds additionally require CMake.
+Linux/macOS operators need equivalent fail-closed automation,
 including a private stdin transport for merge patches. Do not paste these into a shell with tracing/transcription,
 command-output capture, or a CI job that logs stdin. All native exits must be checked.
 Run each phase deliberately, not as an unattended whole-document script.
@@ -563,4 +565,17 @@ Before enabling, check the ingress controller's request body limit on `/v1/attac
 chart default rises to `1Gi`, and its request to `256Mi`) and the database growth to expect
 ([deployment-configuration.md](deployment-configuration.md#image-attachments)). To
 disable attachments again, set `attachments.enabled: false`: stored images stay in the
-database, and clients see `[image]` text instead.
+configured byte store, and clients see `[image]` text instead.
+
+### Optional encrypted/object byte storage
+
+The PostgreSQL plaintext default is unchanged. Additive migrations `0013` and `0014`
+introduce explicit byte locations/envelopes, streaming PostgreSQL chunks, deletion
+outbox and publication/repair state; do not edit or replay `0012`. Upgrade all
+message-svc replicas before switching storage. Existing installations must opt into
+legacy plaintext reads and PostgreSQL fallback during an object-store move, run the
+verified resumable operator command, check old/new signed downloads and remaining source
+rows, then disable both flags. Encryption-only PostgreSQL needs the legacy flag, not
+the object-store fallback. Details and rollback limits:
+[attachment migration, rotation and recovery](attachments.md#10-migration-rotation-and-recovery).
+Never roll back to a binary that cannot interpret encrypted location records.

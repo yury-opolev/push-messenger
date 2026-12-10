@@ -17,7 +17,14 @@ Creation must refuse replacement and publish only completed objects.
 ## Encryption
 
 An application-layer wrapper uses RustCrypto AES-256-GCM, with an independent zeroized
-random 32-byte DEK per attachment. A versioned header, UUID, segment position and finality
+random 32-byte DEK seed per attachment. HKDF-SHA256 derives a single-use AES key for each
+segment, binding a fixed label, format version, UUID, segment index and finality; every
+segment uses the constant zero nonce. The seed is never a cipher key. Local KEKs use
+RFC3394 AES-KW, not GCM. Azure RSA-OAEP-256 keys require at least 4096 bits and wrapKey/
+unwrapKey operations, validated through authenticated key-properties reads at startup
+and on new versions. This requires key read permission as well as wrap/unwrap: a strict
+wrap/unwrap-only identity cannot satisfy the revised inspection requirement.
+A versioned header, UUID, segment position and finality
 are authenticated. Checked arithmetic maps plaintext ranges to ciphertext segments.
 Envelope records live with metadata, never with objects. Local keys and identity-authenticated
 Azure Key Vault, AWS KMS and GCP KMS wrap keys, recording an immutable KEK version.

@@ -71,15 +71,15 @@ fn delegated(
     if claims.idtyp.as_deref() == Some("app") || scopes.is_empty() {
         return Err(Reason::AppOnly);
     }
-    if let Some(required) = &settings.required_scope {
-        if !scopes.contains(&required.as_str()) {
-            return Err(Reason::Scope);
-        }
+    if let Some(required) = &settings.required_scope
+        && !scopes.contains(&required.as_str())
+    {
+        return Err(Reason::Scope);
     }
-    if let Some(role) = &settings.required_role {
-        if !claims.roles.iter().any(|held| held == role) {
-            return Err(Reason::Role);
-        }
+    if let Some(role) = &settings.required_role
+        && !claims.roles.iter().any(|held| held == role)
+    {
+        return Err(Reason::Role);
     }
     if !settings.client_apps.is_empty()
         && !claims

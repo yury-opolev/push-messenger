@@ -49,18 +49,16 @@ where
         }
         let now = self.clock.now();
         let by_agent = tx.agent_owner(creator).await?.is_some();
-        if by_agent {
-            if let Some(owner) = acting_agent(&mut tx, creator).await? {
-                // Every user's lock in one call, before the gate takes the agent's again.
-                // Nobody else can know the new group yet, so taking them before its
-                // conversation lock cannot form a cycle.
-                let mut users = others.clone();
-                users.push(creator);
-                tx.lock_users(&users).await?;
-                let ask = Ask::group(title.clone(), others.clone());
-                if let Gate::Waiting { action, new } = gate(&mut tx, creator, ask, now).await? {
-                    return self.wait_for_owner(tx, owner, action, new).await;
-                }
+        if by_agent && let Some(owner) = acting_agent(&mut tx, creator).await? {
+            // Every user's lock in one call, before the gate takes the agent's again.
+            // Nobody else can know the new group yet, so taking them before its
+            // conversation lock cannot form a cycle.
+            let mut users = others.clone();
+            users.push(creator);
+            tx.lock_users(&users).await?;
+            let ask = Ask::group(title.clone(), others.clone());
+            if let Gate::Waiting { action, new } = gate(&mut tx, creator, ask, now).await? {
+                return self.wait_for_owner(tx, owner, action, new).await;
             }
         }
         let (id, events) = create_group_on(&mut tx, creator, title, &others, by_agent, now).await?;

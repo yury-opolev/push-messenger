@@ -46,6 +46,10 @@ spec:
       {{- end }}
     spec:
       automountServiceAccountToken: false
+      {{- if and .Values.attachments.enabled (eq .Values.attachments.store.type "objectStore") .Values.attachments.store.objectStore.volume }}
+      securityContext:
+        fsGroup: 65532
+      {{- end }}
       {{- with include "push.serviceAccount" (dict "root" . "component" "message-svc") }}
       {{- . | trim | nindent 6 }}
       {{- end }}
@@ -107,6 +111,9 @@ spec:
             - name: PUSH_ATTACHMENTS_ENABLED
               value: {{ ternary "true" "false" (eq (include "push.attachmentsEnabled" .) "true") | quote }}
             {{- if include "push.attachmentsEnabled" . }}
+            {{- with include "push.attachmentStorageEnv" . }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
             {{- with .Values.attachments }}
             - name: PUSH_ATTACHMENT_MAX_BYTES
               value: {{ int64 .maxBytes | quote }}
@@ -151,11 +158,11 @@ spec:
             periodSeconds: 10
           resources:
             {{- toYaml .Values.messageSvc.resources | nindent 12 }}
-          {{- with (printf "%s%s" (include "push.identityMounts" (dict "root" . "key" "messageSvc" "postgres" true "redis" true)) (include "push.applicationMounts" (dict "root" . "component" "message-svc"))) }}
+          {{- with (printf "%s%s%s" (include "push.identityMounts" (dict "root" . "key" "messageSvc" "postgres" true "redis" true)) (include "push.applicationMounts" (dict "root" . "component" "message-svc")) (include "push.attachmentStorageMounts" .)) }}
           volumeMounts:
             {{- . | trim | nindent 12 }}
           {{- end }}
-      {{- with (printf "%s%s" (include "push.identityVolumes" (dict "root" . "key" "messageSvc" "postgres" true "redis" true)) (include "push.applicationVolumes" (dict "root" . "component" "message-svc"))) }}
+      {{- with (printf "%s%s%s" (include "push.identityVolumes" (dict "root" . "key" "messageSvc" "postgres" true "redis" true)) (include "push.applicationVolumes" (dict "root" . "component" "message-svc")) (include "push.attachmentStorageVolumes" .)) }}
       volumes:
         {{- . | trim | nindent 8 }}
       {{- end }}

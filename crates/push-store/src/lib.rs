@@ -74,3 +74,5 @@ pub async fn run_migrations(
 pub async fn connect_pool(url: &str, options: &StoreOptions) -> Result<sqlx::PgPool, sqlx::Error> {
     Connector::from_url(url)?.pool(options).await
 }
+mod blob;
+pub use blob::PgBlobStore;

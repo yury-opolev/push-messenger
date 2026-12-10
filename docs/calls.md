@@ -1526,7 +1526,7 @@ switching with `Client::set_calls_advertised` ([§18](#18-push-sdk)) outside cal
 
 | | |
 |---|---|
-| Rust | **1.89** with the feature (str0m's MSRV); push-sdk without it keeps the workspace's 1.85 |
+| Rust | **1.91.1** with or without the feature (the workspace minimum) |
 | Build tools | a C compiler and CMake (libopus through `opusic-sys`; AWS-LC through `aws-lc-sys`, NASM is bundled for Windows x64) |
 | Platforms | Windows and Linux are built and tested in CI; macOS should build (untested) |
 | Network | UDP to the peer or the TURN server, or TCP to the TURN server; IPv4 |
@@ -1628,7 +1628,7 @@ samples.
 
 All pass `cargo deny check` (`deny.toml`); `ctutils` is pinned at 0.4.4 or later for
 RUSTSEC-2026-0385. The `msrv` CI job builds the workspace's default features with Rust
-1.85, which never compiles the feature: only push-smoke's tests enable it (a
+1.91.1, which never compiles the feature: only push-smoke's tests enable it (a
 dev-dependency).
 
 ### 19.6 Smoke test

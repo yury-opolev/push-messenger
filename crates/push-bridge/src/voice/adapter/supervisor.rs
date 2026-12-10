@@ -392,10 +392,11 @@ struct FailureLog {
 
 impl FailureLog {
     fn should_warn(&mut self, reason: &str, now: Instant) -> bool {
-        if let Some((last, at)) = &self.last {
-            if last == reason && now.saturating_duration_since(*at) < REPEAT_LOG_INTERVAL {
-                return false;
-            }
+        if let Some((last, at)) = &self.last
+            && last == reason
+            && now.saturating_duration_since(*at) < REPEAT_LOG_INTERVAL
+        {
+            return false;
         }
         self.last = Some((reason.to_owned(), now));
         true

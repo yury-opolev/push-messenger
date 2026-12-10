@@ -403,16 +403,16 @@ impl Definition {
                     format!("an interactive block cannot use the optional param {name:?}"),
                 ));
             }
-            if let (Block::Heading(_), ParamType::String { max_len, .. }) = (block, &spec.ty) {
-                if *max_len as usize > MAX_HEADING_CHARS {
-                    return Err(at(
-                        &param_path,
-                        format!(
-                            "a heading block needs a param with max_len at most \
+            if let (Block::Heading(_), ParamType::String { max_len, .. }) = (block, &spec.ty)
+                && *max_len as usize > MAX_HEADING_CHARS
+            {
+                return Err(at(
+                    &param_path,
+                    format!(
+                        "a heading block needs a param with max_len at most \
                              {MAX_HEADING_CHARS}; {name:?} has {max_len}"
-                        ),
-                    ));
-                }
+                    ),
+                ));
             }
             if let (Block::Multi { min, max, .. }, ParamType::List { max_items, .. }) =
                 (block, &spec.ty)
