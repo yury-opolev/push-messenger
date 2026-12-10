@@ -1059,6 +1059,14 @@ mod tests {
             &mut self,
             capabilities: Vec<i32>,
         ) -> (crate::testing::Server, push_proto::v1::Identify) {
+            self.ready_with_limit(capabilities, 0).await
+        }
+
+        async fn ready_with_limit(
+            &mut self,
+            capabilities: Vec<i32>,
+            attachment_max_bytes: u64,
+        ) -> (crate::testing::Server, push_proto::v1::Identify) {
             let mut socket = self.gateway.next().await;
             let Body::Identify(identify) = recv(&mut socket).await else {
                 panic!("Identify first");
@@ -1068,6 +1076,7 @@ mod tests {
                 device_id: bytes(self.auth.device.0),
                 heartbeat_ms: 30_000,
                 capabilities,
+                attachment_max_bytes,
             };
             send(&mut socket, Body::Ready(ready)).await;
             (socket, identify)
@@ -1170,6 +1179,82 @@ mod tests {
             identify.capabilities,
             vec![i32::from(Capability::Attachments)]
         );
+    }
+
+    #[tokio::test]
+    async fn attachment_limit_is_only_known_on_the_current_offering_connection() {
+        use push_proto::v1::Capability;
+        for (offered, limit, expected) in [
+            (true, 4096, Some(4096)),
+            (true, 0, None),
+            (false, 4096, None),
+        ] {
+            let mut f = Fixture::new().await;
+            assert_eq!(f.client.attachment_max_bytes(), None);
+            f.client.connect().unwrap();
+            let caps = if offered {
+                vec![Capability::Attachments.into()]
+            } else {
+                vec![]
+            };
+            let (_socket, identify) = f.ready_with_limit(caps, limit).await;
+            f.client
+                .wait_connected(Duration::from_secs(5))
+                .await
+                .unwrap();
+            assert!(identify.capabilities.is_empty(), "app has not opted in");
+            assert_eq!(f.client.attachment_max_bytes(), expected);
+            f.client.disconnect().unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while f.client.attachment_max_bytes().is_some() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn image_validation_uses_the_advertised_limit_and_offline_fallback() {
+        use crate::{ImageUpload, MAX_IMAGE_BYTES};
+        use push_proto::v1::Capability;
+        for limit in [64_u64, MAX_IMAGE_BYTES as u64 + 1] {
+            let mut f = Fixture::start_with(|config| config.attachments = true).await;
+            let (conversation, _) = f.conversation();
+            let image = |size| {
+                vec![ImageUpload {
+                    bytes: vec![1; size],
+                    media_type: "image/png".into(),
+                }]
+            };
+            assert!(
+                f.client
+                    .send_images(conversation, image(MAX_IMAGE_BYTES + 1), "")
+                    .await
+                    .is_err()
+            );
+            f.client.connect().unwrap();
+            let (_socket, _) = f
+                .ready_with_limit(vec![Capability::Attachments.into()], limit)
+                .await;
+            f.client
+                .wait_connected(Duration::from_secs(5))
+                .await
+                .unwrap();
+            assert!(
+                f.client
+                    .send_images(conversation, image(limit as usize + 1), "")
+                    .await
+                    .is_err()
+            );
+            assert!(
+                f.client
+                    .send_images(conversation, image(limit as usize), "")
+                    .await
+                    .is_ok()
+            );
+        }
     }
 
     #[tokio::test]

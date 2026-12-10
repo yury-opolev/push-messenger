@@ -7,8 +7,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use push_domain::{
-    AgentPolicy, AgentSettings, Clock, ConversationId, ConversationKind, MAX_HISTORY_PAGE,
-    Messaging, Notifier, OutgoingPolicyChange, OwnerAction, Store, UserId,
+    AgentPolicy, AgentSettings, AttachmentId, Clock, ConversationId, ConversationKind,
+    MAX_HISTORY_PAGE, MessageId, Messaging, Notifier, OutgoingPolicyChange, OwnerAction, Store,
+    UserId,
 };
 use push_proto::id_bytes;
 use push_proto::internal::v1::{
@@ -21,7 +22,7 @@ use push_proto::v1::{self, Contact, ContactList, HistoryPage};
 use tokio_util::sync::CancellationToken;
 use tonic::{Request, Response, Status};
 
-use crate::attachments::delivers;
+use crate::attachments::{AttachmentSettings, delivers};
 use crate::calls::history::{cursor, entry};
 use crate::convert::{
     Viewer, agent_settings, contact_state, domain_error, inbound_policy_from_wire, invalid, micros,
@@ -32,11 +33,20 @@ use crate::sizes::{HISTORY_BUDGET, newest_within};
 /// Serves `AgentOwners` over the messaging service.
 pub struct AgentOwnersApi<S, C, N> {
     messaging: Arc<Messaging<S, C, N>>,
+    attachments: Option<AttachmentSettings>,
 }
 
 impl<S, C, N> AgentOwnersApi<S, C, N> {
     pub fn new(messaging: Arc<Messaging<S, C, N>>) -> Self {
-        Self { messaging }
+        Self {
+            messaging,
+            attachments: None,
+        }
+    }
+
+    pub fn with_attachments(mut self, settings: AttachmentSettings) -> Self {
+        self.attachments = Some(settings);
+        self
     }
 }
 
@@ -245,6 +255,32 @@ where
             entries,
             has_more: page.has_more || cut,
         }))
+    }
+
+    async fn attachment_link(
+        &self,
+        request: Request<internal::AgentAttachmentLinkRequest>,
+    ) -> Result<Response<v1::AttachmentLinkReply>, Status> {
+        let request = request.into_inner();
+        let (owner, agent) = agent_ref(request.agent.as_ref())?;
+        let conversation = parse_id(&request.conversation_id, "conversation_id", ConversationId)?;
+        let message = parse_id(&request.message_id, "message_id", MessageId)?;
+        let attachment = parse_id(&request.attachment_id, "attachment_id", AttachmentId)?;
+        let target = self
+            .messaging
+            .owner_attachment_link_target(owner, agent, conversation, message, attachment)
+            .await
+            .map_err(domain_error)?;
+        let settings = self
+            .attachments
+            .as_ref()
+            .ok_or_else(crate::attachments::not_available)?;
+        Ok(Response::new(settings.owner_link(
+            target.id,
+            agent,
+            owner,
+            self.messaging.now(),
+        )))
     }
 
     async fn call_history(

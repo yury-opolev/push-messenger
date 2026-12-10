@@ -285,8 +285,20 @@ int main(int argc, char **argv) {
     if (store.saves < 1) fail("the session is saved in the app's store", NULL);
     step("signed in; the session is in the app's secret store");
 
+    {
+        uint64_t limit = 123;
+        if (push_client_attachment_max_bytes(client, &limit, &error) != PUSH_OK ||
+            limit != 0) fail("offline attachment max bytes", error);
+        expect_code("NULL attachment max bytes",
+                    push_client_attachment_max_bytes(client, NULL, &error), &error, "invalid");
+    }
     if (push_client_connect(client, &error) != PUSH_OK) fail("connect", error);
     if (push_client_wait_connected(client, 10000, &error) != PUSH_OK) fail("wait connected", error);
+    {
+        uint64_t limit = 0;
+        if (push_client_attachment_max_bytes(client, &limit, &error) != PUSH_OK ||
+            limit != 10 * 1024 * 1024) fail("attachment max bytes", error);
+    }
     if (push_client_open_direct(client, "0199e1c2-0000-7000-8000-000000000001", &text, &error) !=
         PUSH_OK)
         fail("open a direct conversation", error);

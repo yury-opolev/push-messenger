@@ -1,5 +1,33 @@
 //! Between domain values and protobuf messages.
 
+#[cfg(test)]
+mod attachment_errors {
+    use super::*;
+
+    #[test]
+    fn only_expired_or_collected_uploads_require_reupload() {
+        for (reason, code) in [
+            ("expired", "ERROR_CODE_ATTACHMENT_EXPIRED"),
+            (
+                "expired or unknown attachment",
+                "ERROR_CODE_ATTACHMENT_EXPIRED",
+            ),
+            ("unknown attachment", "ERROR_CODE_ATTACHMENT_EXPIRED"),
+            ("not your upload", "ERROR_CODE_INVALID"),
+            ("already used", "ERROR_CODE_INVALID"),
+        ] {
+            let domain = DomainError::Invalid(ValidationError::Attachment(reason));
+            let diagnostic = domain.to_string();
+            let status = domain_error(domain);
+            assert_eq!(status.code(), Code::InvalidArgument);
+            let error = push_proto::error_from_status(&status);
+            assert_eq!(error.code().as_str_name(), code, "{reason}");
+            assert_eq!(error.message, diagnostic);
+            assert!(!error.retryable, "an unchanged frame cannot succeed");
+        }
+    }
+}
+
 use chrono::{DateTime, Utc};
 use push_domain::{
     ActivityState, AgentSettings, ContactState, ContentType, DomainError, Entry, EntryKind,
@@ -50,6 +78,9 @@ pub(crate) fn invalid(message: impl Into<String>) -> Status {
 /// problems are reported without their details, which the store has already logged.
 pub(crate) fn domain_error(error: DomainError) -> Status {
     let (code, error_code) = match &error {
+        DomainError::Invalid(ValidationError::Attachment(
+            "expired" | "unknown attachment" | "expired or unknown attachment",
+        )) => (Code::InvalidArgument, ErrorCode::AttachmentExpired),
         DomainError::Invalid(_) => (Code::InvalidArgument, ErrorCode::Invalid),
         DomainError::UnknownUser => (Code::NotFound, ErrorCode::UserNotFound),
         DomainError::UnknownDevice => (Code::PermissionDenied, ErrorCode::UnknownDevice),
@@ -83,6 +114,7 @@ pub(crate) fn domain_error(error: DomainError) -> Status {
         DomainError::WaitingForOwner { .. } => {
             (Code::FailedPrecondition, ErrorCode::WaitingForOwner)
         }
+
         DomainError::NotAllowedByOwner => (Code::FailedPrecondition, ErrorCode::NotAllowedByOwner),
         DomainError::OutgoingNotFound => (Code::NotFound, ErrorCode::TargetNotFound),
         DomainError::NotAvailable(_) => (Code::FailedPrecondition, ErrorCode::NotAvailable),

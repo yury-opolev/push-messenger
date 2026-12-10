@@ -91,6 +91,18 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Image attachment follow-ups** ([guide](docs/attachments.md)): agent owners can
+  inspect inline image metadata and thumbnails and request a download link scoped to
+  the agent, conversation, message and attachment. Existing fallback text, counts and
+  caption masking remain unchanged; deleted or inaccessible images stay unavailable.
+- **Attachment protocol discovery and recovery:** additive
+  `Ready.attachment_max_bytes` advertises the configured upload limit only when
+  attachments are offered, and `ERROR_CODE_ATTACHMENT_EXPIRED` distinguishes expired
+  or collected uploads from final ownership/reuse refusals. Re-upload and resend the
+  same `client_msg_id`; successful sends remain idempotent.
+- **Attachment HTTP error compatibility:** the existing flat `error` and `message`
+  fields are preserved, with an additive `retryable` boolean for transient failures.
+
 - **Image attachments, server side** (off by default;
   [guide](docs/attachments.md),
   [design](docs/superpowers/specs/2026-12-09-image-attachments-design.md); the SDK,

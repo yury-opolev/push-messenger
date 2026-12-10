@@ -161,6 +161,10 @@ fn owner_event(method: &Method, route: &str, ok: bool) -> Option<&'static str> {
             "agent.view.history"
         }
         ("GET", "/v1/agents/{agent_id}/calls") => "agent.view.calls",
+        (
+            "GET",
+            "/v1/agents/{agent_id}/conversations/{conversation_id}/messages/{message_id}/attachments/{attachment_id}/link",
+        ) => "agent.view.attachment_link",
         ("GET", "/v1/agents/{agent_id}/outgoing-policy") => "agent.outgoing_policy.read",
         ("PUT", "/v1/agents/{agent_id}/outgoing-policy") => "agent.outgoing_policy.changed",
         ("GET", "/v1/agents/{agent_id}/inbound-policy") => "agent.inbound_policy.read",

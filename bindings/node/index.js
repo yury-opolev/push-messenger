@@ -246,6 +246,11 @@ class Client {
     now(() => this.#native.connect());
   }
 
+  /** Maximum bytes per image advertised on this connection, or null if unknown. */
+  attachmentMaxBytes() {
+    return now(() => this.#native.attachmentMaxBytes()) ?? null;
+  }
+
   disconnect() {
     now(() => this.#native.disconnect());
   }
@@ -307,7 +312,8 @@ class Client {
 
   /**
    * Queues a text message with 1 to 4 images (`{mediaType, data}`: PNG, JPEG, WebP or GIF, at
-   * most 10 MiB each; the caption may be empty); resolves to the local echo. The images are
+   * most attachmentMaxBytes() each, or 10 MiB if unknown; the caption may be empty);
+   * resolves to the local echo. The images are
    * uploaded, then the message sent, once connected; its `attachments` come with the server's
    * delivery of it.
    */

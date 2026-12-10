@@ -427,7 +427,7 @@ async fn connection(mut socket: WebSocket, app: App, ip: IpAddr) {
         offer,
     } = admitted;
     membership.join_user(claims.user).await;
-    let Some(ready) = session.identified(
+    let Some(mut ready) = session.identified(
         &claims,
         app.config.heartbeat,
         &offer.capabilities,
@@ -435,6 +435,16 @@ async fn connection(mut socket: WebSocket, app: App, ip: IpAddr) {
     ) else {
         return;
     };
+    if let Body::Ready(ready) = &mut ready {
+        ready.attachment_max_bytes = if offer
+            .capabilities
+            .contains(&push_proto::v1::Capability::Attachments)
+        {
+            app.config.attachment_max_bytes
+        } else {
+            0
+        };
+    }
     take_over(&app, claims.device, membership.connection()).await;
     let presence = presence::track(app.presence.clone(), claims.user, membership.connection());
     let mut connected = Connected {

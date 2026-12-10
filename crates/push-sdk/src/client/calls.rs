@@ -545,6 +545,7 @@ mod tests {
             device_id: bytes(device_b.0),
             heartbeat_ms: 30_000,
             capabilities: offered(),
+            attachment_max_bytes: 0,
         };
         send(&mut socket, Body::Ready(ready)).await;
         assert_eq!(

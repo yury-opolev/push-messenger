@@ -15,8 +15,21 @@ use crate::model::{Event, Message};
 use crate::store::bytes;
 
 impl Client {
+    /// The server's maximum bytes per image on the current connection. Unknown offline,
+    /// on older servers, or without the server's attachment capability (regardless of
+    /// whether this app opted in).
+    pub fn attachment_max_bytes(&self) -> Option<u64> {
+        let limit = self
+            .inner
+            .shared
+            .attachment_max_bytes
+            .load(std::sync::atomic::Ordering::SeqCst);
+        (limit != 0).then_some(limit)
+    }
+
     /// Queues a text message carrying 1 to 4 images (spec 2026-12-09 §4): checked first
-    /// (PNG, JPEG, WebP or GIF, at most [`crate::MAX_IMAGE_BYTES`] each; the caption may
+    /// (PNG, JPEG, WebP or GIF, at most [`Self::attachment_max_bytes`] each, falling back
+    /// to [`crate::MAX_IMAGE_BYTES`] while unknown; the caption may
     /// be empty), then stored in the outbox with the images in one transaction. Once
     /// connected to a server that takes attachments, the outbox uploads each image,
     /// recording every finished upload (a restart never uploads one again), then sends
@@ -35,7 +48,11 @@ impl Client {
         if !self.inner.attachments_enabled {
             return Err(attachments_not_available());
         }
-        check_images(&images)?;
+        check_images(
+            &images,
+            self.attachment_max_bytes()
+                .unwrap_or(crate::MAX_IMAGE_BYTES as u64),
+        )?;
         if !caption.is_empty() {
             validate_text(caption.as_bytes())
                 .map_err(|error| SdkError::Invalid(error.to_string()))?;
@@ -413,6 +430,52 @@ mod tests {
             held.iter().filter(|m| m.sender_id == f.auth.user).count(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn only_repairable_attachment_refusals_reupload_with_the_same_id() {
+        use push_proto::v1::ErrorCode;
+        for (code, diagnostic, repair) in [
+            (35, "diagnostic wording may change", true),
+            (2, "expired", true),
+            (2, "unknown attachment", true),
+            (2, "expired or unknown attachment", true),
+            (2, "invalid input: expired", true),
+            (2, "invalid input: unknown attachment", true),
+            (2, "invalid input: expired or unknown attachment", true),
+            (2, "invalid input: not your upload", false),
+            (2, "invalid input: already used", false),
+            (2, "not your upload", false),
+            (2, "already used", false),
+            (2, "unrelated invalid field", false),
+        ] {
+            let mut f = Auto::start().await;
+            let conversation = f.conversation().await;
+            f.gateway
+                .attachments
+                .send_failures
+                .lock()
+                .unwrap()
+                .push_back((
+                    ErrorCode::try_from(code).unwrap_or_default(),
+                    diagnostic.to_owned(),
+                ));
+            let queued = f
+                .client
+                .send_images(conversation, vec![png(1)], "")
+                .await
+                .unwrap();
+            if repair {
+                f.sent(&queued).await;
+                assert_eq!(f.gateway.stored_sends(), 1);
+                assert_eq!(f.gateway.attachments.uploads.load(Ordering::SeqCst), 2);
+            } else {
+                let id = queued.client_msg_id;
+                f.event(|event| matches!(event, Event::SendFailed { client_msg_id, .. } if *client_msg_id == id)).await;
+                assert_eq!(f.gateway.stored_sends(), 0);
+                assert_eq!(f.gateway.attachments.uploads.load(Ordering::SeqCst), 1);
+            }
+        }
     }
 
     #[tokio::test]

@@ -10,13 +10,18 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use push_auth_core::tokens::AccessTokens;
 use push_credentials::ReloadableSecret;
-use push_domain::{DeviceId, InMemoryStore, Messaging, Quota, SystemClock, UserId};
+use push_domain::{
+    AttachmentId, AttachmentStore, DeviceId, InMemoryStore, Messaging, Quota, SystemClock, UserId,
+};
 use push_gateway::{Config, serve};
 use push_message_svc::{
-    AttachmentSettings, AttachmentsApi, InternalToken, LinkKeys, MessagingApi, RedisNotifier,
+    AgentOwnersApi, AttachmentSettings, AttachmentsApi, InternalToken, LinkKeys, MessagingApi,
+    RedisNotifier,
 };
+use push_proto::internal::v1::agent_owners_server::AgentOwners as _;
 use push_proto::internal::v1::attachments_server::AttachmentsServer;
 use push_proto::internal::v1::messaging_server::MessagingServer;
+use push_proto::internal::v1::{AgentAttachmentLinkRequest, AgentRef};
 use push_proto::v1::frame::Body;
 use push_proto::v1::{
     self, AttachmentRef, Capability, ContentType, Deliver, Identify, Send, SendAck, delete, edit,
@@ -231,7 +236,7 @@ async fn connect(
     user: Uuid,
     device: Uuid,
     capabilities: &[Capability],
-) -> (Socket, Vec<i32>) {
+) -> (Socket, v1::Ready) {
     let (mut socket, _) = connect_async(format!("ws://{}/v1/socket", stack.gateway))
         .await
         .expect("connect to the gateway");
@@ -243,7 +248,7 @@ async fn connect(
     let Body::Ready(ready) = next(&mut socket).await else {
         panic!("expected Ready");
     };
-    (socket, ready.capabilities)
+    (socket, ready)
 }
 
 async fn ready(stack: &Stack, user: Uuid, device: Uuid, capabilities: &[Capability]) -> Socket {
@@ -388,8 +393,11 @@ async fn ready_offers_attachments_only_when_the_gateway_serves_them() {
     let on = stack(true, 60).await;
     let (user, device) = person(&on).await;
     let (_, offered) = connect(&on, user, device, &[]).await;
+    assert_eq!(offered.attachment_max_bytes, MAX_BYTES);
     assert!(
-        offered.contains(&Capability::Attachments.into()),
+        offered
+            .capabilities
+            .contains(&Capability::Attachments.into()),
         "{offered:?}"
     );
     on.stop().await;
@@ -397,8 +405,11 @@ async fn ready_offers_attachments_only_when_the_gateway_serves_them() {
     let off = stack(false, 60).await;
     let (user, device) = person(&off).await;
     let (_, offered) = connect(&off, user, device, &[Capability::Attachments]).await;
+    assert_eq!(offered.attachment_max_bytes, 0);
     assert!(
-        !offered.contains(&Capability::Attachments.into()),
+        !offered
+            .capabilities
+            .contains(&Capability::Attachments.into()),
         "{offered:?}"
     );
     let refused = upload(&off, Some(&off.token(user, device)), "image/png", png(4)).await;
@@ -435,6 +446,90 @@ async fn a_send_with_attachments_on_a_connection_without_the_capability_is_not_a
         history(&mut old_socket, 1, &conversation).await.is_empty(),
         "nothing was stored"
     );
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn a_scoped_owner_link_downloads_over_http_and_revokes_when_the_agent_is_deleted() {
+    let stack = stack(true, 60).await;
+    let (owner, _) = person(&stack).await;
+    let (sender, device) = person(&stack).await;
+    let agent = UserId::new();
+    stack
+        .messaging
+        .enroll_agent(UserId(owner), agent)
+        .await
+        .unwrap();
+    stack
+        .messaging
+        .set_agent_policy(UserId(owner), agent, push_domain::AgentPolicy::AutoAny)
+        .await
+        .unwrap();
+    stack
+        .messaging
+        .contact_request(UserId(sender), agent)
+        .await
+        .unwrap();
+    let conversation = stack
+        .messaging
+        .open_direct(UserId(sender), agent)
+        .await
+        .unwrap();
+    let attachment = uploaded(&stack, sender, device, png(16)).await;
+    let mut socket = ready(&stack, sender, device, &[Capability::Attachments]).await;
+    send(
+        &mut socket,
+        message(&id_bytes(conversation.0), "caption", &[attachment]),
+    )
+    .await;
+    let Body::SendAck(ack) = wait_for(&mut socket, |frame| matches!(frame, Body::SendAck(_))).await
+    else {
+        unreachable!();
+    };
+    let settings = AttachmentSettings::new(ReloadableSecret::fixed(
+        LinkKeys::build(LINK_KEY, None).unwrap(),
+    ));
+    let owners = AgentOwnersApi::new(Arc::clone(&stack.messaging)).with_attachments(settings);
+    let request = AgentAttachmentLinkRequest {
+        agent: Some(AgentRef {
+            owner_user_id: id_bytes(owner),
+            agent_user_id: id_bytes(agent.0),
+        }),
+        conversation_id: id_bytes(conversation.0),
+        message_id: ack.message_id,
+        attachment_id: id_bytes(attachment),
+    };
+    let link = owners
+        .attachment_link(tonic::Request::new(request.clone()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(link.url.contains(&format!("&sig=owner.{owner}.")));
+    let response = reqwest::get(stack.url(&link.url)).await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["content-type"], "image/png");
+    let stored = stack
+        .messaging
+        .attachment_store()
+        .data(AttachmentId(attachment))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.bytes().await.unwrap().as_ref(), stored);
+
+    stack.messaging.user_deleted(agent).await.unwrap();
+    let response = reqwest::get(stack.url(&link.url)).await.unwrap();
+    assert_eq!(response.status(), 404);
+    assert_eq!(error_of(response).await, "not_found");
+    assert_eq!(
+        owners
+            .attachment_link(tonic::Request::new(request))
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::NotFound
+    );
+    drop(socket);
     stack.stop().await;
 }
 

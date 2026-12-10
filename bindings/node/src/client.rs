@@ -287,6 +287,11 @@ impl NativeClient {
     }
 
     #[napi(catch_unwind)]
+    pub fn attachment_max_bytes(&self) -> napi::Result<Option<f64>> {
+        self.now(|client| Ok(client.attachment_max_bytes().map(|limit| limit as f64)))
+    }
+
+    #[napi(catch_unwind)]
     pub fn wait_connected<'env>(
         &self,
         env: &'env Env,

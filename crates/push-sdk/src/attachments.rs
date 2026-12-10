@@ -122,8 +122,9 @@ impl std::fmt::Debug for AttachmentLink {
 }
 
 /// Refuses what the server would: no image or more than four, a type it does not take, an
-/// empty image or one over [`MAX_IMAGE_BYTES`].
-pub(crate) fn check_images(images: &[ImageUpload]) -> Result<(), SdkError> {
+/// empty image or one over the connection's advertised limit (the legacy
+/// [`MAX_IMAGE_BYTES`] when unknown).
+pub(crate) fn check_images(images: &[ImageUpload], max_bytes: u64) -> Result<(), SdkError> {
     if images.is_empty() || images.len() > MAX_ATTACHMENTS_PER_MESSAGE {
         return Err(SdkError::Invalid(format!(
             "a message carries 1 to {MAX_ATTACHMENTS_PER_MESSAGE} images"
@@ -136,9 +137,9 @@ pub(crate) fn check_images(images: &[ImageUpload]) -> Result<(), SdkError> {
                 IMAGE_MEDIA_TYPES.join(", ")
             )));
         }
-        if image.bytes.is_empty() || image.bytes.len() > MAX_IMAGE_BYTES {
+        if image.bytes.is_empty() || image.bytes.len() as u64 > max_bytes {
             return Err(SdkError::Invalid(format!(
-                "an image has 1 to {MAX_IMAGE_BYTES} bytes"
+                "an image has 1 to {max_bytes} bytes"
             )));
         }
     }

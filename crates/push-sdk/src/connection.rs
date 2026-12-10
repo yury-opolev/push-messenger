@@ -495,6 +495,14 @@ impl Connection {
         };
         let calls = advertised_calls && ready.capabilities.contains(&Capability::Calls.into());
         self.shared.set_calls_offered(Some(calls));
+        self.shared.attachment_max_bytes.store(
+            if ready.capabilities.contains(&Capability::Attachments.into()) {
+                ready.attachment_max_bytes
+            } else {
+                0
+            },
+            std::sync::atomic::Ordering::SeqCst,
+        );
         self.set_state(ConnectionState::Connected);
         let mut out = Vec::new();
         self.engine.set_attachments(
@@ -695,6 +703,9 @@ impl Connection {
     /// one; aborting it could lose the only refresh token that still works.
     fn end(&mut self, live: &mut Live) {
         self.shared.set_calls_offered(None);
+        self.shared
+            .attachment_max_bytes
+            .store(0, std::sync::atomic::Ordering::SeqCst);
         self.engine.stop();
         for (_, reply) in live.pending.drain() {
             let _ = reply.send(Err(SdkError::Disconnected));
@@ -961,6 +972,7 @@ mod tests {
                 device_id: id_bytes(client.session.device_id.0),
                 heartbeat_ms,
                 capabilities: Vec::new(),
+                attachment_max_bytes: 0,
             }),
         )
         .await;

@@ -206,6 +206,21 @@ pub unsafe extern "C" fn push_client_connection_state(
     })
 }
 
+/// Maximum bytes per image on the current connection; zero if unknown or offline.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn push_client_attachment_max_bytes(
+    client: *const PushClient,
+    max_bytes: *mut u64,
+    error: *mut *mut PushError,
+) -> i32 {
+    guard(error, || {
+        let out = buffer(max_bytes, "max_bytes")?;
+        let this = unsafe { handle(client) }?;
+        unsafe { *out = this.client.attachment_max_bytes().unwrap_or(0) };
+        Ok(())
+    })
+}
+
 /// Waits until connected, up to `timeout_ms` (`offline` if not).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn push_client_wait_connected(
@@ -488,7 +503,8 @@ unsafe fn attachment_id(value: *const c_char) -> Result<AttachmentId, SdkError> 
 }
 
 /// Queues a text message with 1 to 4 images: `images_json` is `[{"mediaType", "data"}]`,
-/// `data` the image's bytes as base64 (PNG, JPEG, WebP or GIF, at most 10 MiB each);
+/// `data` the image's bytes as base64 (PNG, JPEG, WebP or GIF, at most the advertised
+/// attachment limit each, or 10 MiB when unknown);
 /// `caption` may be NULL or empty. All are checked first (`invalid`). `*message_json` gets
 /// the local echo, as with `push_client_send`; the images are uploaded, then the message
 /// sent, once connected. Its `attachments` come with the server's delivery of it.

@@ -243,6 +243,10 @@ pub async fn serve(
         );
         messaging_api = messaging_api.with_attachments(attachments.clone());
     }
+    let mut owners_api = AgentOwnersApi::new(Arc::clone(&messaging));
+    if let Some(settings) = &attachments {
+        owners_api = owners_api.with_attachments(settings.clone());
+    }
     let attachments_api = AttachmentsApi::new(Arc::clone(&messaging), attachments);
 
     // Every socket is already listening, so connections wait in the backlog until
@@ -303,7 +307,7 @@ pub async fn serve(
                 directory_token.clone(),
             ))
             .add_service(AgentOwnersServer::with_interceptor(
-                AgentOwnersApi::new(Arc::clone(&messaging)),
+                owners_api,
                 directory_token.clone(),
             ))
             .add_service(CallsServer::with_interceptor(

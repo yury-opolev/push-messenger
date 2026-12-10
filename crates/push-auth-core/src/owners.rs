@@ -11,6 +11,8 @@ use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, TimeDelta, Utc};
 use push_proto::internal::v1::agent_owners_client::AgentOwnersClient;
 use push_proto::internal::v1::{
@@ -162,6 +164,15 @@ pub trait AgentOwnerApi: Send + Sync + std::fmt::Debug {
         before_seq: Option<i64>,
         limit: u32,
     ) -> Result<HistoryPage, AuthError>;
+    /// A signed download link for a live message visible to this owned agent.
+    async fn attachment_link(
+        &self,
+        owner: Uuid,
+        agent: Uuid,
+        conversation: Uuid,
+        message: Uuid,
+        attachment: Uuid,
+    ) -> Result<v1::AttachmentLinkReply, AuthError>;
     /// The agent's call history, newest first (read only).
     async fn calls(
         &self,
@@ -562,6 +573,28 @@ impl AgentOwnerApi for GrpcAgentOwners {
         Ok(reply.into_inner())
     }
 
+    async fn attachment_link(
+        &self,
+        owner: Uuid,
+        agent: Uuid,
+        conversation: Uuid,
+        message: Uuid,
+        attachment: Uuid,
+    ) -> Result<v1::AttachmentLinkReply, AuthError> {
+        let reply = self
+            .client
+            .clone()
+            .attachment_link(internal::AgentAttachmentLinkRequest {
+                agent: Some(of(owner, agent)),
+                conversation_id: id_bytes(conversation),
+                message_id: id_bytes(message),
+                attachment_id: id_bytes(attachment),
+            })
+            .await
+            .map_err(|status| refused("AttachmentLink", &status))?;
+        Ok(reply.into_inner())
+    }
+
     async fn calls(
         &self,
         owner: Uuid,
@@ -725,6 +758,16 @@ impl AgentOwnerApi for NoAgentOwners {
         _: Option<i64>,
         _: u32,
     ) -> Result<HistoryPage, AuthError> {
+        Err(AuthError::Unavailable)
+    }
+    async fn attachment_link(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: Uuid,
+        _: Uuid,
+        _: Uuid,
+    ) -> Result<v1::AttachmentLinkReply, AuthError> {
         Err(AuthError::Unavailable)
     }
     async fn calls(
@@ -1062,9 +1105,8 @@ fn time(micros: i64) -> Result<String, AuthError> {
 }
 
 /// One history entry as the owner view shows it: what the agent's client gets, with the
-/// body as text (every body is UTF-8: text, a card, an answer or a system event). Images
-/// are not shown: the body labels them as clients without attachments see them
-/// (`[image] caption`), and `attachments` counts them.
+/// body as text (every body is UTF-8: text, a card, an answer or a system event).
+/// The fallback body and attachment count are retained alongside Deliver metadata.
 fn entry_json(entry: &Deliver) -> Result<Value, AuthError> {
     let kind = match entry.kind() {
         EntryKind::Message => "message",
@@ -1087,6 +1129,21 @@ fn entry_json(entry: &Deliver) -> Result<Value, AuthError> {
         ),
         None => None,
     };
+    let attachments = entry
+        .attachments
+        .iter()
+        .map(|attachment| {
+            Ok(json!({
+                "attachment_id": user(&attachment.attachment_id)?,
+                "media_type": attachment.media_type,
+                "size": attachment.size,
+                "width": attachment.width,
+                "height": attachment.height,
+                "thumbnail": STANDARD.encode(&attachment.thumbnail),
+                "sha256": STANDARD.encode(&attachment.sha256),
+            }))
+        })
+        .collect::<Result<Vec<_>, AuthError>>()?;
     Ok(json!({
         "seq": entry.seq,
         "message_id": user(&entry.message_id)?,
@@ -1103,6 +1160,7 @@ fn entry_json(entry: &Deliver) -> Result<Value, AuthError> {
         "edited_at": entry.edited_at.map(time).transpose()?,
         "edit_seq": entry.edit_seq,
         "attachments": entry.attachments.len(),
+        "attachment_metadata": attachments,
     }))
 }
 
@@ -1233,6 +1291,42 @@ pub(crate) async fn messages(
             .collect::<Result<Vec<_>, _>>()?;
         audit.count = Some(entries.len());
         Ok(Json(json!({ "entries": entries, "has_more": page.has_more })).into_response())
+    }
+    .await;
+    finish(result, audit)
+}
+
+pub(crate) async fn attachment_link(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    ClientIp(ip): ClientIp,
+    Path((agent_id, conversation_id, message_id, attachment_id)): Path<(
+        String,
+        String,
+        String,
+        String,
+    )>,
+) -> Response {
+    let mut audit = OwnerAudit::default();
+    let result = async {
+        let (owner, agent) = owner_of(&api, &headers, ip, &agent_id, &mut audit).await?;
+        let conversation = path_user(&conversation_id)?;
+        audit.conversation = Some(conversation);
+        let reply = api
+            .agent_owners
+            .attachment_link(
+                owner,
+                agent,
+                conversation,
+                path_user(&message_id)?,
+                path_user(&attachment_id)?,
+            )
+            .await?;
+        Ok(Json(json!({
+            "url": reply.url,
+            "expires_at": time(reply.expires_at)?,
+        }))
+        .into_response())
     }
     .await;
     finish(result, audit)
@@ -1535,6 +1629,53 @@ pub(crate) async fn decline_outgoing(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owner_history_exposes_deliver_metadata_without_changing_caption_fallback() {
+        let attachment = Uuid::new_v4();
+        let mut entry = Deliver {
+            message_id: id_bytes(Uuid::new_v4()),
+            client_msg_id: id_bytes(Uuid::new_v4()),
+            sender_id: id_bytes(Uuid::new_v4()),
+            kind: EntryKind::Message.into(),
+            content_type: ContentType::Text.into(),
+            body: Some(b"caption".to_vec()),
+            server_ts: 1_790_000_000_000_000,
+            attachments: vec![v1::Attachment {
+                attachment_id: id_bytes(attachment),
+                media_type: "image/png".into(),
+                size: 1024,
+                width: 20,
+                height: 30,
+                thumbnail: vec![0, 1, 255],
+                sha256: vec![42; 32],
+            }],
+            ..Deliver::default()
+        };
+        let json = entry_json(&entry).unwrap();
+        assert_eq!(json["attachments"], 1);
+        assert_eq!(json["body"], "[image] caption");
+        assert_eq!(
+            json["attachment_metadata"],
+            json!([{
+                "attachment_id": attachment,
+                "media_type": "image/png",
+                "size": 1024,
+                "width": 20,
+                "height": 30,
+                "thumbnail": "AAH/",
+                "sha256": "KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio="
+            }])
+        );
+
+        entry.body = None;
+        assert_eq!(entry_json(&entry).unwrap()["body"], Value::Null);
+        entry.attachments.clear();
+        assert_eq!(
+            entry_json(&entry).unwrap()["attachment_metadata"],
+            json!([])
+        );
+    }
 
     #[test]
     fn message_svc_actions_read_as_the_api_names_them() {

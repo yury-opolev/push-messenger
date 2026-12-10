@@ -242,6 +242,11 @@ int32_t push_client_connection_state(const PushClient *client,
                                      char **state_json,
                                      PushError **error);
 
+// Maximum bytes per image on the current connection; zero if unknown or offline.
+int32_t push_client_attachment_max_bytes(const PushClient *client,
+                                         uint64_t *max_bytes,
+                                         PushError **error);
+
 // Waits until connected, up to `timeout_ms` (`offline` if not).
 int32_t push_client_wait_connected(const PushClient *client,
                                    uint32_t timeout_ms,
@@ -333,7 +338,8 @@ int32_t push_client_mark_read(const PushClient *client,
                               PushError **error);
 
 // Queues a text message with 1 to 4 images: `images_json` is `[{"mediaType", "data"}]`,
-// `data` the image's bytes as base64 (PNG, JPEG, WebP or GIF, at most 10 MiB each);
+// `data` the image's bytes as base64 (PNG, JPEG, WebP or GIF, at most the advertised
+// attachment limit each, or 10 MiB when unknown);
 // `caption` may be NULL or empty. All are checked first (`invalid`). `*message_json` gets
 // the local echo, as with `push_client_send`; the images are uploaded, then the message
 // sent, once connected. Its `attachments` come with the server's delivery of it.

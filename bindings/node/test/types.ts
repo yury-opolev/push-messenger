@@ -55,6 +55,8 @@ async function app(): Promise<void> {
     }
   });
   const account = await client.signIn('a@example.com', 'password', 'laptop', 'desktop');
+  const attachmentLimit: number | null = client.attachmentMaxBytes();
+  console.log(attachmentLimit);
   const viaEntra: Account = await client.signInWithEntra('token', null, 'laptop', 'desktop');
   console.log(viaEntra.deviceId);
   const renamed: Profile = await client.updateProfile(null, 'erin');
