@@ -416,6 +416,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_repairable_attachment_refusals_reupload_with_the_same_id() {
+        use push_proto::v1::ErrorCode;
+        for (code, diagnostic, repair) in [
+            (35, "diagnostic wording may change", true),
+            (2, "expired", true),
+            (2, "unknown attachment", true),
+            (2, "expired or unknown attachment", true),
+            (2, "not your upload", false),
+            (2, "already used", false),
+            (2, "unrelated invalid field", false),
+        ] {
+            let mut f = Auto::start().await;
+            let conversation = f.conversation().await;
+            f.gateway.attachments.send_failures.lock().unwrap().push_back((
+                ErrorCode::try_from(code).unwrap_or_default(),
+                diagnostic.to_owned(),
+            ));
+            let queued = f.client.send_images(conversation, vec![png(1)], "").await.unwrap();
+            if repair {
+                f.sent(&queued).await;
+                assert_eq!(f.gateway.stored_sends(), 1);
+                assert_eq!(f.gateway.attachments.uploads.load(Ordering::SeqCst), 2);
+            } else {
+                let id = queued.client_msg_id;
+                f.event(|event| matches!(event, Event::SendFailed { client_msg_id, .. } if *client_msg_id == id)).await;
+                assert_eq!(f.gateway.stored_sends(), 0);
+                assert_eq!(f.gateway.attachments.uploads.load(Ordering::SeqCst), 1);
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn an_expired_upload_is_uploaded_again_and_sent_once() {
         let mut f = Auto::start().await;
         let conversation = f.conversation().await;

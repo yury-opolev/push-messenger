@@ -273,11 +273,10 @@ const UPLOAD_MARGIN_MS: i64 = 10 * 60 * 1000;
 
 /// The messages of the server's refusals of a send whose uploads cannot be used
 /// (docs/attachments.md §4.2): the images are uploaded again.
-const UPLOAD_REFUSALS: [&str; 4] = [
+const UPLOAD_REFUSALS: [&str; 3] = [
     "unknown attachment",
-    "not your upload",
-    "already used",
     "expired",
+    "expired or unknown attachment",
 ];
 
 /// The error of a message with images where attachments are not available: the app did
@@ -854,8 +853,9 @@ impl Engine {
     /// the images are uploaded again and the message sent with the same `client_msg_id`,
     /// once. Whether it was.
     fn reupload(&mut self, id: ClientMsgId, error: &v1::Error, now_ms: i64) -> bool {
-        let refused_uploads = error.code() == v1::ErrorCode::Invalid
-            && UPLOAD_REFUSALS.contains(&error.message.as_str());
+        let refused_uploads = error.code() == v1::ErrorCode::AttachmentExpired
+            || (error.code() == v1::ErrorCode::Invalid
+                && UPLOAD_REFUSALS.contains(&error.message.as_str()));
         if !refused_uploads || self.reuploaded.contains(&id) {
             return false;
         }

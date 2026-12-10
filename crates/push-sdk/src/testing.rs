@@ -470,6 +470,7 @@ pub struct FakeAttachments {
     pub drop_acks_next: AtomicUsize,
     /// Sends with attachments refused with `invalid` `expired`.
     pub expire_sends_next: AtomicUsize,
+    pub send_failures: Mutex<std::collections::VecDeque<(ErrorCode, String)>>,
     /// Downloads answered `403 forbidden`.
     pub forbid_downloads_next: AtomicUsize,
     /// Downloads answered with the image's bytes altered (its last byte flipped).
@@ -792,6 +793,9 @@ fn on_send(
         }
         if FakeAttachments::take(&attachments.expire_sends_next) {
             return vec![refusal_of_send(id, ErrorCode::Invalid, "expired")];
+        }
+        if let Some((code, message)) = attachments.send_failures.lock().unwrap().pop_front() {
+            return vec![refusal_of_send(id, code, &message)];
         }
         let message = Uuid::from_slice(&stored_ack.message_id).unwrap_or_default();
         if let Err(why) = attachments.claim(&ids, message) {

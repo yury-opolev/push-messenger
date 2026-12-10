@@ -895,6 +895,9 @@ enum ErrorCode {
   ERROR_CODE_WAITING_FOR_OWNER = 33;
   // An agent's owner turned this kind of action off.
   ERROR_CODE_NOT_ALLOWED_BY_OWNER = 34;
+  // An upload expired or was collected. Upload again, then resend with the SAME
+  // client_msg_id. Retrying the unchanged frame cannot succeed.
+  ERROR_CODE_ATTACHMENT_EXPIRED = 35;
 }
 
 message Error {
