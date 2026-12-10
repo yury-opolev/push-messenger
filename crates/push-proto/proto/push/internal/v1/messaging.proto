@@ -259,6 +259,7 @@ service AgentOwners {
   rpc Conversations(AgentRef) returns (AgentConversations);
   // One page of a conversation's history exactly as the agent sees it (read only).
   rpc History(AgentHistoryRequest) returns (push.v1.HistoryPage);
+  rpc AttachmentLink(AgentAttachmentLinkRequest) returns (push.v1.AttachmentLinkReply);
   // The agent's call history (read only).
   rpc CallHistory(AgentCallHistoryRequest) returns (CallHistoryPage);
   // The agent's settings (spec 2026-11-09 proactive agents; defaults when never set).
@@ -399,6 +400,13 @@ message AgentHistoryRequest {
   bytes conversation_id = 2;
   optional int64 before_seq = 3;
   uint32 limit = 4;
+}
+
+message AgentAttachmentLinkRequest {
+  AgentRef agent = 1;
+  bytes conversation_id = 2;
+  bytes message_id = 3;
+  bytes attachment_id = 4;
 }
 
 message AgentCallHistoryRequest {

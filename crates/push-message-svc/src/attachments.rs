@@ -6,6 +6,8 @@
 //! is the HMAC-SHA256 of `"<uuid>|<exp µs>|<user uuid>"` under the link key. Only
 //! message-svc holds the key: it issues links (`AttachmentLink`) and verifies them on
 //! download, so the download needs no bearer token.
+//! Owner links use `sig=owner.<owner uuid>.<mac>`, authenticating the same fields plus
+//! `|owner|<owner uuid>`; downloads also recheck that ownership.
 
 use std::collections::HashMap;
 use std::pin::Pin;
@@ -119,6 +121,35 @@ impl LinkKeys {
         let secondary = self.secondary.as_deref().is_some_and(check);
         primary | secondary
     }
+
+    fn sign_owner(&self, attachment: Uuid, expires_at: i64, agent: Uuid, owner: Uuid) -> String {
+        let signature = owner_mac(&self.primary, attachment, expires_at, agent, owner);
+        format!(
+            "owner.{owner}.{}",
+            URL_SAFE_NO_PAD.encode(signature.finalize().into_bytes())
+        )
+    }
+
+    fn verify_owner(
+        &self,
+        attachment: Uuid,
+        expires_at: i64,
+        agent: Uuid,
+        owner: Uuid,
+        signature: &str,
+    ) -> bool {
+        let Ok(signature) = URL_SAFE_NO_PAD.decode(signature) else {
+            return false;
+        };
+        let check = |key: &[u8]| {
+            owner_mac(key, attachment, expires_at, agent, owner)
+                .verify_slice(&signature)
+                .is_ok()
+        };
+        let primary = check(&self.primary);
+        let secondary = self.secondary.as_deref().is_some_and(check);
+        primary | secondary
+    }
 }
 
 fn decode_key(value: &str) -> Result<Vec<u8>, String> {
@@ -135,6 +166,18 @@ fn mac(key: &[u8], attachment: Uuid, expires_at: i64, user: Uuid) -> Hmac<Sha256
     // HMAC takes a key of any length.
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("an HMAC key of any length");
     mac.update(format!("{attachment}|{expires_at}|{user}").as_bytes());
+    mac
+}
+
+fn owner_mac(
+    key: &[u8],
+    attachment: Uuid,
+    expires_at: i64,
+    agent: Uuid,
+    owner: Uuid,
+) -> Hmac<Sha256> {
+    let mut mac = mac(key, attachment, expires_at, agent);
+    mac.update(format!("|owner|{owner}").as_bytes());
     mac
 }
 
@@ -188,6 +231,24 @@ impl AttachmentSettings {
         let signature = self.keys.current().sign(attachment.0, expires_at, user.0);
         AttachmentLinkReply {
             url: link_path(attachment.0, expires_at, user.0, &signature),
+            expires_at,
+        }
+    }
+
+    pub(crate) fn owner_link(
+        &self,
+        attachment: AttachmentId,
+        agent: UserId,
+        owner: UserId,
+        now: DateTime<Utc>,
+    ) -> AttachmentLinkReply {
+        let expires_at = micros(now + self.link_ttl);
+        let signature = self
+            .keys
+            .current()
+            .sign_owner(attachment.0, expires_at, agent.0, owner.0);
+        AttachmentLinkReply {
+            url: link_path(attachment.0, expires_at, agent.0, &signature),
             expires_at,
         }
     }
@@ -508,21 +569,45 @@ where
         let (Ok(attachment), Ok(user)) = (id(&request.attachment_id), id(&request.user_id)) else {
             return Err(link_refused());
         };
-        let signed = settings.keys.current().verify(
-            attachment,
-            request.expires_at,
-            user,
-            &request.signature,
-        );
+        // The gateway treats the signature as opaque. Owner links authenticate both
+        // principals, so stripping or replacing this prefix cannot turn one into a
+        // normal member link.
+        let (owner, signature) = match request.signature.strip_prefix("owner.") {
+            Some(parts) => {
+                let Some((owner, signature)) = parts.split_once('.') else {
+                    return Err(link_refused());
+                };
+                let Ok(owner) = Uuid::parse_str(owner) else {
+                    return Err(link_refused());
+                };
+                (Some(UserId(owner)), signature)
+            }
+            None => (None, request.signature.as_str()),
+        };
+        let keys = settings.keys.current();
+        let signed = match owner {
+            Some(owner) => {
+                keys.verify_owner(attachment, request.expires_at, user, owner.0, signature)
+            }
+            None => keys.verify(attachment, request.expires_at, user, signature),
+        };
         if !signed || request.expires_at <= micros(self.messaging.now()) {
             return Err(link_refused());
         }
-        let target = self
-            .messaging
-            .download_target(AttachmentId(attachment), UserId(user))
-            .await
-            .map_err(domain_error)?
-            .ok_or_else(not_found)?;
+        let target = match owner {
+            Some(owner) => {
+                self.messaging
+                    .owner_download_target(owner, UserId(user), AttachmentId(attachment))
+                    .await
+            }
+            None => {
+                self.messaging
+                    .download_target(AttachmentId(attachment), UserId(user))
+                    .await
+            }
+        }
+        .map_err(domain_error)?
+        .ok_or_else(not_found)?;
         let data = self
             .messaging
             .attachment_store()

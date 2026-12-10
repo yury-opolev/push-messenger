@@ -28,6 +28,9 @@ use uuid::Uuid;
 
 use super::*;
 use crate::grpc::MessagingApi;
+use crate::owners::AgentOwnersApi;
+use push_proto::internal::v1::agent_owners_server::AgentOwners as _;
+use push_proto::internal::v1::{AgentAttachmentLinkRequest, AgentHistoryRequest, AgentRef};
 
 type Clocked = Arc<ManualClock>;
 type Svc = Messaging<InMemoryStore, Clocked, Arc<RecordingNotifier>>;
@@ -860,6 +863,392 @@ async fn a_member_gets_a_link_that_downloads_the_stored_bytes() {
     assert_eq!(head.media_type, "image/png");
     assert_eq!(head.size, stored.len() as u64);
     assert_eq!(head.link_expires_at, expires);
+}
+
+#[tokio::test]
+async fn owner_attachment_links_bind_the_scope_and_download_as_the_agent() {
+    let world = world();
+    let owner = world.person().await;
+    let agent = UserId::new();
+    world.svc.enroll_agent(owner.user, agent).await.unwrap();
+    world
+        .svc
+        .set_agent_policy(owner.user, agent, push_domain::AgentPolicy::AutoAny)
+        .await
+        .unwrap();
+    let sender = world.person().await;
+    world.svc.contact_request(sender.user, agent).await.unwrap();
+    let chat = world.svc.open_direct(sender.user, agent).await.unwrap();
+    let uploaded = world.upload(&sender, &png(8, 8)).await.unwrap();
+    let ack = world
+        .send(
+            &sender,
+            chat,
+            "private caption",
+            std::slice::from_ref(&uploaded.attachment_id),
+        )
+        .await
+        .unwrap();
+    let owners =
+        AgentOwnersApi::new(Arc::clone(&world.svc)).with_attachments(settings(keys(1, None)));
+    let request = AgentAttachmentLinkRequest {
+        agent: Some(AgentRef {
+            owner_user_id: id_bytes(owner.user.0),
+            agent_user_id: id_bytes(agent.0),
+        }),
+        conversation_id: id_bytes(chat.0),
+        message_id: ack.message_id.clone(),
+        attachment_id: uploaded.attachment_id.clone(),
+    };
+    let link = owners
+        .attachment_link(Request::new(request.clone()))
+        .await
+        .unwrap()
+        .into_inner();
+    let signed = download_request(&link.url);
+    assert_eq!(signed.user_id, id_bytes(agent.0));
+    let (_, bytes) = world.download(signed).await.unwrap();
+    assert_eq!(
+        error_from_status(
+            &world
+                .link(&owner, &ack.message_id, &uploaded.attachment_id)
+                .await
+                .unwrap_err()
+        )
+        .code(),
+        ErrorCode::NotMember
+    );
+    let stored = world
+        .store
+        .data(AttachmentId(id(&uploaded.attachment_id).unwrap()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(bytes, stored);
+
+    let history = AgentHistoryRequest {
+        agent: request.agent.clone(),
+        conversation_id: request.conversation_id.clone(),
+        before_seq: None,
+        limit: 50,
+    };
+    let page = owners
+        .history(Request::new(history.clone()))
+        .await
+        .unwrap()
+        .into_inner();
+    let entry = page
+        .entries
+        .iter()
+        .find(|entry| entry.message_id == ack.message_id)
+        .unwrap();
+    assert_eq!(entry.attachments.len(), 1);
+    assert_eq!(entry.attachments[0].attachment_id, uploaded.attachment_id);
+    assert_eq!(entry.body.as_deref(), Some(b"private caption".as_slice()));
+
+    let stranger = world.person().await;
+    let other_agent = UserId::new();
+    world
+        .svc
+        .enroll_agent(stranger.user, other_agent)
+        .await
+        .unwrap();
+    let same_owner_agent = UserId::new();
+    world
+        .svc
+        .enroll_agent(owner.user, same_owner_agent)
+        .await
+        .unwrap();
+    let other_chat = world
+        .svc
+        .open_direct(owner.user, same_owner_agent)
+        .await
+        .unwrap();
+    let other_upload = world.upload(&owner, &png(9, 9)).await.unwrap();
+    let other_ack = world
+        .send(
+            &owner,
+            other_chat,
+            "",
+            std::slice::from_ref(&other_upload.attachment_id),
+        )
+        .await
+        .unwrap();
+    let unclaimed = world.upload(&owner, &png(10, 10)).await.unwrap();
+    let mut invalid = Vec::new();
+    for (caller, target) in [
+        (stranger.user, agent),
+        (stranger.user, other_agent),
+        (owner.user, same_owner_agent),
+    ] {
+        let mut bad = request.clone();
+        bad.agent = Some(AgentRef {
+            owner_user_id: id_bytes(caller.0),
+            agent_user_id: id_bytes(target.0),
+        });
+        invalid.push(bad);
+    }
+    let mut bad = request.clone();
+    bad.conversation_id = id_bytes(other_chat.0);
+    invalid.push(bad);
+    let mut bad = request.clone();
+    bad.message_id = other_ack.message_id;
+    invalid.push(bad);
+    for attachment in [
+        other_upload.attachment_id,
+        unclaimed.attachment_id,
+        id_bytes(Uuid::new_v4()),
+    ] {
+        let mut bad = request.clone();
+        bad.attachment_id = attachment;
+        invalid.push(bad);
+    }
+    for bad in invalid {
+        let status = owners.attachment_link(Request::new(bad)).await.unwrap_err();
+        assert!(matches!(
+            error_from_status(&status).code(),
+            ErrorCode::UserNotFound | ErrorCode::NotMember | ErrorCode::TargetNotFound
+        ));
+    }
+    let mut forged = download_request(&link.url);
+    forged.user_id = id_bytes(stranger.user.0);
+    assert_eq!(
+        world.download(forged).await.unwrap_err().code(),
+        Code::PermissionDenied
+    );
+    let mut forged = download_request(&link.url);
+    forged.signature = forged
+        .signature
+        .replace(&owner.user.0.to_string(), &stranger.user.0.to_string());
+    assert_eq!(
+        world.download(forged).await.unwrap_err().code(),
+        Code::PermissionDenied
+    );
+    let mut stripped = download_request(&link.url);
+    stripped.signature = stripped.signature.rsplit('.').next().unwrap().to_owned();
+    assert_eq!(
+        world.download(stripped).await.unwrap_err().code(),
+        Code::PermissionDenied
+    );
+
+    world
+        .svc
+        .delete_message(push_domain::DeleteMessage {
+            sender: sender.user,
+            device: sender.device,
+            conversation: chat,
+            client_msg_id: ClientMsgId::new(),
+            target: push_domain::MessageRef::Id(push_domain::MessageId(
+                id(&ack.message_id).unwrap(),
+            )),
+        })
+        .await
+        .unwrap();
+    let page = owners
+        .history(Request::new(history))
+        .await
+        .unwrap()
+        .into_inner();
+    let deleted = page
+        .entries
+        .iter()
+        .find(|entry| entry.message_id == ack.message_id)
+        .unwrap();
+    assert!(deleted.deleted);
+    assert!(deleted.attachments.is_empty());
+    assert!(deleted.body.is_none());
+    assert_eq!(
+        owners
+            .attachment_link(Request::new(request))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::NotFound
+    );
+    assert_eq!(
+        world
+            .download(download_request(&link.url))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::NotFound
+    );
+}
+
+#[tokio::test]
+async fn owner_attachment_links_and_signed_downloads_obey_the_agents_history_window() {
+    let world = world();
+    let owner = world.person().await;
+    let agent = UserId::new();
+    world.svc.enroll_agent(owner.user, agent).await.unwrap();
+    let group = world
+        .svc
+        .create_group(owner.user, "images", &[agent])
+        .await
+        .unwrap();
+    let owners =
+        AgentOwnersApi::new(Arc::clone(&world.svc)).with_attachments(settings(keys(1, None)));
+    let request = |message: &SendAck, upload: &UploadReply| AgentAttachmentLinkRequest {
+        agent: Some(AgentRef {
+            owner_user_id: id_bytes(owner.user.0),
+            agent_user_id: id_bytes(agent.0),
+        }),
+        conversation_id: id_bytes(group.0),
+        message_id: message.message_id.clone(),
+        attachment_id: upload.attachment_id.clone(),
+    };
+    let upload = world.upload(&owner, &png(8, 8)).await.unwrap();
+    let before = world
+        .send(
+            &owner,
+            group,
+            "",
+            std::slice::from_ref(&upload.attachment_id),
+        )
+        .await
+        .unwrap();
+    let old_request = request(&before, &upload);
+    let link = owners
+        .attachment_link(Request::new(old_request.clone()))
+        .await
+        .unwrap()
+        .into_inner();
+    world
+        .svc
+        .remove_member(owner.user, group, agent)
+        .await
+        .unwrap();
+    assert!(world.download(download_request(&link.url)).await.is_ok());
+
+    let upload = world.upload(&owner, &png(9, 9)).await.unwrap();
+    let after = world
+        .send(
+            &owner,
+            group,
+            "",
+            std::slice::from_ref(&upload.attachment_id),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        owners
+            .attachment_link(Request::new(request(&after, &upload)))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::NotFound
+    );
+    let expires = micros(world.clock.now() + TimeDelta::seconds(60));
+    let attachment = id(&upload.attachment_id).unwrap();
+    let signature = keys(1, None).sign(attachment, expires, agent.0);
+    let invisible = link_path(attachment, expires, agent.0, &signature);
+    assert_eq!(
+        world
+            .download(download_request(&invisible))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::NotFound
+    );
+
+    world
+        .svc
+        .add_members(owner.user, group, &[agent])
+        .await
+        .unwrap();
+    assert_eq!(
+        owners
+            .attachment_link(Request::new(old_request))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::NotFound
+    );
+    assert_eq!(
+        world
+            .download(download_request(&link.url))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::NotFound
+    );
+}
+
+#[tokio::test]
+async fn owner_attachment_downloads_stop_when_either_principal_is_deleted() {
+    for delete_owner in [false, true] {
+        let world = world();
+        let owner = world.person().await;
+        let agent = UserId::new();
+        world.svc.enroll_agent(owner.user, agent).await.unwrap();
+        let chat = world.svc.open_direct(owner.user, agent).await.unwrap();
+        let upload = world.upload(&owner, &png(8, 8)).await.unwrap();
+        let ack = world
+            .send(
+                &owner,
+                chat,
+                "",
+                std::slice::from_ref(&upload.attachment_id),
+            )
+            .await
+            .unwrap();
+        let owners =
+            AgentOwnersApi::new(Arc::clone(&world.svc)).with_attachments(settings(keys(1, None)));
+        let request = AgentAttachmentLinkRequest {
+            agent: Some(AgentRef {
+                owner_user_id: id_bytes(owner.user.0),
+                agent_user_id: id_bytes(agent.0),
+            }),
+            conversation_id: id_bytes(chat.0),
+            message_id: ack.message_id,
+            attachment_id: upload.attachment_id,
+        };
+        let link = owners
+            .attachment_link(Request::new(request.clone()))
+            .await
+            .unwrap()
+            .into_inner();
+        world
+            .svc
+            .user_deleted(if delete_owner { owner.user } else { agent })
+            .await
+            .unwrap();
+        assert_eq!(
+            owners
+                .attachment_link(Request::new(request))
+                .await
+                .unwrap_err()
+                .code(),
+            Code::NotFound
+        );
+        assert_eq!(
+            world
+                .download(download_request(&link.url))
+                .await
+                .unwrap_err()
+                .code(),
+            Code::NotFound
+        );
+    }
+}
+
+#[test]
+fn owner_link_signatures_are_distinct_from_member_links_and_rotate_with_the_keys() {
+    let (attachment, agent, owner) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let signature = keys(1, None).sign_owner(attachment, 123, agent, owner);
+    let mac = signature.rsplit('.').next().unwrap();
+    assert!(keys(1, None).verify_owner(attachment, 123, agent, owner, mac));
+    assert!(keys(2, Some(1)).verify_owner(attachment, 123, agent, owner, mac));
+    assert!(!keys(2, None).verify_owner(attachment, 123, agent, owner, mac));
+    assert!(!keys(1, None).verify(attachment, 123, agent, mac));
+    for (attachment, expires, agent, owner) in [
+        (Uuid::new_v4(), 123, agent, owner),
+        (attachment, 124, agent, owner),
+        (attachment, 123, Uuid::new_v4(), owner),
+        (attachment, 123, agent, Uuid::new_v4()),
+    ] {
+        assert!(!keys(1, None).verify_owner(attachment, expires, agent, owner, mac));
+    }
 }
 
 #[tokio::test]

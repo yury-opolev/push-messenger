@@ -134,6 +134,10 @@ pub fn router(api: Api) -> Router {
         )
         .route("/v1/agents/{agent_id}/calls", get(owners::calls))
         .route(
+            "/v1/agents/{agent_id}/conversations/{conversation_id}/messages/{message_id}/attachments/{attachment_id}/link",
+            get(owners::attachment_link),
+        )
+        .route(
             "/v1/agents/{agent_id}/contacts/{user_id}",
             delete(owners::remove_contact),
         )

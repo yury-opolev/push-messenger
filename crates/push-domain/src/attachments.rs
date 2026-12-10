@@ -295,6 +295,40 @@ where
             .ok_or(DomainError::TargetNotFound)
     }
 
+    /// An owner's scoped attachment link uses the agent's message visibility, not the
+    /// owner's own memberships.
+    pub async fn owner_attachment_link_target(
+        &self,
+        owner: UserId,
+        agent: UserId,
+        conversation: ConversationId,
+        message: MessageId,
+        attachment: AttachmentId,
+    ) -> DomainResult<Attachment> {
+        self.require_owned(owner, agent).await?;
+        let target = self
+            .attachment_link_target(agent, message, attachment)
+            .await?;
+        if target.conversation != Some(conversation) {
+            return Err(DomainError::TargetNotFound);
+        }
+        Ok(target)
+    }
+
+    /// An owner download rechecks ownership as well as the agent's current visibility.
+    pub async fn owner_download_target(
+        &self,
+        owner: UserId,
+        agent: UserId,
+        attachment: AttachmentId,
+    ) -> DomainResult<Option<Attachment>> {
+        match self.require_owned(owner, agent).await {
+            Ok(()) => self.download_target(attachment, agent).await,
+            Err(DomainError::AgentNotFound) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// The attachment `user` may download: claimed by a message that is not deleted and
     /// that `user` may still see. `None` otherwise.
     pub async fn download_target(

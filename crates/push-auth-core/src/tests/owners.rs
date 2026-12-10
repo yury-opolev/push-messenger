@@ -113,6 +113,22 @@ impl AgentOwnerApi for Stub {
         self.record(format!("history {conversation} {before_seq:?} {limit}"));
         Ok(self.page.clone())
     }
+    async fn attachment_link(
+        &self,
+        _: Uuid,
+        agent: Uuid,
+        conversation: Uuid,
+        message: Uuid,
+        attachment: Uuid,
+    ) -> Result<push_proto::v1::AttachmentLinkReply, AuthError> {
+        self.record(format!(
+            "attachment_link {agent} {conversation} {message} {attachment}"
+        ));
+        Ok(push_proto::v1::AttachmentLinkReply {
+            url: "/v1/attachments/signed".into(),
+            expires_at: 1_790_000_000_000_000,
+        })
+    }
     async fn calls(
         &self,
         _: Uuid,
@@ -252,6 +268,13 @@ fn routes(agent: &str, user: &str) -> Vec<(&'static str, String, Value)> {
             format!("/v1/agents/{agent}/conversations/{user}/messages"),
             json!({}),
         ),
+        (
+            "GET",
+            format!(
+                "/v1/agents/{agent}/conversations/{user}/messages/{user}/attachments/{user}/link"
+            ),
+            json!({}),
+        ),
         ("GET", format!("/v1/agents/{agent}/calls"), json!({})),
         (
             "DELETE",
@@ -329,6 +352,15 @@ async fn everyone_but_the_owner_finds_nothing_and_message_svc_is_never_asked() {
     let stranger = super::password_user(&auth, &world.pool, "stranger", 1)
         .await
         .remove(0);
+    let (status, _) = call(
+        &plain,
+        "POST",
+        "/v1/agents",
+        &stranger.access_token,
+        json!({"handle":"other-owner-agent","display_name":"Other owner's agent"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
     let user = Uuid::now_v7().to_string();
     let unknown = Uuid::now_v7().to_string();
     let mut cases = Vec::new();
@@ -615,7 +647,13 @@ async fn the_owner_view_shows_the_agents_chats_and_has_no_write_path() {
                     content_type: ContentType::Text.into(),
                     body: Some(Vec::new()),
                     server_ts: 1_790_000_000_000_000,
-                    attachments: vec![Attachment::default(); 2],
+                    attachments: vec![
+                        Attachment {
+                            attachment_id: id_bytes(Uuid::now_v7()),
+                            ..Attachment::default()
+                        };
+                        2
+                    ],
                     ..Deliver::default()
                 },
             ],
@@ -655,7 +693,7 @@ async fn the_owner_view_shows_the_agents_chats_and_has_no_write_path() {
                "sender_id": peer.user_id, "content_type": "text", "body": "secret words",
                "deleted": false, "target_seq": null, "answer_seq": null, "client_ts": null,
                "server_ts": "2026-09-21T14:13:20.000Z", "edited_at": null, "edit_seq": null,
-               "attachments": 0})
+               "attachments": 0, "attachment_metadata": []})
     );
     assert_eq!(
         page["entries"][1]["body"], "[2 images]",
@@ -721,6 +759,31 @@ async fn the_owner_view_shows_the_agents_chats_and_has_no_write_path() {
             format!("history {chat} Some(9) 20"),
             "calls false 10".to_owned(),
         ]
+    );
+}
+
+#[tokio::test]
+async fn the_owner_gets_a_scoped_attachment_link() {
+    let stub = Arc::new(Stub::default());
+    let (_world, _auth, api, token, agent) = owned("imagelink", Arc::clone(&stub)).await;
+    let (conversation, message, attachment) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    let path = format!(
+        "/v1/agents/{agent}/conversations/{conversation}/messages/{message}/attachments/{attachment}/link"
+    );
+    let (status, reply) = call(&api, "GET", &path, &token, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(
+        reply,
+        json!({
+            "url": "/v1/attachments/signed",
+            "expires_at": "2026-09-21T14:13:20.000Z",
+        })
+    );
+    assert_eq!(
+        stub.calls(),
+        [format!(
+            "attachment_link {agent} {conversation} {message} {attachment}"
+        )]
     );
 }
 
