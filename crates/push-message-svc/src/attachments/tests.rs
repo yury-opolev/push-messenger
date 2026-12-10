@@ -1381,3 +1381,75 @@ async fn garbage_collection_deletes_expired_uploads() {
     assert_eq!(report.uploads, 1);
     assert_eq!(world.store.get(attachment).await, Ok(None));
 }
+
+#[tokio::test]
+async fn an_owner_tombstone_revokes_links_to_third_party_uploads_before_agent_deletion() {
+    let world = world();
+    let owner = world.person().await;
+    let sender = world.person().await;
+    let agent = UserId::new();
+    world.svc.enroll_agent(owner.user, agent).await.unwrap();
+    world
+        .svc
+        .set_agent_policy(owner.user, agent, push_domain::AgentPolicy::AutoAny)
+        .await
+        .unwrap();
+    world.svc.contact_request(sender.user, agent).await.unwrap();
+    let chat = world.svc.open_direct(sender.user, agent).await.unwrap();
+    let upload = world.upload(&sender, &png(8, 8)).await.unwrap();
+    let attachment = AttachmentId(id(&upload.attachment_id).unwrap());
+    let ack = world
+        .send(
+            &sender,
+            chat,
+            "third-party caption",
+            std::slice::from_ref(&upload.attachment_id),
+        )
+        .await
+        .unwrap();
+    let owners =
+        AgentOwnersApi::new(Arc::clone(&world.svc)).with_attachments(settings(keys(1, None)));
+    let request = AgentAttachmentLinkRequest {
+        agent: Some(AgentRef {
+            owner_user_id: id_bytes(owner.user.0),
+            agent_user_id: id_bytes(agent.0),
+        }),
+        conversation_id: id_bytes(chat.0),
+        message_id: ack.message_id,
+        attachment_id: upload.attachment_id,
+    };
+    let link = owners
+        .attachment_link(Request::new(request.clone()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(world.download(download_request(&link.url)).await.is_ok());
+
+    world.svc.user_deleted(owner.user).await.unwrap();
+    assert!(world.store.data(attachment).await.unwrap().is_some());
+    let history = world.svc.history(agent, chat, None, 50).await.unwrap();
+    assert_eq!(history.entries.len(), 1);
+    assert_eq!(
+        history.entries[0].body.as_deref(),
+        Some(b"third-party caption".as_slice())
+    );
+    assert!(
+        world
+            .svc
+            .download_target(attachment, agent)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    let issued = owners.attachment_link(Request::new(request)).await;
+    let downloaded = world.download(download_request(&link.url)).await;
+    assert_eq!(
+        (
+            issued.err().map(|status| status.code()),
+            downloaded.err().map(|status| status.code())
+        ),
+        (Some(Code::NotFound), Some(Code::NotFound)),
+        "owner revocation must not depend on the agent-deletion event or upload cleanup"
+    );
+}

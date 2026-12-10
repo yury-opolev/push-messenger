@@ -305,7 +305,7 @@ where
         message: MessageId,
         attachment: AttachmentId,
     ) -> DomainResult<Attachment> {
-        self.require_owned(owner, agent).await?;
+        self.require_live_attachment_owner(owner, agent).await?;
         let target = self
             .attachment_link_target(agent, message, attachment)
             .await?;
@@ -322,11 +322,26 @@ where
         agent: UserId,
         attachment: AttachmentId,
     ) -> DomainResult<Option<Attachment>> {
-        match self.require_owned(owner, agent).await {
+        match self.require_live_attachment_owner(owner, agent).await {
             Ok(()) => self.download_target(attachment, agent).await,
             Err(DomainError::AgentNotFound) => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    async fn require_live_attachment_owner(
+        &self,
+        owner: UserId,
+        agent: UserId,
+    ) -> DomainResult<()> {
+        self.require_owned(owner, agent).await?;
+        let mut tx = self.store.begin().await?;
+        let deleted = tx.is_user_deleted(owner).await?;
+        tx.rollback().await?;
+        if deleted {
+            return Err(DomainError::AgentNotFound);
+        }
+        Ok(())
     }
 
     /// The attachment `user` may download: claimed by a message that is not deleted and
