@@ -17,6 +17,26 @@ app.kubernetes.io/name: {{ .component }}
 app.kubernetes.io/instance: {{ .root.Release.Name }}
 {{- end -}}
 
+{{/*
+A whole-number setting as a quoted decimal environment value. Values files give float64,
+which quote alone prints as 4.194304e+06 from one million up, and the services' integer
+parsers refuse that. Accepts numbers and digit strings (--set-string); fails naming the
+setting otherwise. Arguments: name, value.
+*/}}
+{{- define "push.intEnv" -}}
+{{- $value := .value -}}
+{{- if or (kindIs "float64" $value) (kindIs "int64" $value) (kindIs "int" $value) -}}
+{{- if ne (float64 $value) (float64 (int64 $value)) -}}
+{{- fail (printf "%s must be a whole number" .name) -}}
+{{- end -}}
+{{- int64 $value | toString | quote -}}
+{{- else if and (kindIs "string" $value) (regexMatch "^-?[0-9]+$" $value) -}}
+{{- $value | quote -}}
+{{- else -}}
+{{- fail (printf "%s must be a whole number" .name) -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "push.secretName" -}}
 {{- if .Values.secrets.existingSecret -}}
 {{- .Values.secrets.existingSecret -}}

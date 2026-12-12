@@ -308,6 +308,78 @@ mod tests {
         store.close().await;
     }
 
+    /// The chart's rendered message-svc environment must satisfy this parser: helm prints
+    /// float64 values of one million or more in exponent notation unless rendered as integers.
+    #[test]
+    #[ignore = "needs helm on PATH; run by the attachment-storage CI job"]
+    fn chart_rendered_object_store_environment_parses() {
+        let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../deploy/helm/push-messenger");
+        for (extra, segment, rsa) in [
+            (vec![], "4194304", "4096"),
+            (
+                vec![
+                    "--set",
+                    "attachments.encryption.segmentBytes=16777216",
+                    "--set",
+                    "attachments.encryption.minRsaBits=16384",
+                ],
+                "16777216",
+                "16384",
+            ),
+        ] {
+            let output = std::process::Command::new("helm")
+                .args(["template", "t"])
+                .arg(&chart)
+                .args(["--show-only", "templates/message-svc.yaml"])
+                .args([
+                    "--set",
+                    "attachments.store.type=objectStore",
+                    "--set",
+                    "attachments.store.objectStore.url=az://attachments",
+                    "--set",
+                    "attachments.store.objectStore.azure.accountName=synthetic",
+                    "--set",
+                    "attachments.encryption.keyProvider=azure-key-vault",
+                    "--set",
+                    "attachments.encryption.keyId=https://synthetic.vault.azure.net/keys/k",
+                ])
+                .args(&extra)
+                .output()
+                .expect("helm must be on PATH");
+            assert!(output.status.success(), "helm template failed");
+            let rendered = String::from_utf8(output.stdout).unwrap();
+            let mut env = BTreeMap::new();
+            let mut lines = rendered.lines().map(str::trim);
+            while let Some(line) = lines.next() {
+                let Some(name) = line.strip_prefix("- name: ") else {
+                    continue;
+                };
+                if !name.starts_with("PUSH_ATTACHMENT_") {
+                    continue;
+                }
+                let value = lines
+                    .next()
+                    .and_then(|l| l.strip_prefix("value: "))
+                    .map(|v| v.trim_matches('"').to_string());
+                if let Some(value) = value {
+                    env.insert(name.to_string(), value);
+                }
+            }
+            assert_eq!(
+                env.get("PUSH_ATTACHMENT_SEGMENT_BYTES").map(String::as_str),
+                Some(segment)
+            );
+            assert_eq!(
+                env.get("PUSH_ATTACHMENT_KEK_MIN_RSA_BITS")
+                    .map(String::as_str),
+                Some(rsa)
+            );
+            ByteConfig::from_lookup(&|name| env.get(name).cloned())
+                .expect("message-svc must accept the chart's rendered attachment environment");
+        }
+    }
+
     #[test]
     fn safe_defaults_and_incomplete_configs_fail_without_exposing_values() {
         assert!(ByteConfig::from_lookup(&|_| None).is_ok());

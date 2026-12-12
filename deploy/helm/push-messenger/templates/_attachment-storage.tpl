@@ -83,15 +83,19 @@
 {{- range $name, $value := dict
   "PUSH_ATTACHMENT_STORE_S3_PATH_STYLE" $a.store.objectStore.s3.pathStyle
   "PUSH_ATTACHMENT_STORE_ALLOW_HTTP" $a.store.objectStore.allowHttp
-  "PUSH_ATTACHMENT_SEGMENT_BYTES" $a.encryption.segmentBytes
-  "PUSH_ATTACHMENT_KEK_MIN_RSA_BITS" $a.encryption.minRsaBits
-  "PUSH_ATTACHMENT_DEK_CACHE" $a.encryption.dekCache.size
-  "PUSH_ATTACHMENT_DEK_CACHE_TTL_S" $a.encryption.dekCache.ttlSeconds
   "PUSH_ATTACHMENT_ALLOW_UNENCRYPTED" $a.encryption.allowUnencrypted
   "PUSH_ATTACHMENT_LEGACY_PLAINTEXT" $a.encryption.legacyPlaintext
   "PUSH_ATTACHMENT_POSTGRES_FALLBACK" $a.store.postgresFallback }}
 - name: {{ $name }}
   value: {{ $value | quote }}
+{{- end }}
+{{- range $setting := list
+  (list "PUSH_ATTACHMENT_SEGMENT_BYTES" "segmentBytes" $a.encryption.segmentBytes)
+  (list "PUSH_ATTACHMENT_KEK_MIN_RSA_BITS" "minRsaBits" $a.encryption.minRsaBits)
+  (list "PUSH_ATTACHMENT_DEK_CACHE" "dekCache.size" $a.encryption.dekCache.size)
+  (list "PUSH_ATTACHMENT_DEK_CACHE_TTL_S" "dekCache.ttlSeconds" $a.encryption.dekCache.ttlSeconds) }}
+- name: {{ index $setting 0 }}
+  value: {{ include "push.intEnv" (dict "name" (printf "attachments.encryption.%s" (index $setting 1)) "value" (index $setting 2)) }}
 {{- end }}
 {{- with $a.encryption.unwrapKeyIds }}
 - name: PUSH_ATTACHMENT_KEY_UNWRAP_IDS

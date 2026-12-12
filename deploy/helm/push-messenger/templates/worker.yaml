@@ -92,11 +92,11 @@ spec:
             {{- include "push.applicationEnv" (dict "root" . "name" "PUSH_RESEND_WEBHOOK_SECRET" "key" "resend-webhook-secret") | nindent 12 }}
             {{- end }}
             - name: PUSH_UNVERIFIED_ACCOUNT_DAYS
-              value: {{ .Values.worker.unverifiedAccountDays | quote }}
+              value: {{ include "push.intEnv" (dict "name" "worker.unverifiedAccountDays" "value" .Values.worker.unverifiedAccountDays) }}
             - name: PUSH_WORKER_RETENTION_DAYS
-              value: {{ .Values.worker.retentionDays | quote }}
+              value: {{ include "push.intEnv" (dict "name" "worker.retentionDays" "value" .Values.worker.retentionDays) }}
             - name: PUSH_DB_MAX_CONNECTIONS
-              value: {{ .Values.worker.dbMaxConnections | quote }}
+              value: {{ include "push.intEnv" (dict "name" "worker.dbMaxConnections" "value" .Values.worker.dbMaxConnections) }}
             - name: PUSH_DEV_MAILBOX
               value: {{ include "push.mailboxFlag" . | quote }}
           ports:
