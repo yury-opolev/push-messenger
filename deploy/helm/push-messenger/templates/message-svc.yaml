@@ -74,7 +74,7 @@ spec:
             {{- include "push.postgresEnv" (dict "root" . "secretKey" "database-url" "database" .Values.postgres.external.databases.messaging "user" .Values.postgres.external.users.messageSvc) | trim | nindent 12 }}
             {{- include "push.redisEnv" . | trim | nindent 12 }}
             - name: PUSH_DB_MAX_CONNECTIONS
-              value: {{ .Values.messageSvc.dbMaxConnections | quote }}
+              value: {{ include "push.intEnv" (dict "name" "messageSvc.dbMaxConnections" "value" .Values.messageSvc.dbMaxConnections) }}
             # Only the worker has this token: the Accounts API refuses calls without it.
             {{- include "push.applicationEnv" (dict "root" . "name" "PUSH_ACCOUNTS_TOKEN" "key" "accounts-token") | nindent 12 }}
             # Only auth-svc has this one: the Directory API refuses calls without it.

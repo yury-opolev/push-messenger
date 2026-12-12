@@ -1062,6 +1062,16 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Fixed
 
+- **Chart: message-svc refused to start with object-store attachment storage**: the
+  default `attachments.encryption.segmentBytes` (4194304) rendered as
+  `PUSH_ATTACHMENT_SEGMENT_BYTES="4.194304e+06"`, because Helm reads values-file numbers
+  as floats and `quote` prints those of one million or more in exponent notation. Whole-
+  number settings now render as decimal digits through a shared helper (attachment
+  encryption settings, gateway heartbeat/presence grace, auth hash concurrency, database
+  connection limits and worker retention days), and non-integer values fail the render
+  naming the setting. A test feeds the rendered environment to message-svc's parser.
+  Workaround on earlier charts: set `segmentBytes` below 1000000 (e.g. 524288).
+
 - **Chart: coturn crash-looped with `exec /usr/bin/turnserver: operation not
   permitted`**: with `calls.enabled` and internal TURN the coturn pod never started (so
   `helm upgrade --atomic --wait` timed out and rolled back). The pinned image gives

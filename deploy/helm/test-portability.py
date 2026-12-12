@@ -4,7 +4,7 @@ references, controller-neutral Ingress and immutable image references.
 Renders without a kubeconfig, parses complete resources and never prints rendered
 output (a chart-managed render contains credentials). Synthetic values only.
 
-    python deploy/helm/test-portability.py [--case secrets|email|ingress|images]
+    python deploy/helm/test-portability.py [--case secrets|mounted|email|ingress|images|storage|numbers]
 """
 
 import argparse
@@ -17,7 +17,8 @@ import yaml
 
 CHART = Path(__file__).resolve().parent / "push-messenger"
 parser = argparse.ArgumentParser()
-parser.add_argument("--case", choices=["secrets", "mounted", "email", "ingress", "images", "storage"])
+parser.add_argument("--case", choices=["secrets", "mounted", "email", "ingress", "images", "storage",
+                                       "numbers"])
 args = parser.parse_args()
 
 
@@ -456,6 +457,12 @@ def storage():
         env = {v["name"]: v.get("value") for v in pod["spec"]["containers"][0]["env"]}
         assert env["PUSH_ATTACHMENT_STORE"] == "object-store"
         assert env["PUSH_ATTACHMENT_KEY_PROVIDER"] == "azure-key-vault"
+        # Values files give float64; quote alone renders 4194304 as 4.194304e+06.
+        assert env["PUSH_ATTACHMENT_SEGMENT_BYTES"] == "4194304"
+        assert env["PUSH_ATTACHMENT_KEK_MIN_RSA_BITS"] == "4096"
+        assert env["PUSH_ATTACHMENT_DEK_CACHE"] == "0"
+        assert env["PUSH_ATTACHMENT_DEK_CACHE_TTL_S"] == "300"
+        assert env["PUSH_ATTACHMENT_STORE_ALLOW_HTTP"] == "false"
         if injection == "webhook":
             assert pod["metadata"]["labels"]["azure.workload.identity/use"] == "true"
         else:
@@ -518,7 +525,18 @@ def storage():
     assert any(v.get("csi", {}).get("volumeAttributes", {}).get("secretProviderClass")
                == "attachment-only" for v in pod["volumes"])
 
+    upper = deepcopy(case)
+    upper["attachments"]["encryption"].update({"segmentBytes": 16777216, "minRsaBits": 16384})
+    pod = document(render(upper), "Deployment", "message-svc")["spec"]["template"]["spec"]
+    env = {v["name"]: v.get("value") for v in pod["containers"][0]["env"]}
+    assert env["PUSH_ATTACHMENT_SEGMENT_BYTES"] == "16777216"
+    assert env["PUSH_ATTACHMENT_KEK_MIN_RSA_BITS"] == "16384"
+
     for changes, error in [
+        ({"encryption": {"segmentBytes": 1048576.5}}, "attachments.encryption.segmentBytes"),
+        ({"encryption": {"segmentBytes": "4194304"}}, "attachments.encryption.segmentBytes"),
+        ({"encryption": {"minRsaBits": 4096.5}}, "attachments.encryption.minRsaBits"),
+        ({"encryption": {"dekCache": {"ttlSeconds": 1.5}}}, "attachments.encryption.dekCache.ttlSeconds"),
         ({"encryption": {"keyProvider": "invalid"}}, "encryption.keyProvider"),
         ({"encryption": {"keyProvider": "azure-key-vault"}}, "encryption.keyId"),
         ({"encryption": {"segmentBytes": 0}}, "encryption.segmentBytes"),
@@ -553,7 +571,36 @@ def storage():
     assert pod["serviceAccountName"] == "portable-message-svc"
 
 
-tests = {"secrets": secrets, "mounted": mounted, "email": email, "ingress": ingress, "images": images, "storage": storage}
+def numbers():
+    """Whole-number settings render as decimal digits however large; others fail by name."""
+    big = {
+        "gateway": {"heartbeatMs": 3600000, "presenceGraceMs": 1200000},
+        "auth": {"hashConcurrency": 1000000, "dbMaxConnections": 1000000},
+        "messageSvc": {"dbMaxConnections": 1000000},
+        "worker": {"unverifiedAccountDays": 1000000, "retentionDays": 1000000,
+                   "dbMaxConnections": 1000000},
+    }
+    docs = render(big)
+    expected = {
+        "gateway": {"PUSH_HEARTBEAT_MS": "3600000", "PUSH_PRESENCE_GRACE_MS": "1200000"},
+        "auth": {"PUSH_AUTH_HASH_CONCURRENCY": "1000000", "PUSH_DB_MAX_CONNECTIONS": "1000000"},
+        "message-svc": {"PUSH_DB_MAX_CONNECTIONS": "1000000"},
+        "worker": {"PUSH_UNVERIFIED_ACCOUNT_DAYS": "1000000", "PUSH_WORKER_RETENTION_DAYS": "1000000",
+                   "PUSH_DB_MAX_CONNECTIONS": "1000000"},
+    }
+    for component, variables in expected.items():
+        container = document(docs, "Deployment", component)["spec"]["template"]["spec"]["containers"][0]
+        env = {v["name"]: v.get("value") for v in container["env"]}
+        for name, value in variables.items():
+            assert env[name] == value, f"{component} {name}"
+    for section, key in [("gateway", "heartbeatMs"), ("auth", "dbMaxConnections"),
+                         ("worker", "retentionDays")]:
+        render({section: {key: 2.5}}, f"{section}.{key}")
+        render({section: {key: "many"}}, f"{section}.{key}")
+
+
+tests = {"secrets": secrets, "mounted": mounted, "email": email, "ingress": ingress, "images": images,
+         "storage": storage, "numbers": numbers}
 for name, test in tests.items():
     if args.case is None or args.case == name:
         test()

@@ -39,6 +39,11 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v3.16.3
+      # message-svc's parser over the chart's rendered object-store environment.
+      - run: cargo test -p push-message-svc --lib --locked chart_rendered -- --ignored --nocapture
       - run: docker pull postgres:17-alpine && docker pull redis:7-alpine
       - run: docker build -f deploy/docker/minio-smoke.Dockerfile -t push-minio-smoke deploy/docker
       - name: Start disposable loopback MinIO and credential files

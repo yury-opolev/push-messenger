@@ -99,9 +99,9 @@ spec:
               value: {{ . | quote }}
             {{- end }}
             - name: PUSH_AUTH_HASH_CONCURRENCY
-              value: {{ .Values.auth.hashConcurrency | quote }}
+              value: {{ include "push.intEnv" (dict "name" "auth.hashConcurrency" "value" .Values.auth.hashConcurrency) }}
             - name: PUSH_DB_MAX_CONNECTIONS
-              value: {{ .Values.auth.dbMaxConnections | quote }}
+              value: {{ include "push.intEnv" (dict "name" "auth.dbMaxConnections" "value" .Values.auth.dbMaxConnections) }}
             # The role the worker connects as: auth-svc grants it auth.outbox and the two
             # cleanup functions at start-up (the Postgres init script creates it).
             - name: PUSH_AUTH_WORKER_ROLE
