@@ -1,6 +1,6 @@
 # Disposable CI server only, not a deployment dependency. Build AGPL-3.0 source at an
 # immutable commit rather than depend on availability of archived binaries/images.
-FROM golang:1.24-alpine AS build
+FROM golang:1.25-alpine AS build
 ADD https://codeload.github.com/minio/minio/tar.gz/f19c534b9f457773dcd043d977433e1a71525c3b /source.tar.gz
 RUN mkdir /source && tar -xzf /source.tar.gz -C /source --strip-components=1
 WORKDIR /source
