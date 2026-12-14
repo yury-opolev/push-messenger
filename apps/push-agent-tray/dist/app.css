@@ -16,7 +16,7 @@ body {
   height: 100vh;
   display: grid;
   grid-template-columns: minmax(200px, 260px) 1fr;
-  grid-template-rows: 1fr auto;
+  grid-template-rows: minmax(0, 1fr) auto;
 }
 
 nav {
@@ -34,8 +34,47 @@ main {
   grid-row: 1;
   grid-column: 2;
   padding: 12px 16px;
-  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-height: 0;
   min-width: 0;
+}
+
+main > p {
+  flex: none;
+}
+
+#agent {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+[role="tabpanel"] {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+#panel-chat,
+#panel-logs {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+#panel-chat > p,
+#panel-logs > .tools {
+  flex: none;
+}
+
+#chat,
+#log {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
 }
 
 footer {
@@ -199,6 +238,7 @@ input {
 
 /* Agent pane */
 h1 {
+  flex: none;
   font-size: 18px;
   margin: 0 0 8px;
   display: flex;
@@ -213,6 +253,7 @@ h2 {
 }
 
 [role="tablist"] {
+  flex: none;
   display: flex;
   gap: 2px;
   border-bottom: 1px solid var(--line);
@@ -348,9 +389,6 @@ time {
   border: 1px solid var(--line);
   border-radius: 4px;
   padding: 4px 6px;
-  height: calc(100vh - 230px);
-  min-height: 160px;
-  overflow: auto;
 }
 
 .log-row {
