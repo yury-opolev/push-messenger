@@ -148,7 +148,7 @@ Management is rate limited per IP (300/15 minutes) and user (120/15 minutes), fa
 | Method/path | Body | Response |
 |---|---|---|
 | `POST /v1/agents` | `{handle,display_name}` | 201 reservation above; 409 `too_many_agents` / `handle_taken` |
-| `GET /v1/agents` | none | `{agents:[{user_id,handle,display_name,kind:"agent",owner_user_id,state:"pending"\|"active",expires_at,client_app_id,credential,key_thumbprint,devices:[{device_id,name,platform,created_at,last_seen_at}]}]}`; expiry null for active agents, client app id null until enrollment and for key agents; `credential` is `"entra-app"`, `"agent-key"` or null while pending; `key_thumbprint` is the [key's thumbprint](agent-key-sign-in.md#the-assertion) for `agent-key`, otherwise null; no secrets or hashes |
+| `GET /v1/agents` | none | `{limit,agents:[{user_id,handle,display_name,kind:"agent",owner_user_id,state:"pending"\|"active",expires_at,client_app_id,credential,key_thumbprint,devices:[{device_id,name,platform,created_at,last_seen_at}]}]}`; `limit` is the owner's effective allowance; expiry null for active agents, client app id null until enrollment and for key agents; `credential` is `"entra-app"`, `"agent-key"` or null while pending; `key_thumbprint` is the [key's thumbprint](agent-key-sign-in.md#the-assertion) for `agent-key`, otherwise null; no secrets or hashes |
 | `PATCH /v1/agents/{user_id}` | `{handle?,display_name?}`, at least one | 204; same profile validation/handle uniqueness as human profiles |
 | `DELETE /v1/agents/{user_id}` | none | 204; removes a pending reservation, or permanently disables the active agent and releases its identity (app or key) |
 
@@ -331,6 +331,50 @@ the next sign-in create a duplicate person. Calls with the token are limited to 
 separate limit (20 per 15 minutes per IP), so they never lock the token's holder out.
 Never expose the admin port through an Ingress;
 the chart allows it only from the peers you list (`networkPolicy.adminPeers`).
+
+### Per-user owned-agent limits
+
+The global `PUSH_AGENTS_PER_USER` (chart `auth.agentsPerUser`, default 2, range 0–100)
+remains the default. Operators can replace it for one human account with a nullable
+`auth.user_account.agent_limit` (0–100); null inherits the global value. A global value
+of **0 always disables reservation and redemption deployment-wide**, even with an
+override. An override of 0 blocks only new reservations for that owner.
+
+These routes use the same admin listener, bearer token, shared rate limits and `no-store`
+responses as revoke-sessions; they are not exposed through the public listener:
+
+| Method/path | Body | Response |
+|---|---|---|
+| `POST /v1/admin/users/agent-limit` | Exactly one revoke-sessions selector (`user_id`, `handle`, `entra`, or `external`), plus required `agent_limit`: integer 0–100 or null to clear | `{user_id,agent_limit,effective_limit,agents}` |
+| `GET /v1/admin/users/agent-limit?user_id=<uuid>` or `?handle=erin` | none; exactly one query selector | the same object |
+
+Unknown users return 404 `user_not_found`; agent accounts (including legacy app-only
+accounts), missing values, non-integers and values outside the range return 400 `invalid`.
+Changes write `auth.admin.agent_limit_changed` security events with actor `admin_token`,
+user id, selector kind, IP, and explicit old/new values (`"null"` means inherited).
+Reads write `auth.admin.agent_limit_read`. Tokens are never logged.
+
+```powershell
+# Keep this running in another terminal:
+kubectl port-forward -n push deploy/push-auth 8082:8082
+$headers = @{ Authorization = "Bearer $env:PUSH_AUTH_ADMIN_TOKEN" }
+$uri = 'http://127.0.0.1:8082/v1/admin/users/agent-limit'
+Invoke-RestMethod -Method Post -Uri $uri -Headers $headers -ContentType application/json `
+  -Body '{"handle":"erin","agent_limit":10}'
+Invoke-RestMethod -Method Get -Uri "$uri`?handle=erin" -Headers $headers
+Invoke-RestMethod -Method Post -Uri $uri -Headers $headers -ContentType application/json `
+  -Body '{"handle":"erin","agent_limit":null}'
+```
+
+The transactional count includes active, non-disabled agents and unexpired pending
+reservations. Expired reservations do not consume slots. Lowering below the current
+count never disables or deletes agents, and already granted reservations can still
+be redeemed (unless the global switch is 0); only new reservations are refused until
+the count falls below the limit. A refusal is 409
+`{"error":{"code":"too_many_agents","message":"the owner has 10 agents; the limit is 10","retryable":false,"limit":10,"count":10}}`.
+Neither the message nor the owner list discloses whether the limit is an override.
+`GET /v1/agents` returns `limit` so owners can show “n of N”, including pending slots.
+See [SDK bindings](sdk-bindings.md#owned-agents) for typed list methods.
 
 ### Template routes
 

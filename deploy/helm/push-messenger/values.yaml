@@ -181,10 +181,11 @@ auth:
       audience: ""
       # A key-backed device signs in with its key again after this many hours (1-720).
       maxSessionHours: 24
-  # Active + unexpired pending agents per human owner, 0-100; 0 disables reservation/redemption.
+  # Default active + unexpired pending agents per human owner, 0-100; admin overrides per user.
+  # Global 0 disables reservation/redemption even with an override.
   agentsPerUser: 2
   admin:
-    # Serves auth-svc's admin API (sign a user out of every device) on port 8082: never
+    # Serves auth-svc's admin API (session revocation, agent limits) on port 8082: never
     # through the chart's Ingresses, and only from networkPolicy.adminPeers (or a
     # kubectl port-forward). Its bearer token is the Secret's auth-admin-token: generated
     # for a chart-managed Secret, required in a consumer-managed one.

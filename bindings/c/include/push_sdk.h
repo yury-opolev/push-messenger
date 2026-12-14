@@ -477,7 +477,10 @@ int32_t push_client_update_profile(const PushClient *client,
                                    char **profile_json,
                                    PushError **error);
 
-// The account's devices, as a JSON array.
+// The owner's agents and effective limit, as a JSON object `{agents, limit}`.
+int32_t push_client_owned_agents(const PushClient *client, char **agents_json, PushError **error);
+
+// Lists the signed-in account's devices.
 int32_t push_client_devices(const PushClient *client, char **devices_json, PushError **error);
 
 // Revokes one of the account's devices.

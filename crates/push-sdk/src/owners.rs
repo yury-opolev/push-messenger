@@ -14,6 +14,45 @@ use crate::model::{ContactState, redacted};
 use crate::outgoing::{InboundPolicy, OutgoingKind, OutgoingPolicy, OutgoingState};
 use crate::{ClientMsgId, ConversationId, MessageId, Profile, SdkError, UserId};
 
+/// Owned active agents and unexpired reservations, with the owner's effective allowance.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct OwnedAgents {
+    pub agents: Vec<OwnedAgent>,
+    /// The effective limit, including deployment-wide disabling (zero). Existing agents
+    /// can exceed this after an operator lowers it.
+    pub limit: u32,
+}
+
+/// One active agent or pending reservation in `GET /v1/agents`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct OwnedAgent {
+    pub user_id: UserId,
+    pub handle: String,
+    pub display_name: String,
+    pub kind: String,
+    pub owner_user_id: UserId,
+    /// `active` or `pending`.
+    pub state: String,
+    /// RFC 3339, pending reservations only.
+    pub expires_at: Option<String>,
+    pub client_app_id: Option<Uuid>,
+    pub credential: Option<String>,
+    pub key_thumbprint: Option<String>,
+    pub devices: Vec<OwnedAgentDevice>,
+}
+
+/// An owned agent's active device.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct OwnedAgentDevice {
+    pub device_id: crate::DeviceId,
+    pub name: String,
+    pub platform: String,
+    /// RFC 3339.
+    pub created_at: String,
+    /// RFC 3339.
+    pub last_seen_at: Option<String>,
+}
+
 /// Who an agent accepts contact requests from. Set by its owner; `Ask` by default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AgentPolicy {
@@ -247,6 +286,11 @@ fn contact_state(name: &str) -> Option<ContactState> {
 }
 
 impl AuthApi {
+    pub async fn owned_agents(&self, access_token: &str) -> Result<OwnedAgents, SdkError> {
+        let answer = self.agent_get(access_token, "/v1/agents", &[]).await?;
+        serde_json::from_value(answer).map_err(|_| unreadable("owned agents"))
+    }
+
     fn agent_path(agent: UserId, rest: &str) -> String {
         format!("/v1/agents/{agent}{rest}")
     }

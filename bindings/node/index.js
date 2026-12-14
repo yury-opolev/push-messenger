@@ -426,6 +426,10 @@ class Client {
     return settled(() => this.#native.devices());
   }
 
+  ownedAgents() {
+    return settled(() => this.#native.ownedAgents());
+  }
+
   revokeDevice(deviceId) {
     return settled(() => this.#native.revokeDevice(deviceId));
   }

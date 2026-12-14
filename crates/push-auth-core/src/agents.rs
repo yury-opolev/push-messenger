@@ -36,21 +36,35 @@ pub(crate) async fn expire(pool: &PgPool) -> Result<(), AuthError> {
     Ok(())
 }
 
-async fn owner(connection: &mut PgConnection, caller: Caller) -> Result<(), AuthError> {
+async fn agent_count(connection: &mut PgConnection, owner_id: Uuid) -> Result<i64, AuthError> {
+    Ok(sqlx::query_scalar(
+        "SELECT count(*) FROM auth.user_account a \
+         WHERE a.owner_user_id = $1 AND a.disabled_at IS NULL \
+         AND (a.email_verified_at IS NOT NULL OR EXISTS ( \
+             SELECT 1 FROM auth.agent_enrollment e WHERE e.user_id = a.user_id \
+             AND e.expires_at > clock_timestamp()))",
+    )
+    .bind(owner_id)
+    .fetch_one(connection)
+    .await?)
+}
+
+async fn owner(connection: &mut PgConnection, caller: Caller) -> Result<Option<i32>, AuthError> {
     // Linked-only app accounts predate kind; their default `user` is not a human. The
     // provider list is `AGENT_PROVIDERS`.
-    let human: Option<bool> = sqlx::query_scalar(
-        "SELECT kind = 'user' AND email_verified_at IS NOT NULL AND NOT EXISTS ( \
+    let human: Option<(bool, Option<i32>)> = sqlx::query_as(
+        "SELECT kind = 'user' AND owner_user_id IS NULL AND email_verified_at IS NOT NULL AND NOT EXISTS ( \
          SELECT 1 FROM auth.external_identity e WHERE e.user_id = a.user_id \
-         AND e.provider IN ('entra-app', 'agent-key')) FROM auth.user_account a \
+         AND e.provider IN ('entra-app', 'agent-key')), agent_limit FROM auth.user_account a \
          WHERE user_id = $1 FOR UPDATE",
     )
     .bind(caller.user_id)
     .fetch_optional(&mut *connection)
     .await?;
-    if human != Some(true) {
-        return Err(AuthError::EnrollmentNotPermitted);
-    }
+    let limit = match human {
+        Some((true, limit)) => limit,
+        _ => return Err(AuthError::EnrollmentNotPermitted),
+    };
     // The consent must be from an actual still-active human device, not a supplied UUID.
     let active: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM auth.device WHERE user_id = $1 AND device_id = $2 \
@@ -63,7 +77,7 @@ async fn owner(connection: &mut PgConnection, caller: Caller) -> Result<(), Auth
     if !active {
         return Err(AuthError::Unauthorized);
     }
-    Ok(())
+    Ok(limit)
 }
 
 /// Moves every external identity of `agent` into `auth.released_identity` (spec R1-R3),
@@ -107,6 +121,56 @@ struct Released {
 }
 
 impl Auth {
+    pub(crate) fn effective_agent_limit(&self, override_limit: Option<i32>) -> u32 {
+        if self.agents_per_user == 0 {
+            0
+        } else {
+            override_limit.map_or(self.agents_per_user, |limit| limit as u32)
+        }
+    }
+
+    /// Locks the same owner row as reservations, so updates and their counts are atomic.
+    pub(crate) async fn agent_allowance(
+        &self,
+        user_id: Uuid,
+        change: Option<Option<i32>>,
+    ) -> Result<(serde_json::Value, Option<i32>), AuthError> {
+        let mut tx = self.pool.begin().await?;
+        let row: Option<(bool, Option<i32>)> = sqlx::query_as(
+            "SELECT kind = 'user' AND owner_user_id IS NULL AND NOT EXISTS ( \
+             SELECT 1 FROM auth.external_identity e WHERE e.user_id = a.user_id \
+             AND e.provider IN ('entra-app', 'agent-key')), agent_limit \
+             FROM auth.user_account a WHERE user_id = $1 FOR UPDATE",
+        )
+        .bind(user_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let (human, old) = row.ok_or(AuthError::UserNotFound)?;
+        if !human {
+            return Err(AuthError::Invalid(crate::rules::Invalid {
+                field: "user_id",
+                reason: "agent limits apply only to human accounts",
+            }));
+        }
+        let limit = change.unwrap_or(old);
+        if change.is_some() {
+            sqlx::query("UPDATE auth.user_account SET agent_limit = $2 WHERE user_id = $1")
+                .bind(user_id)
+                .bind(limit)
+                .execute(&mut *tx)
+                .await?;
+        }
+        let count = agent_count(&mut tx, user_id).await?;
+        tx.commit().await?;
+        Ok((
+            serde_json::json!({
+                "user_id": user_id, "agent_limit": limit,
+                "effective_limit": self.effective_agent_limit(limit), "agents": count,
+            }),
+            old,
+        ))
+    }
+
     pub(crate) async fn reserve_agent(
         &self,
         caller: Caller,
@@ -122,7 +186,7 @@ impl Auth {
         let display_name = rules::display_name(display_name)?;
         expire(&self.pool).await?;
         let mut tx = self.pool.begin().await?;
-        owner(&mut tx, caller).await?;
+        let limit = self.effective_agent_limit(owner(&mut tx, caller).await?);
         let mut tenant = None;
         if let Some(tenants) = tenants {
             let delegated: Option<String> = sqlx::query_scalar(
@@ -144,14 +208,9 @@ impl Auth {
         if tenant.is_none() && !keys {
             return Err(AuthError::EnrollmentNotPermitted);
         }
-        let count: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM auth.user_account WHERE owner_user_id = $1 AND disabled_at IS NULL",
-        )
-        .bind(caller.user_id)
-        .fetch_one(&mut *tx)
-        .await?;
-        if count >= i64::from(self.agents_per_user) {
-            return Err(AuthError::TooManyAgents);
+        let count = agent_count(&mut tx, caller.user_id).await?;
+        if count >= i64::from(limit) {
+            return Err(AuthError::TooManyAgents { limit, count });
         }
         let user_id = Uuid::now_v7();
         let inserted = sqlx::query(
@@ -304,10 +363,10 @@ impl Auth {
     pub(crate) async fn owned_agents(
         &self,
         caller: Caller,
-    ) -> Result<Vec<serde_json::Value>, AuthError> {
+    ) -> Result<(Vec<serde_json::Value>, u32), AuthError> {
         expire(&self.pool).await?;
         let mut tx = self.pool.begin().await?;
-        owner(&mut tx, caller).await?;
+        let limit = self.effective_agent_limit(owner(&mut tx, caller).await?);
         // The provider list is `AGENT_PROVIDERS`; a pending agent has no identity yet.
         let rows = sqlx::query(
             "SELECT a.user_id, a.handle::text, a.display_name, a.email_verified_at IS NOT NULL, \
@@ -316,7 +375,9 @@ impl Auth {
              LEFT JOIN LATERAL (SELECT x.provider, x.subject FROM auth.external_identity x \
              WHERE x.user_id = a.user_id AND x.provider IN ('entra-app', 'agent-key') \
              ORDER BY x.created_at DESC LIMIT 1) c ON true \
-             WHERE a.owner_user_id = $1 AND a.disabled_at IS NULL ORDER BY a.user_id",
+             WHERE a.owner_user_id = $1 AND a.disabled_at IS NULL \
+             AND (a.email_verified_at IS NOT NULL OR e.expires_at > clock_timestamp()) \
+             ORDER BY a.user_id",
         )
         .bind(caller.user_id)
         .fetch_all(&mut *tx)
@@ -350,7 +411,7 @@ impl Auth {
             }));
         }
         tx.commit().await?;
-        Ok(agents)
+        Ok((agents, limit))
     }
 
     pub(crate) async fn change_agent(

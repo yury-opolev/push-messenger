@@ -134,7 +134,11 @@ ever speak for its own key. The identity is `(agent-key, agent-key, <thumbprint>
    answers 401 `session_expired`; sign the device in again with a new assertion.
    A `handle` in the body is ignored: no sign-in ever creates an account.
 
-`GET /v1/agents` lists each agent with `credential` (`"agent-key"`, `"entra-app"`, or
+`GET /v1/agents` returns `{agents, limit}`: `limit` is the owner's effective allowance
+([operator overrides](entra-sign-in.md#per-user-owned-agent-limits)), and `agents`
+includes active agents and unexpired pending reservations. Global `PUSH_AGENTS_PER_USER=0`
+always disables new reservations and redemption, regardless of overrides. Lowering a
+limit does not disable existing agents. The list includes `credential` (`"agent-key"`, `"entra-app"`, or
 `null` while pending) and `key_thumbprint` (the thumbprint for `agent-key`, otherwise
 `null`); `client_app_id` stays `null` for key agents. Before you hand over a code, ask the
 agent for its thumbprint; after enrollment, check that the listing shows the same one.

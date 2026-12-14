@@ -7,7 +7,7 @@ use crate::calls::CallPage;
 use crate::outgoing::InboundPolicy;
 use crate::owners::{
     AgentContact, AgentConversation, AgentHistoryPage, AgentPolicy, AgentRequest, Decision,
-    OutgoingPolicies, OutgoingPolicyUpdate, OwnerOutgoingAction,
+    OutgoingPolicies, OutgoingPolicyUpdate, OwnedAgents, OwnerOutgoingAction,
 };
 use crate::{ConversationId, SdkError, UserId};
 
@@ -25,6 +25,11 @@ macro_rules! as_owner {
 }
 
 impl Client {
+    /// Active agents and unexpired reservations, plus the effective owned-agent limit.
+    pub async fn owned_agents(&self) -> Result<OwnedAgents, SdkError> {
+        as_owner!(self, |inner, token| inner.auth.owned_agents(token))
+    }
+
     /// The agent's connection policy.
     pub async fn agent_policy(&self, agent: UserId) -> Result<AgentPolicy, SdkError> {
         as_owner!(self, |inner, token| inner.auth.agent_policy(token, agent))

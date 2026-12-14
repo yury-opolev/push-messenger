@@ -198,6 +198,10 @@ impl AdminApi {
 pub fn admin_router(admin: AdminApi) -> Router {
     Router::new()
         .route("/v1/admin/users/revoke-sessions", post(revoke_sessions))
+        .route(
+            "/v1/admin/users/agent-limit",
+            post(set_agent_limit).get(get_agent_limit),
+        )
         .route("/v1/admin/templates", get(list_templates))
         .route("/v1/admin/templates/{template}", get(show_template))
         .route(
@@ -236,6 +240,89 @@ struct RevokeBody {
     external: Option<ExternalSubject>,
 }
 
+impl RevokeBody {
+    fn selector(self) -> Result<UserSelector, AuthError> {
+        match (self.user_id, self.handle, self.entra, self.external) {
+            (Some(id), None, None, None) => Ok(UserSelector::Id(id)),
+            (None, Some(handle), None, None) => Ok(UserSelector::Handle(rules::handle(&handle)?)),
+            (None, None, Some(entra), None) => Ok(UserSelector::Entra {
+                tenant_id: entra.tenant_id,
+                object_id: entra.object_id,
+            }),
+            (None, None, None, Some(external)) => external_selector(external),
+            _ => Err(invalid(
+                "give exactly one of user_id, handle, entra or external",
+            )),
+        }
+    }
+}
+
+async fn set_agent_limit(
+    State(admin): State<AdminApi>,
+    request: Request,
+) -> Result<Response, AuthError> {
+    let ip = admin.admit(request.headers(), request.extensions()).await?;
+    let bytes = to_bytes(request.into_body(), MAX_BODY_BYTES)
+        .await
+        .map_err(|_| invalid("expected a JSON object of at most 4 KiB"))?;
+    let mut body: serde_json::Map<String, Value> = serde_json::from_slice(&bytes)
+        .map_err(|_| invalid("expected a user selector and agent_limit"))?;
+    let value = body
+        .remove("agent_limit")
+        .ok_or_else(|| invalid("agent_limit is required; use null to clear"))?;
+    let limit =
+        if value.is_null() {
+            None
+        } else {
+            Some(
+                value.as_u64().filter(|n| *n <= 100).ok_or_else(|| {
+                    invalid("agent_limit must be an integer from 0 to 100 or null")
+                })? as i32,
+            )
+        };
+    let selector = serde_json::from_value::<RevokeBody>(Value::Object(body))
+        .map_err(|_| invalid("expected exactly one user selector"))?
+        .selector()?;
+    let user_id = admin.auth.find_user(&selector).await?;
+    let (answer, old) = admin.auth.agent_allowance(user_id, Some(limit)).await?;
+    tracing::warn!(
+        target: "security", event = "auth.admin.agent_limit_changed",
+        actor = "admin_token", %user_id, old_value = %json!(old), new_value = %json!(limit),
+        selector = selector.kind(), ip = ip.map(tracing::field::display),
+        "an operator changed an owned-agent limit"
+    );
+    Ok(Json(answer).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentLimitQuery {
+    user_id: Option<Uuid>,
+    handle: Option<String>,
+}
+
+async fn get_agent_limit(
+    State(admin): State<AdminApi>,
+    query: Result<Query<AgentLimitQuery>, QueryRejection>,
+    request: Request,
+) -> Result<Response, AuthError> {
+    let ip = admin.admit(request.headers(), request.extensions()).await?;
+    let Query(query) = query.map_err(|_| invalid("expected user_id or handle"))?;
+    let selector = match (query.user_id, query.handle) {
+        (Some(id), None) => UserSelector::Id(id),
+        (None, Some(handle)) => UserSelector::Handle(rules::handle(&handle)?),
+        _ => return Err(invalid("give exactly one of user_id or handle")),
+    };
+    let user_id = admin.auth.find_user(&selector).await?;
+    let (answer, _) = admin.auth.agent_allowance(user_id, None).await?;
+    tracing::info!(
+        target: "security", event = "auth.admin.agent_limit_read",
+        actor = "admin_token", %user_id, selector = selector.kind(),
+        ip = ip.map(tracing::field::display), "an operator read an owned-agent limit"
+    );
+    Ok(Json(answer).into_response())
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExternalSubject {
@@ -271,20 +358,7 @@ async fn revoke_sessions(
         .map_err(|_| invalid("expected a JSON object of at most 4 KiB"))?;
     let body: RevokeBody = serde_json::from_slice(&bytes)
         .map_err(|_| invalid("expected exactly one of user_id, handle, entra or external"))?;
-    let selector = match (body.user_id, body.handle, body.entra, body.external) {
-        (Some(id), None, None, None) => UserSelector::Id(id),
-        (None, Some(handle), None, None) => UserSelector::Handle(rules::handle(&handle)?),
-        (None, None, Some(entra), None) => UserSelector::Entra {
-            tenant_id: entra.tenant_id,
-            object_id: entra.object_id,
-        },
-        (None, None, None, Some(external)) => external_selector(external)?,
-        _ => {
-            return Err(invalid(
-                "give exactly one of user_id, handle, entra or external",
-            ));
-        }
-    };
+    let selector = body.selector()?;
     let user_id = admin.auth.find_user(&selector).await?;
     let revoked = admin.auth.revoke_user_sessions(user_id).await?;
     tracing::warn!(

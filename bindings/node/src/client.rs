@@ -680,6 +680,13 @@ impl NativeClient {
     }
 
     #[napi(catch_unwind)]
+    pub fn owned_agents<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
+        self.promise(env, |client| async move {
+            Ok(json::owned_agents(&client.owned_agents().await?))
+        })
+    }
+
+    #[napi(catch_unwind)]
     pub fn devices<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
         self.promise(env, |client| async move {
             Ok(json::list(&client.devices().await?, json::device))

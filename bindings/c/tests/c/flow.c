@@ -284,6 +284,11 @@ int main(int argc, char **argv) {
     push_string_free(text);
     if (store.saves < 1) fail("the session is saved in the app's store", NULL);
     step("signed in; the session is in the app's secret store");
+    if (push_client_owned_agents(client, &text, &error) != PUSH_OK)
+        fail("list owned agents", error);
+    if (!strstr(text, "\"limit\":2") || !strstr(text, "\"agents\":[]"))
+        fail("the owned-agent list includes its effective limit", NULL);
+    push_string_free(text);
 
     {
         uint64_t limit = 123;
