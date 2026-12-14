@@ -38,6 +38,23 @@ WebView2 runtime (part of Windows 10 and 11) for the window only.
 The page's chat rendering has Node tests (text only, never HTML):
 `node --test apps/push-agent-tray/tests/chat.test.js`.
 
+The heading and tabs stay fixed. Overview and Settings scroll within their panels;
+Chat and Logs keep their toolbars visible and scroll only the message/log list.
+Both lists are keyboard-focusable and follow updates only when already near the bottom.
+
+Real Chromium layout regressions reuse the repository's existing pinned Playwright
+tooling (Node is needed for tests only). From the repository root:
+
+```powershell
+npm ci --prefix docs/examples/calls/tests
+npm exec --prefix docs/examples/calls/tests -- playwright install chromium
+node --test apps/push-agent-tray/tests/chat.test.js apps/push-agent-tray/tests/layout.test.js
+```
+
+These tests resize the actual page in light/dark mode, switch tabs, exercise keyboard
+scrolling and wrapping toolbars, and verify tail-following and reader-position retention.
+They stub only the native command boundary; they do not launch the native Tauri window.
+
 ## Install
 
 Per user, no admin rights: copy `push-agent-tray.exe` next to `push-agent-bridge.exe`

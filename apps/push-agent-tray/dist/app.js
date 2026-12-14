@@ -17,7 +17,6 @@ const state = {
   agent: null,
   actionErrors: {},
   logLines: [],
-  logDirty: true,
 };
 
 let refreshTimer = null;
@@ -196,7 +195,6 @@ function select(id, focus) {
   state.agent = null;
   state.actionErrors = {};
   state.logLines = [];
-  state.logDirty = true;
   $("chat").replaceChildren();
   $("chatState").textContent = "";
   $("log").replaceChildren();
@@ -218,7 +216,6 @@ function showTab(tab, focus) {
     $("panel-" + name).hidden = !selected;
     if (selected && focus) button.focus();
   }
-  if (tab === "logs") state.logDirty = true;
   startTabLoops();
 }
 
@@ -384,6 +381,9 @@ function hideRemoveConfirm() {
 // ---- Chat -------------------------------------------------------------------------------
 
 function renderChat(reply) {
+  const list = $("chat");
+  const scrollTop = list.scrollTop;
+  const atBottom = scrollTop + list.clientHeight >= list.scrollHeight - 4;
   $("openMessenger").hidden = !reply.messengerUrl;
   let status = "";
   if (reply.off) status = "Chat peek is off for this agent in Settings.";
@@ -392,12 +392,9 @@ function renderChat(reply) {
   else if (reply.error) status = reply.error;
   else if (!(reply.entries || []).length) status = "No messages yet.";
   $("chatState").textContent = status;
-  const list = $("chat");
-  const scroller = $("panel-chat").closest("main");
-  const atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4;
   const entries = reply.off || reply.disabled ? [] : reply.entries || [];
   list.replaceChildren(...window.PushTrayChat.chatItems(document, entries));
-  if (atBottom) scroller.scrollTop = scroller.scrollHeight;
+  list.scrollTop = atBottom ? list.scrollHeight : scrollTop;
 }
 
 async function chatLoop(run, id) {
@@ -435,6 +432,7 @@ function visibleLogLines() {
 
 function renderLog() {
   const box = $("log");
+  const scrollTop = box.scrollTop;
   const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 4;
   const raw = $("logRaw").checked;
   const rowsOut = visibleLogLines().map((line) => {
@@ -453,8 +451,7 @@ function renderLog() {
     return row;
   });
   box.replaceChildren(...rowsOut);
-  if (atBottom || state.logDirty) box.scrollTop = box.scrollHeight;
-  state.logDirty = false;
+  box.scrollTop = atBottom ? box.scrollHeight : scrollTop;
 }
 
 async function logLoop(run, id) {
@@ -466,7 +463,6 @@ async function logLoop(run, id) {
       setProblem("logProblem", null);
       if (offset === null || chunk.reset) {
         state.logLines = chunk.lines || [];
-        state.logDirty = true;
         renderLog();
       } else if ((chunk.lines || []).length) {
         state.logLines = state.logLines.concat(chunk.lines);
