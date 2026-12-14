@@ -5,10 +5,12 @@
     <title>push-agent-tray</title>
     <link rel="stylesheet" href="app.css">
     <script src="chat.js" defer></script>
+    <script src="connections.js" defer></script>
     <script src="app.js" defer></script>
   </head>
   <body>
     <nav aria-label="Agents">
+      <button id="showConnections" type="button" hidden>Connections</button>
       <ul id="agents" role="listbox" aria-label="Agents"></ul>
       <p id="noAgents" class="muted" hidden>No agents yet.</p>
       <button id="addFolder" type="button">Add agent folder…</button>
@@ -17,6 +19,12 @@
 
     <main>
       <p id="configError" class="notice" role="alert" hidden></p>
+      <section id="connections" hidden aria-label="Connections">
+        <h1>Connections</h1>
+        <p>Each agent that lists a connection has your access to that server.</p>
+        <div id="connectionList"></div>
+        <p id="connectionProblem" role="status" class="refused"></p>
+      </section>
       <p id="empty" class="muted">Select an agent.</p>
       <section id="agent" hidden>
         <h1><span id="agentBadge" class="badge"></span><span id="agentName"></span></h1>

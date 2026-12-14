@@ -74,6 +74,13 @@ pub struct Config {
     /// `false` turns both off.
     #[serde(default = "yes")]
     pub tools: bool,
+    /// Tray-owned authenticated MCP servers; absent or [] means no change.
+    #[serde(default, skip_serializing_if = "is_no_connections")]
+    pub connections: push_mcp_connections::Selection,
+}
+
+fn is_no_connections(value: &push_mcp_connections::Selection) -> bool {
+    !value.enabled()
 }
 
 fn yes() -> bool {

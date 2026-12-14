@@ -86,3 +86,8 @@ an ACL manifest (this one does not) or the origin is remote. The page renders wi
 window: never in the tooltip or notifications (which stay content-free), and in the menu
 only with "Show last agent line in the menu" on. The tray never writes a bridge's
 `config.json`; "Open config" opens it in the default editor.
+
+## Signed-in MCP servers (draft)
+
+See [tray connections](../../docs/tray-connections.md) for tray-owned OAuth/OIDC,
+supervised helpers, the Connections tab, per-agent opt-in and unresolved blockers.

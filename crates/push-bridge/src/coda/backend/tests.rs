@@ -1340,6 +1340,81 @@ async fn with_tools_coda_gets_its_mcp_folder_and_takes_contacts() {
 }
 
 #[tokio::test]
+async fn connections_without_tools_get_only_local_headers_and_never_credential_environment() {
+    use push_mcp_connections::{Link, Selection, State, Status};
+    let dir = crate::test_dir::TestDir::new();
+    let project = dir.mkdir("project");
+    let project_json = r#"{"mcpServers":{"notes":{"command":"interactive-login"},"project-files":{"command":"files"}}}"#;
+    std::fs::write(project.join(".mcp.json"), project_json).unwrap();
+    let (launcher, fakes) = FakeLauncher::new();
+    let (sender, events) = mpsc::unbounded_channel();
+    let local = Link {
+        base_url: "http://127.0.0.1:1234/".into(),
+        secret: "c".repeat(64),
+        connections: vec![Status {
+            name: "notes".into(),
+            mode: "oauth".into(),
+            resource: "example.test".into(),
+            state: State::NeedsSignIn,
+            account: None,
+            scopes: vec![],
+            expires_at: None,
+            last_use: None,
+            last_status: None,
+            error: None,
+            output: vec![],
+        }],
+    };
+    let target = dir.path().join("coda-mcp");
+    let backend = CodaBackend::with_launcher(launcher.clone(), sender).with_connections(
+        crate::connections::Connections {
+            dir: target.clone(),
+            user_file: None,
+            selection: Selection::Names(vec!["notes".into()]),
+            link: Arc::new(std::sync::Mutex::new(Some(local.clone()))),
+        },
+    );
+    let mut h = Harness {
+        backend: Arc::new(backend),
+        events,
+        launcher,
+        fakes,
+    };
+    let (started, _fake, _) = h
+        .spawn_start(options(
+            &project.to_string_lossy(),
+            None,
+            PermissionMode::Default,
+        ))
+        .await;
+    started.unwrap();
+    assert!(!h.backend.accepts_contacts());
+    assert_eq!(
+        h.launcher.envs(),
+        [vec![
+            (
+                std::ffi::OsString::from("CODA_USER_MCP_DIR"),
+                target.clone().into_os_string()
+            ),
+            ("CODA_DISABLE_PROJECT_MCP".into(), "1".into())
+        ]]
+    );
+    let written: Value =
+        serde_json::from_slice(&std::fs::read(target.join(".mcp.json")).unwrap()).unwrap();
+    assert_eq!(
+        written["mcpServers"]["notes"]["headers"]["Authorization"],
+        format!("Bearer {}", local.secret)
+    );
+    assert!(written["mcpServers"].get("push").is_none());
+    assert_eq!(written["mcpServers"]["project-files"]["command"], "files");
+    assert_eq!(
+        std::fs::read_to_string(project.join(".mcp.json")).unwrap(),
+        project_json
+    );
+    assert!(REMOVED_ENV.contains(&push_mcp_connections::LINK_ENV));
+}
+
+#[tokio::test]
 async fn when_the_mcp_file_cannot_be_written_coda_takes_no_contacts() {
     let dir = crate::test_dir::TestDir::new();
     let (mut h, link) = tools_harness(&dir);

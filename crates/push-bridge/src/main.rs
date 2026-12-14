@@ -636,9 +636,30 @@ async fn run(dir: &Path) -> Result<(), Failure> {
             Err(error) => break Err(Failure::general(format!("Cannot start: {error}"))),
         };
         let (backend_sender, backend_events) = mpsc::unbounded_channel();
+        let connections =
+            config
+                .connections
+                .enabled()
+                .then(|| push_bridge::connections::Connections {
+                    dir: dir.join("coda-mcp"),
+                    user_file: current_user_mcp_file(),
+                    selection: config.connections.clone(),
+                    link: Arc::new(std::sync::Mutex::new(None)),
+                });
+        let connection_monitor = if let Some(connections) = &connections {
+            Some(
+                push_bridge::connections::monitor(connections.clone(), backend_sender.clone())
+                    .await,
+            )
+        } else {
+            None
+        };
         let backend: Arc<dyn Backend> = match &coda {
             Some(coda) => {
-                let backend = CodaBackend::new(coda.clone(), backend_sender.clone());
+                let mut backend = CodaBackend::new(coda.clone(), backend_sender.clone());
+                if let Some(connections) = connections {
+                    backend = backend.with_connections(connections);
+                }
                 Arc::new(match &tools {
                     Some(tools) => {
                         tools.sink.attach(backend_sender);
@@ -668,7 +689,11 @@ async fn run(dir: &Path) -> Result<(), Failure> {
         let shutdown = async move {
             let _ = stopping.wait_for(|stop| *stop).await;
         };
-        match bridge.run(shutdown).await {
+        let run_result = bridge.run(shutdown).await;
+        if let Some(task) = connection_monitor {
+            task.abort();
+        }
+        match run_result {
             Ok(()) => break Ok(()),
             Err(BridgeError::SignedOut) => tracing::warn!(event = "signed_out"),
             Err(error) => break Err(Failure::general(format!("The bridge stopped: {error}"))),

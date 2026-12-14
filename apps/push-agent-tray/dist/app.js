@@ -84,6 +84,8 @@ async function refresh() {
   try {
     const reply = await invoke("window_view");
     renderWindow(reply.view);
+    void refreshConnections();
+    if (reply.connections) openConnections();
     if (reply.select && state.agents.some((agent) => agent.id === reply.select)) {
       select(reply.select, false);
     }
@@ -185,6 +187,8 @@ function onAgentKey(event) {
 // ---- Selection and tabs -----------------------------------------------------------------
 
 function select(id, focus) {
+  state.connectionsOpen = false;
+  $("connections").hidden = true;
   const changed = id !== state.selected;
   state.selected = id;
   for (const agent of state.agents) agentRow(agent);

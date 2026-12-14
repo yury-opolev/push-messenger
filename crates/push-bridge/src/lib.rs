@@ -9,6 +9,7 @@ pub mod cards;
 pub mod coda;
 pub mod commands;
 pub mod config;
+pub mod connections;
 pub mod control;
 pub mod core;
 pub mod echo;

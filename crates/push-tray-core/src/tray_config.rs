@@ -12,6 +12,35 @@ use serde::{Deserialize, Serialize};
 /// The `version` this tray writes and reads.
 pub const VERSION: u32 = 1;
 
+#[cfg(test)]
+mod connection_tests {
+    use super::*;
+
+    #[test]
+    fn signed_in_connections_are_additive_and_never_serialize_tokens() {
+        let config: TrayConfig = serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "connections": [{
+                "name": "notes", "mode": "oauth", "url": "https://example.test/mcp",
+                "client_id": "public", "scopes": ["read"], "authority": null, "broker": "auto"
+            }, {
+                "name": "docs", "mode": "helper", "command": "helper",
+                "args": ["--port", "{port}"], "ready": {"http_path": "/", "timeout_s": 120}
+            }]
+        }))
+        .expect("connections are accepted");
+        let roundtrip = serde_json::to_value(config).unwrap();
+        assert_eq!(roundtrip["connections"][0]["name"], "notes");
+        assert!(roundtrip.to_string().find("access_token").is_none());
+        assert!(
+            serde_json::to_value(TrayConfig::default())
+                .unwrap()
+                .get("connections")
+                .is_none()
+        );
+    }
+}
+
 /// Why `tray.json` could not be read or written, or a folder not added.
 #[derive(Debug, thiserror::Error)]
 pub enum TrayConfigError {
@@ -48,6 +77,8 @@ pub struct TrayConfig {
     pub version: u32,
     #[serde(default)]
     pub instances: Vec<Instance>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connections: Vec<push_mcp_connections::ConnectionConfig>,
     /// Show each agent's last line in the tray menu.
     #[serde(default, skip_serializing_if = "is_false")]
     pub menu_peek: bool,
@@ -140,6 +171,7 @@ impl Default for TrayConfig {
         Self {
             version: VERSION,
             instances: Vec::new(),
+            connections: Vec::new(),
             menu_peek: false,
             reduce_motion: false,
             window: None,

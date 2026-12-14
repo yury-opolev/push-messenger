@@ -6,6 +6,12 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Draft: tray-owned signed-in MCP connections (not release-ready).** Optional OAuth/OIDC or supervised
+  helper connections, native secure token storage, bounded authenticated loopback
+  proxy, Coda-only name overrides, readiness notices and a Connections tab.
+  Existing setups and model-provider sign-in are unchanged.
+  See [configuration, compatibility blockers and platform limits](docs/tray-connections.md).
+
 - **Per-user owned-agent allowances.** Additive auth migration adds nullable
   `auth.user_account.agent_limit` (0–100); null inherits `PUSH_AGENTS_PER_USER`.
   Admin-only `POST`/`GET /v1/admin/users/agent-limit` set, clear and read overrides

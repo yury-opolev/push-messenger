@@ -114,19 +114,38 @@ impl Connector for EndpointConnector {
 #[derive(Debug, Clone)]
 pub struct ProcessSpawner {
     pub bridge_exe: PathBuf,
+    /// Only the tray's per-launch local capability, refreshed before each spawn.
+    pub connections: Arc<std::sync::Mutex<Option<push_mcp_connections::Link>>>,
 }
 
 impl Spawner for ProcessSpawner {
     fn spawn(&self, dir: &Path) -> io::Result<Box<dyn Child>> {
-        let child = crate::hidden_command(&self.bridge_exe)
+        let child = self.command(dir).spawn()?;
+        Ok(Box::new(ProcessChild(child)))
+    }
+}
+
+impl ProcessSpawner {
+    pub fn command(&self, dir: &Path) -> std::process::Command {
+        let mut command = crate::hidden_command(&self.bridge_exe);
+        command
             .arg("--dir")
             .arg(dir)
             .arg("run")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn()?;
-        Ok(Box::new(ProcessChild(child)))
+            .env_remove(push_mcp_connections::LINK_ENV);
+        if let Some(link) = self
+            .connections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            && let Ok(value) = serde_json::to_string(link)
+        {
+            command.env(push_mcp_connections::LINK_ENV, value);
+        }
+        command
     }
 }
 

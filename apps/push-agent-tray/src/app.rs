@@ -19,6 +19,13 @@ use std::time::Duration;
 
 use push_bridge_control::instance_id;
 use push_tray_core::autostart::Autostart;
+use push_tray_core::connections::{
+    self,
+    push_mcp_connections::{
+        Link,
+        runtime::{Manager as ConnectionManager, SecureStore},
+    },
+};
 use push_tray_core::icon::{self, Frame, Theme};
 use push_tray_core::menu::{self, Item, MenuCommand};
 use push_tray_core::schedtask::{self, Offer, PowerShellScheduler, TaskFor};
@@ -53,6 +60,9 @@ pub const SWITCHING: &str = "A switch-over is running. Try again once it has fin
 
 /// The app's state (managed by Tauri).
 pub struct Shell {
+    pub connections: tokio::sync::OnceCell<Arc<ConnectionManager>>,
+    pub connection_link: Arc<Mutex<Option<Link>>>,
+    pub show_connections: AtomicBool,
     pub config_path: PathBuf,
     default_dir: PathBuf,
     pub autostart: Box<dyn Autostart + Send + Sync>,
@@ -200,9 +210,11 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let config_path = paths::tray_json_path();
     let default_dir = paths::default_bridge_dir();
     let state = load_config(&config_path, &default_dir);
+    let connection_link = Arc::new(Mutex::new(None));
     let (supervisor, views, notices) = Supervisor::new(
         Arc::new(ProcessSpawner {
             bridge_exe: supervisor::bridge_exe_next_to(&exe),
+            connections: connection_link.clone(),
         }),
         Arc::new(EndpointConnector),
         Arc::new(PowerShellScheduler),
@@ -211,6 +223,9 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let (refresh, refresh_receiver) = mpsc::unbounded_channel();
     let handle = tauri::async_runtime::spawn(supervisor.run(command_receiver));
     app.manage(Shell {
+        connections: tokio::sync::OnceCell::new(),
+        connection_link,
+        show_connections: AtomicBool::new(false),
         config_path,
         default_dir,
         autostart: tray_autostart(exe),
@@ -314,6 +329,30 @@ fn dirs(config: &TrayConfig) -> Vec<PathBuf> {
 /// tray's own start at logon, then hands the instances to the supervisor, which starts the
 /// autostart ones.
 async fn begin(app: AppHandle) {
+    let configs = app.state::<Shell>().state().config.connections.clone();
+    if !configs.is_empty() {
+        match ConnectionManager::start(
+            configs,
+            Arc::new(SecureStore),
+            Arc::new(connections::DesktopBrowser),
+        )
+        .await
+        {
+            Ok(manager) => {
+                if let Err(error) = manager.serve_discovery().await {
+                    app.state::<Shell>().state().config_error = Some(error);
+                }
+                *app.state::<Shell>()
+                    .connection_link
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(manager.link());
+                let _ = app.state::<Shell>().connections.set(manager);
+            }
+            Err(error) => {
+                app.state::<Shell>().state().config_error = Some(format!("Connections: {error}"))
+            }
+        }
+    }
     rescan(&app).await;
     let worker = app.clone();
     let enabled = tauri::async_runtime::spawn_blocking(move || {
@@ -397,7 +436,22 @@ async fn refresher(
             }
         };
         let current = views.borrow_and_update().clone();
-        let badge = menu::icon(&current);
+        let connection_statuses = app
+            .state::<Shell>()
+            .connections
+            .get()
+            .map(|m| m.statuses())
+            .unwrap_or_default();
+        let needs_you = connection_statuses.iter().any(|s| s.needs_you());
+        let badge = if needs_you {
+            Some(
+                menu::icon(&current)
+                    .unwrap_or(IconState::Waiting)
+                    .max(IconState::Waiting),
+            )
+        } else {
+            menu::icon(&current)
+        };
         let next = {
             let shell = app.state::<Shell>();
             let state = shell.state();
@@ -421,15 +475,34 @@ async fn refresher(
             } else {
                 &no_lines
             };
+            let mut native = menu::build(
+                &current,
+                state.tray_autostart,
+                &offer,
+                state.config_error.as_deref(),
+                lines,
+            );
+            let mut connection_items: Vec<_> = connection_statuses
+                .iter()
+                .filter(|s| s.needs_you())
+                .map(|s| Item::Action {
+                    id: format!("connection:{}", s.name),
+                    label: format!("{}: needs you — sign in…", s.name),
+                    enabled: true,
+                })
+                .collect();
+            if !connection_items.is_empty() {
+                connection_items.push(Item::Separator);
+            }
+            connection_items.append(&mut native.items);
+            native.items = connection_items;
             Shown {
-                menu: menu::build(
-                    &current,
-                    state.tray_autostart,
-                    &offer,
-                    state.config_error.as_deref(),
-                    lines,
-                ),
-                tooltip: menu::tooltip(&current),
+                menu: native,
+                tooltip: if needs_you {
+                    format!("{} — Connections need you", menu::tooltip(&current))
+                } else {
+                    menu::tooltip(&current)
+                },
                 look: Look {
                     theme,
                     badge,
@@ -600,6 +673,13 @@ pub fn message(app: &AppHandle, text: impl Into<String>, kind: MessageDialogKind
 }
 
 fn on_menu_event(app: &AppHandle, event: MenuEvent) {
+    if event.id().as_ref().starts_with("connection:") {
+        app.state::<Shell>()
+            .show_connections
+            .store(true, Ordering::SeqCst);
+        window::open(app, None);
+        return;
+    }
     match menu::parse(event.id().as_ref()) {
         Some(MenuCommand::OpenAgent(id)) => window::open(app, Some(id)),
         Some(MenuCommand::Open) => window::open(app, None),
@@ -836,6 +916,9 @@ pub fn quit(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let shell = app.state::<Shell>();
+        if let Some(manager) = shell.connections.get() {
+            manager.shutdown();
+        }
         let _ = shell.commands.send(Command::Quit).await;
         let handle = shell
             .supervisor

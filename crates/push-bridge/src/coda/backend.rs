@@ -14,7 +14,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot, watch};
 
-use super::mcp_config::{ToolsLink, USER_MCP_DIR_ENV, write_mcp_config};
+use super::mcp_config::{ToolsLink, USER_MCP_DIR_ENV, write_layered_mcp_config};
 use super::rpc::{Incoming, RpcError, RpcPeer};
 use crate::backend::{
     Answer, Backend, BackendCommand, BackendError, BackendEvent, BackendRequest, BackendStatus,
@@ -32,7 +32,7 @@ pub const PROTOCOL_VERSION: &str = "1";
 pub const CLIENT_INFO: &str = "push-agent-bridge";
 /// Environment variables never passed to Coda: in Coda's Rust engine
 /// `CODA_SERVE_API_KEY` is an LLM credential, not the bridge's to set.
-pub const REMOVED_ENV: [&str; 1] = ["CODA_SERVE_API_KEY"];
+pub const REMOVED_ENV: [&str; 2] = ["CODA_SERVE_API_KEY", push_mcp_connections::LINK_ENV];
 /// Appended to every schedule command's reply.
 pub const SCHEDULE_NOTE: &str = "Schedules live in Coda's memory and are lost when Coda restarts.";
 
@@ -1014,6 +1014,7 @@ pub struct CodaBackend {
     /// The bridge's tools for Coda, when its tools endpoint is up: and the user's own
     /// `.mcp.json` to keep.
     tools: Option<(ToolsLink, Option<PathBuf>)>,
+    connections: Option<crate::connections::Connections>,
     /// Whether the Coda process started last got the tools' `.mcp.json`: only then does
     /// Coda take contacts' texts (it answers them with `send_message`).
     tools_written: AtomicBool,
@@ -1041,18 +1042,46 @@ impl CodaBackend {
         self
     }
 
+    pub fn with_connections(mut self, connections: crate::connections::Connections) -> Self {
+        self.connections = Some(connections);
+        self
+    }
+
     /// The environment for a new Coda process: with tools, `CODA_USER_MCP_DIR` once its
     /// `.mcp.json` is written (a failure is logged; Coda then starts without the tools and
     /// takes no contacts' texts until a later start writes it).
-    fn spawn_env(&self) -> Vec<(OsString, OsString)> {
+    fn spawn_env(&self, folder: &Path) -> Vec<(OsString, OsString)> {
         self.tools_written.store(false, Ordering::SeqCst);
-        let Some((link, user_file)) = &self.tools else {
-            return Vec::new();
+        let (dir, user_file, tools) = match (&self.tools, &self.connections) {
+            (Some((link, user_file)), _) => (&link.dir, user_file, Some(link)),
+            (None, Some(connections)) => (&connections.dir, &connections.user_file, None),
+            (None, None) => {
+                return Vec::new();
+            }
         };
-        match write_mcp_config(link, user_file.as_deref()) {
+        let servers = self
+            .connections
+            .as_ref()
+            .map(|c| c.servers())
+            .unwrap_or_default();
+        let project_file = self
+            .connections
+            .as_ref()
+            .map(|_| folder.join(super::mcp_config::MCP_FILE));
+        match write_layered_mcp_config(
+            dir,
+            user_file.as_deref(),
+            project_file.as_deref(),
+            tools,
+            &servers,
+        ) {
             Ok(dir) => {
-                self.tools_written.store(true, Ordering::SeqCst);
-                vec![(USER_MCP_DIR_ENV.into(), dir.into_os_string())]
+                self.tools_written.store(tools.is_some(), Ordering::SeqCst);
+                let mut env = vec![(USER_MCP_DIR_ENV.into(), dir.into_os_string())];
+                if self.connections.is_some() {
+                    env.push(("CODA_DISABLE_PROJECT_MCP".into(), "1".into()));
+                }
+                env
             }
             Err(error) => {
                 tracing::warn!(
@@ -1061,7 +1090,12 @@ impl CodaBackend {
                     "cannot write Coda's .mcp.json: Coda starts without the bridge's tools \
                      and takes no texts from contacts"
                 );
-                Vec::new()
+                if self.connections.is_some() {
+                    let _=self.events.send(BackendEvent::Error("Tray connections could not be configured; MCP is disabled for this backend launch. Check the bridge folder permissions.".into()));
+                    vec![("CODA_SERVE_DISABLE_MCP".into(), "1".into())]
+                } else {
+                    Vec::new()
+                }
             }
         }
     }
@@ -1077,6 +1111,7 @@ impl CodaBackend {
             active: Mutex::new(None),
             executable: None,
             tools: None,
+            connections: None,
             tools_written: AtomicBool::new(false),
         }
     }
@@ -1236,7 +1271,7 @@ impl Backend for CodaBackend {
                 if let Some(old) = old {
                     old.retire().await;
                 }
-                let env = self.spawn_env();
+                let env = self.spawn_env(&options.folder);
                 let spawned = self
                     .launcher
                     .spawn(&options.folder, options.permission_mode, &env)
