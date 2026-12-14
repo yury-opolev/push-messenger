@@ -185,14 +185,18 @@ async fn no_store_by_default(mut response: Response) -> Response {
 impl IntoResponse for AuthError {
     fn into_response(self) -> Response {
         let status = StatusCode::from_u16(self.status()).expect("a valid status");
-        let body = Json(json!({
+        let mut body = json!({
             "error": {
                 "code": self.code(),
                 "message": self.to_string(),
                 "retryable": self.retryable(),
             }
-        }));
-        let mut response = (status, body).into_response();
+        });
+        if let Self::TooManyAgents { limit, count } = self {
+            body["error"]["limit"] = json!(limit);
+            body["error"]["count"] = json!(count);
+        }
+        let mut response = (status, Json(body)).into_response();
         response.extensions_mut().insert(ErrorCode(self.code()));
         let headers = response.headers_mut();
         match self {
@@ -569,7 +573,8 @@ async fn list_agents(
     ClientIp(ip): ClientIp,
 ) -> Result<Response, AuthError> {
     let caller = agent_caller(&api, &headers, ip).await?;
-    Ok(Json(json!({"agents": api.auth.owned_agents(caller).await?})).into_response())
+    let (agents, limit) = api.auth.owned_agents(caller).await?;
+    Ok(Json(json!({"agents": agents, "limit": limit})).into_response())
 }
 
 async fn update_agent(

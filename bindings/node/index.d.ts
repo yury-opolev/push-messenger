@@ -167,6 +167,26 @@ export interface Device {
   current: boolean;
 }
 
+export interface OwnedAgent {
+  userId: string;
+  handle: string;
+  displayName: string;
+  kind: 'agent';
+  ownerUserId: string;
+  state: 'active' | 'pending';
+  expiresAt: string | null;
+  clientAppId: string | null;
+  credential: string | null;
+  keyThumbprint: string | null;
+  devices: Omit<Device, 'current'>[];
+}
+
+export interface OwnedAgents {
+  agents: OwnedAgent[];
+  /** Effective allowance; lowering it does not disable existing agents. */
+  limit: number;
+}
+
 export interface ErrorDetail {
   code: string;
   message: string;
@@ -362,6 +382,7 @@ export class Client {
    */
   updateProfile(displayName: string | null, handle: string | null): Promise<Profile>;
   devices(): Promise<Device[]>;
+  ownedAgents(): Promise<OwnedAgents>;
   revokeDevice(deviceId: string): Promise<void>;
 
   /**

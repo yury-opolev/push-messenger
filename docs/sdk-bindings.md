@@ -3,8 +3,8 @@
 Profiles include `kind` (`"user"` or `"agent"`) and nullable `ownerUserId` in Node/C/FFI
 JSON (Rust: `owner_user_id: Option<UserId>`). Human owners are null; an agent is a
 separate messaging author. These fields apply to own/update, public lookup and batch
-profiles. Agent enrollment/management remains the server REST API; no management SDK
-surface or consumer UI is included.
+profiles. Agent enrollment and limit changes remain the server REST API; the SDK provides
+an owner-facing list with the effective allowance (below). No consumer UI is included.
 
 `push-sdk` is written in Rust. Two bindings let apps use it from other languages:
 
@@ -63,6 +63,25 @@ reports `SignedOut` and the app signs in with Entra ID again.
 Any signed-in user changes the handle or display name with `update_profile(display_name,
 handle)` (`updateProfile`, `push_client_update_profile`); `handle_taken` when someone else
 holds it.
+
+### Owned agents
+
+Rust `client.owned_agents().await` returns `OwnedAgents { agents, limit }`. Node
+`await client.ownedAgents()` and C
+`push_client_owned_agents(client, &agents_json, &error)` return the same object as JSON.
+The call requires a signed-in human owner and reads `GET /v1/agents`.
+
+`limit` is the effective owned-agent allowance (0–100), not the raw operator override;
+zero also reflects deployment-wide disabling. `agents.length` counts active agents and
+unexpired pending reservations. Existing agents can exceed the limit after it is lowered:
+do not hide or disable them, only stop offering new reservations at the limit.
+
+The binding's agent fields are `{userId,handle,displayName,kind,ownerUserId,state,
+expiresAt,clientAppId,credential,keyThumbprint,devices}`; device fields are
+`{deviceId,name,platform,createdAt,lastSeenAt}`. State is `active` or `pending`;
+`expiresAt` is RFC 3339 for pending reservations, otherwise null. Optional app id,
+credential and thumbprint are null when unavailable. The Rust equivalents are
+`OwnedAgent` and `OwnedAgentDevice`, with snake_case fields.
 
 ### Data
 

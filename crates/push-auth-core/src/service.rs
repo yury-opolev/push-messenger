@@ -210,7 +210,8 @@ impl Auth {
         self.identity.agent_key.is_some()
     }
 
-    /// Maximum active and unexpired pending agents per human owner; zero disables enrollment.
+    /// Default maximum active and unexpired pending agents per human owner; zero
+    /// disables enrollment deployment-wide, even when an owner has an override.
     pub fn with_agents_per_user(mut self, maximum: u32) -> Self {
         self.agents_per_user = maximum;
         self

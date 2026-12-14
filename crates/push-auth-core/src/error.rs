@@ -29,8 +29,8 @@ pub enum AuthError {
     UserNotFound,
     #[error("no such agent")]
     AgentNotFound,
-    #[error("the owner already has the most agents allowed")]
-    TooManyAgents,
+    #[error("the owner has {count} agents; the limit is {limit}")]
+    TooManyAgents { limit: u32, count: i64 },
     #[error(
         "agent enrollment is not permitted; a human owner and an unambiguous allowed tenant are required"
     )]
@@ -98,7 +98,7 @@ impl AuthError {
             Self::DeviceNotFound => "device_not_found",
             Self::UserNotFound => "user_not_found",
             Self::AgentNotFound => "agent_not_found",
-            Self::TooManyAgents => "too_many_agents",
+            Self::TooManyAgents { .. } => "too_many_agents",
             Self::EnrollmentNotPermitted => "enrollment_not_permitted",
             Self::EnrollmentInvalid => "enrollment_invalid",
             Self::IdentityInUse => "identity_in_use",
@@ -142,7 +142,7 @@ impl AuthError {
             | Self::TemplateNotFound => 404,
             Self::HandleTaken
             | Self::TooManyDevices
-            | Self::TooManyAgents
+            | Self::TooManyAgents { .. }
             | Self::IdentityInUse
             | Self::TemplateConflict(_) => 409,
             Self::RateLimited { .. } => 429,

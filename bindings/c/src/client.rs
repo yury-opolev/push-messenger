@@ -914,7 +914,23 @@ pub unsafe extern "C" fn push_client_update_profile(
     })
 }
 
-/// The account's devices, as a JSON array.
+/// The owner's agents and effective limit, as a JSON object `{agents, limit}`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn push_client_owned_agents(
+    client: *const PushClient,
+    agents_json: *mut *mut c_char,
+    error: *mut *mut PushError,
+) -> i32 {
+    guard(error, || {
+        let out = place(agents_json, "agents_json")?;
+        let this = unsafe { handle(client) }?;
+        let agents = wait(this.client.owned_agents())?;
+        put_json(out, &json::owned_agents(&agents));
+        Ok(())
+    })
+}
+
+/// Lists the signed-in account's devices.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn push_client_devices(
     client: *const PushClient,

@@ -31,6 +31,14 @@ const code = (expected) => (error) => {
   return true;
 };
 
+test('ownedAgents returns the effective allowance alongside reserved slots', async (t) => {
+  const client = await Client.open(config(), memoryStore());
+  t.after(() => client.close());
+  await assert.rejects(client.ownedAgents(), code('not_signed_in'));
+  await client.signIn('a@example.com', 'password', 'node test', 'desktop');
+  assert.deepEqual(await client.ownedAgents(), { agents: [], limit: 2 });
+});
+
 test('signs in through an asynchronous store while the JavaScript thread keeps working', async () => {
   const store = memoryStore({ delayMs: 20 });
   const client = await Client.open(config(), store);

@@ -6,6 +6,16 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Per-user owned-agent allowances.** Additive auth migration adds nullable
+  `auth.user_account.agent_limit` (0–100); null inherits `PUSH_AGENTS_PER_USER`.
+  Admin-only `POST`/`GET /v1/admin/users/agent-limit` set, clear and read overrides
+  with existing selectors, authentication, rate limits and security auditing.
+  Reservation checks atomically count active agents and unexpired pending slots;
+  lowering never disables agents. Global 0 still disables enrollment deployment-wide.
+  `GET /v1/agents` adds effective `limit`; `too_many_agents` adds `limit` and `count`.
+  Rust `owned_agents`, Node `ownedAgents` and C `push_client_owned_agents` expose
+  the owner list and allowance. See [operator examples](docs/entra-sign-in.md#per-user-owned-agent-limits).
+
 - **Private streaming attachment byte stores and envelope encryption (opt-in).**
   PostgreSQL plaintext remains the default; chart defaults and client protocols are
   unchanged. Azure Blob, S3/S3-compatible, GCS and local files support segmented

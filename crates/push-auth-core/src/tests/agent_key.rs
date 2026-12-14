@@ -250,7 +250,7 @@ async fn a_key_enrolls_signs_in_and_another_key_is_refused() {
     let (status, enrolled) = enroll(&router, &key, &reservation.enrollment_code).await;
     assert_eq!(status, StatusCode::OK, "{enrolled}");
     assert_eq!(enrolled["user_id"], reservation.user_id.to_string());
-    let agents = auth.owned_agents(caller(&owner)).await.unwrap();
+    let (agents, _) = auth.owned_agents(caller(&owner)).await.unwrap();
     assert_eq!(agents.len(), 1);
     assert_eq!(agents[0]["state"], "active");
     assert_eq!(agents[0]["credential"], "agent-key");
@@ -498,7 +498,7 @@ async fn one_live_agent_per_key_and_codes_are_single_use() {
     let (status, body) = enroll(&router, &key, &b.enrollment_code).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["error"]["code"], "identity_in_use");
-    let agents = auth.owned_agents(caller(&owner)).await.unwrap();
+    let (agents, _) = auth.owned_agents(caller(&owner)).await.unwrap();
     let state = |id: Uuid| {
         agents
             .iter()

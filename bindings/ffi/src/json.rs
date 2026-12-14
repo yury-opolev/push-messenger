@@ -75,6 +75,59 @@ pub fn account(account: &Account) -> Value {
     })
 }
 
+/// The owner's agent list: camelCase fields, including the effective `limit`.
+pub fn owned_agents(list: &push_sdk::OwnedAgents) -> Value {
+    json!({
+        "limit": list.limit,
+        "agents": list.agents.iter().map(|agent| json!({
+            "userId": agent.user_id.to_string(), "handle": agent.handle,
+            "displayName": agent.display_name, "kind": agent.kind,
+            "ownerUserId": agent.owner_user_id.to_string(), "state": agent.state,
+            "expiresAt": agent.expires_at, "clientAppId": agent.client_app_id,
+            "credential": agent.credential, "keyThumbprint": agent.key_thumbprint,
+            "devices": agent.devices.iter().map(|device| json!({
+                "deviceId": device.device_id.to_string(), "name": device.name,
+                "platform": device.platform, "createdAt": device.created_at,
+                "lastSeenAt": device.last_seen_at,
+            })).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+#[cfg(test)]
+mod owned_agent_contract {
+    #[test]
+    fn owned_agents_keeps_the_effective_limit_in_bindings() {
+        let list: push_sdk::OwnedAgents = serde_json::from_value(serde_json::json!({
+            "limit":10,"agents":[{
+                "user_id":"0190f5c4-0000-7000-8000-000000000001",
+                "owner_user_id":"0190f5c4-0000-7000-8000-000000000002",
+                "handle":"worker","display_name":"Worker","kind":"agent","state":"active",
+                "expires_at":null,"client_app_id":null,"credential":"agent-key",
+                "key_thumbprint":"thumbprint","devices":[{
+                    "device_id":"0190f5c4-0000-7000-8000-000000000003",
+                    "name":"Machine","platform":"desktop","created_at":"2026-12-14T10:00:00Z",
+                    "last_seen_at":null
+                }]
+            }]
+        }))
+        .unwrap();
+        let shown = super::owned_agents(&list);
+        assert_eq!(shown["limit"], 10);
+        assert_eq!(
+            shown["agents"][0]["userId"],
+            list.agents[0].user_id.to_string()
+        );
+        assert_eq!(shown["agents"][0]["displayName"], "Worker");
+        assert_eq!(shown["agents"][0]["keyThumbprint"], "thumbprint");
+        assert_eq!(
+            shown["agents"][0]["devices"][0]["createdAt"],
+            "2026-12-14T10:00:00Z"
+        );
+        assert!(shown["agents"][0]["devices"][0]["lastSeenAt"].is_null());
+    }
+}
+
 pub fn message(message: &Message) -> Value {
     let kind = match message.kind {
         MessageKind::Text => "text",

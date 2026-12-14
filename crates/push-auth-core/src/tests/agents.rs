@@ -181,7 +181,7 @@ async fn profile_edit_and_agent_management_do_not_invert_expired_reservation_loc
     })
     .await
     .expect("management and profile editing must finish without a lock cycle");
-    assert!(management.unwrap().unwrap().is_empty());
+    assert!(management.unwrap().unwrap().0.is_empty());
     assert_eq!(profile.unwrap().unwrap().display_name, "Updated");
     assert!(auth.profiles(&[reserved.user_id]).await.unwrap().is_empty());
     assert!(
@@ -339,6 +339,205 @@ async fn enrollment_preserves_admission_and_management_is_rate_limited_without_e
 
 pub(super) async fn setup() -> (World, Auth, Router, Tokens) {
     setup_with(Arc::new(NoDirectory)).await
+}
+
+#[tokio::test]
+async fn agent_limit_overrides_effective_limits_and_owner_response() {
+    let (_world, auth, routes, owner) = setup().await;
+    for (value, effective) in [
+        (None, 2),
+        (Some(10), 10),
+        (Some(1), 1),
+        (Some(0), 0),
+        (None, 2),
+    ] {
+        auth.agent_allowance(owner.user_id, Some(value))
+            .await
+            .unwrap();
+        let (status, list) =
+            call(&routes, "GET", "/v1/agents", &owner.access_token, json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        assert_eq!(list["limit"], effective);
+        assert!(
+            list.get("agent_limit").is_none(),
+            "owners see only the effective limit"
+        );
+    }
+    auth.agent_allowance(owner.user_id, Some(Some(0)))
+        .await
+        .unwrap();
+    let (status, error) = call(
+        &routes,
+        "POST",
+        "/v1/agents",
+        &owner.access_token,
+        json!({"handle":"zero_agent","display_name":"Zero"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert_eq!(error["error"]["code"], "too_many_agents");
+    assert_eq!(error["error"]["limit"], 0);
+    assert_eq!(error["error"]["count"], 0);
+    assert!(error["error"]["message"].as_str().unwrap().contains('0'));
+    auth.agent_allowance(owner.user_id, Some(Some(10)))
+        .await
+        .unwrap();
+    let reserved = auth
+        .reserve_agent(caller(&owner), "global_agent", "Global")
+        .await
+        .unwrap();
+    let disabled = auth.clone().with_agents_per_user(0);
+    let disabled_routes = router(Api {
+        auth: disabled.clone(),
+        limits: Limits::new(Arc::new(MemoryCounter::default())),
+        client_ip_header: None,
+        directory: Arc::new(NoDirectory),
+        templates: Arc::new(crate::templates::NoTemplates),
+        call_history: Arc::new(crate::calls::NoCalls),
+        agent_owners: Arc::new(crate::owners::NoAgentOwners),
+        turn: Arc::new(crate::turn::Turn::disabled()),
+    });
+    let (status, list) = call(
+        &disabled_routes,
+        "GET",
+        "/v1/agents",
+        &owner.access_token,
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list["limit"], 0);
+    assert_eq!(
+        disabled
+            .reserve_agent(caller(&owner), "disabled_agent", "Disabled")
+            .await
+            .err(),
+        Some(AuthError::TooManyAgents { limit: 0, count: 1 })
+    );
+    assert_eq!(
+        disabled
+            .enroll_agent(&principal(Uuid::new_v4()), &reserved.enrollment_code)
+            .await
+            .err(),
+        Some(AuthError::EnrollmentNotPermitted)
+    );
+}
+
+#[tokio::test]
+async fn agent_limit_counts_active_and_pending_not_expired_and_lowering_preserves_agents() {
+    let (world, auth, routes, owner) = setup().await;
+    auth.agent_allowance(owner.user_id, Some(Some(3)))
+        .await
+        .unwrap();
+    let active = auth
+        .reserve_agent(caller(&owner), "active_agent", "Active")
+        .await
+        .unwrap();
+    auth.enroll_agent(&principal(Uuid::new_v4()), &active.enrollment_code)
+        .await
+        .unwrap();
+    let expired = auth
+        .reserve_agent(caller(&owner), "expired_agent", "Expired")
+        .await
+        .unwrap();
+    let pending = auth
+        .reserve_agent(caller(&owner), "pending_agent", "Pending")
+        .await
+        .unwrap();
+    let (status, error) = call(
+        &routes,
+        "POST",
+        "/v1/agents",
+        &owner.access_token,
+        json!({"handle":"extra_agent","display_name":"Extra"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(error["error"]["limit"], 3);
+    assert_eq!(error["error"]["count"], 3);
+    sqlx::query("UPDATE auth.agent_enrollment SET expires_at = now() - interval '1 second' WHERE user_id = $1")
+        .bind(expired.user_id).execute(&world.pool).await.unwrap();
+    let (allowance, _) = auth.agent_allowance(owner.user_id, None).await.unwrap();
+    assert_eq!(allowance["agents"], 2);
+    auth.reserve_agent(caller(&owner), "replacement_agent", "Replacement")
+        .await
+        .unwrap();
+    let (allowance, _) = auth
+        .agent_allowance(owner.user_id, Some(Some(1)))
+        .await
+        .unwrap();
+    assert_eq!(allowance["agents"], 3);
+    let (status, list) = call(&routes, "GET", "/v1/agents", &owner.access_token, json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list["agents"].as_array().unwrap().len(), 3);
+    assert_eq!(list["limit"], 1);
+    let (status, error) = call(
+        &routes,
+        "POST",
+        "/v1/agents",
+        &owner.access_token,
+        json!({"handle":"lowered_agent","display_name":"Lowered"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(error["error"]["limit"], 1);
+    assert_eq!(error["error"]["count"], 3);
+    // Lowering governs new reservations, not the redemption of an already granted slot.
+    auth.agent_allowance(owner.user_id, Some(Some(0)))
+        .await
+        .unwrap();
+    auth.enroll_agent(&principal(Uuid::new_v4()), &pending.enrollment_code)
+        .await
+        .unwrap();
+    let disabled: i64 = sqlx::query_scalar("SELECT count(*) FROM auth.user_account WHERE owner_user_id = $1 AND disabled_at IS NOT NULL")
+        .bind(owner.user_id).fetch_one(&world.pool).await.unwrap();
+    assert_eq!(disabled, 0);
+}
+
+#[tokio::test]
+async fn agent_limit_two_reservations_racing_for_last_override_slot_create_exactly_one() {
+    let (world, auth, _, owner) = setup().await;
+    auth.agent_allowance(owner.user_id, Some(Some(3)))
+        .await
+        .unwrap();
+    for handle in ["first_agent", "second_agent"] {
+        auth.reserve_agent(caller(&owner), handle, "Agent")
+            .await
+            .unwrap();
+    }
+    let mut holder = world.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM auth.user_account WHERE user_id = $1 FOR UPDATE")
+        .bind(owner.user_id)
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let mut tasks = tokio::task::JoinSet::new();
+    for handle in ["racing_one", "racing_two"] {
+        let auth = auth.clone();
+        let caller = caller(&owner);
+        tasks.spawn(async move {
+            auth.reserve_agent(caller, handle, "Race")
+                .await
+                .map(|r| r.user_id)
+        });
+    }
+    wait_for_account_waiters(&world.pool, 2).await;
+    holder.commit().await.unwrap();
+    let mut accepted = 0;
+    while let Some(result) = tasks.join_next().await {
+        match result.unwrap() {
+            Ok(_) => accepted += 1,
+            Err(error) => {
+                assert_eq!(error.code(), "too_many_agents");
+                assert!(error.to_string().contains('3'));
+            }
+        }
+    }
+    assert_eq!(accepted, 1);
+    assert_eq!(
+        auth.agent_allowance(owner.user_id, None).await.unwrap().0["agents"],
+        3
+    );
 }
 
 /// [`setup`] with `directory` deciding whose profiles a caller may see.
@@ -709,7 +908,7 @@ async fn cap_is_atomic_across_replicas_and_respects_zero_and_configuration_chang
     while let Some(result) = requests.join_next().await {
         match result.unwrap() {
             Ok(id) => reserved.push(id),
-            Err(error) => assert_eq!(error, AuthError::TooManyAgents),
+            Err(error) => assert_eq!(error, AuthError::TooManyAgents { limit: 2, count: 2 }),
         }
     }
     assert_eq!(reserved.len(), 2);
@@ -719,7 +918,7 @@ async fn cap_is_atomic_across_replicas_and_respects_zero_and_configuration_chang
             .reserve_agent(caller(&owner), "disabled_agent", "No")
             .await
             .err(),
-        Some(AuthError::TooManyAgents)
+        Some(AuthError::TooManyAgents { limit: 0, count: 2 })
     );
     let increased = auth.clone().with_agents_per_user(3);
     assert!(
@@ -732,7 +931,13 @@ async fn cap_is_atomic_across_replicas_and_respects_zero_and_configuration_chang
         .execute(&world.pool)
         .await
         .unwrap();
-    assert!(auth.owned_agents(caller(&owner)).await.unwrap().is_empty());
+    assert!(
+        auth.owned_agents(caller(&owner))
+            .await
+            .unwrap()
+            .0
+            .is_empty()
+    );
     assert!(
         auth.reserve_agent(caller(&owner), "race_0", "Reclaimed")
             .await
@@ -841,6 +1046,7 @@ async fn management_is_owner_scoped_and_profiles_validate_names_and_hide_pending
         auth.owned_agents(caller(&stranger))
             .await
             .unwrap()
+            .0
             .is_empty()
     );
     assert!(matches!(

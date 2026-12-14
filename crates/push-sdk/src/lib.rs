@@ -65,7 +65,8 @@ pub use outgoing::{
 };
 pub use owners::{
     AgentContact, AgentConversation, AgentHistoryEntry, AgentHistoryPage, AgentPolicy,
-    AgentRequest, OutgoingPolicies, OutgoingPolicyUpdate, OwnerOutgoingAction,
+    AgentRequest, OutgoingPolicies, OutgoingPolicyUpdate, OwnedAgent, OwnedAgentDevice,
+    OwnedAgents, OwnerOutgoingAction,
 };
 pub use push_domain::{
     AttachmentId, CallId, ClientMsgId, ConversationId, DeviceId, MessageId, UserId,

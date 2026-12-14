@@ -57,6 +57,28 @@ async fn serve(
 const AGENT: &str = "0190f5c4-0000-7000-8000-000000000001";
 const PEER: &str = "0190f5c4-0000-7000-8000-000000000002";
 
+#[tokio::test]
+async fn owned_agents_reads_the_effective_limit_and_pending_slots() {
+    let (api, seen) = serve(|method, path| {
+        assert_eq!((method, path), ("GET", "v1/agents"));
+        (
+            StatusCode::OK,
+            json!({"limit":10,"agents":[{
+                "user_id":AGENT,"handle":"worker","display_name":"Worker","kind":"agent",
+                "owner_user_id":PEER,"state":"pending","expires_at":"2026-12-14T10:00:00Z",
+                "client_app_id":null,"credential":null,"key_thumbprint":null,"devices":[]
+            }]}),
+        )
+    })
+    .await;
+    let list = api.owned_agents("owner-token").await.unwrap();
+    assert_eq!(list.limit, 10);
+    assert_eq!(list.agents[0].user_id, UserId(AGENT.parse().unwrap()));
+    assert_eq!(list.agents[0].state, "pending");
+    assert!(list.agents[0].devices.is_empty());
+    assert_eq!(*seen.lock().unwrap(), ["GET /v1/agents"]);
+}
+
 fn profile(id: &str, handle: &str) -> Value {
     json!({"user_id": id, "handle": handle, "display_name": handle, "kind": "user",
            "owner_user_id": null, "owner_display_name": null, "owner_handle": null,

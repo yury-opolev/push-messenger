@@ -344,6 +344,9 @@ impl FakeAuth {
                     }
                 }),
             )
+            .route("/v1/agents", axum::routing::get(|| async {
+                Json(json!({"agents": [], "limit": 2}))
+            }))
             .route(
                 "/v1/devices/{id}",
                 delete(move || {
