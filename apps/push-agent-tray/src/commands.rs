@@ -3,8 +3,6 @@
 //! the main thread. Errors are short texts the page shows inline.
 
 use std::path::Path;
-#[cfg(windows)]
-use std::path::PathBuf;
 use std::time::Duration;
 
 use push_tray_core::logtail::{self, Chunk, TAIL_LINES};
@@ -455,34 +453,9 @@ async fn open_messenger(window: WebviewWindow, app: AppHandle, id: String) -> Re
     let url = messenger_url(&agent(&app, &id)?.dir)
         .filter(|url| url.starts_with("https://"))
         .ok_or_else(|| "config.json has no https messenger address.".to_owned())?;
-    open_url(&url).map_err(|error| format!("Could not open the messenger: {error}"))
-}
-
-/// Opens an https URL in the default browser: one argument, no shell.
-fn open_url(url: &str) -> std::io::Result<()> {
-    let mut child = browser()
-        .arg(url)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()?;
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
-}
-
-#[cfg(windows)]
-fn browser() -> std::process::Command {
-    let root = std::env::var_os("SystemRoot")
-        .filter(|root| !root.is_empty())
-        .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
-    std::process::Command::new(root.join("explorer.exe"))
-}
-
-#[cfg(not(windows))]
-fn browser() -> std::process::Command {
-    std::process::Command::new("xdg-open")
+    push_tray_core::connections::open_url(&url)
+        .await
+        .map_err(|error| format!("Could not open the messenger: {error}"))
 }
 
 fn flag(value: &Value) -> Result<bool, String> {
