@@ -1,81 +1,125 @@
 use super::*;
-
-#[tokio::test]
-async fn initialize_test_consumes_first_sse_result_without_waiting_for_stream_close() {
-    let s = server().await;
-    let m = manager(&s.fake, Arc::default()).await;
-    m.action("notes", Action::SignIn).await.unwrap();
-    s.fake.initialize_sse.store(true, Ordering::SeqCst);
-    tokio::time::timeout(Duration::from_secs(2), m.action("notes", Action::Test))
-        .await
-        .expect("initialize completes on its first SSE result")
-        .unwrap();
-    assert_eq!(m.statuses()[0].state, crate::State::Ready);
-    m.shutdown();
-}
-
-#[tokio::test]
-async fn an_initialize_test_error_does_not_invalidate_a_good_account() {
-    let s = server().await;
-    let m = manager(&s.fake, Arc::default()).await;
-    m.action("notes", Action::SignIn).await.unwrap();
-    assert!(m.action("notes", Action::Test).await.is_err());
-    assert_eq!(m.statuses()[0].state, crate::State::Ready);
-    assert!(m.statuses()[0].error.is_some());
-    m.shutdown();
-}
 use axum::{
     Json, Router,
-    extract::{Form, State as AxumState},
+    body::Body,
+    extract::{Form, Request, State as AxumState},
+    http::StatusCode,
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use tokio::io::AsyncWriteExt;
 
 #[derive(Default)]
-struct MemoryStore(std::sync::Mutex<HashMap<String, String>>);
+struct Gate {
+    armed: AtomicBool,
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+impl Gate {
+    fn arm(&self) {
+        self.armed.store(true, Ordering::SeqCst);
+    }
+    async fn wait(&self) {
+        if self.armed.swap(false, Ordering::SeqCst) {
+            self.entered.notify_one();
+            self.release.notified().await;
+        }
+    }
+}
+#[derive(Default)]
+struct MemoryStore {
+    values: Mutex<HashMap<String, String>>,
+    read: Gate,
+    write: Gate,
+    broken: AtomicBool,
+}
 #[async_trait::async_trait]
 impl TokenStore for MemoryStore {
     async fn get(&self, key: &str) -> Result<Option<String>, String> {
-        Ok(self.0.lock().unwrap().get(key).cloned())
+        let value = lock(&self.values).get(key).cloned();
+        self.read.wait().await;
+        if self.broken.load(Ordering::SeqCst) {
+            return Err("unavailable".into());
+        }
+        Ok(value)
     }
     async fn set(&self, key: &str, value: &str) -> Result<(), String> {
-        self.0.lock().unwrap().insert(key.into(), value.into());
+        self.write.wait().await;
+        if self.broken.load(Ordering::SeqCst) {
+            return Err("unavailable".into());
+        }
+        lock(&self.values).insert(key.into(), value.into());
         Ok(())
     }
     async fn clear(&self, key: &str) -> Result<(), String> {
-        self.0.lock().unwrap().remove(key);
+        lock(&self.values).remove(key);
         Ok(())
     }
 }
-
-struct TestBrowser;
+#[derive(Default)]
+struct TestBrowser {
+    opened: Mutex<Option<String>>,
+    hold: AtomicBool,
+    bad_state: AtomicBool,
+    gate: Gate,
+}
 #[async_trait::async_trait]
 impl Browser for TestBrowser {
     async fn open(&self, url: &str) -> Result<(), String> {
+        *lock(&self.opened) = Some(url.to_owned());
+        self.gate.entered.notify_one();
+        if self.hold.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         let url = url.to_owned();
+        let bad = self.bad_state.load(Ordering::SeqCst);
         tokio::spawn(async move {
-            reqwest::get(url).await.unwrap();
+            if bad {
+                let url = url::Url::parse(&url).unwrap();
+                let query: HashMap<_, _> = url.query_pairs().into_owned().collect();
+                let _ = reqwest::Client::new()
+                    .get(&query["redirect_uri"])
+                    .query(&[("state", "incorrect"), ("code", "forged")])
+                    .send()
+                    .await;
+            } else {
+                let _ = reqwest::get(url).await;
+            }
         });
         Ok(())
     }
 }
-
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Fake {
     base: String,
     refreshes: Arc<AtomicUsize>,
     reject: Arc<AtomicBool>,
     bad_refresh: Arc<AtomicBool>,
-    verifier: Arc<std::sync::Mutex<String>>,
-    challenge: Arc<std::sync::Mutex<String>>,
-    slow: Arc<AtomicBool>,
     reject_always: Arc<AtomicBool>,
     oidc_only: Arc<AtomicBool>,
-    registrations: Arc<AtomicUsize>,
-    initialize_sse: Arc<AtomicBool>,
+    sse: Arc<AtomicBool>,
+    mixed_sse: Arc<AtomicBool>,
+    get_events: Arc<AtomicBool>,
+    close_events: Arc<AtomicBool>,
+    get_ids: Arc<Mutex<Vec<String>>>,
+    initialized: Arc<Mutex<BTreeSet<String>>>,
+    incomplete_sse: Arc<AtomicBool>,
+    require_negotiated_version: Arc<AtomicBool>,
+    refresh_gate: Arc<Gate>,
+    request_gate: Arc<Gate>,
+    sessions: Arc<AtomicUsize>,
+    challenge: Arc<Mutex<String>>,
+    seen_sessions: Arc<Mutex<Vec<String>>>,
+    nonce: Arc<Mutex<String>>,
+    redirect: Arc<Mutex<String>>,
+    id_tokens: Arc<AtomicBool>,
+    bad_nonce: Arc<AtomicBool>,
+    invalid_id: Arc<AtomicUsize>,
+    pkce_metadata: Arc<AtomicUsize>,
+    key: Option<Arc<ring::signature::Ed25519KeyPair>>,
 }
-
 struct Server {
     fake: Fake,
     task: tokio::task::JoinHandle<()>,
@@ -85,79 +129,99 @@ impl Drop for Server {
         self.task.abort();
     }
 }
-
 async fn server() -> Server {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let pkcs8 =
+        ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
     let fake = Fake {
         base: format!("http://{}", listener.local_addr().unwrap()),
-        refreshes: Arc::default(),
-        reject: Arc::default(),
-        bad_refresh: Arc::default(),
-        verifier: Arc::default(),
-        challenge: Arc::default(),
-        slow: Arc::default(),
-        reject_always: Arc::default(),
-        oidc_only: Arc::default(),
-        registrations: Arc::default(),
-        initialize_sse: Arc::default(),
+        key: Some(Arc::new(
+            ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap(),
+        )),
+        ..Default::default()
     };
-    let routes = Router::new()
-        .route("/mcp", get(protected).post(protected).delete(protected))
-        .route("/metadata", get(|AxumState(f): AxumState<Fake>| async move {
-            Json(serde_json::json!({"resource":format!("{}/mcp", f.base), "authorization_servers":[f.base], "scopes_supported":["read"]}))
+    let routes=Router::new()
+        .route("/mcp", get(protected).post(protected))
+        .route("/metadata",get(|AxumState(f):AxumState<Fake>|async move{
+            Json(json!({"resource":format!("{}/mcp",f.base),"authorization_servers":[f.base]}))
         }))
-        .route("/.well-known/oauth-authorization-server", get(|AxumState(f): AxumState<Fake>| async move {
-            if f.oidc_only.load(Ordering::SeqCst) {return StatusCode::NOT_FOUND.into_response();}
-            Json(serde_json::json!({"issuer":f.base, "authorization_endpoint":format!("{}/authorize",f.base),
-                "token_endpoint":format!("{}/token",f.base),"userinfo_endpoint":format!("{}/userinfo",f.base),
-                "registration_endpoint":format!("{}/register",f.base),"code_challenge_methods_supported":["S256"]})).into_response()
+        .route("/.well-known/oauth-authorization-server",get(|AxumState(f):AxumState<Fake>|async move{
+            if f.oidc_only.load(Ordering::SeqCst) { return StatusCode::NOT_FOUND.into_response(); }
+            metadata(&f).into_response()
         }))
-        .route("/.well-known/openid-configuration",get(|AxumState(f):AxumState<Fake>|async move {
-            Json(serde_json::json!({"issuer":f.base,"authorization_endpoint":format!("{}/authorize",f.base),
-                "token_endpoint":format!("{}/token",f.base),"userinfo_endpoint":format!("{}/userinfo",f.base),
-                "registration_endpoint":format!("{}/register",f.base),"code_challenge_methods_supported":["S256"]}))
+        .route("/.well-known/openid-configuration",get(|AxumState(f):AxumState<Fake>|async move{metadata(&f)}))
+        .route("/authorize",get(|AxumState(f):AxumState<Fake>,axum::extract::Query(q):axum::extract::Query<HashMap<String,String>>|async move{
+            assert_eq!(q["response_type"],"code"); assert_eq!(q["code_challenge_method"],"S256");
+            *lock(&f.challenge)=q["code_challenge"].clone();
+            *lock(&f.nonce)=q["nonce"].clone();
+            *lock(&f.redirect)=q["redirect_uri"].clone();
+            let mut url=url::Url::parse(&q["redirect_uri"]).unwrap();
+            url.query_pairs_mut().append_pair("state",&q["state"]).append_pair("code","test-code");
+            axum::response::Redirect::to(url.as_str())
         }))
-        .route("/register",post(|AxumState(f):AxumState<Fake>,Json(q):Json<serde_json::Value>|async move {
-            f.registrations.fetch_add(1,Ordering::SeqCst);
-            assert_eq!(q["token_endpoint_auth_method"],"none");
-            assert!(q["redirect_uris"][0].as_str().unwrap().starts_with("http://127.0.0.1:"));
-            Json(serde_json::json!({"client_id":"dynamically-registered"}))
-        }))
-        .route("/authorize", get(|AxumState(f): AxumState<Fake>, axum::extract::Query(q): axum::extract::Query<HashMap<String,String>>| async move {
-            assert_eq!(q["response_type"], "code");
-            assert_eq!(q["code_challenge_method"], "S256");
-            assert_eq!(q["resource"], format!("{}/mcp",f.base));
-            *f.challenge.lock().unwrap() = q["code_challenge"].clone();
-            let mut redirect = url::Url::parse(&q["redirect_uri"]).unwrap();
-            redirect.query_pairs_mut().append_pair("state",&q["state"]).append_pair("code","one-time-code");
-            axum::response::Redirect::to(redirect.as_str())
-        }))
-        .route("/token", post(|AxumState(f): AxumState<Fake>, Form(q): Form<HashMap<String,String>>| async move {
-            if q["grant_type"] == "refresh_token" {
+        .route("/token",post(|AxumState(f):AxumState<Fake>,Form(q):Form<HashMap<String,String>>|async move{
+            if q["grant_type"]=="refresh_token" {
                 f.refreshes.fetch_add(1,Ordering::SeqCst);
+                f.refresh_gate.wait().await;
                 if f.bad_refresh.load(Ordering::SeqCst) {
-                    return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"invalid_grant","error_description":"SECRET_MUST_NOT_LEAK"})));
+                    return (StatusCode::BAD_REQUEST,Json(json!({"error":"invalid_grant","error_description":"SECRET_MUST_NOT_LEAK"})));
                 }
             } else {
-                assert_eq!(q["code"], "one-time-code");
-                let verifier = q["code_verifier"].clone();
-                use sha2::Digest;
-                use base64::Engine;
-                assert_eq!(*f.challenge.lock().unwrap(),base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(verifier.as_bytes())));
-                *f.verifier.lock().unwrap() = verifier;
+                assert_eq!(q["code"],"test-code");
+                use sha2::Digest; use base64::Engine;
+                assert_eq!(*lock(&f.challenge),base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+                    sha2::Sha256::digest(q["code_verifier"].as_bytes())));
             }
-            (StatusCode::OK, Json(serde_json::json!({"access_token":"UPSTREAM_SECRET","refresh_token":"REFRESH_SECRET","token_type":"Bearer","expires_in":3600,"scope":"read"})))
+            let mut response=json!({"access_token":"UPSTREAM_SECRET","refresh_token":"REFRESH_SECRET",
+                "token_type":"Bearer","expires_in":3600,"scope":"read offline_access"});
+            if f.id_tokens.load(Ordering::SeqCst) {
+                use base64::Engine;
+                let encode=|bytes:&[u8]|base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+                let header=encode(br#"{"alg":"EdDSA","kid":"fixture"}"#);
+                let claims=encode(json!({"iss":f.base,"aud":"public-client","sub":"verified-subject",
+                    "preferred_username":"verified-account","exp":if f.invalid_id.load(Ordering::SeqCst)==4 {1}else{now()+3600},"iat":now(),
+                    "nonce":if f.bad_nonce.load(Ordering::SeqCst){"incorrect".into()}else{lock(&f.nonce).clone()}
+                }).to_string().as_bytes());
+                let mut claims:Value=serde_json::from_slice(&base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(claims).unwrap()).unwrap();
+                if f.invalid_id.load(Ordering::SeqCst)==2 {claims["aud"]=json!("another-client");}
+                if f.invalid_id.load(Ordering::SeqCst)==3 {claims["iss"]=json!("https://another-issuer.test");}
+                let signed=format!("{header}.{}",encode(claims.to_string().as_bytes()));
+                let signature=f.key.as_ref().unwrap().sign(signed.as_bytes());
+                let mut signature=signature.as_ref().to_vec();
+                if f.invalid_id.load(Ordering::SeqCst)==5 {signature[0]^=1;}
+                response["id_token"]=json!(format!("{signed}.{}",encode(&signature)));
+            }
+            (StatusCode::OK,Json(response))
         }))
-        .route("/userinfo", get(|| async { Json(serde_json::json!({"sub":"test-user","preferred_username":"test-account"})) }))
+        .route("/jwks",get(|AxumState(f):AxumState<Fake>|async move{
+            use base64::Engine;use ring::signature::KeyPair;
+            Json(json!({"keys":[{"kty":"OKP","crv":"Ed25519","kid":"fixture","alg":"EdDSA","use":"sig",
+                "x":base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(f.key.as_ref().unwrap().public_key().as_ref())}]}))
+        }))
+        .route("/userinfo",get(||async{Json(json!({"sub":"synthetic-user","preferred_username":"test-account"}))}))
         .with_state(fake.clone());
-    let task = tokio::spawn(async {
-        axum::serve(listener, routes).await.unwrap();
-    });
+    let task = tokio::spawn(async { axum::serve(listener, routes).await.unwrap() });
     Server { fake, task }
 }
-
-async fn protected(AxumState(f): AxumState<Fake>, req: Request) -> Response {
-    if req
+fn metadata(f: &Fake) -> Json<Value> {
+    let mut value = json!({"issuer":f.base,"authorization_endpoint":format!("{}/authorize",f.base),
+        "token_endpoint":format!("{}/token",f.base),"userinfo_endpoint":format!("{}/userinfo",f.base),
+        "jwks_uri":format!("{}/jwks",f.base),"id_token_signing_alg_values_supported":["EdDSA"],
+        "code_challenge_methods_supported":["S256"]});
+    match f.pkce_metadata.load(Ordering::SeqCst) {
+        1 => {
+            value
+                .as_object_mut()
+                .unwrap()
+                .remove("code_challenge_methods_supported");
+        }
+        2 => value["code_challenge_methods_supported"] = json!(["plain"]),
+        _ => {}
+    }
+    Json(value)
+}
+async fn protected(AxumState(f): AxumState<Fake>, request: Request) -> Response {
+    if request
         .headers()
         .get("authorization")
         .and_then(|v| v.to_str().ok())
@@ -166,7 +230,7 @@ async fn protected(AxumState(f): AxumState<Fake>, req: Request) -> Response {
         return Response::builder()
             .status(401)
             .header(
-                "WWW-Authenticate",
+                "www-authenticate",
                 format!("Bearer resource_metadata=\"{}/metadata\"", f.base),
             )
             .body(Body::empty())
@@ -175,456 +239,877 @@ async fn protected(AxumState(f): AxumState<Fake>, req: Request) -> Response {
     if f.reject.swap(false, Ordering::SeqCst) || f.reject_always.load(Ordering::SeqCst) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let session = req.headers().get("mcp-session-id").cloned();
-    let sse = req
-        .headers()
-        .get("accept")
-        .is_some_and(|s| s == "text/event-stream");
-    if f.slow.load(Ordering::SeqCst) {
-        tokio::time::sleep(Duration::from_secs(35)).await;
-    }
-    if f.initialize_sse.load(Ordering::SeqCst) {
-        let chunks=futures_util::stream::iter([Ok::<_,std::io::Error>(bytes::Bytes::from_static(
-            b"data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\"}}\n\n"
-        ))]).chain(futures_util::stream::pending());
+    f.request_gate.wait().await;
+    if request.method() == axum::http::Method::GET {
+        if !f.get_events.load(Ordering::SeqCst) {
+            return StatusCode::METHOD_NOT_ALLOWED.into_response();
+        }
+        let sid = request.headers()["mcp-session-id"].to_str().unwrap();
+        if !lock(&f.initialized).contains(sid) {
+            return StatusCode::CONFLICT.into_response();
+        }
+        let event = {
+            let mut ids = lock(&f.get_ids);
+            ids.push(
+                request
+                    .headers()
+                    .get("last-event-id")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .into(),
+            );
+            ids.len()
+        };
+        let notification = json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed","params":{"session":sid}});
+        let stream = futures_util::stream::iter([Ok::<_, std::io::Error>(bytes::Bytes::from(
+            format!("id: event-{event}\ndata: {notification}\n\n"),
+        ))])
+        .chain(futures_util::stream::poll_fn(move |cx| {
+            if f.close_events.load(Ordering::SeqCst) {
+                std::task::Poll::Ready(None)
+            } else {
+                let _ = cx;
+                std::task::Poll::Pending
+            }
+        }));
         return Response::builder()
             .header("content-type", "text/event-stream")
-            .body(Body::from_stream(chunks))
+            .body(Body::from_stream(stream))
             .unwrap();
     }
-    let body = if sse {
-        Body::from_stream(futures_util::stream::iter([Ok::<_, std::io::Error>(
-            bytes::Bytes::from_static(b"data: {\"ok\":true}\n\n"),
-        )]))
+    let sid = request
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    if let Some(sid) = &sid {
+        lock(&f.seen_sessions).push(sid.clone());
+    }
+    let version = request.headers().get("mcp-protocol-version").cloned();
+    let bytes = axum::body::to_bytes(request.into_body(), crate::MAX_MESSAGE)
+        .await
+        .unwrap();
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    if f.require_negotiated_version.load(Ordering::SeqCst)
+        && value["method"] != "initialize"
+        && version.as_ref().and_then(|v| v.to_str().ok()) != Some("2025-06-18")
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let id = value["id"].clone();
+    if value.get("id").is_none() {
+        if value["method"] == "notifications/initialized" {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            lock(&f.initialized).insert(sid.unwrap());
+        }
+        return StatusCode::ACCEPTED.into_response();
+    }
+    let init = value["method"] == "initialize";
+    let sid =
+        sid.unwrap_or_else(|| format!("session-{}", f.sessions.fetch_add(1, Ordering::SeqCst)));
+    let response = if init {
+        json!({"jsonrpc":"2.0","id":id,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"1"}}})
+    } else if value["method"] == "tools/list" {
+        json!({"jsonrpc":"2.0","id":id,"result":{"tools":[{"name":"fixture_echo","description":"Hermetic fixture","inputSchema":{"type":"object","properties":{}}}]}})
     } else {
-        req.into_body()
+        json!({"jsonrpc":"2.0","id":id,"result":{"session":sid,"echo":value["params"]}})
     };
-    let mut r = Response::new(body);
-    if sse {
+    if f.incomplete_sse.load(Ordering::SeqCst) {
+        return Response::builder()
+            .header("content-type", "text/event-stream")
+            .body(Body::from(
+                "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n",
+            ))
+            .unwrap();
+    }
+    if f.sse.load(Ordering::SeqCst) {
+        let mixed = f.mixed_sse.load(Ordering::SeqCst);
+        let end = if mixed { "\n\n" } else { "\r\n\r\n" };
+        let events = format!(
+            ": keepalive\r\n\r\ndata: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{{}}}}\r\n\r\ndata: {response}{end}"
+        );
+        let stream = futures_util::stream::iter(
+            events
+                .as_bytes()
+                .chunks(if mixed { events.len() } else { 11 })
+                .map(|s| Ok::<_, std::io::Error>(bytes::Bytes::copy_from_slice(s)))
+                .collect::<Vec<_>>(),
+        )
+        .chain(futures_util::stream::pending());
+        Response::builder()
+            .header("content-type", "text/event-stream")
+            .header("mcp-session-id", sid)
+            .body(Body::from_stream(stream))
+            .unwrap()
+    } else {
+        let mut r = Json(response).into_response();
         r.headers_mut()
-            .insert("content-type", "text/event-stream".parse().unwrap());
+            .insert("mcp-session-id", sid.parse().unwrap());
+        r
     }
-    if let Some(session) = session {
-        r.headers_mut().insert("mcp-session-id", session);
-    }
-    r
 }
-
 fn config(f: &Fake) -> ConnectionConfig {
     ConnectionConfig {
         name: "notes".into(),
-        mode: Mode::Oauth {
-            url: format!("{}/mcp", f.base),
-            client_id: Some("public-client".into()),
-            scopes: vec![],
-            authority: None,
-            broker: crate::Broker::Off,
-        },
+        url: format!("{}/mcp", f.base),
+        client_id: "public-client".into(),
+        scopes: vec!["read".into(), "offline_access".into()],
+        authority: None,
+        redirect_port: 0,
     }
 }
-
 async fn manager(f: &Fake, store: Arc<MemoryStore>) -> Arc<Manager> {
-    Manager::start(vec![config(f)], store, Arc::new(TestBrowser))
+    let m = Manager::start(vec![config(f)], store, Arc::new(TestBrowser::default()))
         .await
-        .unwrap()
+        .unwrap();
+    wait_state(&m, State::NeedsSignIn).await;
+    m
 }
-
-fn request(m: &Manager) -> reqwest::RequestBuilder {
-    reqwest::Client::new()
-        .post(format!("{}mcp/notes", m.link().base_url))
-        .bearer_auth(m.link().secret)
+async fn wait_state(m: &Manager, state: State) {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while m.statuses()[0].state != state {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
 }
-
+async fn roundtrip(
+    m: &Manager,
+    session: Arc<AdapterSession>,
+    message: Value,
+) -> Result<Value, String> {
+    let c = &m.connections["notes"];
+    let epoch = lock(&c.session).epoch.clone();
+    let (tx, mut rx) = mpsc::channel(16);
+    let forwarding = m.forward(c, &epoch, session, &message, &tx);
+    tokio::pin!(forwarding);
+    loop {
+        tokio::select! {
+            biased;
+            Some(value)=rx.recv()=>if value.get("id")==message.get("id") {return Ok(value)},
+            result=&mut forwarding=>{result?;return rx.try_recv().map_err(|_|"no response".into());}
+        }
+    }
+}
+fn initialize(id: u64) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}})
+}
 #[tokio::test]
-async fn discovery_pkce_persistence_refresh_retry_and_signout() {
+async fn discovery_pkce_refresh_only_persistence_retry_and_reboot() {
     let s = server().await;
     let store = Arc::new(MemoryStore::default());
     let m = manager(&s.fake, store.clone()).await;
-    assert_eq!(m.statuses()[0].state, crate::State::NeedsSignIn);
     m.action("notes", Action::SignIn).await.unwrap();
-    assert!(!s.fake.verifier.lock().unwrap().is_empty());
-    let status = &m.statuses()[0];
-    assert_eq!(status.state, crate::State::Ready);
-    assert_eq!(status.account.as_deref(), Some("test-account"));
-    assert_eq!(status.scopes, ["read"]);
-    assert!(status.expires_at.unwrap() > now());
-    assert_eq!(
-        request(&m)
-            .body("hello")
-            .send()
+    assert_eq!(m.statuses()[0].account.as_deref(), Some("test-account"));
+    assert_eq!(m.statuses()[0].scopes, ["read", "offline_access"]);
+    assert!(!lock(&s.fake.challenge).is_empty());
+    let redirect = url::Url::parse(&lock(&s.fake.redirect)).unwrap();
+    assert!(
+        tokio::net::TcpStream::connect(("127.0.0.1", redirect.port().unwrap()))
+            .await
+            .is_err()
+    );
+    let saved = format!("{:?}", lock(&store.values));
+    assert!(saved.contains("REFRESH_SECRET"));
+    assert!(!saved.contains("UPSTREAM_SECRET"));
+    s.fake.reject.store(true, Ordering::SeqCst);
+    assert!(
+        roundtrip(&m, Arc::default(), initialize(1))
             .await
             .unwrap()
-            .text()
-            .await
-            .unwrap(),
-        "hello"
+            .get("result")
+            .is_some()
     );
-    s.fake.reject.store(true, Ordering::SeqCst);
-    assert_eq!(request(&m).send().await.unwrap().status(), StatusCode::OK);
     assert_eq!(s.fake.refreshes.load(Ordering::SeqCst), 1);
-    let exposed = format!(
-        "{:?}{}",
-        m.link(),
-        serde_json::to_string(&m.statuses()).unwrap()
-    );
-    assert!(!exposed.contains("UPSTREAM_SECRET") && !exposed.contains("REFRESH_SECRET"));
+    let public = serde_json::to_string(&m.link()).unwrap();
+    assert!(!public.contains("UPSTREAM_SECRET") && !public.contains("REFRESH_SECRET"));
     m.shutdown();
-    let restarted = manager(&s.fake, store.clone()).await;
-    assert_eq!(restarted.statuses()[0].state, crate::State::Ready);
+    let browser = Arc::new(TestBrowser::default());
+    browser.hold.store(true, Ordering::SeqCst);
+    let restarted = Manager::start(vec![config(&s.fake)], store.clone(), browser.clone())
+        .await
+        .unwrap();
+    wait_state(&restarted, State::Ready).await;
+    assert!(lock(&browser.opened).is_none());
+    assert_eq!(s.fake.refreshes.load(Ordering::SeqCst), 2);
     restarted.action("notes", Action::SignOut).await.unwrap();
-    assert_eq!(
-        request(&restarted).send().await.unwrap().status(),
-        StatusCode::SERVICE_UNAVAILABLE
+    assert!(lock(&store.values).is_empty());
+    restarted.shutdown();
+}
+#[tokio::test]
+async fn oidc_identity_requires_valid_signature_audience_issuer_expiry_and_nonce() {
+    for invalid in 0..=5 {
+        let s = server().await;
+        s.fake.id_tokens.store(true, Ordering::SeqCst);
+        s.fake.bad_nonce.store(invalid == 1, Ordering::SeqCst);
+        s.fake.invalid_id.store(invalid, Ordering::SeqCst);
+        let store = Arc::new(MemoryStore::default());
+        let m = manager(&s.fake, store.clone()).await;
+        let result = m.action("notes", Action::SignIn).await;
+        if invalid != 0 {
+            assert!(result.is_err());
+            assert!(lock(&store.values).is_empty());
+        } else {
+            result.unwrap();
+            assert_eq!(m.statuses()[0].account.as_deref(), Some("verified-account"));
+            for value in lock(&store.values).values() {
+                if let Ok(value) = serde_json::from_str::<Value>(value) {
+                    assert!(value.get("id_token").is_none());
+                }
+            }
+        }
+        m.shutdown();
+    }
+}
+#[tokio::test]
+async fn signing_in_cannot_reuse_previous_accounts_access() {
+    let s = server().await;
+    let store = Arc::new(MemoryStore::default());
+    let browser = Arc::new(TestBrowser::default());
+    let m = Manager::start(vec![config(&s.fake)], store, browser.clone())
+        .await
+        .unwrap();
+    wait_state(&m, State::NeedsSignIn).await;
+    m.action("notes", Action::SignIn).await.unwrap();
+    browser.hold.store(true, Ordering::SeqCst);
+    let pending = {
+        let m = m.clone();
+        tokio::spawn(async move { m.action("notes", Action::SignIn).await })
+    };
+    wait_state(&m, State::SigningIn).await;
+    assert!(roundtrip(&m, Arc::default(), initialize(1)).await.is_err());
+    m.action("notes", Action::Cancel).await.unwrap();
+    assert!(pending.await.unwrap().is_err());
+    m.shutdown();
+}
+
+#[tokio::test]
+async fn optional_pkce_metadata_never_downgrades_from_s256() {
+    for mode in [1, 2] {
+        let s = server().await;
+        s.fake.pkce_metadata.store(mode, Ordering::SeqCst);
+        let store = Arc::new(MemoryStore::default());
+        let m = manager(&s.fake, store.clone()).await;
+        let result = m.action("notes", Action::SignIn).await;
+        if mode == 1 {
+            result.unwrap();
+            assert!(!lock(&s.fake.challenge).is_empty());
+        } else {
+            assert!(result.is_err());
+            assert!(lock(&store.values).is_empty());
+        }
+        m.shutdown();
+    }
+}
+
+#[tokio::test]
+async fn oidc_fallback_refresh_failure_and_second_401_fail_closed() {
+    for bad_refresh in [true, false] {
+        let s = server().await;
+        s.fake.oidc_only.store(true, Ordering::SeqCst);
+        let m = manager(&s.fake, Arc::default()).await;
+        m.action("notes", Action::SignIn).await.unwrap();
+        s.fake.bad_refresh.store(bad_refresh, Ordering::SeqCst);
+        s.fake.reject_always.store(true, Ordering::SeqCst);
+        assert!(
+            roundtrip(&m, Arc::default(), initialize(1))
+                .await
+                .unwrap_err()
+                .contains("needs sign-in")
+        );
+        assert_eq!(s.fake.refreshes.load(Ordering::SeqCst), 1);
+        assert_eq!(m.statuses()[0].state, State::NeedsSignIn);
+        assert!(
+            !serde_json::to_string(&m.link())
+                .unwrap()
+                .contains("SECRET_MUST_NOT_LEAK")
+        );
+        m.shutdown();
+    }
+}
+#[tokio::test]
+async fn signout_wins_over_delayed_startup_read() {
+    let s = server().await;
+    let store = Arc::new(MemoryStore::default());
+    let first = manager(&s.fake, store.clone()).await;
+    first.action("notes", Action::SignIn).await.unwrap();
+    first.shutdown();
+    store.read.arm();
+    let m = Manager::start(
+        vec![config(&s.fake)],
+        store.clone(),
+        Arc::new(TestBrowser::default()),
+    )
+    .await
+    .unwrap();
+    store.read.entered.notified().await;
+    m.action("notes", Action::SignOut).await.unwrap();
+    store.read.release.notify_one();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(m.statuses()[0].state, State::SignedOut);
+    assert!(lock(&store.values).is_empty());
+    m.shutdown();
+}
+#[tokio::test]
+async fn signout_wins_over_refresh_and_test_without_action_lock() {
+    for action in [Action::Refresh, Action::Test] {
+        let s = server().await;
+        let store = Arc::new(MemoryStore::default());
+        let m = manager(&s.fake, store.clone()).await;
+        m.action("notes", Action::SignIn).await.unwrap();
+        let gate = if matches!(action, Action::Refresh) {
+            &s.fake.refresh_gate
+        } else {
+            &s.fake.request_gate
+        };
+        gate.arm();
+        let task = {
+            let m = m.clone();
+            tokio::spawn(async move { m.action("notes", action).await })
+        };
+        gate.entered.notified().await;
+        tokio::time::timeout(Duration::from_secs(1), m.action("notes", Action::SignOut))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(task.await.unwrap().unwrap_err(), "signed out");
+        gate.release.notify_one();
+        assert_eq!(m.statuses()[0].state, State::SignedOut);
+        assert!(lock(&store.values).is_empty());
+        m.shutdown();
+    }
+}
+#[tokio::test]
+async fn callback_cancel_and_bad_state_close_listener_and_cannot_persist() {
+    for bad in [false, true] {
+        let s = server().await;
+        let store = Arc::new(MemoryStore::default());
+        let browser = Arc::new(TestBrowser::default());
+        browser.hold.store(!bad, Ordering::SeqCst);
+        browser.bad_state.store(bad, Ordering::SeqCst);
+        let m = Manager::start(vec![config(&s.fake)], store.clone(), browser.clone())
+            .await
+            .unwrap();
+        wait_state(&m, State::NeedsSignIn).await;
+        let task = {
+            let m = m.clone();
+            tokio::spawn(async move { m.action("notes", Action::SignIn).await })
+        };
+        browser.gate.entered.notified().await;
+        let auth = url::Url::parse(lock(&browser.opened).as_ref().unwrap()).unwrap();
+        let query: HashMap<_, _> = auth.query_pairs().into_owned().collect();
+        let callback = url::Url::parse(&query["redirect_uri"]).unwrap();
+        if !bad {
+            m.action("notes", Action::Cancel).await.unwrap();
+        }
+        assert!(task.await.unwrap().is_err());
+        assert!(
+            tokio::net::TcpStream::connect(("127.0.0.1", callback.port().unwrap()))
+                .await
+                .is_err()
+        );
+        assert!(lock(&store.values).is_empty());
+        m.shutdown();
+    }
+}
+#[tokio::test]
+async fn signout_orders_native_style_uncancellable_write_before_clear() {
+    let s = server().await;
+    let store = Arc::new(MemoryStore::default());
+    let m = manager(&s.fake, store.clone()).await;
+    store.write.arm();
+    let signin = {
+        let m = m.clone();
+        tokio::spawn(async move { m.action("notes", Action::SignIn).await })
+    };
+    store.write.entered.notified().await;
+    let signout = {
+        let m = m.clone();
+        tokio::spawn(async move { m.action("notes", Action::SignOut).await })
+    };
+    wait_state(&m, State::SignedOut).await;
+    assert!(signin.await.unwrap().is_err());
+    store.write.release.notify_one();
+    signout.await.unwrap().unwrap();
+    assert!(lock(&store.values).is_empty());
+    m.shutdown();
+}
+#[tokio::test]
+async fn storage_failure_never_enables_access_or_persists_access_token() {
+    let s = server().await;
+    let store = Arc::new(MemoryStore::default());
+    let m = manager(&s.fake, store.clone()).await;
+    store.broken.store(true, Ordering::SeqCst);
+    assert!(m.action("notes", Action::SignIn).await.is_err());
+    assert!(roundtrip(&m, Arc::default(), initialize(1)).await.is_err());
+    assert!(lock(&store.values).is_empty());
+    m.shutdown();
+}
+
+#[tokio::test]
+async fn configuration_change_cannot_reuse_credentials_but_signout_still_removes_them() {
+    let first = server().await;
+    let second = server().await;
+    let store = Arc::new(MemoryStore::default());
+    let old = manager(&first.fake, store.clone()).await;
+    old.action("notes", Action::SignIn).await.unwrap();
+    old.shutdown();
+    let changed = manager(&second.fake, store.clone()).await;
+    assert_eq!(first.fake.refreshes.load(Ordering::SeqCst), 0);
+    assert_eq!(second.fake.refreshes.load(Ordering::SeqCst), 0);
+    changed.action("notes", Action::SignOut).await.unwrap();
+    assert!(lock(&store.values).is_empty());
+    changed.shutdown();
+}
+#[tokio::test]
+async fn initialize_test_consumes_first_sse_result_not_stream_close() {
+    let s = server().await;
+    let m = manager(&s.fake, Arc::default()).await;
+    m.action("notes", Action::SignIn).await.unwrap();
+    s.fake.sse.store(true, Ordering::SeqCst);
+    for mixed in [false, true] {
+        s.fake.mixed_sse.store(mixed, Ordering::SeqCst);
+        tokio::time::timeout(Duration::from_secs(2), m.action("notes", Action::Test))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    m.shutdown();
+}
+fn endpoint() -> push_bridge_control::Endpoint {
+    crate::revised_tests::endpoint()
+}
+#[cfg(windows)]
+#[tokio::test]
+async fn connections_pipe_has_only_current_user_and_system_dacl() {
+    let endpoint = endpoint();
+    let listener = push_bridge_control::transport::Listener::bind(&endpoint).unwrap();
+    let sddl = listener.dacl_sddl().unwrap();
+    let sid = push_bridge_control::transport::current_user_sid().unwrap();
+    assert!(sddl.starts_with("D:P"), "{sddl}");
+    assert_eq!(sddl.matches("(A;").count(), 2, "{sddl}");
+    assert!(sddl.contains(&sid) && sddl.contains(";;;SY)"), "{sddl}");
+    assert!(
+        !sddl.contains(";;;WD)") && !sddl.contains(";;;AU)"),
+        "{sddl}"
     );
-    assert!(store.0.lock().unwrap().is_empty());
+}
+async fn ipc(
+    endpoint: &push_bridge_control::Endpoint,
+) -> (
+    tokio::io::WriteHalf<push_bridge_control::transport::Stream>,
+    BufReader<tokio::io::ReadHalf<push_bridge_control::transport::Stream>>,
+) {
+    let mut pipe = push_bridge_control::transport::connect_same_user(endpoint)
+        .await
+        .unwrap();
+    adapter::write_message(&mut pipe, &json!({"connect":"notes"}))
+        .await
+        .unwrap();
+    let (r, w) = tokio::io::split(pipe);
+    (w, BufReader::new(r))
+}
+async fn receive<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R, id: u64) -> Value {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let bytes = adapter::read_message(reader, crate::MAX_MESSAGE)
+                .await
+                .unwrap()
+                .unwrap();
+            let text = String::from_utf8(bytes).unwrap();
+            assert!(!text.contains("UPSTREAM_SECRET") && !text.contains("REFRESH_SECRET"));
+            let value: Value = serde_json::from_str(&text).unwrap();
+            if value["id"] == id {
+                return value;
+            }
+        }
+    })
+    .await
+    .unwrap()
+}
+#[tokio::test]
+async fn real_pipe_json_sse_large_messages_concurrent_sessions_and_signout() {
+    let s = server().await;
+    let m = manager(&s.fake, Arc::default()).await;
+    m.action("notes", Action::SignIn).await.unwrap();
+    let endpoint = endpoint();
+    m.serve_endpoint(endpoint.clone()).await.unwrap();
+    let mut sessions = Vec::new();
+    for n in 1..=3 {
+        let (mut writer, mut reader) = ipc(&endpoint).await;
+        adapter::write_message(&mut writer, &initialize(n))
+            .await
+            .unwrap();
+        assert!(receive(&mut reader, n).await.get("result").is_some());
+        sessions.push((writer, reader));
+    }
+    let payload = "x".repeat(1024 * 1024);
+    for (n, (writer, _)) in sessions.iter_mut().enumerate() {
+        adapter::write_message(
+            writer,
+            &json!({"jsonrpc":"2.0","id":n+10,"method":"tools/call","params":{"large":payload}}),
+        )
+        .await
+        .unwrap();
+    }
+    let mut ids = BTreeSet::new();
+    for (n, (_, reader)) in sessions.iter_mut().enumerate() {
+        let result = receive(reader, (n + 10) as u64).await;
+        assert_eq!(
+            result["result"]["echo"]["large"].as_str().unwrap().len(),
+            payload.len()
+        );
+        ids.insert(result["result"]["session"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(ids.len(), 3);
+    s.fake.sse.store(true, Ordering::SeqCst);
+    let (writer, reader) = &mut sessions[0];
+    adapter::write_message(writer, &json!({"jsonrpc":"2.0","id":100,"method":"ping"}))
+        .await
+        .unwrap();
+    assert!(receive(reader, 100).await.get("result").is_some());
+    s.fake.request_gate.arm();
+    adapter::write_message(writer, &json!({"jsonrpc":"2.0","id":101,"method":"ping"}))
+        .await
+        .unwrap();
+    s.fake.request_gate.entered.notified().await;
+    m.action("notes", Action::SignOut).await.unwrap();
+    assert_eq!(receive(reader, 101).await["error"]["message"], "signed out");
+    s.fake.request_gate.release.notify_one();
+    m.shutdown();
+}
+#[tokio::test]
+async fn real_pipe_unknown_connection_and_partial_input_survives_other_reply() {
+    let s = server().await;
+    let m = manager(&s.fake, Arc::default()).await;
+    m.action("notes", Action::SignIn).await.unwrap();
+    let endpoint = endpoint();
+    m.serve_endpoint(endpoint.clone()).await.unwrap();
+    let (mut w, mut r) = ipc(&endpoint).await;
+    adapter::write_message(&mut w, &initialize(1))
+        .await
+        .unwrap();
+    w.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,")
+        .await
+        .unwrap();
+    receive(&mut r, 1).await;
+    w.write_all(b"\"method\":\"ping\"}\n").await.unwrap();
+    assert!(receive(&mut r, 2).await.get("result").is_some());
+    let mut stream = push_bridge_control::transport::connect_same_user(&endpoint)
+        .await
+        .unwrap();
+    adapter::write_message(&mut stream, &json!({"connect":"unknown"}))
+        .await
+        .unwrap();
+    adapter::write_message(&mut stream, &initialize(3))
+        .await
+        .unwrap();
+    let value = receive(&mut BufReader::new(stream), 3).await;
+    assert_eq!(value["error"]["message"], "unknown connection in tray");
+    m.shutdown();
+}
+
+#[tokio::test]
+async fn adapter_uses_negotiated_not_requested_protocol_for_subsequent_requests() {
+    let s = server().await;
+    s.fake
+        .require_negotiated_version
+        .store(true, Ordering::SeqCst);
+    let m = manager(&s.fake, Arc::default()).await;
+    m.action("notes", Action::SignIn).await.unwrap();
+    let endpoint = endpoint();
+    m.serve_endpoint(endpoint.clone()).await.unwrap();
+    let (mut writer, mut reader) = ipc(&endpoint).await;
+    let mut init = initialize(1);
+    init["params"]["protocolVersion"] = json!("2025-11-25");
+    adapter::write_message(&mut writer, &init).await.unwrap();
+    receive(&mut reader, 1).await;
+    adapter::write_message(
+        &mut writer,
+        &json!({"jsonrpc":"2.0","id":9,"method":"ping"}),
+    )
+    .await
+    .unwrap();
+    assert!(receive(&mut reader, 9).await.get("result").is_some());
+    m.shutdown();
+}
+
+#[tokio::test]
+async fn many_adapter_event_streams_do_not_starve_tool_requests() {
+    let s = server().await;
+    s.fake.get_events.store(true, Ordering::SeqCst);
+    let m = manager(&s.fake, Arc::default()).await;
+    m.action("notes", Action::SignIn).await.unwrap();
+    let endpoint = endpoint();
+    m.serve_endpoint(endpoint.clone()).await.unwrap();
+    let mut sessions = Vec::new();
+    for _ in 0..32 {
+        let (mut writer, mut reader) = ipc(&endpoint).await;
+        adapter::write_message(&mut writer, &initialize(1))
+            .await
+            .unwrap();
+        receive(&mut reader, 1).await;
+        adapter::write_message(
+            &mut writer,
+            &json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        )
+        .await
+        .unwrap();
+        let data = tokio::time::timeout(
+            Duration::from_secs(3),
+            adapter::read_message(&mut reader, crate::MAX_MESSAGE),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+        let notification: Value = serde_json::from_slice(&data).unwrap();
+        assert_eq!(notification["method"], "notifications/tools/list_changed");
+        assert!(
+            notification
+                .pointer("/params/session")
+                .and_then(Value::as_str)
+                .is_some()
+        );
+        sessions.push((writer, reader));
+    }
+    let (writer, reader) = &mut sessions[0];
+    adapter::write_message(writer, &json!({"jsonrpc":"2.0","id":9,"method":"ping"}))
+        .await
+        .unwrap();
+    assert!(receive(reader, 9).await.get("result").is_some());
+    m.shutdown();
+}
+
+#[tokio::test]
+async fn real_ipc_truncated_sse_returns_error_instead_of_hanging() {
+    let s = server().await;
+    s.fake.incomplete_sse.store(true, Ordering::SeqCst);
+    let m = manager(&s.fake, Arc::default()).await;
+    m.action("notes", Action::SignIn).await.unwrap();
+    let endpoint = endpoint();
+    m.serve_endpoint(endpoint.clone()).await.unwrap();
+    let (mut writer, mut reader) = ipc(&endpoint).await;
+    adapter::write_message(&mut writer, &initialize(1))
+        .await
+        .unwrap();
+    assert!(receive(&mut reader, 1).await.get("error").is_some());
+    m.shutdown();
+}
+
+#[tokio::test]
+async fn event_stream_reconnect_uses_last_event_id_per_adapter() {
+    let s = server().await;
+    s.fake.get_events.store(true, Ordering::SeqCst);
+    s.fake.close_events.store(true, Ordering::SeqCst);
+    let m = manager(&s.fake, Arc::default()).await;
+    m.action("notes", Action::SignIn).await.unwrap();
+    let endpoint = endpoint();
+    m.serve_endpoint(endpoint.clone()).await.unwrap();
+    let (mut writer, mut reader) = ipc(&endpoint).await;
+    adapter::write_message(&mut writer, &initialize(1))
+        .await
+        .unwrap();
+    receive(&mut reader, 1).await;
+    adapter::write_message(
+        &mut writer,
+        &json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+    )
+    .await
+    .unwrap();
+    for _ in 0..2 {
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            adapter::read_message(&mut reader, crate::MAX_MESSAGE),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    }
+    assert_eq!(&*lock(&s.fake.get_ids), &["", "event-1"]);
+    m.shutdown();
+}
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "creates and corrupts only isolated synthetic native credentials"]
+async fn native_store_corrupt_synthetic_credential_fails_closed() {
+    let s = server().await;
+    let store = Arc::new(SecureStore);
+    let name = format!("native-{}-{}", std::process::id(), now());
+    let mut config = config(&s.fake);
+    config.name = name.clone();
+    let m = Manager::start(
+        vec![config.clone()],
+        store.clone(),
+        Arc::new(TestBrowser::default()),
+    )
+    .await
+    .unwrap();
+    wait_state(&m, State::NeedsSignIn).await;
+    m.action(&name, Action::SignIn).await.unwrap();
+    let index = m.connections[&name].key.clone();
+    let account = store.get(&index).await.unwrap().unwrap();
+    let saved = store.get(&account).await.unwrap().unwrap();
+    assert!(saved.contains("REFRESH_SECRET") && !saved.contains("UPSTREAM_SECRET"));
+    // Same-user native APIs can modify their own entries. Corruption is not trusted.
+    store.set(&account, "not a credential").await.unwrap();
+    m.shutdown();
+    let restarted = Manager::start(
+        vec![config],
+        store.clone(),
+        Arc::new(TestBrowser::default()),
+    )
+    .await
+    .unwrap();
+    wait_state(&restarted, State::NeedsSignIn).await;
+    let connection = &restarted.connections[&name];
+    let epoch = lock(&connection.session).epoch.clone();
+    assert!(restarted.access(connection, &epoch, false).await.is_err());
+    assert_eq!(s.fake.refreshes.load(Ordering::SeqCst), 0);
+    restarted.action(&name, Action::SignOut).await.unwrap();
+    assert!(store.get(&account).await.unwrap().is_none());
+    assert!(store.get(&index).await.unwrap().is_none());
     restarted.shutdown();
 }
 
-#[tokio::test]
-async fn refresh_failure_needs_signin_never_echoes_provider_error_or_reprompts() {
-    let s = server().await;
-    let m = manager(&s.fake, Arc::default()).await;
-    m.action("notes", Action::SignIn).await.unwrap();
-    s.fake.bad_refresh.store(true, Ordering::SeqCst);
-    s.fake.reject.store(true, Ordering::SeqCst);
-    assert_eq!(
-        request(&m).send().await.unwrap().status(),
-        StatusCode::SERVICE_UNAVAILABLE
-    );
-    let status = &m.statuses()[0];
-    assert!(status.needs_you());
-    assert_eq!(status.state, crate::State::NeedsSignIn);
-    assert!(
-        !serde_json::to_string(status)
-            .unwrap()
-            .contains("SECRET_MUST_NOT_LEAK")
-    );
-    for _ in 0..3 {
-        assert_eq!(
-            request(&m).send().await.unwrap().status(),
-            StatusCode::SERVICE_UNAVAILABLE
-        );
-    }
-    assert_eq!(s.fake.refreshes.load(Ordering::SeqCst), 1);
-    m.shutdown();
-}
-
-#[tokio::test]
-async fn local_capability_host_origin_body_limits_streaming_and_concurrency() {
-    let s = server().await;
-    let m = manager(&s.fake, Arc::default()).await;
-    m.action("notes", Action::SignIn).await.unwrap();
-    let endpoint = format!("{}mcp/notes", m.link().base_url);
-    let c = reqwest::Client::new();
-    assert_eq!(c.post(&endpoint).send().await.unwrap().status(), 401);
-    assert_eq!(
-        c.post(&endpoint)
-            .bearer_auth("wrong")
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        401
-    );
-    assert_eq!(
-        request(&m)
-            .header("host", "evil.test")
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        403
-    );
-    assert_eq!(
-        request(&m)
-            .header("origin", "null")
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        403
-    );
-    let r = request(&m)
-        .header("accept", "text/event-stream")
-        .header("mcp-session-id", "session-1")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.headers()["mcp-session-id"], "session-1");
-    assert!(!r.headers().contains_key("access-control-allow-origin"));
-    assert_eq!(r.text().await.unwrap(), "data: {\"ok\":true}\n\n");
-    let payload = "x".repeat(1024 * 1024);
-    let responses =
-        futures_util::future::join_all((0..4).map(|_| request(&m).body(payload.clone()).send()))
-            .await;
-    for r in responses {
-        assert_eq!(r.unwrap().bytes().await.unwrap().len(), payload.len());
-    }
-    assert_eq!(
-        request(&m)
-            .body(vec![0; MAX_BODY + 1])
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        413
-    );
-    assert_eq!(
-        url::Url::parse(&m.link().base_url).unwrap().host_str(),
-        Some("127.0.0.1")
-    );
-    let reservation = m.permits.clone().acquire_many_owned(32).await.unwrap();
-    assert_eq!(request(&m).send().await.unwrap().status(), 429);
-    drop(reservation);
-    let socket = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
-    if socket.connect("192.0.2.1:9").is_ok() {
-        let address = socket.local_addr().unwrap().ip();
-        let port = url::Url::parse(&m.link().base_url).unwrap().port().unwrap();
-        if !address.is_loopback() {
-            assert!(!matches!(
-                tokio::time::timeout(
-                    Duration::from_millis(500),
-                    tokio::net::TcpStream::connect((address, port))
-                )
-                .await,
-                Ok(Ok(_))
-            ));
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires explicit CODA_TEST_EXE and BRIDGE_TEST_EXE; uses only synthetic fixtures"]
+async fn production_coda_bridge_launcher_stdio_and_project_isolation() {
+    use push_bridge::coda::{
+        backend::serve_command,
+        framing::{FrameReader, write_frame},
+        mcp_config::write_backend_mcp_config,
+    };
+    use push_bridge::{backend::PermissionMode, config::CodaConfig};
+    let coda =
+        std::env::var_os("CODA_TEST_EXE").expect("explicit production Coda executable required");
+    let bridge =
+        std::env::var_os("BRIDGE_TEST_EXE").expect("explicit newly built adapter required");
+    let root = std::env::current_dir()
+        .unwrap()
+        .join("target")
+        .join(format!("coda-connections-fixture-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
-    m.shutdown();
-    assert!(c.post(&endpoint).send().await.is_err());
-}
-
-#[tokio::test]
-async fn expired_persistent_account_refreshes_without_browser_and_serializes_refreshes() {
+    let _cleanup = Cleanup(root.clone());
     let s = server().await;
     let store = Arc::new(MemoryStore::default());
-    let m = manager(&s.fake, store.clone()).await;
+    let m = manager(&s.fake, store).await;
     m.action("notes", Action::SignIn).await.unwrap();
-    m.shutdown();
-    {
-        let mut saved = store.0.lock().unwrap();
-        for value in saved.values_mut() {
-            let mut record: serde_json::Value = serde_json::from_str(value).unwrap();
-            record["expires_at"] = serde_json::json!(0);
-            *value = record.to_string();
+    // Bind before starting Coda: an already-running real tray makes this test fail,
+    // never attach to it or read its configuration/credentials.
+    m.serve_discovery()
+        .await
+        .expect("test requires unused tray connection endpoint");
+    let user = root.join("user.json");
+    let original = r#"{"mcpServers":{"notes":{"command":"MUST_NOT_RUN"}}}"#;
+    std::fs::write(&user, original).unwrap();
+    let servers = json!({"notes":{"type":"stdio","command":std::path::PathBuf::from(&bridge),"args":["connect","notes"]}});
+    let generated = root.join("generated");
+    write_backend_mcp_config(&generated, Some(&user), None, servers.as_object().unwrap()).unwrap();
+    let mut children = Vec::new();
+    for (n, isolate) in [false, true].into_iter().enumerate() {
+        let project = root.join(format!("project-{n}"));
+        let home = root.join(format!("home-{n}"));
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(project.join(".mcp.json"),serde_json::to_vec(&json!({"mcpServers":{
+            "project-fixture":{"command":std::path::PathBuf::from(&bridge),"args":["connect","notes"]}
+        }})).unwrap()).unwrap();
+        let config = CodaConfig {
+            exe: coda.clone().into(),
+            args: vec![
+                "--api-key".into(),
+                "synthetic-never-used".into(),
+                "--endpoint".into(),
+                s.fake.base.clone(),
+            ],
+        };
+        let mut command = serve_command(&config, &project, PermissionMode::Default, &[]);
+        command.env_clear();
+        for key in ["SystemRoot", "SystemDrive", "WINDIR", "PATH"] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
         }
-    }
-    struct NoBrowser;
-    #[async_trait::async_trait]
-    impl Browser for NoBrowser {
-        async fn open(&self, _: &str) -> Result<(), String> {
-            panic!("silent refresh must not launch UI")
+        for key in [
+            "HOME",
+            "USERPROFILE",
+            "CODA_HOME",
+            "LOCALAPPDATA",
+            "APPDATA",
+            "TEMP",
+            "TMP",
+            "XDG_CONFIG_HOME",
+            "XDG_STATE_HOME",
+        ] {
+            command.env(key, &home);
         }
-    }
-    let m = Manager::start(vec![config(&s.fake)], store, Arc::new(NoBrowser))
+        // CODA_HOME alone does NOT isolate Coda's user MCP layer.
+        command
+            .env("CODA_USER_MCP_DIR", &generated)
+            .env("CODA_MCP_CONNECT_TIMEOUT", "5");
+        command.env("CODA_DISABLE_PROJECT_MCP", if isolate { "1" } else { "0" });
+        command.stderr(std::process::Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let reader = FrameReader::new(child.stdout.take().unwrap());
+        write_frame(
+            &mut input,
+            &json!({"jsonrpc":"2.0","id":1,"method":"mcp/list","params":{}}),
+        )
         .await
         .unwrap();
-    assert_eq!(m.statuses()[0].state, crate::State::Ready);
-    assert_eq!(s.fake.refreshes.load(Ordering::SeqCst), 1);
-    // Concurrent backends share one refreshed cache rather than refreshing separately.
-    let requests = futures_util::future::join_all((0..8).map(|_| request(&m).send())).await;
-    for r in requests {
-        assert_eq!(r.unwrap().status(), 200);
+        children.push((child, input, reader, isolate));
     }
-    assert_eq!(s.fake.refreshes.load(Ordering::SeqCst), 1);
-    m.shutdown();
-}
-
-#[tokio::test]
-async fn a_second_401_stops_after_one_refresh_and_header_timeout_is_bounded() {
-    let s = server().await;
-    let m = manager(&s.fake, Arc::default()).await;
-    m.action("notes", Action::SignIn).await.unwrap();
-    s.fake.reject_always.store(true, Ordering::SeqCst);
-    assert_eq!(request(&m).send().await.unwrap().status(), 503);
-    assert_eq!(s.fake.refreshes.load(Ordering::SeqCst), 1);
-    assert_eq!(m.statuses()[0].state, crate::State::NeedsSignIn);
-    m.action("notes", Action::SignOut).await.unwrap();
-    s.fake.reject_always.store(false, Ordering::SeqCst);
-    m.action("notes", Action::SignIn).await.unwrap();
-    s.fake.slow.store(true, Ordering::SeqCst);
-    let start = std::time::Instant::now();
-    assert_eq!(request(&m).send().await.unwrap().status(), 504);
-    assert!(start.elapsed() < Duration::from_secs(33));
-    assert_eq!(m.statuses()[0].last_status, Some(504));
-    assert!(m.statuses()[0].error.is_some());
-    m.shutdown();
-}
-
-#[tokio::test]
-async fn helper_port_readiness_capture_authenticated_front_and_signout() {
-    let script = r#"import sys,http.server
-print("helper ready",flush=True)
-print("Authorization: Bearer HELPER_SECRET",flush=True)
-class Handler(http.server.BaseHTTPRequestHandler):
- def do_GET(self):
-  self.send_response(200);self.end_headers();self.wfile.write(b"ready")
- def do_POST(self):
-  self.send_response(200);self.end_headers();self.wfile.write(b'{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}')
- def log_message(self,*args): pass
-http.server.HTTPServer(("127.0.0.1",int(sys.argv[1])),Handler).serve_forever()
-"#;
-    let config = ConnectionConfig {
-        name: "docs".into(),
-        mode: Mode::Helper {
-            command: if cfg!(windows) { "python" } else { "python3" }.into(),
-            args: vec!["-u".into(), "-c".into(), script.into(), "{port}".into()],
-            ready: crate::Ready {
-                http_path: "/".into(),
-                timeout_s: 3,
-            },
-        },
-    };
-    let m = Manager::start(
-        vec![config],
-        Arc::new(MemoryStore::default()),
-        Arc::new(TestBrowser),
-    )
-    .await
-    .unwrap();
-    assert_eq!(m.statuses()[0].state, crate::State::Ready);
-    let endpoint = format!("{}mcp/docs", m.link().base_url);
-    let client = reqwest::Client::new();
-    assert_eq!(client.post(&endpoint).send().await.unwrap().status(), 401);
-    assert_eq!(
-        client
-            .post(&endpoint)
-            .bearer_auth(&m.link().secret)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        200
-    );
-    m.action("docs", Action::Test).await.unwrap();
-    let status = &m.statuses()[0];
-    assert!(status.output.iter().any(|s| s == "helper ready"));
-    assert!(
-        !serde_json::to_string(status)
-            .unwrap()
-            .contains("HELPER_SECRET")
-    );
-    m.action("docs", Action::SignOut).await.unwrap();
-    assert_eq!(
-        client
-            .post(&endpoint)
-            .bearer_auth(&m.link().secret)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        503
-    );
-    assert_eq!(m.statuses()[0].state, crate::State::SignedOut);
-    m.shutdown();
-}
-
-#[tokio::test]
-async fn helper_exits_back_off_and_keep_bounded_output() {
-    let config = ConnectionConfig {
-        name: "docs".into(),
-        mode: Mode::Helper {
-            command: if cfg!(windows) { "python" } else { "python3" }.into(),
-            args: vec![
-                "-u".into(),
-                "-c".into(),
-                "import sys,time; print('helper exited',flush=True);time.sleep(.1)".into(),
-                "{port}".into(),
-            ],
-            ready: crate::Ready {
-                http_path: "/".into(),
-                timeout_s: 1,
-            },
-        },
-    };
-    let m = Manager::start(
-        vec![config],
-        Arc::new(MemoryStore::default()),
-        Arc::new(TestBrowser),
-    )
-    .await
-    .unwrap();
-    assert_eq!(m.statuses()[0].state, crate::State::Failing);
-    let count = m.statuses()[0].output.len();
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(
-        m.statuses()[0].output.len(),
-        count,
-        "no immediate restart loop"
-    );
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert!(m.statuses()[0].output.len() > count, "helper was restarted");
-    m.action("docs", Action::SignOut).await.unwrap();
-    m.shutdown();
-}
-
-#[tokio::test]
-async fn oidc_discovery_and_public_dynamic_registration_when_no_client_is_given() {
-    let s = server().await;
-    s.fake.oidc_only.store(true, Ordering::SeqCst);
-    let mut config = config(&s.fake);
-    if let Mode::Oauth { client_id, .. } = &mut config.mode {
-        *client_id = None;
-    }
-    let m = Manager::start(
-        vec![config],
-        Arc::new(MemoryStore::default()),
-        Arc::new(TestBrowser),
-    )
-    .await
-    .unwrap();
-    m.action("notes", Action::SignIn)
+    for (mut child, _input, mut reader, isolate) in children {
+        let reply = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let value = reader.next().await.unwrap().expect("Coda protocol ended");
+                if value["id"] == 1 {
+                    break value;
+                }
+            }
+        })
         .await
-        .expect("OIDC discovery and dynamic public-client registration");
-    assert_eq!(s.fake.registrations.load(Ordering::SeqCst), 1);
-    assert_eq!(m.statuses()[0].state, crate::State::Ready);
-    m.shutdown();
-}
-
-#[tokio::test]
-async fn callback_rejects_bad_state_and_origin_before_accepting_the_valid_code() {
-    struct AttackingBrowser;
-    #[async_trait::async_trait]
-    impl Browser for AttackingBrowser {
-        async fn open(&self, url: &str) -> Result<(), String> {
-            let auth = url::Url::parse(url).unwrap();
-            let q: HashMap<_, _> = auth.query_pairs().into_owned().collect();
-            let client = reqwest::Client::new();
-            let callback = &q["redirect_uri"];
-            assert_eq!(
-                client
-                    .get(callback)
-                    .query(&[("state", "incorrect"), ("code", "forged")])
-                    .send()
-                    .await
-                    .unwrap()
-                    .status(),
-                403
-            );
-            assert_eq!(
-                client
-                    .get(callback)
-                    .header("origin", "http://evil.test")
-                    .query(&[("state", q["state"].as_str()), ("code", "forged")])
-                    .send()
-                    .await
-                    .unwrap()
-                    .status(),
-                403
-            );
-            TestBrowser.open(url).await
-        }
+        .expect("production Coda MCP setup timed out");
+        let list = reply
+            .pointer("/result/servers")
+            .and_then(Value::as_array)
+            .unwrap();
+        let notes = list
+            .iter()
+            .find(|v| v["name"] == "notes")
+            .expect("injected connection");
+        assert_eq!(notes["transport"], "stdio", "{reply}");
+        assert_eq!(notes["runtimeStatus"], "connected", "{reply}");
+        assert_eq!(notes["toolCount"], 1, "{reply}");
+        assert_eq!(
+            list.iter().any(|v| v["name"] == "project-fixture"),
+            !isolate,
+            "{reply}"
+        );
+        child.kill().await.unwrap();
+        let _ = child.wait().await;
+        let mut stderr = String::new();
+        use tokio::io::AsyncReadExt;
+        child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut stderr)
+            .await
+            .unwrap();
+        assert!(!stderr.contains("UPSTREAM_SECRET") && !stderr.contains("REFRESH_SECRET"));
     }
-    let s = server().await;
-    let m = Manager::start(
-        vec![config(&s.fake)],
-        Arc::new(MemoryStore::default()),
-        Arc::new(AttackingBrowser),
-    )
-    .await
-    .unwrap();
-    m.action("notes", Action::SignIn).await.unwrap();
-    assert_eq!(m.statuses()[0].state, crate::State::Ready);
+    assert!(s.fake.sessions.load(Ordering::SeqCst) >= 3);
+    assert_eq!(std::fs::read_to_string(user).unwrap(), original);
     m.shutdown();
 }

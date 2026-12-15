@@ -21,11 +21,8 @@ mod connection_tests {
         let config: TrayConfig = serde_json::from_value(serde_json::json!({
             "version": 1,
             "connections": [{
-                "name": "notes", "mode": "oauth", "url": "https://example.test/mcp",
-                "client_id": "public", "scopes": ["read"], "authority": null, "broker": "auto"
-            }, {
-                "name": "docs", "mode": "helper", "command": "helper",
-                "args": ["--port", "{port}"], "ready": {"http_path": "/", "timeout_s": 120}
+                "name": "notes", "url": "https://example.test/mcp",
+                "client_id": "public", "scopes": ["read"], "authority": null
             }]
         }))
         .expect("connections are accepted");

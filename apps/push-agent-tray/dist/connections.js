@@ -3,7 +3,6 @@ let connectionRows = [];
 let connectionSignature = "";
 let connectionRefreshing = false;
 const connectionPending = new Set();
-const connectionLogs = new Set();
 const connectionErrors = new Map();
 
 function openConnections() {
@@ -24,7 +23,7 @@ async function refreshConnections() {
     $("showConnections").hidden = !rows.length;
     const needs = rows.some(row => ["needs_sign_in", "signed_out", "failing"].includes(row.state));
     $("showConnections").textContent = needs ? "Connections — needs you" : "Connections";
-    const signature = JSON.stringify(rows);
+    const signature = Math.floor(Date.now() / 60000) + ":" + JSON.stringify(rows);
     if (signature !== connectionSignature) {
       connectionSignature = signature;
       renderConnections();
@@ -38,7 +37,8 @@ function renderConnections() {
   const cards = connectionRows.map(row => {
     const card = el("article", "connection");
     card.dataset.connection = row.name;
-    card.append(el("h2", "", row.name), el("p", "state-line", row.state.replaceAll("_", " ")));
+    card.append(el("h2", "", row.name), el("p", "state-line", row.state === "signing_in"
+      ? "Waiting for sign-in in your browser…" : row.state.replaceAll("_", " ")));
     const details = el("dl");
     const expiry = row.expires_at ? Math.max(0, Math.ceil((row.expires_at - Date.now() / 1000) / 60)) + " min" : null;
     for (const [label, value] of [
@@ -52,17 +52,12 @@ function renderConnections() {
     for (const [label, action] of [
       ["Sign in", "sign_in"], ["Sign out", "sign_out"], ["Refresh", "refresh"],
       ["Test", "test"], ["Restart agents using " + row.name, "restart_agents"],
-      ...(row.mode === "helper" ? [["Open log", "open_log"]] : []),
+      ...(row.state === "signing_in" ? [["Cancel", "cancel"]] : []),
     ]) {
       const button = el("button", "", label);
       button.type = "button";
-      button.disabled = connectionPending.has(row.name);
+      button.disabled = connectionPending.has(row.name) && !["sign_out", "cancel"].includes(action);
       button.addEventListener("click", async () => {
-        if (action === "open_log") {
-          connectionLogs.add(row.name);
-          renderConnections();
-          return;
-        }
         connectionPending.add(row.name);
         connectionErrors.delete(row.name);
         renderConnections();
@@ -77,9 +72,6 @@ function renderConnections() {
       actions.append(button);
     }
     card.append(actions, el("p", "refused", connectionErrors.get(row.name) || ""));
-    if (connectionLogs.has(row.name)) {
-      card.append(el("pre", "helper-log", (row.output || []).join("\n") || "No output yet."));
-    }
     return card;
   });
   $("connectionList").replaceChildren(...cards);

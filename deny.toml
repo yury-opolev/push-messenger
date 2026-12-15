@@ -7,12 +7,15 @@ all-features = false
 
 [advisories]
 # Every advisory in the RustSec database fails the check, unmaintained crates included,
-# unless it is listed here with the reason it does not apply. (rsa's RUSTSEC-2023-0071
-# needs no entry: Cargo.lock lists rsa for sqlx-mysql, which this workspace never builds,
-# and cargo-deny checks the crates actually built.)
+# unless it is listed here with the reason it does not apply.
 unmaintained = "workspace"
 yanked = "deny"
 ignore = [
+    # openidconnect 4.1 uses rsa 0.9 for public-key ID-token signature verification.
+    # This application never uses an RSA private key, RSA decryption or RSA signing;
+    # Marvin recovers private keys through private-operation timing, so it does not
+    # apply to this verification-only path. Remove when openidconnect adopts rsa 0.10.
+    { id = "RUSTSEC-2023-0071", reason = "OIDC verifies signatures with public RSA keys only; no RSA private-key operations" },
     # SQLite before 3.54.0 can return stale page-cache bytes when it opens a database
     # together with a crafted `-wal` file of another page size. push-sdk's bundled SQLite
     # (rusqlite 0.32) opens only its own store in the app's private data folder, which a

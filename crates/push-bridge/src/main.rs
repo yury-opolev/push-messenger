@@ -139,6 +139,9 @@ async fn main() -> ExitCode {
         Command::ToolsMcp => tools::mcp::run_stdio()
             .await
             .map_err(|error| Failure::general(format!("tools-mcp failed: {error}"))),
+        Command::Connect { name } => push_mcp_connections::adapter::run_stdio(&name)
+            .await
+            .map_err(|_| Failure::general("connection adapter failed")),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

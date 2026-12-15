@@ -14,7 +14,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot, watch};
 
-use super::mcp_config::{ToolsLink, USER_MCP_DIR_ENV, write_layered_mcp_config};
+use super::mcp_config::{ToolsLink, USER_MCP_DIR_ENV, write_backend_mcp_config};
 use super::rpc::{Incoming, RpcError, RpcPeer};
 use crate::backend::{
     Answer, Backend, BackendCommand, BackendError, BackendEvent, BackendRequest, BackendStatus,
@@ -1050,7 +1050,7 @@ impl CodaBackend {
     /// The environment for a new Coda process: with tools, `CODA_USER_MCP_DIR` once its
     /// `.mcp.json` is written (a failure is logged; Coda then starts without the tools and
     /// takes no contacts' texts until a later start writes it).
-    fn spawn_env(&self, folder: &Path) -> Vec<(OsString, OsString)> {
+    fn spawn_env(&self, _folder: &Path) -> Vec<(OsString, OsString)> {
         self.tools_written.store(false, Ordering::SeqCst);
         let (dir, user_file, tools) = match (&self.tools, &self.connections) {
             (Some((link, user_file)), _) => (&link.dir, user_file, Some(link)),
@@ -1064,24 +1064,10 @@ impl CodaBackend {
             .as_ref()
             .map(|c| c.servers())
             .unwrap_or_default();
-        let project_file = self
-            .connections
-            .as_ref()
-            .map(|_| folder.join(super::mcp_config::MCP_FILE));
-        match write_layered_mcp_config(
-            dir,
-            user_file.as_deref(),
-            project_file.as_deref(),
-            tools,
-            &servers,
-        ) {
+        match write_backend_mcp_config(dir, user_file.as_deref(), tools, &servers) {
             Ok(dir) => {
                 self.tools_written.store(tools.is_some(), Ordering::SeqCst);
-                let mut env = vec![(USER_MCP_DIR_ENV.into(), dir.into_os_string())];
-                if self.connections.is_some() {
-                    env.push(("CODA_DISABLE_PROJECT_MCP".into(), "1".into()));
-                }
-                env
+                vec![(USER_MCP_DIR_ENV.into(), dir.into_os_string())]
             }
             Err(error) => {
                 tracing::warn!(

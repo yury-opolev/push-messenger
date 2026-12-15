@@ -1340,7 +1340,7 @@ async fn with_tools_coda_gets_its_mcp_folder_and_takes_contacts() {
 }
 
 #[tokio::test]
-async fn connections_without_tools_get_only_local_headers_and_never_credential_environment() {
+async fn connections_never_import_project_servers_or_override_isolation_environment() {
     use push_mcp_connections::{Link, Selection, State, Status};
     let dir = crate::test_dir::TestDir::new();
     let project = dir.mkdir("project");
@@ -1349,8 +1349,6 @@ async fn connections_without_tools_get_only_local_headers_and_never_credential_e
     let (launcher, fakes) = FakeLauncher::new();
     let (sender, events) = mpsc::unbounded_channel();
     let local = Link {
-        base_url: "http://127.0.0.1:1234/".into(),
-        secret: "c".repeat(64),
         connections: vec![Status {
             name: "notes".into(),
             mode: "oauth".into(),
@@ -1362,7 +1360,6 @@ async fn connections_without_tools_get_only_local_headers_and_never_credential_e
             last_use: None,
             last_status: None,
             error: None,
-            output: vec![],
         }],
     };
     let target = dir.path().join("coda-mcp");
@@ -1391,22 +1388,19 @@ async fn connections_without_tools_get_only_local_headers_and_never_credential_e
     assert!(!h.backend.accepts_contacts());
     assert_eq!(
         h.launcher.envs(),
-        [vec![
-            (
-                std::ffi::OsString::from("CODA_USER_MCP_DIR"),
-                target.clone().into_os_string()
-            ),
-            ("CODA_DISABLE_PROJECT_MCP".into(), "1".into())
-        ]]
+        [vec![(
+            std::ffi::OsString::from("CODA_USER_MCP_DIR"),
+            target.clone().into_os_string()
+        )]]
     );
     let written: Value =
         serde_json::from_slice(&std::fs::read(target.join(".mcp.json")).unwrap()).unwrap();
     assert_eq!(
-        written["mcpServers"]["notes"]["headers"]["Authorization"],
-        format!("Bearer {}", local.secret)
+        written["mcpServers"]["notes"]["args"],
+        json!(["connect", "notes"])
     );
     assert!(written["mcpServers"].get("push").is_none());
-    assert_eq!(written["mcpServers"]["project-files"]["command"], "files");
+    assert!(written["mcpServers"].get("project-files").is_none());
     assert_eq!(
         std::fs::read_to_string(project.join(".mcp.json")).unwrap(),
         project_json

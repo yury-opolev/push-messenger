@@ -145,39 +145,15 @@ pub fn write_mcp_config(link: &ToolsLink, user_file: Option<&Path>) -> io::Resul
     write_backend_mcp_config(&link.dir, user_file, Some(link), &Map::new())
 }
 
-/// A backend-only user layer. `connections` contains LOCAL capabilities only.
+/// A backend-only user layer. Project files are never imported: Coda retains its own
+/// project loading/isolation policy. Connection entries are credential-free stdio.
 pub fn write_backend_mcp_config(
     dir: &Path,
     user_file: Option<&Path>,
     tools: Option<&ToolsLink>,
     connections: &Map<String, Value>,
 ) -> io::Result<PathBuf> {
-    write_layered_mcp_config(dir, user_file, None, tools, connections)
-}
-
-/// Coda normally lets project entries shadow user entries. With tray connections we
-/// curate both layers here, then tell Coda not to load the project layer a second time.
-pub fn write_layered_mcp_config(
-    dir: &Path,
-    user_file: Option<&Path>,
-    project_file: Option<&Path>,
-    tools: Option<&ToolsLink>,
-    connections: &Map<String, Value>,
-) -> io::Result<PathBuf> {
-    let mut user = read_user(user_file).unwrap_or_else(|| serde_json::json!({}));
-    if let Some(project) = read_user(project_file)
-        && let Some(project_servers) = project.get("mcpServers").and_then(Value::as_object)
-    {
-        let servers = user
-            .as_object_mut()
-            .expect("validated object")
-            .entry("mcpServers")
-            .or_insert_with(|| Value::Object(Map::new()))
-            .as_object_mut()
-            .expect("validated servers");
-        servers.extend(project_servers.clone());
-    }
-    let document = merged(Some(user), tools, connections);
+    let document = merged(read_user(user_file), tools, connections);
     create_private_dir(dir)?;
     let path = dir.join(MCP_FILE);
     let temporary = dir.join(format!("{MCP_FILE}.tmp"));

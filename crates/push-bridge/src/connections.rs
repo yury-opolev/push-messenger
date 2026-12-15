@@ -19,22 +19,10 @@ pub struct Connections {
 
 impl Connections {
     pub fn servers(&self) -> serde_json::Map<String, serde_json::Value> {
-        let servers = self
-            .link
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .map(|link| link.servers(&self.selection))
-            .unwrap_or_default();
-        if !servers.is_empty() {
-            return servers;
+        Link {
+            connections: vec![],
         }
-        if let Selection::Names(names) = &self.selection {
-            return names.iter().filter(|n|push_mcp_connections::valid_name(n)).map(|name|(
-                name.clone(),serde_json::json!({"type":"http","url":format!("http://127.0.0.1:1/mcp/{name}"),"disabled":true})
-            )).collect();
-        }
-        servers
+        .servers(&self.selection)
     }
 }
 
@@ -44,14 +32,6 @@ pub async fn monitor(
     connections: Connections,
     events: mpsc::UnboundedSender<BackendEvent>,
 ) -> tokio::task::JoinHandle<()> {
-    let initial = std::env::var(push_mcp_connections::LINK_ENV)
-        .ok()
-        .and_then(|v| serde_json::from_str::<Link>(&v).ok())
-        .filter(|l| l.validate().is_ok());
-    *connections
-        .link
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = initial;
     if let Ok(link) = push_mcp_connections::discover().await {
         *connections
             .link
@@ -115,14 +95,18 @@ fn notify_changes(
 mod tests {
     use super::*;
     #[test]
-    fn missing_tray_disables_selected_interactive_config_entries() {
+    fn missing_tray_still_injects_fast_failing_stdio_adapter() {
         let connections = Connections {
             dir: PathBuf::new(),
             user_file: None,
             selection: Selection::Names(vec!["notes".into()]),
             link: Arc::new(Mutex::new(None)),
         };
-        assert_eq!(connections.servers()["notes"]["disabled"], true);
+        assert_eq!(
+            connections.servers()["notes"]["args"],
+            serde_json::json!(["connect", "notes"])
+        );
+        assert!(connections.servers()["notes"].get("url").is_none());
     }
     #[test]
     fn owner_notice_is_once_per_unready_transition() {

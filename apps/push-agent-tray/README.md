@@ -90,4 +90,4 @@ only with "Show last agent line in the menu" on. The tray never writes a bridge'
 ## Signed-in MCP servers (draft)
 
 See [tray connections](../../docs/tray-connections.md) for tray-owned OAuth/OIDC,
-supervised helpers, the Connections tab, per-agent opt-in and unresolved blockers.
+encrypted refresh-token storage, the Connections tab and per-agent stdio MCP opt-in.

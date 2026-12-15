@@ -114,8 +114,6 @@ impl Connector for EndpointConnector {
 #[derive(Debug, Clone)]
 pub struct ProcessSpawner {
     pub bridge_exe: PathBuf,
-    /// Only the tray's per-launch local capability, refreshed before each spawn.
-    pub connections: Arc<std::sync::Mutex<Option<push_mcp_connections::Link>>>,
 }
 
 impl Spawner for ProcessSpawner {
@@ -136,15 +134,6 @@ impl ProcessSpawner {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .env_remove(push_mcp_connections::LINK_ENV);
-        if let Some(link) = self
-            .connections
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            && let Ok(value) = serde_json::to_string(link)
-        {
-            command.env(push_mcp_connections::LINK_ENV, value);
-        }
         command
     }
 }

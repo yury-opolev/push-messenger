@@ -1,6 +1,4 @@
 use super::*;
-use base64::Engine;
-use sha2::Digest;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Metadata {
@@ -10,11 +8,19 @@ pub(super) struct Metadata {
     #[serde(default)]
     userinfo_endpoint: Option<String>,
     #[serde(default)]
-    code_challenge_methods_supported: Vec<String>,
+    code_challenge_methods_supported: Option<Vec<String>>,
     #[serde(default)]
     scopes_supported: Vec<String>,
     #[serde(default)]
     registration_endpoint: Option<String>,
+    #[serde(default)]
+    jwks_uri: Option<String>,
+    #[serde(default = "default_signing_algs")]
+    id_token_signing_alg_values_supported: Vec<openidconnect::core::CoreJwsSigningAlgorithm>,
+}
+
+fn default_signing_algs() -> Vec<openidconnect::core::CoreJwsSigningAlgorithm> {
+    vec![openidconnect::core::CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256]
 }
 
 impl Metadata {
@@ -28,10 +34,13 @@ impl Metadata {
         if let Some(u) = &self.registration_endpoint {
             secure_url(u)?;
         }
-        if !self
+        if let Some(u) = &self.jwks_uri {
+            secure_url(u)?;
+        }
+        if self
             .code_challenge_methods_supported
-            .iter()
-            .any(|s| s == "S256")
+            .as_ref()
+            .is_some_and(|methods| !methods.iter().any(|s| s == "S256"))
         {
             return Err("authorization server must support PKCE S256".into());
         }
@@ -72,20 +81,14 @@ impl Manager {
         &self,
         c: &Connection,
     ) -> Result<(Metadata, Option<String>, Vec<String>, String), String> {
-        let Mode::Oauth {
+        let ConnectionConfig {
             url,
             client_id,
             scopes,
             authority,
-            broker,
-        } = &c.config.mode
-        else {
-            unreachable!()
-        };
-        if *broker == crate::Broker::On {
-            return Err("OS account broker is not available in this build; use broker auto/off or a supervised broker helper".into());
-        }
-        let client_id = client_id.clone().filter(|s| !s.is_empty());
+            ..
+        } = &c.config;
+        let client_id = Some(client_id.clone());
         let (issuer, mut discovered_scopes) = if let Some(authority) = authority {
             (authority.clone(), vec![])
         } else {
@@ -158,27 +161,17 @@ impl Manager {
             return Err("authorization server issuer mismatch".into());
         }
         metadata.validate()?;
-        if !scopes.is_empty() {
-            discovered_scopes = scopes.clone();
-        }
-        if discovered_scopes.is_empty() {
-            discovered_scopes = metadata.scopes_supported.clone();
-        }
+        discovered_scopes.clear();
+        discovered_scopes.extend(scopes.iter().cloned());
         Ok((metadata, client_id, discovered_scopes, url.clone()))
     }
 
-    pub(super) async fn sign_in(&self, c: &Connection) -> Result<(), String> {
-        // Reuse a still-valid cached account silently before opening the browser.
-        let cached = c.session.lock().await.tokens.is_some();
-        if cached && self.access(c, false).await.is_ok() {
-            return Ok(());
-        }
+    pub(super) async fn sign_in(&self, c: &Connection) -> Result<Tokens, String> {
         let (metadata, client_id, scopes, resource) = self.discover_oauth(c).await?;
-        let verifier = zeroize::Zeroizing::new(random_secret());
-        let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .encode(sha2::Sha256::digest(verifier.as_bytes()));
-        let state = random_secret();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        let (challenge, verifier) = oauth2::PkceCodeChallenge::new_random_sha256();
+        let state = oauth2::CsrfToken::new_random();
+        let nonce = openidconnect::Nonce::new_random();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", c.config.redirect_port))
             .await
             .map_err(|_| "cannot bind OAuth callback")?;
         let port = listener
@@ -186,100 +179,83 @@ impl Manager {
             .map_err(|_| "cannot bind OAuth callback")?
             .port();
         let redirect = format!("http://127.0.0.1:{port}/callback");
-        let client_id = match client_id {
-            Some(id) => id,
-            None => {
-                let endpoint = metadata
-                    .registration_endpoint
-                    .as_ref()
-                    .ok_or("set client_id to a registered public OAuth client")?;
-                let r = self
-                    .client
-                    .post(endpoint)
-                    .timeout(Duration::from_secs(15))
-                    .json(&serde_json::json!({
-                        "client_name":"push-agent-tray",
-                        "redirect_uris":[redirect],
-                        "grant_types":["authorization_code","refresh_token"],
-                        "response_types":["code"],
-                        "token_endpoint_auth_method":"none"
-                    }))
-                    .send()
-                    .await
-                    .map_err(|_| "public client registration failed")?;
-                if !r.status().is_success() {
-                    return Err("public client registration refused; configure client_id".into());
-                }
-                let v: serde_json::Value = serde_json::from_slice(&bounded(r).await?)
-                    .map_err(|_| "invalid client registration")?;
-                v.get("client_id")
-                    .and_then(|v| v.as_str())
-                    .filter(|s| !s.is_empty() && s.len() <= 4096)
-                    .ok_or("invalid registered client ID")?
-                    .to_owned()
-            }
-        };
-        let (sender, mut receiver) = tokio::sync::mpsc::channel::<String>(1);
-        let callback_state = state.clone();
-        let callback = axum::Router::new().route(
-            "/callback",
-            axum::routing::get(
-                move |headers: HeaderMap,
-                      axum::extract::Query(q): axum::extract::Query<
-                    std::collections::HashMap<String, String>,
-                >| {
-                    let sender = sender.clone();
-                    let expected = callback_state.clone();
-                    async move {
-                        if headers.contains_key("origin")
-                            || headers.get("host").and_then(|s| s.to_str().ok())
-                                != Some(format!("127.0.0.1:{port}").as_str())
-                            || q.get("state") != Some(&expected)
-                        {
-                            return (StatusCode::FORBIDDEN, "Invalid sign-in callback.");
-                        }
-                        if let Some(code) = q
-                            .get("code")
-                            .filter(|code| !code.is_empty() && code.len() <= 4096)
-                        {
-                            let _ = sender.try_send(code.clone());
-                            (
-                                StatusCode::OK,
-                                "Sign-in received. You can close this browser window.",
-                            )
-                        } else {
-                            (
-                                StatusCode::BAD_REQUEST,
-                                "Sign-in was not completed. Return to the tray.",
-                            )
-                        }
-                    }
-                },
-            ),
-        );
-        let callback_task = tokio::spawn(async {
-            let _ = axum::serve(listener, callback).await;
-        });
+        let client_id = client_id.ok_or("public client_id is required")?;
         let mut auth = secure_url(&metadata.authorization_endpoint)?;
         auth.query_pairs_mut()
             .append_pair("response_type", "code")
             .append_pair("client_id", &client_id)
             .append_pair("redirect_uri", &redirect)
-            .append_pair("code_challenge", &challenge)
+            .append_pair("code_challenge", challenge.as_str())
             .append_pair("code_challenge_method", "S256")
-            .append_pair("state", &state)
+            .append_pair("state", state.secret())
+            .append_pair("nonce", nonce.secret())
             .append_pair("scope", &scopes.join(" "))
             .append_pair("resource", &resource);
-        if let Err(error) = self.browser.open(auth.as_str()).await {
-            callback_task.abort();
-            return Err(error);
-        }
-        let code = tokio::select! {
-            _=self.cancel.cancelled()=>None,
-            r=tokio::time::timeout(Duration::from_secs(180),receiver.recv())=>r.ok().flatten()
-        };
-        callback_task.abort();
-        let code = zeroize::Zeroizing::new(code.ok_or("sign-in cancelled or timed out")?);
+        self.browser.open(auth.as_str()).await?;
+        let code = tokio::time::timeout(Duration::from_secs(180), async {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut stream, _) = listener.accept().await.map_err(|_| "callback failed")?;
+            drop(listener);
+            let mut request = Vec::new();
+            loop {
+                let byte = tokio::time::timeout(Duration::from_secs(5), stream.read_u8())
+                    .await
+                    .map_err(|_| "callback timed out")?
+                    .map_err(|_| "callback failed")?;
+                request.push(byte);
+                if request.ends_with(b"\r\n\r\n") {
+                    break;
+                }
+                if request.len() > 16 * 1024 {
+                    return Err("callback too large");
+                }
+            }
+            let request = std::str::from_utf8(&request).map_err(|_| "invalid callback")?;
+            let mut lines = request.split("\r\n");
+            let first = lines.next().unwrap_or_default();
+            let target = first
+                .strip_prefix("GET ")
+                .and_then(|s| s.strip_suffix(" HTTP/1.1"))
+                .unwrap_or("");
+            let url = url::Url::parse(&format!("http://127.0.0.1:{port}{target}"))
+                .map_err(|_| "invalid callback")?;
+            let headers: Vec<_> = lines.filter_map(|l| l.split_once(':')).collect();
+            let hosts: Vec<_> = headers
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case("host"))
+                .collect();
+            let query: Vec<_> = url.query_pairs().collect();
+            let states: Vec<_> = query.iter().filter(|(k, _)| k == "state").collect();
+            let codes: Vec<_> = query.iter().filter(|(k, _)| k == "code").collect();
+            let valid = url.path() == "/callback"
+                && hosts.len() == 1
+                && hosts[0].1.trim() == format!("127.0.0.1:{port}")
+                && !headers
+                    .iter()
+                    .any(|(k, _)| k.eq_ignore_ascii_case("origin"))
+                && states.len() == 1
+                && states[0].1 == *state.secret()
+                && codes.len() == 1
+                && !codes[0].1.is_empty()
+                && codes[0].1.len() <= 4096;
+            let response = if valid { "200 OK" } else { "403 Forbidden" };
+            let _ = stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 {response}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .await;
+            if valid {
+                Ok(codes[0].1.to_string())
+            } else {
+                Err("invalid sign-in callback")
+            }
+        })
+        .await
+        .map_err(|_| "sign-in timed out")??;
+        let code = zeroize::Zeroizing::new(code);
         let response = self
             .client
             .post(&metadata.token_endpoint)
@@ -289,7 +265,7 @@ impl Manager {
                 ("code", &*code),
                 ("client_id", &client_id),
                 ("redirect_uri", &redirect),
-                ("code_verifier", &*verifier),
+                ("code_verifier", verifier.secret()),
                 ("resource", &resource),
             ])
             .send()
@@ -297,6 +273,58 @@ impl Manager {
             .map_err(|_| "token exchange failed")?;
         let mut tokens =
             token_response(response, None, metadata, client_id, resource, scopes).await?;
+        if let Some(id_token) = &tokens.id_token {
+            use openidconnect::core::{CoreIdToken, CoreIdTokenVerifier, CoreJsonWebKeySet};
+            use openidconnect::{AccessToken, AccessTokenHash, ClientId, IssuerUrl};
+            let keys: CoreJsonWebKeySet = self
+                .metadata_json(
+                    tokens
+                        .metadata
+                        .jwks_uri
+                        .as_deref()
+                        .ok_or("ID token issuer has no JWKS URI")?,
+                )
+                .await?;
+            let verifier = CoreIdTokenVerifier::new_public_client(
+                ClientId::new(tokens.client_id.clone()),
+                IssuerUrl::new(tokens.metadata.issuer.clone()).map_err(|_| "invalid issuer")?,
+                keys,
+            )
+            .set_allowed_algs(
+                tokens
+                    .metadata
+                    .id_token_signing_alg_values_supported
+                    .clone(),
+            );
+            let id_token: CoreIdToken = id_token.parse().map_err(|_| "invalid ID token")?;
+            let claims = id_token
+                .claims(&verifier, &nonce)
+                .map_err(|_| "ID token verification failed")?;
+            if let Some(expected) = claims.access_token_hash() {
+                let actual = AccessTokenHash::from_token(
+                    &AccessToken::new(tokens.access_token.clone()),
+                    id_token
+                        .signing_alg()
+                        .map_err(|_| "invalid ID token algorithm")?,
+                    id_token
+                        .signing_key(&verifier)
+                        .map_err(|_| "invalid ID token key")?,
+                )
+                .map_err(|_| "invalid access token hash")?;
+                if &actual != expected {
+                    return Err("access token hash mismatch".into());
+                }
+            }
+            tokens.account = Some(
+                claims
+                    .preferred_username()
+                    .map(|s| s.as_str())
+                    .unwrap_or_else(|| claims.subject().as_str())
+                    .chars()
+                    .take(256)
+                    .collect(),
+            );
+        }
         if let Some(userinfo) = &tokens.metadata.userinfo_endpoint {
             let r = self
                 .client
@@ -311,20 +339,16 @@ impl Manager {
                     .map_err(|_| "invalid account response")?;
                 // Never trust an unverified ID token's claims. Read identity only from
                 // the TLS-protected issuer userinfo endpoint using its access token.
-                tokens.account = v
-                    .get("preferred_username")
-                    .or_else(|| v.get("sub"))
-                    .and_then(|s| s.as_str())
-                    .map(|s| s.chars().take(256).collect());
+                if tokens.account.is_none() {
+                    tokens.account = v
+                        .get("preferred_username")
+                        .or_else(|| v.get("sub"))
+                        .and_then(|s| s.as_str())
+                        .map(|s| s.chars().take(256).collect());
+                }
             }
         }
-        self.save(c, &tokens).await?;
-        let mut session = c.session.lock().await;
-        session.generation.cancel();
-        session.generation = CancellationToken::new();
-        self.ready(c, &tokens);
-        session.tokens = Some(tokens);
-        Ok(())
+        Ok(tokens)
     }
 
     pub(super) async fn refresh(&self, tokens: &mut Tokens) -> Result<(), String> {
@@ -380,6 +404,7 @@ async fn token_response(
         token_type: String,
         expires_in: Option<u64>,
         scope: Option<String>,
+        id_token: Option<String>,
     }
     let mut wire: Wire = serde_json::from_slice(&bytes).map_err(|_| "invalid token response")?;
     if !wire.token_type.eq_ignore_ascii_case("bearer")
@@ -407,5 +432,6 @@ async fn token_response(
         metadata,
         client_id,
         resource,
+        id_token: wire.id_token,
     })
 }

@@ -189,7 +189,7 @@ jobs:
           workspaces: "apps/push-agent-tray -> target"
       - run: cargo clippy --manifest-path apps/push-agent-tray/Cargo.toml --locked -- -D warnings
       - run: cargo build --manifest-path apps/push-agent-tray/Cargo.toml --release --locked
-      - run: cargo test -p push-bridge-control -p push-tray-core -p push-bridge --locked --lib
+      - run: cargo test -p push-bridge-control -p push-tray-core -p push-bridge -p push-mcp-connections --locked --lib
       # Text-only rendering and real-browser layout/scroll regressions. Reuse the
       # pinned Playwright dependency of the existing calls browser tests.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -199,7 +199,7 @@ jobs:
         working-directory: docs/examples/calls/tests
       - run: npx playwright install chromium
         working-directory: docs/examples/calls/tests
-      - run: node --test apps/push-agent-tray/tests/chat.test.js apps/push-agent-tray/tests/layout.test.js
+      - run: node --test apps/push-agent-tray/tests/chat.test.js apps/push-agent-tray/tests/layout.test.js apps/push-agent-tray/tests/connections.test.js
 
   # The browser smoke test of voice calls (docs/calls.md, "Browser smoke test"): the
   # whole stack in process with calls on, the example page docs/examples/calls, and

@@ -21,10 +21,7 @@ use push_bridge_control::instance_id;
 use push_tray_core::autostart::Autostart;
 use push_tray_core::connections::{
     self,
-    push_mcp_connections::{
-        Link,
-        runtime::{Manager as ConnectionManager, SecureStore},
-    },
+    push_mcp_connections::runtime::{Manager as ConnectionManager, SecureStore},
 };
 use push_tray_core::icon::{self, Frame, Theme};
 use push_tray_core::menu::{self, Item, MenuCommand};
@@ -61,7 +58,6 @@ pub const SWITCHING: &str = "A switch-over is running. Try again once it has fin
 /// The app's state (managed by Tauri).
 pub struct Shell {
     pub connections: tokio::sync::OnceCell<Arc<ConnectionManager>>,
-    pub connection_link: Arc<Mutex<Option<Link>>>,
     pub show_connections: AtomicBool,
     pub config_path: PathBuf,
     default_dir: PathBuf,
@@ -210,11 +206,9 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let config_path = paths::tray_json_path();
     let default_dir = paths::default_bridge_dir();
     let state = load_config(&config_path, &default_dir);
-    let connection_link = Arc::new(Mutex::new(None));
     let (supervisor, views, notices) = Supervisor::new(
         Arc::new(ProcessSpawner {
             bridge_exe: supervisor::bridge_exe_next_to(&exe),
-            connections: connection_link.clone(),
         }),
         Arc::new(EndpointConnector),
         Arc::new(PowerShellScheduler),
@@ -224,7 +218,6 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let handle = tauri::async_runtime::spawn(supervisor.run(command_receiver));
     app.manage(Shell {
         connections: tokio::sync::OnceCell::new(),
-        connection_link,
         show_connections: AtomicBool::new(false),
         config_path,
         default_dir,
@@ -342,10 +335,6 @@ async fn begin(app: AppHandle) {
                 if let Err(error) = manager.serve_discovery().await {
                     app.state::<Shell>().state().config_error = Some(error);
                 }
-                *app.state::<Shell>()
-                    .connection_link
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner) = Some(manager.link());
                 let _ = app.state::<Shell>().connections.set(manager);
             }
             Err(error) => {
@@ -482,12 +471,21 @@ async fn refresher(
                 state.config_error.as_deref(),
                 lines,
             );
-            let mut connection_items: Vec<_> = connection_statuses
-                .iter()
-                .filter(|s| s.needs_you())
+            let mut ordered: Vec<_> = connection_statuses.iter().collect();
+            ordered.sort_by_key(|s| !s.needs_you());
+            let mut connection_items: Vec<_> = ordered
+                .into_iter()
                 .map(|s| Item::Action {
                     id: format!("connection:{}", s.name),
-                    label: format!("{}: needs you — sign in…", s.name),
+                    label: if s.needs_you() {
+                        format!("{}: needs you — sign in…", s.name)
+                    } else {
+                        format!(
+                            "{}: {} — Connections…",
+                            s.name,
+                            s.account.as_deref().unwrap_or("waiting")
+                        )
+                    },
                     enabled: true,
                 })
                 .collect();

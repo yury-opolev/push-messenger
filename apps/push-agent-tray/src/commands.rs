@@ -183,13 +183,10 @@ async fn connection_action(
         "sign_out" => Action::SignOut,
         "refresh" => Action::Refresh,
         "test" => Action::Test,
+        "cancel" => Action::Cancel,
         _ => return Err("unknown connection action".into()),
     };
     let result = manager.action(&name, action).await;
-    *shell
-        .connection_link
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(manager.link());
     shell.request_refresh();
     result
 }
