@@ -38,6 +38,22 @@ Omit `authority` to follow the protected resource's `WWW-Authenticate` metadata
 authority. Connection, issuer and metadata URLs require HTTPS. HTTP loopback is
 permitted only in this crate's unit-test build, not in shipping tray configuration.
 
+### Resource indicators
+
+The optional per-connection `resource` controls the RFC 8707 resource indicator on
+**authorization, token and refresh** requests:
+
+- Omitted: send the connection's `url` (the MCP-spec default).
+- A string, for example `"resource": "api://application-id"`: send that exact
+  absolute URI, at most 4096 bytes, without fragment, credentials or whitespace.
+- `"resource": false` or `"resource": null`: omit the parameter entirely.
+
+**Microsoft Entra ID v2 authorities require `"resource": false`**: the scope prefix
+(for example `api://application-id/Scope.ReadWrite`) carries the audience. Entra v2
+does not implement RFC 8707 resource indicators and can reject a transport URL with
+AADSTS9010010 / `invalid_target`. No provider is detected or special-cased implicitly.
+Changing this setting invalidates the stored credential binding; sign in again.
+
 ### Redirects
 
 Omit `redirect` to retain exactly the existing
@@ -57,6 +73,11 @@ application schemes are recommended (RFC 8252 §7.1); provider-issued private sc
 also work. HTTP(S), unsafe/well-known OS schemes, credentials, ports, query and fragment
 are refused. A scheme can belong to only one connection, even with different paths.
 Private-use redirects create **no TCP listener**.
+For private redirects with an authority, an empty callback path and exactly `/`
+are equivalent (`com.example.app://auth` and `com.example.app://auth/`), accommodating
+Chromium external-protocol delivery. Other paths, including `//` and dot segments,
+remain exact. Authorization and token requests retain the **configured redirect URI**;
+callback compatibility never rewrites the token request's `redirect_uri`.
 
 ```json
 "redirect": { "loopback": { "host": "localhost", "path": "", "port": 0 } }
@@ -165,6 +186,26 @@ Sign-out cancels old-generation work and access for all adapters; old adapter se
 cannot cross into a newly signed-in account. Cancellation cannot undo an operation
 the upstream service already performed.
 
+### Sign-in diagnostics
+
+A matching provider error appears as bounded provider text in **Connections > Last
+error**. The callback relay says sign-in failed and points there rather than calling
+it a rejected callback. Rejections distinguish no pending sign-in, expiry, state
+mismatch, redirect mismatch and invalid parameters, without echoing callback values.
+Invalid parameters or redirect/state mismatches do not consume a valid pending sign-in.
+
+The running tray writes `tray.log`, including in Windows GUI-subsystem release builds:
+`%LOCALAPPDATA%\push-messenger\tray.log` on Windows, or
+`$XDG_STATE_HOME/push-messenger/tray.log` (default
+`~/.local/state/push-messenger/tray.log`) on macOS/Linux.
+It is a single **1 MiB maximum** file, reset when the next line would exceed the limit.
+Initialization errors stop tray setup instead of silently disabling diagnostics.
+Only timestamps, levels, source locations and fixed allowlisted event/outcome categories
+are persisted. Arbitrary messages, fields, provider descriptions, URLs (including
+query strings), codes, states and tokens are **discarded**, not regex-filtered.
+Callback-only relay processes never open this file; the owning tray logs the reply
+outcome, avoiding concurrent-process rollover and callback-URI persistence.
+
 ## Security and encrypted persistence
 
 - Only refresh credentials and their issuer/client/account metadata are persisted,
@@ -197,7 +238,8 @@ the upstream service already performed.
   status, adapter traffic, bridge/backend environment, generated configuration or logs.
   Authorization error/error_description are bounded, control-stripped and displayed as
   text in Connections; token-response bodies are never echoed.
-- Private callbacks require exact scheme/host/path and matching state (constant-time),
+- Private callbacks require exact scheme/host/path (except the authority empty/root-path
+  equivalence above) and matching state (constant-time),
   current generation and a still-pending, unexpired sign-in. Duplicate, unknown-state,
   wrong-URI, malformed/duplicate/unexpected parameters and mixed code/error responses
   are rejected without logging the URI or code. State, PKCE verifier and OIDC nonce

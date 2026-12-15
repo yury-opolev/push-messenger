@@ -12,6 +12,203 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::io::AsyncWriteExt;
 
 #[tokio::test]
+async fn resource_indicator_applies_to_authorize_token_refresh_and_binding() {
+    let server = server().await;
+    for resource in [
+        None,
+        Some(json!("api://example-app")),
+        Some(json!(false)),
+        Some(Value::Null),
+    ] {
+        let mut value = serde_json::to_value(config(&server.fake)).unwrap();
+        if let Some(resource) = &resource {
+            value["resource"] = resource.clone();
+        }
+        let cfg: ConnectionConfig = serde_json::from_value(value.clone()).unwrap();
+        let store = Arc::new(MemoryStore::default());
+        let manager = Manager::start(vec![cfg], store.clone(), Arc::new(TestBrowser::default()))
+            .await
+            .unwrap();
+        manager.action("notes", Action::SignIn).await.unwrap();
+        manager.action("notes", Action::Refresh).await.unwrap();
+        let expected = match resource {
+            None => Some(format!("{}/mcp", server.fake.base)),
+            Some(Value::String(value)) => Some(value),
+            _ => None,
+        };
+        let requests = std::mem::take(&mut *lock(&server.fake.resources));
+        assert_eq!(
+            requests,
+            vec![expected.clone(), expected.clone(), expected.clone()],
+            "authorize/token/refresh"
+        );
+        manager.shutdown();
+        let resumed = Manager::start(
+            vec![serde_json::from_value(value.clone()).unwrap()],
+            store.clone(),
+            Arc::new(TestBrowser::default()),
+        )
+        .await
+        .unwrap();
+        wait_state(&resumed, State::Ready).await;
+        assert_eq!(
+            std::mem::take(&mut *lock(&server.fake.resources)),
+            vec![expected],
+            "persisted resource on startup refresh"
+        );
+        resumed.shutdown();
+        value["resource"] = json!("urn:different:resource");
+        let changed = Manager::start(
+            vec![serde_json::from_value(value).unwrap()],
+            store.clone(),
+            Arc::new(TestBrowser::default()),
+        )
+        .await
+        .unwrap();
+        wait_state(&changed, State::NeedsSignIn).await;
+        assert!(
+            lock(&server.fake.resources).is_empty(),
+            "changed binding must not refresh"
+        );
+        changed.action("notes", Action::SignOut).await.unwrap();
+        assert!(lock(&store.values).is_empty());
+        changed.shutdown();
+    }
+}
+
+#[tokio::test]
+async fn private_callback_slash_compatibility_and_actionable_rejections() {
+    let server = server().await;
+    for path in ["", "/"] {
+        for provider_error in [false, true] {
+            let mut cfg = config(&server.fake);
+            cfg.redirect = Some(crate::Redirect::Scheme(format!(
+                "com.push-messenger.test://auth{path}"
+            )));
+            let browser = Arc::new(TestBrowser::default());
+            browser.hold.store(true, Ordering::SeqCst);
+            let manager =
+                Manager::start(vec![cfg], Arc::new(MemoryStore::default()), browser.clone())
+                    .await
+                    .unwrap();
+            let endpoint = endpoint();
+            manager.serve_endpoint(endpoint.clone()).await.unwrap();
+            let no_pending = crate::relay_callback_to(
+                &endpoint,
+                "com.push-messenger.test://auth/?state=unused&code=secret",
+            )
+            .await
+            .unwrap_err();
+            assert!(no_pending.contains("No pending"), "{no_pending}");
+            let m = manager.clone();
+            let signing = tokio::spawn(async move { m.action("notes", Action::SignIn).await });
+            browser.gate.entered.notified().await;
+            let auth = url::Url::parse(lock(&browser.opened).as_ref().unwrap()).unwrap();
+            let params: HashMap<_, _> = auth.query_pairs().into_owned().collect();
+            let state = &params["state"];
+            {
+                let mut session = lock(&manager.connections["notes"].session);
+                session.pending.as_mut().unwrap().deadline =
+                    tokio::time::Instant::now() - Duration::from_secs(1);
+            }
+            let expired = crate::relay_callback_to(
+                &endpoint,
+                &format!("com.push-messenger.test://auth/?state={state}&code=secret"),
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                expired.contains("expired") && !expired.contains("secret"),
+                "{expired}"
+            );
+            {
+                let mut session = lock(&manager.connections["notes"].session);
+                session.pending.as_mut().unwrap().deadline =
+                    tokio::time::Instant::now() + Duration::from_secs(180);
+            }
+            for (base, query, expected) in [
+                (
+                    "com.push-messenger.test://auth//",
+                    format!("state={state}&code=secret"),
+                    "redirect mismatch",
+                ),
+                (
+                    "com.push-messenger.test://auth/x",
+                    format!("state={state}&code=secret"),
+                    "redirect mismatch",
+                ),
+                (
+                    "com.push-messenger.test://other/",
+                    format!("state={state}&code=secret"),
+                    "redirect mismatch",
+                ),
+                (
+                    "com.push-messenger.test://auth/",
+                    "state=wrong&code=secret".into(),
+                    "state mismatch",
+                ),
+                (
+                    "com.push-messenger.test://auth/",
+                    format!("state={state}&code=secret&extra=value"),
+                    "invalid parameters",
+                ),
+            ] {
+                let error = crate::relay_callback_to(&endpoint, &format!("{base}?{query}"))
+                    .await
+                    .unwrap_err();
+                assert!(error.contains(expected), "{error}");
+                assert!(!error.contains("secret") && !error.contains(state));
+            }
+            let base = if path.is_empty() {
+                "com.push-messenger.test://auth/"
+            } else {
+                "com.push-messenger.test://auth"
+            };
+            if provider_error {
+                let error = crate::relay_callback_to(&endpoint, &format!("{base}?state={state}&error=invalid_target&error_description=Synthetic%20provider%20refusal")).await.unwrap_err();
+                assert!(
+                    error.contains("Sign-in failed") && error.contains("tray"),
+                    "{error}"
+                );
+                assert!(!error.contains("rejected"));
+                assert!(
+                    signing
+                        .await
+                        .unwrap()
+                        .unwrap_err()
+                        .contains("Synthetic provider refusal")
+                );
+                assert!(
+                    manager.statuses()[0]
+                        .error
+                        .as_ref()
+                        .unwrap()
+                        .contains("Synthetic provider refusal")
+                );
+            } else {
+                let response = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .unwrap()
+                    .get(auth)
+                    .send()
+                    .await
+                    .unwrap();
+                let callback = response.headers()["location"].to_str().unwrap();
+                let query = callback.split_once('?').unwrap().1;
+                crate::relay_callback_to(&endpoint, &format!("{base}?{query}"))
+                    .await
+                    .unwrap();
+                signing.await.unwrap().unwrap();
+                assert_eq!(*lock(&server.fake.redirect), params["redirect_uri"]);
+                assert_eq!(manager.statuses()[0].state, State::Ready);
+            }
+            manager.shutdown();
+        }
+    }
+}
+
+#[tokio::test]
 async fn configured_loopbacks_redeem_with_exact_redirect_and_pkce() {
     let server = server().await;
     for (host, path) in [
@@ -171,8 +368,14 @@ async fn private_callbacks_expire_cancel_signout_and_surface_provider_errors() {
             _ => {}
         }
         let accepted = manager.accept_callback(callback.as_str());
-        assert_eq!(accepted, matches!(mode, "error" | "extra"), "{mode}");
+        assert_eq!(accepted, mode == "error", "{mode}");
         if mode == "expired" {
+            assert_eq!(
+                manager.callback_outcome(callback.as_str()),
+                crate::CallbackOutcome::Expired
+            );
+        }
+        if matches!(mode, "expired" | "extra") {
             manager.action("notes", Action::Cancel).await.unwrap();
         }
         let error = signing.await.unwrap().unwrap_err();
@@ -257,7 +460,7 @@ async fn native_os_protocol_launch_relays_callback_to_real_tray_ipc() {
     assert!(!root.exists());
     let server = server().await;
     let mut cfg = config(&server.fake);
-    cfg.redirect = Some(crate::Redirect::Scheme(format!("{scheme}://auth/callback")));
+    cfg.redirect = Some(crate::Redirect::Scheme(format!("{scheme}://auth")));
     *lock(&server.fake.registered_redirect) = cfg.private_redirect().map(str::to_owned);
     let browser = Arc::new(TestBrowser::default());
     browser.hold.store(true, Ordering::SeqCst);
@@ -303,7 +506,10 @@ async fn native_os_protocol_launch_relays_callback_to_real_tray_ipc() {
         .send()
         .await
         .unwrap();
-    let callback = response.headers()["location"].to_str().unwrap();
+    let callback = response.headers()["location"]
+        .to_str()
+        .unwrap()
+        .replace("://auth?", "://auth/?");
     #[cfg(windows)]
     {
         #[allow(unsafe_code)]
@@ -324,13 +530,13 @@ async fn native_os_protocol_launch_relays_callback_to_real_tray_ipc() {
             }
         }
         assert!(
-            open_synthetic_uri(callback),
+            open_synthetic_uri(&callback),
             "Windows did not launch the synthetic handler"
         );
     }
     #[cfg(target_os = "macos")]
     {
-        let invalid = callback.replace("/callback?", "/wrong/../callback?");
+        let invalid = callback.replace("://auth/?", "://auth/wrong/..?");
         let output = tokio::time::timeout(
             Duration::from_secs(15),
             tokio::process::Command::new("/usr/bin/open")
@@ -354,7 +560,7 @@ async fn native_os_protocol_launch_relays_callback_to_real_tray_ipc() {
         let output = tokio::time::timeout(
             Duration::from_secs(5),
             tokio::process::Command::new("/usr/bin/open")
-                .arg(callback)
+                .arg(&callback)
                 .kill_on_drop(true)
                 .output(),
         )
@@ -534,6 +740,7 @@ impl Browser for TestBrowser {
 #[derive(Clone, Default)]
 struct Fake {
     base: String,
+    resources: Arc<Mutex<Vec<Option<String>>>>,
     registered_redirect: Arc<Mutex<Option<String>>>,
     refreshes: Arc<AtomicUsize>,
     reject: Arc<AtomicBool>,
@@ -592,6 +799,7 @@ async fn server() -> Server {
         }))
         .route("/.well-known/openid-configuration",get(|AxumState(f):AxumState<Fake>|async move{metadata(&f)}))
         .route("/authorize",get(|AxumState(f):AxumState<Fake>,axum::extract::Query(q):axum::extract::Query<HashMap<String,String>>|async move{
+            lock(&f.resources).push(q.get("resource").cloned());
             assert_eq!(q["response_type"],"code"); assert_eq!(q["code_challenge_method"],"S256");
             if let Some(registered) = lock(&f.registered_redirect).as_ref() {
                 let uri = url::Url::parse(&q["redirect_uri"]).unwrap();
@@ -607,6 +815,7 @@ async fn server() -> Server {
             axum::response::Redirect::to(url.as_str())
         }))
         .route("/token",post(|AxumState(f):AxumState<Fake>,Form(q):Form<HashMap<String,String>>|async move{
+            lock(&f.resources).push(q.get("resource").cloned());
             if q["grant_type"]=="refresh_token" {
                 f.refreshes.fetch_add(1,Ordering::SeqCst);
                 f.refresh_gate.wait().await;
@@ -805,6 +1014,7 @@ fn config(f: &Fake) -> ConnectionConfig {
         authority: None,
         redirect_port: 0,
         redirect: None,
+        resource: crate::Resource::Default,
     }
 }
 async fn manager(f: &Fake, store: Arc<MemoryStore>) -> Arc<Manager> {

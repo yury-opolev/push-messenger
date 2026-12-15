@@ -104,7 +104,10 @@ impl Shell {
 
     pub fn send(&self, command: Command) -> Result<(), String> {
         self.commands.try_send(command).map_err(|_| {
-            eprintln!("push-agent-tray: the supervisor is busy or gone; command dropped");
+            tracing::warn!(
+                event = "tray_supervisor_busy",
+                "The supervisor is busy or gone; command dropped"
+            );
             "The tray is busy. Try again.".to_owned()
         })
     }
@@ -210,6 +213,9 @@ pub fn protocol_directory() -> PathBuf {
 }
 
 fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    push_tray_core::diagnostics::init(&paths::default_bridge_dir().with_file_name("tray.log"))
+        .map_err(io::Error::other)?;
+    tracing::info!(event = "tray_started");
     let exe = std::env::current_exe()?;
     let config_path = paths::tray_json_path();
     let default_dir = paths::default_bridge_dir();
@@ -310,7 +316,7 @@ fn scan(dirs: &[PathBuf], default_dir: &Path) -> Vec<TaskFor> {
     match PowerShellScheduler.list() {
         Ok(tasks) => schedtask::tasks_for_instances(&tasks, dirs, default_dir),
         Err(error) => {
-            eprintln!("push-agent-tray: Scheduled Tasks could not be listed: {error}");
+            tracing::warn!(event = "tray_tasks_list_failed", %error);
             Vec::new()
         }
     }
@@ -600,7 +606,7 @@ async fn refresher(
             }
         };
         if let Err(error) = apply(&app, shown.as_ref(), &next, force) {
-            eprintln!("push-agent-tray: the tray could not be updated: {error}");
+            tracing::warn!(event = "tray_update_failed", %error);
         }
         shown = Some(next);
     }
@@ -747,7 +753,7 @@ async fn notify(app: AppHandle, mut notices: mpsc::Receiver<Notice>) {
             .body(push_tray_core::window::notice_text(&notice))
             .show();
         if let Err(error) = shown {
-            eprintln!("push-agent-tray: notification failed: {error}");
+            tracing::warn!(event = "tray_notification_failed", %error);
         }
     }
 }

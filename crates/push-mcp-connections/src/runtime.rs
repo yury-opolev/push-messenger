@@ -61,7 +61,7 @@ struct Tokens {
     scopes: Vec<String>,
     metadata: oauth::Metadata,
     client_id: String,
-    resource: String,
+    resource: Option<String>,
     id_token: Option<String>,
 }
 impl Drop for Tokens {
@@ -84,7 +84,7 @@ struct Credential {
     scopes: Vec<String>,
     metadata: oauth::Metadata,
     client_id: String,
-    resource: String,
+    resource: Option<String>,
 }
 impl Drop for Credential {
     fn drop(&mut self) {
@@ -319,9 +319,16 @@ impl Manager {
             return;
         };
         if let Some(uri) = first.get("oauth_callback").and_then(Value::as_str) {
-            let accepted =
-                first.as_object().is_some_and(|o| o.len() == 1) && self.accept_callback(uri);
-            let _ = adapter::write_message(&mut writer, &json!({"accepted":accepted})).await;
+            let outcome = if first.as_object().is_some_and(|o| o.len() == 1) {
+                self.callback_outcome(uri)
+            } else {
+                crate::CallbackOutcome::InvalidParameters
+            };
+            let _ = adapter::write_message(
+                &mut writer,
+                &json!({"accepted":outcome.accepted(),"reason":outcome}),
+            )
+            .await;
             return;
         }
         if first.get("status") == Some(&Value::Bool(true)) {
@@ -406,7 +413,7 @@ impl Manager {
             credential.metadata.validate()?;
             if credential.binding != c.binding
                 || credential.client_id != c.config.client_id
-                || credential.resource != c.config.url
+                || credential.resource.as_deref() != c.config.resource_indicator()
             {
                 return Err("stored credential does not match configuration".into());
             }

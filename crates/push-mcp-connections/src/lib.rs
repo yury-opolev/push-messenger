@@ -26,6 +26,44 @@ pub struct ConnectionConfig {
     pub redirect_port: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redirect: Option<Redirect>,
+    #[serde(default, skip_serializing_if = "Resource::is_default")]
+    pub resource: Resource,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum Resource {
+    #[default]
+    Default,
+    Omit,
+    Uri(String),
+}
+
+impl Resource {
+    fn is_default(&self) -> bool {
+        matches!(self, Self::Default)
+    }
+}
+
+impl Serialize for Resource {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Uri(value) => serializer.serialize_str(value),
+            Self::Omit => serializer.serialize_bool(false),
+            Self::Default => serializer.serialize_unit(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Resource {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::String(value) => Ok(Self::Uri(value)),
+            serde_json::Value::Bool(false) | serde_json::Value::Null => Ok(Self::Omit),
+            _ => Err(serde::de::Error::custom(
+                "resource requires an absolute URI, false or null",
+            )),
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +92,14 @@ pub fn valid_name(name: &str) -> bool {
 }
 
 impl ConnectionConfig {
+    pub fn resource_indicator(&self) -> Option<&str> {
+        match &self.resource {
+            Resource::Default => Some(&self.url),
+            Resource::Omit => None,
+            Resource::Uri(value) => Some(value),
+        }
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if !valid_name(&self.name) {
             return Err("connection names require [a-z][a-z0-9-]{1,30}".into());
@@ -63,6 +109,19 @@ impl ConnectionConfig {
             secure_url(authority)?;
         }
         self.validate_redirect()?;
+        if let Resource::Uri(value) = &self.resource {
+            let uri = url::Url::parse(value).map_err(|_| "resource requires an absolute URI")?;
+            if value.len() > 4096
+                || value.chars().any(|c| c.is_control() || c.is_whitespace())
+                || value.contains('\\')
+                || !redirect::valid_percent_encoding(value)
+                || uri.fragment().is_some()
+                || !uri.username().is_empty()
+                || uri.password().is_some()
+            {
+                return Err("resource requires an absolute URI of at most 4096 bytes, without credentials, whitespace or fragment".into());
+            }
+        }
         if self.client_id.is_empty()
             || self.client_id.len() > 4096
             || self.scopes.len() > 64
@@ -236,6 +295,40 @@ pub async fn relay_callback(uri: &str) -> Result<(), String> {
     relay_callback_to(&endpoint, uri).await
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CallbackOutcome {
+    Accepted,
+    ProviderError,
+    NoPending,
+    Expired,
+    StateMismatch,
+    RedirectMismatch,
+    InvalidParameters,
+}
+
+impl CallbackOutcome {
+    fn accepted(self) -> bool {
+        matches!(self, Self::Accepted | Self::ProviderError)
+    }
+
+    fn message(self) -> &'static str {
+        match self {
+            Self::Accepted => "OAuth callback accepted.",
+            Self::ProviderError => "Sign-in failed. See Last error in the tray Connections tab.",
+            Self::NoPending => "No pending sign-in. Start sign-in from the tray.",
+            Self::Expired => "OAuth sign-in expired. Sign in again from the tray.",
+            Self::StateMismatch => "OAuth callback state mismatch. Use the latest sign-in link.",
+            Self::RedirectMismatch => {
+                "OAuth callback redirect mismatch. Check the registered redirect."
+            }
+            Self::InvalidParameters => {
+                "OAuth callback has invalid parameters. Sign in again from the tray."
+            }
+        }
+    }
+}
+
 async fn relay_callback_to(
     endpoint: &push_bridge_control::Endpoint,
     uri: &str,
@@ -259,7 +352,16 @@ async fn relay_callback_to(
         if reply == serde_json::json!({"accepted":true}) {
             Ok(())
         } else {
-            Err("OAuth callback rejected; sign in again from the tray.".into())
+            let outcome: CallbackOutcome = serde_json::from_value(reply["reason"].clone())
+                .map_err(|_| "Invalid tray response.")?;
+            if reply["accepted"].as_bool() != Some(outcome.accepted()) {
+                return Err("Invalid tray response.".into());
+            }
+            if outcome == CallbackOutcome::Accepted {
+                Ok(())
+            } else {
+                Err(outcome.message().into())
+            }
         }
     })
     .await
