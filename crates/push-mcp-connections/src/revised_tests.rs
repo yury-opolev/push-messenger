@@ -39,8 +39,78 @@ fn revised_schema_is_explicit_oauth_only() {
     ] {
         assert!(serde_json::from_value::<ConnectionConfig>(bad).is_err());
     }
+
     for name in ["x", "Upper", "with_underscore", "1notes", "../notes"] {
         assert!(!valid_name(name), "{name}");
     }
     assert!(valid_name("notes-2"));
+}
+
+#[test]
+fn configurable_redirect_validation_and_defaults() {
+    let base = serde_json::json!({
+        "name":"notes","url":"https://example.test/mcp","client_id":"public","scopes":[]
+    });
+    let config: ConnectionConfig = serde_json::from_value(base.clone()).unwrap();
+    assert_eq!(
+        config.loopback_redirect().unwrap(),
+        ("127.0.0.1", "/callback", 0)
+    );
+    for redirect in [
+        serde_json::json!({"scheme":"com.example.app://auth"}),
+        serde_json::json!({"scheme":"msal1234://auth/callback"}),
+        serde_json::json!({"scheme":"com.example.app:/callback"}),
+        serde_json::json!({"loopback":{"host":"localhost","path":"","port":0}}),
+        serde_json::json!({"loopback":{"host":"::1","path":"/callback","port":8080}}),
+    ] {
+        let mut value = base.clone();
+        value["redirect"] = redirect;
+        serde_json::from_value::<ConnectionConfig>(value)
+            .unwrap()
+            .validate()
+            .unwrap();
+    }
+    for redirect in [
+        serde_json::json!({"scheme":"https://auth"}),
+        serde_json::json!({"scheme":"file:///auth"}),
+        serde_json::json!({"scheme":"javascript:alert(1)"}),
+        serde_json::json!({"scheme":"mailto:auth"}),
+        serde_json::json!({"scheme":"ms-settings://auth"}),
+        serde_json::json!({"scheme":"c:/callback"}),
+        serde_json::json!({"scheme":"c://auth/callback"}),
+        serde_json::json!({"scheme":"com.example.app://auth/%GG"}),
+        serde_json::json!({"scheme":"com.example.app://auth?x=1"}),
+        serde_json::json!({"scheme":"com.example.app://auth#fragment"}),
+        serde_json::json!({"scheme":"com.example.app://user:pass@auth"}),
+        serde_json::json!({"scheme":"com.example.app://auth:42"}),
+        serde_json::json!({"loopback":{"host":"example.test","path":"","port":0}}),
+        serde_json::json!({"loopback":{"host":"localhost","path":"callback","port":0}}),
+        serde_json::json!({"loopback":{"host":"localhost","path":"/callback?x","port":0}}),
+        serde_json::json!({"loopback":{"host":"localhost","path":"//auth","port":0}}),
+        serde_json::json!({"loopback":{"host":"localhost","path":"/a/../b","port":0}}),
+        serde_json::json!({"loopback":{"host":"localhost","path":"/%GG","port":0}}),
+        serde_json::json!({"loopback":{"host":"localhost","path":"","port":65536}}),
+        serde_json::json!({"scheme":"com.example.app://auth","loopback":{"host":"localhost","path":"","port":0}}),
+    ] {
+        let mut value = base.clone();
+        value["redirect"] = redirect.clone();
+        assert!(
+            serde_json::from_value::<ConnectionConfig>(value)
+                .map(|c| c.validate().is_err())
+                .unwrap_or(true),
+            "{redirect}"
+        );
+    }
+}
+
+#[test]
+fn scheme_ownership_is_unique_across_connections() {
+    let make = |name| {
+        serde_json::from_value::<ConnectionConfig>(serde_json::json!({
+            "name":name,"url":"https://example.test/mcp","client_id":"public","scopes":[],
+            "redirect":{"scheme":"com.example.app://auth"}
+        }))
+        .unwrap()
+    };
+    assert!(validate_configs(&[make("notes"), make("other")]).is_err());
 }

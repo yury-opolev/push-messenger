@@ -7,6 +7,10 @@ pub const MAX_MESSAGE: usize = 4 * 1024 * 1024;
 
 pub mod adapter;
 #[cfg(feature = "runtime")]
+pub mod protocol;
+mod redirect;
+pub use redirect::{LoopbackRedirect, Redirect, private_redirect, validate_configs};
+#[cfg(feature = "runtime")]
 pub mod runtime;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,6 +24,8 @@ pub struct ConnectionConfig {
     pub authority: Option<String>,
     #[serde(default)]
     pub redirect_port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect: Option<Redirect>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +62,7 @@ impl ConnectionConfig {
         if let Some(authority) = &self.authority {
             secure_url(authority)?;
         }
+        self.validate_redirect()?;
         if self.client_id.is_empty()
             || self.client_id.len() > 4096
             || self.scopes.len() > 64
@@ -115,7 +122,7 @@ impl Status {
     }
 }
 
-/// Status only: neither OAuth credentials nor local bearer capabilities exist on IPC.
+/// Status only: discovery never contains codes, tokens or local bearer capabilities.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Link {
@@ -182,17 +189,17 @@ pub fn discovery_endpoint() -> Option<push_bridge_control::Endpoint> {
             let runtime = std::path::PathBuf::from(std::env::var_os("HOME")?)
                 .join("Library")
                 .join("Application Support")
-                .join("push-messenger")
-                .join("runtime");
+                .join("push-messenger");
             std::fs::DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
                 .create(&runtime)
                 .ok()?;
-            return push_bridge_control::endpoint_for(
-                "tray-connections",
-                Some(runtime.as_os_str()),
-            );
+            // macOS sun_path is only 104 bytes. The generic bridge suffix alone
+            // overflows it even for a normal /Users/runner home directory.
+            return Some(push_bridge_control::Endpoint::Socket(
+                runtime.join("ipc").join("c.sock"),
+            ));
         }
         push_bridge_control::endpoint("tray-connections")
     }
@@ -221,5 +228,45 @@ pub async fn discover() -> Result<Link, String> {
     .map_err(|_| "tray discovery timed out")?
 }
 
+/// One bounded message over the same authenticated transport as the adapters.
+/// The relay never starts the tray or persists the callback.
+pub async fn relay_callback(uri: &str) -> Result<(), String> {
+    let endpoint =
+        discovery_endpoint().ok_or("Tray is not running. Start it and sign in again.")?;
+    relay_callback_to(&endpoint, uri).await
+}
+
+async fn relay_callback_to(
+    endpoint: &push_bridge_control::Endpoint,
+    uri: &str,
+) -> Result<(), String> {
+    if uri.len() > 16 * 1024 || uri.contains(['\0', '\r', '\n']) {
+        return Err("Invalid OAuth callback.".into());
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        let mut stream = push_bridge_control::transport::connect_same_user(endpoint)
+            .await
+            .map_err(|_| "Tray is not running. Start it and sign in again.")?;
+        adapter::write_message(&mut stream, &serde_json::json!({"oauth_callback": uri}))
+            .await
+            .map_err(|_| "Cannot deliver OAuth callback.")?;
+        let bytes = adapter::read_message(&mut tokio::io::BufReader::new(stream), 1024)
+            .await
+            .map_err(|_| "Cannot deliver OAuth callback.")?
+            .ok_or("Tray did not acknowledge OAuth callback.")?;
+        let reply: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(|_| "Invalid tray response.")?;
+        if reply == serde_json::json!({"accepted":true}) {
+            Ok(())
+        } else {
+            Err("OAuth callback rejected; sign in again from the tray.".into())
+        }
+    })
+    .await
+    .map_err(|_| "OAuth callback delivery timed out.")?
+}
+
+#[cfg(all(test, feature = "runtime"))]
+mod protocol_tests;
 #[cfg(test)]
 mod revised_tests;

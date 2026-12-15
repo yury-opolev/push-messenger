@@ -1,0 +1,19 @@
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <DirectoryRef Id="TARGETDIR">
+      <Component Id="OAuthRedirectCleanup" Guid="*">
+        <RegistryValue Root="HKCU" Key="Software\push-messenger\Installer"
+          Name="OAuthRedirectCleanup" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+    <!-- Impersonated: restore ONLY the uninstalling user's registrations, never SYSTEM's. -->
+    <CustomAction Id="RestoreOAuthRedirects" FileKey="Path"
+      ExeCommand="--unregister-oauth-handlers" Execute="immediate"
+      Impersonate="yes" Return="check" />
+    <InstallExecuteSequence>
+      <Custom Action="RestoreOAuthRedirects" Before="RemoveFiles">
+        Installed AND REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE
+      </Custom>
+    </InstallExecuteSequence>
+  </Fragment>
+</Wix>

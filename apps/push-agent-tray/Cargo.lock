@@ -3302,6 +3302,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "pollster"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f3a9f18d041e6d0e102a0a46750538147e5e8992d3b4873aaafee2520b00ce3"
+
+[[package]]
 name = "portable-atomic"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3441,6 +3447,7 @@ version = "0.1.0"
 dependencies = [
  "push-bridge-control",
  "push-tray-core",
+ "rfd",
  "serde",
  "serde_json",
  "tauri",
@@ -3470,20 +3477,26 @@ name = "push-mcp-connections"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "core-foundation 0.10.1",
  "futures-util",
  "keyring",
  "oauth2",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
  "openidconnect",
  "push-bridge-control",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "subtle",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
  "url",
  "windows-sys 0.61.2",
+ "winreg",
  "zeroize",
 ]
 
@@ -3821,6 +3834,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-foundation",
  "percent-encoding",
+ "pollster",
  "raw-window-handle",
  "wasm-bindgen",
  "wasm-bindgen-futures",

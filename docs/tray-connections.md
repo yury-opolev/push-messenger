@@ -38,12 +38,94 @@ Omit `authority` to follow the protected resource's `WWW-Authenticate` metadata
 authority. Connection, issuer and metadata URLs require HTTPS. HTTP loopback is
 permitted only in this crate's unit-test build, not in shipping tray configuration.
 
-`redirect_port: 0` selects a free port; use a fixed port only when registration
-requires it. Register `http://127.0.0.1:<port>/callback` according to the provider's
-native/public-client loopback redirect policy. A loopback listener exists only during
-explicit Sign in. It accepts a single callback, verifies Host, state and absence of
-Origin, and closes on redirect, rejection, Cancel, Sign out or timeout (180 seconds).
-Provider consent and tenant policies still apply.
+### Redirects
+
+Omit `redirect` to retain exactly the existing
+`http://127.0.0.1:<port>/callback` behavior and `redirect_port` (`0` selects a free
+port). Existing configurations and stored-credential bindings are unchanged.
+Optionally choose **one** redirect per connection:
+
+Use an application-specific private scheme of 2–128 characters; single-letter schemes
+are reserved as Windows drive letters. URI percent escapes must be well formed.
+
+```json
+"redirect": { "scheme": "com.example.app://auth" }
+```
+
+Use the private-use URI **already registered** on the public client. Reverse-DNS
+application schemes are recommended (RFC 8252 §7.1); provider-issued private schemes
+also work. HTTP(S), unsafe/well-known OS schemes, credentials, ports, query and fragment
+are refused. A scheme can belong to only one connection, even with different paths.
+Private-use redirects create **no TCP listener**.
+
+```json
+"redirect": { "loopback": { "host": "localhost", "path": "", "port": 0 } }
+```
+
+Loopback accepts only `localhost`, `127.0.0.1` or `::1`; the path is empty or absolute,
+without query, fragment or URL normalization. `port` is an integer from 0 to 65535.
+`redirect_port` is ignored when `redirect` is supplied. The authorization request and
+code redemption use exactly the same redirect spelling, including **no trailing slash
+for an empty path**. Thus clients registered for `http://localhost` can use their
+provider's RFC 8252 §7.3 any-port matching without adding another registered URI.
+Use a fixed port only if the provider requires it. `localhost` binds IPv4 loopback
+without DNS resolution, but retains `localhost` in the redirect; use `::1` explicitly
+for IPv6 (the URI brackets it). Other hosts are never resolved or bound.
+
+The loopback listener exists only during explicit Sign in: one callback, exact
+Host/path, state and absence-of-Origin checks. It closes on redirect, rejection,
+Cancel, Sign out or timeout (180 seconds). Provider consent and tenant policies still
+apply; the tray cannot bypass the client's redirect-registration policy.
+
+### Per-user protocol handlers
+
+The tray registers configured private schemes on demand, without admin rights:
+
+- **Windows:** `HKCU\Software\Classes\<scheme>`, `URL Protocol`, and the quoted command
+  `"<tray exe>" --oauth-callback "%1"`. No protocol registration is written to HKLM.
+  Windows' protected Default Apps/UserChoice selection is **not bypassed**; if it
+  overrides this registration, Connections explains that you must select the tray in
+  Windows Default apps and retry.
+- **Linux:** a per-user `.desktop` entry in `$XDG_DATA_HOME/applications` (default
+  `~/.local/share/applications`) and `xdg-mime default`. `xdg-utils` is required.
+  Only this scheme's user MIME associations are changed/restored; unrelated choices
+  are preserved. The entry invokes the same executable with `--oauth-callback`
+  (through `/usr/bin/env`, not a shell).
+- **macOS:** a per-user, `CFBundleURLTypes`-declaring URL-handler bundle under
+  `~/Library/Application Support/push-messenger/oauth-handlers`, registered with
+  LaunchServices. Its executable is a link to the **same tray binary** running a
+  callback-only AppleEvent receiver; no external OAuth helper is introduced and the
+  original signed app bundle is never modified. macOS may require native approval of
+  a default-app change. Keep the tray executable in its installed location.
+
+Connections shows the effective redirect and any registration conflict. An existing
+foreign handler is never silently overwritten: **Replace handler** names it and
+requires explicit confirmation, bound to the exact observed registration. Changes
+made after that prompt require another confirmation.
+
+Non-secret restoration journals live in `oauth-redirects` next to `tray.json`.
+**Remove connection** signs out, updates configuration and restores its previous
+handler. Removing a connection manually from `tray.json` reconciles registrations on
+the next tray start. If another application changed a handler since the tray installed
+it, cleanup refuses to overwrite the newer choice and keeps the restoration journal,
+with an actionable error. Moving/upgrading the executable updates owned registrations
+without losing the original backup.
+
+**Uninstall:** quit the tray first. The Windows MSI runs
+`push-agent-tray.exe --unregister-oauth-handlers` before removing files, as the invoking
+user, and stops on restoration failure. For portable/manual installs on any platform,
+run `push-agent-tray --unregister-oauth-handlers` before deleting the executable or
+application bundle. A machine-wide uninstall cannot clean another user's private
+settings: each user must perform their own cleanup. No account tokens are read by
+this cleanup-only command.
+
+The OS launches a short-lived `--oauth-callback "<uri>"` instance, which sends a single
+bounded callback message to the running tray over its normal same-user-authenticated
+IPC, then exits. It never starts the supervisor, opens credentials or stores a code.
+If the tray is absent, it shows a short error and exits; restart Sign in from the tray.
+On macOS LaunchServices supplies an open-URL AppleEvent to the callback-only instance,
+which reads the raw native URL and performs the same IPC relay without initializing
+Tauri or normalizing the callback path before validation.
 
 Select connections in each bridge's `config.json`:
 
@@ -66,7 +148,7 @@ generation failure disables MCP for that launch rather than exposing a fallback.
 
 ## Using the tray
 
-The Connections tab shows host, verified account (when available), scopes, relative
+The Connections tab shows host, redirect/registration, verified account (when available), scopes, relative
 expiry, last request/status, last error, and configured agents using each connection.
 Sign in opens the system browser; the waiting state has Cancel. Sign out remains
 available during other actions. Refresh is silent. Test performs an MCP initialize
@@ -106,10 +188,24 @@ the upstream service already performed.
   and checks the impersonated client's token SID. Clients check the server's SID too.
   Unix uses a 0600 socket in a private runtime subdirectory and checks peer UID.
   Linux needs an absolute `XDG_RUNTIME_DIR`; macOS also supports its private
-  `~/Library/Application Support/push-messenger/runtime` directory.
-- IPC contains only JSON-RPC messages, session-specific MCP data and non-secret status.
-  Provider credentials never enter adapter traffic, bridge/backend environment, generated
-  configuration, or logs. Status/error paths do not echo provider response bodies.
+  `~/Library/Application Support/push-messenger/ipc/c.sock` endpoint. Its short
+  private path fits the native Unix-socket pathname limit for normal user homes.
+- Adapter IPC contains only JSON-RPC messages, session-specific MCP data and non-secret
+  status. The sole exception on the tray control endpoint is the **single inbound OS
+  OAuth callback URI**, containing its one-time authorization code and state; the
+  acknowledgement contains neither. Codes, PKCE verifiers and tokens never appear in
+  status, adapter traffic, bridge/backend environment, generated configuration or logs.
+  Authorization error/error_description are bounded, control-stripped and displayed as
+  text in Connections; token-response bodies are never echoed.
+- Private callbacks require exact scheme/host/path and matching state (constant-time),
+  current generation and a still-pending, unexpired sign-in. Duplicate, unknown-state,
+  wrong-URI, malformed/duplicate/unexpected parameters and mixed code/error responses
+  are rejected without logging the URI or code. State, PKCE verifier and OIDC nonce
+  remain only in memory. Cancel/Sign out invalidates them; timeout is 180 seconds.
+- Another program running as the same user could take over a private scheme and receive
+  a one-time code, but cannot redeem it without the tray's PKCE verifier. Protocol
+  registration is not a defense against same-user malware, which can also inspect
+  process memory. Prefer loopback when a deployment's scheme policy requires it.
 - Per-message limit 4 MiB; upstream response lifetime 600 seconds, idle 60 seconds,
   headers 30 seconds; total upstream response 64 MiB. Requests and clients have explicit
   concurrency limits; queues and IPC writes are bounded.
@@ -137,7 +233,13 @@ shared secrets, not a standalone at-rest cipher. See
 
 Run the connection, bridge, tray-core and control transport Rust suites and tray browser
 tests. They use synthetic accounts and controlled authorization/MCP servers, including
-real Windows named pipes, JSON/SSE, concurrent sessions and sign-out races.
+real Windows named pipes, exact private/localhost/IPv4/IPv6 redirect and PKCE redemption,
+callback generation/expiry/cancellation/duplicate/error validation, JSON/SSE, concurrent
+sessions and sign-out races. Native registration tests use only unique synthetic schemes;
+Linux XDG tests run in an isolated child-process home. They never authenticate real accounts
+or replace a user's actual registered schemes.
+
+The optional configurable timeouts, system proxy and authorization hints are deferred.
 
 Native synthetic-store and production-Coda tests are opt-in:
 
@@ -145,15 +247,22 @@ Native synthetic-store and production-Coda tests are opt-in:
 cargo build -p push-bridge --bin push-agent-bridge --locked
 $env:CODA_TEST_EXE = (Get-Command coda).Source
 $env:BRIDGE_TEST_EXE = (Resolve-Path .\target\debug\push-agent-bridge.exe).Path
+$env:TRAY_TEST_EXE = (Resolve-Path .\apps\push-agent-tray\target\release\push-agent-tray.exe).Path
 cargo test -p push-mcp-connections production_coda_bridge_launcher --lib -- --ignored
 cargo test -p push-mcp-connections native_store_is_user_scoped --lib -- --ignored
+cargo test -p push-mcp-connections native_os_protocol_launch --lib -- --ignored
 ```
 
-The Coda test uses the real production bridge launcher command and production Coda,
+Build the tray release executable first. The Coda test uses the actual tray
+`--oauth-callback` process over the real per-user pipe for a synthetic private URI,
+the real production bridge launcher command and production Coda,
 two concurrent processes, isolated fixture homes, **explicit `CODA_USER_MCP_DIR`**,
 only synthetic credentials, and project isolation on/off. `CODA_HOME` alone does not
 isolate Coda's user MCP configuration. It fails if the tray endpoint is already occupied
 rather than attaching to an actual tray. It never prompts a model or invokes real login.
+The native OS launch test uses only a unique synthetic scheme and the actual callback-only
+tray executable; Windows ShellExecute and macOS LaunchServices must deliver its callback
+through the authenticated per-user tray endpoint.
 
 Real-account consent/browser UX, reboot, a second OS account/remote Windows client,
 and macOS/Linux desktop secure-store behavior require their respective native/manual

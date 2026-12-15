@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use push_bridge_control::instance_id;
 use push_tray_core::autostart::Autostart;
+use push_tray_core::connections::push_mcp_connections::protocol::{Registration, Registrations};
 use push_tray_core::connections::{
     self,
     push_mcp_connections::runtime::{Manager as ConnectionManager, SecureStore},
@@ -57,6 +58,9 @@ pub const SWITCHING: &str = "A switch-over is running. Try again once it has fin
 
 /// The app's state (managed by Tauri).
 pub struct Shell {
+    pub protocol_actions: tokio::sync::Mutex<()>,
+    pub protocols: Arc<Registrations>,
+    pub protocol_status: Mutex<HashMap<String, Registration>>,
     pub connections: tokio::sync::OnceCell<Arc<ConnectionManager>>,
     pub show_connections: AtomicBool,
     pub config_path: PathBuf,
@@ -201,6 +205,10 @@ pub fn run() {
     });
 }
 
+pub fn protocol_directory() -> PathBuf {
+    paths::tray_json_path().with_file_name("oauth-redirects")
+}
+
 fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let exe = std::env::current_exe()?;
     let config_path = paths::tray_json_path();
@@ -217,6 +225,9 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let (refresh, refresh_receiver) = mpsc::unbounded_channel();
     let handle = tauri::async_runtime::spawn(supervisor.run(command_receiver));
     app.manage(Shell {
+        protocol_actions: tokio::sync::Mutex::new(()),
+        protocols: Arc::new(Registrations::new(protocol_directory(), exe.clone())),
+        protocol_status: Mutex::default(),
         connections: tokio::sync::OnceCell::new(),
         show_connections: AtomicBool::new(false),
         config_path,
@@ -323,6 +334,44 @@ fn dirs(config: &TrayConfig) -> Vec<PathBuf> {
 /// autostart ones.
 async fn begin(app: AppHandle) {
     let configs = app.state::<Shell>().state().config.connections.clone();
+    if let Err(error) = connections::push_mcp_connections::validate_configs(&configs) {
+        app.state::<Shell>().state().config_error = Some(format!("Connections: {error}"));
+    } else {
+        let worker = app.clone();
+        let configured = configs.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            let shell = worker.state::<Shell>();
+            let schemes: Vec<_> = configured
+                .iter()
+                .filter_map(|c| c.private_redirect())
+                .filter_map(|u| connections::push_mcp_connections::private_redirect(u).ok())
+                .map(|u| u.scheme().to_owned())
+                .collect();
+            if shell.state().config_writable
+                && let Err(error) = shell.protocols.retain(&schemes)
+            {
+                shell.state().config_error = Some(error);
+            }
+            for c in configured {
+                if let Some(uri) = c.private_redirect() {
+                    let scheme = connections::push_mcp_connections::private_redirect(uri)
+                        .expect("validated redirect")
+                        .scheme()
+                        .to_owned();
+                    let status = shell
+                        .protocols
+                        .ensure(&scheme, None)
+                        .unwrap_or_else(|message| Registration::Error { message });
+                    shell
+                        .protocol_status
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(c.name, status);
+                }
+            }
+        })
+        .await;
+    }
     if !configs.is_empty() {
         match ConnectionManager::start(
             configs,
@@ -335,6 +384,7 @@ async fn begin(app: AppHandle) {
                 if let Err(error) = manager.serve_discovery().await {
                     app.state::<Shell>().state().config_error = Some(error);
                 }
+
                 let _ = app.state::<Shell>().connections.set(manager);
             }
             Err(error) => {
@@ -352,6 +402,47 @@ async fn begin(app: AppHandle) {
     let shell = app.state::<Shell>();
     shell.state().tray_autostart = enabled;
     shell.set_instances();
+}
+
+pub async fn register_protocol(
+    app: &AppHandle,
+    name: &str,
+    confirmation: Option<String>,
+) -> Result<(), String> {
+    let shell = app.state::<Shell>();
+    let config = shell
+        .state()
+        .config
+        .connections
+        .iter()
+        .find(|c| c.name == name)
+        .cloned()
+        .ok_or("Unknown connection")?;
+    let Some(uri) = config.private_redirect() else {
+        return Ok(());
+    };
+    let scheme = connections::push_mcp_connections::private_redirect(uri)?
+        .scheme()
+        .to_owned();
+    let protocols = shell.protocols.clone();
+    let status = tauri::async_runtime::spawn_blocking(move || {
+        protocols.ensure(&scheme, confirmation.as_deref())
+    })
+    .await
+    .map_err(|_| "Cannot inspect protocol registration")?
+    .unwrap_or_else(|message| Registration::Error { message });
+    shell
+        .protocol_status
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(name.to_owned(), status.clone());
+    match status {
+        Registration::Ready => Ok(()),
+        Registration::Conflict { .. } => {
+            Err("This scheme has another handler. Confirm replacement in Connections.".into())
+        }
+        Registration::Error { message } => Err(message),
+    }
 }
 
 /// Looks for the Scheduled Tasks that run the configured instances again.

@@ -28,6 +28,29 @@ jobs:
       - run: docker pull redis:7-alpine
       - run: cargo test --workspace --locked
 
+  # Native LaunchServices registration uses only a unique synthetic URI scheme.
+  tray-macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: |
+            . -> target
+            apps/push-agent-tray -> target
+          cache-on-failure: true
+      - run: cargo test -p push-mcp-connections --lib --locked
+      - run: cargo clippy -p push-mcp-connections --all-targets --locked -- -D warnings
+      - run: cargo clippy --manifest-path apps/push-agent-tray/Cargo.toml --locked -- -D warnings
+      - run: cargo build --manifest-path apps/push-agent-tray/Cargo.toml --release --locked
+      - name: Native synthetic LaunchServices callback relay
+        run: TRAY_TEST_EXE="$PWD/apps/push-agent-tray/target/release/push-agent-tray" cargo test -p push-mcp-connections --lib native_os_protocol_launch --locked -- --ignored
+
   # Opt-in outside CI: actual signed gateway/SDK image downloads over encrypted local
   # and MinIO storage, plus the same raw streaming contract used for other providers.
   attachment-storage:
@@ -190,6 +213,11 @@ jobs:
       - run: cargo clippy --manifest-path apps/push-agent-tray/Cargo.toml --locked -- -D warnings
       - run: cargo build --manifest-path apps/push-agent-tray/Cargo.toml --release --locked
       - run: cargo test -p push-bridge-control -p push-tray-core -p push-bridge -p push-mcp-connections --locked
+      - name: Native synthetic Windows protocol callback relay
+        shell: pwsh
+        run: |
+          $env:TRAY_TEST_EXE = (Resolve-Path apps/push-agent-tray/target/release/push-agent-tray.exe).Path
+          cargo test -p push-mcp-connections --lib native_os_protocol_launch --locked -- --ignored
       # Text-only rendering and real-browser layout/scroll regressions. Reuse the
       # pinned Playwright dependency of the existing calls browser tests.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
