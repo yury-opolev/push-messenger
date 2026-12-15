@@ -201,6 +201,7 @@ impl Manager {
             check(&session, epoch)?;
             session.pending = Some(callback::Pending {
                 redirect: crate::private_redirect(&redirect)?,
+                issuer: metadata.issuer.clone(),
                 state: state.clone(),
                 generation: epoch.number,
                 deadline: tokio::time::Instant::now() + Duration::from_secs(180),
@@ -227,7 +228,7 @@ impl Manager {
         let code = tokio::time::timeout(Duration::from_secs(180), async {
             self.browser.open(auth.as_str()).await?;
             if let Some(listener) = listener {
-                callback::loopback(listener, &redirect, state.secret()).await
+                callback::loopback(listener, &redirect, state.secret(), &metadata.issuer).await
             } else {
                 private_receiver
                     .expect("private callback receiver")

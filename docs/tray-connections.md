@@ -79,6 +79,14 @@ Chromium external-protocol delivery. Other paths, including `//` and dot segment
 remain exact. Authorization and token requests retain the **configured redirect URI**;
 callback compatibility never rewrites the token request's `redirect_uri`.
 
+Authorization responses ignore unrecognized parameters (for example Entra's
+`session_state` and vendor extensions); their values are never forwarded, persisted,
+logged or displayed. Callbacks remain limited to 16 KiB and 32 parameters, including
+ignored parameters. Duplicate `state`, `code`, `error`, `error_description`,
+`error_uri` or `iss`, and mixed code/error responses, are rejected. Optional RFC 9207
+`iss` must exactly match the discovered issuer; absence is allowed. `error_uri` is
+ignored and never opened. Provider errors still appear as bounded text in Last error.
+
 ```json
 "redirect": { "loopback": { "host": "localhost", "path": "", "port": 0 } }
 ```

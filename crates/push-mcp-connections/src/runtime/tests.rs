@@ -149,8 +149,31 @@ async fn private_callback_slash_compatibility_and_actionable_rejections() {
                 ),
                 (
                     "com.push-messenger.test://auth/",
-                    format!("state={state}&code=secret&extra=value"),
+                    format!("state={state}&code=secret&iss=https%3A%2F%2Fwrong.example"),
                     "invalid parameters",
+                ),
+                (
+                    "com.push-messenger.test://auth/",
+                    format!("state={state}&code=secret&code=duplicate"),
+                    "invalid parameters",
+                ),
+                (
+                    "com.push-messenger.test://auth/",
+                    format!("state={state}&code=secret&error=denied"),
+                    "invalid parameters",
+                ),
+                (
+                    "com.push-messenger.test://auth/",
+                    format!(
+                        "state={state}&code=secret{}",
+                        "&extra=UNKNOWN_EXTENSION".repeat(31)
+                    ),
+                    "invalid parameters",
+                ),
+                (
+                    "com.push-messenger.test://auth/",
+                    format!("state={state}&code=secret&extra={}", "x".repeat(16 * 1024)),
+                    "Invalid OAuth callback",
                 ),
             ] {
                 let error = crate::relay_callback_to(&endpoint, &format!("{base}?{query}"))
@@ -165,7 +188,7 @@ async fn private_callback_slash_compatibility_and_actionable_rejections() {
                 "com.push-messenger.test://auth"
             };
             if provider_error {
-                let error = crate::relay_callback_to(&endpoint, &format!("{base}?state={state}&error=invalid_target&error_description=Synthetic%20provider%20refusal")).await.unwrap_err();
+                let error = crate::relay_callback_to(&endpoint, &format!("{base}?state={state}&error=invalid_target&error_description=Synthetic%20provider%20refusal&error_uri=https%3A%2F%2Fexample.test%2FUNKNOWN_EXTENSION&trace_id=UNKNOWN_EXTENSION&session_state=UNKNOWN_EXTENSION")).await.unwrap_err();
                 assert!(
                     error.contains("Sign-in failed") && error.contains("tray"),
                     "{error}"
@@ -196,13 +219,42 @@ async fn private_callback_slash_compatibility_and_actionable_rejections() {
                     .unwrap();
                 let callback = response.headers()["location"].to_str().unwrap();
                 let query = callback.split_once('?').unwrap().1;
-                crate::relay_callback_to(&endpoint, &format!("{base}?{query}"))
+                let mut callback = url::Url::parse(&format!("{base}?{query}")).unwrap();
+                callback
+                    .query_pairs_mut()
+                    .append_pair("session_state", "UNKNOWN_EXTENSION");
+                if path.is_empty() {
+                    callback
+                        .query_pairs_mut()
+                        .append_pair("iss", &server.fake.base);
+                }
+                crate::relay_callback_to(&endpoint, callback.as_str())
                     .await
                     .unwrap();
                 signing.await.unwrap().unwrap();
                 assert_eq!(*lock(&server.fake.redirect), params["redirect_uri"]);
                 assert_eq!(manager.statuses()[0].state, State::Ready);
+                assert!(
+                    crate::relay_callback_to(&endpoint, callback.as_str())
+                        .await
+                        .is_err()
+                );
+                assert!(
+                    !serde_json::to_string(&*lock(&server.fake.token_forms))
+                        .unwrap()
+                        .contains("UNKNOWN_EXTENSION")
+                );
             }
+            assert!(
+                !serde_json::to_string(&manager.statuses())
+                    .unwrap()
+                    .contains("UNKNOWN_EXTENSION")
+            );
+            assert!(
+                !serde_json::to_string(&manager.link())
+                    .unwrap()
+                    .contains("UNKNOWN_EXTENSION")
+            );
             manager.shutdown();
         }
     }
@@ -255,13 +307,15 @@ async fn private_callback_uses_real_same_user_ipc_and_is_one_shot() {
     let server = server().await;
     server.fake.id_tokens.store(true, Ordering::SeqCst);
     let mut cfg = config(&server.fake);
+    cfg.resource = crate::Resource::Omit;
     cfg.redirect = Some(crate::Redirect::Scheme(
         "com.push-messenger.test://auth/callback".into(),
     ));
     *lock(&server.fake.registered_redirect) = cfg.private_redirect().map(str::to_owned);
     let browser = Arc::new(TestBrowser::default());
     browser.hold.store(true, Ordering::SeqCst);
-    let manager = Manager::start(vec![cfg], Arc::new(MemoryStore::default()), browser.clone())
+    let store = Arc::new(MemoryStore::default());
+    let manager = Manager::start(vec![cfg], store.clone(), browser.clone())
         .await
         .unwrap();
     let endpoint = crate::revised_tests::endpoint();
@@ -278,7 +332,13 @@ async fn private_callback_uses_real_same_user_ipc_and_is_one_shot() {
         .send()
         .await
         .unwrap();
-    let callback = response.headers()["location"].to_str().unwrap();
+    let mut callback = url::Url::parse(response.headers()["location"].to_str().unwrap()).unwrap();
+    callback
+        .query_pairs_mut()
+        .append_pair("session_state", "UNKNOWN_EXTENSION")
+        .append_pair("client_info", "UNKNOWN_EXTENSION")
+        .append_pair("iss", &server.fake.base);
+    let callback = callback.as_str();
     assert!(
         crate::relay_callback_to(&endpoint, &callback.replace("/callback?", "/wrong?"))
             .await
@@ -300,6 +360,19 @@ async fn private_callback_uses_real_same_user_ipc_and_is_one_shot() {
     crate::relay_callback_to(&endpoint, callback).await.unwrap();
     sign_in.await.unwrap().unwrap();
     assert_eq!(manager.statuses()[0].state, State::Ready);
+    assert_eq!(
+        manager.statuses()[0].account.as_deref(),
+        Some("verified-account")
+    );
+    assert!(manager.statuses()[0].expires_at.is_some());
+    for serialized in [
+        serde_json::to_string(&manager.statuses()).unwrap(),
+        serde_json::to_string(&manager.link()).unwrap(),
+        serde_json::to_string(&*lock(&store.values)).unwrap(),
+        serde_json::to_string(&*lock(&server.fake.token_forms)).unwrap(),
+    ] {
+        assert!(!serialized.contains("UNKNOWN_EXTENSION") && !serialized.contains("session_state"));
+    }
     for id in 1..=2 {
         let (mut writer, mut reader) = ipc(&endpoint).await;
         adapter::write_message(&mut writer, &initialize(id))
@@ -314,7 +387,14 @@ async fn private_callback_uses_real_same_user_ipc_and_is_one_shot() {
 #[tokio::test]
 async fn private_callbacks_expire_cancel_signout_and_surface_provider_errors() {
     let server = server().await;
-    for mode in ["cancel", "signout", "expired", "timeout", "error", "extra"] {
+    for mode in [
+        "cancel",
+        "signout",
+        "expired",
+        "timeout",
+        "error",
+        "duplicate",
+    ] {
         let mut cfg = config(&server.fake);
         cfg.redirect = Some(crate::Redirect::Scheme(
             "com.push-messenger.test://auth".into(),
@@ -360,10 +440,10 @@ async fn private_callbacks_expire_cancel_signout_and_surface_provider_errors() {
                 tokio::task::yield_now().await;
                 tokio::time::resume();
             }
-            "extra" => {
+            "duplicate" => {
                 callback
                     .query_pairs_mut()
-                    .append_pair("extra", "unexpected");
+                    .append_pair("state", &params["state"]);
             }
             _ => {}
         }
@@ -375,7 +455,7 @@ async fn private_callbacks_expire_cancel_signout_and_surface_provider_errors() {
                 crate::CallbackOutcome::Expired
             );
         }
-        if matches!(mode, "expired" | "extra") {
+        if matches!(mode, "expired" | "duplicate") {
             manager.action("notes", Action::Cancel).await.unwrap();
         }
         let error = signing.await.unwrap().unwrap_err();
@@ -510,6 +590,7 @@ async fn native_os_protocol_launch_relays_callback_to_real_tray_ipc() {
         .to_str()
         .unwrap()
         .replace("://auth?", "://auth/?");
+    let callback = format!("{callback}&session_state=UNKNOWN_EXTENSION");
     #[cfg(windows)]
     {
         #[allow(unsafe_code)]
@@ -741,6 +822,7 @@ impl Browser for TestBrowser {
 struct Fake {
     base: String,
     resources: Arc<Mutex<Vec<Option<String>>>>,
+    token_forms: Arc<Mutex<Vec<HashMap<String, String>>>>,
     registered_redirect: Arc<Mutex<Option<String>>>,
     refreshes: Arc<AtomicUsize>,
     reject: Arc<AtomicBool>,
@@ -815,6 +897,7 @@ async fn server() -> Server {
             axum::response::Redirect::to(url.as_str())
         }))
         .route("/token",post(|AxumState(f):AxumState<Fake>,Form(q):Form<HashMap<String,String>>|async move{
+            lock(&f.token_forms).push(q.clone());
             lock(&f.resources).push(q.get("resource").cloned());
             if q["grant_type"]=="refresh_token" {
                 f.refreshes.fetch_add(1,Ordering::SeqCst);

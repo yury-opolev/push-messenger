@@ -145,6 +145,10 @@ mod tests {
                 code = "CODE_SECRET",
                 state = "STATE_SECRET",
                 access_token = "TOKEN_SECRET",
+                session_state = "SESSION_SECRET",
+                client_info = "CLIENT_SECRET",
+                trace_id = "TRACE_SECRET",
+                error_uri = "https://example.test/ERROR_SECRET",
                 url = "https://example.test/?code=CODE_SECRET&state=STATE_SECRET",
                 "provider error: refresh_token=TOKEN_SECRET"
             );

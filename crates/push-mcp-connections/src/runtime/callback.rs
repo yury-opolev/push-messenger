@@ -4,6 +4,7 @@ use subtle::ConstantTimeEq;
 
 pub(super) struct Pending {
     pub redirect: url::Url,
+    pub issuer: String,
     pub state: oauth2::CsrfToken,
     pub generation: u64,
     pub deadline: tokio::time::Instant,
@@ -36,6 +37,7 @@ fn parse_callback(
     uri: &url::Url,
     expected: &url::Url,
     state: &str,
+    issuer: &str,
 ) -> Result<CallbackValue, CallbackOutcome> {
     if !matching_redirect(uri, expected) {
         return Err(CallbackOutcome::RedirectMismatch);
@@ -46,11 +48,24 @@ fn parse_callback(
     if !crate::redirect::valid_percent_encoding(uri.query().unwrap_or("")) {
         return Err(CallbackOutcome::InvalidParameters);
     }
-    let pairs: Vec<_> = uri.query_pairs().collect();
     let mut params = BTreeMap::new();
-    for (key, value) in pairs {
+    for (index, (key, value)) in uri.query_pairs().enumerate() {
+        if index >= 32 {
+            return Err(CallbackOutcome::InvalidParameters);
+        }
+        if ![
+            "state",
+            "code",
+            "error",
+            "error_description",
+            "error_uri",
+            "iss",
+        ]
+        .contains(&key.as_ref())
+        {
+            continue;
+        }
         if value.contains('\u{fffd}')
-            || !["state", "code", "error", "error_description"].contains(&key.as_ref())
             || params
                 .insert(key.into_owned(), value.into_owned())
                 .is_some()
@@ -63,6 +78,9 @@ fn parse_callback(
         .ok_or(CallbackOutcome::InvalidParameters)?;
     if !bool::from(received.as_bytes().ct_eq(state.as_bytes())) {
         return Err(CallbackOutcome::StateMismatch);
+    }
+    if params.get("iss").is_some_and(|received| received != issuer) {
+        return Err(CallbackOutcome::InvalidParameters);
     }
     if let Some(error) = params.get("error") {
         if params.contains_key("code") || error.is_empty() || error.len() > 256 {
@@ -93,8 +111,15 @@ fn parse_callback(
         .ok_or(CallbackOutcome::InvalidParameters)
 }
 
-fn callback_code(uri: &url::Url, expected: &url::Url, state: &str) -> Result<String, String> {
-    match parse_callback(uri, expected, state).map_err(|reason| reason.message().to_owned())? {
+fn callback_code(
+    uri: &url::Url,
+    expected: &url::Url,
+    state: &str,
+    issuer: &str,
+) -> Result<String, String> {
+    match parse_callback(uri, expected, state, issuer)
+        .map_err(|reason| reason.message().to_owned())?
+    {
         CallbackValue::Code(code) => Ok(code),
         CallbackValue::ProviderError(error) => Err(error),
     }
@@ -153,7 +178,12 @@ impl Manager {
             {
                 return CallbackOutcome::RedirectMismatch;
             }
-            let result = match parse_callback(&uri, &pending.redirect, pending.state.secret()) {
+            let result = match parse_callback(
+                &uri,
+                &pending.redirect,
+                pending.state.secret(),
+                &pending.issuer,
+            ) {
                 Ok(result) => result,
                 Err(reason) => return reason,
             };
@@ -180,6 +210,7 @@ pub(super) async fn loopback(
     listener: tokio::net::TcpListener,
     redirect: &str,
     state: &str,
+    issuer: &str,
 ) -> Result<String, String> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (mut stream, _) = listener.accept().await.map_err(|_| "callback failed")?;
@@ -232,7 +263,7 @@ pub(super) async fn loopback(
         {
             return Err("invalid callback host or origin".into());
         }
-        callback_code(&uri, &expected, state)
+        callback_code(&uri, &expected, state, issuer)
     })();
     let status = if result.is_ok() {
         "200 OK"
@@ -257,7 +288,10 @@ mod tests {
             let expected = url::Url::parse(configured).unwrap();
             for base in ["com.example.app://auth", "com.example.app://auth/"] {
                 let uri = url::Url::parse(&format!("{base}?state=correct&code=test")).unwrap();
-                assert_eq!(callback_code(&uri, &expected, "correct").unwrap(), "test");
+                assert_eq!(
+                    callback_code(&uri, &expected, "correct", "https://issuer.example").unwrap(),
+                    "test"
+                );
             }
             for base in [
                 "com.example.app://auth//",
@@ -265,7 +299,9 @@ mod tests {
                 "com.example.app://other/",
             ] {
                 let uri = url::Url::parse(&format!("{base}?state=correct&code=test")).unwrap();
-                assert!(callback_code(&uri, &expected, "correct").is_err());
+                assert!(
+                    callback_code(&uri, &expected, "correct", "https://issuer.example").is_err()
+                );
             }
         }
     }
@@ -273,9 +309,12 @@ mod tests {
     fn callback_parameters_are_strict_and_do_not_reflect_codes() {
         let expected = url::Url::parse("com.push-messenger.test://auth/callback").unwrap();
         for suffix in [
-            "state=correct&code=secret&extra=value",
             "state=correct&code=secret&code=another",
             "state=correct&state=correct&code=secret",
+            "state=correct&error=denied&error=denied",
+            "state=correct&error=denied&error_description=a&error_description=b",
+            "state=correct&error=denied&error_uri=a&error_uri=b",
+            "state=correct&code=secret&iss=a&iss=b",
             "state=wrong&code=secret",
             "state=correct&code=secret&error=denied",
             "state=correct&code=%GG",
@@ -283,8 +322,89 @@ mod tests {
             "state=correct&error_description=not-an-error&code=secret",
         ] {
             let uri = url::Url::parse(&format!("{expected}?{suffix}")).unwrap();
-            let error = callback_code(&uri, &expected, "correct").unwrap_err();
+            let error =
+                callback_code(&uri, &expected, "correct", "https://issuer.example").unwrap_err();
             assert!(!error.contains("secret"));
+        }
+    }
+
+    #[test]
+    fn callback_extensions_are_ignored_with_total_length_and_parameter_bounds() {
+        let expected = url::Url::parse("com.example.app://auth").unwrap();
+        let parse = |query: &str| {
+            callback_code(
+                &url::Url::parse(&format!("{expected}?{query}")).unwrap(),
+                &expected,
+                "correct",
+                "https://issuer.example",
+            )
+        };
+        assert_eq!(
+            parse("state=correct&code=test&session_state=UNKNOWN&client_info=UNKNOWN&client_info=OTHER").unwrap(),
+            "test"
+        );
+        let error = parse("state=correct&error=denied&error_description=Refused&error_uri=javascript:UNKNOWN&trace_id=UNKNOWN&session_state=UNKNOWN").unwrap_err();
+        assert!(error.contains("Refused") && !error.contains("UNKNOWN"));
+        let query = format!("state=correct&code=test{}", "&extension=ignored".repeat(30));
+        assert_eq!(parse(&query).unwrap(), "test");
+        assert!(parse(&format!("{query}&extension=ignored")).is_err());
+        assert!(
+            parse(&format!(
+                "state=correct&code=test&extension={}",
+                "x".repeat(16 * 1024)
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn callback_issuer_is_optional_but_exact_when_present() {
+        let expected = url::Url::parse("com.example.app://auth").unwrap();
+        for (iss, valid) in [
+            (None, true),
+            (Some("https://issuer.example"), true),
+            (Some("https://issuer.example/"), false),
+            (Some("https://other.example"), false),
+            (Some(""), false),
+        ] {
+            for response in ["code=test", "error=denied&error_uri=ignored"] {
+                let mut uri =
+                    url::Url::parse(&format!("{expected}?state=correct&{response}")).unwrap();
+                if let Some(iss) = iss {
+                    uri.query_pairs_mut().append_pair("iss", iss);
+                }
+                assert_eq!(
+                    parse_callback(&uri, &expected, "correct", "https://issuer.example").is_ok(),
+                    valid
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn loopback_validates_issuer_and_ignores_response_extensions() {
+        for (response, valid) in [
+            ("code=test&session_state=UNKNOWN_EXTENSION", true),
+            ("code=test&iss=https%3A%2F%2Fissuer.example", true),
+            ("code=test&iss=https%3A%2F%2Fother.example", false),
+            (
+                "error=denied&error_description=Refused&error_uri=UNKNOWN_EXTENSION&trace_id=UNKNOWN_EXTENSION",
+                false,
+            ),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let redirect = format!("http://{}/callback", listener.local_addr().unwrap());
+            let request = reqwest::get(format!("{redirect}?state=correct&{response}"));
+            let (result, http) = tokio::join!(
+                loopback(listener, &redirect, "correct", "https://issuer.example"),
+                request
+            );
+            assert_eq!(result.is_ok(), valid);
+            assert_eq!(http.unwrap().status().is_success(), valid);
+            if response.starts_with("error=") {
+                let error = result.unwrap_err();
+                assert!(error.contains("Refused") && !error.contains("UNKNOWN_EXTENSION"));
+            }
         }
     }
 }
