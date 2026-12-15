@@ -19,6 +19,8 @@ async fn configured_loopbacks_redeem_with_exact_redirect_and_pkce() {
         ("127.0.0.1", "/auth"),
         ("::1", "/callback"),
     ] {
+        let uri_host = if host == "::1" { "[::1]" } else { host };
+        *lock(&server.fake.registered_redirect) = Some(format!("http://{uri_host}:{{port}}{path}"));
         let mut cfg = config(&server.fake);
         cfg.redirect = Some(crate::Redirect::Loopback(crate::LoopbackRedirect {
             host: host.into(),
@@ -32,7 +34,13 @@ async fn configured_loopbacks_redeem_with_exact_redirect_and_pkce() {
         )
         .await
         .unwrap();
-        manager.action("notes", Action::SignIn).await.unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            manager.action("notes", Action::SignIn),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         let redirect = lock(&server.fake.redirect).clone();
         let uri = url::Url::parse(&redirect).unwrap();
         assert_eq!(uri.host_str().unwrap().trim_matches(['[', ']']), host);
@@ -53,6 +61,7 @@ async fn private_callback_uses_real_same_user_ipc_and_is_one_shot() {
     cfg.redirect = Some(crate::Redirect::Scheme(
         "com.push-messenger.test://auth/callback".into(),
     ));
+    *lock(&server.fake.registered_redirect) = cfg.private_redirect().map(str::to_owned);
     let browser = Arc::new(TestBrowser::default());
     browser.hold.store(true, Ordering::SeqCst);
     let manager = Manager::start(vec![cfg], Arc::new(MemoryStore::default()), browser.clone())
@@ -226,6 +235,123 @@ async fn late_startup_read_cannot_cancel_new_private_signin() {
     manager.shutdown();
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+#[tokio::test]
+#[ignore = "requires explicit TRAY_TEST_EXE; launches only a unique synthetic OS protocol handler"]
+async fn native_os_protocol_launch_relays_callback_to_real_tray_ipc() {
+    let tray = std::path::PathBuf::from(
+        std::env::var_os("TRAY_TEST_EXE").expect("explicit tray executable required"),
+    );
+    let scheme = format!(
+        "com.push-messenger.test.{}.{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let root = std::env::current_dir()
+        .unwrap()
+        .join("target")
+        .join(&scheme);
+    assert!(!root.exists());
+    let server = server().await;
+    let mut cfg = config(&server.fake);
+    cfg.redirect = Some(crate::Redirect::Scheme(format!("{scheme}://auth/callback")));
+    let browser = Arc::new(TestBrowser::default());
+    browser.hold.store(true, Ordering::SeqCst);
+    let manager = Manager::start(vec![cfg], Arc::new(MemoryStore::default()), browser.clone())
+        .await
+        .unwrap();
+    manager
+        .serve_discovery()
+        .await
+        .expect("test requires unused tray connection endpoint");
+    struct Cleanup {
+        manager: Arc<Manager>,
+        registrations: crate::protocol::Registrations,
+        scheme: String,
+        root: std::path::PathBuf,
+    }
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            self.manager.shutdown();
+            let _ = self.registrations.remove(&self.scheme);
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+    let cleanup = Cleanup {
+        manager: manager.clone(),
+        registrations: crate::protocol::Registrations::new(root.clone(), tray),
+        scheme: scheme.clone(),
+        root,
+    };
+    assert!(matches!(
+        cleanup.registrations.ensure(&scheme, None).unwrap(),
+        crate::protocol::Registration::Ready
+    ));
+    let m = manager.clone();
+    let signing = tokio::spawn(async move { m.action("notes", Action::SignIn).await });
+    browser.gate.entered.notified().await;
+    let auth = lock(&browser.opened).clone().unwrap();
+    let response = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+        .get(auth)
+        .send()
+        .await
+        .unwrap();
+    let callback = response.headers()["location"].to_str().unwrap();
+    #[cfg(windows)]
+    {
+        #[allow(unsafe_code)]
+        fn open_synthetic_uri(uri: &str) -> bool {
+            let uri: Vec<u16> = uri.encode_utf16().chain([0]).collect();
+            // SAFETY: The URI buffer is live and terminated. Null optional arguments
+            // request the registered default verb, with no executable/shell arguments.
+            unsafe {
+                windows_sys::Win32::UI::Shell::ShellExecuteW(
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    uri.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                ) as isize
+                    > 32
+            }
+        }
+        assert!(
+            open_synthetic_uri(callback),
+            "Windows did not launch the synthetic handler"
+        );
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let output = tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio::process::Command::new("/usr/bin/open")
+                .arg(callback)
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .expect("LaunchServices launch timed out")
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "macOS did not launch the synthetic handler"
+        );
+    }
+    let result = tokio::time::timeout(Duration::from_secs(20), signing)
+        .await
+        .expect("native OS did not deliver the synthetic protocol callback");
+    result.unwrap().unwrap();
+    assert_eq!(manager.statuses()[0].state, State::Ready);
+    cleanup.registrations.remove(&scheme).unwrap();
+}
+
 #[tokio::test]
 async fn removing_connection_cancels_pending_and_disables_new_signin() {
     let server = server().await;
@@ -342,6 +468,7 @@ impl Browser for TestBrowser {
 #[derive(Clone, Default)]
 struct Fake {
     base: String,
+    registered_redirect: Arc<Mutex<Option<String>>>,
     refreshes: Arc<AtomicUsize>,
     reject: Arc<AtomicBool>,
     bad_refresh: Arc<AtomicBool>,
@@ -400,6 +527,12 @@ async fn server() -> Server {
         .route("/.well-known/openid-configuration",get(|AxumState(f):AxumState<Fake>|async move{metadata(&f)}))
         .route("/authorize",get(|AxumState(f):AxumState<Fake>,axum::extract::Query(q):axum::extract::Query<HashMap<String,String>>|async move{
             assert_eq!(q["response_type"],"code"); assert_eq!(q["code_challenge_method"],"S256");
+            if let Some(registered) = lock(&f.registered_redirect).as_ref() {
+                let uri = url::Url::parse(&q["redirect_uri"]).unwrap();
+                // {port} models only RFC 8252 any-port matching; everything else is exact.
+                let registered = registered.replace("{port}", &uri.port_or_known_default().unwrap_or(0).to_string());
+                assert_eq!(q["redirect_uri"], registered, "unregistered redirect_uri");
+            }
             *lock(&f.challenge)=q["code_challenge"].clone();
             *lock(&f.nonce)=q["nonce"].clone();
             *lock(&f.redirect)=q["redirect_uri"].clone();

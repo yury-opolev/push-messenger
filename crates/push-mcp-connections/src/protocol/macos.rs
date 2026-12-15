@@ -96,11 +96,13 @@ pub(super) fn desired(scheme: &str, exe: &Path, _current: &Snapshot) -> Result<S
 <key>CFBundleName</key><string>push-agent-tray OAuth callback</string>
 <key>CFBundleExecutable</key><string>push-agent-tray-oauth</string>
 <key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>LSUIElement</key><true/>
 <key>LSEnvironment</key><dict><key>PUSH_TRAY_OAUTH_RELAY</key><string>1</string></dict>
 <key>CFBundleURLTypes</key><array><dict>
 <key>CFBundleURLName</key><string>{id}</string>
+<key>CFBundleTypeRole</key><string>Editor</string>
 <key>CFBundleURLSchemes</key><array><string>{}</string></array>
 </dict></array></dict></plist>"#,
         xml(scheme)
@@ -117,8 +119,7 @@ pub(super) fn owned(current: &Snapshot, installed: &Snapshot) -> bool {
     current.bundle == installed.bundle && current.effective == installed.effective
 }
 fn register(root: &Path) -> Result<(), String> {
-    let url =
-        CFURL::from_file_system_path(root, true).map_err(|_| "Invalid URL handler app path")?;
+    let url = CFURL::from_path(root, true).ok_or("Invalid URL handler app path")?;
     // SAFETY: A live file CFURL; LaunchServices does not retain caller-owned references.
     if unsafe { LSRegisterURL(url.as_concrete_TypeRef(), 1) } != 0 {
         return Err("LaunchServices refused URL handler registration".into());

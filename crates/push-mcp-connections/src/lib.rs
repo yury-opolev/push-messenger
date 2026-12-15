@@ -122,7 +122,7 @@ impl Status {
     }
 }
 
-/// Status only: neither OAuth credentials nor local bearer capabilities exist on IPC.
+/// Status only: discovery never contains codes, tokens or local bearer capabilities.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Link {

@@ -13,7 +13,14 @@ mod theme;
 mod window;
 
 fn main() {
-    let args: Vec<_> = std::env::args().skip(1).collect();
+    let args: Vec<_> = std::env::args_os()
+        .skip(1)
+        .map(|arg| {
+            arg.into_string()
+                .map_err(|_| "Invalid tray command arguments.".to_owned())
+        })
+        .collect::<Result<_, _>>()
+        .unwrap_or_else(|message| callback_exit(Err(message)));
     if args.first().is_some_and(|a| a == "--oauth-callback") {
         let result = if args.len() == 2 {
             tokio::runtime::Builder::new_current_thread()
