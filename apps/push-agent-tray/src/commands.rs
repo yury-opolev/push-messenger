@@ -105,6 +105,8 @@ struct ConnectionView {
     #[serde(flatten)]
     status: push_tray_core::connections::push_mcp_connections::Status,
     agents: Vec<String>,
+    redirect: String,
+    registration: Option<push_tray_core::connections::push_mcp_connections::protocol::Registration>,
 }
 
 #[tauri::command]
@@ -138,7 +140,32 @@ async fn connections_view(
                 .filter(|(_, s)| s.contains(&status.name))
                 .map(|(name, _)| name.clone())
                 .collect();
-            ConnectionView { status, agents }
+            let config = manager.config(&status.name).expect("active connection");
+            let redirect = config
+                .private_redirect()
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    let (host, path, port) = config.loopback_redirect().expect("loopback redirect");
+                    let host = if host == "::1" { "[::1]" } else { host };
+                    let port = if port == 0 {
+                        "<free port>".into()
+                    } else {
+                        port.to_string()
+                    };
+                    format!("http://{host}:{port}{path}")
+                });
+            let registration = shell
+                .protocol_status
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&status.name)
+                .cloned();
+            ConnectionView {
+                status,
+                agents,
+                redirect,
+                registration,
+            }
         })
         .collect())
 }
@@ -149,6 +176,7 @@ async fn connection_action(
     app: AppHandle,
     name: String,
     action: String,
+    confirmation: Option<String>,
 ) -> Result<(), String> {
     use push_tray_core::connections::push_mcp_connections::runtime::Action;
     main_only(&window)?;
@@ -158,6 +186,11 @@ async fn connection_action(
         .get()
         .ok_or("Connections have not started")?
         .clone();
+    let lifecycle = if matches!(action.as_str(), "sign_in" | "replace_handler" | "remove") {
+        Some(shell.protocol_actions.lock().await)
+    } else {
+        None
+    };
     if !manager.statuses().iter().any(|s| s.name == name) {
         return Err("unknown connection".into());
     }
@@ -178,6 +211,34 @@ async fn connection_action(
         }
         return Ok(());
     }
+    if action == "replace_handler" {
+        let confirmation =
+            confirmation.ok_or("Explicit handler replacement confirmation is required")?;
+        return app::register_protocol(&app, &name, Some(confirmation)).await;
+    }
+    if action == "remove" {
+        manager.action(&name, Action::SignOut).await?;
+        if let Some(uri) = manager.config(&name).and_then(|c| c.private_redirect()) {
+            let scheme = push_tray_core::connections::push_mcp_connections::private_redirect(uri)?
+                .scheme()
+                .to_owned();
+            let protocols = shell.protocols.clone();
+            tauri::async_runtime::spawn_blocking(move || protocols.remove(&scheme))
+                .await
+                .map_err(|_| "Cannot remove protocol registration")??;
+        }
+        shell.edit_config(|c| {
+            c.connections.retain(|c| c.name != name);
+            Ok(true)
+        })?;
+        manager.remove(&name).await?;
+        shell.request_refresh();
+        return Ok(());
+    }
+    if action == "sign_in" {
+        app::register_protocol(&app, &name, None).await?;
+    }
+    drop(lifecycle);
     let action = match action.as_str() {
         "sign_in" => Action::SignIn,
         "sign_out" => Action::SignOut,

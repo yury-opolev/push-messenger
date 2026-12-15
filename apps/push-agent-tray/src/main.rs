@@ -13,5 +13,52 @@ mod theme;
 mod window;
 
 fn main() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--oauth-callback") {
+        let result = if args.len() == 2 {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|_| "Cannot connect to the tray.".to_owned())
+                .and_then(|runtime| {
+                    runtime.block_on(
+                        push_tray_core::connections::push_mcp_connections::relay_callback(&args[1]),
+                    )
+                })
+        } else {
+            Err("Invalid OAuth callback invocation.".into())
+        };
+        callback_exit(result);
+    }
+    if args == ["--unregister-oauth-handlers"] {
+        let result = std::env::current_exe()
+            .map_err(|_| "Cannot locate tray executable.".to_owned())
+            .and_then(|exe| {
+                push_tray_core::connections::push_mcp_connections::protocol::Registrations::new(
+                    app::protocol_directory(),
+                    exe,
+                )
+                .retain(&[])
+            });
+        callback_exit(result);
+    }
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("PUSH_TRAY_OAUTH_RELAY").is_some() {
+        app::run_oauth_receiver();
+        return;
+    }
     app::run();
+}
+
+fn callback_exit(result: Result<(), String>) -> ! {
+    if let Err(message) = result {
+        eprintln!("push-agent-tray: {message}");
+        rfd::MessageDialog::new()
+            .set_title("push-agent-tray")
+            .set_description(&message)
+            .set_level(rfd::MessageLevel::Warning)
+            .show();
+        std::process::exit(1);
+    }
+    std::process::exit(0);
 }

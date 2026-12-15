@@ -166,19 +166,45 @@ impl Manager {
         Ok((metadata, client_id, discovered_scopes, url.clone()))
     }
 
-    pub(super) async fn sign_in(&self, c: &Connection) -> Result<Tokens, String> {
+    pub(super) async fn sign_in(&self, c: &Connection, epoch: &Epoch) -> Result<Tokens, String> {
         let (metadata, client_id, scopes, resource) = self.discover_oauth(c).await?;
         let (challenge, verifier) = oauth2::PkceCodeChallenge::new_random_sha256();
         let state = oauth2::CsrfToken::new_random();
         let nonce = openidconnect::Nonce::new_random();
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", c.config.redirect_port))
-            .await
-            .map_err(|_| "cannot bind OAuth callback")?;
-        let port = listener
-            .local_addr()
-            .map_err(|_| "cannot bind OAuth callback")?
-            .port();
-        let redirect = format!("http://127.0.0.1:{port}/callback");
+        let (redirect, listener) = if let Some(uri) = c.config.private_redirect() {
+            (uri.to_owned(), None)
+        } else {
+            let (host, path, port) = c
+                .config
+                .loopback_redirect()
+                .expect("loopback configuration");
+            // Never resolve arbitrary DNS names; localhost is deliberately IPv4 loopback.
+            let address = if host == "::1" { "::1" } else { "127.0.0.1" };
+            let listener = tokio::net::TcpListener::bind((address, port))
+                .await
+                .map_err(|_| "cannot bind OAuth callback")?;
+            let port = listener
+                .local_addr()
+                .map_err(|_| "cannot bind OAuth callback")?
+                .port();
+            let host = if host == "::1" { "[::1]" } else { host };
+            (format!("http://{host}:{port}{path}"), Some(listener))
+        };
+        let private_receiver = if listener.is_none() {
+            let (sender, receiver) = oneshot::channel();
+            let mut session = lock(&c.session);
+            check(&session, epoch)?;
+            session.pending = Some(callback::Pending {
+                redirect: crate::private_redirect(&redirect)?,
+                state: state.clone(),
+                generation: epoch.number,
+                deadline: tokio::time::Instant::now() + Duration::from_secs(180),
+                sender,
+            });
+            Some(receiver)
+        } else {
+            None
+        };
         let client_id = client_id.ok_or("public client_id is required")?;
         let mut auth = secure_url(&metadata.authorization_endpoint)?;
         auth.query_pairs_mut()
@@ -193,64 +219,13 @@ impl Manager {
             .append_pair("resource", &resource);
         self.browser.open(auth.as_str()).await?;
         let code = tokio::time::timeout(Duration::from_secs(180), async {
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            let (mut stream, _) = listener.accept().await.map_err(|_| "callback failed")?;
-            drop(listener);
-            let mut request = Vec::new();
-            loop {
-                let byte = tokio::time::timeout(Duration::from_secs(5), stream.read_u8())
-                    .await
-                    .map_err(|_| "callback timed out")?
-                    .map_err(|_| "callback failed")?;
-                request.push(byte);
-                if request.ends_with(b"\r\n\r\n") {
-                    break;
-                }
-                if request.len() > 16 * 1024 {
-                    return Err("callback too large");
-                }
-            }
-            let request = std::str::from_utf8(&request).map_err(|_| "invalid callback")?;
-            let mut lines = request.split("\r\n");
-            let first = lines.next().unwrap_or_default();
-            let target = first
-                .strip_prefix("GET ")
-                .and_then(|s| s.strip_suffix(" HTTP/1.1"))
-                .unwrap_or("");
-            let url = url::Url::parse(&format!("http://127.0.0.1:{port}{target}"))
-                .map_err(|_| "invalid callback")?;
-            let headers: Vec<_> = lines.filter_map(|l| l.split_once(':')).collect();
-            let hosts: Vec<_> = headers
-                .iter()
-                .filter(|(k, _)| k.eq_ignore_ascii_case("host"))
-                .collect();
-            let query: Vec<_> = url.query_pairs().collect();
-            let states: Vec<_> = query.iter().filter(|(k, _)| k == "state").collect();
-            let codes: Vec<_> = query.iter().filter(|(k, _)| k == "code").collect();
-            let valid = url.path() == "/callback"
-                && hosts.len() == 1
-                && hosts[0].1.trim() == format!("127.0.0.1:{port}")
-                && !headers
-                    .iter()
-                    .any(|(k, _)| k.eq_ignore_ascii_case("origin"))
-                && states.len() == 1
-                && states[0].1 == *state.secret()
-                && codes.len() == 1
-                && !codes[0].1.is_empty()
-                && codes[0].1.len() <= 4096;
-            let response = if valid { "200 OK" } else { "403 Forbidden" };
-            let _ = stream
-                .write_all(
-                    format!(
-                        "HTTP/1.1 {response}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
-                    )
-                    .as_bytes(),
-                )
-                .await;
-            if valid {
-                Ok(codes[0].1.to_string())
+            if let Some(listener) = listener {
+                callback::loopback(listener, &redirect, state.secret()).await
             } else {
-                Err("invalid sign-in callback")
+                private_receiver
+                    .expect("private callback receiver")
+                    .await
+                    .map_err(|_| "sign-in cancelled".to_owned())?
             }
         })
         .await

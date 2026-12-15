@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroize;
 
 use crate::{ConnectionConfig, Link, State, Status, adapter, secure_url};
+mod callback;
 mod oauth;
 mod store;
 pub use store::SecureStore;
@@ -100,8 +101,10 @@ struct Session {
     tokens: Option<Tokens>,
     status: Status,
     revoking: bool,
+    pending: Option<callback::Pending>,
 }
 struct Connection {
+    enabled: std::sync::atomic::AtomicBool,
     config: ConnectionConfig,
     key: String,
     binding: String,
@@ -137,9 +140,7 @@ impl Manager {
         store: Arc<dyn TokenStore>,
         browser: Arc<dyn Browser>,
     ) -> Result<Arc<Self>, String> {
-        if configs.len() > 32 {
-            return Err("at most 32 tray connections".into());
-        }
+        crate::validate_configs(&configs)?;
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
@@ -173,6 +174,7 @@ impl Manager {
             };
             let (writes, receiver) = mpsc::unbounded_channel();
             let c = Arc::new(Connection {
+                enabled: std::sync::atomic::AtomicBool::new(true),
                 key: format!("v2/{}", config.name),
                 config,
                 binding,
@@ -184,6 +186,7 @@ impl Manager {
                     tokens: None,
                     status,
                     revoking: false,
+                    pending: None,
                 }),
                 action: AsyncMutex::new(()),
                 refresh: AsyncMutex::new(()),
@@ -213,7 +216,10 @@ impl Manager {
                 store_worker(weak, store, receiver).await
             }));
             let manager = m.clone();
-            lock(&m.tasks).push(tokio::spawn(async move { manager.initialize(c).await }));
+            let epoch = lock(&c.session).epoch.clone();
+            lock(&m.tasks).push(tokio::spawn(
+                async move { manager.initialize(c, epoch).await },
+            ));
         }
         let weak = Arc::downgrade(&m);
         let cancel = m.cancel.clone();
@@ -234,6 +240,7 @@ impl Manager {
     pub fn statuses(&self) -> Vec<Status> {
         self.connections
             .values()
+            .filter(|c| c.enabled.load(std::sync::atomic::Ordering::SeqCst))
             .map(|c| lock(&c.session).status.clone())
             .collect()
     }
@@ -242,10 +249,28 @@ impl Manager {
             connections: self.statuses(),
         }
     }
+    pub fn config(&self, name: &str) -> Option<&ConnectionConfig> {
+        self.connections.get(name).map(|c| &c.config)
+    }
+    pub async fn remove(self: &Arc<Self>, name: &str) -> Result<(), String> {
+        let c = self.connections.get(name).ok_or("unknown connection")?;
+        {
+            let _session = lock(&c.session);
+            c.enabled.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+        let result = self.action(name, Action::SignOut).await;
+        if result.is_err() {
+            let _session = lock(&c.session);
+            c.enabled.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        result
+    }
     pub fn shutdown(&self) {
         self.cancel.cancel();
         for c in self.connections.values() {
-            lock(&c.session).epoch.cancel.cancel();
+            let mut session = lock(&c.session);
+            session.epoch.cancel.cancel();
+            session.pending = None;
         }
         for task in lock(&self.tasks).drain(..) {
             task.abort();
@@ -293,6 +318,12 @@ impl Manager {
         let Ok(first) = serde_json::from_slice::<Value>(&first) else {
             return;
         };
+        if let Some(uri) = first.get("oauth_callback").and_then(Value::as_str) {
+            let accepted =
+                first.as_object().is_some_and(|o| o.len() == 1) && self.accept_callback(uri);
+            let _ = adapter::write_message(&mut writer, &json!({"accepted":accepted})).await;
+            return;
+        }
         if first.get("status") == Some(&Value::Bool(true)) {
             let _ =
                 adapter::write_message(&mut writer, &serde_json::to_value(self.link()).unwrap())
@@ -356,8 +387,7 @@ impl Manager {
         }
         requests.abort_all();
     }
-    async fn initialize(self: Arc<Self>, c: Arc<Connection>) {
-        let epoch = lock(&c.session).epoch.clone();
+    async fn initialize(self: Arc<Self>, c: Arc<Connection>, epoch: Epoch) {
         let result = async {
             let Some(account_key) = self.store.get(&c.key).await? else {
                 return Err("sign in from the tray".into());
@@ -426,6 +456,7 @@ impl Manager {
             s.status.state = State::NeedsSignIn;
             s.status.error = Some(message.into());
             s.tokens = None;
+            s.pending = None;
         }
     }
     async fn save(&self, c: &Connection, epoch: &Epoch, tokens: &Tokens) -> Result<(), String> {
@@ -504,6 +535,7 @@ impl Manager {
                 };
                 s.tokens = None;
                 s.revoking = true;
+                s.pending = None;
                 s.status.state = State::SignedOut;
                 s.status.account = None;
                 s.status.expires_at = None;
@@ -532,6 +564,9 @@ impl Manager {
             .map_err(|_| "a connection action is already running")?;
         let epoch = {
             let mut s = lock(&c.session);
+            if !c.enabled.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("connection was removed".into());
+            }
             if s.revoking {
                 return Err("sign-out is completing".into());
             }
@@ -542,6 +577,7 @@ impl Manager {
                     cancel: CancellationToken::new(),
                 };
                 s.status.state = State::SigningIn;
+                s.pending = None;
                 s.tokens = None;
                 s.status.account = None;
                 s.status.expires_at = None;
@@ -553,7 +589,7 @@ impl Manager {
             r=async {
                 match action {
                     Action::SignIn => {
-                        let tokens = self.sign_in(&c).await?;
+                        let tokens = self.sign_in(&c, &epoch).await?;
                         self.save(&c, &epoch, &tokens).await?;
                         self.install(&c, &epoch, tokens)
                     }
@@ -563,11 +599,20 @@ impl Manager {
                 }
             }=>r
         };
-        if result.is_err() {
+        {
             let mut s = lock(&c.session);
             if check(&s, &epoch).is_ok() {
-                s.status.error =
-                    Some("Connection action failed; check registration or sign in again".into());
+                s.pending = None;
+            }
+        }
+        if let Err(error) = &result {
+            let mut s = lock(&c.session);
+            if check(&s, &epoch).is_ok() {
+                s.status.error = Some(if error.starts_with("Authorization refused: ") {
+                    error.clone()
+                } else {
+                    "Connection action failed; check registration or sign in again".into()
+                });
                 if !matches!(action, Action::Test) {
                     s.status.state = State::NeedsSignIn;
                     s.tokens = None;

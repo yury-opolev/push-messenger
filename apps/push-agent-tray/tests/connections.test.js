@@ -8,6 +8,40 @@ let browser;
 before(async () => { browser = await chromium.launch(); });
 after(async () => { await browser?.close(); });
 
+test("Redirect conflicts are text-only and require explicit replacement confirmation", async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  await page.addInitScript(() => {
+    window.actions = [];
+    window.__TAURI_INTERNALS__ = { invoke(command, args) {
+      if (command === "window_view") return Promise.resolve({view:{agents:[],global:{}}});
+      if (command === "connections_view") return Promise.resolve([{
+        name:"notes",mode:"oauth",resource:"example.test",state:"needs_sign_in",scopes:[],agents:[],
+        redirect:"com.example.test://auth",
+        registration:{state:"conflict",handler:"<img src=x onerror=alert(1)>foreign",confirmation:"snapshot"}
+      }]);
+      if (command === "connection_action") { window.actions.push(args); return Promise.resolve(); }
+      return Promise.resolve();
+    }};
+  });
+  try {
+    await page.goto(pathToFileURL(path.join(__dirname, "../dist/index.html")).href);
+    await page.locator("#showConnections").click();
+    const card = page.locator('[data-connection="notes"]');
+    await card.getByText("com.example.test://auth", {exact:true}).waitFor();
+    assert.equal(await card.locator("img").count(),0);
+    assert.equal(await card.getByRole("button",{name:"Sign in",exact:true}).isEnabled(),false);
+    page.once("dialog", dialog => dialog.dismiss());
+    await card.getByRole("button",{name:"Replace handler",exact:true}).click();
+    assert.equal(await page.evaluate(()=>window.actions.length),0);
+    page.once("dialog", dialog => dialog.accept());
+    await card.getByRole("button",{name:"Replace handler",exact:true}).click();
+    await page.waitForFunction(()=>window.actions.length===1);
+    assert.deepEqual(await page.evaluate(()=>window.actions[0]),
+      {name:"notes",action:"replace_handler",confirmation:"snapshot"});
+  } finally { await page.close(); }
+});
+
 test("Connections works with no agents, shows identity/state and dispatches every action", async () => {
   const page = await browser.newPage();
   page.setDefaultTimeout(5000);

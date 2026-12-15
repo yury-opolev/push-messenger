@@ -42,26 +42,43 @@ function renderConnections() {
     const details = el("dl");
     const expiry = row.expires_at ? Math.max(0, Math.ceil((row.expires_at - Date.now() / 1000) / 60)) + " min" : null;
     for (const [label, value] of [
-      ["Mode", row.mode], ["Resource", row.resource], ["Account", row.account],
+      ["Mode", row.mode], ["Resource", row.resource], ["Redirect", row.redirect], ["Account", row.account],
       ["Scopes", (row.scopes || []).join(", ")], ["Expires in", expiry],
       ["Last request", row.last_use ? dateTime(row.last_use * 1000) + " · " + text(row.last_status) : null],
       ["Last error", row.error], ["Agents using this", (row.agents || []).join(", ")],
     ]) details.append(el("dt", "", label), el("dd", "", text(value)));
     card.append(details);
+    const registration = row.registration;
+    if (registration?.state === "conflict") {
+      card.append(el("p", "refused", `${row.redirect} is handled by ${registration.handler}; replace it?`));
+    } else if (registration?.state === "error") {
+      card.append(el("p", "refused", registration.message));
+    }
     const actions = el("div", "actions");
     for (const [label, action] of [
       ["Sign in", "sign_in"], ["Sign out", "sign_out"], ["Refresh", "refresh"],
       ["Test", "test"], ["Restart agents using " + row.name, "restart_agents"],
+      ...(registration?.state === "conflict" ? [["Replace handler", "replace_handler"]] : []),
+      ["Remove connection", "remove"],
       ...(row.state === "signing_in" ? [["Cancel", "cancel"]] : []),
     ]) {
       const button = el("button", "", label);
       button.type = "button";
-      button.disabled = connectionPending.has(row.name) && !["sign_out", "cancel"].includes(action);
+      button.disabled = (connectionPending.has(row.name) && !["sign_out", "cancel"].includes(action))
+        || (action === "sign_in" && registration?.state === "conflict");
       button.addEventListener("click", async () => {
+        if (action === "replace_handler" && !window.confirm(
+          `${row.redirect} is handled by ${registration.handler}; replace it? The previous registration will be restored on removal.`
+        )) return;
+        if (action === "remove" && !window.confirm(`Sign out and remove ${row.name}? Its previous protocol handler will be restored.`)) return;
         connectionPending.add(row.name);
         connectionErrors.delete(row.name);
         renderConnections();
-        try { await invoke("connection_action", { name: row.name, action }); }
+        try {
+          const args = { name: row.name, action };
+          if (action === "replace_handler") args.confirmation = registration.confirmation;
+          await invoke("connection_action", args);
+        }
         catch (error) { connectionErrors.set(row.name, errorText(error)); }
         finally {
           connectionPending.delete(row.name);

@@ -4441,6 +4441,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "bytes",
+ "core-foundation 0.10.1",
  "futures-util",
  "keyring",
  "oauth2",
@@ -4452,11 +4453,13 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "subtle",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
  "url",
  "windows-sys 0.61.2",
+ "winreg",
  "zeroize",
 ]
 
@@ -7466,6 +7469,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23b97319f7b8343df12cc98938e5c3eb436064524c8d2b4e30a1d3a36eecdf81"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "winreg"
+version = "0.56.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
+dependencies = [
+ "cfg-if",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -17,6 +17,10 @@
     "targets": ["msi"],
     "icon": ["icons/icon.png", "icons/icon.ico"],
     "windows": {
+      "wix": {
+        "fragmentPaths": ["wix/oauth-cleanup.wxs"],
+        "componentRefs": ["OAuthRedirectCleanup"]
+      },
       "webviewInstallMode": {
         "type": "downloadBootstrapper"
       }

@@ -24,14 +24,17 @@ reqwest = { workspace = true, optional = true, features = ["rustls-tls-native-ro
 oauth2 = { version = "5", default-features = false, optional = true }
 openidconnect = { version = "4", default-features = false, optional = true }
 sha2.workspace = true
+subtle = "2.6"
 tokio-util = { workspace = true, optional = true }
 url = { version = "2", features = ["serde"] }
 zeroize = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
+winreg = "0.56"
 keyring = { version = "3.6.3", optional = true, features = ["windows-native"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_UI_Shell"] }
 [target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
 keyring = { version = "3.6.3", optional = true, features = ["apple-native"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3.6.3", optional = true, features = ["sync-secret-service", "crypto-rust", "vendored"] }
