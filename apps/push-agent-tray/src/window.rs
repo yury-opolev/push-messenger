@@ -137,6 +137,6 @@ fn save_place(app: &AppHandle, place: WindowPlace) {
     config.window = Some(place);
     match config.save(&shell.config_path) {
         Ok(()) => state.config = config,
-        Err(error) => eprintln!("push-agent-tray: the window's place was not saved: {error}"),
+        Err(error) => tracing::warn!(event = "tray_window_save_failed", %error),
     }
 }

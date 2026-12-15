@@ -80,7 +80,7 @@ impl Manager {
     async fn discover_oauth(
         &self,
         c: &Connection,
-    ) -> Result<(Metadata, Option<String>, Vec<String>, String), String> {
+    ) -> Result<(Metadata, Option<String>, Vec<String>, Option<String>), String> {
         let ConnectionConfig {
             url,
             client_id,
@@ -163,7 +163,12 @@ impl Manager {
         metadata.validate()?;
         discovered_scopes.clear();
         discovered_scopes.extend(scopes.iter().cloned());
-        Ok((metadata, client_id, discovered_scopes, url.clone()))
+        Ok((
+            metadata,
+            client_id,
+            discovered_scopes,
+            c.config.resource_indicator().map(str::to_owned),
+        ))
     }
 
     pub(super) async fn sign_in(&self, c: &Connection, epoch: &Epoch) -> Result<Tokens, String> {
@@ -215,8 +220,10 @@ impl Manager {
             .append_pair("code_challenge_method", "S256")
             .append_pair("state", state.secret())
             .append_pair("nonce", nonce.secret())
-            .append_pair("scope", &scopes.join(" "))
-            .append_pair("resource", &resource);
+            .append_pair("scope", &scopes.join(" "));
+        if let Some(resource) = &resource {
+            auth.query_pairs_mut().append_pair("resource", resource);
+        }
         let code = tokio::time::timeout(Duration::from_secs(180), async {
             self.browser.open(auth.as_str()).await?;
             if let Some(listener) = listener {
@@ -231,18 +238,21 @@ impl Manager {
         .await
         .map_err(|_| "sign-in timed out")??;
         let code = zeroize::Zeroizing::new(code);
+        let mut form = vec![
+            ("grant_type", "authorization_code"),
+            ("code", &*code),
+            ("client_id", &client_id),
+            ("redirect_uri", &redirect),
+            ("code_verifier", verifier.secret()),
+        ];
+        if let Some(resource) = &resource {
+            form.push(("resource", resource));
+        }
         let response = self
             .client
             .post(&metadata.token_endpoint)
             .timeout(Duration::from_secs(15))
-            .form(&[
-                ("grant_type", "authorization_code"),
-                ("code", &*code),
-                ("client_id", &client_id),
-                ("redirect_uri", &redirect),
-                ("code_verifier", verifier.secret()),
-                ("resource", &resource),
-            ])
+            .form(&form)
             .send()
             .await
             .map_err(|_| "token exchange failed")?;
@@ -331,16 +341,19 @@ impl Manager {
             .refresh_token
             .as_deref()
             .ok_or("no refresh token; sign in again")?;
+        let mut form = vec![
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh),
+            ("client_id", &tokens.client_id),
+        ];
+        if let Some(resource) = &tokens.resource {
+            form.push(("resource", resource));
+        }
         let response = self
             .client
             .post(&tokens.metadata.token_endpoint)
             .timeout(Duration::from_secs(15))
-            .form(&[
-                ("grant_type", "refresh_token"),
-                ("refresh_token", refresh),
-                ("client_id", &tokens.client_id),
-                ("resource", &tokens.resource),
-            ])
+            .form(&form)
             .send()
             .await
             .map_err(|_| "silent refresh failed")?;
@@ -364,7 +377,7 @@ async fn token_response(
     previous: Option<&Tokens>,
     metadata: Metadata,
     client_id: String,
-    resource: String,
+    resource: Option<String>,
     scopes: Vec<String>,
 ) -> Result<Tokens, String> {
     if !response.status().is_success() {

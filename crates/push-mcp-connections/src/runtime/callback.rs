@@ -1,4 +1,5 @@
 use super::*;
+use crate::CallbackOutcome;
 use subtle::ConstantTimeEq;
 
 pub(super) struct Pending {
@@ -9,14 +10,41 @@ pub(super) struct Pending {
     pub sender: oneshot::Sender<Result<String, String>>,
 }
 
-fn callback_code(uri: &url::Url, expected: &url::Url, state: &str) -> Result<String, String> {
+fn equivalent_path(path: &str, expected: &url::Url) -> bool {
+    path == expected.path()
+        || (expected.has_host()
+            && !["http", "https"].contains(&expected.scheme())
+            && ["", "/"].contains(&path)
+            && ["", "/"].contains(&expected.path()))
+}
+
+fn matching_redirect(uri: &url::Url, expected: &url::Url) -> bool {
     let mut base = uri.clone();
     base.set_query(None);
-    if &base != expected || uri.fragment().is_some() || uri.as_str().len() > 16 * 1024 {
-        return Err("OAuth callback redirect mismatch".into());
+    if equivalent_path(base.path(), expected) {
+        base.set_path(expected.path());
+    }
+    &base == expected && uri.fragment().is_none()
+}
+
+enum CallbackValue {
+    Code(String),
+    ProviderError(String),
+}
+
+fn parse_callback(
+    uri: &url::Url,
+    expected: &url::Url,
+    state: &str,
+) -> Result<CallbackValue, CallbackOutcome> {
+    if !matching_redirect(uri, expected) {
+        return Err(CallbackOutcome::RedirectMismatch);
+    }
+    if uri.as_str().len() > 16 * 1024 {
+        return Err(CallbackOutcome::InvalidParameters);
     }
     if !crate::redirect::valid_percent_encoding(uri.query().unwrap_or("")) {
-        return Err("Invalid callback percent encoding".into());
+        return Err(CallbackOutcome::InvalidParameters);
     }
     let pairs: Vec<_> = uri.query_pairs().collect();
     let mut params = BTreeMap::new();
@@ -27,16 +55,18 @@ fn callback_code(uri: &url::Url, expected: &url::Url, state: &str) -> Result<Str
                 .insert(key.into_owned(), value.into_owned())
                 .is_some()
         {
-            return Err("Unexpected or duplicate OAuth callback parameters".into());
+            return Err(CallbackOutcome::InvalidParameters);
         }
     }
-    let received = params.get("state").ok_or("Missing OAuth callback state")?;
+    let received = params
+        .get("state")
+        .ok_or(CallbackOutcome::InvalidParameters)?;
     if !bool::from(received.as_bytes().ct_eq(state.as_bytes())) {
-        return Err("OAuth callback state mismatch".into());
+        return Err(CallbackOutcome::StateMismatch);
     }
     if let Some(error) = params.get("error") {
         if params.contains_key("code") || error.is_empty() || error.len() > 256 {
-            return Err("Invalid OAuth error response".into());
+            return Err(CallbackOutcome::InvalidParameters);
         }
         let description = params
             .get("error_description")
@@ -47,78 +77,102 @@ fn callback_code(uri: &url::Url, expected: &url::Url, state: &str) -> Result<Str
             .filter(|c| !c.is_control())
             .take(512)
             .collect();
-        return Err(format!("Authorization refused: {display}"));
+        return Ok(CallbackValue::ProviderError(format!(
+            "Authorization refused: {display}"
+        )));
     }
     if params.contains_key("error_description") {
-        return Err("Invalid OAuth callback parameters".into());
+        return Err(CallbackOutcome::InvalidParameters);
     }
     params
         .remove("code")
         .filter(|c| {
             !c.is_empty() && c.len() <= 4096 && c.is_ascii() && !c.chars().any(char::is_control)
         })
-        .ok_or_else(|| "Missing or invalid authorization code".into())
+        .map(CallbackValue::Code)
+        .ok_or(CallbackOutcome::InvalidParameters)
+}
+
+fn callback_code(uri: &url::Url, expected: &url::Url, state: &str) -> Result<String, String> {
+    match parse_callback(uri, expected, state).map_err(|reason| reason.message().to_owned())? {
+        CallbackValue::Code(code) => Ok(code),
+        CallbackValue::ProviderError(error) => Err(error),
+    }
 }
 
 impl Manager {
+    #[cfg(test)]
     pub(super) fn accept_callback(&self, value: &str) -> bool {
-        let accepted = self.route_callback(value);
-        if !accepted {
-            eprintln!(
-                "push-agent-tray: rejected OAuth callback (invalid, expired, duplicate or no pending sign-in)"
-            );
-        }
-        accepted
+        self.callback_outcome(value).accepted()
     }
 
-    fn route_callback(&self, value: &str) -> bool {
+    pub(super) fn callback_outcome(&self, value: &str) -> CallbackOutcome {
+        let outcome = self.route_callback(value);
+        tracing::info!(event = "oauth_callback", outcome = ?outcome);
+        outcome
+    }
+
+    fn route_callback(&self, value: &str) -> CallbackOutcome {
         if value.len() > 16 * 1024 || value.chars().any(char::is_control) {
-            return false;
+            return CallbackOutcome::InvalidParameters;
         }
         let Ok(uri) = url::Url::parse(value) else {
-            return false;
+            return CallbackOutcome::InvalidParameters;
         };
         if crate::private_redirect(value.split('?').next().unwrap_or("")).is_err() {
-            return false;
+            return CallbackOutcome::RedirectMismatch;
         }
         let states: Vec<_> = uri.query_pairs().filter(|(k, _)| k == "state").collect();
         if states.len() != 1 {
-            return false;
+            return CallbackOutcome::InvalidParameters;
         }
+        let mut has_pending = false;
         for connection in self.connections.values() {
             let mut session = lock(&connection.session);
             let Some(pending) = session.pending.as_ref() else {
                 continue;
             };
+            has_pending = true;
+            if !bool::from(
+                states[0]
+                    .1
+                    .as_bytes()
+                    .ct_eq(pending.state.secret().as_bytes()),
+            ) {
+                continue;
+            }
             if pending.deadline <= tokio::time::Instant::now()
                 || pending.generation != session.epoch.number
                 || session.epoch.cancel.is_cancelled()
-                || !bool::from(
-                    states[0]
-                        .1
-                        .as_bytes()
-                        .ct_eq(pending.state.secret().as_bytes()),
-                )
             {
-                continue;
+                return CallbackOutcome::Expired;
             }
-            let mut base = uri.clone();
-            base.set_query(None);
-            if base != pending.redirect
-                || crate::redirect::raw_uri_path(value) != Some(pending.redirect.path())
+            if !matching_redirect(&uri, &pending.redirect)
+                || !crate::redirect::raw_uri_path(value)
+                    .is_some_and(|path| equivalent_path(path, &pending.redirect))
             {
-                return false;
+                return CallbackOutcome::RedirectMismatch;
             }
+            let result = match parse_callback(&uri, &pending.redirect, pending.state.secret()) {
+                Ok(result) => result,
+                Err(reason) => return reason,
+            };
+            let (outcome, result) = match result {
+                CallbackValue::Code(code) => (CallbackOutcome::Accepted, Ok(code)),
+                CallbackValue::ProviderError(error) => (CallbackOutcome::ProviderError, Err(error)),
+            };
             let pending = session.pending.take().expect("checked pending");
-            let result = callback_code(&uri, &pending.redirect, pending.state.secret());
-            if result.is_err() {
-                eprintln!(
-                    "push-agent-tray: OAuth callback returned an authorization error or invalid parameters"
-                );
-            }
-            return pending.sender.send(result).is_ok();
+            return if pending.sender.send(result).is_ok() {
+                outcome
+            } else {
+                CallbackOutcome::Expired
+            };
         }
-        false
+        if has_pending {
+            CallbackOutcome::StateMismatch
+        } else {
+            CallbackOutcome::NoPending
+        }
     }
 }
 
@@ -197,6 +251,24 @@ pub(super) async fn loopback(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn callback_code_accepts_only_private_authority_empty_root_equivalence() {
+        for configured in ["com.example.app://auth", "com.example.app://auth/"] {
+            let expected = url::Url::parse(configured).unwrap();
+            for base in ["com.example.app://auth", "com.example.app://auth/"] {
+                let uri = url::Url::parse(&format!("{base}?state=correct&code=test")).unwrap();
+                assert_eq!(callback_code(&uri, &expected, "correct").unwrap(), "test");
+            }
+            for base in [
+                "com.example.app://auth//",
+                "com.example.app://auth/x",
+                "com.example.app://other/",
+            ] {
+                let uri = url::Url::parse(&format!("{base}?state=correct&code=test")).unwrap();
+                assert!(callback_code(&uri, &expected, "correct").is_err());
+            }
+        }
+    }
     #[test]
     fn callback_parameters_are_strict_and_do_not_reflect_codes() {
         let expected = url::Url::parse("com.push-messenger.test://auth/callback").unwrap();

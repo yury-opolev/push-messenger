@@ -47,6 +47,45 @@ fn revised_schema_is_explicit_oauth_only() {
 }
 
 #[test]
+fn resource_indicator_validation() {
+    let base = serde_json::json!({
+        "name":"notes","url":"https://example.test/mcp","client_id":"public","scopes":[]
+    });
+    for resource in [
+        serde_json::json!("api://example-app"),
+        serde_json::json!("urn:example:resource"),
+        serde_json::json!(false),
+        serde_json::Value::Null,
+    ] {
+        let mut value = base.clone();
+        value["resource"] = resource;
+        serde_json::from_value::<ConnectionConfig>(value)
+            .unwrap()
+            .validate()
+            .unwrap();
+    }
+    for resource in [
+        serde_json::json!(true),
+        serde_json::json!(42),
+        serde_json::json!(""),
+        serde_json::json!("relative/path"),
+        serde_json::json!("https://example.test/#fragment"),
+        serde_json::json!("api://bad\nvalue"),
+        serde_json::json!("urn:%GG"),
+        serde_json::json!(format!("urn:{}", "x".repeat(4096))),
+    ] {
+        let mut value = base.clone();
+        value["resource"] = resource.clone();
+        assert!(
+            serde_json::from_value::<ConnectionConfig>(value)
+                .map(|c| c.validate().is_err())
+                .unwrap_or(true),
+            "{resource}"
+        );
+    }
+}
+
+#[test]
 fn configurable_redirect_validation_and_defaults() {
     let base = serde_json::json!({
         "name":"notes","url":"https://example.test/mcp","client_id":"public","scopes":[]
