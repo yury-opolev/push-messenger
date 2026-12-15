@@ -136,13 +136,13 @@ async fn connections_view(
     Ok(manager
         .statuses()
         .into_iter()
-        .filter_map(|status| {
+        .map(|status| {
             let agents = usages
                 .iter()
                 .filter(|(_, s)| s.contains(&status.name))
                 .map(|(name, _)| name.clone())
                 .collect();
-            let config = manager.config(&status.name)?;
+            let config = manager.config(&status.name).expect("active connection");
             let redirect = config
                 .private_redirect()
                 .map(str::to_owned)
@@ -162,12 +162,12 @@ async fn connections_view(
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get(&status.name)
                 .cloned();
-            Some(ConnectionView {
+            ConnectionView {
                 status,
                 agents,
                 redirect,
                 registration,
-            })
+            }
         })
         .collect())
 }

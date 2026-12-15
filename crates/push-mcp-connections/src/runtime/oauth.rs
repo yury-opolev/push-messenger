@@ -217,8 +217,8 @@ impl Manager {
             .append_pair("nonce", nonce.secret())
             .append_pair("scope", &scopes.join(" "))
             .append_pair("resource", &resource);
-        self.browser.open(auth.as_str()).await?;
         let code = tokio::time::timeout(Duration::from_secs(180), async {
+            self.browser.open(auth.as_str()).await?;
             if let Some(listener) = listener {
                 callback::loopback(listener, &redirect, state.secret()).await
             } else {

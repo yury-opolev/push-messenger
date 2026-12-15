@@ -184,7 +184,8 @@ the upstream service already performed.
   and checks the impersonated client's token SID. Clients check the server's SID too.
   Unix uses a 0600 socket in a private runtime subdirectory and checks peer UID.
   Linux needs an absolute `XDG_RUNTIME_DIR`; macOS also supports its private
-  `~/Library/Application Support/push-messenger/runtime` directory.
+  `~/Library/Application Support/push-messenger/ipc/c.sock` endpoint. Its short
+  private path fits the native Unix-socket pathname limit for normal user homes.
 - Adapter IPC contains only JSON-RPC messages, session-specific MCP data and non-secret
   status. The sole exception on the tray control endpoint is the **single inbound OS
   OAuth callback URI**, containing its one-time authorization code and state; the

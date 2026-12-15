@@ -189,17 +189,17 @@ pub fn discovery_endpoint() -> Option<push_bridge_control::Endpoint> {
             let runtime = std::path::PathBuf::from(std::env::var_os("HOME")?)
                 .join("Library")
                 .join("Application Support")
-                .join("push-messenger")
-                .join("runtime");
+                .join("push-messenger");
             std::fs::DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
                 .create(&runtime)
                 .ok()?;
-            return push_bridge_control::endpoint_for(
-                "tray-connections",
-                Some(runtime.as_os_str()),
-            );
+            // macOS sun_path is only 104 bytes. The generic bridge suffix alone
+            // overflows it even for a normal /Users/runner home directory.
+            return Some(push_bridge_control::Endpoint::Socket(
+                runtime.join("ipc").join("c.sock"),
+            ));
         }
         push_bridge_control::endpoint("tray-connections")
     }

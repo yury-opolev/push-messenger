@@ -375,6 +375,46 @@ async fn native_os_protocol_launch_relays_callback_to_real_tray_ipc() {
 }
 
 #[tokio::test]
+async fn private_signin_timeout_also_bounds_a_browser_opener_that_never_returns() {
+    let server = server().await;
+    let mut cfg = config(&server.fake);
+    cfg.redirect = Some(crate::Redirect::Scheme(
+        "com.push-messenger.test://auth/callback".into(),
+    ));
+    let browser = Arc::new(TestBrowser::default());
+    browser.hang.store(true, Ordering::SeqCst);
+    let store = Arc::new(MemoryStore::default());
+    let manager = Manager::start(vec![cfg], store.clone(), browser.clone())
+        .await
+        .unwrap();
+    let m = manager.clone();
+    let signing = tokio::spawn(async move { m.action("notes", Action::SignIn).await });
+    browser.gate.entered.notified().await;
+    assert!(
+        lock(&manager.connections["notes"].session)
+            .pending
+            .is_some()
+    );
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(181)).await;
+    tokio::task::yield_now().await;
+    tokio::time::resume();
+    assert!(
+        signing.is_finished(),
+        "browser dispatch must share the existing 180-second timeout"
+    );
+    assert!(signing.await.unwrap().is_err());
+    assert_eq!(manager.statuses()[0].state, State::NeedsSignIn);
+    assert!(
+        lock(&manager.connections["notes"].session)
+            .pending
+            .is_none()
+    );
+    assert!(lock(&store.values).is_empty());
+    manager.shutdown();
+}
+
+#[tokio::test]
 async fn removing_connection_cancels_pending_and_disables_new_signin() {
     let server = server().await;
     let browser = Arc::new(TestBrowser::default());
@@ -458,6 +498,7 @@ impl TokenStore for MemoryStore {
 struct TestBrowser {
     opened: Mutex<Option<String>>,
     hold: AtomicBool,
+    hang: AtomicBool,
     bad_state: AtomicBool,
     gate: Gate,
 }
@@ -466,6 +507,9 @@ impl Browser for TestBrowser {
     async fn open(&self, url: &str) -> Result<(), String> {
         *lock(&self.opened) = Some(url.to_owned());
         self.gate.entered.notify_one();
+        if self.hang.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
         if self.hold.load(Ordering::SeqCst) {
             return Ok(());
         }
