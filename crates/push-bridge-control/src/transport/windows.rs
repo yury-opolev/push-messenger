@@ -18,8 +18,9 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::RevertToSelf;
 use windows_sys::Win32::Security::{
-    DACL_SECURITY_INFORMATION, GetTokenInformation, PSECURITY_DESCRIPTOR, PSID,
-    SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION, GetAce, GetSecurityDescriptorDacl,
+    GetTokenInformation, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
+    TokenUser,
 };
 use windows_sys::Win32::System::Pipes::{GetNamedPipeServerProcessId, ImpersonateNamedPipeClient};
 use windows_sys::Win32::System::Threading::{
@@ -124,6 +125,45 @@ impl Listener {
     }
 
     pub(super) fn dacl_sddl(&self) -> io::Result<String> {
+        let descriptor = self.security_descriptor()?;
+        descriptor.sddl()
+    }
+
+    pub(super) fn dacl_user_sids(&self) -> io::Result<Vec<String>> {
+        let descriptor = self.security_descriptor()?;
+        let (mut present, mut defaulted) = (0, 0);
+        let mut acl: *mut ACL = ptr::null_mut();
+        // SAFETY: the live OS descriptor owns the DACL and all ACE/SID buffers.
+        if unsafe {
+            GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut acl, &mut defaulted)
+        } == 0
+            || present == 0
+            || acl.is_null()
+        {
+            return Err(io::Error::other("pipe DACL is missing"));
+        }
+        let mut sids = Vec::new();
+        // SAFETY: GetSecurityDescriptorDacl succeeded with a non-null ACL.
+        for n in 0..unsafe { (*acl).AceCount } {
+            let mut ace = ptr::null_mut();
+            // SAFETY: n is below AceCount and ace is a valid out pointer.
+            if unsafe { GetAce(acl, u32::from(n), &mut ace) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let ace = ace.cast::<ACCESS_ALLOWED_ACE>();
+            // SAFETY: GetAce returned a valid ACE; type 0 is ACCESS_ALLOWED_ACE_TYPE.
+            if unsafe { (*ace).Header.AceType } != 0 {
+                return Err(io::Error::other("non-allow ACE in pipe DACL"));
+            }
+            // SAFETY: an allowed ACE's variable-length SID begins at SidStart.
+            sids.push(sid_string(
+                unsafe { &raw const (*ace).SidStart }.cast_mut().cast(),
+            )?);
+        }
+        Ok(sids)
+    }
+
+    fn security_descriptor(&self) -> io::Result<SecurityDescriptor> {
         let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
         // SAFETY: the handle is our live pipe instance; the owner/group/DACL/SACL out
         // pointers may be null; descriptor is a valid out pointer, LocalFree'd below.
@@ -142,13 +182,18 @@ impl Listener {
         if status != 0 {
             return Err(io::Error::from_raw_os_error(status as i32));
         }
-        let descriptor = SecurityDescriptor(descriptor);
+        Ok(SecurityDescriptor(descriptor))
+    }
+}
+
+impl SecurityDescriptor {
+    fn sddl(&self) -> io::Result<String> {
         let mut text: PWSTR = ptr::null_mut();
         // SAFETY: descriptor is the valid descriptor GetSecurityInfo returned; text is a
         // valid out pointer; the length out pointer may be null.
         let ok = unsafe {
             ConvertSecurityDescriptorToStringSecurityDescriptorW(
-                descriptor.0,
+                self.0,
                 SDDL_REVISION_1,
                 DACL_SECURITY_INFORMATION,
                 &mut text,

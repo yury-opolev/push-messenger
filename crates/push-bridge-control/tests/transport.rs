@@ -157,8 +157,11 @@ async fn the_pipe_admits_only_this_user_and_system() {
     assert!(sddl.starts_with("D:P("), "{sddl}");
     assert_eq!(sddl.matches("(A;").count(), 2, "{sddl}");
     assert_eq!(sddl.matches('(').count(), 2, "{sddl}");
-    assert!(sddl.contains(&format!(";;;{sid})")), "{sddl}");
-    assert!(sddl.contains(";;;SY)"), "{sddl}");
+    let mut actual = listener.dacl_user_sids().unwrap();
+    let mut expected = vec![sid, "S-1-5-18".into()];
+    actual.sort();
+    expected.sort();
+    assert_eq!(actual, expected, "{sddl}");
 }
 
 #[cfg(windows)]

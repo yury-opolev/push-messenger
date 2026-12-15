@@ -66,6 +66,12 @@ impl Listener {
     pub fn dacl_sddl(&self) -> io::Result<String> {
         self.inner.dacl_sddl()
     }
+
+    /// Numeric user SIDs of the pipe's allow-only DACL (without SDDL account aliases).
+    #[cfg(windows)]
+    pub fn dacl_user_sids(&self) -> io::Result<Vec<String>> {
+        self.inner.dacl_user_sids()
+    }
 }
 
 /// Connects as a client and checks the server the same way the server checks clients.

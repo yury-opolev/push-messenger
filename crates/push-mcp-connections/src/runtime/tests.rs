@@ -689,7 +689,11 @@ async fn connections_pipe_has_only_current_user_and_system_dacl() {
     let sid = push_bridge_control::transport::current_user_sid().unwrap();
     assert!(sddl.starts_with("D:P"), "{sddl}");
     assert_eq!(sddl.matches("(A;").count(), 2, "{sddl}");
-    assert!(sddl.contains(&sid) && sddl.contains(";;;SY)"), "{sddl}");
+    let mut actual = listener.dacl_user_sids().unwrap();
+    let mut expected = vec![sid, "S-1-5-18".into()];
+    actual.sort();
+    expected.sort();
+    assert_eq!(actual, expected, "{sddl}");
     assert!(
         !sddl.contains(";;;WD)") && !sddl.contains(";;;AU)"),
         "{sddl}"
