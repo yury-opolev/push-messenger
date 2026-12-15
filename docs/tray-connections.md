@@ -45,6 +45,9 @@ Omit `redirect` to retain exactly the existing
 port). Existing configurations and stored-credential bindings are unchanged.
 Optionally choose **one** redirect per connection:
 
+Use an application-specific private scheme of 2–128 characters; single-letter schemes
+are reserved as Windows drive letters. URI percent escapes must be well formed.
+
 ```json
 "redirect": { "scheme": "com.example.app://auth" }
 ```
@@ -121,7 +124,8 @@ bounded callback message to the running tray over its normal same-user-authentic
 IPC, then exits. It never starts the supervisor, opens credentials or stores a code.
 If the tray is absent, it shows a short error and exits; restart Sign in from the tray.
 On macOS LaunchServices supplies an open-URL AppleEvent to the callback-only instance,
-which performs the same IPC relay.
+which reads the raw native URL and performs the same IPC relay without initializing
+Tauri or normalizing the callback path before validation.
 
 Select connections in each bridge's `config.json`:
 

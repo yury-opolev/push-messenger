@@ -26,6 +26,15 @@ pub(crate) fn raw_uri_path(value: &str) -> Option<&str> {
     })
 }
 
+pub(crate) fn valid_percent_encoding(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.iter().enumerate().all(|(offset, byte)| {
+        *byte != b'%'
+            || (bytes.get(offset + 1).is_some_and(u8::is_ascii_hexdigit)
+                && bytes.get(offset + 2).is_some_and(u8::is_ascii_hexdigit))
+    })
+}
+
 pub fn private_redirect(value: &str) -> Result<url::Url, String> {
     let uri = url::Url::parse(value).map_err(|_| "invalid private redirect URI")?;
     let scheme = uri.scheme();
@@ -89,7 +98,7 @@ pub fn private_redirect(value: &str) -> Result<url::Url, String> {
             "vscode-insiders",
         ]
         .contains(&scheme)
-        || scheme.len() > 128
+        || !(2..=128).contains(&scheme.len())
         || uri.query().is_some()
         || uri.fragment().is_some()
         || !uri.username().is_empty()
@@ -97,12 +106,13 @@ pub fn private_redirect(value: &str) -> Result<url::Url, String> {
         || uri.port().is_some()
         || value.chars().any(|c| c.is_control() || c.is_whitespace())
         || value.contains('\\')
+        || !valid_percent_encoding(value)
         || raw_uri_path(value) != Some(uri.path())
         || value
             .split_once("://")
             .is_some_and(|(_, rest)| rest.split('/').next().unwrap_or("").contains('@'))
     {
-        return Err("redirect requires an application-owned private scheme, no credentials, port, query or fragment".into());
+        return Err("redirect requires an application-owned private scheme of 2-128 characters (not a drive letter), no credentials, port, query or fragment".into());
     }
     Ok(uri)
 }
@@ -132,6 +142,7 @@ impl ConnectionConfig {
                 || (!path.is_empty() && !path.starts_with('/'))
                 || path.starts_with("//")
                 || path.contains(['?', '#', '\\', '\0', '\r', '\n'])
+                || !valid_percent_encoding(path)
             {
                 return Err("loopback redirect requires localhost, 127.0.0.1 or ::1 and an absolute or empty path".into());
             }

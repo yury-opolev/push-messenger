@@ -4,6 +4,9 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+#[cfg(target_os = "macos")]
+#[path = "protocol/macos_callback.rs"]
+mod macos_callback;
 #[cfg(windows)]
 #[path = "protocol/windows.rs"]
 mod platform;
@@ -13,6 +16,8 @@ mod platform;
 #[cfg(target_os = "macos")]
 #[path = "protocol/macos.rs"]
 mod platform;
+#[cfg(target_os = "macos")]
+pub use macos_callback::run_callback_receiver;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]

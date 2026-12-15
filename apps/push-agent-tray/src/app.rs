@@ -209,39 +209,6 @@ pub fn protocol_directory() -> PathBuf {
     paths::tray_json_path().with_file_name("oauth-redirects")
 }
 
-#[cfg(target_os = "macos")]
-pub fn run_oauth_receiver() {
-    let app = tauri::Builder::default()
-        .build(tauri::generate_context!())
-        .expect("OAuth callback relay could not start");
-    let handle = app.handle().clone();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(10)).await;
-        handle.exit(1);
-    });
-    app.run(|handle, event| {
-        if let RunEvent::Opened { urls } = event {
-            let handle = handle.clone();
-            tauri::async_runtime::spawn(async move {
-                let result = if urls.len() == 1 {
-                    connections::push_mcp_connections::relay_callback(urls[0].as_str()).await
-                } else {
-                    Err("Invalid OAuth callback invocation.".into())
-                };
-                if let Err(message) = &result {
-                    eprintln!("push-agent-tray: {message}");
-                    rfd::MessageDialog::new()
-                        .set_title("push-agent-tray")
-                        .set_description(message)
-                        .set_level(rfd::MessageLevel::Warning)
-                        .show();
-                }
-                handle.exit(if result.is_ok() { 0 } else { 1 });
-            });
-        }
-    });
-}
-
 fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let exe = std::env::current_exe()?;
     let config_path = paths::tray_json_path();

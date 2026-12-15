@@ -15,14 +15,8 @@ fn callback_code(uri: &url::Url, expected: &url::Url, state: &str) -> Result<Str
     if &base != expected || uri.fragment().is_some() || uri.as_str().len() > 16 * 1024 {
         return Err("OAuth callback redirect mismatch".into());
     }
-    let query = uri.query().unwrap_or("").as_bytes();
-    for (offset, byte) in query.iter().enumerate() {
-        if *byte == b'%'
-            && (query.get(offset + 1).is_none_or(|b| !b.is_ascii_hexdigit())
-                || query.get(offset + 2).is_none_or(|b| !b.is_ascii_hexdigit()))
-        {
-            return Err("Invalid callback percent encoding".into());
-        }
+    if !crate::redirect::valid_percent_encoding(uri.query().unwrap_or("")) {
+        return Err("Invalid callback percent encoding".into());
     }
     let pairs: Vec<_> = uri.query_pairs().collect();
     let mut params = BTreeMap::new();

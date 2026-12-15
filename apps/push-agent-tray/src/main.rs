@@ -23,15 +23,7 @@ fn main() {
         .unwrap_or_else(|message| callback_exit(Err(message)));
     if args.first().is_some_and(|a| a == "--oauth-callback") {
         let result = if args.len() == 2 {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|_| "Cannot connect to the tray.".to_owned())
-                .and_then(|runtime| {
-                    runtime.block_on(
-                        push_tray_core::connections::push_mcp_connections::relay_callback(&args[1]),
-                    )
-                })
+            relay_callback(&args[1])
         } else {
             Err("Invalid OAuth callback invocation.".into())
         };
@@ -51,10 +43,21 @@ fn main() {
     }
     #[cfg(target_os = "macos")]
     if std::env::var_os("PUSH_TRAY_OAUTH_RELAY").is_some() {
-        app::run_oauth_receiver();
-        return;
+        push_tray_core::connections::push_mcp_connections::protocol::run_callback_receiver(|uri| {
+            callback_exit(uri.and_then(|uri| relay_callback(&uri)))
+        });
     }
     app::run();
+}
+
+fn relay_callback(uri: &str) -> Result<(), String> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| "Cannot connect to the tray.".to_owned())
+        .and_then(|runtime| {
+            runtime.block_on(push_tray_core::connections::push_mcp_connections::relay_callback(uri))
+        })
 }
 
 fn callback_exit(result: Result<(), String>) -> ! {

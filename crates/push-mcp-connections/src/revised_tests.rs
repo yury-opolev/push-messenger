@@ -76,6 +76,9 @@ fn configurable_redirect_validation_and_defaults() {
         serde_json::json!({"scheme":"javascript:alert(1)"}),
         serde_json::json!({"scheme":"mailto:auth"}),
         serde_json::json!({"scheme":"ms-settings://auth"}),
+        serde_json::json!({"scheme":"c:/callback"}),
+        serde_json::json!({"scheme":"c://auth/callback"}),
+        serde_json::json!({"scheme":"com.example.app://auth/%GG"}),
         serde_json::json!({"scheme":"com.example.app://auth?x=1"}),
         serde_json::json!({"scheme":"com.example.app://auth#fragment"}),
         serde_json::json!({"scheme":"com.example.app://user:pass@auth"}),
@@ -85,6 +88,7 @@ fn configurable_redirect_validation_and_defaults() {
         serde_json::json!({"loopback":{"host":"localhost","path":"/callback?x","port":0}}),
         serde_json::json!({"loopback":{"host":"localhost","path":"//auth","port":0}}),
         serde_json::json!({"loopback":{"host":"localhost","path":"/a/../b","port":0}}),
+        serde_json::json!({"loopback":{"host":"localhost","path":"/%GG","port":0}}),
         serde_json::json!({"loopback":{"host":"localhost","path":"","port":65536}}),
         serde_json::json!({"scheme":"com.example.app://auth","loopback":{"host":"localhost","path":"","port":0}}),
     ] {
