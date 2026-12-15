@@ -16,13 +16,16 @@ use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
     SE_KERNEL_OBJECT,
 };
+use windows_sys::Win32::Security::RevertToSelf;
 use windows_sys::Win32::Security::{
-    DACL_SECURITY_INFORMATION, GetTokenInformation, PSECURITY_DESCRIPTOR, PSID,
-    SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION, GetAce, GetSecurityDescriptorDacl,
+    GetTokenInformation, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
+    TokenUser,
 };
-use windows_sys::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId};
+use windows_sys::Win32::System::Pipes::{GetNamedPipeServerProcessId, ImpersonateNamedPipeClient};
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcess, GetCurrentThread, OpenProcess, OpenProcessToken, OpenThreadToken,
+    PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::core::PWSTR;
 
@@ -105,20 +108,62 @@ impl Listener {
     }
 
     fn admits_client(&self, pipe: &NamedPipeServer) -> bool {
-        let mut pid = 0u32;
-        // SAFETY: the handle is the connected pipe instance we own; pid is a valid out
-        // pointer.
-        let ok = unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid) };
-        if ok == 0 {
+        // SAFETY: this is our connected local pipe. No await occurs while impersonating.
+        if unsafe { ImpersonateNamedPipeClient(pipe.as_raw_handle()) } == 0 {
             return false;
         }
-        match pid_user_sid(pid) {
+        let sid = client_token_sid();
+        // SAFETY: restore the thread identity before any other work (also on failure).
+        if unsafe { RevertToSelf() } == 0 {
+            // Continuing under an unexpected identity is not safe.
+            std::process::abort();
+        }
+        match sid {
             Ok(sid) => sid == self.our_sid || sid == SYSTEM_SID,
             Err(_) => false,
         }
     }
 
     pub(super) fn dacl_sddl(&self) -> io::Result<String> {
+        let descriptor = self.security_descriptor()?;
+        descriptor.sddl()
+    }
+
+    pub(super) fn dacl_user_sids(&self) -> io::Result<Vec<String>> {
+        let descriptor = self.security_descriptor()?;
+        let (mut present, mut defaulted) = (0, 0);
+        let mut acl: *mut ACL = ptr::null_mut();
+        // SAFETY: the live OS descriptor owns the DACL and all ACE/SID buffers.
+        if unsafe {
+            GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut acl, &mut defaulted)
+        } == 0
+            || present == 0
+            || acl.is_null()
+        {
+            return Err(io::Error::other("pipe DACL is missing"));
+        }
+        let mut sids = Vec::new();
+        // SAFETY: GetSecurityDescriptorDacl succeeded with a non-null ACL.
+        for n in 0..unsafe { (*acl).AceCount } {
+            let mut ace = ptr::null_mut();
+            // SAFETY: n is below AceCount and ace is a valid out pointer.
+            if unsafe { GetAce(acl, u32::from(n), &mut ace) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let ace = ace.cast::<ACCESS_ALLOWED_ACE>();
+            // SAFETY: GetAce returned a valid ACE; type 0 is ACCESS_ALLOWED_ACE_TYPE.
+            if unsafe { (*ace).Header.AceType } != 0 {
+                return Err(io::Error::other("non-allow ACE in pipe DACL"));
+            }
+            // SAFETY: an allowed ACE's variable-length SID begins at SidStart.
+            sids.push(sid_string(
+                unsafe { &raw const (*ace).SidStart }.cast_mut().cast(),
+            )?);
+        }
+        Ok(sids)
+    }
+
+    fn security_descriptor(&self) -> io::Result<SecurityDescriptor> {
         let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
         // SAFETY: the handle is our live pipe instance; the owner/group/DACL/SACL out
         // pointers may be null; descriptor is a valid out pointer, LocalFree'd below.
@@ -137,13 +182,18 @@ impl Listener {
         if status != 0 {
             return Err(io::Error::from_raw_os_error(status as i32));
         }
-        let descriptor = SecurityDescriptor(descriptor);
+        Ok(SecurityDescriptor(descriptor))
+    }
+}
+
+impl SecurityDescriptor {
+    fn sddl(&self) -> io::Result<String> {
         let mut text: PWSTR = ptr::null_mut();
         // SAFETY: descriptor is the valid descriptor GetSecurityInfo returned; text is a
         // valid out pointer; the length out pointer may be null.
         let ok = unsafe {
             ConvertSecurityDescriptorToStringSecurityDescriptorW(
-                descriptor.0,
+                self.0,
                 SDDL_REVISION_1,
                 DACL_SECURITY_INFORMATION,
                 &mut text,
@@ -239,10 +289,24 @@ fn process_user_sid(process: HANDLE) -> io::Result<String> {
         return Err(io::Error::last_os_error());
     }
     let token = OwnedHandle(token);
+    token_user_sid(token.0)
+}
+
+fn client_token_sid() -> io::Result<String> {
+    let mut token: HANDLE = ptr::null_mut();
+    // SAFETY: current thread is impersonating the pipe client; token is a valid out ptr.
+    if unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let token = OwnedHandle(token);
+    token_user_sid(token.0)
+}
+
+fn token_user_sid(token: HANDLE) -> io::Result<String> {
     let mut length = 0u32;
     // SAFETY: a size query: a null buffer of length 0 and a valid out pointer; it fails
     // with ERROR_INSUFFICIENT_BUFFER and sets length.
-    unsafe { GetTokenInformation(token.0, TokenUser, ptr::null_mut(), 0, &mut length) };
+    unsafe { GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut length) };
     if length == 0 {
         return Err(io::Error::last_os_error());
     }
@@ -251,7 +315,7 @@ fn process_user_sid(process: HANDLE) -> io::Result<String> {
     // SAFETY: buffer is writable, 8-aligned and at least `length` bytes long.
     let ok = unsafe {
         GetTokenInformation(
-            token.0,
+            token,
             TokenUser,
             buffer.as_mut_ptr().cast(),
             length,

@@ -10,6 +10,7 @@
 
 pub mod autostart;
 pub mod client;
+pub mod connections;
 pub mod glyph;
 pub mod history;
 pub mod icon;

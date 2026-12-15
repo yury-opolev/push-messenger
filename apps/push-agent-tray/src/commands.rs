@@ -48,6 +48,8 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         switch_over,
         quit,
         report_motion,
+        connections_view,
+        connection_action,
     ]
 }
 
@@ -69,6 +71,7 @@ fn agent(app: &AppHandle, id: &str) -> Result<InstanceView, String> {
 pub struct WindowReply {
     view: WindowView,
     select: Option<String>,
+    connections: bool,
 }
 
 #[tauri::command]
@@ -91,7 +94,101 @@ async fn window_view(window: WebviewWindow, app: AppHandle) -> Result<WindowRepl
     Ok(WindowReply {
         view: view_model::window_view(&views, global),
         select,
+        connections: shell
+            .show_connections
+            .swap(false, std::sync::atomic::Ordering::SeqCst),
     })
+}
+
+#[derive(Serialize)]
+struct ConnectionView {
+    #[serde(flatten)]
+    status: push_tray_core::connections::push_mcp_connections::Status,
+    agents: Vec<String>,
+}
+
+#[tauri::command]
+async fn connections_view(
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<Vec<ConnectionView>, String> {
+    main_only(&window)?;
+    let shell = app.state::<Shell>();
+    let Some(manager) = shell.connections.get() else {
+        return Ok(vec![]);
+    };
+    let views = shell.views.borrow().clone();
+    let usages = tauri::async_runtime::spawn_blocking(move || {
+        views
+            .into_iter()
+            .map(|v| {
+                let selection = push_tray_core::connections::selection(&v.dir);
+                (v.name, selection)
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|_| "cannot read connection usage")?;
+    Ok(manager
+        .statuses()
+        .into_iter()
+        .map(|status| {
+            let agents = usages
+                .iter()
+                .filter(|(_, s)| s.contains(&status.name))
+                .map(|(name, _)| name.clone())
+                .collect();
+            ConnectionView { status, agents }
+        })
+        .collect())
+}
+
+#[tauri::command]
+async fn connection_action(
+    window: WebviewWindow,
+    app: AppHandle,
+    name: String,
+    action: String,
+) -> Result<(), String> {
+    use push_tray_core::connections::push_mcp_connections::runtime::Action;
+    main_only(&window)?;
+    let shell = app.state::<Shell>();
+    let manager = shell
+        .connections
+        .get()
+        .ok_or("Connections have not started")?
+        .clone();
+    if !manager.statuses().iter().any(|s| s.name == name) {
+        return Err("unknown connection".into());
+    }
+    if action == "restart_agents" {
+        let views = shell.views.borrow().clone();
+        let dirs = tauri::async_runtime::spawn_blocking(move || {
+            views
+                .into_iter()
+                .filter(|v| v.connected)
+                .filter(|v| push_tray_core::connections::selection(&v.dir).contains(&name))
+                .map(|v| v.dir)
+                .collect::<Vec<_>>()
+        })
+        .await
+        .map_err(|_| "cannot read connection usage")?;
+        for dir in dirs {
+            shell.send(Command::RestartBackend(dir))?;
+        }
+        return Ok(());
+    }
+    let action = match action.as_str() {
+        "sign_in" => Action::SignIn,
+        "sign_out" => Action::SignOut,
+        "refresh" => Action::Refresh,
+        "test" => Action::Test,
+        "cancel" => Action::Cancel,
+        _ => return Err("unknown connection action".into()),
+    };
+    let result = manager.action(&name, action).await;
+    shell.request_refresh();
+    result
 }
 
 #[tauri::command]

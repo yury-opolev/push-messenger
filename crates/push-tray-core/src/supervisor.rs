@@ -118,15 +118,23 @@ pub struct ProcessSpawner {
 
 impl Spawner for ProcessSpawner {
     fn spawn(&self, dir: &Path) -> io::Result<Box<dyn Child>> {
-        let child = crate::hidden_command(&self.bridge_exe)
+        let child = self.command(dir).spawn()?;
+        Ok(Box::new(ProcessChild(child)))
+    }
+}
+
+impl ProcessSpawner {
+    pub fn command(&self, dir: &Path) -> std::process::Command {
+        let mut command = crate::hidden_command(&self.bridge_exe);
+        command
             .arg("--dir")
             .arg(dir)
             .arg("run")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn()?;
-        Ok(Box::new(ProcessChild(child)))
+            .env_remove(push_mcp_connections::LINK_ENV);
+        command
     }
 }
 

@@ -25,6 +25,7 @@ push-agent-key.workspace = true
 push-bridge-control.workspace = true
 push-domain.workspace = true
 push-media.workspace = true
+push-mcp-connections.workspace = true
 push-sdk.workspace = true
 push-voice-adapter-proto.workspace = true
 rand.workspace = true

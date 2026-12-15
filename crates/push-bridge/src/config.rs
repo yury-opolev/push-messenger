@@ -74,6 +74,13 @@ pub struct Config {
     /// `false` turns both off.
     #[serde(default = "yes")]
     pub tools: bool,
+    /// Tray-owned authenticated MCP servers; absent or [] means no change.
+    #[serde(default, skip_serializing_if = "is_no_connections")]
+    pub connections: push_mcp_connections::Selection,
+}
+
+fn is_no_connections(value: &push_mcp_connections::Selection) -> bool {
+    !value.enabled()
 }
 
 fn yes() -> bool {
@@ -559,6 +566,22 @@ impl Config {
     /// and the backend's section.
     pub fn validate(&self) -> Result<(), ConfigError> {
         let invalid = |message: &str| Err(ConfigError::Invalid(message.to_owned()));
+        if let push_mcp_connections::Selection::Names(names) = &self.connections {
+            let unique: std::collections::BTreeSet<_> = names.iter().collect();
+            if names.len() > 32
+                || unique.len() != names.len()
+                || names.iter().any(|n| !push_mcp_connections::valid_name(n))
+            {
+                return invalid(
+                    "connections must contain at most 32 unique valid connection names",
+                );
+            }
+            if self.tools && names.iter().any(|n| n == "push") {
+                return invalid(
+                    "connection push conflicts with bridge tools; choose another name or set tools:false",
+                );
+            }
+        }
         if !(self.api_url.starts_with("https://") || self.api_url.starts_with("http://")) {
             return invalid("api_url must start with https:// (or http://)");
         }
@@ -713,6 +736,24 @@ mod tests {
 
     fn load(fixture: &Fixture, config: &serde_json::Value) -> Result<Config, ConfigError> {
         Config::load(&write(fixture, config))
+    }
+
+    #[test]
+    fn connection_selection_validates_names_duplicates_and_builtin_tool_collision() {
+        let fixture = fixture();
+        for names in [
+            json!(["../notes"]),
+            json!(["notes", "notes"]),
+            json!(["push"]),
+        ] {
+            let mut value = minimal(&fixture);
+            value["connections"] = names;
+            assert!(load(&fixture, &value).unwrap().validate().is_err());
+        }
+        let mut value = minimal(&fixture);
+        value["tools"] = json!(false);
+        value["connections"] = json!(["push"]);
+        assert!(load(&fixture, &value).unwrap().validate().is_ok());
     }
 
     #[test]

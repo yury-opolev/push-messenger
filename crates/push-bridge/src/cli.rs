@@ -49,6 +49,10 @@ pub enum Command {
     /// Serves the bridge's tools to Coda over stdio (MCP); Coda starts it, people do not,
     /// so the help does not list it.
     ToolsMcp,
+    /// OAuth connection adapter; contains no provider credentials.
+    Connect {
+        name: String,
+    },
     Help,
 }
 
@@ -152,6 +156,9 @@ pub fn parse(
         }
     }
     let command = match words.as_slice() {
+        [command, name] if command == "connect" && push_mcp_connections::valid_name(name) => {
+            Command::Connect { name: name.clone() }
+        }
         [] => return Err("no command given".to_owned()),
         [word] => match word.as_str() {
             "keygen" => Command::Keygen,
