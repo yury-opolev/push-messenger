@@ -43,7 +43,7 @@ jobs:
           workspaces: |
             . -> target
             apps/push-agent-tray -> target
-          save-if: ${{ always() }}
+          cache-on-failure: true
       - run: cargo test -p push-mcp-connections --lib --locked
       - run: cargo clippy -p push-mcp-connections --all-targets --locked -- -D warnings
       - run: cargo clippy --manifest-path apps/push-agent-tray/Cargo.toml --locked -- -D warnings
