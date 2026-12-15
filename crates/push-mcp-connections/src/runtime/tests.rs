@@ -258,6 +258,7 @@ async fn native_os_protocol_launch_relays_callback_to_real_tray_ipc() {
     let server = server().await;
     let mut cfg = config(&server.fake);
     cfg.redirect = Some(crate::Redirect::Scheme(format!("{scheme}://auth/callback")));
+    *lock(&server.fake.registered_redirect) = cfg.private_redirect().map(str::to_owned);
     let browser = Arc::new(TestBrowser::default());
     browser.hold.store(true, Ordering::SeqCst);
     let manager = Manager::start(vec![cfg], Arc::new(MemoryStore::default()), browser.clone())
@@ -329,6 +330,27 @@ async fn native_os_protocol_launch_relays_callback_to_real_tray_ipc() {
     }
     #[cfg(target_os = "macos")]
     {
+        let invalid = callback.replace("/callback?", "/wrong/../callback?");
+        let output = tokio::time::timeout(
+            Duration::from_secs(15),
+            tokio::process::Command::new("/usr/bin/open")
+                .args(["-n", "-W", &invalid])
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .expect("invalid native callback process did not exit")
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "macOS did not launch the synthetic handler"
+        );
+        assert!(
+            lock(&manager.connections["notes"].session)
+                .pending
+                .is_some(),
+            "native URL delivery must not normalize a mismatching callback path"
+        );
         let output = tokio::time::timeout(
             Duration::from_secs(5),
             tokio::process::Command::new("/usr/bin/open")

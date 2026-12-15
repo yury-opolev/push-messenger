@@ -2,7 +2,9 @@
 //! one answers only the window labelled [`window::LABEL`]. All are async, so none runs on
 //! the main thread. Errors are short texts the page shows inline.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
 use std::time::Duration;
 
 use push_tray_core::logtail::{self, Chunk, TAIL_LINES};
@@ -134,13 +136,13 @@ async fn connections_view(
     Ok(manager
         .statuses()
         .into_iter()
-        .map(|status| {
+        .filter_map(|status| {
             let agents = usages
                 .iter()
                 .filter(|(_, s)| s.contains(&status.name))
                 .map(|(name, _)| name.clone())
                 .collect();
-            let config = manager.config(&status.name).expect("active connection");
+            let config = manager.config(&status.name)?;
             let redirect = config
                 .private_redirect()
                 .map(str::to_owned)
@@ -160,12 +162,12 @@ async fn connections_view(
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get(&status.name)
                 .cloned();
-            ConnectionView {
+            Some(ConnectionView {
                 status,
                 agents,
                 redirect,
                 registration,
-            }
+            })
         })
         .collect())
 }

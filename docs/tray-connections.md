@@ -245,6 +245,7 @@ $env:BRIDGE_TEST_EXE = (Resolve-Path .\target\debug\push-agent-bridge.exe).Path
 $env:TRAY_TEST_EXE = (Resolve-Path .\apps\push-agent-tray\target\release\push-agent-tray.exe).Path
 cargo test -p push-mcp-connections production_coda_bridge_launcher --lib -- --ignored
 cargo test -p push-mcp-connections native_store_is_user_scoped --lib -- --ignored
+cargo test -p push-mcp-connections native_os_protocol_launch --lib -- --ignored
 ```
 
 Build the tray release executable first. The Coda test uses the actual tray
@@ -254,6 +255,9 @@ two concurrent processes, isolated fixture homes, **explicit `CODA_USER_MCP_DIR`
 only synthetic credentials, and project isolation on/off. `CODA_HOME` alone does not
 isolate Coda's user MCP configuration. It fails if the tray endpoint is already occupied
 rather than attaching to an actual tray. It never prompts a model or invokes real login.
+The native OS launch test uses only a unique synthetic scheme and the actual callback-only
+tray executable; Windows ShellExecute and macOS LaunchServices must deliver its callback
+through the authenticated per-user tray endpoint.
 
 Real-account consent/browser UX, reboot, a second OS account/remote Windows client,
 and macOS/Linux desktop secure-store behavior require their respective native/manual

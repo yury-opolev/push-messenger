@@ -24,6 +24,11 @@ fn macos_launchservices_register_and_unregister_synthetic_scheme() {
     ));
     registry.remove(&scheme).unwrap();
     assert!(!root.join(format!("scheme-{scheme}.json")).exists());
+    assert!(matches!(
+        registry.ensure(&scheme, None).unwrap(),
+        Registration::Ready
+    ));
+    registry.retain(&[]).unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }
 
