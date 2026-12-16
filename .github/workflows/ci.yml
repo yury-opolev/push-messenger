@@ -213,6 +213,8 @@ jobs:
       - run: cargo clippy --manifest-path apps/push-agent-tray/Cargo.toml --locked -- -D warnings
       - run: cargo build --manifest-path apps/push-agent-tray/Cargo.toml --release --locked
       - run: cargo test -p push-bridge-control -p push-tray-core -p push-bridge -p push-mcp-connections --locked
+      - name: Native synthetic Windows credential persistence
+        run: cargo test -p push-mcp-connections --lib native_store_ --locked -- --ignored --test-threads=1
       - name: Native synthetic Windows protocol callback relay
         shell: pwsh
         run: |

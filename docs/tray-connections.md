@@ -222,12 +222,16 @@ outcome, avoiding concurrent-process rollover and callback-URI persistence.
   Access and ID tokens are memory-only.
 - Each encryption generates a fresh, single-use random 256-bit data key and a random
   128-bit key id using the OS CSPRNG. The native entry name is
-  `v2.<SHA256(connection key)>.<hex key id>` in service `push-agent-tray.mcp.keys`;
+  `v2.<first 128 bits of SHA256(connection key), hex>.<hex key id>` in service
+  `push-agent-tray.mcp.keys`;
   only **32 bytes**, never the serialized refresh credential, occupy that entry.
   Windows uses the current user's encrypted Credential Manager with
   `CRED_PERSIST_LOCAL_MACHINE` (local persistence across logons, **not** the unrelated
   DPAPI `CRYPTPROTECT_LOCAL_MACHINE` protection scope). No machine-scope DPAPI flag,
   enterprise roaming, plaintext fallback or embedded encryption key is used.
+  Windows targets are limited to 128 UTF-16 code units and use a constant
+  `push-agent-tray` username (at most 32 code units), not the duplicated key id.
+  Numeric Win32 write errors are surfaced without native names or key material.
   macOS uses native Keychain; Linux uses native Secret Service. Native key wrapping
   remains OS/provider-controlled, including Keychain/Secret Service protection policy.
 - Refresh credentials and the account index use **AES-256-GCM**. Each key encrypts exactly
@@ -262,6 +266,9 @@ outcome, avoiding concurrent-process rollover and callback-URI persistence.
   on the next successful refresh, then deleted. V1 files remain readable (including
   their former 65,500-byte plaintext limit) and migrate to v2 on their next write;
   their shared native key is retained until no sibling v1 record references it.
+  Existing v2 entries with full 256-bit group hashes remain readable and discoverable
+  for cleanup; subsequent writes use short groups and fresh key ids. File hashes,
+  authenticated headers and the encryption algorithm are unchanged.
   Refresh-token growth uses the same envelope path. Startup enumerates this service's
   versioned native key names and removes unreferenced keys, recognized temporary files
   and keyless ciphertext files. Sign out/Remove connection revoke every versioned key

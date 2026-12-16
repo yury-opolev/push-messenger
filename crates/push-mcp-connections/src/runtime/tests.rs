@@ -1161,13 +1161,16 @@ async fn persistence_failure_keeps_specific_safe_reason_in_status() {
     let s = server().await;
     let store = Arc::new(MemoryStore::default());
     let m = manager(&s.fake, store.clone()).await;
-    *lock(&store.write_error) = Some("credential exceeds encrypted file limit");
-    assert!(m.action("notes", Action::SignIn).await.is_err());
-    assert_eq!(m.statuses()[0].state, State::NeedsSignIn);
-    assert_eq!(
-        m.statuses()[0].error.as_deref(),
-        Some("credential exceeds encrypted file limit")
-    );
+    for error in [
+        "credential exceeds encrypted file limit",
+        "OS secure store write failed (Win32 error 8)",
+        "credential name exceeds OS secure store limit",
+    ] {
+        *lock(&store.write_error) = Some(error);
+        assert!(m.action("notes", Action::SignIn).await.is_err());
+        assert_eq!(m.statuses()[0].state, State::NeedsSignIn);
+        assert_eq!(m.statuses()[0].error.as_deref(), Some(error));
+    }
     *lock(&store.write_error) = None;
     m.action("notes", Action::SignIn).await.unwrap();
     *lock(&store.write_error) = Some("encrypted credential file write failed");
@@ -1177,15 +1180,19 @@ async fn persistence_failure_keeps_specific_safe_reason_in_status() {
         Some("encrypted credential file write failed")
     );
     assert_eq!(m.statuses()[0].state, State::NeedsSignIn);
-    *lock(&store.write_error) = Some("UPSTREAM_SECRET untrusted provider error");
-    assert!(m.action("notes", Action::SignIn).await.is_err());
-    assert!(
-        !m.statuses()[0]
-            .error
-            .as_deref()
-            .unwrap()
-            .contains("UPSTREAM_SECRET")
-    );
+    for error in [
+        "UPSTREAM_SECRET untrusted provider error",
+        "OS secure store write failed (Win32 error UPSTREAM_SECRET)",
+        "OS secure store write failed (Win32 error 8) UPSTREAM_SECRET",
+        "OS secure store write failed (Win32 error 4294967296)",
+    ] {
+        *lock(&store.write_error) = Some(error);
+        assert!(m.action("notes", Action::SignIn).await.is_err());
+        assert_eq!(
+            m.statuses()[0].error.as_deref(),
+            Some("Connection action failed; check registration or sign in again")
+        );
+    }
     m.shutdown();
 }
 
