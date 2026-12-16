@@ -35,6 +35,9 @@ pub fn now() -> u64 {
 
 #[async_trait::async_trait]
 pub trait TokenStore: Send + Sync {
+    async fn cleanup(&self) -> Result<(), String> {
+        Ok(())
+    }
     async fn get(&self, key: &str) -> Result<Option<String>, String>;
     async fn set(&self, key: &str, value: &str) -> Result<(), String>;
     async fn clear(&self, key: &str) -> Result<(), String>;
@@ -141,6 +144,11 @@ impl Manager {
         browser: Arc<dyn Browser>,
     ) -> Result<Arc<Self>, String> {
         crate::validate_configs(&configs)?;
+        let cleanup = if configs.is_empty() {
+            Ok(())
+        } else {
+            store.cleanup().await
+        };
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
@@ -215,11 +223,21 @@ impl Manager {
             lock(&m.tasks).push(tokio::spawn(async move {
                 store_worker(weak, store, receiver).await
             }));
-            let manager = m.clone();
-            let epoch = lock(&c.session).epoch.clone();
-            lock(&m.tasks).push(tokio::spawn(
-                async move { manager.initialize(c, epoch).await },
-            ));
+            if let Err(error) = &cleanup {
+                let mut session = lock(&c.session);
+                session.status.state = State::NeedsSignIn;
+                session.status.error = Some(
+                    store::public_error(error)
+                        .unwrap_or("Secure credential storage unavailable")
+                        .into(),
+                );
+            } else {
+                let manager = m.clone();
+                let epoch = lock(&c.session).epoch.clone();
+                lock(&m.tasks).push(tokio::spawn(
+                    async move { manager.initialize(c, epoch).await },
+                ));
+            }
         }
         let weak = Arc::downgrade(&m);
         let cancel = m.cancel.clone();
@@ -438,11 +456,12 @@ impl Manager {
         let result: Result<(), String> = tokio::select! {
             _=epoch.cancel.cancelled()=>return, r=result=>r
         };
-        if result.is_err() {
+        if let Err(error) = result {
             self.fail(
                 &c,
                 &epoch,
-                "silent acquisition failed; sign in from the tray",
+                store::public_error(&error)
+                    .unwrap_or("silent acquisition failed; sign in from the tray"),
             );
         }
     }
@@ -515,9 +534,14 @@ impl Manager {
                     self.fail(c, epoch, "silent refresh failed; sign in from the tray");
                     return Err(format!("{} needs sign-in in the tray", c.config.name));
                 }
-                if self.save(c, epoch, &tokens).await.is_err() {
-                    self.fail(c, epoch, "OS secure store unavailable; sign in again");
-                    return Err("OS secure store unavailable".into());
+                if let Err(error) = self.save(c, epoch, &tokens).await {
+                    self.fail(
+                        c,
+                        epoch,
+                        store::public_error(&error)
+                            .unwrap_or("OS secure store unavailable; sign in again"),
+                    );
+                    return Err(error);
                 }
                 self.install(c, epoch, tokens.clone())?;
             }
@@ -559,8 +583,12 @@ impl Manager {
             let mut s = lock(&c.session);
             if s.epoch.number == epoch.number {
                 s.revoking = false;
-                if result.is_err() {
-                    s.status.error = Some("OS secure store could not clear credential".into());
+                if let Err(error) = &result {
+                    s.status.error = Some(
+                        store::public_error(error)
+                            .unwrap_or("OS secure store could not clear credential")
+                            .into(),
+                    );
                 }
             }
             return result;
@@ -617,6 +645,8 @@ impl Manager {
             if check(&s, &epoch).is_ok() {
                 s.status.error = Some(if error.starts_with("Authorization refused: ") {
                     error.clone()
+                } else if let Some(error) = store::public_error(error) {
+                    error.into()
                 } else {
                     "Connection action failed; check registration or sign in again".into()
                 });
@@ -999,7 +1029,16 @@ async fn store_worker(
                                 .as_bytes()
                         )
                     );
-                    if let Some(previous) = store.get(&c.key).await?
+                    let previous = match store.get(&c.key).await {
+                        Ok(previous) => previous,
+                        Err(error) if store::invalid_record(&error) => {
+                            tracing::warn!("Discarding damaged credentials before new sign-in");
+                            store.clear(&c.key).await?;
+                            None
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    if let Some(previous) = previous
                         && previous.starts_with(&format!("{}/", c.key))
                         && previous != key
                     {
@@ -1021,15 +1060,24 @@ async fn store_worker(
             }
             Write::Clear { done } => {
                 let result = async {
-                    if let Some(key) = store.get(&c.key).await?
+                    let previous = store.get(&c.key).await;
+                    if let Ok(Some(key)) = &previous
                         && key.starts_with(&format!("{}/", c.key))
                     {
-                        known.insert(key);
+                        known.insert(key.clone());
                     }
+                    let mut result = Ok(());
                     for key in &known {
-                        store.clear(key).await?;
+                        result = result.and(store.clear(key).await);
                     }
-                    store.clear(&c.key).await?;
+                    result = result.and(store.clear(&c.key).await);
+                    result?;
+                    // A successful group deletion does not require decoding its old index.
+                    if let Err(error) = previous
+                        && !store::invalid_record(&error)
+                    {
+                        return Err(error);
+                    }
                     known.clear();
                     Ok(())
                 }

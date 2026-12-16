@@ -1,0 +1,127 @@
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use zeroize::Zeroizing;
+
+#[cfg(unix)]
+#[path = "files_unix.rs"]
+mod platform;
+#[cfg(windows)]
+#[path = "files_windows.rs"]
+mod platform;
+
+pub(super) fn root() -> Result<PathBuf, String> {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or("credential profile directory unavailable")?;
+    #[cfg(windows)]
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .ok_or("credential profile directory unavailable")?;
+    #[cfg(target_os = "macos")]
+    let base = home.join("Library").join("Application Support");
+    #[cfg(target_os = "linux")]
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".local").join("share"));
+    if !base.is_absolute()
+        || !base.starts_with(&home)
+        || base
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("credential directory must be inside the user profile".into());
+    }
+    Ok(base.join("push-messenger").join("credentials"))
+}
+
+pub(super) fn prepare(root: &Path) -> Result<(), String> {
+    if !root.is_absolute() {
+        return Err("credential directory must be absolute".into());
+    }
+    let mut missing = Vec::new();
+    for ancestor in root.ancestors() {
+        match fs::symlink_metadata(ancestor) {
+            Ok(meta) => {
+                if !meta.is_dir() || platform::is_link(&meta) {
+                    return Err("unsafe encrypted credential directory".into());
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => missing.push(ancestor),
+            Err(_) => return Err("encrypted credential directory unavailable".into()),
+        }
+    }
+    for dir in missing.into_iter().rev() {
+        platform::create_dir(dir).map_err(|_| "cannot create private credential directory")?;
+    }
+    platform::validate(root, true).map_err(|_| "unsafe encrypted credential directory".into())
+}
+
+pub(super) fn validate_file(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if !meta.is_file() || platform::is_link(&meta) {
+                return Err("unsafe encrypted credential file".into());
+            }
+            platform::validate(path, false).map_err(|_| "unsafe encrypted credential file")?;
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err("encrypted credential file unreadable; sign in again".into()),
+    }
+}
+
+pub(super) fn read(path: &Path) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+    if !validate_file(path)? {
+        return Ok(None);
+    }
+    let file = platform::open_read(path)
+        .map_err(|_| "encrypted credential file unreadable; sign in again")?;
+    let meta = file
+        .metadata()
+        .map_err(|_| "encrypted credential file unreadable; sign in again")?;
+    if !meta.is_file() || meta.len() > super::envelope::MAX_FILE as u64 {
+        return Err("invalid encrypted credential; sign in again".into());
+    }
+    let mut bytes = Zeroizing::new(Vec::new());
+    file.take(super::envelope::MAX_FILE as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "encrypted credential file unreadable; sign in again")?;
+    if bytes.len() > super::envelope::MAX_FILE {
+        return Err("invalid encrypted credential; sign in again".into());
+    }
+    Ok(Some(bytes))
+}
+
+pub(super) fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    validate_file(path)?;
+    let temp = path.with_extension(format!("{}.tmp", oauth2::CsrfToken::new_random().secret()));
+    let result = (|| {
+        let mut file = platform::create_file(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        platform::validate(&temp, false)?;
+        platform::replace(&temp, path)?;
+        platform::sync_parent(path)
+    })();
+    let cleanup = match fs::remove_file(&temp) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    };
+    result
+        .and(cleanup)
+        .map_err(|_: std::io::Error| "encrypted credential file write failed".into())
+}
+
+pub(super) fn remove(path: &Path) -> Result<(), String> {
+    // unlink removes a link itself, never its target.
+    match fs::remove_file(path) {
+        Ok(()) => platform::sync_parent(path)
+            .map_err(|_| "encrypted credential file deletion failed".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err("encrypted credential file deletion failed".into()),
+    }
+}
