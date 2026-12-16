@@ -1,4 +1,4 @@
-# Weekly rescan of the images pinned on main with a current vulnerability database, so a
+# Daily rescan of the images pinned on main with a current vulnerability database, so a
 # CVE published after an image was pinned raises an alert: every third-party image the
 # chart deploys (deploy/helm/chart-images.sh: coturn, PostgreSQL, Redis), the runtime base
 # of this repository's own images (deploy/docker/Dockerfile), and a fresh build of
@@ -12,7 +12,7 @@ name: image-rescan
 
 on:
   schedule:
-    - cron: "17 5 * * 1"
+    - cron: "17 5 * * *"
   workflow_dispatch:
 
 permissions:
@@ -96,15 +96,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ALERT_OWNER: yury-opolev
         run: |
           label=image-vulnerability
           gh label create "$label" --color B60205 \
             --description "A pinned image has a fixable HIGH or CRITICAL vulnerability" 2>/dev/null || true
-          body="The weekly image rescan found a fixable HIGH or CRITICAL vulnerability in an image pinned on main: $RUN_URL (the failed scan jobs list the findings). Deliver the fix as described in docs/calls.md, \"Security updates of the chart's images\"."
+          body="The daily image rescan found a fixable HIGH or CRITICAL vulnerability in an image pinned on main: $RUN_URL (the failed scan jobs list the findings). Owner: @$ALERT_OWNER. Deliver the fix as described in docs/calls.md, \"Security updates of the chart's images\"."
           issue=$(gh issue list --label "$label" --state open --limit 1 --json number --jq '.[0].number // empty')
           if [ -n "$issue" ]; then
+            gh issue edit "$issue" --add-assignee "$ALERT_OWNER"
             gh issue comment "$issue" --body "$body"
           else
-            gh issue create --label "$label" \
+            gh issue create --label "$label" --assignee "$ALERT_OWNER" \
               --title "Pinned image has a fixable HIGH/CRITICAL vulnerability" --body "$body"
           fi
