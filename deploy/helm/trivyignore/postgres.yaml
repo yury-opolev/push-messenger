@@ -8,6 +8,9 @@
 # gosu once, as root, to switch to the postgres user and exec postgres: it parses its argv
 # only, and uses none of the affected packages' network, TLS, certificate, archive or
 # template code. Upstream's position: https://github.com/tianon/gosu/blob/master/SECURITY.md.
+# Reviewed 2026-12-16: govulncheck v1.1.4 -mode=binary -show=verbose on the pinned
+# image's gosu reports no affected vulnerable symbols. The five December advisories
+# below appear only at module level, not as imported packages or called symbols.
 vulnerabilities:
   - id: CVE-2025-61726
     paths: ["usr/local/bin/gosu"]
@@ -112,4 +115,24 @@ vulnerabilities:
   - id: CVE-2026-97031
     paths: ["usr/local/bin/gosu"]
     statement: Go standard library in gosu; not reachable from gosu's privilege drop
+    expired_at: 2027-02-01
+  - id: CVE-2026-97044
+    paths: ["usr/local/bin/gosu"]
+    statement: "vulnerable_code_not_in_execute_path: gosu does not invoke net/http or IDNA conversion (GO-2026-7051)"
+    expired_at: 2027-02-01
+  - id: CVE-2026-97047
+    paths: ["usr/local/bin/gosu"]
+    statement: "vulnerable_code_not_in_execute_path: gosu does not serve HTTP/2 or forward proxy trailers (GO-2026-7052)"
+    expired_at: 2027-02-01
+  - id: CVE-2026-97048
+    paths: ["usr/local/bin/gosu"]
+    statement: "vulnerable_code_not_in_execute_path: gosu does not parse HTTP or MIME media types (GO-2026-7037)"
+    expired_at: 2027-02-01
+  - id: CVE-2026-97049
+    paths: ["usr/local/bin/gosu"]
+    statement: "vulnerable_code_not_in_execute_path: gosu does not parse multipart Content-Disposition headers (GO-2026-7039)"
+    expired_at: 2027-02-01
+  - id: CVE-2026-97053
+    paths: ["usr/local/bin/gosu"]
+    statement: "vulnerable_code_not_in_execute_path: gosu does not establish HTTP connections through HTTPS proxies (GO-2026-7049)"
     expired_at: 2027-02-01

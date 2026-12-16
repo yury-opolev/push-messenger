@@ -1034,6 +1034,12 @@ so is the runtime base of this repository's own images:
   package version (`purls`, for OS packages, so a fixed digest no longer matches) where
   possible, and an expiry, so it is reviewed again; an entry is not a way to wait for a
   fix.
+- **Unrelated PRs.** The third-party `image-scan` gate runs when rendered chart image
+  references differ from the PR base, or when the image enumeration, scan workflows or
+  exception policy change. Otherwise it is skipped; chart rendering/pin validation and
+  the scans of images built by this repository still run. Main always scans all pins.
+  Findings against unchanged third-party bytes belong in the daily rescan's tracking
+  issue, assigned to `yury-opolev`, rather than blocking unrelated changes.
 - **Rescan.** `.github/workflows/image-rescan.yml` scans the same pins, and a fresh
   build of `deploy/docker/coturn.Dockerfile`, on main every Monday (and on demand, `gh workflow run image-rescan.yml`), so a CVE published after an
   image was pinned fails the run and opens (or comments on) an issue labelled
