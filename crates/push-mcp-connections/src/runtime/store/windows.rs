@@ -7,6 +7,50 @@ use windows_sys::Win32::Security::Credentials::{
 };
 use zeroize::Zeroizing;
 
+pub(super) fn list(service: &str, group: Option<&str>) -> Result<Vec<String>, String> {
+    use windows_sys::Win32::{
+        Foundation::{ERROR_NOT_FOUND, GetLastError},
+        Security::Credentials::{CredEnumerateW, CredFree},
+    };
+    let prefix = group.map_or_else(|| "v2.".to_owned(), |g| format!("v2.{g}."));
+    let filter: Vec<u16> = format!("{prefix}*").encode_utf16().chain(Some(0)).collect();
+    let mut count = 0;
+    let mut credentials = std::ptr::null_mut();
+    // SAFETY: the filter is terminated and both output pointers are writable.
+    if unsafe { CredEnumerateW(filter.as_ptr(), 0, &mut count, &mut credentials) } == 0 {
+        // SAFETY: GetLastError has no preconditions and immediately follows the failed call.
+        return if unsafe { GetLastError() } == ERROR_NOT_FOUND {
+            Ok(Vec::new())
+        } else {
+            Err("OS secure store unavailable".into())
+        };
+    }
+    let result = (|| {
+        let mut keys = Vec::new();
+        let suffix = format!(".{service}");
+        for index in 0..count as usize {
+            // SAFETY: successful enumeration owns count initialized credential pointers.
+            let target = unsafe { (**credentials.add(index)).TargetName };
+            // SAFETY: Credential Manager returns a valid terminated target-name string.
+            let name = unsafe {
+                let mut len = 0;
+                while *target.add(len) != 0 {
+                    len += 1;
+                }
+                String::from_utf16(std::slice::from_raw_parts(target, len))
+            }
+            .map_err(|_| "OS secure store unavailable")?;
+            if let Some(key) = name.strip_suffix(&suffix) {
+                keys.push(key.to_owned());
+            }
+        }
+        Ok(keys)
+    })();
+    // SAFETY: release exactly the allocation returned by successful enumeration.
+    unsafe { CredFree(credentials.cast()) };
+    result
+}
+
 pub(super) fn set(service: &str, key: &str, value: &[u8]) -> Result<(), String> {
     let target: Vec<u16> = format!("{key}.{service}")
         .encode_utf16()
@@ -57,14 +101,16 @@ mod tests {
             store.get(&key).await.unwrap().as_deref(),
             Some(value.as_str())
         );
-        let target: Vec<u16> = format!(
-            "{}.{}",
-            super::super::envelope::id(&key),
-            super::super::KEY_SERVICE
+        let keys = list(
+            super::super::KEY_SERVICE,
+            Some(&super::super::envelope::id(&key)),
         )
-        .encode_utf16()
-        .chain(Some(0))
-        .collect();
+        .unwrap();
+        assert_eq!(keys.len(), 1);
+        let target: Vec<u16> = format!("{}.{}", keys[0], super::super::KEY_SERVICE)
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
         let mut credential = std::ptr::null_mut();
         // SAFETY: this reads only the unique synthetic entry created above.
         let success = unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut credential) };

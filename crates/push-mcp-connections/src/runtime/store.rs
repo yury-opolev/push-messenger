@@ -2,13 +2,17 @@ use super::TokenStore;
 use zeroize::Zeroizing;
 mod envelope;
 mod files;
+mod native_list;
 #[cfg(windows)]
 mod windows;
 
 /// AES-256-GCM files with keys in Credential Manager / Keychain / Secret Service.
 pub struct SecureStore;
 
-struct NativeKeys;
+#[derive(Default)]
+struct NativeKeys {
+    group: Option<String>,
+}
 const KEY_SERVICE: &str = "push-agent-tray.mcp.keys";
 
 impl envelope::Keys for NativeKeys {
@@ -33,6 +37,23 @@ impl envelope::Keys for NativeKeys {
     }
     fn clear(&self, id: &str) -> Result<(), String> {
         delete(keyring::Entry::new(KEY_SERVICE, id).map_err(|_| "OS secure store unavailable")?)
+    }
+    fn list(&self, group: Option<&str>) -> Result<Vec<String>, String> {
+        if self
+            .group
+            .as_deref()
+            .is_some_and(|scope| group.is_some_and(|g| g != scope))
+        {
+            return Err("OS secure store unavailable".into());
+        }
+        let group = group.or(self.group.as_deref());
+        Ok(native_list::list(KEY_SERVICE, group)?
+            .into_iter()
+            .filter(|key| {
+                envelope::versioned_group(key)
+                    .is_some_and(|g| group.is_none_or(|wanted| wanted == g))
+            })
+            .collect())
     }
     fn legacy(&self, key: &str) -> Result<Option<String>, String> {
         let e = entry(key)?;
@@ -66,7 +87,7 @@ fn delete(entry: keyring::Entry) -> Result<(), String> {
 fn native() -> Result<envelope::Envelope<NativeKeys>, String> {
     Ok(envelope::Envelope {
         root: files::root()?,
-        keys: NativeKeys,
+        keys: NativeKeys::default(),
     })
 }
 
@@ -159,7 +180,9 @@ impl SyntheticStore {
                     "synthetic-{}",
                     oauth2::CsrfToken::new_random().secret()
                 )),
-                keys: NativeKeys,
+                keys: NativeKeys {
+                    group: Some(envelope::id(&connection)),
+                },
             },
             connection,
         }

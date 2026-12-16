@@ -10,7 +10,7 @@ repository.workspace = true
 
 [features]
 default = ["runtime"]
-runtime = ["dep:async-trait", "dep:futures-util", "dep:keyring", "dep:reqwest", "dep:oauth2", "dep:openidconnect", "dep:tokio-util", "dep:zeroize", "dep:ring", "dep:libc", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation"]
+runtime = ["dep:async-trait", "dep:futures-util", "dep:keyring", "dep:reqwest", "dep:oauth2", "dep:openidconnect", "dep:tokio-util", "dep:zeroize", "dep:ring", "dep:libc", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:security-framework", "dep:dbus-secret-service"]
 
 [dependencies]
 serde.workspace = true
@@ -40,12 +40,14 @@ keyring = { version = "3.6.3", optional = true, features = ["windows-native"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_UI_Shell"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"
+security-framework = { version = "3.7", optional = true }
 keyring = { version = "3.6.3", optional = true, features = ["apple-native"] }
 objc2 = { version = "0.6.5", optional = true }
 objc2-app-kit = { version = "0.3.2", optional = true, default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication"] }
 objc2-foundation = { version = "0.3.2", optional = true, default-features = false, features = ["std", "NSArray", "NSObject", "NSString", "NSURL"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3.6.3", optional = true, features = ["sync-secret-service", "crypto-rust", "vendored"] }
+dbus-secret-service = { version = "4.2", optional = true, features = ["crypto-rust", "vendored"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

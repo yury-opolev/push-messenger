@@ -3478,6 +3478,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "core-foundation 0.10.1",
+ "dbus-secret-service",
  "futures-util",
  "keyring",
  "libc",
@@ -3489,6 +3490,7 @@ dependencies = [
  "push-bridge-control",
  "reqwest 0.12.28",
  "ring",
+ "security-framework 3.7.0",
  "serde",
  "serde_json",
  "sha2 0.10.9",

@@ -4,18 +4,21 @@ use ring::{
     rand::{SecureRandom, SystemRandom},
 };
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::{collections::BTreeSet, path::PathBuf};
 use zeroize::Zeroizing;
 
 pub(super) const MAX_FILE: usize = 64 * 1024;
-pub(super) const OVERHEAD: usize = 8 + 12 + 16;
+pub(super) const OVERHEAD: usize = 8 + 16 + 16;
 pub(super) const MAX_PLAINTEXT: usize = MAX_FILE - OVERHEAD;
-const HEADER: &[u8; 8] = b"PUSHCR\x01\0";
+// Version 2, algorithm 1: AES-256-GCM, single-use 256-bit key, fixed zero nonce.
+const HEADER: &[u8; 8] = b"PUSHCR\x02\x01";
+const LEGACY_HEADER: &[u8; 8] = b"PUSHCR\x01\0";
 
 pub(super) trait Keys {
     fn get(&self, id: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String>;
     fn set(&self, id: &str, value: &[u8]) -> Result<(), String>;
     fn clear(&self, id: &str) -> Result<(), String>;
+    fn list(&self, group: Option<&str>) -> Result<Vec<String>, String>;
     fn legacy(&self, key: &str) -> Result<Option<String>, String>;
     fn clear_legacy(&self, key: &str) -> Result<(), String>;
 }
@@ -28,20 +31,35 @@ pub(super) struct Envelope<K> {
 impl<K: Keys> Envelope<K> {
     pub fn get(&self, key: &str) -> Result<Option<String>, String> {
         files::prepare(&self.root)?;
-        let secret = self.keys.get(&id(connection(key)))?;
         let file = files::read(&self.path(key))?;
-        let Some(secret) = secret else {
-            if file.is_some() || files::read(&self.marker(key))?.is_some() {
+        let group = id(connection(key));
+        let Some(mut file) = file else {
+            if self.keys.get(&group)?.is_some() {
+                return Err("encrypted credential file missing; sign in again".into());
+            }
+            if files::read(&self.marker(key))?.is_some() {
                 return Err("encrypted credential key missing; sign in again".into());
             }
             return self.keys.legacy(key);
         };
-        let mut file = file.ok_or("encrypted credential file missing; sign in again")?;
-        if secret.len() != 32 || file.len() < OVERHEAD || &file[..8] != HEADER {
+        let key_id = file_key(&group, &file)?;
+        let secret = self
+            .keys
+            .get(&key_id)?
+            .ok_or("encrypted credential key missing; sign in again")?;
+        if secret.len() != 32 {
             return Err("invalid encrypted credential; sign in again".into());
         }
-        let nonce: [u8; 12] = file[8..20].try_into().expect("checked header length");
-        let aad = associated_data(key);
+        let (nonce, offset, header_len) = if &file[..8] == LEGACY_HEADER {
+            (
+                file[8..20].try_into().expect("checked header length"),
+                20,
+                8,
+            )
+        } else {
+            ([0; 12], 24, 24)
+        };
+        let aad = associated_data(key, &file[..header_len]);
         let cipher = aead::LessSafeKey::new(
             aead::UnboundKey::new(&aead::AES_256_GCM, &secret)
                 .map_err(|_| "invalid encrypted credential; sign in again")?,
@@ -50,7 +68,7 @@ impl<K: Keys> Envelope<K> {
             .open_in_place(
                 aead::Nonce::assume_unique_for_key(nonce),
                 aead::Aad::from(&aad),
-                &mut file[20..],
+                &mut file[offset..],
             )
             .map_err(|_| "encrypted credential authentication failed; sign in again")?;
         std::str::from_utf8(plaintext)
@@ -63,20 +81,24 @@ impl<K: Keys> Envelope<K> {
             return Err("credential exceeds encrypted file limit".into());
         }
         files::prepare(&self.root)?;
-        let existing = self.keys.get(&id(connection(key)))?;
-        let new_key = existing.is_none();
-        let mut secret = existing.unwrap_or_else(|| Zeroizing::new(vec![0u8; 32]));
-        if secret.len() != 32 {
-            return Err("invalid encrypted credential; sign in again".into());
+        // Validate the previous file before allocating a new native entry.
+        if let Some(previous) = files::read(&self.path(key))? {
+            file_key(&id(connection(key)), &previous)?;
         }
-        let mut nonce = [0u8; 12];
         let rng = SystemRandom::new();
-        if new_key {
-            rng.fill(&mut secret)
-                .map_err(|_| "credential randomness unavailable")?;
-        }
-        rng.fill(&mut nonce)
+        let mut secret = Zeroizing::new([0u8; 32]);
+        let mut key_id = [0u8; 16];
+        rng.fill(secret.as_mut())
             .map_err(|_| "credential randomness unavailable")?;
+        rng.fill(&mut key_id)
+            .map_err(|_| "credential randomness unavailable")?;
+        let group = id(connection(key));
+        let native_id = versioned_id(&group, &key_id);
+        if self.keys.get(&native_id)?.is_some() {
+            return Err("credential randomness unavailable".into());
+        }
+        let mut file = HEADER.to_vec();
+        file.extend_from_slice(&key_id);
         let cipher = aead::LessSafeKey::new(
             aead::UnboundKey::new(&aead::AES_256_GCM, secret.as_ref())
                 .map_err(|_| "credential encryption failed")?,
@@ -84,33 +106,35 @@ impl<K: Keys> Envelope<K> {
         let mut ciphertext = Zeroizing::new(value.as_bytes().to_vec());
         cipher
             .seal_in_place_append_tag(
-                aead::Nonce::assume_unique_for_key(nonce),
-                aead::Aad::from(associated_data(key)),
+                aead::Nonce::assume_unique_for_key([0; 12]),
+                aead::Aad::from(associated_data(key, &file)),
                 &mut *ciphertext,
             )
             .map_err(|_| "credential encryption failed")?;
-        let mut file = Vec::with_capacity(20 + ciphertext.len());
-        file.extend_from_slice(HEADER);
-        file.extend_from_slice(&nonce);
         file.extend_from_slice(&ciphertext);
-        // Retain a non-secret migration marker so orphan cleanup cannot resurrect
-        // a legacy credential after a crash between the file and first key write.
         if files::read(&self.marker(key))?.is_none() {
             files::write(&self.marker(key), HEADER)?;
         }
-        // On first use the file precedes its key, so an interrupted save fails closed.
+        // Preserve the old file/key until the new key and atomic replacement are durable.
+        self.keys.set(&native_id, secret.as_ref())?;
         files::write(&self.path(key), &file)?;
-        if new_key {
-            self.keys.set(&id(connection(key)), &secret)?;
-        }
+        self.retire(&group)?;
         self.keys.clear_legacy(key)
     }
 
     pub fn clear(&self, key: &str) -> Result<(), String> {
         files::prepare(&self.root)?;
         if connection(key) == key {
-            // Revoke first, then remove every account file without trusting the index.
-            let mut result = self.keys.clear(&id(key));
+            let group_id = id(key);
+            let mut result = self.keys.clear(&group_id);
+            match self.keys.list(Some(&group_id)) {
+                Ok(keys) => {
+                    for key in keys {
+                        result = result.and(self.keys.clear(&key));
+                    }
+                }
+                Err(error) => result = result.and(Err(error)),
+            }
             match self.keys.legacy(key) {
                 Ok(Some(previous)) if previous.starts_with(&format!("{key}/")) => {
                     result = result.and(self.keys.clear_legacy(&previous));
@@ -118,7 +142,6 @@ impl<K: Keys> Envelope<K> {
                 Ok(_) => {}
                 Err(error) => result = result.and(Err(error)),
             }
-            let group_id = id(key);
             for item in std::fs::read_dir(&self.root)
                 .map_err(|_| "encrypted credential directory unavailable")?
             {
@@ -135,11 +158,14 @@ impl<K: Keys> Envelope<K> {
         }
         let legacy_result = self.keys.clear_legacy(key);
         let file_result = files::remove(&self.path(key));
-        legacy_result.and(file_result)
+        let key_result = self.retire(&id(connection(key)));
+        legacy_result.and(file_result).and(key_result)
     }
 
     pub fn cleanup(&self) -> Result<(), String> {
         files::prepare(&self.root)?;
+        let mut referenced = BTreeSet::new();
+        let mut groups = BTreeSet::new();
         for item in std::fs::read_dir(&self.root)
             .map_err(|_| "encrypted credential directory unavailable")?
         {
@@ -149,10 +175,53 @@ impl<K: Keys> Envelope<K> {
             let Some((hash, extension)) = managed_name(name) else {
                 continue;
             };
-            if extension.ends_with(".tmp") || (extension == "bin" && self.keys.get(hash)?.is_none())
-            {
+            groups.insert(hash.to_owned());
+            if extension.ends_with(".tmp") {
                 files::remove(&item.path())?;
+            } else if extension == "bin"
+                && let Some(file) = files::read(&item.path())?
+            {
+                let key = file_key(hash, &file)?;
+                if self.keys.get(&key)?.is_some() {
+                    referenced.insert(key);
+                } else {
+                    files::remove(&item.path())?;
+                }
             }
+        }
+        for key in self.keys.list(None)? {
+            if !referenced.contains(&key) {
+                self.keys.clear(&key)?;
+            }
+        }
+        for group in groups {
+            if !referenced.contains(&group) {
+                self.keys.clear(&group)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn retire(&self, group: &str) -> Result<(), String> {
+        let mut referenced = BTreeSet::new();
+        for item in std::fs::read_dir(&self.root)
+            .map_err(|_| "encrypted credential directory unavailable")?
+        {
+            let item = item.map_err(|_| "encrypted credential directory unavailable")?;
+            if managed_name(&item.file_name().to_string_lossy())
+                .is_some_and(|(hash, extension)| hash == group && extension == "bin")
+                && let Some(file) = files::read(&item.path())?
+            {
+                referenced.insert(file_key(group, &file)?);
+            }
+        }
+        for key in self.keys.list(Some(group))? {
+            if !referenced.contains(&key) {
+                self.keys.clear(&key)?;
+            }
+        }
+        if !referenced.contains(group) {
+            self.keys.clear(group)?;
         }
         Ok(())
     }
@@ -191,8 +260,34 @@ pub(super) fn id(key: &str) -> String {
     format!("{:x}", Sha256::digest(key.as_bytes()))
 }
 
-fn associated_data(key: &str) -> Vec<u8> {
-    let mut aad = HEADER.to_vec();
+fn file_key(group: &str, file: &[u8]) -> Result<String, String> {
+    if file.len() >= 36 && &file[..8] == LEGACY_HEADER {
+        Ok(group.to_owned())
+    } else if file.len() >= OVERHEAD && &file[..8] == HEADER {
+        Ok(versioned_id(group, &file[8..24]))
+    } else {
+        Err("invalid encrypted credential; sign in again".into())
+    }
+}
+
+fn versioned_id(group: &str, key_id: &[u8]) -> String {
+    let suffix: String = key_id.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("v2.{group}.{suffix}")
+}
+
+pub(super) fn versioned_group(key: &str) -> Option<&str> {
+    let (group, suffix) = key.strip_prefix("v2.")?.split_once('.')?;
+    (group.len() == 64
+        && suffix.len() == 32
+        && group
+            .bytes()
+            .chain(suffix.bytes())
+            .all(|b| b.is_ascii_hexdigit()))
+    .then_some(group)
+}
+
+fn associated_data(key: &str, header: &[u8]) -> Vec<u8> {
+    let mut aad = header.to_vec();
     aad.extend_from_slice(key.as_bytes());
     aad
 }
@@ -208,6 +303,8 @@ mod tests {
         values: Mutex<BTreeMap<String, Vec<u8>>>,
         legacy: Mutex<BTreeMap<String, String>>,
         fail: std::sync::atomic::AtomicBool,
+        interrupt_set: std::sync::atomic::AtomicBool,
+        interrupt_clear: std::sync::atomic::AtomicBool,
     }
 
     impl Keys for MemoryKeys {
@@ -225,11 +322,32 @@ mod tests {
                 return Err("OS secure store write failed".into());
             }
             self.values.lock().unwrap().insert(id.into(), value.into());
+            if self.interrupt_set.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("OS secure store write failed".into());
+            }
             Ok(())
         }
         fn clear(&self, id: &str) -> Result<(), String> {
+            if self
+                .interrupt_clear
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return Err("OS secure store deletion failed".into());
+            }
             self.values.lock().unwrap().remove(id);
             Ok(())
+        }
+        fn list(&self, group: Option<&str>) -> Result<Vec<String>, String> {
+            Ok(self
+                .values
+                .lock()
+                .unwrap()
+                .keys()
+                .filter(|key| {
+                    versioned_group(key).is_some_and(|g| group.is_none_or(|wanted| wanted == g))
+                })
+                .cloned()
+                .collect())
         }
         fn legacy(&self, key: &str) -> Result<Option<String>, String> {
             Ok(self.legacy.lock().unwrap().get(key).cloned())
@@ -260,6 +378,140 @@ mod tests {
                 std::fs::remove_dir_all(&self.0.root).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn envelope_each_write_uses_one_new_key_id_and_retires_the_old_key() {
+        let fixture = Fixture::new();
+        let store = &fixture.0;
+        store.set("one", "credential").unwrap();
+        let first = std::fs::read(store.path("one")).unwrap();
+        assert_eq!(first[6], 2);
+        let previous = store.keys.values.lock().unwrap().clone();
+        store.set("one", "credential").unwrap();
+        let second = std::fs::read(store.path("one")).unwrap();
+        assert_ne!(&first[8..24], &second[8..24]);
+        let current = store.keys.values.lock().unwrap().clone();
+        assert_eq!(current.len(), 1);
+        assert!(previous.keys().all(|key| !current.contains_key(key)));
+        let cipher = aead::LessSafeKey::new(
+            aead::UnboundKey::new(&aead::AES_256_GCM, previous.values().next().unwrap()).unwrap(),
+        );
+        let mut ciphertext = second[24..].to_vec();
+        let mut aad = second[..24].to_vec();
+        aad.extend_from_slice(b"one");
+        assert!(
+            cipher
+                .open_in_place(
+                    aead::Nonce::assume_unique_for_key([0; 12]),
+                    aead::Aad::from(aad),
+                    &mut ciphertext,
+                )
+                .is_err()
+        );
+        assert_eq!(store.get("one").unwrap().as_deref(), Some("credential"));
+    }
+
+    #[test]
+    fn envelope_interrupted_key_file_key_order_preserves_a_readable_record() {
+        use std::sync::atomic::Ordering::SeqCst;
+        for step in [1, 2, 3] {
+            let fixture = Fixture::new();
+            let store = &fixture.0;
+            store.set("one", "old").unwrap();
+            store.keys.interrupt_set.store(step == 1, SeqCst);
+            store.keys.interrupt_clear.store(step == 2, SeqCst);
+            let result = store.set("one", "new");
+            if step < 3 {
+                assert!(result.is_err(), "save must be interrupted at step {step}");
+            } else {
+                result.unwrap();
+            }
+            assert_eq!(
+                store.get("one").unwrap().as_deref(),
+                Some(if step == 1 { "old" } else { "new" })
+            );
+            store.keys.interrupt_set.store(false, SeqCst);
+            store.keys.interrupt_clear.store(false, SeqCst);
+            store.cleanup().unwrap();
+            assert_eq!(store.keys.values.lock().unwrap().len(), 1);
+            assert_eq!(
+                store.get("one").unwrap().as_deref(),
+                Some(if step == 1 { "old" } else { "new" })
+            );
+        }
+    }
+
+    #[test]
+    fn envelope_missing_versioned_key_does_not_create_a_replacement() {
+        let fixture = Fixture::new();
+        let store = &fixture.0;
+        store.set("one", "credential").unwrap();
+        let original = std::fs::read(store.path("one")).unwrap();
+        assert_eq!(original[6], 2);
+        store.keys.values.lock().unwrap().clear();
+        assert_eq!(
+            store.get("one").unwrap_err(),
+            "encrypted credential key missing; sign in again"
+        );
+        assert!(store.keys.values.lock().unwrap().is_empty());
+        assert_eq!(std::fs::read(store.path("one")).unwrap(), original);
+    }
+
+    #[test]
+    fn envelope_v1_migration_keeps_shared_keys_until_the_last_old_record_is_rewritten() {
+        let fixture = Fixture::new();
+        let store = &fixture.0;
+        files::prepare(&store.root).unwrap();
+        let secret = [17; 32];
+        let old_header = b"PUSHCR\x01\0";
+        store
+            .keys
+            .values
+            .lock()
+            .unwrap()
+            .insert(id("v2/notes"), secret.to_vec());
+        for key in ["v2/notes", "v2/notes/account"] {
+            let cipher =
+                aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_256_GCM, &secret).unwrap());
+            let nonce = if key == "v2/notes" { [1; 12] } else { [2; 12] };
+            let mut aad = old_header.to_vec();
+            aad.extend_from_slice(key.as_bytes());
+            let mut value = b"old".to_vec();
+            cipher
+                .seal_in_place_append_tag(
+                    aead::Nonce::assume_unique_for_key(nonce),
+                    aead::Aad::from(aad),
+                    &mut value,
+                )
+                .unwrap();
+            let mut file = old_header.to_vec();
+            file.extend_from_slice(&nonce);
+            file.extend_from_slice(&value);
+            files::write(&store.path(key), &file).unwrap();
+            assert_eq!(store.get(key).unwrap().as_deref(), Some("old"));
+        }
+        store.set("v2/notes/account", "new").unwrap();
+        assert_eq!(std::fs::read(store.path("v2/notes/account")).unwrap()[6], 2);
+        assert_eq!(store.get("v2/notes").unwrap().as_deref(), Some("old"));
+        assert!(
+            store
+                .keys
+                .values
+                .lock()
+                .unwrap()
+                .contains_key(&id("v2/notes"))
+        );
+        store.set("v2/notes", "new index").unwrap();
+        assert!(
+            !store
+                .keys
+                .values
+                .lock()
+                .unwrap()
+                .contains_key(&id("v2/notes"))
+        );
+        assert_eq!(store.keys.values.lock().unwrap().len(), 2);
     }
 
     #[test]
@@ -320,7 +572,7 @@ mod tests {
     }
 
     #[test]
-    fn envelope_rewrites_with_fresh_nonce_and_removes_file_key_and_legacy() {
+    fn envelope_rewrites_with_fresh_key_id_and_removes_file_key_and_legacy() {
         let fixture = Fixture::new();
         let store = &fixture.0;
         store
@@ -336,7 +588,7 @@ mod tests {
         let first = std::fs::read(store.path("one")).unwrap();
         store.set("one", "refreshed").unwrap();
         let second = std::fs::read(store.path("one")).unwrap();
-        assert_ne!(&first[8..20], &second[8..20]);
+        assert_ne!(&first[8..24], &second[8..24]);
         assert_eq!(store.get("one").unwrap().as_deref(), Some("refreshed"));
         store.clear("one").unwrap();
         assert!(!store.path("one").exists());
@@ -387,7 +639,7 @@ mod tests {
             .insert("orphan".into(), "old legacy".into());
         assert!(store.set("orphan", "new").is_err());
         assert!(store.get("orphan").is_err());
-        assert!(store.path("orphan").exists());
+        assert!(!store.path("orphan").exists());
         store.cleanup().unwrap();
         assert!(!store.path("orphan").exists());
         assert!(store.get("orphan").is_err());
@@ -425,7 +677,7 @@ mod tests {
     }
 
     #[test]
-    fn envelope_connection_shares_one_key_and_removes_unreadable_account_records() {
+    fn envelope_connection_removes_every_key_without_trusting_the_index() {
         let fixture = Fixture::new();
         let store = &fixture.0;
         store.set("v2/notes/account-a", "credential").unwrap();
@@ -434,11 +686,37 @@ mod tests {
             store.get("v2/notes/account-a").unwrap().as_deref(),
             Some("credential")
         );
-        assert_eq!(store.keys.values.lock().unwrap().len(), 1);
+        assert_eq!(store.keys.values.lock().unwrap().len(), 2);
+        store.set("v2/other", "other credential").unwrap();
         std::fs::write(store.path("v2/notes"), b"broken index").unwrap();
         store.clear("v2/notes").unwrap();
         assert!(!store.path("v2/notes/account-a").exists());
         assert!(!store.path("v2/notes").exists());
+        assert_eq!(store.keys.values.lock().unwrap().len(), 1);
+        assert_eq!(
+            store.get("v2/other").unwrap().as_deref(),
+            Some("other credential")
+        );
+    }
+
+    #[test]
+    fn envelope_cleanup_discovers_first_write_orphan_keys_without_a_credential_file() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let fixture = Fixture::new();
+        let store = &fixture.0;
+        store
+            .keys
+            .legacy
+            .lock()
+            .unwrap()
+            .insert("one".into(), "legacy".into());
+        store.keys.interrupt_set.store(true, SeqCst);
+        assert!(store.set("one", "new").is_err());
+        assert!(!store.path("one").exists());
+        assert_eq!(store.keys.values.lock().unwrap().len(), 1);
+        store.keys.interrupt_set.store(false, SeqCst);
+        store.cleanup().unwrap();
         assert!(store.keys.values.lock().unwrap().is_empty());
+        assert!(store.get("one").is_err());
     }
 }
