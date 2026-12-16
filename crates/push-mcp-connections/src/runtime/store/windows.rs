@@ -88,26 +88,31 @@ mod tests {
     #[tokio::test]
     #[ignore = "writes/deletes an isolated synthetic native credential; opt in explicitly"]
     async fn native_store_is_user_scoped_machine_local_and_rejects_oversize() {
-        use crate::runtime::{SecureStore, TokenStore};
+        use crate::runtime::{TokenStore, store::SyntheticStore};
         let key = format!(
             "synthetic-test-{}-{}",
             std::process::id(),
             oauth2::CsrfToken::new_random().secret()
         );
-        let store = SecureStore;
+        let store = SyntheticStore::new(key.clone());
         let value = format!("SYNTHETIC_REFRESH_ONLY{}", "x".repeat(16000));
         store.set(&key, &value).await.unwrap();
         assert_eq!(
             store.get(&key).await.unwrap().as_deref(),
             Some(value.as_str())
         );
-        let keys = list(
-            super::super::KEY_SERVICE,
-            Some(&super::super::envelope::id(&key)),
-        )
-        .unwrap();
+        let service = &store.inner.keys.service;
+        let keys = list(service, Some(&super::super::envelope::id(&key))).unwrap();
         assert_eq!(keys.len(), 1);
-        let target: Vec<u16> = format!("{}.{}", keys[0], super::super::KEY_SERVICE)
+        assert!(
+            list(
+                super::super::KEY_SERVICE,
+                Some(&super::super::envelope::id(&key))
+            )
+            .unwrap()
+            .is_empty()
+        );
+        let target: Vec<u16> = format!("{}.{}", keys[0], service)
             .encode_utf16()
             .chain(Some(0))
             .collect();

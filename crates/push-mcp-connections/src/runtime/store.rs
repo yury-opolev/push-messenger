@@ -9,15 +9,24 @@ mod windows;
 /// AES-256-GCM files with keys in Credential Manager / Keychain / Secret Service.
 pub struct SecureStore;
 
-#[derive(Default)]
 struct NativeKeys {
+    service: String,
     group: Option<String>,
 }
 const KEY_SERVICE: &str = "push-agent-tray.mcp.keys";
 
+impl Default for NativeKeys {
+    fn default() -> Self {
+        Self {
+            service: KEY_SERVICE.to_owned(),
+            group: None,
+        }
+    }
+}
+
 impl envelope::Keys for NativeKeys {
     fn get(&self, id: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
-        match keyring::Entry::new(KEY_SERVICE, id)
+        match keyring::Entry::new(&self.service, id)
             .map_err(|_| "OS secure store unavailable")?
             .get_secret()
         {
@@ -28,15 +37,15 @@ impl envelope::Keys for NativeKeys {
     }
     fn set(&self, id: &str, value: &[u8]) -> Result<(), String> {
         #[cfg(windows)]
-        return windows::set(KEY_SERVICE, id, value);
+        return windows::set(&self.service, id, value);
         #[cfg(not(windows))]
-        keyring::Entry::new(KEY_SERVICE, id)
+        keyring::Entry::new(&self.service, id)
             .map_err(|_| "OS secure store unavailable")?
             .set_secret(value)
             .map_err(|_| "OS secure store write failed".into())
     }
     fn clear(&self, id: &str) -> Result<(), String> {
-        delete(keyring::Entry::new(KEY_SERVICE, id).map_err(|_| "OS secure store unavailable")?)
+        delete(keyring::Entry::new(&self.service, id).map_err(|_| "OS secure store unavailable")?)
     }
     fn list(&self, group: Option<&str>) -> Result<Vec<String>, String> {
         if self
@@ -47,7 +56,7 @@ impl envelope::Keys for NativeKeys {
             return Err("OS secure store unavailable".into());
         }
         let group = group.or(self.group.as_deref());
-        Ok(native_list::list(KEY_SERVICE, group)?
+        Ok(native_list::list(&self.service, group)?
             .into_iter()
             .filter(|key| {
                 envelope::versioned_group(key)
@@ -174,13 +183,15 @@ pub(super) struct SyntheticStore {
 #[cfg(all(test, windows))]
 impl SyntheticStore {
     pub fn new(connection: String) -> Self {
+        let isolation = oauth2::CsrfToken::new_random();
         Self {
             inner: envelope::Envelope {
-                root: files::root().unwrap().join(format!(
-                    "synthetic-{}",
-                    oauth2::CsrfToken::new_random().secret()
-                )),
+                root: files::root()
+                    .unwrap()
+                    .join(format!("synthetic-{}", isolation.secret())),
                 keys: NativeKeys {
+                    // Production cleanup must never enumerate an isolated fixture's keys.
+                    service: format!("{KEY_SERVICE}.synthetic-{}", isolation.secret()),
                     group: Some(envelope::id(&connection)),
                 },
             },

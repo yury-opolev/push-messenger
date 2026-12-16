@@ -58,7 +58,7 @@ pub(super) fn prepare(root: &Path) -> Result<(), String> {
     platform::validate(root, true).map_err(|_| "unsafe encrypted credential directory".into())
 }
 
-fn validate_file(path: &Path) -> Result<bool, String> {
+pub(super) fn validate_file(path: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
             if !meta.is_file() || platform::is_link(&meta) {

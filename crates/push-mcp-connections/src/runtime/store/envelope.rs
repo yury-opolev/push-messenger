@@ -81,10 +81,8 @@ impl<K: Keys> Envelope<K> {
             return Err("credential exceeds encrypted file limit".into());
         }
         files::prepare(&self.root)?;
-        // Validate the previous file before allocating a new native entry.
-        if let Some(previous) = files::read(&self.path(key))? {
-            file_key(&id(connection(key)), &previous)?;
-        }
+        // Permissions/path must be safe, but damaged content must not prevent reauthentication.
+        files::validate_file(&self.path(key))?;
         let rng = SystemRandom::new();
         let mut secret = Zeroizing::new([0u8; 32]);
         let mut key_id = [0u8; 16];
@@ -164,6 +162,10 @@ impl<K: Keys> Envelope<K> {
 
     pub fn cleanup(&self) -> Result<(), String> {
         files::prepare(&self.root)?;
+        self.cleanup_for(None)
+    }
+
+    fn cleanup_for(&self, group: Option<&str>) -> Result<(), String> {
         let mut referenced = BTreeSet::new();
         let mut groups = BTreeSet::new();
         for item in std::fs::read_dir(&self.root)
@@ -175,21 +177,33 @@ impl<K: Keys> Envelope<K> {
             let Some((hash, extension)) = managed_name(name) else {
                 continue;
             };
+            if group.is_some_and(|wanted| wanted != hash) {
+                continue;
+            }
             groups.insert(hash.to_owned());
             if extension.ends_with(".tmp") {
                 files::remove(&item.path())?;
-            } else if extension == "bin"
-                && let Some(file) = files::read(&item.path())?
-            {
-                let key = file_key(hash, &file)?;
-                if self.keys.get(&key)?.is_some() {
-                    referenced.insert(key);
-                } else {
-                    files::remove(&item.path())?;
+            } else if extension == "bin" {
+                let reference = files::read(&item.path())
+                    .and_then(|file| file.map(|file| file_key(hash, &file)).transpose());
+                match reference {
+                    Ok(Some(key)) if self.keys.get(&key)?.is_some() => {
+                        referenced.insert(key);
+                        continue;
+                    }
+                    Ok(None) => continue,
+                    Ok(Some(_)) => {}
+                    Err(error) if super::invalid_record(&error) => {
+                        tracing::warn!("removing malformed encrypted credential during cleanup");
+                    }
+                    Err(error) => return Err(error),
                 }
+                // Removing damage must not resurrect an older legacy credential.
+                files::write(&self.root.join(format!("{hash}-{hash}.state")), HEADER)?;
+                files::remove(&item.path())?;
             }
         }
-        for key in self.keys.list(None)? {
+        for key in self.keys.list(group)? {
             if !referenced.contains(&key) {
                 self.keys.clear(&key)?;
             }
@@ -203,27 +217,7 @@ impl<K: Keys> Envelope<K> {
     }
 
     fn retire(&self, group: &str) -> Result<(), String> {
-        let mut referenced = BTreeSet::new();
-        for item in std::fs::read_dir(&self.root)
-            .map_err(|_| "encrypted credential directory unavailable")?
-        {
-            let item = item.map_err(|_| "encrypted credential directory unavailable")?;
-            if managed_name(&item.file_name().to_string_lossy())
-                .is_some_and(|(hash, extension)| hash == group && extension == "bin")
-                && let Some(file) = files::read(&item.path())?
-            {
-                referenced.insert(file_key(group, &file)?);
-            }
-        }
-        for key in self.keys.list(Some(group))? {
-            if !referenced.contains(&key) {
-                self.keys.clear(&key)?;
-            }
-        }
-        if !referenced.contains(group) {
-            self.keys.clear(group)?;
-        }
-        Ok(())
+        self.cleanup_for(Some(group))
     }
 
     pub(super) fn path(&self, key: &str) -> PathBuf {
@@ -718,5 +712,50 @@ mod tests {
         store.cleanup().unwrap();
         assert!(store.keys.values.lock().unwrap().is_empty());
         assert!(store.get("one").is_err());
+    }
+
+    #[test]
+    fn envelope_malformed_startup_record_does_not_disable_other_connections() {
+        for damaged in [b"broken".to_vec(), vec![0; MAX_FILE + 1]] {
+            let fixture = Fixture::new();
+            let store = &fixture.0;
+            store.set("v2/bad", "bad credential").unwrap();
+            store.set("v2/good", "good credential").unwrap();
+            std::fs::write(store.path("v2/bad"), damaged).unwrap();
+            store.cleanup().unwrap();
+            assert_eq!(
+                store.get("v2/good").unwrap().as_deref(),
+                Some("good credential")
+            );
+            assert!(store.get("v2/bad").is_err());
+            assert_eq!(store.keys.values.lock().unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn envelope_signin_replaces_malformed_account_with_a_fresh_key() {
+        for damaged in [b"broken".to_vec(), vec![0; MAX_FILE + 1]] {
+            let fixture = Fixture::new();
+            let store = &fixture.0;
+            store.set("v2/notes/account", "old").unwrap();
+            store.set("v2/notes", "v2/notes/account").unwrap();
+            let before = store.keys.values.lock().unwrap().clone();
+            std::fs::write(store.path("v2/notes/account"), damaged).unwrap();
+            store.set("v2/notes/account", "new").unwrap();
+            assert_eq!(
+                store.get("v2/notes/account").unwrap().as_deref(),
+                Some("new")
+            );
+            assert_eq!(
+                store.get("v2/notes").unwrap().as_deref(),
+                Some("v2/notes/account")
+            );
+            let after = store.keys.values.lock().unwrap();
+            assert_eq!(after.len(), 2);
+            assert_eq!(
+                after.keys().filter(|id| before.contains_key(*id)).count(),
+                1
+            );
+        }
     }
 }
