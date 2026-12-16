@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The third-party images the chart deploys, for the vulnerability scans of CI (chart-images
-# in .github/workflows/ci.yml) and the weekly rescan (.github/workflows/image-rescan.yml):
+# in .github/workflows/ci.yml) and the daily rescan (.github/workflows/image-rescan.yml):
 # helm template with every optional component on (internal TURN, the bundled PostgreSQL and
 # Redis, the helm test smoke Pod), every image: reference except this repository's own
 # push-messenger/* images (built and scanned in CI's images job). Each must be pinned by

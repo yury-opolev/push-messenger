@@ -444,24 +444,49 @@ jobs:
   # Redis) is pinned by digest and has no HIGH or CRITICAL vulnerability with a fix, unless
   # accepted with a reason, a path or package version and an expiry in
   # deploy/helm/trivyignore/<name>.yaml.
-  # Trivy downloads a current vulnerability database each run. The same scan runs weekly on
-  # main (.github/workflows/image-rescan.yml); docs/calls.md, "Security updates of the
-  # chart's images".
+  # PRs gate on changes to rendered image references or scan policy, not new advisories
+  # against unchanged third-party bytes. Full scans still run on main and daily in
+  # image-rescan.yml, which opens/updates an owned tracking issue.
   chart-images:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.images.outputs.matrix }}
+      scan: ${{ steps.required.outputs.scan }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
       - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
         with:
           version: v3.16.3
       - id: images
         run: echo "matrix=$(bash deploy/helm/chart-images.sh --matrix)" >> "$GITHUB_OUTPUT"
+      - id: required
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          scan=true
+          if [ "$EVENT_NAME" = pull_request ]; then
+            policy=$(git diff --name-only "$BASE_SHA" HEAD -- \
+              .github/workflows/ci.yml .github/workflows/image-rescan.yml \
+              deploy/helm/chart-images.sh deploy/helm/trivyignore)
+            if [ -z "$policy" ]; then
+              previous=$(mktemp -d)
+              trap 'rm -rf "$previous"' EXIT
+              git archive "$BASE_SHA" deploy/helm | tar -x -C "$previous"
+              before=$(bash "$previous/deploy/helm/chart-images.sh")
+              after=$(bash deploy/helm/chart-images.sh)
+              if [ "$before" = "$after" ]; then scan=false; fi
+            fi
+          fi
+          echo "scan=$scan" >> "$GITHUB_OUTPUT"
 
   image-scan:
     needs: chart-images
+    if: needs.chart-images.outputs.scan == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
