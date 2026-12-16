@@ -98,10 +98,7 @@ pub(super) fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     validate_file(path)?;
     let temp = path.with_extension(format!("{}.tmp", oauth2::CsrfToken::new_random().secret()));
     let result = (|| {
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        platform::private_options(&mut options);
-        let mut file = options.open(&temp)?;
+        let mut file = platform::create_file(&temp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);

@@ -2,8 +2,9 @@
 use super::*;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::FromRawHandle;
 use std::ptr;
-use windows_sys::Win32::Foundation::LocalFree;
+use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
     GetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
@@ -14,8 +15,9 @@ use windows_sys::Win32::Security::{
     PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateDirectoryW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
-    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, MOVEFILE_REPLACE_EXISTING,
+    MOVEFILE_WRITE_THROUGH, MoveFileExW,
 };
 
 struct Local(PSECURITY_DESCRIPTOR);
@@ -58,9 +60,10 @@ pub(super) fn is_link(meta: &fs::Metadata) -> bool {
     meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
-pub(super) fn create_dir(path: &Path) -> std::io::Result<()> {
+fn private_descriptor(directory: bool) -> std::io::Result<Local> {
     let sid = push_bridge_control::transport::current_user_sid()?;
-    let sddl: Vec<u16> = format!("D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)")
+    let inherit = if directory { "OICI" } else { "" };
+    let sddl: Vec<u16> = format!("O:{sid}D:P(A;{inherit};FA;;;{sid})(A;{inherit};FA;;;SY)")
         .encode_utf16()
         .chain(Some(0))
         .collect();
@@ -77,7 +80,11 @@ pub(super) fn create_dir(path: &Path) -> std::io::Result<()> {
     {
         return Err(std::io::Error::last_os_error());
     }
-    let descriptor = Local(descriptor);
+    Ok(Local(descriptor))
+}
+
+pub(super) fn create_dir(path: &Path) -> std::io::Result<()> {
+    let descriptor = private_descriptor(true)?;
     let attrs = SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: descriptor.0,
@@ -173,8 +180,31 @@ pub(super) fn open_read(path: &Path) -> std::io::Result<File> {
         .open(path)
 }
 
-pub(super) fn private_options(options: &mut OpenOptions) {
-    options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+pub(super) fn create_file(path: &Path) -> std::io::Result<File> {
+    let descriptor = private_descriptor(false)?;
+    let attrs = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.0,
+        bInheritHandle: 0,
+    };
+    // SAFETY: path, attrs and descriptor are live; CREATE_NEW never opens an old file.
+    let handle = unsafe {
+        CreateFileW(
+            wide(path).as_ptr(),
+            GENERIC_WRITE,
+            0,
+            &attrs,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+            ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        Err(std::io::Error::last_os_error())
+    } else {
+        // SAFETY: CreateFileW returned a new owned file handle, transferred once to File.
+        Ok(unsafe { File::from_raw_handle(handle) })
+    }
 }
 
 pub(super) fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -204,6 +234,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn private_creation_descriptor_has_explicit_current_user_owner() {
+        let descriptor = private_descriptor(true).unwrap();
+        let mut owner = ptr::null_mut();
+        let mut defaulted = 0;
+        assert_ne!(
+            // SAFETY: descriptor is live and both output pointers are valid.
+            unsafe {
+                windows_sys::Win32::Security::GetSecurityDescriptorOwner(
+                    descriptor.0,
+                    &mut owner,
+                    &mut defaulted,
+                )
+            },
+            0
+        );
+        assert_eq!(
+            sid_string(owner).unwrap(),
+            push_bridge_control::transport::current_user_sid().unwrap()
+        );
+        assert_eq!(defaulted, 0);
+    }
+
+    #[test]
     fn encrypted_directory_rejects_acl_without_private_inherited_full_access() {
         let sid = push_bridge_control::transport::current_user_sid().unwrap();
         for ace in [
@@ -215,7 +268,10 @@ mod tests {
                 "push-envelope-acl-{}",
                 oauth2::CsrfToken::new_random().secret()
             ));
-            let sddl: Vec<u16> = ace.encode_utf16().chain(Some(0)).collect();
+            let sddl: Vec<u16> = format!("O:{sid}{ace}")
+                .encode_utf16()
+                .chain(Some(0))
+                .collect();
             let mut descriptor = ptr::null_mut();
             assert_ne!(
                 // SAFETY: NUL-terminated test descriptor, valid out pointer.

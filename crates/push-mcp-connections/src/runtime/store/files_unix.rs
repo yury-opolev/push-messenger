@@ -34,8 +34,13 @@ pub(super) fn open_read(path: &Path) -> std::io::Result<File> {
         .open(path)
 }
 
-pub(super) fn private_options(options: &mut OpenOptions) {
-    options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+pub(super) fn create_file(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
 }
 
 pub(super) fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
