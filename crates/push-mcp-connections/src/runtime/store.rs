@@ -60,7 +60,7 @@ impl envelope::Keys for NativeKeys {
             .into_iter()
             .filter(|key| {
                 envelope::versioned_group(key)
-                    .is_some_and(|g| group.is_none_or(|wanted| wanted == g))
+                    .is_some_and(|g| group.is_none_or(|wanted| envelope::same_group(wanted, g)))
             })
             .collect())
     }
@@ -101,6 +101,13 @@ fn native() -> Result<envelope::Envelope<NativeKeys>, String> {
 }
 
 pub(super) fn public_error(error: &str) -> Option<&str> {
+    if error
+        .strip_prefix("OS secure store write failed (Win32 error ")
+        .and_then(|code| code.strip_suffix(')'))
+        .is_some_and(|code| code.bytes().all(|b| b.is_ascii_digit()) && code.parse::<u32>().is_ok())
+    {
+        return Some(error);
+    }
     match error {
         "credential exceeds encrypted file limit"
         | "credential profile directory unavailable"
@@ -121,6 +128,7 @@ pub(super) fn public_error(error: &str) -> Option<&str> {
         | "credential encryption failed"
         | "OS secure store unavailable"
         | "OS secure store write failed"
+        | "credential name exceeds OS secure store limit"
         | "OS secure store deletion failed"
         | "secure store worker unavailable" => Some(error),
         _ => None,
@@ -191,7 +199,7 @@ impl SyntheticStore {
                     .join(format!("synthetic-{}", isolation.secret())),
                 keys: NativeKeys {
                     // Production cleanup must never enumerate an isolated fixture's keys.
-                    service: format!("{KEY_SERVICE}.synthetic-{}", isolation.secret()),
+                    service: format!("{KEY_SERVICE}.synthetic-{}", &isolation.secret()[..16]),
                     group: Some(envelope::id(&connection)),
                 },
             },

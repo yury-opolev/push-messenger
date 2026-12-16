@@ -42,11 +42,7 @@ impl<K: Keys> Envelope<K> {
             }
             return self.keys.legacy(key);
         };
-        let key_id = file_key(&group, &file)?;
-        let secret = self
-            .keys
-            .get(&key_id)?
-            .ok_or("encrypted credential key missing; sign in again")?;
+        let (_, secret) = self.load_key(&group, &file)?;
         if secret.len() != 32 {
             return Err("invalid encrypted credential; sign in again".into());
         }
@@ -184,15 +180,16 @@ impl<K: Keys> Envelope<K> {
             if extension.ends_with(".tmp") {
                 files::remove(&item.path())?;
             } else if extension == "bin" {
-                let reference = files::read(&item.path())
-                    .and_then(|file| file.map(|file| file_key(hash, &file)).transpose());
+                let reference = files::read(&item.path()).and_then(|file| {
+                    file.map(|file| self.load_key(hash, &file).map(|(key, _)| key))
+                        .transpose()
+                });
                 match reference {
-                    Ok(Some(key)) if self.keys.get(&key)?.is_some() => {
+                    Ok(Some(key)) => {
                         referenced.insert(key);
                         continue;
                     }
                     Ok(None) => continue,
-                    Ok(Some(_)) => {}
                     Err(error) if super::invalid_record(&error) => {
                         tracing::warn!("removing malformed encrypted credential during cleanup");
                     }
@@ -214,6 +211,15 @@ impl<K: Keys> Envelope<K> {
             }
         }
         Ok(())
+    }
+
+    fn load_key(&self, group: &str, file: &[u8]) -> Result<(String, Zeroizing<Vec<u8>>), String> {
+        for key in file_keys(group, file)? {
+            if let Some(secret) = self.keys.get(&key)? {
+                return Ok((key, secret));
+            }
+        }
+        Err("encrypted credential key missing; sign in again".into())
     }
 
     fn retire(&self, group: &str) -> Result<(), String> {
@@ -254,30 +260,41 @@ pub(super) fn id(key: &str) -> String {
     format!("{:x}", Sha256::digest(key.as_bytes()))
 }
 
-fn file_key(group: &str, file: &[u8]) -> Result<String, String> {
+fn file_keys(group: &str, file: &[u8]) -> Result<Vec<String>, String> {
     if file.len() >= 36 && &file[..8] == LEGACY_HEADER {
-        Ok(group.to_owned())
+        Ok(vec![group.to_owned()])
     } else if file.len() >= OVERHEAD && &file[..8] == HEADER {
-        Ok(versioned_id(group, &file[8..24]))
+        Ok(vec![
+            versioned_id(group, &file[8..24]),
+            format_versioned_id(group, &file[8..24]),
+        ])
     } else {
         Err("invalid encrypted credential; sign in again".into())
     }
 }
 
 fn versioned_id(group: &str, key_id: &[u8]) -> String {
+    format_versioned_id(&group[..32], key_id)
+}
+
+fn format_versioned_id(group: &str, key_id: &[u8]) -> String {
     let suffix: String = key_id.iter().map(|byte| format!("{byte:02x}")).collect();
     format!("v2.{group}.{suffix}")
 }
 
 pub(super) fn versioned_group(key: &str) -> Option<&str> {
     let (group, suffix) = key.strip_prefix("v2.")?.split_once('.')?;
-    (group.len() == 64
+    (matches!(group.len(), 32 | 64)
         && suffix.len() == 32
         && group
             .bytes()
             .chain(suffix.bytes())
             .all(|b| b.is_ascii_hexdigit()))
     .then_some(group)
+}
+
+pub(super) fn same_group(wanted: &str, candidate: &str) -> bool {
+    wanted == candidate || wanted.get(..32) == Some(candidate)
 }
 
 fn associated_data(key: &str, header: &[u8]) -> Vec<u8> {
@@ -338,7 +355,8 @@ mod tests {
                 .unwrap()
                 .keys()
                 .filter(|key| {
-                    versioned_group(key).is_some_and(|g| group.is_none_or(|wanted| wanted == g))
+                    versioned_group(key)
+                        .is_some_and(|g| group.is_none_or(|wanted| same_group(wanted, g)))
                 })
                 .cloned()
                 .collect())
@@ -372,6 +390,60 @@ mod tests {
                 std::fs::remove_dir_all(&self.0.root).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn envelope_native_names_fit_conservative_windows_budget() {
+        let native_id = versioned_id(&id("v2/notes"), &[7; 16]);
+        assert_eq!(versioned_group(&native_id).unwrap().len(), 32);
+        assert!(format!("{native_id}.{}", super::super::KEY_SERVICE).len() <= 128);
+    }
+
+    #[test]
+    fn envelope_short_and_old_long_keys_survive_cleanup_and_rotate() {
+        let fixture = Fixture::new();
+        let store = &fixture.0;
+        let group = id("v2/notes");
+        for (key, long) in [("v2/notes", true), ("v2/notes/account", false)] {
+            store.set(key, "old").unwrap();
+            let file = std::fs::read(store.path(key)).unwrap();
+            let suffix: String = file[8..24].iter().map(|b| format!("{b:02x}")).collect();
+            let source = versioned_id(&group, &file[8..24]);
+            let target = format!("v2.{}.{suffix}", if long { &group } else { &group[..32] });
+            let mut keys = store.keys.values.lock().unwrap();
+            let secret = keys.remove(&source).unwrap();
+            keys.insert(target, secret);
+        }
+        let old_index = format!(
+            "v2.{group}.{}",
+            std::fs::read(store.path("v2/notes")).unwrap()[8..24]
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        );
+        let orphans = [
+            format!("v2.{group}.{}", "ee".repeat(16)),
+            format!("v2.{}.{}", &group[..32], "ff".repeat(16)),
+        ];
+        for orphan in &orphans {
+            store.keys.set(orphan, &[7; 32]).unwrap();
+        }
+        assert_eq!(
+            store.get("v2/notes/account").unwrap().as_deref(),
+            Some("old")
+        );
+        store.cleanup().unwrap();
+        assert_eq!(store.keys.values.lock().unwrap().len(), 2);
+        store.set("v2/notes/account", "new").unwrap();
+        assert_eq!(store.get("v2/notes").unwrap().as_deref(), Some("old"));
+        assert!(store.keys.values.lock().unwrap().contains_key(&old_index));
+        store.set("other", "unrelated").unwrap();
+        for orphan in &orphans {
+            store.keys.set(orphan, &[7; 32]).unwrap();
+        }
+        store.clear("v2/notes").unwrap();
+        assert_eq!(store.keys.values.lock().unwrap().len(), 1);
+        assert_eq!(store.get("other").unwrap().as_deref(), Some("unrelated"));
     }
 
     #[test]
