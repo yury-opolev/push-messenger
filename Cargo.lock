@@ -4480,6 +4480,7 @@ dependencies = [
  "core-foundation 0.10.1",
  "futures-util",
  "keyring",
+ "libc",
  "oauth2",
  "objc2",
  "objc2-app-kit",

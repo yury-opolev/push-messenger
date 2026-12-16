@@ -220,15 +220,43 @@ outcome, avoiding concurrent-process rollover and callback-URI persistence.
   keyed by connection name and account, and bound to the complete configuration.
   Configuration changes cannot reuse old credentials; Sign out can still delete them.
   Access and ID tokens are memory-only.
-- Windows uses the current user's encrypted Credential Manager with
+- Each connection has a random 256-bit data key in the native OS secure store;
+  only **32 bytes**, never the serialized refresh credential, occupy that entry.
+  Windows uses the current user's encrypted Credential Manager with
   `CRED_PERSIST_LOCAL_MACHINE` (local persistence across logons, **not** the unrelated
   DPAPI `CRYPTPROTECT_LOCAL_MACHINE` protection scope). No machine-scope DPAPI flag,
   enterprise roaming, plaintext fallback or embedded encryption key is used.
-  macOS uses native Keychain; Linux uses native Secret Service. Secure-store access,
-  write/size or deletion failures are reported; failed acquisition never enables access.
-- Encryption algorithms and key management are OS/provider-controlled. No AES-bit
-  strength or post-quantum guarantee is claimed. Native OS secure-store trust includes
-  the user's configured Keychain/Secret Service protection policy.
+  macOS uses native Keychain; Linux uses native Secret Service. Native key wrapping
+  remains OS/provider-controlled, including Keychain/Secret Service protection policy.
+- Refresh credentials and the account index use **AES-256-GCM**, with independent fresh
+  random 96-bit nonces, a versioned header, and authenticated data binding the logical
+  connection/account key and header. Files contain ciphertext, not plaintext tokens.
+  Working secret buffers are zeroized; this does not promise that every OS or cipher
+  implementation's internal allocation is zeroized.
+- Files live in `%LOCALAPPDATA%\push-messenger\credentials` on Windows,
+  `~/Library/Application Support/push-messenger/credentials` on macOS, and
+  `$XDG_DATA_HOME/push-messenger/credentials` (default
+  `~/.local/share/push-messenger/credentials`) on Linux. Data directories must be
+  inside the user profile. Filenames contain only hashes of connection/account keys.
+  Windows directories have protected, inheritable full-access DACLs for the current
+  user SID and SYSTEM only; Unix directories/files require owner-only 0700/0600 and
+  the current effective UID. Symlinks and Windows reparse points are rejected.
+- Each encrypted file is limited to **64 KiB** including its 36-byte header/nonce/tag
+  overhead: at most **65,500 bytes** of serialized plaintext. Oversize writes are
+  rejected before replacing the previous record. Writes use private create-new
+  temporary files, flush, and atomic replacement. A first/new-key save writes the
+  ciphertext before its native key; an interruption fails closed, not as success.
+  A small non-secret `.state` marker prevents fallback to a legacy entry after an
+  interrupted migration, even after startup deletes orphaned ciphertext.
+- Legacy single-entry native credentials are read without changing them, migrated
+  on the next successful refresh, then deleted. Refresh-token growth uses the same
+  envelope path. Startup removes recognized temporary and keyless ciphertext files.
+  Sign out/Remove connection revoke the key and remove all account/index files and
+  the marker, even if the index cannot be decrypted.
+- Missing, unreadable, malformed or unauthenticated records mean **needs sign in**.
+  Persistence failures show a fixed, specific **Last error**; no session-only fallback
+  enables access after a failed save. Sign in can replace damaged storage, while
+  permission or OS-store failures remain explicit.
 - Local administrators and malware running as the same user remain outside this
   isolation boundary. OAuth access necessarily exists in tray memory and on the
   TLS-protected request to the configured provider.
@@ -269,8 +297,9 @@ Account display uses a verified ID token or authenticated issuer userinfo. There
 no official Microsoft MSAL Rust SDK in Microsoft's supported-language list; these
 community Rust libraries are not represented as MSAL.
 
-Native OS encryption is the appropriate at-rest control here, rather than a custom
-post-quantum envelope. NIST's PQC guidance allows continued AES use; ML-KEM establishes
+AES-256 authenticated encryption with an OS-protected key is used rather than a custom
+post-quantum cipher. This is not a post-quantum guarantee for the native key store.
+NIST's PQC guidance allows continued AES use; ML-KEM establishes
 shared secrets, not a standalone at-rest cipher. See
 [Microsoft DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata),
 [credential persistence](https://learn.microsoft.com/en-us/windows/win32/api/wincred/ns-wincred-credentialw),
@@ -300,6 +329,7 @@ $env:BRIDGE_TEST_EXE = (Resolve-Path .\target\debug\push-agent-bridge.exe).Path
 $env:TRAY_TEST_EXE = (Resolve-Path .\apps\push-agent-tray\target\release\push-agent-tray.exe).Path
 cargo test -p push-mcp-connections production_coda_bridge_launcher --lib -- --ignored
 cargo test -p push-mcp-connections native_store_is_user_scoped --lib -- --ignored
+cargo test -p push-mcp-connections native_store_corrupt_synthetic --lib -- --ignored
 cargo test -p push-mcp-connections native_os_protocol_launch --lib -- --ignored
 ```
 

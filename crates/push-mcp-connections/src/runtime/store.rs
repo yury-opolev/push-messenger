@@ -1,63 +1,192 @@
 use super::TokenStore;
 use zeroize::Zeroizing;
+mod envelope;
+mod files;
 #[cfg(windows)]
 mod windows;
 
-/// Native Credential Manager / Keychain / Secret Service. No plaintext fallback.
+/// AES-256-GCM files with keys in Credential Manager / Keychain / Secret Service.
 pub struct SecureStore;
+
+struct NativeKeys;
+const KEY_SERVICE: &str = "push-agent-tray.mcp.keys";
+
+impl envelope::Keys for NativeKeys {
+    fn get(&self, id: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+        match keyring::Entry::new(KEY_SERVICE, id)
+            .map_err(|_| "OS secure store unavailable")?
+            .get_secret()
+        {
+            Ok(secret) => Ok(Some(Zeroizing::new(secret))),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(_) => Err("OS secure store unavailable".into()),
+        }
+    }
+    fn set(&self, id: &str, value: &[u8]) -> Result<(), String> {
+        #[cfg(windows)]
+        return windows::set(KEY_SERVICE, id, value);
+        #[cfg(not(windows))]
+        keyring::Entry::new(KEY_SERVICE, id)
+            .map_err(|_| "OS secure store unavailable")?
+            .set_secret(value)
+            .map_err(|_| "OS secure store write failed".into())
+    }
+    fn clear(&self, id: &str) -> Result<(), String> {
+        delete(keyring::Entry::new(KEY_SERVICE, id).map_err(|_| "OS secure store unavailable")?)
+    }
+    fn legacy(&self, key: &str) -> Result<Option<String>, String> {
+        let e = entry(key)?;
+        #[cfg(windows)]
+        let result = e.get_secret().map(|bytes| {
+            let bytes = Zeroizing::new(bytes);
+            std::str::from_utf8(&bytes)
+                .map(str::to_owned)
+                .map_err(|_| "invalid stored credential".into())
+        });
+        #[cfg(not(windows))]
+        let result = e.get_password().map(Ok);
+        match result {
+            Ok(value) => value.map(Some),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(_) => Err("OS secure store unavailable".into()),
+        }
+    }
+    fn clear_legacy(&self, key: &str) -> Result<(), String> {
+        delete(entry(key)?)
+    }
+}
+
+fn delete(entry: keyring::Entry) -> Result<(), String> {
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(_) => Err("OS secure store deletion failed".into()),
+    }
+}
+
+fn native() -> Result<envelope::Envelope<NativeKeys>, String> {
+    Ok(envelope::Envelope {
+        root: files::root()?,
+        keys: NativeKeys,
+    })
+}
+
+pub(super) fn public_error(error: &str) -> Option<&str> {
+    match error {
+        "credential exceeds encrypted file limit"
+        | "credential profile directory unavailable"
+        | "credential directory must be inside the user profile"
+        | "credential directory must be absolute"
+        | "unsafe encrypted credential directory"
+        | "encrypted credential directory unavailable"
+        | "cannot create private credential directory"
+        | "unsafe encrypted credential file"
+        | "encrypted credential file unreadable; sign in again"
+        | "encrypted credential file missing; sign in again"
+        | "encrypted credential key missing; sign in again"
+        | "invalid encrypted credential; sign in again"
+        | "encrypted credential authentication failed; sign in again"
+        | "encrypted credential file write failed"
+        | "encrypted credential file deletion failed"
+        | "credential randomness unavailable"
+        | "credential encryption failed"
+        | "OS secure store unavailable"
+        | "OS secure store write failed"
+        | "OS secure store deletion failed"
+        | "secure store worker unavailable" => Some(error),
+        _ => None,
+    }
+}
+
+pub(super) fn invalid_record(error: &str) -> bool {
+    matches!(
+        error,
+        "invalid stored credential"
+            | "encrypted credential file unreadable; sign in again"
+            | "encrypted credential file missing; sign in again"
+            | "encrypted credential key missing; sign in again"
+            | "invalid encrypted credential; sign in again"
+            | "encrypted credential authentication failed; sign in again"
+    )
+}
 
 #[async_trait::async_trait]
 impl TokenStore for SecureStore {
+    async fn cleanup(&self) -> Result<(), String> {
+        tokio::task::spawn_blocking(|| native()?.cleanup())
+            .await
+            .map_err(|_| "OS secure store unavailable")?
+    }
     async fn get(&self, key: &str) -> Result<Option<String>, String> {
         let key = key.to_owned();
-        tokio::task::spawn_blocking(move || {
-            let e = entry(&key)?;
-            #[cfg(windows)]
-            let result = e.get_secret().map(|bytes| {
-                let bytes = Zeroizing::new(bytes);
-                std::str::from_utf8(&bytes)
-                    .map(str::to_owned)
-                    .map_err(|_| "invalid stored credential".into())
-            });
-            #[cfg(not(windows))]
-            let result = e.get_password().map(Ok);
-            match result {
-                Ok(v) => v.map(Some),
-                Err(keyring::Error::NoEntry) => Ok(None),
-                Err(_) => Err("OS secure store unavailable".into()),
-            }
-        })
-        .await
-        .map_err(|_| "OS secure store unavailable")?
+        tokio::task::spawn_blocking(move || native()?.get(&key))
+            .await
+            .map_err(|_| "OS secure store unavailable")?
     }
 
     async fn set(&self, key: &str, value: &str) -> Result<(), String> {
         let key = key.to_owned();
         let value = Zeroizing::new(value.to_owned());
-        tokio::task::spawn_blocking(move || {
-            #[cfg(windows)]
-            return windows::set(&key, &value);
-            #[cfg(not(windows))]
-            entry(&key)?
-                .set_password(&value)
-                .map_err(|_| "OS secure store write failed".into())
-        })
-        .await
-        .map_err(|_| "OS secure store unavailable")?
+        tokio::task::spawn_blocking(move || native()?.set(&key, &value))
+            .await
+            .map_err(|_| "OS secure store unavailable")?
     }
 
     async fn clear(&self, key: &str) -> Result<(), String> {
         let key = key.to_owned();
-        tokio::task::spawn_blocking(move || match entry(&key)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(_) => Err("OS secure store deletion failed".into()),
-        })
-        .await
-        .map_err(|_| "OS secure store unavailable")?
+        tokio::task::spawn_blocking(move || native()?.clear(&key))
+            .await
+            .map_err(|_| "OS secure store unavailable")?
     }
 }
 
 fn entry(key: &str) -> Result<keyring::Entry, String> {
     keyring::Entry::new("push-agent-tray.mcp", key)
         .map_err(|_| "OS secure store unavailable".into())
+}
+
+#[cfg(all(test, windows))]
+pub(super) struct SyntheticStore {
+    inner: envelope::Envelope<NativeKeys>,
+    connection: String,
+}
+
+#[cfg(all(test, windows))]
+impl SyntheticStore {
+    pub fn new(connection: String) -> Self {
+        Self {
+            inner: envelope::Envelope {
+                root: files::root().unwrap().join(format!(
+                    "synthetic-{}",
+                    oauth2::CsrfToken::new_random().secret()
+                )),
+                keys: NativeKeys,
+            },
+            connection,
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+impl Drop for SyntheticStore {
+    fn drop(&mut self) {
+        self.inner.clear(&self.connection).unwrap();
+        std::fs::remove_dir(&self.inner.root).unwrap();
+    }
+}
+
+#[cfg(all(test, windows))]
+#[async_trait::async_trait]
+impl TokenStore for SyntheticStore {
+    async fn cleanup(&self) -> Result<(), String> {
+        self.inner.cleanup()
+    }
+    async fn get(&self, key: &str) -> Result<Option<String>, String> {
+        self.inner.get(key)
+    }
+    async fn set(&self, key: &str, value: &str) -> Result<(), String> {
+        self.inner.set(key, value)
+    }
+    async fn clear(&self, key: &str) -> Result<(), String> {
+        self.inner.clear(key)
+    }
 }

@@ -7,13 +7,13 @@ use windows_sys::Win32::Security::Credentials::{
 };
 use zeroize::Zeroizing;
 
-pub(super) fn set(key: &str, value: &str) -> Result<(), String> {
-    let target: Vec<u16> = format!("{key}.push-agent-tray.mcp")
+pub(super) fn set(service: &str, key: &str, value: &[u8]) -> Result<(), String> {
+    let target: Vec<u16> = format!("{key}.{service}")
         .encode_utf16()
         .chain(Some(0))
         .collect();
     let username: Vec<u16> = key.encode_utf16().chain(Some(0)).collect();
-    let mut blob = Zeroizing::new(value.as_bytes().to_vec());
+    let mut blob = Zeroizing::new(value.to_vec());
     if blob.len() > CRED_MAX_CREDENTIAL_BLOB_SIZE as usize {
         return Err("credential exceeds OS secure store limit".into());
     }
@@ -51,30 +51,33 @@ mod tests {
             oauth2::CsrfToken::new_random().secret()
         );
         let store = SecureStore;
-        let value = format!("SYNTHETIC_REFRESH_ONLY{}", "x".repeat(1800));
+        let value = format!("SYNTHETIC_REFRESH_ONLY{}", "x".repeat(16000));
         store.set(&key, &value).await.unwrap();
         assert_eq!(
             store.get(&key).await.unwrap().as_deref(),
             Some(value.as_str())
         );
-        let target: Vec<u16> = format!("{key}.push-agent-tray.mcp")
-            .encode_utf16()
-            .chain(Some(0))
-            .collect();
+        let target: Vec<u16> = format!(
+            "{}.{}",
+            super::super::envelope::id(&key),
+            super::super::KEY_SERVICE
+        )
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
         let mut credential = std::ptr::null_mut();
         // SAFETY: this reads only the unique synthetic entry created above.
         let success = unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut credential) };
         assert_ne!(success, 0);
         // SAFETY: CredReadW succeeded and owns this initialized allocation until CredFree.
         assert_eq!(unsafe { (*credential).Persist }, CRED_PERSIST_LOCAL_MACHINE);
+        // SAFETY: the same successfully read allocation is still live.
+        assert_eq!(unsafe { (*credential).CredentialBlobSize }, 32);
         // SAFETY: release exactly the allocation returned above.
         unsafe { CredFree(credential.cast()) };
         assert!(
             store
-                .set(
-                    &key,
-                    &"x".repeat(CRED_MAX_CREDENTIAL_BLOB_SIZE as usize + 1)
-                )
+                .set(&key, &"x".repeat(super::super::envelope::MAX_PLAINTEXT + 1))
                 .await
                 .is_err()
         );

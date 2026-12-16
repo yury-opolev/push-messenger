@@ -757,12 +757,23 @@ struct MemoryStore {
     read: Gate,
     write: Gate,
     broken: AtomicBool,
+    write_error: Mutex<Option<&'static str>>,
+    read_error: Mutex<Option<&'static str>>,
+    cleanup_error: Mutex<Option<&'static str>>,
 }
 #[async_trait::async_trait]
 impl TokenStore for MemoryStore {
+    async fn cleanup(&self) -> Result<(), String> {
+        lock(&self.cleanup_error).map_or(Ok(()), |error| Err(error.into()))
+    }
     async fn get(&self, key: &str) -> Result<Option<String>, String> {
         let value = lock(&self.values).get(key).cloned();
         self.read.wait().await;
+        if key == "v2/notes"
+            && let Some(error) = *lock(&self.read_error)
+        {
+            return Err(error.into());
+        }
         if self.broken.load(Ordering::SeqCst) {
             return Err("unavailable".into());
         }
@@ -770,6 +781,9 @@ impl TokenStore for MemoryStore {
     }
     async fn set(&self, key: &str, value: &str) -> Result<(), String> {
         self.write.wait().await;
+        if let Some(error) = *lock(&self.write_error) {
+            return Err(error.into());
+        }
         if self.broken.load(Ordering::SeqCst) {
             return Err("unavailable".into());
         }
@@ -777,6 +791,9 @@ impl TokenStore for MemoryStore {
         Ok(())
     }
     async fn clear(&self, key: &str) -> Result<(), String> {
+        if key == "v2/notes" {
+            *lock(&self.read_error) = None;
+        }
         lock(&self.values).remove(key);
         Ok(())
     }
@@ -825,6 +842,7 @@ struct Fake {
     token_forms: Arc<Mutex<Vec<HashMap<String, String>>>>,
     registered_redirect: Arc<Mutex<Option<String>>>,
     refreshes: Arc<AtomicUsize>,
+    refresh_padding: Arc<AtomicUsize>,
     reject: Arc<AtomicBool>,
     bad_refresh: Arc<AtomicBool>,
     reject_always: Arc<AtomicBool>,
@@ -912,7 +930,8 @@ async fn server() -> Server {
                 assert_eq!(*lock(&f.challenge),base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
                     sha2::Sha256::digest(q["code_verifier"].as_bytes())));
             }
-            let mut response=json!({"access_token":"UPSTREAM_SECRET","refresh_token":"REFRESH_SECRET",
+            let refresh_token = format!("REFRESH_SECRET{}", "x".repeat(f.refresh_padding.load(Ordering::SeqCst)));
+            let mut response=json!({"access_token":"UPSTREAM_SECRET","refresh_token":refresh_token,
                 "token_type":"Bearer","expires_in":3600,"scope":"read offline_access"});
             if f.id_tokens.load(Ordering::SeqCst) {
                 use base64::Engine;
@@ -1137,6 +1156,76 @@ async fn roundtrip(
 fn initialize(id: u64) -> Value {
     json!({"jsonrpc":"2.0","id":id,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}})
 }
+#[tokio::test]
+async fn persistence_failure_keeps_specific_safe_reason_in_status() {
+    let s = server().await;
+    let store = Arc::new(MemoryStore::default());
+    let m = manager(&s.fake, store.clone()).await;
+    *lock(&store.write_error) = Some("credential exceeds encrypted file limit");
+    assert!(m.action("notes", Action::SignIn).await.is_err());
+    assert_eq!(m.statuses()[0].state, State::NeedsSignIn);
+    assert_eq!(
+        m.statuses()[0].error.as_deref(),
+        Some("credential exceeds encrypted file limit")
+    );
+    *lock(&store.write_error) = None;
+    m.action("notes", Action::SignIn).await.unwrap();
+    *lock(&store.write_error) = Some("encrypted credential file write failed");
+    assert!(m.action("notes", Action::Refresh).await.is_err());
+    assert_eq!(
+        m.statuses()[0].error.as_deref(),
+        Some("encrypted credential file write failed")
+    );
+    assert_eq!(m.statuses()[0].state, State::NeedsSignIn);
+    *lock(&store.write_error) = Some("UPSTREAM_SECRET untrusted provider error");
+    assert!(m.action("notes", Action::SignIn).await.is_err());
+    assert!(
+        !m.statuses()[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("UPSTREAM_SECRET")
+    );
+    m.shutdown();
+}
+
+#[tokio::test]
+async fn damaged_index_can_be_signed_out_removed_and_replaced_after_restart() {
+    let s = server().await;
+    let store = Arc::new(MemoryStore::default());
+    for action in [Action::SignOut, Action::SignIn] {
+        *lock(&store.read_error) = Some("invalid encrypted credential; sign in again");
+        let m = manager(&s.fake, store.clone()).await;
+        m.action("notes", action).await.unwrap();
+        m.shutdown();
+    }
+    *lock(&store.read_error) = Some("invalid encrypted credential; sign in again");
+    let m = manager(&s.fake, store).await;
+    m.remove("notes").await.unwrap();
+    assert!(m.statuses().is_empty());
+    m.shutdown();
+}
+
+#[tokio::test]
+async fn startup_cleanup_failure_is_visible_without_disabling_the_manager() {
+    let s = server().await;
+    let store = Arc::new(MemoryStore::default());
+    *lock(&store.cleanup_error) = Some("unsafe encrypted credential directory");
+    let m = Manager::start(
+        vec![config(&s.fake)],
+        store,
+        Arc::new(TestBrowser::default()),
+    )
+    .await
+    .unwrap();
+    wait_state(&m, State::NeedsSignIn).await;
+    assert_eq!(
+        m.statuses()[0].error.as_deref(),
+        Some("unsafe encrypted credential directory")
+    );
+    m.shutdown();
+}
+
 #[tokio::test]
 async fn discovery_pkce_refresh_only_persistence_retry_and_reboot() {
     let s = server().await;
@@ -1682,8 +1771,9 @@ async fn event_stream_reconnect_uses_last_event_id_per_adapter() {
 #[ignore = "creates and corrupts only isolated synthetic native credentials"]
 async fn native_store_corrupt_synthetic_credential_fails_closed() {
     let s = server().await;
-    let store = Arc::new(SecureStore);
     let name = format!("native-{}-{}", std::process::id(), now());
+    let store = Arc::new(store::SyntheticStore::new(format!("v2/{name}")));
+    s.fake.refresh_padding.store(4096, Ordering::SeqCst);
     let mut config = config(&s.fake);
     config.name = name.clone();
     let m = Manager::start(
@@ -1699,6 +1789,24 @@ async fn native_store_corrupt_synthetic_credential_fails_closed() {
     let account = store.get(&index).await.unwrap().unwrap();
     let saved = store.get(&account).await.unwrap().unwrap();
     assert!(saved.contains("REFRESH_SECRET") && !saved.contains("UPSTREAM_SECRET"));
+    s.fake.refresh_padding.store(16384, Ordering::SeqCst);
+    m.action(&name, Action::Refresh).await.unwrap();
+    assert!(store.get(&account).await.unwrap().unwrap().len() > 16384);
+    m.shutdown();
+    let browser = Arc::new(TestBrowser::default());
+    browser.hold.store(true, Ordering::SeqCst);
+    let m = Manager::start(vec![config.clone()], store.clone(), browser.clone())
+        .await
+        .unwrap();
+    wait_state(&m, State::Ready).await;
+    assert!(lock(&browser.opened).is_none());
+    let c = &m.connections[&name];
+    let epoch = lock(&c.session).epoch.clone();
+    let (tx, mut rx) = mpsc::channel(16);
+    m.forward(c, &epoch, Arc::default(), &initialize(1), &tx)
+        .await
+        .unwrap();
+    assert!(rx.recv().await.unwrap().get("result").is_some());
     // Same-user native APIs can modify their own entries. Corruption is not trusted.
     store.set(&account, "not a credential").await.unwrap();
     m.shutdown();
@@ -1713,7 +1821,7 @@ async fn native_store_corrupt_synthetic_credential_fails_closed() {
     let connection = &restarted.connections[&name];
     let epoch = lock(&connection.session).epoch.clone();
     assert!(restarted.access(connection, &epoch, false).await.is_err());
-    assert_eq!(s.fake.refreshes.load(Ordering::SeqCst), 0);
+    assert_eq!(s.fake.refreshes.load(Ordering::SeqCst), 2);
     restarted.action(&name, Action::SignOut).await.unwrap();
     assert!(store.get(&account).await.unwrap().is_none());
     assert!(store.get(&index).await.unwrap().is_none());
