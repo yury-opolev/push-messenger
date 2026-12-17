@@ -7,12 +7,20 @@ use crate::silenced_rule::SilencedRule;
 pub fn read_config_rules(path: &str, text: &str) -> Vec<SilencedRule> {
     let name = path.rsplit('/').next().unwrap_or(path);
     match name {
-        "Cargo.toml" => read_lint_rules(text),
-        "clippy.toml" | ".clippy.toml" => vec![SilencedRule {
-            rule: "clippy.toml".to_string(),
-            line: 1,
-        }],
-        "config.toml" | "config" if is_in_cargo_folder(path) => read_rustflags(text),
+        "Cargo.toml" => {
+            let assignments = read_assignments(text);
+            let mut rules = read_lint_rules(&assignments);
+            rules.extend(read_missing_lints(&assignments));
+            rules
+        }
+        "clippy.toml" | ".clippy.toml" => vec![SilencedRule::in_settings("clippy.toml", 1)],
+        "rustfmt.toml" | ".rustfmt.toml" => vec![SilencedRule::in_settings("rustfmt.toml", 1)],
+        "config.toml" | "config" if is_in_cargo_folder(path) => {
+            let assignments = read_assignments(text);
+            let mut rules = read_rustflags(&assignments);
+            rules.extend(read_aliases(&assignments));
+            rules
+        }
         _ => Vec::new(),
     }
 }
@@ -21,7 +29,7 @@ pub fn read_config_rules(path: &str, text: &str) -> Vec<SilencedRule> {
 pub fn is_config_path(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     match name {
-        "Cargo.toml" | "clippy.toml" | ".clippy.toml" => true,
+        "Cargo.toml" | "clippy.toml" | ".clippy.toml" | "rustfmt.toml" | ".rustfmt.toml" => true,
         "config.toml" | "config" => is_in_cargo_folder(path),
         _ => false,
     }
@@ -82,9 +90,9 @@ fn split_names(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn read_lint_rules(text: &str) -> Vec<SilencedRule> {
+fn read_lint_rules(assignments: &[Assignment]) -> Vec<SilencedRule> {
     let mut rules = Vec::new();
-    for assignment in read_assignments(text) {
+    for assignment in assignments {
         let is_allow = ["\"allow\"", "'allow'"]
             .iter()
             .any(|quoted| assignment.value.contains(quoted));
@@ -92,10 +100,10 @@ fn read_lint_rules(text: &str) -> Vec<SilencedRule> {
             continue;
         }
         if let Some(lint) = lint_name(&assignment.path) {
-            rules.push(SilencedRule {
-                rule: format!("allow({lint})"),
-                line: assignment.line,
-            });
+            rules.push(SilencedRule::in_settings(
+                &format!("allow({lint})"),
+                assignment.line,
+            ));
         }
     }
     rules
@@ -119,18 +127,63 @@ fn lint_name(path: &[String]) -> Option<String> {
     (!names.is_empty()).then(|| names.join("::"))
 }
 
-fn read_rustflags(text: &str) -> Vec<SilencedRule> {
-    read_assignments(text)
-        .into_iter()
+/// A package that does not take the lints of its workspace, and a workspace that sets none:
+/// then the rules are not on, which is the same as switching them off.
+fn read_missing_lints(assignments: &[Assignment]) -> Vec<SilencedRule> {
+    let starts_with = |first: &str, second: &str| {
+        assignments.iter().any(|assignment| {
+            assignment
+                .path
+                .starts_with(&[first.to_string(), second.to_string()])
+        })
+    };
+    let mut rules = Vec::new();
+    let is_package = assignments.iter().any(|assignment| {
+        assignment
+            .path
+            .first()
+            .is_some_and(|name| name == "package")
+    });
+    let uses_workspace_lints = assignments
+        .iter()
+        .any(|assignment| assignment.path == ["lints", "workspace"] && assignment.value == "true");
+    if is_package && !uses_workspace_lints {
+        rules.push(SilencedRule::in_settings("missing lints.workspace", 1));
+    }
+    let is_workspace = assignments.iter().any(|assignment| {
+        assignment
+            .path
+            .first()
+            .is_some_and(|name| name == "workspace")
+    });
+    if is_workspace && !starts_with("workspace", "lints") {
+        rules.push(SilencedRule::in_settings("missing workspace.lints", 1));
+    }
+    rules
+}
+
+fn read_rustflags(assignments: &[Assignment]) -> Vec<SilencedRule> {
+    assignments
+        .iter()
         .filter(|assignment| {
             assignment
                 .path
                 .last()
                 .is_some_and(|name| name == "rustflags")
         })
-        .map(|assignment| SilencedRule {
-            rule: "rustflags".to_string(),
-            line: assignment.line,
+        .map(|assignment| SilencedRule::in_settings("rustflags", assignment.line))
+        .collect()
+}
+
+/// Every cargo alias except `xtask`: an alias can start any command, also a weaker check.
+fn read_aliases(assignments: &[Assignment]) -> Vec<SilencedRule> {
+    assignments
+        .iter()
+        .filter_map(|assignment| match assignment.path.as_slice() {
+            [table, name] if table == "alias" && name != "xtask" => Some(
+                SilencedRule::in_settings(&format!("alias({name})"), assignment.line),
+            ),
+            _ => None,
         })
         .collect()
 }
@@ -155,10 +208,10 @@ mod tests {
 
     #[test]
     fn finds_a_lint_set_to_allow_in_a_lints_table() {
-        let text = "[package]\nname = \"a\"\n\n[lints.clippy]\ntoo_many_arguments = \"allow\"\n";
+        let text = "[package]\nname = \"a\"\n\n[lints]\nworkspace = true\n\n[lints.clippy]\ntoo_many_arguments = \"allow\"\n";
         assert_eq!(
             rules("crates/a/Cargo.toml", text),
-            expected(&[("allow(clippy::too_many_arguments)", 5)])
+            expected(&[("allow(clippy::too_many_arguments)", 8)])
         );
     }
 
@@ -189,8 +242,78 @@ mod tests {
 
     #[test]
     fn does_not_find_other_levels_other_tables_or_comments() {
-        let text = "[package]\ndescription = \"allow\"\n\n[dependencies]\nallow = \"1\"\n\n[lints.clippy]\nall = { level = \"warn\", priority = -1 }\nallow_attributes = \"warn\"\nx = \"allowed\"\n# y = \"allow\"\nz = \"forbid\" # \"allow\"\n";
+        let text = "[package]\ndescription = \"allow\"\n\n[lints]\nworkspace = true\n\n[dependencies]\nallow = \"1\"\n\n[lints.clippy]\nall = { level = \"warn\", priority = -1 }\nallow_attributes = \"warn\"\nx = \"allowed\"\n# y = \"allow\"\nz = \"forbid\" # \"allow\"\n";
         assert!(rules("crates/a/Cargo.toml", text).is_empty());
+    }
+
+    #[test]
+    fn finds_a_formatting_settings_file_by_its_name() {
+        for path in [
+            "rustfmt.toml",
+            ".rustfmt.toml",
+            "crates/a/rustfmt.toml",
+            "crates/a/.rustfmt.toml",
+        ] {
+            assert_eq!(
+                rules(path, "max_width = 120\n"),
+                expected(&[("rustfmt.toml", 1)]),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn finds_a_crate_that_does_not_use_the_lints_of_the_workspace() {
+        let missing = expected(&[("missing lints.workspace", 1)]);
+        assert_eq!(
+            rules("crates/a/Cargo.toml", "[package]\nname = \"a\"\n"),
+            missing
+        );
+        let off = "[package]\nname = \"a\"\n\n[lints]\nworkspace = false\n";
+        assert_eq!(rules("crates/a/Cargo.toml", off), missing);
+        let own = "[package]\nname = \"a\"\n\n[lints.rust]\nunused = \"warn\"\n";
+        assert_eq!(rules("crates/a/Cargo.toml", own), missing);
+    }
+
+    #[test]
+    fn accepts_a_crate_that_uses_the_lints_of_the_workspace() {
+        let table = "[package]\nname = \"a\"\n\n[lints]\nworkspace = true\n";
+        assert!(rules("crates/a/Cargo.toml", table).is_empty());
+        let dotted = "lints.workspace = true\n\n[package]\nname = \"a\"\n";
+        assert!(rules("crates/a/Cargo.toml", dotted).is_empty());
+    }
+
+    #[test]
+    fn finds_a_workspace_without_a_table_of_lints() {
+        let members = "[workspace]\nmembers = [\"crates/a\"]\n";
+        assert_eq!(
+            rules("Cargo.toml", members),
+            expected(&[("missing workspace.lints", 1)])
+        );
+        let with_lints =
+            "[workspace]\nmembers = [\"crates/a\"]\n\n[workspace.lints.clippy]\nall = \"warn\"\n";
+        assert!(rules("Cargo.toml", with_lints).is_empty());
+    }
+
+    #[test]
+    fn asks_nothing_of_a_manifest_that_is_neither_a_package_nor_a_workspace() {
+        assert!(rules("crates/a/Cargo.toml", "[dependencies]\nserde = \"1\"\n").is_empty());
+    }
+
+    #[test]
+    fn finds_every_cargo_alias_except_xtask() {
+        let text =
+            "[alias]\nxtask = \"run --package xtask --\"\nb = \"build\"\n\n[build]\njobs = 4\n";
+        assert_eq!(
+            rules(".cargo/config.toml", text),
+            expected(&[("alias(b)", 3)])
+        );
+        assert_eq!(
+            rules(".cargo/config.toml", "alias.t = \"test\"\n"),
+            expected(&[("alias(t)", 1)])
+        );
+        assert!(rules(".cargo/config.toml", "[alias]\nxtask = \"run\"\n").is_empty());
+        assert!(rules("crates/a/config.toml", "[alias]\nb = \"build\"\n").is_empty());
     }
 
     #[test]

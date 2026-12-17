@@ -208,7 +208,10 @@ mod tests {
         let found = problems(&repository, &base);
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].contains("crates/a allow(dead_code)"), "{found:?}");
-        let (repository, base) = committed(source, "silenced\tcrates/a allow(dead_code)\t1\n");
+        let (repository, base) = committed(
+            source,
+            "silenced\tcrates/a allow(dead_code) (product, item)\t1\n",
+        );
         assert!(problems(&repository, &base).is_empty());
     }
 

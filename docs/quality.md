@@ -79,7 +79,15 @@ Code under `cfg(any(test, …))` is product code. Inline test code has its own l
 
 **Copies.** Fifty equal tokens over at least five lines count as a copy. Comments and layout make no difference. Copies in test code are not counted.
 
-**Silenced rules.** Any attribute or setting that switches a rule off is a problem. That includes `#[allow]`, `#[expect]`, `#[rustfmt::skip]`, `#[coverage(off)]`, `cfg(coverage)`, `#[ignore]`, `allow` in a `[lints]` table, a `clippy.toml` and `rustflags` in `.cargo/config.toml`.
+**Silenced rules.** Any attribute or setting that switches a rule off is a problem. That includes:
+
+- `#[allow]`, `#[expect]`, `#[ignore]`, `#[coverage(off)]`, `#[rustfmt::skip]` and `#[rustfmt_skip]`, also inside `cfg_attr`.
+- `cfg(coverage)`, `cfg(not(coverage))`, `cfg(clippy)` and `cfg(not(clippy))`. Code under them is not measured or not linted.
+- `allow` in a `[lints]` table, a `clippy.toml`, a `rustfmt.toml` or `.rustfmt.toml`, and `rustflags` in `.cargo/config.toml`.
+- A cargo alias in `.cargo/config.toml` other than `xtask`.
+- A workspace without a `[workspace.lints]` table, and a package without `[lints] workspace = true`. Then the lints are not on.
+
+The key of a silenced rule names the crate folder, the rule, then in brackets `product` or `test` and `file` or `item`. A `#![...]` attribute and a settings file switch the rule off for the `file`. A `#[...]` attribute switches it off for one `item`.
 
 **Documents** are Markdown files. Headings, code, tables, HTML and front matter are not counted. A list item is its own sentence. Inline code counts as one word. The banned words, with what to write instead, are in `xtask/src/banned_words.rs`. For example, write "use", not `utilize`. Run `cargo xtask docs <path>` to see every problem of a document, also the old ones.
 

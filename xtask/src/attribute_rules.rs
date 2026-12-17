@@ -26,11 +26,15 @@ fn scan(stream: TokenStream, rules: &mut Vec<SilencedRule>) {
             scan(group.stream(), rules);
         }
         if is_punct(token, '#')
-            && let Some(content) = attribute_content(&tokens[index + 1..])
+            && let Some((content, is_inner)) = attribute_content(&tokens[index + 1..])
         {
             let line = token.span().start().line;
             let content: Vec<TokenTree> = content.into_iter().collect();
+            let first_new = rules.len();
             read_attribute(&content, line, rules);
+            for rule in &mut rules[first_new..] {
+                rule.is_whole_file = is_inner;
+            }
         }
     }
 }
@@ -39,19 +43,24 @@ fn is_punct(token: &TokenTree, wanted: char) -> bool {
     matches!(token, TokenTree::Punct(punct) if punct.as_char() == wanted)
 }
 
-/// What is inside the brackets that follow a `#`, with an optional `!` in between.
-fn attribute_content(after_hash: &[TokenTree]) -> Option<TokenStream> {
-    let skip = usize::from(after_hash.first().is_some_and(|token| is_punct(token, '!')));
-    match after_hash.get(skip) {
+/// What is inside the brackets that follow a `#`, with an optional `!` in between, and
+/// whether the `!` was there: an inner attribute covers the whole file.
+fn attribute_content(after_hash: &[TokenTree]) -> Option<(TokenStream, bool)> {
+    let is_inner = after_hash.first().is_some_and(|token| is_punct(token, '!'));
+    match after_hash.get(usize::from(is_inner)) {
         Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Bracket => {
-            Some(group.stream())
+            Some((group.stream(), is_inner))
         }
         _ => None,
     }
 }
 
 fn add(rules: &mut Vec<SilencedRule>, line: usize, rule: String) {
-    rules.push(SilencedRule { rule, line });
+    rules.push(SilencedRule {
+        rule,
+        line,
+        is_whole_file: false,
+    });
 }
 
 fn read_attribute(tokens: &[TokenTree], line: usize, rules: &mut Vec<SilencedRule>) {
@@ -62,15 +71,19 @@ fn read_attribute(tokens: &[TokenTree], line: usize, rules: &mut Vec<SilencedRul
         ("coverage", Some(argument)) if render(argument.clone()) == "off" => {
             add(rules, line, "coverage(off)".to_string());
         }
-        ("cfg", Some(condition)) if mentions_coverage(condition.clone()) => {
+        ("cfg", Some(condition)) if mentions_switched_off_check(condition.clone()) => {
             add(rules, line, format!("cfg({})", render(condition)));
         }
         ("cfg_attr", Some(arguments)) => read_cfg_attr(arguments, line, rules),
-        (path, _) if path.starts_with("rustfmt::skip") => {
+        (path, _) if is_rustfmt_skip(path) => {
             add(rules, line, "rustfmt::skip".to_string());
         }
         _ => {}
     }
+}
+
+fn is_rustfmt_skip(path: &str) -> bool {
+    path.starts_with("rustfmt::skip") || path == "rustfmt_skip"
 }
 
 fn add_lints(rules: &mut Vec<SilencedRule>, line: usize, attribute: &str, lints: TokenStream) {
@@ -84,7 +97,7 @@ fn read_cfg_attr(arguments: TokenStream, line: usize, rules: &mut Vec<SilencedRu
     let mut parts = split_commas(arguments).into_iter();
     if let Some(condition) = parts.next() {
         let condition: TokenStream = condition.into_iter().collect();
-        if mentions_coverage(condition.clone()) {
+        if mentions_switched_off_check(condition.clone()) {
             add(rules, line, format!("cfg({})", render(condition)));
         }
     }
@@ -140,10 +153,12 @@ fn split_commas(stream: TokenStream) -> Vec<Vec<TokenTree>> {
     parts
 }
 
-fn mentions_coverage(stream: TokenStream) -> bool {
+/// Whether a condition names `coverage` or `clippy`: code under `cfg(not(clippy))` is never
+/// linted, code under `cfg(coverage)` is never measured.
+fn mentions_switched_off_check(stream: TokenStream) -> bool {
     stream.into_iter().any(|token| match token {
-        TokenTree::Ident(name) => name == "coverage",
-        TokenTree::Group(group) => mentions_coverage(group.stream()),
+        TokenTree::Ident(name) => name == "coverage" || name == "clippy",
+        TokenTree::Group(group) => mentions_switched_off_check(group.stream()),
         _ => false,
     })
 }
