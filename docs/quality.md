@@ -132,9 +132,11 @@ CI has two jobs for this.
 
 The job `rust` runs `cargo xtask check` and keeps the coverage report as an artifact, also when a gate fails. It compares the lists with the tip of the base branch. On a push to `main` it uses the commit before the push.
 
-The job `gate-guard` runs on every pull request. It builds the checker of the base branch and runs it on the pull request. A pull request therefore cannot loosen its own rules. A higher limit, a new entry or a weaker checker turns the job red. The owner merges such a change by overriding the job. That is the approval, and everyone can see it.
+The job `gate-guard` runs on every pull request, after `rust`, also when `rust` failed. It builds the checker of the base branch and runs it twice on the pull request: the static checks, and the coverage verdict on the report that `rust` made. A pull request therefore cannot loosen its own rules. A higher limit, a new entry, a lower floor or a weaker checker turns the job red. A missing report turns it red too. The owner merges such a change by overriding the job. That is the approval, and everyone can see it.
 
-The job `gate-guard` passes with a notice when the base commit has no checker yet. It does not depend on which files a pull request changes.
+The guard protects the static rules and the coverage verdict. It does not protect clippy, the formatting check or the workflow file itself. Only review protects those. A pull request can change them, so reviewers read every change to `.github/workflows/ci.yml`.
+
+The job `gate-guard` passes with a notice when the base commit has no checker yet. It does not depend on which files a pull request changes. A change to the checker alone does not turn it red.
 
 ## Known gaps
 

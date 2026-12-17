@@ -61,12 +61,18 @@ jobs:
           if-no-files-found: warn
 
   # Runs the checker of the base branch on the pull request, so that a pull request cannot
-  # loosen its own rules: a higher limit, a new entry in the list of old problems or a weaker
-  # checker turns this job red. The owner merges such a change on purpose by overriding it
-  # (docs/quality.md). It runs for every pull request, whatever files it changes. The base is
-  # built from its own folder, so settings in the pull request's folder do not reach it.
+  # loosen its own rules. It judges two things: the static rules (a higher limit, a new entry
+  # in the list of old problems, a weaker checker) and the coverage report of the `rust` job
+  # (a lower floor, a weaker coverage check). Either turns this job red. It runs after `rust`,
+  # also when `rust` failed, as long as the report exists; a missing report is red. The owner
+  # merges such a change on purpose by overriding it (docs/quality.md). It runs for every pull
+  # request, whatever files it changes. The base is built from its own folder, so settings in
+  # the pull request's folder do not reach it.
+  # Only review protects the rest: clippy, formatting and this workflow file itself. A pull
+  # request can still change them, so reviewers read those changes.
   gate-guard:
-    if: github.event_name == 'pull_request'
+    needs: rust
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -76,19 +82,37 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: stable
-      - name: Check the pull request with the checker of its base
+      - name: Look for the checker of the base
+        id: base
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           git rev-parse --verify --quiet "$BASE_SHA^{commit}" > /dev/null
-          if ! git cat-file -e "$BASE_SHA:xtask/Cargo.toml" 2> /dev/null; then
+          if git cat-file -e "$BASE_SHA:xtask/Cargo.toml" 2> /dev/null; then
+            echo "has_checker=true" >> "$GITHUB_OUTPUT"
+          else
             echo "::notice::The base commit has no xtask yet, so there is no checker to run. This pull request adds the first one."
-            exit 0
+            echo "has_checker=false" >> "$GITHUB_OUTPUT"
           fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.base.outputs.has_checker == 'true'
+        with:
+          name: coverage-report
+          path: ${{ runner.temp }}/coverage-report
+      - name: Check the pull request with the checker of its base
+        if: steps.base.outputs.has_checker == 'true'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          REPORT_PATH: ${{ runner.temp }}/coverage-report/coverage.lcov
+        run: |
+          set -uo pipefail
           git worktree add ../base "$BASE_SHA"
           cd ../base
-          cargo run --release --locked --manifest-path Cargo.toml -p xtask -- static --root "$GITHUB_WORKSPACE" --base "$BASE_SHA"
+          status=0
+          cargo run --release --locked --manifest-path Cargo.toml -p xtask -- static --root "$GITHUB_WORKSPACE" --base "$BASE_SHA" || status=1
+          cargo run --release --locked --manifest-path Cargo.toml -p xtask -- coverage --root "$GITHUB_WORKSPACE" --report "$REPORT_PATH" --base "$BASE_SHA" || status=1
+          exit "$status"
 
   # Native LaunchServices registration uses only a unique synthetic URI scheme.
   tray-macos:

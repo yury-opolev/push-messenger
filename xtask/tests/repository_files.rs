@@ -80,7 +80,7 @@ fn compares_with_the_base_commit_and_never_with_nothing() {
 fn guards_every_pull_request_with_the_checker_of_the_base() {
     let guard = job("gate-guard");
     assert!(
-        guard.contains("if: github.event_name == 'pull_request'"),
+        guard.contains("github.event_name == 'pull_request'"),
         "{guard}"
     );
     assert!(guard.contains("fetch-depth: 0"), "{guard}");
@@ -95,6 +95,68 @@ fn guards_every_pull_request_with_the_checker_of_the_base() {
         "{guard}"
     );
     assert!(guard.contains("xtask/Cargo.toml"), "{guard}");
+}
+
+#[test]
+fn judges_the_coverage_report_with_the_checker_of_the_base_too() {
+    let guard = job("gate-guard");
+    assert!(
+        guard.contains(
+            "coverage --root \"$GITHUB_WORKSPACE\" --report \"$REPORT_PATH\" --base \"$BASE_SHA\""
+        ),
+        "{guard}"
+    );
+    let download = guard
+        .find("actions/download-artifact")
+        .expect("download step");
+    assert!(
+        guard[download..].contains("name: coverage-report"),
+        "{guard}"
+    );
+    let rust = job("rust");
+    assert!(
+        rust.contains("name: coverage-report"),
+        "the artifact has another name"
+    );
+}
+
+#[test]
+fn runs_the_guard_after_the_rust_job_also_when_that_job_failed() {
+    let guard = job("gate-guard");
+    assert!(guard.contains("needs: rust"), "{guard}");
+    assert!(guard.contains("!cancelled()"), "{guard}");
+}
+
+#[test]
+fn skips_the_guard_with_a_notice_only_when_the_base_has_no_checker() {
+    let guard = job("gate-guard");
+    assert!(guard.contains("::notice::"), "{guard}");
+    assert_eq!(guard.matches("::notice::").count(), 1, "{guard}");
+    assert!(
+        guard.contains("git cat-file -e \"$BASE_SHA:xtask/Cargo.toml\""),
+        "{guard}"
+    );
+    assert!(
+        !guard.contains("git diff"),
+        "tool files must not decide: {guard}"
+    );
+}
+
+#[test]
+fn says_what_the_guard_protects_and_what_only_review_protects() {
+    let workflow = read(".github/workflows/ci.yml");
+    let comment_end = workflow.find("  gate-guard:").expect("guard job");
+    let comment = &workflow[..comment_end];
+    let comment = &comment[comment.rfind("\n\n").unwrap()..];
+    let page = read("docs/quality.md");
+    let section =
+        &page[page.find("## The guard in CI").unwrap()..page.find("## Known gaps").unwrap()];
+    for text in [comment, section] {
+        for word in ["coverage", "clippy", "formatting", "review"] {
+            assert!(text.contains(word), "{word} is missing in: {text}");
+        }
+    }
+    assert!(section.contains("workflow file"), "{section}");
 }
 
 #[test]
