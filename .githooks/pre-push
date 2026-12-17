@@ -7,6 +7,24 @@
 # (The words of that list must split, so there are no quotes.)
 unset $(git rev-parse --local-env-vars)
 
+# Git gives one line for each ref that is pushed on standard input: the local ref, the local
+# commit, the remote ref and the remote commit. Only a branch with commits is checked. A tag
+# and a deleted branch (its local commit is all zeros) carry no new code.
+is_branch_with_commits=no
+while read -r local_ref local_id remote_ref remote_id; do
+    case "$remote_ref" in
+        refs/heads/*)
+            case "$local_id" in
+                *[!0]*) is_branch_with_commits=yes ;;
+            esac
+            ;;
+    esac
+done
+if [ "$is_branch_with_commits" = no ]; then
+    echo "pre-push: no branch with commits is pushed; the quality check is skipped." >&2
+    exit 0
+fi
+
 # The checks read the files in the folder, not the commits that are pushed. They would
 # judge something else than what goes out.
 if ! git diff --quiet HEAD --; then

@@ -4,7 +4,10 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
+
+use tempfile::TempDir;
+use xtask::git::{git_command, run_git};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -184,4 +187,87 @@ fn keeps_the_agent_rules_short() {
 fn shows_the_limits_of_limits_rs_on_the_quality_page() {
     let problems = xtask::quality_page::find_page_problems(&read("docs/quality.md"));
     assert!(problems.is_empty(), "{problems:?}");
+}
+
+/// A working folder whose hooks are the real `.githooks`, and a bare repository to push to.
+fn repository_with_the_hook() -> (TempDir, PathBuf) {
+    let folder = tempfile::tempdir().unwrap();
+    let work = folder.path().join("work");
+    let remote = folder.path().join("remote.git");
+    fs::create_dir_all(work.join(".githooks")).unwrap();
+    fs::copy(
+        root().join(".githooks/pre-push"),
+        work.join(".githooks/pre-push"),
+    )
+    .unwrap();
+    fs::write(work.join("file.txt"), "text\n").unwrap();
+    run_git(folder.path(), &["init", "--quiet", "--bare", "remote.git"]).unwrap();
+    run_git(&work, &["init", "--quiet"]).unwrap();
+    run_git(&work, &["config", "core.hooksPath", ".githooks"]).unwrap();
+    run_git(&work, &["add", "--all"]).unwrap();
+    let identity = [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+    ];
+    let mut commit = identity.to_vec();
+    commit.extend([
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--quiet",
+        "-m",
+        "first",
+    ]);
+    run_git(&work, &commit).unwrap();
+    run_git(
+        &work,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    )
+    .unwrap();
+    (folder, work)
+}
+
+fn push(work: &Path, arguments: &[&str]) -> Output {
+    let mut command = git_command(work);
+    command.arg("push").args(arguments);
+    command.output().unwrap()
+}
+
+#[test]
+fn does_not_run_the_check_when_a_tag_is_pushed() {
+    let (_folder, work) = repository_with_the_hook();
+    run_git(&work, &["tag", "v1"]).unwrap();
+    let output = push(&work, &["origin", "v1"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn does_not_run_the_check_when_a_branch_is_deleted() {
+    let (_folder, work) = repository_with_the_hook();
+    let created = push(&work, &["--no-verify", "origin", "HEAD:refs/heads/old"]);
+    assert!(created.status.success());
+    let output = push(&work, &["origin", ":refs/heads/old"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn runs_the_check_when_a_branch_with_commits_is_pushed() {
+    let (_folder, work) = repository_with_the_hook();
+    let output = push(&work, &["origin", "HEAD:refs/heads/feature"]);
+    assert!(!output.status.success(), "the quick check must run");
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        message.contains("cargo") || message.contains("xtask"),
+        "{message}"
+    );
 }

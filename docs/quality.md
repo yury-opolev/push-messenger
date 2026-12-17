@@ -30,6 +30,8 @@ The command `cargo xtask check` prints one line when the hook is off. It never c
 
 The hook refuses to run when tracked files have uncommitted changes. The check reads your folder, not your commits. Untracked files do not matter.
 
+The hook checks only when a branch with commits is pushed. Pushing a tag or deleting a branch is not checked.
+
 ## The limits
 
 Lines never count blank lines or comments. Doc comments are comments. A value over a limit is a problem. `none` means there is no limit.
