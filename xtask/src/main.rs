@@ -4,8 +4,10 @@ use std::process::ExitCode;
 use anyhow::{Result, bail};
 use xtask::arguments::{Options, read_options};
 use xtask::baseline_command::run_baseline;
+use xtask::check_command::run_check_command;
 use xtask::coverage_command::{run_coverage, run_coverage_baseline};
 use xtask::documents::explain_documents;
+use xtask::hook::install_hook;
 use xtask::measure::measure_repository;
 use xtask::static_checks::run_static;
 
@@ -22,7 +24,10 @@ commands:
                                             or write them for the first time
     coverage --report <lcov> [--base <commit>] [--root <folder>]
                                             judge a coverage report: every file and the changed lines
-    docs [<path>...]                        print every problem of the documents, also the old ones";
+    docs [<path>...]                        print every problem of the documents, also the old ones
+    check [--quick] [--base <commit>] [--root <folder>]
+                                            run every gate; --quick is the format check and the static checks
+    hook [--root <folder>]                  turn on the pre-push hook of this repository";
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -45,6 +50,8 @@ fn run(arguments: &[String]) -> Result<ExitCode> {
         "baseline" => run_baseline_command(rest),
         "coverage" => run_coverage_command(rest),
         "docs" => run_docs_command(rest),
+        "check" => run_check_arguments(rest),
+        "hook" => run_hook_command(rest),
         _ => Ok(print_usage()),
     }
 }
@@ -102,6 +109,18 @@ fn run_baseline_command(arguments: &[String]) -> Result<ExitCode> {
         run_coverage_baseline(&root, &options.coverage_reports, options.create)?
     };
     println!("{line}");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_check_arguments(arguments: &[String]) -> Result<ExitCode> {
+    let options = read_options(arguments, &["--root", "--base", "--quick"])?;
+    Ok(run_check_command(&root_of(&options), &options))
+}
+
+fn run_hook_command(arguments: &[String]) -> Result<ExitCode> {
+    let options = read_options(arguments, &["--root"])?;
+    install_hook(&root_of(&options))?;
+    println!("the pre-push hook is on; git runs .githooks/pre-push before a push");
     Ok(ExitCode::SUCCESS)
 }
 

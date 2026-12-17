@@ -32,6 +32,11 @@ fn repository(source: &str) -> TempDir {
     run_git(root, &["init", "--quiet"]);
     write(root, LIB, source);
     write(root, "quality/baseline.txt", "");
+    write(
+        root,
+        "docs/quality.md",
+        &xtask::quality_page::render_limit_table(),
+    );
     run_git(root, &["add", "--all"]);
     let identity = [
         "-c",
@@ -190,4 +195,52 @@ fn writes_and_raises_the_coverage_floors() {
 fn prints_the_problems_of_a_document() {
     let output = xtask(&["docs", "README.md"]);
     assert!(output.status.success(), "{}", text(&output.stderr));
+}
+
+#[test]
+fn turns_the_hook_on_in_a_repository_that_has_one() {
+    let folder = repository(FINE);
+    write(folder.path(), ".githooks/pre-push", "#!/bin/sh\n");
+    let output = on(&folder, &["hook"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let config = fs::read_to_string(folder.path().join(".git/config")).unwrap();
+    assert!(config.contains("hooksPath = .githooks"), "{config}");
+}
+
+#[test]
+fn refuses_to_turn_the_hook_on_without_a_hooks_folder() {
+    let output = on(&repository(FINE), &["hook"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        text(&output.stderr).contains(".githooks"),
+        "{}",
+        text(&output.stderr)
+    );
+}
+
+#[test]
+fn stops_the_check_at_the_first_failing_step_and_names_the_hook() {
+    let folder = repository(FINE);
+    let output = on(&folder, &["check", "--quick"]);
+    assert_ne!(output.status.code(), Some(0));
+    let message = text(&output.stderr);
+    assert!(message.contains("step `format` failed"), "{message}");
+    assert!(message.contains("cargo xtask hook"), "{message}");
+    assert!(!message.contains("static"), "{message}");
+}
+
+#[test]
+fn does_not_say_anything_about_the_hook_once_it_is_on() {
+    let folder = repository(FINE);
+    write(folder.path(), ".githooks/pre-push", "#!/bin/sh\n");
+    assert!(on(&folder, &["hook"]).status.success());
+    let message = text(&on(&folder, &["check", "--quick"]).stderr);
+    assert!(!message.contains("cargo xtask hook"), "{message}");
+}
+
+#[test]
+fn lists_the_check_and_the_hook_in_the_usage() {
+    let message = text(&xtask(&[]).stderr);
+    assert!(message.contains("check [--quick]"), "{message}");
+    assert!(message.contains("hook"), "{message}");
 }

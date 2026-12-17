@@ -15,6 +15,7 @@ use crate::git::find_merge_base;
 use crate::growth::{find_growth, read_base};
 use crate::limits::{Finding, Measure, Scope};
 use crate::other_files::find_long_files;
+use crate::quality_page::read_page_problems;
 use crate::renames::read_renames;
 use crate::silenced::find_silenced;
 use crate::sources::{RustFile, read_rust_files};
@@ -38,6 +39,7 @@ pub fn run_static(root: &Path, base: Option<&str>) -> Result<Vec<String>> {
     let head = read_list(root)?;
     let mut problems = head.judge(&findings);
     problems.extend(find_too_many_copies(&files)?);
+    problems.extend(read_page_problems(root)?);
     let floors = read_floor_list(root)?;
     problems.extend(find_list_growth(root, base, &head, floors.as_ref())?);
     Ok(problems)
@@ -114,6 +116,7 @@ mod tests {
     use super::*;
     use crate::baseline::{BASELINE_PATH, COVERAGE_BASELINE_PATH};
     use crate::git::run_git;
+    use crate::quality_page::{PAGE_PATH, render_limit_table};
     use crate::test_repository::TestRepository;
 
     const FINE: &str = "pub fn fine() {}\n";
@@ -132,11 +135,20 @@ mod tests {
         (repository, base)
     }
 
+    /// Writes the page of the limits, unless the test wrote its own.
+    fn ensure_page(repository: &TestRepository) {
+        if !repository.root().join(PAGE_PATH).exists() {
+            repository.write(PAGE_PATH, &render_limit_table());
+        }
+    }
+
     fn problems(repository: &TestRepository, base: &str) -> Vec<String> {
+        ensure_page(repository);
         run_static(repository.root(), Some(base)).unwrap()
     }
 
     fn failure(repository: &TestRepository, base: &str) -> String {
+        ensure_page(repository);
         format!(
             "{:#}",
             run_static(repository.root(), Some(base)).unwrap_err()
@@ -249,6 +261,31 @@ mod tests {
     }
 
     #[test]
+    fn reports_a_page_that_shows_other_limits() {
+        let (repository, base) = committed(FINE, "");
+        repository.write(
+            PAGE_PATH,
+            &render_limit_table().replace("| 500 |", "| 600 |"),
+        );
+        let found = problems(&repository, &base);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].contains("file-lines") && found[0].contains("600"),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn fails_when_the_page_is_missing() {
+        let (repository, base) = committed(FINE, "");
+        let message = format!(
+            "{:#}",
+            run_static(repository.root(), Some(&base)).unwrap_err()
+        );
+        assert!(message.contains(PAGE_PATH), "{message}");
+    }
+
+    #[test]
     fn reports_copied_code_over_the_limit() {
         let body = "    a(1);\n".repeat(20);
         let source = format!("fn one() {{\n{body}}}\nfn two() {{\n{body}}}\n");
@@ -358,6 +395,7 @@ mod tests {
     #[test]
     fn takes_the_base_from_origin_main_and_says_how_to_fetch_it() {
         let (repository, base) = committed(HEAVY, HEAVY_ENTRY);
+        ensure_page(&repository);
         let message = format!("{:#}", run_static(repository.root(), None).unwrap_err());
         assert!(message.contains("git fetch origin main"), "{message}");
         run_git(

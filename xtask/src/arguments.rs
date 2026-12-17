@@ -19,10 +19,12 @@ pub struct Options {
     pub coverage_reports: Vec<String>,
     /// `--create`: write the list for the first time.
     pub create: bool,
+    /// `--quick`: only the checks that take seconds.
+    pub is_quick: bool,
 }
 
 /// Reads `arguments`. Only the options named in `allowed` (`--root`, `--base`, `--report`,
-/// `--coverage`, `--create`) are accepted, each at most once.
+/// `--coverage`, `--create`, `--quick`) are accepted, each at most once.
 pub fn read_options(arguments: &[String], allowed: &[&str]) -> Result<Options> {
     let mut options = Options::default();
     let mut remaining = arguments.iter().peekable();
@@ -67,13 +69,8 @@ fn read_option(
             }
             Ok(())
         }
-        _ => {
-            if options.create {
-                bail!("`{argument}` is given twice");
-            }
-            options.create = true;
-            Ok(())
-        }
+        "--quick" => set_flag(&mut options.is_quick, argument),
+        _ => set_flag(&mut options.create, argument),
     }
 }
 
@@ -82,6 +79,14 @@ fn take_value(remaining: &mut Peekable<Iter<'_, String>>, name: &str) -> Result<
         Some(value) if !value.starts_with("--") => Ok(value.clone()),
         _ => bail!("`{name}` needs a value"),
     }
+}
+
+fn set_flag(flag: &mut bool, name: &str) -> Result<()> {
+    if *flag {
+        bail!("`{name}` is given twice");
+    }
+    *flag = true;
+    Ok(())
 }
 
 fn set_once<T>(slot: &mut Option<T>, value: T, name: &str) -> Result<()> {
@@ -125,6 +130,14 @@ mod tests {
         assert_eq!(options.root, Some(PathBuf::from("some/folder")));
         assert_eq!(options.base.as_deref(), Some("abc123"));
         assert!(options.create);
+    }
+
+    #[test]
+    fn reads_the_quick_option_once() {
+        assert!(read(&["--quick"], &["--quick"]).unwrap().is_quick);
+        assert!(!read(&[], &["--quick"]).unwrap().is_quick);
+        assert!(message(&["--quick", "--quick"], &["--quick"]).contains("twice"));
+        assert!(message(&["--quick"], &["--root"]).contains("--quick"));
     }
 
     #[test]
