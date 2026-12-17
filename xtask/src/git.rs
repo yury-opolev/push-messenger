@@ -36,6 +36,14 @@ pub fn run_git(folder: &Path, arguments: &[&str]) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
+/// The commit where the branch left `origin/main`: what a pull request is compared with.
+pub fn find_merge_base(root: &Path) -> Result<String> {
+    let printed = run_git(root, &["merge-base", "origin/main", "HEAD"]).context(
+        "cannot find where this branch left origin/main; fetch main first with `git fetch origin main`",
+    )?;
+    Ok(String::from_utf8_lossy(&printed).trim().to_string())
+}
+
 /// Refuses what could not be a revision, so that a revision is never read as an option.
 pub fn check_revision(revision: &str) -> Result<()> {
     if revision.is_empty() || revision.starts_with('-') {

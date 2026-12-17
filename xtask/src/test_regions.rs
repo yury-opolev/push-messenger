@@ -140,4 +140,10 @@ mod tests {
         let source = "#[cfg(any(test, feature = \"testing\"))]\nmod helper {\n    fn a() {}\n}\n";
         assert!(regions(source).is_empty());
     }
+
+    #[test]
+    fn finds_test_only_statics_types_unions_and_extern_items() {
+        let source = "#[cfg(test)]\nstatic S: u8 = 0;\n#[cfg(test)]\nextern crate alloc;\n#[cfg(test)]\nextern \"C\" {}\n#[cfg(test)]\ntype T = u8;\n#[cfg(test)]\nunion U {\n    a: u8,\n}\n";
+        assert_eq!(regions(source), [(1, 2), (3, 4), (5, 6), (7, 8), (9, 12)]);
+    }
 }

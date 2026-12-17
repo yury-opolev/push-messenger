@@ -7,14 +7,22 @@ pub mod baseline;
 pub mod baseline_command;
 pub mod code_lines;
 pub mod complexity;
+pub mod coverage;
+pub mod coverage_command;
+pub mod coverage_floors;
+pub mod covered_lines;
+pub mod diff_lines;
 pub mod document_review;
 pub mod documents;
 pub mod duplicate_tokens;
 pub mod duplicates;
+pub mod file_coverage;
+pub mod function_bodies;
 pub mod function_items;
 pub mod functions;
 pub mod git;
 pub mod growth;
+pub mod lcov;
 pub mod limits;
 pub mod macro_scan;
 pub mod measure;
@@ -33,3 +41,6 @@ pub mod test_regions;
 
 #[cfg(test)]
 mod test_repository;
+
+#[cfg(test)]
+mod test_coverage;

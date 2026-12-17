@@ -1,5 +1,6 @@
 //! The options of a command.
 
+use std::iter::Peekable;
 use std::path::PathBuf;
 use std::slice::Iter;
 
@@ -12,41 +13,71 @@ pub struct Options {
     pub root: Option<PathBuf>,
     /// `--base <commit>`: what the list of old problems is compared with.
     pub base: Option<String>,
+    /// `--report <lcov>`: the coverage report to judge.
+    pub report: Option<String>,
+    /// `--coverage <lcov>...`: the coverage reports to take the floors from.
+    pub coverage_reports: Vec<String>,
     /// `--create`: write the list for the first time.
     pub create: bool,
 }
 
-/// Reads `arguments`. Only the options named in `allowed` (`--root`, `--base`, `--create`)
-/// are accepted, each at most once.
+/// Reads `arguments`. Only the options named in `allowed` (`--root`, `--base`, `--report`,
+/// `--coverage`, `--create`) are accepted, each at most once.
 pub fn read_options(arguments: &[String], allowed: &[&str]) -> Result<Options> {
     let mut options = Options::default();
-    let mut remaining = arguments.iter();
+    let mut remaining = arguments.iter().peekable();
     while let Some(argument) = remaining.next() {
         if !allowed.contains(&argument.as_str()) {
             bail!("unexpected argument `{argument}`");
         }
-        match argument.as_str() {
-            "--root" => {
-                let folder = PathBuf::from(take_value(&mut remaining, argument)?);
-                set_once(&mut options.root, folder, argument)?;
-            }
-            "--base" => {
-                let commit = take_value(&mut remaining, argument)?;
-                set_once(&mut options.base, commit, argument)?;
-            }
-            _ => {
-                let is_first = !options.create;
-                options.create = true;
-                if !is_first {
-                    bail!("`{argument}` is given twice");
-                }
-            }
-        }
+        read_option(&mut options, argument, &mut remaining)?;
     }
     Ok(options)
 }
 
-fn take_value(remaining: &mut Iter<'_, String>, name: &str) -> Result<String> {
+fn read_option(
+    options: &mut Options,
+    argument: &str,
+    remaining: &mut Peekable<Iter<'_, String>>,
+) -> Result<()> {
+    match argument {
+        "--root" => {
+            let folder = PathBuf::from(take_value(remaining, argument)?);
+            set_once(&mut options.root, folder, argument)
+        }
+        "--base" => set_once(
+            &mut options.base,
+            take_value(remaining, argument)?,
+            argument,
+        ),
+        "--report" => set_once(
+            &mut options.report,
+            take_value(remaining, argument)?,
+            argument,
+        ),
+        "--coverage" => {
+            if !options.coverage_reports.is_empty() {
+                bail!("`{argument}` is given twice");
+            }
+            options
+                .coverage_reports
+                .push(take_value(remaining, argument)?);
+            while let Some(value) = remaining.next_if(|value| !value.starts_with("--")) {
+                options.coverage_reports.push(value.clone());
+            }
+            Ok(())
+        }
+        _ => {
+            if options.create {
+                bail!("`{argument}` is given twice");
+            }
+            options.create = true;
+            Ok(())
+        }
+    }
+}
+
+fn take_value(remaining: &mut Peekable<Iter<'_, String>>, name: &str) -> Result<String> {
     match remaining.next() {
         Some(value) if !value.starts_with("--") => Ok(value.clone()),
         _ => bail!("`{name}` needs a value"),
@@ -77,7 +108,7 @@ mod tests {
         format!("{:#}", read(arguments, allowed).unwrap_err())
     }
 
-    const ALL: [&str; 3] = ["--root", "--base", "--create"];
+    const ALL: [&str; 5] = ["--root", "--base", "--create", "--report", "--coverage"];
 
     #[test]
     fn reads_no_options() {
@@ -113,5 +144,33 @@ mod tests {
     fn refuses_an_option_that_is_given_twice() {
         assert!(message(&["--base", "a", "--base", "b"], &ALL).contains("twice"));
         assert!(message(&["--create", "--create"], &ALL).contains("twice"));
+    }
+
+    #[test]
+    fn reads_a_report_and_several_coverage_reports() {
+        let options = read(
+            &[
+                "--report",
+                "a.lcov",
+                "--coverage",
+                "b.lcov",
+                "c.lcov",
+                "--create",
+            ],
+            &ALL,
+        )
+        .unwrap();
+        assert_eq!(options.report.as_deref(), Some("a.lcov"));
+        assert_eq!(options.coverage_reports, ["b.lcov", "c.lcov"]);
+        assert!(options.create);
+    }
+
+    #[test]
+    fn refuses_a_report_option_without_a_value_or_given_twice() {
+        assert!(message(&["--report"], &ALL).contains("--report"));
+        assert!(message(&["--coverage"], &ALL).contains("--coverage"));
+        assert!(message(&["--coverage", "--create"], &ALL).contains("--coverage"));
+        assert!(message(&["--report", "a", "--report", "b"], &ALL).contains("twice"));
+        assert!(message(&["--coverage", "a", "--coverage", "b"], &ALL).contains("twice"));
     }
 }

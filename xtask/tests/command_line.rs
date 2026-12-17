@@ -1,0 +1,193 @@
+//! The `xtask` program as a user runs it: arguments in, text and exit code out.
+
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+use tempfile::TempDir;
+
+const LIB: &str = "crates/a/src/lib.rs";
+const FINE: &str = "pub fn fine() {}\n";
+const HEAVY: &str = "pub fn heavy(a: u32, b: u32, c: u32, d: u32, e: u32, f: u32) {}\n";
+const TEN_STATEMENTS: &str = "fn run() {\n    step();\n    step();\n    step();\n    step();\n    step();\n    step();\n    step();\n    step();\n    step();\n    step();\n}\n";
+
+fn run_git(folder: &Path, arguments: &[&str]) {
+    let mut command = Command::new("git");
+    command.current_dir(folder).args(arguments);
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(name);
+        }
+    }
+    assert!(
+        command.output().unwrap().status.success(),
+        "git {arguments:?}"
+    );
+}
+
+/// A repository with one committed library file and an empty list of old problems.
+fn repository(source: &str) -> TempDir {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    run_git(root, &["init", "--quiet"]);
+    write(root, LIB, source);
+    write(root, "quality/baseline.txt", "");
+    run_git(root, &["add", "--all"]);
+    let identity = [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+    ];
+    let mut commit = identity.to_vec();
+    commit.extend([
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--quiet",
+        "--no-verify",
+        "-m",
+        "base",
+    ]);
+    run_git(root, &commit);
+    folder
+}
+
+fn write(root: &Path, path: &str, text: &str) {
+    let full = root.join(path);
+    fs::create_dir_all(full.parent().unwrap()).unwrap();
+    fs::write(full, text).unwrap();
+}
+
+/// A report in which the first `covered` lines of the statements ran.
+fn write_report(root: &Path, covered: usize) {
+    let lines: String = (2..=11)
+        .map(|line| format!("DA:{line},{}\n", u64::from(line < covered + 2)))
+        .collect();
+    let text = format!("SF:{}/{LIB}\n{lines}end_of_record\n", root.display());
+    write(root, "target/coverage.lcov", &text);
+}
+
+fn xtask(arguments: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .args(arguments)
+        .output()
+        .unwrap()
+}
+
+fn on(root: &TempDir, arguments: &[&str]) -> Output {
+    let mut all = arguments.to_vec();
+    all.extend(["--root", root.path().to_str().unwrap()]);
+    xtask(&all)
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[test]
+fn prints_the_usage_and_exits_with_two_for_no_command_or_an_unknown_one() {
+    for arguments in [&[][..], &["nonsense"][..]] {
+        let output = xtask(arguments);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(text(&output.stderr).contains("usage: cargo xtask"));
+    }
+}
+
+#[test]
+fn measures_a_repository_and_refuses_a_stray_argument() {
+    let output = on(&repository(HEAVY), &["measure"]);
+    assert!(output.status.success());
+    assert!(
+        text(&output.stdout).contains("heavy"),
+        "{}",
+        text(&output.stdout)
+    );
+    let output = xtask(&["measure", "stray"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(text(&output.stderr).contains("stray"));
+}
+
+#[test]
+fn passes_and_fails_the_static_checks() {
+    let fine = repository(FINE);
+    let output = on(&fine, &["static", "--base", "HEAD"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(text(&output.stdout).contains("static checks passed"));
+    let heavy = repository(HEAVY);
+    let output = on(&heavy, &["static", "--base", "HEAD"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        text(&output.stdout).contains("1 problems"),
+        "{}",
+        text(&output.stdout)
+    );
+}
+
+#[test]
+fn creates_and_shrinks_the_list_of_old_problems() {
+    let heavy = repository(HEAVY);
+    fs::remove_file(heavy.path().join("quality/baseline.txt")).unwrap();
+    let output = on(&heavy, &["baseline", "--create"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let list = fs::read_to_string(heavy.path().join("quality/baseline.txt")).unwrap();
+    assert_eq!(list, "parameters\tcrates/a heavy\t6\n");
+    let output = on(&heavy, &["baseline"]);
+    assert!(text(&output.stdout).contains("nothing"));
+}
+
+#[test]
+fn judges_a_coverage_report() {
+    let folder = repository(TEN_STATEMENTS);
+    write_report(folder.path(), 10);
+    let report = folder.path().join("target/coverage.lcov");
+    let report = report.to_str().unwrap();
+    let output = on(&folder, &["coverage", "--report", report, "--base", "HEAD"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(text(&output.stdout).contains("coverage checks passed"));
+    write_report(folder.path(), 5);
+    let output = on(&folder, &["coverage", "--report", report, "--base", "HEAD"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        text(&output.stdout).contains("1 problems"),
+        "{}",
+        text(&output.stdout)
+    );
+}
+
+#[test]
+fn refuses_a_coverage_command_without_a_report_or_with_a_missing_one() {
+    let folder = repository(TEN_STATEMENTS);
+    let output = on(&folder, &["coverage", "--base", "HEAD"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(text(&output.stderr).contains("--report"));
+    let output = on(
+        &folder,
+        &["coverage", "--report", "missing.lcov", "--base", "HEAD"],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(text(&output.stderr).contains("missing.lcov"));
+}
+
+#[test]
+fn writes_and_raises_the_coverage_floors() {
+    let folder = repository(TEN_STATEMENTS);
+    write_report(folder.path(), 6);
+    let report = folder.path().join("target/coverage.lcov");
+    let report = report.to_str().unwrap();
+    let output = on(&folder, &["baseline", "--coverage", report, "--create"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let list = fs::read_to_string(folder.path().join("quality/coverage-baseline.txt")).unwrap();
+    assert_eq!(list, format!("coverage\t{LIB}\t60\ncoverage\ttotal\t60\n"));
+    write_report(folder.path(), 8);
+    let output = on(&folder, &["baseline", "--coverage", report]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let list = fs::read_to_string(folder.path().join("quality/coverage-baseline.txt")).unwrap();
+    assert_eq!(list, format!("coverage\t{LIB}\t80\ncoverage\ttotal\t80\n"));
+}
+
+#[test]
+fn prints_the_problems_of_a_document() {
+    let output = xtask(&["docs", "README.md"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+}

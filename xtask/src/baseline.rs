@@ -11,6 +11,9 @@ use crate::limits::{Finding, Measure};
 /// The list of old problems in the repository.
 pub const BASELINE_PATH: &str = "quality/baseline.txt";
 
+/// The lowest share of lines that tests must run in each file that is below 90 %.
+pub const COVERAGE_BASELINE_PATH: &str = "quality/coverage-baseline.txt";
+
 /// The same measure and key, with the values over the limit, largest first, and where each
 /// one was found.
 type Group<'finding> = Vec<(u32, &'finding str)>;

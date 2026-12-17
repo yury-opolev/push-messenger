@@ -4,6 +4,7 @@ use std::process::ExitCode;
 use anyhow::{Result, bail};
 use xtask::arguments::{Options, read_options};
 use xtask::baseline_command::run_baseline;
+use xtask::coverage_command::{run_coverage, run_coverage_baseline};
 use xtask::documents::explain_documents;
 use xtask::measure::measure_repository;
 use xtask::static_checks::run_static;
@@ -11,11 +12,16 @@ use xtask::static_checks::run_static;
 const USAGE: &str = "usage: cargo xtask <command>
 
 commands:
-    measure                                 print every function and file over a limit
+    measure [--root <folder>]               print every function and file over a limit
     static [--root <folder>] [--base <commit>]
                                             check the code against the list of old problems
     baseline [--root <folder>]              lower the numbers of the list and remove old entries
     baseline --create [--root <folder>]     write the list for the first time
+    baseline --coverage <lcov>... [--create] [--root <folder>]
+                                            raise the coverage floors from the lowest of the reports,
+                                            or write them for the first time
+    coverage --report <lcov> [--base <commit>] [--root <folder>]
+                                            judge a coverage report: every file and the changed lines
     docs [<path>...]                        print every problem of the documents, also the old ones";
 
 fn main() -> ExitCode {
@@ -37,6 +43,7 @@ fn run(arguments: &[String]) -> Result<ExitCode> {
         "measure" => run_measure(rest),
         "static" => run_static_command(rest),
         "baseline" => run_baseline_command(rest),
+        "coverage" => run_coverage_command(rest),
         "docs" => run_docs_command(rest),
         _ => Ok(print_usage()),
     }
@@ -48,10 +55,8 @@ fn print_usage() -> ExitCode {
 }
 
 fn run_measure(arguments: &[String]) -> Result<ExitCode> {
-    if let Some(argument) = arguments.first() {
-        bail!("unexpected argument `{argument}`\n\n{USAGE}");
-    }
-    for line in measure_repository(&workspace_root())? {
+    let options = read_options(arguments, &["--root"])?;
+    for line in measure_repository(&root_of(&options))? {
         println!("{line}");
     }
     Ok(ExitCode::SUCCESS)
@@ -60,20 +65,43 @@ fn run_measure(arguments: &[String]) -> Result<ExitCode> {
 fn run_static_command(arguments: &[String]) -> Result<ExitCode> {
     let options = read_options(arguments, &["--root", "--base"])?;
     let problems = run_static(&root_of(&options), options.base.as_deref())?;
+    Ok(print_problems(&problems, "static checks passed"))
+}
+
+fn run_coverage_command(arguments: &[String]) -> Result<ExitCode> {
+    let options = read_options(arguments, &["--root", "--report", "--base"])?;
+    let Some(report) = options.report.as_deref() else {
+        bail!("`coverage` needs `--report <lcov>`\n\n{USAGE}");
+    };
+    let problems = run_coverage(
+        &root_of(&options),
+        Path::new(report),
+        options.base.as_deref(),
+    )?;
+    Ok(print_problems(&problems, "coverage checks passed"))
+}
+
+fn print_problems(problems: &[String], success: &str) -> ExitCode {
     if problems.is_empty() {
-        println!("static checks passed");
-        return Ok(ExitCode::SUCCESS);
+        println!("{success}");
+        return ExitCode::SUCCESS;
     }
-    for problem in &problems {
+    for problem in problems {
         println!("{problem}");
     }
     println!("{} problems", problems.len());
-    Ok(ExitCode::FAILURE)
+    ExitCode::FAILURE
 }
 
 fn run_baseline_command(arguments: &[String]) -> Result<ExitCode> {
-    let options = read_options(arguments, &["--root", "--create"])?;
-    println!("{}", run_baseline(&root_of(&options), options.create)?);
+    let options = read_options(arguments, &["--root", "--create", "--coverage"])?;
+    let root = root_of(&options);
+    let line = if options.coverage_reports.is_empty() {
+        run_baseline(&root, options.create)?
+    } else {
+        run_coverage_baseline(&root, &options.coverage_reports, options.create)?
+    };
+    println!("{line}");
     Ok(ExitCode::SUCCESS)
 }
 

@@ -25,29 +25,30 @@ pub fn run_baseline(root: &Path, create: bool) -> Result<String> {
 }
 
 fn create_list(root: &Path, findings: &[Finding]) -> Result<String> {
-    let path = root.join(BASELINE_PATH);
-    if let Some(folder) = path.parent() {
+    write_first_list(root, BASELINE_PATH, &Baseline::from_findings(findings))
+}
+
+/// Writes `list` to `path` below `root`. It refuses when the file exists.
+pub fn write_first_list(root: &Path, path: &str, list: &Baseline) -> Result<String> {
+    let full_path = root.join(path);
+    if let Some(folder) = full_path.parent() {
         fs::create_dir_all(folder)
             .with_context(|| format!("cannot create {}", folder.display()))?;
     }
-    let list = Baseline::from_findings(findings);
     let mut file = match fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&path)
+        .open(&full_path)
     {
         Ok(file) => file,
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-            bail!("{BASELINE_PATH} already exists; make it smaller with `cargo xtask baseline`")
+            bail!("{path} already exists; to change it, leave out --create")
         }
-        Err(error) => return Err(error).with_context(|| format!("cannot create {BASELINE_PATH}")),
+        Err(error) => return Err(error).with_context(|| format!("cannot create {path}")),
     };
     file.write_all(list.to_text().as_bytes())
-        .with_context(|| format!("cannot write {BASELINE_PATH}"))?;
-    Ok(format!(
-        "wrote {BASELINE_PATH} with {} entries",
-        list.0.len()
-    ))
+        .with_context(|| format!("cannot write {path}"))?;
+    Ok(format!("wrote {path} with {} entries", list.0.len()))
 }
 
 fn shrink_list(root: &Path, findings: &[Finding]) -> Result<String> {

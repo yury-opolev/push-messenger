@@ -1,15 +1,17 @@
 //! The `static` command: everything that needs no build, compared with the list of old
 //! problems.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context, Result};
 
-use crate::baseline::{BASELINE_PATH, Baseline};
+use crate::baseline::{BASELINE_PATH, Baseline, COVERAGE_BASELINE_PATH};
+use crate::coverage_floors::read_floor_list;
 use crate::documents::find_document_problems;
 use crate::duplicates::duplicate_percent;
 use crate::functions::find_code_problems;
-use crate::git::run_git;
+use crate::git::find_merge_base;
 use crate::growth::{find_growth, read_base};
 use crate::limits::{Finding, Measure, Scope};
 use crate::other_files::find_long_files;
@@ -36,7 +38,8 @@ pub fn run_static(root: &Path, base: Option<&str>) -> Result<Vec<String>> {
     let head = read_list(root)?;
     let mut problems = head.judge(&findings);
     problems.extend(find_too_many_copies(&files)?);
-    problems.extend(find_list_growth(root, base, &head)?);
+    let floors = read_floor_list(root)?;
+    problems.extend(find_list_growth(root, base, &head, floors.as_ref())?);
     Ok(problems)
 }
 
@@ -61,31 +64,55 @@ fn find_too_many_copies(files: &[RustFile]) -> Result<Vec<String>> {
     )])
 }
 
-/// What the list of old problems got worse since the base commit.
-fn find_list_growth(root: &Path, base: Option<&str>, head: &Baseline) -> Result<Vec<String>> {
+/// What the lists of old problems got worse since the base commit.
+fn find_list_growth(
+    root: &Path,
+    base: Option<&str>,
+    head: &Baseline,
+    floors: Option<&Baseline>,
+) -> Result<Vec<String>> {
     let commit = match base {
         Some(commit) => commit.to_string(),
         None => find_merge_base(root)?,
     };
-    let Some(base_list) = read_base(root, &commit, BASELINE_PATH)? else {
-        eprintln!("note: {commit} has no {BASELINE_PATH}; this is the first version of the list");
-        return Ok(Vec::new());
-    };
     let renames = read_renames(root, &commit)?;
-    Ok(find_growth(&base_list, head, &renames))
+    let mut problems = compare_list(root, &commit, &renames, BASELINE_PATH, Some(head))?;
+    problems.extend(compare_list(
+        root,
+        &commit,
+        &renames,
+        COVERAGE_BASELINE_PATH,
+        floors,
+    )?);
+    Ok(problems)
 }
 
-fn find_merge_base(root: &Path) -> Result<String> {
-    let printed = run_git(root, &["merge-base", "origin/main", "HEAD"]).context(
-        "cannot find where this branch left origin/main; fetch main first with `git fetch origin main`",
-    )?;
-    Ok(String::from_utf8_lossy(&printed).trim().to_string())
+/// One list compared with the same list in `commit`. A commit that has no such list means
+/// this is its first version. A list that was deleted is a problem.
+fn compare_list(
+    root: &Path,
+    commit: &str,
+    renames: &BTreeMap<String, String>,
+    file: &str,
+    head: Option<&Baseline>,
+) -> Result<Vec<String>> {
+    match (read_base(root, commit, file)?, head) {
+        (None, Some(_)) => {
+            eprintln!("note: {commit} has no {file}; this is the first version of the list");
+            Ok(Vec::new())
+        }
+        (None, None) => Ok(Vec::new()),
+        (Some(_), None) => Ok(vec![format!(
+            "{file}: the list exists in {commit} and is missing now. A list may not be deleted."
+        )]),
+        (Some(base_list), Some(head_list)) => Ok(find_growth(&base_list, head_list, renames)),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::baseline::BASELINE_PATH;
+    use crate::baseline::{BASELINE_PATH, COVERAGE_BASELINE_PATH};
     use crate::git::run_git;
     use crate::test_repository::TestRepository;
 
@@ -342,5 +369,109 @@ mod tests {
         repository.write(BASELINE_PATH, "parameters\tcrates/a heavy\t7\n");
         let found = run_static(repository.root(), None).unwrap();
         assert_eq!(found.len(), 1, "{found:?}");
+    }
+
+    const FLOOR: &str = "coverage\tcrates/a/src/lib.rs\t72\n";
+
+    /// A repository whose base commit has the coverage list `list`.
+    fn committed_with_floors(list: &str) -> (TestRepository, String) {
+        let (repository, _) = committed(FINE, "");
+        repository.track(COVERAGE_BASELINE_PATH, list);
+        let base = repository.commit_all("floors");
+        (repository, base)
+    }
+
+    #[test]
+    fn passes_a_coverage_list_that_stays_the_same_or_rises() {
+        let (repository, base) = committed_with_floors(FLOOR);
+        assert!(problems(&repository, &base).is_empty());
+        repository.write(
+            COVERAGE_BASELINE_PATH,
+            "coverage\tcrates/a/src/lib.rs\t80\n",
+        );
+        assert!(problems(&repository, &base).is_empty());
+    }
+
+    #[test]
+    fn reports_a_floor_that_went_down_since_the_base() {
+        let (repository, base) = committed_with_floors(FLOOR);
+        repository.write(
+            COVERAGE_BASELINE_PATH,
+            "coverage\tcrates/a/src/lib.rs\t60\n",
+        );
+        let found = problems(&repository, &base);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].contains("72") && found[0].contains("60"),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn reports_a_floor_that_is_new_since_the_base() {
+        let (repository, base) = committed_with_floors(FLOOR);
+        repository.write(
+            COVERAGE_BASELINE_PATH,
+            &format!("{FLOOR}coverage\tcrates/b/src/lib.rs\t10\n"),
+        );
+        let found = problems(&repository, &base);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("crates/b/src/lib.rs"), "{found:?}");
+    }
+
+    #[test]
+    fn accepts_the_first_version_of_the_coverage_list_and_only_then() {
+        let (repository, base) = committed(FINE, "");
+        repository.write(COVERAGE_BASELINE_PATH, FLOOR);
+        assert!(problems(&repository, &base).is_empty());
+        assert!(failure_for_unknown_base(&repository).contains("0123456789"));
+    }
+
+    fn failure_for_unknown_base(repository: &TestRepository) -> String {
+        failure(repository, "0123456789012345678901234567890123456789")
+    }
+
+    #[test]
+    fn needs_no_coverage_list_while_the_base_has_none() {
+        let (repository, base) = committed(FINE, "");
+        assert!(!repository.root().join(COVERAGE_BASELINE_PATH).exists());
+        assert!(problems(&repository, &base).is_empty());
+    }
+
+    #[test]
+    fn reports_a_coverage_list_that_was_deleted() {
+        let (repository, base) = committed_with_floors(FLOOR);
+        repository.remove(COVERAGE_BASELINE_PATH);
+        let found = problems(&repository, &base);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains(COVERAGE_BASELINE_PATH), "{found:?}");
+    }
+
+    #[test]
+    fn fails_for_a_coverage_list_that_cannot_be_read() {
+        let (repository, base) = committed_with_floors(FLOOR);
+        repository.write(COVERAGE_BASELINE_PATH, "coverage\tbroken\n");
+        let message = failure(&repository, &base);
+        assert!(message.contains(COVERAGE_BASELINE_PATH), "{message}");
+    }
+
+    #[test]
+    fn follows_a_floor_of_a_file_that_git_sees_as_renamed() {
+        let source = "pub fn run() {\n    step();\n}\n".repeat(4);
+        let (repository, _) = committed(FINE, "");
+        repository.track("crates/a/src/old.rs", &source);
+        repository.track(
+            COVERAGE_BASELINE_PATH,
+            "coverage\tcrates/a/src/old.rs\t50\n",
+        );
+        let base = repository.commit_all("old name");
+        repository.remove("crates/a/src/old.rs");
+        repository.write("crates/a/src/new.rs", &source);
+        repository.write(
+            COVERAGE_BASELINE_PATH,
+            "coverage\tcrates/a/src/new.rs\t50\n",
+        );
+        repository.commit_all("new name");
+        assert!(problems(&repository, &base).is_empty());
     }
 }
