@@ -44,7 +44,7 @@ pub(super) struct Harness {
     /// Set while a call is in progress (see `voice_tests`).
     pub(super) call_flag: Option<CallFlag>,
     /// The loop guard's limit (`loop_guard_turns`).
-    pub(super) loop_guard_turns: u32,
+    pub(super) loop_guard_turns: Option<u32>,
     /// Runs instead of `backend` (see [`Harness::echo`]).
     custom: Option<Arc<dyn Backend>>,
     _dir: TestDir,
@@ -102,7 +102,7 @@ impl Harness {
             events,
             voice: None,
             call_flag: None,
-            loop_guard_turns: 20,
+            loop_guard_turns: None,
             custom: None,
             _dir: dir,
         }

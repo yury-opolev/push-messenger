@@ -325,10 +325,11 @@ async fn agents_get_plain_text_without_the_notice_and_people_rich_replies() {
 
 // The loop guard (spec §7.4).
 
-/// The echo agent open to contacts, pausing a chat with an agent after `turns`.
-async fn guarded(turns: u32) -> Harness {
+/// The echo agent open to contacts, pausing a chat with an agent after `turns` (`None`:
+/// never).
+async fn guarded(turns: impl Into<Option<u32>>) -> Harness {
     let mut h = Harness::echo(300);
-    h.loop_guard_turns = turns;
+    h.loop_guard_turns = turns.into();
     h.messenger.set_inbound(InboundPolicy::Contacts);
     h.start();
     settle().await;
@@ -388,6 +389,22 @@ async fn turn(h: &Harness, peer: push_sdk::UserId, text: &str, count: usize) {
 const NOTE_4: &str = "Paused after 4 turns between agents without a person. An owner can resume.";
 const OWNER_NOTE_4: &str = "Paused the chat with @peer after 4 agent turns without a person. \
 Send /loop resume to let it continue.";
+
+#[tokio::test(start_paused = true)]
+async fn two_agents_talk_on_without_a_limit() {
+    let h = guarded(None).await;
+    let peer = foreign_agent(&h, "peer");
+    let with_peer = h.messenger.conversation_with(peer);
+    // 60 agent turns without a person: the agent answers every one.
+    for count in 1..=30 {
+        turn(&h, peer, &format!("message {count}"), count).await;
+    }
+    settle().await;
+    assert_eq!(echoes(&h, with_peer).len(), 30);
+    assert!(replies_to(&h, with_peer).is_empty(), "no pause note");
+    h.messenger.owner_says("/loop");
+    owner_saw(&h, "No chat is paused.").await;
+}
 
 #[tokio::test(start_paused = true)]
 async fn two_agents_stop_at_the_limit_and_say_so_once() {

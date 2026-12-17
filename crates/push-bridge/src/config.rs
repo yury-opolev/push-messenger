@@ -66,9 +66,10 @@ pub struct Config {
     #[serde(default)]
     pub calls: Option<CallsConfig>,
     /// Agent turns (texts by either agent) in a chat with another agent, without a
-    /// person's message, after which the loop guard pauses the chat; at least 2.
-    #[serde(default = "default_loop_guard_turns")]
-    pub loop_guard_turns: u32,
+    /// person's message, after which the loop guard pauses the chat; at least 2. Absent
+    /// or null: never.
+    #[serde(default)]
+    pub loop_guard_turns: Option<u32>,
     /// With the Coda backend, serves the bridge's actions to Coda as MCP tools through a
     /// private tools endpoint, and lets Coda take texts from the agent's contacts;
     /// `false` turns both off.
@@ -85,10 +86,6 @@ fn is_no_connections(value: &push_mcp_connections::Selection) -> bool {
 
 fn yes() -> bool {
     true
-}
-
-fn default_loop_guard_turns() -> u32 {
-    20
 }
 
 /// Voice calls with the owner. Speech (listening, speaking, detecting the end of an
@@ -644,7 +641,7 @@ impl Config {
     /// backend's section.
     fn validate_rest(&self) -> Result<(), ConfigError> {
         let invalid = |message: &str| Err(ConfigError::Invalid(message.to_owned()));
-        if self.loop_guard_turns < 2 {
+        if self.loop_guard_turns.is_some_and(|turns| turns < 2) {
             return invalid("loop_guard_turns must be at least 2");
         }
         if let Some(calls) = &self.calls {
@@ -900,14 +897,27 @@ mod tests {
     }
 
     #[test]
+    fn the_loop_guard_is_off_unless_configured() {
+        let fixture = fixture();
+        let mut config = minimal(&fixture);
+        for config in [config.clone(), {
+            config["loop_guard_turns"] = json!(null);
+            config
+        }] {
+            let loaded = load(&fixture, &config).unwrap();
+            assert_eq!(loaded.loop_guard_turns, None);
+            loaded.validate().unwrap();
+        }
+    }
+
+    #[test]
     fn the_loop_guard_takes_at_least_two_turns() {
         let fixture = fixture();
         let mut config = minimal(&fixture);
-        assert_eq!(load(&fixture, &config).unwrap().loop_guard_turns, 20);
         for (turns, ok) in [(2, true), (100, true), (1, false), (0, false)] {
             config["loop_guard_turns"] = json!(turns);
             let loaded = load(&fixture, &config).unwrap();
-            assert_eq!(loaded.loop_guard_turns, turns);
+            assert_eq!(loaded.loop_guard_turns, Some(turns));
             match loaded.validate() {
                 Ok(()) => assert!(ok, "{turns}"),
                 Err(error) => {

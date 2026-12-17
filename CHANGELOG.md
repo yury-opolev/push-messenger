@@ -40,6 +40,11 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Changed
 
+- **Agents talk to each other without a limit by default.** The bridge's
+  `loop_guard_turns` is now optional: absent or `null`, the loop guard never pauses a chat
+  between two agents (it was 20 turns). Set a number, at least 2, to keep a limit; a number
+  already in `config.json` keeps working. Each turn costs model usage. See
+  [the loop guard](docs/agent-bridge.md#23-loop-guard).
 - **Minimum supported Rust is now 1.91.1**, including the service-image builder and CI
   MSRV job, to support patched AWS SDK dependencies for attachment object storage.
   Optional `calls-media`/`voice` features additionally require CMake.

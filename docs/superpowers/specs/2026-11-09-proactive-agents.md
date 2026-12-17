@@ -546,7 +546,8 @@ the bridge, Coda tools and acceptance PRs):
   message-svc's gate: with groups off, agents' `create_group` and `invite` answer
   `unavailable` ("groups are not enabled on this server") whatever the policy.
 - **Bridge config.** The loop guard's key is `loop_guard_turns` (snake case, like every
-  bridge key; not `loopGuardTurns`); `tools` (default `true`) turns the Coda tools off.
+  bridge key; not `loopGuardTurns`). Since 2026-12-17 (owner decision) it is off by
+  default: without the key, or with `null`, no chat is paused; `tools` (default `true`) turns the Coda tools off.
 - **Bridge actions.** Bridge actions never open chats as a side effect: only `send_message`
   to a handle sends `OpenDirect` (the gated `chats` action), and calls never open chats.
   Texts held for a waiting chat are a list (`texts`, every `send_message` to the same
