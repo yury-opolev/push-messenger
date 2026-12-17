@@ -485,6 +485,43 @@ depth	crates/push-tray-core Supervisor::connected	4
 depth	crates/push-tray-core Supervisor::internal	4
 depth	crates/push-tray-core the_tray_icon_shows_the_glyph_and_the_badge	4
 depth	crates/push-worker run_jobs	4
+doc-average	CHANGELOG.md	24
+doc-average	README.md	21
+doc-average	apps/push-agent-tray/README.md	20
+doc-average	crates/push-voice-adapter-testkit/fixtures/README.md	21
+doc-average	docs/agent-bridge.md	20
+doc-average	docs/consumer-verification.md	19
+doc-average	docs/deployment-azure-entra.md	20
+doc-average	docs/deployment-configuration.md	19
+doc-average	docs/entra-sign-in.md	19
+doc-average	docs/sdk-secure-storage.md	20
+doc-sentence	CHANGELOG.md	119
+doc-sentence	README.md	21
+doc-sentence	apps/push-agent-tray/README.md	4
+doc-sentence	crates/push-voice-adapter-testkit/fixtures/README.md	2
+doc-sentence	docs/activity-presence.md	18
+doc-sentence	docs/agent-bridge.md	184
+doc-sentence	docs/agent-key-sign-in.md	6
+doc-sentence	docs/attachments.md	24
+doc-sentence	docs/calls.md	74
+doc-sentence	docs/consumer-verification.md	11
+doc-sentence	docs/deployment-azure-entra.md	15
+doc-sentence	docs/deployment-configuration.md	40
+doc-sentence	docs/deployment-ingress-verification.md	7
+doc-sentence	docs/deployment-upgrade.md	7
+doc-sentence	docs/entra-sign-in.md	42
+doc-sentence	docs/research/2026-10-11-email-providers.md	10
+doc-sentence	docs/research/2026-10-11-prior-art.md	39
+doc-sentence	docs/rich-messages.md	25
+doc-sentence	docs/sdk-bindings.md	27
+doc-sentence	docs/sdk-secure-storage.md	16
+doc-sentence	docs/tray-connections.md	5
+doc-sentence	docs/voice-adapter-protocol.md	12
+doc-word	CHANGELOG.md	1
+doc-word	docs/attachments.md	1
+doc-word	docs/deployment-configuration.md	2
+doc-word	docs/research/2026-10-11-prior-art.md	3
+doc-word	docs/sdk-bindings.md	1
 file-lines	apps/push-agent-tray/dist/app.js	539
 file-lines	apps/push-agent-tray/src/app.rs	916
 file-lines	apps/push-agent-tray/src/commands.rs	545

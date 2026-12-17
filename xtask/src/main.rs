@@ -4,6 +4,7 @@ use std::process::ExitCode;
 use anyhow::{Result, bail};
 use xtask::arguments::{Options, read_options};
 use xtask::baseline_command::run_baseline;
+use xtask::documents::explain_documents;
 use xtask::measure::measure_repository;
 use xtask::static_checks::run_static;
 
@@ -14,7 +15,8 @@ commands:
     static [--root <folder>] [--base <commit>]
                                             check the code against the list of old problems
     baseline [--root <folder>]              lower the numbers of the list and remove old entries
-    baseline --create [--root <folder>]     write the list for the first time";
+    baseline --create [--root <folder>]     write the list for the first time
+    docs [<path>...]                        print every problem of the documents, also the old ones";
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -35,6 +37,7 @@ fn run(arguments: &[String]) -> Result<ExitCode> {
         "measure" => run_measure(rest),
         "static" => run_static_command(rest),
         "baseline" => run_baseline_command(rest),
+        "docs" => run_docs_command(rest),
         _ => Ok(print_usage()),
     }
 }
@@ -71,6 +74,13 @@ fn run_static_command(arguments: &[String]) -> Result<ExitCode> {
 fn run_baseline_command(arguments: &[String]) -> Result<ExitCode> {
     let options = read_options(arguments, &["--root", "--create"])?;
     println!("{}", run_baseline(&root_of(&options), options.create)?);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_docs_command(paths: &[String]) -> Result<ExitCode> {
+    for line in explain_documents(&workspace_root(), paths)? {
+        println!("{line}");
+    }
     Ok(ExitCode::SUCCESS)
 }
 

@@ -6,6 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 
 use crate::baseline::{BASELINE_PATH, Baseline};
+use crate::documents::find_document_problems;
 use crate::duplicates::duplicate_percent;
 use crate::functions::find_code_problems;
 use crate::git::run_git;
@@ -16,12 +17,13 @@ use crate::renames::read_renames;
 use crate::silenced::find_silenced;
 use crate::sources::{RustFile, read_rust_files};
 
-/// Every value over a limit that is kept in the list of old problems: code, silenced rules and
-/// long files that are not Rust.
+/// Every value over a limit that is kept in the list of old problems: code, silenced rules,
+/// long files that are not Rust and documents.
 pub fn collect_findings(root: &Path, files: &[RustFile]) -> Result<Vec<Finding>> {
     let mut findings = find_code_problems(files)?;
     findings.extend(find_silenced(files, root)?);
     findings.extend(find_long_files(root)?);
+    findings.extend(find_document_problems(root)?);
     Ok(findings)
 }
 
@@ -186,6 +188,37 @@ mod tests {
             found[0].contains("new") || found[0].contains("added"),
             "{found:?}"
         );
+    }
+
+    #[test]
+    fn reports_a_document_with_a_banned_word_unless_it_is_listed() {
+        let (repository, base) = committed(FINE, "");
+        repository.track("docs/guide.md", "We utilize it.\n");
+        let found = problems(&repository, &base);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].contains("doc-word") && found[0].contains("docs/guide.md"),
+            "{found:?}"
+        );
+        repository.write(BASELINE_PATH, "doc-word\tdocs/guide.md\t1\n");
+        let found = problems(&repository, &base);
+        assert_eq!(found.len(), 1, "the entry is new: {found:?}");
+        assert!(
+            found[0].contains("new") || found[0].contains("added"),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn passes_an_old_document_problem_that_is_listed() {
+        let repository = TestRepository::new();
+        repository.track(LIB, FINE);
+        repository.track("docs/guide.md", "We utilize it.\n");
+        repository.track(BASELINE_PATH, "doc-word\tdocs/guide.md\t1\n");
+        let base = repository.commit_all("base");
+        assert!(problems(&repository, &base).is_empty());
+        repository.write("docs/guide.md", "We utilize it. We utilize it.\n");
+        assert_eq!(problems(&repository, &base).len(), 1);
     }
 
     #[test]
