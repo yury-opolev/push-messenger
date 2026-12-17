@@ -110,7 +110,7 @@ The repository had many problems before the gates existed. They are in two files
 - `quality/baseline.txt`: one problem per line, sorted: `measure`, key and values, separated by tabs.
 - `quality/coverage-baseline.txt`: the same form, with a floor in whole percents.
 
-The key of a function is its crate folder and its name with the type, for example `crates/push-bridge Bridge::run`. It holds no file, line or generic argument, so moving code inside a crate changes nothing. The key of a file or document is its path.
+The key of a function is its crate folder and its name with the type, for example `crates/push-bridge Bridge::run`. It holds no file, line or generic argument, so moving code inside a crate changes nothing. The key of a file or document is its path. Test code has its own entries, so that a big value in a test cannot hide growth in product code. Its key ends with ` (tests)`, for example `crates/push-bridge Bridge::run (tests)`.
 
 The rules for the lists:
 
@@ -144,3 +144,5 @@ The job `gate-guard` passes with a notice when the base commit has no checker ye
 - A pull request can edit `.github/workflows/ci.yml` itself. Reviewers read that file with care. Branch protection stops a removed job, not a job that was emptied.
 - Moving untested old code into a new file makes it new code. It then needs 90 % coverage, so write its tests first.
 - Two functions with the same key in a crate can trade places in the list. Their numbers still cannot go up.
+- Closures in `static` items, functions inside item macros and const blocks in types are not measured.
+- On `main`, the run right after an approved new entry is red once. The entry is new compared with the commit before the push. The next run compares with the new tip and passes.
