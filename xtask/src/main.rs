@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Result, bail};
-use xtask::arguments::{Options, read_options};
+use xtask::arguments::{Options, PATHS, read_options};
 use xtask::baseline_command::run_baseline;
 use xtask::check_command::run_check_command;
 use xtask::coverage_command::{run_coverage, run_coverage_baseline};
@@ -17,14 +17,15 @@ commands:
     measure [--root <folder>]               print every function and file over a limit
     static [--root <folder>] [--base <commit>]
                                             check the code against the list of old problems
-    baseline [--root <folder>]              lower the numbers of the list and remove old entries
+    baseline [--base <commit>] [--root <folder>]
+                                            lower the numbers of the list and remove old entries
     baseline --create [--root <folder>]     write the list for the first time
-    baseline --coverage <lcov>... [--create] [--root <folder>]
+    baseline --coverage <lcov>... [--create] [--base <commit>] [--root <folder>]
                                             raise the coverage floors from the lowest of the reports,
                                             or write them for the first time
     coverage --report <lcov> [--base <commit>] [--root <folder>]
                                             judge a coverage report: every file and the changed lines
-    docs [<path>...]                        print every problem of the documents, also the old ones
+    docs [<path>...] [--root <folder>]      print every problem of the documents, also the old ones
     check [--quick] [--base <commit>] [--root <folder>]
                                             run every gate; --quick is the format check and the static checks
     hook [--root <folder>]                  turn on the pre-push hook of this repository";
@@ -129,15 +130,19 @@ fn run_hook_command(arguments: &[String]) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn run_docs_command(paths: &[String]) -> Result<ExitCode> {
-    for line in explain_documents(&workspace_root(), paths)? {
+fn run_docs_command(arguments: &[String]) -> Result<ExitCode> {
+    let options = read_options(arguments, &["--root", PATHS])?;
+    for line in explain_documents(&root_of(&options), &options.paths)? {
         println!("{line}");
     }
     Ok(ExitCode::SUCCESS)
 }
 
+/// The folder of `--root`, as an absolute path: the coverage report names its files by
+/// absolute paths, and `.` would match none of them.
 fn root_of(options: &Options) -> PathBuf {
-    options.root.clone().unwrap_or_else(workspace_root)
+    let root = options.root.clone().unwrap_or_else(workspace_root);
+    std::path::absolute(&root).unwrap_or(root)
 }
 
 /// The folder that holds `xtask`: the root of the workspace.

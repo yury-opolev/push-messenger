@@ -21,14 +21,24 @@ pub struct Options {
     pub create: bool,
     /// `--quick`: only the checks that take seconds.
     pub is_quick: bool,
+    /// Paths without an option name, for the commands that take them.
+    pub paths: Vec<String>,
 }
 
+/// The word in `allowed` for a command that takes paths.
+pub const PATHS: &str = "<path>";
+
 /// Reads `arguments`. Only the options named in `allowed` (`--root`, `--base`, `--report`,
-/// `--coverage`, `--create`, `--quick`) are accepted, each at most once.
+/// `--coverage`, `--create`, `--quick`) are accepted, each at most once. Paths without an
+/// option name are accepted when `allowed` has `PATHS`.
 pub fn read_options(arguments: &[String], allowed: &[&str]) -> Result<Options> {
     let mut options = Options::default();
     let mut remaining = arguments.iter().peekable();
     while let Some(argument) = remaining.next() {
+        if allowed.contains(&PATHS) && !argument.starts_with("--") {
+            options.paths.push(argument.clone());
+            continue;
+        }
         if !allowed.contains(&argument.as_str()) {
             bail!("unexpected argument `{argument}`");
         }
@@ -130,6 +140,15 @@ mod tests {
         assert_eq!(options.root, Some(PathBuf::from("some/folder")));
         assert_eq!(options.base.as_deref(), Some("abc123"));
         assert!(options.create);
+    }
+
+    #[test]
+    fn reads_paths_only_for_a_command_that_takes_them() {
+        let options = read(&["a.md", "--root", "r", "b.md"], &["--root", PATHS]).unwrap();
+        assert_eq!(options.paths, ["a.md", "b.md"]);
+        assert_eq!(options.root, Some(PathBuf::from("r")));
+        assert!(message(&["a.md"], &["--root"]).contains("a.md"));
+        assert!(message(&["--other"], &["--root", PATHS]).contains("--other"));
     }
 
     #[test]

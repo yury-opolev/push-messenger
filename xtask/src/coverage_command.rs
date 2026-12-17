@@ -115,6 +115,7 @@ fn read_diff(root: &Path, commit: &str) -> Result<String> {
         "-M",
         "--no-ext-diff",
         "--no-textconv",
+        "--text",
         "--no-color",
         "--src-prefix=a/",
         "--dst-prefix=b/",
@@ -205,6 +206,20 @@ mod tests {
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(problems[0].contains("changed lines"), "{problems:?}");
         assert!(problems[0].contains(&format!("{PATH}:12")), "{problems:?}");
+    }
+
+    #[test]
+    fn sees_the_changed_lines_of_a_file_that_gitattributes_hides_from_diffs() {
+        let repository = TestRepository::new();
+        repository.track(".gitattributes", "*.rs -diff\n");
+        repository.track(PATH, &source_with_statements(10));
+        let base = repository.commit_all("base");
+        repository.write(PATH, &source_with_statements(20));
+        write_report(&repository, REPORT, 10, 10);
+        repository.write(COVERAGE_BASELINE_PATH, &format!("coverage\t{PATH}\t50\n"));
+        let problems = coverage(&repository, &base).unwrap();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("changed lines"), "{problems:?}");
     }
 
     #[test]

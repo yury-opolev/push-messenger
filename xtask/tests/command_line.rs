@@ -5,31 +5,18 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 use tempfile::TempDir;
+use xtask::git::run_git;
 
 const LIB: &str = "crates/a/src/lib.rs";
 const FINE: &str = "pub fn fine() {}\n";
 const HEAVY: &str = "pub fn heavy(a: u32, b: u32, c: u32, d: u32, e: u32, f: u32) {}\n";
 const TEN_STATEMENTS: &str = "fn run() {\n    step();\n    step();\n    step();\n    step();\n    step();\n    step();\n    step();\n    step();\n    step();\n    step();\n}\n";
 
-fn run_git(folder: &Path, arguments: &[&str]) {
-    let mut command = Command::new("git");
-    command.current_dir(folder).args(arguments);
-    for (name, _) in std::env::vars_os() {
-        if name.to_string_lossy().starts_with("GIT_") {
-            command.env_remove(name);
-        }
-    }
-    assert!(
-        command.output().unwrap().status.success(),
-        "git {arguments:?}"
-    );
-}
-
 /// A repository with one committed library file and an empty list of old problems.
 fn repository(source: &str) -> TempDir {
     let folder = tempfile::tempdir().unwrap();
     let root = folder.path();
-    run_git(root, &["init", "--quiet"]);
+    run_git(root, &["init", "--quiet"]).unwrap();
     write(root, LIB, source);
     write(root, "quality/baseline.txt", "");
     write(
@@ -37,7 +24,7 @@ fn repository(source: &str) -> TempDir {
         "docs/quality.md",
         &xtask::quality_page::render_limit_table(),
     );
-    run_git(root, &["add", "--all"]);
+    run_git(root, &["add", "--all"]).unwrap();
     let identity = [
         "-c",
         "user.name=Test",
@@ -54,7 +41,7 @@ fn repository(source: &str) -> TempDir {
         "-m",
         "base",
     ]);
-    run_git(root, &commit);
+    run_git(root, &commit).unwrap();
     folder
 }
 
@@ -84,6 +71,17 @@ fn on(root: &TempDir, arguments: &[&str]) -> Output {
     let mut all = arguments.to_vec();
     all.extend(["--root", root.path().to_str().unwrap()]);
     xtask(&all)
+}
+
+/// Runs a command inside the repository, with `--root .`.
+fn in_folder(folder: &TempDir, arguments: &[&str]) -> Output {
+    let mut all = arguments.to_vec();
+    all.extend(["--root", "."]);
+    Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .current_dir(folder.path())
+        .args(all)
+        .output()
+        .unwrap()
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -243,4 +241,42 @@ fn lists_the_check_and_the_hook_in_the_usage() {
     let message = text(&xtask(&[]).stderr);
     assert!(message.contains("check [--quick]"), "{message}");
     assert!(message.contains("hook"), "{message}");
+}
+
+#[test]
+fn accepts_the_current_folder_as_the_root_for_every_command() {
+    let folder = repository(TEN_STATEMENTS);
+    write_report(folder.path(), 10);
+    write(folder.path(), "README.md", "A plain sentence.\n");
+    write(folder.path(), ".githooks/pre-push", "#!/bin/sh\n");
+    let commands: [&[&str]; 7] = [
+        &["measure"],
+        &["static", "--base", "HEAD"],
+        &["baseline"],
+        &[
+            "coverage",
+            "--report",
+            "target/coverage.lcov",
+            "--base",
+            "HEAD",
+        ],
+        &["baseline", "--coverage", "target/coverage.lcov", "--create"],
+        &["docs", "README.md"],
+        &["hook"],
+    ];
+    for arguments in commands {
+        let output = in_folder(&folder, arguments);
+        assert!(
+            output.status.success(),
+            "{arguments:?}: {}{}",
+            text(&output.stdout),
+            text(&output.stderr)
+        );
+    }
+    let output = in_folder(&folder, &["check", "--quick"]);
+    assert!(
+        text(&output.stderr).contains("step `format` failed"),
+        "{}",
+        text(&output.stderr)
+    );
 }
