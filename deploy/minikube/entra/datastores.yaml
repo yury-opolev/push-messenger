@@ -78,7 +78,7 @@ spec:
       containers:
         - name: postgres
           # The chart's image (postgres.image), pinned by digest.
-          image: postgres:17-alpine@sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0
+          image: postgres:17-alpine@sha256:af0fdbc877fc571fd90e131fc083cd84b6ab35e2123a34192592c016cffb8428
           # The key must belong to postgres with mode 0600: copy it into place, then hand
           # over to the image's entrypoint (as Plan 12A's TLS test container does).
           command: ["sh", "-c"]

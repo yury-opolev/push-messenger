@@ -65,7 +65,7 @@ Notable changes for consumers of push-messenger. Newest first.
     version (only setuid programs are affected; the image has none), now honoured by the
     `images` job and the weekly rescan.
   - `calls.turn.internal.image` moves to
-    `ghcr.io/yury-opolev/push-coturn:4.18.0-alpine-r3@sha256:dcea7d02f37fc49b811786319ea84b66d31d76ad38b6ed2240e182952fe2f5b0`: the same
+    `ghcr.io/yury-opolev/push-coturn:4.18.0-alpine-r4@sha256:3f676790d0473f32337779ba1875860aa9b8b708c9b28f67298ed082338e3628`: the same
     upstream coturn 4.18.0 with today's Alpine security updates (busybox, krb5, OpenSSL,
     libpq and others; no fixable HIGH or CRITICAL finding).
   - `postgres.image` moves to `postgres:17-alpine@sha256:cc4e2396…` (Alpine 3.25; no

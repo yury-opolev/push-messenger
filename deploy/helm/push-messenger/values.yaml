@@ -404,7 +404,7 @@ calls:
       # it when Alpine ships fixes, and set this to its digest (docs/calls.md §13.7). The
       # default is for quick starts only: the same Dockerfile built and published by this
       # repository (ghcr.io/yury-opolev/push-coturn), scanned by CI and weekly.
-      image: ghcr.io/yury-opolev/push-coturn:4.18.0-alpine-r3@sha256:dcea7d02f37fc49b811786319ea84b66d31d76ad38b6ed2240e182952fe2f5b0
+      image: ghcr.io/yury-opolev/push-coturn:4.18.0-alpine-r4@sha256:3f676790d0473f32337779ba1875860aa9b8b708c9b28f67298ed082338e3628
       # true: an init container copies /usr/bin/turnserver without its file capabilities into
       # an emptyDir and coturn runs the copy (works with any coturn image, upstream's
       # included). false: coturn runs /opt/coturn/bin/turnserver from the image, no init
@@ -447,7 +447,7 @@ postgres:
   enabled: true
   # Pinned by digest (the multi-arch index of postgres:17-alpine), so every install runs
   # the same bytes; set another tag@digest to move.
-  image: postgres:17-alpine@sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0
+  image: postgres:17-alpine@sha256:af0fdbc877fc571fd90e131fc083cd84b6ab35e2123a34192592c016cffb8428
   # Bootstrap administrator password, used only by bundled PostgreSQL.
   # Empty: generated on install and kept on upgrades. Use letters and digits only.
   password: ""

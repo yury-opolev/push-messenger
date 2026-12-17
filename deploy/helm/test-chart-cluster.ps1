@@ -21,7 +21,7 @@
 param(
     [Parameter(Mandatory)] [string] $Context,
     [string] $Namespace = 'push-chart-test',
-    [string] $CoturnImage = 'ghcr.io/yury-opolev/push-coturn:4.18.0-alpine-r3@sha256:dcea7d02f37fc49b811786319ea84b66d31d76ad38b6ed2240e182952fe2f5b0',
+    [string] $CoturnImage = 'ghcr.io/yury-opolev/push-coturn:4.18.0-alpine-r4@sha256:3f676790d0473f32337779ba1875860aa9b8b708c9b28f67298ed082338e3628',
     [bool] $CopyBinary = $true
 )
 $ErrorActionPreference = 'Stop'

@@ -12,6 +12,11 @@
 # its document root. The image has neither OpenRC nor busybox-extras, and the chart runs
 # redis-server only, as a non-root user.
 #
+# busybox (CVE-2026-38754): heap overflow in the shell (ash) when it splits crafted input
+# into words. Only the image's entrypoint script runs in that shell, once at start, with the
+# chart's fixed arguments; the probes are TCP checks. No client data reaches a shell.
+# The fix (1.37.0-r22) is not in an official redis:7-alpine build on 2026-12-17.
+#
 # openssl (CVE-2026-107494, CVE-2026-124709): denial of service in OpenSSL's QUIC stack.
 # Redis uses OpenSSL for TLS over TCP only (and the chart does not turn TLS on); no QUIC
 # code is reachable.
@@ -22,6 +27,13 @@ vulnerabilities:
       - "pkg:apk/alpine/busybox-binsh@1.37.0-r20"
       - "pkg:apk/alpine/ssl_client@1.37.0-r20"
     statement: BusyBox httpd launched by busybox-extras-openrc; neither busybox-extras nor OpenRC is in the image
+    expired_at: 2027-01-15
+  - id: CVE-2026-38754
+    purls:
+      - "pkg:apk/alpine/busybox@1.37.0-r20"
+      - "pkg:apk/alpine/busybox-binsh@1.37.0-r20"
+      - "pkg:apk/alpine/ssl_client@1.37.0-r20"
+    statement: BusyBox shell word splitting; only the entrypoint runs in a shell, with fixed arguments
     expired_at: 2027-01-15
   - id: CVE-2026-107494
     purls:
