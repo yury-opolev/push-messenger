@@ -36,6 +36,14 @@ pub fn run_git(folder: &Path, arguments: &[&str]) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
+/// Refuses what could not be a revision, so that a revision is never read as an option.
+pub fn check_revision(revision: &str) -> Result<()> {
+    if revision.is_empty() || revision.starts_with('-') {
+        bail!("`{revision}` is not a commit");
+    }
+    Ok(())
+}
+
 fn is_git_variable(name: &OsStr) -> bool {
     name.to_string_lossy().starts_with("GIT_")
 }
@@ -52,6 +60,15 @@ mod tests {
         for name in ["PATH", "HOME", "MY_GIT_DIR", "git_dir"] {
             assert!(!is_git_variable(OsStr::new(name)), "{name}");
         }
+    }
+
+    #[test]
+    fn refuses_a_revision_that_is_empty_or_looks_like_an_option() {
+        assert!(check_revision("").is_err());
+        assert!(check_revision("--all").is_err());
+        assert!(check_revision("-p").is_err());
+        assert!(check_revision("origin/main").is_ok());
+        assert!(check_revision("ddf9d92").is_ok());
     }
 
     #[test]

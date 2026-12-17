@@ -2,12 +2,19 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Result, bail};
+use xtask::arguments::{Options, read_options};
+use xtask::baseline_command::run_baseline;
 use xtask::measure::measure_repository;
+use xtask::static_checks::run_static;
 
 const USAGE: &str = "usage: cargo xtask <command>
 
 commands:
-    measure    print every function and file over a limit";
+    measure                                 print every function and file over a limit
+    static [--root <folder>] [--base <commit>]
+                                            check the code against the list of old problems
+    baseline [--root <folder>]              lower the numbers of the list and remove old entries
+    baseline --create [--root <folder>]     write the list for the first time";
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -21,26 +28,54 @@ fn main() -> ExitCode {
 }
 
 fn run(arguments: &[String]) -> Result<ExitCode> {
-    match arguments.first().map(String::as_str) {
-        Some("measure") => {
-            reject_extra_arguments(&arguments[1..])?;
-            for line in measure_repository(&workspace_root())? {
-                println!("{line}");
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        _ => {
-            eprintln!("{USAGE}");
-            Ok(ExitCode::from(2))
-        }
+    let Some((command, rest)) = arguments.split_first() else {
+        return Ok(print_usage());
+    };
+    match command.as_str() {
+        "measure" => run_measure(rest),
+        "static" => run_static_command(rest),
+        "baseline" => run_baseline_command(rest),
+        _ => Ok(print_usage()),
     }
 }
 
-fn reject_extra_arguments(arguments: &[String]) -> Result<()> {
+fn print_usage() -> ExitCode {
+    eprintln!("{USAGE}");
+    ExitCode::from(2)
+}
+
+fn run_measure(arguments: &[String]) -> Result<ExitCode> {
     if let Some(argument) = arguments.first() {
         bail!("unexpected argument `{argument}`\n\n{USAGE}");
     }
-    Ok(())
+    for line in measure_repository(&workspace_root())? {
+        println!("{line}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_static_command(arguments: &[String]) -> Result<ExitCode> {
+    let options = read_options(arguments, &["--root", "--base"])?;
+    let problems = run_static(&root_of(&options), options.base.as_deref())?;
+    if problems.is_empty() {
+        println!("static checks passed");
+        return Ok(ExitCode::SUCCESS);
+    }
+    for problem in &problems {
+        println!("{problem}");
+    }
+    println!("{} problems", problems.len());
+    Ok(ExitCode::FAILURE)
+}
+
+fn run_baseline_command(arguments: &[String]) -> Result<ExitCode> {
+    let options = read_options(arguments, &["--root", "--create"])?;
+    println!("{}", run_baseline(&root_of(&options), options.create)?);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn root_of(options: &Options) -> PathBuf {
+    options.root.clone().unwrap_or_else(workspace_root)
 }
 
 /// The folder that holds `xtask`: the root of the workspace.

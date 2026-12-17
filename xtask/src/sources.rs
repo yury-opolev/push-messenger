@@ -55,21 +55,32 @@ impl RustFile {
     }
 }
 
-/// Reads the tracked `.rs` files of the repository at `root`, except the vendored and
-/// working-paper ones. Untracked files are not read.
-pub fn read_rust_files(root: &Path) -> Result<Vec<RustFile>> {
-    let listing = run_git(root, &["ls-files", "-z", "--", "*.rs"])?;
+/// Vendored sources and working papers are not ours.
+pub fn is_left_out(path: &str) -> bool {
+    LEFT_OUT_FOLDERS
+        .iter()
+        .any(|folder| path.starts_with(folder))
+}
+
+/// The tracked files of the repository at `root` that match one of `patterns` (all of them
+/// when there is none), except the ones that are not ours. Untracked files are not listed.
+pub fn list_tracked_paths(root: &Path, patterns: &[&str]) -> Result<Vec<String>> {
+    let mut arguments = vec!["ls-files", "-z", "--"];
+    arguments.extend(patterns);
+    let listing = run_git(root, &arguments)?;
     let listing = String::from_utf8(listing).context("git printed a path that is not UTF-8")?;
-    let paths: Vec<String> = listing
+    Ok(listing
         .split('\0')
         .filter(|path| !path.is_empty())
-        .filter(|path| {
-            !LEFT_OUT_FOLDERS
-                .iter()
-                .any(|folder| path.starts_with(folder))
-        })
+        .filter(|path| !is_left_out(path))
         .map(str::to_string)
-        .collect();
+        .collect())
+}
+
+/// Reads the tracked `.rs` files of the repository at `root`, except the ones that are not
+/// ours. Untracked files are not read.
+pub fn read_rust_files(root: &Path) -> Result<Vec<RustFile>> {
+    let paths = list_tracked_paths(root, &["*.rs"])?;
     load_rust_files(root, &paths)
 }
 
@@ -262,6 +273,39 @@ mod tests {
         let files = read_rust_files(root).unwrap();
         let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
         assert_eq!(paths, ["crates/a/src/lib.rs"]);
+    }
+
+    #[test]
+    fn leaves_out_vendored_sources_and_working_papers() {
+        assert!(is_left_out("crates/push-sdk/vendor/sqlite3mc/a.c"));
+        assert!(is_left_out("docs/superpowers/plans/x.md"));
+        assert!(!is_left_out("crates/push-sdk/src/vendor.rs"));
+        assert!(!is_left_out("docs/quality.md"));
+    }
+
+    #[test]
+    fn lists_tracked_paths_by_pattern_without_the_ones_left_out() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        run_git(root, &["init", "--quiet"]).unwrap();
+        let tracked = [
+            "a/one.js",
+            "a/two.md",
+            "b/crates/push-sdk/vendor/x.js",
+            "docs/superpowers/y.js",
+        ];
+        for path in tracked {
+            write(root, path, "x");
+        }
+        write(root, "a/untracked.js", "x");
+        let mut add = vec!["add", "--"];
+        add.extend(tracked);
+        run_git(root, &add).unwrap();
+        assert_eq!(
+            list_tracked_paths(root, &["*.js"]).unwrap(),
+            ["a/one.js", "b/crates/push-sdk/vendor/x.js"]
+        );
+        assert_eq!(list_tracked_paths(root, &[]).unwrap().len(), 3);
     }
 
     #[test]

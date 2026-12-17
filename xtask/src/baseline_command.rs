@@ -1,0 +1,162 @@
+//! The `baseline` command: writes the list of old problems, or makes it smaller.
+
+use std::fs;
+use std::io::{ErrorKind, Write};
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
+
+use crate::baseline::{BASELINE_PATH, Baseline};
+use crate::limits::Finding;
+use crate::sources::read_rust_files;
+use crate::static_checks::collect_findings;
+
+/// Writes the list for the first time (`create`), or lowers the numbers of the list and
+/// removes the entries that nothing matches any more. It never adds an entry or raises a
+/// number. Returns a line for the user.
+pub fn run_baseline(root: &Path, create: bool) -> Result<String> {
+    let files = read_rust_files(root)?;
+    let findings = collect_findings(root, &files)?;
+    if create {
+        create_list(root, &findings)
+    } else {
+        shrink_list(root, &findings)
+    }
+}
+
+fn create_list(root: &Path, findings: &[Finding]) -> Result<String> {
+    let path = root.join(BASELINE_PATH);
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)
+            .with_context(|| format!("cannot create {}", folder.display()))?;
+    }
+    let list = Baseline::from_findings(findings);
+    let mut file = match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            bail!("{BASELINE_PATH} already exists; make it smaller with `cargo xtask baseline`")
+        }
+        Err(error) => return Err(error).with_context(|| format!("cannot create {BASELINE_PATH}")),
+    };
+    file.write_all(list.to_text().as_bytes())
+        .with_context(|| format!("cannot write {BASELINE_PATH}"))?;
+    Ok(format!(
+        "wrote {BASELINE_PATH} with {} entries",
+        list.0.len()
+    ))
+}
+
+fn shrink_list(root: &Path, findings: &[Finding]) -> Result<String> {
+    let path = root.join(BASELINE_PATH);
+    let text = fs::read_to_string(&path).with_context(|| {
+        format!("cannot read {BASELINE_PATH}; write it first with `cargo xtask baseline --create`")
+    })?;
+    let old = Baseline::parse(&text).with_context(|| format!("{BASELINE_PATH} cannot be read"))?;
+    let new = old.shrink(findings);
+    if new == old {
+        return Ok(format!("nothing to lower or remove in {BASELINE_PATH}"));
+    }
+    fs::write(&path, new.to_text()).with_context(|| format!("cannot write {BASELINE_PATH}"))?;
+    let removed = old.0.len() - new.0.len();
+    Ok(format!(
+        "{BASELINE_PATH}: {removed} entries removed, {} left",
+        new.0.len()
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::baseline::BASELINE_PATH;
+    use crate::test_repository::TestRepository;
+
+    const HEAVY: &str = "pub fn heavy(a: u32, b: u32, c: u32, d: u32, e: u32, f: u32) {}\n";
+    const HEAVIER: &str =
+        "pub fn heavy(a: u32, b: u32, c: u32, d: u32, e: u32, f: u32, g: u32) {}\n";
+
+    fn repository(source: &str) -> TestRepository {
+        let repository = TestRepository::new();
+        repository.track("crates/a/src/lib.rs", source);
+        repository
+    }
+
+    fn list(repository: &TestRepository) -> String {
+        fs::read_to_string(repository.root().join(BASELINE_PATH)).unwrap()
+    }
+
+    #[test]
+    fn creates_the_list_from_what_is_over_a_limit() {
+        let repository = repository(HEAVY);
+        run_baseline(repository.root(), true).unwrap();
+        assert_eq!(list(&repository), "parameters\tcrates/a heavy\t6\n");
+    }
+
+    #[test]
+    fn creates_an_empty_list_when_nothing_is_over_a_limit() {
+        let repository = repository("pub fn fine() {}\n");
+        run_baseline(repository.root(), true).unwrap();
+        assert_eq!(list(&repository), "");
+    }
+
+    #[test]
+    fn refuses_to_create_the_list_twice_and_leaves_it_alone() {
+        let repository = repository(HEAVY);
+        repository.write(BASELINE_PATH, "parameters\tcrates/a heavy\t9\n");
+        let error = run_baseline(repository.root(), true).unwrap_err();
+        assert!(format!("{error:#}").contains("already exists"), "{error:#}");
+        assert_eq!(list(&repository), "parameters\tcrates/a heavy\t9\n");
+    }
+
+    #[test]
+    fn asks_for_create_when_there_is_no_list() {
+        let repository = repository(HEAVY);
+        let error = run_baseline(repository.root(), false).unwrap_err();
+        assert!(format!("{error:#}").contains("--create"), "{error:#}");
+        assert!(!repository.root().join(BASELINE_PATH).exists());
+    }
+
+    #[test]
+    fn lowers_a_number_and_removes_an_entry_that_is_gone() {
+        let repository = repository(HEAVY);
+        repository.write(
+            BASELINE_PATH,
+            "parameters\tcrates/a gone\t7\nparameters\tcrates/a heavy\t9\n",
+        );
+        run_baseline(repository.root(), false).unwrap();
+        assert_eq!(list(&repository), "parameters\tcrates/a heavy\t6\n");
+    }
+
+    #[test]
+    fn never_adds_an_entry_or_raises_a_number() {
+        let repository = repository(&format!(
+            "{HEAVIER}pub fn other(a: u32, b: u32, c: u32, d: u32, e: u32, f: u32) {{}}\n"
+        ));
+        repository.write(BASELINE_PATH, "parameters\tcrates/a heavy\t6\n");
+        run_baseline(repository.root(), false).unwrap();
+        assert_eq!(list(&repository), "parameters\tcrates/a heavy\t6\n");
+    }
+
+    #[test]
+    fn leaves_the_file_alone_when_nothing_changes() {
+        let repository = repository(HEAVY);
+        run_baseline(repository.root(), true).unwrap();
+        let message = run_baseline(repository.root(), false).unwrap();
+        assert!(message.contains("nothing"), "{message}");
+        assert_eq!(list(&repository), "parameters\tcrates/a heavy\t6\n");
+    }
+
+    #[test]
+    fn refuses_a_list_that_cannot_be_read() {
+        let repository = repository(HEAVY);
+        repository.write(BASELINE_PATH, "parameters\tcrates/a heavy\n");
+        let error = run_baseline(repository.root(), false).unwrap_err();
+        assert!(format!("{error:#}").contains(BASELINE_PATH), "{error:#}");
+        assert_eq!(list(&repository), "parameters\tcrates/a heavy\n");
+    }
+}

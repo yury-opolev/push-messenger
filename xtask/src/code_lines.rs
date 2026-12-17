@@ -61,7 +61,7 @@ fn add_lines(span: Span, lines: &mut BTreeSet<usize>) {
 
 /// A doc comment becomes `#` and `[doc = "..."]` with the span of the comment, so the `#`
 /// is a doc comment when the source at its start is a `/` and not a `#`.
-fn starts_doc_comment(token: &TokenTree, text: &str) -> bool {
+pub fn starts_doc_comment(token: &TokenTree, text: &str) -> bool {
     let TokenTree::Punct(punct) = token else {
         return false;
     };
@@ -69,7 +69,7 @@ fn starts_doc_comment(token: &TokenTree, text: &str) -> bool {
 }
 
 /// Skips what follows the `#` of a doc comment: an optional `!` and the bracket group.
-fn skip_doc_comment(tokens: &mut Peekable<token_stream::IntoIter>) {
+pub fn skip_doc_comment(tokens: &mut Peekable<token_stream::IntoIter>) {
     tokens.next_if(|token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == '!'));
     tokens.next();
 }
