@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use syn::ext::IdentExt;
 use syn::{Expr, ExprLit, Item, ItemMod, Lit, Meta, MetaNameValue};
 
-use crate::sources::{RustFile, crate_folder};
+use crate::sources::{RustFile, crate_folder, is_test_path};
 use crate::test_attributes::has_test_attribute;
 
 /// A `mod x;` line and the tracked file it names.
@@ -17,39 +17,77 @@ struct ChildModule {
 
 /// Paths of the files that are test code because a `#[cfg(test)]` module names them,
 /// also through `#[path]`, because they start with `#![cfg(test)]`, or because they are
-/// modules of such a file. Files under `tests/` are not followed: a `#[path]` there may
-/// name a product file.
+/// modules of such a file. A file that any product module reaches is product code, even
+/// when a test module names it too. Files under `tests/` are not followed: a `#[path]`
+/// there may name a product file.
 pub fn find_test_modules(files: &[RustFile]) -> BTreeSet<String> {
     let known: BTreeSet<&str> = files.iter().map(|file| file.path.as_str()).collect();
+    let mut inner_test_files = BTreeSet::new();
     let mut children: BTreeMap<&str, Vec<ChildModule>> = BTreeMap::new();
-    let mut found = BTreeSet::new();
     for file in files {
         if has_test_attribute(&file.syntax.attrs) {
-            found.insert(file.path.clone());
+            inner_test_files.insert(file.path.clone());
         }
         let finder = ChildFinder {
             known: &known,
             file_path: &file.path,
         };
-        let declared = finder.find(&file.syntax.items, &mut Vec::new(), false);
-        found.extend(
-            declared
-                .iter()
-                .filter(|child| child.is_test)
-                .map(|child| child.path.clone()),
+        children.insert(
+            &file.path,
+            finder.find(&file.syntax.items, &mut Vec::new(), false),
         );
-        children.insert(&file.path, declared);
     }
+    let mut reached_by_product = BTreeSet::new();
+    loop {
+        let found = follow_test_modules(&inner_test_files, &children, &reached_by_product);
+        let reached = find_reached_by_product(&children, &found);
+        if reached.is_subset(&reached_by_product) {
+            return found;
+        }
+        reached_by_product.extend(reached);
+    }
+}
+
+/// The files that test modules reach, and the modules of those files, except the files that
+/// product code reaches.
+fn follow_test_modules(
+    inner_test_files: &BTreeSet<String>,
+    children: &BTreeMap<&str, Vec<ChildModule>>,
+    reached_by_product: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut found = inner_test_files.clone();
+    found.extend(
+        children
+            .values()
+            .flatten()
+            .filter(|child| child.is_test && !reached_by_product.contains(&child.path))
+            .map(|child| child.path.clone()),
+    );
     let mut queue: Vec<String> = found.iter().cloned().collect();
     while let Some(path) = queue.pop() {
         let below = children.get(path.as_str()).into_iter().flatten();
-        for child in below {
+        for child in below.filter(|child| !reached_by_product.contains(&child.path)) {
             if found.insert(child.path.clone()) {
                 queue.push(child.path.clone());
             }
         }
     }
     found
+}
+
+/// The files that a `mod x;` outside test code names: in a file that is not test code
+/// and not under a test folder.
+fn find_reached_by_product(
+    children: &BTreeMap<&str, Vec<ChildModule>>,
+    test_files: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    children
+        .iter()
+        .filter(|(path, _)| !test_files.contains(**path) && !is_test_path(path))
+        .flat_map(|(_, declared)| declared)
+        .filter(|child| !child.is_test)
+        .map(|child| child.path.clone())
+        .collect()
 }
 
 struct ChildFinder<'a> {
@@ -346,6 +384,69 @@ mod tests {
             ("bindings/node/src/ledger.rs", ""),
         ]);
         assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn keeps_a_file_as_product_code_when_a_product_module_reaches_it_too() {
+        let found = find(&[
+            (
+                "crates/a/src/lib.rs",
+                "mod shared; #[cfg(test)] #[path = \"shared.rs\"] mod shared_again;",
+            ),
+            ("crates/a/src/shared.rs", "mod inner;"),
+            ("crates/a/src/shared/inner.rs", ""),
+        ]);
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn keeps_a_file_as_product_code_when_a_product_path_attribute_reaches_it() {
+        let found = find(&[
+            (
+                "crates/a/src/lib.rs",
+                "#[cfg(test)] mod helper; #[path = \"helper.rs\"] mod helper_product;",
+            ),
+            ("crates/a/src/helper.rs", ""),
+        ]);
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn keeps_a_file_as_product_code_when_a_product_file_below_the_root_reaches_it() {
+        let found = find(&[
+            (
+                "crates/a/src/lib.rs",
+                "mod outer; #[cfg(test)] #[path = \"outer/leaf.rs\"] mod leaf_in_tests;",
+            ),
+            ("crates/a/src/outer.rs", "mod leaf;"),
+            ("crates/a/src/outer/leaf.rs", ""),
+        ]);
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn still_counts_a_file_as_test_code_when_only_test_modules_reach_it() {
+        let found = find(&[
+            (
+                "crates/a/src/lib.rs",
+                "#[cfg(test)] mod one; #[cfg(test)] #[path = \"one.rs\"] mod two;",
+            ),
+            ("crates/a/src/one.rs", ""),
+        ]);
+        assert_eq!(found, ["crates/a/src/one.rs"]);
+    }
+
+    #[test]
+    fn does_not_let_a_module_of_a_test_file_make_a_file_product_code() {
+        let found = find(&[
+            ("crates/a/src/lib.rs", "#[cfg(test)] mod helper;"),
+            ("crates/a/src/helper.rs", "mod inner;"),
+            ("crates/a/src/helper/inner.rs", ""),
+        ]);
+        assert_eq!(
+            found,
+            ["crates/a/src/helper.rs", "crates/a/src/helper/inner.rs"]
+        );
     }
 
     #[test]

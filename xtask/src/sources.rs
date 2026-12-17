@@ -116,7 +116,8 @@ pub fn crate_folder(path: &str) -> &str {
     &path[..end]
 }
 
-fn is_test_path(path: &str) -> bool {
+/// Whether the path alone says it is test code: a test support crate, or a test folder.
+pub fn is_test_path(path: &str) -> bool {
     let folder = crate_folder(path);
     if TEST_SUPPORT_CRATES.contains(&folder) {
         return true;
