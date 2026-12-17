@@ -1,14 +1,16 @@
 //! The `baseline` command: writes the list of old problems, or makes it smaller.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
-use crate::baseline::{BASELINE_PATH, Baseline};
+use crate::baseline::{BASELINE_PATH, Baseline, COVERAGE_BASELINE_PATH};
+use crate::coverage_floors::read_floor_list;
 use crate::limits::Finding;
-use crate::renames::{follow_renames, read_renames_for_writing};
+use crate::renames::{find_renamed_paths, follow_renames, read_renames_for_writing};
 use crate::sources::read_rust_files;
 use crate::static_checks::collect_findings;
 
@@ -53,23 +55,55 @@ pub fn write_first_list(root: &Path, path: &str, list: &Baseline) -> Result<Stri
 }
 
 fn shrink_list(root: &Path, findings: &[Finding], base: Option<&str>) -> Result<String> {
+    let renames = read_renames_for_writing(root, base)?;
     let path = root.join(BASELINE_PATH);
     let text = fs::read_to_string(&path).with_context(|| {
         format!("cannot read {BASELINE_PATH}; write it first with `cargo xtask baseline --create`")
     })?;
     let listed =
         Baseline::parse(&text).with_context(|| format!("{BASELINE_PATH} cannot be read"))?;
-    let old = follow_renames(&listed, &read_renames_for_writing(root, base)?);
-    let new = old.shrink(findings);
-    if new == listed {
-        return Ok(format!("nothing to lower or remove in {BASELINE_PATH}"));
+    let new = follow_renames(&listed, &renames).shrink(findings);
+    let mut renamed = find_renamed_paths(&listed, &renames).len();
+    if new != listed {
+        fs::write(&path, new.to_text()).with_context(|| format!("cannot write {BASELINE_PATH}"))?;
     }
-    fs::write(&path, new.to_text()).with_context(|| format!("cannot write {BASELINE_PATH}"))?;
-    let removed = listed.0.len() - new.0.len();
-    Ok(format!(
-        "{BASELINE_PATH}: {removed} entries removed, {} left",
-        new.0.len()
-    ))
+    renamed += rename_floors(root, &renames)?;
+    Ok(describe_change(renamed, listed.0.len(), new.0.len()))
+}
+
+/// Writes the new paths into the list of floors. No floor changes. Returns how many paths
+/// were renamed.
+fn rename_floors(root: &Path, renames: &BTreeMap<String, String>) -> Result<usize> {
+    let Some(floors) = read_floor_list(root)? else {
+        return Ok(0);
+    };
+    let renamed = find_renamed_paths(&floors, renames).len();
+    if renamed > 0 {
+        fs::write(
+            root.join(COVERAGE_BASELINE_PATH),
+            follow_renames(&floors, renames).to_text(),
+        )
+        .with_context(|| format!("cannot write {COVERAGE_BASELINE_PATH}"))?;
+    }
+    Ok(renamed)
+}
+
+fn describe_change(renamed: usize, before: usize, after: usize) -> String {
+    let mut parts = Vec::new();
+    if renamed > 0 {
+        let noun = if renamed == 1 { "path" } else { "paths" };
+        parts.push(format!("{renamed} {noun} renamed in the lists"));
+    }
+    if after < before {
+        parts.push(format!(
+            "{BASELINE_PATH}: {} entries removed, {after} left",
+            before - after
+        ));
+    }
+    if parts.is_empty() {
+        return format!("nothing to lower, rename or remove in {BASELINE_PATH}");
+    }
+    parts.join("; ")
 }
 
 #[cfg(test)]

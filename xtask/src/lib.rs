@@ -47,6 +47,7 @@ pub mod test_attributes;
 pub mod test_modules;
 pub mod test_regions;
 pub mod unseen_files;
+pub mod workspace_lints;
 
 #[cfg(test)]
 mod test_repository;

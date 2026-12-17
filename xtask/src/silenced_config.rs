@@ -40,16 +40,16 @@ fn is_in_cargo_folder(path: &str) -> bool {
 }
 
 /// A line of a TOML file with the comment cut off, and the table it belongs to.
-struct Assignment {
-    line: usize,
+pub struct Assignment {
+    pub line: usize,
     /// The names of the table and of the key, in order.
-    path: Vec<String>,
-    value: String,
+    pub path: Vec<String>,
+    pub value: String,
 }
 
 /// Every `key = value` of a TOML file, with the table it is in. It reads only what these
 /// settings files use: one assignment on a line.
-fn read_assignments(text: &str) -> Vec<Assignment> {
+pub fn read_assignments(text: &str) -> Vec<Assignment> {
     let mut table: Vec<String> = Vec::new();
     let mut assignments = Vec::new();
     for (index, raw) in text.lines().enumerate() {

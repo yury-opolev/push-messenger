@@ -84,6 +84,16 @@ fn describe_if_worse(
 /// The list as the commit `commit` has it. `None` only when the commit exists and has no such
 /// file: the first version of the list. Anything else that goes wrong is an error.
 pub fn read_base(root: &Path, commit: &str, file: &str) -> Result<Option<Baseline>> {
+    let Some(text) = read_base_text(root, commit, file)? else {
+        return Ok(None);
+    };
+    let baseline = Baseline::parse(&text)
+        .with_context(|| format!("{file} in commit {commit} cannot be read"))?;
+    Ok(Some(baseline))
+}
+
+/// The text of `file` as the commit `commit` has it; `None` when the commit has no such file.
+pub fn read_base_text(root: &Path, commit: &str, file: &str) -> Result<Option<String>> {
     check_revision(commit)?;
     let commit_name = format!("{commit}^{{commit}}");
     run_git(root, &["rev-parse", "--verify", "--quiet", &commit_name]).with_context(|| {
@@ -101,9 +111,7 @@ pub fn read_base(root: &Path, commit: &str, file: &str) -> Result<Option<Baselin
     let blob = run_git(root, &["show", &format!("{commit}:{file}")])?;
     let text = String::from_utf8(blob)
         .with_context(|| format!("{file} in commit {commit} is not UTF-8"))?;
-    let baseline = Baseline::parse(&text)
-        .with_context(|| format!("{file} in commit {commit} cannot be read"))?;
-    Ok(Some(baseline))
+    Ok(Some(text))
 }
 
 #[cfg(test)]

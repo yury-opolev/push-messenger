@@ -1,6 +1,6 @@
 //! Files that git sees as renamed since the base commit.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -51,6 +51,38 @@ pub fn read_renames_for_writing(
         return Ok(BTreeMap::new());
     }
     read_renames(root, &commit)
+}
+
+/// The old paths of renamed files that `list` still holds entries for, once each.
+pub fn find_renamed_paths(list: &Baseline, renames: &BTreeMap<String, String>) -> Vec<String> {
+    let paths: BTreeSet<&str> = list
+        .0
+        .keys()
+        .map(|(_, key)| split_scoped_key(key).0)
+        .filter(|path| renames.contains_key(*path))
+        .collect();
+    paths.into_iter().map(str::to_string).collect()
+}
+
+/// One problem when `list` (the file `file`) still holds the old path of a renamed file:
+/// the list is in step with the files only after `cargo xtask baseline` wrote the new path.
+pub fn describe_old_paths(
+    file: &str,
+    list: &Baseline,
+    renames: &BTreeMap<String, String>,
+) -> Option<String> {
+    let old_paths = find_renamed_paths(list, renames);
+    if old_paths.is_empty() {
+        return None;
+    }
+    let named: Vec<String> = old_paths
+        .iter()
+        .map(|old| format!("{old} (now {})", renames[old]))
+        .collect();
+    Some(format!(
+        "{file}: the list still has the old path of a renamed file: {}. Write the new path: run \"cargo xtask baseline\".",
+        named.join(", ")
+    ))
 }
 
 /// `list` with the entries of every renamed file moved to its new path. Only keys that are a
@@ -207,6 +239,22 @@ mod tests {
         let old = list("cyclomatic\tcrates/a run\t12\nsilenced\tcrates/a ignore (test, item)\t1\n");
         let followed = follow_renames(&old, &renames("crates/a", "crates/b"));
         assert_eq!(followed, old);
+    }
+
+    #[test]
+    fn finds_the_old_paths_that_a_list_still_holds() {
+        let old = list(
+            "coverage\ta.rs\t72\ncoverage\tc.rs\t1\ncyclomatic\tcrates/a run\t12\nfile-lines\ta.rs\t600\nfile-lines\ta.rs (tests)\t1200\n",
+        );
+        let found = find_renamed_paths(&old, &renames("a.rs", "b.rs"));
+        assert_eq!(found, ["a.rs"]);
+        assert!(
+            find_renamed_paths(
+                &follow_renames(&old, &renames("a.rs", "b.rs")),
+                &renames("a.rs", "b.rs")
+            )
+            .is_empty()
+        );
     }
 
     #[test]

@@ -16,9 +16,10 @@ use crate::growth::{find_growth, read_base};
 use crate::limits::{Finding, Measure, Scope};
 use crate::other_files::find_long_files;
 use crate::quality_page::read_page_problems;
-use crate::renames::{follow_renames, read_renames};
+use crate::renames::{describe_old_paths, follow_renames, read_renames};
 use crate::silenced::find_silenced;
 use crate::sources::{RustFile, read_rust_files};
+use crate::workspace_lints::find_weakened_lints;
 
 /// Every value over a limit that is kept in the list of old problems: code, silenced rules,
 /// long files that are not Rust and documents.
@@ -41,9 +42,22 @@ pub fn run_static(root: &Path, base: Option<&str>) -> Result<Vec<String>> {
         None => find_merge_base(root)?,
     };
     let renames = read_renames(root, &commit)?;
-    let head = follow_renames(&read_list(root)?, &renames);
-    let floors = read_floor_list(root)?.map(|list| follow_renames(&list, &renames));
-    let mut problems = head.judge(&findings);
+    let listed = read_list(root)?;
+    let listed_floors = read_floor_list(root)?;
+    let head = follow_renames(&listed, &renames);
+    let floors = listed_floors
+        .as_ref()
+        .map(|list| follow_renames(list, &renames));
+    let mut problems = describe_old_paths(BASELINE_PATH, &listed, &renames)
+        .into_iter()
+        .collect::<Vec<_>>();
+    problems.extend(
+        listed_floors
+            .as_ref()
+            .and_then(|list| describe_old_paths(COVERAGE_BASELINE_PATH, list, &renames)),
+    );
+    problems.extend(find_weakened_lints(root, &commit, &renames)?);
+    problems.extend(head.judge(&findings));
     problems.extend(find_too_many_copies(&files)?);
     problems.extend(read_page_problems(root)?);
     let lists = Lists {
@@ -277,6 +291,7 @@ mod tests {
     fn follows_a_listed_file_that_git_renamed_but_did_not_commit() {
         let (repository, base) = repository_with_listed_document();
         repository.move_file("docs/guide.md", "docs/manual.md");
+        repository.write(BASELINE_PATH, "doc-word\tdocs/manual.md\t1\n");
         let found = problems(&repository, &base);
         assert!(found.is_empty(), "{found:?}");
     }
@@ -285,15 +300,55 @@ mod tests {
     fn follows_a_listed_file_that_git_renamed_and_committed() {
         let (repository, base) = repository_with_listed_document();
         repository.move_file("docs/guide.md", "docs/manual.md");
+        repository.write(BASELINE_PATH, "doc-word\tdocs/manual.md\t1\n");
         repository.commit_all("rename");
         let found = problems(&repository, &base);
         assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
+    fn reports_a_workspace_lint_that_was_deleted() {
+        let lints = "[workspace.lints.rust]\nunsafe_code = \"forbid\"\n";
+        let repository = TestRepository::new();
+        repository.track(LIB, FINE);
+        repository.track(BASELINE_PATH, "");
+        repository.track("Cargo.toml", lints);
+        let base = repository.commit_all("base");
+        assert!(problems(&repository, &base).is_empty());
+        repository.write("Cargo.toml", "[workspace.lints.rust]\n");
+        let found = problems(&repository, &base);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("unsafe_code"), "{found:?}");
+    }
+
+    #[test]
+    fn reports_a_list_that_still_has_the_old_path_of_a_renamed_file() {
+        let (repository, base) = repository_with_listed_document();
+        repository.move_file("docs/guide.md", "docs/manual.md");
+        let found = problems(&repository, &base);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains(BASELINE_PATH), "{found:?}");
+        assert!(found[0].contains("docs/guide.md"), "{found:?}");
+        assert!(found[0].contains("cargo xtask baseline"), "{found:?}");
+    }
+
+    #[test]
+    fn reports_a_coverage_list_that_still_has_the_old_path_without_a_report() {
+        let (repository, _) = repository_with_listed_document();
+        repository.track(COVERAGE_BASELINE_PATH, "coverage\tdocs/guide.md\t50\n");
+        let base = repository.commit_all("floors");
+        repository.move_file("docs/guide.md", "docs/manual.md");
+        repository.write(BASELINE_PATH, "doc-word\tdocs/manual.md\t1\n");
+        let found = problems(&repository, &base);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains(COVERAGE_BASELINE_PATH), "{found:?}");
+    }
+
+    #[test]
     fn still_fails_a_renamed_document_that_got_worse() {
         let (repository, base) = repository_with_listed_document();
         repository.move_file("docs/guide.md", "docs/manual.md");
+        repository.write(BASELINE_PATH, "doc-word\tdocs/manual.md\t1\n");
         repository.write(
             "docs/manual.md",
             &GUIDE.replace("We utilize it.", "We utilize it. We utilize it."),
