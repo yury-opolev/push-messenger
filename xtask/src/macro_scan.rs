@@ -52,25 +52,35 @@ fn read_operator(tokens: &[TokenTree], index: usize, count_arrows: bool) -> (boo
     let pair = (first.as_char(), second.as_char());
     match pair {
         ('=', '>') => (count_arrows, 2),
-        ('&', '&') | ('|', '|') => (index > 0 && is_operand(&tokens[index - 1]), 2),
+        ('&', '&') | ('|', '|') => (index > 0 && is_operand(tokens, index - 1), 2),
         _ => (false, 1),
     }
 }
 
-fn is_operand(token: &TokenTree) -> bool {
-    match token {
+fn is_operand(tokens: &[TokenTree], index: usize) -> bool {
+    match &tokens[index] {
         TokenTree::Ident(word) => !WORDS_BEFORE_AN_OPERAND
             .iter()
             .any(|keyword| word == keyword),
         TokenTree::Literal(_) => true,
-        TokenTree::Group(group) => {
-            matches!(
-                group.delimiter(),
-                Delimiter::Parenthesis | Delimiter::Bracket
-            )
-        }
-        TokenTree::Punct(_) => false,
+        TokenTree::Group(group) => matches!(
+            group.delimiter(),
+            Delimiter::Parenthesis | Delimiter::Bracket | Delimiter::Brace
+        ),
+        TokenTree::Punct(punct) => punct.as_char() == '?' || is_closing_angle(tokens, index),
     }
+}
+
+/// A `>` that closes generic arguments, and is not the end of `=>` or `->`.
+fn is_closing_angle(tokens: &[TokenTree], index: usize) -> bool {
+    let is_angle = matches!(&tokens[index], TokenTree::Punct(punct) if punct.as_char() == '>');
+    let ends_an_arrow = index > 0
+        && matches!(
+            &tokens[index - 1],
+            TokenTree::Punct(first)
+                if first.spacing() == Spacing::Joint && matches!(first.as_char(), '=' | '-')
+        );
+    is_angle && !ends_an_arrow
 }
 
 #[cfg(test)]
@@ -107,6 +117,23 @@ mod tests {
         assert_eq!(count("move || run()", false), 0);
         assert_eq!(count("(&&y)", false), 0);
         assert_eq!(count("a | b & c", false), 0);
+    }
+
+    #[test]
+    fn counts_a_logical_operator_after_a_question_mark_a_closing_angle_and_a_block() {
+        assert_eq!(count("a? && b", false), 1);
+        assert_eq!(count("a()? || b", false), 1);
+        assert_eq!(count("x as Vec<u8> && y", false), 1);
+        assert_eq!(count("f::<u8> || y", false), 1);
+        assert_eq!(count("{ a } && b", false), 1);
+        assert_eq!(count("a? && b? || c", false), 2);
+    }
+
+    #[test]
+    fn does_not_count_a_closure_or_a_reference_after_an_arrow() {
+        assert_eq!(count("x => || run()", false), 0);
+        assert_eq!(count("x => &&y", false), 0);
+        assert_eq!(count("fn f() -> || x", false), 0);
     }
 
     #[test]
