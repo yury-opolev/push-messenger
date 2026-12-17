@@ -27,6 +27,7 @@ members = [
     "crates/push-voice-adapter-proto",
     "crates/push-voice-adapter-testkit",
     "crates/push-worker",
+    "xtask",
 ]
 # The tray app's Tauri shell is its own workspace (apps/push-agent-tray/Cargo.toml).
 exclude = [
@@ -59,6 +60,7 @@ hyper = "1"
 hyper-util = "0.1"
 jsonwebtoken = { version = "9", default-features = false }
 libtest-mimic = "0.8"
+proc-macro2 = { version = "1", features = ["span-locations"] }
 prost = "0.14"
 proptest = "1"
 protoc-bin-vendored = "3"
@@ -115,6 +117,8 @@ sqlx = { version = "0.8", default-features = false, features = [
     "tls-rustls-ring-native-roots",
     "uuid",
 ] }
+syn = { version = "2", features = ["full", "visit"] }
+tempfile = "3"
 testcontainers-modules = { version = "0.15", features = ["postgres", "redis"] }
 thiserror = "2"
 tokio = { version = "1", features = ["sync"] }

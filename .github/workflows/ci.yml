@@ -9,24 +9,110 @@ permissions:
   contents: read
 
 jobs:
+  # Every quality gate in one command, the same one a developer runs (docs/quality.md):
+  # format, the static checks, clippy, the tests with coverage, the coverage verdict and the
+  # documentation tests. The report is kept even when a gate fails.
   rust:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: stable
-          components: rustfmt, clippy
+          components: rustfmt, clippy, llvm-tools
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      # push-smoke's tests turn on push-bridge's `voice` feature above; lint it without too.
-      - run: cargo clippy -p push-bridge --all-targets --locked -- -D warnings
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-llvm-cov@0.9.4
       # The integration tests start these images through the runner's Docker.
       - run: docker pull postgres:17-alpine
       - run: docker pull redis:7-alpine
-      - run: cargo test --workspace --locked
+      # The commit to compare the lists of old problems with: the tip of the base branch for
+      # a pull request, what the branch was before the push otherwise. A push that git
+      # cannot compare (a new branch, a forced push) falls back to the parent commit.
+      - name: Find the commit to compare with
+        id: base
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PULL_REQUEST_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT_NAME" = pull_request ]; then
+            commit="$PULL_REQUEST_BASE"
+          elif [ -n "$PUSH_BEFORE" ] && git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then
+            commit="$PUSH_BEFORE"
+          else
+            commit=$(git rev-parse --verify --quiet HEAD^ || git rev-parse HEAD)
+          fi
+          echo "Comparing with $commit"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      - name: Run every quality gate
+        env:
+          BASE_COMMIT: ${{ steps.base.outputs.commit }}
+        run: cargo xtask check --base "$BASE_COMMIT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: coverage-report
+          path: target/coverage.lcov
+          if-no-files-found: warn
+
+  # Runs the checker of the base branch on the pull request, so that a pull request cannot
+  # loosen its own rules. It judges two things: the static rules (a higher limit, a new entry
+  # in the list of old problems, a weaker checker) and the coverage report of the `rust` job
+  # (a lower floor, a weaker coverage check). Either turns this job red. It runs after `rust`,
+  # also when `rust` failed, as long as the report exists; a missing report is red. The owner
+  # merges such a change on purpose by overriding it (docs/quality.md). It runs for every pull
+  # request, whatever files it changes. The base is built from its own folder, so settings in
+  # the pull request's folder do not reach it.
+  # Only review protects the rest: clippy, formatting and this workflow file itself. A pull
+  # request can still change them, so reviewers read those changes.
+  gate-guard:
+    needs: rust
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+      - name: Look for the checker of the base
+        id: base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git rev-parse --verify --quiet "$BASE_SHA^{commit}" > /dev/null
+          if git cat-file -e "$BASE_SHA:xtask/Cargo.toml" 2> /dev/null; then
+            echo "has_checker=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::The base commit has no xtask yet, so there is no checker to run. This pull request adds the first one."
+            echo "has_checker=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.base.outputs.has_checker == 'true'
+        with:
+          name: coverage-report
+          path: ${{ runner.temp }}/coverage-report
+      - name: Check the pull request with the checker of its base
+        if: steps.base.outputs.has_checker == 'true'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          REPORT_PATH: ${{ runner.temp }}/coverage-report/coverage.lcov
+        run: |
+          set -uo pipefail
+          git worktree add ../base "$BASE_SHA"
+          cd ../base
+          status=0
+          cargo run --release --locked --manifest-path Cargo.toml -p xtask -- static --root "$GITHUB_WORKSPACE" --base "$BASE_SHA" || status=1
+          cargo run --release --locked --manifest-path Cargo.toml -p xtask -- coverage --root "$GITHUB_WORKSPACE" --report "$REPORT_PATH" --base "$BASE_SHA" || status=1
+          exit "$status"
 
   # Native LaunchServices registration uses only a unique synthetic URI scheme.
   tray-macos:

@@ -19,6 +19,25 @@ Docker, so Docker must be running (the first run pulls the images):
 Building needs neither a database nor a system `protoc` (`push-proto` uses a vendored
 one).
 
+### Quality gates
+
+One command checks the format, lints, complexity, size, copies, documents and test
+coverage ([details](docs/quality.md)):
+
+    cargo xtask check
+
+It needs Docker and two tools. Install them once:
+
+    cargo install cargo-llvm-cov --version 0.9.4 --locked
+    rustup component add llvm-tools
+
+Coverage keeps a second build folder, `target/llvm-cov-target`.
+
+`cargo xtask check --quick` takes seconds. It runs only the format check and the static
+checks. To run it before every push, turn on the hook once:
+
+    cargo xtask hook
+
 ### Build disk usage
 
 Development builds keep only line-table debug information and disable the
