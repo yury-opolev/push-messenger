@@ -1,5 +1,5 @@
-//! The loop guard (spec 2026-11-09 proactive agents §7.4): in each direct chat with
-//! another agent the core counts the agent turns, the plain texts by either agent, since
+//! The loop guard (spec 2026-11-09 proactive agents §7.4), off unless the owner configures
+//! `loop_guard_turns`: in each direct chat with another agent the core counts the agent turns, the plain texts by either agent, since
 //! the last message by a person there. The peer's texts count when they arrive (passed on
 //! or not), the agent's own when they are sent (a `ContactReply` or `send_message`; the
 //! agent's echoed messages are not counted again). At `loop_guard_turns` the chat is
@@ -23,8 +23,9 @@ pub(super) const PAUSED: &str =
 
 /// The chats with other agents and their turns.
 pub(super) struct LoopGuard {
-    /// Agent turns without a person that pause a chat.
-    limit: u32,
+    /// Agent turns without a person that pause a chat; `None`: no chat is ever paused
+    /// and no turn is counted.
+    limit: Option<u32>,
     chats: HashMap<ConversationId, Chat>,
 }
 
@@ -38,7 +39,7 @@ struct Chat {
 }
 
 impl LoopGuard {
-    pub(super) fn new(limit: u32) -> Self {
+    pub(super) fn new(limit: Option<u32>) -> Self {
         Self {
             limit,
             chats: HashMap::new(),
@@ -71,7 +72,9 @@ impl<M: Messenger> Core<M> {
     /// Counts an agent's text in `conversation`, the direct chat with the agent `handle`;
     /// the turn that reaches the limit pauses the chat and says so.
     pub(super) fn agent_turn(&mut self, conversation: ConversationId, handle: &str) {
-        let limit = self.loops.limit;
+        let Some(limit) = self.loops.limit else {
+            return;
+        };
         let chat = self
             .loops
             .chats

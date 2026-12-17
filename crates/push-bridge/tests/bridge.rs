@@ -106,7 +106,7 @@ impl Harness {
                 roots: vec![root.clone()],
                 default_folder: work.clone(),
                 default_mode: PermissionMode::Default,
-                loop_guard_turns: 20,
+                loop_guard_turns: None,
             },
         );
         if let Some(hub) = hub {

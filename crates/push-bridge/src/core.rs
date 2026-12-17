@@ -98,8 +98,8 @@ pub struct BridgeOptions {
     /// The permission mode of a new session (and after `/new`).
     pub default_mode: PermissionMode,
     /// Agent turns without a person after which a chat with another agent is paused
-    /// (the loop guard; at least 2).
-    pub loop_guard_turns: u32,
+    /// (the loop guard; at least 2); `None`: never.
+    pub loop_guard_turns: Option<u32>,
 }
 
 /// Why the bridge stopped.
