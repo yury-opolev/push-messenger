@@ -89,6 +89,15 @@ fn run_coverage_command(arguments: &[String]) -> Result<ExitCode> {
     Ok(print_problems(&problems, "coverage checks passed"))
 }
 
+/// `1 problem`, `2 problems`.
+fn count_problems(count: usize) -> String {
+    if count == 1 {
+        "1 problem".to_string()
+    } else {
+        format!("{count} problems")
+    }
+}
+
 fn print_problems(problems: &[String], success: &str) -> ExitCode {
     if problems.is_empty() {
         println!("{success}");
@@ -97,7 +106,7 @@ fn print_problems(problems: &[String], success: &str) -> ExitCode {
     for problem in problems {
         println!("{problem}");
     }
-    println!("{} problems", problems.len());
+    println!("{}", count_problems(problems.len()));
     ExitCode::FAILURE
 }
 
@@ -152,4 +161,16 @@ fn workspace_root() -> PathBuf {
         .parent()
         .unwrap_or(manifest_folder)
         .to_path_buf()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_one_problem_in_the_singular() {
+        assert_eq!(count_problems(1), "1 problem");
+        assert_eq!(count_problems(2), "2 problems");
+        assert_eq!(count_problems(0), "0 problems");
+    }
 }

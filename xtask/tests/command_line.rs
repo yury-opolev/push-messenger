@@ -121,7 +121,7 @@ fn passes_and_fails_the_static_checks() {
     let output = on(&heavy, &["static", "--base", "HEAD"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(
-        text(&output.stdout).contains("1 problems"),
+        text(&output.stdout).contains("1 problem\n"),
         "{}",
         text(&output.stdout)
     );
@@ -152,7 +152,7 @@ fn judges_a_coverage_report() {
     let output = on(&folder, &["coverage", "--report", report, "--base", "HEAD"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(
-        text(&output.stdout).contains("1 problems"),
+        text(&output.stdout).contains("1 problem\n"),
         "{}",
         text(&output.stdout)
     );

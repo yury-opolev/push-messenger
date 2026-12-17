@@ -31,6 +31,7 @@ pub mod limits;
 pub mod macro_scan;
 pub mod measure;
 pub mod other_files;
+pub mod problem_text;
 pub mod prose_block;
 pub mod quality_page;
 pub mod renames;

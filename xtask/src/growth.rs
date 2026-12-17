@@ -5,9 +5,10 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
-use crate::baseline::Baseline;
+use crate::baseline::{Baseline, join_values};
 use crate::git::{check_revision, run_git};
 use crate::limits::Measure;
+use crate::problem_text::describe_limit;
 use crate::renames::follow_renames;
 
 /// What got worse in `head` compared with `base`: an entry that is new, a number that is
@@ -23,8 +24,9 @@ pub fn find_growth(
     for ((measure, key), head_values) in &head.0 {
         match base.get(&(measure.clone(), key.clone())) {
             None => problems.push(format!(
-                "{measure} {key}: new entry {}. An entry may not be added to the list of old problems.",
-                join(head_values)
+                "{measure} {key}: new entry {} ({}). An entry may not be added to the list of old problems.",
+                join_values(head_values),
+                describe_limit(measure, key, None)
             )),
             Some(base_values) => {
                 let is_floor = measure == Measure::Coverage.name();
@@ -60,9 +62,10 @@ fn describe_if_worse(
     head_value: u32,
     is_floor: bool,
 ) -> Option<String> {
+    let limit = describe_limit(measure, key, None);
     let Some(base_value) = base_value else {
         return Some(format!(
-            "{measure} {key}: extra value {head_value}. A value may not be added to the list of old problems."
+            "{measure} {key}: extra value {head_value} ({limit}). A value may not be added to the list of old problems."
         ));
     };
     let is_worse = if is_floor {
@@ -73,14 +76,9 @@ fn describe_if_worse(
     let direction = if is_floor { "down" } else { "up" };
     is_worse.then(|| {
         format!(
-            "{measure} {key}: {base_value} went {direction} to {head_value}. A number may not move that way in the list of old problems."
+            "{measure} {key}: {base_value} went {direction} to {head_value} ({limit}). A number may not move that way in the list of old problems."
         )
     })
-}
-
-fn join(values: &[u32]) -> String {
-    let texts: Vec<String> = values.iter().map(u32::to_string).collect();
-    texts.join(",")
 }
 
 /// The list as the commit `commit` has it. `None` only when the commit exists and has no such
@@ -208,6 +206,22 @@ mod tests {
         );
         assert_eq!(added.len(), 1, "{added:?}");
         assert!(added[0].contains("crates/a/src/new.rs"), "{added:?}");
+    }
+
+    #[test]
+    fn names_the_limit_in_every_message() {
+        let new = growth("", "cyclomatic\tcrates/a run\t12\n");
+        assert!(new[0].contains("the limit is 10"), "{new:?}");
+        let up = growth(
+            "cyclomatic\tcrates/a run\t12\n",
+            "cyclomatic\tcrates/a run\t13\n",
+        );
+        assert!(up[0].contains("the limit is 10"), "{up:?}");
+        let extra = growth(
+            "cyclomatic\tcrates/a run\t12\n",
+            "cyclomatic\tcrates/a run\t12,11\n",
+        );
+        assert!(extra[0].contains("the limit is 10"), "{extra:?}");
     }
 
     #[test]

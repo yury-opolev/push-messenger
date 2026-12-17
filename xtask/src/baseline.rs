@@ -7,6 +7,7 @@ use std::fmt::Write;
 use anyhow::{Result, bail};
 
 use crate::limits::{Finding, Measure};
+use crate::problem_text::{advise, describe_limit};
 
 /// The list of old problems in the repository.
 pub const BASELINE_PATH: &str = "quality/baseline.txt";
@@ -181,7 +182,8 @@ fn group_findings(findings: &[Finding]) -> BTreeMap<(String, String), Group<'_>>
     groups
 }
 
-fn join_values(values: &[u32]) -> String {
+/// The values as the list writes them: `20,12`.
+pub fn join_values(values: &[u32]) -> String {
     let texts: Vec<String> = values.iter().map(u32::to_string).collect();
     texts.join(",")
 }
@@ -189,12 +191,13 @@ fn join_values(values: &[u32]) -> String {
 fn describe_unlisted(entry: &(String, String), group: &Group<'_>) -> String {
     let values: Vec<u32> = group.iter().map(|(value, _)| *value).collect();
     format!(
-        "{}  {}  {} {} is over the limit and is not on the list of old problems. {}",
+        "{}  {}  {} {} is over the limit ({}) and is not on the list of old problems. {}",
         group[0].1,
         entry.1,
         entry.0,
         join_values(&values),
-        advice(&entry.0)
+        describe_limit(&entry.0, &entry.1, Some(values[0])),
+        advise(&entry.0, &entry.1)
     )
 }
 
@@ -215,30 +218,23 @@ fn describe_worse_values(
             |allowed| format!("the list allows {allowed}"),
         );
         problems.push(format!(
-            "{place}  {}  {} {value} is worse than the list of old problems: {allowed_text}. {}",
+            "{place}  {}  {} {value} ({}) is worse than the list of old problems: {allowed_text}. {}",
             entry.1,
             entry.0,
-            advice(&entry.0)
+            describe_limit(&entry.0, &entry.1, Some(*value)),
+            advise(&entry.0, &entry.1)
         ));
     }
     problems
 }
 
-/// What to do about a measure that is over its limit.
-fn advice(measure: &str) -> &'static str {
-    if measure == Measure::Silenced.name() {
-        "Do not switch a rule off; remove it."
-    } else {
-        "Make the code simpler."
-    }
-}
-
 fn describe_stale(entry: &(String, String), listed: &[u32]) -> String {
     format!(
-        "{BASELINE_PATH}  {}  {} {} is listed, but nothing is over the limit there any more. Remove the entry: run \"cargo xtask baseline\".",
+        "{BASELINE_PATH}  {}  {} {} is listed, but nothing is over the limit there any more ({}). Remove the entry: run \"cargo xtask baseline\".",
         entry.1,
         entry.0,
-        join_values(listed)
+        join_values(listed),
+        describe_limit(&entry.0, &entry.1, None)
     )
 }
 
@@ -325,6 +321,56 @@ mod tests {
         assert!(worse[0].contains("Do not switch a rule off"), "{worse:?}");
         let other = Baseline::default().judge(&[cyclomatic("crates/a run", 12)]);
         assert!(other[0].contains("Make the code simpler"), "{other:?}");
+    }
+
+    #[test]
+    fn names_the_limit_in_every_message() {
+        let unlisted = Baseline::default().judge(&[cyclomatic("crates/a run", 12)]);
+        assert!(unlisted[0].contains("the limit is 10"), "{unlisted:?}");
+        let worse = list(LISTED_12).judge(&[cyclomatic("crates/a run", 13)]);
+        assert!(worse[0].contains("the limit is 10"), "{worse:?}");
+        let stale = list(LISTED_12).judge(&[]);
+        assert!(stale[0].contains("the limit is 10"), "{stale:?}");
+        let in_tests =
+            Baseline::default().judge(&[finding(Measure::Closures, "crates/a run (tests)", 6)]);
+        assert!(in_tests[0].contains("the limit is 5"), "{in_tests:?}");
+        let lines = Baseline::default().judge(&[finding(Measure::FileLines, "a.rs", 640)]);
+        assert!(lines[0].contains("the limit is 500"), "{lines:?}");
+    }
+
+    #[test]
+    fn says_that_a_document_value_is_a_number_of_sentences_and_what_to_do() {
+        let found = [finding(Measure::DocSentence, "docs/guide.md", 22)];
+        let problems = Baseline::default().judge(&found);
+        let message = &problems[0];
+        assert!(
+            message.contains("22 sentences have more than 30 words"),
+            "{message}"
+        );
+        assert!(message.contains("Use shorter sentences."), "{message}");
+        assert!(
+            message.contains("cargo xtask docs docs/guide.md"),
+            "{message}"
+        );
+        let average = Baseline::default().judge(&[finding(Measure::DocAverage, "a.md", 20)]);
+        assert!(average[0].contains("average 20 words"), "{average:?}");
+        assert!(average[0].contains("Use shorter sentences."), "{average:?}");
+        let word = Baseline::default().judge(&[finding(Measure::DocWord, "a.md", 2)]);
+        assert!(word[0].contains("2 banned words"), "{word:?}");
+        assert!(word[0].contains("cargo xtask docs a.md"), "{word:?}");
+    }
+
+    #[test]
+    fn names_the_document_command_for_a_stale_or_worse_document_entry() {
+        let listed = list("doc-sentence\tdocs/guide.md\t22\n");
+        let stale = listed.judge(&[]);
+        assert!(stale[0].contains("cargo xtask baseline"), "{stale:?}");
+        let worse = listed.judge(&[finding(Measure::DocSentence, "docs/guide.md", 23)]);
+        assert!(
+            worse[0].contains("cargo xtask docs docs/guide.md"),
+            "{worse:?}"
+        );
+        assert!(worse[0].contains("23 sentences"), "{worse:?}");
     }
 
     #[test]

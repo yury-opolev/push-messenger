@@ -143,6 +143,13 @@ impl Measure {
         DEFINITIONS[self as usize].name
     }
 
+    /// The measure with this name in the list, if there is one.
+    pub fn from_name(name: &str) -> Option<Measure> {
+        Measure::ALL
+            .into_iter()
+            .find(|measure| measure.name() == name)
+    }
+
     /// The largest allowed value, or `None` when the measure does not apply to the scope.
     pub fn limit(self, scope: Scope) -> Option<u32> {
         let definition = &DEFINITIONS[self as usize];
@@ -197,6 +204,12 @@ mod tests {
             );
             assert_eq!(measure.limit(Scope::Test), test, "{name} in test code");
         }
+    }
+
+    #[test]
+    fn finds_a_measure_by_its_name() {
+        assert_eq!(Measure::from_name("doc-word"), Some(Measure::DocWord));
+        assert_eq!(Measure::from_name("nonsense"), None);
     }
 
     #[test]

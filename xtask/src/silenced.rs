@@ -13,15 +13,17 @@ use crate::silenced_config::{is_config_path, read_config_rules};
 use crate::silenced_rule::SilencedRule;
 use crate::sources::{RustFile, crate_folder, is_test_path, list_tracked_paths};
 
-/// How often a rule is switched off in one folder, and where it was first.
+/// How often a rule is switched off in one folder, and every place where it is.
+#[derive(Default)]
 struct Tally {
     count: u32,
-    place: String,
+    places: Vec<String>,
 }
 
 type Tallies = BTreeMap<String, Tally>;
 
-/// One finding for each folder of a crate and rule, with how often the rule is switched off.
+/// One finding for each folder of a crate and rule, with how often the rule is switched off
+/// and every place where it is.
 /// The Rust files are the ones given; the settings files are the tracked ones under `root`.
 pub fn find_silenced(files: &[RustFile], root: &Path) -> Result<Vec<Finding>> {
     let mut tallies = Tallies::new();
@@ -32,7 +34,7 @@ pub fn find_silenced(files: &[RustFile], root: &Path) -> Result<Vec<Finding>> {
         .map(|(key, tally)| Finding {
             measure: Measure::Silenced,
             key,
-            place: tally.place,
+            place: tally.places.join(", "),
             value: tally.count,
         })
         .collect())
@@ -78,11 +80,9 @@ fn count_rule(tallies: &mut Tallies, path: &str, scope: Scope, found: &SilencedR
         folder_of(path),
         found.rule
     );
-    let tally = tallies.entry(key).or_insert_with(|| Tally {
-        count: 0,
-        place: format!("{path}:{}", found.line),
-    });
+    let tally = tallies.entry(key).or_default();
     tally.count += 1;
+    tally.places.push(format!("{path}:{}", found.line));
 }
 
 /// The crate folder of a file, or `.` for a file in the root of the repository.
@@ -261,7 +261,7 @@ mod tests {
     }
 
     #[test]
-    fn counts_each_rule_once_per_crate_and_names_the_first_place() {
+    fn counts_each_rule_once_per_crate_and_names_every_place() {
         let repository = TestRepository::new();
         let found = found_in(
             &[
@@ -280,7 +280,7 @@ mod tests {
                 (
                     "crates/a allow(unused) (product, item)".to_string(),
                     2,
-                    "crates/a/src/lib.rs:1".to_string()
+                    "crates/a/src/lib.rs:1, crates/a/src/more.rs:2".to_string()
                 ),
                 (
                     "crates/b allow(unused) (product, item)".to_string(),
@@ -324,7 +324,7 @@ mod tests {
                 (
                     ". rustfmt.toml (product, file)".to_string(),
                     2,
-                    ".rustfmt.toml:1".to_string()
+                    ".rustfmt.toml:1, rustfmt.toml:1".to_string()
                 ),
                 (
                     ".cargo rustflags (product, file)".to_string(),
