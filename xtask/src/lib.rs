@@ -34,6 +34,7 @@ pub mod other_files;
 pub mod prose_block;
 pub mod quality_page;
 pub mod renames;
+pub mod scope_keys;
 pub mod sentences;
 pub mod silenced;
 pub mod silenced_config;

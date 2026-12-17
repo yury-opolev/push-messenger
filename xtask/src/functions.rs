@@ -9,6 +9,7 @@ use crate::code_lines::{CodeLines, read_code_lines};
 use crate::complexity::measure_block;
 use crate::function_items::{FunctionItem, find_functions};
 use crate::limits::{Finding, Measure, Scope};
+use crate::scope_keys::scoped_key;
 use crate::sources::{RustFile, crate_folder};
 
 /// A finding and the scope whose limit it broke.
@@ -71,7 +72,7 @@ fn find_file_length_problems(file: &RustFile, lines: &CodeLines) -> Vec<ScopedFi
             problems.push(ScopedFinding {
                 finding: Finding {
                     measure: Measure::FileLines,
-                    key: file.path.clone(),
+                    key: scoped_key(&file.path, scope),
                     place: format!("{}:1", file.path),
                     value,
                 },
@@ -111,7 +112,10 @@ fn find_function_problems(
             problems.push(ScopedFinding {
                 finding: Finding {
                     measure,
-                    key: format!("{} {}", crate_folder(&file.path), function.name),
+                    key: scoped_key(
+                        &format!("{} {}", crate_folder(&file.path), function.name),
+                        scope,
+                    ),
                     place: format!("{}:{}", file.path, function.line),
                     value,
                 },
@@ -270,7 +274,11 @@ mod tests {
         assert!(problems(&format!("{product}{}", inline_tests(1000))).is_empty());
         assert_eq!(
             problems(&format!("{product}{}", inline_tests(1001))),
-            [("file-lines", "crates/a/src/lib.rs".to_string(), 1001)]
+            [(
+                "file-lines",
+                "crates/a/src/lib.rs (tests)".to_string(),
+                1001
+            )]
         );
     }
 
@@ -282,7 +290,11 @@ mod tests {
         let over = problems_in("crates/a/tests/it.rs", true, &numbered_functions("t", 1001));
         assert_eq!(
             over,
-            [("file-lines", "crates/a/tests/it.rs".to_string(), 1001)]
+            [(
+                "file-lines",
+                "crates/a/tests/it.rs (tests)".to_string(),
+                1001
+            )]
         );
     }
 
@@ -303,7 +315,39 @@ mod tests {
         );
         assert_eq!(
             problems(&source),
-            [("cyclomatic", "crates/a f".to_string(), 11)]
+            [("cyclomatic", "crates/a f (tests)".to_string(), 11)]
+        );
+    }
+
+    #[test]
+    fn keeps_a_product_function_and_a_test_function_of_one_name_apart() {
+        let source = format!(
+            "{}#[cfg(test)]\nmod tests {{\n    #[test]\n    {}}}\n",
+            sequential_ifs(10),
+            sequential_ifs(10)
+        );
+        assert_eq!(
+            problems(&source),
+            [
+                ("cyclomatic", "crates/a f".to_string(), 11),
+                ("cyclomatic", "crates/a f (tests)".to_string(), 11),
+            ]
+        );
+    }
+
+    #[test]
+    fn keeps_the_product_lines_and_the_test_lines_of_a_file_apart() {
+        let source = format!("{}{}", numbered_functions("f", 501), inline_tests(1001));
+        assert_eq!(
+            problems(&source),
+            [
+                ("file-lines", "crates/a/src/lib.rs".to_string(), 501),
+                (
+                    "file-lines",
+                    "crates/a/src/lib.rs (tests)".to_string(),
+                    1001
+                ),
+            ]
         );
     }
 

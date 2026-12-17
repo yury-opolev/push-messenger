@@ -5,6 +5,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 
 use crate::limits::{Finding, Measure, Scope};
+use crate::scope_keys::scoped_key;
 use crate::sources::list_tracked_paths;
 
 /// Files that a tool writes. They are tracked, but nobody edits them.
@@ -57,7 +58,7 @@ pub fn find_long_files(root: &Path) -> Result<Vec<Finding>> {
             findings.push(Finding {
                 measure: Measure::FileLines,
                 place: format!("{path}:1"),
-                key: path,
+                key: scoped_key(&path, scope),
                 value,
             });
         }
@@ -116,6 +117,7 @@ fn has_code(line: &str, syntax: &CommentSyntax, is_in_block: &mut bool) -> bool 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scope_keys::split_scoped_key;
     use crate::test_repository::TestRepository;
 
     fn lines(count: usize) -> String {
@@ -128,7 +130,8 @@ mod tests {
             .into_iter()
             .map(|finding| {
                 assert_eq!(finding.measure.name(), "file-lines");
-                assert_eq!(finding.place, format!("{}:1", finding.key));
+                let (path, _) = split_scoped_key(&finding.key);
+                assert_eq!(finding.place, format!("{path}:1"));
                 (finding.key, finding.value)
             })
             .collect()
@@ -220,7 +223,7 @@ mod tests {
             [
                 ("web/attest/x.js".to_string(), 501),
                 ("web/not-a-test.js".to_string(), 501),
-                ("web/tests/over.js".to_string(), 1001),
+                ("web/tests/over.js (tests)".to_string(), 1001),
             ]
         );
     }
