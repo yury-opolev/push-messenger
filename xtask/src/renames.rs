@@ -5,10 +5,13 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
-use crate::git::{check_revision, run_git};
+use crate::baseline::Baseline;
+use crate::git::{check_revision, find_merge_base, run_git};
+use crate::scope_keys::{scoped_key, split_scoped_key};
 
-/// Old path to new path for every file that was renamed between `base` and `HEAD`. A file
-/// that was renamed and changed a little counts too, as git sees it.
+/// Old path to new path for every file that was renamed between `base` and the folder. A
+/// rename that is only staged (`git mv`) counts, and so does a file that was renamed and
+/// changed a little, as git sees it. A new file that is not staged is invisible to git.
 pub fn read_renames(root: &Path, base: &str) -> Result<BTreeMap<String, String>> {
     check_revision(base)?;
     let arguments = [
@@ -19,7 +22,6 @@ pub fn read_renames(root: &Path, base: &str) -> Result<BTreeMap<String, String>>
         "-z",
         "--diff-filter=R",
         base,
-        "HEAD",
         "--",
     ];
     let listing = String::from_utf8(run_git(root, &arguments)?)
@@ -32,6 +34,46 @@ pub fn read_renames(root: &Path, base: &str) -> Result<BTreeMap<String, String>>
         }
     }
     Ok(renames)
+}
+
+/// The renames for a command that writes a list: since `base`, or since where the branch left
+/// `origin/main`, or, when that is not known, since the last commit. A repository without a
+/// commit has no renames.
+pub fn read_renames_for_writing(
+    root: &Path,
+    base: Option<&str>,
+) -> Result<BTreeMap<String, String>> {
+    let commit = match base {
+        Some(commit) => commit.to_string(),
+        None => find_merge_base(root).unwrap_or_else(|_| "HEAD".to_string()),
+    };
+    if base.is_none() && run_git(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err() {
+        return Ok(BTreeMap::new());
+    }
+    read_renames(root, &commit)
+}
+
+/// `list` with the entries of every renamed file moved to its new path. Only keys that are a
+/// path change, with or without the ` (tests)` ending; the name of a function or a rule never
+/// equals a path. An entry that already sits at the new path stays as it is.
+pub fn follow_renames(list: &Baseline, renames: &BTreeMap<String, String>) -> Baseline {
+    let mut entries = BTreeMap::new();
+    let mut moved = Vec::new();
+    for ((measure, key), values) in &list.0 {
+        let (path, scope) = split_scoped_key(key);
+        match renames.get(path) {
+            Some(new_path) => moved.push((measure, scoped_key(new_path, scope), values)),
+            None => {
+                entries.insert((measure.clone(), key.clone()), values.clone());
+            }
+        }
+    }
+    for (measure, key, values) in moved {
+        entries
+            .entry((measure.clone(), key))
+            .or_insert_with(|| values.clone());
+    }
+    Baseline(entries)
 }
 
 #[cfg(test)]
@@ -77,6 +119,32 @@ mod tests {
     }
 
     #[test]
+    fn finds_a_rename_that_is_staged_and_not_committed() {
+        let repository = TestRepository::new();
+        repository.track("docs/a.md", TEXT);
+        let base = repository.commit_all("first");
+        repository.move_file("docs/a.md", "docs/b.md");
+        assert_eq!(
+            renamed(&repository, &base),
+            [("docs/a.md".to_string(), "docs/b.md".to_string())]
+        );
+    }
+
+    #[test]
+    fn finds_a_rename_that_was_committed_before_a_later_change() {
+        let repository = TestRepository::new();
+        repository.track("docs/a.md", TEXT);
+        let base = repository.commit_all("first");
+        repository.move_file("docs/a.md", "docs/b.md");
+        repository.commit_all("second");
+        repository.write("docs/b.md", &format!("{TEXT}nine\n"));
+        assert_eq!(
+            renamed(&repository, &base),
+            [("docs/a.md".to_string(), "docs/b.md".to_string())]
+        );
+    }
+
+    #[test]
     fn finds_nothing_for_a_file_that_was_only_changed_copied_or_replaced() {
         let repository = TestRepository::new();
         repository.track("a.md", TEXT);
@@ -107,6 +175,45 @@ mod tests {
             renamed(&repository, &base),
             [("my docs/ä.md".to_string(), "my docs/ö b.md".to_string())]
         );
+    }
+
+    fn list(text: &str) -> Baseline {
+        Baseline::parse(text).unwrap()
+    }
+
+    fn renames(from: &str, to: &str) -> BTreeMap<String, String> {
+        BTreeMap::from([(from.to_string(), to.to_string())])
+    }
+
+    #[test]
+    fn moves_the_entries_of_a_renamed_file_to_the_new_path() {
+        let old = list("coverage\ta.rs\t72\ndoc-word\ta.rs\t2\nfile-lines\tz.rs\t600\n");
+        let followed = follow_renames(&old, &renames("a.rs", "b.rs"));
+        assert_eq!(
+            followed.to_text(),
+            "coverage\tb.rs\t72\ndoc-word\tb.rs\t2\nfile-lines\tz.rs\t600\n"
+        );
+    }
+
+    #[test]
+    fn keeps_the_test_ending_of_a_key_when_the_file_is_renamed() {
+        let old = list("file-lines\ta.rs (tests)\t1200\n");
+        let followed = follow_renames(&old, &renames("a.rs", "b.rs"));
+        assert_eq!(followed.to_text(), "file-lines\tb.rs (tests)\t1200\n");
+    }
+
+    #[test]
+    fn does_not_use_a_rename_for_the_name_of_a_function_or_a_rule() {
+        let old = list("cyclomatic\tcrates/a run\t12\nsilenced\tcrates/a ignore (test, item)\t1\n");
+        let followed = follow_renames(&old, &renames("crates/a", "crates/b"));
+        assert_eq!(followed, old);
+    }
+
+    #[test]
+    fn prefers_an_entry_that_is_already_at_the_new_path() {
+        let old = list("coverage\ta.rs\t10\ncoverage\tb.rs\t80\n");
+        let followed = follow_renames(&old, &renames("a.rs", "b.rs"));
+        assert_eq!(followed.to_text(), "coverage\tb.rs\t80\n");
     }
 
     #[test]

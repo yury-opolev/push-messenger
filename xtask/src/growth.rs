@@ -8,9 +8,7 @@ use anyhow::{Context, Result};
 use crate::baseline::Baseline;
 use crate::git::{check_revision, run_git};
 use crate::limits::Measure;
-
-/// What `(measure, key)` and its values look like in a list.
-type Entries = BTreeMap<(String, String), Vec<u32>>;
+use crate::renames::follow_renames;
 
 /// What got worse in `head` compared with `base`: an entry that is new, a number that is
 /// higher, a value that is new. For coverage, where the number is a floor, a lower number is
@@ -20,7 +18,7 @@ pub fn find_growth(
     head: &Baseline,
     renames: &BTreeMap<String, String>,
 ) -> Vec<String> {
-    let base = follow_renames(&base.0, renames);
+    let base = follow_renames(base, renames).0;
     let mut problems = Vec::new();
     for ((measure, key), head_values) in &head.0 {
         match base.get(&(measure.clone(), key.clone())) {
@@ -35,17 +33,6 @@ pub fn find_growth(
         }
     }
     problems
-}
-
-fn follow_renames(entries: &Entries, renames: &BTreeMap<String, String>) -> Entries {
-    let mut followed = Entries::new();
-    for ((measure, key), values) in entries {
-        let key = renames.get(key).unwrap_or(key);
-        followed
-            .entry((measure.clone(), key.clone()))
-            .or_insert_with(|| values.clone());
-    }
-    followed
 }
 
 /// One message for each value that is worse than the value in the same place, and for each

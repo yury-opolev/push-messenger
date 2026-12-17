@@ -4,12 +4,16 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
-use crate::limits::{CHANGED_LINES_PERCENT, Measure, Scope};
+use crate::limits::{
+    CHANGED_LINES_PERCENT, COVERAGE_ALLOWANCE_LINES, COVERAGE_ALLOWANCE_PERCENT, Measure, Scope,
+};
 
 /// Where the page lives, from the root of the repository.
 pub const PAGE_PATH: &str = "docs/quality.md";
 
 const CHANGED_LINES_NAME: &str = "changed-lines";
+const ALLOWANCE_PERCENT_NAME: &str = "coverage-allowance-percent";
+const ALLOWANCE_LINES_NAME: &str = "coverage-allowance-lines";
 const NO_LIMIT: &str = "none";
 const FIRST_HEADING: &str = "Measure";
 
@@ -54,11 +58,17 @@ fn expected_rows() -> Vec<Row> {
             test: show_limit(measure.limit(Scope::Test)),
         })
         .collect();
-    rows.push(Row {
-        name: CHANGED_LINES_NAME.to_string(),
-        product: CHANGED_LINES_PERCENT.to_string(),
-        test: NO_LIMIT.to_string(),
-    });
+    for (name, number) in [
+        (ALLOWANCE_PERCENT_NAME, COVERAGE_ALLOWANCE_PERCENT),
+        (ALLOWANCE_LINES_NAME, COVERAGE_ALLOWANCE_LINES),
+        (CHANGED_LINES_NAME, CHANGED_LINES_PERCENT),
+    ] {
+        rows.push(Row {
+            name: name.to_string(),
+            product: number.to_string(),
+            test: NO_LIMIT.to_string(),
+        });
+    }
     rows
 }
 
@@ -176,6 +186,8 @@ mod tests {
 | `doc-word` | 0 | none |
 | `silenced` | 0 | 0 |
 | `coverage` | 90 | none |
+| `coverage-allowance-percent` | 5 | none |
+| `coverage-allowance-lines` | 10 | none |
 | `changed-lines` | 90 | none |
 ";
 
@@ -284,7 +296,7 @@ mod tests {
     #[test]
     fn reports_every_row_of_a_page_without_a_table() {
         let found = find_page_problems("# Quality\n\nNo table here.\n");
-        assert_eq!(found.len(), 15, "{found:?}");
+        assert_eq!(found.len(), 17, "{found:?}");
     }
 
     #[test]

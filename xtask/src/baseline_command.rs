@@ -8,19 +8,20 @@ use anyhow::{Context, Result, bail};
 
 use crate::baseline::{BASELINE_PATH, Baseline};
 use crate::limits::Finding;
+use crate::renames::{follow_renames, read_renames_for_writing};
 use crate::sources::read_rust_files;
 use crate::static_checks::collect_findings;
 
 /// Writes the list for the first time (`create`), or lowers the numbers of the list and
 /// removes the entries that nothing matches any more. It never adds an entry or raises a
 /// number. Returns a line for the user.
-pub fn run_baseline(root: &Path, create: bool) -> Result<String> {
+pub fn run_baseline(root: &Path, create: bool, base: Option<&str>) -> Result<String> {
     let files = read_rust_files(root)?;
     let findings = collect_findings(root, &files)?;
     if create {
         create_list(root, &findings)
     } else {
-        shrink_list(root, &findings)
+        shrink_list(root, &findings, base)
     }
 }
 
@@ -51,18 +52,20 @@ pub fn write_first_list(root: &Path, path: &str, list: &Baseline) -> Result<Stri
     Ok(format!("wrote {path} with {} entries", list.0.len()))
 }
 
-fn shrink_list(root: &Path, findings: &[Finding]) -> Result<String> {
+fn shrink_list(root: &Path, findings: &[Finding], base: Option<&str>) -> Result<String> {
     let path = root.join(BASELINE_PATH);
     let text = fs::read_to_string(&path).with_context(|| {
         format!("cannot read {BASELINE_PATH}; write it first with `cargo xtask baseline --create`")
     })?;
-    let old = Baseline::parse(&text).with_context(|| format!("{BASELINE_PATH} cannot be read"))?;
+    let listed =
+        Baseline::parse(&text).with_context(|| format!("{BASELINE_PATH} cannot be read"))?;
+    let old = follow_renames(&listed, &read_renames_for_writing(root, base)?);
     let new = old.shrink(findings);
-    if new == old {
+    if new == listed {
         return Ok(format!("nothing to lower or remove in {BASELINE_PATH}"));
     }
     fs::write(&path, new.to_text()).with_context(|| format!("cannot write {BASELINE_PATH}"))?;
-    let removed = old.0.len() - new.0.len();
+    let removed = listed.0.len() - new.0.len();
     Ok(format!(
         "{BASELINE_PATH}: {removed} entries removed, {} left",
         new.0.len()
@@ -94,14 +97,14 @@ mod tests {
     #[test]
     fn creates_the_list_from_what_is_over_a_limit() {
         let repository = repository(HEAVY);
-        run_baseline(repository.root(), true).unwrap();
+        run_baseline(repository.root(), true, None).unwrap();
         assert_eq!(list(&repository), "parameters\tcrates/a heavy\t6\n");
     }
 
     #[test]
     fn creates_an_empty_list_when_nothing_is_over_a_limit() {
         let repository = repository("pub fn fine() {}\n");
-        run_baseline(repository.root(), true).unwrap();
+        run_baseline(repository.root(), true, None).unwrap();
         assert_eq!(list(&repository), "");
     }
 
@@ -109,7 +112,7 @@ mod tests {
     fn refuses_to_create_the_list_twice_and_leaves_it_alone() {
         let repository = repository(HEAVY);
         repository.write(BASELINE_PATH, "parameters\tcrates/a heavy\t9\n");
-        let error = run_baseline(repository.root(), true).unwrap_err();
+        let error = run_baseline(repository.root(), true, None).unwrap_err();
         assert!(format!("{error:#}").contains("already exists"), "{error:#}");
         assert_eq!(list(&repository), "parameters\tcrates/a heavy\t9\n");
     }
@@ -117,7 +120,7 @@ mod tests {
     #[test]
     fn asks_for_create_when_there_is_no_list() {
         let repository = repository(HEAVY);
-        let error = run_baseline(repository.root(), false).unwrap_err();
+        let error = run_baseline(repository.root(), false, None).unwrap_err();
         assert!(format!("{error:#}").contains("--create"), "{error:#}");
         assert!(!repository.root().join(BASELINE_PATH).exists());
     }
@@ -129,7 +132,7 @@ mod tests {
             BASELINE_PATH,
             "parameters\tcrates/a gone\t7\nparameters\tcrates/a heavy\t9\n",
         );
-        run_baseline(repository.root(), false).unwrap();
+        run_baseline(repository.root(), false, None).unwrap();
         assert_eq!(list(&repository), "parameters\tcrates/a heavy\t6\n");
     }
 
@@ -139,24 +142,48 @@ mod tests {
             "{HEAVIER}pub fn other(a: u32, b: u32, c: u32, d: u32, e: u32, f: u32) {{}}\n"
         ));
         repository.write(BASELINE_PATH, "parameters\tcrates/a heavy\t6\n");
-        run_baseline(repository.root(), false).unwrap();
+        run_baseline(repository.root(), false, None).unwrap();
         assert_eq!(list(&repository), "parameters\tcrates/a heavy\t6\n");
     }
 
     #[test]
     fn leaves_the_file_alone_when_nothing_changes() {
         let repository = repository(HEAVY);
-        run_baseline(repository.root(), true).unwrap();
-        let message = run_baseline(repository.root(), false).unwrap();
+        run_baseline(repository.root(), true, None).unwrap();
+        let message = run_baseline(repository.root(), false, None).unwrap();
         assert!(message.contains("nothing"), "{message}");
         assert_eq!(list(&repository), "parameters\tcrates/a heavy\t6\n");
+    }
+
+    #[test]
+    fn writes_the_new_path_of_a_listed_file_that_git_renamed() {
+        let repository = TestRepository::new();
+        repository.track("crates/a/src/lib.rs", "pub fn fine() {}\n");
+        repository.track("docs/guide.md", "We utilize it. We utilize it.\n");
+        repository.track(BASELINE_PATH, "doc-word\tdocs/guide.md\t3\n");
+        let base = repository.commit_all("base");
+        repository.move_file("docs/guide.md", "docs/manual.md");
+        run_baseline(repository.root(), false, Some(&base)).unwrap();
+        assert_eq!(list(&repository), "doc-word\tdocs/manual.md\t2\n");
+    }
+
+    #[test]
+    fn falls_back_to_the_last_commit_for_renames_when_main_is_not_known() {
+        let repository = TestRepository::new();
+        repository.track("crates/a/src/lib.rs", "pub fn fine() {}\n");
+        repository.track("docs/guide.md", "We utilize it.\n");
+        repository.track(BASELINE_PATH, "doc-word\tdocs/guide.md\t2\n");
+        repository.commit_all("base");
+        repository.move_file("docs/guide.md", "docs/manual.md");
+        run_baseline(repository.root(), false, None).unwrap();
+        assert_eq!(list(&repository), "doc-word\tdocs/manual.md\t1\n");
     }
 
     #[test]
     fn refuses_a_list_that_cannot_be_read() {
         let repository = repository(HEAVY);
         repository.write(BASELINE_PATH, "parameters\tcrates/a heavy\n");
-        let error = run_baseline(repository.root(), false).unwrap_err();
+        let error = run_baseline(repository.root(), false, None).unwrap_err();
         assert!(format!("{error:#}").contains(BASELINE_PATH), "{error:#}");
         assert_eq!(list(&repository), "parameters\tcrates/a heavy\n");
     }

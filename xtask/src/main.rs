@@ -101,12 +101,17 @@ fn print_problems(problems: &[String], success: &str) -> ExitCode {
 }
 
 fn run_baseline_command(arguments: &[String]) -> Result<ExitCode> {
-    let options = read_options(arguments, &["--root", "--create", "--coverage"])?;
+    let options = read_options(arguments, &["--root", "--base", "--create", "--coverage"])?;
     let root = root_of(&options);
     let line = if options.coverage_reports.is_empty() {
-        run_baseline(&root, options.create)?
+        run_baseline(&root, options.create, options.base.as_deref())?
     } else {
-        run_coverage_baseline(&root, &options.coverage_reports, options.create)?
+        run_coverage_baseline(
+            &root,
+            &options.coverage_reports,
+            options.create,
+            options.base.as_deref(),
+        )?
     };
     println!("{line}");
     Ok(ExitCode::SUCCESS)

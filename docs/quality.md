@@ -50,6 +50,8 @@ Lines never count blank lines or comments. Doc comments are comments. A value ov
 | `doc-word` | 0 | none | banned words in a document |
 | `silenced` | 0 | 0 | attributes that switch a rule off |
 | `coverage` | 90 | none | percent of lines of one file |
+| `coverage-allowance-percent` | 5 | none | a file may fall short by this percent of its lines |
+| `coverage-allowance-lines` | 10 | none | but by no more than this many lines |
 | `changed-lines` | 90 | none | percent of changed lines, whole change |
 
 A test checks that these numbers are the same as the ones in `xtask/src/limits.rs`. If you change one, change the other. Only the owner raises a limit.
@@ -91,7 +93,11 @@ The key of a silenced rule names the crate folder, the rule, then in brackets `p
 
 **Documents** are Markdown files. Headings, code, tables, HTML and front matter are not counted. A list item is its own sentence. Inline code counts as one word. The banned words, with what to write instead, are in `xtask/src/banned_words.rs`. For example, write "use", not `utilize`. Run `cargo xtask docs <path>` to see every problem of a document, also the old ones.
 
-**Coverage** is measured in lines. Every product file needs 90 %, unless it has a lower floor in `quality/coverage-baseline.txt`. Test code, `build.rs` files, `fuzz/` and `apps/push-agent-tray` are left out. The changed lines of a change need 90 % together. A file that is missing from the report counts as 0 %.
+**Coverage** is measured in lines. Every product file needs 90 %, unless it has a lower floor in `quality/coverage-baseline.txt`. Test code, `build.rs` files, `fuzz/` and `apps/push-agent-tray` are left out. A file that is missing from the report counts as 0 %.
+
+**The allowance.** Tests with timing run a few lines differently from one run to the next. A file therefore fails only when it is short of what it needs by more than 5 % of its lines, and by more than 10 lines. The same allowance applies to a listed file and its floor, to the 90 % limit and to the key `total`. A floor that is out of date (the file reaches 92 %) is only a note. The floors themselves stay strict: a floor may not go down, so coverage can slip by one allowance once and never step by step.
+
+**Changed lines.** The changed lines of a change need 90 % together, with no allowance. Some files are missing from the CI report: the Node tests of `bindings/node` run elsewhere, and some files build only for Windows or macOS. A changed file is skipped, with a note that names it, when it is missing from the report and has floor 0 in the list of the base commit. A new file of this kind needs the owner's approval, because a floor 0 that this change adds does not count. While the base has no list at all, the list in the folder is used.
 
 Two things can surprise you. A `const fn` shows as not run, because the compiler runs it. A generic function that no test uses is invisible, as long as the file has other lines in the report.
 
@@ -109,7 +115,7 @@ The rules for the lists:
 - A problem passes when its key is listed and its values are not higher than the listed ones.
 - An entry fails the check when nothing matches it any more. Run `cargo xtask baseline` to remove it. The same command lowers numbers that went down.
 - Compared with the base commit, an entry may not appear and a number may not go up. For coverage, a floor may not go down.
-- A file that git sees as renamed takes its entries along.
+- A file that git sees as renamed takes its entries along, in both lists. A rename that is staged but not committed counts too, so `git mv` is enough. `cargo xtask baseline` writes the new path.
 - `cargo xtask baseline --coverage <report>...` raises floors from coverage reports.
 
 ## When a limit is hit

@@ -1,5 +1,6 @@
 //! The commands `coverage` and `baseline --coverage`.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -11,7 +12,9 @@ use crate::coverage::{judge_changes, judge_files};
 use crate::coverage_floors::{create_floors, raise_floors, read_floor_list};
 use crate::git::{check_revision, find_merge_base, run_git};
 use crate::lcov::{Report, read_lcov};
+use crate::renames::{follow_renames, read_renames, read_renames_for_writing};
 use crate::sources::{RustFile, read_rust_files};
+use crate::unseen_files::find_unseen_files;
 
 /// Judges the coverage report at `report_path` (all product files, and the lines that
 /// changed since `base`; without it, since the branch left `origin/main`) and returns the
@@ -20,27 +23,40 @@ use crate::sources::{RustFile, read_rust_files};
 pub fn run_coverage(root: &Path, report_path: &Path, base: Option<&str>) -> Result<Vec<String>> {
     let files = read_rust_files(root)?;
     let report = read_report(root, report_path)?;
-    let floors = match read_floor_list(root)? {
-        Some(floors) => floors,
-        None => {
-            eprintln!("note: there is no {COVERAGE_BASELINE_PATH}; every file needs 90 %");
-            Baseline::default()
-        }
-    };
-    let mut problems = judge_files(&report, &files, &floors)?;
     let commit = match base {
         Some(commit) => commit.to_string(),
         None => find_merge_base(root)?,
     };
+    let renames = read_renames(root, &commit)?;
+    let floors = read_floors_of_folder(root, &renames)?;
+    let unseen = find_unseen_files(root, &commit, &renames, &floors)?;
+    let mut problems = judge_files(&report, &files, &floors)?;
     let diff = read_diff(root, &commit)?;
-    problems.extend(judge_changes(&report, &files, &diff));
+    problems.extend(judge_changes(&report, &files, &diff, &unseen));
     Ok(problems)
+}
+
+/// The floors in the folder, with the renames of the change applied. Without a list, every
+/// file is judged against 90 %.
+fn read_floors_of_folder(root: &Path, renames: &BTreeMap<String, String>) -> Result<Baseline> {
+    match read_floor_list(root)? {
+        Some(floors) => Ok(follow_renames(&floors, renames)),
+        None => {
+            eprintln!("note: there is no {COVERAGE_BASELINE_PATH}; every file needs 90 %");
+            Ok(Baseline::default())
+        }
+    }
 }
 
 /// Writes the first list of floors (`create`) or raises the floors of the existing list and
 /// removes the entries that are out of date, using the lowest share of the reports. Returns a
 /// line for the user.
-pub fn run_coverage_baseline(root: &Path, report_paths: &[String], create: bool) -> Result<String> {
+pub fn run_coverage_baseline(
+    root: &Path,
+    report_paths: &[String],
+    create: bool,
+    base: Option<&str>,
+) -> Result<String> {
     let files = read_rust_files(root)?;
     let mut reports = Vec::new();
     for path in report_paths {
@@ -50,17 +66,23 @@ pub fn run_coverage_baseline(root: &Path, report_paths: &[String], create: bool)
         let list = create_floors(&reports, &files)?;
         return write_first_list(root, COVERAGE_BASELINE_PATH, &list);
     }
-    raise_list(root, &reports, &files)
+    raise_list(root, &reports, &files, base)
 }
 
-fn raise_list(root: &Path, reports: &[Report], files: &[RustFile]) -> Result<String> {
-    let Some(old) = read_floor_list(root)? else {
+fn raise_list(
+    root: &Path,
+    reports: &[Report],
+    files: &[RustFile],
+    base: Option<&str>,
+) -> Result<String> {
+    let Some(listed) = read_floor_list(root)? else {
         bail!(
             "cannot read {COVERAGE_BASELINE_PATH}; write it first with `cargo xtask baseline --coverage <report>... --create`"
         );
     };
+    let old = follow_renames(&listed, &read_renames_for_writing(root, base)?);
     let new = raise_floors(&old, reports, files)?;
-    if new == old {
+    if new == listed {
         return Ok(format!(
             "nothing to raise or remove in {COVERAGE_BASELINE_PATH}"
         ));
@@ -70,7 +92,7 @@ fn raise_list(root: &Path, reports: &[Report], files: &[RustFile]) -> Result<Str
     Ok(format!(
         "{COVERAGE_BASELINE_PATH}: {} entries left, {} removed",
         new.0.len(),
-        old.0.len() - new.0.len()
+        listed.0.len() - new.0.len()
     ))
 }
 
@@ -215,12 +237,111 @@ mod tests {
         assert!(coverage(&repository, "no-such-commit").is_err());
     }
 
+    /// A report that holds only `path`, with every line of its ten statements run.
+    fn write_report_only_for(repository: &TestRepository, path: &str, name: &str) {
+        let lines: String = (2..12).map(|line| format!("DA:{line},1\n")).collect();
+        let root = repository.root().display();
+        repository.write(name, &format!("SF:{root}/{path}\n{lines}end_of_record\n"));
+    }
+
+    const OTHER: &str = "crates/b/src/lib.rs";
+
+    /// PATH and OTHER, both with ten statements, and the list of floors of the base.
+    fn repository_with_invisible_file(base_list: Option<&str>) -> (TestRepository, String) {
+        let repository = TestRepository::new();
+        repository.track(PATH, &source_with_statements(10));
+        repository.track(OTHER, &source_with_statements(10));
+        if let Some(text) = base_list {
+            repository.track(COVERAGE_BASELINE_PATH, text);
+        }
+        let base = repository.commit_all("base");
+        repository.write(PATH, &source_with_statements(20));
+        write_report_only_for(&repository, OTHER, REPORT);
+        (repository, base)
+    }
+
+    #[test]
+    fn skips_the_changed_lines_of_a_file_the_report_cannot_see_when_the_base_gives_it_floor_zero() {
+        let list = format!("coverage\t{PATH}\t0\n");
+        let (repository, base) = repository_with_invisible_file(Some(&list));
+        let problems = coverage(&repository, &base).unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    #[test]
+    fn does_not_skip_a_file_that_got_floor_zero_only_in_this_change() {
+        let (repository, base) = repository_with_invisible_file(Some(""));
+        repository.write(COVERAGE_BASELINE_PATH, &format!("coverage\t{PATH}\t0\n"));
+        let problems = coverage(&repository, &base).unwrap();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("changed lines"), "{problems:?}");
+    }
+
+    #[test]
+    fn uses_the_list_of_the_folder_while_the_base_has_no_list() {
+        let (repository, base) = repository_with_invisible_file(None);
+        repository.write(COVERAGE_BASELINE_PATH, &format!("coverage\t{PATH}\t0\n"));
+        let problems = coverage(&repository, &base).unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    #[test]
+    fn still_judges_a_file_with_floor_zero_that_the_report_does_have() {
+        let list = format!("coverage\t{PATH}\t0\ncoverage\t{OTHER}\t0\n");
+        let (repository, base) = repository_with_invisible_file(Some(&list));
+        write_report(&repository, REPORT, 5, 15);
+        let problems = coverage(&repository, &base).unwrap();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+    }
+
+    #[test]
+    fn holds_a_file_that_git_renamed_to_the_floor_of_its_old_path() {
+        let repository = TestRepository::new();
+        repository.track(PATH, &source_with_statements(100));
+        repository.track(COVERAGE_BASELINE_PATH, &format!("coverage\t{PATH}\t50\n"));
+        let base = repository.commit_all("base");
+        repository.move_file(PATH, "crates/a/src/other.rs");
+        repository.write(COVERAGE_BASELINE_PATH, &format!("coverage\t{PATH}\t50\n"));
+        let root = repository.root().display();
+        let lines: String = (2..102)
+            .map(|line| format!("DA:{line},{}\n", u64::from(line < 62)))
+            .collect();
+        repository.write(
+            REPORT,
+            &format!("SF:{root}/crates/a/src/other.rs\n{lines}end_of_record\n"),
+        );
+        let problems = coverage(&repository, &base).unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    #[test]
+    fn writes_the_new_path_when_it_raises_the_floor_of_a_renamed_file() {
+        let repository = TestRepository::new();
+        repository.track(PATH, &source_with_statements(100));
+        repository.track(COVERAGE_BASELINE_PATH, &format!("coverage\t{PATH}\t50\n"));
+        let base = repository.commit_all("base");
+        repository.move_file(PATH, "crates/a/src/other.rs");
+        let root = repository.root().display();
+        let lines: String = (2..102)
+            .map(|line| format!("DA:{line},{}\n", u64::from(line < 82)))
+            .collect();
+        repository.write(
+            "target/a.lcov",
+            &format!("SF:{root}/crates/a/src/other.rs\n{lines}end_of_record\n"),
+        );
+        let reports = [report_path(&repository, "target/a.lcov")
+            .display()
+            .to_string()];
+        run_coverage_baseline(repository.root(), &reports, false, Some(&base)).unwrap();
+        assert_eq!(list(&repository), "coverage\tcrates/a/src/other.rs\t80\n");
+    }
+
     fn create(repository: &TestRepository, names: &[&str]) -> Result<String> {
         let paths: Vec<String> = names
             .iter()
             .map(|name| report_path(repository, name).display().to_string())
             .collect();
-        run_coverage_baseline(repository.root(), &paths, true)
+        run_coverage_baseline(repository.root(), &paths, true, None)
     }
 
     fn raise(repository: &TestRepository, names: &[&str]) -> Result<String> {
@@ -228,7 +349,7 @@ mod tests {
             .iter()
             .map(|name| report_path(repository, name).display().to_string())
             .collect();
-        run_coverage_baseline(repository.root(), &paths, false)
+        run_coverage_baseline(repository.root(), &paths, false, None)
     }
 
     #[test]

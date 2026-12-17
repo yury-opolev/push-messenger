@@ -16,7 +16,7 @@ use crate::growth::{find_growth, read_base};
 use crate::limits::{Finding, Measure, Scope};
 use crate::other_files::find_long_files;
 use crate::quality_page::read_page_problems;
-use crate::renames::read_renames;
+use crate::renames::{follow_renames, read_renames};
 use crate::silenced::find_silenced;
 use crate::sources::{RustFile, read_rust_files};
 
@@ -36,12 +36,21 @@ pub fn collect_findings(root: &Path, files: &[RustFile]) -> Result<Vec<Finding>>
 pub fn run_static(root: &Path, base: Option<&str>) -> Result<Vec<String>> {
     let files = read_rust_files(root)?;
     let findings = collect_findings(root, &files)?;
-    let head = read_list(root)?;
+    let commit = match base {
+        Some(commit) => commit.to_string(),
+        None => find_merge_base(root)?,
+    };
+    let renames = read_renames(root, &commit)?;
+    let head = follow_renames(&read_list(root)?, &renames);
+    let floors = read_floor_list(root)?.map(|list| follow_renames(&list, &renames));
     let mut problems = head.judge(&findings);
     problems.extend(find_too_many_copies(&files)?);
     problems.extend(read_page_problems(root)?);
-    let floors = read_floor_list(root)?;
-    problems.extend(find_list_growth(root, base, &head, floors.as_ref())?);
+    let lists = Lists {
+        head: &head,
+        floors: floors.as_ref(),
+    };
+    problems.extend(find_list_growth(root, &commit, &renames, &lists)?);
     Ok(problems)
 }
 
@@ -66,25 +75,26 @@ fn find_too_many_copies(files: &[RustFile]) -> Result<Vec<String>> {
     )])
 }
 
+/// The two lists of old problems as they are now, with the renames applied.
+struct Lists<'list> {
+    head: &'list Baseline,
+    floors: Option<&'list Baseline>,
+}
+
 /// What the lists of old problems got worse since the base commit.
 fn find_list_growth(
     root: &Path,
-    base: Option<&str>,
-    head: &Baseline,
-    floors: Option<&Baseline>,
+    commit: &str,
+    renames: &BTreeMap<String, String>,
+    lists: &Lists<'_>,
 ) -> Result<Vec<String>> {
-    let commit = match base {
-        Some(commit) => commit.to_string(),
-        None => find_merge_base(root)?,
-    };
-    let renames = read_renames(root, &commit)?;
-    let mut problems = compare_list(root, &commit, &renames, BASELINE_PATH, Some(head))?;
+    let mut problems = compare_list(root, commit, renames, BASELINE_PATH, Some(lists.head))?;
     problems.extend(compare_list(
         root,
-        &commit,
-        &renames,
+        commit,
+        renames,
         COVERAGE_BASELINE_PATH,
-        floors,
+        lists.floors,
     )?);
     Ok(problems)
 }
@@ -249,6 +259,46 @@ mod tests {
             found[0].contains("new") || found[0].contains("added"),
             "{found:?}"
         );
+    }
+
+    /// A document long enough that git still sees it as the same file after a small change.
+    const GUIDE: &str = "We utilize it.\n\nThe first section is plain.\n\nThe second section is plain.\n\nThe third section is plain.\n\nThe fourth section is plain.\n";
+
+    fn repository_with_listed_document() -> (TestRepository, String) {
+        let repository = TestRepository::new();
+        repository.track(LIB, FINE);
+        repository.track("docs/guide.md", GUIDE);
+        repository.track(BASELINE_PATH, "doc-word\tdocs/guide.md\t1\n");
+        let base = repository.commit_all("base");
+        (repository, base)
+    }
+
+    #[test]
+    fn follows_a_listed_file_that_git_renamed_but_did_not_commit() {
+        let (repository, base) = repository_with_listed_document();
+        repository.move_file("docs/guide.md", "docs/manual.md");
+        let found = problems(&repository, &base);
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn follows_a_listed_file_that_git_renamed_and_committed() {
+        let (repository, base) = repository_with_listed_document();
+        repository.move_file("docs/guide.md", "docs/manual.md");
+        repository.commit_all("rename");
+        let found = problems(&repository, &base);
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn still_fails_a_renamed_document_that_got_worse() {
+        let (repository, base) = repository_with_listed_document();
+        repository.move_file("docs/guide.md", "docs/manual.md");
+        repository.write(
+            "docs/manual.md",
+            &GUIDE.replace("We utilize it.", "We utilize it. We utilize it."),
+        );
+        assert_eq!(problems(&repository, &base).len(), 1);
     }
 
     #[test]

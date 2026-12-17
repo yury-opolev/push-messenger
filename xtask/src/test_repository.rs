@@ -44,6 +44,13 @@ impl TestRepository {
         fs::remove_file(self.root().join(path)).unwrap();
     }
 
+    /// Renames a tracked file with `git mv`: the rename is staged, not committed.
+    pub fn move_file(&self, from: &str, to: &str) {
+        let target = self.root().join(to);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        run_git(self.root(), &["mv", "--", from, to]).unwrap();
+    }
+
     /// Writes the file and puts it in the index.
     pub fn track(&self, path: &str, text: &str) {
         self.write(path, text);

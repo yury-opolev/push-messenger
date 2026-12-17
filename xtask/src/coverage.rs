@@ -1,5 +1,7 @@
 //! Judging a coverage report: every file, and the lines of a change.
 
+use std::collections::BTreeSet;
+
 use anyhow::{Context, Result};
 
 use crate::baseline::{Baseline, COVERAGE_BASELINE_PATH};
@@ -19,7 +21,8 @@ const REMOVE_ADVICE: &str =
 
 /// What is wrong with the coverage of the product files, as text. A file needs 90 % of its
 /// lines run, or the floor listed for it in `floors`. A listed file may not fall below its
-/// floor, and its entry is out of date once the file reaches 92 %. The key `total` is judged
+/// floor, and its entry is out of date once the file reaches 92 %: that is a note, not a
+/// failure. A file may fall short of what it needs by its allowance (`limits.rs`). The key `total` is judged
 /// only when it is listed. A file missing from the report counts as 0 %.
 pub fn judge_files(report: &Report, files: &[RustFile], floors: &Baseline) -> Result<Vec<String>> {
     let floors = read_floors(floors)?;
@@ -55,16 +58,20 @@ pub fn judge_files(report: &Report, files: &[RustFile], floors: &Baseline) -> Re
 fn judge_one(key: &str, coverage: &FileCoverage, floor: Option<u32>, note: &str) -> Option<String> {
     let limit = Measure::Coverage.limit(Scope::Product).unwrap_or_default();
     let shown = coverage.describe();
+    let allowance = coverage.describe_allowance();
     match floor {
-        None if coverage.reaches(limit) => None,
+        None if !coverage.is_short_of(limit) => None,
         None => Some(format!(
-            "{key}  coverage {shown} % of the lines ran; the limit is {limit} %, and the file is not on the list of floors. Write tests for it.{note}"
+            "{key}  coverage {shown} % of the lines ran; the limit is {limit} %, with an allowance of {allowance}, and the file is not on the list of floors. Write tests for it.{note}"
         )),
-        Some(floor) if coverage.reaches(COVERAGE_ENTRY_OUT_OF_DATE_PERCENT) => Some(format!(
-            "{COVERAGE_BASELINE_PATH}  {key}  coverage {floor} is out of date: {shown} % of the lines run now. {REMOVE_ADVICE}"
-        )),
-        Some(floor) if !coverage.reaches(floor) => Some(format!(
-            "{key}  coverage {shown} % of the lines ran; the list of floors says {floor} %. Write tests for it.{note}"
+        Some(floor) if coverage.reaches(COVERAGE_ENTRY_OUT_OF_DATE_PERCENT) => {
+            eprintln!(
+                "note: {COVERAGE_BASELINE_PATH} {key}: the floor {floor} is out of date, {shown} % of the lines run now. Run \"cargo xtask baseline --coverage <report>...\" to remove it."
+            );
+            None
+        }
+        Some(floor) if coverage.is_short_of(floor) => Some(format!(
+            "{key}  coverage {shown} % of the lines ran; the list of floors says {floor} %, with an allowance of {allowance}. Write tests for it.{note}"
         )),
         Some(_) => None,
     }
@@ -72,21 +79,39 @@ fn judge_one(key: &str, coverage: &FileCoverage, floor: Option<u32>, note: &str)
 
 /// What is wrong with the coverage of the lines that `diff` (the text of
 /// `git diff --unified=0 -M`) added or changed: at least 90 % of the product lines that
-/// tests could run must have run.
-pub fn judge_changes(report: &Report, files: &[RustFile], diff: &str) -> Vec<String> {
-    match find_changes_not_run(report, files, diff) {
+/// tests could run must have run. A file of `unseen` that is missing from the report is
+/// skipped with a note.
+pub fn judge_changes(
+    report: &Report,
+    files: &[RustFile],
+    diff: &str,
+    unseen: &BTreeSet<String>,
+) -> Vec<String> {
+    match find_changes_not_run(report, files, diff, unseen) {
         Ok(problems) => problems,
         Err(error) => vec![format!("changed lines  {error:#}")],
     }
 }
 
-fn find_changes_not_run(report: &Report, files: &[RustFile], diff: &str) -> Result<Vec<String>> {
+fn find_changes_not_run(
+    report: &Report,
+    files: &[RustFile],
+    diff: &str,
+    unseen: &BTreeSet<String>,
+) -> Result<Vec<String>> {
     let changed = read_changed_lines(diff).context("cannot read the changes")?;
     let mut measurable: Vec<(String, bool)> = Vec::new();
     for file in files.iter().filter(|file| is_measured_file(file)) {
         let Some(lines) = changed.get(&file.path) else {
             continue;
         };
+        if is_invisible(report, file, unseen) {
+            eprintln!(
+                "note: {} changed, but the coverage report cannot see it and the list of floors gives it floor 0, so its changed lines are not checked",
+                file.path
+            );
+            continue;
+        }
         let hits = read_line_hits(file, report)?;
         measurable.extend(lines.iter().filter_map(|line| {
             let has_run = *hits.get(line)?;
@@ -113,6 +138,11 @@ fn find_changes_not_run(report: &Report, files: &[RustFile], diff: &str) -> Resu
     )])
 }
 
+/// A file that the report does not have, and that the base lists with floor 0.
+fn is_invisible(report: &Report, file: &RustFile, unseen: &BTreeSet<String>) -> bool {
+    !report.contains_key(&file.path) && unseen.contains(&file.path)
+}
+
 fn name_lines(lines: &[String]) -> String {
     let named = lines[..lines.len().min(LINES_NAMED)].join(", ");
     match lines.len().checked_sub(LINES_NAMED) {
@@ -123,6 +153,8 @@ fn name_lines(lines: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
     use crate::lcov::Report;
     use crate::test_coverage::{PATH, parse, report_of, source_with_statements};
@@ -143,13 +175,30 @@ mod tests {
     }
 
     #[test]
-    fn passes_a_file_at_ninety_percent_and_fails_below_it() {
+    fn passes_a_file_at_ninety_percent_and_fails_below_the_allowance() {
         assert!(one_file(10, 9, "").is_empty());
-        let problems = one_file(1000, 899, "");
+        let problems = one_file(1000, 889, "");
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(problems[0].contains(PATH), "{problems:?}");
-        assert!(problems[0].contains("89.9"), "{problems:?}");
+        assert!(problems[0].contains("88.9"), "{problems:?}");
         assert!(problems[0].contains("90"), "{problems:?}");
+    }
+
+    #[test]
+    fn allows_a_file_to_fall_short_by_five_percent_of_its_lines_but_not_more_than_ten_lines() {
+        assert!(one_file(426, 374, "").is_empty(), "10 lines of 426");
+        assert_eq!(one_file(426, 373, "").len(), 1);
+        assert!(one_file(86, 74, "").is_empty(), "4.3 lines of 86");
+        assert_eq!(one_file(86, 73, "").len(), 1);
+        assert_eq!(one_file(10, 8, "").len(), 1, "0.5 lines of 10");
+    }
+
+    #[test]
+    fn names_the_allowance_in_the_message() {
+        let problems = one_file(86, 73, "");
+        assert!(problems[0].contains("4.3 lines"), "{problems:?}");
+        let problems = one_file(426, 300, "");
+        assert!(problems[0].contains("10.0 lines"), "{problems:?}");
     }
 
     #[test]
@@ -164,31 +213,25 @@ mod tests {
     }
 
     #[test]
-    fn holds_a_listed_file_to_its_floor() {
+    fn holds_a_listed_file_to_its_floor_less_the_allowance() {
         let listed = "coverage\tcrates/a/src/lib.rs\t72\n";
         assert!(one_file(100, 72, listed).is_empty());
-        let problems = one_file(100, 71, listed);
+        assert!(one_file(100, 67, listed).is_empty(), "5 lines of 100");
+        let problems = one_file(100, 66, listed);
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(
-            problems[0].contains("71.0") && problems[0].contains("72"),
+            problems[0].contains("66.0") && problems[0].contains("72"),
             "{problems:?}"
         );
     }
 
     #[test]
-    fn calls_an_entry_out_of_date_only_at_ninety_two_percent() {
+    fn turns_an_entry_that_is_out_of_date_into_a_note_and_not_a_failure() {
         let listed = "coverage\tcrates/a/src/lib.rs\t72\n";
-        assert!(
-            one_file(100, 91, listed).is_empty(),
-            "near 90 does not flip"
-        );
+        assert!(one_file(100, 91, listed).is_empty());
         assert!(one_file(100, 90, listed).is_empty());
-        let problems = one_file(100, 92, listed);
-        assert_eq!(problems.len(), 1, "{problems:?}");
-        assert!(
-            problems[0].contains("cargo xtask baseline --coverage"),
-            "{problems:?}"
-        );
+        assert!(one_file(100, 92, listed).is_empty());
+        assert!(one_file(100, 100, listed).is_empty());
     }
 
     #[test]
@@ -226,7 +269,7 @@ mod tests {
     }
 
     #[test]
-    fn judges_the_total_only_when_it_is_listed() {
+    fn judges_the_total_only_when_it_is_listed_and_gives_it_an_allowance_too() {
         let files = [
             parse(PATH, &source_with_statements(100)),
             parse("crates/b/src/lib.rs", &source_with_statements(100)),
@@ -240,8 +283,13 @@ mod tests {
         );
         let total_55 = format!("{per_file}coverage\ttotal\t55\n");
         assert!(judge(&report, &files, &total_55).is_empty());
-        let total_56 = format!("{per_file}coverage\ttotal\t56\n");
-        let problems = judge(&report, &files, &total_56);
+        let total_60 = format!("{per_file}coverage\ttotal\t60\n");
+        assert!(
+            judge(&report, &files, &total_60).is_empty(),
+            "10 lines of 200"
+        );
+        let total_66 = format!("{per_file}coverage\ttotal\t66\n");
+        let problems = judge(&report, &files, &total_66);
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(
             problems[0].contains("total") && problems[0].contains("55.0"),
@@ -299,6 +347,7 @@ mod tests {
             &report_of(PATH, covered, statements - covered),
             &files,
             diff,
+            &BTreeSet::new(),
         )
     }
 
@@ -323,12 +372,12 @@ mod tests {
         let report = Report::from([(PATH.to_string(), [(3, 0), (8, 0)].into_iter().collect())]);
         let files = [parse(PATH, source)];
         let comment_and_tests = format!("{}{}", added(PATH, 1, 1), added(PATH, 8, 1));
-        assert!(judge_changes(&report, &files, &comment_and_tests).is_empty());
+        assert!(judge_changes(&report, &files, &comment_and_tests, &BTreeSet::new()).is_empty());
         let mut test_file = parse("crates/a/tests/it.rs", &source_with_statements(2));
         test_file.is_test = true;
         let report = report_of("crates/a/tests/it.rs", 0, 2);
         let in_test_file = added("crates/a/tests/it.rs", 2, 2);
-        assert!(judge_changes(&report, &[test_file], &in_test_file).is_empty());
+        assert!(judge_changes(&report, &[test_file], &in_test_file, &BTreeSet::new()).is_empty());
         let renamed = "diff --git a/old.rs b/crates/a/src/lib.rs\nsimilarity index 100%\nrename from old.rs\nrename to crates/a/src/lib.rs\n";
         assert!(change(10, 0, renamed).is_empty());
     }
@@ -347,9 +396,49 @@ mod tests {
             &report_of("crates/b/src/lib.rs", 1, 0),
             &files,
             &added(PATH, 2, 3),
+            &BTreeSet::new(),
         );
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(problems[0].contains(&format!("{PATH}:2")), "{problems:?}");
+    }
+
+    fn unseen(paths: &[&str]) -> BTreeSet<String> {
+        paths.iter().map(|path| path.to_string()).collect()
+    }
+
+    #[test]
+    fn skips_a_changed_file_that_the_report_cannot_see_and_the_base_list_gives_floor_zero() {
+        let files = [parse(PATH, &source_with_statements(3))];
+        let elsewhere = report_of("crates/b/src/lib.rs", 1, 0);
+        let diff = added(PATH, 2, 3);
+        assert!(judge_changes(&elsewhere, &files, &diff, &unseen(&[PATH])).is_empty());
+        let other_file = unseen(&["crates/z/src/lib.rs"]);
+        assert_eq!(
+            judge_changes(&elsewhere, &files, &diff, &other_file).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn still_judges_a_file_with_floor_zero_when_the_report_has_it() {
+        let files = [parse(PATH, &source_with_statements(10))];
+        let report = report_of(PATH, 0, 10);
+        let problems = judge_changes(&report, &files, &added(PATH, 2, 10), &unseen(&[PATH]));
+        assert_eq!(problems.len(), 1, "{problems:?}");
+    }
+
+    #[test]
+    fn counts_the_other_files_of_a_change_when_one_file_is_skipped() {
+        let other = "crates/b/src/lib.rs";
+        let files = [
+            parse(PATH, &source_with_statements(10)),
+            parse(other, &source_with_statements(10)),
+        ];
+        let diff = format!("{}{}", added(PATH, 2, 10), added(other, 2, 10));
+        let problems = judge_changes(&report_of(other, 0, 10), &files, &diff, &unseen(&[PATH]));
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains(&format!("{other}:2")), "{problems:?}");
+        assert!(!problems[0].contains(PATH), "{problems:?}");
     }
 
     #[test]

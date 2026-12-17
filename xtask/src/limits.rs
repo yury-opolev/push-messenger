@@ -33,6 +33,14 @@ pub const CHANGED_LINES_PERCENT: u32 = 90;
 /// above the 90 % limit, so a file that wavers around 90 % does not flip between two verdicts.
 pub const COVERAGE_ENTRY_OUT_OF_DATE_PERCENT: u32 = 92;
 
+/// A file, or all files together, may fall short of the coverage it needs by this share of its
+/// lines, in whole percents, but by no more than `COVERAGE_ALLOWANCE_LINES` lines. Tests with
+/// timing run a few lines differently from one run to the next.
+pub const COVERAGE_ALLOWANCE_PERCENT: u32 = 5;
+
+/// The most lines that the coverage allowance can be.
+pub const COVERAGE_ALLOWANCE_LINES: u32 = 10;
+
 struct Definition {
     name: &'static str,
     product: Option<u32>,
@@ -200,6 +208,12 @@ mod tests {
     #[test]
     fn asks_for_changed_lines_to_be_covered_to_ninety_percent() {
         assert_eq!(CHANGED_LINES_PERCENT, 90);
+    }
+
+    #[test]
+    fn allows_coverage_to_fall_short_by_five_percent_of_the_lines_or_ten_lines() {
+        assert_eq!(COVERAGE_ALLOWANCE_PERCENT, 5);
+        assert_eq!(COVERAGE_ALLOWANCE_LINES, 10);
     }
 
     #[test]

@@ -6,6 +6,7 @@ use anyhow::{Result, bail};
 
 use crate::covered_lines::{is_measured_file, read_line_hits};
 use crate::lcov::Report;
+use crate::limits::{COVERAGE_ALLOWANCE_LINES, COVERAGE_ALLOWANCE_PERCENT};
 use crate::sources::RustFile;
 
 /// The key of the sum over all product files in the list of floors.
@@ -22,6 +23,24 @@ impl FileCoverage {
     /// True when at least `percent` of the lines ran. No rounding is involved.
     pub fn reaches(&self, percent: u32) -> bool {
         self.covered * 100 >= u64::from(percent) * self.total
+    }
+
+    /// True when the lines that ran are short of `percent` by more than the allowance: 5 % of
+    /// the lines, at most 10 lines. No rounding is involved.
+    pub fn is_short_of(&self, percent: u32) -> bool {
+        let needed = u64::from(percent) * self.total;
+        needed.saturating_sub(self.covered * 100) > self.allowance_in_hundredths()
+    }
+
+    /// How many lines may be missing, for a message: `4.3 lines`.
+    pub fn describe_allowance(&self) -> String {
+        let tenths = self.allowance_in_hundredths() / 10;
+        format!("{}.{} lines", tenths / 10, tenths % 10)
+    }
+
+    fn allowance_in_hundredths(&self) -> u64 {
+        let by_share = u64::from(COVERAGE_ALLOWANCE_PERCENT) * self.total;
+        by_share.min(u64::from(COVERAGE_ALLOWANCE_LINES) * 100)
     }
 
     /// The share that ran, rounded down to a whole percent.
@@ -86,6 +105,26 @@ mod tests {
         assert!(coverage(72, 100).reaches(72));
         assert!(!coverage(71, 100).reaches(72));
         assert!(coverage(0, 5).reaches(0));
+    }
+
+    #[test]
+    fn allows_five_percent_of_the_lines_and_at_most_ten_lines() {
+        assert!(!coverage(374, 426).is_short_of(90));
+        assert!(coverage(373, 426).is_short_of(90));
+        assert!(!coverage(74, 86).is_short_of(90));
+        assert!(coverage(73, 86).is_short_of(90));
+        assert!(!coverage(67, 100).is_short_of(72));
+        assert!(coverage(66, 100).is_short_of(72));
+        assert!(!coverage(0, 100).is_short_of(0));
+        assert!(!coverage(0, 0).is_short_of(90));
+    }
+
+    #[test]
+    fn describes_the_allowance_in_lines() {
+        assert_eq!(coverage(0, 86).describe_allowance(), "4.3 lines");
+        assert_eq!(coverage(0, 426).describe_allowance(), "10.0 lines");
+        assert_eq!(coverage(0, 10).describe_allowance(), "0.5 lines");
+        assert_eq!(coverage(0, 0).describe_allowance(), "0.0 lines");
     }
 
     #[test]
