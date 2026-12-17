@@ -28,6 +28,9 @@ pub fn describe_limit(measure: &str, key: &str, value: Option<u32>) -> String {
         (Some(Measure::FileLines), Some(value)) => {
             format!("{value} lines of code; the limit is {limit}")
         }
+        (Some(Measure::Silenced), Some(1)) => {
+            format!("a rule is switched off once; the limit is {limit}")
+        }
         (Some(Measure::Silenced), Some(value)) => {
             format!("a rule is switched off {value} times; the limit is {limit}")
         }
@@ -52,6 +55,22 @@ pub fn advise(measure: &str, key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn says_once_and_not_1_times_for_a_rule_that_is_switched_off_once() {
+        let once = describe_limit(
+            "silenced",
+            "crates/a allow(dead_code) (product, item)",
+            Some(1),
+        );
+        assert!(once.contains("switched off once"), "{once}");
+        let twice = describe_limit(
+            "silenced",
+            "crates/a allow(dead_code) (product, item)",
+            Some(2),
+        );
+        assert!(twice.contains("switched off 2 times"), "{twice}");
+    }
 
     #[test]
     fn names_the_limit_of_the_scope_that_the_key_says() {
