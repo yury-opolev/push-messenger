@@ -5,7 +5,7 @@
 #
 # Every image is tagged with the full commit id; a v<version> tag also adds <version>.
 # Runs on main when the inputs of the images change, on a v* tag, and by hand
-# (workflow_dispatch). One job builds all four, so the shared builder stage (the Rust
+# (workflow_dispatch); a manual run publishes only from main or a v* tag. One job builds all four, so the shared builder stage (the Rust
 # build) is compiled once and the later targets reuse it from the build cache. All four
 # are loaded and scanned before any is pushed; a fixable HIGH or CRITICAL finding fails
 # the run. docs/deployment-configuration.md, "Images".
@@ -241,10 +241,11 @@ jobs:
           cache-from: type=gha,scope=server-images
         env:
           SOURCE_DATE_EPOCH: ${{ steps.meta.outputs.epoch }}
-      # The pushed amd64 image must be the scanned one: the config digest of each pushed
-      # image must equal the id of the image that was loaded and scanned. A mismatch
-      # fails the run. The images are already pushed by then, so a failure means the
-      # packages hold an unscanned image: delete those tags.
+      # The pushed amd64 image must be the scanned one: the layer diff_ids of each pushed
+      # image must equal those of the image that was loaded and scanned (diff_ids do not
+      # depend on the image store). A mismatch fails the run. The images are already
+      # pushed by then, so a failure means the packages hold an unscanned image: delete
+      # those tags.
       - name: The pushed images are the scanned images
         env:
           AUTH_DIGEST: ${{ steps.push-auth.outputs.digest }}
@@ -252,6 +253,7 @@ jobs:
           GATEWAY_DIGEST: ${{ steps.push-gateway.outputs.digest }}
           WORKER_DIGEST: ${{ steps.push-worker.outputs.digest }}
         run: |
+          set -euo pipefail
           declare -A digests=(
             [push-auth]="$AUTH_DIGEST"
             [push-message-svc]="$MESSAGE_DIGEST"
@@ -262,11 +264,12 @@ jobs:
           for name in push-auth push-message-svc push-gateway push-worker; do
             index="$REGISTRY/$name@${digests[$name]}"
             amd64=$(docker buildx imagetools inspect "$index" --raw |
-              jq -r '.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64") | .digest')
-            pushed=$(docker buildx imagetools inspect "$REGISTRY/$name@$amd64" --raw | jq -r '.config.digest')
-            scanned=$(docker image inspect "$name:check" --format '{{.Id}}')
-            if [ -z "$pushed" ] || [ "$pushed" != "$scanned" ]; then
-              echo "::error::$name: pushed config '$pushed' is not the scanned image '$scanned'" >&2
+              jq -er '.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64") | .digest')
+            pushed=$(docker buildx imagetools inspect "$REGISTRY/$name@$amd64" --format '{{json .Image}}' |
+              jq -ce '.rootfs.diff_ids' || true)
+            scanned=$(docker image inspect "$name:check" --format '{{json .RootFS.Layers}}' | jq -c .)
+            if [ -z "$pushed" ] || [ "$pushed" = null ] || [ "$pushed" = '[]' ] || [ "$pushed" != "$scanned" ]; then
+              echo "::error::$name: pushed layers '$pushed' are not the scanned layers '$scanned'" >&2
               failed=1
             fi
           done
