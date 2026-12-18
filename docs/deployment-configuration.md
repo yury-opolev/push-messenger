@@ -727,6 +727,9 @@ the bundled PostgreSQL and Redis once (their pod spec changes). Valid syntax doe
 signed; registry authorization is supplied through your own workload mechanisms.
 Build images with `docker build -f deploy/docker/Dockerfile --target <name> .` for
 `auth`, `message-svc`, `gateway`, `worker` and `smoke`.
+Build coturn with `docker build -f deploy/docker/coturn.Dockerfile -t <registry>/push-coturn:<tag> deploy/docker`
+(or `az acr build --registry <acr> --image push-coturn:<tag> --file deploy/docker/coturn.Dockerfile deploy/docker`).
+
 ### Published server images
 
 This repository publishes the four server images to GitHub Container Registry
@@ -738,15 +741,14 @@ This repository publishes the four server images to GitHub Container Registry
 - `ghcr.io/yury-opolev/push-worker`
 
 They are for `linux/amd64` only. Each image has a tag with the full 40-character
-commit id. A `v<version>` git tag adds the tag `<version>`. Each image carries
+id of the commit of the run. A `v<version>` git tag adds the tag `<version>`. Each image carries
 provenance, an SBOM and the labels `org.opencontainers.image.source` and
 `org.opencontainers.image.revision`. The build scans each image and does not push if
-a fixable HIGH or CRITICAL finding exists. Pin the digest, not the tag, in
+a fixable HIGH or CRITICAL finding exists. Findings accepted in
+`deploy/helm/trivyignore/cc-debian13.yaml` do not block. It checks that each pushed
+image is the scanned one. Only `main` and `v*` tags publish. Pin the digest, not the tag, in
 `images.<name>.digest`. For a production registry or another platform, build the
 images yourself as described above.
-
-Build coturn with `docker build -f deploy/docker/coturn.Dockerfile -t <registry>/push-coturn:<tag> deploy/docker`
-(or `az acr build --registry <acr> --image push-coturn:<tag> --file deploy/docker/coturn.Dockerfile deploy/docker`).
 
 ## A complete consumer values example
 
