@@ -6,6 +6,13 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Published server images.** `.github/workflows/server-images.yml` builds
+  `push-auth`, `push-message-svc`, `push-gateway` and `push-worker` from
+  `deploy/docker/Dockerfile` and pushes them to `ghcr.io/yury-opolev` for `linux/amd64`.
+  Tags are the full commit id, and the version on a `v*` tag. Each image is scanned
+  before it is pushed and carries provenance and an SBOM. Charts and values are
+  unchanged. See [images](docs/deployment-configuration.md#published-server-images).
+
 - **Tray-owned signed-in MCP connections.** Optional browser OAuth/OIDC, encrypted
   per-user refresh-token storage, generation-fenced sign-out, authenticated local IPC
   and `push-agent-bridge connect <name>` stdio adapters for Coda; backend-only name

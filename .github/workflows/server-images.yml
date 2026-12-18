@@ -1,0 +1,253 @@
+# Publishes the four server images, built from deploy/docker/Dockerfile (targets auth,
+# message-svc, gateway and worker), linux/amd64 only, with provenance and an SBOM:
+#
+#   ghcr.io/yury-opolev/push-auth, push-message-svc, push-gateway, push-worker
+#
+# Every image is tagged with the full commit id; a v<version> tag also adds <version>.
+# Runs on main when the inputs of the images change, on a v* tag, and by hand
+# (workflow_dispatch). One job builds all four, so the shared builder stage (the Rust
+# build) is compiled once and the later targets reuse it from the build cache. All four
+# are loaded and scanned before any is pushed; a fixable HIGH or CRITICAL finding fails
+# the run. docs/deployment-configuration.md, "Images".
+name: server-images
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths:
+      - crates/**
+      - apps/**
+      - bindings/**
+      - Cargo.toml
+      - Cargo.lock
+      - deploy/docker/Dockerfile
+      - .dockerignore
+      - .github/workflows/server-images.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: server-images-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io/yury-opolev
+  SOURCE: https://github.com/yury-opolev/push-messenger
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: The tags
+        id: meta
+        run: |
+          tags="$GITHUB_SHA"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF#refs/tags/v}"
+            if ! [[ "$version" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+              echo "not an image tag: $version" >&2
+              exit 1
+            fi
+            tags="$tags,$version"
+          fi
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+          echo "epoch=$(git log -1 --format=%ct)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # Each image is loaded for the scan before anything is pushed. The first build
+      # compiles the Rust workspace; the others reuse its builder stage from the cache.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          target: auth
+          platforms: linux/amd64
+          load: true
+          tags: push-auth:check
+          labels: |
+            org.opencontainers.image.source=${{ env.SOURCE }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=server-images
+          cache-to: type=gha,scope=server-images,mode=max
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.meta.outputs.epoch }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          target: message-svc
+          platforms: linux/amd64
+          load: true
+          tags: push-message-svc:check
+          labels: |
+            org.opencontainers.image.source=${{ env.SOURCE }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=server-images
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.meta.outputs.epoch }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          target: gateway
+          platforms: linux/amd64
+          load: true
+          tags: push-gateway:check
+          labels: |
+            org.opencontainers.image.source=${{ env.SOURCE }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=server-images
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.meta.outputs.epoch }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          target: worker
+          platforms: linux/amd64
+          load: true
+          tags: push-worker:check
+          labels: |
+            org.opencontainers.image.source=${{ env.SOURCE }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=server-images
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.meta.outputs.epoch }}
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: push-auth:check
+          version: v0.76.1
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: push-message-svc:check
+          version: v0.76.1
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: push-gateway:check
+          version: v0.76.1
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: push-worker:check
+          version: v0.76.1
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # The same builds again, now from the cache, pushed with provenance and an SBOM.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: push-auth
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          target: auth
+          platforms: linux/amd64
+          push: true
+          provenance: mode=max
+          sbom: true
+          tags: ${{ env.REGISTRY }}/push-auth:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=${{ env.SOURCE }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=server-images
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.meta.outputs.epoch }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: push-message-svc
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          target: message-svc
+          platforms: linux/amd64
+          push: true
+          provenance: mode=max
+          sbom: true
+          tags: ${{ env.REGISTRY }}/push-message-svc:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=${{ env.SOURCE }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=server-images
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.meta.outputs.epoch }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: push-gateway
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          target: gateway
+          platforms: linux/amd64
+          push: true
+          provenance: mode=max
+          sbom: true
+          tags: ${{ env.REGISTRY }}/push-gateway:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=${{ env.SOURCE }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=server-images
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.meta.outputs.epoch }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: push-worker
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          target: worker
+          platforms: linux/amd64
+          push: true
+          provenance: mode=max
+          sbom: true
+          tags: ${{ env.REGISTRY }}/push-worker:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=${{ env.SOURCE }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=server-images
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.meta.outputs.epoch }}
+      # A v* tag adds its version to the images that were just pushed.
+      - name: The version tags and the references to pin
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+          AUTH_DIGEST: ${{ steps.push-auth.outputs.digest }}
+          MESSAGE_DIGEST: ${{ steps.push-message-svc.outputs.digest }}
+          GATEWAY_DIGEST: ${{ steps.push-gateway.outputs.digest }}
+          WORKER_DIGEST: ${{ steps.push-worker.outputs.digest }}
+        run: |
+          declare -A digests=(
+            [push-auth]="$AUTH_DIGEST"
+            [push-message-svc]="$MESSAGE_DIGEST"
+            [push-gateway]="$GATEWAY_DIGEST"
+            [push-worker]="$WORKER_DIGEST"
+          )
+          IFS=, read -r -a tags <<< "$TAGS"
+          {
+            echo "### Published"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+          for name in push-auth push-message-svc push-gateway push-worker; do
+            ref="$REGISTRY/$name@${digests[$name]}"
+            for tag in "${tags[@]:1}"; do
+              docker buildx imagetools create --tag "$REGISTRY/$name:$tag" "$ref"
+            done
+            docker buildx imagetools inspect "$REGISTRY/$name:$GITHUB_SHA"
+            echo "\`$REGISTRY/$name:$GITHUB_SHA@${digests[$name]}\`" >> "$GITHUB_STEP_SUMMARY"
+            echo >> "$GITHUB_STEP_SUMMARY"
+          done

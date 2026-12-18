@@ -727,6 +727,24 @@ the bundled PostgreSQL and Redis once (their pod spec changes). Valid syntax doe
 signed; registry authorization is supplied through your own workload mechanisms.
 Build images with `docker build -f deploy/docker/Dockerfile --target <name> .` for
 `auth`, `message-svc`, `gateway`, `worker` and `smoke`.
+### Published server images
+
+This repository publishes the four server images to GitHub Container Registry
+(`.github/workflows/server-images.yml`):
+
+- `ghcr.io/yury-opolev/push-auth`
+- `ghcr.io/yury-opolev/push-message-svc`
+- `ghcr.io/yury-opolev/push-gateway`
+- `ghcr.io/yury-opolev/push-worker`
+
+They are for `linux/amd64` only. Each image has a tag with the full 40-character
+commit id. A `v<version>` git tag adds the tag `<version>`. Each image carries
+provenance, an SBOM and the labels `org.opencontainers.image.source` and
+`org.opencontainers.image.revision`. The build scans each image and does not push if
+a fixable HIGH or CRITICAL finding exists. Pin the digest, not the tag, in
+`images.<name>.digest`. For a production registry or another platform, build the
+images yourself as described above.
+
 Build coturn with `docker build -f deploy/docker/coturn.Dockerfile -t <registry>/push-coturn:<tag> deploy/docker`
 (or `az acr build --registry <acr> --image push-coturn:<tag> --file deploy/docker/coturn.Dockerfile deploy/docker`).
 
