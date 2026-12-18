@@ -730,6 +730,26 @@ Build images with `docker build -f deploy/docker/Dockerfile --target <name> .` f
 Build coturn with `docker build -f deploy/docker/coturn.Dockerfile -t <registry>/push-coturn:<tag> deploy/docker`
 (or `az acr build --registry <acr> --image push-coturn:<tag> --file deploy/docker/coturn.Dockerfile deploy/docker`).
 
+### Published server images
+
+This repository publishes the four server images to GitHub Container Registry
+(`.github/workflows/server-images.yml`):
+
+- `ghcr.io/yury-opolev/push-auth`
+- `ghcr.io/yury-opolev/push-message-svc`
+- `ghcr.io/yury-opolev/push-gateway`
+- `ghcr.io/yury-opolev/push-worker`
+
+They are for `linux/amd64` only. Each image has a tag with the full 40-character
+id of the commit of the run. A `v<version>` git tag adds the tag `<version>`. Each image carries
+provenance, an SBOM and the labels `org.opencontainers.image.source` and
+`org.opencontainers.image.revision`. The build scans each image and does not push if
+a fixable HIGH or CRITICAL finding exists. Findings accepted in
+`deploy/helm/trivyignore/cc-debian13.yaml` do not block. It checks that each pushed
+image is the scanned one. Only `main` and `v*` tags publish. Pin the digest, not the tag, in
+`images.<name>.digest`. For a production registry or another platform, build the
+images yourself as described above.
+
 ## A complete consumer values example
 
 References only; no credentials:
