@@ -179,7 +179,7 @@ impl Auth {
         let handle = rules::handle(handle)?;
         let row = sqlx::query(&format!(
             "SELECT account.user_id, account.handle::text, account.display_name, account.kind, \
-             account.owner_user_id, owner.display_name, owner.handle::text, account.is_admin \
+             account.owner_user_id, owner.display_name, owner.handle::text \
              FROM auth.user_account AS account {OWNER_JOIN} \
              WHERE account.handle = $1::citext AND account.email_verified_at IS NOT NULL \
              AND account.disabled_at IS NULL"

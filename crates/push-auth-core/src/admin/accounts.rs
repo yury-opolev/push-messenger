@@ -3,7 +3,6 @@
 //! served only on the operator listener, like the rest of the admin API.
 
 use axum::Json;
-use axum::body::{Bytes, to_bytes};
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, Request, State};
 use axum::http::{Extensions, HeaderMap, StatusCode};
@@ -11,16 +10,9 @@ use axum::response::{IntoResponse, Response};
 use chrono::SecondsFormat;
 use serde_json::{Value, json};
 
-use super::{AdminApi, AgentLimitQuery, MAX_BODY_BYTES, RevokeBody, invalid};
+use super::{AdminApi, AgentLimitQuery, RevokeBody, invalid, read_body};
 use crate::error::AuthError;
 use crate::invitations::read_invitation_request;
-
-/// The whole body of `request`, at most [`MAX_BODY_BYTES`].
-async fn read_body(request: Request) -> Result<Bytes, AuthError> {
-    to_bytes(request.into_body(), MAX_BODY_BYTES)
-        .await
-        .map_err(|_| invalid("expected a JSON object of at most 4 KiB"))
-}
 
 /// `POST /v1/admin/users/admin {selector…, is_admin: bool}`: `{user_id, handle, is_admin}`.
 pub(super) async fn set_admin(

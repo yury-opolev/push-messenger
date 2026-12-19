@@ -10,7 +10,7 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use axum::body::to_bytes;
+use axum::body::{Bytes, to_bytes};
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{ConnectInfo, Query, Request, State};
 use axum::http::header::{AUTHORIZATION, CACHE_CONTROL};
@@ -203,8 +203,9 @@ const APPROVE_PATH: &str = "/v1/admin/templates/{template}/approve";
 const REJECT_PATH: &str = "/v1/admin/templates/{template}/reject";
 const REVOKE_PATH: &str = "/v1/admin/templates/{template}/revoke";
 
-/// Every path [`admin_router`] serves, and the routes are built from these names, so the
-/// table cannot drift from the router. None is served on the public listener.
+/// Every path [`admin_router`] serves. The router uses the same path constants, but a new
+/// route can still be added without a table entry, so a test checks that each entry is
+/// served. None is served on the public listener.
 #[cfg(test)]
 pub(crate) const OPERATOR_PATHS: &[&str] = &[
     REVOKE_SESSIONS_PATH,
@@ -282,9 +283,7 @@ async fn set_agent_limit(
     request: Request,
 ) -> Result<Response, AuthError> {
     let ip = admin.admit(request.headers(), request.extensions()).await?;
-    let bytes = to_bytes(request.into_body(), MAX_BODY_BYTES)
-        .await
-        .map_err(|_| invalid("expected a JSON object of at most 4 KiB"))?;
+    let bytes = read_body(request).await?;
     let mut body: serde_json::Map<String, Value> = serde_json::from_slice(&bytes)
         .map_err(|_| invalid("expected a user selector and agent_limit"))?;
     let value = body
@@ -365,6 +364,13 @@ struct EntraSubject {
     object_id: Uuid,
 }
 
+/// The whole body of `request`, at most [`MAX_BODY_BYTES`].
+async fn read_body(request: Request) -> Result<Bytes, AuthError> {
+    to_bytes(request.into_body(), MAX_BODY_BYTES)
+        .await
+        .map_err(|_| invalid("expected a JSON object of at most 4 KiB"))
+}
+
 fn invalid(reason: &'static str) -> AuthError {
     AuthError::Invalid(Invalid {
         field: "body",
@@ -380,9 +386,7 @@ async fn revoke_sessions(
     request: Request,
 ) -> Result<Response, AuthError> {
     let ip = admin.admit(request.headers(), request.extensions()).await?;
-    let bytes = to_bytes(request.into_body(), MAX_BODY_BYTES)
-        .await
-        .map_err(|_| invalid("expected a JSON object of at most 4 KiB"))?;
+    let bytes = read_body(request).await?;
     let body: RevokeBody = serde_json::from_slice(&bytes)
         .map_err(|_| invalid("expected exactly one of user_id, handle, entra or external"))?;
     let selector = body.selector()?;

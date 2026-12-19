@@ -190,6 +190,7 @@ async fn the_operator_sets_shows_and_clears_the_flag_by_handle_and_id() {
     assert_eq!(answer["is_admin"], false);
     assert!(security_events().iter().any(|event| {
         event["event"] == "auth.admin.admin_flag_changed"
+            && event["user_id"] == user_id.to_string()
             && event["selector"] == "user_id"
             && event["old_value"] == "true"
             && event["new_value"] == "false"
@@ -236,6 +237,45 @@ async fn an_agent_cannot_be_made_admin() {
             .await
             .unwrap();
     assert!(!stored);
+}
+
+#[tokio::test]
+async fn an_app_account_cannot_be_made_admin() {
+    let world = world(Offer::Entra).await;
+    let router = operator(&world);
+    for provider in ["entra-app", "agent-key"] {
+        let app = entra_user(&world.auth, Uuid::now_v7()).await;
+        // Fixture only: a linked-only app account still says `kind = 'user'`.
+        sqlx::query("UPDATE auth.external_identity SET provider = $2 WHERE user_id = $1")
+            .bind(app.user_id)
+            .bind(provider)
+            .execute(&world.pool)
+            .await
+            .unwrap();
+        let (status, answer) = operate(
+            &router,
+            "POST",
+            FLAG,
+            json!({"user_id": app.user_id, "is_admin": true}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{provider} {answer}");
+        assert_eq!(answer["error"]["code"], "invalid");
+        assert!(
+            answer["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("only a person can be an admin"),
+            "{answer}"
+        );
+        let stored: bool =
+            sqlx::query_scalar("SELECT is_admin FROM auth.user_account WHERE user_id = $1")
+                .bind(app.user_id)
+                .fetch_one(&world.pool)
+                .await
+                .unwrap();
+        assert!(!stored, "{provider}");
+    }
 }
 
 #[tokio::test]

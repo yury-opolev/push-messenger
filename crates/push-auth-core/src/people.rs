@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
 
+use crate::agents::HUMAN_ACCOUNT;
 use crate::error::AuthError;
 use crate::rules::Invalid;
 use crate::service::Auth;
@@ -43,24 +44,24 @@ impl Auth {
         })
     }
 
-    /// Sets the flag of `user_id` and answers it with the old value. An agent cannot be an
-    /// admin; the check constraint backs this up.
+    /// Sets the flag of `user_id` and answers it with the old value. An agent or an app account
+    /// cannot be an admin; for an agent the check constraint backs this up.
     pub async fn set_admin_flag(
         &self,
         user_id: Uuid,
         is_admin: bool,
     ) -> Result<(AdminFlag, bool), AuthError> {
         let mut transaction = self.pool.begin().await?;
-        let row = sqlx::query(
-            "SELECT handle::text, kind, is_admin FROM auth.user_account \
-             WHERE user_id = $1 FOR UPDATE",
-        )
+        let row = sqlx::query(&format!(
+            "SELECT a.handle::text, a.is_admin, {HUMAN_ACCOUNT} FROM auth.user_account a \
+             WHERE a.user_id = $1 FOR UPDATE"
+        ))
         .bind(user_id)
         .fetch_optional(&mut *transaction)
         .await?
         .ok_or(AuthError::UserNotFound)?;
-        let (handle, kind, old): (String, String, bool) = (row.get(0), row.get(1), row.get(2));
-        if kind != "user" {
+        let (handle, old, is_person): (String, bool, bool) = (row.get(0), row.get(1), row.get(2));
+        if !is_person {
             return Err(AuthError::Invalid(Invalid {
                 field: "is_admin",
                 reason: "only a person can be an admin",

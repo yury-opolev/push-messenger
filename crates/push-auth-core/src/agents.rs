@@ -50,14 +50,10 @@ async fn agent_count(connection: &mut PgConnection, owner_id: Uuid) -> Result<i6
 }
 
 async fn owner(connection: &mut PgConnection, caller: Caller) -> Result<Option<i32>, AuthError> {
-    // Linked-only app accounts predate kind; their default `user` is not a human. The
-    // provider list is `AGENT_PROVIDERS`.
-    let human: Option<(bool, Option<i32>)> = sqlx::query_as(
-        "SELECT kind = 'user' AND owner_user_id IS NULL AND email_verified_at IS NOT NULL AND NOT EXISTS ( \
-         SELECT 1 FROM auth.external_identity e WHERE e.user_id = a.user_id \
-         AND e.provider IN ('entra-app', 'agent-key')), agent_limit FROM auth.user_account a \
-         WHERE user_id = $1 FOR UPDATE",
-    )
+    let human: Option<(bool, Option<i32>)> = sqlx::query_as(&format!(
+        "SELECT {HUMAN_ACCOUNT} AND a.email_verified_at IS NOT NULL, agent_limit \
+         FROM auth.user_account a WHERE user_id = $1 FOR UPDATE"
+    ))
     .bind(caller.user_id)
     .fetch_optional(&mut *connection)
     .await?;
@@ -120,6 +116,13 @@ struct Released {
     client_app_id: Option<Uuid>,
 }
 
+/// The test for a person, on `auth.user_account AS a`: a human account, not an agent and
+/// not a linked-only app account. Those predate `kind`, so their default `user` is not a
+/// human; the provider list is `AGENT_PROVIDERS`.
+pub(crate) const HUMAN_ACCOUNT: &str = "(a.kind = 'user' AND a.owner_user_id IS NULL AND NOT EXISTS ( \
+     SELECT 1 FROM auth.external_identity e WHERE e.user_id = a.user_id \
+     AND e.provider IN ('entra-app', 'agent-key')))";
+
 impl Auth {
     pub(crate) fn effective_agent_limit(&self, override_limit: Option<i32>) -> u32 {
         if self.agents_per_user == 0 {
@@ -136,12 +139,10 @@ impl Auth {
         change: Option<Option<i32>>,
     ) -> Result<(serde_json::Value, Option<i32>), AuthError> {
         let mut tx = self.pool.begin().await?;
-        let row: Option<(bool, Option<i32>)> = sqlx::query_as(
-            "SELECT kind = 'user' AND owner_user_id IS NULL AND NOT EXISTS ( \
-             SELECT 1 FROM auth.external_identity e WHERE e.user_id = a.user_id \
-             AND e.provider IN ('entra-app', 'agent-key')), agent_limit \
-             FROM auth.user_account a WHERE user_id = $1 FOR UPDATE",
-        )
+        let row: Option<(bool, Option<i32>)> = sqlx::query_as(&format!(
+            "SELECT {HUMAN_ACCOUNT}, agent_limit \
+             FROM auth.user_account a WHERE user_id = $1 FOR UPDATE"
+        ))
         .bind(user_id)
         .fetch_optional(&mut *tx)
         .await?;

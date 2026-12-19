@@ -2,14 +2,13 @@
 //! list, show and review the templates message-svc keeps.
 
 use axum::Json;
-use axum::body::to_bytes;
 use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{Path, Query, Request, State};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{AdminApi, MAX_BODY_BYTES, invalid};
+use super::{AdminApi, invalid, read_body};
 use crate::error::AuthError;
 use crate::rules::Invalid;
 use crate::templates::{ReviewAction, TemplateStatus, TemplateSummary};
@@ -108,9 +107,7 @@ async fn review(
 ) -> Result<Response, AuthError> {
     let ip = admin.admit(request.headers(), request.extensions()).await?;
     let template = template_ref(path)?;
-    let bytes = to_bytes(request.into_body(), MAX_BODY_BYTES)
-        .await
-        .map_err(|_| invalid("expected a JSON object of at most 4 KiB"))?;
+    let bytes = read_body(request).await?;
     let body: ReviewBody = serde_json::from_slice(&bytes)
         .map_err(|_| invalid("expected {\"reviewer\", \"note\"?} and nothing else"))?;
     let summary = admin
