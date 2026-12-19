@@ -237,7 +237,6 @@ cyclomatic	crates/push-auth-core Action::limits	16
 cyclomatic	crates/push-auth-core Action::name	17
 cyclomatic	crates/push-auth-core Auth::refresh	12
 cyclomatic	crates/push-auth-core Auth::reserve_agent	11
-cyclomatic	crates/push-auth-core AuthError::code	30
 cyclomatic	crates/push-auth-core Config::from_lookup	18
 cyclomatic	crates/push-auth-core EntraSignIn::verified	15
 cyclomatic	crates/push-auth-core Providers::parse	13
@@ -251,9 +250,7 @@ cyclomatic	crates/push-auth-core check_overrides	16
 cyclomatic	crates/push-auth-core claims	13
 cyclomatic	crates/push-auth-core deletion_serializes_with_registration_refresh_and_reauthentication (tests)	11
 cyclomatic	crates/push-auth-core email	11
-cyclomatic	crates/push-auth-core event	48
 cyclomatic	crates/push-auth-core identify	14
-cyclomatic	crates/push-auth-core owner_event	21
 cyclomatic	crates/push-auth-core recheck	16
 cyclomatic	crates/push-auth-core serve_with	30
 cyclomatic	crates/push-auth-core validate	12
