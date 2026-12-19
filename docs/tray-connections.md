@@ -54,6 +54,15 @@ does not implement RFC 8707 resource indicators and can reject a transport URL w
 AADSTS9010010 / `invalid_target`. No provider is detected or special-cased implicitly.
 Changing this setting invalidates the stored credential binding; sign in again.
 
+### Refresh scopes
+
+Refresh requests use the granted scopes we saved. If none were saved, they use
+the configured scopes. They keep `offline_access` when it was configured. The
+resource choice stays the same.
+
+This lets Entra choose the API audience when one app is both client and API.
+It avoids a scope-less refresh that the provider can refuse with AADSTS90009.
+
 ### Redirects
 
 Omit `redirect` to retain exactly the existing

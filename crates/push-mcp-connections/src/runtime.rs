@@ -530,7 +530,7 @@ impl Manager {
                     .ok_or_else(|| format!("{} needs sign-in in the tray", c.config.name))?
             };
             if force || tokens.expires_at <= now() + 60 {
-                if self.refresh(&mut tokens).await.is_err() {
+                if self.refresh(&mut tokens, &c.config.scopes).await.is_err() {
                     self.fail(c, epoch, "silent refresh failed; sign in from the tray");
                     return Err(format!("{} needs sign-in in the tray", c.config.name));
                 }
