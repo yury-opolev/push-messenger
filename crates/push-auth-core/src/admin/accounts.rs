@@ -8,7 +8,6 @@ use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, Request, State};
 use axum::http::{Extensions, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use chrono::SecondsFormat;
 use serde_json::{Value, json};
 
 use super::{AdminApi, AgentLimitQuery, RevokeBody, invalid, read_body, read_selector};
@@ -123,10 +122,5 @@ pub(super) async fn operator_invitation(
         invitation_id = %created.invitation_id, ip = ip.map(tracing::field::display),
         "an operator made an invitation"
     );
-    let answer = json!({
-        "invitation_id": created.invitation_id,
-        "code": created.code,
-        "expires_at": created.expires_at.to_rfc3339_opts(SecondsFormat::Millis, true),
-    });
-    Ok((StatusCode::CREATED, Json(answer)).into_response())
+    Ok((StatusCode::CREATED, Json(created.to_json())).into_response())
 }

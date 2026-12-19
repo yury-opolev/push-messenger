@@ -297,7 +297,7 @@ pub(crate) struct HistoryQuery {
     limit: Option<String>,
 }
 
-fn page_limit(limit: Option<&str>) -> Result<u32, AuthError> {
+pub(crate) fn page_limit(limit: Option<&str>) -> Result<u32, AuthError> {
     match limit {
         None => Ok(50),
         Some(limit) => limit

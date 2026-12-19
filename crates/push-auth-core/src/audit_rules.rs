@@ -288,6 +288,39 @@ pub(crate) const OWNER_EVENTS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// The admin routes of the public listener (spec 2026-12-18 invitations and admins, 7.5 and
+/// 7.8): `(method, route, event)`, the event of a success.
+pub(crate) const ADMIN_EVENTS: &[(&str, &str, &str)] = &[
+    ("POST", "/v1/admin/invitations", "admin.invitation.created"),
+    ("GET", "/v1/admin/invitations", "admin.invitation.listed"),
+    (
+        "POST",
+        "/v1/admin/invitations/{invitation_id}/revoke",
+        "admin.invitation.revoked",
+    ),
+    ("GET", "/v1/admin/agents", "admin.view.agents"),
+    (
+        "GET",
+        "/v1/admin/agents/{agent_id}/conversations",
+        "admin.view.conversations",
+    ),
+    (
+        "GET",
+        "/v1/admin/agents/{agent_id}/conversations/{conversation_id}/messages",
+        "admin.view.history",
+    ),
+    (
+        "GET",
+        "/v1/admin/agents/{agent_id}/conversations/{conversation_id}/messages/{message_id}/attachments/{attachment_id}/link",
+        "admin.view.attachment_link",
+    ),
+    (
+        "GET",
+        "/v1/admin/agents/{agent_id}/calls",
+        "admin.view.calls",
+    ),
+];
+
 /// The event of the first rule in `rules` that matches the answer: `Some(event)`, where
 /// `event` is `None` for an answer the rule keeps out of the log; `None` if no rule
 /// matches.
@@ -316,11 +349,38 @@ pub(crate) fn join_event(status: StatusCode, code: Option<&str>) -> Option<&'sta
     refused.then_some("auth.join.refused")
 }
 
+/// The method a route is looked up by: HEAD runs through the GET handler, so it is GET.
+fn routed_method(method: &Method) -> &str {
+    if method == Method::HEAD {
+        "GET"
+    } else {
+        method.as_str()
+    }
+}
+
 /// The event of an answer of an agent's owner route, if `route` is one: what the owner did,
 /// or `agent.owner.refused` (a stranger probing, a missing request).
 pub(crate) fn owner_event(method: &Method, route: &str, ok: bool) -> Option<&'static str> {
-    let (_, _, action) = OWNER_EVENTS
-        .iter()
-        .find(|(wanted, owner_route, _)| *wanted == method.as_str() && *owner_route == route)?;
+    let (_, _, action) = OWNER_EVENTS.iter().find(|(wanted, owner_route, _)| {
+        *wanted == routed_method(method) && *owner_route == route
+    })?;
     Some(if ok { action } else { "agent.owner.refused" })
+}
+
+/// The event of an answer of an admin route, if `route` is one: what the admin did, or
+/// `admin.refused` for a 404, which is what everyone but an admin gets (so probing shows).
+/// Other failures (a bad query) are no event.
+pub(crate) fn admin_event(
+    method: &Method,
+    route: &str,
+    status: StatusCode,
+) -> Option<&'static str> {
+    let (_, _, action) = ADMIN_EVENTS.iter().find(|(wanted, admin_route, _)| {
+        *wanted == routed_method(method) && *admin_route == route
+    })?;
+    if status.is_success() {
+        Some(action)
+    } else {
+        (status == StatusCode::NOT_FOUND).then_some("admin.refused")
+    }
 }

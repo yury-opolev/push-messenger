@@ -6,6 +6,7 @@
 //! knows the contacts and conversations (spec §5.5).
 
 pub mod admin;
+mod admin_view;
 pub mod agent_key;
 mod agent_view;
 mod agents;
@@ -22,6 +23,7 @@ mod error;
 mod error_codes;
 mod external;
 pub mod identity;
+mod invitation_routes;
 pub mod invitations;
 mod join_policy;
 pub mod limits;

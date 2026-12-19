@@ -123,6 +123,17 @@ pub struct NewInvitation {
     pub expires_at: DateTime<Utc>,
 }
 
+impl NewInvitation {
+    /// The answer to a new invitation: the one place the code is shown.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "invitation_id": self.invitation_id,
+            "code": self.code,
+            "expires_at": self.expires_at.to_rfc3339_opts(SecondsFormat::Millis, true),
+        })
+    }
+}
+
 /// A person an invitation names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PersonRef {

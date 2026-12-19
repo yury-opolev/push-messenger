@@ -52,7 +52,89 @@ impl Disabled {
     }
 }
 
+/// Who owns an agent, as an admin sees it. A disabled owner is still named.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OwnerRef {
+    pub user_id: Uuid,
+    pub handle: String,
+    pub display_name: String,
+    pub disabled: bool,
+}
+
+/// An enrolled, enabled agent and its owner, in the admin's agent list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ListedAgent {
+    pub user_id: Uuid,
+    pub handle: String,
+    pub display_name: String,
+    pub owner: OwnerRef,
+}
+
+impl ListedAgent {
+    pub(crate) fn to_json(&self) -> Value {
+        json!({
+            "user_id": self.user_id,
+            "handle": self.handle,
+            "display_name": self.display_name,
+            "owner": {
+                "user_id": self.owner.user_id,
+                "handle": self.owner.handle,
+                "display_name": self.owner.display_name,
+                "disabled": self.owner.disabled,
+            },
+        })
+    }
+}
+
 impl Auth {
+    /// Whether `user_id` may use the admin routes: a person (not an agent, and not an app
+    /// account, which also says `user`) who is enabled, verified and has the admin flag.
+    pub(crate) async fn is_active_admin(&self, user_id: Uuid) -> Result<bool, AuthError> {
+        let is_admin = sqlx::query_scalar(&format!(
+            "SELECT EXISTS (SELECT 1 FROM auth.user_account a WHERE a.user_id = $1 \
+             AND {HUMAN_ACCOUNT} AND a.disabled_at IS NULL AND a.email_verified_at IS NOT NULL \
+             AND a.is_admin)"
+        ))
+        .bind(user_id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(is_admin)
+    }
+
+    /// Up to `limit` enrolled, enabled agents with an id above `after`, in id order, each
+    /// with its owner, whether the owner is enabled or not.
+    pub(crate) async fn agents_page(
+        &self,
+        after: Option<Uuid>,
+        limit: u32,
+    ) -> Result<Vec<ListedAgent>, AuthError> {
+        let rows = sqlx::query(
+            "SELECT a.user_id, a.handle::text, a.display_name, o.user_id, o.handle::text, \
+             o.display_name, o.disabled_at IS NOT NULL \
+             FROM auth.user_account a JOIN auth.user_account o ON o.user_id = a.owner_user_id \
+             WHERE a.kind = 'agent' AND a.disabled_at IS NULL AND a.email_verified_at IS NOT NULL \
+             AND ($1::uuid IS NULL OR a.user_id > $1) ORDER BY a.user_id LIMIT $2",
+        )
+        .bind(after)
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .iter()
+            .map(|row| ListedAgent {
+                user_id: row.get(0),
+                handle: row.get(1),
+                display_name: row.get(2),
+                owner: OwnerRef {
+                    user_id: row.get(3),
+                    handle: row.get(4),
+                    display_name: row.get(5),
+                    disabled: row.get(6),
+                },
+            })
+            .collect())
+    }
+
     /// The flag of `user_id`; `UserNotFound` if there is no such account.
     pub async fn admin_flag(&self, user_id: Uuid) -> Result<AdminFlag, AuthError> {
         let row =

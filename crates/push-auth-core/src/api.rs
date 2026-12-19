@@ -80,13 +80,21 @@ pub fn router(api: Api) -> Router {
         .merge(sign_in_routes(&api))
         .merge(account_routes())
         .merge(owner_routes())
+        .merge(crate::admin_view::admin_routes())
         .route_layer(axum::middleware::from_fn_with_state(
             api.clone(),
             audit::audit,
         ))
+        .fallback(missing_path)
         .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(axum::middleware::map_response(no_store_by_default))
         .with_state(api)
+}
+
+/// A path no route matches answers as an admin route does to a caller who is no admin:
+/// the same JSON `not_found`, so the two cannot be told apart. It is no audit event.
+async fn missing_path() -> AuthError {
+    AuthError::NotFound
 }
 
 /// The password routes when enabled, and one `/v1/auth/{provider}` per authenticator.
@@ -1229,6 +1237,9 @@ mod tests {
             ("GET", "/v1/templates"),
             ("GET", "/v1/calls"),
             ("GET", "/v1/calls/ice-servers"),
+            ("POST", "/v1/admin/invitations"),
+            ("GET", "/v1/admin/invitations"),
+            ("GET", "/v1/admin/agents"),
         ]
         .map(|(method, path)| (method, path.to_owned()))
         .to_vec();
@@ -1237,6 +1248,7 @@ mod tests {
             ("DELETE", format!("/v1/calls/{OTHER}")),
             ("DELETE", agent.clone()),
             ("PATCH", agent.clone()),
+            ("POST", format!("/v1/admin/invitations/{OTHER}/revoke")),
         ]);
         for (method, tail) in [
             ("GET", "policy"),

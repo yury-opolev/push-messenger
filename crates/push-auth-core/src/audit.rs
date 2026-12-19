@@ -17,7 +17,7 @@ use axum::response::Response;
 use uuid::Uuid;
 
 use crate::api::{Api, client_ip};
-use crate::audit_rules::{EVENT_RULES, When, find_event, join_event, owner_event};
+use crate::audit_rules::{EVENT_RULES, When, admin_event, find_event, join_event, owner_event};
 use crate::identity::AGENT_KEY_ROUTE;
 
 /// The error code of a refused request ([`crate::AuthError::code`]), attached to its
@@ -57,6 +57,14 @@ pub(crate) struct OwnerAudit {
     pub action: Option<Uuid>,
     /// Its kind (`request`, `chat`, `group`, `invite`, `call`).
     pub kind: Option<&'static str>,
+    /// The invitation an admin made, listed or revoked; logged as `invitation_id`.
+    pub invitation: Option<Uuid>,
+    /// Whether the admin gate let the caller in: a later 404 is then a mistake of an
+    /// admin, not a refusal of somebody else.
+    pub admitted: bool,
+    /// The true owner of the agent an admin read; logged as `owner_id`. In the admin
+    /// routes `owner` holds the admin.
+    pub agent_owner: Option<Uuid>,
 }
 
 impl OwnerAudit {
@@ -103,8 +111,9 @@ pub(crate) async fn audit(State(api): State<Api>, request: Request, next: Next) 
     } else {
         event(&method, &route, status, code)
     };
+    let owner = response.extensions().get::<OwnerAudit>().copied();
+    let event = event.filter(|event| !is_refusal_of_an_admin(event, owner));
     if let Some(event) = event {
-        let owner = response.extensions().get::<OwnerAudit>().copied();
         let mut subject = response
             .extensions()
             .get::<Subject>()
@@ -116,6 +125,11 @@ pub(crate) async fn audit(State(api): State<Api>, request: Request, next: Next) 
         log(event, &route, status, code, ip, subject, owner);
     }
     response
+}
+
+/// An `admin.refused` for a caller the gate admitted: spec 7.8 keeps that event for others.
+fn is_refusal_of_an_admin(event: &str, owner: Option<OwnerAudit>) -> bool {
+    event == "admin.refused" && owner.is_some_and(|owner| owner.admitted)
 }
 
 fn log(
@@ -140,10 +154,12 @@ fn log(
     let policy = policy.as_deref();
     let action_id = owner.action.map(tracing::field::display);
     let kind = owner.kind;
+    let invitation_id = owner.invitation.map(tracing::field::display);
+    let owner_id = owner.agent_owner.map(tracing::field::display);
     if (200..300).contains(&status) {
-        tracing::info!(target: "security", event, route, status, code, ip, user_id, device_id, agent_id, peer_id, conversation_id, count, policy, action_id, kind, "security event");
+        tracing::info!(target: "security", event, route, status, code, ip, user_id, device_id, agent_id, peer_id, conversation_id, count, policy, action_id, kind, invitation_id, owner_id, "security event");
     } else {
-        tracing::warn!(target: "security", event, route, status, code, ip, user_id, device_id, agent_id, peer_id, conversation_id, count, policy, action_id, kind, "security event");
+        tracing::warn!(target: "security", event, route, status, code, ip, user_id, device_id, agent_id, peer_id, conversation_id, count, policy, action_id, kind, invitation_id, owner_id, "security event");
     }
 }
 
@@ -163,6 +179,7 @@ pub(crate) fn event(
     }
     if status != StatusCode::UNAUTHORIZED
         && let Some(event) = owner_event(method, route, status.is_success())
+            .or_else(|| admin_event(method, route, status))
     {
         return Some(event);
     }
@@ -244,6 +261,59 @@ mod tests {
             let status = StatusCode::from_u16(status).unwrap();
             assert_eq!(join_event(status, code), expected, "{status} {code:?}");
         }
+    }
+
+    #[test]
+    fn each_admin_route_maps_to_its_event_and_a_refusal_to_admin_refused() {
+        use crate::audit_rules::ADMIN_EVENTS;
+
+        let events: Vec<&str> = ADMIN_EVENTS.iter().map(|(_, _, event)| *event).collect();
+        assert_eq!(
+            events,
+            [
+                "admin.invitation.created",
+                "admin.invitation.listed",
+                "admin.invitation.revoked",
+                "admin.view.agents",
+                "admin.view.conversations",
+                "admin.view.history",
+                "admin.view.attachment_link",
+                "admin.view.calls",
+            ]
+        );
+        for (method, route, expected) in ADMIN_EVENTS {
+            let method = Method::from_bytes(method.as_bytes()).unwrap();
+            let of =
+                |status: u16| event(&method, route, StatusCode::from_u16(status).unwrap(), None);
+            assert_eq!(of(200), Some(*expected), "{route}");
+            assert_eq!(of(201), Some(*expected), "{route}");
+            assert_eq!(of(404), Some("admin.refused"), "{route}");
+            assert_eq!(of(400), None, "{route}");
+            assert_eq!(of(401), Some("auth.token.refused"), "{route}");
+            assert_eq!(of(429), Some("auth.rate_limited"), "{route}");
+        }
+        let get = Method::GET;
+        let status = StatusCode::NOT_FOUND;
+        assert_eq!(event(&get, "/v1/admin/users/admin", status, None), None);
+    }
+
+    #[test]
+    fn head_is_audited_as_get() {
+        use crate::audit_rules::{admin_event, owner_event};
+
+        let ok = StatusCode::OK;
+        assert_eq!(
+            admin_event(&Method::HEAD, "/v1/admin/agents", ok),
+            Some("admin.view.agents")
+        );
+        assert_eq!(
+            owner_event(&Method::HEAD, "/v1/agents/{agent_id}/policy", true),
+            Some("agent.policy.read")
+        );
+        assert_eq!(
+            admin_event(&Method::HEAD, "/v1/admin/invitations", ok),
+            Some("admin.invitation.listed")
+        );
     }
 
     #[test]
