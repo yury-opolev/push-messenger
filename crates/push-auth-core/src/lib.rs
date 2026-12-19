@@ -7,6 +7,7 @@
 
 pub mod admin;
 pub mod agent_key;
+mod agent_view;
 mod agents;
 pub mod api;
 mod audit;
