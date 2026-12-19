@@ -234,6 +234,7 @@ pub async fn serve_with(
         },
     )
     .with_agents_per_user(config.agents_per_user)
+    .with_join_policy(config.join_policy)
     .with_reloadable_tokens(secrets.tokens.clone())
     .with_reloadable_links(secrets.links.clone())
     .with_sign_in(SignIn {

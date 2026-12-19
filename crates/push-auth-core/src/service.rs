@@ -16,6 +16,7 @@ use uuid::Uuid;
 use crate::entra::EntraSignIn;
 use crate::error::AuthError;
 use crate::identity::{Admission, Authenticator};
+use crate::join_policy::JoinPolicy;
 use crate::links::{LinkClaims, LinkError, LinkSigner, Purpose, password_stamp};
 use crate::outbox::{self, Email, Event, LINK_MINUTES};
 use crate::password::{Checked, HashGate, Passwords};
@@ -53,6 +54,7 @@ pub struct Auth {
     sign_in: SignIn,
     identity: Identity,
     pub(crate) agents_per_user: u32,
+    join_policy: JoinPolicy,
 }
 
 /// Seconds since the Unix epoch.
@@ -89,6 +91,7 @@ impl Auth {
             sign_in: SignIn::default(),
             identity: Identity::default(),
             agents_per_user: 2,
+            join_policy: JoinPolicy::default(),
         }
     }
 
@@ -167,6 +170,16 @@ impl Auth {
     pub fn with_agents_per_user(mut self, maximum: u32) -> Self {
         self.agents_per_user = maximum;
         self
+    }
+
+    /// Who may join; `open` unless set.
+    pub fn with_join_policy(mut self, policy: JoinPolicy) -> Self {
+        self.join_policy = policy;
+        self
+    }
+
+    pub fn join_policy(&self) -> JoinPolicy {
+        self.join_policy
     }
 
     pub(crate) fn app_tenants(&self) -> Option<&[Uuid]> {

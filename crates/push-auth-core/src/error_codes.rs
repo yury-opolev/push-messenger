@@ -14,6 +14,8 @@ pub(crate) fn sign_in_code(error: &AuthError) -> Option<&'static str> {
         AuthError::EntraTokenInvalid => "entra_token_invalid",
         AuthError::TokenInvalid => "token_invalid",
         AuthError::SignInNotPermitted => "sign_in_not_permitted",
+        AuthError::InvitationRequired => "invitation_required",
+        AuthError::InvitationInvalid => "invitation_invalid",
         _ => return None,
     };
     Some(code)

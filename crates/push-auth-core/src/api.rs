@@ -1157,6 +1157,15 @@ mod tests {
     }
 
     #[test]
+    fn invitation_errors_send_no_www_authenticate() {
+        for error in [AuthError::InvitationRequired, AuthError::InvitationInvalid] {
+            let response = error.into_response();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            assert!(response.headers().get(WWW_AUTHENTICATE).is_none());
+        }
+    }
+
+    #[test]
     fn identity_refusals_answer_their_codes() {
         for (error, status, code) in [
             (AuthError::TokenInvalid, 401, "token_invalid"),

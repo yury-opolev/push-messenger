@@ -22,6 +22,7 @@ mod error;
 mod error_codes;
 mod external;
 pub mod identity;
+mod join_policy;
 pub mod limits;
 pub mod links;
 pub mod outbox;
@@ -57,6 +58,7 @@ pub use identity::{
     AGENT_KEY_PROVIDER, Admission, AdmissionDecision, AuthenticationError, Authenticator,
     ENTRA_PROVIDER, Principal, RequestMeta,
 };
+pub use join_policy::JoinPolicy;
 pub use owners::{AgentOwnerApi, GrpcAgentOwners, NoAgentOwners};
 pub use profiles::{OwnProfile, PublicProfile};
 pub use server::{Overrides, init_logging, migrate, serve, serve_with, terminated};

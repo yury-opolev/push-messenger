@@ -184,6 +184,9 @@ auth:
   # Default active + unexpired pending agents per human owner, 0-100; admin overrides per user.
   # Global 0 disables reservation/redemption even with an override.
   agentsPerUser: 2
+  # Who may join. open: anyone who can sign in gets an account; invite: a new person
+  # needs an invitation. invite is refused with the password provider.
+  joinPolicy: open
   admin:
     # Serves auth-svc's admin API (session revocation, agent limits) on port 8082: never
     # through the chart's Ingresses, and only from networkPolicy.adminPeers (or a

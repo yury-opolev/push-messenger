@@ -75,6 +75,12 @@ pub enum AuthError {
     /// The owner's own contact with their agent cannot be changed through the owner routes.
     #[error("the owner's contact with the agent cannot be changed")]
     OwnerContact,
+    /// The join policy is `invite` and the new account named no invitation.
+    #[error("an invitation is required to join")]
+    InvitationRequired,
+    /// The invitation is unknown, used, expired or revoked; one message for every cause.
+    #[error("this invitation cannot be used")]
+    InvitationInvalid,
     #[error("the service is unavailable; try again")]
     Unavailable,
     /// No usable TURN servers: none configured, or the provider failed (spec 2026-11-03
@@ -109,7 +115,11 @@ impl AuthError {
             | Self::EntraTokenInvalid
             | Self::TokenInvalid
             | Self::SessionExpired => 401,
-            Self::EmailNotVerified | Self::SignInNotPermitted | Self::EnrollmentNotPermitted => 403,
+            Self::EmailNotVerified
+            | Self::SignInNotPermitted
+            | Self::EnrollmentNotPermitted
+            | Self::InvitationRequired
+            | Self::InvitationInvalid => 403,
             Self::DeviceNotFound
             | Self::UserNotFound
             | Self::AgentNotFound
@@ -166,7 +176,7 @@ mod tests {
     use crate::rules::Invalid;
 
     /// Every variant with the code it answers today.
-    fn every_variant() -> [(AuthError, &'static str); 30] {
+    fn every_variant() -> [(AuthError, &'static str); 32] {
         let invalid = Invalid {
             field: "body",
             reason: "bad",
@@ -208,6 +218,8 @@ mod tests {
             (AuthError::OwnerContact, "owner_contact"),
             (AuthError::Unavailable, "unavailable"),
             (AuthError::TurnUnavailable, "turn_unavailable"),
+            (AuthError::InvitationRequired, "invitation_required"),
+            (AuthError::InvitationInvalid, "invitation_invalid"),
         ]
     }
 
@@ -216,6 +228,26 @@ mod tests {
         for (error, code) in every_variant() {
             assert_eq!(error.code(), code, "{error:?}");
         }
+    }
+
+    #[test]
+    fn invitation_errors_are_403_not_retryable_and_name_no_cause() {
+        for (error, code) in [
+            (AuthError::InvitationRequired, "invitation_required"),
+            (AuthError::InvitationInvalid, "invitation_invalid"),
+        ] {
+            assert_eq!(error.code(), code);
+            assert_eq!(error.status(), 403);
+            assert!(!error.retryable());
+        }
+        assert_eq!(
+            AuthError::InvitationRequired.to_string(),
+            "an invitation is required to join"
+        );
+        assert_eq!(
+            AuthError::InvitationInvalid.to_string(),
+            "this invitation cannot be used"
+        );
     }
 
     #[test]

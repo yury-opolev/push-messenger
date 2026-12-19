@@ -4,6 +4,8 @@
 use axum::http::HeaderName;
 
 use super::ConfigError;
+use crate::entra::Providers;
+use crate::join_policy::JoinPolicy;
 
 /// `PUSH_AGENTS_PER_USER`: active and unexpired pending agents per human owner, 0 to 100
 /// (default 2).
@@ -19,6 +21,27 @@ pub(crate) fn agents_per_user(lookup: &dyn Fn(&str) -> Option<String>) -> Result
             value,
             reason: "use a whole number from 0 to 100".to_owned(),
         })
+}
+
+/// `PUSH_AUTH_JOIN_POLICY`: `open` or `invite` (default `open`). `invite` needs a provider
+/// that can carry an invitation, so it is refused with the password provider.
+pub(crate) fn join_policy(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    providers: &Providers,
+) -> Result<JoinPolicy, ConfigError> {
+    let value = lookup("PUSH_AUTH_JOIN_POLICY");
+    let invalid = |reason: String| ConfigError::Invalid {
+        name: "PUSH_AUTH_JOIN_POLICY",
+        value: value.clone().unwrap_or_default(),
+        reason,
+    };
+    let policy = JoinPolicy::parse(value.as_deref()).map_err(invalid)?;
+    if policy == JoinPolicy::Invite && providers.password {
+        return Err(invalid(
+            "invite cannot be used with the password provider".to_owned(),
+        ));
+    }
+    Ok(policy)
 }
 
 /// `PUSH_AUTH_CLIENT_IP_HEADER`: the header the ingress sets with the client address; unset
@@ -41,6 +64,7 @@ pub(crate) fn client_ip_header(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::entra::Providers;
 
     fn from(name: &'static str, value: &'static str) -> impl Fn(&str) -> Option<String> {
         move |asked| (asked == name).then(|| value.to_owned())
@@ -63,6 +87,30 @@ mod tests {
                 })
             ));
         }
+    }
+
+    #[test]
+    fn join_policy_with_password_is_refused() {
+        let invite = from("PUSH_AUTH_JOIN_POLICY", "invite");
+        let password = Providers::parse(Some("password")).unwrap();
+        let Err(ConfigError::Invalid { name, reason, .. }) = join_policy(&invite, &password) else {
+            panic!("the password provider and invite must be refused");
+        };
+        assert_eq!(name, "PUSH_AUTH_JOIN_POLICY");
+        assert!(reason.contains("password"), "{reason}");
+        let entra = Providers::parse(Some("entra")).unwrap();
+        assert_eq!(join_policy(&invite, &entra), Ok(JoinPolicy::Invite));
+        assert_eq!(
+            join_policy(&|_: &str| None, &password),
+            Ok(JoinPolicy::Open)
+        );
+        assert!(matches!(
+            join_policy(&from("PUSH_AUTH_JOIN_POLICY", "closed"), &entra),
+            Err(ConfigError::Invalid {
+                name: "PUSH_AUTH_JOIN_POLICY",
+                ..
+            })
+        ));
     }
 
     #[test]
