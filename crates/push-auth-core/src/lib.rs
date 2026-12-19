@@ -22,6 +22,7 @@ mod error;
 mod error_codes;
 mod external;
 pub mod identity;
+pub mod invitations;
 mod join_policy;
 pub mod limits;
 pub mod links;

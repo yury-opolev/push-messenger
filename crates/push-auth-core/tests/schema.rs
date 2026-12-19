@@ -93,6 +93,7 @@ async fn the_owner_migrates_and_a_second_run_changes_nothing() {
             "agent_key_assertion",
             "device",
             "external_identity",
+            "invitation",
             "outbox",
             "refresh_token",
             "released_identity",
@@ -152,14 +153,133 @@ async fn agents_have_an_immutable_human_owner_and_no_human_credentials() {
         error.as_database_error().unwrap().code().as_deref(),
         Some("23514")
     );
-    assert!(
-        sqlx::query("UPDATE auth.user_account SET disabled_at=now() WHERE user_id=$1")
-            .bind(owner)
+}
+
+/// An enabled agent `agent` of a new person `owner`: their ids, the owner's first.
+async fn owner_and_agent(pool: &PgPool) -> (Uuid, Uuid) {
+    let owner = insert_user(pool, "owner@example.com", "owner")
+        .await
+        .expect("the owner");
+    let agent = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO auth.user_account (user_id, handle, display_name, kind, owner_user_id) \
+         VALUES ($1, 'agent', 'Agent', 'agent', $2)",
+    )
+    .bind(agent)
+    .bind(owner)
+    .execute(pool)
+    .await
+    .expect("the agent");
+    (owner, agent)
+}
+
+#[tokio::test]
+async fn an_agent_cannot_be_an_admin() {
+    let (_container, url) = auth_database().await;
+    let pool = migrated(&url).await;
+    let (owner, agent) = owner_and_agent(&pool).await;
+    let admins: i64 = sqlx::query_scalar("SELECT count(*) FROM auth.user_account WHERE is_admin")
+        .fetch_one(&pool)
+        .await
+        .expect("count the admins");
+    assert_eq!(admins, 0, "nobody is an admin from the start");
+    let promote = |user: Uuid| {
+        sqlx::query("UPDATE auth.user_account SET is_admin = true WHERE user_id = $1")
+            .bind(user)
+            .execute(&pool)
+    };
+    promote(owner).await.expect("a person may be an admin");
+    let error = promote(agent).await.expect_err("an agent as an admin");
+    assert_eq!(constraint(error), "user_account_admin_is_human");
+}
+
+#[tokio::test]
+async fn a_person_may_now_be_disabled_and_agents_keep_their_rules() {
+    let (_container, url) = auth_database().await;
+    let pool = migrated(&url).await;
+    let (owner, agent) = owner_and_agent(&pool).await;
+    let disabled = sqlx::query(
+        "UPDATE auth.user_account SET disabled_at = now() WHERE user_id = $1 AND kind = 'user'",
+    )
+    .bind(owner)
+    .execute(&pool)
+    .await
+    .expect("disable a person");
+    assert_eq!(disabled.rows_affected(), 1);
+    for (statement, why) in [
+        (
+            "INSERT INTO auth.user_account (user_id, handle, display_name, kind, owner_user_id) \
+             VALUES ($1, 'orphan', 'Orphan', 'agent', NULL)",
+            "an agent without an owner",
+        ),
+        (
+            "UPDATE auth.user_account SET owner_user_id = user_id WHERE user_id = $1",
+            "an agent that owns itself",
+        ),
+        (
+            "UPDATE auth.user_account SET email = 'agent@example.com' WHERE user_id = $1",
+            "an agent with an email address",
+        ),
+    ] {
+        let id = if statement.starts_with("INSERT") {
+            Uuid::now_v7()
+        } else {
+            agent
+        };
+        let error = sqlx::query(statement)
+            .bind(id)
             .execute(&pool)
             .await
-            .is_err(),
-        "only agents have a disabled tombstone"
+            .expect_err(why);
+        assert_eq!(sqlstate(error), "23514", "{why}");
+    }
+    let kind_check: String = sqlx::query_scalar(
+        "SELECT pg_get_constraintdef(oid) FROM pg_constraint \
+         WHERE conname = 'user_account_kind_check'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("the kind check");
+    assert!(
+        kind_check.contains("owner_user_id <> user_id"),
+        "the trigger is not the only guard: {kind_check}"
     );
+}
+
+#[tokio::test]
+async fn invitation_hash_and_state_stay_in_step() {
+    let (_container, url) = auth_database().await;
+    let pool = migrated(&url).await;
+    let insert = |hash: Option<Vec<u8>>, used: bool, revoked: bool| {
+        sqlx::query(
+            "INSERT INTO auth.invitation (invitation_id, code_hash, expires_at, used_at, revoked_at) \
+             VALUES ($1, $2, now() + interval '1 day', \
+             CASE WHEN $3 THEN now() END, CASE WHEN $4 THEN now() END)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(hash)
+        .bind(used)
+        .bind(revoked)
+        .execute(&pool)
+    };
+    let hash = |byte: u8| Some(vec![byte; 32]);
+    insert(hash(1), false, false).await.expect("a waiting row");
+    insert(None, true, false).await.expect("a used row");
+    insert(None, false, true).await.expect("a revoked row");
+    for (code_hash, used, revoked, why) in [
+        (hash(2), true, false, "a used row with a hash"),
+        (hash(3), false, true, "a revoked row with a hash"),
+        (None, false, false, "no hash, not used and not revoked"),
+        (None, true, true, "used and revoked"),
+        (Some(vec![4; 31]), false, false, "a hash of 31 bytes"),
+    ] {
+        let error = insert(code_hash, used, revoked).await.expect_err(why);
+        assert_eq!(sqlstate(error), "23514", "{why}");
+    }
+    let error = insert(hash(1), false, false)
+        .await
+        .expect_err("the same hash again");
+    assert_eq!(constraint(error), "invitation_code_hash_key");
 }
 
 #[tokio::test]
@@ -286,6 +406,7 @@ async fn the_worker_may_drain_the_outbox_and_nothing_else() {
     for statement in [
         "SELECT count(*) FROM auth.user_account",
         "SELECT count(*) FROM auth.refresh_token",
+        "SELECT count(*) FROM auth.invitation",
         "INSERT INTO auth.outbox (event_id, kind, payload) \
          VALUES (gen_random_uuid(), 'user.verified', '{}')",
         "UPDATE auth.outbox SET payload = '{}'",
