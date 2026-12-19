@@ -31,6 +31,7 @@ use crate::rules::{self, Invalid};
 use crate::service::Auth;
 use crate::templates::{NoTemplates, TemplateRegistry};
 
+mod accounts;
 mod templates;
 
 /// Largest request body.
@@ -192,31 +193,49 @@ impl AdminApi {
     }
 }
 
+const REVOKE_SESSIONS_PATH: &str = "/v1/admin/users/revoke-sessions";
+const AGENT_LIMIT_PATH: &str = "/v1/admin/users/agent-limit";
+const ADMIN_FLAG_PATH: &str = "/v1/admin/users/admin";
+const OPERATOR_INVITATIONS_PATH: &str = "/v1/admin/operator-invitations";
+const TEMPLATES_PATH: &str = "/v1/admin/templates";
+const TEMPLATE_PATH: &str = "/v1/admin/templates/{template}";
+const APPROVE_PATH: &str = "/v1/admin/templates/{template}/approve";
+const REJECT_PATH: &str = "/v1/admin/templates/{template}/reject";
+const REVOKE_PATH: &str = "/v1/admin/templates/{template}/revoke";
+
+/// Every path [`admin_router`] serves, and the routes are built from these names, so the
+/// table cannot drift from the router. None is served on the public listener.
+#[cfg(test)]
+pub(crate) const OPERATOR_PATHS: &[&str] = &[
+    REVOKE_SESSIONS_PATH,
+    AGENT_LIMIT_PATH,
+    ADMIN_FLAG_PATH,
+    OPERATOR_INVITATIONS_PATH,
+    TEMPLATES_PATH,
+    TEMPLATE_PATH,
+    APPROVE_PATH,
+    REJECT_PATH,
+    REVOKE_PATH,
+];
+
 /// The admin router; serve it with `into_make_service_with_connect_info::<SocketAddr>()`.
 pub fn admin_router(admin: AdminApi) -> Router {
     Router::new()
-        .route("/v1/admin/users/revoke-sessions", post(revoke_sessions))
+        .route(REVOKE_SESSIONS_PATH, post(revoke_sessions))
+        .route(AGENT_LIMIT_PATH, post(set_agent_limit).get(get_agent_limit))
         .route(
-            "/v1/admin/users/agent-limit",
-            post(set_agent_limit).get(get_agent_limit),
-        )
-        .route("/v1/admin/templates", get(templates::list_templates))
-        .route(
-            "/v1/admin/templates/{template}",
-            get(templates::show_template),
+            ADMIN_FLAG_PATH,
+            post(accounts::set_admin).get(accounts::get_admin),
         )
         .route(
-            "/v1/admin/templates/{template}/approve",
-            post(templates::approve_template),
+            OPERATOR_INVITATIONS_PATH,
+            post(accounts::operator_invitation),
         )
-        .route(
-            "/v1/admin/templates/{template}/reject",
-            post(templates::reject_template),
-        )
-        .route(
-            "/v1/admin/templates/{template}/revoke",
-            post(templates::revoke_template),
-        )
+        .route(TEMPLATES_PATH, get(templates::list_templates))
+        .route(TEMPLATE_PATH, get(templates::show_template))
+        .route(APPROVE_PATH, post(templates::approve_template))
+        .route(REJECT_PATH, post(templates::reject_template))
+        .route(REVOKE_PATH, post(templates::revoke_template))
         .layer(axum::middleware::map_response(
             |mut response: Response| async move {
                 response
@@ -302,6 +321,17 @@ struct AgentLimitQuery {
     handle: Option<String>,
 }
 
+impl AgentLimitQuery {
+    /// The one account the query names, by id or by handle.
+    fn selector(self) -> Result<UserSelector, AuthError> {
+        match (self.user_id, self.handle) {
+            (Some(id), None) => Ok(UserSelector::Id(id)),
+            (None, Some(handle)) => Ok(UserSelector::Handle(rules::handle(&handle)?)),
+            _ => Err(invalid("give exactly one of user_id or handle")),
+        }
+    }
+}
+
 async fn get_agent_limit(
     State(admin): State<AdminApi>,
     query: Result<Query<AgentLimitQuery>, QueryRejection>,
@@ -309,11 +339,7 @@ async fn get_agent_limit(
 ) -> Result<Response, AuthError> {
     let ip = admin.admit(request.headers(), request.extensions()).await?;
     let Query(query) = query.map_err(|_| invalid("expected user_id or handle"))?;
-    let selector = match (query.user_id, query.handle) {
-        (Some(id), None) => UserSelector::Id(id),
-        (None, Some(handle)) => UserSelector::Handle(rules::handle(&handle)?),
-        _ => return Err(invalid("give exactly one of user_id or handle")),
-    };
+    let selector = query.selector()?;
     let user_id = admin.auth.find_user(&selector).await?;
     let (answer, _) = admin.auth.agent_allowance(user_id, None).await?;
     tracing::info!(

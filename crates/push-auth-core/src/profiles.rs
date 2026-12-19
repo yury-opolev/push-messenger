@@ -69,6 +69,8 @@ pub struct OwnProfile {
     /// An agent's owner, as on [`PublicProfile`].
     pub owner_display_name: Option<String>,
     pub owner_handle: Option<String>,
+    /// Whether the person may use the admin routes (spec 2026-12-18 invitations and admins).
+    pub is_admin: bool,
 }
 
 /// The owner's current name and handle, joined as `owner` (an enabled account only).
@@ -81,7 +83,7 @@ impl Auth {
         let row = sqlx::query(&format!(
             "SELECT account.handle::text, account.display_name, \
              coalesce(account.email::text, identity.email), account.kind, account.owner_user_id, \
-             owner.display_name, owner.handle::text \
+             owner.display_name, owner.handle::text, account.is_admin \
              FROM auth.user_account AS account \
              LEFT JOIN auth.external_identity AS identity ON identity.user_id = account.user_id \
              {OWNER_JOIN} \
@@ -100,6 +102,7 @@ impl Auth {
             owner_user_id: row.get(4),
             owner_display_name: row.get(5),
             owner_handle: row.get(6),
+            is_admin: row.get(7),
         })
     }
 
@@ -176,7 +179,7 @@ impl Auth {
         let handle = rules::handle(handle)?;
         let row = sqlx::query(&format!(
             "SELECT account.user_id, account.handle::text, account.display_name, account.kind, \
-             account.owner_user_id, owner.display_name, owner.handle::text \
+             account.owner_user_id, owner.display_name, owner.handle::text, account.is_admin \
              FROM auth.user_account AS account {OWNER_JOIN} \
              WHERE account.handle = $1::citext AND account.email_verified_at IS NOT NULL \
              AND account.disabled_at IS NULL"

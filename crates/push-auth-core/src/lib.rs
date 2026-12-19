@@ -30,6 +30,7 @@ pub mod outbox;
 mod own_profile;
 pub mod owners;
 pub mod password;
+mod people;
 mod profiles;
 pub mod rules;
 mod secrets;

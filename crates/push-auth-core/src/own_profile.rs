@@ -23,6 +23,7 @@ pub(crate) fn own_profile_json(profile: &OwnProfile) -> Value {
         "owner_user_id": profile.owner_user_id,
         "owner_display_name": profile.owner_display_name,
         "owner_handle": profile.owner_handle,
+        "is_admin": profile.is_admin,
     })
 }
 

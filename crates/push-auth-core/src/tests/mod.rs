@@ -16,6 +16,7 @@ mod identity_api;
 mod identity_server;
 mod invitations;
 mod join;
+mod operator_accounts;
 mod owners;
 mod switch;
 mod templates;
