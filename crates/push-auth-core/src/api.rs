@@ -26,7 +26,7 @@ use axum::http::request::Parts;
 use axum::http::{Extensions, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post};
-use axum::{Extension, Form, Json, Router};
+use axum::{Form, Json, Router};
 use chrono::SecondsFormat;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -38,11 +38,13 @@ use crate::calls::{CallCursor, CallLog};
 use crate::devices::{Caller, Tokens};
 use crate::directory::Directory;
 use crate::error::AuthError;
-use crate::identity::{IdentityState, Principal, identify};
+use crate::identity::{IdentityState, identify};
 use crate::limits::{Action, Limits};
+use crate::own_profile::{ProfileBody, own_profile, update_profile};
 use crate::owners::{self, AgentOwnerApi};
 use crate::rules::{self, Invalid};
 use crate::service::{Auth, Signup};
+use crate::sign_in::sign_in;
 use crate::templates::{TemplateRegistry, rfc3339};
 use crate::turn::Turn;
 
@@ -74,6 +76,21 @@ pub struct Api {
 /// exist (404); `/v1/auth/{provider}` exists for each offered authenticator only, Entra
 /// ID's at `/v1/auth/entra` (spec 2026-10-19 D9; pluggable identity D7).
 pub fn router(api: Api) -> Router {
+    Router::new()
+        .merge(sign_in_routes(&api))
+        .merge(account_routes())
+        .merge(owner_routes())
+        .route_layer(axum::middleware::from_fn_with_state(
+            api.clone(),
+            audit::audit,
+        ))
+        .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(axum::middleware::map_response(no_store_by_default))
+        .with_state(api)
+}
+
+/// The password routes when enabled, and one `/v1/auth/{provider}` per authenticator.
+fn sign_in_routes(api: &Api) -> Router<Api> {
     let mut routes: Router<Api> = Router::new();
     if api.auth.password_enabled() {
         routes = routes
@@ -97,6 +114,11 @@ pub fn router(api: Api) -> Router {
         );
     }
     routes
+}
+
+/// Refresh, JWKS, devices, agent management, users, templates and calls.
+fn account_routes() -> Router<Api> {
+    Router::new()
         .route("/v1/auth/refresh", post(refresh))
         .route("/v1/auth/jwks", get(jwks))
         .route("/v1/devices", post(register_device).get(list_devices))
@@ -106,6 +128,18 @@ pub fn router(api: Api) -> Router {
             "/v1/agents/{agent_id}",
             delete(delete_agent).patch(update_agent),
         )
+        .route("/v1/users", get(profiles))
+        .route("/v1/users/me", get(own_profile).patch(update_profile))
+        .route("/v1/users/lookup", get(lookup))
+        .route("/v1/templates", post(submit_template).get(template_catalog))
+        .route("/v1/calls", get(call_history))
+        .route("/v1/calls/{call_id}", delete(hide_call))
+        .route("/v1/calls/ice-servers", get(ice_servers))
+}
+
+/// Every `/v1/agents/{agent_id}/...` route of an agent's owner.
+fn owner_routes() -> Router<Api> {
+    Router::new()
         .route(
             "/v1/agents/{agent_id}/policy",
             get(owners::get_policy).put(owners::put_policy),
@@ -158,20 +192,6 @@ pub fn router(api: Api) -> Router {
             "/v1/agents/{agent_id}/outgoing/{action_id}/decline",
             post(owners::decline_outgoing),
         )
-        .route("/v1/users", get(profiles))
-        .route("/v1/users/me", get(own_profile).patch(update_profile))
-        .route("/v1/users/lookup", get(lookup))
-        .route("/v1/templates", post(submit_template).get(template_catalog))
-        .route("/v1/calls", get(call_history))
-        .route("/v1/calls/{call_id}", delete(hide_call))
-        .route("/v1/calls/ice-servers", get(ice_servers))
-        .route_layer(axum::middleware::from_fn_with_state(
-            api.clone(),
-            audit::audit,
-        ))
-        .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY_BYTES))
-        .layer(axum::middleware::map_response(no_store_by_default))
-        .with_state(api)
 }
 
 async fn no_store_by_default(mut response: Response) -> Response {
@@ -323,7 +343,7 @@ pub(crate) async fn caller(api: &Api, headers: &HeaderMap) -> Result<Caller, Aut
 }
 
 /// Tokens as JSON, with their user and device for the security log.
-fn tokens_response(status: StatusCode, tokens: &Tokens) -> Response {
+pub(crate) fn tokens_response(status: StatusCode, tokens: &Tokens) -> Response {
     let mut response = (status, Json(tokens_json(tokens))).into_response();
     response.extensions_mut().insert(Subject {
         user: Some(tokens.user_id),
@@ -465,58 +485,6 @@ async fn login(
             let tokens = api
                 .auth
                 .login_device(&body.email, &body.password, device_id)
-                .await?;
-            tokens_response(StatusCode::OK, &tokens)
-        }
-    })
-}
-
-#[derive(Deserialize)]
-struct SignInBody {
-    /// The handle of a new account; ignored once the account exists.
-    #[serde(default)]
-    handle: Option<String>,
-    #[serde(default)]
-    device_id: Option<Uuid>,
-    #[serde(default)]
-    enrollment_code: Option<String>,
-}
-
-/// `POST /v1/auth/{provider} {token?, handle?, device_id?, enrollment_code?}` (spec 2026-10-19 Entra ID
-/// sign-in D10, pluggable identity D5), behind the identity middleware, which put the
-/// principal here: without `device_id` a registration token, as `POST /v1/auth/login`
-/// answers; with it, new tokens for that active device and a new session.
-async fn sign_in(
-    State(api): State<Api>,
-    Extension(principal): Extension<Principal>,
-    JsonBody(body): JsonBody<SignInBody>,
-) -> Result<Response, AuthError> {
-    let handle = body.handle.as_deref();
-    if body.enrollment_code.is_some() && body.device_id.is_some() {
-        return Err(bad_body());
-    }
-    Ok(match body.device_id {
-        None => {
-            let signed_in = match body.enrollment_code.as_deref() {
-                Some(code) => api.auth.enroll_agent(&principal, code).await?,
-                None => api.auth.sign_in_external(&principal, handle).await?,
-            };
-            let mut response = Json(json!({
-                "user_id": signed_in.user_id,
-                "registration_token": signed_in.registration.token,
-                "expires_in_s": signed_in.registration.expires_in_s,
-            }))
-            .into_response();
-            response.extensions_mut().insert(Subject {
-                user: Some(signed_in.user_id),
-                device: None,
-            });
-            response
-        }
-        Some(device_id) => {
-            let tokens = api
-                .auth
-                .sign_in_external_device(&principal, handle, device_id)
                 .await?;
             tokens_response(StatusCode::OK, &tokens)
         }
@@ -761,60 +729,6 @@ async fn revoke_device(
     response.extensions_mut().insert(Subject {
         user: Some(caller.user_id),
         device: Some(device_id),
-    });
-    Ok(response)
-}
-
-fn own_profile_json(profile: &crate::profiles::OwnProfile) -> Value {
-    json!({
-        "user_id": profile.user_id,
-        "handle": profile.handle,
-        "display_name": profile.display_name,
-        "email": profile.email,
-        "kind": profile.kind,
-        "owner_user_id": profile.owner_user_id,
-        "owner_display_name": profile.owner_display_name,
-        "owner_handle": profile.owner_handle,
-    })
-}
-
-async fn own_profile(State(api): State<Api>, headers: HeaderMap) -> Result<Response, AuthError> {
-    let caller = caller(&api, &headers).await?;
-    let profile = api.auth.own_profile(caller).await?;
-    Ok(Json(own_profile_json(&profile)).into_response())
-}
-
-#[derive(Deserialize)]
-struct ProfileBody {
-    #[serde(default)]
-    display_name: Option<String>,
-    #[serde(default)]
-    handle: Option<String>,
-}
-
-/// `PATCH /v1/users/me {display_name?, handle?}`: the access token is the only proof
-/// needed (spec D14); a handle change is rate limited per IP and per user.
-async fn update_profile(
-    State(api): State<Api>,
-    headers: HeaderMap,
-    ClientIp(ip): ClientIp,
-    JsonBody(body): JsonBody<ProfileBody>,
-) -> Result<Response, AuthError> {
-    let caller = caller(&api, &headers).await?;
-    if body.handle.is_some() {
-        let user = caller.user_id.to_string();
-        api.limits
-            .check(Action::HandleChange, ip, Some(&user))
-            .await?;
-    }
-    let profile = api
-        .auth
-        .update_profile(caller, body.display_name.as_deref(), body.handle.as_deref())
-        .await?;
-    let mut response = Json(own_profile_json(&profile)).into_response();
-    response.extensions_mut().insert(Subject {
-        user: Some(caller.user_id),
-        device: Some(caller.device_id),
     });
     Ok(response)
 }
@@ -1274,5 +1188,100 @@ mod tests {
         assert_eq!(parsed(" 2001:db8::1 ").as_deref(), Some("2001:db8::1"));
         assert_eq!(parsed("198.51.100.4, unknown"), None);
         assert_eq!(parsed(""), None);
+    }
+
+    const AGENT: &str = "0190e2a0-0000-7000-8000-000000000001";
+    const OTHER: &str = "0190e2a0-0000-7000-8000-000000000002";
+
+    /// Every method and path the router serves, with ids made up.
+    fn served_routes() -> Vec<(&'static str, String)> {
+        let agent = format!("/v1/agents/{AGENT}");
+        let mut routes: Vec<(&'static str, String)> = [
+            ("POST", "/v1/auth/signup"),
+            ("GET", "/v1/auth/verify"),
+            ("POST", "/v1/auth/verify"),
+            ("POST", "/v1/auth/verify/resend"),
+            ("POST", "/v1/auth/login"),
+            ("POST", "/v1/auth/password/forgot"),
+            ("GET", "/v1/auth/password/reset"),
+            ("POST", "/v1/auth/password/reset"),
+            ("POST", "/v1/auth/entra"),
+            ("POST", "/v1/auth/refresh"),
+            ("GET", "/v1/auth/jwks"),
+            ("POST", "/v1/devices"),
+            ("GET", "/v1/devices"),
+            ("POST", "/v1/agents"),
+            ("GET", "/v1/agents"),
+            ("GET", "/v1/users"),
+            ("GET", "/v1/users/me"),
+            ("PATCH", "/v1/users/me"),
+            ("GET", "/v1/users/lookup"),
+            ("POST", "/v1/templates"),
+            ("GET", "/v1/templates"),
+            ("GET", "/v1/calls"),
+            ("GET", "/v1/calls/ice-servers"),
+        ]
+        .map(|(method, path)| (method, path.to_owned()))
+        .to_vec();
+        routes.extend([
+            ("DELETE", format!("/v1/devices/{OTHER}")),
+            ("DELETE", format!("/v1/calls/{OTHER}")),
+            ("DELETE", agent.clone()),
+            ("PATCH", agent.clone()),
+        ]);
+        for (method, tail) in [
+            ("GET", "policy"),
+            ("PUT", "policy"),
+            ("GET", "requests"),
+            ("POST", &format!("requests/{OTHER}/approve")),
+            ("POST", &format!("requests/{OTHER}/decline")),
+            ("POST", &format!("requests/{OTHER}/block")),
+            ("GET", "contacts"),
+            ("GET", "conversations"),
+            ("GET", &format!("conversations/{OTHER}/messages")),
+            ("GET", "calls"),
+            (
+                "GET",
+                &format!("conversations/{OTHER}/messages/{OTHER}/attachments/{OTHER}/link"),
+            ),
+            ("DELETE", &format!("contacts/{OTHER}")),
+            ("GET", "outgoing-policy"),
+            ("PUT", "outgoing-policy"),
+            ("GET", "inbound-policy"),
+            ("PUT", "inbound-policy"),
+            ("GET", "outgoing"),
+            ("POST", &format!("outgoing/{OTHER}/approve")),
+            ("POST", &format!("outgoing/{OTHER}/decline")),
+        ] {
+            routes.push((method, format!("{agent}/{tail}")));
+        }
+        routes
+    }
+
+    async fn status_without_token(router: &axum::Router, method: &str, path: &str) -> StatusCode {
+        use tower::ServiceExt;
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .body(Body::empty())
+            .unwrap();
+        router.clone().oneshot(request).await.unwrap().status()
+    }
+
+    #[tokio::test]
+    async fn every_public_route_answers_as_before() {
+        let world = crate::tests::world(crate::tests::Offer::Both).await;
+        for (method, path) in served_routes() {
+            let status = status_without_token(&world.router, method, &path).await;
+            assert_ne!(status, StatusCode::NOT_FOUND, "{method} {path}");
+            assert_ne!(status, StatusCode::METHOD_NOT_ALLOWED, "{method} {path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unknown_path_is_404() {
+        let world = crate::tests::world(crate::tests::Offer::Both).await;
+        let status = status_without_token(&world.router, "GET", "/v1/nothing").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 }

@@ -619,7 +619,6 @@ function-lines	crates/push-auth-core TurnSettings::from_lookup	93
 function-lines	crates/push-auth-core ValidatorSettings::from_lookup	122
 function-lines	crates/push-auth-core check_overrides	70
 function-lines	crates/push-auth-core identify	71
-function-lines	crates/push-auth-core router	100
 function-lines	crates/push-auth-core serve_with	262
 function-lines	crates/push-auth-core validate	82
 function-lines	crates/push-auth-core verify	64

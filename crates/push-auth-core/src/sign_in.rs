@@ -1,0 +1,66 @@
+//! `POST /v1/auth/{provider}`: sign-in with an external identity.
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
+use serde::Deserialize;
+use serde_json::json;
+use uuid::Uuid;
+
+use crate::api::{Api, JsonBody, bad_body, tokens_response};
+use crate::audit::Subject;
+use crate::error::AuthError;
+use crate::identity::Principal;
+
+#[derive(Deserialize)]
+pub(crate) struct SignInBody {
+    /// The handle of a new account; ignored once the account exists.
+    #[serde(default)]
+    handle: Option<String>,
+    #[serde(default)]
+    device_id: Option<Uuid>,
+    #[serde(default)]
+    enrollment_code: Option<String>,
+}
+
+/// `POST /v1/auth/{provider} {token?, handle?, device_id?, enrollment_code?}` (spec 2026-10-19 Entra ID
+/// sign-in D10, pluggable identity D5), behind the identity middleware, which put the
+/// principal here: without `device_id` a registration token, as `POST /v1/auth/login`
+/// answers; with it, new tokens for that active device and a new session.
+pub(crate) async fn sign_in(
+    State(api): State<Api>,
+    Extension(principal): Extension<Principal>,
+    JsonBody(body): JsonBody<SignInBody>,
+) -> Result<Response, AuthError> {
+    let handle = body.handle.as_deref();
+    if body.enrollment_code.is_some() && body.device_id.is_some() {
+        return Err(bad_body());
+    }
+    Ok(match body.device_id {
+        None => {
+            let signed_in = match body.enrollment_code.as_deref() {
+                Some(code) => api.auth.enroll_agent(&principal, code).await?,
+                None => api.auth.sign_in_external(&principal, handle).await?,
+            };
+            let mut response = Json(json!({
+                "user_id": signed_in.user_id,
+                "registration_token": signed_in.registration.token,
+                "expires_in_s": signed_in.registration.expires_in_s,
+            }))
+            .into_response();
+            response.extensions_mut().insert(Subject {
+                user: Some(signed_in.user_id),
+                device: None,
+            });
+            response
+        }
+        Some(device_id) => {
+            let tokens = api
+                .auth
+                .sign_in_external_device(&principal, handle, device_id)
+                .await?;
+            tokens_response(StatusCode::OK, &tokens)
+        }
+    })
+}
