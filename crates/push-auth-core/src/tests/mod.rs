@@ -15,6 +15,7 @@ mod identity_accounts;
 mod identity_api;
 mod identity_server;
 mod invitations;
+mod join;
 mod owners;
 mod switch;
 mod templates;
@@ -43,6 +44,7 @@ use crate::entra::{EntraIdentity, EntraSignIn, KeyTiming};
 use crate::identity::{
     Admission, AdmissionDecision, AuthenticationError, Authenticator, Principal, RequestMeta,
 };
+use crate::join_policy::JoinPolicy;
 use crate::limits::{Limits, MemoryCounter};
 use crate::links::LinkSigner;
 use crate::password::Passwords;
@@ -85,6 +87,11 @@ pub(crate) async fn world(offer: Offer) -> World {
     world_with(offer, None, None).await
 }
 
+/// As [`world`], where `policy` says who may join.
+pub(crate) async fn world_with_policy(offer: Offer, policy: JoinPolicy) -> World {
+    world(offer).await.under(policy)
+}
+
 /// As [`world`], also offering `external` and asking `admission`.
 pub(crate) async fn world_with(
     offer: Offer,
@@ -121,7 +128,19 @@ pub(crate) async fn world_with(
     if let Some(admission) = admission {
         auth = auth.with_admission(admission);
     }
-    let router = router(Api {
+    let router = routes(&auth);
+    World {
+        _container: container,
+        pool,
+        auth,
+        router,
+        stub,
+    }
+}
+
+/// The public API of `auth`: in-memory rate limits, the client IP in `x-real-ip`.
+fn routes(auth: &Auth) -> Router {
+    router(Api {
         auth: auth.clone(),
         limits: Limits::new(Arc::new(MemoryCounter::default())),
         client_ip_header: Some(HeaderName::from_static("x-real-ip")),
@@ -130,14 +149,7 @@ pub(crate) async fn world_with(
         call_history: Arc::new(crate::calls::NoCalls),
         agent_owners: Arc::new(crate::owners::NoAgentOwners),
         turn: Arc::new(crate::turn::Turn::disabled()),
-    });
-    World {
-        _container: container,
-        pool,
-        auth,
-        router,
-        stub,
-    }
+    })
 }
 
 /// The service on `pool` offering `sign_in`, with the settings every world uses.
@@ -217,6 +229,13 @@ pub(crate) async fn entra_user(auth: &Auth, object_id: Uuid) -> Tokens {
 }
 
 impl World {
+    /// This world, where `policy` says who may join, with fresh rate limits.
+    pub fn under(mut self, policy: JoinPolicy) -> Self {
+        self.auth = self.auth.with_join_policy(policy);
+        self.router = routes(&self.auth);
+        self
+    }
+
     /// The outbox, oldest first: `(kind, payload)`.
     pub async fn outbox(&self) -> Vec<(String, Value)> {
         sqlx::query_as("SELECT kind, payload FROM auth.outbox ORDER BY created_at, event_id")

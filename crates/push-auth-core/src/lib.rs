@@ -54,7 +54,7 @@ pub use db::{
 pub use devices::{Caller, DeviceInfo, MAX_ACTIVE_DEVICES, REFRESH_GRACE, Tokens};
 pub use directory::{Directory, GrpcDirectory, NoDirectory};
 pub use error::AuthError;
-pub use external::{EntraRegistration, ExternalRegistration};
+pub use external::{EntraRegistration, ExternalRegistration, NewAccount};
 pub use identity::{
     AGENT_KEY_PROVIDER, Admission, AdmissionDecision, AuthenticationError, Authenticator,
     ENTRA_PROVIDER, Principal, RequestMeta,

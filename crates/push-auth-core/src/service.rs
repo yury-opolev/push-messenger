@@ -178,7 +178,7 @@ impl Auth {
         self
     }
 
-    pub fn join_policy(&self) -> JoinPolicy {
+    pub(crate) fn join_policy(&self) -> JoinPolicy {
         self.join_policy
     }
 

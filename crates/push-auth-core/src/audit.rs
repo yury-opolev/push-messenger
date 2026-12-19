@@ -17,7 +17,7 @@ use axum::response::Response;
 use uuid::Uuid;
 
 use crate::api::{Api, client_ip};
-use crate::audit_rules::{EVENT_RULES, When, find_event, owner_event};
+use crate::audit_rules::{EVENT_RULES, When, find_event, join_event, owner_event};
 use crate::identity::AGENT_KEY_ROUTE;
 
 /// The error code of a refused request ([`crate::AuthError::code`]), attached to its
@@ -89,7 +89,9 @@ pub(crate) async fn audit(State(api): State<Api>, request: Request, next: Next) 
     let response = next.run(request).await;
     let status = response.status();
     let code = response.extensions().get::<ErrorCode>().map(|code| code.0);
-    let event = if route == AGENT_KEY_ROUTE && api.auth.agent_key_offered() {
+    let event = if let Some(refused) = join_event(status, code) {
+        Some(refused)
+    } else if route == AGENT_KEY_ROUTE && api.auth.agent_key_offered() {
         sign_in_event(
             status,
             code,
@@ -227,6 +229,21 @@ mod tests {
             Some("auth.external.failure"),
             "bad, expired and spent codes share the actual EnrollmentInvalid response"
         );
+    }
+
+    #[test]
+    fn only_a_403_for_want_of_an_invitation_is_a_refused_join() {
+        for (status, code, expected) in [
+            (403, Some("invitation_required"), Some("auth.join.refused")),
+            (403, Some("invitation_invalid"), Some("auth.join.refused")),
+            (403, Some("sign_in_not_permitted"), None),
+            (403, None, None),
+            (400, Some("invitation_invalid"), None),
+            (200, None, None),
+        ] {
+            let status = StatusCode::from_u16(status).unwrap();
+            assert_eq!(join_event(status, code), expected, "{status} {code:?}");
+        }
     }
 
     #[test]

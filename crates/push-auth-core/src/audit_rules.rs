@@ -308,6 +308,14 @@ pub(crate) fn find_event(
         .map(|rule| rule.event)
 }
 
+/// `auth.join.refused` for an answer that refuses a new person for want of a usable
+/// invitation, whichever sign-in route gave it: only sign-in answers with these codes.
+pub(crate) fn join_event(status: StatusCode, code: Option<&str>) -> Option<&'static str> {
+    let refused = status == StatusCode::FORBIDDEN
+        && matches!(code, Some("invitation_required" | "invitation_invalid"));
+    refused.then_some("auth.join.refused")
+}
+
 /// The event of an answer of an agent's owner route, if `route` is one: what the owner did,
 /// or `agent.owner.refused` (a stranger probing, a missing request).
 pub(crate) fn owner_event(method: &Method, route: &str, ok: bool) -> Option<&'static str> {

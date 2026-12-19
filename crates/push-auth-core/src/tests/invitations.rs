@@ -22,11 +22,11 @@ const WATCHED: Duration = Duration::from_millis(300);
 
 impl World {
     /// A waiting invitation the operator made.
-    async fn invitation(&self) -> NewInvitation {
+    pub(super) async fn invitation(&self) -> NewInvitation {
         self.invitation_by(None).await
     }
 
-    async fn invitation_by(&self, created_by: Option<Uuid>) -> NewInvitation {
+    pub(super) async fn invitation_by(&self, created_by: Option<Uuid>) -> NewInvitation {
         self.auth
             .create_invitation(created_by, InvitationRequest::default())
             .await
@@ -39,7 +39,7 @@ impl World {
     }
 
     /// The stored row as JSON, every column included.
-    async fn stored(&self, invitation_id: Uuid) -> Value {
+    pub(super) async fn stored(&self, invitation_id: Uuid) -> Value {
         sqlx::query_scalar(
             "SELECT to_jsonb(invitation) FROM auth.invitation WHERE invitation_id = $1",
         )
@@ -57,7 +57,7 @@ impl World {
     }
 
     /// Makes an invitation one that ran out an hour ago.
-    async fn expire(&self, invitation_id: Uuid) {
+    pub(super) async fn expire(&self, invitation_id: Uuid) {
         sqlx::query(
             "UPDATE auth.invitation SET created_at = now() - interval '2 hours', \
              expires_at = now() - interval '1 hour' WHERE invitation_id = $1",
@@ -73,7 +73,7 @@ impl World {
     }
 
     /// The state the list gives an invitation.
-    async fn state(&self, invitation_id: Uuid) -> InvitationState {
+    pub(super) async fn state(&self, invitation_id: Uuid) -> InvitationState {
         let listed = self.auth.list_invitations().await.unwrap();
         listed
             .iter()

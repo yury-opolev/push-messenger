@@ -287,7 +287,7 @@ impl Auth {
 
 /// The invitation a code opened.
 #[derive(Debug)]
-pub struct ClaimedInvitation {
+pub(crate) struct ClaimedInvitation {
     pub invitation_id: Uuid,
     pub created_by: Option<Uuid>,
 }
@@ -295,7 +295,7 @@ pub struct ClaimedInvitation {
 /// Uses up the waiting invitation of `code` for `user_id`, in the caller's transaction: a
 /// rollback gives the code back. The row lock orders two claims of one code, so the second
 /// finds it used. Every refusal is the same `InvitationInvalid`, whatever the cause.
-pub async fn claim_invitation(
+pub(crate) async fn claim_invitation(
     connection: &mut PgConnection,
     code: &str,
     user_id: Uuid,
@@ -319,6 +319,18 @@ pub async fn claim_invitation(
         invitation_id,
         created_by,
     })
+}
+
+/// The security line for a new person who joined with an invitation: ids, never the code.
+pub(crate) fn log_invited(user_id: Uuid, claimed: &ClaimedInvitation) {
+    tracing::info!(
+        target: "security",
+        event = "auth.join.invited",
+        %user_id,
+        invitation_id = %claimed.invitation_id,
+        created_by = claimed.created_by.map(tracing::field::display),
+        "a new person joined with an invitation"
+    );
 }
 
 /// Revokes every waiting invitation `created_by` made, in the caller's transaction: how

@@ -31,7 +31,7 @@ impl JoinPolicy {
     }
 
     /// The code a new account must claim: `open` ignores any code; `invite` needs one.
-    pub fn required_code(self, code: Option<&str>) -> Result<Option<&str>, AuthError> {
+    pub(crate) fn required_code(self, code: Option<&str>) -> Result<Option<&str>, AuthError> {
         match (self, code) {
             (Self::Open, _) => Ok(None),
             (Self::Invite, None) => Err(AuthError::InvitationRequired),
