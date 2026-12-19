@@ -27,7 +27,7 @@ const TOKEN: &str = "operator-token-of-the-account-tests-0123456789";
 const FLAG: &str = "/v1/admin/users/admin";
 const INVITATIONS: &str = "/v1/admin/operator-invitations";
 
-fn operator(world: &World) -> Router {
+pub(super) fn operator(world: &World) -> Router {
     admin_router(AdminApi::new(
         world.auth.clone(),
         Limits::new(Arc::new(MemoryCounter::default())),
@@ -36,12 +36,17 @@ fn operator(world: &World) -> Router {
 }
 
 /// One call with the operator token.
-async fn operate(router: &Router, method: &str, uri: &str, body: Value) -> (StatusCode, Value) {
+pub(super) async fn operate(
+    router: &Router,
+    method: &str,
+    uri: &str,
+    body: Value,
+) -> (StatusCode, Value) {
     admin_call(router, Some(TOKEN), method, uri, body).await
 }
 
 /// A person's handle, as `GET /v1/users/me` says it.
-async fn handle_of(world: &World, person: &Tokens) -> String {
+pub(super) async fn handle_of(world: &World, person: &Tokens) -> String {
     let (_, profile) = call(
         &world.router,
         "GET",
@@ -51,6 +56,22 @@ async fn handle_of(world: &World, person: &Tokens) -> String {
     )
     .await;
     profile["handle"].as_str().unwrap().to_owned()
+}
+
+/// An active agent `helper_bot` of `owner`.
+pub(super) async fn agent_of(world: &World, owner: Uuid) -> Uuid {
+    let agent = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO auth.user_account \
+         (user_id, handle, display_name, kind, owner_user_id, email_verified_at) \
+         VALUES ($1, 'helper_bot', 'Helper', 'agent', $2, now())",
+    )
+    .bind(agent)
+    .bind(owner)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    agent
 }
 
 /// Somebody who never signed in before.
@@ -80,7 +101,7 @@ impl Directory for Everyone {
 }
 
 /// The public API, where every user can be seen.
-fn public_api(world: &World) -> Router {
+pub(super) fn public_api(world: &World) -> Router {
     router(Api {
         auth: world.auth.clone(),
         limits: Limits::new(Arc::new(MemoryCounter::default())),
@@ -203,17 +224,7 @@ async fn an_agent_cannot_be_made_admin() {
     let world = world(Offer::Entra).await;
     let router = operator(&world);
     let owner = entra_user(&world.auth, Uuid::now_v7()).await;
-    let agent = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO auth.user_account \
-         (user_id, handle, display_name, kind, owner_user_id, email_verified_at) \
-         VALUES ($1, 'helper_bot', 'Helper', 'agent', $2, now())",
-    )
-    .bind(agent)
-    .bind(owner.user_id)
-    .execute(&world.pool)
-    .await
-    .unwrap();
+    let agent = agent_of(&world, owner.user_id).await;
     let (status, answer) = operate(
         &router,
         "POST",

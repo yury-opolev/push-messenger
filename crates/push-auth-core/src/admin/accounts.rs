@@ -1,6 +1,7 @@
-//! The operator routes for people (spec 2026-12-18 invitations and admins, 7.4): make or
-//! clear an admin, read the flag, and make an invitation that no person made. They are
-//! served only on the operator listener, like the rest of the admin API.
+//! The operator routes for people (spec 2026-12-18 invitations and admins, 7.4 and 7.4a):
+//! make or clear an admin, read the flag, disable and enable a person, and make an
+//! invitation that no person made. They are served only on the operator listener, like the
+//! rest of the admin API.
 
 use axum::Json;
 use axum::extract::rejection::QueryRejection;
@@ -10,7 +11,7 @@ use axum::response::{IntoResponse, Response};
 use chrono::SecondsFormat;
 use serde_json::{Value, json};
 
-use super::{AdminApi, AgentLimitQuery, RevokeBody, invalid, read_body};
+use super::{AdminApi, AgentLimitQuery, RevokeBody, invalid, read_body, read_selector};
 use crate::error::AuthError;
 use crate::invitations::read_invitation_request;
 
@@ -59,6 +60,43 @@ pub(super) async fn get_admin(
         ip = ip.map(tracing::field::display), "an operator read the admin flag"
     );
     Ok(Json(flag.to_json()).into_response())
+}
+
+/// `POST /v1/admin/users/disable {selector…}`: `{user_id, handle, disabled_at,
+/// devices_revoked}`.
+pub(super) async fn disable_person(
+    State(admin): State<AdminApi>,
+    request: Request,
+) -> Result<Response, AuthError> {
+    let ip = admin.admit(request.headers(), request.extensions()).await?;
+    let selector = read_selector(request).await?;
+    let user_id = admin.auth.find_user(&selector).await?;
+    let disabled = admin.auth.disable_person(user_id).await?;
+    tracing::warn!(
+        target: "security", event = "auth.admin.user_disabled",
+        %user_id, devices_revoked = disabled.devices_revoked,
+        selector = selector.kind(), ip = ip.map(tracing::field::display),
+        "an operator disabled a person"
+    );
+    Ok(Json(disabled.to_json()).into_response())
+}
+
+/// `POST /v1/admin/users/enable {selector…}`: `{user_id, handle, disabled_at: null}`.
+pub(super) async fn enable_person(
+    State(admin): State<AdminApi>,
+    request: Request,
+) -> Result<Response, AuthError> {
+    let ip = admin.admit(request.headers(), request.extensions()).await?;
+    let selector = read_selector(request).await?;
+    let user_id = admin.auth.find_user(&selector).await?;
+    let (user_id, handle) = admin.auth.enable_person(user_id).await?;
+    tracing::warn!(
+        target: "security", event = "auth.admin.user_enabled",
+        %user_id, selector = selector.kind(), ip = ip.map(tracing::field::display),
+        "an operator enabled a person"
+    );
+    let answer = json!({"user_id": user_id, "handle": handle, "disabled_at": null});
+    Ok(Json(answer).into_response())
 }
 
 /// `POST /v1/admin/operator-invitations {note?, lifetime_hours?}`: 201 `{invitation_id,

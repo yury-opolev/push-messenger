@@ -196,6 +196,8 @@ impl AdminApi {
 const REVOKE_SESSIONS_PATH: &str = "/v1/admin/users/revoke-sessions";
 const AGENT_LIMIT_PATH: &str = "/v1/admin/users/agent-limit";
 const ADMIN_FLAG_PATH: &str = "/v1/admin/users/admin";
+const DISABLE_PATH: &str = "/v1/admin/users/disable";
+const ENABLE_PATH: &str = "/v1/admin/users/enable";
 const OPERATOR_INVITATIONS_PATH: &str = "/v1/admin/operator-invitations";
 const TEMPLATES_PATH: &str = "/v1/admin/templates";
 const TEMPLATE_PATH: &str = "/v1/admin/templates/{template}";
@@ -211,6 +213,8 @@ pub(crate) const OPERATOR_PATHS: &[&str] = &[
     REVOKE_SESSIONS_PATH,
     AGENT_LIMIT_PATH,
     ADMIN_FLAG_PATH,
+    DISABLE_PATH,
+    ENABLE_PATH,
     OPERATOR_INVITATIONS_PATH,
     TEMPLATES_PATH,
     TEMPLATE_PATH,
@@ -228,6 +232,8 @@ pub fn admin_router(admin: AdminApi) -> Router {
             ADMIN_FLAG_PATH,
             post(accounts::set_admin).get(accounts::get_admin),
         )
+        .route(DISABLE_PATH, post(accounts::disable_person))
+        .route(ENABLE_PATH, post(accounts::enable_person))
         .route(
             OPERATOR_INVITATIONS_PATH,
             post(accounts::operator_invitation),
@@ -371,6 +377,13 @@ async fn read_body(request: Request) -> Result<Bytes, AuthError> {
         .map_err(|_| invalid("expected a JSON object of at most 4 KiB"))
 }
 
+/// The one account the body of `request` names; any other field is refused.
+async fn read_selector(request: Request) -> Result<UserSelector, AuthError> {
+    serde_json::from_slice::<RevokeBody>(&read_body(request).await?)
+        .map_err(|_| invalid("expected exactly one of user_id, handle, entra or external"))?
+        .selector()
+}
+
 fn invalid(reason: &'static str) -> AuthError {
     AuthError::Invalid(Invalid {
         field: "body",
@@ -386,10 +399,7 @@ async fn revoke_sessions(
     request: Request,
 ) -> Result<Response, AuthError> {
     let ip = admin.admit(request.headers(), request.extensions()).await?;
-    let bytes = read_body(request).await?;
-    let body: RevokeBody = serde_json::from_slice(&bytes)
-        .map_err(|_| invalid("expected exactly one of user_id, handle, entra or external"))?;
-    let selector = body.selector()?;
+    let selector = read_selector(request).await?;
     let user_id = admin.auth.find_user(&selector).await?;
     let revoked = admin.auth.revoke_user_sessions(user_id).await?;
     tracing::warn!(

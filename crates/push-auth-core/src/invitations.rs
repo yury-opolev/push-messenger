@@ -215,7 +215,11 @@ const SELECT_RECORDS: &str = "SELECT invitation.invitation_id, invitation.note, 
 
 impl Auth {
     /// A new invitation, made by `created_by` or, when `None`, by the operator. The answer
-    /// holds the only copy of the code.
+    /// holds the only copy of the code. `NotFound` unless `created_by` is an enabled admin.
+    ///
+    /// The statement locks that admin's row before it inserts. So it waits for a disable
+    /// that runs at the same time and then checks again, and a disable that comes later
+    /// finds the new invitation and revokes it.
     pub async fn create_invitation(
         &self,
         created_by: Option<Uuid>,
@@ -230,8 +234,11 @@ impl Auth {
         let invitation_id = Uuid::now_v7();
         let code = new_refresh_token();
         let expires_at = sqlx::query_scalar(
-            "INSERT INTO auth.invitation (invitation_id, code_hash, note, created_by, expires_at) \
-             VALUES ($1, $2, $3, $4, clock_timestamp() + $5 * interval '1 hour') \
+            "WITH creator AS (SELECT user_id FROM auth.user_account \
+             WHERE user_id = $4 AND is_admin AND disabled_at IS NULL FOR SHARE) \
+             INSERT INTO auth.invitation (invitation_id, code_hash, note, created_by, expires_at) \
+             SELECT $1, $2, $3, $4, clock_timestamp() + $5 * interval '1 hour' \
+             WHERE $4 IS NULL OR EXISTS (SELECT 1 FROM creator) \
              RETURNING expires_at",
         )
         .bind(invitation_id)
@@ -239,8 +246,9 @@ impl Auth {
         .bind(note)
         .bind(created_by)
         .bind(f64::from(hours))
-        .fetch_one(&self.pool)
-        .await?;
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(AuthError::NotFound)?;
         Ok(NewInvitation {
             invitation_id,
             code,
@@ -335,7 +343,7 @@ pub(crate) fn log_invited(user_id: Uuid, claimed: &ClaimedInvitation) {
 
 /// Revokes every waiting invitation `created_by` made, in the caller's transaction: how
 /// many.
-pub async fn revoke_waiting_by(
+pub(crate) async fn revoke_waiting_by(
     connection: &mut PgConnection,
     created_by: Uuid,
 ) -> Result<u64, AuthError> {

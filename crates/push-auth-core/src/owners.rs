@@ -812,12 +812,12 @@ impl AgentOwnerApi for NoAgentOwners {
 }
 
 impl Auth {
-    /// Whether `agent` is an enabled agent account owned by `owner`: one indexed query,
+    /// Whether `agent` is an enabled agent account of the enabled `owner`: one query,
     /// whatever the answer.
     pub async fn owns_agent(&self, owner: Uuid, agent: Uuid) -> Result<bool, AuthError> {
         let owned: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM auth.user_account WHERE user_id = $1 \
-             AND owner_user_id = $2 AND kind = 'agent' AND disabled_at IS NULL)",
+            "SELECT EXISTS (SELECT 1 FROM auth.user_account a JOIN auth.user_account o ON o.user_id = a.owner_user_id \
+             WHERE a.user_id = $1 AND o.user_id = $2 AND a.kind = 'agent' AND a.disabled_at IS NULL AND o.disabled_at IS NULL)",
         )
         .bind(agent)
         .bind(owner)

@@ -7,6 +7,7 @@ mod admin;
 mod agent_key;
 mod agents;
 mod calls;
+mod disabled_people;
 mod entra_accounts;
 mod entra_api;
 mod entra_server;

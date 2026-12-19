@@ -1,12 +1,16 @@
-//! The admin flag of a person (spec 2026-12-18 invitations and admins, 7.4): who may use
-//! the admin routes on the public listener. Only the operator changes it.
+//! What the operator changes about a person (spec 2026-12-18 invitations and admins, 7.4
+//! and 7.4a): the admin flag, which says who may use the admin routes on the public
+//! listener, and whether the account is disabled.
 
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Value, json};
-use sqlx::Row;
+use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
 use crate::agents::HUMAN_ACCOUNT;
+use crate::devices::revoke_devices;
 use crate::error::AuthError;
+use crate::invitations::revoke_waiting_by;
 use crate::rules::Invalid;
 use crate::service::Auth;
 
@@ -28,6 +32,26 @@ impl AdminFlag {
     }
 }
 
+/// A person the operator disabled, and how many devices that signed out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Disabled {
+    pub user_id: Uuid,
+    pub handle: String,
+    pub disabled_at: DateTime<Utc>,
+    pub devices_revoked: u64,
+}
+
+impl Disabled {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "user_id": self.user_id,
+            "handle": self.handle,
+            "disabled_at": self.disabled_at.to_rfc3339_opts(SecondsFormat::Millis, true),
+            "devices_revoked": self.devices_revoked,
+        })
+    }
+}
+
 impl Auth {
     /// The flag of `user_id`; `UserNotFound` if there is no such account.
     pub async fn admin_flag(&self, user_id: Uuid) -> Result<AdminFlag, AuthError> {
@@ -45,7 +69,8 @@ impl Auth {
     }
 
     /// Sets the flag of `user_id` and answers it with the old value. An agent or an app account
-    /// cannot be an admin; for an agent the check constraint backs this up.
+    /// cannot be an admin; for an agent the check constraint backs this up. Nor can a disabled
+    /// person be made one, so the flag is off when they are enabled again.
     pub async fn set_admin_flag(
         &self,
         user_id: Uuid,
@@ -53,8 +78,8 @@ impl Auth {
     ) -> Result<(AdminFlag, bool), AuthError> {
         let mut transaction = self.pool.begin().await?;
         let row = sqlx::query(&format!(
-            "SELECT a.handle::text, a.is_admin, {HUMAN_ACCOUNT} FROM auth.user_account a \
-             WHERE a.user_id = $1 FOR UPDATE"
+            "SELECT a.handle::text, a.is_admin, {HUMAN_ACCOUNT}, a.disabled_at IS NOT NULL \
+             FROM auth.user_account a WHERE a.user_id = $1 FOR UPDATE"
         ))
         .bind(user_id)
         .fetch_optional(&mut *transaction)
@@ -65,6 +90,12 @@ impl Auth {
             return Err(AuthError::Invalid(Invalid {
                 field: "is_admin",
                 reason: "only a person can be an admin",
+            }));
+        }
+        if is_admin && row.get::<bool, _>(3) {
+            return Err(AuthError::Invalid(Invalid {
+                field: "is_admin",
+                reason: "a disabled person cannot be an admin",
             }));
         }
         sqlx::query("UPDATE auth.user_account SET is_admin = $2 WHERE user_id = $1")
@@ -82,4 +113,78 @@ impl Auth {
             old,
         ))
     }
+
+    /// Disables `user_id`: the account can no longer sign in, is no admin, and its waiting
+    /// invitations and every device are revoked (`device.revoked` for each). A second call
+    /// changes nothing. message-svc is not told that the person is deleted: the history
+    /// stays. An agent is `Invalid`.
+    ///
+    /// The account row is locked first, as a new device, a refresh and a new invitation do,
+    /// so none of those slips in between; then the invitations, then the devices in a fixed
+    /// order.
+    pub async fn disable_person(&self, user_id: Uuid) -> Result<Disabled, AuthError> {
+        let mut transaction = self.pool.begin().await?;
+        lock_ownerless_account(&mut transaction, user_id).await?;
+        let (handle, disabled_at) = sqlx::query_as(
+            "UPDATE auth.user_account \
+             SET disabled_at = coalesce(disabled_at, clock_timestamp()), is_admin = false \
+             WHERE user_id = $1 RETURNING handle::text, disabled_at",
+        )
+        .bind(user_id)
+        .fetch_one(&mut *transaction)
+        .await?;
+        revoke_waiting_by(&mut transaction, user_id).await?;
+        let devices: Vec<(Uuid, Uuid)> = sqlx::query_as(
+            "SELECT user_id, device_id FROM auth.device WHERE user_id = $1 \
+             AND revoked_at IS NULL ORDER BY device_id FOR UPDATE",
+        )
+        .bind(user_id)
+        .fetch_all(&mut *transaction)
+        .await?;
+        revoke_devices(&mut transaction, &devices).await?;
+        transaction.commit().await?;
+        Ok(Disabled {
+            user_id,
+            handle,
+            disabled_at,
+            devices_revoked: devices.len() as u64,
+        })
+    }
+
+    /// Lets a disabled person sign in again, on a new device: the id and the handle. The
+    /// admin flag stays off and the devices stay revoked. An agent is `Invalid`.
+    pub async fn enable_person(&self, user_id: Uuid) -> Result<(Uuid, String), AuthError> {
+        let mut transaction = self.pool.begin().await?;
+        lock_ownerless_account(&mut transaction, user_id).await?;
+        let handle = sqlx::query_scalar(
+            "UPDATE auth.user_account SET disabled_at = NULL WHERE user_id = $1 \
+             RETURNING handle::text",
+        )
+        .bind(user_id)
+        .fetch_one(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        Ok((user_id, handle))
+    }
+}
+
+/// Locks the row of an account that has no owner; an agent is `Invalid`.
+async fn lock_ownerless_account(
+    connection: &mut PgConnection,
+    user_id: Uuid,
+) -> Result<(), AuthError> {
+    let is_agent: bool = sqlx::query_scalar(
+        "SELECT kind = 'agent' FROM auth.user_account WHERE user_id = $1 FOR UPDATE",
+    )
+    .bind(user_id)
+    .fetch_optional(connection)
+    .await?
+    .ok_or(AuthError::UserNotFound)?;
+    if is_agent {
+        return Err(AuthError::Invalid(Invalid {
+            field: "user_id",
+            reason: "agents are deleted by their owner",
+        }));
+    }
+    Ok(())
 }

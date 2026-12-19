@@ -26,7 +26,11 @@ impl World {
         self.invitation_by(None).await
     }
 
+    /// A waiting invitation `created_by` made, who is an admin from now on.
     pub(super) async fn invitation_by(&self, created_by: Option<Uuid>) -> NewInvitation {
+        if let Some(admin) = created_by {
+            self.auth.set_admin_flag(admin, true).await.unwrap();
+        }
         self.auth
             .create_invitation(created_by, InvitationRequest::default())
             .await
@@ -68,7 +72,7 @@ impl World {
         .unwrap();
     }
 
-    async fn claim(&self, code: &str, user_id: Uuid) -> Result<Uuid, AuthError> {
+    pub(super) async fn claim(&self, code: &str, user_id: Uuid) -> Result<Uuid, AuthError> {
         claim(&self.pool, code, user_id).await
     }
 
@@ -159,6 +163,23 @@ async fn create_refuses_bad_lifetimes_and_notes() {
         let row = world.stored(created.invitation_id).await;
         assert_eq!(row["note"], note.trim());
     }
+}
+
+#[tokio::test]
+async fn create_needs_an_enabled_admin() {
+    let world = world(Offer::Entra).await;
+    let person = world.person().await;
+    let create = || {
+        world
+            .auth
+            .create_invitation(Some(person), InvitationRequest::default())
+    };
+    assert_eq!(create().await.err(), Some(AuthError::NotFound), "no admin");
+    world.auth.set_admin_flag(person, true).await.unwrap();
+    create().await.unwrap();
+    world.disable_by_sql(person).await;
+    assert_eq!(create().await.err(), Some(AuthError::NotFound), "disabled");
+    assert_eq!(world.invitations().await, 1);
 }
 
 #[test]

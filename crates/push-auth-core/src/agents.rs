@@ -51,7 +51,7 @@ async fn agent_count(connection: &mut PgConnection, owner_id: Uuid) -> Result<i6
 
 async fn owner(connection: &mut PgConnection, caller: Caller) -> Result<Option<i32>, AuthError> {
     let human: Option<(bool, Option<i32>)> = sqlx::query_as(&format!(
-        "SELECT {HUMAN_ACCOUNT} AND a.email_verified_at IS NOT NULL, agent_limit \
+        "SELECT {HUMAN_ACCOUNT} AND a.email_verified_at IS NOT NULL AND a.disabled_at IS NULL, agent_limit \
          FROM auth.user_account a WHERE user_id = $1 FOR UPDATE"
     ))
     .bind(caller.user_id)
@@ -74,6 +74,22 @@ async fn owner(connection: &mut PgConnection, caller: Caller) -> Result<Option<i
         return Err(AuthError::Unauthorized);
     }
     Ok(limit)
+}
+
+/// Locks the owner of a pending agent. While the owner is disabled the code opens nothing,
+/// so nobody who was shut out gets a new credential with it.
+async fn lock_redeemable_owner(
+    connection: &mut PgConnection,
+    owner_id: Uuid,
+) -> Result<(), AuthError> {
+    sqlx::query(
+        "SELECT 1 FROM auth.user_account WHERE user_id = $1 AND disabled_at IS NULL FOR UPDATE",
+    )
+    .bind(owner_id)
+    .fetch_optional(connection)
+    .await?
+    .map(|_| ())
+    .ok_or(AuthError::EnrollmentInvalid)
 }
 
 /// Moves every external identity of `agent` into `auth.released_identity` (spec R1-R3),
@@ -290,10 +306,7 @@ impl Auth {
         .fetch_optional(&mut *tx)
         .await?;
         let (user_id, owner_id) = reservation.ok_or(AuthError::EnrollmentInvalid)?;
-        sqlx::query("SELECT 1 FROM auth.user_account WHERE user_id = $1 FOR UPDATE")
-            .bind(owner_id)
-            .fetch_one(&mut *tx)
-            .await?;
+        lock_redeemable_owner(&mut tx, owner_id).await?;
         let pending: Option<(Option<Uuid>, bool)> = sqlx::query_as(
             "SELECT e.tenant_id, e.expires_at > clock_timestamp() \
              FROM auth.user_account a JOIN auth.agent_enrollment e USING (user_id) \
