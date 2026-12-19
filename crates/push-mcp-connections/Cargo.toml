@@ -37,7 +37,7 @@ libc = { version = "0.2", optional = true }
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
 keyring = { version = "3.6.3", optional = true, features = ["windows-native"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_UI_Shell"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_UI_Shell"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"
 security-framework = { version = "3.7", optional = true }

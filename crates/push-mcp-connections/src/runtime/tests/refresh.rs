@@ -1,5 +1,65 @@
 use super::*;
 
+#[cfg(windows)]
+#[tokio::test]
+async fn native_dpapi_restart_restores_refresh_scopes_and_mcp_tools() {
+    let server = server().await;
+    let name = format!("dpapi-{}-{}", std::process::id(), now());
+    let store = Arc::new(store::SyntheticStore::new(format!("v2/{name}")));
+    let mut config = config(&server.fake);
+    config.name = name.clone();
+    config.resource = crate::Resource::Omit;
+    let first = Manager::start(
+        vec![config.clone()],
+        store.clone(),
+        Arc::new(TestBrowser::default()),
+    )
+    .await
+    .unwrap();
+    first.action(&name, Action::SignIn).await.unwrap();
+    first.shutdown();
+    server
+        .fake
+        .require_refresh_scope
+        .store(true, Ordering::SeqCst);
+    let resumed = Manager::start(vec![config], store, Arc::new(TestBrowser::default()))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while resumed.statuses()[0].state != State::Ready {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let connection = &resumed.connections[&name];
+    let epoch = lock(&connection.session).epoch.clone();
+    let session = Arc::new(AdapterSession::default());
+    for request in [
+        initialize(1),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
+    ] {
+        let (sender, mut receiver) = mpsc::channel(16);
+        resumed
+            .forward(connection, &epoch, session.clone(), &request, &sender)
+            .await
+            .unwrap();
+        let response = receiver.recv().await.unwrap();
+        assert!(response.get("result").is_some(), "{response}");
+    }
+    let forms = lock(&server.fake.token_forms);
+    let refresh = forms
+        .iter()
+        .find(|form| form["grant_type"] == "refresh_token")
+        .unwrap();
+    assert_eq!(
+        refresh.get("scope").map(String::as_str),
+        Some("read offline_access")
+    );
+    assert!(!refresh.contains_key("resource"));
+    resumed.shutdown();
+}
+
 #[tokio::test]
 async fn refresh_scope_does_not_add_unrequested_scopes() {
     for configured in [vec!["read".to_owned()], Vec::new()] {
