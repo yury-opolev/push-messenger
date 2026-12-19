@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::BTreeMap;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
@@ -11,6 +11,7 @@ struct Legacy {
     writes: Arc<AtomicUsize>,
     forbid_writes: Arc<AtomicBool>,
     forbid_enumeration: Arc<AtomicBool>,
+    forbid_deletion: Arc<AtomicBool>,
 }
 
 impl Keys for Legacy {
@@ -29,6 +30,11 @@ impl Keys for Legacy {
         Ok(())
     }
     fn clear(&self, id: &str) -> Result<(), String> {
+        if self.forbid_deletion.load(Ordering::SeqCst)
+            && super::super::super::lock(&self.values).contains_key(id)
+        {
+            return Err("OS secure store deletion failed".into());
+        }
         super::super::super::lock(&self.values).remove(id);
         Ok(())
     }
@@ -77,10 +83,14 @@ impl Protection for Codec {
 struct Directory(PathBuf);
 impl Directory {
     fn new() -> Self {
-        let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
-            "push-protected-{}",
-            oauth2::CsrfToken::new_random().secret()
-        ));
+        let root = std::env::current_dir()
+            .unwrap()
+            .canonicalize()
+            .unwrap()
+            .join(format!(
+                "push-protected-{}",
+                oauth2::CsrfToken::new_random().secret()
+            ));
         assert!(!root.exists());
         files::prepare(&root).unwrap();
         Self(root)
@@ -90,6 +100,116 @@ impl Drop for Directory {
     fn drop(&mut self) {
         std::fs::remove_dir_all(&self.0).unwrap();
     }
+}
+
+fn fresh_store(root: &Path, legacy: &Legacy) -> envelope::Envelope<ProtectedKeys<Legacy, Codec>> {
+    envelope::Envelope {
+        root: root.to_owned(),
+        keys: ProtectedKeys::new(root.to_owned(), legacy.clone(), Codec::default()),
+    }
+}
+
+fn legacy_record(root: &Path, record: &str, nonce: u8) {
+    use ring::aead;
+    let mut file = b"PUSHCR\x01\0".to_vec();
+    let mut associated = file.clone();
+    associated.extend_from_slice(record.as_bytes());
+    file.extend_from_slice(&[nonce; 12]);
+    let cipher =
+        aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_256_GCM, &[7; 32]).unwrap());
+    let mut plaintext = b"SYNTHETIC_REFRESH_BEFORE".to_vec();
+    cipher
+        .seal_in_place_append_tag(
+            aead::Nonce::assume_unique_for_key([nonce; 12]),
+            aead::Aad::from(associated),
+            &mut plaintext,
+        )
+        .unwrap();
+    file.extend(plaintext);
+    let path = root.join(format!(
+        "{}-{}.bin",
+        envelope::id("v2/profile"),
+        envelope::id(record)
+    ));
+    files::write(&path, &file).unwrap();
+}
+
+#[test]
+fn failed_native_retirement_is_recovered_after_replacement_and_restart() {
+    let root = Directory::new();
+    let legacy = Legacy::default();
+    let previous = envelope::Envelope {
+        root: root.0.clone(),
+        keys: legacy.clone(),
+    };
+    previous.set("profile", "SYNTHETIC_REFRESH_BEFORE").unwrap();
+    let old_id = super::super::super::lock(&legacy.values)
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    legacy.forbid_writes.store(true, Ordering::SeqCst);
+    legacy.forbid_enumeration.store(true, Ordering::SeqCst);
+    legacy.forbid_deletion.store(true, Ordering::SeqCst);
+    let current = fresh_store(&root.0, &legacy);
+    assert!(current.set("profile", "SYNTHETIC_REFRESH_AFTER").is_err());
+    assert_eq!(
+        current.get("profile").unwrap().as_deref(),
+        Some("SYNTHETIC_REFRESH_AFTER")
+    );
+    assert!(files::validate_file(&current.keys.retirement_path(&old_id).unwrap()).unwrap());
+    drop(current);
+    let restarted = fresh_store(&root.0, &legacy);
+    assert!(
+        restarted.keys.list(None).unwrap().contains(&old_id),
+        "a fresh store must rediscover the old native key after replacement"
+    );
+    assert!(restarted.cleanup().is_err());
+    drop(restarted);
+    legacy.forbid_deletion.store(false, Ordering::SeqCst);
+    let recovered = fresh_store(&root.0, &legacy);
+    recovered.cleanup().unwrap();
+    assert!(super::super::super::lock(&legacy.values).is_empty());
+    assert_eq!(recovered.keys.list(None).unwrap().len(), 1);
+    assert_eq!(
+        recovered.get("profile").unwrap().as_deref(),
+        Some("SYNTHETIC_REFRESH_AFTER")
+    );
+    assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 3);
+}
+
+#[test]
+fn restarted_retirement_preserves_a_native_key_still_used_by_a_sibling() {
+    let root = Directory::new();
+    let legacy = Legacy::default();
+    let first = "v2/profile/first";
+    let sibling = "v2/profile/sibling";
+    let old_id = envelope::id("v2/profile");
+    legacy.set(&old_id, &[7; 32]).unwrap();
+    legacy_record(&root.0, first, 1);
+    legacy_record(&root.0, sibling, 2);
+    legacy.forbid_writes.store(true, Ordering::SeqCst);
+    legacy.forbid_enumeration.store(true, Ordering::SeqCst);
+    fresh_store(&root.0, &legacy)
+        .set(first, "SYNTHETIC_REFRESH_AFTER")
+        .unwrap();
+    let restarted = fresh_store(&root.0, &legacy);
+    restarted.cleanup().unwrap();
+    assert!(super::super::super::lock(&legacy.values).contains_key(&old_id));
+    assert!(restarted.keys.list(None).unwrap().contains(&old_id));
+    assert!(files::validate_file(&restarted.keys.retirement_path(&old_id).unwrap()).unwrap());
+    assert_eq!(
+        restarted.get(sibling).unwrap().as_deref(),
+        Some("SYNTHETIC_REFRESH_BEFORE")
+    );
+    std::fs::remove_file(restarted.path(sibling)).unwrap();
+    drop(restarted);
+    fresh_store(&root.0, &legacy).cleanup().unwrap();
+    assert!(
+        super::super::super::lock(&legacy.values).is_empty(),
+        "the old ID must remain recoverable until its last sibling is gone"
+    );
+    assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 3);
 }
 
 fn id(connection: &str, suffix: &str) -> String {

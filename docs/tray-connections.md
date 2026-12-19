@@ -277,7 +277,10 @@ outcome, avoiding concurrent-process rollover and callback-URI persistence.
   Existing v2 entries with full 256-bit group hashes remain readable;
   subsequent writes use short groups and fresh key ids. On Windows a successful
   re-save removes the old Credential Manager keys named by the prior record.
-  It never lists unrelated native entries. File hashes,
+  Private atomic `key-<id>.retiring` files save those IDs before record replacement.
+  Startup retries targeted deletion after a failure or restart. The IDs stay until
+  native deletion succeeds and no sibling record references them.
+  It never lists unrelated native entries or writes new native keys. File hashes,
   authenticated headers and the encryption algorithm are unchanged.
   Refresh-token growth uses the same envelope path. Startup checks owned records
   and lists DPAPI key files on Windows. macOS and Linux list this service's native keys.

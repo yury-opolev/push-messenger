@@ -2,7 +2,6 @@ use super::{envelope, files};
 use envelope::Keys;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use zeroize::Zeroizing;
 
 pub(super) trait Protection {
@@ -14,7 +13,6 @@ pub(super) struct ProtectedKeys<K, P> {
     root: PathBuf,
     pub(super) legacy: K,
     protection: P,
-    retiring: Mutex<BTreeSet<String>>,
 }
 
 impl<K: Keys, P: Protection> ProtectedKeys<K, P> {
@@ -23,7 +21,6 @@ impl<K: Keys, P: Protection> ProtectedKeys<K, P> {
             root,
             legacy,
             protection,
-            retiring: Mutex::default(),
         }
     }
 
@@ -33,6 +30,10 @@ impl<K: Keys, P: Protection> ProtectedKeys<K, P> {
         } else {
             Err("invalid encrypted credential; sign in again".into())
         }
+    }
+
+    fn retirement_path(&self, id: &str) -> Result<PathBuf, String> {
+        Ok(self.path(id)?.with_extension("retiring"))
     }
 
     fn reference(&self, path: &Path, group: Option<&str>) -> Result<Vec<String>, String> {
@@ -65,7 +66,11 @@ impl<K: Keys, P: Protection> ProtectedKeys<K, P> {
         Ok(keys)
     }
 
-    fn stored_keys(&self, group: Option<&str>) -> Result<BTreeSet<String>, String> {
+    fn stored_keys(
+        &self,
+        group: Option<&str>,
+        extension: &str,
+    ) -> Result<BTreeSet<String>, String> {
         let mut keys = BTreeSet::new();
         for item in directory(&self.root)? {
             let item = item.map_err(|_| "encrypted credential directory unavailable")?;
@@ -73,7 +78,7 @@ impl<K: Keys, P: Protection> ProtectedKeys<K, P> {
             let Some(id) = name
                 .to_str()
                 .and_then(|name| name.strip_prefix("key-"))
-                .and_then(|name| name.strip_suffix(".dpapi"))
+                .and_then(|name| name.strip_suffix(extension))
             else {
                 continue;
             };
@@ -101,10 +106,12 @@ impl<K: Keys, P: Protection> Keys for ProtectedKeys<K, P> {
         let group = envelope::versioned_group(id).unwrap_or(id);
         let previous = self.references(Some(group))?;
         let protected = self.protection.protect(id, value)?;
+        // Persist targeted IDs before the envelope can replace its last reference.
+        // Separate private markers avoid a shared journal's read/modify/write race.
+        for previous_id in previous {
+            files::write(&self.retirement_path(&previous_id)?, &[])?;
+        }
         files::write(&path, &protected)?;
-        // The envelope overwrites its record next. Keep only its former key IDs so
-        // retirement can delete old native keys without enumerating other services.
-        super::super::lock(&self.retiring).extend(previous);
         Ok(())
     }
 
@@ -112,27 +119,27 @@ impl<K: Keys, P: Protection> Keys for ProtectedKeys<K, P> {
         files::prepare(&self.root)?;
         files::remove(&self.path(id)?)?;
         self.legacy.clear(id)?;
-        super::super::lock(&self.retiring).remove(id);
+        if !self.references(None)?.contains(id) {
+            files::remove(&self.retirement_path(id)?)?;
+        }
         Ok(())
     }
 
     fn list(&self, group: Option<&str>) -> Result<Vec<String>, String> {
         files::prepare(&self.root)?;
-        let mut keys = self.stored_keys(group)?;
-        let mut candidates = self.references(group)?;
-        candidates.extend(
-            super::super::lock(&self.retiring)
-                .iter()
-                .filter(|id| in_group(id, group))
-                .cloned(),
-        );
+        let mut keys = self.stored_keys(group, ".dpapi")?;
+        let references = self.references(group)?;
+        let mut candidates = references.clone();
+        candidates.extend(self.stored_keys(group, ".retiring")?);
         for id in candidates {
-            if !keys.contains(&id) {
-                if self.legacy.get(&id)?.is_some() {
-                    keys.insert(id);
-                } else {
-                    super::super::lock(&self.retiring).remove(&id);
-                }
+            if keys.contains(&id) {
+                continue;
+            }
+            if self.legacy.get(&id)?.is_some() {
+                keys.insert(id);
+            } else if !references.contains(&id) {
+                // Absence alone must not discard an outstanding deletion.
+                self.clear(&id)?;
             }
         }
         Ok(keys.into_iter().collect())
