@@ -242,7 +242,7 @@ fn connection(key: &str) -> &str {
         .unwrap_or(key)
 }
 
-fn managed_name(name: &str) -> Option<(&str, &str)> {
+pub(super) fn managed_name(name: &str) -> Option<(&str, &str)> {
     let (stem, extension) = name.split_once('.')?;
     let (group, record) = stem.split_once('-')?;
     if [group, record]
@@ -260,7 +260,7 @@ pub(super) fn id(key: &str) -> String {
     format!("{:x}", Sha256::digest(key.as_bytes()))
 }
 
-fn file_keys(group: &str, file: &[u8]) -> Result<Vec<String>, String> {
+pub(super) fn file_keys(group: &str, file: &[u8]) -> Result<Vec<String>, String> {
     if file.len() >= 36 && &file[..8] == LEGACY_HEADER {
         Ok(vec![group.to_owned()])
     } else if file.len() >= OVERHEAD && &file[..8] == HEADER {

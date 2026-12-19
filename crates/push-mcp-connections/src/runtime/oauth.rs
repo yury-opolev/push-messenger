@@ -337,7 +337,13 @@ impl Manager {
         Ok(tokens)
     }
 
-    pub(super) async fn refresh(&self, tokens: &mut Tokens) -> Result<(), String> {
+    pub(super) async fn refresh(
+        &self,
+        tokens: &mut Tokens,
+        configured_scopes: &[String],
+    ) -> Result<(), String> {
+        let scopes = refresh_scopes(&tokens.scopes, configured_scopes);
+        let scope = scopes.join(" ");
         let refresh = tokens
             .refresh_token
             .as_deref()
@@ -347,6 +353,9 @@ impl Manager {
             ("refresh_token", refresh),
             ("client_id", &tokens.client_id),
         ];
+        if !scope.is_empty() {
+            form.push(("scope", scope.as_str()));
+        }
         if let Some(resource) = &tokens.resource {
             form.push(("resource", resource));
         }
@@ -364,13 +373,40 @@ impl Manager {
             tokens.metadata.clone(),
             tokens.client_id.clone(),
             tokens.resource.clone(),
-            tokens.scopes.clone(),
+            scopes,
         )
         .await?;
         next.account = tokens.account.clone();
         *tokens = next;
         Ok(())
     }
+}
+
+fn normalize_scopes(scopes: &[String]) -> Vec<String> {
+    let mut normalized: Vec<String> = Vec::new();
+    for scope in scopes
+        .iter()
+        .flat_map(|value| value.split_ascii_whitespace())
+    {
+        if !normalized.iter().any(|value| value.as_str() == scope) {
+            normalized.push(scope.to_owned());
+        }
+    }
+    normalized
+}
+
+fn refresh_scopes(saved: &[String], configured: &[String]) -> Vec<String> {
+    let mut scopes = normalize_scopes(saved);
+    let configured = normalize_scopes(configured);
+    if scopes.is_empty() {
+        return configured;
+    }
+    if configured.iter().any(|scope| scope == "offline_access")
+        && !scopes.iter().any(|scope| scope == "offline_access")
+    {
+        scopes.push("offline_access".to_owned());
+    }
+    scopes
 }
 
 async fn token_response(

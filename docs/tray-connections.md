@@ -54,6 +54,15 @@ does not implement RFC 8707 resource indicators and can reject a transport URL w
 AADSTS9010010 / `invalid_target`. No provider is detected or special-cased implicitly.
 Changing this setting invalidates the stored credential binding; sign in again.
 
+### Refresh scopes
+
+Refresh requests use the granted scopes we saved. If none were saved, they use
+the configured scopes. They keep `offline_access` when it was configured. The
+resource choice stays the same.
+
+This lets Entra choose the API audience when one app is both client and API.
+It avoids a scope-less refresh that the provider can refuse with AADSTS90009.
+
 ### Redirects
 
 Omit `redirect` to retain exactly the existing
@@ -221,19 +230,18 @@ outcome, avoiding concurrent-process rollover and callback-URI persistence.
   Configuration changes cannot reuse old credentials; Sign out can still delete them.
   Access and ID tokens are memory-only.
 - Each encryption generates a fresh, single-use random 256-bit data key and a random
-  128-bit key id using the OS CSPRNG. The native entry name is
-  `v2.<first 128 bits of SHA256(connection key), hex>.<hex key id>` in service
-  `push-agent-tray.mcp.keys`;
-  only **32 bytes**, never the serialized refresh credential, occupy that entry.
-  Windows uses the current user's encrypted Credential Manager with
-  `CRED_PERSIST_LOCAL_MACHINE` (local persistence across logons, **not** the unrelated
-  DPAPI `CRYPTPROTECT_LOCAL_MACHINE` protection scope). No machine-scope DPAPI flag,
-  enterprise roaming, plaintext fallback or embedded encryption key is used.
-  Windows targets are limited to 128 UTF-16 code units and use a constant
-  `push-agent-tray` username (at most 32 code units), not the duplicated key id.
-  Numeric Win32 write errors are surfaced without native names or key material.
-  macOS uses native Keychain; Linux uses native Secret Service. Native key wrapping
-  remains OS/provider-controlled, including Keychain/Secret Service protection policy.
+  128-bit key id using the OS CSPRNG. Its name is
+  `v2.<first 128 bits of SHA256(connection key), hex>.<hex key id>`.
+  Only **32 bytes** of key material are stored, never the serialized refresh credential.
+  Windows keeps `key-<versioned id>.dpapi` beside the encrypted credential.
+  DPAPI protects it with the current user's logon credentials and entropy bound to
+  its key id. `CRYPTPROTECT_UI_FORBIDDEN` prevents prompts.
+  `CRYPTPROTECT_LOCAL_MACHINE` is never used. These keys stay on this computer and
+  do not roam. Credential Manager has a shared size limit, so it is not used for
+  new envelope keys. Native plaintext is cleared before `LocalFree`.
+  Numeric Win32 read and write errors do not include native names or key material.
+  macOS keeps native Keychain and Linux keeps native Secret Service.
+  Their key storage remains unchanged, in service `push-agent-tray.mcp.keys`.
 - Refresh credentials and the account index use **AES-256-GCM**. Each key encrypts exactly
   once, with a fixed all-zero 96-bit nonce; keys are never loaded for encryption or reused
   by another record/write. This follows the
@@ -256,7 +264,7 @@ outcome, avoiding concurrent-process rollover and callback-URI persistence.
   overhead: at most **65,496 bytes** of serialized plaintext. Oversize writes are
   rejected before replacing the previous record. Writes use private create-new
   temporary files, flush, and atomic replacement. Every save first persists the new
-  native key entry, atomically replaces the file naming that key id, and only then
+  protected data key, atomically replaces the file naming that key id, and only then
   deletes unreferenced previous keys. An interruption before replacement leaves the
   old file/key valid; afterwards the new file/key are valid. No encryption retries
   reuse a key. Deletion or persistence failures remain explicit.
@@ -266,11 +274,17 @@ outcome, avoiding concurrent-process rollover and callback-URI persistence.
   on the next successful refresh, then deleted. V1 files remain readable (including
   their former 65,500-byte plaintext limit) and migrate to v2 on their next write;
   their shared native key is retained until no sibling v1 record references it.
-  Existing v2 entries with full 256-bit group hashes remain readable and discoverable
-  for cleanup; subsequent writes use short groups and fresh key ids. File hashes,
+  Existing v2 entries with full 256-bit group hashes remain readable;
+  subsequent writes use short groups and fresh key ids. On Windows a successful
+  re-save removes the old Credential Manager keys named by the prior record.
+  Private atomic `key-<id>.retiring` files save those IDs before record replacement.
+  Startup retries targeted deletion after a failure or restart. The IDs stay until
+  native deletion succeeds and no sibling record references them.
+  It never lists unrelated native entries or writes new native keys. File hashes,
   authenticated headers and the encryption algorithm are unchanged.
-  Refresh-token growth uses the same envelope path. Startup enumerates this service's
-  versioned native key names and removes unreferenced keys, recognized temporary files
+  Refresh-token growth uses the same envelope path. Startup checks owned records
+  and lists DPAPI key files on Windows. macOS and Linux list this service's native keys.
+  It removes unreferenced keys, recognized temporary files
   and keyless ciphertext files. Sign out/Remove connection revoke every versioned key
   for that connection and remove all account/index files and the marker, even if the
   index cannot be decrypted. Other connections and unrelated native entries are untouched.
