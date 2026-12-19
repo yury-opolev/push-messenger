@@ -328,6 +328,87 @@ async fn one_identity_racing_itself_with_one_code_gets_one_account() {
     }
 }
 
+/// Makes every insert of an external identity wait for the advisory lock
+/// [`IDENTITY_INSERT_GATE`], after PostgreSQL looked for a conflict and before it writes to a
+/// unique key. The gate is an index, and PostgreSQL fills indexes in the order they were
+/// made: so the two unique keys are made again after it, in the order of the migrations.
+const GATE_IDENTITY_INSERTS: &str = "
+    CREATE FUNCTION auth.test_gate(uuid) RETURNS uuid LANGUAGE plpgsql IMMUTABLE AS $$
+    BEGIN
+        PERFORM pg_advisory_xact_lock_shared(7);
+        RETURN $1;
+    END $$;
+    ALTER TABLE auth.external_identity
+        DROP CONSTRAINT external_identity_provider_tenant_id_subject_key,
+        DROP CONSTRAINT external_identity_provider_issuer_subject_key;
+    CREATE INDEX test_gate ON auth.external_identity (auth.test_gate(identity_id));
+    ALTER TABLE auth.external_identity
+        ADD CONSTRAINT external_identity_provider_tenant_id_subject_key
+        UNIQUE (provider, tenant_id, subject);
+    ALTER TABLE auth.external_identity
+        ADD CONSTRAINT external_identity_provider_issuer_subject_key
+        UNIQUE (provider, issuer, subject);";
+
+/// The advisory lock in [`GATE_IDENTITY_INSERTS`].
+const IDENTITY_INSERT_GATE: i64 = 7;
+
+/// Waits until `count` inserts stand at the gate.
+async fn wait_at_the_gate(pool: &sqlx::PgPool, count: i64) {
+    let arrived = async {
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if waiting == count {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), arrived)
+        .await
+        .expect("the inserts reach the gate");
+}
+
+/// The race above at its narrowest: neither sign-in sees the other when it looks for a
+/// conflict, so they meet at the unique keys. The key on `tenant_id` comes first there.
+#[tokio::test]
+async fn two_first_sign_ins_that_meet_at_the_unique_keys_get_one_account() {
+    let world = invite_world().await;
+    sqlx::raw_sql(GATE_IDENTITY_INSERTS)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let invitation = world.invitation().await;
+    let person = newcomer();
+    let before = world.written().await;
+
+    let mut gate = world.pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(IDENTITY_INSERT_GATE)
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    let open_the_gate = async {
+        wait_at_the_gate(&world.pool, 2).await;
+        gate.commit().await.unwrap();
+    };
+    let (first, second, ()) = tokio::join!(
+        world.join(&person, &invitation.code),
+        world.join(&person, &invitation.code),
+        open_the_gate
+    );
+
+    let user_id = first.unwrap();
+    assert_eq!(second, Ok(user_id));
+    assert_eq!(world.written().await, before.and_one_join());
+    let row = world.stored(invitation.invitation_id).await;
+    assert_eq!(row["used_by"], json!(user_id));
+}
+
 #[tokio::test]
 async fn a_revoke_racing_a_claim_ends_in_exactly_one_state() {
     let world = invite_world().await;

@@ -295,11 +295,13 @@ impl Auth {
         let mut tx = self.pool.begin().await?;
         insert_account(&mut tx, user_id, principal, requested.as_deref()).await?;
         let identity_id = Uuid::now_v7();
+        // No conflict target: `tenant_id` has a unique key too (migration 0005). With only one
+        // key named, two sign-ins that start together meet at the other, which is an error.
         let linked = sqlx::query(
             "INSERT INTO auth.external_identity \
              (identity_id, provider, issuer, subject, user_id, email) \
              VALUES ($1, $2, $3, $4, $5, $6) \
-             ON CONFLICT (provider, issuer, subject) DO NOTHING RETURNING 1",
+             ON CONFLICT DO NOTHING RETURNING 1",
         )
         .bind(identity_id)
         .bind(&principal.provider)
