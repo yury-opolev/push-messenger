@@ -18,6 +18,8 @@ use crate::db::is_role_name;
 use crate::entra::{EntraAppSettings, EntraSettings, Providers};
 use crate::turn::TurnSettings;
 
+mod accounts;
+
 /// How the service runs. Read from the environment by [`Config::from_env`]:
 ///
 /// | Variable | Meaning | Default |
@@ -275,17 +277,6 @@ impl Config {
             "PUSH_AUTH_LINK_KEY_SECONDARY",
             link_secret,
         )?;
-        let client_ip_header =
-            match lookup("PUSH_AUTH_CLIENT_IP_HEADER").filter(|v| !v.is_empty()) {
-                None => None,
-                Some(value) => Some(HeaderName::try_from(value.as_str()).map_err(|_| {
-                    ConfigError::Invalid {
-                        name: "PUSH_AUTH_CLIENT_IP_HEADER",
-                        value: value.clone(),
-                        reason: "not a valid header name".to_owned(),
-                    }
-                })?),
-            };
         let hash_concurrency: usize = parsed(&lookup, "PUSH_AUTH_HASH_CONCURRENCY", 2)?;
         if hash_concurrency == 0 {
             return Err(ConfigError::Invalid {
@@ -362,17 +353,6 @@ impl Config {
         } else {
             None
         };
-        let agents_value = lookup("PUSH_AGENTS_PER_USER").unwrap_or_else(|| "2".to_owned());
-        let agents_per_user = agents_value
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .filter(|count| *count <= 100)
-            .ok_or_else(|| ConfigError::Invalid {
-                name: "PUSH_AGENTS_PER_USER",
-                value: agents_value,
-                reason: "use a whole number from 0 to 100".to_owned(),
-            })?;
         let admin_token = push_credentials::application_secret(&lookup, "PUSH_AUTH_ADMIN_TOKEN")
             .map_err(problem)?;
         if let Some(token) = &admin_token {
@@ -404,7 +384,7 @@ impl Config {
             link_key,
             signing_key_secondary,
             link_key_secondary,
-            client_ip_header,
+            client_ip_header: accounts::client_ip_header(lookup_dyn)?,
             hash_concurrency,
             hash_queue: parsed(&lookup, "PUSH_AUTH_HASH_QUEUE", 32)?,
             http_addr: parsed(&lookup, "PUSH_HTTP_ADDR", ([0, 0, 0, 0], 8080).into())?,
@@ -417,7 +397,7 @@ impl Config {
             entra,
             entra_app,
             agent_key,
-            agents_per_user,
+            agents_per_user: accounts::agents_per_user(lookup_dyn)?,
             admin_token,
             admin_token_secondary,
             admin_addr: parsed(&lookup, "PUSH_AUTH_ADMIN_ADDR", ([0, 0, 0, 0], 8082).into())?,

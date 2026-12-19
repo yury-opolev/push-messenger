@@ -7,7 +7,7 @@
 //! retryable `unavailable`.
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use push_credentials::ReloadableSecret;
 use sqlx::{PgPool, Row};
@@ -22,62 +22,14 @@ use crate::password::{Checked, HashGate, Passwords};
 use crate::rules;
 use crate::tokens::AccessTokens;
 
+mod types;
+
+pub use types::{RegistrationToken, Settings, SignIn, Signup};
+
 /// How long a registration token is valid, in seconds (spec §5.1: 5 minutes).
 pub const REGISTRATION_TOKEN_SECONDS: i64 = 5 * 60;
 /// How long an email link is valid, in seconds (spec §5.1: 30 minutes).
 pub const LINK_SECONDS: i64 = LINK_MINUTES as i64 * 60;
-
-/// What the service is built from.
-#[derive(Debug, Clone)]
-pub struct Settings {
-    /// The public base URL that email links start with, such as
-    /// `https://api.example.com`; never taken from a request's `Host` header.
-    pub public_url: String,
-    pub passwords: Passwords,
-    pub links: LinkSigner,
-    pub tokens: AccessTokens,
-    /// Most password hashes computed at once.
-    pub hash_concurrency: usize,
-    /// Most requests waiting for a hash slot; more are refused at once.
-    pub hash_queue: usize,
-    /// Longest wait for a hash slot.
-    pub hash_wait: Duration,
-}
-
-/// A new account.
-#[derive(Debug, Clone)]
-pub struct Signup {
-    pub email: String,
-    pub password: String,
-    pub handle: String,
-    pub display_name: String,
-}
-
-/// Proof that an account may register one device (spec §5.3).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RegistrationToken {
-    pub token: String,
-    pub expires_in_s: i64,
-}
-
-/// Which ways to sign in the service offers (spec 2026-10-19 D9).
-#[derive(Debug, Clone)]
-pub struct SignIn {
-    /// Email and password: signup, links, login.
-    pub password: bool,
-    /// Microsoft Entra ID, with its token checker.
-    pub entra: Option<EntraSignIn>,
-}
-
-impl Default for SignIn {
-    /// Email and password only: today's behaviour.
-    fn default() -> Self {
-        Self {
-            password: true,
-            entra: None,
-        }
-    }
-}
 
 /// The substitutable parts of sign-in (spec D6): an external authenticator and an
 /// admission.

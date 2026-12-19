@@ -5,7 +5,7 @@
 
 use rand::RngCore;
 use serde_json::Map;
-use sqlx::Row;
+use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
 use crate::devices::{Tokens, revoke_refresh_tokens, set_session};
@@ -237,37 +237,7 @@ impl Auth {
         let user_id = Uuid::now_v7();
         crate::agents::expire(&self.pool).await?;
         let mut tx = self.pool.begin().await?;
-        let mut created = false;
-        for _ in 0..HANDLE_ATTEMPTS {
-            let candidate = requested.clone().unwrap_or_else(generated_handle);
-            let display_name = principal
-                .name
-                .as_deref()
-                .and_then(|name| rules::display_name(name).ok())
-                .unwrap_or_else(|| candidate.clone());
-            // Active from the start: email_verified_at is the first sign-in (spec D5).
-            let inserted = sqlx::query(
-                "INSERT INTO auth.user_account \
-                 (user_id, email, handle, display_name, password_hash, email_verified_at) \
-                 VALUES ($1, NULL, $2, $3, NULL, now()) \
-                 ON CONFLICT (handle) DO NOTHING RETURNING 1",
-            )
-            .bind(user_id)
-            .bind(&candidate)
-            .bind(&display_name)
-            .fetch_optional(&mut *tx)
-            .await?;
-            if inserted.is_some() {
-                created = true;
-                break;
-            }
-            if requested.is_some() {
-                return Err(AuthError::HandleTaken);
-            }
-        }
-        if !created {
-            return Err(AuthError::Unavailable);
-        }
+        insert_account(&mut tx, user_id, principal, requested.as_deref()).await?;
         let identity_id = Uuid::now_v7();
         let linked = sqlx::query(
             "INSERT INTO auth.external_identity \
@@ -289,28 +259,71 @@ impl Auth {
         }
         outbox::write(&mut tx, &Event::UserVerified { user_id }).await?;
         tx.commit().await?;
-        if principal.provider == ENTRA_PROVIDER {
-            tracing::info!(
-                target: "security",
-                event = "auth.entra.provisioned",
-                %user_id,
-                tenant = %principal.issuer,
-                "an account was created for an Entra ID user"
-            );
-        } else {
-            tracing::info!(
-                target: "security",
-                event = "auth.external.provisioned",
-                %user_id,
-                provider = %principal.provider,
-                issuer = %principal.issuer,
-                "an account was created for an external identity"
-            );
-        }
+        log_provisioned(principal, user_id);
         Ok(Some(ExternalAccount {
             user_id,
             identity_id,
         }))
+    }
+}
+
+/// Inserts the account row for `principal` in `tx`. A requested handle is tried once
+/// (`HandleTaken` if it is taken); a generated one is retried `HANDLE_ATTEMPTS` times
+/// (`Unavailable` if all are taken). Active from the start: `email_verified_at` is the
+/// first sign-in (spec D5).
+async fn insert_account(
+    tx: &mut PgConnection,
+    user_id: Uuid,
+    principal: &Principal,
+    requested: Option<&str>,
+) -> Result<(), AuthError> {
+    for _ in 0..HANDLE_ATTEMPTS {
+        let candidate = requested.map_or_else(generated_handle, str::to_owned);
+        let display_name = principal
+            .name
+            .as_deref()
+            .and_then(|name| rules::display_name(name).ok())
+            .unwrap_or_else(|| candidate.clone());
+        let inserted = sqlx::query(
+            "INSERT INTO auth.user_account \
+             (user_id, email, handle, display_name, password_hash, email_verified_at) \
+             VALUES ($1, NULL, $2, $3, NULL, now()) \
+             ON CONFLICT (handle) DO NOTHING RETURNING 1",
+        )
+        .bind(user_id)
+        .bind(&candidate)
+        .bind(&display_name)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if inserted.is_some() {
+            return Ok(());
+        }
+        if requested.is_some() {
+            return Err(AuthError::HandleTaken);
+        }
+    }
+    Err(AuthError::Unavailable)
+}
+
+/// The security line for a new account: Entra ID users and other external identities.
+fn log_provisioned(principal: &Principal, user_id: Uuid) {
+    if principal.provider == ENTRA_PROVIDER {
+        tracing::info!(
+            target: "security",
+            event = "auth.entra.provisioned",
+            %user_id,
+            tenant = %principal.issuer,
+            "an account was created for an Entra ID user"
+        );
+    } else {
+        tracing::info!(
+            target: "security",
+            event = "auth.external.provisioned",
+            %user_id,
+            provider = %principal.provider,
+            issuer = %principal.issuer,
+            "an account was created for an external identity"
+        );
     }
 }
 

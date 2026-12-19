@@ -6,7 +6,6 @@ cognitive	apps/push-agent-tray switch_over	11
 cognitive	bindings/c push_client_next_event	11
 cognitive	bindings/c push_client_set_event_callback	19
 cognitive	bindings/node ask	13
-cognitive	crates/push-auth-core Auth::create_external	11
 cognitive	crates/push-auth-core Auth::refresh	11
 cognitive	crates/push-auth-core Config::from_lookup	24
 cognitive	crates/push-auth-core EntraSignIn::verified	16
@@ -534,7 +533,6 @@ file-lines	crates/push-auth-core/src/config.rs	529
 file-lines	crates/push-auth-core/src/devices.rs	534
 file-lines	crates/push-auth-core/src/entra/mod.rs (tests)	1073
 file-lines	crates/push-auth-core/src/owners.rs	1431
-file-lines	crates/push-auth-core/src/server.rs	519
 file-lines	crates/push-auth-core/src/service.rs	567
 file-lines	crates/push-auth-core/src/tests/agents.rs (tests)	1593
 file-lines	crates/push-auth-core/src/tests/owners.rs (tests)	1101
@@ -605,7 +603,6 @@ function-lines	apps/push-agent-tray switch_over	87
 function-lines	bindings/ffi call_event	72
 function-lines	bindings/ffi event	82
 function-lines	crates/push-auth-core Auth::change_agent	81
-function-lines	crates/push-auth-core Auth::create_external	92
 function-lines	crates/push-auth-core Auth::enroll_agent	110
 function-lines	crates/push-auth-core Auth::refresh	110
 function-lines	crates/push-auth-core Auth::register_device	81
