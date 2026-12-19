@@ -77,7 +77,7 @@ impl Protection for Codec {
 struct Directory(PathBuf);
 impl Directory {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
             "push-protected-{}",
             oauth2::CsrfToken::new_random().secret()
         ));
