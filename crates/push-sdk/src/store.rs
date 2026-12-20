@@ -1230,6 +1230,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_audit_notice_from_a_member_is_a_system_entry() {
+        let mut f = fixture();
+        let mut notice = entry(f.conversation, f.peer, 1, EntryKind::System);
+        notice.content_type = ContentType::SystemEvent.into();
+        notice.body = Some(br#"{"v":1,"type":"audit_recording","recorded":true}"#.to_vec());
+        let (applied, _, _) = f.store.apply_deliver(&notice).unwrap();
+        let Applied::Added(message) = applied else {
+            panic!("not stored");
+        };
+        assert_eq!(message.kind, MessageKind::System);
+    }
+
+    #[test]
     fn a_delivered_message_is_stored_once_and_counts_as_unread() {
         let mut f = fixture();
         let first = entry(f.conversation, f.peer, 1, EntryKind::Message);

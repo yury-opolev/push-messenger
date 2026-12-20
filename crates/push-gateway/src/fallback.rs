@@ -3,10 +3,11 @@
 //! it had instead. Without `CAPABILITY_AUDIT_DISCLOSURE` (docs/audit-trail.md), an
 //! `audit_recording` system entry becomes a plain text, so every client shows it.
 
-use push_proto::fallback_text;
 use push_proto::v1::frame::Body;
 use push_proto::v1::{ContentType, Deliver, response};
+use push_proto::{fallback_text, id_bytes};
 use serde::Deserialize;
+use uuid::Uuid;
 
 /// What a connection's client shows, as its Identify listed it. A feature it does not show
 /// reaches it through the fallback.
@@ -54,8 +55,9 @@ struct AuditRecording {
     retention_days: u32,
 }
 
-/// Turns an `audit_recording` system entry into a text entry that says the same. Any
-/// other entry is left as it is.
+/// Turns an `audit_recording` system entry into a text entry that says the same, sent by
+/// the nil id rather than the member whose change caused it. Any other entry is left as
+/// it is.
 pub fn rewrite_audit(deliver: &mut Deliver) {
     if deliver.content_type() != ContentType::SystemEvent {
         return;
@@ -71,6 +73,8 @@ pub fn rewrite_audit(deliver: &mut Deliver) {
     }
     deliver.set_content_type(ContentType::Text);
     deliver.body = Some(audit_text(event.recorded, event.retention_days).into_bytes());
+    // From no member: an old client must not take the notice as a member's message.
+    deliver.sender_id = id_bytes(Uuid::nil());
 }
 
 /// What an old client shows for a change of a conversation's recording state.
@@ -241,6 +245,7 @@ mod tests {
 
     fn system(body: &str) -> Deliver {
         Deliver {
+            sender_id: vec![7; 16],
             kind: EntryKind::System.into(),
             content_type: ContentType::SystemEvent.into(),
             body: Some(body.as_bytes().to_vec()),
@@ -259,6 +264,7 @@ mod tests {
         };
         assert_eq!(text.content_type(), ContentType::Text);
         assert_eq!(text.kind(), EntryKind::System);
+        assert_eq!(text.sender_id, vec![0; 16], "from no member");
         let expected = "This conversation is recorded for audit. Retention: 30 days.";
         assert_eq!(text.body.as_deref(), Some(expected.as_bytes()));
         let stopped = RECORDED.replace(r#""recorded":true"#, r#""recorded":false"#);
