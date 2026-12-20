@@ -175,7 +175,7 @@ fn system_samples() -> Vec<AuditRecord> {
             title: Some("Team".to_string()),
         })),
         record(Payload::ConversationRenamed(ConversationRenamed {
-            title: "Team two".to_string(),
+            title: Some("Team two".to_string()),
         })),
         record(Payload::MembershipChanged(MembershipChanged {
             change: MembershipChange::Added,
@@ -188,6 +188,7 @@ fn system_samples() -> Vec<AuditRecord> {
         record(Payload::ContactChanged(ContactChanged {
             peer: id(2),
             change: ContactChange::Accepted,
+            decided_by: None,
         })),
         record(Payload::PolicyChanged(PolicyChanged {
             subject: id(2),

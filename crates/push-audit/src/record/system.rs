@@ -21,10 +21,11 @@ pub struct ConversationCreated {
     pub title: Option<String>,
 }
 
-/// A group with a new title.
+/// A group with a new title. With `content: metadata` the title is left out.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationRenamed {
-    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 /// How the members of a conversation changed.
@@ -61,6 +62,18 @@ pub enum ContactChange {
     Declined,
     Blocked,
     Unblocked,
+    /// An owner ended an agent's contact or its own request.
+    Removed,
+}
+
+/// Who decided for an agent, when the agent did not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Decider {
+    /// The agent's owner.
+    Owner,
+    /// The agent's connection policy, at once.
+    Policy,
 }
 
 /// A contact request or decision between the actor and a peer.
@@ -68,6 +81,9 @@ pub enum ContactChange {
 pub struct ContactChanged {
     pub peer: Uuid,
     pub change: ContactChange,
+    /// Set when the actor is an agent and its owner or its policy decided.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_by: Option<Decider>,
 }
 
 /// The policy that changed.
