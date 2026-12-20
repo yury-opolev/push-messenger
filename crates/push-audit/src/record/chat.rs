@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use super::time::Timestamp;
 use crate::hash::Hash;
+use crate::label::Label;
 
 /// The content type of a message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,15 +64,75 @@ pub struct MessageDeleted {
 
 /// An attachment of a message.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "AttachmentFields", into = "AttachmentFields")]
 pub struct Attachment {
     pub attachment_id: Uuid,
     pub name: String,
     pub content_type: String,
     pub size: u64,
-    pub sha256: Hash,
-    /// The archive object that holds a copy of the bytes, with `attachments: bytes`.
+    pub proof: AttachmentProof,
+}
+
+/// What the trail keeps of an attachment's bytes, as `attachments` in the settings says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AttachmentProof {
+    /// `metadata`: neither `sha256` nor `object`.
+    Metadata,
+    /// `hash`: the SHA-256 of the bytes, as `sha256`, for proof without the bytes.
+    Hash(Hash),
+    /// `bytes`: `sha256`, and `object`, the archive object that holds a copy of the bytes.
+    Bytes { sha256: Hash, object: String },
+}
+
+/// An attachment as its line holds it.
+#[derive(Serialize, Deserialize)]
+struct AttachmentFields {
+    attachment_id: Uuid,
+    name: String,
+    content_type: String,
+    size: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub object: Option<String>,
+    sha256: Option<Hash>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    object: Option<String>,
+}
+
+impl TryFrom<AttachmentFields> for Attachment {
+    type Error = &'static str;
+
+    fn try_from(fields: AttachmentFields) -> Result<Self, Self::Error> {
+        let proof = match (fields.sha256, fields.object) {
+            (None, None) => AttachmentProof::Metadata,
+            (Some(sha256), None) => AttachmentProof::Hash(sha256),
+            (Some(sha256), Some(object)) => AttachmentProof::Bytes { sha256, object },
+            (None, Some(_)) => return Err("an attachment copy needs its sha256"),
+        };
+        Ok(Attachment {
+            attachment_id: fields.attachment_id,
+            name: fields.name,
+            content_type: fields.content_type,
+            size: fields.size,
+            proof,
+        })
+    }
+}
+
+impl From<Attachment> for AttachmentFields {
+    fn from(attachment: Attachment) -> Self {
+        let (sha256, object) = match attachment.proof {
+            AttachmentProof::Metadata => (None, None),
+            AttachmentProof::Hash(sha256) => (Some(sha256), None),
+            AttachmentProof::Bytes { sha256, object } => (Some(sha256), Some(object)),
+        };
+        AttachmentFields {
+            attachment_id: attachment.attachment_id,
+            name: attachment.name,
+            content_type: attachment.content_type,
+            size: attachment.size,
+            sha256,
+            object,
+        }
+    }
 }
 
 /// An attachment kept for the trail.
@@ -79,6 +140,13 @@ pub struct Attachment {
 pub struct AttachmentStored {
     pub message_id: Uuid,
     pub attachment: Attachment,
+}
+
+/// A person or agent read an attachment. The record's actor is the reader.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentAccessed {
+    pub message_id: Uuid,
+    pub attachment_id: Uuid,
 }
 
 /// Which way a call went, seen from the actor.
@@ -100,6 +168,6 @@ pub struct CallEnded {
     pub answered_at: Option<Timestamp>,
     pub ended_at: Timestamp,
     pub duration_s: u64,
-    pub outcome: String,
+    pub outcome: Label,
     pub started_by_agent: bool,
 }

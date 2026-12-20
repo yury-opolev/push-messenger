@@ -137,6 +137,19 @@ The trail is a set of JSON lines files. Each line is one record with `"v":1`. A 
 
 Optional fields are left out when they have no value. Timestamps are RFC 3339 in UTC with microseconds, such as `2026-12-20T09:30:00.123456Z`.
 
+A reader refuses a line that repeats a key in any object, at any depth. It also refuses a line that has both `payload` and `sealed`, or neither.
+
+### Payload rules
+
+- An attachment has `sha256` only with `attachments: hash` or `bytes`. With `bytes` it also has `object`, the archive copy. With `metadata` it has neither.
+- `attachment.accessed` records who read an attachment. The actor is the reader.
+- `agent.action` has an `action_id`. When the action was held, `held_action.decided` carries the same `action_id`.
+- `audit.access` has a `filter`. Its optional `actor` has an `id` and a `mode`: `author`, `member` or `both`.
+- Agent metadata uses labels, not free text. This covers tools, methods, connections, statuses, reasons, error codes and versions.
+- A label is at most 128 ASCII letters, digits and `. _ - / : +` or `@`. It must not look like a secret.
+- `mcp.call` has a `status` of `ok`, `error`, `timed_out` or `cancelled`. It may add the JSON-RPC `error_code`.
+- Error messages are free text, so the trail never keeps them.
+
 ### Record kinds
 
 | Family | Kinds |
@@ -144,13 +157,13 @@ Optional fields are left out when they have no value. Timestamps are RFC 3339 in
 | `messages` | `message.sent` |
 | `edits` | `message.edited` |
 | `deletes` | `message.deleted` |
-| `attachments` | `attachment.stored` |
+| `attachments` | `attachment.stored`, `attachment.accessed` |
 | `calls` | `call.ended` |
 | `system` | `conversation.created`, `conversation.renamed`, `membership.changed`, `conversation.hidden`, `contact.changed`, `policy.changed`, `agent.enrolled`, `account.deleted`, `held_action.decided` |
 | `agentActions` | `agent.turn`, `agent.action`, `mcp.call`, `permission.decided`, `agent.loop_paused` |
 | always recorded | `audit.config`, `recording.changed`, `opt_out.changed`, `sink.outage`, `audit.access`, `keys.destroyed` |
 
-The family decides whether `include` in the settings records a kind. The trail's own kinds are always recorded. `crates/push-audit/tests/fixtures/records.jsonl` pins one line for each kind.
+The family decides whether `include` in the settings records a kind. The trail's own kinds are always recorded. `crates/push-audit/tests/fixtures/records.jsonl` pins one line for each kind. It pins an attachment in each of the three modes too.
 
 ### Canonical encoding
 
@@ -166,8 +179,16 @@ When a day closes, its manifest lists each archive object with its record count 
 
 ### Verification
 
-The verifier walks the days of a shard in order. It reports a missing, changed or unlisted object, and an unreadable line. It reports a record of another day or shard, a gap and a record out of order. It reports a broken link and a record changed after it was chained. It reports a record count, first hash or last hash that differs from the manifest. It also reports a missing day and a manifest that does not link to the one before it. So a record that was edited, deleted, inserted or moved is found.
+The verifier takes the expected shard and day range, and the hash the first manifest links to. It walks the days of that shard in order. It reports a missing, changed, unlisted or repeated object, and an unreadable line. It reports a record of another day or shard, a gap and a record out of order. It reports a broken link and a record changed after it was chained. It reports a record count, first hash or last hash that differs from the manifest. It also reports a manifest that does not link to the one before it. It reports a missing, repeated or out-of-range day, and a manifest of another shard. So a record that was edited, deleted, inserted or moved is found.
+
+Links alone cannot show that the last days were dropped and rebuilt. So the verifier also takes an optional anchor. That is the hash of the last manifest of the range, kept where the archive cannot change it. Its `Assurance` states what was proven:
+
+| Result | Meaning |
+| --- | --- |
+| `Complete` | No problems, and the last manifest matches the anchor. |
+| `ConsistentOnly` | No problems, but there was no anchor. A rebuilt end of the archive cannot be ruled out. |
+| `Failed` | At least one problem was found. |
 
 ### Redaction
 
-Agent action arguments and MCP destinations are checked before they are recorded. A URL with a query string or credentials is refused. So are bearer and basic credentials, web tokens, well-known service tokens, private keys, and assignments to secret names. Values under secret key names are replaced with `[redacted]`. Floats in arguments are recorded as text. An MCP destination keeps only its host and port. Message bodies are not redacted, because the trail must keep what was sent.
+Agent action arguments and MCP destinations are checked before they are recorded. A URL with a query string or credentials is refused. So are bearer and basic credentials, web tokens, well-known service tokens, private keys, and assignments to secret names. Values under secret key names are replaced with `[redacted]`. A key that looks like a secret is replaced with `[redacted]`, and so is its value. Floats in arguments are recorded as text. An MCP destination keeps only its host and port. Message bodies are not redacted, because the trail must keep what was sent.

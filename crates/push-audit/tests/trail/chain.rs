@@ -2,19 +2,19 @@
 
 use push_audit::{
     ArchiveDay, ArchiveObject, ChainWriter, Hash, Manifest, ManifestObject, Problem, Segment,
-    decode_line, verify_day, verify_days,
+    decode_line, verify_day,
 };
 
 use crate::samples::{at, samples};
 
-fn segment(day: &str) -> Segment {
+pub fn segment(day: &str) -> Segment {
     Segment {
         day: day.parse().unwrap(),
         shard: 0,
     }
 }
 
-fn object(name: &str, lines: &[String]) -> ArchiveObject {
+pub fn object(name: &str, lines: &[String]) -> ArchiveObject {
     ArchiveObject {
         name: name.to_string(),
         text: lines.iter().map(|line| format!("{line}\n")).collect(),
@@ -22,7 +22,7 @@ fn object(name: &str, lines: &[String]) -> ArchiveObject {
 }
 
 /// A finalized day: the sample records in two objects, and its manifest.
-fn archive(day: &str, genesis: Hash, count: usize) -> ArchiveDay {
+pub fn archive(day: &str, genesis: Hash, count: usize) -> ArchiveDay {
     let mut writer = ChainWriter::new(segment(day), genesis);
     let lines: Vec<String> = samples()
         .into_iter()
@@ -50,7 +50,7 @@ fn archive(day: &str, genesis: Hash, count: usize) -> ArchiveDay {
 }
 
 /// The lines of all objects, in order.
-fn lines(day: &ArchiveDay) -> Vec<String> {
+pub fn lines(day: &ArchiveDay) -> Vec<String> {
     day.objects
         .iter()
         .flat_map(|object| object.text.lines().map(str::to_string))
@@ -272,6 +272,37 @@ fn an_unreadable_line_is_found() {
 }
 
 #[test]
+fn a_sequence_number_at_its_limit_is_found() {
+    let day = archive("2026-12-20", Hash::ZERO, 2);
+    let mut changed = lines(&day);
+    changed[1] = changed[1].replace("\"seq\":2", &format!("\"seq\":{}", u64::MAX));
+
+    let found = problems(&rewritten(&day, &changed));
+
+    assert!(
+        found.contains(&Problem::SequenceOverflow { seq: u64::MAX }),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_line_with_a_repeated_key_is_unreadable() {
+    let day = archive("2026-12-20", Hash::ZERO, 2);
+    let mut changed = lines(&day);
+    changed[0] = changed[0].replacen('{', "{\"seq\":1,", 1);
+
+    let found = problems(&rewritten(&day, &changed));
+
+    assert!(
+        found.iter().any(|problem| matches!(
+            problem,
+            Problem::Unreadable { line: 1, reason, .. } if reason.contains("duplicate")
+        )),
+        "{found:?}"
+    );
+}
+
+#[test]
 fn a_record_of_another_day_is_found() {
     let day = archive("2026-12-20", Hash::ZERO, 4);
     let other = archive("2026-12-21", Hash::ZERO, 4);
@@ -287,57 +318,6 @@ fn a_record_of_another_day_is_found() {
 }
 
 #[test]
-fn days_verify_when_each_manifest_links_to_the_one_before() {
-    let first = archive("2026-12-20", Hash::ZERO, 4);
-    let empty = archive("2026-12-21", first.manifest.hash(), 0);
-    let third = archive("2026-12-22", empty.manifest.hash(), 4);
-
-    let verification = verify_days(Hash::ZERO, &[first, empty, third.clone()]);
-
-    assert_eq!(verification.problems, Vec::new());
-    assert_eq!(verification.records, 8);
-    assert_eq!(verification.next_genesis, third.manifest.hash());
-}
-
-#[test]
-fn a_changed_manifest_breaks_the_link_from_the_next_day() {
-    let mut first = archive("2026-12-20", Hash::ZERO, 4);
-    let second = archive("2026-12-21", first.manifest.hash(), 4);
-    first.manifest.records = 3;
-
-    let found = verify_days(Hash::ZERO, &[first.clone(), second]).problems;
-
-    assert_eq!(
-        found,
-        vec![
-            Problem::RecordCount {
-                listed: 3,
-                found: 4
-            },
-            Problem::ManifestLink {
-                day: "2026-12-21".parse().unwrap(),
-                expected: first.manifest.hash(),
-            },
-        ]
-    );
-}
-
-#[test]
-fn a_missing_day_is_found() {
-    let first = archive("2026-12-20", Hash::ZERO, 4);
-    let third = archive("2026-12-22", first.manifest.hash(), 4);
-
-    let found = verify_days(Hash::ZERO, &[first, third]).problems;
-
-    assert_eq!(
-        found,
-        vec![Problem::MissingDay {
-            day: "2026-12-21".parse().unwrap()
-        }]
-    );
-}
-
-#[test]
 fn a_manifest_reads_back_as_itself() {
     let day = archive("2026-12-20", Hash::ZERO, 4);
 
@@ -349,4 +329,6 @@ fn a_manifest_reads_back_as_itself() {
         "{text}"
     );
     assert!(Manifest::decode("{}").is_err());
+    let repeated = text.replacen('{', "{\"records\":0,", 1);
+    assert!(Manifest::decode(&repeated).is_err());
 }

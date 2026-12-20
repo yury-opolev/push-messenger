@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::canonical::canonical_json;
 use crate::hash::Hash;
 use crate::record::{Day, RecordVersion};
+use crate::strict::parse_strict;
 
 /// One finalized archive object of a segment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,8 +54,9 @@ impl Manifest {
         canonical_json(&serde_json::to_value(self).unwrap_or_default()).unwrap_or_default()
     }
 
+    /// Reads a manifest. A repeated key, at any depth, is refused.
     pub fn decode(text: &str) -> Result<Manifest, serde_json::Error> {
-        serde_json::from_str(text)
+        serde_json::from_value(parse_strict(text)?)
     }
 
     /// The SHA-256 of the canonical JSON: the genesis of the next day's chain.

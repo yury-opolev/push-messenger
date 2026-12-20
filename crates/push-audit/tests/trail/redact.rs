@@ -1,6 +1,6 @@
 //! Redaction: tokens, keys, credentials and URLs with query strings never enter the trail.
 
-use push_audit::{Arguments, Destination, Refusal, check_text};
+use push_audit::{Arguments, Destination, Label, Refusal, check_text, check_value};
 use serde_json::json;
 
 #[test]
@@ -105,6 +105,53 @@ fn arguments_with_secrets_are_refused_when_read() {
             .as_value(),
         &clean
     );
+}
+
+#[test]
+fn a_key_that_carries_a_secret_is_refused_or_redacted() {
+    let value = json!({
+        "ghp_abcdefghijklmnopqrstuvwxyz0123456789": 1,
+        "https://example.com/?code=1": "b",
+        "path": "notes.txt",
+    });
+
+    assert_eq!(check_value(&value), Err(Refusal::ServiceToken));
+    assert_eq!(
+        Arguments::redacted(value).as_value(),
+        &json!({ "[redacted]": "[redacted]", "path": "notes.txt" })
+    );
+}
+
+#[test]
+fn a_label_is_a_short_plain_name() {
+    for text in [
+        "tools/call",
+        "read_file",
+        "gpt-4o-2024-08-06",
+        "1.4.0+build.7",
+    ] {
+        assert_eq!(
+            Label::parse(text).map(|label| label.to_string()),
+            Ok(text.to_string())
+        );
+    }
+    let long = "a".repeat(129);
+    let table = [
+        ("", Refusal::NotALabel),
+        ("two words", Refusal::NotALabel),
+        ("line\nbreak", Refusal::NotALabel),
+        (long.as_str(), Refusal::NotALabel),
+        (
+            "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+            Refusal::ServiceToken,
+        ),
+        ("password:hunter2", Refusal::SecretAssignment),
+    ];
+    for (text, refusal) in table {
+        assert_eq!(Label::parse(text), Err(refusal), "{text}");
+    }
+    assert!(serde_json::from_value::<Label>(json!("two words")).is_err());
+    assert_eq!(Label::parse("ok").unwrap().as_str(), "ok");
 }
 
 #[test]

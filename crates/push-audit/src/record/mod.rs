@@ -11,7 +11,9 @@ pub mod system;
 mod time;
 pub mod trail;
 
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::canonical::Bytes;
@@ -81,7 +83,8 @@ pub struct Correlation {
 ///
 /// With `erasure: cryptoShred`, the payload is sealed with a data key of the actor. The kind
 /// stays readable. Destroying the key makes the payload unreadable but keeps the chain intact.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A record read back must have exactly one of `payload` and `sealed`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum Body {
     /// Written as `"kind"` and `"payload"`.
@@ -96,6 +99,47 @@ impl Body {
         match self {
             Body::Plain(payload) => payload.kind(),
             Body::Sealed(sealed) => sealed.kind,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Body {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        BodyFields::deserialize(deserializer)?
+            .into_body()
+            .map_err(D::Error::custom)
+    }
+}
+
+/// The body as read, before it is known to have exactly one form.
+#[derive(Deserialize)]
+struct BodyFields {
+    kind: RecordKind,
+    #[serde(default, deserialize_with = "present")]
+    payload: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    sealed: Option<Value>,
+}
+
+/// A key that is present, even with `null` as its value.
+fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
+}
+
+impl BodyFields {
+    fn into_body(self) -> Result<Body, serde_json::Error> {
+        match (self.payload, self.sealed) {
+            (Some(payload), None) => {
+                serde_json::from_value(json!({ "kind": self.kind, "payload": payload }))
+                    .map(Body::Plain)
+            }
+            (None, Some(sealed)) => Ok(Body::Sealed(SealedBody {
+                kind: self.kind,
+                sealed: serde_json::from_value(sealed)?,
+            })),
+            _ => Err(serde_json::Error::custom(
+                "a record needs either payload or sealed, not both",
+            )),
         }
     }
 }

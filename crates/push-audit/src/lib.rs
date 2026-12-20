@@ -29,9 +29,11 @@ mod choices;
 mod config;
 mod display;
 mod hash;
+mod label;
 mod manifest;
 pub mod record;
 mod redact;
+mod strict;
 mod validate;
 mod verify;
 mod version;
@@ -48,8 +50,13 @@ pub use config::{
 };
 pub use display::Redacted;
 pub use hash::{Hash, HashError};
+pub use label::Label;
 pub use manifest::{Manifest, ManifestObject};
 pub use redact::{Arguments, Destination, REDACTED, Refusal, check_text, check_value};
+pub use strict::parse_strict;
 pub use validate::{MAX_DAYS_OR_GB, MAX_RECORDS};
-pub use verify::{ArchiveDay, ArchiveObject, Problem, Verification, verify_day, verify_days};
+pub use verify::{
+    ArchiveDay, ArchiveObject, Assurance, ExpectedRange, Problem, Verification, verify_day,
+    verify_days,
+};
 pub use version::ConfigVersion;

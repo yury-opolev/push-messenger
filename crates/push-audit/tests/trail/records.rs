@@ -2,7 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use push_audit::record::chat::{ContentType, MessageSent};
+use push_audit::record::agent::ActionTaken;
+use push_audit::record::chat::{Attachment, AttachmentProof, ContentType, MessageSent};
+use push_audit::record::system::HeldActionDecided;
 use push_audit::record::trail::ConfigApplied;
 use push_audit::record::{Day, Payload, RecordKind, Timestamp};
 use push_audit::{CanonicalError, ChainWriter, EventFamily, Hash, Segment, decode_line};
@@ -129,8 +131,108 @@ fn a_timestamp_is_written_in_utc_with_microseconds() {
 fn a_day_follows_the_one_before() {
     let day: Day = "2026-12-31".parse().unwrap();
 
-    assert_eq!(day.next().to_string(), "2027-01-01");
+    assert_eq!(day.next().unwrap().to_string(), "2027-01-01");
+    assert_eq!(Day(chrono::NaiveDate::MAX).next(), None);
     assert!("2026-13-01".parse::<Day>().is_err());
+}
+
+/// The pinned line of a kind.
+fn pinned(kind: &str) -> &'static str {
+    let tag = format!("\"kind\":\"{kind}\"");
+    PINNED.lines().find(|line| line.contains(&tag)).unwrap()
+}
+
+#[test]
+fn a_line_with_a_repeated_key_is_refused() {
+    let line = pinned("message.sent");
+    let top = line.replacen('{', "{\"config_version\":\"forged\",", 1);
+    let nested = line.replacen("\"payload\":{", "\"payload\":{\"body\":\"forged\",", 1);
+
+    assert!(decode_line(line).is_ok());
+    assert!(decode_line(&top).is_err());
+    assert!(decode_line(&nested).is_err());
+}
+
+#[test]
+fn a_line_must_have_either_a_payload_or_a_sealed_payload() {
+    let sealed = PINNED.lines().last().unwrap();
+    let neither = sealed.replace("\"sealed\":", "\"other\":");
+    let both = pinned("message.sent").replacen(
+        "\"payload\":",
+        "\"sealed\":{\"ciphertext\":\"AgME\",\"key_id\":\"k\",\"nonce\":\"AQ==\"},\"payload\":",
+        1,
+    );
+
+    assert!(decode_line(sealed).is_ok());
+    assert!(decode_line(&neither).is_err());
+    assert!(decode_line(&both).is_err());
+}
+
+#[test]
+fn free_text_in_agent_metadata_is_refused_when_read() {
+    let tool = pinned("mcp.call").replace("\"read_file\"", "\"read the file\"");
+    let reason = pinned("agent.action").replace(
+        "\"needs_owner_approval\"",
+        "\"owner said password=hunter2\"",
+    );
+
+    assert!(decode_line(pinned("mcp.call")).is_ok());
+    assert!(decode_line(&tool).is_err());
+    assert!(decode_line(&reason).is_err());
+}
+
+#[test]
+fn a_held_action_and_its_decision_share_the_action_id() {
+    let action = decode_line(pinned("agent.action")).unwrap().record.body;
+    let decision = decode_line(pinned("held_action.decided"))
+        .unwrap()
+        .record
+        .body;
+
+    let action_id = match action {
+        push_audit::record::Body::Plain(Payload::ActionTaken(ActionTaken {
+            action_id, ..
+        })) => action_id,
+        other => panic!("{other:?}"),
+    };
+    assert!(matches!(
+        decision,
+        push_audit::record::Body::Plain(Payload::HeldActionDecided(HeldActionDecided { action_id: decided, .. }))
+            if decided == action_id
+    ));
+}
+
+#[test]
+fn an_attachment_keeps_its_hash_only_with_hash_or_bytes() {
+    let base = json!({
+        "attachment_id": crate::samples::id(40),
+        "name": "plan.pdf",
+        "content_type": "application/pdf",
+        "size": 2048,
+    });
+    let with = |extra: serde_json::Value| {
+        let mut value = base.clone();
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::from_value::<Attachment>(value).map(|attachment| attachment.proof)
+    };
+    let sha256 = "07".repeat(32);
+
+    assert_eq!(with(json!({})).unwrap(), AttachmentProof::Metadata);
+    assert_eq!(
+        with(json!({ "sha256": sha256 })).unwrap(),
+        AttachmentProof::Hash(Hash([7; 32]))
+    );
+    assert_eq!(
+        with(json!({ "sha256": sha256, "object": "attachments/40" })).unwrap(),
+        AttachmentProof::Bytes {
+            sha256: Hash([7; 32]),
+            object: "attachments/40".to_string()
+        }
+    );
+    assert!(with(json!({ "object": "attachments/40" })).is_err());
 }
 
 #[test]

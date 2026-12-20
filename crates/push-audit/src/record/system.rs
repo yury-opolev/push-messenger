@@ -118,6 +118,7 @@ pub enum Decision {
 /// An owner approved or declined an action that an agent's policy held.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeldActionDecided {
+    /// The `action_id` of the `agent.action` record that was held.
     pub action_id: Uuid,
     pub decision: Decision,
     pub approver: Uuid,

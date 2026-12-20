@@ -7,6 +7,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::time::{Day, Timestamp};
+use crate::label::Label;
 
 /// The effective settings at start, when they changed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,7 +21,7 @@ pub struct ConfigApplied {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordingChanged {
     pub recorded: bool,
-    pub reason: String,
+    pub reason: Label,
     pub retention_days: u32,
 }
 
@@ -50,13 +51,31 @@ pub enum AccessAction {
     Query,
 }
 
+/// How a person or agent filter matches records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilterMode {
+    /// Records the account caused.
+    Author,
+    /// Records of conversations the account was a member of.
+    Member,
+    Both,
+}
+
+/// A filter on a person or agent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActorFilter {
+    pub id: Uuid,
+    pub mode: FilterMode,
+}
+
 /// The filters of an export, load or query.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccessFilter {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub actor_id: Option<Uuid>,
+    pub actor: Option<ActorFilter>,
     pub from_day: Day,
     pub to_day: Day,
 }
@@ -78,5 +97,5 @@ pub struct KeysDestroyed {
     pub subject: Uuid,
     /// The months of the destroyed keys, as `YYYY-MM`.
     pub months: Vec<String>,
-    pub reason: String,
+    pub reason: Label,
 }

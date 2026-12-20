@@ -1,6 +1,6 @@
 //! Canonical JSON: the one text that every record and manifest is hashed in.
 
-use push_audit::{Bytes, CanonicalError, canonical_json};
+use push_audit::{Bytes, CanonicalError, canonical_json, parse_strict};
 use serde_json::json;
 
 #[test]
@@ -62,4 +62,21 @@ fn writes_bytes_as_padded_base64() {
 #[test]
 fn refuses_bytes_that_are_not_base64() {
     assert!(serde_json::from_value::<Bytes>(json!("not base64!")).is_err());
+}
+
+#[test]
+fn strict_reading_keeps_every_kind_of_value() {
+    let text = r#"{"a":[true,false,null,-7,7,0.5,"x","\u00e9"],"b":{"c":{}}}"#;
+
+    assert_eq!(
+        parse_strict(text).unwrap(),
+        json!({ "a": [true, false, null, -7, 7, 0.5, "x", "é"], "b": { "c": {} } })
+    );
+}
+
+#[test]
+fn strict_reading_refuses_repeated_keys_at_any_depth_and_trailing_text() {
+    for text in [r#"{"a":1,"a":1}"#, r#"[{"b":{"c":1,"c":2}}]"#, "{} {}", "{"] {
+        assert!(parse_strict(text).is_err(), "{text}");
+    }
 }

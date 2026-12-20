@@ -35,6 +35,8 @@ pub enum Refusal {
     Float,
     #[error("not a host name with an optional port")]
     NotAHost,
+    #[error("not a short plain name")]
+    NotALabel,
 }
 
 /// Prefixes of well-known service tokens and keys, with the shortest length they have.
@@ -134,10 +136,12 @@ fn is_secret_name(key: &str) -> bool {
     SECRET_NAMES.iter().any(|name| lowercase.contains(name))
 }
 
-/// Whether a JSON value may enter the trail: no secret texts, no secret names, no floats.
+/// Whether a JSON value may enter the trail: no secret texts or keys, no secret names, no
+/// floats.
 pub fn check_value(value: &Value) -> Result<(), Refusal> {
     match value {
         Value::Object(map) => map.iter().try_for_each(|(key, item)| {
+            check_text(key)?;
             if is_secret_name(key) && item != REDACTED {
                 return Err(Refusal::SecretName);
             }
@@ -151,25 +155,24 @@ pub fn check_value(value: &Value) -> Result<(), Refusal> {
 }
 
 /// The value with every refused text and every value under a secret name replaced, and
-/// floats written as text.
+/// floats written as text. A key that is refused becomes `[redacted]`, and so does its value.
 fn redact(value: Value) -> Value {
     match value {
-        Value::Object(map) => Value::Object(
-            map.into_iter()
-                .map(|(key, item)| {
-                    let item = if is_secret_name(&key) {
-                        Value::from(REDACTED)
-                    } else {
-                        redact(item)
-                    };
-                    (key, item)
-                })
-                .collect(),
-        ),
+        Value::Object(map) => Value::Object(map.into_iter().map(redact_entry).collect()),
         Value::Array(items) => Value::Array(items.into_iter().map(redact).collect()),
         Value::String(text) if check_text(&text).is_err() => Value::from(REDACTED),
         Value::Number(number) if number.is_f64() => Value::from(number.to_string()),
         other => other,
+    }
+}
+
+fn redact_entry((key, item): (String, Value)) -> (String, Value) {
+    if check_text(&key).is_err() {
+        (REDACTED.to_string(), Value::from(REDACTED))
+    } else if is_secret_name(&key) {
+        (key, Value::from(REDACTED))
+    } else {
+        (key, redact(item))
     }
 }
 

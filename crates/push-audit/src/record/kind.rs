@@ -3,7 +3,9 @@
 use serde::{Deserialize, Serialize};
 
 use super::agent::{ActionTaken, LoopPaused, McpCall, PermissionDecided, TurnChanged};
-use super::chat::{AttachmentStored, CallEnded, MessageDeleted, MessageEdited, MessageSent};
+use super::chat::{
+    AttachmentAccessed, AttachmentStored, CallEnded, MessageDeleted, MessageEdited, MessageSent,
+};
 use super::system::{
     AccountDeleted, AgentEnrolled, ContactChanged, ConversationCreated, ConversationHidden,
     ConversationRenamed, HeldActionDecided, MembershipChanged, PolicyChanged,
@@ -69,6 +71,7 @@ kinds! {
     MessageEdited = "message.edited", Some(Edits);
     MessageDeleted = "message.deleted", Some(Deletes);
     AttachmentStored = "attachment.stored", Some(Attachments);
+    AttachmentAccessed = "attachment.accessed", Some(Attachments);
     CallEnded = "call.ended", Some(Calls);
     ConversationCreated = "conversation.created", Some(System);
     ConversationRenamed = "conversation.renamed", Some(System);

@@ -40,9 +40,14 @@ string_form!(Timestamp);
 pub struct Day(pub NaiveDate);
 
 impl Day {
-    /// The day after this one.
-    pub fn next(self) -> Day {
-        Day(self.0 + Days::new(1))
+    /// The day after this one, unless this is the last day there can be.
+    pub fn next(self) -> Option<Day> {
+        self.0.checked_add_days(Days::new(1)).map(Day)
+    }
+
+    /// The day before this one, unless this is the first day there can be.
+    pub fn previous(self) -> Option<Day> {
+        self.0.checked_sub_days(Days::new(1)).map(Day)
     }
 }
 
