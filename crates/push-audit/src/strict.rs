@@ -27,7 +27,8 @@ pub(crate) fn decode_exact<T: DeserializeOwned + Serialize>(
 }
 
 /// The value as a type, if writing the type back gives the same value. So an unknown field,
-/// or a `null` that the writer leaves out, is refused rather than ignored.
+/// or a `null` that the writer leaves out, is refused rather than ignored. Parsed values are
+/// compared, not bytes: key order and spaces in the text may differ.
 pub(crate) fn exact<T: DeserializeOwned + Serialize>(
     value: &Value,
 ) -> Result<T, serde_json::Error> {

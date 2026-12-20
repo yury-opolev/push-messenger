@@ -57,7 +57,8 @@ impl Manifest {
     }
 
     /// Reads a manifest. A repeated or unknown key, at any depth, is refused. So the hash of
-    /// the manifest read covers everything its text says.
+    /// the manifest read covers all of its contents, as canonical JSON, though not its exact
+    /// text.
     pub fn decode(text: &str) -> Result<Manifest, serde_json::Error> {
         decode_exact(text)
     }

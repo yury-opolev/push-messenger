@@ -175,7 +175,7 @@ Each day and shard has its own chain. A record's `hash` is the SHA-256 of `prev_
 
 ### Manifests
 
-When a day closes, its manifest lists each archive object with its record count and SHA-256. It also holds the record count of the day, the first and last hash, and `previous`. That is the hash of the previous day's manifest. The manifest's own hash is the SHA-256 of its canonical JSON. A reader refuses a manifest with an unknown key, so its hash covers all of its text.
+When a day closes, its manifest lists each archive object with its record count and SHA-256. It also holds the record count of the day, the first and last hash, and `previous`. That is the hash of the previous day's manifest. The manifest's own hash is the SHA-256 of its canonical JSON. A reader refuses a manifest with an unknown key, so its hash covers all of its contents. The hash is over the canonical JSON, not the exact text. Key order and spaces in the stored text do not change it.
 
 ### Verification
 
@@ -191,4 +191,4 @@ Links alone cannot show that the last days were dropped and rebuilt. So the veri
 
 ### Redaction
 
-Agent action arguments and MCP destinations are checked before they are recorded. A URL with a query string or credentials is refused. So are bearer and basic credentials, web tokens, well-known service tokens, private keys, and assignments to secret names. Values under secret key names are replaced with `[redacted]`. An entry whose key looks like a secret is dropped. A URL is checked whole, so a bracketed IPv6 host does not hide its query string. Floats in arguments are recorded as text. An MCP destination keeps only its host and port. Message bodies are not redacted, because the trail must keep what was sent.
+Agent action arguments and MCP destinations are checked before they are recorded. A URL with a query string or credentials is refused. So are bearer and basic credentials, web tokens, well-known service tokens, private keys, and assignments to secret names. Values under secret key names are replaced with `[redacted]`. An entry whose key looks like a secret is dropped. Each URL in a text is checked on its own, from its scheme to the next URL. So a bracketed IPv6 host or a list of URLs does not hide a query string or credentials. Floats in arguments are recorded as text. An MCP destination keeps only its host and port. Message bodies are not redacted, because the trail must keep what was sent.

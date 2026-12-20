@@ -136,6 +136,26 @@ fn a_refused_key_is_dropped_without_touching_a_literal_redacted_key() {
 }
 
 #[test]
+fn each_of_several_urls_in_one_text_is_checked() {
+    let refused = [
+        "http://a.example/x,http://user:pw@b.example/y",
+        "http://a.example/x;http://user@b.example/",
+        "http://[::1]:8080/x,http://user@[2001:db8::1]/",
+        "https://[::1]/a;http://user:pw@[::2]:81/b,http://c.example/",
+        "http://a.example/x,https://b.example/?q=1",
+    ];
+    for text in refused {
+        assert_eq!(check_text(text), Err(Refusal::UrlWithSecrets), "{text}");
+        let key = json!({ text: 1 });
+        let value = json!({ "urls": text });
+        assert_eq!(check_value(&key), Err(Refusal::UrlWithSecrets), "{text}");
+        assert_eq!(check_value(&value), Err(Refusal::UrlWithSecrets), "{text}");
+    }
+    let clean = "http://a.example/x,http://[::1]:8080/y;https://b.example/z";
+    assert_eq!(check_text(clean), Ok(()));
+}
+
+#[test]
 fn a_url_with_a_bracketed_ipv6_host_is_checked_for_secrets() {
     let refused = [
         "http://[::1]:8080/x?token=abc",

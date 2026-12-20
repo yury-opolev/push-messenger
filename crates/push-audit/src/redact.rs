@@ -9,7 +9,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::validate::{authority, carries_secrets, is_host_and_port, is_url};
+use crate::validate::{authority, carries_secrets, is_host_and_port};
 
 /// What replaces a refused value in redacted arguments.
 pub const REDACTED: &str = "[redacted]";
@@ -78,11 +78,8 @@ pub fn check_text(text: &str) -> Result<(), Refusal> {
         return Err(Refusal::PrivateKey);
     }
     // URLs are found before brackets split them, so `http://[::1]/?q` stays one URL.
-    let urls = text.split(|c: char| c.is_whitespace() || "\"'<>".contains(c));
-    if urls
-        .into_iter()
-        .any(|word| is_url(word) && carries_secrets(word))
-    {
+    let spans = text.split(|c: char| c.is_whitespace() || "\"'<>".contains(c));
+    if spans.flat_map(urls).any(carries_secrets) {
         return Err(Refusal::UrlWithSecrets);
     }
     let words: Vec<&str> = text
@@ -99,6 +96,30 @@ pub fn check_text(text: &str) -> Result<(), Refusal> {
         return Err(Refusal::SecretAssignment);
     }
     Ok(())
+}
+
+/// Each URL in a span, from its scheme up to the scheme of the next URL. So
+/// `http://a/,http://user@b/` gives two URLs, each with its own authority.
+fn urls(span: &str) -> Vec<&str> {
+    let starts: Vec<usize> = span
+        .match_indices("://")
+        .map(|(separator, _)| scheme_start(span, separator))
+        .collect();
+    let ends = starts.iter().skip(1).copied().chain([span.len()]);
+    starts
+        .iter()
+        .zip(ends)
+        .map(|(start, end)| &span[*start..end])
+        .collect()
+}
+
+/// Where the scheme before a `://` begins.
+fn scheme_start(span: &str, separator: usize) -> usize {
+    span[..separator]
+        .char_indices()
+        .rev()
+        .find(|(_, c)| !(c.is_ascii_alphanumeric() || "+.-".contains(*c)))
+        .map_or(0, |(index, c)| index + c.len_utf8())
 }
 
 fn check_word(word: &str) -> Result<(), Refusal> {
