@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use push_audit::AuditConfig;
-use push_domain::audit::{AuditSettings, AuditTx};
+use push_domain::audit::{AuditSettings, AuditTx, OffCheck};
 use push_domain::{
     ConversationId, InMemoryStore, Messaging, NoopNotifier, Store, SystemClock, Tx, UserId,
 };
@@ -68,21 +68,31 @@ async fn a_watch_sweeps_what_an_older_replica_records_within_its_window() {
     watching.abort();
 }
 
+/// A replica restarts with audit on during the watch and records: the watch leaves it while
+/// that run is the latest, and sweeps it once a later run with audit off claims it.
 #[tokio::test]
-async fn a_newer_run_with_audit_on_stops_the_watch() {
+async fn a_watch_skips_a_newer_run_with_audit_on_and_resumes_after_it() {
     let store = InMemoryStore::new();
     let on = core(&store, true);
     on.register_audit_on().await.unwrap();
     let watching = tokio::spawn(watch(core(&store, false), QUICK));
     tokio::time::sleep(Duration::from_millis(100)).await;
     on.register_audit_on().await.unwrap();
-    let recorded_later = chat(&on).await;
+    let restarted = chat(&on).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(watching.is_finished(), "the watch stopped");
+    assert!(!watching.is_finished(), "the watch goes on");
     assert!(
-        recorded(&store, recorded_later).await,
-        "the newer run keeps it"
+        recorded(&store, restarted).await,
+        "the newer run with audit on keeps it"
     );
+
+    let later = core(&store, false).check_audit_off(None).await.unwrap();
+    assert!(
+        matches!(later, OffCheck::Sweep(_)),
+        "a later run with audit off claims it"
+    );
+    assert!(swept(&store, restarted).await, "the watch sweeps it");
+    watching.abort();
 }
 
 #[tokio::test]

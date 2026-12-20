@@ -243,8 +243,10 @@ While audit is off, no field is set and requests read and write nothing for audi
 During a rolling update, replicas may disagree about audit.
 
 - A run with audit off checks again every 30 seconds for 15 minutes after it starts, and sweeps what an older replica with audit on recorded meanwhile. Then it stops reading. A deployment that never turned audit on does not check again.
-- Each step of a sweep first locks the run row for share. It goes on only while audit is still off in the generation that it claimed. A run with audit on that starts meanwhile starts a new generation, so the sweep stops and the run with audit off stops checking.
-- So toggling audit during a rolling update converges once every replica has the same setting, if the old replicas drain within 15 minutes. A conversation that an old replica records later is swept at the next start of a replica with audit off.
+- Each step of a sweep first locks the run row for share. It goes on only while audit is still off in the generation that it claimed. A run with audit on that starts meanwhile starts a new generation, so the sweep stops.
+- While that newer run with audit on is the latest, the run with audit off skips its checks but goes on watching. A run with audit off that starts later claims the new generation, and the watching run then sweeps it too.
+- So toggling audit during a rolling update converges once every replica has the same setting. Complete the rollout within the 15 minutes.
+- One case is left. An old replica with audit on may restart during a rollout that turns audit off. If it records after every window ended, its conversations are swept at the next start of a replica with audit off.
 
 ## Record schema
 

@@ -261,9 +261,14 @@ async fn turning_audit_off_tells_recorded_conversations_once() {
     );
     let clear = off.check_audit_off(Some(sweep.generation())).await.unwrap();
     assert_eq!(clear, OffCheck::Clear(sweep.generation()), "swept once");
+    let on = off.with_audit(AuditSettings::new(config(OptOutRule::Allowed)));
+    on.register_audit_on().await.unwrap();
+    let off = on.with_audit(AuditSettings::new(AuditConfig::default()));
+    let skipped = off.check_audit_off(Some(sweep.generation())).await.unwrap();
     assert_eq!(
-        off.check_audit_off(Some(0)).await.unwrap(),
-        OffCheck::Fenced
+        skipped,
+        OffCheck::AuditOn,
+        "a newer run with audit on is the latest"
     );
 }
 

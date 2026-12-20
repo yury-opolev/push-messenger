@@ -2,11 +2,12 @@
 //!
 //! A run with audit on starts a new generation before it serves. A run with audit off
 //! checks for recorded conversations at startup and, for a while after, for replicas of a
-//! rolling update that still have audit on. Then it stops reading.
+//! rolling update that still have audit on, or that restarted with it. Then it stops
+//! reading.
 
 use std::time::Duration;
 
-use push_domain::audit::{OffCheck, Swept};
+use push_domain::audit::OffCheck;
 use push_domain::{DomainResult, Messaging, Notifier, Store, SystemClock};
 use tokio::time::Instant;
 
@@ -36,8 +37,9 @@ pub(crate) async fn prepare<S: Store, N: Notifier>(
 }
 
 /// Checks as `watch` says and sweeps when conversations are recorded. Stops when audit was
-/// never on, when a run with audit on started since, and when the watch ends. Logs what
-/// happened; a failure is tried again at the next check.
+/// never on and when the watch ends. While a newer run with audit on is the latest, it
+/// skips its checks, and it sweeps again once a later run with audit off claimed that
+/// generation. Logs what happened; a failure is tried again at the next check.
 pub(crate) async fn watch<S: Store, N: Notifier>(
     messaging: Messaging<S, SystemClock, N>,
     watch: Watch,
@@ -57,7 +59,7 @@ pub(crate) async fn watch<S: Store, N: Notifier>(
 }
 
 /// One check, and the sweep it claims. The generation to check against next; `None` to
-/// stop.
+/// stop. A sweep that a run with audit on stopped is taken up at a later check.
 async fn check<S: Store, N: Notifier>(
     messaging: &Messaging<S, SystemClock, N>,
     known: Option<i64>,
@@ -65,16 +67,16 @@ async fn check<S: Store, N: Notifier>(
     let sweep = match messaging.check_audit_off(known).await {
         Ok(OffCheck::Sweep(sweep)) => sweep,
         Ok(OffCheck::Clear(generation)) => return Some(Some(generation)),
-        Ok(OffCheck::Never | OffCheck::Fenced) => return None,
+        Ok(OffCheck::AuditOn) => return Some(known),
+        Ok(OffCheck::Never) => return None,
         Err(error) => {
             tracing::warn!(%error, "audit is off: the check failed");
             return Some(known);
         }
     };
     match messaging.reconcile_audit_off(sweep).await {
-        Ok(Swept::Fenced) => None,
         Ok(swept) => {
-            tracing::info!(?swept, "audit is off: recorded conversations were told");
+            tracing::info!(?swept, "audit is off: the sweep ended");
             Some(Some(sweep.generation()))
         }
         Err(error) => {

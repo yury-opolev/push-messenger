@@ -57,8 +57,8 @@ pub enum OffCheck {
     Clear(i64),
     /// Some conversation is recorded: this run claimed the sweep.
     Sweep(AuditSweep),
-    /// A run with audit on started a newer generation: stop checking.
-    Fenced,
+    /// A run with audit on is the latest: skip this check, and check again later.
+    AuditOn,
 }
 
 /// How a sweep ended.
@@ -100,9 +100,10 @@ where
     }
 
     /// With audit off, checks in one read whether a sweep is due: some conversation is
-    /// stored recorded. `known` is the generation an earlier check of this run saw; a
-    /// newer one means a run with audit on started since, and this run stops checking.
-    /// When a sweep is due, it claims it.
+    /// stored recorded. When a sweep is due, it claims it. `known` is the generation an
+    /// earlier check of this run claimed or saw. While a newer run with audit on is the
+    /// latest, it claims nothing: [`OffCheck::AuditOn`]. Once a later run with audit off
+    /// claimed that generation, it sweeps it too.
     pub async fn check_audit_off(&self, known: Option<i64>) -> DomainResult<OffCheck> {
         if self.audit.is_some() {
             return Ok(OffCheck::Never);
@@ -112,14 +113,14 @@ where
         let generation = start.run.map_or(0, |run| run.generation);
         let check = if start.run.is_none() && !start.recorded {
             OffCheck::Never
-        } else if known.is_some_and(|known| known != generation) {
-            OffCheck::Fenced
+        } else if known.is_some() && start.run.is_some_and(|run| run.enabled) {
+            OffCheck::AuditOn
         } else if !start.recorded {
             OffCheck::Clear(generation)
         } else if tx.claim_audit_off(generation, self.clock.now()).await? {
             OffCheck::Sweep(AuditSweep { generation })
         } else {
-            OffCheck::Fenced
+            OffCheck::AuditOn
         };
         tx.commit().await?;
         Ok(check)
