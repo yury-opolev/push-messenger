@@ -200,12 +200,12 @@ Disclosure is not a setting: while audit is on, every member is told, whether th
 - `DirectOpened.audit`, `InviteRedeemed.audit` and `Contact.audit` carry the notice before a conversation starts. A contact carries it in `ListContacts` while its request waits for the user, and when a request makes two users contacts.
 - A member added to a recorded group gets `ConversationFlags` with `audit` set.
 
-message-svc keeps each conversation's recording state in `messaging.audit_conversation_state`. A send, a membership change, a hide, an opt-out or a new conversation checks the rule again in its own transaction. When the answer changes, the change appends an `audit_recording` system entry and queues a `recording.changed` record. Then every current member gets `ConversationFlags` with `audit` set.
+message-svc keeps each conversation's recording state in `messaging.audit_conversation_state`. A send, a membership change, a hide, an opt-out or a new conversation checks the rule again in its own transaction. When the answer changes, the change appends an `audit_recording` system entry and queues a `recording.changed` record. Then every current member's devices are woken to sync the entry, and every current member gets `ConversationFlags` with `audit` set.
 
 - The entry's actor is the member whose change caused it. It is the nil id when the settings caused it.
 - So once audit is turned on, each recorded conversation gets its entry at its next send or change. A new conversation starts with it.
 - A `recording.changed` record always lists the members. A members list that was due stays due for the next record.
-- A new direct conversation tells nobody. Its creator reads the notice in the answer, and the other member reads the entry with the first message.
+- A new direct conversation wakes both members, so the other member reads the notice before the first message.
 - A hide while an account is deleted comes without the conversation lock, so it never changes the state.
 
 `SetAuditOptOut` sets the caller's own opt-out. It answers with the caller's status.
@@ -213,7 +213,9 @@ message-svc keeps each conversation's recording state in `messaging.audit_conver
 - It is `NOT_ALLOWED` unless the caller is a person and `optOut.people` is `allowed`. The admin never opts anyone out.
 - An agent's owner decides for the agent through auth-svc. That route is not built yet.
 - Each change queues an `opt_out.changed` record, whatever the rule says of the caller's conversations. Setting the same choice again records nothing.
-- The change takes the lock of each of the caller's conversations in id order, then the caller's lock, as appends do. Then it checks each conversation again.
+- A refused request takes no lock.
+- The change takes the lock of each of the caller's conversations in id order, then the caller's lock, as appends do. Then it lists the conversations again. A join that committed in between makes it start over, up to three times, and then it answers `UNAVAILABLE` so that the client retries. It never locks a conversation after the caller.
+- Then it checks each conversation again. Where the state stays, only the caller gets `ConversationFlags` with the new `self_opted_out`.
 
 Clients that do not list `CAPABILITY_AUDIT_DISCLOSURE` in `Identify` get each `audit_recording` entry as a text: "This conversation is recorded for audit. Retention: N days." or "This conversation is no longer recorded for audit." The gateway rewrites it, as it does for attachments.
 

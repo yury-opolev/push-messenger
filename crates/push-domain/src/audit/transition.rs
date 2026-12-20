@@ -21,7 +21,8 @@ use crate::store::Tx;
 use crate::system::SystemEvent;
 
 /// Tells the members when `evaluation` changed the conversation's recording state: the
-/// system entry, its record, and the flags events to publish after the commit. `cause` is
+/// system entry, its record, and the events to publish after the commit. Those wake every
+/// current member's devices for the entry and give each the new flags. `cause` is
 /// the member whose change caused it; `None` when the settings did. The caller holds the
 /// conversation lock.
 pub(super) async fn announce<T: Tx>(
@@ -48,7 +49,11 @@ pub(super) async fn announce<T: Tx>(
     tx.insert_entry(entry).await?;
     record(tx, settings, recording, (cause, at), &event).await?;
     let everyone: Vec<UserId> = recording.states.iter().map(|state| state.user).collect();
-    flags(tx, config, recording, &everyone).await
+    let mut events = vec![Event::EntriesAvailable {
+        users: everyone.clone(),
+    }];
+    events.extend(flags(tx, config, recording, &everyone).await?);
+    Ok(events)
 }
 
 /// Queues the `recording.changed` record of `event`, an `AuditRecording` entry that

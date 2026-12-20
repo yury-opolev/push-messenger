@@ -62,8 +62,12 @@ async fn recordings(svc: &TestService, conversation: ConversationId) -> Vec<(Use
 }
 
 fn told(notifier: &RecordingNotifier) -> Vec<(UserId, bool)> {
-    notifier
-        .take()
+    flags_in(notifier.take())
+}
+
+/// The audit flags among `events`, by user.
+fn flags_in(events: Vec<Event>) -> Vec<(UserId, bool)> {
+    events
         .into_iter()
         .filter_map(|event| match event {
             Event::AuditFlags { user, audit, .. } => Some((user, audit.recorded)),
@@ -150,7 +154,12 @@ async fn a_hide_that_finds_recording_started_tells_the_members() {
     notifier.take();
     svc.hide_conversation(bob, chat).await.unwrap();
 
-    let mut heard = told(&notifier);
+    let events = notifier.take();
+    let mut members = vec![alice, bob];
+    members.sort();
+    let wake = Event::EntriesAvailable { users: members };
+    assert!(events.contains(&wake), "the entry wakes both members");
+    let mut heard = flags_in(events);
     heard.sort();
     let mut expected = vec![(alice, true), (bob, true)];
     expected.sort();

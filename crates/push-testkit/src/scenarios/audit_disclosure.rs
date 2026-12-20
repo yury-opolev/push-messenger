@@ -9,7 +9,7 @@ use push_domain::{ConversationId, DomainError, EntryKind, Event, Store, SystemEv
 use super::audit::{audited, enabled, every_record, payload, people_may_opt_out, records};
 use super::audit_changes::reconfigured;
 use super::audit_system::of_kind;
-use crate::{Backend, Case, Person, World, case_list, system_events};
+use crate::{Backend, Case, Person, World, case_list, entries_for, system_events};
 
 const RETENTION: u32 = 30;
 
@@ -102,6 +102,11 @@ async fn a_new_chat_starts_with_its_recording_entry<B: Backend>(backend: &B) {
     let (alice, bob) = (world.person().await, world.person().await);
     let chat = world.direct_chat(&alice, &bob).await;
 
+    let woken = world.notifier.take();
+    assert!(
+        woken.contains(&entries_for(&[&alice, &bob])),
+        "both sync the entry"
+    );
     let entries = world.svc.sync(bob.device, 100).await.unwrap().entries;
     assert_eq!((entries[0].seq, entries[0].kind), (1, EntryKind::System));
     let started = entry(alice.user, true, AuditReason::MemberAudited);
@@ -154,7 +159,12 @@ async fn opting_out_is_recorded_and_everyone_opted_out_stops_recording<B: Backen
         opted_out: true,
     };
     assert_eq!(status.unwrap(), opted);
-    assert_eq!(flags(&world), [], "bob is still audited");
+    let only_alice = [(alice.user, recorded(true))];
+    assert_eq!(
+        flags(&world),
+        only_alice,
+        "bob is still audited: alice hears her own flag"
+    );
     world
         .svc
         .set_audit_opt_out(alice.user, Some(true))

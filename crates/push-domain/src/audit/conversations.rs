@@ -29,16 +29,16 @@ use crate::store::Tx;
 use crate::system::SystemEvent;
 
 /// Queues the creation of the direct conversation that `creator` opened. A recorded one
-/// starts with its `AuditRecording` entry. Nobody is notified: the creator learns of it
-/// in the answer, and the other member with the first message, as without audit.
+/// starts with its `AuditRecording` entry, and the events to publish after the commit
+/// wake both members for it.
 pub(crate) async fn conversation_created<T: Tx>(
     tx: &mut T,
     at: Moment<'_>,
     conversation: ConversationId,
     creator: UserId,
-) -> DomainResult<()> {
+) -> DomainResult<Vec<Event>> {
     let Some(settings) = at.audit else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let members = tx.members(conversation).await?;
     let evaluation = evaluate(tx, settings, conversation, &members, at.now).await?;
@@ -48,8 +48,7 @@ pub(crate) async fn conversation_created<T: Tx>(
     });
     let draft = Draft::new(actor_of(tx, creator).await?, at.now, payload);
     queue_change(tx, settings, (&evaluation, false), draft).await?;
-    announce(tx, settings, &evaluation, Some(creator), at.now).await?;
-    Ok(())
+    announce(tx, settings, &evaluation, Some(creator), at.now).await
 }
 
 /// Queues the records of a group change: the system entries it appended, in order.
