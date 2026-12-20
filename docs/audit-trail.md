@@ -226,7 +226,7 @@ Clients that do not list `CAPABILITY_AUDIT_DISCLOSURE` in `Identify` get each `a
 
 The rewritten text comes from the nil id, not from the member whose change caused it. So no client takes it as that member's message. push-sdk lists the capability in every `Identify` and keeps the entry as a system entry. push-bridge ignores any message from the nil id: it never prompts its backend or replies to one.
 
-push-sdk stores what the server discloses. Each conversation and each contact keeps its last notice, and the user's own status is kept from `Ready`. A notice in `ConversationFlags` becomes the `AuditChanged` event. Apps read the status, opt out, and preview and redeem invites with the calls in [the bindings guide](sdk-bindings.md#audit-disclosure). Node and C have the same calls.
+push-sdk stores what the server discloses. Each conversation and each contact keeps its last notice, and the user's own status is kept from `Ready`. A notice in `ConversationFlags` becomes the `AuditChanged` event, and a changed `self_opted_out` in it updates the user's own status. Listings and notices are stored in the order they arrive, so a listing asked before a change does not undo it. Apps read the status, opt out, and preview and redeem invites with the calls in [the bindings guide](sdk-bindings.md#audit-disclosure). Node and C have the same calls.
 
 Roll out in this order: upgrade the bridges and the SDK clients first, then turn audit on. An older bridge gets the notice as a text from the nil id, and it may answer that text as a stranger's message.
 
