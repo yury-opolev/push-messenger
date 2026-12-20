@@ -425,8 +425,9 @@ async fn include_selects_the_recorded_families<B: Backend>(backend: &B) {
         "attachments are not included"
     );
     assert_eq!(
-        deleted.erased_body, None,
-        "no record captured the edited text"
+        deleted.erased_body.as_deref(),
+        Some("edited"),
+        "audit was on in full mode when the edit was written"
     );
     let members = records[0].members_at_time.as_ref();
     assert_eq!(
@@ -436,6 +437,31 @@ async fn include_selects_the_recorded_families<B: Backend>(backend: &B) {
     );
 }
 
+async fn edits_only_keep_the_previous_body<B: Backend>(backend: &B) {
+    let config = AuditConfig {
+        include: vec![EventFamily::Edits],
+        ..enabled()
+    };
+    let world = audited(backend, config).await;
+    let (alice, bob) = (world.person().await, world.person().await);
+    let chat = world.direct_chat(&alice, &bob).await;
+    let sent = world.send(&alice, chat, "original").await;
+    world.edit(&alice, chat, &sent, "first edit").await;
+    world.edit(&alice, chat, &sent, "second edit").await;
+
+    let previous: Vec<Option<String>> = records(&world)
+        .await
+        .iter()
+        .map(|record| match payload(record) {
+            Payload::MessageEdited(edit) => edit.previous_body.clone(),
+            _ => panic!("only edits are included"),
+        })
+        .collect();
+    assert_eq!(
+        previous,
+        [Some("original".into()), Some("first edit".into())]
+    );
+}
 async fn audit_turned_off_records_nothing<B: Backend>(backend: &B) {
     let world = audited(backend, AuditConfig::default()).await;
     assert!(!world.svc.audit_enabled());
@@ -474,6 +500,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         metadata_settings_keep_no_bodies_or_hashes,
         cards_and_answers_keep_their_type_and_choice,
         include_selects_the_recorded_families,
+        edits_only_keep_the_previous_body,
         audit_turned_off_records_nothing,
     ]
 }

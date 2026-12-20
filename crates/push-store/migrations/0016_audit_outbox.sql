@@ -33,8 +33,9 @@ CREATE TABLE messaging.audit_conversation_state (
 
 -- The messages that were recorded when they were sent. Their edits and deletes are
 -- recorded; those of other messages are not, whatever the rule says later. captured_seq
--- is the seq of the entry whose body the trail holds in full: the message or its latest
--- recorded edit. A delete or edit records the old body only if it is that revision.
+-- is the seq of the latest revision written while audit was on with content full: the
+-- message or an edit, whichever families are included. A delete or edit records the old
+-- body only if it is that revision.
 CREATE TABLE messaging.audit_message (
     message_id      uuid PRIMARY KEY,
     conversation_id uuid NOT NULL REFERENCES messaging.conversation ON DELETE CASCADE,

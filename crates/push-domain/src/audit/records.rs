@@ -29,12 +29,12 @@ pub(crate) async fn sent<T: Tx>(
     let Some(recording) = recording(tx, members, settings, receipt).await? else {
         return Ok(());
     };
+    // The body is eligible for the trail in full whether or not `messages` is included.
     let content = settings.config().content;
-    let included = settings.includes(RecordKind::MessageSent);
-    let captured = (included && content == Content::Full).then_some(receipt.seq);
+    let captured = (content == Content::Full).then_some(receipt.seq);
     tx.mark_audit_message(recording.conversation, receipt.message_id, captured)
         .await?;
-    if !included {
+    if !settings.includes(RecordKind::MessageSent) {
         return Ok(());
     }
     let entry = appended(tx, recording.conversation, receipt).await?;
@@ -54,8 +54,10 @@ pub(crate) async fn sent<T: Tx>(
 /// rule recorded `target` when it was sent. Call it before the target's body and
 /// attachments are erased.
 ///
-/// The record holds the body being replaced or erased only if the trail already holds that
-/// revision in full. A body written while audit was off, or kept as metadata, stays out.
+/// The record holds the body being replaced or erased only if that revision was written
+/// under the rule while audit was on with `content: full`. A body written while audit was
+/// off, or in metadata mode, stays out. Each edit updates that revision even when `edits`
+/// is not included, so the families are chosen independently.
 pub(crate) async fn changed<T: Tx>(
     tx: &mut T,
     settings: Option<&AuditSettings>,
@@ -66,15 +68,6 @@ pub(crate) async fn changed<T: Tx>(
     let Some(settings) = settings else {
         return Ok(());
     };
-    let edit = change.kind == EntryKind::Edit;
-    let kind = if edit {
-        RecordKind::MessageEdited
-    } else {
-        RecordKind::MessageDeleted
-    };
-    if !settings.includes(kind) {
-        return Ok(());
-    }
     let Some(message) = tx.audit_message(target.message_id).await? else {
         return Ok(());
     };
@@ -83,10 +76,21 @@ pub(crate) async fn changed<T: Tx>(
     let replaced = (message.captured_seq == Some(latest))
         .then_some(target.body.as_deref())
         .flatten();
-    let payload = if edit {
+    let edit = change.kind == EntryKind::Edit;
+    if edit {
         let captured = (content == Content::Full).then_some(change.seq);
         tx.mark_audit_message(target.conversation_id, target.message_id, captured)
             .await?;
+    }
+    let kind = if edit {
+        RecordKind::MessageEdited
+    } else {
+        RecordKind::MessageDeleted
+    };
+    if !settings.includes(kind) {
+        return Ok(());
+    }
+    let payload = if edit {
         Payload::MessageEdited(MessageEdited {
             message_id: target.message_id.0,
             previous_body: text(content, replaced),

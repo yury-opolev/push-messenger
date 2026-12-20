@@ -142,7 +142,7 @@ An edit or delete follows the message it changes. `messaging.audit_message` list
 
 An edit record holds the body before and after the edit. Chat keeps only the latest edit text, but the trail keeps every one. A delete record holds the body and the attachment details that the delete erased from chat.
 
-A record holds the body that is replaced or erased only if the trail already holds that body in full. `audit_message` keeps the seq of that revision. A body written while audit was off, or while `content` was `metadata`, never enters the trail later. Then the edit or delete record leaves the old body out.
+A record holds the body that is replaced or erased only if that body was written while audit was on with `content: full`. `audit_message` keeps the seq of that revision. Each send and edit updates it, whichever families `include` selects. So `include: [deletes]` still keeps the erased body. A body written while audit was off, or while `content` was `metadata`, never enters the trail later. Then the edit or delete record leaves the old body out.
 
 A record lists attachments only when `include` has `attachments`. It holds their id, type, size and SHA-256. With `attachments: metadata` it leaves out the hash. Chat attachments have no file name, so `name` is empty.
 
