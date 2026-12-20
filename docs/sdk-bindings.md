@@ -457,7 +457,8 @@ const keychainStore = {
 
 ### Errors
 
-Every failure is a `PushError` with `code`, `message`, `retryable` and `retryAfterS`. An
+Every failure is a `PushError` with `code`, `message`, `retryable`, `retryAfterS` and
+`audit`, the current notice of `audit_notice_changed` (else `null`). An
 argument of the wrong type is `invalid`. Messages never contain a token, a key or a
 message's text.
 

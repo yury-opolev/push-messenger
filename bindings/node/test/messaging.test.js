@@ -69,6 +69,27 @@ test('sends a message: the local echo, messageSent, the answer, the stored histo
   await client.close();
 });
 
+test('audit: the status, the opt-out, and an invite redeemed with the notice shown', async (t) => {
+  const { client } = await connected(t);
+  assert.deepEqual(await client.auditStatus(), { enabled: true, optOutAvailable: true, optedOut: false });
+  assert.deepEqual(await client.setAuditOptOut(true), { enabled: true, optOutAvailable: true, optedOut: true });
+  const notice = { recorded: true, retentionDays: 365, reason: 'memberAudited', selfOptedOut: true };
+  assert.deepEqual((await client.openDirect(PEER)).audit, notice);
+  const preview = await client.previewInvite('ABCDEFGHJK');
+  assert.deepEqual(preview.audit, notice);
+  await assert.rejects(client.redeemInviteWith('ABCDEFGHJK', false), (error) => {
+    code('audit_notice_changed')(error);
+    assert.equal(error.retryable, false);
+    assert.deepEqual(error.audit, notice);
+    return true;
+  });
+  assert.deepEqual(await client.contacts(), []);
+  assert.deepEqual(await client.redeemInviteWith('ABCDEFGHJK', true), preview);
+  assert.deepEqual(await client.contacts(), [{ userId: preview.userId, state: 'accepted', audit: notice }]);
+  await assert.rejects(client.previewInvite('NOSUCHCODE'), code('invite_not_found'));
+  await client.close();
+});
+
 test('a message never sent can be taken back', async (t) => {
   const { client } = await connected(t);
   const conversation = await client.openDirect(PEER);

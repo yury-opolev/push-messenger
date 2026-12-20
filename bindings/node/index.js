@@ -6,7 +6,8 @@
  * - Every call that talks to a server or reads or writes the database returns a promise; the
  *   JavaScript thread never waits for the SDK.
  * - Failures are `PushError`s with the SDK's stable `code` (the same as in Rust and C),
- *   `retryable` and, when rate limited, `retryAfterS`.
+ *   `retryable`, when rate limited, `retryAfterS` and, for `audit_notice_changed`, the
+ *   current `audit` notice.
  * - Events come, in order, to the one listener given to `onEvent`.
  * - Credentials live only in the app's secret store: an object with `load`, `save` and
  *   `delete` (each may return a promise). docs/sdk-secure-storage.md shows how to back it with
@@ -43,6 +44,7 @@ class PushError extends Error {
     this.code = detail.code;
     this.retryable = Boolean(detail.retryable);
     this.retryAfterS = detail.retryAfterS == null ? null : detail.retryAfterS;
+    this.audit = detail.audit == null ? null : detail.audit;
   }
 }
 
@@ -459,6 +461,32 @@ class Client {
   /** Whether the user shares their presence (on unless switched off). */
   presenceSharing() {
     return settled(() => this.#native.presenceSharing());
+  }
+
+  // ----- audit disclosure -----
+
+  /** The user's own audit status from the last connection or opt-out, or null while audit is off. */
+  auditStatus() {
+    return settled(() => this.#native.auditStatus());
+  }
+
+  /** Opts the user out of the audit trail, or back in; resolves to the status now. */
+  setAuditOptOut(optedOut) {
+    return settled(() => this.#native.setAuditOptOut(optedOut));
+  }
+
+  /** Who an invite would make a contact, and the audit notice to show first. Changes nothing. */
+  previewInvite(code) {
+    return settled(() => this.#native.previewInvite(code));
+  }
+
+  /**
+   * Redeems an invite, confirming the `recorded` of the notice the user was shown (null for
+   * none). Rejects with `audit_notice_changed`, whose `audit` is the current notice, when it
+   * changed since.
+   */
+  redeemInviteWith(code, confirmedRecorded) {
+    return settled(() => this.#native.redeemInviteWith(code, confirmedRecorded ?? null));
   }
 }
 

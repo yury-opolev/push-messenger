@@ -1,10 +1,9 @@
 //! The client, as a class JavaScript holds: `index.js` wraps it.
 
-use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use napi::bindgen_prelude::{Buffer, Function, Object, ToNapiValue};
+use napi::bindgen_prelude::{Buffer, Function, Object};
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi::{Env, Status};
 use napi_derive::napi;
@@ -15,7 +14,7 @@ use push_sdk::{
 use push_sdk_ffi::{block_on, json};
 use serde_json::Value;
 
-use crate::pending::{Pending, Tracked};
+use crate::pending::Pending;
 use crate::promise::{Settle, failure};
 
 /// How many events may wait for the JavaScript thread; past that the events thread waits,
@@ -29,9 +28,9 @@ type Listener = ThreadsafeFunction<Value, (), Value, Status, false, false, EVENT
 
 #[napi]
 pub struct NativeClient {
-    client: Mutex<Option<Client>>,
-    events: Mutex<Option<Events>>,
-    pending: Arc<Pending>,
+    pub(crate) client: Mutex<Option<Client>>,
+    pub(crate) events: Mutex<Option<Events>>,
+    pub(crate) pending: Arc<Pending>,
 }
 
 fn invalid(message: &str) -> napi::Error {
@@ -51,56 +50,6 @@ fn user_id(text: &str) -> Result<UserId, SdkError> {
 pub struct NativeImage {
     pub media_type: String,
     pub data: Buffer,
-}
-
-impl NativeClient {
-    pub fn new((client, events): (Client, Events)) -> Self {
-        Self {
-            client: Mutex::new(Some(client)),
-            events: Mutex::new(Some(events)),
-            pending: Arc::default(),
-        }
-    }
-
-    fn client(&self) -> napi::Result<Client> {
-        self.client
-            .lock()
-            .ok()
-            .and_then(|client| client.clone())
-            .ok_or_else(|| failure(&SdkError::Closed))
-    }
-
-    /// Runs `work` on the client's runtime; its result settles the promise.
-    fn promise<'env, T, F>(
-        &self,
-        env: &'env Env,
-        work: impl FnOnce(Client) -> F,
-    ) -> napi::Result<Object<'env>>
-    where
-        T: ToNapiValue + Send + 'static,
-        F: Future<Output = Result<T, SdkError>> + Send + 'static,
-    {
-        let client = self.client()?;
-        let registration = self
-            .pending
-            .register()
-            .ok_or_else(|| failure(&SdkError::Closed))?;
-        let id = registration.id();
-        let (settle, promise) = Settle::new(env)?;
-        let future = work(client.clone());
-        // A task dropped unfinished (aborted by `close`, or never started) drops `settle`,
-        // which rejects with `closed`.
-        let task = Tracked::new(async move { settle.finish(future.await) }, registration);
-        if let Ok(handle) = client.spawn(task) {
-            self.pending.started(id, handle);
-        }
-        Ok(promise)
-    }
-
-    /// A call answered at once.
-    fn now<T>(&self, work: impl FnOnce(&Client) -> Result<T, SdkError>) -> napi::Result<T> {
-        work(&self.client()?).map_err(|error| failure(&error))
-    }
 }
 
 #[napi]
@@ -761,6 +710,54 @@ impl NativeClient {
     pub fn presence_sharing<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
         self.promise(env, |client| async move {
             Ok(Value::Bool(client.presence_sharing().await?))
+        })
+    }
+
+    // ----- audit disclosure -----
+
+    /// Resolves to the user's own audit status, or null while audit is off.
+    #[napi(catch_unwind)]
+    pub fn audit_status<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
+        self.promise(env, |client| async move {
+            let status = client.audit_status()?;
+            Ok(status.as_ref().map_or(Value::Null, json::audit_self))
+        })
+    }
+
+    /// Resolves to the status now.
+    #[napi(catch_unwind)]
+    pub fn set_audit_opt_out<'env>(
+        &self,
+        env: &'env Env,
+        opted_out: bool,
+    ) -> napi::Result<Object<'env>> {
+        self.promise(env, |client| async move {
+            Ok(json::audit_self(
+                &client.set_audit_opt_out(opted_out).await?,
+            ))
+        })
+    }
+
+    /// Resolves to the invite's creator and notice.
+    #[napi(catch_unwind)]
+    pub fn preview_invite<'env>(&self, env: &'env Env, code: String) -> napi::Result<Object<'env>> {
+        self.promise(env, |client| async move {
+            Ok(json::invite_notice(&client.preview_invite(&code).await?))
+        })
+    }
+
+    /// Resolves to the invite's creator and notice; rejects with `audit_notice_changed`
+    /// when the confirmed notice changed.
+    #[napi(catch_unwind)]
+    pub fn redeem_invite_with<'env>(
+        &self,
+        env: &'env Env,
+        code: String,
+        confirmed_recorded: Option<bool>,
+    ) -> napi::Result<Object<'env>> {
+        self.promise(env, |client| async move {
+            let redeemed = client.redeem_invite_with(&code, confirmed_recorded);
+            Ok(json::invite_notice(&redeemed.await?))
         })
     }
 }

@@ -5,6 +5,9 @@ import {
   ActivityState,
   Attachment,
   AttachmentLink,
+  AuditDisclosure,
+  AuditSelf,
+  InviteNotice,
   ImageUpload,
   Client,
   Presence,
@@ -51,6 +54,9 @@ async function app(): Promise<void> {
         break;
       case 'presenceChanged':
         if (event.presence.state === 'offline') console.log(event.presence.lastSeenMs);
+        break;
+      case 'auditChanged':
+        if (event.audit.recorded) console.log(event.conversationId, event.audit.retentionDays);
         break;
     }
   });
@@ -103,6 +109,16 @@ async function app(): Promise<void> {
     await client.redeemInvite('NOSUCHCODE');
   } catch (error) {
     if (error instanceof PushError && error.code === 'invite_not_found') console.log(error.retryable);
+  }
+  const status: AuditSelf | null = await client.auditStatus();
+  if (status?.optOutAvailable) console.log((await client.setAuditOptOut(!status.optedOut)).optedOut);
+  const banner: AuditDisclosure | null = conversation.audit;
+  console.log(banner?.reason, (await client.contacts())[0]?.audit?.selfOptedOut);
+  const preview: InviteNotice = await client.previewInvite('ABCDEFGHJK');
+  try {
+    await client.redeemInviteWith('ABCDEFGHJK', preview.audit?.recorded ?? null);
+  } catch (error) {
+    if (error instanceof PushError && error.code === 'audit_notice_changed') console.log(error.audit?.recorded);
   }
   await client.close();
   const made = new PushError({ code: 'timeout', message: 'no answer' });
