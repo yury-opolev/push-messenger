@@ -12,6 +12,15 @@ Notable changes for consumers of push-messenger. Newest first.
   same invalid settings. With audit on, the chart renders them as the `<release>-audit`
   ConfigMap. See [the audit trail](docs/audit-trail.md).
 
+- **Audit record schema, hash chain and verifier.** The `push-audit` crate now defines
+  the audit records as versioned JSON lines, in a canonical form. Each day and shard
+  forms a SHA-256 hash chain, and daily manifests link the days. A verifier finds
+  edited, deleted, inserted and reordered records and broken manifest links. With the
+  expected day range and a trusted anchor, it also proves that no day was dropped or
+  rebuilt. Secrets in agent action arguments are redacted or refused, and agent
+  metadata is limited to plain labels. No service writes records yet. See
+  [the record schema](docs/audit-trail.md#record-schema).
+
 - **Deleted-agent conversation cleanup and repair.** Deletion hides direct chats,
   ends group memberships with the usual system entries, and hides singleton groups.
   History and tombstone profiles stay intact. Startup and hourly reconciliation

@@ -1,12 +1,12 @@
 //! The audit configuration version: a stable digest of the effective settings.
 
 use std::fmt;
-use std::fmt::Write;
 
-use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
+use serde_json::Value;
 
+use crate::canonical::canonical_json;
 use crate::config::AuditConfig;
+use crate::hash::Hash;
 
 /// The SHA-256 of the effective settings as canonical JSON, in lowercase hex.
 ///
@@ -30,55 +30,13 @@ impl fmt::Display for ConfigVersion {
 impl AuditConfig {
     /// The version that records and startup logs refer to.
     pub fn version(&self) -> ConfigVersion {
-        let mut text = String::new();
-        write_canonical(&self.to_json(), &mut text);
-        let digest = Sha256::digest(text.as_bytes());
-        ConfigVersion(
-            digest
-                .iter()
-                .fold(String::with_capacity(64), |mut hex, byte| {
-                    let _ = write!(hex, "{byte:02x}");
-                    hex
-                }),
-        )
+        // Settings hold only whole numbers, so they always have a canonical form.
+        let text = canonical_json(&self.to_json()).unwrap_or_default();
+        ConfigVersion(Hash::of(&[text.as_bytes()]).to_string())
     }
 
     /// The effective settings as JSON, every default included.
     pub(crate) fn to_json(&self) -> Value {
         serde_json::to_value(self).unwrap_or_default()
     }
-}
-
-fn write_canonical(value: &Value, out: &mut String) {
-    match value {
-        Value::Object(map) => write_object(map, out),
-        Value::Array(items) => write_array(items, out),
-        scalar => out.push_str(&scalar.to_string()),
-    }
-}
-
-fn write_object(map: &Map<String, Value>, out: &mut String) {
-    let mut entries: Vec<_> = map.iter().collect();
-    entries.sort_by(|left, right| left.0.cmp(right.0));
-    out.push('{');
-    for (index, (key, item)) in entries.into_iter().enumerate() {
-        if index > 0 {
-            out.push(',');
-        }
-        out.push_str(&Value::from(key.as_str()).to_string());
-        out.push(':');
-        write_canonical(item, out);
-    }
-    out.push('}');
-}
-
-fn write_array(items: &[Value], out: &mut String) {
-    out.push('[');
-    for (index, item) in items.iter().enumerate() {
-        if index > 0 {
-            out.push(',');
-        }
-        write_canonical(item, out);
-    }
-    out.push(']');
 }

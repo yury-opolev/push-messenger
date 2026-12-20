@@ -1,0 +1,343 @@
+//! One sample record for each kind, with fixed ids and times.
+
+use push_audit::record::agent::{
+    ActionOutcome, ActionTaken, CorrelationQuality, LoopPaused, McpCall, McpStatus,
+    PermissionDecided, PermissionDecision, Provenance, TurnChanged, TurnPhase,
+};
+use push_audit::record::chat::{
+    Attachment, AttachmentAccessed, AttachmentProof, AttachmentStored, CallDirection, CallEnded,
+    CardAnswer, ContentType, MessageDeleted, MessageEdited, MessageSent,
+};
+use push_audit::record::system::{
+    AccountDeleted, AgentEnrolled, ContactChange, ContactChanged, ConversationCreated,
+    ConversationHidden, ConversationKind, ConversationRenamed, Decision, HeldActionDecided,
+    MembershipChange, MembershipChanged, PolicyChanged, PolicyName,
+};
+use push_audit::record::trail::{
+    AccessAction, AccessFilter, ActorFilter, ConfigApplied, FilterMode, KeysDestroyed,
+    OptOutChanged, RecordingChanged, SinkOutage, TrailAccessed,
+};
+use push_audit::record::{
+    Actor, ActorKind, AuditRecord, Body, Correlation, Member, Payload, RecordKind, Sealed,
+    SealedBody, Timestamp,
+};
+use push_audit::{Arguments, Bytes, Destination, Hash, Label};
+use serde_json::json;
+use uuid::Uuid;
+
+pub fn id(number: u128) -> Uuid {
+    Uuid::from_u128(number)
+}
+
+pub fn at(text: &str) -> Timestamp {
+    text.parse().unwrap()
+}
+
+pub fn label(text: &str) -> Label {
+    Label::parse(text).unwrap()
+}
+
+pub fn person() -> Actor {
+    Actor::person(id(1))
+}
+
+pub fn agent() -> Actor {
+    Actor {
+        device_id: Some(id(3)),
+        agent_key_thumbprint: Some("SHA256:agent-key".to_string()),
+        ..Actor::agent(id(2), id(1))
+    }
+}
+
+/// A record by a person in conversation 10, with the given payload.
+pub fn record(payload: Payload) -> AuditRecord {
+    AuditRecord {
+        id: id(100),
+        occurred_at: at("2026-12-20T09:30:00.123456Z"),
+        client_ts: None,
+        actor: person(),
+        conversation_id: Some(id(10)),
+        members_at_time: None,
+        correlation: None,
+        config_version: "c0ffee".to_string(),
+        policy_version: None,
+        body: Body::Plain(payload),
+    }
+}
+
+fn agent_record(payload: Payload) -> AuditRecord {
+    AuditRecord {
+        actor: agent(),
+        correlation: Some(Correlation {
+            correlation_id: id(20),
+            turn_id: Some(id(21)),
+            trigger_message_id: Some(id(22)),
+        }),
+        policy_version: Some("p7".to_string()),
+        ..record(payload)
+    }
+}
+
+fn trail_record(payload: Payload) -> AuditRecord {
+    AuditRecord {
+        actor: Actor::service(),
+        conversation_id: None,
+        ..record(payload)
+    }
+}
+
+/// The sample attachment, with what the trail keeps of it.
+fn attachment(proof: AttachmentProof) -> Attachment {
+    Attachment {
+        attachment_id: id(40),
+        name: "plan.pdf".to_string(),
+        content_type: "application/pdf".to_string(),
+        size: 2048,
+        proof,
+    }
+}
+
+fn chat_samples() -> Vec<AuditRecord> {
+    vec![
+        AuditRecord {
+            client_ts: Some(at("2026-12-20T09:29:59.000000Z")),
+            members_at_time: Some(vec![
+                Member {
+                    id: id(1),
+                    kind: ActorKind::Person,
+                    role: Some("owner".to_string()),
+                },
+                Member {
+                    id: id(2),
+                    kind: ActorKind::Agent,
+                    role: None,
+                },
+            ]),
+            ..record(Payload::MessageSent(MessageSent {
+                message_id: id(30),
+                client_msg_id: Some(id(31)),
+                content_type: ContentType::Text,
+                body: Some("hello".to_string()),
+                answer: None,
+                attachments: vec![attachment(AttachmentProof::Hash(Hash([7; 32])))],
+            }))
+        },
+        agent_record(Payload::MessageSent(MessageSent {
+            message_id: id(32),
+            client_msg_id: None,
+            content_type: ContentType::Answer,
+            body: None,
+            answer: Some(CardAnswer {
+                card_message_id: id(33),
+                option_id: "yes".to_string(),
+            }),
+            attachments: Vec::new(),
+        })),
+        record(Payload::MessageEdited(MessageEdited {
+            message_id: id(30),
+            previous_body: Some("hello".to_string()),
+            body: Some("hello again".to_string()),
+        })),
+        record(Payload::MessageDeleted(MessageDeleted {
+            message_id: id(30),
+            erased_body: Some("hello again".to_string()),
+            erased_attachments: vec![attachment(AttachmentProof::Metadata)],
+        })),
+        record(Payload::AttachmentStored(AttachmentStored {
+            message_id: id(30),
+            attachment: attachment(AttachmentProof::Bytes {
+                sha256: Hash([7; 32]),
+                object: "attachments/40".to_string(),
+            }),
+        })),
+        agent_record(Payload::AttachmentAccessed(AttachmentAccessed {
+            message_id: id(30),
+            attachment_id: id(40),
+        })),
+        record(Payload::CallEnded(CallEnded {
+            call_id: id(50),
+            peer: id(2),
+            direction: CallDirection::Outgoing,
+            started_at: at("2026-12-20T09:00:00.000000Z"),
+            answered_at: Some(at("2026-12-20T09:00:05.000000Z")),
+            ended_at: at("2026-12-20T09:10:05.000000Z"),
+            duration_s: 600,
+            outcome: label("completed"),
+            started_by_agent: false,
+        })),
+    ]
+}
+
+fn system_samples() -> Vec<AuditRecord> {
+    vec![
+        record(Payload::ConversationCreated(ConversationCreated {
+            conversation_kind: ConversationKind::Group,
+            title: Some("Team".to_string()),
+        })),
+        record(Payload::ConversationRenamed(ConversationRenamed {
+            title: "Team two".to_string(),
+        })),
+        record(Payload::MembershipChanged(MembershipChanged {
+            change: MembershipChange::Added,
+            members: vec![id(2)],
+            role: None,
+        })),
+        record(Payload::ConversationHidden(ConversationHidden {
+            hidden: true,
+        })),
+        record(Payload::ContactChanged(ContactChanged {
+            peer: id(2),
+            change: ContactChange::Accepted,
+        })),
+        record(Payload::PolicyChanged(PolicyChanged {
+            subject: id(2),
+            policy: PolicyName::Outgoing,
+            value: "ask".to_string(),
+            policy_version: "p7".to_string(),
+        })),
+        record(Payload::AgentEnrolled(AgentEnrolled {
+            agent: id(2),
+            owner: id(1),
+            key_thumbprint: Some("SHA256:agent-key".to_string()),
+        })),
+        record(Payload::AccountDeleted(AccountDeleted {
+            account: id(2),
+            account_kind: ActorKind::Agent,
+            owner: Some(id(1)),
+        })),
+        record(Payload::HeldActionDecided(HeldActionDecided {
+            action_id: id(60),
+            decision: Decision::Approved,
+            approver: id(1),
+        })),
+    ]
+}
+
+fn agent_samples() -> Vec<AuditRecord> {
+    vec![
+        agent_record(Payload::TurnChanged(TurnChanged {
+            phase: TurnPhase::Started,
+            provenance: Some(Provenance {
+                backend_name: label("example-backend"),
+                backend_version: label("1.4.0"),
+                model: None,
+                bridge_version: Some(label("0.9.0")),
+                tray_version: None,
+            }),
+            error: None,
+        })),
+        agent_record(Payload::TurnChanged(TurnChanged {
+            phase: TurnPhase::Failed,
+            provenance: None,
+            error: Some(label("backend_exited")),
+        })),
+        agent_record(Payload::ActionTaken(ActionTaken {
+            action_id: id(60),
+            action: label("send_message"),
+            target: Some(id(11)),
+            arguments: Some(Arguments::redacted(json!({ "text": "hi", "weight": 0.5 }))),
+            outcome: ActionOutcome::Held,
+            reason: Some(label("needs_owner_approval")),
+            result_status: None,
+            result_size: None,
+            duration_ms: Some(12),
+        })),
+        agent_record(Payload::McpCall(McpCall {
+            connection: label("files"),
+            destination: Destination::parse("https://mcp.example.com:8443/rpc").unwrap(),
+            method: label("tools/call"),
+            tool: Some(label("read_file")),
+            arguments: Some(Arguments::redacted(json!({ "path": "notes.txt" }))),
+            status: McpStatus::Ok,
+            error_code: None,
+            result_size: Some(512),
+            duration_ms: 40,
+            correlation: CorrelationQuality::Ambiguous,
+            candidate_turns: vec![id(21), id(23)],
+        })),
+        agent_record(Payload::PermissionDecided(PermissionDecided {
+            request: label("run_command"),
+            decision: PermissionDecision::Denied,
+            approver: Some(id(1)),
+        })),
+        agent_record(Payload::LoopPaused(LoopPaused {
+            reason: label("agent_turns"),
+        })),
+    ]
+}
+
+fn trail_samples() -> Vec<AuditRecord> {
+    vec![
+        trail_record(Payload::ConfigApplied(ConfigApplied {
+            settings: json!({ "enabled": true, "retention": { "days": 365 } }),
+            previous_version: None,
+        })),
+        record(Payload::RecordingChanged(RecordingChanged {
+            recorded: true,
+            reason: label("member_audited"),
+            retention_days: 365,
+        })),
+        record(Payload::OptOutChanged(OptOutChanged {
+            subject: id(1),
+            opted_out: false,
+        })),
+        trail_record(Payload::SinkOutage(SinkOutage {
+            started_at: at("2026-12-20T01:00:00.000000Z"),
+            ended_at: Some(at("2026-12-20T01:05:00.000000Z")),
+            buffered: 120,
+            refused: 0,
+        })),
+        AuditRecord {
+            actor: Actor {
+                client_ip: Some("192.0.2.4".to_string()),
+                ..person()
+            },
+            conversation_id: None,
+            ..record(Payload::TrailAccessed(TrailAccessed {
+                action: AccessAction::Export,
+                filter: AccessFilter {
+                    conversation_id: Some(id(10)),
+                    actor: Some(ActorFilter {
+                        id: id(2),
+                        mode: FilterMode::Both,
+                    }),
+                    from_day: "2026-12-01".parse().unwrap(),
+                    to_day: "2026-12-19".parse().unwrap(),
+                },
+                records: Some(42),
+                target: Some("/var/push-audit-exports/case-1".to_string()),
+            }))
+        },
+        trail_record(Payload::KeysDestroyed(KeysDestroyed {
+            subject: id(2),
+            months: vec!["2026-11".to_string(), "2026-12".to_string()],
+            reason: label("erasure_request"),
+        })),
+    ]
+}
+
+fn sealed_sample() -> AuditRecord {
+    AuditRecord {
+        body: Body::Sealed(SealedBody {
+            kind: RecordKind::MessageSent,
+            sealed: Sealed {
+                key_id: "user-1/2026-12".to_string(),
+                nonce: Bytes(vec![1; 12]),
+                ciphertext: Bytes(vec![2, 3, 4]),
+            },
+        }),
+        ..record(Payload::ConversationHidden(ConversationHidden {
+            hidden: false,
+        }))
+    }
+}
+
+/// Every sample: at least one for each kind, and one sealed record last.
+pub fn samples() -> Vec<AuditRecord> {
+    let mut all = chat_samples();
+    all.extend(system_samples());
+    all.extend(agent_samples());
+    all.extend(trail_samples());
+    all.push(sealed_sample());
+    all
+}

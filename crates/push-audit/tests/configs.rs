@@ -121,7 +121,9 @@ fn the_version_changes_with_any_setting() {
 fn the_version_is_pinned_for_the_default_configuration() {
     // SHA-256 of the fixture defaults as JSON with sorted keys and no spaces, computed outside Rust.
     let expected = "5c7bf3f65b4e9155a9279bfe06f4cd2a9a350245a37a46d4b84620391de76b8c";
-    assert_eq!(AuditConfig::default().version().to_string(), expected);
+    let version = AuditConfig::default().version();
+    assert_eq!(version.to_string(), expected);
+    assert_eq!(version.as_str(), expected);
 }
 
 #[test]
