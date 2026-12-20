@@ -13,11 +13,12 @@ pub async fn migrate_database(url: &str) -> Result<(), sqlx::migrate::MigrateErr
     push_store::run_migrations(url, &MIGRATOR).await
 }
 
-/// Lets the worker's `role` drain the outbox and run the two cleanups, and nothing else:
+/// Lets the worker's `role` drain the outbox, run the two cleanups and page deleted agents:
 /// `USAGE` on the schema; `SELECT` and `DELETE` on `auth.outbox`, plus `UPDATE` of its
 /// `created_at` alone, without which PostgreSQL refuses the `FOR UPDATE SKIP LOCKED` that
 /// lets several workers drain at once; and `EXECUTE` on
-/// `auth.delete_expired_refresh_tokens` and `auth.delete_unverified_accounts`. Idempotent.
+/// `auth.delete_expired_refresh_tokens`, `auth.delete_unverified_accounts` and
+/// `auth.deleted_agents_after`. Idempotent. No account or token table access is granted.
 /// Run it as the owner, after [`migrate_database`], on a connection of its own. `role`
 /// must be a role name the service accepts ([`is_role_name`], or an Entra principal name) of
 /// an existing role.
@@ -41,7 +42,8 @@ pub async fn grant_worker_access_on(pool: &sqlx::PgPool, role: &str) -> Result<(
         "GRANT USAGE ON SCHEMA auth TO \"{role}\"; \
          GRANT SELECT, DELETE, UPDATE (created_at) ON auth.outbox TO \"{role}\"; \
          GRANT EXECUTE ON FUNCTION auth.delete_expired_refresh_tokens(integer), \
-         auth.delete_unverified_accounts(interval, integer) TO \"{role}\""
+         auth.delete_unverified_accounts(interval, integer), \
+         auth.deleted_agents_after(uuid, integer) TO \"{role}\""
     );
     sqlx::raw_sql(&grants).execute(pool).await.map(drop)
 }

@@ -238,11 +238,251 @@ async fn a_deleted_peer_is_flagged_and_its_peers_are_told<B: Backend>(backend: &
 }
 
 async fn a_deletion_of_an_unknown_user_is_recorded<B: Backend>(backend: &B) {
+    use push_domain::Tx;
     let world = World::new(backend).await;
     let stranger = push_domain::UserId::new();
     world.svc.user_deleted(stranger).await.unwrap();
     world.svc.user_deleted(stranger).await.unwrap();
     assert_eq!(world.notifier.take(), []);
+    let mut tx = world.store.begin().await.unwrap();
+    assert!(tx.is_user_deleted(stranger).await.unwrap());
+    tx.rollback().await.unwrap();
+}
+
+async fn deleting_an_agent_hides_every_direct_chat_and_replay_keeps_unhide<B: Backend>(
+    backend: &B,
+) {
+    let world = World::new(backend).await;
+    let (owner, alice) = (world.person().await, world.person().await);
+    let agent = world.free_agent(&owner).await;
+    world
+        .svc
+        .set_agent_policy(owner.user, agent.user, push_domain::AgentPolicy::AutoAny)
+        .await
+        .unwrap();
+    let first = world.svc.open_direct(agent.user, owner.user).await.unwrap();
+    let second = world.direct_chat(&agent, &alice).await;
+    world.notifier.take();
+    world.svc.user_deleted(agent.user).await.unwrap();
+    let events = world.notifier.take();
+    for (person, chat) in [(&owner, first), (&alice, second)] {
+        assert!(events.contains(&flags_event(person, chat, true, true)));
+        assert!(flags(&world, person, false).await.is_empty());
+        assert_eq!(flags(&world, person, true).await, [(chat, true, true)]);
+    }
+    world
+        .svc
+        .unhide_conversation(alice.user, second)
+        .await
+        .unwrap();
+    world.notifier.take();
+    world.svc.user_deleted(agent.user).await.unwrap();
+    assert!(world.notifier.take().is_empty());
+    assert_eq!(flags(&world, &alice, false).await, [(second, false, true)]);
+    assert_eq!(
+        world
+            .svc
+            .send_text(crate::text(&agent, first, "cannot return"))
+            .await,
+        Err(DomainError::NotAllowed),
+    );
+    assert!(flags(&world, &owner, false).await.is_empty());
+}
+
+async fn legacy_agent_deletion_repairs_direct_flags_and_group_membership<B: Backend>(backend: &B) {
+    use push_domain::{Role, Tx};
+    let world = World::new(backend).await;
+    let (owner, alice, bob) = (
+        world.person().await,
+        world.person().await,
+        world.person().await,
+    );
+    let agent = world.free_agent(&owner).await;
+    world
+        .svc
+        .set_agent_policy(owner.user, agent.user, push_domain::AgentPolicy::AutoAny)
+        .await
+        .unwrap();
+    world
+        .svc
+        .set_outgoing_policy(
+            owner.user,
+            agent.user,
+            push_domain::OutgoingPolicyChange {
+                groups: Some(push_domain::OutgoingPolicy::Allowed),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let chat = world.direct_chat(&agent, &alice).await;
+    world.befriend(&agent, &bob).await;
+    let singleton = world
+        .svc
+        .create_group(agent.user, "Singleton", &[owner.user])
+        .await
+        .unwrap();
+    let group = world
+        .svc
+        .create_group(agent.user, "History", &[alice.user, bob.user])
+        .await
+        .unwrap();
+    let sent = world.send(&agent, group, "kept forever").await;
+    let mut tx = world.store.begin().await.unwrap();
+    tx.mark_user_deleted(agent.user, world.clock.now())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    world.notifier.take();
+    world.svc.user_deleted(agent.user).await.unwrap();
+    assert_eq!(
+        flags(&world, &alice, true)
+            .await
+            .iter()
+            .find(|row| row.0 == chat),
+        Some(&(chat, true, true))
+    );
+    assert!(!world.member(group, &agent).await.unwrap().is_current());
+    assert!(!world.member(singleton, &agent).await.unwrap().is_current());
+    assert_eq!(
+        world.member(singleton, &owner).await.unwrap().role,
+        Role::Admin
+    );
+    assert!(flags(&world, &owner, false).await.is_empty());
+    assert_eq!(
+        flags(&world, &owner, true).await,
+        [(singleton, true, false)]
+    );
+    assert!(
+        flags(&world, &alice, false)
+            .await
+            .iter()
+            .any(|row| row.0 == group)
+    );
+    let mut tx = world.store.begin().await.unwrap();
+    let entry = tx
+        .entry_by_message_id(group, sent.message_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(entry.sender_id, agent.user);
+    tx.rollback().await.unwrap();
+    let history = world
+        .svc
+        .history(alice.user, group, None, 20)
+        .await
+        .unwrap();
+    let system = crate::system_events(&history.entries);
+    assert!(system.contains(&Some(push_domain::SystemEvent::MemberLeft {
+        actor: agent.user
+    })));
+    let heir = alice.user.min(bob.user);
+    assert!(
+        system.contains(&Some(push_domain::SystemEvent::AdminPromoted {
+            actor: agent.user,
+            user: heir,
+        }))
+    );
+    let former = world
+        .svc
+        .history(agent.user, group, None, 20)
+        .await
+        .unwrap();
+    assert!(
+        former
+            .entries
+            .iter()
+            .any(|entry| entry.sender_id == agent.user && entry.message_id == sent.message_id)
+    );
+    let events = world.notifier.take();
+    assert!(events.contains(&flags_event(&owner, singleton, true, false)));
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Event::EntriesAvailable { .. }))
+    );
+    let before = world.conversation(group).await;
+    world.svc.user_deleted(agent.user).await.unwrap();
+    assert!(world.notifier.take().is_empty());
+    assert_eq!(world.conversation(group).await, before);
+}
+
+async fn deleted_agent_peers_are_omitted_from_owner_chat_lists<B: Backend>(backend: &B) {
+    let world = World::new(backend).await;
+    let owner = world.person().await;
+    let live = world.free_agent(&owner).await;
+    let deleted = world.free_agent(&owner).await;
+    world
+        .svc
+        .set_agent_policy(owner.user, deleted.user, push_domain::AgentPolicy::AutoAny)
+        .await
+        .unwrap();
+    world
+        .svc
+        .contact_request(live.user, deleted.user)
+        .await
+        .unwrap();
+    let chat = world
+        .svc
+        .open_direct(live.user, deleted.user)
+        .await
+        .unwrap();
+    world.svc.user_deleted(deleted.user).await.unwrap();
+    assert!(
+        !world
+            .svc
+            .owner_conversations(owner.user, live.user)
+            .await
+            .unwrap()
+            .iter()
+            .any(|row| row.conversation_id == chat)
+    );
+    assert_eq!(
+        world
+            .svc
+            .owner_conversations(owner.user, deleted.user)
+            .await,
+        Err(DomainError::AgentNotFound)
+    );
+}
+
+async fn a_tombstoned_agent_cannot_auto_unhide_before_relationship_cleanup<B: Backend>(
+    backend: &B,
+) {
+    use push_domain::Tx;
+    let world = World::new(backend).await;
+    let owner = world.person().await;
+    let agent = world.free_agent(&owner).await;
+    let chat = world.svc.open_direct(agent.user, owner.user).await.unwrap();
+    let sent = world.send(&agent, chat, "before").await;
+    world.svc.hide_conversation(owner.user, chat).await.unwrap();
+    let mut tx = world.store.begin().await.unwrap();
+    tx.mark_user_deleted(agent.user, world.clock.now())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    world.notifier.take();
+    assert_eq!(
+        world
+            .svc
+            .send_text(crate::text(&agent, chat, "after"))
+            .await,
+        Err(DomainError::NotAllowed),
+    );
+    assert!(world.notifier.take().is_empty());
+    assert_eq!(flags(&world, &owner, true).await, [(chat, true, true)]);
+    let entry = world.entry(chat, sent.message_id).await;
+    assert_eq!(
+        world
+            .svc
+            .send_text(push_domain::SendText {
+                client_msg_id: entry.client_msg_id,
+                ..crate::text(&agent, chat, "before")
+            })
+            .await
+            .unwrap(),
+        sent,
+    );
 }
 
 pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
@@ -253,5 +493,9 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         a_flag_change_counts_for_changed_since,
         a_deleted_peer_is_flagged_and_its_peers_are_told,
         a_deletion_of_an_unknown_user_is_recorded,
+        deleting_an_agent_hides_every_direct_chat_and_replay_keeps_unhide,
+        legacy_agent_deletion_repairs_direct_flags_and_group_membership,
+        deleted_agent_peers_are_omitted_from_owner_chat_lists,
+        a_tombstoned_agent_cannot_auto_unhide_before_relationship_cleanup,
     ]
 }

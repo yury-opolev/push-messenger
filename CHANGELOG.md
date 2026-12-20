@@ -6,6 +6,14 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Deleted-agent conversation cleanup and repair.** Deletion hides direct chats,
+  ends group memberships with the usual system entries, and hides singleton groups.
+  History and tombstone profiles stay intact. Startup and hourly reconciliation
+  repair missed and legacy deletions without undoing later direct-chat unhide.
+  Known poisoned deletion jobs retry with backoff and structured failure logs.
+  SDK default lists omit hidden chats; explicit include-hidden lists retain both flags.
+  See [the published contract and backfill steps](docs/deleted-accounts.md).
+
 - **Published server images.** `.github/workflows/server-images.yml` builds
   `push-auth`, `push-message-svc`, `push-gateway` and `push-worker` from
   `deploy/docker/Dockerfile` and pushes them to `ghcr.io/yury-opolev` for `linux/amd64`.

@@ -18,6 +18,7 @@
 mod attachments;
 mod codes;
 mod connect;
+mod conversation_views;
 mod error;
 mod locks;
 mod options;

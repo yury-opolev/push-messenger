@@ -355,7 +355,7 @@ at start-up.
 | `PUSH_HTTP_ADDR` | address of the API | `0.0.0.0:8080` |
 | `PUSH_HEALTH_ADDR` | address of `/healthz` and `/readyz` | `0.0.0.0:8081` |
 | `PUSH_DB_MAX_CONNECTIONS` | pool size, at least 1 | `10` |
-| `PUSH_AUTH_WORKER_ROLE` | the worker's role: granted `auth.outbox` and the two cleanup functions at start-up | none |
+| `PUSH_AUTH_WORKER_ROLE` | the worker's role: granted `auth.outbox`, the two cleanup functions and the bounded deleted-agent query at start-up | none |
 | `PUSH_MESSAGE_SVC_URL` | Directory gRPC URL of message-svc, `http://host:50053` (plain `http://` only), asked whose profiles a caller may see and serving the template registry; without it `GET /v1/users` and the template routes answer 503 | none |
 | `PUSH_DIRECTORY_TOKEN` | message-svc's token for its `Directory` and `Templates` APIs, the same value as message-svc's, 32 to 256 visible ASCII characters; required with `PUSH_MESSAGE_SVC_URL` | none |
 | `PUSH_AUTH_PROVIDERS` | `password`, `entra`, `entra-app`, `agent-key`, `external`, comma-separated; `entra-app` is opt-in app-only authentication for human-enrolled owned agents, never auto-provisioning; `agent-key` is opt-in key-pair sign-in for the same owned agents, never auto-provisioning either ([guide](docs/agent-key-sign-in.md)); without `password` the password routes answer 404 ([guide](docs/entra-sign-in.md)); `external` supplies a custom authenticator ([wrapper](docs/entra-sign-in.md#your-own-wrapper)) | `password` |

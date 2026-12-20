@@ -482,14 +482,17 @@ pub trait Tx: Send {
         conversation: ConversationId,
         at: DateTime<Utc>,
     ) -> DomainResult<Vec<UserId>>;
-    /// `user`'s flags of each direct conversation `user` is a member of that `user` ever
-    /// hid or unhid, or whose other member is recorded deleted. `changed_at` is the later of
-    /// the last hide or unhide and the deletion. The order is unspecified.
+    /// `user`'s flags of each conversation with a stored view or a deleted direct peer.
+    /// Group `peer_deleted` is always false. `changed_at` is the later of the last view
+    /// change and the direct peer's deletion. The order is unspecified.
     async fn conversation_flags(&mut self, user: UserId) -> DomainResult<Vec<ConversationFlags>>;
     /// Records that `user`'s account was deleted at `at`. Returns whether it was recorded
     /// now: a repeated call keeps the first time and returns `false`. Fails with
     /// `DomainError::Store` when `user` is not known.
     async fn mark_user_deleted(&mut self, user: UserId, at: DateTime<Utc>) -> DomainResult<bool>;
+    /// Marks the agent's deletion-driven direct views in the same transaction as hiding.
+    /// A separate marker lets legacy tombstones be repaired without undoing later unhide.
+    async fn mark_agent_deletion_views_applied(&mut self, user: UserId) -> DomainResult<bool>;
     /// The direct conversations `user` is a member of, each with its other member. The
     /// order is unspecified.
     async fn direct_peers(&mut self, user: UserId) -> DomainResult<Vec<(ConversationId, UserId)>>;

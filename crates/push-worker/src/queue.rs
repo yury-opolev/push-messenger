@@ -101,14 +101,14 @@ impl Queue {
         Ok(added.rows_affected())
     }
 
-    /// Claims up to `limit` due jobs, oldest first, and leases them. Jobs another worker
-    /// holds are skipped, not waited for.
+    /// Claims up to `limit` due jobs and leases them. Known deletions buried by older
+    /// workers are included; other poison stays buried. Held jobs are skipped.
     pub async fn claim(&self, limit: i64) -> sqlx::Result<Vec<Job>> {
         let rows: Vec<(Uuid, String, Value, i32, DateTime<Utc>)> = sqlx::query_as(
-            "UPDATE worker.job SET attempts = attempts + 1, claimed_at = now(), \
+            "UPDATE worker.job SET attempts = attempts + 1, claimed_at = now(), dead_at = NULL, \
              run_after = now() + make_interval(secs => $2) \
              WHERE job_id IN (SELECT job_id FROM worker.job \
-                 WHERE dead_at IS NULL AND run_after <= now() \
+                 WHERE (dead_at IS NULL OR kind = 'user.deleted') AND run_after <= now() \
                  ORDER BY run_after, job_id LIMIT $1 FOR UPDATE SKIP LOCKED) \
              RETURNING job_id, kind, payload, attempts, claimed_at",
         )
@@ -138,6 +138,7 @@ impl Queue {
     /// A buried job keeps its payload for inspection, without `params.link`: an email's
     /// link would sign its holder in.
     pub async fn finish(&self, job: &Job, outcome: Outcome) -> sqlx::Result<bool> {
+        let outcome = retry_deleted(&job.kind, outcome);
         let under_claim = |sql: &'static str| {
             sqlx::query(sql)
                 .bind(job.id)
@@ -202,13 +203,27 @@ impl Queue {
     pub async fn delete_dead(&self, older_than: Duration, batch: i64) -> sqlx::Result<u64> {
         let deleted = sqlx::query(
             "DELETE FROM worker.job WHERE job_id IN (SELECT job_id FROM worker.job \
-             WHERE dead_at < now() - make_interval(secs => $1) LIMIT $2)",
+             WHERE kind <> 'user.deleted' AND dead_at < now() - make_interval(secs => $1) LIMIT $2)",
         )
         .bind(older_than.as_secs_f64())
         .bind(batch)
         .execute(&self.pool)
         .await?;
         Ok(deleted.rows_affected())
+    }
+}
+
+/// Known deletions must eventually reach messaging, even after an older worker's poison.
+pub(crate) fn retry_deleted(kind: &str, outcome: Outcome) -> Outcome {
+    if kind != "user.deleted" {
+        return outcome;
+    }
+    match outcome {
+        Outcome::Poison(reason) | Outcome::Failed { reason, .. } => Outcome::Failed {
+            reason,
+            max_attempts: None,
+        },
+        other => other,
     }
 }
 
