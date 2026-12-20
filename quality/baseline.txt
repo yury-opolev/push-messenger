@@ -553,7 +553,6 @@ file-lines	crates/push-domain/src/calls/machine.rs	679
 file-lines	crates/push-domain/src/calls/tests/machine.rs (tests)	1545
 file-lines	crates/push-domain/src/memory.rs	2065
 file-lines	crates/push-domain/src/model.rs	596
-file-lines	crates/push-domain/src/outgoing.rs	507
 file-lines	crates/push-domain/src/templates/definition.rs	820
 file-lines	crates/push-gateway/src/attachments.rs	526
 file-lines	crates/push-gateway/src/hub.rs	566

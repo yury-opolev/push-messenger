@@ -11,11 +11,12 @@ use super::system::{Moment, parties};
 use super::{AuditSettings, Draft, rule};
 use crate::error::{DomainError, DomainResult};
 use crate::ids::UserId;
-use crate::model::{AgentPolicy, AgentSettings, OutgoingAction, OutgoingState};
+use crate::model::{AgentPolicy, AgentSettings, OutgoingAction, OutgoingKind, OutgoingState};
 use crate::store::Tx;
 
 /// Queues a new connection policy that `owner` sets for `agent`. Setting the policy in
-/// force again is not recorded. Call it before the new policy is stored.
+/// force again is not recorded. Call it before the new policy is stored. It takes the
+/// agent's user lock, so concurrent setters compare and write one after the other.
 pub(crate) async fn connection_policy<T: Tx>(
     tx: &mut T,
     at: Moment<'_>,
@@ -25,6 +26,7 @@ pub(crate) async fn connection_policy<T: Tx>(
     let Some(settings) = at.recording(RecordKind::PolicyChanged) else {
         return Ok(());
     };
+    tx.lock_users(&[agent]).await?;
     if tx.agent_policy(agent).await?.unwrap_or_default() == policy {
         return Ok(());
     }
@@ -64,8 +66,29 @@ pub(crate) async fn policies<T: Tx>(
     Ok(())
 }
 
+/// Remembers the policy that held `action`, a new waiting action, for the record of the
+/// owner's decision. The caller holds the agent's user lock, as the gate does.
+pub(crate) async fn action_held<T: Tx>(
+    tx: &mut T,
+    at: Moment<'_>,
+    action: &OutgoingAction,
+    new: bool,
+) -> DomainResult<()> {
+    if at.recording(RecordKind::HeldActionDecided).is_none() || !new {
+        return Ok(());
+    }
+    let policy = match action.kind {
+        OutgoingKind::Call => PolicyName::Calls,
+        _ => PolicyName::Outgoing,
+    };
+    let settings = tx.agent_settings(action.agent).await?;
+    let version = policy_version(policy, &settings_value(&settings, policy));
+    tx.put_audit_held_action(action.action_id, &version).await
+}
+
 /// Queues `owner`'s decision on `action`, a held action of their agent that is no longer
-/// waiting. An approved action that the rules then refused was still approved.
+/// waiting. An approved action that the rules then refused was still approved. The
+/// record names the policy that held the action, when the trail remembered it.
 pub(crate) async fn held_action<T: Tx>(
     tx: &mut T,
     at: Moment<'_>,
@@ -88,8 +111,21 @@ pub(crate) async fn held_action<T: Tx>(
         approver: owner.0,
     });
     let actor = rule::actor(&states, action.agent);
-    let record = Draft::new(actor, at.now, payload).build(settings);
+    let mut record = Draft::new(actor, at.now, payload).build(settings);
+    record.policy_version = tx.audit_held_action(action.action_id).await?;
     tx.queue_audit_record(&record).await
+}
+
+/// The version of a policy: the SHA-256 of its name and value. Records made under the
+/// same policy carry the same version.
+pub(super) fn policy_version(policy: PolicyName, value: &str) -> String {
+    let name = policy_name(policy);
+    Hash::of(&[name.as_bytes(), b"=", value.as_bytes()]).to_string()
+}
+
+/// The version of an agent's connection policy.
+pub(super) fn connection_version(policy: AgentPolicy) -> String {
+    policy_version(PolicyName::Connection, connection_name(policy))
 }
 
 /// A policy of `agent` that its owner changed, with its new value.
@@ -113,8 +149,7 @@ async fn queue_policy<T: Tx>(
     };
     let value = Label::parse(&change.value)
         .map_err(|_| DomainError::Store("a policy value is not a label".into()))?;
-    let name = policy_name(change.policy);
-    let version = Hash::of(&[name.as_bytes(), b"=", value.as_str().as_bytes()]).to_string();
+    let version = policy_version(change.policy, value.as_str());
     let payload = Payload::PolicyChanged(PolicyChanged {
         subject: change.agent.0,
         policy: change.policy,

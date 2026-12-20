@@ -109,12 +109,14 @@ pub enum OwnerAction {
     Block,
 }
 
-/// What `agent`'s policy makes of a new request from `from`; `owner` owns `agent`.
+/// What `agent`'s policy makes of a new request from `from`; `owner` owns `agent`. Sets
+/// `decided` to the policy in force, defaults included, when the policy decides; a
+/// deleted agent and its owner's request follow fixed rules instead.
 pub(crate) async fn resolve<T: Tx>(
     tx: &mut T,
-    from: UserId,
-    agent: UserId,
+    (from, agent): (UserId, UserId),
     owner: UserId,
+    decided: &mut Option<AgentPolicy>,
 ) -> DomainResult<Resolution> {
     if tx.is_user_deleted(agent).await? {
         return Ok(Resolution::Refuse);
@@ -123,6 +125,7 @@ pub(crate) async fn resolve<T: Tx>(
         return Ok(Resolution::Accept);
     }
     let policy = tx.agent_policy(agent).await?.unwrap_or_default();
+    *decided = Some(policy);
     let accepted = match policy {
         AgentPolicy::AutoAny => true,
         AgentPolicy::RefuseAll => return Ok(Resolution::Refuse),

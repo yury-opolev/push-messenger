@@ -123,6 +123,7 @@ where
         let mine = tx.get_contact(from, to).await?;
         let theirs = tx.get_contact(to, from).await?;
         let mut refuse = false;
+        let mut policy = None;
         let (result, their_new) = match (mine, theirs) {
             (Some(ContactState::Blocked), _) => return Err(DomainError::Blocked),
             (Some(ContactState::Accepted), _) => (ContactState::Accepted, theirs),
@@ -135,7 +136,7 @@ where
             // Already pending: a repeated request changes nothing.
             (_, Some(ContactState::RequestedIn)) => (ContactState::RequestedOut, theirs),
             _ => match tx.agent_owner(to).await? {
-                Some(owner) => match resolve(tx, from, to, owner).await? {
+                Some(owner) => match resolve(tx, (from, to), owner, &mut policy).await? {
                     Resolution::Accept => (ContactState::Accepted, Some(ContactState::Accepted)),
                     Resolution::Hold => {
                         (ContactState::RequestedOut, Some(ContactState::RequestedIn))
@@ -148,7 +149,7 @@ where
                 None => (ContactState::RequestedOut, Some(ContactState::RequestedIn)),
             },
         };
-        let request = Request::new((from, to), (mine, theirs), (result, refuse));
+        let request = Request::new((from, to), (mine, theirs), (result, refuse), policy);
         audit::contact_requested(tx, self.moment(), &request).await?;
         let mut changed = Vec::new();
         if set_contact(tx, from, to, Some(result)).await? {

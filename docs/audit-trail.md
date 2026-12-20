@@ -174,8 +174,9 @@ The same rule decides the records of other changes. A change in a conversation i
 - Titles are left out with `content: metadata`, as bodies are.
 - A change of no conversation is recorded as a conversation of its parties would be. The parties of a contact step are its two users. The parties of a policy, enrolment or held action are the agent and its owner. A deleted account is its own party.
 - An agent cannot answer contact requests itself. When its owner or its policy decides, the record names the agent as the actor and says who decided in `decided_by`: `owner` or `policy`. A policy decides a request at once, so its record follows the request.
-- `held_action.decided` has the action's id, the decision and the approver. An approved action that the rules then refused was still approved.
-- A policy record holds the new value and a `policy_version`. That version is the SHA-256 of the policy's name and value. Setting the policy in force again is not recorded.
+- `held_action.decided` has the action's id, the decision and the approver. An approved action that the rules then refused was still approved. Its `policy_version` names the outgoing or call policy that held the action, defaults included. `messaging.audit_held_action` keeps that version from the hold to the decision.
+- A contact decision of an agent's policy has the `policy_version` of the connection policy in force at that moment, defaults included.
+- A policy record holds the new value and a `policy_version`. That version is the SHA-256 of the policy's name and value. Setting the policy in force again is not recorded. A setter takes the agent's lock, so two setters never both record the same change.
 - An enrolment names the agent and its owner. The record has no key thumbprint yet, because auth-svc does not pass it to message-svc.
 - `account.deleted` is the marker that `retention.deletedAccountDays` counts from. So while audit is on, every deletion queues it, whatever the scope, the opt-outs and `include` say. It holds only the account's kind, its owner for an agent, and the time.
 - auth-svc does not say who deleted the account, so the server is the actor. Records queued before the deletion stay in the outbox.

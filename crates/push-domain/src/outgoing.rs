@@ -21,6 +21,7 @@ use crate::service::Messaging;
 use crate::store::{Store, Tx};
 
 mod sweep;
+mod waiting;
 
 /// New direct chats (not with the owner) an agent may open per 24 hours.
 pub const CHATS_PER_DAY: u32 = 50;
@@ -307,40 +308,6 @@ where
     C: Clock,
     N: Notifier,
 {
-    /// Ends an operation the gate made wait: commits the transaction (with the new
-    /// action), tells the owner of a new one, and answers `WaitingForOwner`.
-    pub(crate) async fn wait_for_owner<T>(
-        &self,
-        tx: S::Tx,
-        owner: UserId,
-        action: OutgoingAction,
-        new: bool,
-    ) -> DomainResult<T> {
-        tx.commit().await?;
-        let action_id = action.action_id;
-        if new {
-            self.publish(vec![Event::Outgoing { to: owner, action }])
-                .await;
-        }
-        Err(DomainError::WaitingForOwner { action_id })
-    }
-
-    /// The gate on its own transaction, for a path that cannot commit its own when the
-    /// action waits ([`Self::add_members`]): `Ok` when the action may be carried out, and
-    /// counted; otherwise the gate's answer.
-    pub(crate) async fn gate_alone(
-        &self,
-        agent: UserId,
-        owner: UserId,
-        ask: Ask,
-    ) -> DomainResult<()> {
-        let mut tx = self.store.begin().await?;
-        match gate(&mut tx, agent, ask, self.clock.now()).await? {
-            Gate::Proceed => tx.commit().await,
-            Gate::Waiting { action, new } => self.wait_for_owner(tx, owner, action, new).await,
-        }
-    }
-
     /// The agent's settings, for its owner.
     pub async fn agent_settings(
         &self,

@@ -22,7 +22,7 @@ use push_audit::record::{
 };
 use uuid::Uuid;
 
-pub(crate) use allowed::{connection_policy, held_action, policies};
+pub(crate) use allowed::{action_held, connection_policy, held_action, policies};
 pub(crate) use calls::call_ended;
 pub(crate) use contacts::{ContactStep, Request, contact_changed, contact_requested};
 pub(crate) use conversations::{conversation_created, group_changed};

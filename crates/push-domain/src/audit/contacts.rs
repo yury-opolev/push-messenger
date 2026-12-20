@@ -7,19 +7,22 @@ use push_audit::record::system::{ContactChange, ContactChanged, Decider};
 use push_audit::record::{Payload, RecordKind};
 
 use super::Draft;
+use super::allowed::connection_version;
 use super::system::{Moment, parties};
 use crate::error::DomainResult;
 use crate::ids::UserId;
-use crate::model::ContactState;
+use crate::model::{AgentPolicy, ContactState};
 use crate::store::Tx;
 
 /// One step between two users: a request, a decision, a block or its end.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ContactStep {
     actor: UserId,
     peer: UserId,
     change: ContactChange,
     decided_by: Option<Decider>,
+    /// The version of the policy that decided.
+    policy_version: Option<String>,
 }
 
 impl ContactStep {
@@ -30,6 +33,7 @@ impl ContactStep {
             peer,
             change,
             decided_by: None,
+            policy_version: None,
         }
     }
 
@@ -52,15 +56,19 @@ pub(crate) struct Request {
     result: ContactState,
     /// The agent's policy refused it.
     refused: bool,
+    /// The agent's policy that decided it, if one did.
+    policy: Option<AgentPolicy>,
 }
 
 impl Request {
     /// The request of `(from, to)`: their rows `(mine, theirs)` before it, then the
-    /// requester's resulting state and whether the agent's policy refused it.
+    /// requester's resulting state, whether the agent's policy refused it and the policy
+    /// that decided it.
     pub(crate) fn new(
         (from, to): (UserId, UserId),
         (mine, theirs): (Option<ContactState>, Option<ContactState>),
         (result, refused): (ContactState, bool),
+        policy: Option<AgentPolicy>,
     ) -> Self {
         Self {
             from,
@@ -69,6 +77,7 @@ impl Request {
             theirs,
             result,
             refused,
+            policy,
         }
     }
 }
@@ -108,7 +117,8 @@ pub(crate) async fn contact_changed<T: Tx>(
         invite_id: None,
     });
     let actor = super::rule::actor(&states, step.actor);
-    let record = Draft::new(actor, at.now, payload).build(settings);
+    let mut record = Draft::new(actor, at.now, payload).build(settings);
+    record.policy_version = step.policy_version;
     tx.queue_audit_record(&record).await
 }
 
@@ -137,6 +147,7 @@ fn new_request_steps(request: &Request) -> Vec<ContactStep> {
     };
     let decided = decision.map(|change| ContactStep {
         decided_by: Some(Decider::Policy),
+        policy_version: request.policy.map(connection_version),
         ..ContactStep::new(to, from, change)
     });
     [
@@ -160,6 +171,7 @@ mod tests {
             theirs,
             result: ContactState::RequestedOut,
             refused: false,
+            policy: None,
         }
     }
 
