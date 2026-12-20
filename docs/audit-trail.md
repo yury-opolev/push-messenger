@@ -8,6 +8,8 @@ This feature is being built in stages. This stage adds the settings and their ch
 
 The settings live under `audit:` in the chart values. They change only through a reviewed deploy. The services read the same tree as a JSON file named by `PUSH_AUDIT_CONFIG_FILE`. Without that variable, audit is off.
 
+The chart writes that file as `audit.json` in the ConfigMap `<release>-audit`. It does so when audit is on or a primary sink is set. Otherwise the chart renders exactly what it rendered before audit existed. No service mounts the ConfigMap yet.
+
 | Setting | Default | Values |
 |---|---|---|
 | `enabled` | `false` | `true` records from that moment on. |
@@ -25,13 +27,13 @@ The settings live under `audit:` in the chart values. They change only through a
 | `hot.backend` | `postgres` | `postgres`, `tables` or `none` |
 | `hot.postgres` | database `push_audit`, auth `password` | `host`, `database`, `auth` (`password` or `entra`) |
 | `hot.tables` | provider `azure`, auth `workloadIdentity` | `provider`, `account`, `auth` (`workloadIdentity` or `key`) |
-| `hot.days`, `hot.maxGb` | `90`, none | The hot window and an optional size cap. |
+| `hot.days`, `hot.maxGb` | `90`, `20` | The hot window and its size cap. `null` removes the cap. |
 | `hot.rehydrateMaxGb`, `hot.rehydrateTtlDays` | `20`, `14` | Limits of a temporary load from the archive. |
 | `quota.maxGb` | `500` | The archive size limit. |
 | `tiering` | `30`, `180`, none | `coolAfterDays`, `coldAfterDays`, `archiveAfterDays`. `null` skips a tier. |
 | `onSinkFailure` | `buffer` | `buffer` or `failClosed` |
 | `buffer.maxRecords` | `1000000` | The outbox bound while the sink is down. |
-| `exports` | `[]`, `30`, `Confidential` | `allowedTargets`, `expiryDays`, `label` |
+| `exports` | `[/var/push-audit-exports]`, `30`, `Confidential` | `allowedTargets`, `expiryDays`, `label` |
 | `backfill` | `false` | `true` records the current chat state once. |
 
 The archive format is `jsonl` for now. Parquet needs a large new dependency, so it comes in a later stage.
@@ -51,12 +53,14 @@ The chart and the services refuse these settings with the same words:
 - `hot.days` over `retention.days`.
 - Tier ages that do not increase.
 - An unknown value, such as an unknown event family or backend, and an unknown key.
+- A value of the wrong type, such as `enabled: "false"` or a number as an export target.
 - `enabled` with an empty `include`.
 - A primary sink without `provider`, `container` or `keyRef`.
 - `sink.format: parquet`, until it ships.
 - `hot.backend: tables` without `hot.tables.account`.
 - An export sink without an endpoint, or with a query string or a user name in it.
 - An empty export target.
+- `onSinkFailure: failClosed` without `sink.primary`.
 
 ### Retention of deleted accounts
 
@@ -68,7 +72,7 @@ A locked period can only be extended, never shortened. Choose it with care.
 
 The version is the SHA-256 of the effective settings as JSON. That JSON has sorted keys, no spaces and every default. The same settings always give the same version. Each record will refer to it.
 
-At start, a service logs the effective settings and the version on one line. The line hides `keyRef` and keeps only the scheme and host of each export endpoint.
+At start, a service logs the effective settings and the version on one line. The line hides `keyRef` and keeps only the scheme, host and port of each export endpoint. It hides an endpoint whose host it cannot verify. Debug output hides the same details.
 
 ### Examples
 

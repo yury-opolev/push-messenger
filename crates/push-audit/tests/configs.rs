@@ -19,6 +19,9 @@ fn merge(base: &mut Value, patch: &Value) {
 }
 
 fn patched(case: &Value) -> String {
+    if let Some(config) = case.get("config") {
+        return config.to_string();
+    }
     let mut config = fixture()["base"].clone();
     merge(&mut config, &case["patch"]);
     config.to_string()
@@ -117,7 +120,7 @@ fn the_version_changes_with_any_setting() {
 #[test]
 fn the_version_is_pinned_for_the_default_configuration() {
     // SHA-256 of the fixture defaults as JSON with sorted keys and no spaces, computed outside Rust.
-    let expected = "ce9380a3f2f610471f2e05d3da6aea1a247be0fb041bc587f0ccb661431abec4";
+    let expected = "5c7bf3f65b4e9155a9279bfe06f4cd2a9a350245a37a46d4b84620391de76b8c";
     assert_eq!(AuditConfig::default().version().to_string(), expected);
 }
 
@@ -196,4 +199,64 @@ fn the_fixture_merge_keeps_null_keys() {
     let expected: Map<String, Value> =
         serde_json::from_value(json!({ "b": null, "c": 2 })).unwrap();
     assert_eq!(base["a"], Value::Object(expected));
+}
+
+fn with_exports(endpoints: &[&str]) -> AuditConfig {
+    let export: Vec<Value> = endpoints
+        .iter()
+        .map(|endpoint| json!({ "type": "webhook", "endpoint": endpoint }))
+        .collect();
+    base_with(json!({ "sink": { "export": export } }))
+}
+
+const LEAKY_ENDPOINTS: [&str; 4] = [
+    "https://siem.example:8443#fragment-secret",
+    "https://siem.example?query-secret=1",
+    "https://user-secret:pass-secret@siem.example/ingest",
+    "siem.example:514#fragment-secret",
+];
+
+#[test]
+fn the_startup_line_keeps_only_scheme_host_and_port_of_each_endpoint() {
+    let line = with_exports(&LEAKY_ENDPOINTS).redacted().to_string();
+    assert!(!line.contains("secret"), "{line}");
+    assert!(line.contains("\"https://siem.example:8443\""), "{line}");
+    assert!(line.contains("\"https://siem.example\""), "{line}");
+    assert!(line.contains("\"siem.example:514\""), "{line}");
+}
+
+#[test]
+fn the_startup_line_hides_an_endpoint_it_cannot_verify() {
+    let line = with_exports(&["https://bad host-secret:1/x", "https://[::1]:4318/v1"])
+        .redacted()
+        .to_string();
+    assert!(!line.contains("secret"), "{line}");
+    assert!(line.contains("\"[redacted]\""), "{line}");
+    assert!(line.contains("\"https://[::1]:4318\""), "{line}");
+}
+
+#[test]
+fn debug_output_hides_the_key_reference_and_endpoint_details() {
+    let config = with_exports(&LEAKY_ENDPOINTS);
+    let debug = format!("{config:?} {:?}", config.sink);
+    assert!(!debug.contains("secret"), "{debug}");
+    assert!(!debug.contains("audit-trail-key"), "{debug}");
+    assert!(debug.contains("audit-trail"), "{debug}");
+}
+
+#[test]
+fn the_chart_payload_loads_as_the_same_settings() {
+    let rendered: Map<String, Value> =
+        serde_json::from_str(include_str!("fixtures/rendered.json")).unwrap();
+    assert!(!rendered.is_empty());
+    for case in cases("valid") {
+        let name = case["name"].as_str().unwrap();
+        let Some(payload) = rendered.get(name) else {
+            continue;
+        };
+        let loaded = AuditConfig::from_json(payload.as_str().unwrap()).unwrap();
+        let expected = AuditConfig::from_json(&patched(&case)).unwrap();
+        assert_eq!(loaded, expected, "{name}");
+        assert!(loaded.validate().is_ok(), "{name}");
+    }
 }

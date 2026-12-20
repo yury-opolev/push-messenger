@@ -493,8 +493,8 @@ audit:
       auth: workloadIdentity
     # The hot window, at most retention.days.
     days: 90
-    # Optional size cap. Whichever limit is reached first prunes the oldest day.
-    maxGb: null
+    # Size cap; null for none. Whichever limit is reached first prunes the oldest day.
+    maxGb: 20
     rehydrateMaxGb: 20
     rehydrateTtlDays: 14
   # The archive size limit.
@@ -511,7 +511,8 @@ audit:
     # Outbox bound while the sink is down. Over it, new records are counted and refused.
     maxRecords: 1000000
   exports:
-    allowedTargets: []
+    # Local paths or storage URLs that admin exports may write to.
+    allowedTargets: [/var/push-audit-exports]
     expiryDays: 30
     label: Confidential
   backfill: false

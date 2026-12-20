@@ -2,7 +2,7 @@
 //!
 //! The chart refuses the same configurations with the same words (`templates/_audit.tpl`).
 
-use crate::choices::{ArchiveFormat, AttachmentMode, Content, Erasure, HotBackend};
+use crate::choices::{ArchiveFormat, AttachmentMode, Content, Erasure, HotBackend, SinkFailure};
 use crate::config::{AuditConfig, ConfigError, ExportSink, PrimarySink};
 
 impl AuditConfig {
@@ -105,8 +105,12 @@ fn check_combinations(config: &AuditConfig, problems: &mut Vec<String>) {
 }
 
 fn check_sinks(config: &AuditConfig, problems: &mut Vec<String>) {
-    if let Some(primary) = &config.sink.primary {
-        check_primary(primary, problems);
+    match &config.sink.primary {
+        Some(primary) => check_primary(primary, problems),
+        None if config.on_sink_failure == SinkFailure::FailClosed => {
+            problems.push("audit.onSinkFailure failClosed requires audit.sink.primary".to_string())
+        }
+        None => {}
     }
     if config.sink.format == ArchiveFormat::Parquet {
         problems.push("audit.sink.format parquet is not supported yet; use jsonl".to_string());
@@ -191,10 +195,10 @@ pub(crate) fn carries_secrets(endpoint: &str) -> bool {
     endpoint.contains('?') || authority(endpoint).contains('@')
 }
 
-/// The part after the scheme, up to the first slash.
+/// The part after the scheme, up to the first slash, query or fragment.
 pub(crate) fn authority(endpoint: &str) -> &str {
     let rest = endpoint
         .split_once("://")
         .map_or(endpoint, |(_, rest)| rest);
-    rest.split('/').next().unwrap_or_default()
+    rest.split(['/', '?', '#']).next().unwrap_or_default()
 }

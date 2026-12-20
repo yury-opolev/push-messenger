@@ -72,8 +72,8 @@ pub struct Sink {
     pub export: Vec<ExportSink>,
 }
 
-/// The immutable archive, the system of record.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// The immutable archive, the system of record. Its debug output hides the key reference.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct PrimarySink {
     #[serde(rename = "type")]
@@ -85,7 +85,9 @@ pub struct PrimarySink {
 }
 
 /// A copy of the records for another system. Its failures never block the primary sink.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+///
+/// Its debug output keeps only the scheme, host and port of the endpoint.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExportSink {
     #[serde(rename = "type")]
@@ -188,7 +190,7 @@ impl Default for Hot {
             postgres: HotPostgres::default(),
             tables: HotTables::default(),
             days: 90,
-            max_gb: None,
+            max_gb: Some(20),
             rehydrate_max_gb: 20,
             rehydrate_ttl_days: 14,
         }
@@ -232,7 +234,7 @@ impl Default for Buffer {
 impl Default for Exports {
     fn default() -> Self {
         Self {
-            allowed_targets: Vec::new(),
+            allowed_targets: vec!["/var/push-audit-exports".to_string()],
             expiry_days: 30,
             label: "Confidential".to_string(),
         }

@@ -1,5 +1,5 @@
 {
-  "comment": "Shared by crates/push-audit/tests/configs.rs and deploy/helm/test-audit.py. A case is the base merged with its patch. A null value keeps the key without a value.",
+  "comment": "Shared by crates/push-audit/tests/configs.rs and deploy/helm/test-audit.py. A case is the base merged with its patch, or its whole config when it has one. A null value keeps the key without a value.",
   "defaults": {
     "enabled": false,
     "scope": "all",
@@ -15,7 +15,7 @@
       "postgres": { "host": null, "database": "push_audit", "auth": "password" },
       "tables": { "provider": "azure", "account": null, "auth": "workloadIdentity" },
       "days": 90,
-      "maxGb": null,
+      "maxGb": 20,
       "rehydrateMaxGb": 20,
       "rehydrateTtlDays": 14
     },
@@ -23,7 +23,7 @@
     "tiering": { "coolAfterDays": 30, "coldAfterDays": 180, "archiveAfterDays": null },
     "onSinkFailure": "buffer",
     "buffer": { "maxRecords": 1000000 },
-    "exports": { "allowedTargets": [], "expiryDays": 30, "label": "Confidential" },
+    "exports": { "allowedTargets": ["/var/push-audit-exports"], "expiryDays": 30, "label": "Confidential" },
     "backfill": false
   },
   "base": {
@@ -65,6 +65,8 @@
       }
     },
     { "name": "retain-only after disabling", "patch": { "enabled": false } },
+    { "name": "retain-only that fails closed", "patch": { "enabled": false, "onSinkFailure": "failClosed" } },
+    { "name": "no hot size cap", "patch": { "hot": { "maxGb": null } } },
     { "name": "no tiering", "patch": { "tiering": { "coolAfterDays": null, "coldAfterDays": null } } }
   ],
   "invalid": [
@@ -111,6 +113,17 @@
     { "name": "empty export target", "patch": { "exports": { "allowedTargets": [""] } }, "error": "audit.exports.allowedTargets must contain nonempty targets" },
     { "name": "unknown top-level key", "patch": { "retentionDays": 30 }, "error": "unknown field `retentionDays`" },
     { "name": "unknown nested key", "patch": { "retention": { "years": 2 } }, "error": "unknown field `years`" },
-    { "name": "unknown primary key", "patch": { "sink": { "primary": { "bucket": "audit" } } }, "error": "unknown field `bucket`" }
+    { "name": "unknown primary key", "patch": { "sink": { "primary": { "bucket": "audit" } } }, "error": "unknown field `bucket`" },
+    { "name": "fail closed without primary sink", "patch": { "enabled": false, "sink": { "primary": null }, "onSinkFailure": "failClosed" }, "error": "audit.onSinkFailure failClosed requires audit.sink.primary" },
+    {
+      "name": "empty primary sink with audit off",
+      "config": { "enabled": false, "retention": { "days": 365, "deletedAccountDays": 365 }, "sink": { "primary": {} } },
+      "error": "audit.sink.primary.provider is required"
+    },
+    { "name": "empty primary sink type", "patch": { "sink": { "primary": { "type": "" } } }, "error": "audit.sink.primary.type: unknown value \"\"" },
+    { "name": "enabled as a string", "patch": { "enabled": "false" }, "error": "expected a boolean" },
+    { "name": "backfill as a string", "patch": { "backfill": "true" }, "error": "expected a boolean" },
+    { "name": "export target as a number", "patch": { "exports": { "allowedTargets": [5] } }, "error": "expected a string" },
+    { "name": "key reference as a number", "patch": { "sink": { "primary": { "keyRef": 7 } } }, "error": "expected a string" }
   ]
 }

@@ -15,6 +15,7 @@ Audit trail settings (docs/audit-trail.md). The checks and their words match pus
 
 {{/* Fails unless the value is one of the words. */}}
 {{- define "push.auditChoice" -}}
+{{- include "push.auditType" (dict "path" .path "value" .value "kind" "string") -}}
 {{- if not (has .value .words) -}}{{- fail (printf "%s: unknown value %q" .path (toString .value)) -}}{{- end -}}
 {{- end -}}
 
@@ -28,6 +29,18 @@ Audit trail settings (docs/audit-trail.md). The checks and their words match pus
 {{- end -}}
 {{- end -}}
 
+{{/* Fails unless the value is null or of the kind, bool or string, that push-audit reads. */}}
+{{- define "push.auditType" -}}
+{{- if not (or (kindIs "invalid" .value) (kindIs .kind .value)) -}}
+{{- fail (printf "%s: invalid type %s, expected a %s" .path (kindOf .value) (ternary "boolean" "string" (eq .kind "bool"))) -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Whether a primary sink is set. An empty map counts: push-audit then asks for its fields. */}}
+{{- define "push.auditHasPrimary" -}}
+{{- if not (kindIs "invalid" .Values.audit.sink.primary) -}}true{{- end -}}
+{{- end -}}
+
 {{/* Fails when the value is null or empty. */}}
 {{- define "push.auditRequired" -}}
 {{- if empty .value -}}{{- fail (printf "%s is required" .path) -}}{{- end -}}
@@ -39,7 +52,7 @@ Audit trail settings (docs/audit-trail.md). The checks and their words match pus
 {{- include "push.auditKeys" (dict "map" $a.optOut "path" "audit.optOut" "keys" (list "people" "agents")) -}}
 {{- include "push.auditKeys" (dict "map" $a.retention "path" "audit.retention" "keys" (list "days" "deletedAccountDays" "legalHold")) -}}
 {{- include "push.auditKeys" (dict "map" $a.sink "path" "audit.sink" "keys" (list "primary" "format" "export")) -}}
-{{- if $a.sink.primary -}}
+{{- if include "push.auditHasPrimary" . -}}
 {{- include "push.auditKeys" (dict "map" $a.sink.primary "path" "audit.sink.primary" "keys" (list "type" "provider" "container" "keyRef")) -}}
 {{- end -}}
 {{- if not (kindIs "slice" $a.sink.export) -}}{{- fail "audit.sink.export must be a list" -}}{{- end -}}
@@ -53,6 +66,32 @@ Audit trail settings (docs/audit-trail.md). The checks and their words match pus
 {{- include "push.auditKeys" (dict "map" $a.tiering "path" "audit.tiering" "keys" (list "coolAfterDays" "coldAfterDays" "archiveAfterDays")) -}}
 {{- include "push.auditKeys" (dict "map" $a.buffer "path" "audit.buffer" "keys" (list "maxRecords")) -}}
 {{- include "push.auditKeys" (dict "map" $a.exports "path" "audit.exports" "keys" (list "allowedTargets" "expiryDays" "label")) -}}
+{{- end -}}
+
+{{- define "push.checkAuditTypes" -}}
+{{- $a := .Values.audit -}}
+{{- $types := list
+  (list "audit.enabled" $a.enabled "bool")
+  (list "audit.retention.legalHold" $a.retention.legalHold "bool")
+  (list "audit.backfill" $a.backfill "bool")
+  (list "audit.hot.postgres.host" $a.hot.postgres.host "string")
+  (list "audit.hot.postgres.database" $a.hot.postgres.database "string")
+  (list "audit.hot.tables.account" $a.hot.tables.account "string")
+  (list "audit.exports.label" $a.exports.label "string") -}}
+{{- if include "push.auditHasPrimary" . -}}
+{{- $types = append $types (list "audit.sink.primary.container" $a.sink.primary.container "string") -}}
+{{- $types = append $types (list "audit.sink.primary.keyRef" $a.sink.primary.keyRef "string") -}}
+{{- end -}}
+{{- range $a.sink.export -}}
+{{- $types = append $types (list "audit.sink.export.endpoint" .endpoint "string") -}}
+{{- end -}}
+{{- if not (kindIs "slice" $a.exports.allowedTargets) -}}{{- fail "audit.exports.allowedTargets must be a list" -}}{{- end -}}
+{{- range $a.exports.allowedTargets -}}
+{{- $types = append $types (list "audit.exports.allowedTargets" . "string") -}}
+{{- end -}}
+{{- range $types -}}
+{{- include "push.auditType" (dict "path" (index . 0) "value" (index . 1) "kind" (index . 2)) -}}
+{{- end -}}
 {{- end -}}
 
 {{- define "push.checkAuditChoices" -}}
@@ -74,10 +113,12 @@ Audit trail settings (docs/audit-trail.md). The checks and their words match pus
 {{- range $a.include -}}
 {{- $choices = append $choices (list "audit.include" . (list "messages" "edits" "deletes" "system" "attachments" "calls" "agentActions")) -}}
 {{- end -}}
+{{- if include "push.auditHasPrimary" . -}}
 {{- with $a.sink.primary -}}
-{{- $choices = append $choices (list "audit.sink.primary.type" (default "immutableBlob" .type) (list "immutableBlob")) -}}
+{{- $choices = append $choices (list "audit.sink.primary.type" (ternary .type "immutableBlob" (hasKey . "type")) (list "immutableBlob")) -}}
 {{- if not (kindIs "invalid" .provider) -}}
 {{- $choices = append $choices (list "audit.sink.primary.provider" .provider (list "azure" "s3" "gcs")) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- range $a.sink.export -}}
@@ -110,8 +151,9 @@ Audit trail settings (docs/audit-trail.md). The checks and their words match pus
 
 {{- define "push.checkAuditRules" -}}
 {{- $a := .Values.audit -}}
-{{- if and $a.enabled (not $a.sink.primary) -}}{{- fail "audit.enabled requires audit.sink.primary" -}}{{- end -}}
-{{- if or $a.enabled $a.sink.primary -}}
+{{- $primary := include "push.auditHasPrimary" . -}}
+{{- if and $a.enabled (not $primary) -}}{{- fail "audit.enabled requires audit.sink.primary" -}}{{- end -}}
+{{- if or $a.enabled $primary -}}
 {{- include "push.auditRequired" (dict "path" "audit.retention.days" "value" $a.retention.days) -}}
 {{- include "push.auditRequired" (dict "path" "audit.retention.deletedAccountDays" "value" $a.retention.deletedAccountDays) -}}
 {{- end -}}
@@ -133,10 +175,13 @@ Audit trail settings (docs/audit-trail.md). The checks and their words match pus
 
 {{- define "push.checkAuditSinks" -}}
 {{- $a := .Values.audit -}}
-{{- with $a.sink.primary -}}
-{{- include "push.auditRequired" (dict "path" "audit.sink.primary.provider" "value" .provider) -}}
-{{- include "push.auditRequired" (dict "path" "audit.sink.primary.container" "value" .container) -}}
-{{- include "push.auditRequired" (dict "path" "audit.sink.primary.keyRef" "value" .keyRef) -}}
+{{- if include "push.auditHasPrimary" . -}}
+{{- $p := $a.sink.primary -}}
+{{- include "push.auditRequired" (dict "path" "audit.sink.primary.provider" "value" $p.provider) -}}
+{{- include "push.auditRequired" (dict "path" "audit.sink.primary.container" "value" $p.container) -}}
+{{- include "push.auditRequired" (dict "path" "audit.sink.primary.keyRef" "value" $p.keyRef) -}}
+{{- else if eq $a.onSinkFailure "failClosed" -}}
+{{- fail "audit.onSinkFailure failClosed requires audit.sink.primary" -}}
 {{- end -}}
 {{- if eq $a.sink.format "parquet" -}}{{- fail "audit.sink.format parquet is not supported yet; use jsonl" -}}{{- end -}}
 {{- range $a.sink.export -}}
@@ -148,7 +193,6 @@ Audit trail settings (docs/audit-trail.md). The checks and their words match pus
 {{- if and (eq $a.hot.backend "tables") (empty $a.hot.tables.account) -}}
 {{- fail "audit.hot.tables.account is required when audit.hot.backend is tables" -}}
 {{- end -}}
-{{- if not (kindIs "slice" $a.exports.allowedTargets) -}}{{- fail "audit.exports.allowedTargets must be a list" -}}{{- end -}}
 {{- range $a.exports.allowedTargets -}}
 {{- if empty . -}}{{- fail "audit.exports.allowedTargets must contain nonempty targets" -}}{{- end -}}
 {{- end -}}
@@ -156,8 +200,21 @@ Audit trail settings (docs/audit-trail.md). The checks and their words match pus
 
 {{- define "push.checkAudit" -}}
 {{- include "push.checkAuditKeys" . -}}
+{{- include "push.checkAuditTypes" . -}}
 {{- include "push.checkAuditChoices" . -}}
 {{- include "push.checkAuditNumbers" . -}}
 {{- include "push.checkAuditRules" . -}}
 {{- include "push.checkAuditSinks" . -}}
+{{- end -}}
+
+{{/*
+The audit.json payload. A null the user sets removes the key from the values, so the
+settings whose push-audit default is not null are written out as null again.
+*/}}
+{{- define "push.auditPayload" -}}
+{{- $a := deepCopy .Values.audit -}}
+{{- range $pair := list (list $a.hot "maxGb") (list $a.tiering "coolAfterDays") (list $a.tiering "coldAfterDays") -}}
+{{- if not (hasKey (index $pair 0) (index $pair 1)) -}}{{- $_ := set (index $pair 0) (index $pair 1) nil -}}{{- end -}}
+{{- end -}}
+{{- toJson $a -}}
 {{- end -}}
