@@ -3,7 +3,9 @@
 use chrono::TimeDelta;
 use push_audit::record::chat::{ContentType, MessageSent};
 use push_audit::record::{Actor, AuditRecord, Body, Payload, Timestamp};
-use push_domain::audit::{AuditMember, AuditTx, OptOutChange, RecordedMessage, RecordingState};
+use push_domain::audit::{
+    AuditMember, AuditRun, AuditTx, OptOutChange, RecordedMessage, RecordingState,
+};
 use push_domain::{ConversationId, MessageId, Store, Tx, UserId};
 use uuid::Uuid;
 
@@ -184,17 +186,31 @@ async fn the_last_run_and_the_recorded_conversations_are_kept<B: Backend>(backen
     let mut tx = store.begin().await.unwrap();
     tx.insert_conversation(second.clone()).await.unwrap();
     assert_eq!(tx.audit_run().await.unwrap(), None);
-    tx.set_audit_run(true, start()).await.unwrap();
-    tx.set_audit_run(false, start()).await.unwrap();
+    tx.begin_audit_on(start()).await.unwrap();
+    assert!(
+        !tx.claim_audit_off(0, start()).await.unwrap(),
+        "another generation"
+    );
+    assert!(tx.claim_audit_off(1, start()).await.unwrap());
     for chat in [&first, &second] {
         tx.set_audit_recording(chat.id, state(true, false), start())
             .await
             .unwrap();
     }
+    assert!(
+        !tx.finish_audit_off(1, start()).await.unwrap(),
+        "still recorded"
+    );
     tx.commit().await.unwrap();
 
     let mut tx = store.begin().await.unwrap();
-    assert_eq!(tx.audit_run().await.unwrap(), Some(false));
+    let claimed = AuditRun {
+        enabled: false,
+        generation: 1,
+        swept: false,
+    };
+    assert_eq!(tx.audit_run().await.unwrap(), Some(claimed));
+    assert_eq!(tx.lock_audit_run().await.unwrap(), Some(claimed));
     let mut both = vec![first.id, second.id];
     both.sort();
     assert_eq!(tx.recorded_conversations(10).await.unwrap(), both);
@@ -203,6 +219,19 @@ async fn the_last_run_and_the_recorded_conversations_are_kept<B: Backend>(backen
         .await
         .unwrap();
     assert_eq!(tx.recorded_conversations(10).await.unwrap(), both[1..]);
+    tx.set_audit_recording(both[1], state(false, false), start())
+        .await
+        .unwrap();
+    assert!(
+        !tx.finish_audit_off(2, start()).await.unwrap(),
+        "another generation"
+    );
+    assert!(tx.finish_audit_off(1, start()).await.unwrap());
+    let swept = AuditRun {
+        swept: true,
+        ..claimed
+    };
+    assert_eq!(tx.audit_run().await.unwrap(), Some(swept));
     tx.rollback().await.unwrap();
 }
 

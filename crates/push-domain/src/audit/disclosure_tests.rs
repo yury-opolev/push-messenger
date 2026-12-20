@@ -4,7 +4,7 @@
 use push_audit::record::RecordKind;
 use push_audit::{AuditConfig, OptOutRule};
 
-use super::{AuditDisclosure, AuditReason, AuditSelf, AuditSettings, AuditTx};
+use super::{AuditDisclosure, AuditReason, AuditSelf, AuditSettings, AuditTx, Swept};
 use crate::error::DomainError;
 use crate::ids::{ConversationId, UserId};
 use crate::model::EntryKind;
@@ -223,8 +223,7 @@ async fn leaving_until_everyone_left_is_opted_out_stops_recording() {
 #[tokio::test]
 async fn turning_audit_off_tells_recorded_conversations_once() {
     let (svc, notifier) = audited(OptOutRule::Allowed);
-    assert!(!svc.start_audit_run().await.unwrap());
-    assert_eq!(svc.reconcile_audit_off().await.unwrap(), 0, "audit is on");
+    assert_eq!(svc.start_audit_run().await.unwrap(), None, "audit is on");
     let (alice, bob, chat) = chat(&svc).await;
     let (carol, dave) = (user(&svc).await, user(&svc).await);
     befriend(&svc, carol, dave).await;
@@ -242,9 +241,9 @@ async fn turning_audit_off_tells_recorded_conversations_once() {
     tx.commit().await.unwrap();
 
     let off = svc.with_audit(AuditSettings::new(AuditConfig::default()));
-    assert!(off.start_audit_run().await.unwrap());
+    let sweep = off.start_audit_run().await.unwrap().unwrap();
     notifier.take();
-    assert_eq!(off.reconcile_audit_off().await.unwrap(), 2);
+    assert_eq!(off.reconcile_audit_off(sweep).await.unwrap(), Swept::Done);
     let mut heard = told(&notifier);
     heard.sort();
     let mut expected = vec![(alice, false), (bob, false)];
@@ -255,5 +254,25 @@ async fn turning_audit_off_tells_recorded_conversations_once() {
         recordings(&off, chat).await,
         [(alice, true), (nobody, false)]
     );
-    assert!(!off.start_audit_run().await.unwrap());
+    assert_eq!(off.start_audit_run().await.unwrap(), None, "swept once");
+}
+
+#[tokio::test]
+async fn a_sweep_stops_once_audit_is_on_again_and_waits_for_recorded_ones() {
+    let (svc, _) = audited(OptOutRule::Allowed);
+    for _ in 0..3 {
+        chat(&svc).await;
+    }
+    let settings = AuditSettings::new(config(OptOutRule::Allowed));
+    let off = svc.with_audit(AuditSettings::new(AuditConfig::default()));
+    let sweep = off.start_audit_run().await.unwrap().unwrap();
+    assert_eq!(off.stop_recorded(sweep, 1).await.unwrap().told, 1);
+    assert_eq!(off.finish_audit_sweep(sweep).await.unwrap(), Swept::Again);
+
+    let on = off.with_audit(settings);
+    assert_eq!(on.start_audit_run().await.unwrap(), None);
+    let fenced = on.stop_recorded(sweep, 10).await.unwrap();
+    assert_eq!((fenced.told, fenced.fenced), (0, true));
+    assert_eq!(on.finish_audit_sweep(sweep).await.unwrap(), Swept::Fenced);
+    assert_eq!(on.reconcile_audit_off(sweep).await.unwrap(), Swept::Fenced);
 }

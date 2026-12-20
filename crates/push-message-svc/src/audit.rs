@@ -7,7 +7,7 @@
 //! `PUSH_AUDIT_PREVIEW=1`, and settings that need the writer are refused.
 
 use push_audit::{AttachmentMode, AuditConfig, ConfigError, EventFamily, SinkFailure};
-use push_domain::audit::AuditSettings;
+use push_domain::audit::{AuditSettings, Swept};
 use push_domain::{Messaging, Notifier, Store, SystemClock};
 
 use crate::config::AgentsConfig;
@@ -57,18 +57,25 @@ where
         .with_audit(audit))
 }
 
-/// Notes whether this run has audit on. When audit is off and the last run had it on, tells
-/// each recorded conversation that it is no longer recorded. Logs the outcome; a failure
-/// is tried again at the next start.
+/// How long a sweep waits before it tries again while a replica with audit on still
+/// records conversations.
+pub(crate) const SWEEP_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Notes whether this run has audit on. When audit is off and the last run had it on, sweeps
+/// the recorded conversations, again after [`SWEEP_AGAIN_AFTER`] while replicas with audit
+/// on still record some. Logs the outcome; a failure is tried again at the next start.
 pub(crate) async fn start_run<S: Store, N: Notifier>(messaging: Messaging<S, SystemClock, N>) {
-    let told = match messaging.start_audit_run().await {
-        Ok(false) => return,
-        Ok(true) => messaging.reconcile_audit_off().await,
-        Err(error) => Err(error),
+    let sweep = match messaging.start_audit_run().await {
+        Ok(Some(sweep)) => sweep,
+        Ok(None) => return,
+        Err(error) => return tracing::warn!(%error, "the audit run could not be noted"),
     };
-    match told {
-        Ok(told) => tracing::info!(told, "audit is off: recorded conversations were told"),
-        Err(error) => tracing::warn!(%error, "the audit run could not be noted"),
+    loop {
+        match messaging.reconcile_audit_off(sweep).await {
+            Ok(Swept::Again) => tokio::time::sleep(SWEEP_AGAIN_AFTER).await,
+            Ok(swept) => return tracing::info!(?swept, "audit is off: the sweep ended"),
+            Err(error) => return tracing::warn!(%error, "audit is off: the sweep failed"),
+        }
     }
 }
 

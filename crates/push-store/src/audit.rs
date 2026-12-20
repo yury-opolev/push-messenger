@@ -1,14 +1,14 @@
 //! The audit tables of the `messaging` schema: the outbox, the recording state of each
 //! conversation and the opt-outs (migration 0016), and the marks of deleted accounts, held
-//! actions and invites (migration 0017), and the audit setting of the last run (migration
-//! 0018).
+//! actions and invites (migration 0017), and what the runs remember about audit
+//! (migrations 0018 and 0019).
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use push_audit::record::AuditRecord;
 use push_domain::audit::{
-    AuditMember, AuditTx, MemberView, OptOutChange, OutboxRow, RecordedMessage, RecordingState,
-    decode_record, encode_record,
+    AuditMember, AuditRun, AuditTx, MemberView, OptOutChange, OutboxRow, RecordedMessage,
+    RecordingState, decode_record, encode_record,
 };
 use push_domain::{ConversationId, DomainError, DomainResult, MessageId, UserId};
 use sqlx::Row;
@@ -16,6 +16,15 @@ use uuid::Uuid;
 
 use crate::error::store_error;
 use crate::store::PgTx;
+
+/// A row of `messaging.audit_run`.
+fn run((enabled, generation, swept): (bool, i64, bool)) -> AuditRun {
+    AuditRun {
+        enabled,
+        generation,
+        swept,
+    }
+}
 
 #[async_trait]
 impl AuditTx for PgTx {
@@ -282,25 +291,71 @@ impl AuditTx for PgTx {
             .collect())
     }
 
-    async fn audit_run(&mut self) -> DomainResult<Option<bool>> {
-        sqlx::query_scalar("SELECT enabled FROM messaging.audit_run")
-            .fetch_optional(self.conn())
-            .await
-            .map_err(store_error)
+    async fn audit_run(&mut self) -> DomainResult<Option<AuditRun>> {
+        // One read: the row, or what a deployment from before the row had.
+        let row: Option<(bool, i64, bool)> = sqlx::query_as(
+            "SELECT enabled, generation, swept FROM messaging.audit_run \
+             UNION ALL \
+             SELECT true, 0, false WHERE NOT EXISTS (SELECT 1 FROM messaging.audit_run) \
+             AND EXISTS (SELECT 1 FROM messaging.audit_conversation_state WHERE recorded) \
+             LIMIT 1",
+        )
+        .fetch_optional(self.conn())
+        .await
+        .map_err(store_error)?;
+        Ok(row.map(run))
     }
 
-    async fn set_audit_run(&mut self, enabled: bool, at: DateTime<Utc>) -> DomainResult<()> {
+    async fn lock_audit_run(&mut self) -> DomainResult<Option<AuditRun>> {
+        let row: Option<(bool, i64, bool)> =
+            sqlx::query_as("SELECT enabled, generation, swept FROM messaging.audit_run FOR SHARE")
+                .fetch_optional(self.conn())
+                .await
+                .map_err(store_error)?;
+        Ok(row.map(run))
+    }
+
+    async fn begin_audit_on(&mut self, at: DateTime<Utc>) -> DomainResult<()> {
         sqlx::query(
-            "INSERT INTO messaging.audit_run (enabled, changed_at) VALUES ($1, $2) \
-             ON CONFLICT (singleton) DO UPDATE SET enabled = EXCLUDED.enabled, \
-             changed_at = EXCLUDED.changed_at",
+            "INSERT INTO messaging.audit_run (enabled, generation, swept, changed_at) \
+             VALUES (true, 1, false, $1) \
+             ON CONFLICT (singleton) DO UPDATE SET enabled = true, \
+             generation = audit_run.generation + 1, swept = false, changed_at = $1",
         )
-        .bind(enabled)
         .bind(at)
         .execute(self.conn())
         .await
         .map_err(store_error)?;
         Ok(())
+    }
+
+    async fn claim_audit_off(&mut self, generation: i64, at: DateTime<Utc>) -> DomainResult<bool> {
+        let claimed = sqlx::query(
+            "INSERT INTO messaging.audit_run (enabled, generation, swept, changed_at) \
+             VALUES (false, $1, false, $2) \
+             ON CONFLICT (singleton) DO UPDATE SET enabled = false, swept = false, \
+             changed_at = $2 WHERE audit_run.generation = $1",
+        )
+        .bind(generation)
+        .bind(at)
+        .execute(self.conn())
+        .await
+        .map_err(store_error)?;
+        Ok(claimed.rows_affected() == 1)
+    }
+
+    async fn finish_audit_off(&mut self, generation: i64, at: DateTime<Utc>) -> DomainResult<bool> {
+        let finished = sqlx::query(
+            "UPDATE messaging.audit_run SET swept = true, changed_at = $2 \
+             WHERE generation = $1 AND NOT enabled AND NOT EXISTS \
+             (SELECT 1 FROM messaging.audit_conversation_state WHERE recorded)",
+        )
+        .bind(generation)
+        .bind(at)
+        .execute(self.conn())
+        .await
+        .map_err(store_error)?;
+        Ok(finished.rows_affected() == 1)
     }
 
     async fn recorded_conversations(&mut self, limit: u32) -> DomainResult<Vec<ConversationId>> {

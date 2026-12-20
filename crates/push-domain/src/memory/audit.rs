@@ -9,8 +9,8 @@ use uuid::Uuid;
 
 use super::{InMemoryTx, missing, views};
 use crate::audit::{
-    AuditMember, AuditTx, MemberView, OptOutChange, OutboxRow, RecordedMessage, RecordingState,
-    decode_record, encode_record,
+    AuditMember, AuditRun, AuditTx, MemberView, OptOutChange, OutboxRow, RecordedMessage,
+    RecordingState, decode_record, encode_record,
 };
 use crate::error::{DomainError, DomainResult};
 use crate::ids::{ConversationId, MessageId, UserId};
@@ -32,8 +32,8 @@ pub(super) struct AuditState {
     held_actions: HashMap<Uuid, String>,
     /// The trail's id of each invite, by code.
     invites: HashMap<String, Uuid>,
-    /// Whether the last run had audit on, and when it said so.
-    run: Option<(bool, DateTime<Utc>)>,
+    /// What the runs remember about audit.
+    run: Option<AuditRun>,
 }
 
 #[async_trait]
@@ -205,13 +205,66 @@ impl AuditTx for InMemoryTx {
             .collect())
     }
 
-    async fn audit_run(&mut self) -> DomainResult<Option<bool>> {
-        Ok(self.work.audit.run.map(|(enabled, _)| enabled))
+    async fn audit_run(&mut self) -> DomainResult<Option<AuditRun>> {
+        let audit = &self.work.audit;
+        let recorded = audit
+            .conversations
+            .values()
+            .any(|(state, _)| state.recorded);
+        let before_runs = AuditRun {
+            enabled: true,
+            generation: 0,
+            swept: false,
+        };
+        Ok(audit.run.or(recorded.then_some(before_runs)))
     }
 
-    async fn set_audit_run(&mut self, enabled: bool, at: DateTime<Utc>) -> DomainResult<()> {
-        self.work.audit.run = Some((enabled, at));
+    async fn lock_audit_run(&mut self) -> DomainResult<Option<AuditRun>> {
+        // A transaction of the in-memory store holds the whole store already.
+        Ok(self.work.audit.run)
+    }
+
+    async fn begin_audit_on(&mut self, _at: DateTime<Utc>) -> DomainResult<()> {
+        let generation = self.work.audit.run.map_or(0, |run| run.generation) + 1;
+        self.work.audit.run = Some(AuditRun {
+            enabled: true,
+            generation,
+            swept: false,
+        });
         Ok(())
+    }
+
+    async fn claim_audit_off(&mut self, generation: i64, _at: DateTime<Utc>) -> DomainResult<bool> {
+        let run = &mut self.work.audit.run;
+        if run.is_some_and(|run| run.generation != generation) {
+            return Ok(false);
+        }
+        *run = Some(AuditRun {
+            enabled: false,
+            generation,
+            swept: false,
+        });
+        Ok(true)
+    }
+
+    async fn finish_audit_off(
+        &mut self,
+        generation: i64,
+        _at: DateTime<Utc>,
+    ) -> DomainResult<bool> {
+        let audit = &mut self.work.audit;
+        let recorded = audit
+            .conversations
+            .values()
+            .any(|(state, _)| state.recorded);
+        let Some(run) = audit.run.as_mut() else {
+            return Ok(false);
+        };
+        if recorded || run.enabled || run.generation != generation {
+            return Ok(false);
+        }
+        run.swept = true;
+        Ok(true)
     }
 
     async fn recorded_conversations(&mut self, limit: u32) -> DomainResult<Vec<ConversationId>> {

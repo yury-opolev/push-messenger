@@ -14,7 +14,7 @@ use crate::{Backend, Case, Person, World, case_list, entries_for, system_events}
 const RETENTION: u32 = 30;
 
 /// [`people_may_opt_out`], keeping records for [`RETENTION`] days.
-fn kept(mut config: AuditConfig) -> AuditConfig {
+pub(super) fn kept(mut config: AuditConfig) -> AuditConfig {
     config.retention.days = Some(i64::from(RETENTION));
     config
 }
@@ -28,7 +28,7 @@ fn recorded(self_opted_out: bool) -> AuditDisclosure {
     }
 }
 
-fn entry(actor: UserId, recorded: bool, reason: AuditReason) -> Option<SystemEvent> {
+pub(super) fn entry(actor: UserId, recorded: bool, reason: AuditReason) -> Option<SystemEvent> {
     Some(SystemEvent::AuditRecording {
         actor,
         recorded,
@@ -38,7 +38,10 @@ fn entry(actor: UserId, recorded: bool, reason: AuditReason) -> Option<SystemEve
 }
 
 /// The `AuditRecording` entries of a conversation, as `person` syncs them.
-async fn recording_entries<S: Store>(world: &World<S>, person: &Person) -> Vec<SystemEvent> {
+pub(super) async fn recording_entries<S: Store>(
+    world: &World<S>,
+    person: &Person,
+) -> Vec<SystemEvent> {
     let entries = world.svc.sync(person.device, 100).await.unwrap().entries;
     system_events(&entries)
         .into_iter()
@@ -48,7 +51,7 @@ async fn recording_entries<S: Store>(world: &World<S>, person: &Person) -> Vec<S
 }
 
 /// The audit flags published since the last take, by user.
-fn flags<S>(world: &World<S>) -> Vec<(UserId, AuditDisclosure)> {
+pub(super) fn flags<S>(world: &World<S>) -> Vec<(UserId, AuditDisclosure)> {
     world
         .notifier
         .take()
@@ -333,82 +336,6 @@ async fn audit_off_discloses_nothing_and_adds_no_entry<B: Backend>(backend: &B) 
     );
 }
 
-/// The recording state stored for a conversation.
-async fn stored<S: Store>(world: &World<S>, conversation: ConversationId) -> Option<bool> {
-    let mut tx = world.store.begin().await.unwrap();
-    let state = tx.audit_recording(conversation).await.unwrap();
-    tx.rollback().await.unwrap();
-    state.map(|state| state.recorded)
-}
-
-/// Audit on, a restart with it off, then a restart with it on again: each restart marks
-/// the change once in every recorded conversation.
-async fn turning_audit_off_and_on_again_marks_each_change<B: Backend>(backend: &B) {
-    let world = audited(backend, kept(enabled())).await;
-    assert!(
-        !world.svc.start_audit_run().await.unwrap(),
-        "audit on: nothing due"
-    );
-    let (alice, bob) = (world.person().await, world.person().await);
-    let chat = world.direct_chat(&alice, &bob).await;
-    let queued = every_record(&world).await.len();
-
-    let world = reconfigured(world, AuditConfig::default());
-    assert!(
-        world.svc.start_audit_run().await.unwrap(),
-        "the last run had audit on"
-    );
-    world.notifier.take();
-    assert_eq!(world.svc.reconcile_audit_off().await.unwrap(), 1);
-    assert_eq!(stored(&world, chat).await, Some(false));
-    let off = AuditDisclosure {
-        recorded: false,
-        retention_days: 0,
-        reason: AuditReason::AuditOff,
-        self_opted_out: false,
-    };
-    let mut told = flags(&world);
-    told.sort_by_key(|(user, _)| *user);
-    let mut expected = vec![(alice.user, off), (bob.user, off)];
-    expected.sort_by_key(|(user, _)| *user);
-    assert_eq!(told, expected);
-    assert_eq!(
-        every_record(&world).await.len(),
-        queued,
-        "audit off queues nothing"
-    );
-    assert!(!world.svc.start_audit_run().await.unwrap(), "told once");
-    assert_eq!(world.svc.reconcile_audit_off().await.unwrap(), 0);
-
-    let world = reconfigured(world, kept(enabled()));
-    assert!(!world.svc.start_audit_run().await.unwrap());
-    world.send(&alice, chat, "recorded again").await;
-    let nobody = UserId(uuid::Uuid::nil());
-    let stopped = SystemEvent::AuditRecording {
-        actor: nobody,
-        recorded: false,
-        retention_days: 0,
-        reason: AuditReason::AuditOff,
-    };
-    assert_eq!(
-        recording_entries(&world, &bob).await,
-        [
-            entry(alice.user, true, AuditReason::MemberAudited).unwrap(),
-            stopped,
-            entry(nobody, true, AuditReason::MemberAudited).unwrap(),
-        ]
-    );
-}
-
-/// A deployment that never turned audit on only reads, once.
-async fn a_run_that_never_had_audit_on_reads_once_and_writes_nothing<B: Backend>(backend: &B) {
-    let world = World::new(backend).await;
-    assert!(!world.svc.start_audit_run().await.unwrap());
-    let mut tx = world.store.begin().await.unwrap();
-    assert_eq!(tx.audit_run().await.unwrap(), None);
-    tx.rollback().await.unwrap();
-}
-
 /// The view flags of every member of a direct conversation, read in one go.
 async fn member_views_hold_each_members_flags<B: Backend>(backend: &B) {
     let world = World::new(backend).await;
@@ -438,8 +365,6 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         turning_audit_on_adds_the_entry_once_at_the_next_send,
         scope_agents_tells_why_a_chat_of_people_is_not_recorded,
         audit_off_discloses_nothing_and_adds_no_entry,
-        turning_audit_off_and_on_again_marks_each_change,
-        a_run_that_never_had_audit_on_reads_once_and_writes_nothing,
         member_views_hold_each_members_flags,
     ]
 }
