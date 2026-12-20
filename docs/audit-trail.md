@@ -2,7 +2,7 @@
 
 The audit trail keeps an append-only record of conversations and agent actions. It is for deployments that must investigate what AI agents did. It is off by default. Then nothing is recorded, and a delete still erases.
 
-This feature is being built in stages. So far it has the settings and their checks, and the record schema with its hash chain and verifier. message-svc queues records of messages, edits and deletes in an outbox. No service drains the outbox to a sink yet.
+This feature is being built in stages. So far it has the settings and their checks, and the record schema with its hash chain and verifier. message-svc queues records of messages, edits, deletes, system changes, calls and accounts in an outbox. No service drains the outbox to a sink yet.
 
 ## Configuration
 
@@ -123,7 +123,7 @@ Audit is a preview until the sink writer ships. Use it in staging only. Turning 
 
 ### The outbox
 
-A send, edit or delete queues its record in the same transaction as the chat change. So a change never commits without its record, and a change that rolls back leaves no record. A failed record write fails the chat change too.
+A change queues its record in the same transaction as the chat change. So a change never commits without its record, and a change that rolls back leaves no record. A failed record write fails the chat change too.
 
 The records wait in `messaging.audit_outbox` with the configuration version. Each record is stored as canonical JSON text, not `jsonb`, because `jsonb` refuses the character `\u0000` that a body may hold. A later stage adds the writer that drains the outbox in id order. It reads only rows older than every running transaction, so a late commit is not skipped.
 
@@ -151,6 +151,34 @@ A record lists attachments only when `include` has `attachments`. It holds their
 Message, edit and delete records keep bodies exactly as they were sent. They are the evidence that rebuilds a conversation, so they are never redacted. Only `content: metadata` leaves them out. The rule that a record never holds tokens, keys, credentials or URLs with query strings applies to the metadata that services add. It does not apply to what people and agents wrote.
 
 With audit off, none of this runs. No rows are written and chat behaves as before.
+
+### System, call and identity records
+
+The same rule decides the records of other changes. A change in a conversation is recorded when the conversation is recorded at that moment. Each family in `include` is chosen on its own.
+
+| Change | Kind | Actor |
+| --- | --- | --- |
+| A group or direct conversation is created. | `conversation.created` | The creator |
+| A group is renamed. | `conversation.renamed` | The admin |
+| Members are added, removed or leave, or a role changes. | `membership.changed` | The admin or the leaver |
+| A member hides a direct conversation or shows it again. | `conversation.hidden` | The member |
+| A contact request, accept, decline, block, unblock or removal. | `contact.changed` | The one who acts |
+| An owner changes an agent's connection, inbound, outgoing or call policy. | `policy.changed` | The owner |
+| An owner approves or declines an agent's held action. | `held_action.decided` | The agent |
+| An owner enrolls an agent. | `agent.enrolled` | The owner |
+| A person or agent is deleted. | `account.deleted` | The server |
+| A call ends. | `call.ended` | The caller |
+
+- A membership record always lists the members after the change. It is recorded when the conversation is recorded before or after the change. So the trail shows the change that starts recording and the one that stops it.
+- With `system` left out of `include`, a membership change still makes the next record list the members.
+- Titles are left out with `content: metadata`, as bodies are.
+- A change of no conversation is recorded as a conversation of its parties would be. The parties of a contact step are its two users. The parties of a policy, enrolment or held action are the agent and its owner. A deleted account is its own party.
+- An agent cannot answer contact requests itself. When its owner or its policy decides, the record names the agent as the actor and says who decided in `decided_by`: `owner` or `policy`. A policy decides a request at once, so its record follows the request.
+- `held_action.decided` has the action's id, the decision and the approver. An approved action that the rules then refused was still approved.
+- A policy record holds the new value and a `policy_version`. That version is the SHA-256 of the policy's name and value. Setting the policy in force again is not recorded.
+- An enrolment names the agent and its owner. The record has no key thumbprint yet, because auth-svc does not pass it to message-svc.
+- A deletion names the account's kind and, for an agent, its owner. auth-svc does not say who deleted the account, so the server is the actor. A replay of the deletion is not recorded again. Records queued before the deletion stay in the outbox.
+- A call record holds the call id, the peer, the start, answer and end times, the duration, the outcome and whether an agent started it. Audio and transcripts are never recorded. A call has one record, from the caller's side.
 ## Record schema
 
 The record format is a pre-release until the sink writer ships. Until then it may still change under `"v":1`.

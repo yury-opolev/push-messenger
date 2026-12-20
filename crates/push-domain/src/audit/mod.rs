@@ -1,11 +1,16 @@
 //! Recording chat changes for the audit trail (docs/audit-trail.md).
 //!
-//! With audit on, a send, edit or delete queues its record in its own transaction. It does
-//! so only when the conversation rule says the conversation is recorded. With audit off,
-//! nothing here runs and nothing is stored.
+//! With audit on, a change queues its record in its own transaction. A change in a
+//! conversation does so only when the conversation rule says the conversation is recorded.
+//! With audit off, nothing here runs and nothing is stored.
 
+mod allowed;
+mod calls;
+mod contacts;
+mod conversations;
 mod records;
 mod rule;
+mod system;
 mod tx;
 
 use std::sync::Arc;
@@ -13,18 +18,23 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use push_audit::AuditConfig;
 use push_audit::record::{
-    AuditRecord, Body, Member as RecordMember, Payload, RecordKind, Timestamp,
+    Actor, AuditRecord, Body, Member as RecordMember, Payload, RecordKind, Timestamp,
 };
 use uuid::Uuid;
 
+pub(crate) use allowed::{connection_policy, held_action, policies};
+pub(crate) use calls::call_ended;
+pub(crate) use contacts::{ContactStep, Request, contact_changed, contact_requested};
+pub(crate) use conversations::{conversation_created, group_changed};
 pub(crate) use records::{changed, sent};
+pub(crate) use system::{Moment, account_deleted, agent_enrolled, hidden};
 pub use tx::{
     AuditMember, AuditTx, OptOutChange, OutboxRow, RecordedMessage, RecordingState, decode_record,
     encode_record,
 };
 
 use crate::error::DomainResult;
-use crate::ids::ConversationId;
+use crate::ids::{ConversationId, UserId};
 use crate::model::{Entry, Member, SendReceipt};
 use crate::service::Messaging;
 use crate::store::Tx;
@@ -70,6 +80,22 @@ impl<S, C, N> Messaging<S, C, N> {
     pub fn audit_enabled(&self) -> bool {
         self.audit.is_some()
     }
+
+    /// The time now, with the audit settings that a change records under.
+    pub(crate) fn moment(&self) -> Moment<'_>
+    where
+        C: crate::clock::Clock,
+    {
+        self.moment_at(self.clock.now())
+    }
+
+    /// `now`, with the audit settings that a change records under.
+    pub(crate) fn moment_at(&self, now: DateTime<Utc>) -> Moment<'_> {
+        Moment {
+            now,
+            audit: self.audit.as_deref(),
+        }
+    }
 }
 
 /// A change the rule records, with the members its record needs.
@@ -88,37 +114,90 @@ fn current(members: &[Member]) -> Vec<&Member> {
     current
 }
 
-/// Applies the rule to the current members at a send and keeps the conversation's recording
-/// state. Becoming recorded makes the members list due on the next record queued. Returns
-/// `None` when the send is not recorded.
+/// What the rule says of a conversation at a change.
+struct Evaluation<'members> {
+    recording: Recording<'members>,
+    /// Whether the rule records the conversation now.
+    recorded: bool,
+    /// Whether the conversation was recorded before this change.
+    was: bool,
+}
+
+/// Applies the rule to the current members of `conversation` and keeps its recording
+/// state. Becoming recorded makes the members list due on the next record queued.
+async fn evaluate<'members, T: Tx>(
+    tx: &mut T,
+    settings: &AuditSettings,
+    conversation: ConversationId,
+    members: &'members [Member],
+    at: DateTime<Utc>,
+) -> DomainResult<Evaluation<'members>> {
+    let users: Vec<_> = current(members).iter().map(|row| row.user_id).collect();
+    let states = tx.audit_members(&users).await?;
+    let recorded = rule::is_recorded(&settings.config, &states);
+    let previous = tx.audit_recording(conversation).await?;
+    let was = previous.is_some_and(|state| state.recorded);
+    if recorded != was {
+        let snapshot_due = recorded || previous.is_some_and(|state| state.snapshot_due);
+        let state = RecordingState {
+            recorded,
+            snapshot_due,
+        };
+        tx.set_audit_recording(conversation, state, at).await?;
+    }
+    let recording = Recording {
+        conversation,
+        states,
+        members,
+    };
+    Ok(Evaluation {
+        recording,
+        recorded,
+        was,
+    })
+}
+
+/// Applies the rule at a send. Returns `None` when the send is not recorded.
 async fn recording<'members, T: Tx>(
     tx: &mut T,
     members: &'members [Member],
     settings: &AuditSettings,
     receipt: &SendReceipt,
 ) -> DomainResult<Option<Recording<'members>>> {
-    let current = current(members);
-    let Some(conversation) = current.first().map(|row| row.conversation_id) else {
+    let Some(conversation) = current(members).first().map(|row| row.conversation_id) else {
         return Ok(None);
     };
+    let evaluation = evaluate(tx, settings, conversation, members, receipt.server_ts).await?;
+    Ok(evaluation.recorded.then_some(evaluation.recording))
+}
+
+/// Whether the conversation's next record is due to list its members. Clears the flag.
+async fn take_due<T: Tx>(
+    tx: &mut T,
+    conversation: ConversationId,
+    at: DateTime<Utc>,
+) -> DomainResult<bool> {
+    let state = tx.audit_recording(conversation).await?;
+    let Some(state) = state.filter(|state| state.snapshot_due) else {
+        return Ok(false);
+    };
+    let cleared = RecordingState {
+        snapshot_due: false,
+        ..state
+    };
+    tx.set_audit_recording(conversation, cleared, at).await?;
+    Ok(true)
+}
+
+/// The current members with their kinds and roles, as a record lists them.
+async fn members_list<T: Tx>(
+    tx: &mut T,
+    recording: &Recording<'_>,
+) -> DomainResult<Vec<RecordMember>> {
+    let current = current(recording.members);
     let users: Vec<_> = current.iter().map(|row| row.user_id).collect();
     let states = tx.audit_members(&users).await?;
-    let recorded = rule::is_recorded(&settings.config, &states);
-    let previous = tx.audit_recording(conversation).await?;
-    if recorded != previous.is_some_and(|state| state.recorded) {
-        let snapshot_due = recorded || previous.is_some_and(|state| state.snapshot_due);
-        let state = RecordingState {
-            recorded,
-            snapshot_due,
-        };
-        tx.set_audit_recording(conversation, state, receipt.server_ts)
-            .await?;
-    }
-    Ok(recorded.then_some(Recording {
-        conversation,
-        states,
-        members,
-    }))
+    Ok(rule::members_at_time(&current, &states))
 }
 
 /// The members list, when the conversation's next record is due to carry it. Clears the
@@ -128,21 +207,12 @@ async fn take_snapshot<T: Tx>(
     recording: &Recording<'_>,
     at: DateTime<Utc>,
 ) -> DomainResult<Option<Vec<RecordMember>>> {
-    let state = tx.audit_recording(recording.conversation).await?;
-    let Some(state) = state.filter(|state| state.snapshot_due) else {
+    if !take_due(tx, recording.conversation, at).await? {
         return Ok(None);
-    };
-    let cleared = RecordingState {
-        snapshot_due: false,
-        ..state
-    };
-    tx.set_audit_recording(recording.conversation, cleared, at)
-        .await?;
-    let current = current(recording.members);
-    let users: Vec<_> = current.iter().map(|row| row.user_id).collect();
-    let states = tx.audit_members(&users).await?;
-    Ok(Some(rule::members_at_time(&current, &states)))
+    }
+    Ok(Some(members_list(tx, recording).await?))
 }
+
 /// Queues the record of `entry`, the entry the change appended, with `payload`.
 async fn queue<T: Tx>(
     tx: &mut T,
@@ -154,17 +224,57 @@ async fn queue<T: Tx>(
     let members_at_time = take_snapshot(tx, &recording, entry.server_ts).await?;
     let mut actor = rule::actor(&recording.states, entry.sender_id);
     actor.device_id = entry.sender_device_id.map(|device| device.0);
-    let record = AuditRecord {
-        id: Uuid::now_v7(),
-        occurred_at: Timestamp(entry.server_ts),
-        client_ts: entry.client_ts.map(Timestamp),
+    let draft = Draft {
         actor,
-        conversation_id: Some(entry.conversation_id.0),
+        at: entry.server_ts,
+        conversation: Some(entry.conversation_id),
         members_at_time,
-        correlation: None,
-        config_version: settings.version.clone(),
-        policy_version: None,
-        body: Body::Plain(payload),
+        payload,
     };
+    let mut record = draft.build(settings);
+    record.client_ts = entry.client_ts.map(Timestamp);
     tx.queue_audit_record(&record).await
+}
+
+/// A record before its id and settings are added.
+struct Draft {
+    actor: Actor,
+    at: DateTime<Utc>,
+    conversation: Option<ConversationId>,
+    members_at_time: Option<Vec<RecordMember>>,
+    payload: Payload,
+}
+
+impl Draft {
+    /// A record of no conversation.
+    fn new(actor: Actor, at: DateTime<Utc>, payload: Payload) -> Draft {
+        Draft {
+            actor,
+            at,
+            conversation: None,
+            members_at_time: None,
+            payload,
+        }
+    }
+
+    fn build(self, settings: &AuditSettings) -> AuditRecord {
+        AuditRecord {
+            id: Uuid::now_v7(),
+            occurred_at: Timestamp(self.at),
+            client_ts: None,
+            actor: self.actor,
+            conversation_id: self.conversation.map(|conversation| conversation.0),
+            members_at_time: self.members_at_time,
+            correlation: None,
+            config_version: settings.version.clone(),
+            policy_version: None,
+            body: Body::Plain(self.payload),
+        }
+    }
+}
+
+/// `user` as the actor of a record: an agent with its owner, or a person.
+async fn actor_of<T: Tx>(tx: &mut T, user: UserId) -> DomainResult<Actor> {
+    let states = tx.audit_members(&[user]).await?;
+    Ok(rule::actor(&states, user))
 }

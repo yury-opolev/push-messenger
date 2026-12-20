@@ -1,4 +1,7 @@
+use push_audit::record::system::ContactChange;
+
 use crate::agents::{Resolution, check_agent_limits, owner_events, resolve};
+use crate::audit::{self, ContactStep, Request};
 use crate::clock::Clock;
 use crate::error::{DomainError, DomainResult};
 use crate::ids::UserId;
@@ -31,7 +34,9 @@ where
             tx.insert_user(user).await?;
         }
         let mut events = Vec::new();
-        if tx.record_agent_owner(agent, owner).await? {
+        let enrolled = tx.record_agent_owner(agent, owner).await?;
+        audit::agent_enrolled(&mut tx, self.moment(), (owner, agent), enrolled).await?;
+        if enrolled {
             let blocked = tx.get_contact(owner, agent).await? == Some(ContactState::Blocked)
                 || tx.get_contact(agent, owner).await? == Some(ContactState::Blocked);
             if !blocked {
@@ -143,6 +148,8 @@ where
                 None => (ContactState::RequestedOut, Some(ContactState::RequestedIn)),
             },
         };
+        let request = Request::new((from, to), (mine, theirs), (result, refuse));
+        audit::contact_requested(tx, self.moment(), &request).await?;
         let mut changed = Vec::new();
         if set_contact(tx, from, to, Some(result)).await? {
             changed.push(contact_changed(from, to, Some(result)));
@@ -170,10 +177,16 @@ where
         if self.is_owned_agent(me).await? {
             return Err(DomainError::OwnerDecides);
         }
-        self.accept_as(me, peer).await
+        self.accept_as(me, peer, false).await
     }
 
-    pub(crate) async fn accept_as(&self, me: UserId, peer: UserId) -> DomainResult<()> {
+    /// Accepts the request for `me`, or for `me`'s owner `by_owner`.
+    pub(crate) async fn accept_as(
+        &self,
+        me: UserId,
+        peer: UserId,
+        by_owner: bool,
+    ) -> DomainResult<()> {
         let Some(mut tx) = self.begin_pair(me, peer).await? else {
             return Err(DomainError::NoPendingRequest);
         };
@@ -187,6 +200,8 @@ where
                 events.push(contact_changed(owner, other, accepted));
             }
         }
+        let step = ContactStep::new(me, peer, ContactChange::Accepted).owner_if(by_owner);
+        audit::contact_changed(&mut tx, self.moment(), step).await?;
         owner_events(&mut tx, &mut events).await?;
         tx.commit().await?;
         self.publish(events).await;
@@ -201,10 +216,16 @@ where
         if self.is_owned_agent(me).await? {
             return Err(DomainError::OwnerDecides);
         }
-        self.decline_as(me, peer).await
+        self.decline_as(me, peer, false).await
     }
 
-    pub(crate) async fn decline_as(&self, me: UserId, peer: UserId) -> DomainResult<()> {
+    /// Declines the request for `me`, or for `me`'s owner `by_owner`.
+    pub(crate) async fn decline_as(
+        &self,
+        me: UserId,
+        peer: UserId,
+        by_owner: bool,
+    ) -> DomainResult<()> {
         let Some(mut tx) = self.begin_pair(me, peer).await? else {
             return Err(DomainError::NoPendingRequest);
         };
@@ -215,6 +236,8 @@ where
         if tx.get_contact(peer, me).await? == Some(ContactState::RequestedOut) {
             set_contact(&mut tx, peer, me, None).await?;
         }
+        let step = ContactStep::new(me, peer, ContactChange::Declined).owner_if(by_owner);
+        audit::contact_changed(&mut tx, self.moment(), step).await?;
         let mut events = vec![contact_changed(me, peer, None)];
         owner_events(&mut tx, &mut events).await?;
         tx.commit().await?;
@@ -281,6 +304,8 @@ where
                 Some(ContactState::RequestedIn | ContactState::Accepted)
             );
             tx.put_block(me, peer, sees_peer).await?;
+            let step = ContactStep::new(me, peer, ContactChange::Blocked).owner_if(by_owner);
+            audit::contact_changed(&mut tx, self.moment(), step).await?;
             events.push(contact_changed(me, peer, blocked));
         }
         // The blocked side (and, for an agent, its owner) hears nothing: a block looks
@@ -307,6 +332,16 @@ where
 
     /// Removes a block. A request the block had hidden becomes an ordinary pending request.
     pub async fn contact_unblock(&self, me: UserId, peer: UserId) -> DomainResult<()> {
+        self.unblock_as(me, peer, false).await
+    }
+
+    /// Removes `me`'s block, for `me` or for `me`'s owner `by_owner`.
+    pub(crate) async fn unblock_as(
+        &self,
+        me: UserId,
+        peer: UserId,
+        by_owner: bool,
+    ) -> DomainResult<()> {
         let Some(mut tx) = self.begin_pair(me, peer).await? else {
             return Ok(());
         };
@@ -317,6 +352,8 @@ where
                 _ => None,
             };
             set_contact(&mut tx, me, peer, restored).await?;
+            let step = ContactStep::new(me, peer, ContactChange::Unblocked).owner_if(by_owner);
+            audit::contact_changed(&mut tx, self.moment(), step).await?;
             events.push(contact_changed(me, peer, restored));
         }
         owner_events(&mut tx, &mut events).await?;

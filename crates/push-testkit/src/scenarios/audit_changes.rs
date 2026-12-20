@@ -13,7 +13,7 @@ use super::audit::{
 use crate::{Backend, Case, World, case_list, delete};
 
 /// The kinds of the records, in order.
-fn kinds(records: &[AuditRecord]) -> Vec<&'static str> {
+pub(super) fn kinds(records: &[AuditRecord]) -> Vec<&'static str> {
     records
         .iter()
         .map(|record| record.body.kind().as_str())

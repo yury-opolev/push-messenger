@@ -76,6 +76,8 @@ async fn a_failed_audit_record_rolls_back_the_send_edit_or_delete() {
     service.contact_accept(bob.0, alice.0).await.unwrap();
     let chat = service.open_direct(alice.0, bob.0).await.unwrap();
     let kept: SendReceipt = service.send_text(text(alice, chat, "kept")).await.unwrap();
+    let outbox = "SELECT count(*) FROM messaging.audit_outbox";
+    let queued = count(&pool, outbox).await;
     sqlx::raw_sql(
         "CREATE FUNCTION messaging.refuse_audit() RETURNS trigger LANGUAGE plpgsql AS
              $$ BEGIN RAISE EXCEPTION 'the audit record is refused'; END $$;
@@ -119,6 +121,5 @@ async fn a_failed_audit_record_rolls_back_the_send_edit_or_delete() {
             .await
             .unwrap();
     assert_eq!(body, b"kept");
-    let outbox = "SELECT count(*) FROM messaging.audit_outbox";
-    assert_eq!(count(&pool, outbox).await, 1);
+    assert_eq!(count(&pool, outbox).await, queued, "no record was added");
 }

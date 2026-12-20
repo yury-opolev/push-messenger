@@ -3,8 +3,10 @@
 //! actions on an agent's relationships, and the release of refused requests.
 
 use chrono::{DateTime, TimeDelta, Utc};
+use push_audit::record::system::ContactChange;
 use uuid::Uuid;
 
+use crate::audit::{self, ContactStep};
 use crate::calls::{CallHistoryRow, HistoryCursor};
 use crate::clock::Clock;
 use crate::contacts::{are_contacts, contact_changed, set_contact};
@@ -250,6 +252,7 @@ where
     ) -> DomainResult<AgentPolicy> {
         self.require_owned(owner, agent).await?;
         let mut tx = self.store.begin().await?;
+        audit::connection_policy(&mut tx, self.moment(), (owner, agent), policy).await?;
         tx.set_agent_policy(agent, policy, self.clock.now()).await?;
         tx.commit().await?;
         Ok(policy)
@@ -283,8 +286,8 @@ where
             return Err(DomainError::NotAllowed);
         }
         match action {
-            OwnerAction::Approve => self.accept_as(agent, user).await,
-            OwnerAction::Decline => self.decline_as(agent, user).await,
+            OwnerAction::Approve => self.accept_as(agent, user, true).await,
+            OwnerAction::Decline => self.decline_as(agent, user, true).await,
             OwnerAction::Block => self.block_as(agent, user).await,
         }
     }
@@ -325,8 +328,8 @@ where
         let mine = tx.get_contact(agent, user).await?;
         tx.rollback().await?;
         match mine {
-            Some(ContactState::RequestedIn) => return self.decline_as(agent, user).await,
-            Some(ContactState::Blocked) => return self.contact_unblock(agent, user).await,
+            Some(ContactState::RequestedIn) => return self.decline_as(agent, user, true).await,
+            Some(ContactState::Blocked) => return self.unblock_as(agent, user, true).await,
             Some(ContactState::Accepted | ContactState::RequestedOut) => {}
             None => return Ok(()),
         }
@@ -339,6 +342,8 @@ where
         ) {
             set_contact(&mut tx, agent, user, None).await?;
             events.push(contact_changed(agent, user, None));
+            let removed = ContactStep::new(agent, user, ContactChange::Removed).owner_if(true);
+            audit::contact_changed(&mut tx, self.moment(), removed).await?;
             if matches!(
                 tx.get_contact(user, agent).await?,
                 Some(ContactState::Accepted | ContactState::RequestedIn)

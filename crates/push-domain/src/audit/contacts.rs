@@ -1,0 +1,218 @@
+//! Records of contact requests and decisions.
+//!
+//! An agent's requests are its owner's to decide, or its policy's at once. The record then
+//! names the agent as the actor and says who decided.
+
+use push_audit::record::system::{ContactChange, ContactChanged, Decider};
+use push_audit::record::{Payload, RecordKind};
+
+use super::Draft;
+use super::system::{Moment, parties};
+use crate::error::DomainResult;
+use crate::ids::UserId;
+use crate::model::ContactState;
+use crate::store::Tx;
+
+/// One step between two users: a request, a decision, a block or its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ContactStep {
+    actor: UserId,
+    peer: UserId,
+    change: ContactChange,
+    decided_by: Option<Decider>,
+}
+
+impl ContactStep {
+    /// `actor` makes `change` toward `peer`.
+    pub(crate) fn new(actor: UserId, peer: UserId, change: ContactChange) -> Self {
+        Self {
+            actor,
+            peer,
+            change,
+            decided_by: None,
+        }
+    }
+
+    /// The same step, decided by the actor's owner when `by_owner`.
+    pub(crate) fn owner_if(self, by_owner: bool) -> Self {
+        Self {
+            decided_by: by_owner.then_some(Decider::Owner),
+            ..self
+        }
+    }
+}
+
+/// A contact request from `from` to `to`, with both rows before it and what it became.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Request {
+    from: UserId,
+    to: UserId,
+    mine: Option<ContactState>,
+    theirs: Option<ContactState>,
+    result: ContactState,
+    /// The agent's policy refused it.
+    refused: bool,
+}
+
+impl Request {
+    /// The request of `(from, to)`: their rows `(mine, theirs)` before it, then the
+    /// requester's resulting state and whether the agent's policy refused it.
+    pub(crate) fn new(
+        (from, to): (UserId, UserId),
+        (mine, theirs): (Option<ContactState>, Option<ContactState>),
+        (result, refused): (ContactState, bool),
+    ) -> Self {
+        Self {
+            from,
+            to,
+            mine,
+            theirs,
+            result,
+            refused,
+        }
+    }
+}
+
+/// Queues the steps of a contact request. A request that changes nothing is not recorded.
+pub(crate) async fn contact_requested<T: Tx>(
+    tx: &mut T,
+    at: Moment<'_>,
+    request: &Request,
+) -> DomainResult<()> {
+    if at.recording(RecordKind::ContactChanged).is_none() {
+        return Ok(());
+    }
+    for step in request_steps(request) {
+        contact_changed(tx, at, step).await?;
+    }
+    Ok(())
+}
+
+/// Queues one contact step, when the rule records a change between its users.
+pub(crate) async fn contact_changed<T: Tx>(
+    tx: &mut T,
+    at: Moment<'_>,
+    step: ContactStep,
+) -> DomainResult<()> {
+    let Some(settings) = at.recording(RecordKind::ContactChanged) else {
+        return Ok(());
+    };
+    let Some(states) = parties(tx, settings, &[step.actor, step.peer]).await? else {
+        return Ok(());
+    };
+    let payload = Payload::ContactChanged(ContactChanged {
+        peer: step.peer.0,
+        change: step.change,
+        decided_by: step.decided_by,
+    });
+    let actor = super::rule::actor(&states, step.actor);
+    let record = Draft::new(actor, at.now, payload).build(settings);
+    tx.queue_audit_record(&record).await
+}
+
+/// What a request did. A request that meets the peer's own request accepts it. A request
+/// to an agent may be decided at once by its policy.
+fn request_steps(request: &Request) -> Vec<ContactStep> {
+    let (from, to) = (request.from, request.to);
+    match (request.mine, request.theirs) {
+        (Some(ContactState::Accepted), _) | (_, Some(ContactState::RequestedIn)) => Vec::new(),
+        (_, Some(ContactState::RequestedOut)) => {
+            vec![ContactStep::new(from, to, ContactChange::Accepted)]
+        }
+        (_, Some(ContactState::Blocked)) => {
+            vec![ContactStep::new(from, to, ContactChange::Requested)]
+        }
+        _ => new_request_steps(request),
+    }
+}
+
+fn new_request_steps(request: &Request) -> Vec<ContactStep> {
+    let (from, to) = (request.from, request.to);
+    let decision = match (request.result, request.refused) {
+        (ContactState::Accepted, _) => Some(ContactChange::Accepted),
+        (_, true) => Some(ContactChange::Declined),
+        _ => None,
+    };
+    let decided = decision.map(|change| ContactStep {
+        decided_by: Some(Decider::Policy),
+        ..ContactStep::new(to, from, change)
+    });
+    [
+        Some(ContactStep::new(from, to, ContactChange::Requested)),
+        decided,
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(mine: Option<ContactState>, theirs: Option<ContactState>) -> Request {
+        Request {
+            from: UserId::new(),
+            to: UserId::new(),
+            mine,
+            theirs,
+            result: ContactState::RequestedOut,
+            refused: false,
+        }
+    }
+
+    fn changes(request: &Request) -> Vec<(ContactChange, Option<Decider>)> {
+        request_steps(request)
+            .iter()
+            .map(|step| (step.change, step.decided_by))
+            .collect()
+    }
+
+    #[test]
+    fn a_request_that_changes_nothing_has_no_steps() {
+        let accepted = request(Some(ContactState::Accepted), None);
+        assert_eq!(changes(&accepted), []);
+        let pending = request(None, Some(ContactState::RequestedIn));
+        assert_eq!(changes(&pending), []);
+    }
+
+    #[test]
+    fn a_request_meeting_the_peers_request_accepts_it() {
+        let mutual = request(
+            Some(ContactState::RequestedIn),
+            Some(ContactState::RequestedOut),
+        );
+        assert_eq!(changes(&mutual), [(ContactChange::Accepted, None)]);
+        let hidden = request(None, Some(ContactState::Blocked));
+        assert_eq!(changes(&hidden), [(ContactChange::Requested, None)]);
+    }
+
+    #[test]
+    fn an_agents_policy_decides_a_new_request_at_once() {
+        let accepted = Request {
+            result: ContactState::Accepted,
+            ..request(None, None)
+        };
+        let steps = request_steps(&accepted);
+        assert_eq!(
+            (steps[1].actor, steps[1].peer),
+            (accepted.to, accepted.from)
+        );
+        assert_eq!(
+            changes(&accepted),
+            [
+                (ContactChange::Requested, None),
+                (ContactChange::Accepted, Some(Decider::Policy))
+            ]
+        );
+        let refused = Request {
+            refused: true,
+            ..request(None, None)
+        };
+        assert_eq!(
+            changes(&refused)[1],
+            (ContactChange::Declined, Some(Decider::Policy))
+        );
+        assert_eq!(changes(&request(None, None)).len(), 1, "held or a person");
+    }
+}

@@ -5,6 +5,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use uuid::Uuid;
 
 use super::machine::{CallDirection, EndReason};
+use crate::audit;
 use crate::clock::Clock;
 use crate::error::DomainResult;
 use crate::ids::UserId;
@@ -106,6 +107,7 @@ where
     /// same user and call) is kept as it is, hidden or not.
     pub async fn record_call(&self, rows: &[CallHistoryRow]) -> DomainResult<()> {
         let mut tx = self.store.begin().await?;
+        audit::call_ended(&mut tx, self.moment(), rows).await?;
         tx.insert_call_history(rows).await?;
         tx.commit().await
     }

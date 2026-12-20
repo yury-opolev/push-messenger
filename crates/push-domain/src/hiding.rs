@@ -1,5 +1,6 @@
 //! Per-user direct hiding and deleted agents (published contract: docs/deleted-accounts.md).
 
+use crate::audit;
 use crate::clock::Clock;
 use crate::conversations::{require_conversation, require_member};
 use crate::error::DomainResult;
@@ -53,6 +54,9 @@ where
             .set_conversation_hidden(conversation, user, hidden, self.clock.now())
             .await?;
         let peer_deleted = changed && peer_deleted(&mut tx, user, conversation).await?;
+        if changed {
+            audit::hidden(&mut tx, self.moment(), user, conversation, hidden).await?;
+        }
         tx.commit().await?;
         if changed {
             self.publish(vec![Event::ConversationFlags {
@@ -76,6 +80,7 @@ where
         tx.insert_user(user).await?;
         let agent = tx.agent_owner(user).await?.is_some();
         let first = tx.mark_user_deleted(user, self.clock.now()).await?;
+        audit::account_deleted(&mut tx, self.moment(), user, first).await?;
         let apply_views = agent && tx.mark_agent_deletion_views_applied(user).await?;
         tx.delete_user_attachments(user).await?;
         let mut events = Vec::new();
@@ -102,7 +107,7 @@ where
                     &mut tx,
                     user,
                     group.conversation.id,
-                    self.clock.now(),
+                    self.moment(),
                     true,
                 )
                 .await?;

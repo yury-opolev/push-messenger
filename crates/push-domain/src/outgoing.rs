@@ -6,6 +6,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use uuid::Uuid;
 
 use crate::agents::{check_agent_limits, check_pending_caps};
+use crate::audit::{self, Moment};
 use crate::clock::Clock;
 use crate::conversations::{create_direct, existing_direct};
 use crate::error::{DomainError, DomainResult};
@@ -18,6 +19,8 @@ use crate::model::{
 use crate::notify::{Event, Notifier};
 use crate::service::Messaging;
 use crate::store::{Store, Tx};
+
+mod sweep;
 
 /// New direct chats (not with the owner) an agent may open per 24 hours.
 pub const CHATS_PER_DAY: u32 = 50;
@@ -39,9 +42,6 @@ pub const RESOLVED_KEPT: TimeDelta = TimeDelta::hours(24);
 pub const CALL_GRANT: TimeDelta = TimeDelta::minutes(15);
 /// The window of the per-kind limits, and how long the action log is kept.
 const LIMIT_WINDOW: TimeDelta = TimeDelta::days(1);
-/// Waiting actions expired per sweep.
-const EXPIRY_BATCH: u32 = 100;
-
 /// What an agent asks to do: the parts of an [`OutgoingAction`] that identify it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Ask {
@@ -395,7 +395,9 @@ where
             tx.rollback().await?;
             return Err(DomainError::AgentNotFound);
         }
-        let settings = change(tx.agent_settings(agent).await?);
+        let before = tx.agent_settings(agent).await?;
+        let settings = change(before);
+        audit::policies(&mut tx, self.moment(), (owner, agent), (before, settings)).await?;
         tx.set_agent_settings(agent, &settings, self.clock.now())
             .await?;
         tx.commit().await?;
@@ -451,7 +453,9 @@ where
         };
         tx.savepoint().await?;
         let mut events = Vec::new();
-        let carried = self.carry_out(&mut tx, &action, now, &mut events).await;
+        let carried = self
+            .carry_out(&mut tx, &action, self.moment_at(now), &mut events)
+            .await;
         let undo = !matches!(carried, Ok(Carried::Done(_)));
         let (to, error, conversation) = match carried {
             Ok(Carried::Done(conversation)) => (OutgoingState::Approved, None, conversation),
@@ -481,6 +485,7 @@ where
             )
             .await?
             .ok_or(DomainError::OutgoingNotFound)?;
+        audit::held_action(&mut tx, self.moment_at(now), owner, &resolved).await?;
         tx.commit().await?;
         events.extend(resolved_events(owner, &resolved));
         self.publish(events).await;
@@ -495,7 +500,7 @@ where
         &self,
         tx: &mut S::Tx,
         action: &OutgoingAction,
-        now: DateTime<Utc>,
+        at: Moment<'_>,
         events: &mut Vec<Event>,
     ) -> DomainResult<Carried> {
         let agent = action.agent;
@@ -522,7 +527,7 @@ where
                     return Ok(Carried::Done(Some(existing)));
                 }
                 let by_agent = tx.agent_owner(agent).await? != Some(peer);
-                match create_direct(tx, agent, peer, by_agent, now).await? {
+                match create_direct(tx, agent, peer, by_agent, at).await? {
                     Some(id) => Ok(Carried::Done(Some(id))),
                     // Created concurrently, which the pair lock rules out: retry.
                     None => Err(DomainError::Conflict),
@@ -535,14 +540,14 @@ where
                 users.push(agent);
                 tx.lock_users(&users).await?;
                 still_waiting(tx, agent, action.action_id).await?;
-                let (id, created) = create_group_on(tx, agent, title, &others, true, now).await?;
+                let (id, created) = create_group_on(tx, agent, title, &others, true, at).await?;
                 events.extend(created);
                 Ok(Carried::Done(Some(id)))
             }
             OutgoingKind::Invite => {
                 let group = action.conversation.ok_or_else(|| missing("a group"))?;
                 let added =
-                    approved_invite(tx, agent, action.action_id, group, &action.members, now)
+                    approved_invite(tx, agent, action.action_id, group, &action.members, at)
                         .await?;
                 match added {
                     Some(added) => {
@@ -584,6 +589,7 @@ where
             )
             .await?
             .ok_or(DomainError::OutgoingNotFound)?;
+        audit::held_action(&mut tx, self.moment(), owner, &declined).await?;
         tx.commit().await?;
         self.publish(resolved_events(owner, &declined)).await;
         Ok(declined)
@@ -614,36 +620,6 @@ where
             .await?;
         tx.rollback().await?;
         Ok(actions)
-    }
-
-    /// The sweeper's part for outgoing actions: actions waiting for [`OUTGOING_EXPIRY`]
-    /// end `Expired` (the owner and the agent are told), resolved actions go
-    /// [`RESOLVED_KEPT`] after their resolution, and action log rows after a day. Returns
-    /// how many actions expired.
-    pub(crate) async fn sweep_outgoing(&self) -> DomainResult<u32> {
-        let now = self.clock.now();
-        let mut tx = self.store.begin().await?;
-        let expired = tx
-            .expire_outgoing(now - OUTGOING_EXPIRY, now, EXPIRY_BATCH)
-            .await?;
-        let mut events = Vec::with_capacity(expired.len() * 2);
-        for action in &expired {
-            if let Some(owner) = tx.agent_owner(action.agent).await? {
-                events.push(Event::Outgoing {
-                    to: owner,
-                    action: action.clone(),
-                });
-            }
-            events.push(Event::Outgoing {
-                to: action.agent,
-                action: action.clone(),
-            });
-        }
-        tx.prune_outgoing(now - RESOLVED_KEPT).await?;
-        tx.prune_agent_actions(now - LIMIT_WINDOW).await?;
-        tx.commit().await?;
-        self.publish(events).await;
-        Ok(u32::try_from(expired.len()).unwrap_or(u32::MAX))
     }
 }
 
