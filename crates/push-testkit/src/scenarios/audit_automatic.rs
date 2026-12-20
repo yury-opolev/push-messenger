@@ -167,26 +167,24 @@ async fn an_automatic_unhide_first_in_a_conversation_lists_its_members<B: Backen
     assert_eq!(records.last().unwrap().members_at_time, None, "listed once");
 }
 
-async fn an_automatic_hide_first_in_a_conversation_lists_its_members<B: Backend>(backend: &B) {
-    let world = World::new(backend).await;
+/// An agent with a direct chat with a person who is its contact. Returns the agent and
+/// the chat.
+async fn agent_with_chat<S: Store + Clone>(
+    world: &World<S>,
+) -> (crate::Person, crate::Person, push_domain::ConversationId) {
     let owner = world.person().await;
     let agent = world.free_agent(&owner).await;
     let person = world.person().await;
-    world
-        .svc
-        .contact_request(agent.user, person.user)
-        .await
-        .unwrap();
-    world
-        .svc
-        .contact_accept(person.user, agent.user)
-        .await
-        .unwrap();
-    let chat = world
-        .svc
-        .open_direct(person.user, agent.user)
-        .await
-        .unwrap();
+    let svc = &world.svc;
+    svc.contact_request(agent.user, person.user).await.unwrap();
+    svc.contact_accept(person.user, agent.user).await.unwrap();
+    let chat = svc.open_direct(person.user, agent.user).await.unwrap();
+    (agent, person, chat)
+}
+
+async fn an_automatic_hide_first_in_a_conversation_lists_its_members<B: Backend>(backend: &B) {
+    let world = World::new(backend).await;
+    let (agent, person, chat) = agent_with_chat(&world).await;
     let config = AuditConfig {
         include: vec![EventFamily::Messages, EventFamily::System],
         ..system_only()
@@ -208,8 +206,22 @@ async fn an_automatic_hide_first_in_a_conversation_lists_its_members<B: Backend>
     assert_eq!(
         shown.members_at_time.as_ref().map(Vec::len),
         Some(2),
-        "the hide did not take the list that is due"
+        "the hide reads the due list without taking it, so the next record repeats it"
     );
+}
+
+async fn an_automatic_hide_in_a_recorded_conversation_lists_no_members<B: Backend>(backend: &B) {
+    let world = audited(backend, system_only()).await;
+    let (agent, _, chat) = agent_with_chat(&world).await;
+    world.svc.user_deleted(agent.user).await.unwrap();
+
+    let records = records(&world).await;
+    let in_chat: Vec<&AuditRecord> = of_kind(&records, "conversation.hidden")
+        .into_iter()
+        .filter(|record| record.conversation_id == Some(chat.0))
+        .collect();
+    assert_eq!(in_chat.len(), 1);
+    assert_eq!(in_chat[0].members_at_time, None, "the creation listed them");
 }
 
 /// Whether no queued record holds any of `texts`, as stored.
@@ -230,5 +242,6 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         invites_are_recorded_by_id_never_by_code,
         an_automatic_unhide_first_in_a_conversation_lists_its_members,
         an_automatic_hide_first_in_a_conversation_lists_its_members,
+        an_automatic_hide_in_a_recorded_conversation_lists_no_members,
     ]
 }

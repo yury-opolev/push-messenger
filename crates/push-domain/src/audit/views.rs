@@ -57,8 +57,8 @@ impl ViewChange {
 /// Under the conversation lock, the change keeps the recording state and takes the members
 /// list when it is due. A change while an account is deleted comes without that lock: the
 /// deleted user's lock is held, and appends take the conversation lock first. So it only
-/// reads the rule and lists the members itself. The list that is due stays due for the
-/// conversation's next record.
+/// reads the rule and the state. It lists the members when the list is due, or when the
+/// conversation has no state yet, but leaves the list due for the next record.
 pub(crate) async fn hidden<T: Tx>(
     tx: &mut T,
     at: Moment<'_>,
@@ -78,7 +78,9 @@ pub(crate) async fn hidden<T: Tx>(
         }
         let mut draft = Draft::new(actor_of(tx, change.user).await?, at.now, payload);
         draft.conversation = Some(change.conversation);
-        draft.members_at_time = Some(members_now(tx, &members).await?);
+        if list_due(tx, change.conversation).await? {
+            draft.members_at_time = Some(members_now(tx, &members).await?);
+        }
         return tx.queue_audit_record(&draft.build(settings)).await;
     }
     let evaluation = evaluate(tx, settings, change.conversation, &members, at.now).await?;
@@ -88,4 +90,11 @@ pub(crate) async fn hidden<T: Tx>(
     let actor = rule::actor(&evaluation.recording.states, change.user);
     let draft = Draft::new(actor, at.now, payload);
     queue_in(tx, settings, &evaluation.recording, draft).await
+}
+
+/// Whether the conversation's next record is due to list the members: it is flagged, or
+/// the conversation was never recorded. Reads only.
+async fn list_due<T: Tx>(tx: &mut T, conversation: ConversationId) -> DomainResult<bool> {
+    let state = tx.audit_recording(conversation).await?;
+    Ok(state.is_none_or(|state| state.snapshot_due))
 }
