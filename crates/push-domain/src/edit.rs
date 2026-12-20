@@ -200,6 +200,8 @@ where
             answer_seq: None,
         };
         let receipt = SendReceipt::from(&entry);
+        // Recorded before the body and attachments are erased below.
+        audit::changed(&mut tx, self.audit.as_deref(), &target, &entry).await?;
         if tx.insert_entry(entry).await? == InsertOutcome::Duplicate {
             tx.rollback().await?;
             return self
@@ -213,8 +215,6 @@ where
                 .await;
         }
 
-        // Recorded before the body and attachments are erased below.
-        audit::changed(&mut tx, self.audit.as_deref(), &members, &target, &receipt).await?;
         // An edit stores the new text; a delete stores none.
         let target_message = target.message_id;
         target.body = body;

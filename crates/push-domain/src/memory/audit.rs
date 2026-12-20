@@ -7,18 +7,20 @@ use chrono::{DateTime, Utc};
 use push_audit::record::AuditRecord;
 
 use super::{InMemoryTx, missing};
-use crate::audit::{AuditMember, AuditTx, OptOutChange, OutboxRow};
+use crate::audit::{AuditMember, AuditTx, OptOutChange, OutboxRow, decode_record, encode_record};
 use crate::error::DomainResult;
-use crate::ids::{ConversationId, UserId};
+use crate::ids::{ConversationId, MessageId, UserId};
 
-/// `audit_outbox`, `audit_conversation_state` and `audit_opt_out`.
+/// `audit_outbox`, `audit_conversation_state`, `audit_message` and `audit_opt_out`.
 #[derive(Debug, Clone, Default)]
 pub(super) struct AuditState {
-    outbox: Vec<OutboxRow>,
+    /// Rows as `(id, canonical JSON)`, encoded as Postgres stores them.
+    outbox: Vec<(i64, String)>,
     /// The last id given, as the outbox's sequence. A rolled-back id is reused here.
     last_id: i64,
     conversations: HashMap<ConversationId, (bool, DateTime<Utc>)>,
     opt_outs: HashMap<UserId, OptOutChange>,
+    messages: HashMap<MessageId, ConversationId>,
 }
 
 #[async_trait]
@@ -69,25 +71,43 @@ impl AuditTx for InMemoryTx {
         Ok(())
     }
 
+    async fn mark_audit_message(
+        &mut self,
+        conversation: ConversationId,
+        message: MessageId,
+    ) -> DomainResult<()> {
+        if !self.work.conversations.contains_key(&conversation) {
+            return Err(missing("conversation"));
+        }
+        self.work.audit.messages.insert(message, conversation);
+        Ok(())
+    }
+
+    async fn is_audit_message(&mut self, message: MessageId) -> DomainResult<bool> {
+        Ok(self.work.audit.messages.contains_key(&message))
+    }
+
     async fn queue_audit_record(&mut self, record: &AuditRecord) -> DomainResult<()> {
+        let text = encode_record(record)?;
         let audit = &mut self.work.audit;
         audit.last_id += 1;
-        audit.outbox.push(OutboxRow {
-            id: audit.last_id,
-            record: record.clone(),
-        });
+        audit.outbox.push((audit.last_id, text));
         Ok(())
     }
 
     async fn audit_outbox(&mut self, after: i64, limit: u32) -> DomainResult<Vec<OutboxRow>> {
-        Ok(self
-            .work
+        self.work
             .audit
             .outbox
             .iter()
-            .filter(|row| row.id > after)
+            .filter(|(id, _)| *id > after)
             .take(limit as usize)
-            .cloned()
-            .collect())
+            .map(|(id, text)| {
+                Ok(OutboxRow {
+                    id: *id,
+                    record: decode_record(text)?,
+                })
+            })
+            .collect()
     }
 }

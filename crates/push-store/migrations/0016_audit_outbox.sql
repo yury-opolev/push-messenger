@@ -1,6 +1,11 @@
 -- The audit trail's side of the messaging schema (docs/audit-trail.md). Nothing writes
 -- these tables while audit is off.
 
+-- New tables only, but their foreign keys take a lock on messaging.conversation and
+-- messaging.known_user. Give up rather than queue behind long transactions and stall every
+-- statement waiting behind this one.
+SET LOCAL lock_timeout = '5s';
+
 -- Records queued in the transaction of the chat change they describe. The sink writer
 -- drains them in id order, and only rows whose xmin is older than every running
 -- transaction, so a row that commits late is never skipped. No foreign keys: a record
@@ -10,7 +15,8 @@ CREATE TABLE messaging.audit_outbox (
     occurred_at     timestamptz NOT NULL,
     kind            text NOT NULL,
     conversation_id uuid,
-    payload         jsonb NOT NULL,
+    -- The record as canonical JSON text. Not jsonb: jsonb refuses \u0000, which a body may hold.
+    payload         text NOT NULL,
     config_version  text NOT NULL
 );
 
@@ -21,6 +27,13 @@ CREATE TABLE messaging.audit_conversation_state (
         REFERENCES messaging.conversation ON DELETE CASCADE,
     recorded        boolean NOT NULL,
     since           timestamptz NOT NULL
+);
+
+-- The messages that were recorded when they were sent. Their edits and deletes are
+-- recorded; those of other messages are not, whatever the rule says later.
+CREATE TABLE messaging.audit_message (
+    message_id      uuid PRIMARY KEY,
+    conversation_id uuid NOT NULL REFERENCES messaging.conversation ON DELETE CASCADE
 );
 
 -- A member's own choice to opt out of recording, or an owner's for an agent. The

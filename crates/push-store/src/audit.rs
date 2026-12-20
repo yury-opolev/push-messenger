@@ -4,10 +4,11 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use push_audit::record::AuditRecord;
-use push_domain::audit::{AuditMember, AuditTx, OptOutChange, OutboxRow};
-use push_domain::{ConversationId, DomainResult, UserId};
+use push_domain::audit::{
+    AuditMember, AuditTx, OptOutChange, OutboxRow, decode_record, encode_record,
+};
+use push_domain::{ConversationId, DomainResult, MessageId, UserId};
 use sqlx::Row;
-use sqlx::types::Json;
 use uuid::Uuid;
 
 use crate::error::store_error;
@@ -91,6 +92,33 @@ impl AuditTx for PgTx {
         Ok(())
     }
 
+    async fn mark_audit_message(
+        &mut self,
+        conversation: ConversationId,
+        message: MessageId,
+    ) -> DomainResult<()> {
+        sqlx::query(
+            "INSERT INTO messaging.audit_message (message_id, conversation_id) VALUES ($1, $2) \
+             ON CONFLICT (message_id) DO NOTHING",
+        )
+        .bind(message.0)
+        .bind(conversation.0)
+        .execute(self.conn())
+        .await
+        .map_err(store_error)?;
+        Ok(())
+    }
+
+    async fn is_audit_message(&mut self, message: MessageId) -> DomainResult<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM messaging.audit_message WHERE message_id = $1)",
+        )
+        .bind(message.0)
+        .fetch_one(self.conn())
+        .await
+        .map_err(store_error)
+    }
+
     async fn queue_audit_record(&mut self, record: &AuditRecord) -> DomainResult<()> {
         sqlx::query(
             "INSERT INTO messaging.audit_outbox \
@@ -100,7 +128,7 @@ impl AuditTx for PgTx {
         .bind(record.occurred_at.0)
         .bind(record.body.kind().as_str())
         .bind(record.conversation_id)
-        .bind(Json(record))
+        .bind(encode_record(record)?)
         .bind(&record.config_version)
         .execute(self.conn())
         .await
@@ -119,12 +147,12 @@ impl AuditTx for PgTx {
         .map_err(store_error)?;
         rows.iter()
             .map(|row| {
+                let text: String = row.try_get("payload").map_err(store_error)?;
                 Ok(OutboxRow {
-                    id: row.try_get("id")?,
-                    record: row.try_get::<Json<AuditRecord>, _>("payload")?.0,
+                    id: row.try_get("id").map_err(store_error)?,
+                    record: decode_record(&text)?,
                 })
             })
-            .collect::<Result<_, sqlx::Error>>()
-            .map_err(store_error)
+            .collect()
     }
 }

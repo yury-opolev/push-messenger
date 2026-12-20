@@ -4,7 +4,7 @@ use chrono::TimeDelta;
 use push_audit::record::chat::{ContentType, MessageSent};
 use push_audit::record::{Actor, AuditRecord, Body, Payload, Timestamp};
 use push_domain::audit::{AuditMember, AuditTx, OptOutChange};
-use push_domain::{ConversationId, Store, Tx, UserId};
+use push_domain::{ConversationId, MessageId, Store, Tx, UserId};
 use uuid::Uuid;
 
 use super::{add_users, conversation, start, store_with};
@@ -147,6 +147,25 @@ async fn the_recording_state_is_kept_per_conversation<B: Backend>(backend: &B) {
     tx.rollback().await.unwrap();
 }
 
+async fn recorded_messages_are_remembered_per_message<B: Backend>(backend: &B) {
+    let chat = conversation();
+    let store = store_with(backend, chat.clone()).await;
+    let (recorded, other) = (MessageId::new(), MessageId::new());
+    let mut tx = store.begin().await.unwrap();
+    tx.mark_audit_message(chat.id, recorded).await.unwrap();
+    tx.mark_audit_message(chat.id, recorded).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let mut tx = store.begin().await.unwrap();
+    assert!(tx.is_audit_message(recorded).await.unwrap());
+    assert!(!tx.is_audit_message(other).await.unwrap());
+    tx.rollback().await.unwrap();
+    let mut tx = store.begin().await.unwrap();
+    let unknown = tx.mark_audit_message(ConversationId::new(), other);
+    assert!(unknown.await.is_err());
+    tx.rollback().await.unwrap();
+}
+
 pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
     case_list![
         queued_records_are_read_back_in_order,
@@ -154,5 +173,6 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         members_report_their_owner_and_latest_opt_out,
         an_opt_out_needs_a_known_user,
         the_recording_state_is_kept_per_conversation,
+        recorded_messages_are_remembered_per_message,
     ]
 }

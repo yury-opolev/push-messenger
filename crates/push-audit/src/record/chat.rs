@@ -35,11 +35,12 @@ pub struct MessageSent {
     pub attachments: Vec<Attachment>,
 }
 
-/// The option chosen on a card. It is metadata, so it stays with `content: metadata`.
+/// The options chosen on a card, in the order given. They are metadata, so they stay with
+/// `content: metadata`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardAnswer {
     pub card_message_id: Uuid,
-    pub option_id: String,
+    pub option_ids: Vec<String>,
 }
 
 /// An edit, with the body before and after it.

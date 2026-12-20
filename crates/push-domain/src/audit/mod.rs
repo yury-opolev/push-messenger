@@ -10,7 +10,6 @@ mod tx;
 
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
 use push_audit::AuditConfig;
 use push_audit::record::{
     AuditRecord, Body, Member as RecordMember, Payload, RecordKind, Timestamp,
@@ -18,10 +17,10 @@ use push_audit::record::{
 use uuid::Uuid;
 
 pub(crate) use records::{changed, sent};
-pub use tx::{AuditMember, AuditTx, OptOutChange, OutboxRow};
+pub use tx::{AuditMember, AuditTx, OptOutChange, OutboxRow, decode_record, encode_record};
 
 use crate::error::DomainResult;
-use crate::model::{Entry, Member};
+use crate::model::{Entry, Member, SendReceipt};
 use crate::service::Messaging;
 use crate::store::Tx;
 
@@ -75,18 +74,15 @@ struct Recording {
     members_at_time: Option<Vec<RecordMember>>,
 }
 
-/// Applies the rule to the current members of `members` and keeps the conversation's
-/// recording state. Returns `None` when the change is not recorded.
+/// Applies the rule to the current members at a send and keeps the conversation's recording
+/// state. A recorded message is remembered, so its edits and deletes are recorded too.
+/// Returns `None` when the send is not recorded.
 async fn recording<T: Tx>(
     tx: &mut T,
-    settings: &AuditSettings,
     members: &[Member],
-    kind: RecordKind,
-    at: DateTime<Utc>,
+    settings: &AuditSettings,
+    receipt: &SendReceipt,
 ) -> DomainResult<Option<Recording>> {
-    if !settings.includes(kind) {
-        return Ok(None);
-    }
     let mut current: Vec<&Member> = members.iter().filter(|row| row.is_current()).collect();
     current.sort_by_key(|row| row.user_id);
     let Some(conversation) = current.first().map(|row| row.conversation_id) else {
@@ -97,14 +93,19 @@ async fn recording<T: Tx>(
     let recorded = rule::is_recorded(&settings.config, &states);
     let was_recorded = tx.audit_recording(conversation).await? == Some(true);
     if recorded != was_recorded {
-        tx.set_audit_recording(conversation, recorded, at).await?;
+        tx.set_audit_recording(conversation, recorded, receipt.server_ts)
+            .await?;
     }
-    Ok(recorded.then(|| Recording {
+    if !recorded {
+        return Ok(None);
+    }
+    tx.mark_audit_message(conversation, receipt.message_id)
+        .await?;
+    Ok(Some(Recording {
         members_at_time: (!was_recorded).then(|| rule::members_at_time(&current, &states)),
         states,
     }))
 }
-
 /// Queues the record of `entry`, the entry the change appended, with `payload`.
 async fn queue<T: Tx>(
     tx: &mut T,

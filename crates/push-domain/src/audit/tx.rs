@@ -2,10 +2,11 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use push_audit::canonical_json;
 use push_audit::record::AuditRecord;
 
-use crate::error::DomainResult;
-use crate::ids::{ConversationId, UserId};
+use crate::error::{DomainError, DomainResult};
+use crate::ids::{ConversationId, MessageId, UserId};
 
 /// What decides whether a member keeps a conversation recorded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,8 +54,68 @@ pub trait AuditTx: Send {
         recorded: bool,
         at: DateTime<Utc>,
     ) -> DomainResult<()>;
+    /// Remembers that the rule recorded `message` when it was sent. The conversation must exist.
+    async fn mark_audit_message(
+        &mut self,
+        conversation: ConversationId,
+        message: MessageId,
+    ) -> DomainResult<()>;
+    /// Whether the rule recorded `message` when it was sent.
+    async fn is_audit_message(&mut self, message: MessageId) -> DomainResult<bool>;
     /// Adds a record to the outbox.
     async fn queue_audit_record(&mut self, record: &AuditRecord) -> DomainResult<()>;
     /// At most `limit` rows with an id above `after`, by id.
     async fn audit_outbox(&mut self, after: i64, limit: u32) -> DomainResult<Vec<OutboxRow>>;
+}
+
+/// A record as the outbox stores it: canonical JSON text. It keeps every character of a
+/// body, `\u0000` included, which a `jsonb` column would refuse.
+pub fn encode_record(record: &AuditRecord) -> DomainResult<String> {
+    let value = serde_json::to_value(record).map_err(|error| stored(&error))?;
+    canonical_json(&value).map_err(|error| stored(&error))
+}
+
+/// A record read back from the outbox.
+pub fn decode_record(text: &str) -> DomainResult<AuditRecord> {
+    serde_json::from_str(text).map_err(|error| stored(&error))
+}
+
+fn stored(error: &dyn std::fmt::Display) -> DomainError {
+    DomainError::Store(format!("an audit record cannot be stored: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use push_audit::record::chat::{ContentType, MessageSent};
+    use push_audit::record::{Actor, Body, Payload, Timestamp};
+    use uuid::Uuid;
+
+    use super::*;
+
+    #[test]
+    fn a_record_with_a_nul_character_survives_the_outbox_encoding() {
+        let record = AuditRecord {
+            id: Uuid::nil(),
+            occurred_at: Timestamp(chrono::DateTime::UNIX_EPOCH),
+            client_ts: None,
+            actor: Actor::person(Uuid::nil()),
+            conversation_id: None,
+            members_at_time: None,
+            correlation: None,
+            config_version: "v".into(),
+            policy_version: None,
+            body: Body::Plain(Payload::MessageSent(MessageSent {
+                message_id: Uuid::nil(),
+                client_msg_id: None,
+                content_type: ContentType::Text,
+                body: Some("a\0b".into()),
+                answer: None,
+                attachments: Vec::new(),
+            })),
+        };
+        let text = encode_record(&record).unwrap();
+        assert!(!text.contains('\0'));
+        assert_eq!(decode_record(&text).unwrap(), record);
+        assert!(decode_record("{").is_err());
+    }
 }

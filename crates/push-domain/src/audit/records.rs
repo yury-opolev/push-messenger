@@ -7,7 +7,7 @@ use push_audit::record::chat::{
 use push_audit::record::{Payload, RecordKind};
 use push_audit::{AttachmentMode, Content, EventFamily, Hash};
 
-use super::{AuditSettings, queue, recording};
+use super::{AuditSettings, Recording, queue, recording};
 use crate::attachments::Attachment;
 use crate::error::{DomainError, DomainResult};
 use crate::ids::{ConversationId, MessageId};
@@ -26,10 +26,12 @@ pub(crate) async fn sent<T: Tx>(
     let Some(settings) = settings else {
         return Ok(());
     };
-    let kind = RecordKind::MessageSent;
-    let Some(recording) = recording(tx, settings, members, kind, receipt.server_ts).await? else {
+    let Some(recording) = recording(tx, members, settings, receipt).await? else {
         return Ok(());
     };
+    if !settings.includes(RecordKind::MessageSent) {
+        return Ok(());
+    }
     let entry = appended(tx, members, receipt).await?;
     let attachments = attachments(tx, settings, entry.message_id).await?;
     let content = settings.config().content;
@@ -44,26 +46,26 @@ pub(crate) async fn sent<T: Tx>(
     queue(tx, settings, recording, &entry, payload).await
 }
 
-/// Queues the record of an edit or delete of `target` just appended, when audit is on and
-/// the rule records it. Call it before the change erases the target's body and attachments.
+/// Queues the record of `change`, an edit or delete of `target`, when audit is on and the
+/// rule recorded `target` when it was sent. Call it before the target's body and
+/// attachments are erased.
 pub(crate) async fn changed<T: Tx>(
     tx: &mut T,
     settings: Option<&AuditSettings>,
-    members: &[Member],
     target: &Entry,
-    receipt: &SendReceipt,
+    change: &Entry,
 ) -> DomainResult<()> {
     let Some(settings) = settings else {
         return Ok(());
     };
-    let change = appended(tx, members, receipt).await?;
     let kind = match change.kind {
         EntryKind::Edit => RecordKind::MessageEdited,
         _ => RecordKind::MessageDeleted,
     };
-    let Some(recording) = recording(tx, settings, members, kind, receipt.server_ts).await? else {
+    if !settings.includes(kind) || !tx.is_audit_message(target.message_id).await? {
         return Ok(());
-    };
+    }
+    let states = tx.audit_members(&[change.sender_id]).await?;
     let content = settings.config().content;
     let payload = if kind == RecordKind::MessageEdited {
         Payload::MessageEdited(MessageEdited {
@@ -78,9 +80,12 @@ pub(crate) async fn changed<T: Tx>(
             erased_attachments: attachments(tx, settings, target.message_id).await?,
         })
     };
-    queue(tx, settings, recording, &change, payload).await
+    let recording = Recording {
+        states,
+        members_at_time: None,
+    };
+    queue(tx, settings, recording, change, payload).await
 }
-
 /// The entry this transaction appended, as stored.
 async fn appended<T: Tx>(
     tx: &mut T,
@@ -121,7 +126,7 @@ fn card_answer(entry: &Entry) -> Option<CardAnswer> {
     let answer = AnswerBody::parse(entry.body.as_deref()?).ok()?;
     Some(CardAnswer {
         card_message_id: answer.card,
-        option_id: answer.values.join(","),
+        option_ids: answer.values,
     })
 }
 

@@ -11,7 +11,7 @@ use super::rich::{APPROVAL, answer};
 use crate::{Backend, Case, Person, World, bodies, case_list, delete, message};
 
 /// Audit on, with every other setting at its default.
-fn enabled() -> AuditConfig {
+pub(super) fn enabled() -> AuditConfig {
     AuditConfig {
         enabled: true,
         ..AuditConfig::default()
@@ -19,14 +19,14 @@ fn enabled() -> AuditConfig {
 }
 
 /// Audit on, with people allowed to opt out.
-fn people_may_opt_out() -> AuditConfig {
+pub(super) fn people_may_opt_out() -> AuditConfig {
     let mut config = enabled();
     config.opt_out.people = OptOutRule::Allowed;
     config
 }
 
 /// A world whose service records as `config` says.
-async fn audited<B: Backend>(backend: &B, config: AuditConfig) -> World<B::Store> {
+pub(super) async fn audited<B: Backend>(backend: &B, config: AuditConfig) -> World<B::Store> {
     let world = World::with_attachments(backend).await;
     World {
         svc: world.svc.with_audit(AuditSettings::new(config)),
@@ -35,7 +35,7 @@ async fn audited<B: Backend>(backend: &B, config: AuditConfig) -> World<B::Store
 }
 
 /// Every queued record, read straight from the store.
-async fn records<S: Store>(world: &World<S>) -> Vec<AuditRecord> {
+pub(super) async fn records<S: Store>(world: &World<S>) -> Vec<AuditRecord> {
     let mut tx = world.store.begin().await.unwrap();
     let rows = tx.audit_outbox(0, 1000).await.unwrap();
     tx.rollback().await.unwrap();
@@ -43,11 +43,16 @@ async fn records<S: Store>(world: &World<S>) -> Vec<AuditRecord> {
 }
 
 /// Stores the person's opt-out directly; the API to set it comes later.
-async fn opt_out<S: Store>(world: &World<S>, person: &Person) {
+pub(super) async fn opt_out<S: Store>(world: &World<S>, person: &Person) {
+    set_opt_out(world, person, true).await;
+}
+
+/// Stores whether the person opted out, directly in the store.
+pub(super) async fn set_opt_out<S: Store>(world: &World<S>, person: &Person, opted_out: bool) {
     let mut tx = world.store.begin().await.unwrap();
     let change = OptOutChange {
         user: person.user,
-        opted_out: true,
+        opted_out,
         changed_by: person.user,
         at: world.svc.now(),
     };
@@ -55,7 +60,7 @@ async fn opt_out<S: Store>(world: &World<S>, person: &Person) {
     tx.commit().await.unwrap();
 }
 
-fn payload(record: &AuditRecord) -> &Payload {
+pub(super) fn payload(record: &AuditRecord) -> &Payload {
     match &record.body {
         Body::Plain(payload) => payload,
         Body::Sealed(_) => panic!("a sealed record"),
@@ -63,7 +68,7 @@ fn payload(record: &AuditRecord) -> &Payload {
 }
 
 /// The bodies of the message records, in order.
-fn sent_bodies(records: &[AuditRecord]) -> Vec<Option<String>> {
+pub(super) fn sent_bodies(records: &[AuditRecord]) -> Vec<Option<String>> {
     records
         .iter()
         .filter_map(|record| match payload(record) {
@@ -382,7 +387,7 @@ async fn cards_and_answers_keep_their_type_and_choice<B: Backend>(backend: &B) {
     assert_eq!(sent[1].content_type, ContentType::Answer);
     let choice = CardAnswer {
         card_message_id: card.message_id.0,
-        option_id: "approve".into(),
+        option_ids: vec!["approve".into()],
     };
     assert_eq!(sent[1].answer, Some(choice), "the choice is metadata");
     assert_eq!(sent[1].body, None);
@@ -420,8 +425,8 @@ async fn include_selects_the_recorded_families<B: Backend>(backend: &B) {
         "attachments are not included"
     );
     assert!(
-        records[0].members_at_time.is_some(),
-        "the first record lists the members"
+        records[0].members_at_time.is_none(),
+        "only a message record lists the members"
     );
 }
 

@@ -5,6 +5,7 @@ use crate::{Backend, Case};
 mod agents;
 mod attachments;
 mod audit;
+mod audit_changes;
 mod contacts;
 mod delete;
 mod devices;
@@ -32,6 +33,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         ("agents", agents::cases()),
         ("attachments", attachments::cases()),
         ("audit", audit::cases()),
+        ("audit_changes", audit_changes::cases()),
         ("contacts", contacts::cases()),
         ("delete", delete::cases()),
         ("devices", devices::cases()),
