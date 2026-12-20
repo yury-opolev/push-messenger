@@ -80,7 +80,7 @@ where
         tx.insert_user(user).await?;
         let agent = tx.agent_owner(user).await?.is_some();
         let first = tx.mark_user_deleted(user, self.clock.now()).await?;
-        audit::account_deleted(&mut tx, self.moment(), user, first).await?;
+        audit::account_deleted(&mut tx, self.moment(), user).await?;
         let apply_views = agent && tx.mark_agent_deletion_views_applied(user).await?;
         tx.delete_user_attachments(user).await?;
         let mut events = Vec::new();

@@ -51,22 +51,26 @@ pub(super) async fn queue_in<T: Tx>(
     tx.queue_audit_record(&draft.build(settings)).await
 }
 
-/// Queues the deletion of `user`'s account the first time chat learns of it. The record
-/// names its kind and, for an agent, its owner. Records queued earlier stay queued.
+/// Queues the deletion of `user`'s account once, while audit is on. It is the marker
+/// that `retention.deletedAccountDays` counts from, so neither the rule nor `include`
+/// leaves it out. It holds only the account's kind and, for an agent, its owner. Records
+/// queued earlier stay queued.
 ///
+/// The mark of the trail, not chat's tombstone, guards against a replay. So a deletion
+/// that chat learned of while audit was off is marked when it is replayed later.
 /// auth-svc does not say who deleted the account, so the server is the actor.
 pub(crate) async fn account_deleted<T: Tx>(
     tx: &mut T,
     at: Moment<'_>,
     user: UserId,
-    first: bool,
 ) -> DomainResult<()> {
-    let Some(settings) = at.recording(RecordKind::AccountDeleted).filter(|_| first) else {
+    let Some(settings) = at.audit else {
         return Ok(());
     };
-    let Some(states) = parties(tx, settings, &[user]).await? else {
+    if !tx.mark_audit_account_deleted(user, at.now).await? {
         return Ok(());
-    };
+    }
+    let states = tx.audit_members(&[user]).await?;
     let owner = states.first().and_then(|state| state.owner);
     let account_kind = match owner {
         Some(_) => ActorKind::Agent,

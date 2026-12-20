@@ -6,14 +6,15 @@ use push_audit::record::system::{
     AccountDeleted, AgentEnrolled, Decision, HeldActionDecided, PolicyChanged, PolicyName,
 };
 use push_audit::record::{ActorKind, AuditRecord, Payload, Timestamp};
-use push_audit::{AuditConfig, EventFamily, Label, OptOutRule};
+use push_audit::{AuditConfig, EventFamily, Label, OptOutRule, Scope};
 use push_domain::calls::{CallHistoryRow, EndReason, ended_rows};
 use push_domain::{AgentPolicy, DomainError, InboundPolicy, OutgoingPolicy, OutgoingPolicyChange};
 use uuid::Uuid;
 
 use super::audit::{audited, enabled, opt_out, payload, people_may_opt_out, records};
+use super::audit_changes::reconfigured;
 use super::audit_system::{of_kind, system_only};
-use crate::{Backend, Case, Person, case_list};
+use crate::{Backend, Case, Person, World, case_list};
 
 fn policies(records: &[AuditRecord]) -> Vec<(&PolicyChanged, Option<&String>)> {
     of_kind(records, "policy.changed")
@@ -204,6 +205,46 @@ async fn account_deletion_keeps_queued_records_and_names_the_account<B: Backend>
     assert_eq!(deleted(&after), [&person, &bot], "a replay is not recorded");
 }
 
+async fn every_deletion_is_marked_while_audit_is_on<B: Backend>(backend: &B) {
+    let mut config = AuditConfig {
+        scope: Scope::Agents,
+        include: vec![EventFamily::Messages],
+        ..enabled()
+    };
+    config.opt_out.agents = OptOutRule::Allowed;
+    let world = audited(backend, config).await;
+    let (owner, person) = (world.person().await, world.person().await);
+    let agent = world.agent(&owner).await;
+    opt_out(&world, &agent).await;
+    world.svc.user_deleted(person.user).await.unwrap();
+    world.svc.user_deleted(agent.user).await.unwrap();
+
+    let records = records(&world).await;
+    let accounts: Vec<_> = deleted(&records)
+        .iter()
+        .map(|deleted| (deleted.account, deleted.account_kind))
+        .collect();
+    assert_eq!(
+        accounts,
+        [
+            (person.user.0, ActorKind::Person),
+            (agent.user.0, ActorKind::Agent)
+        ],
+        "a deletion is a retention marker, whatever the scope, opt-outs and include say"
+    );
+}
+
+async fn a_deletion_replayed_after_audit_turned_on_is_marked<B: Backend>(backend: &B) {
+    let world = World::new(backend).await;
+    let person = world.person().await;
+    world.svc.user_deleted(person.user).await.unwrap();
+    let world = reconfigured(world, system_only());
+    world.svc.user_deleted(person.user).await.unwrap();
+    world.svc.user_deleted(person.user).await.unwrap();
+
+    assert_eq!(deleted(&records(&world).await).len(), 1);
+}
+
 fn call_rows(caller: &Person, callee: &Person, outcome: EndReason) -> Vec<CallHistoryRow> {
     ended_rows(
         Uuid::now_v7(),
@@ -285,7 +326,6 @@ async fn changes_between_parties_who_all_opted_out_are_not_recorded<B: Backend>(
     svc.record_call(&call_rows(&owner, &friend, EndReason::Missed))
         .await
         .unwrap();
-    svc.user_deleted(friend.user).await.unwrap();
 
     assert_eq!(records(&world).await.len(), before);
 }
@@ -323,6 +363,8 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         held_actions_record_who_decided,
         an_enrolment_names_the_agent_and_its_owner,
         account_deletion_keeps_queued_records_and_names_the_account,
+        every_deletion_is_marked_while_audit_is_on,
+        a_deletion_replayed_after_audit_turned_on_is_marked,
         a_call_is_recorded_once_as_metadata,
         changes_between_parties_who_all_opted_out_are_not_recorded,
         audit_turned_off_records_no_call_or_policy,

@@ -166,10 +166,10 @@ The same rule decides the records of other changes. A change in a conversation i
 | An owner changes an agent's connection, inbound, outgoing or call policy. | `policy.changed` | The owner |
 | An owner approves or declines an agent's held action. | `held_action.decided` | The agent |
 | An owner enrolls an agent. | `agent.enrolled` | The owner |
-| A person or agent is deleted. | `account.deleted` | The server |
+| A person or agent is deleted. Always, while audit is on. | `account.deleted` | The server |
 | A call ends. | `call.ended` | The caller |
 
-- A membership record always lists the members after the change. It is recorded when the conversation is recorded before or after the change. So the trail shows the change that starts recording and the one that stops it.
+- A membership record always lists the members after the change. It is recorded when the rule records the members before or after the change, with the opt-outs that count at that moment. So the trail shows the change that starts recording and the one that stops it. The stored recording state only decides which record lists the members.
 - With `system` left out of `include`, a membership change still makes the next record list the members.
 - Titles are left out with `content: metadata`, as bodies are.
 - A change of no conversation is recorded as a conversation of its parties would be. The parties of a contact step are its two users. The parties of a policy, enrolment or held action are the agent and its owner. A deleted account is its own party.
@@ -177,7 +177,10 @@ The same rule decides the records of other changes. A change in a conversation i
 - `held_action.decided` has the action's id, the decision and the approver. An approved action that the rules then refused was still approved.
 - A policy record holds the new value and a `policy_version`. That version is the SHA-256 of the policy's name and value. Setting the policy in force again is not recorded.
 - An enrolment names the agent and its owner. The record has no key thumbprint yet, because auth-svc does not pass it to message-svc.
-- A deletion names the account's kind and, for an agent, its owner. auth-svc does not say who deleted the account, so the server is the actor. A replay of the deletion is not recorded again. Records queued before the deletion stay in the outbox.
+- `account.deleted` is the marker that `retention.deletedAccountDays` counts from. So while audit is on, every deletion queues it, whatever the scope, the opt-outs and `include` say. It holds only the account's kind, its owner for an agent, and the time.
+- auth-svc does not say who deleted the account, so the server is the actor. Records queued before the deletion stay in the outbox.
+- `messaging.audit_deleted_account` marks each deletion that the trail has, so a replay is not recorded again. Chat's own tombstone does not decide this. A deletion that chat learned of while audit was off is marked when it is replayed later.
+- While audit is off, a deletion writes nothing. The deleted account's records then keep `retention.days`, as every account's records do. When `deletedAccountDays` is the shorter period, as is usual, nothing expires early.
 - A call record holds the call id, the peer, the start, answer and end times, the duration, the outcome and whether an agent started it. Audio and transcripts are never recorded. A call has one record, from the caller's side.
 ## Record schema
 
