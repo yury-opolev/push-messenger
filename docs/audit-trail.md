@@ -231,7 +231,7 @@ A reader refuses a line that repeats a key in any object, at any depth. It refus
 | `deletes` | `message.deleted` |
 | `attachments` | `attachment.stored`, `attachment.accessed` |
 | `calls` | `call.ended` |
-| `system` | `conversation.created`, `conversation.renamed`, `membership.changed`, `conversation.hidden`, `contact.changed`, `policy.changed`, `agent.enrolled`, `account.deleted`, `held_action.decided` |
+| `system` | `conversation.created`, `conversation.renamed`, `membership.changed`, `conversation.hidden`, `contact.changed`, `invite.changed`, `policy.changed`, `agent.enrolled`, `account.deleted`, `held_action.decided` |
 | `agentActions` | `agent.turn`, `agent.action`, `mcp.call`, `permission.decided`, `agent.loop_paused` |
 | always recorded | `audit.config`, `recording.changed`, `opt_out.changed`, `sink.outage`, `audit.access`, `keys.destroyed` |
 

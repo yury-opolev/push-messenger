@@ -178,6 +178,8 @@ fn step(change: ContactChange, peer: &Person, decided_by: Option<Decider>) -> Co
         peer: peer.user.0,
         change,
         decided_by,
+        automatic: false,
+        invite_id: None,
     }
 }
 

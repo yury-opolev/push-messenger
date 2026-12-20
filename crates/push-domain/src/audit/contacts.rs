@@ -104,6 +104,8 @@ pub(crate) async fn contact_changed<T: Tx>(
         peer: step.peer.0,
         change: step.change,
         decided_by: step.decided_by,
+        automatic: false,
+        invite_id: None,
     });
     let actor = super::rule::actor(&states, step.actor);
     let record = Draft::new(actor, at.now, payload).build(settings);

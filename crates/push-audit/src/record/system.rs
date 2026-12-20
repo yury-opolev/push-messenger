@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::actor::ActorKind;
+use super::time::Timestamp;
 
 /// A direct conversation or a group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +52,13 @@ pub struct MembershipChanged {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationHidden {
     pub hidden: bool,
+    /// The server changed the actor's view, such as a new message showing it again.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub automatic: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 /// A step of a contact request.
@@ -84,6 +92,32 @@ pub struct ContactChanged {
     /// Set when the actor is an agent and its owner or its policy decided.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decided_by: Option<Decider>,
+    /// The server made the change, such as the end of a deleted agent's contacts.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub automatic: bool,
+    /// The invite whose redemption was the consent, by its id. Never the code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite_id: Option<Uuid>,
+}
+
+/// What happened to an invite.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InviteChange {
+    Issued,
+    Revoked,
+}
+
+/// The actor issued or revoked an invite. The id stands for the invite; the code that
+/// redeems it is never recorded.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InviteChanged {
+    pub invite_id: Uuid,
+    pub change: InviteChange,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_uses: Option<u32>,
 }
 
 /// The policy that changed.

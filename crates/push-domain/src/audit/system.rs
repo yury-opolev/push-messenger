@@ -122,7 +122,10 @@ pub(crate) async fn hidden<T: Tx>(
         return Ok(());
     }
     let actor = rule::actor(&evaluation.recording.states, user);
-    let payload = Payload::ConversationHidden(ConversationHidden { hidden });
+    let payload = Payload::ConversationHidden(ConversationHidden {
+        hidden,
+        automatic: false,
+    });
     let draft = Draft::new(actor, at.now, payload);
     queue_in(tx, settings, &evaluation.recording, draft).await
 }

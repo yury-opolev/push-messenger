@@ -10,8 +10,9 @@ use push_audit::record::chat::{
 };
 use push_audit::record::system::{
     AccountDeleted, AgentEnrolled, ContactChange, ContactChanged, ConversationCreated,
-    ConversationHidden, ConversationKind, ConversationRenamed, Decision, HeldActionDecided,
-    MembershipChange, MembershipChanged, PolicyChanged, PolicyName,
+    ConversationHidden, ConversationKind, ConversationRenamed, Decider, Decision,
+    HeldActionDecided, InviteChange, InviteChanged, MembershipChange, MembershipChanged,
+    PolicyChanged, PolicyName,
 };
 use push_audit::record::trail::{
     AccessAction, AccessFilter, ActorFilter, ConfigApplied, FilterMode, KeysDestroyed,
@@ -184,11 +185,27 @@ fn system_samples() -> Vec<AuditRecord> {
         })),
         record(Payload::ConversationHidden(ConversationHidden {
             hidden: true,
+            automatic: false,
         })),
         record(Payload::ContactChanged(ContactChanged {
             peer: id(2),
             change: ContactChange::Accepted,
             decided_by: None,
+            automatic: false,
+            invite_id: None,
+        })),
+        record(Payload::ContactChanged(ContactChanged {
+            peer: id(2),
+            change: ContactChange::Removed,
+            decided_by: Some(Decider::Owner),
+            automatic: true,
+            invite_id: Some(id(70)),
+        })),
+        record(Payload::InviteChanged(InviteChanged {
+            invite_id: id(70),
+            change: InviteChange::Issued,
+            expires_at: Some(at("2026-12-21T09:30:00.000000Z")),
+            max_uses: Some(3),
         })),
         record(Payload::PolicyChanged(PolicyChanged {
             subject: id(2),
@@ -329,6 +346,7 @@ fn sealed_sample() -> AuditRecord {
         }),
         ..record(Payload::ConversationHidden(ConversationHidden {
             hidden: false,
+            automatic: true,
         }))
     }
 }
