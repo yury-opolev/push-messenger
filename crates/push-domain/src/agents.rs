@@ -390,7 +390,7 @@ where
         agent: UserId,
     ) -> DomainResult<Vec<AgentConversation>> {
         self.require_owned(owner, agent).await?;
-        let summaries = self.list_conversations_with(agent, None, true).await?;
+        let summaries = self.list_conversations_with(agent, None, false).await?;
         let mut tx = self.store.begin().await?;
         let counts: std::collections::HashMap<ConversationId, i64> =
             tx.message_counts(agent).await?.into_iter().collect();

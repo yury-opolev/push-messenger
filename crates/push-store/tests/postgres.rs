@@ -33,6 +33,7 @@ async fn start_server() -> Server {
         .start()
         .await
         .expect("start a Postgres container (is Docker running?)");
+    eprintln!("postgres fixture container: {}", container.id());
     let host = container.get_host().await.expect("the container host");
     // Docker publishes ports on IPv4; "localhost" would try IPv6 first on every connect.
     let host = match host.to_string().as_str() {

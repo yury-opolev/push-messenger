@@ -314,6 +314,10 @@ where
             return receipt_for(&original, sender, kind, content_type).map(Prepared::Retry);
         }
 
+        tx.lock_users(&[sender]).await?;
+        if tx.is_user_deleted(sender).await? {
+            return Err(DomainError::NotAllowed);
+        }
         let members = tx.members(conversation.id).await?;
         let member = members
             .iter()

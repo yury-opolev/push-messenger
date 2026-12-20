@@ -155,6 +155,9 @@ message DownloadPart {
 // shared internal token as `authorization: Bearer <token>` metadata; without it the call
 // is UNAUTHENTICATED, so the gateway, which can reach message-svc, cannot register devices.
 service Accounts {
+  // Identifies this serving instance. Trusted workers detect a new boot and reconcile
+  // deleted agents without waiting for their hourly sweep. No account data is returned.
+  rpc Boot(BootRequest) returns (BootReply);
   // agent.enrolled: projects both users and creates accepted reciprocal contacts once.
   // Durable receipt makes replay safe even after a later block. Trusted worker only.
   rpc AgentEnrolled(AccountAgent) returns (AccountsResponse);
@@ -677,6 +680,13 @@ message AccountDevice {
 }
 
 message AccountsResponse {}
+
+message BootRequest {}
+
+message BootReply {
+  // A fresh opaque UUID for this Accounts serving instance, always 16 bytes.
+  bytes boot_id = 1;
+}
 
 message VisibleUsersRequest {
   bytes user_id = 1;

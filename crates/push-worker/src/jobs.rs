@@ -58,11 +58,12 @@ impl Jobs {
         {
             return outcome;
         }
-        match AccountEvent::parse(&job.kind, &job.payload) {
+        let outcome = match AccountEvent::parse(&job.kind, &job.payload) {
             Some(Ok(event)) => self.accounts.apply(event).await,
             Some(Err(reason)) => Outcome::Poison(reason),
             None => Outcome::Poison(format!("no handler for jobs of kind {:?}", job.kind)),
-        }
+        };
+        crate::queue::retry_deleted(&job.kind, outcome)
     }
 }
 
@@ -73,6 +74,26 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+
+    #[tokio::test]
+    async fn malformed_known_deletions_are_retained_for_repair() {
+        let accounts =
+            Accounts::new("http://127.0.0.1:1", "accounts-token-of-the-jobs-tests").unwrap();
+        let job = Job {
+            id: Uuid::now_v7(),
+            kind: "user.deleted".into(),
+            payload: json!({}),
+            attempts: 1,
+            claimed_at: Utc::now(),
+        };
+        assert!(matches!(
+            Jobs::without_email(accounts).run(&job).await,
+            Outcome::Failed {
+                max_attempts: None,
+                ..
+            }
+        ));
+    }
 
     #[tokio::test]
     async fn without_email_an_email_job_is_buried_unsent() {

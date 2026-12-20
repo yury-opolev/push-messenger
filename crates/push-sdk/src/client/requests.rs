@@ -64,9 +64,16 @@ impl Client {
         .await
     }
 
-    /// Lists the conversations from the server and stores what changed. Hidden ones are
-    /// listed too, with `hidden` set.
+    /// Lists visible conversations from the server and stores what changed.
     pub async fn list_conversations(&self) -> Result<Vec<Conversation>, SdkError> {
+        self.list_conversations_with(false).await
+    }
+
+    /// Refreshes all server flags, then filters public results. Hidden history stays stored.
+    pub async fn list_conversations_with(
+        &self,
+        include_hidden: bool,
+    ) -> Result<Vec<Conversation>, SdkError> {
         let body = request::Body::ListConversations(ListConversations {
             changed_since: None,
             include_hidden: true,
@@ -79,7 +86,7 @@ impl Client {
                 self.inner.shared.emit(Event::ConversationChanged(changed));
             }
         }
-        self.conversations()
+        self.conversations_with(include_hidden)
     }
 
     /// Hides a direct conversation from the user's own listings, on all of their devices;
@@ -108,7 +115,7 @@ impl Client {
         let Some(stored) = stored else {
             // Not stored yet: a listing brings it with its flags.
             return self
-                .list_conversations()
+                .list_conversations_with(true)
                 .await?
                 .into_iter()
                 .find(|conversation| conversation.id == id)

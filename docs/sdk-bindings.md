@@ -111,12 +111,18 @@ padded base64 in the JSON (C); Node hands them over as Buffers.
 - **Conversation:** `{id, kind, peer, title, lastSeq, readSeq, unread, peerDeliveredSeq,
   peerReadSeq, updatedAt, hidden, peerDeleted}`; `kind` is `direct`, `group` or `unknown`.
   `hidden`: the user hid this direct conversation (on any of their devices; a new message
-  shows it again). The SDK keeps hidden conversations and leaves it to the app to filter
-  them. `peerDeleted`: the peer's account was deleted. Hide and unhide with
+  shows it again). Default SDK conversation lists omit hidden chats.
+  The SDK still stores their flags and history.
+  Refresh requests fetch hidden summaries too, so missed flag notifications cannot leave stale visible chats.
+  Rust callers use `list_conversations_with(true)` or `conversations_with(true)` for hidden chats.
+  `peerDeleted`: the peer's account was deleted. Hide and unhide with
   `hide_conversation(id)` / `unhide_conversation(id)` (`hideConversation`,
   `unhideConversation`, `push_client_hide_conversation`, `push_client_unhide_conversation`),
   which answer the conversation; `invalid` for a group. Changes from other devices come as
   `conversationChanged`.
+  Deleted agents hide direct chats automatically and leave groups.
+  Singleton groups are hidden too, with `peerDeleted` false.
+  See [the published tombstone and hide contract](deleted-accounts.md).
 - **Contact:** `{userId, state}`; `state` is `none`, `requestedOut`, `requestedIn`,
   `accepted` or `blocked`.
 - **Invite:** `{code, expiresAt, maxUses, uses}`. **Profile:** `{userId, handle,

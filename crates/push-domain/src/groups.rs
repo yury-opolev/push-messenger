@@ -19,6 +19,9 @@ use crate::store::{Store, Tx};
 use crate::system::SystemEvent;
 use crate::validation::{MAX_GROUP_MEMBERS, ValidationError, validate_title};
 
+mod leave;
+pub(crate) use leave::leave_on;
+
 impl<S, C, N> Messaging<S, C, N>
 where
     S: Store,
@@ -160,27 +163,10 @@ where
         conversation: ConversationId,
     ) -> DomainResult<()> {
         let mut tx = self.store.begin().await?;
-        let mut change = begin_change(&mut tx, conversation, self.clock.now()).await?;
-        let mut leaver = change.member(user).cloned().ok_or(DomainError::NotMember)?;
-        if !leaver.is_current() {
+        let events = leave_on(&mut tx, user, conversation, self.clock.now(), false).await?;
+        if events.is_empty() {
             return tx.rollback().await;
         }
-        leaver.left_at_seq = Some(
-            change
-                .append(&SystemEvent::MemberLeft { actor: user })
-                .await?,
-        );
-        change.put_member(leaver).await?;
-        if let Some(mut heir) = change.heir() {
-            let promoted = SystemEvent::AdminPromoted {
-                actor: user,
-                user: heir.user_id,
-            };
-            change.append(&promoted).await?;
-            heir.role = Role::Admin;
-            change.put_member(heir).await?;
-        }
-        let events = change.finish(Some(user)).await?;
         tx.commit().await?;
         self.publish(events).await;
         Ok(())

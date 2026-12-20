@@ -12,6 +12,7 @@ mod owners;
 mod presence;
 mod requests;
 mod sending;
+mod views;
 
 pub use calls::Calls;
 
@@ -881,11 +882,6 @@ impl Client {
 
     // ----- local data -----
 
-    /// Every conversation this device knows, most recently changed first.
-    pub fn conversations(&self) -> Result<Vec<Conversation>, SdkError> {
-        self.inner.shared.store().conversations()
-    }
-
     pub fn conversation(&self, id: ConversationId) -> Result<Option<Conversation>, SdkError> {
         self.inner.shared.store().conversation(id)
     }
@@ -1613,6 +1609,10 @@ mod tests {
         assert_eq!(answered, Some((Some(2), Some("hello".to_owned()))));
         let hidden = client.hide_conversation(conversation.id).await.unwrap();
         assert!(hidden.hidden);
+        assert!(client.list_conversations().await.unwrap().is_empty());
+        assert!(client.conversations().unwrap().is_empty());
+        assert!(client.list_conversations_with(true).await.unwrap()[0].hidden);
+        assert!(client.conversations_with(true).unwrap()[0].hidden);
         assert!(
             client
                 .conversation(conversation.id)

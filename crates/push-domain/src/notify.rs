@@ -82,7 +82,7 @@ pub enum Event {
         view: PresenceView,
     },
     /// `user`'s flags of a conversation changed: they hid or unhid it (on any device), a
-    /// new message un-hid it, or the other member of the direct conversation was deleted.
+    /// new message un-hid it, a direct peer was deleted, or agent deletion left a singleton group.
     /// Published to `user` only, with the current flags.
     ConversationFlags {
         user: UserId,

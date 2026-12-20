@@ -9,6 +9,12 @@ Source builds require **Rust 1.91.1 or newer** (the workspace MSRV); the optiona
 Use matching service images built from the same source revision. Merely deploying
 prebuilt images with Helm does not require a Rust toolchain.
 
+## Deleted-agent upgrades
+
+For deleted-agent upgrades, use matching service images, run the usual migration jobs,
+and follow the [backfill and worker-role guide](deleted-accounts.md#repair-and-backfill)
+before rolling out the chart.
+
 ## Ownership
 
 The chart deploys the four services, bundled PostgreSQL 17 and Redis, and their

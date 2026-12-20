@@ -30,6 +30,9 @@ use crate::store::{InsertOutcome, Store, Tx};
 use crate::templates::TemplateRef;
 use crate::validation::ValidationError;
 
+#[path = "memory_views.rs"]
+mod views;
+
 fn missing(what: &str) -> DomainError {
     DomainError::Store(format!("foreign key violation: {what} does not exist"))
 }
@@ -67,6 +70,7 @@ type HistoryEntry = (CallHistoryRow, Option<DateTime<Utc>>);
 struct State {
     users: HashSet<UserId>,
     agent_owners: HashMap<UserId, UserId>,
+    agent_deletion_views_applied: HashSet<UserId>,
     /// The last password reset message-svc heard of, per user.
     password_resets: HashMap<UserId, DateTime<Utc>>,
     devices: HashMap<DeviceId, DeviceRow>,
@@ -1124,35 +1128,7 @@ impl Tx for InMemoryTx {
     }
 
     async fn conversation_flags(&mut self, user: UserId) -> DomainResult<Vec<ConversationFlags>> {
-        let state = &self.work;
-        Ok(state
-            .members
-            .keys()
-            .filter(|(_, member)| *member == user)
-            .filter_map(|(conversation, _)| {
-                let found = state.conversations.get(conversation)?;
-                if found.kind != ConversationKind::Direct {
-                    return None;
-                }
-                let view = state.conversation_views.get(&(*conversation, user));
-                let deleted = state
-                    .members
-                    .keys()
-                    .filter(|(id, peer)| id == conversation && *peer != user)
-                    .find_map(|(_, peer)| state.deleted_users.get(peer));
-                let changed_at = match (view, deleted) {
-                    (None, None) => return None,
-                    (Some((_, at)), None) | (None, Some(at)) => *at,
-                    (Some((_, viewed)), Some(deleted)) => (*viewed).max(*deleted),
-                };
-                Some(ConversationFlags {
-                    conversation_id: *conversation,
-                    hidden: view.is_some_and(|(hidden, _)| *hidden),
-                    peer_deleted: deleted.is_some(),
-                    changed_at,
-                })
-            })
-            .collect())
+        Ok(views::flags(&self.work, user))
     }
 
     async fn mark_user_deleted(&mut self, user: UserId, at: DateTime<Utc>) -> DomainResult<bool> {
@@ -1164,6 +1140,13 @@ impl Tx for InMemoryTx {
         }
         self.work.deleted_users.insert(user, at);
         Ok(true)
+    }
+
+    async fn mark_agent_deletion_views_applied(&mut self, user: UserId) -> DomainResult<bool> {
+        if !self.work.deleted_users.contains_key(&user) {
+            return Err(missing("deleted user"));
+        }
+        Ok(self.work.agent_deletion_views_applied.insert(user))
     }
 
     async fn direct_peers(&mut self, user: UserId) -> DomainResult<Vec<(ConversationId, UserId)>> {
