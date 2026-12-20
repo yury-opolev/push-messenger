@@ -280,3 +280,18 @@ fn the_startup_line_and_debug_output_hide_export_target_secrets() {
         assert!(output.contains("/var/push-audit-exports"), "{output}");
     }
 }
+
+#[test]
+fn the_startup_line_and_debug_output_hide_a_postgres_connection_url() {
+    let url = "postgres://audit:secret@db.example:5432/push_audit";
+    let config = base_with(json!({ "hot": { "postgres": { "host": url } } }));
+    let line = config.redacted().to_string();
+    let debug = format!("{config:?}");
+    for output in [&line, &debug] {
+        assert!(!output.contains("secret"), "{output}");
+        assert!(output.contains("[redacted]"), "{output}");
+    }
+    let plain = base_with(json!({ "hot": { "postgres": { "host": "db.example:5432" } } }));
+    assert!(format!("{plain:?}").contains("db.example:5432"));
+    assert!(plain.redacted().to_string().contains("\"db.example:5432\""));
+}

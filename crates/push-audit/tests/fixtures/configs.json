@@ -77,6 +77,8 @@
       }
     },
     { "name": "URL export target", "patch": { "exports": { "allowedTargets": ["/var/push-audit-exports", "https://audit.blob.example/exports"] } } },
+    { "name": "postgres IPv6 host", "patch": { "hot": { "postgres": { "host": "[2001:db8::5]:5432" } } } },
+    { "name": "postgres host and port", "patch": { "hot": { "postgres": { "host": "db.example:5432", "auth": "entra" } } } },
     { "name": "no tiering", "patch": { "tiering": { "coolAfterDays": null, "coldAfterDays": null } } }
   ],
   "invalid": [
@@ -118,8 +120,8 @@
     { "name": "tables without account", "patch": { "hot": { "backend": "tables" } }, "error": "audit.hot.tables.account is required" },
     { "name": "unknown export sink", "patch": { "sink": { "export": [ { "type": "kafka", "endpoint": "kafka.example:9092" } ] } }, "error": "audit.sink.export.type: unknown value \"kafka\"" },
     { "name": "export without endpoint", "patch": { "sink": { "export": [ { "type": "webhook" } ] } }, "error": "audit.sink.export.endpoint is required" },
-    { "name": "export endpoint with query", "patch": { "sink": { "export": [ { "type": "webhook", "endpoint": "https://siem.example/in?token=synthetic" } ] } }, "error": "audit.sink.export.endpoint must not carry a query string or credentials" },
-    { "name": "export endpoint with credentials", "patch": { "sink": { "export": [ { "type": "otlp", "endpoint": "https://user:synthetic@collector.example/v1/logs" } ] } }, "error": "audit.sink.export.endpoint must not carry a query string or credentials" },
+    { "name": "export endpoint with query", "patch": { "sink": { "export": [ { "type": "webhook", "endpoint": "https://siem.example/in?token=synthetic" } ] } }, "error": "audit.sink.export.endpoint must not carry a query string, fragment or credentials" },
+    { "name": "export endpoint with credentials", "patch": { "sink": { "export": [ { "type": "otlp", "endpoint": "https://user:synthetic@collector.example/v1/logs" } ] } }, "error": "audit.sink.export.endpoint must not carry a query string, fragment or credentials" },
     { "name": "empty export target", "patch": { "exports": { "allowedTargets": [""] } }, "error": "audit.exports.allowedTargets must contain nonempty targets" },
     { "name": "unknown top-level key", "patch": { "retentionDays": 30 }, "error": "unknown field `retentionDays`" },
     { "name": "unknown nested key", "patch": { "retention": { "years": 2 } }, "error": "unknown field `years`" },
@@ -144,6 +146,10 @@
     { "name": "retention over the bound", "patch": { "retention": { "days": 1000001, "deletedAccountDays": 1000001 } }, "error": "audit.retention.days must be a positive whole number up to 1000000" },
     { "name": "hot size over the bound", "patch": { "hot": { "maxGb": 1000001 } }, "error": "audit.hot.maxGb must be a positive whole number up to 1000000" },
     { "name": "buffer over the bound", "patch": { "buffer": { "maxRecords": 1000000001 } }, "error": "audit.buffer.maxRecords must be a positive whole number up to 1000000000" },
-    { "name": "quota beyond exact floats", "patch": { "quota": { "maxGb": 9007199254740993 } }, "error": "audit.quota.maxGb must be a positive whole number up to 1000000" }
+    { "name": "quota beyond exact floats", "patch": { "quota": { "maxGb": 9007199254740993 } }, "error": "audit.quota.maxGb must be a positive whole number up to 1000000" },
+    { "name": "postgres host as a connection URL", "patch": { "hot": { "postgres": { "host": "postgres://audit:secret@db.example:5432/push_audit" } } }, "error": "audit.hot.postgres.host must be a host name with an optional port" },
+    { "name": "empty postgres host", "patch": { "hot": { "postgres": { "host": "" } } }, "error": "audit.hot.postgres.host must be a host name with an optional port" },
+    { "name": "postgres host with a path", "patch": { "hot": { "postgres": { "host": "db.example/push_audit" } } }, "error": "audit.hot.postgres.host must be a host name with an optional port" },
+    { "name": "export endpoint with a fragment", "patch": { "sink": { "export": [{ "type": "webhook", "endpoint": "https://siem.example/ingest#secret" }] } }, "error": "audit.sink.export.endpoint must not carry a query string, fragment or credentials" }
   ]
 }

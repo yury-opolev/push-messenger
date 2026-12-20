@@ -150,7 +150,7 @@ fn check_export(export: &ExportSink, problems: &mut Vec<String>) {
         Some(endpoint) if !endpoint.is_empty() => {
             if carries_secrets(endpoint) {
                 problems.push(
-                    "audit.sink.export.endpoint must not carry a query string or credentials"
+                    "audit.sink.export.endpoint must not carry a query string, fragment or credentials"
                         .to_string(),
                 );
             }
@@ -160,6 +160,12 @@ fn check_export(export: &ExportSink, problems: &mut Vec<String>) {
 }
 
 fn check_stores(config: &AuditConfig, problems: &mut Vec<String>) {
+    if let Some(host) = config.hot.postgres.host.as_deref()
+        && !is_host_and_port(host)
+    {
+        problems
+            .push("audit.hot.postgres.host must be a host name with an optional port".to_string());
+    }
     if config.hot.backend == HotBackend::Tables && !is_set(config.hot.tables.account.as_deref()) {
         problems.push(
             "audit.hot.tables.account is required when audit.hot.backend is tables".to_string(),
@@ -207,9 +213,9 @@ fn is_set(value: Option<&str>) -> bool {
     value.is_some_and(|value| !value.is_empty())
 }
 
-/// Whether an endpoint has a query string or a user name and password before its host.
+/// Whether an endpoint has a query string, a fragment or a user name and password before its host.
 pub(crate) fn carries_secrets(endpoint: &str) -> bool {
-    endpoint.contains('?') || authority(endpoint).contains('@')
+    endpoint.contains(['?', '#']) || authority(endpoint).contains('@')
 }
 
 pub(crate) fn is_url(target: &str) -> bool {
@@ -227,4 +233,34 @@ pub(crate) fn authority(endpoint: &str) -> &str {
         .split_once("://")
         .map_or(endpoint, |(_, rest)| rest);
     rest.split(['/', '?', '#']).next().unwrap_or_default()
+}
+
+/// A DNS name, IPv4 address or bracketed IPv6 address, with an optional numeric port.
+pub(crate) fn is_host_and_port(text: &str) -> bool {
+    let (host, port) = match text.strip_prefix('[') {
+        Some(rest) => match rest.split_once(']') {
+            Some((address, port)) if is_ipv6(address) => ("ipv6", port),
+            _ => return false,
+        },
+        None => text.split_at(text.find(':').unwrap_or(text.len())),
+    };
+    let port_ok = port.is_empty()
+        || port
+            .strip_prefix(':')
+            .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|d| d.is_ascii_digit()));
+    port_ok && is_name(host)
+}
+
+fn is_ipv6(address: &str) -> bool {
+    !address.is_empty()
+        && address
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() || ":.".contains(c))
+}
+
+fn is_name(host: &str) -> bool {
+    !host.is_empty()
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-.".contains(c))
 }

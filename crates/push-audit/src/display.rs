@@ -4,8 +4,8 @@ use std::fmt;
 
 use serde_json::Value;
 
-use crate::config::{AuditConfig, ExportSink, Exports, PrimarySink};
-use crate::validate::{authority, is_url};
+use crate::config::{AuditConfig, ExportSink, Exports, HotPostgres, PrimarySink};
+use crate::validate::{authority, is_host_and_port, is_url};
 
 const REDACTED: &str = "[redacted]";
 
@@ -32,14 +32,15 @@ impl fmt::Display for Redacted<'_> {
             exports
                 .iter_mut()
                 .filter_map(|export| export.get_mut("endpoint"))
-                .for_each(redact_endpoint);
+                .for_each(|endpoint| rewrite(endpoint, redact_endpoint));
+        }
+        if let Some(host) = settings.pointer_mut("/hot/postgres/host") {
+            rewrite(host, |text| redact_host(text).to_string());
         }
         if let Some(Value::Array(targets)) = settings.pointer_mut("/exports/allowedTargets") {
-            for target in targets.iter_mut() {
-                if let Some(text) = target.as_str() {
-                    *target = Value::from(redact_target(text));
-                }
-            }
+            targets
+                .iter_mut()
+                .for_each(|target| rewrite(target, redact_target));
         }
         write!(
             formatter,
@@ -49,10 +50,24 @@ impl fmt::Display for Redacted<'_> {
     }
 }
 
+/// Replaces a string value with its redacted form; other values stay as they are.
+fn rewrite(value: &mut Value, redact: impl Fn(&str) -> String) {
+    if let Some(text) = value.as_str() {
+        *value = Value::from(redact(text));
+    }
+}
+
 /// Keeps the scheme, host and port, or hides the whole endpoint when they cannot be verified.
-fn redact_endpoint(endpoint: &mut Value) {
-    if let Some(text) = endpoint.as_str() {
-        *endpoint = Value::from(origin(text).unwrap_or_else(|| REDACTED.to_string()));
+fn redact_endpoint(endpoint: &str) -> String {
+    origin(endpoint).unwrap_or_else(|| REDACTED.to_string())
+}
+
+/// A host name with an optional port as it is; anything else, such as a connection URL, hidden.
+fn redact_host(host: &str) -> &str {
+    if is_host_and_port(host) {
+        host
+    } else {
+        REDACTED
     }
 }
 
@@ -89,36 +104,6 @@ fn is_scheme(scheme: &str) -> bool {
         && scheme
             .chars()
             .all(|next| next.is_ascii_alphanumeric() || "+-.".contains(next))
-}
-
-/// A DNS name, IPv4 address or bracketed IPv6 address, with an optional numeric port.
-fn is_host_and_port(text: &str) -> bool {
-    let (host, port) = match text.strip_prefix('[') {
-        Some(rest) => match rest.split_once(']') {
-            Some((address, port)) if is_ipv6(address) => ("ipv6", port),
-            _ => return false,
-        },
-        None => text.split_at(text.find(':').unwrap_or(text.len())),
-    };
-    let port_ok = port.is_empty()
-        || port
-            .strip_prefix(':')
-            .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|d| d.is_ascii_digit()));
-    port_ok && is_name(host)
-}
-
-fn is_ipv6(address: &str) -> bool {
-    !address.is_empty()
-        && address
-            .chars()
-            .all(|c| c.is_ascii_hexdigit() || ":.".contains(c))
-}
-
-fn is_name(host: &str) -> bool {
-    !host.is_empty()
-        && host
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-.".contains(c))
 }
 
 impl fmt::Debug for PrimarySink {
@@ -159,6 +144,17 @@ impl fmt::Debug for Exports {
             .field("allowed_targets", &targets)
             .field("expiry_days", &self.expiry_days)
             .field("label", &self.label)
+            .finish()
+    }
+}
+
+impl fmt::Debug for HotPostgres {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("HotPostgres")
+            .field("host", &self.host.as_deref().map(redact_host))
+            .field("database", &self.database)
+            .field("auth", &self.auth)
             .finish()
     }
 }

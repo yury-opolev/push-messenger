@@ -110,7 +110,9 @@ pub struct Hot {
 }
 
 /// The PostgreSQL hot store. Without a host it uses the chart's database settings.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+///
+/// Its debug output hides a host that is not a bare host name with an optional port.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct HotPostgres {
     pub host: Option<String>,

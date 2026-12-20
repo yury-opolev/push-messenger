@@ -222,8 +222,14 @@ null value must therefore stay present; the chart defaults supply them.
 {{- if eq $a.sink.format "parquet" -}}{{- fail "audit.sink.format parquet is not supported yet; use jsonl" -}}{{- end -}}
 {{- range $a.sink.export -}}
 {{- include "push.auditRequired" (dict "path" "audit.sink.export.endpoint" "value" .endpoint) -}}
-{{- if or (contains "?" .endpoint) (regexMatch "^([^/]*://)?[^/]*@" .endpoint) -}}
-{{- fail "audit.sink.export.endpoint must not carry a query string or credentials" -}}
+{{- if or (contains "?" .endpoint) (contains "#" .endpoint) (regexMatch "^([^/]*://)?[^/]*@" .endpoint) -}}
+{{- fail "audit.sink.export.endpoint must not carry a query string, fragment or credentials" -}}
+{{- end -}}
+{{- end -}}
+{{- $host := $a.hot.postgres.host -}}
+{{- if not (kindIs "invalid" $host) -}}
+{{- if not (regexMatch "^([A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(:[0-9]+)?$" $host) -}}
+{{- fail "audit.hot.postgres.host must be a host name with an optional port" -}}
 {{- end -}}
 {{- end -}}
 {{- if and (eq $a.hot.backend "tables") (empty $a.hot.tables.account) -}}

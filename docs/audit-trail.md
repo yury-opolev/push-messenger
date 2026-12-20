@@ -60,7 +60,8 @@ The chart and the services refuse these settings with the same words:
 - A primary sink without `provider`, `container` or `keyRef`.
 - `sink.format: parquet`, until it ships.
 - `hot.backend: tables` without `hot.tables.account`.
-- An export sink without an endpoint, or with a query string or a user name in it.
+- An export sink without an endpoint, or with a query string, fragment or user name in it.
+- A `hot.postgres.host` that is not a bare host name with an optional port, such as a connection URL.
 - An empty export target.
 - An export target URL with a user name, query string or fragment.
 - `onSinkFailure: failClosed` without `sink.primary`.
@@ -75,7 +76,7 @@ A locked period can only be extended, never shortened. Choose it with care.
 
 The version is the SHA-256 of the effective settings as JSON. That JSON has sorted keys, no spaces and every default. The same settings always give the same version. Each record will refer to it.
 
-At start, a service logs the effective settings and the version on one line. The line hides `keyRef` and keeps only the scheme, host and port of each export endpoint. It hides an endpoint whose host it cannot verify. Export target URLs lose their user name, query and fragment. Debug output hides the same details.
+At start, a service logs the effective settings and the version on one line. The line hides `keyRef` and keeps only the scheme, host and port of each export endpoint. It hides an endpoint whose host it cannot verify. Export target URLs lose their user name, query and fragment. A PostgreSQL host that is not a bare host name is hidden. Debug output hides the same details.
 
 ### Examples
 
