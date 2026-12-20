@@ -80,6 +80,11 @@ where
 
 /// The current notice of a direct chat of `viewer` with `peer`, when it differs from the
 /// `recorded` that `viewer` confirmed. `None` while audit is off or nothing was confirmed.
+///
+/// It takes both users' locks first, which an opt-out takes to write, and the caller
+/// holds them until it commits: a concurrent opt-out or opt-in either commits before the
+/// notice is read or waits for the caller. The caller holds the pair's lock already, which
+/// comes before the users' locks.
 pub(crate) async fn notice_changed<T: Tx>(
     tx: &mut T,
     at: Moment<'_>,
@@ -88,6 +93,7 @@ pub(crate) async fn notice_changed<T: Tx>(
     let (Some(settings), Some(confirmed)) = (at.audit, confirmed) else {
         return Ok(None);
     };
+    tx.lock_users(&[viewer, peer]).await?;
     let states = tx.audit_members(&[viewer, peer]).await?;
     let now = disclose(settings.config(), &states, viewer);
     Ok((now.recorded != confirmed).then_some(now))

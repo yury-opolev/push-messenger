@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use push_audit::{AuditConfig, OptOutRule};
-use push_domain::audit::{AuditSettings, AuditTx};
-use push_domain::{ConversationId, DomainError, Store, Tx};
+use push_domain::audit::{AuditSettings, AuditTx, OptOutChange};
+use push_domain::{ConversationId, DomainError, Redeem, Store, Tx};
 
 use crate::{Backend, Case, World, case_list};
 
@@ -123,9 +123,72 @@ async fn an_opt_out_gives_up_after_three_attempts<B: Backend>(backend: &B) {
     assert!(!status.opted_out, "nothing changed");
 }
 
+/// Alice opts back in while Carol redeems her invite having confirmed "not recorded". The
+/// opt-in holds Alice's lock and commits while the redeem waits for it: the redeem reads
+/// the notice after it and is refused.
+async fn a_redeem_reads_the_notice_after_a_concurrent_opt_in<B: Backend>(backend: &B) {
+    let world = World::new(backend).await;
+    let world = Arc::new(World {
+        svc: world
+            .svc
+            .with_audit(AuditSettings::new(people_may_opt_out())),
+        ..world
+    });
+    let (alice, carol) = (world.person().await, world.person().await);
+    for person in [&alice, &carol] {
+        world
+            .svc
+            .set_audit_opt_out(person.user, Some(true))
+            .await
+            .unwrap();
+    }
+    let lifetime = chrono::TimeDelta::days(1);
+    let code = world
+        .svc
+        .create_invite(alice.user, lifetime, 1)
+        .await
+        .unwrap()
+        .code;
+
+    // The opt-in's own transaction: Alice's lock, then her choice, not committed yet.
+    let mut opt_in = world.store.begin().await.unwrap();
+    opt_in.lock_users(&[alice.user]).await.unwrap();
+    let choice = OptOutChange {
+        user: alice.user,
+        opted_out: false,
+        changed_by: alice.user,
+        at: world.svc.now(),
+    };
+    opt_in.set_audit_opt_out(choice).await.unwrap();
+    let redeem = {
+        let world = Arc::clone(&world);
+        tokio::spawn(async move {
+            let seen = Some(false);
+            world.svc.redeem_invite_seen(carol.user, &code, seen).await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    opt_in.commit().await.unwrap();
+
+    let redeemed = redeem.await.unwrap().unwrap();
+    assert!(
+        matches!(redeemed, Redeem::NoticeChanged(now) if now.recorded),
+        "the redeem read the notice before the opt-in: {redeemed:?}"
+    );
+    assert!(
+        world
+            .svc
+            .list_contacts(carol.user)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
 pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
     case_list![
         an_opt_out_checks_a_group_joined_while_it_waited,
         an_opt_out_gives_up_after_three_attempts,
+        a_redeem_reads_the_notice_after_a_concurrent_opt_in,
     ]
 }
