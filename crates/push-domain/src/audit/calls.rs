@@ -1,5 +1,7 @@
 //! Records of calls: metadata only. Audio and transcripts are never recorded.
 
+use std::collections::HashSet;
+
 use push_audit::Label;
 use push_audit::record::chat::{CallDirection as RecordDirection, CallEnded};
 use push_audit::record::{Payload, RecordKind, Timestamp};
@@ -14,8 +16,8 @@ use crate::store::Tx;
 
 /// Queues one record for each call among `rows` that the rule records between its two
 /// participants. The caller is the actor, so the caller's row stands for the call. Only a
-/// caller row in `stored`, the rows that this write stored, is recorded: writing a call
-/// again records nothing.
+/// caller row in `stored`, the rows that this write stored, is recorded, and only once:
+/// writing a call again records nothing.
 pub(crate) async fn call_ended<T: Tx>(
     tx: &mut T,
     at: Moment<'_>,
@@ -25,11 +27,14 @@ pub(crate) async fn call_ended<T: Tx>(
     let Some(settings) = at.recording(RecordKind::CallEnded) else {
         return Ok(());
     };
-    let new = |row: &&CallHistoryRow| stored.contains(&(row.user, row.call_id));
-    let callers = rows
+    // Each stored row is taken once, so a row given twice is recorded once.
+    let mut unrecorded: HashSet<(UserId, Uuid)> = stored.iter().copied().collect();
+    let callers: Vec<&CallHistoryRow> = rows
         .iter()
-        .filter(|row| row.direction == CallDirection::Out);
-    for row in callers.filter(new) {
+        .filter(|row| row.direction == CallDirection::Out)
+        .filter(|row| unrecorded.remove(&(row.user, row.call_id)))
+        .collect();
+    for row in callers {
         let Some(states) = parties(tx, settings, &[row.user, row.peer]).await? else {
             continue;
         };

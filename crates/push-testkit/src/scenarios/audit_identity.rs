@@ -323,6 +323,20 @@ async fn a_call_is_recorded_once_as_metadata<B: Backend>(backend: &B) {
     assert_eq!(calls[1].0.actor.id, bob.user.0);
 }
 
+async fn a_caller_row_twice_in_one_batch_is_recorded_once<B: Backend>(backend: &B) {
+    let config = AuditConfig {
+        include: vec![EventFamily::Calls],
+        ..enabled()
+    };
+    let world = audited(backend, config).await;
+    let (alice, bob) = (world.person().await, world.person().await);
+    let mut rows = call_rows(&alice, &bob, EndReason::Completed);
+    rows.push(rows[0].clone());
+    world.svc.record_call(&rows).await.unwrap();
+
+    assert_eq!(calls(&records(&world).await).len(), 1);
+}
+
 async fn changes_between_parties_who_all_opted_out_are_not_recorded<B: Backend>(backend: &B) {
     let mut config = people_may_opt_out();
     config.opt_out.agents = OptOutRule::Allowed;
@@ -388,6 +402,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         a_deletion_replayed_after_audit_turned_on_is_marked,
         a_replayed_deletion_keeps_the_time_chat_learned_of_it,
         a_call_is_recorded_once_as_metadata,
+        a_caller_row_twice_in_one_batch_is_recorded_once,
         changes_between_parties_who_all_opted_out_are_not_recorded,
         audit_turned_off_records_no_call_or_policy,
     ]
