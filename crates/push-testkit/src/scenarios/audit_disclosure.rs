@@ -1,8 +1,10 @@
 //! Audit disclosure (A5, A6): what members are told about recording, their own opt-out,
 //! and the `AuditRecording` entry of each change of a conversation's recording state.
 
+use chrono::TimeDelta;
 use push_audit::record::{ActorKind, Payload};
 use push_audit::{AuditConfig, OptOutRule, Scope};
+use push_domain::Redeem;
 use push_domain::audit::{AuditDisclosure, AuditReason, AuditSelf, AuditTx};
 use push_domain::{ConversationId, DomainError, EntryKind, Event, Store, SystemEvent, Tx, UserId};
 
@@ -355,6 +357,67 @@ async fn member_views_hold_each_members_flags<B: Backend>(backend: &B) {
     assert_eq!(views.len(), 2);
 }
 
+/// A redeem that confirms a notice which changed since is refused and changes nothing; one
+/// that confirms the current notice, or confirms none, redeems.
+async fn a_redeem_confirming_an_outdated_notice_changes_nothing<B: Backend>(backend: &B) {
+    let world = audited(backend, kept(people_may_opt_out())).await;
+    let (alice, carol, dave) = (
+        world.person().await,
+        world.person().await,
+        world.person().await,
+    );
+    for person in [&alice, &carol] {
+        world
+            .svc
+            .set_audit_opt_out(person.user, Some(true))
+            .await
+            .unwrap();
+    }
+    let code = world.svc.create_invite(alice.user, TimeDelta::days(1), 2);
+    let code = code.await.unwrap().code;
+    let seen = world
+        .svc
+        .audit_pair_disclosures(carol.user, &[alice.user])
+        .await;
+    assert!(
+        !seen.unwrap()[&alice.user].recorded,
+        "the preview says not recorded"
+    );
+    world
+        .svc
+        .set_audit_opt_out(alice.user, Some(false))
+        .await
+        .unwrap();
+
+    let refused = world
+        .svc
+        .redeem_invite_seen(carol.user, &code, Some(false))
+        .await;
+    let Ok(Redeem::NoticeChanged(now)) = refused else {
+        panic!("redeemed against an outdated notice: {refused:?}");
+    };
+    assert!(now.recorded && now.self_opted_out);
+    assert!(
+        world
+            .svc
+            .list_contacts(carol.user)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let redeemed = world
+        .svc
+        .redeem_invite_seen(carol.user, &code, Some(true))
+        .await;
+    assert_eq!(redeemed, Ok(Redeem::Contact(alice.user)));
+    let old_client = world.svc.redeem_invite_seen(dave.user, &code, None).await;
+    assert_eq!(
+        old_client,
+        Ok(Redeem::Contact(alice.user)),
+        "both uses were left"
+    );
+}
+
 pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
     case_list![
         every_member_sees_the_disclosure_opted_out_or_not,
@@ -366,5 +429,6 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         scope_agents_tells_why_a_chat_of_people_is_not_recorded,
         audit_off_discloses_nothing_and_adds_no_entry,
         member_views_hold_each_members_flags,
+        a_redeem_confirming_an_outdated_notice_changes_nothing,
     ]
 }

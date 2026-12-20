@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use super::disclosure::{AuditDisclosure, AuditSelf, disclose, self_status};
+use super::system::Moment;
 use super::{AuditTx, current};
 use crate::clock::Clock;
 use crate::error::DomainResult;
@@ -75,4 +76,19 @@ where
         tx.rollback().await?;
         Ok(disclosed)
     }
+}
+
+/// The current notice of a direct chat of `viewer` with `peer`, when it differs from the
+/// `recorded` that `viewer` confirmed. `None` while audit is off or nothing was confirmed.
+pub(crate) async fn notice_changed<T: Tx>(
+    tx: &mut T,
+    at: Moment<'_>,
+    (viewer, peer, confirmed): (UserId, UserId, Option<bool>),
+) -> DomainResult<Option<AuditDisclosure>> {
+    let (Some(settings), Some(confirmed)) = (at.audit, confirmed) else {
+        return Ok(None);
+    };
+    let states = tx.audit_members(&[viewer, peer]).await?;
+    let now = disclose(settings.config(), &states, viewer);
+    Ok((now.recorded != confirmed).then_some(now))
 }

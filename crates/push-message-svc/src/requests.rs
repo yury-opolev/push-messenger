@@ -231,7 +231,7 @@ async fn answer<S: Store, C: Clock, N: Notifier>(
             })
         }
         request::Body::RedeemInvite(redeem) => {
-            disclosure::redeem_invite(messaging, user, &redeem.code).await?
+            disclosure::redeem_invite(messaging, user, redeem).await?
         }
         request::Body::RevokeInvite(revoke) => {
             done(messaging.revoke_invite(user, &revoke.code).await)?

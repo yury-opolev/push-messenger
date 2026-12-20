@@ -801,7 +801,7 @@ fn limited(refused: Refused, request_id: u64) -> Error {
         client_msg_id: None,
         request_id: Some(request_id),
         retry_after_s: Some(retry_after_s),
-        action_id: None,
+        ..Default::default()
     }
 }
 
@@ -1013,9 +1013,7 @@ impl Connected {
                         message: "attachments are not available on this connection".to_owned(),
                         retryable: false,
                         client_msg_id: Some(client_msg_id),
-                        request_id: None,
-                        retry_after_s: None,
-                        action_id: None,
+                        ..Default::default()
                     };
                     return send(&mut self.socket, Body::Error(error)).await;
                 }
@@ -1284,7 +1282,7 @@ impl Connected {
             client_msg_id: Some(client_msg_id.to_vec()),
             request_id: None,
             retry_after_s: Some(retry_after_s),
-            action_id: None,
+            ..Default::default()
         };
         send(&mut self.socket, Body::Error(error)).await?;
         Ok(false)
@@ -1436,7 +1434,7 @@ impl Connected {
             client_msg_id: None,
             request_id: None,
             retry_after_s: Some(1),
-            action_id: None,
+            ..Default::default()
         };
         send(&mut self.socket, Body::Error(error)).await
     }
@@ -1494,7 +1492,7 @@ fn call_error(call_id: Vec<u8>, status: &tonic::Status) -> CallError {
             client_msg_id: None,
             request_id: None,
             retry_after_s: Some(1),
-            action_id: None,
+            ..Default::default()
         }
     } else {
         error_from_status(status)

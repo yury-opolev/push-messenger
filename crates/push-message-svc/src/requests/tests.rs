@@ -636,11 +636,7 @@ async fn an_invite_makes_contacts_until_it_is_revoked_and_never_reveals_a_block(
     assert_eq!(invite.code.len(), 10);
     assert_eq!((invite.max_uses, invite.uses), (3, 0));
 
-    let redeem = |code: &str| {
-        request::Body::RedeemInvite(RedeemInvite {
-            code: code.to_owned(),
-        })
-    };
+    let redeem = |code: &str| request::Body::RedeemInvite(RedeemInvite::of(code));
     // Codes are read case-insensitively.
     let lower = invite.code.to_lowercase();
     let creator = InviteRedeemed {

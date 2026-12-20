@@ -21,6 +21,7 @@ pub mod internal {
 
 mod codec;
 mod fallback;
+mod requests;
 
 pub use codec::{
     ERROR_TYPE_URL, FrameError, InvalidId, MAX_FRAME_BYTES, carried_error, decode_frame,

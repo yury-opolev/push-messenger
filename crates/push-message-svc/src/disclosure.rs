@@ -4,17 +4,17 @@
 
 use push_domain::audit::{AuditDisclosure, AuditReason, AuditSelf};
 use push_domain::{
-    Clock, ContactState, ConversationId, ConversationSummary, Event, Messaging, Notifier, Store,
-    UserId,
+    Clock, ContactState, ConversationId, ConversationSummary, Event, Messaging, Notifier, Redeem,
+    Store, UserId,
 };
-use push_proto::id_bytes;
 use push_proto::internal::v1::IdentifyResponse;
 use push_proto::internal::v1::notification::Kind;
 use push_proto::v1::{
-    self, Capability, Contact, ContactList, ConversationList, DirectOpened, InvitePreview,
-    InviteRedeemed, SetAuditOptOut, response,
+    self, Capability, Contact, ContactList, ConversationList, DirectOpened, ErrorCode,
+    InvitePreview, InviteRedeemed, RedeemInvite, SetAuditOptOut, response,
 };
-use tonic::Status;
+use push_proto::{error_status, id_bytes};
+use tonic::{Code, Status};
 
 use crate::convert::{contact_state, domain_error, parse_id};
 use crate::notify::message;
@@ -164,16 +164,22 @@ pub(crate) async fn list_contacts<S: Store, C: Clock, N: Notifier>(
     Ok(response::Body::Contacts(ContactList { contacts }))
 }
 
-/// `RedeemInvite`: the invite's creator, now a contact, with the notice.
+/// `RedeemInvite`: the invite's creator, now a contact, with the notice as of the redeem.
+/// A redeem that confirmed a notice that changed since is `AUDIT_NOTICE_CHANGED` with the
+/// current notice, and changes nothing.
 pub(crate) async fn redeem_invite<S: Store, C: Clock, N: Notifier>(
     messaging: &Messaging<S, C, N>,
     user: UserId,
-    code: &str,
+    redeem: RedeemInvite,
 ) -> Result<response::Body, Status> {
-    let creator = messaging
-        .redeem_invite(user, code)
+    let redeemed = messaging
+        .redeem_invite_seen(user, &redeem.code, redeem.confirmed_recorded)
         .await
         .map_err(domain_error)?;
+    let creator = match redeemed {
+        Redeem::Contact(creator) => creator,
+        Redeem::NoticeChanged(now) => return Err(notice_changed(&now)),
+    };
     Ok(response::Body::InviteRedeemed(InviteRedeemed {
         user_id: id_bytes(creator.0),
         audit: pair(messaging, user, creator).await?,
@@ -194,6 +200,20 @@ pub(crate) async fn preview_invite<S: Store, C: Clock, N: Notifier>(
         user_id: id_bytes(creator.0),
         audit: pair(messaging, user, creator).await?,
     }))
+}
+
+/// The refusal of a redeem whose confirmed notice changed: it carries the current notice.
+/// The same frame would be refused again, so it is not retryable; the client redeems again
+/// once the user confirmed the new notice.
+fn notice_changed(now: &AuditDisclosure) -> Status {
+    let error = v1::Error {
+        code: ErrorCode::AuditNoticeChanged.into(),
+        message: "the audit notice changed since it was confirmed".to_owned(),
+        retryable: false,
+        audit: Some(wire(now)),
+        ..v1::Error::default()
+    };
+    error_status(Code::FailedPrecondition, error)
 }
 
 /// `SetAuditOptOut`: the caller's status after the change.

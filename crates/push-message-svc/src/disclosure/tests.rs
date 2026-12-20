@@ -277,7 +277,7 @@ async fn an_invite_carries_the_notice_before_and_after_redeeming() {
     };
     assert_eq!(previewed.user_id, id_bytes(alice.user.0));
     assert_eq!(previewed.audit, Some(recorded()), "before redeeming");
-    let redeem = request::Body::RedeemInvite(RedeemInvite { code: invite.code });
+    let redeem = redeem(invite.code, None);
     let response::Body::InviteRedeemed(redeemed) = on.ask(&carol, redeem).await else {
         panic!("not redeemed");
     };
@@ -306,7 +306,7 @@ async fn a_redeem_answers_the_notice_as_of_the_redeem() {
     for person in [&alice, &carol] {
         on.ask(person, opt_out(Some(true))).await;
     }
-    let redeem = request::Body::RedeemInvite(RedeemInvite { code: invite.code });
+    let redeem = redeem(invite.code, None);
     let response::Body::InviteRedeemed(redeemed) = on.ask(&carol, redeem).await else {
         panic!("not redeemed");
     };
@@ -317,6 +317,38 @@ async fn a_redeem_answers_the_notice_as_of_the_redeem() {
         ..recorded()
     };
     assert_eq!(redeemed.audit, Some(now));
+}
+
+/// A redeem that confirmed "not recorded" while the chat became recorded is refused with
+/// the current notice; confirming that notice then redeems.
+#[tokio::test]
+async fn a_redeem_with_an_outdated_confirmation_is_refused_with_the_notice() {
+    let on = world(Some(audit_on()));
+    let (alice, carol) = (on.person().await, on.person().await);
+    for person in [&alice, &carol] {
+        on.ask(person, opt_out(Some(true))).await;
+    }
+    let create = request::Body::CreateInvite(CreateInvite {
+        expires_in_s: 600,
+        max_uses: 1,
+    });
+    let response::Body::Invite(invite) = on.ask(&alice, create).await else {
+        panic!("not an invite");
+    };
+    on.ask(&alice, opt_out(Some(false))).await;
+    let refused = on
+        .request(&carol, redeem(invite.code.clone(), Some(false)))
+        .await;
+    let error = error_from_status(&refused.unwrap_err());
+    assert_eq!(error.code(), ErrorCode::AuditNoticeChanged);
+    assert_eq!(error.request_id, Some(7));
+    let now = v1::AuditDisclosure {
+        self_opted_out: true,
+        ..recorded()
+    };
+    assert_eq!(error.audit, Some(now));
+    let redeemed = on.ask(&carol, redeem(invite.code, Some(true))).await;
+    assert!(matches!(redeemed, response::Body::InviteRedeemed(_)));
 }
 
 #[tokio::test]
@@ -389,4 +421,11 @@ fn audit_flags_become_a_conversation_flags_notification() {
         v1::AuditReason::AuditOff,
     ];
     assert_eq!(wired, expected);
+}
+
+fn redeem(code: String, confirmed_recorded: Option<bool>) -> request::Body {
+    request::Body::RedeemInvite(RedeemInvite {
+        code,
+        confirmed_recorded,
+    })
 }

@@ -296,9 +296,7 @@ impl Client {
 
     /// Redeems an invite: its creator becomes an accepted contact. Returns the creator.
     pub async fn redeem_invite(&self, code: &str) -> Result<UserId, SdkError> {
-        let body = request::Body::RedeemInvite(RedeemInvite {
-            code: code.to_owned(),
-        });
+        let body = request::Body::RedeemInvite(RedeemInvite::of(code));
         let response::Body::InviteRedeemed(redeemed) = self.request(body).await? else {
             return Err(unexpected());
         };

@@ -43,6 +43,7 @@ pub use disclosure::{AuditDisclosure, AuditReason, AuditSelf};
 pub(crate) use invites::{invite_issued, invite_revoked};
 pub(crate) use records::{changed, sent};
 pub use run::{AuditSweep, OffCheck, Stopped, Swept};
+pub(crate) use status::notice_changed;
 pub(crate) use system::{Moment, account_deleted, agent_enrolled, lock_conversation};
 pub use tx::{
     AuditMember, AuditRun, AuditStart, AuditTx, MemberView, OptOutChange, OutboxRow,

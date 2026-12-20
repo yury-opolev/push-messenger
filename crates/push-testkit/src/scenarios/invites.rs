@@ -316,9 +316,22 @@ async fn a_preview_names_the_creator_without_using_the_invite<B: Backend>(backen
     assert_eq!(typo, Err(DomainError::InviteNotFound));
 }
 
+/// With audit off, a confirmed notice is not checked.
+async fn audit_off_ignores_a_confirmed_notice<B: Backend>(backend: &B) {
+    let world = World::new(backend).await;
+    let (alice, bob) = (world.person().await, world.person().await);
+    let code = invite(&world, &alice, 1).await;
+    let redeemed = world
+        .svc
+        .redeem_invite_seen(bob.user, &code, Some(true))
+        .await;
+    assert_eq!(redeemed, Ok(push_domain::Redeem::Contact(alice.user)));
+}
+
 pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
     case_list![
         a_preview_names_the_creator_without_using_the_invite,
+        audit_off_ignores_a_confirmed_notice,
         an_invite_has_a_ten_character_code_and_its_limits,
         invites_outside_the_limits_are_refused,
         an_unknown_user_cannot_create_an_invite,

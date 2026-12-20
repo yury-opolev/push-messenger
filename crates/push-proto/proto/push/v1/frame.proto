@@ -833,6 +833,10 @@ message Invite {
 // Redeeming your own code is INVALID; redeeming the code of someone you blocked is BLOCKED.
 message RedeemInvite {
   string code = 1;
+  // The AuditDisclosure.recorded that the user confirmed, from PreviewInvite. When the
+  // notice changed since, the redeem changes nothing and is answered AUDIT_NOTICE_CHANGED
+  // with the current notice. Leave it out to redeem whatever the notice is.
+  optional bool confirmed_recorded = 2;
 }
 
 message InviteRedeemed {
@@ -990,6 +994,9 @@ enum ErrorCode {
   // The audit trail cannot take records and the settings refuse to go on without it
   // (onSinkFailure failClosed). Retry later.
   ERROR_CODE_AUDIT_UNAVAILABLE = 36;
+  // RedeemInvite: the audit notice changed since the user confirmed it. Error.audit holds
+  // the current notice; show it, and redeem again with that confirmation.
+  ERROR_CODE_AUDIT_NOTICE_CHANGED = 37;
 }
 
 message Error {
@@ -1005,6 +1012,8 @@ message Error {
   optional uint32 retry_after_s = 6;
   // WAITING_FOR_OWNER: the waiting action (16 bytes).
   optional bytes action_id = 7;
+  // AUDIT_NOTICE_CHANGED: the current audit notice.
+  AuditDisclosure audit = 8;
 }
 
 // Calls (docs/calls.md: the guide for client developers, with a browser recipe).

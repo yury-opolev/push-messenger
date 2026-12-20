@@ -199,7 +199,9 @@ Disclosure is not a setting: while audit is on, every member is told, whether th
 - `Ready.audit` holds the user's own status: whether opting out is available and whether they opted out. Without `opt_out_available`, clients show no opt-out control.
 - `DirectOpened.audit`, `InviteRedeemed.audit` and `Contact.audit` carry the notice before a conversation starts. A contact carries it in `ListContacts` while its request waits for the user, and when a request makes two users contacts.
 - `PreviewInvite` answers with the invite's creator and the notice, so a client shows it before redeeming. It changes nothing. It is checked and refused exactly as `RedeemInvite`, and it counts against the same rate limit, so it reveals nothing more.
-- `InviteRedeemed.audit` is the notice as of the redeem, read again when the redeem is answered. If the state changed since the preview, the client still shows the accurate notice.
+- `RedeemInvite.confirmed_recorded` carries the `recorded` of the notice that the user confirmed. In the redeem's transaction, before the invite is used, message-svc reads the notice again. When it differs, the redeem changes nothing and is answered `AUDIT_NOTICE_CHANGED`, with the current notice in `Error.audit`. The same frame would be refused again, so the error is not marked retryable: show the new notice, and redeem again with the new confirmation.
+- A client that leaves `confirmed_recorded` out redeems as before. With audit off, or between users who are contacts already, the confirmation is not checked.
+- `InviteRedeemed.audit` is the notice as of the redeem, read again when the redeem is answered.
 - A contact request that the caller sent carries no notice while it waits. The notice would tell whether the other id exists.
 - A member is added to a group by an admin, so they cannot see the notice first and cannot consent first. This is how message-svc reads A6 for "being added to a group": the notice comes with the membership change, in its transaction. The add appends an `audit_recording` entry after the entry that added them, which every client shows, and gives them `ConversationFlags` with `audit` set.
 

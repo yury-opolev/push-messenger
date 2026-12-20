@@ -1103,19 +1103,14 @@ async fn redeeming_invites_is_rate_limited() {
     let stack = stack().await;
     let (user, device) = person(&stack).await;
     let mut socket = ready(&stack, user, device).await;
+    let guess = || request::Body::RedeemInvite(RedeemInvite::of("0000000000"));
     for attempt in 1..=20 {
-        let guess = request::Body::RedeemInvite(RedeemInvite {
-            code: "0000000000".to_owned(),
-        });
-        let Body::Error(error) = request(&mut socket, attempt, guess).await else {
+        let Body::Error(error) = request(&mut socket, attempt, guess()).await else {
             panic!("a made-up code was redeemed");
         };
         assert_eq!(error.code(), ErrorCode::InviteNotFound);
     }
-    let guess = request::Body::RedeemInvite(RedeemInvite {
-        code: "0000000000".to_owned(),
-    });
-    let Body::Error(error) = request(&mut socket, 21, guess).await else {
+    let Body::Error(error) = request(&mut socket, 21, guess()).await else {
         panic!("a made-up code was redeemed");
     };
     assert_eq!(error.code(), ErrorCode::RateLimited);
