@@ -13,12 +13,10 @@ pub fn connection_hash(connection: &str) -> String {
 }
 
 pub fn span(connection: &str, epoch: u64) -> tracing::Span {
-    tracing::info_span!(
-        "connection_attempt",
-        connection = connection_hash(connection),
-        epoch,
-        attempt = %uuid::Uuid::new_v4(),
-    )
+    let connection = connection_hash(connection);
+    let connection = connection.as_str();
+    let attempt = uuid::Uuid::new_v4();
+    tracing::info_span!("connection_attempt", connection, epoch, attempt = %attempt)
 }
 
 pub fn emit(stage: Stage, outcome: Outcome, details: Details) {
@@ -26,12 +24,10 @@ pub fn emit(stage: Stage, outcome: Outcome, details: Details) {
         return;
     }
     if let Ok(detail) = serde_json::to_string(&details) {
-        tracing::info!(
-            event = "tray_diagnostic",
-            stage = stage.as_str(),
-            outcome = outcome.as_str(),
-            detail = detail.as_str()
-        );
+        let stage = stage.as_str();
+        let outcome = outcome.as_str();
+        let detail = detail.as_str();
+        tracing::info!(event = "tray_diagnostic", stage, outcome, detail);
     }
 }
 

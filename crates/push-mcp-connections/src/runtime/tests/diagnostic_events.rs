@@ -7,6 +7,7 @@ static CALLSITE_GUARDS: std::sync::OnceLock<(tracing::Dispatch, tracing::Dispatc
 #[derive(Clone)]
 pub(in crate::runtime) struct Events {
     pub(in crate::runtime) records: Arc<Mutex<Vec<(String, String)>>>,
+    spans: Arc<Mutex<Vec<BTreeMap<String, String>>>>,
     next: Arc<std::sync::atomic::AtomicU64>,
     _callsite_guard: &'static (tracing::Dispatch, tracing::Dispatch),
 }
@@ -15,6 +16,7 @@ impl Default for Events {
     fn default() -> Self {
         Self {
             records: Arc::default(),
+            spans: Arc::default(),
             next: Arc::default(),
             // Two live no-op registrations avoid the single-dispatch path even between captures.
             _callsite_guard: CALLSITE_GUARDS.get_or_init(|| {
@@ -31,6 +33,27 @@ impl Default for Events {
 struct EventFields {
     stage: Option<String>,
     detail: Option<String>,
+}
+
+#[derive(Default)]
+struct SpanFields(BTreeMap<String, String>);
+
+impl tracing::field::Visit for SpanFields {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        if ["connection", "attempt"].contains(&field.name()) {
+            self.0.insert(field.name().into(), value.into());
+        }
+    }
+
+    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+        if field.name() == "epoch" {
+            self.0.insert("epoch".into(), value.to_string());
+        }
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.record_str(field, &format!("{value:?}"));
+    }
 }
 
 impl tracing::field::Visit for EventFields {
@@ -50,7 +73,10 @@ impl tracing::Subscriber for Events {
         true
     }
 
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        let mut fields = SpanFields::default();
+        attributes.record(&mut fields);
+        lock(&self.spans).push(fields.0);
         tracing::span::Id::from_u64(self.next.fetch_add(1, Ordering::SeqCst) + 1)
     }
 
@@ -69,6 +95,49 @@ impl tracing::Subscriber for Events {
     fn enter(&self, _: &tracing::span::Id) {}
 
     fn exit(&self, _: &tracing::span::Id) {}
+}
+
+#[test]
+fn producer_spans_keep_private_identity_and_independent_attempts_with_event_details() {
+    let subscriber = Events::default();
+    let records = subscriber.records.clone();
+    let spans = subscriber.spans.clone();
+    tracing::subscriber::with_default(subscriber, || {
+        for epoch in [7, 8] {
+            diagnostics::span("CONNECTION_SECRET", epoch).in_scope(|| {
+                diagnostics::emit(
+                    diagnostics::Stage::Refresh,
+                    diagnostics::Outcome::Failed,
+                    diagnostics::Details {
+                        http_status: Some(400),
+                        oauth_code: Some(90009),
+                        ..diagnostics::Details::default()
+                    },
+                );
+            });
+        }
+    });
+    let spans = lock(&spans);
+    assert_eq!(spans.len(), 2);
+    assert_eq!(
+        spans[0]["connection"],
+        diagnostics::connection_hash("CONNECTION_SECRET")
+    );
+    assert_eq!(spans[0]["epoch"], "7");
+    assert_eq!(spans[1]["epoch"], "8");
+    assert_ne!(spans[0]["attempt"], spans[1]["attempt"]);
+    for span in spans.iter() {
+        assert!(uuid::Uuid::parse_str(&span["attempt"]).is_ok());
+    }
+    let records = lock(&records);
+    assert_eq!(records.len(), 2);
+    for (stage, detail) in records.iter() {
+        let detail: Value = serde_json::from_str(detail).unwrap();
+        assert_eq!(stage, "refresh");
+        assert_eq!(detail["http_status"], 400);
+        assert_eq!(detail["oauth_code"], 90009);
+    }
+    assert!(!format!("{spans:?}{records:?}").contains("CONNECTION_SECRET"));
 }
 
 #[test]
