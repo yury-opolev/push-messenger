@@ -50,6 +50,9 @@ Group `peer_deleted` stays false.
 ## Repair and backfill
 
 The worker reconciles at startup and about once an hour.
+It also checks the authenticated Accounts serving identity every five seconds.
+A new message-svc boot wakes reconciliation without restarting the worker.
+The boot reply contains only an opaque UUID and uses the existing Accounts token.
 It pages through auth's verified, disabled agent accounts.
 Each page contains at most 100 user and owner IDs.
 It records missing agent ownership, then calls the same `Accounts.UserDeleted` handler as the outbox.

@@ -1,8 +1,10 @@
 //! Startup backfill and hourly repair, through auth's bounded worker-only query.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use sqlx::PgPool;
+use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -20,6 +22,19 @@ impl Reconciliation {
     }
 
     pub(crate) async fn run(self, shutdown: CancellationToken) {
+        let changed = Arc::new(Notify::new());
+        let watcher = tokio::spawn(
+            self.accounts
+                .clone()
+                .watch_boots(changed.clone(), shutdown.clone()),
+        );
+        self.run_sweeps(changed, shutdown).await;
+        if let Err(error) = watcher.await {
+            tracing::error!(%error, "Accounts boot watcher stopped");
+        }
+    }
+
+    async fn run_sweeps(&self, changed: Arc<Notify>, shutdown: CancellationToken) {
         let mut attempts: i32 = 0;
         loop {
             attempts = attempts.saturating_add(1);
@@ -40,6 +55,7 @@ impl Reconciliation {
             };
             tokio::select! {
                 () = shutdown.cancelled() => return,
+                () = changed.notified() => attempts = 0,
                 () = tokio::time::sleep(delay) => {}
             }
         }

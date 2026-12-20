@@ -113,6 +113,7 @@ padded base64 in the JSON (C); Node hands them over as Buffers.
   `hidden`: the user hid this direct conversation (on any of their devices; a new message
   shows it again). Default SDK conversation lists omit hidden chats.
   The SDK still stores their flags and history.
+  Refresh requests fetch hidden summaries too, so missed flag notifications cannot leave stale visible chats.
   Rust callers use `list_conversations_with(true)` or `conversations_with(true)` for hidden chats.
   `peerDeleted`: the peer's account was deleted. Hide and unhide with
   `hide_conversation(id)` / `unhide_conversation(id)` (`hideConversation`,

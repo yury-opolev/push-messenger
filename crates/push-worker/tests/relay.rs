@@ -33,6 +33,9 @@ use uuid::Uuid;
 /// The shared token message-svc requires for its `Accounts` API.
 const ACCOUNTS_TOKEN: &str = "accounts-token-for-the-relay-tests";
 
+#[path = "relay/reconciliation.rs"]
+mod reconciliation;
+
 struct World {
     _container: ContainerAsync<Postgres>,
     /// auth-svc's database as its owner, to write events.

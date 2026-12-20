@@ -11,7 +11,9 @@ Notable changes for consumers of push-messenger. Newest first.
   History and tombstone profiles stay intact. Startup and hourly reconciliation
   repair missed and legacy deletions without undoing later direct-chat unhide.
   Known poisoned deletion jobs retry with backoff and structured failure logs.
+  Message-svc restarts wake repair through its authenticated boot identity.
   SDK default lists omit hidden chats; explicit include-hidden lists retain both flags.
+  Refreshes repair cached flags even when another device's hide notification was missed.
   See [the published contract and backfill steps](docs/deleted-accounts.md).
 
 - **Published server images.** `.github/workflows/server-images.yml` builds

@@ -485,6 +485,70 @@ async fn a_tombstoned_agent_cannot_auto_unhide_before_relationship_cleanup<B: Ba
     );
 }
 
+async fn concurrent_agent_deletion_and_repair_leave_membership_once<B: Backend>(backend: &B) {
+    let world = World::new(backend).await;
+    let owner = world.person().await;
+    let agent = world.free_agent(&owner).await;
+    let chat = world.svc.open_direct(owner.user, agent.user).await.unwrap();
+    let group = world
+        .svc
+        .create_group(owner.user, "History", &[agent.user])
+        .await
+        .unwrap();
+    let message = world.send(&agent, group, "kept").await;
+    world.notifier.take();
+    let (delivery, repair) = tokio::join!(
+        world.svc.user_deleted(agent.user),
+        world.svc.user_deleted(agent.user),
+    );
+    delivery.unwrap();
+    repair.unwrap();
+    let events = world.notifier.take();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| **event == flags_event(&owner, chat, true, true))
+            .count(),
+        1
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| **event == flags_event(&owner, group, true, false))
+            .count(),
+        1
+    );
+    let history = world
+        .svc
+        .history(owner.user, group, None, 20)
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::system_events(&history.entries)
+            .into_iter()
+            .filter(
+                |event| *event == Some(push_domain::SystemEvent::MemberLeft { actor: agent.user })
+            )
+            .count(),
+        1
+    );
+    assert!(
+        history
+            .entries
+            .iter()
+            .any(|entry| entry.message_id == message.message_id && entry.sender_id == agent.user)
+    );
+    assert_eq!(world.conversation(group).await.last_seq, 3);
+    world
+        .svc
+        .unhide_conversation(owner.user, chat)
+        .await
+        .unwrap();
+    world.svc.user_deleted(agent.user).await.unwrap();
+    assert_eq!(world.conversation(group).await.last_seq, 3);
+    assert_eq!(flags(&world, &owner, false).await, [(chat, false, true)]);
+}
+
 pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
     case_list![
         hiding_leaves_it_out_of_the_users_own_listing_only,
@@ -497,5 +561,6 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         legacy_agent_deletion_repairs_direct_flags_and_group_membership,
         deleted_agent_peers_are_omitted_from_owner_chat_lists,
         a_tombstoned_agent_cannot_auto_unhide_before_relationship_cleanup,
+        concurrent_agent_deletion_and_repair_leave_membership_once,
     ]
 }

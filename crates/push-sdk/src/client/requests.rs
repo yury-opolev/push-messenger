@@ -69,14 +69,14 @@ impl Client {
         self.list_conversations_with(false).await
     }
 
-    /// Lists conversations, including hidden ones when requested. Both flags stay stored.
+    /// Refreshes all server flags, then filters public results. Hidden history stays stored.
     pub async fn list_conversations_with(
         &self,
         include_hidden: bool,
     ) -> Result<Vec<Conversation>, SdkError> {
         let body = request::Body::ListConversations(ListConversations {
             changed_since: None,
-            include_hidden,
+            include_hidden: true,
         });
         let response::Body::Conversations(list) = self.request(body).await? else {
             return Err(unexpected());
