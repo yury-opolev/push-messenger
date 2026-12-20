@@ -129,7 +129,7 @@ fn chat_samples() -> Vec<AuditRecord> {
             body: None,
             answer: Some(CardAnswer {
                 card_message_id: id(33),
-                option_id: "yes".to_string(),
+                option_ids: vec!["yes".to_string()],
             }),
             attachments: Vec::new(),
         })),

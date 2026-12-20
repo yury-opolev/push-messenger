@@ -9,7 +9,7 @@ use push_domain::{
 
 use crate::{Backend, Case, Person, World, case_list, delete, edit, message, text};
 
-const APPROVAL: &str = r#"{"tpl":"agent.approval@1","params":{"title":"Deploy v2","details":"Ship it to production?"},"fallback":"Deploy v2 to production?"}"#;
+pub(super) const APPROVAL: &str = r#"{"tpl":"agent.approval@1","params":{"title":"Deploy v2","details":"Ship it to production?"},"fallback":"Deploy v2 to production?"}"#;
 
 /// A person and their agent in a direct chat, with the built-in templates seeded.
 async fn agent_chat<B: Backend>(backend: &B) -> (World<B::Store>, Person, Person, ConversationId) {
@@ -41,7 +41,7 @@ async fn sent<S: Store + Clone>(
 }
 
 /// An ANSWER body choosing `values` on `card`.
-fn answer(card: &SendReceipt, values: &[&str]) -> String {
+pub(super) fn answer(card: &SendReceipt, values: &[&str]) -> String {
     let values: Vec<String> = values.iter().map(|value| format!("\"{value}\"")).collect();
     format!(
         r#"{{"card":"{}","values":[{}],"fallback":"Answered"}}"#,

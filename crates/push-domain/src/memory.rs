@@ -30,38 +30,11 @@ use crate::store::{InsertOutcome, Store, Tx};
 use crate::templates::TemplateRef;
 use crate::validation::ValidationError;
 
-#[path = "memory_views.rs"]
+mod audit;
+mod constraints;
 mod views;
 
-fn missing(what: &str) -> DomainError {
-    DomainError::Store(format!("foreign key violation: {what} does not exist"))
-}
-
-/// The CHECK constraints of `template_version`: a version is reviewed unless pending, and
-/// has a change number exactly when approved or revoked.
-fn check_template_status(template: &StoredTemplate) -> DomainResult<()> {
-    let status = template.status;
-    if (status == TemplateStatus::Pending) != template.reviewed_at.is_none() {
-        return Err(DomainError::Store(format!(
-            "check violation: a {} template {} a review time",
-            status.as_str(),
-            if template.reviewed_at.is_some() {
-                "has"
-            } else {
-                "lacks"
-            }
-        )));
-    }
-    let listed = matches!(status, TemplateStatus::Approved | TemplateStatus::Revoked);
-    if listed != template.change_seq.is_some() {
-        return Err(DomainError::Store(format!(
-            "check violation: a {} template {} a change number",
-            status.as_str(),
-            if listed { "lacks" } else { "has" }
-        )));
-    }
-    Ok(())
-}
+use constraints::{check_template_status, missing};
 
 /// A call history row and when its user hid it.
 type HistoryEntry = (CallHistoryRow, Option<DateTime<Utc>>);
@@ -119,6 +92,7 @@ struct State {
     blob_repair_cursors: HashMap<String, (DateTime<Utc>, Option<String>)>,
     /// The upload log of the quotas: `(user, at, received bytes)`.
     attachment_uploads: Vec<(UserId, DateTime<Utc>, u64)>,
+    audit: audit::AuditState,
 }
 
 impl State {

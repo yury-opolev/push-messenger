@@ -49,14 +49,14 @@ async fn upload_of<S: Store + Clone>(
     Ok(id)
 }
 
-async fn upload<S: Store + Clone>(world: &World<S>, person: &Person) -> AttachmentId {
+pub(super) async fn upload<S: Store + Clone>(world: &World<S>, person: &Person) -> AttachmentId {
     upload_of(world, person, &Quota::default(), 4)
         .await
         .unwrap()
 }
 
 /// A text message with these attachments and caption.
-fn images(
+pub(super) fn images(
     from: &Person,
     chat: ConversationId,
     caption: &str,

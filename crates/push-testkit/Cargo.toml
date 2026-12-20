@@ -12,6 +12,7 @@ repository.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
 libtest-mimic.workspace = true
+push-audit.workspace = true
 push-domain.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 uuid.workspace = true

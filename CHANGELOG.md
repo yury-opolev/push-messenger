@@ -21,6 +21,13 @@ Notable changes for consumers of push-messenger. Newest first.
   metadata is limited to plain labels. No service writes records yet. See
   [the record schema](docs/audit-trail.md#record-schema).
 
+- **Audit outbox in message-svc (preview).** With audit on, each send, edit and delete
+  queues its audit record in its own transaction, as the conversation rule says. Audit
+  stays off by default, and then nothing is written. Turning it on needs
+  `PUSH_AUDIT_PREVIEW=1` until the sink writer ships; use it in staging only. The record
+  format is a pre-release until then and may still change under `"v":1`. See
+  [recording in message-svc](docs/audit-trail.md#recording-in-message-svc).
+
 - **Deleted-agent conversation cleanup and repair.** Deletion hides direct chats,
   ends group memberships with the usual system entries, and hides singleton groups.
   History and tombstone profiles stay intact. Startup and hourly reconciliation

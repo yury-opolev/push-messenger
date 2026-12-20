@@ -1,5 +1,6 @@
 use chrono::{DateTime, TimeDelta, Utc};
 
+use crate::audit;
 use crate::clock::Clock;
 use crate::error::{DomainError, DomainResult};
 use crate::ids::{ClientMsgId, ConversationId, DeviceId, MessageId, UserId};
@@ -8,7 +9,7 @@ use crate::notify::{Event, Notifier};
 use crate::read::group_receipt;
 use crate::rich::check_rich;
 use crate::send::{Append, Prepared};
-use crate::service::{Messaging, current_member_ids};
+use crate::service::{Messaging, Policy, current_member_ids};
 use crate::store::{InsertOutcome, Store, Tx};
 use crate::templates::{MAX_RICH_BYTES, RichBody, TemplateError};
 use crate::validation::{MAX_TEXT_BYTES, ValidationError, validate_text};
@@ -69,6 +70,20 @@ enum Action {
         client_ts: Option<DateTime<Utc>>,
     },
     Delete,
+}
+
+/// What an action appends: its entry kind, time window, new body and client time.
+type ActionParts = (EntryKind, TimeDelta, Option<Vec<u8>>, Option<DateTime<Utc>>);
+
+impl Action {
+    fn parts(self, policy: &Policy) -> ActionParts {
+        match self {
+            Action::Edit { body, client_ts } => {
+                (EntryKind::Edit, policy.edit_window, Some(body), client_ts)
+            }
+            Action::Delete => (EntryKind::Delete, policy.delete_window, None, None),
+        }
+    }
 }
 
 impl<S, C, N> Messaging<S, C, N>
@@ -135,15 +150,7 @@ where
     }
 
     async fn change_message(&self, change: Change) -> DomainResult<SendReceipt> {
-        let (kind, window, body, client_ts) = match change.action {
-            Action::Edit { body, client_ts } => (
-                EntryKind::Edit,
-                self.policy.edit_window,
-                Some(body),
-                client_ts,
-            ),
-            Action::Delete => (EntryKind::Delete, self.policy.delete_window, None, None),
-        };
+        let (kind, window, body, client_ts) = change.action.parts(&self.policy);
         let prepared = self
             .prepare_append(
                 change.sender,
@@ -193,6 +200,8 @@ where
             answer_seq: None,
         };
         let receipt = SendReceipt::from(&entry);
+        // Recorded before the body and attachments are erased below.
+        audit::changed(&mut tx, self.audit.as_deref(), &members, &target, &entry).await?;
         if tx.insert_entry(entry).await? == InsertOutcome::Duplicate {
             tx.rollback().await?;
             return self

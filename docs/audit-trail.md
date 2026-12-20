@@ -2,7 +2,7 @@
 
 The audit trail keeps an append-only record of conversations and agent actions. It is for deployments that must investigate what AI agents did. It is off by default. Then nothing is recorded, and a delete still erases.
 
-This feature is being built in stages. So far it has the settings and their checks, and the record schema with its hash chain and verifier. No service writes records yet, so turning audit on records nothing so far.
+This feature is being built in stages. So far it has the settings and their checks, and the record schema with its hash chain and verifier. message-svc queues records of messages, edits and deletes in an outbox. No service drains the outbox to a sink yet.
 
 ## Configuration
 
@@ -110,7 +110,50 @@ audit:
 
 The checks share one list of cases, `crates/push-audit/tests/fixtures/configs.json`. Run them with `cargo test -p push-audit` and `python deploy/helm/test-audit.py`.
 
+## Recording in message-svc
+
+message-svc reads the settings file at start, checks it and logs it. Settings that the checks refuse stop the service. The error names the setting or the line and column, never the value. The chart does not mount the file into message-svc yet.
+
+### Preview only
+
+Audit is a preview until the sink writer ships. Use it in staging only. Turning it on also needs `PUSH_AUDIT_PREVIEW=1`, or message-svc refuses to start. It also refuses settings that it cannot honour yet, rather than weaken them:
+
+- `onSinkFailure: failClosed`, which needs the sink writer's heartbeat.
+- `attachments: bytes` while `include` has `attachments`, which needs the copy of the bytes. Use `hash` or `metadata`.
+
+### The outbox
+
+A send, edit or delete queues its record in the same transaction as the chat change. So a change never commits without its record, and a change that rolls back leaves no record. A failed record write fails the chat change too.
+
+The records wait in `messaging.audit_outbox` with the configuration version. Each record is stored as canonical JSON text, not `jsonb`, because `jsonb` refuses the character `\u0000` that a body may hold. A later stage adds the writer that drains the outbox in id order. It reads only rows older than every running transaction, so a late commit is not skipped.
+
+### The conversation rule
+
+A conversation is recorded while at least one member is audited. Then every message in it is recorded, whoever sent it. It is not recorded only when every member opted out. The rule is checked when each message is sent, against the current members and opt-outs. So a join, a leave or an opt-out changes only later messages.
+
+- With `scope: agents`, a conversation also needs an agent member. An agent is an account with an owner.
+- An opt-out counts only where `optOut.people` or `optOut.agents` allows it. Stored opt-outs are kept when the setting is `disallowed`, but they do not count.
+- When a conversation becomes recorded, the next record queued for it lists the members, with their kind and role. That may be a message, edit or delete record, whichever comes first.
+- `messaging.audit_conversation_state` keeps whether each conversation is recorded now. A conversation without a row was never recorded.
+
+### Edits and deletes
+
+An edit or delete follows the message it changes. `messaging.audit_message` lists the messages that the rule recorded when they were sent. Their edits and deletes are recorded, even after every member opted out. The edits and deletes of other messages are never recorded, even when the conversation is recorded later. So no change copies earlier content into the trail. Messages sent before audit was turned on are not recorded.
+
+An edit record holds the body before and after the edit. Chat keeps only the latest edit text, but the trail keeps every one. A delete record holds the body and the attachment details that the delete erased from chat.
+
+A record holds the body that is replaced or erased only if that body was written while audit was on with `content: full`. `audit_message` keeps the seq of that revision. Each send and edit updates it, whichever families `include` selects. So `include: [deletes]` still keeps the erased body. A body written while audit was off, or while `content` was `metadata`, never enters the trail later. Then the edit or delete record leaves the old body out.
+
+A record lists attachments only when `include` has `attachments`. It holds their id, type, size and SHA-256. With `attachments: metadata` it leaves out the hash. Chat attachments have no file name, so `name` is empty.
+
+### Bodies are kept as sent
+
+Message, edit and delete records keep bodies exactly as they were sent. They are the evidence that rebuilds a conversation, so they are never redacted. Only `content: metadata` leaves them out. The rule that a record never holds tokens, keys, credentials or URLs with query strings applies to the metadata that services add. It does not apply to what people and agents wrote.
+
+With audit off, none of this runs. No rows are written and chat behaves as before.
 ## Record schema
+
+The record format is a pre-release until the sink writer ships. Until then it may still change under `"v":1`.
 
 The trail is a set of JSON lines files. Each line is one record with `"v":1`. A reader refuses any other version. The `push-audit` crate holds the model, the encoding, the chain and the verifier.
 
@@ -142,6 +185,7 @@ A reader refuses a line that repeats a key in any object, at any depth. It refus
 ### Payload rules
 
 - An attachment has `sha256` only with `attachments: hash` or `bytes`. With `bytes` it also has `object`, the archive copy. With `metadata` it has neither.
+- A card answer in `message.sent` has `answer`, with `card_message_id` and the chosen `option_ids` in their order.
 - `attachment.accessed` records who read an attachment. The actor is the reader.
 - `agent.action` has an `action_id`. When the action was held, `held_action.decided` carries the same `action_id`.
 - `audit.access` has a `filter`. Its optional `actor` has an `id` and a `mode`: `author`, `member` or `both`.
