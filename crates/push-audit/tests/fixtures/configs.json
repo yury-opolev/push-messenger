@@ -1,0 +1,116 @@
+{
+  "comment": "Shared by crates/push-audit/tests/configs.rs and deploy/helm/test-audit.py. A case is the base merged with its patch. A null value keeps the key without a value.",
+  "defaults": {
+    "enabled": false,
+    "scope": "all",
+    "content": "full",
+    "include": ["messages", "edits", "deletes", "system", "attachments", "calls", "agentActions"],
+    "attachments": "bytes",
+    "optOut": { "people": "disallowed", "agents": "disallowed" },
+    "retention": { "days": null, "deletedAccountDays": null, "legalHold": false },
+    "erasure": "none",
+    "sink": { "primary": null, "format": "jsonl", "export": [] },
+    "hot": {
+      "backend": "postgres",
+      "postgres": { "host": null, "database": "push_audit", "auth": "password" },
+      "tables": { "provider": "azure", "account": null, "auth": "workloadIdentity" },
+      "days": 90,
+      "maxGb": null,
+      "rehydrateMaxGb": 20,
+      "rehydrateTtlDays": 14
+    },
+    "quota": { "maxGb": 500 },
+    "tiering": { "coolAfterDays": 30, "coldAfterDays": 180, "archiveAfterDays": null },
+    "onSinkFailure": "buffer",
+    "buffer": { "maxRecords": 1000000 },
+    "exports": { "allowedTargets": [], "expiryDays": 30, "label": "Confidential" },
+    "backfill": false
+  },
+  "base": {
+    "enabled": true,
+    "retention": { "days": 365, "deletedAccountDays": 365 },
+    "sink": {
+      "primary": { "type": "immutableBlob", "provider": "azure", "container": "audit-trail", "keyRef": "audit-trail-key" }
+    }
+  },
+  "valid": [
+    { "name": "privacy first", "patch": { "enabled": false, "sink": { "primary": null }, "retention": { "days": null, "deletedAccountDays": null } } },
+    { "name": "acceptance profile", "patch": { "scope": "all", "optOut": { "people": "disallowed", "agents": "disallowed" } } },
+    {
+      "name": "strict AI-interaction audit",
+      "patch": {
+        "scope": "all", "content": "full", "attachments": "bytes",
+        "retention": { "days": 730, "deletedAccountDays": 730 },
+        "hot": { "backend": "tables", "days": 90, "tables": { "account": "auditaccount" } },
+        "onSinkFailure": "failClosed"
+      }
+    },
+    {
+      "name": "agents only with opt-out",
+      "patch": {
+        "scope": "agents", "content": "metadata", "attachments": "hash",
+        "optOut": { "people": "allowed", "agents": "disallowed" },
+        "hot": { "backend": "postgres", "days": 30 },
+        "erasure": "cryptoShred"
+      }
+    },
+    {
+      "name": "two-year archive with exports and tiers",
+      "patch": {
+        "retention": { "days": 730, "deletedAccountDays": 730, "legalHold": true },
+        "sink": { "export": [ { "type": "otlp", "endpoint": "https://collector.example:4318/v1/logs" }, { "type": "syslog", "endpoint": "syslog.example:514" } ] },
+        "hot": { "backend": "none", "maxGb": 20 },
+        "tiering": { "coolAfterDays": 30, "coldAfterDays": 180, "archiveAfterDays": 365 },
+        "exports": { "allowedTargets": ["/var/push-audit-exports"], "expiryDays": 14, "label": "Internal" }
+      }
+    },
+    { "name": "retain-only after disabling", "patch": { "enabled": false } },
+    { "name": "no tiering", "patch": { "tiering": { "coolAfterDays": null, "coldAfterDays": null } } }
+  ],
+  "invalid": [
+    { "name": "enabled without primary sink", "patch": { "sink": { "primary": null } }, "error": "audit.enabled requires audit.sink.primary" },
+    { "name": "missing retention days", "patch": { "retention": { "days": null } }, "error": "audit.retention.days is required" },
+    { "name": "missing deleted-account days", "patch": { "retention": { "deletedAccountDays": null } }, "error": "audit.retention.deletedAccountDays is required" },
+    { "name": "retain-only without retention", "patch": { "enabled": false, "retention": { "days": null } }, "error": "audit.retention.days is required" },
+    { "name": "zero retention days", "patch": { "retention": { "days": 0 } }, "error": "audit.retention.days must be a positive whole number" },
+    { "name": "negative deleted-account days", "patch": { "retention": { "deletedAccountDays": -1 } }, "error": "audit.retention.deletedAccountDays must be a positive whole number" },
+    { "name": "zero hot window", "patch": { "hot": { "days": 0 } }, "error": "audit.hot.days must be a positive whole number" },
+    { "name": "zero hot size cap", "patch": { "hot": { "maxGb": 0 } }, "error": "audit.hot.maxGb must be a positive whole number" },
+    { "name": "zero quota", "patch": { "quota": { "maxGb": 0 } }, "error": "audit.quota.maxGb must be a positive whole number" },
+    { "name": "zero cool tier age", "patch": { "tiering": { "coolAfterDays": 0 } }, "error": "audit.tiering.coolAfterDays must be a positive whole number" },
+    { "name": "zero buffer", "patch": { "buffer": { "maxRecords": 0 } }, "error": "audit.buffer.maxRecords must be a positive whole number" },
+    { "name": "zero export expiry", "patch": { "exports": { "expiryDays": 0 } }, "error": "audit.exports.expiryDays must be a positive whole number" },
+    { "name": "metadata with attachment bytes", "patch": { "content": "metadata", "attachments": "bytes" }, "error": "audit.content metadata cannot keep attachment bytes" },
+    { "name": "hot window over retention", "patch": { "hot": { "days": 400 } }, "error": "audit.hot.days must not exceed audit.retention.days" },
+    { "name": "equal tiering ages", "patch": { "tiering": { "coolAfterDays": 180, "coldAfterDays": 180 } }, "error": "audit.tiering ages must increase" },
+    { "name": "archive tier before cold", "patch": { "tiering": { "archiveAfterDays": 90 } }, "error": "audit.tiering ages must increase" },
+    { "name": "unknown event family", "patch": { "include": ["messages", "screenshots"] }, "error": "audit.include: unknown value \"screenshots\"" },
+    { "name": "no event family", "patch": { "include": [] }, "error": "audit.include must name at least one event family" },
+    { "name": "unknown scope", "patch": { "scope": "everyone" }, "error": "audit.scope: unknown value \"everyone\"" },
+    { "name": "unknown content", "patch": { "content": "summary" }, "error": "audit.content: unknown value \"summary\"" },
+    { "name": "unknown attachment mode", "patch": { "attachments": "thumbnail" }, "error": "audit.attachments: unknown value \"thumbnail\"" },
+    { "name": "unknown opt-out rule", "patch": { "optOut": { "people": "sometimes" } }, "error": "audit.optOut: unknown value \"sometimes\"" },
+    { "name": "unknown erasure", "patch": { "erasure": "delete" }, "error": "audit.erasure: unknown value \"delete\"" },
+    { "name": "unknown hot backend", "patch": { "hot": { "backend": "mysql" } }, "error": "audit.hot.backend: unknown value \"mysql\"" },
+    { "name": "unknown postgres auth", "patch": { "hot": { "postgres": { "auth": "trust" } } }, "error": "audit.hot.postgres.auth: unknown value \"trust\"" },
+    { "name": "unknown tables auth", "patch": { "hot": { "tables": { "auth": "sas" } } }, "error": "audit.hot.tables.auth: unknown value \"sas\"" },
+    { "name": "unknown tables provider", "patch": { "hot": { "tables": { "provider": "dynamo" } } }, "error": "audit.hot.tables.provider: unknown value \"dynamo\"" },
+    { "name": "unknown sink failure mode", "patch": { "onSinkFailure": "drop" }, "error": "audit.onSinkFailure: unknown value \"drop\"" },
+    { "name": "unknown primary sink type", "patch": { "sink": { "primary": { "type": "database" } } }, "error": "audit.sink.primary.type: unknown value \"database\"" },
+    { "name": "unknown blob provider", "patch": { "sink": { "primary": { "provider": "dropbox" } } }, "error": "audit.sink.primary.provider: unknown value \"dropbox\"" },
+    { "name": "missing blob provider", "patch": { "sink": { "primary": { "provider": null } } }, "error": "audit.sink.primary.provider is required" },
+    { "name": "missing container", "patch": { "sink": { "primary": { "container": null } } }, "error": "audit.sink.primary.container is required" },
+    { "name": "missing trail key", "patch": { "sink": { "primary": { "keyRef": "" } } }, "error": "audit.sink.primary.keyRef is required" },
+    { "name": "unknown archive format", "patch": { "sink": { "format": "csv" } }, "error": "audit.sink.format: unknown value \"csv\"" },
+    { "name": "parquet before it ships", "patch": { "sink": { "format": "parquet" } }, "error": "audit.sink.format parquet is not supported yet" },
+    { "name": "tables without account", "patch": { "hot": { "backend": "tables" } }, "error": "audit.hot.tables.account is required" },
+    { "name": "unknown export sink", "patch": { "sink": { "export": [ { "type": "kafka", "endpoint": "kafka.example:9092" } ] } }, "error": "audit.sink.export.type: unknown value \"kafka\"" },
+    { "name": "export without endpoint", "patch": { "sink": { "export": [ { "type": "webhook" } ] } }, "error": "audit.sink.export.endpoint is required" },
+    { "name": "export endpoint with query", "patch": { "sink": { "export": [ { "type": "webhook", "endpoint": "https://siem.example/in?token=synthetic" } ] } }, "error": "audit.sink.export.endpoint must not carry a query string or credentials" },
+    { "name": "export endpoint with credentials", "patch": { "sink": { "export": [ { "type": "otlp", "endpoint": "https://user:synthetic@collector.example/v1/logs" } ] } }, "error": "audit.sink.export.endpoint must not carry a query string or credentials" },
+    { "name": "empty export target", "patch": { "exports": { "allowedTargets": [""] } }, "error": "audit.exports.allowedTargets must contain nonempty targets" },
+    { "name": "unknown top-level key", "patch": { "retentionDays": 30 }, "error": "unknown field `retentionDays`" },
+    { "name": "unknown nested key", "patch": { "retention": { "years": 2 } }, "error": "unknown field `years`" },
+    { "name": "unknown primary key", "patch": { "sink": { "primary": { "bucket": "audit" } } }, "error": "unknown field `bucket`" }
+  ]
+}

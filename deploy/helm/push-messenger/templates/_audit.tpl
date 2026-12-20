@@ -1,0 +1,163 @@
+{{/*
+Audit trail settings (docs/audit-trail.md). The checks and their words match push-audit
+(crates/push-audit/src/validate.rs); deploy/helm/test-audit.py runs the shared cases.
+*/}}
+
+{{/* Fails on a key that push-audit does not know. */}}
+{{- define "push.auditKeys" -}}
+{{- $path := .path -}}
+{{- $known := .keys -}}
+{{- if not (kindIs "map" .map) -}}{{- fail (printf "%s must be a map" $path) -}}{{- end -}}
+{{- range $key, $_ := .map -}}
+{{- if not (has $key $known) -}}{{- fail (printf "%s: unknown field `%s`" $path $key) -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Fails unless the value is one of the words. */}}
+{{- define "push.auditChoice" -}}
+{{- if not (has .value .words) -}}{{- fail (printf "%s: unknown value %q" .path (toString .value)) -}}{{- end -}}
+{{- end -}}
+
+{{/* Fails unless the value is null or a positive whole number. */}}
+{{- define "push.auditPositive" -}}
+{{- $value := .value -}}
+{{- if not (kindIs "invalid" $value) -}}
+{{- $valid := or (kindIs "float64" $value) (kindIs "int64" $value) (kindIs "int" $value) -}}
+{{- if $valid -}}{{- $valid = and (eq (float64 $value) (float64 (int64 $value))) (gt (int64 $value) 0) -}}{{- end -}}
+{{- if not $valid -}}{{- fail (printf "%s must be a positive whole number" .path) -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Fails when the value is null or empty. */}}
+{{- define "push.auditRequired" -}}
+{{- if empty .value -}}{{- fail (printf "%s is required" .path) -}}{{- end -}}
+{{- end -}}
+
+{{- define "push.checkAuditKeys" -}}
+{{- $a := .Values.audit -}}
+{{- include "push.auditKeys" (dict "map" $a "path" "audit" "keys" (list "enabled" "scope" "content" "include" "attachments" "optOut" "retention" "erasure" "sink" "hot" "quota" "tiering" "onSinkFailure" "buffer" "exports" "backfill")) -}}
+{{- include "push.auditKeys" (dict "map" $a.optOut "path" "audit.optOut" "keys" (list "people" "agents")) -}}
+{{- include "push.auditKeys" (dict "map" $a.retention "path" "audit.retention" "keys" (list "days" "deletedAccountDays" "legalHold")) -}}
+{{- include "push.auditKeys" (dict "map" $a.sink "path" "audit.sink" "keys" (list "primary" "format" "export")) -}}
+{{- if $a.sink.primary -}}
+{{- include "push.auditKeys" (dict "map" $a.sink.primary "path" "audit.sink.primary" "keys" (list "type" "provider" "container" "keyRef")) -}}
+{{- end -}}
+{{- if not (kindIs "slice" $a.sink.export) -}}{{- fail "audit.sink.export must be a list" -}}{{- end -}}
+{{- range $a.sink.export -}}
+{{- include "push.auditKeys" (dict "map" . "path" "audit.sink.export" "keys" (list "type" "endpoint")) -}}
+{{- end -}}
+{{- include "push.auditKeys" (dict "map" $a.hot "path" "audit.hot" "keys" (list "backend" "postgres" "tables" "days" "maxGb" "rehydrateMaxGb" "rehydrateTtlDays")) -}}
+{{- include "push.auditKeys" (dict "map" $a.hot.postgres "path" "audit.hot.postgres" "keys" (list "host" "database" "auth")) -}}
+{{- include "push.auditKeys" (dict "map" $a.hot.tables "path" "audit.hot.tables" "keys" (list "provider" "account" "auth")) -}}
+{{- include "push.auditKeys" (dict "map" $a.quota "path" "audit.quota" "keys" (list "maxGb")) -}}
+{{- include "push.auditKeys" (dict "map" $a.tiering "path" "audit.tiering" "keys" (list "coolAfterDays" "coldAfterDays" "archiveAfterDays")) -}}
+{{- include "push.auditKeys" (dict "map" $a.buffer "path" "audit.buffer" "keys" (list "maxRecords")) -}}
+{{- include "push.auditKeys" (dict "map" $a.exports "path" "audit.exports" "keys" (list "allowedTargets" "expiryDays" "label")) -}}
+{{- end -}}
+
+{{- define "push.checkAuditChoices" -}}
+{{- $a := .Values.audit -}}
+{{- $choices := list
+  (list "audit.scope" $a.scope (list "all" "agents"))
+  (list "audit.content" $a.content (list "full" "metadata"))
+  (list "audit.attachments" $a.attachments (list "bytes" "hash" "metadata"))
+  (list "audit.optOut" $a.optOut.people (list "disallowed" "allowed"))
+  (list "audit.optOut" $a.optOut.agents (list "disallowed" "allowed"))
+  (list "audit.erasure" $a.erasure (list "none" "cryptoShred"))
+  (list "audit.sink.format" $a.sink.format (list "jsonl" "parquet"))
+  (list "audit.hot.backend" $a.hot.backend (list "postgres" "tables" "none"))
+  (list "audit.hot.postgres.auth" $a.hot.postgres.auth (list "password" "entra"))
+  (list "audit.hot.tables.provider" $a.hot.tables.provider (list "azure"))
+  (list "audit.hot.tables.auth" $a.hot.tables.auth (list "workloadIdentity" "key"))
+  (list "audit.onSinkFailure" $a.onSinkFailure (list "buffer" "failClosed")) -}}
+{{- if not (kindIs "slice" $a.include) -}}{{- fail "audit.include must be a list" -}}{{- end -}}
+{{- range $a.include -}}
+{{- $choices = append $choices (list "audit.include" . (list "messages" "edits" "deletes" "system" "attachments" "calls" "agentActions")) -}}
+{{- end -}}
+{{- with $a.sink.primary -}}
+{{- $choices = append $choices (list "audit.sink.primary.type" (default "immutableBlob" .type) (list "immutableBlob")) -}}
+{{- if not (kindIs "invalid" .provider) -}}
+{{- $choices = append $choices (list "audit.sink.primary.provider" .provider (list "azure" "s3" "gcs")) -}}
+{{- end -}}
+{{- end -}}
+{{- range $a.sink.export -}}
+{{- $choices = append $choices (list "audit.sink.export.type" .type (list "otlp" "syslog" "webhook")) -}}
+{{- end -}}
+{{- range $choices -}}
+{{- include "push.auditChoice" (dict "path" (index . 0) "value" (index . 1) "words" (index . 2)) -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "push.checkAuditNumbers" -}}
+{{- $a := .Values.audit -}}
+{{- range $number := list
+  (list "audit.retention.days" $a.retention.days false)
+  (list "audit.retention.deletedAccountDays" $a.retention.deletedAccountDays false)
+  (list "audit.hot.days" $a.hot.days true)
+  (list "audit.hot.maxGb" $a.hot.maxGb false)
+  (list "audit.hot.rehydrateMaxGb" $a.hot.rehydrateMaxGb true)
+  (list "audit.hot.rehydrateTtlDays" $a.hot.rehydrateTtlDays true)
+  (list "audit.quota.maxGb" $a.quota.maxGb true)
+  (list "audit.tiering.coolAfterDays" $a.tiering.coolAfterDays false)
+  (list "audit.tiering.coldAfterDays" $a.tiering.coldAfterDays false)
+  (list "audit.tiering.archiveAfterDays" $a.tiering.archiveAfterDays false)
+  (list "audit.buffer.maxRecords" $a.buffer.maxRecords true)
+  (list "audit.exports.expiryDays" $a.exports.expiryDays true) -}}
+{{- if and (index $number 2) (kindIs "invalid" (index $number 1)) -}}{{- fail (printf "%s is required" (index $number 0)) -}}{{- end -}}
+{{- include "push.auditPositive" (dict "path" (index $number 0) "value" (index $number 1)) -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "push.checkAuditRules" -}}
+{{- $a := .Values.audit -}}
+{{- if and $a.enabled (not $a.sink.primary) -}}{{- fail "audit.enabled requires audit.sink.primary" -}}{{- end -}}
+{{- if or $a.enabled $a.sink.primary -}}
+{{- include "push.auditRequired" (dict "path" "audit.retention.days" "value" $a.retention.days) -}}
+{{- include "push.auditRequired" (dict "path" "audit.retention.deletedAccountDays" "value" $a.retention.deletedAccountDays) -}}
+{{- end -}}
+{{- if and $a.enabled (empty $a.include) -}}{{- fail "audit.include must name at least one event family" -}}{{- end -}}
+{{- if and (eq $a.content "metadata") (eq $a.attachments "bytes") -}}
+{{- fail "audit.content metadata cannot keep attachment bytes; set audit.attachments to hash or metadata" -}}
+{{- end -}}
+{{- if and (not (kindIs "invalid" $a.retention.days)) (gt (float64 $a.hot.days) (float64 $a.retention.days)) -}}
+{{- fail "audit.hot.days must not exceed audit.retention.days" -}}
+{{- end -}}
+{{- $previous := 0.0 -}}
+{{- range $age := list $a.tiering.coolAfterDays $a.tiering.coldAfterDays $a.tiering.archiveAfterDays -}}
+{{- if not (kindIs "invalid" $age) -}}
+{{- if le (float64 $age) $previous -}}{{- fail "audit.tiering ages must increase: coolAfterDays, coldAfterDays, then archiveAfterDays" -}}{{- end -}}
+{{- $previous = float64 $age -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "push.checkAuditSinks" -}}
+{{- $a := .Values.audit -}}
+{{- with $a.sink.primary -}}
+{{- include "push.auditRequired" (dict "path" "audit.sink.primary.provider" "value" .provider) -}}
+{{- include "push.auditRequired" (dict "path" "audit.sink.primary.container" "value" .container) -}}
+{{- include "push.auditRequired" (dict "path" "audit.sink.primary.keyRef" "value" .keyRef) -}}
+{{- end -}}
+{{- if eq $a.sink.format "parquet" -}}{{- fail "audit.sink.format parquet is not supported yet; use jsonl" -}}{{- end -}}
+{{- range $a.sink.export -}}
+{{- include "push.auditRequired" (dict "path" "audit.sink.export.endpoint" "value" .endpoint) -}}
+{{- if or (contains "?" .endpoint) (regexMatch "^([^/]*://)?[^/]*@" .endpoint) -}}
+{{- fail "audit.sink.export.endpoint must not carry a query string or credentials" -}}
+{{- end -}}
+{{- end -}}
+{{- if and (eq $a.hot.backend "tables") (empty $a.hot.tables.account) -}}
+{{- fail "audit.hot.tables.account is required when audit.hot.backend is tables" -}}
+{{- end -}}
+{{- if not (kindIs "slice" $a.exports.allowedTargets) -}}{{- fail "audit.exports.allowedTargets must be a list" -}}{{- end -}}
+{{- range $a.exports.allowedTargets -}}
+{{- if empty . -}}{{- fail "audit.exports.allowedTargets must contain nonempty targets" -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "push.checkAudit" -}}
+{{- include "push.checkAuditKeys" . -}}
+{{- include "push.checkAuditChoices" . -}}
+{{- include "push.checkAuditNumbers" . -}}
+{{- include "push.checkAuditRules" . -}}
+{{- include "push.checkAuditSinks" . -}}
+{{- end -}}

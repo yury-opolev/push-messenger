@@ -6,6 +6,11 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Audit trail settings.** A new `audit:` block in the chart values and the
+  `push-audit` crate check the settings of the coming audit trail. Audit stays off by
+  default, and no service reads the settings yet. The chart and the crate refuse the
+  same invalid settings. See [the audit trail](docs/audit-trail.md).
+
 - **Deleted-agent conversation cleanup and repair.** Deletion hides direct chats,
   ends group memberships with the usual system entries, and hides singleton groups.
   History and tombstone profiles stay intact. Startup and hourly reconciliation
