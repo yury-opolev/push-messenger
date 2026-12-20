@@ -190,6 +190,35 @@ The same rule decides the records of other changes. A change in a conversation i
 - The marker's time is the time of chat's tombstone, when chat first learned of the deletion. A replay does not move it.
 - While audit is off, a deletion writes nothing for the trail. The deleted account's records then keep `retention.days`, as every account's records do. When `deletedAccountDays` is the shorter period, as is usual, nothing expires early. Chat keeps each deletion and its time in its tombstone, so the retention stage can reconcile these deletions later.
 - A call record holds the call id, the peer, the start, answer and end times, the duration, the outcome and whether an agent started it. Audio and transcripts are never recorded. A call has one record, from the caller's side.
+### Disclosure and opt-out
+
+Disclosure is not a setting: while audit is on, every member is told, whether they are audited or opted out.
+
+- `ConversationSummary.audit` says whether the conversation is recorded, for how many days, and why. `self_opted_out` tells an opted-out member that their opt-out does not apply there.
+- The reasons are `member_audited`, `all_opted_out` and `no_agent`. The last one means that `scope: agents` leaves out a conversation without an agent.
+- `Ready.audit` holds the user's own status: whether opting out is available and whether they opted out. Without `opt_out_available`, clients show no opt-out control.
+- `DirectOpened.audit`, `InviteRedeemed.audit` and `Contact.audit` carry the notice before a conversation starts. A contact carries it in `ListContacts` while its request waits for the user, and when a request makes two users contacts.
+- A member added to a recorded group gets `ConversationFlags` with `audit` set.
+
+message-svc keeps each conversation's recording state in `messaging.audit_conversation_state`. A send, a membership change, a hide, an opt-out or a new conversation checks the rule again in its own transaction. When the answer changes, the change appends an `audit_recording` system entry and queues a `recording.changed` record. Then every current member gets `ConversationFlags` with `audit` set.
+
+- The entry's actor is the member whose change caused it. It is the nil id when the settings caused it.
+- So once audit is turned on, each recorded conversation gets its entry at its next send or change. A new conversation starts with it.
+- A `recording.changed` record always lists the members. A members list that was due stays due for the next record.
+- A new direct conversation tells nobody. Its creator reads the notice in the answer, and the other member reads the entry with the first message.
+- A hide while an account is deleted comes without the conversation lock, so it never changes the state.
+
+`SetAuditOptOut` sets the caller's own opt-out. It answers with the caller's status.
+
+- It is `NOT_ALLOWED` unless the caller is a person and `optOut.people` is `allowed`. The admin never opts anyone out.
+- An agent's owner decides for the agent through auth-svc. That route is not built yet.
+- Each change queues an `opt_out.changed` record, whatever the rule says of the caller's conversations. Setting the same choice again records nothing.
+- The change takes the lock of each of the caller's conversations in id order, then the caller's lock, as appends do. Then it checks each conversation again.
+
+Clients that do not list `CAPABILITY_AUDIT_DISCLOSURE` in `Identify` get each `audit_recording` entry as a text: "This conversation is recorded for audit. Retention: N days." or "This conversation is no longer recorded for audit." The gateway rewrites it, as it does for attachments.
+
+While audit is off, no field is set and nothing is read or written. The frames are the same bytes as before.
+
 ## Record schema
 
 The record format is a pre-release until the sink writer ships. Until then it may still change under `"v":1`.
@@ -277,5 +306,9 @@ Links alone cannot show that the last days were dropped and rebuilt. So the veri
 Agent action arguments and MCP destinations are checked before they are recorded. A URL with a query string or credentials is refused. So are bearer and basic credentials, web tokens, well-known service tokens, private keys, and assignments to secret names. Values under secret key names are replaced with `[redacted]`. An entry whose key looks like a secret is dropped. Each URL in a text is checked on its own, from its scheme to the next URL. So a bracketed IPv6 host or a list of URLs does not hide a query string or credentials. Floats in arguments are recorded as text. An MCP destination keeps only its host and port. Message bodies are not redacted, because the trail must keep what was sent.
 
 ## Work still to come
+
+- Disclosure (stage S5b): the SDK fields and event, the bindings, and the owner route that opts an agent out.
+- Turning audit off does not yet add a "no longer recorded" entry to conversations that were recorded.
+- `ERROR_CODE_AUDIT_UNAVAILABLE` is reserved for `onSinkFailure: failClosed`, which needs the sink writer.
 
 - Retention (stages S10 and S11): reconcile account deletions from chat's tombstones in `messaging.deleted_user`. A deletion while audit was off has no `account.deleted` marker, but the tombstone keeps the deletion and its time. Apply `retention.deletedAccountDays` from that time.

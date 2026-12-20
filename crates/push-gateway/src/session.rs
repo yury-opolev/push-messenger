@@ -309,6 +309,7 @@ impl Session {
                 .map(|&capability| capability.into())
                 .collect(),
             attachment_max_bytes: 0,
+            audit: None,
         }))
     }
 
@@ -486,6 +487,7 @@ mod tests {
                 heartbeat_ms: 30_000,
                 capabilities: Vec::new(),
                 attachment_max_bytes: 0,
+                audit: None,
             }))
         );
         assert_eq!(session.device(), Some(claims.device));

@@ -17,7 +17,7 @@ use push_proto::internal::v1::{
     ReadUpToResponse, RequestCall, SendRequest, SyncRequest, SyncResponse, VisibleUsersRequest,
     VisibleUsersResponse, accounts_server, directory_server, messaging_server,
 };
-use push_proto::v1::{CallSync, Capability, ContentType, ErrorCode, SendAck};
+use push_proto::v1::{CallSync, ContentType, ErrorCode, SendAck};
 use tonic::service::Interceptor;
 use tonic::{Request, Response, Status};
 
@@ -26,6 +26,7 @@ use crate::calls::CallsApi;
 use crate::convert::{
     activity_state_from_wire, domain_error, from_micros, invalid, parse_id, send_ack,
 };
+use crate::disclosure;
 use crate::presence::{self, OfflinePresence, PresenceStates};
 use crate::requests;
 use crate::sizes::{SYNC_BUDGET, oldest_within};
@@ -101,14 +102,9 @@ where
             .identify(device, user, issued_at)
             .await
             .map_err(domain_error)?;
-        let mut capabilities = Vec::new();
-        if self.calls.is_some() {
-            capabilities.push(Capability::Calls.into());
-        }
-        if self.messaging.attachments_enabled() {
-            capabilities.push(Capability::Attachments.into());
-        }
-        Ok(Response::new(IdentifyResponse { capabilities }))
+        let calls = self.calls.is_some();
+        let identified = disclosure::identified(&self.messaging, calls, user).await?;
+        Ok(Response::new(identified))
     }
 
     async fn send(&self, request: Request<SendRequest>) -> Result<Response<SendAck>, Status> {

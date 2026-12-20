@@ -500,6 +500,7 @@ mod tests {
             request_id: request.request_id,
             body: Some(response::Body::DirectOpened(v1::DirectOpened {
                 conversation_id: bytes(conversation.0),
+                audit: None,
             })),
         };
         send(&mut socket, Body::Response(answer)).await;
@@ -529,6 +530,7 @@ mod tests {
             request_id: request.request_id,
             body: Some(response::Body::DirectOpened(v1::DirectOpened {
                 conversation_id: bytes(Uuid::now_v7()),
+                audit: None,
             })),
         };
         send(&mut socket, Body::Response(answer)).await;

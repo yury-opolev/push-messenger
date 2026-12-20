@@ -309,9 +309,11 @@ pub(crate) async fn create_group_on<T: Tx>(
     for other in others {
         join(tx, id, *other, Role::Member, seq).await?;
     }
-    audit::group_changed(tx, at, id, &[], std::slice::from_ref(&created)).await?;
+    let disclosed = audit::group_changed(tx, at, id, &[], std::slice::from_ref(&created)).await?;
     users.sort();
-    Ok((id, vec![Event::EntriesAvailable { users }]))
+    let mut events = vec![Event::EntriesAvailable { users }];
+    events.extend(disclosed);
+    Ok((id, events))
 }
 
 /// Carries out `agent`'s approved invite `action_id` of `members` to `conversation` on
@@ -526,7 +528,7 @@ impl<T: Tx> GroupChange<'_, T> {
         .await?;
         let (at, id) = (self.at, self.conversation.id);
         let before = &self.members_before;
-        audit::group_changed(&mut *self.tx, at, id, before, &self.appended).await?;
+        let disclosed = audit::group_changed(&mut *self.tx, at, id, before, &self.appended).await?;
         let members = self.tx.members(id).await?;
 
         let mut users = current_member_ids(&members);
@@ -534,6 +536,7 @@ impl<T: Tx> GroupChange<'_, T> {
         users.sort();
         let mut events = vec![Event::EntriesAvailable { users }];
         events.extend(group);
+        events.extend(disclosed);
         Ok(events)
     }
 }
@@ -569,7 +572,7 @@ async fn join<T: Tx>(
 
 /// The log entry recording `event` at `seq`. Its sender is the event's actor; no device
 /// sent it.
-fn system_entry(
+pub(crate) fn system_entry(
     conversation: ConversationId,
     seq: i64,
     event: &SystemEvent,

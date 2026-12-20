@@ -54,21 +54,21 @@ where
         let changed = tx
             .set_conversation_hidden(conversation, user, hidden, self.clock.now())
             .await?;
-        let peer_deleted = changed && peer_deleted(&mut tx, user, conversation).await?;
-        if changed {
-            let change = ViewChange::by(user, conversation, hidden);
-            audit::hidden(&mut tx, self.moment(), change).await?;
+        if !changed {
+            return tx.commit().await;
         }
+        let peer_deleted = peer_deleted(&mut tx, user, conversation).await?;
+        let change = ViewChange::by(user, conversation, hidden);
+        let told = audit::hidden(&mut tx, self.moment(), change).await?;
         tx.commit().await?;
-        if changed {
-            self.publish(vec![Event::ConversationFlags {
-                user,
-                conversation,
-                hidden,
-                peer_deleted,
-            }])
-            .await;
-        }
+        let mut events = vec![Event::ConversationFlags {
+            user,
+            conversation,
+            hidden,
+            peer_deleted,
+        }];
+        events.extend(told);
+        self.publish(events).await;
         Ok(())
     }
 

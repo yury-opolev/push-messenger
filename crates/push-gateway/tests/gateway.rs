@@ -967,13 +967,12 @@ async fn requests_edits_deletes_and_reads_go_through_and_group_requests_are_refu
     let Body::Response(answer) = request(&mut alice_socket, 1, ask).await else {
         panic!("the contact request failed");
     };
-    assert_eq!(
-        answer.body,
-        Some(response::Body::Contact(Contact {
-            user_id: id_bytes(bob),
-            state: ContactState::RequestedOut.into(),
-        }))
-    );
+    let pending = Contact {
+        user_id: id_bytes(bob),
+        state: ContactState::RequestedOut.into(),
+        audit: None,
+    };
+    assert_eq!(answer.body, Some(response::Body::Contact(pending)));
     let accept = request::Body::ContactAccept(ContactAccept {
         user_id: id_bytes(alice),
     });

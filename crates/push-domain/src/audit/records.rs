@@ -7,28 +7,47 @@ use push_audit::record::chat::{
 use push_audit::record::{Payload, RecordKind};
 use push_audit::{AttachmentMode, Content, EventFamily, Hash};
 
-use super::{AuditSettings, Recording, queue, recording};
+use super::transition::announce;
+use super::{AuditSettings, Recording, current, evaluate, queue};
 use crate::attachments::Attachment;
 use crate::error::{DomainError, DomainResult};
 use crate::ids::{ConversationId, MessageId};
 use crate::model::{ContentType, Entry, EntryKind, Member, SendReceipt};
+use crate::notify::Event;
 use crate::store::Tx;
 use crate::templates::AnswerBody;
 
 /// Queues the record of a message just sent, when audit is on and the rule records it.
-/// `members` are every member row that the send loaded.
+/// `members` are every member row that the send loaded. When the send finds that the
+/// conversation started or stopped being recorded, as after the settings changed, it
+/// tells the members: the events to publish after the commit.
 pub(crate) async fn sent<T: Tx>(
     tx: &mut T,
     settings: Option<&AuditSettings>,
     members: &[Member],
     receipt: &SendReceipt,
-) -> DomainResult<()> {
+) -> DomainResult<Vec<Event>> {
     let Some(settings) = settings else {
-        return Ok(());
+        return Ok(Vec::new());
     };
-    let Some(recording) = recording(tx, members, settings, receipt).await? else {
-        return Ok(());
+    let Some(conversation) = current(members).first().map(|row| row.conversation_id) else {
+        return Ok(Vec::new());
     };
+    let at = receipt.server_ts;
+    let evaluation = evaluate(tx, settings, conversation, members, at).await?;
+    if evaluation.recorded {
+        record_sent(tx, settings, &evaluation.recording, receipt).await?;
+    }
+    announce(tx, settings, &evaluation, None, at).await
+}
+
+/// Queues the record of a message that the rule records.
+async fn record_sent<T: Tx>(
+    tx: &mut T,
+    settings: &AuditSettings,
+    recording: &Recording<'_>,
+    receipt: &SendReceipt,
+) -> DomainResult<()> {
     // The body is eligible for the trail in full whether or not `messages` is included.
     let content = settings.config().content;
     let captured = (content == Content::Full).then_some(receipt.seq);
@@ -108,7 +127,7 @@ pub(crate) async fn changed<T: Tx>(
         states: tx.audit_members(&[change.sender_id]).await?,
         members,
     };
-    queue(tx, settings, recording, change, payload).await
+    queue(tx, settings, &recording, change, payload).await
 }
 
 /// The entry this transaction appended, as stored.

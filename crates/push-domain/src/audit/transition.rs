@@ -1,0 +1,116 @@
+//! Telling members that a conversation started or stopped being recorded (A6).
+//!
+//! The stored recording state changes with the rule's answer at a send, a membership
+//! change or an opt-out (C11). Each change appends an `AuditRecording` system entry,
+//! queues a `recording.changed` record and gives every current member the new flags.
+
+use chrono::{DateTime, Utc};
+use push_audit::record::trail::RecordingChanged;
+use push_audit::record::{Actor, Payload};
+use push_audit::{AuditConfig, Label};
+use uuid::Uuid;
+
+use super::disclosure::{self, AuditReason};
+use super::system::queue_in;
+use super::{AuditSettings, Draft, Evaluation, Recording, actor_of, members_list};
+use crate::error::{DomainError, DomainResult};
+use crate::groups::system_entry;
+use crate::ids::UserId;
+use crate::notify::Event;
+use crate::store::Tx;
+use crate::system::SystemEvent;
+
+/// Tells the members when `evaluation` changed the conversation's recording state: the
+/// system entry, its record, and the flags events to publish after the commit. `cause` is
+/// the member whose change caused it; `None` when the settings did. The caller holds the
+/// conversation lock.
+pub(super) async fn announce<T: Tx>(
+    tx: &mut T,
+    settings: &AuditSettings,
+    evaluation: &Evaluation<'_>,
+    cause: Option<UserId>,
+    at: DateTime<Utc>,
+) -> DomainResult<Vec<Event>> {
+    if !evaluation.changed {
+        return Ok(Vec::new());
+    }
+    let config = settings.config();
+    let recording = &evaluation.recording;
+    let recorded = evaluation.recorded;
+    let event = SystemEvent::AuditRecording {
+        actor: cause.unwrap_or(UserId(Uuid::nil())),
+        recorded,
+        retention_days: disclosure::retention_days(config),
+        reason: disclosure::reason(config, &recording.states, recorded),
+    };
+    let seq = tx.next_seq(recording.conversation, at).await?;
+    let entry = system_entry(recording.conversation, seq, &event, at);
+    tx.insert_entry(entry).await?;
+    record(tx, settings, recording, (cause, at), &event).await?;
+    let everyone: Vec<UserId> = recording.states.iter().map(|state| state.user).collect();
+    flags(tx, config, recording, &everyone).await
+}
+
+/// Queues the `recording.changed` record of `event`, an `AuditRecording` entry that
+/// `cause` caused at `at`. It always lists the members, and leaves a members list that is
+/// due to the next record of the conversation's own changes.
+async fn record<T: Tx>(
+    tx: &mut T,
+    settings: &AuditSettings,
+    recording: &Recording<'_>,
+    (cause, at): (Option<UserId>, DateTime<Utc>),
+    event: &SystemEvent,
+) -> DomainResult<()> {
+    let SystemEvent::AuditRecording {
+        recorded,
+        retention_days,
+        reason,
+        ..
+    } = *event
+    else {
+        return Ok(());
+    };
+    let actor = match cause {
+        Some(user) => actor_of(tx, user).await?,
+        None => Actor::service(),
+    };
+    let payload = Payload::RecordingChanged(RecordingChanged {
+        recorded,
+        reason: label(reason)?,
+        retention_days,
+    });
+    let mut draft = Draft::new(actor, at, payload);
+    draft.members_at_time = Some(members_list(tx, recording).await?);
+    queue_in(tx, settings, recording, draft).await
+}
+
+fn label(reason: AuditReason) -> DomainResult<Label> {
+    Label::parse(reason.as_str())
+        .map_err(|_| DomainError::Store("an audit reason is not a label".into()))
+}
+
+/// The flags events that tell each of `to` the conversation's audit state, with their
+/// other flags as stored.
+pub(super) async fn flags<T: Tx>(
+    tx: &mut T,
+    config: &AuditConfig,
+    recording: &Recording<'_>,
+    to: &[UserId],
+) -> DomainResult<Vec<Event>> {
+    let conversation = recording.conversation;
+    let mut events = Vec::with_capacity(to.len());
+    for &user in to {
+        let stored = tx.conversation_flags(user).await?;
+        let own = stored
+            .iter()
+            .find(|flags| flags.conversation_id == conversation);
+        events.push(Event::AuditFlags {
+            user,
+            conversation,
+            hidden: own.is_some_and(|flags| flags.hidden),
+            peer_deleted: own.is_some_and(|flags| flags.peer_deleted),
+            audit: disclosure::disclose(config, &recording.states, user),
+        });
+    }
+    Ok(events)
+}

@@ -9,6 +9,7 @@ mod drain;
 mod fallback;
 mod hub;
 mod limits;
+mod offer;
 mod presence;
 mod server;
 mod session;

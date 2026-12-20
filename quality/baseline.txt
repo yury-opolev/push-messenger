@@ -710,7 +710,6 @@ function-lines	crates/push-sdk Store::store_entry	78
 function-lines	crates/push-sdk answer	134
 function-lines	crates/push-sdk attachment_routes	77
 function-lines	crates/push-sdk on_send	109
-function-lines	crates/push-sdk serve	63
 function-lines	crates/push-sdk start	65
 function-lines	crates/push-store <PgBlobStore as BlobStore>::get	64
 function-lines	crates/push-store <PgTx as Tx>::conversation_overviews	66

@@ -111,6 +111,42 @@ message Ready {
   repeated Capability capabilities = 4;
   // Maximum bytes per image when CAPABILITY_ATTACHMENTS is offered; zero means unknown.
   uint64 attachment_max_bytes = 5;
+  // The user's own audit status (docs/audit-trail.md). Set only while the server records
+  // for the audit trail.
+  AuditSelf audit = 6;
+}
+
+// The user's own audit status, for settings and profile screens.
+message AuditSelf {
+  // The server records conversations for the audit trail.
+  bool enabled = 1;
+  // The user may opt out. Without it, show no opt-out control.
+  bool opt_out_available = 2;
+  // The user opted out. It counts only while opting out is available.
+  bool opted_out = 3;
+}
+
+// Whether a conversation is recorded for the audit trail. Every member sees it, opted out
+// or not. Show a banner while recorded is set.
+message AuditDisclosure {
+  bool recorded = 1;
+  // How long records are kept.
+  uint32 retention_days = 2;
+  AuditReason reason = 3;
+  // The viewer opted out. While recorded is set, their opt-out does not apply here.
+  bool self_opted_out = 4;
+}
+
+// Why a conversation is recorded or not.
+enum AuditReason {
+  AUDIT_REASON_UNSPECIFIED = 0;
+  // Recorded: at least one member is audited. An opt-out applies only where every member
+  // opted out.
+  AUDIT_REASON_MEMBER_AUDITED = 1;
+  // Not recorded: every member opted out.
+  AUDIT_REASON_ALL_OPTED_OUT = 2;
+  // Not recorded: only conversations with an agent member are recorded.
+  AUDIT_REASON_NO_AGENT = 3;
 }
 
 // A feature a client advertises in Identify and a server offers in Ready.
@@ -123,6 +159,10 @@ enum Capability {
   // sides list it, the client receives the text fallback ("[image]" or "[n images]", then
   // " " and the caption) with `attachments` cleared.
   CAPABILITY_ATTACHMENTS = 2;
+  // Audit disclosure (docs/audit-trail.md). In Identify: the client shows audit banners and
+  // audit_recording system entries. In Ready: the server records for the audit trail.
+  // Unless the client lists it, each audit_recording system entry reaches it as a text.
+  CAPABILITY_AUDIT_DISCLOSURE = 3;
 }
 
 // A fresh access token for an identified connection (spec §7.3), sent after
@@ -426,6 +466,8 @@ message Request {
     ListOutgoingActions list_outgoing_actions = 25;
     // A short-lived link to a full attachment.
     AttachmentLink attachment_link = 26;
+    // Opts the caller out of the audit trail, or back in.
+    SetAuditOptOut set_audit_opt_out = 27;
   }
 }
 
@@ -452,7 +494,17 @@ message Response {
     OutgoingActionList outgoing_actions = 14;
     // AttachmentLink.
     AttachmentLinkReply attachment_link = 15;
+    // SetAuditOptOut: the caller's audit status now.
+    AuditSelf audit_opt_out = 16;
   }
+}
+
+// Sets the caller's own audit opt-out. Leave opted_out out to read the status only. Opting
+// out must be available for the caller's kind, or it is NOT_ALLOWED. An agent's owner
+// decides for the agent, so an agent is NOT_ALLOWED too. NOT_AVAILABLE while audit is off.
+// Each change is itself recorded.
+message SetAuditOptOut {
+  optional bool opted_out = 1;
 }
 
 message Done {}
@@ -627,6 +679,9 @@ message ConversationSummary {
   // A direct chat an agent opened with someone other than its owner, or a group an agent
   // created (spec 2026-11-09 proactive agents D13).
   bool started_by_agent = 14;
+  // Set while audit is on: whether the conversation is recorded. Absent for a group the
+  // caller left.
+  AuditDisclosure audit = 15;
 }
 
 // Hides a direct conversation from the caller's own listings, on all of the caller's
@@ -648,6 +703,9 @@ message ConversationFlags {
   bytes conversation_id = 1;
   bool hidden = 2;
   bool peer_deleted = 3;
+  // Set when the audit state changed, or when the user joined a recorded conversation.
+  // Absent: the audit state did not change.
+  AuditDisclosure audit = 4;
 }
 
 // The other member's positions; delivered is never below read.
@@ -687,6 +745,8 @@ message OpenDirect {
 
 message DirectOpened {
   bytes conversation_id = 1;
+  // Set while audit is on: show it before the first message.
+  AuditDisclosure audit = 2;
 }
 
 // Asks another user to become a contact (spec §5.5). If they already asked the caller,
@@ -732,6 +792,9 @@ enum ContactState {
 message Contact {
   bytes user_id = 1;
   ContactState state = 2;
+  // Set while audit is on, for a request the caller sent or may accept: whether their
+  // direct conversation would be recorded. Show it before accepting.
+  AuditDisclosure audit = 3;
 }
 
 message ListContacts {}
@@ -768,6 +831,8 @@ message RedeemInvite {
 message InviteRedeemed {
   // The invite's creator, now an accepted contact.
   bytes user_id = 1;
+  // Set while audit is on: whether their direct conversation is recorded.
+  AuditDisclosure audit = 2;
 }
 
 // Revokes one of the caller's invites. Revoking again does nothing.
@@ -900,6 +965,9 @@ enum ErrorCode {
   // An upload expired or was collected. Upload again, then resend with the SAME
   // client_msg_id. Retrying the unchanged frame cannot succeed.
   ERROR_CODE_ATTACHMENT_EXPIRED = 35;
+  // The audit trail cannot take records and the settings refuse to go on without it
+  // (onSinkFailure failClosed). Retry later.
+  ERROR_CODE_AUDIT_UNAVAILABLE = 36;
 }
 
 message Error {

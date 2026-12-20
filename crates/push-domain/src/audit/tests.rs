@@ -2,7 +2,7 @@
 //! actions and contacts.
 
 use push_audit::record::system::{ContactChange, Decider, MembershipChange, PolicyName};
-use push_audit::record::{AuditRecord, Body, Payload};
+use push_audit::record::{AuditRecord, Body, Payload, RecordKind};
 use push_audit::{AuditConfig, Content, EventFamily, OptOutRule};
 
 use super::allowed::{connection_version, policy_version};
@@ -124,7 +124,9 @@ async fn a_left_out_membership_change_lists_the_members_next() {
     svc.add_members(alice, group, &[carol]).await.unwrap();
     svc.rename_group(alice, group, "Renamed").await.unwrap();
 
-    assert!(records(&svc).await.is_empty(), "system is left out");
+    let records = records(&svc).await;
+    let kinds: Vec<_> = records.iter().map(|record| record.body.kind()).collect();
+    assert_eq!(kinds, [RecordKind::RecordingChanged], "system is left out");
     let mut tx = svc.store.begin().await.unwrap();
     let state = tx.audit_recording(group).await.unwrap().unwrap();
     tx.rollback().await.unwrap();

@@ -972,6 +972,7 @@ mod tests {
                 heartbeat_ms,
                 capabilities: Vec::new(),
                 attachment_max_bytes: 0,
+                audit: None,
             }),
         )
         .await;

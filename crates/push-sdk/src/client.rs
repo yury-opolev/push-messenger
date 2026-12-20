@@ -1073,6 +1073,7 @@ mod tests {
                 heartbeat_ms: 30_000,
                 capabilities,
                 attachment_max_bytes,
+                audit: None,
             };
             send(&mut socket, Body::Ready(ready)).await;
             (socket, identify)

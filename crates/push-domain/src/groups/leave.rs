@@ -51,13 +51,14 @@ pub(crate) async fn leave_on<T: Tx>(
             .await?
         {
             let view = ViewChange::automatic(user, conversation, true).under_lock();
-            audit::hidden(&mut *change.tx, at, view).await?;
+            let told = audit::hidden(&mut *change.tx, at, view).await?;
             events.push(Event::ConversationFlags {
                 user,
                 conversation,
                 hidden: true,
                 peer_deleted: false,
             });
+            events.extend(told);
         }
     }
     events.extend(change.finish(Some(user)).await?);

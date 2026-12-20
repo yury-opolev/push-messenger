@@ -8,12 +8,18 @@ mod allowed;
 mod calls;
 mod contacts;
 mod conversations;
+mod disclosure;
+#[cfg(test)]
+mod disclosure_tests;
 mod invites;
+mod opt_out;
 mod records;
 mod rule;
+mod status;
 mod system;
 #[cfg(test)]
 mod tests;
+mod transition;
 mod tx;
 mod views;
 
@@ -32,6 +38,7 @@ pub(crate) use contacts::{
     ContactStep, Request, contact_changed, contact_removed, contact_requested,
 };
 pub(crate) use conversations::{conversation_created, group_changed};
+pub use disclosure::{AuditDisclosure, AuditReason, AuditSelf};
 pub(crate) use invites::{invite_issued, invite_revoked};
 pub(crate) use records::{changed, sent};
 pub(crate) use system::{Moment, account_deleted, agent_enrolled, lock_conversation};
@@ -43,7 +50,7 @@ pub(crate) use views::{ViewChange, hidden};
 
 use crate::error::DomainResult;
 use crate::ids::{ConversationId, UserId};
-use crate::model::{Entry, Member, SendReceipt};
+use crate::model::{Entry, Member};
 use crate::service::Messaging;
 use crate::store::Tx;
 
@@ -127,6 +134,9 @@ struct Evaluation<'members> {
     recording: Recording<'members>,
     /// Whether the rule records the conversation now.
     recorded: bool,
+    /// Whether that differs from the stored state: the conversation started or stopped
+    /// being recorded, and its members are told ([`transition::announce`]).
+    changed: bool,
 }
 
 /// Whether the rule records a conversation of these member rows, with the opt-outs that
@@ -156,8 +166,8 @@ async fn evaluate<'members, T: Tx>(
     let states = tx.audit_members(&users).await?;
     let recorded = rule::is_recorded(&settings.config, &states);
     let previous = tx.audit_recording(conversation).await?;
-    let was = previous.is_some_and(|state| state.recorded);
-    if recorded != was {
+    let changed = recorded != previous.is_some_and(|state| state.recorded);
+    if changed {
         let snapshot_due = recorded || previous.is_some_and(|state| state.snapshot_due);
         let state = RecordingState {
             recorded,
@@ -173,21 +183,8 @@ async fn evaluate<'members, T: Tx>(
     Ok(Evaluation {
         recording,
         recorded,
+        changed,
     })
-}
-
-/// Applies the rule at a send. Returns `None` when the send is not recorded.
-async fn recording<'members, T: Tx>(
-    tx: &mut T,
-    members: &'members [Member],
-    settings: &AuditSettings,
-    receipt: &SendReceipt,
-) -> DomainResult<Option<Recording<'members>>> {
-    let Some(conversation) = current(members).first().map(|row| row.conversation_id) else {
-        return Ok(None);
-    };
-    let evaluation = evaluate(tx, settings, conversation, members, receipt.server_ts).await?;
-    Ok(evaluation.recorded.then_some(evaluation.recording))
 }
 
 /// Whether the conversation's next record is due to list its members. Clears the flag.
@@ -241,11 +238,11 @@ async fn take_snapshot<T: Tx>(
 async fn queue<T: Tx>(
     tx: &mut T,
     settings: &AuditSettings,
-    recording: Recording<'_>,
+    recording: &Recording<'_>,
     entry: &Entry,
     payload: Payload,
 ) -> DomainResult<()> {
-    let members_at_time = take_snapshot(tx, &recording, entry.server_ts).await?;
+    let members_at_time = take_snapshot(tx, recording, entry.server_ts).await?;
     let mut actor = rule::actor(&recording.states, entry.sender_id);
     actor.device_id = entry.sender_device_id.map(|device| device.0);
     let draft = Draft {

@@ -520,10 +520,11 @@ async fn contacts(world: &World, of: &Person) -> Vec<Contact> {
     listed.contacts
 }
 
-fn contact(person: &Person, state: ContactState) -> Contact {
+fn contact(user: UserId, state: ContactState) -> Contact {
     Contact {
-        user_id: id_bytes(person.user.0),
+        user_id: id_bytes(user.0),
         state: state.into(),
+        audit: None,
     }
 }
 
@@ -536,11 +537,11 @@ async fn contacts_are_requested_accepted_and_blocked_and_a_block_freezes_the_cha
     });
     assert_eq!(
         world.request(&alice, ask).await.unwrap(),
-        response::Body::Contact(contact(&bob, ContactState::RequestedOut))
+        response::Body::Contact(contact(bob.user, ContactState::RequestedOut))
     );
     assert_eq!(
         contacts(&world, &bob).await,
-        [contact(&alice, ContactState::RequestedIn)]
+        [contact(alice.user, ContactState::RequestedIn)]
     );
 
     // A direct conversation needs an accepted contact.
@@ -587,7 +588,7 @@ async fn contacts_are_requested_accepted_and_blocked_and_a_block_freezes_the_cha
     assert!(contacts(&world, &alice).await.is_empty());
     assert_eq!(
         contacts(&world, &bob).await,
-        [contact(&alice, ContactState::Blocked)]
+        [contact(alice.user, ContactState::Blocked)]
     );
     let entries = world.sync(bob.device).await;
     assert_eq!(
@@ -606,13 +607,9 @@ async fn contacts_are_requested_accepted_and_blocked_and_a_block_freezes_the_cha
     let stranger = request::Body::ContactRequest(ContactRequest {
         user_id: id_bytes(unknown.0),
     });
-    assert_eq!(
-        world.request(&alice, stranger).await.unwrap(),
-        response::Body::Contact(Contact {
-            user_id: id_bytes(unknown.0),
-            state: ContactState::RequestedOut.into(),
-        })
-    );
+    let answered = world.request(&alice, stranger).await.unwrap();
+    let pending = contact(unknown, ContactState::RequestedOut);
+    assert_eq!(answered, response::Body::Contact(pending));
     let own = request::Body::ContactRequest(ContactRequest {
         user_id: id_bytes(alice.user.0),
     });
@@ -646,15 +643,15 @@ async fn an_invite_makes_contacts_until_it_is_revoked_and_never_reveals_a_block(
     };
     // Codes are read case-insensitively.
     let lower = invite.code.to_lowercase();
-    assert_eq!(
-        world.request(&carol, redeem(&lower)).await.unwrap(),
-        response::Body::InviteRedeemed(InviteRedeemed {
-            user_id: id_bytes(alice.user.0),
-        })
-    );
+    let creator = InviteRedeemed {
+        user_id: id_bytes(alice.user.0),
+        audit: None,
+    };
+    let redeemed = world.request(&carol, redeem(&lower)).await.unwrap();
+    assert_eq!(redeemed, response::Body::InviteRedeemed(creator));
     assert_eq!(
         contacts(&world, &carol).await,
-        [contact(&alice, ContactState::Accepted)]
+        [contact(alice.user, ContactState::Accepted)]
     );
 
     // The creator's block looks like an unknown code.

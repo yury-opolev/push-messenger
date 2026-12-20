@@ -20,6 +20,7 @@ pub use byte_config::ByteConfig;
 pub mod calls;
 mod config;
 mod convert;
+mod disclosure;
 mod grpc;
 mod listeners;
 mod metrics;
