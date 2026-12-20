@@ -36,6 +36,37 @@ mod connection_tests {
                 .is_none()
         );
     }
+
+    #[test]
+    fn temporary_diagnostics_config_is_additive_and_strict() {
+        let value = serde_json::json!({
+            "version": 1,
+            "diagnostics": {"level": "verbose", "until": "2026-12-20T12:00:00Z"}
+        });
+        let config = serde_json::from_value::<TrayConfig>(value);
+        assert!(config.is_ok(), "temporary diagnostics must be configurable");
+        let encoded = serde_json::to_value(config.unwrap()).unwrap();
+        assert_eq!(encoded["diagnostics"]["level"], "verbose");
+        assert!(encoded["diagnostics"]["until"].as_str().is_some());
+        assert!(
+            serde_json::to_value(TrayConfig::default())
+                .unwrap()
+                .get("diagnostics")
+                .is_none()
+        );
+        for settings in [
+            serde_json::json!({"level": "all", "until": "2026-12-20T12:00:00Z"}),
+            serde_json::json!({"level": "verbose", "until": "TOKEN_SECRET"}),
+            serde_json::json!({"level": "verbose", "until": "2026-12-20T12:00:00Z", "token": "TOKEN_SECRET"}),
+        ] {
+            assert!(
+                serde_json::from_value::<TrayConfig>(serde_json::json!({
+                    "version": 1, "diagnostics": settings
+                }))
+                .is_err()
+            );
+        }
+    }
 }
 
 /// Why `tray.json` could not be read or written, or a folder not added.
@@ -76,6 +107,8 @@ pub struct TrayConfig {
     pub instances: Vec<Instance>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub connections: Vec<push_mcp_connections::ConnectionConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<crate::diagnostics::Config>,
     /// Show each agent's last line in the tray menu.
     #[serde(default, skip_serializing_if = "is_false")]
     pub menu_peek: bool,
@@ -169,6 +202,7 @@ impl Default for TrayConfig {
             version: VERSION,
             instances: Vec::new(),
             connections: Vec::new(),
+            diagnostics: None,
             menu_peek: false,
             reduce_motion: false,
             window: None,

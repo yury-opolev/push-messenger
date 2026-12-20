@@ -8,6 +8,57 @@ let browser;
 before(async () => { browser = await chromium.launch(); });
 after(async () => { await browser?.close(); });
 
+test("Temporary diagnostics toggle, expiry indicator and connection copy are actionable", async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  await page.addInitScript(() => {
+    window.diagnosticsEnabled = false;
+    window.diagnosticCalls = [];
+    window.copiedDiagnostics = null;
+    Object.defineProperty(navigator, "clipboard", {value: {async writeText(value) {
+      window.copiedDiagnostics = value;
+    }}});
+    window.__TAURI_INTERNALS__ = {invoke(command, args) {
+      if (command === "window_view") return Promise.resolve({view:{agents:[],global:{}}});
+      if (command === "connections_view") return Promise.resolve([{
+        name:"notes",mode:"oauth",resource:"example.test",state:"needs_sign_in",scopes:[],agents:[]
+      }]);
+      if (command === "diagnostics_view") return Promise.resolve({
+        enabled:window.diagnosticsEnabled,until:window.diagnosticsEnabled ? 1797800000 : null
+      });
+      if (command === "set_diagnostics") {
+        window.diagnosticCalls.push(args);
+        window.diagnosticsEnabled = args.enabled;
+        return Promise.resolve();
+      }
+      if (command === "connection_diagnostics") {
+        window.diagnosticCalls.push(args);
+        return Promise.resolve('{"stage":"refresh","http_status":400}\n');
+      }
+      return Promise.resolve();
+    }};
+  });
+  try {
+    await page.goto(pathToFileURL(path.join(__dirname, "../dist/index.html")).href);
+    const toggle = page.getByRole("checkbox", {name:"Verbose diagnostics for 24 h"});
+    await toggle.check();
+    await page.locator("#diagnosticsIndicator").getByText(/Verbose diagnostics on/).waitFor();
+    await page.locator("#showConnections").click();
+    await page.locator('[data-connection="notes"]').getByRole("button", {
+      name:"Copy diagnostics",exact:true
+    }).click();
+    await page.waitForFunction(() => window.copiedDiagnostics !== null);
+    assert.deepEqual(await page.evaluate(() => window.diagnosticCalls),
+      [{enabled:true},{name:"notes",limit:100}]);
+    assert.equal(await page.evaluate(() => window.copiedDiagnostics),
+      '{"stage":"refresh","http_status":400}\n');
+    await page.evaluate(() => {window.diagnosticsEnabled=false; return refreshConnections();});
+    await page.waitForFunction(() => !document.getElementById("verboseDiagnostics").checked);
+    assert.equal(await page.locator("#diagnosticsIndicator").isVisible(),false);
+    assert.equal(await page.getByRole("button",{name:"Copy diagnostics",exact:true}).isEnabled(),false);
+  } finally { await page.close(); }
+});
+
 test("Redirect conflicts are text-only and require explicit replacement confirmation", async () => {
   const page = await browser.newPage();
   page.setDefaultTimeout(5000);

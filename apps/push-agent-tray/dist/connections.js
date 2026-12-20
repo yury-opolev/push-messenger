@@ -4,6 +4,63 @@ let connectionSignature = "";
 let connectionRefreshing = false;
 const connectionPending = new Set();
 const connectionErrors = new Map();
+let diagnosticsStatus = {enabled: false, until: null};
+let diagnosticsRefreshing = false;
+let diagnosticsSetting = false;
+
+async function refreshDiagnostics() {
+  if (diagnosticsRefreshing || diagnosticsSetting) return;
+  diagnosticsRefreshing = true;
+  try {
+    const status = await invoke("diagnostics_view");
+    if (!status || typeof status.enabled !== "boolean"
+        || (status.enabled && !Number.isFinite(status.until))) {
+      throw new Error("Invalid diagnostics status");
+    }
+    const changed = status.enabled !== diagnosticsStatus.enabled || status.until !== diagnosticsStatus.until;
+    diagnosticsStatus = status;
+    $("verboseDiagnostics").checked = status.enabled;
+    $("diagnosticsIndicator").hidden = !status.enabled;
+    $("diagnosticsIndicator").textContent = status.enabled
+      ? "Verbose diagnostics on until " + dateTime(status.until * 1000) : "";
+    setProblem("diagnosticsProblem", "");
+    if (changed) renderConnections();
+  } catch (error) { setProblem("diagnosticsProblem", error); }
+  finally { diagnosticsRefreshing = false; }
+}
+
+async function setDiagnostics() {
+  diagnosticsSetting = true;
+  $("verboseDiagnostics").disabled = true;
+  try {
+    await invoke("set_diagnostics", {enabled: $("verboseDiagnostics").checked});
+    diagnosticsSetting = false;
+    await refreshDiagnostics();
+  } catch (error) {
+    $("verboseDiagnostics").checked = diagnosticsStatus.enabled;
+    setProblem("diagnosticsProblem", error);
+  } finally {
+    diagnosticsSetting = false;
+    $("verboseDiagnostics").disabled = false;
+  }
+}
+
+function diagnosticsButton(row) {
+  const button = el("button", "", "Copy diagnostics");
+  button.type = "button";
+  button.disabled = !diagnosticsStatus.enabled;
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      const records = await invoke("connection_diagnostics", {name: row.name, limit: 100});
+      if (typeof records !== "string") throw new Error("Invalid diagnostic records");
+      await navigator.clipboard.writeText(records);
+      connectionErrors.delete(row.name);
+    } catch (error) { connectionErrors.set(row.name, errorText(error)); }
+    finally { renderConnections(); }
+  });
+  return button;
+}
 
 function openConnections() {
   state.connectionsOpen = true;
@@ -18,6 +75,7 @@ async function refreshConnections() {
   connectionRefreshing = true;
   try {
     const rows = await invoke("connections_view");
+    await refreshDiagnostics();
     if (!Array.isArray(rows)) return;
     connectionRows = rows;
     $("showConnections").hidden = !rows.length;
@@ -88,6 +146,7 @@ function renderConnections() {
       });
       actions.append(button);
     }
+    actions.append(diagnosticsButton(row));
     card.append(actions, el("p", "refused", connectionErrors.get(row.name) || ""));
     return card;
   });
@@ -95,3 +154,4 @@ function renderConnections() {
 }
 
 document.getElementById("showConnections").addEventListener("click", openConnections);
+document.getElementById("verboseDiagnostics").addEventListener("change", setDiagnostics);

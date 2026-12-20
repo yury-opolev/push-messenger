@@ -1,8 +1,11 @@
 use super::TokenStore;
 use zeroize::Zeroizing;
+pub(super) mod diagnostics;
 mod envelope;
 mod files;
 mod native_list;
+mod operations;
+pub(super) use operations::store_result;
 #[cfg(any(test, windows))]
 mod protected;
 #[cfg(windows)]
@@ -121,9 +124,10 @@ fn native() -> Result<envelope::Envelope<PlatformKeys>, String> {
 }
 
 pub(super) fn public_error(error: &str) -> Option<&str> {
-    if ["write", "read"]
-        .iter()
-        .any(|operation| native_error_code(error, operation).is_some())
+    if file_error_code(error).is_some()
+        || ["write", "read"]
+            .iter()
+            .any(|operation| native_error_code(error, operation).is_some())
     {
         return Some(error);
     }
@@ -155,8 +159,9 @@ pub(super) fn public_error(error: &str) -> Option<&str> {
 }
 
 pub(super) fn invalid_record(error: &str) -> bool {
+    let message = file_error_code(error).map_or(error, |(message, _)| message);
     matches!(
-        error,
+        message,
         "invalid stored credential"
             | "encrypted credential file unreadable; sign in again"
             | "encrypted credential file missing; sign in again"
@@ -167,43 +172,34 @@ pub(super) fn invalid_record(error: &str) -> bool {
         .is_some_and(|code| matches!(code, 13 | 0x80090005 | 0x8009000b))
 }
 
-fn native_error_code(error: &str, operation: &str) -> Option<u32> {
+pub(super) fn native_error_code(error: &str, operation: &str) -> Option<u32> {
     let prefix = format!("OS secure store {operation} failed (Win32 error ");
     let code = error.strip_prefix(&prefix)?.strip_suffix(')')?;
+    checked_numeric_code(code)
+}
+
+pub(super) fn file_error_code(error: &str) -> Option<(&str, u32)> {
+    let (message, suffix) = error.rsplit_once(" (OS error ")?;
+    const MESSAGES: &[&str] = &[
+        "encrypted credential directory unavailable",
+        "cannot create private credential directory",
+        "unsafe encrypted credential directory",
+        "unsafe encrypted credential file",
+        "encrypted credential file unreadable; sign in again",
+        "encrypted credential file write failed",
+        "encrypted credential file deletion failed",
+    ];
+    if !MESSAGES.contains(&message) {
+        return None;
+    }
+    Some((message, checked_numeric_code(suffix.strip_suffix(')')?)?))
+}
+
+fn checked_numeric_code(code: &str) -> Option<u32> {
     if !code.is_empty() && code.bytes().all(|byte| byte.is_ascii_digit()) {
         code.parse().ok()
     } else {
         None
-    }
-}
-
-#[async_trait::async_trait]
-impl TokenStore for SecureStore {
-    async fn cleanup(&self) -> Result<(), String> {
-        tokio::task::spawn_blocking(|| native()?.cleanup())
-            .await
-            .map_err(|_| "OS secure store unavailable")?
-    }
-    async fn get(&self, key: &str) -> Result<Option<String>, String> {
-        let key = key.to_owned();
-        tokio::task::spawn_blocking(move || native()?.get(&key))
-            .await
-            .map_err(|_| "OS secure store unavailable")?
-    }
-
-    async fn set(&self, key: &str, value: &str) -> Result<(), String> {
-        let key = key.to_owned();
-        let value = Zeroizing::new(value.to_owned());
-        tokio::task::spawn_blocking(move || native()?.set(&key, &value))
-            .await
-            .map_err(|_| "OS secure store unavailable")?
-    }
-
-    async fn clear(&self, key: &str) -> Result<(), String> {
-        let key = key.to_owned();
-        tokio::task::spawn_blocking(move || native()?.clear(&key))
-            .await
-            .map_err(|_| "OS secure store unavailable")?
     }
 }
 

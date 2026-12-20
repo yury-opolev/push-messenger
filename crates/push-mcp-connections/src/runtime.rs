@@ -9,12 +9,20 @@ use serde_json::{Value, json};
 use tokio::io::BufReader;
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
+use tracing::{Instrument, instrument::WithSubscriber};
 use zeroize::Zeroize;
 
 use crate::{ConnectionConfig, Link, State, Status, adapter, secure_url};
+mod acquisition;
+mod actions;
 mod callback;
+pub mod diagnostics;
+mod http;
 mod oauth;
+mod persistence;
+mod startup;
 mod store;
+mod upstream;
 pub use store::SecureStore;
 
 const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
@@ -119,10 +127,12 @@ struct Connection {
 enum Write {
     Save {
         epoch: Epoch,
+        span: tracing::Span,
         credential: Box<Credential>,
         done: oneshot::Sender<Result<(), String>>,
     },
     Clear {
+        span: tracing::Span,
         done: oneshot::Sender<Result<(), String>>,
     },
 }
@@ -144,11 +154,7 @@ impl Manager {
         browser: Arc<dyn Browser>,
     ) -> Result<Arc<Self>, String> {
         crate::validate_configs(&configs)?;
-        let cleanup = if configs.is_empty() {
-            Ok(())
-        } else {
-            store.cleanup().await
-        };
+        let cleanup = startup::cleanup_store(&configs, store.as_ref()).await;
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
@@ -218,41 +224,9 @@ impl Manager {
             tasks: Mutex::default(),
         });
         for (c, receiver) in writers {
-            let store = m.store.clone();
-            let weak = Arc::downgrade(&c);
-            lock(&m.tasks).push(tokio::spawn(async move {
-                store_worker(weak, store, receiver).await
-            }));
-            if let Err(error) = &cleanup {
-                let mut session = lock(&c.session);
-                session.status.state = State::NeedsSignIn;
-                session.status.error = Some(
-                    store::public_error(error)
-                        .unwrap_or("Secure credential storage unavailable")
-                        .into(),
-                );
-            } else {
-                let manager = m.clone();
-                let epoch = lock(&c.session).epoch.clone();
-                lock(&m.tasks).push(tokio::spawn(
-                    async move { manager.initialize(c, epoch).await },
-                ));
-            }
+            m.start_connection(c, receiver, &cleanup);
         }
-        let weak = Arc::downgrade(&m);
-        let cancel = m.cancel.clone();
-        lock(&m.tasks).push(tokio::spawn(async move {
-            loop {
-                tokio::select! { _=cancel.cancelled()=>break, _=tokio::time::sleep(Duration::from_secs(30))=>{} }
-                let Some(m) = weak.upgrade() else { break };
-                for c in m.connections.values() {
-                    if lock(&c.session).status.state == State::Ready {
-                        let epoch = lock(&c.session).epoch.clone();
-                        let _ = m.access(c, &epoch, false).await;
-                    }
-                }
-            }
-        }));
+        m.start_periodic();
         Ok(m)
     }
     pub fn statuses(&self) -> Vec<Status> {
@@ -359,6 +333,23 @@ impl Manager {
             return;
         };
         let connection = self.connections.get(name).cloned();
+        diagnostics::span(
+            name,
+            connection
+                .as_ref()
+                .map_or(0, |c| lock(&c.session).epoch.number),
+        )
+        .in_scope(|| {
+            diagnostics::emit(
+                diagnostics::Stage::AdapterConnect,
+                if connection.is_some() {
+                    diagnostics::Outcome::Ok
+                } else {
+                    diagnostics::Outcome::Refused
+                },
+                diagnostics::Details::default(),
+            )
+        });
         let session = Arc::new(AdapterSession::default());
         let (tx, mut rx) = mpsc::channel::<Value>(32);
         let mut requests = tokio::task::JoinSet::new();
@@ -381,27 +372,9 @@ impl Manager {
                     let m = self.clone();
                     let tx = tx.clone();
                     let session = session.clone();
-                    requests.spawn(async move {
-                        let epoch = lock(&c.session).epoch.clone();
-                        let result = tokio::select! {
-                            _=epoch.cancel.cancelled()=>Err("signed out".into()),
-                            r=m.forward(&c, &epoch, session.clone(), &message, &tx)=>r
-                        };
-                        if result.is_ok()&&start_events {
-                            tokio::select! {
-                                _=epoch.cancel.cancelled()=>{},
-                                _=m.stream_events(&c,&epoch,session,&tx)=>{}
-                            }
-                        }
-                        if let Err(error) = result
-                            && message.get("id").is_some() {
-                            {
-                                let mut s = lock(&c.session);
-                                if check(&s, &epoch).is_ok() { s.status.error=Some(error.clone()); }
-                            }
-                            let _ = tx.send(adapter::error(id, &error)).await;
-                        }
-                    });
+                    requests.spawn(async move { m.serve_request(AdapterRequest {
+                        connection: c, session, message, reply: tx, start_events,
+                    }).await });
                 }
                 Some(message) = rx.recv() => {
                     if !matches!(tokio::time::timeout(Duration::from_secs(10),
@@ -411,59 +384,6 @@ impl Manager {
             }
         }
         requests.abort_all();
-    }
-    async fn initialize(self: Arc<Self>, c: Arc<Connection>, epoch: Epoch) {
-        let result = async {
-            let Some(account_key) = self.store.get(&c.key).await? else {
-                return Err("sign in from the tray".into());
-            };
-            if !account_key.starts_with(&format!("{}/", c.key)) {
-                return Err("invalid stored account".into());
-            }
-            let value = zeroize::Zeroizing::new(
-                self.store
-                    .get(&account_key)
-                    .await?
-                    .ok_or("missing stored credential")?,
-            );
-            let credential: Credential =
-                serde_json::from_str(&value).map_err(|_| "invalid stored credential")?;
-            credential.metadata.validate()?;
-            if credential.binding != c.binding
-                || credential.client_id != c.config.client_id
-                || credential.resource.as_deref() != c.config.resource_indicator()
-            {
-                return Err("stored credential does not match configuration".into());
-            }
-            let tokens = Tokens {
-                access_token: String::new(),
-                refresh_token: Some(credential.refresh_token.clone()),
-                expires_at: 0,
-                account: credential.account.clone(),
-                scopes: credential.scopes.clone(),
-                metadata: credential.metadata.clone(),
-                client_id: credential.client_id.clone(),
-                resource: credential.resource.clone(),
-                id_token: None,
-            };
-            {
-                let mut session = lock(&c.session);
-                check(&session, &epoch)?;
-                session.tokens = Some(tokens);
-            }
-            self.access(&c, &epoch, true).await.map(|_| ())
-        };
-        let result: Result<(), String> = tokio::select! {
-            _=epoch.cancel.cancelled()=>return, r=result=>r
-        };
-        if let Err(error) = result {
-            self.fail(
-                &c,
-                &epoch,
-                store::public_error(&error)
-                    .unwrap_or("silent acquisition failed; sign in from the tray"),
-            );
-        }
     }
     fn install(&self, c: &Connection, epoch: &Epoch, tokens: Tokens) -> Result<(), String> {
         let mut s = lock(&c.session);
@@ -505,14 +425,17 @@ impl Manager {
             c.writes
                 .send(Write::Save {
                     epoch: epoch.clone(),
+                    span: tracing::Span::current(),
                     credential: Box::new(credential),
                     done,
                 })
                 .map_err(|_| "secure store worker unavailable")?;
         }
-        receiver
+        let result = receiver
             .await
-            .map_err(|_| "secure store worker unavailable")?
+            .map_err(|_| "secure store worker unavailable".to_owned())
+            .and_then(|result| result);
+        store::store_result(diagnostics::Stage::ReSave, result)
     }
     async fn access(
         &self,
@@ -557,41 +480,7 @@ impl Manager {
             .ok_or("unknown connection")?
             .clone();
         if matches!(action, Action::SignOut | Action::Cancel) {
-            let epoch = {
-                let mut s = lock(&c.session);
-                s.epoch.cancel.cancel();
-                s.epoch = Epoch {
-                    number: s.epoch.number + 1,
-                    cancel: CancellationToken::new(),
-                };
-                s.tokens = None;
-                s.revoking = true;
-                s.pending = None;
-                s.status.state = State::SignedOut;
-                s.status.account = None;
-                s.status.expires_at = None;
-                s.status.error = None;
-                s.epoch.clone()
-            };
-            let (done, receiver) = oneshot::channel();
-            c.writes
-                .send(Write::Clear { done })
-                .map_err(|_| "secure store worker unavailable")?;
-            let result = receiver
-                .await
-                .map_err(|_| "secure store worker unavailable")?;
-            let mut s = lock(&c.session);
-            if s.epoch.number == epoch.number {
-                s.revoking = false;
-                if let Err(error) = &result {
-                    s.status.error = Some(
-                        store::public_error(error)
-                            .unwrap_or("OS secure store could not clear credential")
-                            .into(),
-                    );
-                }
-            }
-            return result;
+            return self.revoke(&c).await;
         }
         let _action = c
             .action
@@ -632,7 +521,7 @@ impl Manager {
                     Action::Test => self.test(&c, &epoch).await,
                     _ => unreachable!()
                 }
-            }=>r
+            }.instrument(diagnostics::span(&c.config.name, epoch.number))=>r
         };
         {
             let mut s = lock(&c.session);
@@ -686,108 +575,6 @@ impl Manager {
             }
         }).await.map_err(|_| "initialize timed out")?
     }
-    async fn forward(
-        &self,
-        c: &Connection,
-        epoch: &Epoch,
-        session: Arc<AdapterSession>,
-        message: &Value,
-        sender: &mpsc::Sender<Value>,
-    ) -> Result<(), String> {
-        {
-            let mut session_epoch = lock(&session.epoch);
-            if session_epoch.is_some_and(|n| n != epoch.number) {
-                return Err("signed out; restart this backend adapter".into());
-            }
-            *session_epoch = Some(epoch.number);
-        }
-        let _permit = self
-            .permits
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| "too many MCP requests")?;
-        let token = self.access(c, epoch, false).await?;
-        let mut attempts = 0;
-        let mut token = token;
-        let response = loop {
-            let id = session.id.lock().await.clone();
-            let mut request = self
-                .client
-                .post(&c.config.url)
-                .bearer_auth(&*token)
-                .header("accept", "application/json, text/event-stream")
-                .json(message);
-            if let Some(id) = id {
-                request = request.header("mcp-session-id", id);
-            }
-            if let Some(version) = message
-                .pointer("/params/protocolVersion")
-                .and_then(Value::as_str)
-            {
-                if version.len() > 128 {
-                    return Err("invalid protocol version".into());
-                }
-                *session.version.lock().await = Some(version.to_owned());
-            }
-            if let Some(version) = session.version.lock().await.clone() {
-                request = request.header("mcp-protocol-version", version);
-            }
-            let response = tokio::time::timeout(HEADER_TIMEOUT, request.send())
-                .await
-                .map_err(|_| "MCP request timed out")?
-                .map_err(|_| "MCP request failed")?;
-            {
-                let mut s = lock(&c.session);
-                check(&s, epoch)?;
-                s.status.last_use = Some(now());
-                s.status.last_status = Some(response.status().as_u16());
-                if response.status().is_success() {
-                    s.status.error = None;
-                }
-            }
-            if response.status() != reqwest::StatusCode::UNAUTHORIZED {
-                break response;
-            }
-            if attempts > 0 {
-                self.fail(
-                    c,
-                    epoch,
-                    "server refused authorization; sign in from the tray",
-                );
-                return Err(format!("{} needs sign-in in the tray", c.config.name));
-            }
-            token = self.access(c, epoch, true).await?;
-            attempts += 1;
-        };
-        if !response.status().is_success() {
-            return Err("MCP server refused request".into());
-        }
-        if let Some(id) = response.headers().get("mcp-session-id") {
-            let id = id.to_str().map_err(|_| "invalid MCP session id")?;
-            if id.len() > 1024 {
-                return Err("invalid MCP session id".into());
-            }
-            *session.id.lock().await = Some(id.to_owned());
-        }
-        let sse = response
-            .headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|s| s.starts_with("text/event-stream"));
-        let negotiated = (message["method"] == "initialize").then_some(&session.version);
-        let body = consume(
-            response,
-            sse,
-            sender,
-            message.get("id").cloned(),
-            None,
-            negotiated,
-        );
-        tokio::select! {
-            _=epoch.cancel.cancelled()=>Err("signed out".into()),
-            r=tokio::time::timeout(STREAM_LIFETIME, body)=>r.map_err(|_| "MCP stream expired")?
-        }
-    }
     async fn stream_events(
         &self,
         c: &Connection,
@@ -805,23 +592,9 @@ impl Manager {
             let mut token = self.access(c, epoch, false).await?;
             let mut attempts = 0;
             let response = loop {
-                let mut request = self
-                    .client
-                    .get(&c.config.url)
-                    .bearer_auth(&*token)
-                    .header("accept", "text/event-stream")
-                    .header("mcp-session-id", &id);
-                if let Some(version) = session.version.lock().await.clone() {
-                    request = request.header("mcp-protocol-version", version);
-                }
-                if let Some(last) = session.last_event.lock().await.as_deref()
-                    && !last.is_empty()
-                {
-                    request = request.header("last-event-id", last);
-                }
-                let response = match tokio::time::timeout(HEADER_TIMEOUT, request.send()).await {
-                    Ok(Ok(response)) => response,
-                    _ => {
+                let response = match self.event_request(c, &session, &id, &token).await {
+                    Ok(response) => response,
+                    Err(_) => {
                         tokio::time::sleep(Duration::from_secs(1)).await;
                         continue 'events;
                     }
@@ -846,7 +619,8 @@ impl Manager {
             if !response.status().is_success() {
                 return Err("MCP event stream unavailable".into());
             }
-            let _ = tokio::time::timeout(
+            let started = tokio::time::Instant::now();
+            let result = tokio::time::timeout(
                 STREAM_LIFETIME,
                 consume(
                     response,
@@ -858,6 +632,15 @@ impl Manager {
                 ),
             )
             .await;
+            diagnostics::emit(
+                diagnostics::Stage::UpstreamRequest,
+                if matches!(result, Ok(Ok(()))) {
+                    diagnostics::Outcome::Ok
+                } else {
+                    diagnostics::Outcome::Failed
+                },
+                http::stream_elapsed(started, &result),
+            );
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
@@ -885,6 +668,14 @@ struct AdapterSession {
     get_started: std::sync::atomic::AtomicBool,
 }
 
+struct AdapterRequest {
+    connection: Arc<Connection>,
+    session: Arc<AdapterSession>,
+    message: Value,
+    reply: mpsc::Sender<Value>,
+    start_events: bool,
+}
+
 fn message_method_initialized(data: &[u8]) -> bool {
     serde_json::from_slice::<Value>(data).is_ok_and(|v| v["method"] == "notifications/initialized")
 }
@@ -910,7 +701,7 @@ async fn consume(
         .await
         .map_err(|_| "MCP stream idle")?
     {
-        let chunk = chunk.map_err(|_| "MCP stream failed")?;
+        let chunk = chunk.map_err(http::chunk_error)?;
         total = total.saturating_add(chunk.len());
         if bytes.len() + chunk.len() > crate::MAX_MESSAGE || total > 64 * 1024 * 1024 {
             return Err("MCP response too large".into());
@@ -1012,6 +803,7 @@ async fn store_worker(
         match command {
             Write::Save {
                 epoch,
+                span,
                 credential,
                 done,
             } => {
@@ -1055,33 +847,14 @@ async fn store_worker(
                     store.set(&c.key, &key).await?;
                     check(&lock(&c.session), &epoch)
                 }
+                .instrument(span)
                 .await;
                 let _ = done.send(result);
             }
-            Write::Clear { done } => {
-                let result = async {
-                    let previous = store.get(&c.key).await;
-                    if let Ok(Some(key)) = &previous
-                        && key.starts_with(&format!("{}/", c.key))
-                    {
-                        known.insert(key.clone());
-                    }
-                    let mut result = Ok(());
-                    for key in &known {
-                        result = result.and(store.clear(key).await);
-                    }
-                    result = result.and(store.clear(&c.key).await);
-                    result?;
-                    // A successful group deletion does not require decoding its old index.
-                    if let Err(error) = previous
-                        && !store::invalid_record(&error)
-                    {
-                        return Err(error);
-                    }
-                    known.clear();
-                    Ok(())
-                }
-                .await;
+            Write::Clear { span, done } => {
+                let result = persistence::clear_known(&c, store.as_ref(), &mut known)
+                    .instrument(span)
+                    .await;
                 let _ = done.send(result);
             }
         }
