@@ -17,7 +17,7 @@ use crate::attachments::{
     Attachment, AttachmentStore, BlobDeletion, BlobRecord, GcReport, QUOTA_DAY, QUOTA_HOUR, Quota,
     QuotaUsage, UPLOAD_TTL, check_quota,
 };
-use crate::calls::{CallHistoryRow, HistoryCursor};
+use crate::calls::{CallHistoryRow, CallKeys, HistoryCursor};
 use crate::error::{DomainError, DomainResult};
 use crate::ids::{AttachmentId, ClientMsgId, ConversationId, DeviceId, MessageId, UserId};
 use crate::model::{
@@ -31,6 +31,7 @@ use crate::templates::TemplateRef;
 use crate::validation::ValidationError;
 
 mod audit;
+mod call_history;
 mod constraints;
 mod views;
 
@@ -1727,19 +1728,8 @@ impl Tx for InMemoryTx {
             .collect())
     }
 
-    async fn insert_call_history(&mut self, rows: &[CallHistoryRow]) -> DomainResult<()> {
-        for row in rows {
-            if !self.work.users.contains(&row.user) || !self.work.users.contains(&row.peer) {
-                return Err(missing("user"));
-            }
-        }
-        for row in rows {
-            self.work
-                .call_history
-                .entry((row.user, row.call_id))
-                .or_insert_with(|| (row.clone(), None));
-        }
-        Ok(())
+    async fn insert_call_history(&mut self, rows: &[CallHistoryRow]) -> DomainResult<CallKeys> {
+        call_history::insert(&mut self.work, rows)
     }
 
     async fn call_history(

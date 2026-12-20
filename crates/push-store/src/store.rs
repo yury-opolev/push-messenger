@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use push_domain::calls::{CallDirection, CallHistoryRow, EndReason, HistoryCursor};
+use push_domain::calls::{CallDirection, CallHistoryRow, CallKeys, EndReason, HistoryCursor};
 use push_domain::templates::TemplateRef;
 use push_domain::{
     AgentPolicy, AgentSettings, Attachment, AttachmentId, ClientMsgId, ContactState, Conversation,
@@ -2090,9 +2090,9 @@ impl Tx for PgTx {
         read_all(rows, rows::template_event)
     }
 
-    async fn insert_call_history(&mut self, rows: &[CallHistoryRow]) -> DomainResult<()> {
+    async fn insert_call_history(&mut self, rows: &[CallHistoryRow]) -> DomainResult<CallKeys> {
         if rows.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let users: Vec<Uuid> = rows.iter().map(|row| row.user.0).collect();
         let calls: Vec<Uuid> = rows.iter().map(|row| row.call_id).collect();
@@ -2107,14 +2107,14 @@ impl Tx for PgTx {
             .collect::<DomainResult<Vec<i32>>>()?;
         let outcomes: Vec<&str> = rows.iter().map(|row| row.outcome.as_str()).collect();
         let by_agent: Vec<bool> = rows.iter().map(|row| row.started_by_agent).collect();
-        sqlx::query(
+        let stored: Vec<(Uuid, Uuid)> = sqlx::query_as(
             "INSERT INTO messaging.call_history \
              (user_id, call_id, peer_user_id, direction, started_at, answered_at, ended_at, \
               duration_s, outcome, started_by_agent) \
              SELECT * FROM UNNEST($1::uuid[], $2::uuid[], $3::uuid[], $4::text[], \
                 $5::timestamptz[], $6::timestamptz[], $7::timestamptz[], $8::integer[], \
                 $9::text[], $10::boolean[]) \
-             ON CONFLICT (user_id, call_id) DO NOTHING",
+             ON CONFLICT (user_id, call_id) DO NOTHING RETURNING user_id, call_id",
         )
         .bind(users)
         .bind(calls)
@@ -2126,10 +2126,10 @@ impl Tx for PgTx {
         .bind(durations)
         .bind(outcomes)
         .bind(by_agent)
-        .execute(self.conn())
+        .fetch_all(self.conn())
         .await
         .map_err(store_error)?;
-        Ok(())
+        Ok(stored.into_iter().map(rows::call_key).collect())
     }
 
     async fn call_history(

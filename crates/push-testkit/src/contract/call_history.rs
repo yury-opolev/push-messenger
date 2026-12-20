@@ -43,6 +43,22 @@ async fn insert<S: Store>(store: &S, rows: &[CallHistoryRow]) {
     tx.commit().await.unwrap();
 }
 
+/// An insert reports the rows it stored: a row stored already is not stored again.
+async fn an_insert_reports_only_the_rows_it_stored<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let (alice, bob) = (UserId::new(), UserId::new());
+    add_users(&store, &[alice, bob]).await;
+    let rows = missed(alice, bob, 1);
+    let mut tx = store.begin().await.unwrap();
+    let first = tx.insert_call_history(&rows[..1]).await.unwrap();
+    assert_eq!(first, [(alice, rows[0].call_id)]);
+    let again = tx.insert_call_history(&rows).await.unwrap();
+    assert_eq!(again, [(bob, rows[1].call_id)]);
+    assert_eq!(tx.insert_call_history(&rows).await, Ok(Vec::new()));
+    assert_eq!(tx.insert_call_history(&[]).await, Ok(Vec::new()));
+    tx.rollback().await.unwrap();
+}
+
 /// Each participant reads only their own row; hiding one changes nothing for the other
 /// participant or for anyone else, and recording the call again does not show it again.
 async fn history_is_private_and_hides_per_side<B: Backend>(backend: &B) {
@@ -192,6 +208,7 @@ async fn a_row_of_an_unknown_user_is_refused<B: Backend>(backend: &B) {
 
 pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
     case_list![
+        an_insert_reports_only_the_rows_it_stored,
         history_is_private_and_hides_per_side,
         pages_are_newest_first_and_stable,
         retention_deletes_only_old_rows,

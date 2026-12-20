@@ -1,6 +1,5 @@
-use chrono::{DateTime, Utc};
-
 use super::begin_change;
+use crate::audit::{self, Moment, ViewChange};
 use crate::error::{DomainError, DomainResult};
 use crate::ids::{ConversationId, UserId};
 use crate::model::Role;
@@ -14,10 +13,10 @@ pub(crate) async fn leave_on<T: Tx>(
     tx: &mut T,
     user: UserId,
     conversation: ConversationId,
-    now: DateTime<Utc>,
+    at: Moment<'_>,
     hide_singleton: bool,
 ) -> DomainResult<Vec<Event>> {
-    let mut change = begin_change(tx, conversation, now).await?;
+    let mut change = begin_change(tx, conversation, at).await?;
     let mut leaver = change.member(user).cloned().ok_or(DomainError::NotMember)?;
     if !leaver.is_current() {
         return Ok(Vec::new());
@@ -48,9 +47,11 @@ pub(crate) async fn leave_on<T: Tx>(
         let user = remaining.user_id;
         if change
             .tx
-            .set_conversation_hidden(conversation, user, true, now)
+            .set_conversation_hidden(conversation, user, true, at.now)
             .await?
         {
+            let view = ViewChange::automatic(user, conversation, true).under_lock();
+            audit::hidden(&mut *change.tx, at, view).await?;
             events.push(Event::ConversationFlags {
                 user,
                 conversation,

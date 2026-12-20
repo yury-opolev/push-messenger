@@ -5,12 +5,16 @@ use chrono::{DateTime, TimeDelta, Utc};
 use uuid::Uuid;
 
 use super::machine::{CallDirection, EndReason};
+use crate::audit;
 use crate::clock::Clock;
 use crate::error::DomainResult;
 use crate::ids::UserId;
 use crate::notify::Notifier;
 use crate::service::Messaging;
 use crate::store::{Store, Tx};
+
+/// The `(user, call_id)` of call history rows.
+pub type CallKeys = Vec<(UserId, Uuid)>;
 
 /// The most rows one history page returns.
 pub const MAX_CALL_HISTORY_PAGE: u32 = 100;
@@ -106,7 +110,8 @@ where
     /// same user and call) is kept as it is, hidden or not.
     pub async fn record_call(&self, rows: &[CallHistoryRow]) -> DomainResult<()> {
         let mut tx = self.store.begin().await?;
-        tx.insert_call_history(rows).await?;
+        let stored = tx.insert_call_history(rows).await?;
+        audit::call_ended(&mut tx, self.moment(), rows, &stored).await?;
         tx.commit().await
     }
 

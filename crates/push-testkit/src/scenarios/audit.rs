@@ -10,10 +10,13 @@ use super::attachments::{images, upload};
 use super::rich::{APPROVAL, answer};
 use crate::{Backend, Case, Person, World, bodies, case_list, delete, message};
 
-/// Audit on, with every other setting at its default.
+/// Audit on for the chat families, with every other setting at its default. The system
+/// and call families have scenarios of their own.
 pub(super) fn enabled() -> AuditConfig {
+    use EventFamily::{Attachments, Deletes, Edits, Messages};
     AuditConfig {
         enabled: true,
+        include: vec![Messages, Edits, Deletes, Attachments],
         ..AuditConfig::default()
     }
 }

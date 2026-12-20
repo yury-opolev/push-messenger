@@ -1,5 +1,6 @@
 //! Per-user direct hiding and deleted agents (published contract: docs/deleted-accounts.md).
 
+use crate::audit::{self, Moment, ViewChange};
 use crate::clock::Clock;
 use crate::conversations::{require_conversation, require_member};
 use crate::error::DomainResult;
@@ -49,10 +50,15 @@ where
         if found.kind != ConversationKind::Direct {
             return Err(ValidationError::NotDirect.into());
         }
+        audit::lock_conversation(&mut tx, self.moment(), conversation).await?;
         let changed = tx
             .set_conversation_hidden(conversation, user, hidden, self.clock.now())
             .await?;
         let peer_deleted = changed && peer_deleted(&mut tx, user, conversation).await?;
+        if changed {
+            let change = ViewChange::by(user, conversation, hidden);
+            audit::hidden(&mut tx, self.moment(), change).await?;
+        }
         tx.commit().await?;
         if changed {
             self.publish(vec![Event::ConversationFlags {
@@ -76,11 +82,12 @@ where
         tx.insert_user(user).await?;
         let agent = tx.agent_owner(user).await?.is_some();
         let first = tx.mark_user_deleted(user, self.clock.now()).await?;
+        audit::account_deleted(&mut tx, self.moment(), user).await?;
         let apply_views = agent && tx.mark_agent_deletion_views_applied(user).await?;
         tx.delete_user_attachments(user).await?;
         let mut events = Vec::new();
         if first || apply_views {
-            events = deleted_direct_views(&mut tx, user, apply_views, self.clock.now()).await?;
+            events = deleted_direct_views(&mut tx, user, apply_views, self.moment()).await?;
         }
         tx.commit().await?;
         self.publish(events).await;
@@ -102,7 +109,7 @@ where
                     &mut tx,
                     user,
                     group.conversation.id,
-                    self.clock.now(),
+                    self.moment(),
                     true,
                 )
                 .await?;
@@ -134,6 +141,7 @@ where
             let mut tx = self.store.begin().await?;
             tx.lock_contact_pair(agent, peer).await?;
             let mut events = Vec::new();
+            audit::contact_removed(&mut tx, self.moment(), (agent, peer)).await?;
             tx.delete_contact(agent, peer).await?;
             if matches!(
                 tx.get_contact(peer, agent).await?,
@@ -160,13 +168,17 @@ async fn deleted_direct_views<T: Tx>(
     tx: &mut T,
     user: UserId,
     hide: bool,
-    now: chrono::DateTime<chrono::Utc>,
+    at: Moment<'_>,
 ) -> DomainResult<Vec<Event>> {
     let mut events = Vec::new();
     for (conversation, peer) in tx.direct_peers(user).await? {
-        if hide {
-            tx.set_conversation_hidden(conversation, peer, true, now)
-                .await?;
+        if hide
+            && tx
+                .set_conversation_hidden(conversation, peer, true, at.now)
+                .await?
+        {
+            let change = ViewChange::automatic(peer, conversation, true);
+            audit::hidden(tx, at, change).await?;
         }
         let hidden = tx
             .conversation_flags(peer)

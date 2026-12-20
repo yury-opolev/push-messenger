@@ -8,7 +8,7 @@ use super::chat::{
 };
 use super::system::{
     AccountDeleted, AgentEnrolled, ContactChanged, ConversationCreated, ConversationHidden,
-    ConversationRenamed, HeldActionDecided, MembershipChanged, PolicyChanged,
+    ConversationRenamed, HeldActionDecided, InviteChanged, MembershipChanged, PolicyChanged,
 };
 use super::trail::{
     ConfigApplied, KeysDestroyed, OptOutChanged, RecordingChanged, SinkOutage, TrailAccessed,
@@ -78,6 +78,7 @@ kinds! {
     MembershipChanged = "membership.changed", Some(System);
     ConversationHidden = "conversation.hidden", Some(System);
     ContactChanged = "contact.changed", Some(System);
+    InviteChanged = "invite.changed", Some(System);
     PolicyChanged = "policy.changed", Some(System);
     AgentEnrolled = "agent.enrolled", Some(System);
     AccountDeleted = "account.deleted", Some(System);

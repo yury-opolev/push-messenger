@@ -28,6 +28,13 @@ Notable changes for consumers of push-messenger. Newest first.
   format is a pre-release until then and may still change under `"v":1`. See
   [recording in message-svc](docs/audit-trail.md#recording-in-message-svc).
 
+- **System, call and identity audit records (preview).** With audit on, message-svc also
+  queues records of conversation creation, renames, membership changes, hiding, contact
+  requests and decisions, agent policies, held action decisions, enrolments, account
+  deletions and call metadata. Each record names who allowed an agent's step: the owner
+  or the agent's policy. Account deletion keeps the queued records. See
+  [system, call and identity records](docs/audit-trail.md#system-call-and-identity-records).
+
 - **Deleted-agent conversation cleanup and repair.** Deletion hides direct chats,
   ends group memberships with the usual system entries, and hides singleton groups.
   History and tombstone profiles stay intact. Startup and hourly reconciliation

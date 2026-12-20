@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 
+use crate::audit::{self, Moment};
 use crate::clock::Clock;
 use crate::contacts::are_contacts;
 use crate::error::{DomainError, DomainResult};
@@ -49,7 +50,7 @@ where
         {
             return self.wait_for_owner(tx, owner, action, new).await;
         }
-        if let Some(id) = create_direct(&mut tx, me, peer, by_agent, now).await? {
+        if let Some(id) = create_direct(&mut tx, me, peer, by_agent, self.moment_at(now)).await? {
             tx.commit().await?;
             return Ok(id);
         }
@@ -85,8 +86,9 @@ pub(crate) async fn create_direct<T: Tx>(
     me: UserId,
     peer: UserId,
     by_agent: bool,
-    now: DateTime<Utc>,
+    at: Moment<'_>,
 ) -> DomainResult<Option<ConversationId>> {
+    let now = at.now;
     let conversation = Conversation {
         id: ConversationId::new(),
         kind: ConversationKind::Direct,
@@ -116,6 +118,7 @@ pub(crate) async fn create_direct<T: Tx>(
             tx.create_cursor_if_absent(device, id, 0).await?;
         }
     }
+    audit::conversation_created(tx, at, id, me).await?;
     Ok(Some(id))
 }
 

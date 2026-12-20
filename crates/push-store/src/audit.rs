@@ -1,5 +1,6 @@
 //! The audit tables of the `messaging` schema: the outbox, the recording state of each
-//! conversation and the opt-outs (migration 0016).
+//! conversation and the opt-outs (migration 0016), and the marks of deleted accounts, held
+//! actions and invites (migration 0017).
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -8,7 +9,7 @@ use push_domain::audit::{
     AuditMember, AuditTx, OptOutChange, OutboxRow, RecordedMessage, RecordingState, decode_record,
     encode_record,
 };
-use push_domain::{ConversationId, DomainResult, MessageId, UserId};
+use push_domain::{ConversationId, DomainError, DomainResult, MessageId, UserId};
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -166,5 +167,88 @@ impl AuditTx for PgTx {
                 })
             })
             .collect()
+    }
+
+    async fn user_deleted_at(&mut self, user: UserId) -> DomainResult<Option<DateTime<Utc>>> {
+        sqlx::query_scalar("SELECT deleted_at FROM messaging.deleted_user WHERE user_id = $1")
+            .bind(user.0)
+            .fetch_optional(self.conn())
+            .await
+            .map_err(store_error)
+    }
+
+    async fn mark_audit_account_deleted(
+        &mut self,
+        user: UserId,
+        at: DateTime<Utc>,
+    ) -> DomainResult<bool> {
+        let inserted = sqlx::query(
+            "INSERT INTO messaging.audit_deleted_account (user_id, marked_at) VALUES ($1, $2) \
+             ON CONFLICT (user_id) DO NOTHING",
+        )
+        .bind(user.0)
+        .bind(at)
+        .execute(self.conn())
+        .await
+        .map_err(store_error)?;
+        Ok(inserted.rows_affected() == 1)
+    }
+
+    async fn lock_audit_conversation(&mut self, conversation: ConversationId) -> DomainResult<()> {
+        // The row lock that `next_seq`'s UPDATE takes, which changes no key: FOR NO KEY
+        // UPDATE conflicts with it and leaves foreign key checks of other rows alone.
+        let locked: Option<Uuid> = sqlx::query_scalar(
+            "SELECT conversation_id FROM messaging.conversation \
+             WHERE conversation_id = $1 FOR NO KEY UPDATE",
+        )
+        .bind(conversation.0)
+        .fetch_optional(self.conn())
+        .await
+        .map_err(store_error)?;
+        locked.map(|_| ()).ok_or(DomainError::ConversationNotFound)
+    }
+
+    async fn put_audit_held_action(&mut self, action: Uuid, policy: &str) -> DomainResult<()> {
+        sqlx::query(
+            "INSERT INTO messaging.audit_held_action (action_id, policy_version) VALUES ($1, $2) \
+             ON CONFLICT (action_id) DO UPDATE SET policy_version = EXCLUDED.policy_version",
+        )
+        .bind(action)
+        .bind(policy)
+        .execute(self.conn())
+        .await
+        .map_err(store_error)?;
+        Ok(())
+    }
+
+    async fn audit_held_action(&mut self, action: Uuid) -> DomainResult<Option<String>> {
+        sqlx::query_scalar(
+            "SELECT policy_version FROM messaging.audit_held_action WHERE action_id = $1",
+        )
+        .bind(action)
+        .fetch_optional(self.conn())
+        .await
+        .map_err(store_error)
+    }
+
+    async fn audit_invite(&mut self, code: &str) -> DomainResult<Option<Uuid>> {
+        sqlx::query_scalar("SELECT invite_id FROM messaging.audit_invite WHERE code = $1")
+            .bind(code)
+            .fetch_optional(self.conn())
+            .await
+            .map_err(store_error)
+    }
+
+    async fn put_audit_invite(&mut self, code: &str, invite: Uuid) -> DomainResult<()> {
+        sqlx::query(
+            "INSERT INTO messaging.audit_invite (code, invite_id) VALUES ($1, $2) \
+             ON CONFLICT (code) DO NOTHING",
+        )
+        .bind(code)
+        .bind(invite)
+        .execute(self.conn())
+        .await
+        .map_err(store_error)?;
+        Ok(())
     }
 }

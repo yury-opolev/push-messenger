@@ -6,8 +6,10 @@
 //! live code among a million would take about a billion attempts.
 
 use chrono::TimeDelta;
+use push_audit::record::system::ContactChange;
 use uuid::Uuid;
 
+use crate::audit::{self, ContactStep};
 use crate::clock::Clock;
 use crate::contacts::{are_contacts, contact_changed, set_contact};
 use crate::error::{DomainError, DomainResult};
@@ -59,9 +61,10 @@ where
             revoked_at: None,
         };
         let invite = Invite::from(&record);
-        if tx.insert_invite(record).await? == InsertOutcome::Duplicate {
+        if tx.insert_invite(record.clone()).await? == InsertOutcome::Duplicate {
             return Err(DomainError::Conflict);
         }
+        audit::invite_issued(&mut tx, self.moment(), &record).await?;
         tx.commit().await?;
         Ok(invite)
     }
@@ -78,6 +81,7 @@ where
             .ok_or(DomainError::InviteNotFound)?;
         if invite.revoked_at.is_none() {
             invite.revoked_at = Some(self.clock.now());
+            audit::invite_revoked(&mut tx, self.moment(), &invite).await?;
             tx.update_invite(invite).await?;
             tx.commit().await?;
         }
@@ -133,6 +137,8 @@ where
         }
         invite.uses += 1;
         tx.update_invite(invite).await?;
+        let step = ContactStep::new(redeemer, creator, ContactChange::Accepted).invite(&code);
+        audit::contact_changed(&mut tx, self.moment(), step).await?;
         crate::agents::owner_events(&mut tx, &mut events).await?;
         tx.commit().await?;
         self.publish(events).await;

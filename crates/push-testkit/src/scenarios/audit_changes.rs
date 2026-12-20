@@ -13,7 +13,7 @@ use super::audit::{
 use crate::{Backend, Case, World, case_list, delete};
 
 /// The kinds of the records, in order.
-fn kinds(records: &[AuditRecord]) -> Vec<&'static str> {
+pub(super) fn kinds(records: &[AuditRecord]) -> Vec<&'static str> {
     records
         .iter()
         .map(|record| record.body.kind().as_str())
@@ -115,7 +115,7 @@ async fn messages_sent_before_audit_was_on_are_not_recorded_when_changed<B: Back
 }
 
 /// The same world, recording as `config` says from now on.
-fn reconfigured<S: Store>(world: World<S>, config: AuditConfig) -> World<S> {
+pub(super) fn reconfigured<S: Store>(world: World<S>, config: AuditConfig) -> World<S> {
     World {
         svc: world.svc.with_audit(AuditSettings::new(config)),
         ..world

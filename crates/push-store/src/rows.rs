@@ -8,6 +8,7 @@ use push_domain::{
 };
 use sqlx::Row;
 use sqlx::postgres::PgRow;
+use uuid::Uuid;
 
 use crate::codes::decode;
 
@@ -198,4 +199,9 @@ pub(crate) fn template_event(row: &PgRow) -> Result<TemplateEvent, sqlx::Error> 
         note: row.try_get("note")?,
         at: row.try_get("at")?,
     })
+}
+
+/// The `(user, call_id)` of a stored call history row.
+pub(crate) fn call_key((user, call): (Uuid, Uuid)) -> (UserId, Uuid) {
+    (UserId(user), call)
 }

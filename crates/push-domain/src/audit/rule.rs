@@ -60,7 +60,7 @@ pub(crate) fn members_at_time(current: &[&Member], states: &[AuditMember]) -> Ve
         .collect()
 }
 
-fn role_name(role: Role) -> &'static str {
+pub(super) fn role_name(role: Role) -> &'static str {
     match role {
         Role::Admin => "admin",
         Role::Member => "member",
