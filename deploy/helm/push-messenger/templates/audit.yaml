@@ -1,0 +1,11 @@
+{{- /* The audit settings for push-audit (docs/audit-trail.md). No service mounts them yet. */ -}}
+{{- if or .Values.audit.enabled (include "push.auditHasPrimary" .) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "push.name" (dict "root" . "component" "audit") }}
+  labels:
+    {{- include "push.labels" (dict "root" . "component" "audit") | nindent 4 }}
+data:
+  audit.json: {{ include "push.auditPayload" . | toJson }}
+{{- end }}

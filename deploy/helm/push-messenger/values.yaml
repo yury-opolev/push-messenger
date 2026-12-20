@@ -441,6 +441,82 @@ calls:
         # The key with its auth token (default turn-twilio-token).
         authTokenSecret: ""
 
+# Audit trail (docs/audit-trail.md). Off by default: nothing is recorded and deletes erase.
+# Change it through a reviewed deploy. The chart refuses the settings push-audit refuses.
+# These settings are validated only; no service reads them yet.
+audit:
+  enabled: false
+  # all | agents (only conversations with at least one agent member)
+  scope: all
+  # full | metadata (no bodies and no argument values)
+  content: full
+  include: [messages, edits, deletes, system, attachments, calls, agentActions]
+  # bytes | hash | metadata. metadata content cannot keep bytes.
+  attachments: bytes
+  optOut:
+    # disallowed | allowed: whether each person may opt out.
+    people: disallowed
+    # disallowed | allowed: whether an agent's owner may opt the agent out.
+    agents: disallowed
+  retention:
+    # Required positive days with enabled or a primary sink. The storage lock equals the
+    # longer of the two, and a locked period can only be extended.
+    days: null
+    deletedAccountDays: null
+    legalHold: false
+  # none | cryptoShred
+  erasure: none
+  sink:
+    # Required with enabled, for example
+    # { type: immutableBlob, provider: azure, container: audit-trail, keyRef: audit-trail-key }.
+    # provider: azure | s3 | gcs. keyRef names the trail's own encryption key.
+    primary: null
+    # jsonl (zstd). parquet is planned and refused for now.
+    format: jsonl
+    # Copies for SIEM pipelines: [{ type: otlp | syslog | webhook, endpoint: "..." }].
+    # An endpoint must not carry a query string or credentials.
+    export: []
+  hot:
+    # postgres | tables | none
+    backend: postgres
+    postgres:
+      # null uses the chart's database settings.
+      host: null
+      database: push_audit
+      # password | entra
+      auth: password
+    tables:
+      provider: azure
+      # Required with backend tables.
+      account: null
+      # workloadIdentity | key
+      auth: workloadIdentity
+    # The hot window, at most retention.days.
+    days: 90
+    # Size cap; null for none. Whichever limit is reached first prunes the oldest day.
+    maxGb: 20
+    rehydrateMaxGb: 20
+    rehydrateTtlDays: 14
+  # The archive size limit.
+  quota:
+    maxGb: 500
+  # Archive tier ages in days; set ones must increase. null skips a tier.
+  tiering:
+    coolAfterDays: 30
+    coldAfterDays: 180
+    archiveAfterDays: null
+  # buffer | failClosed
+  onSinkFailure: buffer
+  buffer:
+    # Outbox bound while the sink is down. Over it, new records are counted and refused.
+    maxRecords: 1000000
+  exports:
+    # Local paths or storage URLs that admin exports may write to.
+    allowedTargets: [/var/push-audit-exports]
+    expiryDays: 30
+    label: Confidential
+  backfill: false
+
 postgres:
   # true: the bundled PostgreSQL below. false: an external server (postgres.external);
   # the bundled settings below are then unused.
