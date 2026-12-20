@@ -5,7 +5,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use push_audit::record::AuditRecord;
 use push_domain::audit::{
-    AuditMember, AuditTx, OptOutChange, OutboxRow, decode_record, encode_record,
+    AuditMember, AuditTx, OptOutChange, OutboxRow, RecordedMessage, RecordingState, decode_record,
+    encode_record,
 };
 use push_domain::{ConversationId, DomainResult, MessageId, UserId};
 use sqlx::Row;
@@ -61,30 +62,38 @@ impl AuditTx for PgTx {
     async fn audit_recording(
         &mut self,
         conversation: ConversationId,
-    ) -> DomainResult<Option<bool>> {
-        sqlx::query_scalar(
-            "SELECT recorded FROM messaging.audit_conversation_state WHERE conversation_id = $1",
+    ) -> DomainResult<Option<RecordingState>> {
+        let row: Option<(bool, bool)> = sqlx::query_as(
+            "SELECT recorded, snapshot_due FROM messaging.audit_conversation_state \
+             WHERE conversation_id = $1",
         )
         .bind(conversation.0)
         .fetch_optional(self.conn())
         .await
-        .map_err(store_error)
+        .map_err(store_error)?;
+        Ok(row.map(|(recorded, snapshot_due)| RecordingState {
+            recorded,
+            snapshot_due,
+        }))
     }
 
     async fn set_audit_recording(
         &mut self,
         conversation: ConversationId,
-        recorded: bool,
+        state: RecordingState,
         at: DateTime<Utc>,
     ) -> DomainResult<()> {
         sqlx::query(
-            "INSERT INTO messaging.audit_conversation_state (conversation_id, recorded, since) \
-             VALUES ($1, $2, $3) \
-             ON CONFLICT (conversation_id) DO UPDATE \
-             SET recorded = EXCLUDED.recorded, since = EXCLUDED.since",
+            "INSERT INTO messaging.audit_conversation_state \
+             (conversation_id, recorded, snapshot_due, since) VALUES ($1, $2, $3, $4) \
+             ON CONFLICT (conversation_id) DO UPDATE SET recorded = EXCLUDED.recorded, \
+             snapshot_due = EXCLUDED.snapshot_due, \
+             since = CASE WHEN audit_conversation_state.recorded = EXCLUDED.recorded \
+             THEN audit_conversation_state.since ELSE EXCLUDED.since END",
         )
         .bind(conversation.0)
-        .bind(recorded)
+        .bind(state.recorded)
+        .bind(state.snapshot_due)
         .bind(at)
         .execute(self.conn())
         .await
@@ -96,29 +105,32 @@ impl AuditTx for PgTx {
         &mut self,
         conversation: ConversationId,
         message: MessageId,
+        captured_seq: Option<i64>,
     ) -> DomainResult<()> {
         sqlx::query(
-            "INSERT INTO messaging.audit_message (message_id, conversation_id) VALUES ($1, $2) \
-             ON CONFLICT (message_id) DO NOTHING",
+            "INSERT INTO messaging.audit_message (message_id, conversation_id, captured_seq) \
+             VALUES ($1, $2, $3) \
+             ON CONFLICT (message_id) DO UPDATE SET captured_seq = EXCLUDED.captured_seq",
         )
         .bind(message.0)
         .bind(conversation.0)
+        .bind(captured_seq)
         .execute(self.conn())
         .await
         .map_err(store_error)?;
         Ok(())
     }
 
-    async fn is_audit_message(&mut self, message: MessageId) -> DomainResult<bool> {
-        sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM messaging.audit_message WHERE message_id = $1)",
+    async fn audit_message(&mut self, message: MessageId) -> DomainResult<Option<RecordedMessage>> {
+        let row: Option<Option<i64>> = sqlx::query_scalar(
+            "SELECT captured_seq FROM messaging.audit_message WHERE message_id = $1",
         )
         .bind(message.0)
-        .fetch_one(self.conn())
+        .fetch_optional(self.conn())
         .await
-        .map_err(store_error)
+        .map_err(store_error)?;
+        Ok(row.map(|captured_seq| RecordedMessage { captured_seq }))
     }
-
     async fn queue_audit_record(&mut self, record: &AuditRecord) -> DomainResult<()> {
         sqlx::query(
             "INSERT INTO messaging.audit_outbox \

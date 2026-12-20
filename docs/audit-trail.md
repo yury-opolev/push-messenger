@@ -133,7 +133,7 @@ A conversation is recorded while at least one member is audited. Then every mess
 
 - With `scope: agents`, a conversation also needs an agent member. An agent is an account with an owner.
 - An opt-out counts only where `optOut.people` or `optOut.agents` allows it. Stored opt-outs are kept when the setting is `disallowed`, but they do not count.
-- The first message record since a conversation became recorded lists the members, with their kind and role.
+- When a conversation becomes recorded, the next record queued for it lists the members, with their kind and role. That may be a message, edit or delete record, whichever comes first.
 - `messaging.audit_conversation_state` keeps whether each conversation is recorded now. A conversation without a row was never recorded.
 
 ### Edits and deletes
@@ -141,6 +141,8 @@ A conversation is recorded while at least one member is audited. Then every mess
 An edit or delete follows the message it changes. `messaging.audit_message` lists the messages that the rule recorded when they were sent. Their edits and deletes are recorded, even after every member opted out. The edits and deletes of other messages are never recorded, even when the conversation is recorded later. So no change copies earlier content into the trail. Messages sent before audit was turned on are not recorded.
 
 An edit record holds the body before and after the edit. Chat keeps only the latest edit text, but the trail keeps every one. A delete record holds the body and the attachment details that the delete erased from chat.
+
+A record holds the body that is replaced or erased only if the trail already holds that body in full. `audit_message` keeps the seq of that revision. A body written while audit was off, or while `content` was `metadata`, never enters the trail later. Then the edit or delete record leaves the old body out.
 
 A record lists attachments only when `include` has `attachments`. It holds their id, type, size and SHA-256. With `attachments: metadata` it leaves out the hash. Chat attachments have no file name, so `name` is empty.
 
@@ -150,6 +152,8 @@ Message, edit and delete records keep bodies exactly as they were sent. They are
 
 With audit off, none of this runs. No rows are written and chat behaves as before.
 ## Record schema
+
+The record format is a pre-release until the sink writer ships. Until then it may still change under `"v":1`.
 
 The trail is a set of JSON lines files. Each line is one record with `"v":1`. A reader refuses any other version. The `push-audit` crate holds the model, the encoding, the chain and the verifier.
 

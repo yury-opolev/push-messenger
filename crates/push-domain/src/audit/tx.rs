@@ -28,6 +28,22 @@ pub struct OptOutChange {
     pub at: DateTime<Utc>,
 }
 
+/// Whether a conversation is recorded, and whether its next record lists the members.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordingState {
+    pub recorded: bool,
+    /// Set when the conversation becomes recorded, cleared by the next record queued.
+    pub snapshot_due: bool,
+}
+
+/// A message that the rule recorded when it was sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordedMessage {
+    /// The seq of the entry whose body the trail holds in full: the message or its latest
+    /// recorded edit. `None` when no record holds a body of it.
+    pub captured_seq: Option<i64>,
+}
+
 /// A queued record and its place in the outbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutboxRow {
@@ -44,24 +60,30 @@ pub trait AuditTx: Send {
     async fn audit_members(&mut self, users: &[UserId]) -> DomainResult<Vec<AuditMember>>;
     /// Stores an opt-out choice, replacing the user's earlier one. The user must exist.
     async fn set_audit_opt_out(&mut self, change: OptOutChange) -> DomainResult<()>;
-    /// Whether the conversation's latest record was recorded; `None` if it never was.
-    async fn audit_recording(&mut self, conversation: ConversationId)
-    -> DomainResult<Option<bool>>;
-    /// Stores whether the conversation is recorded, since `at`. The conversation must exist.
+    /// The conversation's recording state; `None` if it was never recorded.
+    async fn audit_recording(
+        &mut self,
+        conversation: ConversationId,
+    ) -> DomainResult<Option<RecordingState>>;
+    /// Stores the conversation's recording state. Its `since` becomes `at` only when
+    /// `recorded` changes. The conversation must exist.
     async fn set_audit_recording(
         &mut self,
         conversation: ConversationId,
-        recorded: bool,
+        state: RecordingState,
         at: DateTime<Utc>,
     ) -> DomainResult<()>;
-    /// Remembers that the rule recorded `message` when it was sent. The conversation must exist.
+    /// Remembers that the rule recorded `message` when it was sent, and which body revision
+    /// the trail holds in full. A second call replaces the revision. The conversation must
+    /// exist.
     async fn mark_audit_message(
         &mut self,
         conversation: ConversationId,
         message: MessageId,
+        captured_seq: Option<i64>,
     ) -> DomainResult<()>;
-    /// Whether the rule recorded `message` when it was sent.
-    async fn is_audit_message(&mut self, message: MessageId) -> DomainResult<bool>;
+    /// The message, if the rule recorded it when it was sent.
+    async fn audit_message(&mut self, message: MessageId) -> DomainResult<Option<RecordedMessage>>;
     /// Adds a record to the outbox.
     async fn queue_audit_record(&mut self, record: &AuditRecord) -> DomainResult<()>;
     /// At most `limit` rows with an id above `after`, by id.

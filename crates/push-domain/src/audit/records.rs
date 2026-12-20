@@ -29,12 +29,16 @@ pub(crate) async fn sent<T: Tx>(
     let Some(recording) = recording(tx, members, settings, receipt).await? else {
         return Ok(());
     };
-    if !settings.includes(RecordKind::MessageSent) {
+    let content = settings.config().content;
+    let included = settings.includes(RecordKind::MessageSent);
+    let captured = (included && content == Content::Full).then_some(receipt.seq);
+    tx.mark_audit_message(recording.conversation, receipt.message_id, captured)
+        .await?;
+    if !included {
         return Ok(());
     }
-    let entry = appended(tx, members, receipt).await?;
+    let entry = appended(tx, recording.conversation, receipt).await?;
     let attachments = attachments(tx, settings, entry.message_id).await?;
-    let content = settings.config().content;
     let payload = Payload::MessageSent(MessageSent {
         message_id: entry.message_id.0,
         client_msg_id: Some(entry.client_msg_id.0),
@@ -49,58 +53,70 @@ pub(crate) async fn sent<T: Tx>(
 /// Queues the record of `change`, an edit or delete of `target`, when audit is on and the
 /// rule recorded `target` when it was sent. Call it before the target's body and
 /// attachments are erased.
+///
+/// The record holds the body being replaced or erased only if the trail already holds that
+/// revision in full. A body written while audit was off, or kept as metadata, stays out.
 pub(crate) async fn changed<T: Tx>(
     tx: &mut T,
     settings: Option<&AuditSettings>,
+    members: &[Member],
     target: &Entry,
     change: &Entry,
 ) -> DomainResult<()> {
     let Some(settings) = settings else {
         return Ok(());
     };
-    let kind = match change.kind {
-        EntryKind::Edit => RecordKind::MessageEdited,
-        _ => RecordKind::MessageDeleted,
+    let edit = change.kind == EntryKind::Edit;
+    let kind = if edit {
+        RecordKind::MessageEdited
+    } else {
+        RecordKind::MessageDeleted
     };
-    if !settings.includes(kind) || !tx.is_audit_message(target.message_id).await? {
+    if !settings.includes(kind) {
         return Ok(());
     }
-    let states = tx.audit_members(&[change.sender_id]).await?;
+    let Some(message) = tx.audit_message(target.message_id).await? else {
+        return Ok(());
+    };
     let content = settings.config().content;
-    let payload = if kind == RecordKind::MessageEdited {
+    let latest = target.edit_seq.unwrap_or(target.seq);
+    let replaced = (message.captured_seq == Some(latest))
+        .then_some(target.body.as_deref())
+        .flatten();
+    let payload = if edit {
+        let captured = (content == Content::Full).then_some(change.seq);
+        tx.mark_audit_message(target.conversation_id, target.message_id, captured)
+            .await?;
         Payload::MessageEdited(MessageEdited {
             message_id: target.message_id.0,
-            previous_body: text(content, target.body.as_deref()),
+            previous_body: text(content, replaced),
             body: text(content, change.body.as_deref()),
         })
     } else {
         Payload::MessageDeleted(MessageDeleted {
             message_id: target.message_id.0,
-            erased_body: text(content, target.body.as_deref()),
+            erased_body: text(content, replaced),
             erased_attachments: attachments(tx, settings, target.message_id).await?,
         })
     };
     let recording = Recording {
-        states,
-        members_at_time: None,
+        conversation: target.conversation_id,
+        states: tx.audit_members(&[change.sender_id]).await?,
+        members,
     };
     queue(tx, settings, recording, change, payload).await
 }
+
 /// The entry this transaction appended, as stored.
 async fn appended<T: Tx>(
     tx: &mut T,
-    members: &[Member],
+    conversation: ConversationId,
     receipt: &SendReceipt,
 ) -> DomainResult<Entry> {
-    let conversation = members
-        .first()
-        .map(|member| member.conversation_id)
-        .unwrap_or(ConversationId(uuid::Uuid::nil()));
     tx.entry_by_message_id(conversation, receipt.message_id)
         .await?
         .ok_or_else(|| DomainError::Store("the appended entry is missing".into()))
 }
-
 /// A body as the record keeps it: not at all with `content: metadata`.
 fn text(content: Content, body: Option<&[u8]>) -> Option<String> {
     match content {

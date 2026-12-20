@@ -3,7 +3,7 @@
 use push_audit::record::chat::{AttachmentProof, CardAnswer, ContentType, MessageSent};
 use push_audit::record::{Actor, ActorKind, AuditRecord, Body, Payload};
 use push_audit::{AuditConfig, Content, EventFamily, Hash, OptOutRule, Scope};
-use push_domain::audit::{AuditSettings, AuditTx, OptOutChange};
+use push_domain::audit::{AuditSettings, AuditTx, OptOutChange, RecordingState};
 use push_domain::{ContentType as PushContentType, ConversationId, MessageRef, Store, Tx};
 
 use super::attachments::{images, upload};
@@ -424,9 +424,15 @@ async fn include_selects_the_recorded_families<B: Backend>(backend: &B) {
         deleted.erased_attachments.is_empty(),
         "attachments are not included"
     );
-    assert!(
-        records[0].members_at_time.is_none(),
-        "only a message record lists the members"
+    assert_eq!(
+        deleted.erased_body, None,
+        "no record captured the edited text"
+    );
+    let members = records[0].members_at_time.as_ref();
+    assert_eq!(
+        members.map(Vec::len),
+        Some(2),
+        "the first record queued lists the members"
     );
 }
 
@@ -448,7 +454,7 @@ async fn audit_turned_off_records_nothing<B: Backend>(backend: &B) {
     assert_eq!(recording(&world, chat).await, None);
 }
 
-async fn recording<S: Store>(world: &World<S>, chat: ConversationId) -> Option<bool> {
+async fn recording<S: Store>(world: &World<S>, chat: ConversationId) -> Option<RecordingState> {
     let mut tx = world.store.begin().await.unwrap();
     let recorded = tx.audit_recording(chat).await.unwrap();
     tx.rollback().await.unwrap();

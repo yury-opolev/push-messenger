@@ -3,7 +3,7 @@
 use chrono::TimeDelta;
 use push_audit::record::chat::{ContentType, MessageSent};
 use push_audit::record::{Actor, AuditRecord, Body, Payload, Timestamp};
-use push_domain::audit::{AuditMember, AuditTx, OptOutChange};
+use push_domain::audit::{AuditMember, AuditTx, OptOutChange, RecordedMessage, RecordingState};
 use push_domain::{ConversationId, MessageId, Store, Tx, UserId};
 use uuid::Uuid;
 
@@ -121,51 +121,63 @@ async fn an_opt_out_needs_a_known_user<B: Backend>(backend: &B) {
     tx.rollback().await.unwrap();
 }
 
+fn state(recorded: bool, snapshot_due: bool) -> RecordingState {
+    RecordingState {
+        recorded,
+        snapshot_due,
+    }
+}
+
 async fn the_recording_state_is_kept_per_conversation<B: Backend>(backend: &B) {
     let chat = conversation();
     let store = store_with(backend, chat.clone()).await;
     let mut tx = store.begin().await.unwrap();
     assert_eq!(tx.audit_recording(chat.id).await.unwrap(), None);
-    tx.set_audit_recording(chat.id, true, start())
+    tx.set_audit_recording(chat.id, state(true, true), start())
         .await
         .unwrap();
-    tx.set_audit_recording(chat.id, false, start())
+    tx.set_audit_recording(chat.id, state(false, true), start())
         .await
         .unwrap();
     tx.commit().await.unwrap();
 
     let mut tx = store.begin().await.unwrap();
-    assert_eq!(tx.audit_recording(chat.id).await.unwrap(), Some(false));
-    assert_eq!(
-        tx.audit_recording(ConversationId::new()).await.unwrap(),
-        None
-    );
+    let kept = tx.audit_recording(chat.id).await.unwrap();
+    assert_eq!(kept, Some(state(false, true)));
+    let other = tx.audit_recording(ConversationId::new()).await.unwrap();
+    assert_eq!(other, None);
     tx.rollback().await.unwrap();
     let mut tx = store.begin().await.unwrap();
-    let unknown = tx.set_audit_recording(ConversationId::new(), true, start());
+    let unknown = tx.set_audit_recording(ConversationId::new(), state(true, true), start());
     assert!(unknown.await.is_err());
     tx.rollback().await.unwrap();
 }
 
-async fn recorded_messages_are_remembered_per_message<B: Backend>(backend: &B) {
+async fn recorded_messages_keep_their_latest_captured_revision<B: Backend>(backend: &B) {
     let chat = conversation();
     let store = store_with(backend, chat.clone()).await;
     let (recorded, other) = (MessageId::new(), MessageId::new());
     let mut tx = store.begin().await.unwrap();
-    tx.mark_audit_message(chat.id, recorded).await.unwrap();
-    tx.mark_audit_message(chat.id, recorded).await.unwrap();
+    tx.mark_audit_message(chat.id, recorded, Some(1))
+        .await
+        .unwrap();
+    tx.mark_audit_message(chat.id, recorded, Some(3))
+        .await
+        .unwrap();
+    tx.mark_audit_message(chat.id, other, None).await.unwrap();
     tx.commit().await.unwrap();
 
     let mut tx = store.begin().await.unwrap();
-    assert!(tx.is_audit_message(recorded).await.unwrap());
-    assert!(!tx.is_audit_message(other).await.unwrap());
+    let captured = |seq| Some(RecordedMessage { captured_seq: seq });
+    assert_eq!(tx.audit_message(recorded).await.unwrap(), captured(Some(3)));
+    assert_eq!(tx.audit_message(other).await.unwrap(), captured(None));
+    assert_eq!(tx.audit_message(MessageId::new()).await.unwrap(), None);
     tx.rollback().await.unwrap();
     let mut tx = store.begin().await.unwrap();
-    let unknown = tx.mark_audit_message(ConversationId::new(), other);
+    let unknown = tx.mark_audit_message(ConversationId::new(), MessageId::new(), None);
     assert!(unknown.await.is_err());
     tx.rollback().await.unwrap();
 }
-
 pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
     case_list![
         queued_records_are_read_back_in_order,
@@ -173,6 +185,6 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         members_report_their_owner_and_latest_opt_out,
         an_opt_out_needs_a_known_user,
         the_recording_state_is_kept_per_conversation,
-        recorded_messages_are_remembered_per_message,
+        recorded_messages_keep_their_latest_captured_revision,
     ]
 }

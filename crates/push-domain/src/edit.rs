@@ -201,7 +201,7 @@ where
         };
         let receipt = SendReceipt::from(&entry);
         // Recorded before the body and attachments are erased below.
-        audit::changed(&mut tx, self.audit.as_deref(), &target, &entry).await?;
+        audit::changed(&mut tx, self.audit.as_deref(), &members, &target, &entry).await?;
         if tx.insert_entry(entry).await? == InsertOutcome::Duplicate {
             tx.rollback().await?;
             return self

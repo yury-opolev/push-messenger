@@ -7,7 +7,10 @@ use chrono::{DateTime, Utc};
 use push_audit::record::AuditRecord;
 
 use super::{InMemoryTx, missing};
-use crate::audit::{AuditMember, AuditTx, OptOutChange, OutboxRow, decode_record, encode_record};
+use crate::audit::{
+    AuditMember, AuditTx, OptOutChange, OutboxRow, RecordedMessage, RecordingState, decode_record,
+    encode_record,
+};
 use crate::error::DomainResult;
 use crate::ids::{ConversationId, MessageId, UserId};
 
@@ -18,9 +21,11 @@ pub(super) struct AuditState {
     outbox: Vec<(i64, String)>,
     /// The last id given, as the outbox's sequence. A rolled-back id is reused here.
     last_id: i64,
-    conversations: HashMap<ConversationId, (bool, DateTime<Utc>)>,
+    /// Each state with its `since`.
+    conversations: HashMap<ConversationId, (RecordingState, DateTime<Utc>)>,
     opt_outs: HashMap<UserId, OptOutChange>,
-    messages: HashMap<MessageId, ConversationId>,
+    /// Each recorded message with its conversation and captured revision.
+    messages: HashMap<MessageId, (ConversationId, Option<i64>)>,
 }
 
 #[async_trait]
@@ -52,22 +57,26 @@ impl AuditTx for InMemoryTx {
     async fn audit_recording(
         &mut self,
         conversation: ConversationId,
-    ) -> DomainResult<Option<bool>> {
+    ) -> DomainResult<Option<RecordingState>> {
         let state = self.work.audit.conversations.get(&conversation);
-        Ok(state.map(|(recorded, _)| *recorded))
+        Ok(state.map(|(state, _)| *state))
     }
 
     async fn set_audit_recording(
         &mut self,
         conversation: ConversationId,
-        recorded: bool,
+        state: RecordingState,
         at: DateTime<Utc>,
     ) -> DomainResult<()> {
         if !self.work.conversations.contains_key(&conversation) {
             return Err(missing("conversation"));
         }
         let states = &mut self.work.audit.conversations;
-        states.insert(conversation, (recorded, at));
+        let since = match states.get(&conversation) {
+            Some((previous, since)) if previous.recorded == state.recorded => *since,
+            _ => at,
+        };
+        states.insert(conversation, (state, since));
         Ok(())
     }
 
@@ -75,18 +84,23 @@ impl AuditTx for InMemoryTx {
         &mut self,
         conversation: ConversationId,
         message: MessageId,
+        captured_seq: Option<i64>,
     ) -> DomainResult<()> {
         if !self.work.conversations.contains_key(&conversation) {
             return Err(missing("conversation"));
         }
-        self.work.audit.messages.insert(message, conversation);
+        let messages = &mut self.work.audit.messages;
+        let conversation = messages.get(&message).map_or(conversation, |row| row.0);
+        messages.insert(message, (conversation, captured_seq));
         Ok(())
     }
 
-    async fn is_audit_message(&mut self, message: MessageId) -> DomainResult<bool> {
-        Ok(self.work.audit.messages.contains_key(&message))
+    async fn audit_message(&mut self, message: MessageId) -> DomainResult<Option<RecordedMessage>> {
+        let row = self.work.audit.messages.get(&message);
+        Ok(row.map(|(_, captured_seq)| RecordedMessage {
+            captured_seq: *captured_seq,
+        }))
     }
-
     async fn queue_audit_record(&mut self, record: &AuditRecord) -> DomainResult<()> {
         let text = encode_record(record)?;
         let audit = &mut self.work.audit;

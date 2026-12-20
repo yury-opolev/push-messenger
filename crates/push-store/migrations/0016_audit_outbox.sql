@@ -20,20 +20,25 @@ CREATE TABLE messaging.audit_outbox (
     config_version  text NOT NULL
 );
 
--- Whether a conversation's latest record was recorded, and since when. A conversation
+-- Whether a conversation is recorded, and since when. snapshot_due is set when it becomes
+-- recorded; the next record queued lists the members and clears it. A conversation
 -- without a row has never been recorded.
 CREATE TABLE messaging.audit_conversation_state (
     conversation_id uuid PRIMARY KEY
         REFERENCES messaging.conversation ON DELETE CASCADE,
     recorded        boolean NOT NULL,
+    snapshot_due    boolean NOT NULL,
     since           timestamptz NOT NULL
 );
 
 -- The messages that were recorded when they were sent. Their edits and deletes are
--- recorded; those of other messages are not, whatever the rule says later.
+-- recorded; those of other messages are not, whatever the rule says later. captured_seq
+-- is the seq of the entry whose body the trail holds in full: the message or its latest
+-- recorded edit. A delete or edit records the old body only if it is that revision.
 CREATE TABLE messaging.audit_message (
     message_id      uuid PRIMARY KEY,
-    conversation_id uuid NOT NULL REFERENCES messaging.conversation ON DELETE CASCADE
+    conversation_id uuid NOT NULL REFERENCES messaging.conversation ON DELETE CASCADE,
+    captured_seq    bigint
 );
 
 -- A member's own choice to opt out of recording, or an owner's for an agent. The
