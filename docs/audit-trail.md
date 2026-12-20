@@ -226,6 +226,8 @@ Clients that do not list `CAPABILITY_AUDIT_DISCLOSURE` in `Identify` get each `a
 
 The rewritten text comes from the nil id, not from the member whose change caused it. So no client takes it as that member's message. push-sdk lists the capability in every `Identify` and keeps the entry as a system entry. push-bridge ignores any message from the nil id: it never prompts its backend or replies to one.
 
+push-sdk stores what the server discloses. Each conversation and each contact keeps its last notice, and the user's own status is kept from `Ready`. A notice in `ConversationFlags` becomes the `AuditChanged` event. Apps read the status, opt out, and preview and redeem invites with the calls in [the bindings guide](sdk-bindings.md#audit-disclosure). Node and C have the same calls.
+
 Roll out in this order: upgrade the bridges and the SDK clients first, then turn audit on. An older bridge gets the notice as a text from the nil id, and it may answer that text as a stranger's message.
 
 push-sdk lists `CAPABILITY_AUDIT_DISCLOSURE` in its `Identify` whether or not audit is on. That client frame is the one accepted exception to the rule that audit off changes no byte: servers without audit ignore the capability, and every server frame stays the same.
@@ -336,7 +338,7 @@ Agent action arguments and MCP destinations are checked before they are recorded
 
 ## Work still to come
 
-- Disclosure (stage S5b): the SDK fields and event, the bindings, and the owner route that opts an agent out.
+- The owner route that opts an agent out: auth-svc and the SDK's owner calls. It waits for the agent owner changes in auth-svc.
 - `ERROR_CODE_AUDIT_UNAVAILABLE` is reserved for `onSinkFailure: failClosed`, which needs the sink writer.
 
 - Retention (stages S10 and S11): reconcile account deletions from chat's tombstones in `messaging.deleted_user`. A deletion while audit was off has no `account.deleted` marker, but the tombstone keeps the deletion and its time. Apply `retention.deletedAccountDays` from that time.
