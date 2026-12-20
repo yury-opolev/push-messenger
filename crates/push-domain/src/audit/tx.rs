@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use push_audit::canonical_json;
 use push_audit::record::AuditRecord;
+use uuid::Uuid;
 
 use crate::error::{DomainError, DomainResult};
 use crate::ids::{ConversationId, MessageId, UserId};
@@ -88,6 +89,24 @@ pub trait AuditTx: Send {
     async fn queue_audit_record(&mut self, record: &AuditRecord) -> DomainResult<()>;
     /// At most `limit` rows with an id above `after`, by id.
     async fn audit_outbox(&mut self, after: i64, limit: u32) -> DomainResult<Vec<OutboxRow>>;
+    /// Remembers that the trail has the deletion of `user`. Returns whether it is new.
+    async fn mark_audit_account_deleted(
+        &mut self,
+        user: UserId,
+        at: DateTime<Utc>,
+    ) -> DomainResult<bool>;
+    /// Takes the conversation's lock, the one that appends take, without taking a `seq`.
+    /// `ConversationNotFound` when there is no such conversation.
+    async fn lock_audit_conversation(&mut self, conversation: ConversationId) -> DomainResult<()>;
+    /// Remembers the policy version that held an outgoing action. The action must exist.
+    async fn put_audit_held_action(&mut self, action: Uuid, policy: &str) -> DomainResult<()>;
+    /// The policy version that held the action, if the trail remembered one.
+    async fn audit_held_action(&mut self, action: Uuid) -> DomainResult<Option<String>>;
+    /// The id that stands for the invite with this code in the trail. The code itself is
+    /// never recorded.
+    async fn audit_invite(&mut self, code: &str) -> DomainResult<Option<Uuid>>;
+    /// Gives the invite with this code its id for the trail. The invite must exist.
+    async fn put_audit_invite(&mut self, code: &str, invite: Uuid) -> DomainResult<()>;
 }
 
 /// A record as the outbox stores it: canonical JSON text. It keeps every character of a

@@ -5,13 +5,14 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use push_audit::record::AuditRecord;
+use uuid::Uuid;
 
 use super::{InMemoryTx, missing};
 use crate::audit::{
     AuditMember, AuditTx, OptOutChange, OutboxRow, RecordedMessage, RecordingState, decode_record,
     encode_record,
 };
-use crate::error::DomainResult;
+use crate::error::{DomainError, DomainResult};
 use crate::ids::{ConversationId, MessageId, UserId};
 
 /// `audit_outbox`, `audit_conversation_state`, `audit_message` and `audit_opt_out`.
@@ -26,6 +27,11 @@ pub(super) struct AuditState {
     opt_outs: HashMap<UserId, OptOutChange>,
     /// Each recorded message with its conversation and captured revision.
     messages: HashMap<MessageId, (ConversationId, Option<i64>)>,
+    deleted_accounts: HashMap<UserId, DateTime<Utc>>,
+    /// The policy version that held each outgoing action.
+    held_actions: HashMap<Uuid, String>,
+    /// The trail's id of each invite, by code.
+    invites: HashMap<String, Uuid>,
 }
 
 #[async_trait]
@@ -123,5 +129,48 @@ impl AuditTx for InMemoryTx {
                 })
             })
             .collect()
+    }
+
+    async fn mark_audit_account_deleted(
+        &mut self,
+        user: UserId,
+        at: DateTime<Utc>,
+    ) -> DomainResult<bool> {
+        let marks = &mut self.work.audit.deleted_accounts;
+        Ok(marks.insert(user, at).is_none())
+    }
+
+    async fn lock_audit_conversation(&mut self, conversation: ConversationId) -> DomainResult<()> {
+        // A transaction of the in-memory store holds the whole store already.
+        match self.work.conversations.contains_key(&conversation) {
+            true => Ok(()),
+            false => Err(DomainError::ConversationNotFound),
+        }
+    }
+
+    async fn put_audit_held_action(&mut self, action: Uuid, policy: &str) -> DomainResult<()> {
+        if !self.work.outgoing.contains_key(&action) {
+            return Err(missing("outgoing action"));
+        }
+        let held = &mut self.work.audit.held_actions;
+        held.insert(action, policy.to_string());
+        Ok(())
+    }
+
+    async fn audit_held_action(&mut self, action: Uuid) -> DomainResult<Option<String>> {
+        Ok(self.work.audit.held_actions.get(&action).cloned())
+    }
+
+    async fn audit_invite(&mut self, code: &str) -> DomainResult<Option<Uuid>> {
+        Ok(self.work.audit.invites.get(code).copied())
+    }
+
+    async fn put_audit_invite(&mut self, code: &str, invite: Uuid) -> DomainResult<()> {
+        if !self.work.invites.contains_key(code) {
+            return Err(missing("invite"));
+        }
+        let invites = &mut self.work.audit.invites;
+        invites.entry(code.to_string()).or_insert(invite);
+        Ok(())
     }
 }
