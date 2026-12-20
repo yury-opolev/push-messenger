@@ -230,20 +230,19 @@ push-sdk lists `CAPABILITY_AUDIT_DISCLOSURE` in its `Identify` whether or not au
 
 While audit is off, no field is set and requests read and write nothing for audit. The frames are the same bytes as before.
 
-`messaging.audit_run` remembers whether the last run of message-svc had audit on.
+`messaging.audit_run` remembers the runs of message-svc that had audit on.
 
-- A run with audit on starts a new generation at startup: audit is on, and the sweep is not done.
-- A run with audit off reads the row once at startup. A deployment that never turned audit on has no row and no recorded conversation, so it pays that one read and nothing else.
-- A deployment from before the row, with a recorded conversation, counts as one whose last run had audit on.
-- When the last run had audit on, or its sweep did not finish, the run with audit off claims the sweep of that generation. In the background, it tells each recorded conversation once. It appends an `audit_recording` entry with reason `audit_off` from the nil id, clears the stored state, wakes the members and gives them `ConversationFlags` with `audit` set. It queues no record. Then it marks the sweep done.
+- A run with audit on starts a new generation before it serves.
+- A run with audit off checks, in one read at startup, whether any conversation is stored recorded. That read uses an index of the recorded conversations. A deployment that never turned audit on has no row and no recorded conversation, so it pays that one read and nothing else.
+- When a conversation is recorded, the run claims the sweep of the current generation. In the background, it tells each recorded conversation once. It appends an `audit_recording` entry with reason `audit_off` from the nil id, clears the stored state, wakes the members and gives them `ConversationFlags` with `audit` set. It queues no record.
 - Each conversation changes in a transaction of its own, so a sweep that stops halfway goes on at the next start. A group without current members only has its state cleared.
 - When audit is turned on again, each recorded conversation gets a new entry at its next send or change.
 
 During a rolling update, replicas may disagree about audit.
 
-- Each step of a sweep first locks the run row for share. It goes on only while audit is still off in the generation that it claimed. A run with audit on that starts meanwhile starts a new generation, so the sweep stops, and it is never marked done.
-- The sweep is marked done only when no conversation is stored recorded. While an older replica with audit on still records conversations, the sweep tries again every 30 seconds.
-- So toggling audit during a rolling update converges once every replica has the same setting.
+- A run with audit off checks again every 30 seconds for 15 minutes after it starts, and sweeps what an older replica with audit on recorded meanwhile. Then it stops reading. A deployment that never turned audit on does not check again.
+- Each step of a sweep first locks the run row for share. It goes on only while audit is still off in the generation that it claimed. A run with audit on that starts meanwhile starts a new generation, so the sweep stops and the run with audit off stops checking.
+- So toggling audit during a rolling update converges once every replica has the same setting, if the old replicas drain within 15 minutes. A conversation that an old replica records later is swept at the next start of a replica with audit off.
 
 ## Record schema
 

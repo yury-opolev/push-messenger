@@ -56,6 +56,14 @@ pub struct AuditRun {
     pub swept: bool,
 }
 
+/// What a run with audit off reads to decide whether to sweep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuditStart {
+    pub run: Option<AuditRun>,
+    /// Some conversation is stored recorded.
+    pub recorded: bool,
+}
+
 /// A member's view flags of a conversation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemberView {
@@ -134,10 +142,10 @@ pub trait AuditTx: Send {
         &mut self,
         conversation: ConversationId,
     ) -> DomainResult<Vec<MemberView>>;
-    /// What the runs remember about audit. Without a stored row, a deployment that has a
-    /// recorded conversation had audit on before runs remembered it: generation 0, enabled
-    /// and not swept. Otherwise `None`: audit was never on. One read.
+    /// The stored run row; `None` if no run ever wrote one.
     async fn audit_run(&mut self) -> DomainResult<Option<AuditRun>>;
+    /// The run row and whether any conversation is stored recorded, in one read.
+    async fn audit_start(&mut self) -> DomainResult<AuditStart>;
     /// The stored row, locked against [`Self::begin_audit_on`] until the transaction ends.
     async fn lock_audit_run(&mut self) -> DomainResult<Option<AuditRun>>;
     /// A run with audit on starts: enabled, the next generation, not swept.

@@ -42,11 +42,11 @@ pub(crate) use conversations::{conversation_created, group_changed};
 pub use disclosure::{AuditDisclosure, AuditReason, AuditSelf};
 pub(crate) use invites::{invite_issued, invite_revoked};
 pub(crate) use records::{changed, sent};
-pub use run::{AuditSweep, Stopped, Swept};
+pub use run::{AuditSweep, OffCheck, Stopped, Swept};
 pub(crate) use system::{Moment, account_deleted, agent_enrolled, lock_conversation};
 pub use tx::{
-    AuditMember, AuditRun, AuditTx, MemberView, OptOutChange, OutboxRow, RecordedMessage,
-    RecordingState, decode_record, encode_record,
+    AuditMember, AuditRun, AuditStart, AuditTx, MemberView, OptOutChange, OutboxRow,
+    RecordedMessage, RecordingState, decode_record, encode_record,
 };
 pub(crate) use views::{ViewChange, hidden};
 

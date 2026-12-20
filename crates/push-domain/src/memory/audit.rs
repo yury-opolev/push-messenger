@@ -9,8 +9,8 @@ use uuid::Uuid;
 
 use super::{InMemoryTx, missing, views};
 use crate::audit::{
-    AuditMember, AuditRun, AuditTx, MemberView, OptOutChange, OutboxRow, RecordedMessage,
-    RecordingState, decode_record, encode_record,
+    AuditMember, AuditRun, AuditStart, AuditTx, MemberView, OptOutChange, OutboxRow,
+    RecordedMessage, RecordingState, decode_record, encode_record,
 };
 use crate::error::{DomainError, DomainResult};
 use crate::ids::{ConversationId, MessageId, UserId};
@@ -206,17 +206,19 @@ impl AuditTx for InMemoryTx {
     }
 
     async fn audit_run(&mut self) -> DomainResult<Option<AuditRun>> {
+        Ok(self.work.audit.run)
+    }
+
+    async fn audit_start(&mut self) -> DomainResult<AuditStart> {
         let audit = &self.work.audit;
         let recorded = audit
             .conversations
             .values()
             .any(|(state, _)| state.recorded);
-        let before_runs = AuditRun {
-            enabled: true,
-            generation: 0,
-            swept: false,
-        };
-        Ok(audit.run.or(recorded.then_some(before_runs)))
+        Ok(AuditStart {
+            run: audit.run,
+            recorded,
+        })
     }
 
     async fn lock_audit_run(&mut self) -> DomainResult<Option<AuditRun>> {

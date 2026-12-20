@@ -1,8 +1,11 @@
-//! Turning audit off after it was on (C14): the sweep that tells each recorded conversation
-//! once, its fencing by a run with audit on, and deployments from before runs remembered.
+//! Turning audit off after it was on (C14): the sweep that tells each recorded conversation,
+//! its fencing by a newer run with audit on, older replicas that still record, and
+//! deployments from before runs remembered.
 
 use push_audit::AuditConfig;
-use push_domain::audit::{AuditDisclosure, AuditReason, AuditTx, RecordingState, Swept};
+use push_domain::audit::{
+    AuditDisclosure, AuditReason, AuditSweep, AuditTx, OffCheck, RecordingState, Swept,
+};
 use push_domain::{ConversationId, Store, SystemEvent, Tx, UserId};
 
 use super::audit::{audited, enabled, every_record};
@@ -18,7 +21,7 @@ async fn stored<S: Store>(world: &World<S>, conversation: ConversationId) -> Opt
     state.map(|state| state.recorded)
 }
 
-/// Whether the runs remember audit on.
+/// Whether the run row says audit is on.
 async fn run_enabled<S: Store>(world: &World<S>) -> Option<bool> {
     let mut tx = world.store.begin().await.unwrap();
     let run = tx.audit_run().await.unwrap();
@@ -37,17 +40,25 @@ async fn recorded_chats<S: Store + Clone>(world: &World<S>, count: usize) -> Vec
     chats
 }
 
+/// The sweep that a check of a run with audit off claims.
+async fn sweep_of<S: Store>(world: &World<S>, known: Option<i64>) -> AuditSweep {
+    match world.svc.check_audit_off(known).await.unwrap() {
+        OffCheck::Sweep(sweep) => sweep,
+        other => panic!("no sweep: {other:?}"),
+    }
+}
+
 /// Audit on, a restart with it off, then a restart with it on again: each restart marks
 /// the change once in every recorded conversation.
 async fn turning_audit_off_and_on_again_marks_each_change<B: Backend>(backend: &B) {
     let world = audited(backend, kept(enabled())).await;
-    assert_eq!(world.svc.start_audit_run().await.unwrap(), None, "audit on");
+    world.svc.register_audit_on().await.unwrap();
     let (alice, bob) = (world.person().await, world.person().await);
     let chat = world.direct_chat(&alice, &bob).await;
     let queued = every_record(&world).await.len();
 
     let world = reconfigured(world, AuditConfig::default());
-    let sweep = world.svc.start_audit_run().await.unwrap().unwrap();
+    let sweep = sweep_of(&world, None).await;
     world.notifier.take();
     assert_eq!(
         world.svc.reconcile_audit_off(sweep).await.unwrap(),
@@ -70,14 +81,11 @@ async fn turning_audit_off_and_on_again_marks_each_change<B: Backend>(backend: &
         queued,
         "audit off queues nothing"
     );
-    assert_eq!(
-        world.svc.start_audit_run().await.unwrap(),
-        None,
-        "swept once"
-    );
+    let again = world.svc.check_audit_off(None).await.unwrap();
+    assert_eq!(again, OffCheck::Clear(sweep.generation()), "told once");
 
     let world = reconfigured(world, kept(enabled()));
-    assert_eq!(world.svc.start_audit_run().await.unwrap(), None);
+    world.svc.register_audit_on().await.unwrap();
     world.send(&alice, chat, "recorded again").await;
     let nobody = UserId(uuid::Uuid::nil());
     let stopped = SystemEvent::AuditRecording {
@@ -96,17 +104,43 @@ async fn turning_audit_off_and_on_again_marks_each_change<B: Backend>(backend: &
     );
 }
 
+/// An older replica with audit on records a conversation just after the sweep finished:
+/// the next check of the run with audit off sweeps it, swept flag or not.
+async fn an_older_replica_recording_after_the_sweep_is_swept_again<B: Backend>(backend: &B) {
+    let world = audited(backend, kept(enabled())).await;
+    world.svc.register_audit_on().await.unwrap();
+    recorded_chats(&world, 1).await;
+    let off = reconfigured(world, AuditConfig::default());
+    let sweep = sweep_of(&off, None).await;
+    assert_eq!(
+        off.svc.reconcile_audit_off(sweep).await.unwrap(),
+        Swept::Done
+    );
+
+    let older = reconfigured(off, kept(enabled()));
+    let late = recorded_chats(&older, 1).await[0];
+    assert_eq!(stored(&older, late).await, Some(true));
+    let off = reconfigured(older, AuditConfig::default());
+    let again = sweep_of(&off, Some(sweep.generation())).await;
+    assert_eq!(again, sweep, "the same generation");
+    assert_eq!(
+        off.svc.reconcile_audit_off(again).await.unwrap(),
+        Swept::Done
+    );
+    assert_eq!(stored(&off, late).await, Some(false));
+}
+
 /// A run with audit on starts in the middle of a sweep: the sweep stops at its next step
-/// and leaves the rest recorded.
+/// and leaves the rest recorded, and the run with audit off stops checking.
 async fn a_run_with_audit_on_stops_a_sweep_midway<B: Backend>(backend: &B) {
     let world = audited(backend, kept(enabled())).await;
     let chats = recorded_chats(&world, 3).await;
     let world = reconfigured(world, AuditConfig::default());
-    let sweep = world.svc.start_audit_run().await.unwrap().unwrap();
+    let sweep = sweep_of(&world, None).await;
     assert_eq!(world.svc.stop_recorded(sweep, 1).await.unwrap().told, 1);
 
     let on = reconfigured(world, kept(enabled()));
-    assert_eq!(on.svc.start_audit_run().await.unwrap(), None);
+    on.svc.register_audit_on().await.unwrap();
     let off = reconfigured(on, AuditConfig::default());
     let stopped = off.svc.stop_recorded(sweep, 10).await.unwrap();
     assert_eq!((stopped.told, stopped.fenced), (0, true));
@@ -114,6 +148,8 @@ async fn a_run_with_audit_on_stops_a_sweep_midway<B: Backend>(backend: &B) {
         off.svc.reconcile_audit_off(sweep).await.unwrap(),
         Swept::Fenced
     );
+    let next = off.svc.check_audit_off(Some(sweep.generation())).await;
+    assert_eq!(next.unwrap(), OffCheck::Fenced);
     let states = [
         stored(&off, chats[0]).await,
         stored(&off, chats[1]).await,
@@ -124,27 +160,22 @@ async fn a_run_with_audit_on_stops_a_sweep_midway<B: Backend>(backend: &B) {
 }
 
 /// A run with audit on starts after a sweep told every conversation and before it marks
-/// itself done: the sweep is not marked, so the next run with audit off sweeps again.
+/// itself done: the sweep is not marked.
 async fn a_run_with_audit_on_just_before_the_end_keeps_the_sweep_open<B: Backend>(backend: &B) {
     let world = audited(backend, kept(enabled())).await;
     recorded_chats(&world, 2).await;
     let world = reconfigured(world, AuditConfig::default());
-    let sweep = world.svc.start_audit_run().await.unwrap().unwrap();
+    let sweep = sweep_of(&world, None).await;
     assert_eq!(world.svc.stop_recorded(sweep, 10).await.unwrap().told, 2);
 
     let on = reconfigured(world, kept(enabled()));
-    assert_eq!(on.svc.start_audit_run().await.unwrap(), None);
+    on.svc.register_audit_on().await.unwrap();
     let off = reconfigured(on, AuditConfig::default());
     assert_eq!(
         off.svc.finish_audit_sweep(sweep).await.unwrap(),
         Swept::Fenced
     );
     assert_eq!(run_enabled(&off).await, Some(true));
-    let next = off.svc.start_audit_run().await.unwrap();
-    assert!(
-        next.is_some_and(|next| next != sweep),
-        "the new generation is swept"
-    );
 }
 
 /// Recording state from before runs remembered audit, with audit now off: the sweep runs.
@@ -162,25 +193,29 @@ async fn recorded_state_without_a_run_is_swept<B: Backend>(backend: &B) {
         .unwrap();
     tx.commit().await.unwrap();
 
-    let sweep = world.svc.start_audit_run().await.unwrap().unwrap();
+    let sweep = sweep_of(&world, None).await;
     assert_eq!(
         world.svc.reconcile_audit_off(sweep).await.unwrap(),
         Swept::Done
     );
     assert_eq!(stored(&world, chat).await, Some(false));
-    assert_eq!(world.svc.start_audit_run().await.unwrap(), None);
 }
 
 /// A deployment that never turned audit on only reads, once.
 async fn a_run_that_never_had_audit_on_reads_once_and_writes_nothing<B: Backend>(backend: &B) {
     let world = World::new(backend).await;
-    assert_eq!(world.svc.start_audit_run().await.unwrap(), None);
+    assert_eq!(
+        world.svc.check_audit_off(None).await.unwrap(),
+        OffCheck::Never
+    );
+    world.svc.register_audit_on().await.unwrap();
     assert_eq!(run_enabled(&world).await, None);
 }
 
 pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
     case_list![
         turning_audit_off_and_on_again_marks_each_change,
+        an_older_replica_recording_after_the_sweep_is_swept_again,
         a_run_with_audit_on_stops_a_sweep_midway,
         a_run_with_audit_on_just_before_the_end_keeps_the_sweep_open,
         recorded_state_without_a_run_is_swept,

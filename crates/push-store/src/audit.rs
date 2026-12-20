@@ -7,8 +7,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use push_audit::record::AuditRecord;
 use push_domain::audit::{
-    AuditMember, AuditRun, AuditTx, MemberView, OptOutChange, OutboxRow, RecordedMessage,
-    RecordingState, decode_record, encode_record,
+    AuditMember, AuditRun, AuditStart, AuditTx, MemberView, OptOutChange, OutboxRow,
+    RecordedMessage, RecordingState, decode_record, encode_record,
 };
 use push_domain::{ConversationId, DomainError, DomainResult, MessageId, UserId};
 use sqlx::Row;
@@ -16,6 +16,9 @@ use uuid::Uuid;
 
 use crate::error::store_error;
 use crate::store::PgTx;
+
+/// The run row's columns, null without a row, and whether any conversation is recorded.
+type StartRow = (Option<bool>, Option<i64>, Option<bool>, bool);
 
 /// A row of `messaging.audit_run`.
 fn run((enabled, generation, swept): (bool, i64, bool)) -> AuditRun {
@@ -292,18 +295,30 @@ impl AuditTx for PgTx {
     }
 
     async fn audit_run(&mut self) -> DomainResult<Option<AuditRun>> {
-        // One read: the row, or what a deployment from before the row had.
-        let row: Option<(bool, i64, bool)> = sqlx::query_as(
-            "SELECT enabled, generation, swept FROM messaging.audit_run \
-             UNION ALL \
-             SELECT true, 0, false WHERE NOT EXISTS (SELECT 1 FROM messaging.audit_run) \
-             AND EXISTS (SELECT 1 FROM messaging.audit_conversation_state WHERE recorded) \
-             LIMIT 1",
+        let row: Option<(bool, i64, bool)> =
+            sqlx::query_as("SELECT enabled, generation, swept FROM messaging.audit_run")
+                .fetch_optional(self.conn())
+                .await
+                .map_err(store_error)?;
+        Ok(row.map(run))
+    }
+
+    async fn audit_start(&mut self) -> DomainResult<AuditStart> {
+        // One read; the EXISTS uses the partial index of recorded conversations.
+        let row: StartRow = sqlx::query_as(
+            "SELECT r.enabled, r.generation, r.swept, EXISTS \
+             (SELECT 1 FROM messaging.audit_conversation_state WHERE recorded) \
+             FROM (SELECT 1) AS one LEFT JOIN messaging.audit_run r ON true",
         )
-        .fetch_optional(self.conn())
+        .fetch_one(self.conn())
         .await
         .map_err(store_error)?;
-        Ok(row.map(run))
+        let (enabled, generation, swept, recorded) = row;
+        let stored = enabled.zip(generation).zip(swept);
+        Ok(AuditStart {
+            run: stored.map(|((enabled, generation), swept)| run((enabled, generation, swept))),
+            recorded,
+        })
     }
 
     async fn lock_audit_run(&mut self) -> DomainResult<Option<AuditRun>> {

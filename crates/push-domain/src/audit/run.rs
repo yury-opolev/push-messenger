@@ -1,11 +1,11 @@
-//! Turning audit off after it was on (C14). Every run remembers whether it has audit on.
-//! A run with audit off reads that once at startup. When the last run had audit on, it
-//! sweeps: it tells each recorded conversation, once, that it is no longer recorded.
+//! Turning audit off after it was on (C14). A run with audit off checks, in one read,
+//! whether any conversation is stored recorded, and sweeps them if so: it tells each that
+//! it is no longer recorded. It checks again for a while after it starts, for the replicas
+//! of a rolling update that still have audit on.
 //!
-//! Replicas of a rolling update may disagree. Each run with audit on starts a new
-//! generation, and a sweep holds to the one it claimed: each step locks the row for share
-//! and stops when another generation started. So the deployment converges once every
-//! replica has one setting.
+//! Each run with audit on starts a new generation before it serves, and a sweep holds to
+//! the one it claimed: each step locks the row for share and stops when another generation
+//! started. So the deployment converges once every replica has one setting.
 
 use super::disclosure::{AuditDisclosure, AuditReason};
 use super::transition::flags_of;
@@ -37,10 +37,28 @@ pub struct AuditSweep {
 }
 
 impl AuditSweep {
+    /// The generation the sweep holds to.
+    pub fn generation(self) -> i64 {
+        self.generation
+    }
+
     /// Whether the run row still says that audit is off in this sweep's generation.
     fn holds(self, run: Option<AuditRun>) -> bool {
         run.is_some_and(|run| !run.enabled && run.generation == self.generation)
     }
+}
+
+/// What a check of a run with audit off found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OffCheck {
+    /// Audit was never on, or is on in this run: nothing to check, now or later.
+    Never,
+    /// Nothing is recorded in this generation: check again later.
+    Clear(i64),
+    /// Some conversation is recorded: this run claimed the sweep.
+    Sweep(AuditSweep),
+    /// A run with audit on started a newer generation: stop checking.
+    Fenced,
 }
 
 /// How a sweep ended.
@@ -70,31 +88,41 @@ where
     C: Clock,
     N: Notifier,
 {
-    /// Remembers at startup whether this run has audit on. With audit on, it starts a new
-    /// generation. With audit off, it reads what the runs remember, and when the last run
-    /// had audit on, or its sweep did not finish, it claims the sweep. A deployment that
-    /// never turned audit on pays this one read and nothing else.
-    pub async fn start_audit_run(&self) -> DomainResult<Option<AuditSweep>> {
-        let mut tx = self.store.begin().await?;
-        let now = self.clock.now();
-        if self.audit.is_some() {
-            tx.begin_audit_on(now).await?;
-            tx.commit().await?;
-            return Ok(None);
+    /// A run with audit on starts a new generation, before it serves: a sweep of a replica
+    /// with audit off then stops at its next step. With audit off it does nothing.
+    pub async fn register_audit_on(&self) -> DomainResult<()> {
+        if self.audit.is_none() {
+            return Ok(());
         }
-        let due = tx
-            .audit_run()
-            .await?
-            .filter(|run| run.enabled || !run.swept);
-        let Some(run) = due else {
-            tx.rollback().await?;
-            return Ok(None);
+        let mut tx = self.store.begin().await?;
+        tx.begin_audit_on(self.clock.now()).await?;
+        tx.commit().await
+    }
+
+    /// With audit off, checks in one read whether a sweep is due: some conversation is
+    /// stored recorded. `known` is the generation an earlier check of this run saw; a
+    /// newer one means a run with audit on started since, and this run stops checking.
+    /// When a sweep is due, it claims it.
+    pub async fn check_audit_off(&self, known: Option<i64>) -> DomainResult<OffCheck> {
+        if self.audit.is_some() {
+            return Ok(OffCheck::Never);
+        }
+        let mut tx = self.store.begin().await?;
+        let start = tx.audit_start().await?;
+        let generation = start.run.map_or(0, |run| run.generation);
+        let check = if start.run.is_none() && !start.recorded {
+            OffCheck::Never
+        } else if known.is_some_and(|known| known != generation) {
+            OffCheck::Fenced
+        } else if !start.recorded {
+            OffCheck::Clear(generation)
+        } else if tx.claim_audit_off(generation, self.clock.now()).await? {
+            OffCheck::Sweep(AuditSweep { generation })
+        } else {
+            OffCheck::Fenced
         };
-        let claimed = tx.claim_audit_off(run.generation, now).await?;
         tx.commit().await?;
-        Ok(claimed.then_some(AuditSweep {
-            generation: run.generation,
-        }))
+        Ok(check)
     }
 
     /// Sweeps: tells recorded conversations in batches until none is left, then marks the

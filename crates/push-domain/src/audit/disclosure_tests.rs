@@ -4,7 +4,7 @@
 use push_audit::record::RecordKind;
 use push_audit::{AuditConfig, OptOutRule};
 
-use super::{AuditDisclosure, AuditReason, AuditSelf, AuditSettings, AuditTx, Swept};
+use super::{AuditDisclosure, AuditReason, AuditSelf, AuditSettings, AuditTx, OffCheck, Swept};
 use crate::error::DomainError;
 use crate::ids::{ConversationId, UserId};
 use crate::model::EntryKind;
@@ -223,7 +223,12 @@ async fn leaving_until_everyone_left_is_opted_out_stops_recording() {
 #[tokio::test]
 async fn turning_audit_off_tells_recorded_conversations_once() {
     let (svc, notifier) = audited(OptOutRule::Allowed);
-    assert_eq!(svc.start_audit_run().await.unwrap(), None, "audit is on");
+    svc.register_audit_on().await.unwrap();
+    assert_eq!(
+        svc.check_audit_off(None).await.unwrap(),
+        OffCheck::Never,
+        "on"
+    );
     let (alice, bob, chat) = chat(&svc).await;
     let (carol, dave) = (user(&svc).await, user(&svc).await);
     befriend(&svc, carol, dave).await;
@@ -241,7 +246,7 @@ async fn turning_audit_off_tells_recorded_conversations_once() {
     tx.commit().await.unwrap();
 
     let off = svc.with_audit(AuditSettings::new(AuditConfig::default()));
-    let sweep = off.start_audit_run().await.unwrap().unwrap();
+    let sweep = sweep_of(&off).await;
     notifier.take();
     assert_eq!(off.reconcile_audit_off(sweep).await.unwrap(), Swept::Done);
     let mut heard = told(&notifier);
@@ -254,7 +259,12 @@ async fn turning_audit_off_tells_recorded_conversations_once() {
         recordings(&off, chat).await,
         [(alice, true), (nobody, false)]
     );
-    assert_eq!(off.start_audit_run().await.unwrap(), None, "swept once");
+    let clear = off.check_audit_off(Some(sweep.generation())).await.unwrap();
+    assert_eq!(clear, OffCheck::Clear(sweep.generation()), "swept once");
+    assert_eq!(
+        off.check_audit_off(Some(0)).await.unwrap(),
+        OffCheck::Fenced
+    );
 }
 
 #[tokio::test]
@@ -265,14 +275,22 @@ async fn a_sweep_stops_once_audit_is_on_again_and_waits_for_recorded_ones() {
     }
     let settings = AuditSettings::new(config(OptOutRule::Allowed));
     let off = svc.with_audit(AuditSettings::new(AuditConfig::default()));
-    let sweep = off.start_audit_run().await.unwrap().unwrap();
+    let sweep = sweep_of(&off).await;
     assert_eq!(off.stop_recorded(sweep, 1).await.unwrap().told, 1);
     assert_eq!(off.finish_audit_sweep(sweep).await.unwrap(), Swept::Again);
 
     let on = off.with_audit(settings);
-    assert_eq!(on.start_audit_run().await.unwrap(), None);
+    on.register_audit_on().await.unwrap();
     let fenced = on.stop_recorded(sweep, 10).await.unwrap();
     assert_eq!((fenced.told, fenced.fenced), (0, true));
     assert_eq!(on.finish_audit_sweep(sweep).await.unwrap(), Swept::Fenced);
     assert_eq!(on.reconcile_audit_off(sweep).await.unwrap(), Swept::Fenced);
+}
+
+/// The sweep that a run with audit off claims at its first check.
+async fn sweep_of(off: &TestService) -> super::AuditSweep {
+    match off.check_audit_off(None).await.unwrap() {
+        OffCheck::Sweep(sweep) => sweep,
+        other => panic!("no sweep: {other:?}"),
+    }
 }

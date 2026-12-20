@@ -127,27 +127,3 @@ async fn the_core_records_nothing_without_audit_settings() {
     );
     tx.rollback().await.unwrap();
 }
-
-#[tokio::test]
-async fn a_start_with_audit_off_after_a_run_with_it_on_tells_once() {
-    let store = InMemoryStore::new();
-    let mut tx = store.begin().await.unwrap();
-    tx.begin_audit_on(chrono::Utc::now()).await.unwrap();
-    tx.commit().await.unwrap();
-    messaging(store.clone(), NoopNotifier, &AgentsConfig::default(), false).unwrap();
-    let mut last = Some(true);
-    for _ in 0..100 {
-        let mut tx = store.begin().await.unwrap();
-        last = tx.audit_run().await.unwrap().map(|run| run.enabled);
-        tx.rollback().await.unwrap();
-        if last == Some(false) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    assert_eq!(
-        last,
-        Some(false),
-        "the reconciliation ran and wrote that audit is off"
-    );
-}

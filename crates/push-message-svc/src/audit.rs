@@ -7,7 +7,7 @@
 //! `PUSH_AUDIT_PREVIEW=1`, and settings that need the writer are refused.
 
 use push_audit::{AttachmentMode, AuditConfig, ConfigError, EventFamily, SinkFailure};
-use push_domain::audit::{AuditSettings, Swept};
+use push_domain::audit::AuditSettings;
 use push_domain::{Messaging, Notifier, Store, SystemClock};
 
 use crate::config::AgentsConfig;
@@ -34,9 +34,8 @@ pub(crate) enum AuditStartupError {
 }
 
 /// The messaging core with the agents' refusal delay, attachments when `attachments`, and the
-/// audit settings from the environment. In the background it notes whether this run has
-/// audit on, and when audit is off after a run that had it on, it tells the recorded
-/// conversations ([`start_run`]).
+/// audit settings from the environment. With audit off, it watches in the background for
+/// conversations to tell that they are no longer recorded ([`crate::audit_run::watch`]).
 pub(crate) fn messaging<S, N>(
     store: S,
     notifier: N,
@@ -48,35 +47,14 @@ where
     N: Notifier + Clone + 'static,
 {
     let audit = load(|name| std::env::var(name).ok())?;
-    let run =
-        Messaging::new(store.clone(), SystemClock, notifier.clone()).with_audit(audit.clone());
-    tokio::spawn(start_run(run));
+    if !audit.config().enabled {
+        let off = Messaging::new(store.clone(), SystemClock, notifier.clone());
+        tokio::spawn(crate::audit_run::watch(off, crate::audit_run::WATCH));
+    }
     Ok(Messaging::new(store, SystemClock, notifier)
         .with_refusal_delay(delta(agents.refusal_min), delta(agents.refusal_max))
         .with_attachments(attachments)
         .with_audit(audit))
-}
-
-/// How long a sweep waits before it tries again while a replica with audit on still
-/// records conversations.
-pub(crate) const SWEEP_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// Notes whether this run has audit on. When audit is off and the last run had it on, sweeps
-/// the recorded conversations, again after [`SWEEP_AGAIN_AFTER`] while replicas with audit
-/// on still record some. Logs the outcome; a failure is tried again at the next start.
-pub(crate) async fn start_run<S: Store, N: Notifier>(messaging: Messaging<S, SystemClock, N>) {
-    let sweep = match messaging.start_audit_run().await {
-        Ok(Some(sweep)) => sweep,
-        Ok(None) => return,
-        Err(error) => return tracing::warn!(%error, "the audit run could not be noted"),
-    };
-    loop {
-        match messaging.reconcile_audit_off(sweep).await {
-            Ok(Swept::Again) => tokio::time::sleep(SWEEP_AGAIN_AFTER).await,
-            Ok(swept) => return tracing::info!(?swept, "audit is off: the sweep ended"),
-            Err(error) => return tracing::warn!(%error, "audit is off: the sweep failed"),
-        }
-    }
 }
 
 /// Reads and checks the audit settings that `lookup` names, and logs them without secrets.
