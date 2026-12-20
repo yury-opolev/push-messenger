@@ -198,7 +198,9 @@ Disclosure is not a setting: while audit is on, every member is told, whether th
 - The reasons are `member_audited`, `all_opted_out` and `no_agent`. The last one means that `scope: agents` leaves out a conversation without an agent.
 - `Ready.audit` holds the user's own status: whether opting out is available and whether they opted out. Without `opt_out_available`, clients show no opt-out control.
 - `DirectOpened.audit`, `InviteRedeemed.audit` and `Contact.audit` carry the notice before a conversation starts. A contact carries it in `ListContacts` while its request waits for the user, and when a request makes two users contacts.
-- A member added to a recorded group gets `ConversationFlags` with `audit` set.
+- `PreviewInvite` answers with the invite's creator and the notice, so a client shows it before redeeming. It changes nothing. It is checked and refused exactly as `RedeemInvite`, and it counts against the same rate limit, so it reveals nothing more.
+- A contact request that the caller sent carries no notice while it waits. The notice would tell whether the other id exists.
+- A member is added to a group by an admin, so they cannot see the notice first. The add itself tells them: it appends an `audit_recording` entry after the entry that added them, which every client shows, and gives them `ConversationFlags` with `audit` set.
 
 message-svc keeps each conversation's recording state in `messaging.audit_conversation_state`. A send, a membership change, a hide, an opt-out or a new conversation checks the rule again in its own transaction. When the answer changes, the change appends an `audit_recording` system entry and queues a `recording.changed` record. Then every current member's devices are woken to sync the entry, and every current member gets `ConversationFlags` with `audit` set.
 

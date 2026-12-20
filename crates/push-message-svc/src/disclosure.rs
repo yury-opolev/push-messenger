@@ -11,8 +11,8 @@ use push_proto::id_bytes;
 use push_proto::internal::v1::IdentifyResponse;
 use push_proto::internal::v1::notification::Kind;
 use push_proto::v1::{
-    self, Capability, Contact, ContactList, ConversationList, DirectOpened, InviteRedeemed,
-    SetAuditOptOut, response,
+    self, Capability, Contact, ContactList, ConversationList, DirectOpened, InvitePreview,
+    InviteRedeemed, SetAuditOptOut, response,
 };
 use tonic::Status;
 
@@ -174,6 +174,22 @@ pub(crate) async fn redeem_invite<S: Store, C: Clock, N: Notifier>(
         .await
         .map_err(domain_error)?;
     Ok(response::Body::InviteRedeemed(InviteRedeemed {
+        user_id: id_bytes(creator.0),
+        audit: pair(messaging, user, creator).await?,
+    }))
+}
+
+/// `PreviewInvite`: the invite's creator, with the notice to show before redeeming.
+pub(crate) async fn preview_invite<S: Store, C: Clock, N: Notifier>(
+    messaging: &Messaging<S, C, N>,
+    user: UserId,
+    code: &str,
+) -> Result<response::Body, Status> {
+    let creator = messaging
+        .preview_invite(user, code)
+        .await
+        .map_err(domain_error)?;
+    Ok(response::Body::InvitePreview(InvitePreview {
         user_id: id_bytes(creator.0),
         audit: pair(messaging, user, creator).await?,
     }))

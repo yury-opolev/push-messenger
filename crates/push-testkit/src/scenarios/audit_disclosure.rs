@@ -145,7 +145,12 @@ async fn a_member_added_to_a_recorded_group_is_told<B: Backend>(backend: &B) {
         .unwrap();
 
     assert_eq!(flags(&world), [(carol.user, recorded(false))]);
-    assert_eq!(recording_entries(&world, &carol).await, []);
+    let notice = entry(alice.user, true, AuditReason::MemberAudited).unwrap();
+    assert_eq!(
+        recording_entries(&world, &carol).await,
+        [notice],
+        "the add itself shows the notice, for clients without the flags too"
+    );
 }
 
 async fn opting_out_is_recorded_and_everyone_opted_out_stops_recording<B: Backend>(backend: &B) {

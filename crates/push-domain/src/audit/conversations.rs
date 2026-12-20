@@ -16,7 +16,7 @@ use push_audit::record::{Payload, RecordKind};
 use uuid::Uuid;
 
 use super::system::{Moment, queue_in};
-use super::transition::{announce, flags};
+use super::transition::{announce, joined_recorded};
 use super::{
     AuditSettings, Draft, Evaluation, RecordingState, actor_of, current, evaluate, members_list,
     recorded_among, rule, take_due,
@@ -82,7 +82,7 @@ pub(crate) async fn group_changed<T: Tx>(
     if !evaluation.recorded || joined.is_empty() {
         return Ok(Vec::new());
     }
-    flags(tx, settings.config(), &evaluation.recording, &joined).await
+    joined_recorded(tx, settings, &evaluation, (cause, at.now), &joined).await
 }
 
 /// The current members after a change who were not current members before it.

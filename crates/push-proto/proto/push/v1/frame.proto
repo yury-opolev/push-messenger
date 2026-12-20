@@ -468,6 +468,9 @@ message Request {
     AttachmentLink attachment_link = 26;
     // Opts the caller out of the audit trail, or back in.
     SetAuditOptOut set_audit_opt_out = 27;
+    // Who an invite would make a contact, and whether their chat would be recorded, before
+    // redeeming it. Answered with invite_preview.
+    PreviewInvite preview_invite = 28;
   }
 }
 
@@ -496,6 +499,8 @@ message Response {
     AttachmentLinkReply attachment_link = 15;
     // SetAuditOptOut: the caller's audit status now.
     AuditSelf audit_opt_out = 16;
+    // PreviewInvite.
+    InvitePreview invite_preview = 17;
   }
 }
 
@@ -832,6 +837,21 @@ message InviteRedeemed {
   // The invite's creator, now an accepted contact.
   bytes user_id = 1;
   // Set while audit is on: whether their direct conversation is recorded.
+  AuditDisclosure audit = 2;
+}
+
+// Shows what redeeming an invite would do, and changes nothing. It is checked and refused
+// exactly as RedeemInvite, and counts against the same rate limit, so it reveals nothing
+// more than a redeem would.
+message PreviewInvite {
+  string code = 1;
+}
+
+message InvitePreview {
+  // The invite's creator, whom redeeming would make a contact.
+  bytes user_id = 1;
+  // Set while audit is on: whether their direct conversation would be recorded. Show it
+  // before redeeming.
   AuditDisclosure audit = 2;
 }
 

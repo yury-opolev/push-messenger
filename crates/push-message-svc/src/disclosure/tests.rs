@@ -15,7 +15,7 @@ use push_proto::internal::v1::notification::Kind;
 use push_proto::internal::v1::{IdentifyRequest, IdentifyResponse, Notification, RequestCall};
 use push_proto::v1::{
     self, ContactRequest, ContactState, CreateInvite, ErrorCode, ListContacts, ListConversations,
-    OpenDirect, RedeemInvite, SetAuditOptOut, request, response,
+    OpenDirect, PreviewInvite, RedeemInvite, SetAuditOptOut, request, response,
 };
 use push_proto::{error_from_status, id_bytes};
 use tonic::{Request, Status};
@@ -233,7 +233,7 @@ async fn requests_that_start_a_conversation_carry_the_notice() {
 }
 
 #[tokio::test]
-async fn a_redeemed_invite_carries_the_notice() {
+async fn an_invite_carries_the_notice_before_and_after_redeeming() {
     let on = world(Some(audit_on()));
     let (alice, carol) = (on.person().await, on.person().await);
     let create = request::Body::CreateInvite(CreateInvite {
@@ -243,6 +243,14 @@ async fn a_redeemed_invite_carries_the_notice() {
     let response::Body::Invite(invite) = on.ask(&alice, create).await else {
         panic!("not an invite");
     };
+    let preview = request::Body::PreviewInvite(PreviewInvite {
+        code: invite.code.clone(),
+    });
+    let response::Body::InvitePreview(previewed) = on.ask(&carol, preview).await else {
+        panic!("not a preview");
+    };
+    assert_eq!(previewed.user_id, id_bytes(alice.user.0));
+    assert_eq!(previewed.audit, Some(recorded()), "before redeeming");
     let redeem = request::Body::RedeemInvite(RedeemInvite { code: invite.code });
     let response::Body::InviteRedeemed(redeemed) = on.ask(&carol, redeem).await else {
         panic!("not redeemed");

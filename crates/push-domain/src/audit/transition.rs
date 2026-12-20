@@ -37,6 +37,45 @@ pub(super) async fn announce<T: Tx>(
     }
     let config = settings.config();
     let recording = &evaluation.recording;
+    let event = append_notice(tx, config, evaluation, (cause, at)).await?;
+    record(tx, settings, recording, (cause, at), &event).await?;
+    let everyone: Vec<UserId> = recording.states.iter().map(|state| state.user).collect();
+    let mut events = vec![Event::EntriesAvailable {
+        users: everyone.clone(),
+    }];
+    events.extend(flags(tx, config, recording, &everyone).await?);
+    Ok(events)
+}
+
+/// Tells `joined`, who just joined a recorded group, that it is recorded. Their log starts
+/// at the entry that added them, so the change appends an `AuditRecording` entry after it,
+/// for every client, and gives them the flags. Their consent cannot come first: an admin
+/// adds them. Returns the events to publish after the commit.
+pub(super) async fn joined_recorded<T: Tx>(
+    tx: &mut T,
+    settings: &AuditSettings,
+    evaluation: &Evaluation<'_>,
+    (cause, at): (Option<UserId>, DateTime<Utc>),
+    joined: &[UserId],
+) -> DomainResult<Vec<Event>> {
+    let config = settings.config();
+    append_notice(tx, config, evaluation, (cause, at)).await?;
+    let recording = &evaluation.recording;
+    let users = recording.states.iter().map(|state| state.user).collect();
+    let mut events = vec![Event::EntriesAvailable { users }];
+    events.extend(flags(tx, config, recording, joined).await?);
+    Ok(events)
+}
+
+/// Appends the `AuditRecording` entry of the conversation's state that `cause` caused at
+/// `at`, and returns its event.
+async fn append_notice<T: Tx>(
+    tx: &mut T,
+    config: &AuditConfig,
+    evaluation: &Evaluation<'_>,
+    (cause, at): (Option<UserId>, DateTime<Utc>),
+) -> DomainResult<SystemEvent> {
+    let recording = &evaluation.recording;
     let recorded = evaluation.recorded;
     let event = SystemEvent::AuditRecording {
         actor: cause.unwrap_or(UserId(Uuid::nil())),
@@ -45,15 +84,9 @@ pub(super) async fn announce<T: Tx>(
         reason: disclosure::reason(config, &recording.states, recorded),
     };
     let seq = tx.next_seq(recording.conversation, at).await?;
-    let entry = system_entry(recording.conversation, seq, &event, at);
-    tx.insert_entry(entry).await?;
-    record(tx, settings, recording, (cause, at), &event).await?;
-    let everyone: Vec<UserId> = recording.states.iter().map(|state| state.user).collect();
-    let mut events = vec![Event::EntriesAvailable {
-        users: everyone.clone(),
-    }];
-    events.extend(flags(tx, config, recording, &everyone).await?);
-    Ok(events)
+    tx.insert_entry(system_entry(recording.conversation, seq, &event, at))
+        .await?;
+    Ok(event)
 }
 
 /// Queues the `recording.changed` record of `event`, an `AuditRecording` entry that
