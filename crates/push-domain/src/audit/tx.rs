@@ -45,6 +45,15 @@ pub struct RecordedMessage {
     pub captured_seq: Option<i64>,
 }
 
+/// A member's view flags of a conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemberView {
+    pub user: UserId,
+    pub hidden: bool,
+    /// The other member of a direct conversation was deleted.
+    pub peer_deleted: bool,
+}
+
 /// A queued record and its place in the outbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutboxRow {
@@ -109,6 +118,17 @@ pub trait AuditTx: Send {
     async fn audit_invite(&mut self, code: &str) -> DomainResult<Option<Uuid>>;
     /// Gives the invite with this code its id for the trail. The invite must exist.
     async fn put_audit_invite(&mut self, code: &str, invite: Uuid) -> DomainResult<()>;
+    /// The view flags of every member row of the conversation, by user.
+    async fn audit_member_views(
+        &mut self,
+        conversation: ConversationId,
+    ) -> DomainResult<Vec<MemberView>>;
+    /// Whether the last run that wrote it had audit on; `None` if no run ever did.
+    async fn audit_run(&mut self) -> DomainResult<Option<bool>>;
+    /// Remembers whether this run has audit on.
+    async fn set_audit_run(&mut self, enabled: bool, at: DateTime<Utc>) -> DomainResult<()>;
+    /// At most `limit` conversations whose stored state is recorded, by id.
+    async fn recorded_conversations(&mut self, limit: u32) -> DomainResult<Vec<ConversationId>>;
 }
 
 /// A record as the outbox stores it: canonical JSON text. It keeps every character of a

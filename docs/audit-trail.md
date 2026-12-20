@@ -223,7 +223,15 @@ Clients that do not list `CAPABILITY_AUDIT_DISCLOSURE` in `Identify` get each `a
 
 The rewritten text comes from the nil id, not from the member whose change caused it. So no client takes it as that member's message, and no bridge takes it as its owner's prompt. push-sdk lists the capability in every `Identify` and keeps the entry as a system entry.
 
-While audit is off, no field is set and nothing is read or written. The frames are the same bytes as before.
+While audit is off, no field is set and requests read and write nothing for audit. The frames are the same bytes as before.
+
+`messaging.audit_run` remembers whether the last run of message-svc had audit on.
+
+- A run with audit on writes that it is on, once at startup.
+- A run with audit off reads it once at startup. A deployment that never turned audit on has no row, so it pays that one read and nothing else.
+- When the last run had audit on, the run with it off tells each recorded conversation, in the background and once. It appends an `audit_recording` entry with reason `audit_off` from the nil id, clears the stored state, wakes the members and gives them `ConversationFlags` with `audit` set. It queues no record. Then it writes that audit is off.
+- Each conversation changes in a transaction of its own, so a reconciliation that stops halfway goes on at the next start. A group without current members only has its state cleared.
+- When audit is turned on again, each recorded conversation gets a new entry at its next send or change.
 
 ## Record schema
 
@@ -314,7 +322,6 @@ Agent action arguments and MCP destinations are checked before they are recorded
 ## Work still to come
 
 - Disclosure (stage S5b): the SDK fields and event, the bindings, and the owner route that opts an agent out.
-- Turning audit off does not yet add a "no longer recorded" entry to conversations that were recorded.
 - `ERROR_CODE_AUDIT_UNAVAILABLE` is reserved for `onSinkFailure: failClosed`, which needs the sink writer.
 
 - Retention (stages S10 and S11): reconcile account deletions from chat's tombstones in `messaging.deleted_user`. A deletion while audit was off has no `account.deleted` marker, but the tombstone keeps the deletion and its time. Apply `retention.deletedAccountDays` from that time.

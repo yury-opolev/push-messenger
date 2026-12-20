@@ -34,18 +34,42 @@ pub(crate) enum AuditStartupError {
 }
 
 /// The messaging core with the agents' refusal delay, attachments when `attachments`, and the
-/// audit settings from the environment.
-pub(crate) fn messaging<S: Store, N: Notifier>(
+/// audit settings from the environment. In the background it notes whether this run has
+/// audit on, and when audit is off after a run that had it on, it tells the recorded
+/// conversations ([`start_run`]).
+pub(crate) fn messaging<S, N>(
     store: S,
     notifier: N,
     agents: &AgentsConfig,
     attachments: bool,
-) -> Result<Messaging<S, SystemClock, N>, AuditStartupError> {
+) -> Result<Messaging<S, SystemClock, N>, AuditStartupError>
+where
+    S: Store + Clone + 'static,
+    N: Notifier + Clone + 'static,
+{
     let audit = load(|name| std::env::var(name).ok())?;
+    let run =
+        Messaging::new(store.clone(), SystemClock, notifier.clone()).with_audit(audit.clone());
+    tokio::spawn(start_run(run));
     Ok(Messaging::new(store, SystemClock, notifier)
         .with_refusal_delay(delta(agents.refusal_min), delta(agents.refusal_max))
         .with_attachments(attachments)
         .with_audit(audit))
+}
+
+/// Notes whether this run has audit on. When audit is off and the last run had it on, tells
+/// each recorded conversation that it is no longer recorded. Logs the outcome; a failure
+/// is tried again at the next start.
+pub(crate) async fn start_run<S: Store, N: Notifier>(messaging: Messaging<S, SystemClock, N>) {
+    let told = match messaging.start_audit_run().await {
+        Ok(false) => return,
+        Ok(true) => messaging.reconcile_audit_off().await,
+        Err(error) => Err(error),
+    };
+    match told {
+        Ok(told) => tracing::info!(told, "audit is off: recorded conversations were told"),
+        Err(error) => tracing::warn!(%error, "the audit run could not be noted"),
+    }
 }
 
 /// Reads and checks the audit settings that `lookup` names, and logs them without secrets.

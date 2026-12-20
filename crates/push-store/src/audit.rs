@@ -1,13 +1,14 @@
 //! The audit tables of the `messaging` schema: the outbox, the recording state of each
 //! conversation and the opt-outs (migration 0016), and the marks of deleted accounts, held
-//! actions and invites (migration 0017).
+//! actions and invites (migration 0017), and the audit setting of the last run (migration
+//! 0018).
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use push_audit::record::AuditRecord;
 use push_domain::audit::{
-    AuditMember, AuditTx, OptOutChange, OutboxRow, RecordedMessage, RecordingState, decode_record,
-    encode_record,
+    AuditMember, AuditTx, MemberView, OptOutChange, OutboxRow, RecordedMessage, RecordingState,
+    decode_record, encode_record,
 };
 use push_domain::{ConversationId, DomainError, DomainResult, MessageId, UserId};
 use sqlx::Row;
@@ -250,5 +251,67 @@ impl AuditTx for PgTx {
         .await
         .map_err(store_error)?;
         Ok(())
+    }
+
+    async fn audit_member_views(
+        &mut self,
+        conversation: ConversationId,
+    ) -> DomainResult<Vec<MemberView>> {
+        let rows: Vec<(Uuid, bool, bool)> = sqlx::query_as(
+            "SELECT m.user_id, coalesce(v.hidden, false), d.user_id IS NOT NULL \
+             FROM messaging.conversation_member m \
+             JOIN messaging.conversation c ON c.conversation_id = m.conversation_id \
+             LEFT JOIN messaging.conversation_view v \
+                ON v.conversation_id = m.conversation_id AND v.user_id = m.user_id \
+             LEFT JOIN messaging.conversation_member p \
+                ON p.conversation_id = m.conversation_id AND p.user_id <> m.user_id AND c.kind = 1 \
+             LEFT JOIN messaging.deleted_user d ON d.user_id = p.user_id \
+             WHERE m.conversation_id = $1 ORDER BY m.user_id",
+        )
+        .bind(conversation.0)
+        .fetch_all(self.conn())
+        .await
+        .map_err(store_error)?;
+        Ok(rows
+            .into_iter()
+            .map(|(user, hidden, peer_deleted)| MemberView {
+                user: UserId(user),
+                hidden,
+                peer_deleted,
+            })
+            .collect())
+    }
+
+    async fn audit_run(&mut self) -> DomainResult<Option<bool>> {
+        sqlx::query_scalar("SELECT enabled FROM messaging.audit_run")
+            .fetch_optional(self.conn())
+            .await
+            .map_err(store_error)
+    }
+
+    async fn set_audit_run(&mut self, enabled: bool, at: DateTime<Utc>) -> DomainResult<()> {
+        sqlx::query(
+            "INSERT INTO messaging.audit_run (enabled, changed_at) VALUES ($1, $2) \
+             ON CONFLICT (singleton) DO UPDATE SET enabled = EXCLUDED.enabled, \
+             changed_at = EXCLUDED.changed_at",
+        )
+        .bind(enabled)
+        .bind(at)
+        .execute(self.conn())
+        .await
+        .map_err(store_error)?;
+        Ok(())
+    }
+
+    async fn recorded_conversations(&mut self, limit: u32) -> DomainResult<Vec<ConversationId>> {
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT conversation_id FROM messaging.audit_conversation_state \
+             WHERE recorded ORDER BY conversation_id LIMIT $1",
+        )
+        .bind(i64::from(limit))
+        .fetch_all(self.conn())
+        .await
+        .map_err(store_error)?;
+        Ok(ids.into_iter().map(ConversationId).collect())
     }
 }

@@ -147,6 +147,8 @@ enum AuditReason {
   AUDIT_REASON_ALL_OPTED_OUT = 2;
   // Not recorded: only conversations with an agent member are recorded.
   AUDIT_REASON_NO_AGENT = 3;
+  // Not recorded: audit was turned off.
+  AUDIT_REASON_AUDIT_OFF = 4;
 }
 
 // A feature a client advertises in Identify and a server offers in Ready.

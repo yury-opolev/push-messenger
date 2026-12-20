@@ -219,3 +219,41 @@ async fn leaving_until_everyone_left_is_opted_out_stops_recording() {
     );
     assert!(kinds(&svc).await.contains(&RecordKind::RecordingChanged));
 }
+
+#[tokio::test]
+async fn turning_audit_off_tells_recorded_conversations_once() {
+    let (svc, notifier) = audited(OptOutRule::Allowed);
+    assert!(!svc.start_audit_run().await.unwrap());
+    assert_eq!(svc.reconcile_audit_off().await.unwrap(), 0, "audit is on");
+    let (alice, bob, chat) = chat(&svc).await;
+    let (carol, dave) = (user(&svc).await, user(&svc).await);
+    befriend(&svc, carol, dave).await;
+    let group = svc.create_group(carol, "Gone", &[dave]).await.unwrap();
+    svc.leave_group(dave, group).await.unwrap();
+    svc.leave_group(carol, group).await.unwrap();
+    let mut tx = svc.store.begin().await.unwrap();
+    let recorded = super::RecordingState {
+        recorded: true,
+        snapshot_due: false,
+    };
+    tx.set_audit_recording(group, recorded, svc.now())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let off = svc.with_audit(AuditSettings::new(AuditConfig::default()));
+    assert!(off.start_audit_run().await.unwrap());
+    notifier.take();
+    assert_eq!(off.reconcile_audit_off().await.unwrap(), 2);
+    let mut heard = told(&notifier);
+    heard.sort();
+    let mut expected = vec![(alice, false), (bob, false)];
+    expected.sort();
+    assert_eq!(heard, expected, "the closed group tells nobody");
+    let nobody = UserId(uuid::Uuid::nil());
+    assert_eq!(
+        recordings(&off, chat).await,
+        [(alice, true), (nobody, false)]
+    );
+    assert!(!off.start_audit_run().await.unwrap());
+}

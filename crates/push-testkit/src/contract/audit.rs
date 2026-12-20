@@ -178,6 +178,34 @@ async fn recorded_messages_keep_their_latest_captured_revision<B: Backend>(backe
     assert!(unknown.await.is_err());
     tx.rollback().await.unwrap();
 }
+async fn the_last_run_and_the_recorded_conversations_are_kept<B: Backend>(backend: &B) {
+    let (first, second) = (conversation(), conversation());
+    let store = store_with(backend, first.clone()).await;
+    let mut tx = store.begin().await.unwrap();
+    tx.insert_conversation(second.clone()).await.unwrap();
+    assert_eq!(tx.audit_run().await.unwrap(), None);
+    tx.set_audit_run(true, start()).await.unwrap();
+    tx.set_audit_run(false, start()).await.unwrap();
+    for chat in [&first, &second] {
+        tx.set_audit_recording(chat.id, state(true, false), start())
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
+
+    let mut tx = store.begin().await.unwrap();
+    assert_eq!(tx.audit_run().await.unwrap(), Some(false));
+    let mut both = vec![first.id, second.id];
+    both.sort();
+    assert_eq!(tx.recorded_conversations(10).await.unwrap(), both);
+    assert_eq!(tx.recorded_conversations(1).await.unwrap(), both[..1]);
+    tx.set_audit_recording(both[0], state(false, false), start())
+        .await
+        .unwrap();
+    assert_eq!(tx.recorded_conversations(10).await.unwrap(), both[1..]);
+    tx.rollback().await.unwrap();
+}
+
 pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
     case_list![
         queued_records_are_read_back_in_order,
@@ -186,5 +214,6 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         an_opt_out_needs_a_known_user,
         the_recording_state_is_kept_per_conversation,
         recorded_messages_keep_their_latest_captured_revision,
+        the_last_run_and_the_recorded_conversations_are_kept,
     ]
 }

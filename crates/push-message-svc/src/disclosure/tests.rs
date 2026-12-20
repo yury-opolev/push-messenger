@@ -168,7 +168,8 @@ async fn audit_off_answers_are_the_bytes_of_a_server_without_audit() {
     let identified = off.identify(&alice).await;
     assert_eq!(
         identified.encode_to_vec(),
-        IdentifyResponse::default().encode_to_vec()
+        b"",
+        "no capability and no status"
     );
     let answers = [
         off.contact_request(&alice, &bob).await,
@@ -180,8 +181,33 @@ async fn audit_off_answers_are_the_bytes_of_a_server_without_audit() {
     for answer in &answers {
         assert_eq!(encoded(answer), encoded(&without_audit(answer.clone())));
     }
+    let response::Body::DirectOpened(opened) = &answers[3] else {
+        panic!("not opened");
+    };
+    let mut pinned = vec![0x0a, 0x10];
+    pinned.extend(&opened.conversation_id);
+    assert_eq!(
+        opened.encode_to_vec(),
+        pinned,
+        "the bytes of DirectOpened before audit"
+    );
     let refused = off.request(&alice, opt_out(Some(true))).await.unwrap_err();
     assert_eq!(error_from_status(&refused).code(), ErrorCode::NotAvailable);
+}
+
+#[test]
+fn a_flags_notification_without_audit_keeps_its_bytes() {
+    let event = Event::ConversationFlags {
+        user: UserId(uuid::Uuid::from_u128(2)),
+        conversation: ConversationId(uuid::Uuid::from_u128(1)),
+        hidden: true,
+        peer_deleted: true,
+    };
+    let messages = notifications(&[event]);
+    let mut pinned = vec![0x42, 0x16, 0x0a, 0x10];
+    pinned.extend([0; 15]);
+    pinned.extend([1, 0x10, 0x01, 0x18, 0x01]);
+    assert_eq!(messages[0].1, pinned, "the bytes from before audit");
 }
 
 #[tokio::test]
@@ -316,8 +342,16 @@ fn audit_flags_become_a_conversation_flags_notification() {
         }),
     };
     assert_eq!(notification.kind, Some(Kind::ConversationFlags(expected)));
-    let reasons = [AuditReason::MemberAudited, AuditReason::AllOptedOut];
+    let reasons = [
+        AuditReason::MemberAudited,
+        AuditReason::AllOptedOut,
+        AuditReason::AuditOff,
+    ];
     let wired = reasons.map(|reason| super::wire(&AuditDisclosure { reason, ..audit }).reason());
-    let expected = [v1::AuditReason::MemberAudited, v1::AuditReason::AllOptedOut];
+    let expected = [
+        v1::AuditReason::MemberAudited,
+        v1::AuditReason::AllOptedOut,
+        v1::AuditReason::AuditOff,
+    ];
     assert_eq!(wired, expected);
 }

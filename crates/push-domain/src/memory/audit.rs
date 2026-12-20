@@ -7,10 +7,10 @@ use chrono::{DateTime, Utc};
 use push_audit::record::AuditRecord;
 use uuid::Uuid;
 
-use super::{InMemoryTx, missing};
+use super::{InMemoryTx, missing, views};
 use crate::audit::{
-    AuditMember, AuditTx, OptOutChange, OutboxRow, RecordedMessage, RecordingState, decode_record,
-    encode_record,
+    AuditMember, AuditTx, MemberView, OptOutChange, OutboxRow, RecordedMessage, RecordingState,
+    decode_record, encode_record,
 };
 use crate::error::{DomainError, DomainResult};
 use crate::ids::{ConversationId, MessageId, UserId};
@@ -32,6 +32,8 @@ pub(super) struct AuditState {
     held_actions: HashMap<Uuid, String>,
     /// The trail's id of each invite, by code.
     invites: HashMap<String, Uuid>,
+    /// Whether the last run had audit on, and when it said so.
+    run: Option<(bool, DateTime<Utc>)>,
 }
 
 #[async_trait]
@@ -176,5 +178,51 @@ impl AuditTx for InMemoryTx {
         let invites = &mut self.work.audit.invites;
         invites.entry(code.to_string()).or_insert(invite);
         Ok(())
+    }
+
+    async fn audit_member_views(
+        &mut self,
+        conversation: ConversationId,
+    ) -> DomainResult<Vec<MemberView>> {
+        let users = self.work.members.keys();
+        let users = users
+            .filter(|(id, _)| *id == conversation)
+            .map(|(_, user)| *user);
+        Ok(users
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|user| {
+                let flags = views::flags(&self.work, user);
+                let own = flags
+                    .iter()
+                    .find(|flags| flags.conversation_id == conversation);
+                MemberView {
+                    user,
+                    hidden: own.is_some_and(|flags| flags.hidden),
+                    peer_deleted: own.is_some_and(|flags| flags.peer_deleted),
+                }
+            })
+            .collect())
+    }
+
+    async fn audit_run(&mut self) -> DomainResult<Option<bool>> {
+        Ok(self.work.audit.run.map(|(enabled, _)| enabled))
+    }
+
+    async fn set_audit_run(&mut self, enabled: bool, at: DateTime<Utc>) -> DomainResult<()> {
+        self.work.audit.run = Some((enabled, at));
+        Ok(())
+    }
+
+    async fn recorded_conversations(&mut self, limit: u32) -> DomainResult<Vec<ConversationId>> {
+        let states = &self.work.audit.conversations;
+        let mut recorded: Vec<ConversationId> = states
+            .iter()
+            .filter(|(_, (state, _))| state.recorded)
+            .map(|(conversation, _)| *conversation)
+            .collect();
+        recorded.sort();
+        recorded.truncate(limit as usize);
+        Ok(recorded)
     }
 }

@@ -18,6 +18,8 @@ pub enum AuditReason {
     AllOptedOut,
     /// Not recorded: with `scope: agents`, only conversations with an agent are recorded.
     NoAgent,
+    /// Not recorded: audit was turned off.
+    AuditOff,
 }
 
 impl AuditReason {
@@ -27,6 +29,7 @@ impl AuditReason {
             Self::MemberAudited => "member_audited",
             Self::AllOptedOut => "all_opted_out",
             Self::NoAgent => "no_agent",
+            Self::AuditOff => "audit_off",
         }
     }
 }
@@ -179,8 +182,10 @@ mod tests {
             AuditReason::MemberAudited,
             AuditReason::AllOptedOut,
             AuditReason::NoAgent,
+            AuditReason::AuditOff,
         ]
         .map(AuditReason::as_str);
-        assert_eq!(names, ["member_audited", "all_opted_out", "no_agent"]);
+        let expected = ["member_audited", "all_opted_out", "no_agent", "audit_off"];
+        assert_eq!(names, expected);
     }
 }

@@ -15,6 +15,7 @@ mod invites;
 mod opt_out;
 mod records;
 mod rule;
+mod run;
 mod status;
 mod system;
 #[cfg(test)]
@@ -43,8 +44,8 @@ pub(crate) use invites::{invite_issued, invite_revoked};
 pub(crate) use records::{changed, sent};
 pub(crate) use system::{Moment, account_deleted, agent_enrolled, lock_conversation};
 pub use tx::{
-    AuditMember, AuditTx, OptOutChange, OutboxRow, RecordedMessage, RecordingState, decode_record,
-    encode_record,
+    AuditMember, AuditTx, MemberView, OptOutChange, OutboxRow, RecordedMessage, RecordingState,
+    decode_record, encode_record,
 };
 pub(crate) use views::{ViewChange, hidden};
 

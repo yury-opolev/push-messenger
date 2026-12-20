@@ -10,12 +10,12 @@ use push_audit::record::{Actor, Payload};
 use push_audit::{AuditConfig, Label};
 use uuid::Uuid;
 
-use super::disclosure::{self, AuditReason};
+use super::disclosure::{self, AuditDisclosure, AuditReason};
 use super::system::queue_in;
 use super::{AuditSettings, Draft, Evaluation, Recording, actor_of, members_list};
 use crate::error::{DomainError, DomainResult};
 use crate::groups::system_entry;
-use crate::ids::UserId;
+use crate::ids::{ConversationId, UserId};
 use crate::notify::Event;
 use crate::store::Tx;
 use crate::system::SystemEvent;
@@ -135,20 +135,31 @@ pub(super) async fn flags<T: Tx>(
     recording: &Recording<'_>,
     to: &[UserId],
 ) -> DomainResult<Vec<Event>> {
-    let conversation = recording.conversation;
-    let mut events = Vec::with_capacity(to.len());
-    for &user in to {
-        let stored = tx.conversation_flags(user).await?;
-        let own = stored
-            .iter()
-            .find(|flags| flags.conversation_id == conversation);
-        events.push(Event::AuditFlags {
-            user,
-            conversation,
-            hidden: own.is_some_and(|flags| flags.hidden),
-            peer_deleted: own.is_some_and(|flags| flags.peer_deleted),
-            audit: disclosure::disclose(config, &recording.states, user),
-        });
-    }
-    Ok(events)
+    let states = &recording.states;
+    let disclose = |user| disclosure::disclose(config, states, user);
+    flags_of(tx, recording.conversation, to, disclose).await
+}
+
+/// The flags events that tell each of `to` the disclosure `audit` gives them, with their
+/// other flags as stored, read in one go.
+pub(super) async fn flags_of<T: Tx>(
+    tx: &mut T,
+    conversation: ConversationId,
+    to: &[UserId],
+    audit: impl Fn(UserId) -> AuditDisclosure,
+) -> DomainResult<Vec<Event>> {
+    let views = tx.audit_member_views(conversation).await?;
+    Ok(to
+        .iter()
+        .map(|&user| {
+            let own = views.iter().find(|view| view.user == user);
+            Event::AuditFlags {
+                user,
+                conversation,
+                hidden: own.is_some_and(|view| view.hidden),
+                peer_deleted: own.is_some_and(|view| view.peer_deleted),
+                audit: audit(user),
+            }
+        })
+        .collect())
 }

@@ -26,6 +26,7 @@ pub(crate) fn wire(disclosure: &AuditDisclosure) -> v1::AuditDisclosure {
         AuditReason::MemberAudited => v1::AuditReason::MemberAudited,
         AuditReason::AllOptedOut => v1::AuditReason::AllOptedOut,
         AuditReason::NoAgent => v1::AuditReason::NoAgent,
+        AuditReason::AuditOff => v1::AuditReason::AuditOff,
     };
     v1::AuditDisclosure {
         recorded: disclosure.recorded,
