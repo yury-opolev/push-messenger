@@ -27,6 +27,8 @@ use crate::outgoing::{AgentSettings, OutgoingAction};
 use crate::policy::{Acks, Backoff};
 use crate::store::{Applied, Store, bytes};
 
+mod audit;
+
 /// How many events wait for the app at most. An app that stops reading loses the newer
 /// ones and is told so with [`Event::EventsLost`]; the store holds everything anyway.
 pub(crate) const EVENT_QUEUE: usize = 10_000;
@@ -916,12 +918,7 @@ impl Engine {
                 let listed: Vec<Contact> = list
                     .contacts
                     .iter()
-                    .filter_map(|contact| {
-                        Some(Contact {
-                            user_id: Uuid::from_slice(&contact.user_id).ok()?.into(),
-                            state: ContactState::from_wire(contact.state()),
-                        })
-                    })
+                    .filter_map(Contact::from_wire)
                     .collect();
                 let replaced = self.shared.store().replace_contacts(&listed);
                 match replaced {
@@ -988,10 +985,7 @@ impl Engine {
         let Ok(user) = Uuid::from_slice(&event.user_id) else {
             return;
         };
-        let contact = Contact {
-            user_id: user.into(),
-            state: ContactState::from_wire(event.state()),
-        };
+        let contact = Contact::new(user.into(), ContactState::from_wire(event.state()));
         let changed = self.shared.store().set_contact(contact);
         match changed {
             Ok(true) => self.shared.emit(Event::ContactChanged(contact)),
@@ -1007,6 +1001,7 @@ impl Engine {
         let Ok(conversation) = Uuid::from_slice(&flags.conversation_id).map(ConversationId) else {
             return;
         };
+        self.on_audit_notice(conversation, flags.audit.as_ref());
         let applied = {
             let mut store = self.shared.store();
             store.conversation(conversation).and_then(|known| {
@@ -1176,7 +1171,7 @@ impl Engine {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use push_domain::{MessageId, UserId};
     use push_proto::v1::{EntryKind, ErrorCode};
 
@@ -1185,16 +1180,16 @@ mod tests {
     use crate::model::{ConversationKind, MessageKind, MessageStatus, PresenceState};
     use crate::store::tests::{answer_entry, card_entry, entry};
 
-    struct Fixture {
+    pub(crate) struct Fixture {
         engine: Engine,
-        shared: Arc<Shared>,
+        pub shared: Arc<Shared>,
         events: mpsc::Receiver<Event>,
         me: UserId,
         peer: UserId,
-        conversation: ConversationId,
+        pub conversation: ConversationId,
     }
 
-    fn fixture() -> Fixture {
+    pub(crate) fn fixture() -> Fixture {
         let mut store = Store::open(":memory:", None).unwrap();
         let (me, peer) = (UserId::new(), UserId::new());
         store.bind_owner(me).unwrap();
@@ -1213,7 +1208,7 @@ mod tests {
     }
 
     impl Fixture {
-        fn events(&mut self) -> Vec<Event> {
+        pub(crate) fn events(&mut self) -> Vec<Event> {
             let mut events = Vec::new();
             while let Ok(event) = self.events.try_recv() {
                 events.push(event);
@@ -1221,7 +1216,7 @@ mod tests {
             events
         }
 
-        fn frame(&mut self, body: Body) -> (Option<Body>, Vec<Body>) {
+        pub(crate) fn frame(&mut self, body: Body) -> (Option<Body>, Vec<Body>) {
             let mut out = Vec::new();
             let back = self.engine.on_frame(body, Instant::now(), 0, &mut out);
             (back, out)
@@ -1517,10 +1512,10 @@ mod tests {
             if matches!(request.body, Some(request::Body::ListConversations(_)))));
         assert_eq!(
             f.events(),
-            [Event::ContactChanged(Contact {
-                user_id: f.peer,
-                state: ContactState::Blocked,
-            })]
+            [Event::ContactChanged(Contact::new(
+                f.peer,
+                ContactState::Blocked
+            ))]
         );
     }
 

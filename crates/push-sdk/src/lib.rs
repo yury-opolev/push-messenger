@@ -18,6 +18,7 @@
 
 mod agent_key;
 mod attachments;
+mod audit;
 mod auth;
 mod calls;
 mod cards;
@@ -46,6 +47,7 @@ pub use agent_key::{
 pub use attachments::{
     AttachmentInfo, AttachmentLink, IMAGE_MEDIA_TYPES, ImageUpload, MAX_IMAGE_BYTES,
 };
+pub use audit::{AuditDisclosure, AuditReason, AuditSelf, InviteNotice};
 pub use auth::{Device, Platform, Profile};
 pub use calls::{
     CallDirection, CallEndReason, CallErrorCode, CallEvent, CallLogEntry, CallPage, CallState,

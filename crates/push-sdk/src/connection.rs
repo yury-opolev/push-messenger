@@ -495,20 +495,20 @@ impl Connection {
         };
         let calls = advertised_calls && ready.capabilities.contains(&Capability::Calls.into());
         self.shared.set_calls_offered(Some(calls));
-        self.shared.attachment_max_bytes.store(
-            if ready.capabilities.contains(&Capability::Attachments.into()) {
-                ready.attachment_max_bytes
-            } else {
-                0
-            },
-            std::sync::atomic::Ordering::SeqCst,
-        );
+        let attachments = ready.capabilities.contains(&Capability::Attachments.into());
+        let max_bytes = if attachments {
+            ready.attachment_max_bytes
+        } else {
+            0
+        };
+        self.shared
+            .attachment_max_bytes
+            .store(max_bytes, std::sync::atomic::Ordering::SeqCst);
+        self.shared.take_audit_status(ready.audit.as_ref());
         self.set_state(ConnectionState::Connected);
         let mut out = Vec::new();
-        self.engine.set_attachments(
-            self.advertise_attachments
-                && ready.capabilities.contains(&Capability::Attachments.into()),
-        );
+        self.engine
+            .set_attachments(self.advertise_attachments && attachments);
         self.engine.start(unix_ms(), &mut out);
         let after = loop {
             for id in self.engine.take_uploads() {

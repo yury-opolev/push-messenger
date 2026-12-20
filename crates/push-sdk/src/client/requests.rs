@@ -8,14 +8,15 @@ use push_domain::{
 use push_proto::v1::{
     AddMembers, ContactAccept, ContactBlock, ContactDecline, ContactRequest, ContactUnblock,
     CreateGroup, CreateInvite, FetchHistory, GetAgentSettings, HideConversation, ListContacts,
-    ListConversations, ListOutgoingActions, OpenDirect, RedeemInvite, RevokeInvite,
-    UnhideConversation, request, response,
+    ListConversations, ListOutgoingActions, OpenDirect, RevokeInvite, UnhideConversation, request,
+    response,
 };
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::Client;
 use crate::SdkError;
+use crate::audit::AuditDisclosure;
 use crate::auth::{Device, Profile};
 use crate::connection::Command;
 use crate::model::{ConnectionState, Contact, ContactState, Conversation, Event, Invite, Message};
@@ -164,12 +165,13 @@ impl Client {
         let response::Body::DirectOpened(opened) = self.request(body).await? else {
             return Err(unexpected());
         };
-        let id = Uuid::from_slice(&opened.conversation_id).map_err(|_| unexpected())?;
-        let conversation = self
-            .inner
-            .shared
-            .store()
-            .open_direct(ConversationId(id), peer)?;
+        let id =
+            ConversationId(Uuid::from_slice(&opened.conversation_id).map_err(|_| unexpected())?);
+        let mut conversation = self.inner.shared.store().open_direct(id, peer)?;
+        if let Some(audit) = AuditDisclosure::from_wire(opened.audit.as_ref()) {
+            let stored = self.inner.shared.store().apply_audit(id, audit)?;
+            conversation = stored.unwrap_or(conversation);
+        }
         self.inner
             .shared
             .emit(Event::ConversationChanged(conversation.clone()));
@@ -187,12 +189,7 @@ impl Client {
         let listed: Vec<Contact> = list
             .contacts
             .iter()
-            .filter_map(|contact| {
-                Some(Contact {
-                    user_id: UserId(Uuid::from_slice(&contact.user_id).ok()?),
-                    state: ContactState::from_wire(contact.state()),
-                })
-            })
+            .filter_map(Contact::from_wire)
             .collect();
         let changed = self.inner.shared.store().replace_contacts(&listed)?;
         for contact in changed {
@@ -209,10 +206,7 @@ impl Client {
         Ok(listed
             .into_iter()
             .find(|contact| contact.user_id == user)
-            .unwrap_or(Contact {
-                user_id: user,
-                state: ContactState::None,
-            }))
+            .unwrap_or(Contact::new(user, ContactState::None)))
     }
 
     /// Asks `user` to become a contact (spec §5.5).
@@ -224,8 +218,8 @@ impl Client {
             return Err(unexpected());
         };
         let contact = Contact {
-            user_id: user,
-            state: ContactState::from_wire(contact.state()),
+            audit: AuditDisclosure::from_wire(contact.audit.as_ref()),
+            ..Contact::new(user, ContactState::from_wire(contact.state()))
         };
         if self.inner.shared.store().set_contact(contact)? {
             self.inner.shared.emit(Event::ContactChanged(contact));
@@ -295,20 +289,10 @@ impl Client {
     }
 
     /// Redeems an invite: its creator becomes an accepted contact. Returns the creator.
+    /// It confirms no audit notice: [`Client::redeem_invite_with`] does.
     pub async fn redeem_invite(&self, code: &str) -> Result<UserId, SdkError> {
-        let body = request::Body::RedeemInvite(RedeemInvite::of(code));
-        let response::Body::InviteRedeemed(redeemed) = self.request(body).await? else {
-            return Err(unexpected());
-        };
-        let creator = UserId(Uuid::from_slice(&redeemed.user_id).map_err(|_| unexpected())?);
-        let contact = Contact {
-            user_id: creator,
-            state: ContactState::Accepted,
-        };
-        if self.inner.shared.store().set_contact(contact)? {
-            self.inner.shared.emit(Event::ContactChanged(contact));
-        }
-        Ok(creator)
+        let redeemed = self.redeem_invite_with(code, None).await?;
+        Ok(redeemed.user_id)
     }
 
     pub async fn revoke_invite(&self, code: &str) -> Result<(), SdkError> {

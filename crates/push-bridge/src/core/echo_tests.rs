@@ -455,10 +455,11 @@ async fn a_contact_who_becomes_accepted_is_echoed_after_the_change() {
     h.messenger.says(bob, "first");
     settle().await;
     assert!(replies_to(&h.messenger.calls(), with_bob).is_empty());
-    h.messenger.inject(Event::ContactChanged(push_sdk::Contact {
-        user_id: bob,
-        state: ContactState::Accepted,
-    }));
+    h.messenger
+        .inject(Event::ContactChanged(push_sdk::Contact::new(
+            bob,
+            ContactState::Accepted,
+        )));
     h.messenger.set_contact(bob, ContactState::Accepted);
     h.messenger.says(bob, "second");
     reply_in(&h, with_bob, "echo: second").await;

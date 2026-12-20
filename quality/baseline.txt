@@ -409,7 +409,6 @@ cyclomatic	crates/push-sdk Engine::on_frame	20
 cyclomatic	crates/push-sdk Engine::on_send_ack	11
 cyclomatic	crates/push-sdk Engine::pump	14
 cyclomatic	crates/push-sdk FakeAuth::start	17
-cyclomatic	crates/push-sdk SdkError::code	17
 cyclomatic	crates/push-sdk Store::apply_deliver	12
 cyclomatic	crates/push-sdk answer	23
 cyclomatic	crates/push-sdk mapped_address	11
@@ -520,7 +519,6 @@ file-lines	apps/push-agent-tray/src/app.rs	916
 file-lines	apps/push-agent-tray/src/commands.rs	545
 file-lines	bindings/c/src/client.rs	892
 file-lines	bindings/c/src/lib.rs	509
-file-lines	bindings/ffi/src/json.rs	524
 file-lines	bindings/node/src/client.rs	653
 file-lines	crates/push-auth-core/src/api.rs	1057
 file-lines	crates/push-auth-core/src/config.rs	529
@@ -824,7 +822,6 @@ statements	crates/push-message-svc answer	50
 statements	crates/push-message-svc serve	121
 statements	crates/push-sdk Connection::run	55
 statements	crates/push-sdk FakeAuth::start	115
-statements	crates/push-sdk answer	48
 statements	crates/push-tray-core PathParser::run	49
 statements	crates/push-tray-core Supervisor::internal	46
 statements	crates/push-worker Config::from_lookup	45
