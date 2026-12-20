@@ -12,6 +12,8 @@ mod invites;
 mod records;
 mod rule;
 mod system;
+#[cfg(test)]
+mod tests;
 mod tx;
 mod views;
 
