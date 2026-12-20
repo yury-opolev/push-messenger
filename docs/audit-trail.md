@@ -2,7 +2,7 @@
 
 The audit trail keeps an append-only record of conversations and agent actions. It is for deployments that must investigate what AI agents did. It is off by default. Then nothing is recorded, and a delete still erases.
 
-This feature is being built in stages. This stage adds the settings and their checks. No service reads the settings yet, so turning audit on records nothing so far.
+This feature is being built in stages. So far it has the settings and their checks, and the record schema with its hash chain and verifier. No service writes records yet, so turning audit on records nothing so far.
 
 ## Configuration
 
@@ -109,3 +109,65 @@ audit:
 ```
 
 The checks share one list of cases, `crates/push-audit/tests/fixtures/configs.json`. Run them with `cargo test -p push-audit` and `python deploy/helm/test-audit.py`.
+
+## Record schema
+
+The trail is a set of JSON lines files. Each line is one record with `"v":1`. A reader refuses any other version. The `push-audit` crate holds the model, the encoding, the chain and the verifier.
+
+### Fields
+
+| Field | Meaning |
+| --- | --- |
+| `v` | Schema version, always `1`. |
+| `id` | Record id, a UUID. |
+| `kind` | One of the record kinds below. |
+| `occurred_at` | When the event happened, by the server clock. |
+| `client_ts` | When the client says it happened, if it said. |
+| `recorded_at` | When the sink writer chained the record. |
+| `actor` | Who acted: `id` and `kind` (`person`, `agent` or `service`). It may add `owner_id`, `device_id`, `session_id`, `agent_key_thumbprint` and `client_ip`. |
+| `conversation_id` | The conversation, if the event belongs to one. |
+| `members_at_time` | The members of the conversation when the event happened, with their kind and role. |
+| `correlation` | `correlation_id`, with the optional `turn_id` and `trigger_message_id` of an agent turn. |
+| `config_version` | The configuration version in force. |
+| `policy_version` | The policy version in force, for agent actions. |
+| `day`, `shard`, `seq` | The place in the chain. `seq` starts at 1 each day and shard. |
+| `prev_hash`, `hash` | The chain links, as 64 lowercase hex digits. |
+| `payload` | The fields of the kind, in clear text. |
+| `sealed` | The payload sealed with the subject's key: `key_id`, `nonce` and `ciphertext`. A record has `payload` or `sealed`, never both. |
+
+Optional fields are left out when they have no value. Timestamps are RFC 3339 in UTC with microseconds, such as `2026-12-20T09:30:00.123456Z`.
+
+### Record kinds
+
+| Family | Kinds |
+| --- | --- |
+| `messages` | `message.sent` |
+| `edits` | `message.edited` |
+| `deletes` | `message.deleted` |
+| `attachments` | `attachment.stored` |
+| `calls` | `call.ended` |
+| `system` | `conversation.created`, `conversation.renamed`, `membership.changed`, `conversation.hidden`, `contact.changed`, `policy.changed`, `agent.enrolled`, `account.deleted`, `held_action.decided` |
+| `agentActions` | `agent.turn`, `agent.action`, `mcp.call`, `permission.decided`, `agent.loop_paused` |
+| always recorded | `audit.config`, `recording.changed`, `opt_out.changed`, `sink.outage`, `audit.access`, `keys.destroyed` |
+
+The family decides whether `include` in the settings records a kind. The trail's own kinds are always recorded. `crates/push-audit/tests/fixtures/records.jsonl` pins one line for each kind.
+
+### Canonical encoding
+
+Records and manifests are hashed in one canonical JSON form. Object keys are sorted, and there is no white space. Numbers are whole numbers, and a record with a float is refused. Bytes are standard base64 with padding.
+
+### Hash chain
+
+Each day and shard has its own chain. A record's `hash` is the SHA-256 of `prev_hash` as 32 bytes, followed by the canonical record without `hash`. The first record of a day links to the hash of the previous day's manifest. The very first day links to 64 zeros.
+
+### Manifests
+
+When a day closes, its manifest lists each archive object with its record count and SHA-256. It also holds the record count of the day, the first and last hash, and `previous`. That is the hash of the previous day's manifest. The manifest's own hash is the SHA-256 of its canonical JSON.
+
+### Verification
+
+The verifier walks the days of a shard in order. It reports a missing, changed or unlisted object, and an unreadable line. It reports a record of another day or shard, a gap and a record out of order. It reports a broken link and a record changed after it was chained. It reports a record count, first hash or last hash that differs from the manifest. It also reports a missing day and a manifest that does not link to the one before it. So a record that was edited, deleted, inserted or moved is found.
+
+### Redaction
+
+Agent action arguments and MCP destinations are checked before they are recorded. A URL with a query string or credentials is refused. So are bearer and basic credentials, web tokens, well-known service tokens, private keys, and assignments to secret names. Values under secret key names are replaced with `[redacted]`. Floats in arguments are recorded as text. An MCP destination keeps only its host and port. Message bodies are not redacted, because the trail must keep what was sent.

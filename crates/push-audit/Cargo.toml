@@ -1,6 +1,6 @@
 [package]
 name = "push-audit"
-description = "Audit trail for push-messenger: the deployment configuration and its validation."
+description = "Audit trail for push-messenger: its configuration, records, hash chain and verification."
 publish = false
 version.workspace = true
 edition.workspace = true
@@ -9,10 +9,13 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+base64.workspace = true
+chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
