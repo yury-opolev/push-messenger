@@ -19,13 +19,16 @@ Audit trail settings (docs/audit-trail.md). The checks and their words match pus
 {{- if not (has .value .words) -}}{{- fail (printf "%s: unknown value %q" .path (toString .value)) -}}{{- end -}}
 {{- end -}}
 
-{{/* Fails unless the value is null or a positive whole number. */}}
+{{/*
+Fails unless the value is null or a positive whole number up to .max. Helm holds numbers as
+floats; the bounds of push-audit (MAX_DAYS_OR_GB, MAX_RECORDS) keep them exact.
+*/}}
 {{- define "push.auditPositive" -}}
 {{- $value := .value -}}
 {{- if not (kindIs "invalid" $value) -}}
 {{- $valid := or (kindIs "float64" $value) (kindIs "int64" $value) (kindIs "int" $value) -}}
-{{- if $valid -}}{{- $valid = and (eq (float64 $value) (float64 (int64 $value))) (gt (int64 $value) 0) -}}{{- end -}}
-{{- if not $valid -}}{{- fail (printf "%s must be a positive whole number" .path) -}}{{- end -}}
+{{- if $valid -}}{{- $valid = and (le (float64 $value) (float64 .max)) (eq (float64 $value) (float64 (int64 $value))) (gt (int64 $value) 0) -}}{{- end -}}
+{{- if not $valid -}}{{- fail (printf "%s must be a positive whole number up to %d" .path .max) -}}{{- end -}}
 {{- end -}}
 {{- end -}}
 
@@ -66,6 +69,39 @@ Audit trail settings (docs/audit-trail.md). The checks and their words match pus
 {{- include "push.auditKeys" (dict "map" $a.tiering "path" "audit.tiering" "keys" (list "coolAfterDays" "coldAfterDays" "archiveAfterDays")) -}}
 {{- include "push.auditKeys" (dict "map" $a.buffer "path" "audit.buffer" "keys" (list "maxRecords")) -}}
 {{- include "push.auditKeys" (dict "map" $a.exports "path" "audit.exports" "keys" (list "allowedTargets" "expiryDays" "label")) -}}
+{{- end -}}
+
+{{/*
+Helm drops a key set to null, and push-audit would then take its default. Settings without a
+null value must therefore stay present; the chart defaults supply them.
+*/}}
+{{- define "push.checkAuditPresent" -}}
+{{- $a := .Values.audit -}}
+{{- range $field := list
+  (list "audit.enabled" $a "enabled" "boolean")
+  (list "audit.scope" $a "scope" "string")
+  (list "audit.content" $a "content" "string")
+  (list "audit.include" $a "include" "sequence")
+  (list "audit.attachments" $a "attachments" "string")
+  (list "audit.optOut.people" $a.optOut "people" "string")
+  (list "audit.optOut.agents" $a.optOut "agents" "string")
+  (list "audit.retention.legalHold" $a.retention "legalHold" "boolean")
+  (list "audit.erasure" $a "erasure" "string")
+  (list "audit.sink.format" $a.sink "format" "string")
+  (list "audit.sink.export" $a.sink "export" "sequence")
+  (list "audit.hot.backend" $a.hot "backend" "string")
+  (list "audit.hot.postgres.database" $a.hot.postgres "database" "string")
+  (list "audit.hot.postgres.auth" $a.hot.postgres "auth" "string")
+  (list "audit.hot.tables.provider" $a.hot.tables "provider" "string")
+  (list "audit.hot.tables.auth" $a.hot.tables "auth" "string")
+  (list "audit.onSinkFailure" $a "onSinkFailure" "string")
+  (list "audit.exports.allowedTargets" $a.exports "allowedTargets" "sequence")
+  (list "audit.exports.label" $a.exports "label" "string")
+  (list "audit.backfill" $a "backfill" "boolean") -}}
+{{- if kindIs "invalid" (index (index $field 1) (index $field 2)) -}}
+{{- fail (printf "%s: invalid type: null, expected a %s" (index $field 0) (index $field 3)) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{- define "push.checkAuditTypes" -}}
@@ -145,7 +181,7 @@ Audit trail settings (docs/audit-trail.md). The checks and their words match pus
   (list "audit.buffer.maxRecords" $a.buffer.maxRecords true)
   (list "audit.exports.expiryDays" $a.exports.expiryDays true) -}}
 {{- if and (index $number 2) (kindIs "invalid" (index $number 1)) -}}{{- fail (printf "%s is required" (index $number 0)) -}}{{- end -}}
-{{- include "push.auditPositive" (dict "path" (index $number 0) "value" (index $number 1)) -}}
+{{- include "push.auditPositive" (dict "path" (index $number 0) "value" (index $number 1) "max" (ternary 1000000000 1000000 (eq (index $number 0) "audit.buffer.maxRecords"))) -}}
 {{- end -}}
 {{- end -}}
 
@@ -195,11 +231,15 @@ Audit trail settings (docs/audit-trail.md). The checks and their words match pus
 {{- end -}}
 {{- range $a.exports.allowedTargets -}}
 {{- if empty . -}}{{- fail "audit.exports.allowedTargets must contain nonempty targets" -}}{{- end -}}
+{{- if and (contains "://" .) (or (contains "?" .) (contains "#" .) (regexMatch "^[^/]*://[^/?#]*@" .)) -}}
+{{- fail "audit.exports.allowedTargets must not carry a query string, fragment or credentials" -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 
 {{- define "push.checkAudit" -}}
 {{- include "push.checkAuditKeys" . -}}
+{{- include "push.checkAuditPresent" . -}}
 {{- include "push.checkAuditTypes" . -}}
 {{- include "push.checkAuditChoices" . -}}
 {{- include "push.checkAuditNumbers" . -}}

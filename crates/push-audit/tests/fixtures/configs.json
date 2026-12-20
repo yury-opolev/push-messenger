@@ -67,6 +67,16 @@
     { "name": "retain-only after disabling", "patch": { "enabled": false } },
     { "name": "retain-only that fails closed", "patch": { "enabled": false, "onSinkFailure": "failClosed" } },
     { "name": "no hot size cap", "patch": { "hot": { "maxGb": null } } },
+    {
+      "name": "largest numbers",
+      "patch": {
+        "retention": { "days": 1000000, "deletedAccountDays": 1000000 },
+        "hot": { "maxGb": 1000000, "rehydrateMaxGb": 1000000, "rehydrateTtlDays": 1000000 },
+        "quota": { "maxGb": 1000000 }, "buffer": { "maxRecords": 1000000000 },
+        "tiering": { "archiveAfterDays": 1000000 }, "exports": { "expiryDays": 1000000 }
+      }
+    },
+    { "name": "URL export target", "patch": { "exports": { "allowedTargets": ["/var/push-audit-exports", "https://audit.blob.example/exports"] } } },
     { "name": "no tiering", "patch": { "tiering": { "coolAfterDays": null, "coldAfterDays": null } } }
   ],
   "invalid": [
@@ -124,6 +134,16 @@
     { "name": "enabled as a string", "patch": { "enabled": "false" }, "error": "expected a boolean" },
     { "name": "backfill as a string", "patch": { "backfill": "true" }, "error": "expected a boolean" },
     { "name": "export target as a number", "patch": { "exports": { "allowedTargets": [5] } }, "error": "expected a string" },
-    { "name": "key reference as a number", "patch": { "sink": { "primary": { "keyRef": 7 } } }, "error": "expected a string" }
+    { "name": "key reference as a number", "patch": { "sink": { "primary": { "keyRef": 7 } } }, "error": "expected a string" },
+    { "name": "enabled as null", "patch": { "enabled": null }, "error": "invalid type: null, expected a boolean" },
+    { "name": "legal hold as null", "patch": { "retention": { "legalHold": null } }, "error": "invalid type: null, expected a boolean" },
+    { "name": "export label as null", "patch": { "exports": { "label": null } }, "error": "invalid type: null, expected a string" },
+    { "name": "signed URL export target", "patch": { "exports": { "allowedTargets": ["https://audit.blob.example/exports?sig=secret"] } }, "error": "audit.exports.allowedTargets must not carry a query string, fragment or credentials" },
+    { "name": "export target with credentials", "patch": { "exports": { "allowedTargets": ["https://user:secret@audit.blob.example/exports"] } }, "error": "audit.exports.allowedTargets must not carry a query string, fragment or credentials" },
+    { "name": "export target with a fragment", "patch": { "exports": { "allowedTargets": ["https://audit.blob.example/exports#secret"] } }, "error": "audit.exports.allowedTargets must not carry a query string, fragment or credentials" },
+    { "name": "retention over the bound", "patch": { "retention": { "days": 1000001, "deletedAccountDays": 1000001 } }, "error": "audit.retention.days must be a positive whole number up to 1000000" },
+    { "name": "hot size over the bound", "patch": { "hot": { "maxGb": 1000001 } }, "error": "audit.hot.maxGb must be a positive whole number up to 1000000" },
+    { "name": "buffer over the bound", "patch": { "buffer": { "maxRecords": 1000000001 } }, "error": "audit.buffer.maxRecords must be a positive whole number up to 1000000000" },
+    { "name": "quota beyond exact floats", "patch": { "quota": { "maxGb": 9007199254740993 } }, "error": "audit.quota.maxGb must be a positive whole number up to 1000000" }
   ]
 }

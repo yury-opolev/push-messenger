@@ -19,4 +19,5 @@ pub use config::{
     HotTables, OptOut, PrimarySink, Quota, Retention, Sink, Tiering,
 };
 pub use display::Redacted;
+pub use validate::{MAX_DAYS_OR_GB, MAX_RECORDS};
 pub use version::ConfigVersion;

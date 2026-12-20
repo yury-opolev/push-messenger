@@ -41,35 +41,42 @@ fn check_requirements(config: &AuditConfig, problems: &mut Vec<String>) {
     }
 }
 
+/// The largest day count or size in gigabytes. The chart holds numbers as floats, so every
+/// bound stays far below 2^53, where floats stop counting whole numbers exactly.
+pub const MAX_DAYS_OR_GB: i64 = 1_000_000;
+/// The largest outbox bound in records.
+pub const MAX_RECORDS: i64 = 1_000_000_000;
+
 fn check_whole_numbers(config: &AuditConfig, problems: &mut Vec<String>) {
-    let tiering = &config.tiering;
+    let (retention, hot, tiering) = (&config.retention, &config.hot, &config.tiering);
     let numbers = [
-        ("audit.retention.days", config.retention.days),
+        ("audit.retention.days", retention.days),
         (
             "audit.retention.deletedAccountDays",
-            config.retention.deleted_account_days,
+            retention.deleted_account_days,
         ),
-        ("audit.hot.days", Some(config.hot.days)),
-        ("audit.hot.maxGb", config.hot.max_gb),
-        (
-            "audit.hot.rehydrateMaxGb",
-            Some(config.hot.rehydrate_max_gb),
-        ),
-        (
-            "audit.hot.rehydrateTtlDays",
-            Some(config.hot.rehydrate_ttl_days),
-        ),
+        ("audit.hot.days", Some(hot.days)),
+        ("audit.hot.maxGb", hot.max_gb),
+        ("audit.hot.rehydrateMaxGb", Some(hot.rehydrate_max_gb)),
+        ("audit.hot.rehydrateTtlDays", Some(hot.rehydrate_ttl_days)),
         ("audit.quota.maxGb", Some(config.quota.max_gb)),
         ("audit.tiering.coolAfterDays", tiering.cool_after_days),
         ("audit.tiering.coldAfterDays", tiering.cold_after_days),
         ("audit.tiering.archiveAfterDays", tiering.archive_after_days),
-        ("audit.buffer.maxRecords", Some(config.buffer.max_records)),
         ("audit.exports.expiryDays", Some(config.exports.expiry_days)),
     ];
     for (path, value) in numbers {
-        if value.is_some_and(|value| value <= 0) {
-            problems.push(format!("{path} must be a positive whole number"));
-        }
+        check_bounded(path, value, MAX_DAYS_OR_GB, problems);
+    }
+    let records = Some(config.buffer.max_records);
+    check_bounded("audit.buffer.maxRecords", records, MAX_RECORDS, problems);
+}
+
+fn check_bounded(path: &str, value: Option<i64>, max: i64, problems: &mut Vec<String>) {
+    if value.is_some_and(|value| !(1..=max).contains(&value)) {
+        problems.push(format!(
+            "{path} must be a positive whole number up to {max}"
+        ));
     }
 }
 
@@ -158,8 +165,18 @@ fn check_stores(config: &AuditConfig, problems: &mut Vec<String>) {
             "audit.hot.tables.account is required when audit.hot.backend is tables".to_string(),
         );
     }
-    if config.exports.allowed_targets.iter().any(String::is_empty) {
+    let targets = &config.exports.allowed_targets;
+    if targets.iter().any(String::is_empty) {
         problems.push("audit.exports.allowedTargets must contain nonempty targets".to_string());
+    }
+    if targets
+        .iter()
+        .any(|target| is_url(target) && carries_url_secrets(target))
+    {
+        problems.push(
+            "audit.exports.allowedTargets must not carry a query string, fragment or credentials"
+                .to_string(),
+        );
     }
 }
 
@@ -193,6 +210,15 @@ fn is_set(value: Option<&str>) -> bool {
 /// Whether an endpoint has a query string or a user name and password before its host.
 pub(crate) fn carries_secrets(endpoint: &str) -> bool {
     endpoint.contains('?') || authority(endpoint).contains('@')
+}
+
+pub(crate) fn is_url(target: &str) -> bool {
+    target.contains("://")
+}
+
+/// Whether a URL has a query string, a fragment or a user name and password before its host.
+fn carries_url_secrets(url: &str) -> bool {
+    url.contains(['?', '#']) || authority(url).contains('@')
 }
 
 /// The part after the scheme, up to the first slash, query or fragment.

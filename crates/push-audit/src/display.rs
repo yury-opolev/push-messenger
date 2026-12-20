@@ -4,8 +4,8 @@ use std::fmt;
 
 use serde_json::Value;
 
-use crate::config::{AuditConfig, ExportSink, PrimarySink};
-use crate::validate::authority;
+use crate::config::{AuditConfig, ExportSink, Exports, PrimarySink};
+use crate::validate::{authority, is_url};
 
 const REDACTED: &str = "[redacted]";
 
@@ -34,6 +34,13 @@ impl fmt::Display for Redacted<'_> {
                 .filter_map(|export| export.get_mut("endpoint"))
                 .for_each(redact_endpoint);
         }
+        if let Some(Value::Array(targets)) = settings.pointer_mut("/exports/allowedTargets") {
+            for target in targets.iter_mut() {
+                if let Some(text) = target.as_str() {
+                    *target = Value::from(redact_target(text));
+                }
+            }
+        }
         write!(
             formatter,
             "audit configuration version={} settings={settings}",
@@ -47,6 +54,20 @@ fn redact_endpoint(endpoint: &mut Value) {
     if let Some(text) = endpoint.as_str() {
         *endpoint = Value::from(origin(text).unwrap_or_else(|| REDACTED.to_string()));
     }
+}
+
+/// A local path as it is; a URL as its scheme, host, port and path, or hidden when unverified.
+fn redact_target(target: &str) -> String {
+    if !is_url(target) {
+        return target.to_string();
+    }
+    let Some(origin) = origin(target) else {
+        return REDACTED.to_string();
+    };
+    let rest = target.split_once("://").map_or("", |(_, rest)| rest);
+    let rest = rest.split(['?', '#']).next().unwrap_or_default();
+    let path = rest.find('/').map_or("", |slash| &rest[slash..]);
+    format!("{origin}{path}")
 }
 
 /// The scheme, host and port of an endpoint, without a user name, path, query or fragment.
@@ -122,6 +143,22 @@ impl fmt::Debug for ExportSink {
             .debug_struct("ExportSink")
             .field("kind", &self.kind)
             .field("endpoint", &endpoint)
+            .finish()
+    }
+}
+
+impl fmt::Debug for Exports {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let targets: Vec<String> = self
+            .allowed_targets
+            .iter()
+            .map(|target| redact_target(target))
+            .collect();
+        formatter
+            .debug_struct("Exports")
+            .field("allowed_targets", &targets)
+            .field("expiry_days", &self.expiry_days)
+            .field("label", &self.label)
             .finish()
     }
 }

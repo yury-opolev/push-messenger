@@ -49,17 +49,20 @@ The chart and the services refuse these settings with the same words:
 - `enabled` without `sink.primary`.
 - `enabled` or a primary sink without `retention.days` and `retention.deletedAccountDays`.
 - A number of days, gigabytes or records that is not a positive whole number.
+- A number of days or gigabytes over 1,000,000, or `buffer.maxRecords` over 1,000,000,000. The chart holds numbers as floats, and these bounds keep them exact.
 - `content: metadata` together with `attachments: bytes`.
 - `hot.days` over `retention.days`.
 - Tier ages that do not increase.
 - An unknown value, such as an unknown event family or backend, and an unknown key.
 - A value of the wrong type, such as `enabled: "false"` or a number as an export target.
+- `null` for a setting without a `null` value, such as `enabled` or `retention.legalHold`. Helm drops such a key, so the chart refuses it rather than take a default.
 - `enabled` with an empty `include`.
 - A primary sink without `provider`, `container` or `keyRef`.
 - `sink.format: parquet`, until it ships.
 - `hot.backend: tables` without `hot.tables.account`.
 - An export sink without an endpoint, or with a query string or a user name in it.
 - An empty export target.
+- An export target URL with a user name, query string or fragment.
 - `onSinkFailure: failClosed` without `sink.primary`.
 
 ### Retention of deleted accounts
@@ -72,7 +75,7 @@ A locked period can only be extended, never shortened. Choose it with care.
 
 The version is the SHA-256 of the effective settings as JSON. That JSON has sorted keys, no spaces and every default. The same settings always give the same version. Each record will refer to it.
 
-At start, a service logs the effective settings and the version on one line. The line hides `keyRef` and keeps only the scheme, host and port of each export endpoint. It hides an endpoint whose host it cannot verify. Debug output hides the same details.
+At start, a service logs the effective settings and the version on one line. The line hides `keyRef` and keeps only the scheme, host and port of each export endpoint. It hides an endpoint whose host it cannot verify. Export target URLs lose their user name, query and fragment. Debug output hides the same details.
 
 ### Examples
 

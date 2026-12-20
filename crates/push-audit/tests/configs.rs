@@ -260,3 +260,23 @@ fn the_chart_payload_loads_as_the_same_settings() {
         assert!(loaded.validate().is_ok(), "{name}");
     }
 }
+
+const SIGNED_TARGET: &str =
+    "https://user-secret:pw-secret@audit.blob.example/exports?sig=secret#frag-secret";
+
+#[test]
+fn the_startup_line_and_debug_output_hide_export_target_secrets() {
+    let config = base_with(
+        json!({ "exports": { "allowedTargets": ["/var/push-audit-exports", SIGNED_TARGET] } }),
+    );
+    let line = config.redacted().to_string();
+    let debug = format!("{config:?} {:?}", config.exports);
+    for output in [&line, &debug] {
+        assert!(!output.contains("secret"), "{output}");
+        assert!(
+            output.contains("https://audit.blob.example/exports"),
+            "{output}"
+        );
+        assert!(output.contains("/var/push-audit-exports"), "{output}");
+    }
+}

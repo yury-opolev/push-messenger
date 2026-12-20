@@ -151,7 +151,9 @@ pub struct Buffer {
 }
 
 /// Where admin exports may go, and how they are labelled.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+///
+/// Its debug output drops the user name, query and fragment of URL targets.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct Exports {
     pub allowed_targets: Vec<String>,
