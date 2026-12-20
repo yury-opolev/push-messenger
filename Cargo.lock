@@ -4500,7 +4500,9 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "tracing-core",
  "url",
+ "uuid",
  "windows-sys 0.61.2",
  "winreg",
  "zeroize",
@@ -4710,6 +4712,7 @@ name = "push-tray-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "chrono",
  "push-bridge-control",
  "push-mcp-connections",
  "serde",

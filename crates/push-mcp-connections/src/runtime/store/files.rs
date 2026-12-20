@@ -49,13 +49,20 @@ pub(super) fn prepare(root: &Path) -> Result<(), String> {
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => missing.push(ancestor),
-            Err(_) => return Err("encrypted credential directory unavailable".into()),
+            Err(error) => {
+                return Err(io_error(
+                    "encrypted credential directory unavailable",
+                    error,
+                ));
+            }
         }
     }
     for dir in missing.into_iter().rev() {
-        platform::create_dir(dir).map_err(|_| "cannot create private credential directory")?;
+        platform::create_dir(dir)
+            .map_err(|error| io_error("cannot create private credential directory", error))?;
     }
-    platform::validate(root, true).map_err(|_| "unsafe encrypted credential directory".into())
+    platform::validate(root, true)
+        .map_err(|error| io_error("unsafe encrypted credential directory", error))
 }
 
 pub(super) fn validate_file(path: &Path) -> Result<bool, String> {
@@ -64,31 +71,42 @@ pub(super) fn validate_file(path: &Path) -> Result<bool, String> {
             if !meta.is_file() || platform::is_link(&meta) {
                 return Err("unsafe encrypted credential file".into());
             }
-            platform::validate(path, false).map_err(|_| "unsafe encrypted credential file")?;
+            platform::validate(path, false)
+                .map_err(|error| io_error("unsafe encrypted credential file", error))?;
             Ok(true)
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(_) => Err("encrypted credential file unreadable; sign in again".into()),
+        Err(error) => Err(io_error(
+            "encrypted credential file unreadable; sign in again",
+            error,
+        )),
     }
 }
 
 pub(super) fn read(path: &Path) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+    read_bounded(path, super::envelope::MAX_FILE)
+}
+
+pub(super) fn read_bounded(
+    path: &Path,
+    limit: usize,
+) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
     if !validate_file(path)? {
         return Ok(None);
     }
     let file = platform::open_read(path)
-        .map_err(|_| "encrypted credential file unreadable; sign in again")?;
+        .map_err(|error| io_error("encrypted credential file unreadable; sign in again", error))?;
     let meta = file
         .metadata()
-        .map_err(|_| "encrypted credential file unreadable; sign in again")?;
-    if !meta.is_file() || meta.len() > super::envelope::MAX_FILE as u64 {
+        .map_err(|error| io_error("encrypted credential file unreadable; sign in again", error))?;
+    if !meta.is_file() || meta.len() > limit as u64 {
         return Err("invalid encrypted credential; sign in again".into());
     }
     let mut bytes = Zeroizing::new(Vec::new());
-    file.take(super::envelope::MAX_FILE as u64 + 1)
+    file.take(limit as u64 + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| "encrypted credential file unreadable; sign in again")?;
-    if bytes.len() > super::envelope::MAX_FILE {
+        .map_err(|error| io_error("encrypted credential file unreadable; sign in again", error))?;
+    if bytes.len() > limit {
         return Err("invalid encrypted credential; sign in again".into());
     }
     Ok(Some(bytes))
@@ -113,15 +131,44 @@ pub(super) fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     };
     result
         .and(cleanup)
-        .map_err(|_: std::io::Error| "encrypted credential file write failed".into())
+        .map_err(|error| io_error("encrypted credential file write failed", error))
 }
 
 pub(super) fn remove(path: &Path) -> Result<(), String> {
     // unlink removes a link itself, never its target.
     match fs::remove_file(path) {
         Ok(()) => platform::sync_parent(path)
-            .map_err(|_| "encrypted credential file deletion failed".into()),
+            .map_err(|error| io_error("encrypted credential file deletion failed", error)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(_) => Err("encrypted credential file deletion failed".into()),
+        Err(error) => Err(io_error("encrypted credential file deletion failed", error)),
     }
 }
+
+fn io_error(message: &'static str, error: std::io::Error) -> String {
+    match error
+        .raw_os_error()
+        .and_then(|code| u32::try_from(code).ok())
+    {
+        Some(code) => format!("{message} (OS error {code})"),
+        None => message.to_owned(),
+    }
+}
+
+pub(super) fn cleanup_temporary(root: &Path, owned: fn(&str) -> bool) -> Result<(), String> {
+    prepare(root)?;
+    let entries = fs::read_dir(root)
+        .map_err(|error| io_error("encrypted credential directory unavailable", error))?;
+    for entry in entries {
+        let entry =
+            entry.map_err(|error| io_error("encrypted credential directory unavailable", error))?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if owned(name) && validate_file(&entry.path())? {
+            remove(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod diagnostic_tests;

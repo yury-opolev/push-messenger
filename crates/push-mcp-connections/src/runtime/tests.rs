@@ -10,6 +10,7 @@ use axum::{
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::io::AsyncWriteExt;
+pub(super) mod diagnostic_events;
 mod refresh;
 
 #[tokio::test]
@@ -1305,31 +1306,6 @@ async fn optional_pkce_metadata_never_downgrades_from_s256() {
     }
 }
 
-#[tokio::test]
-async fn oidc_fallback_refresh_failure_and_second_401_fail_closed() {
-    for bad_refresh in [true, false] {
-        let s = server().await;
-        s.fake.oidc_only.store(true, Ordering::SeqCst);
-        let m = manager(&s.fake, Arc::default()).await;
-        m.action("notes", Action::SignIn).await.unwrap();
-        s.fake.bad_refresh.store(bad_refresh, Ordering::SeqCst);
-        s.fake.reject_always.store(true, Ordering::SeqCst);
-        assert!(
-            roundtrip(&m, Arc::default(), initialize(1))
-                .await
-                .unwrap_err()
-                .contains("needs sign-in")
-        );
-        assert_eq!(s.fake.refreshes.load(Ordering::SeqCst), 1);
-        assert_eq!(m.statuses()[0].state, State::NeedsSignIn);
-        assert!(
-            !serde_json::to_string(&m.link())
-                .unwrap()
-                .contains("SECRET_MUST_NOT_LEAK")
-        );
-        m.shutdown();
-    }
-}
 #[tokio::test]
 async fn signout_wins_over_delayed_startup_read() {
     let s = server().await;

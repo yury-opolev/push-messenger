@@ -297,7 +297,7 @@ pub async fn relay_callback(uri: &str) -> Result<(), String> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum CallbackOutcome {
+pub enum CallbackOutcome {
     Accepted,
     ProviderError,
     NoPending,

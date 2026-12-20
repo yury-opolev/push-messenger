@@ -1,4 +1,5 @@
-use super::files;
+use super::super::diagnostics::Stage;
+use super::{files, store_result};
 use ring::{
     aead,
     rand::{SecureRandom, SystemRandom},
@@ -42,7 +43,7 @@ impl<K: Keys> Envelope<K> {
             }
             return self.keys.legacy(key);
         };
-        let (_, secret) = self.load_key(&group, &file)?;
+        let (_, secret) = store_result(Stage::Decrypt, self.load_key(&group, &file))?;
         if secret.len() != 32 {
             return Err("invalid encrypted credential; sign in again".into());
         }
@@ -60,13 +61,16 @@ impl<K: Keys> Envelope<K> {
             aead::UnboundKey::new(&aead::AES_256_GCM, &secret)
                 .map_err(|_| "invalid encrypted credential; sign in again")?,
         );
-        let plaintext = cipher
-            .open_in_place(
-                aead::Nonce::assume_unique_for_key(nonce),
-                aead::Aad::from(&aad),
-                &mut file[offset..],
-            )
-            .map_err(|_| "encrypted credential authentication failed; sign in again")?;
+        let plaintext = store_result(
+            Stage::Decrypt,
+            cipher
+                .open_in_place(
+                    aead::Nonce::assume_unique_for_key(nonce),
+                    aead::Aad::from(&aad),
+                    &mut file[offset..],
+                )
+                .map_err(|_| "encrypted credential authentication failed; sign in again".into()),
+        )?;
         std::str::from_utf8(plaintext)
             .map(|s| Some(s.to_owned()))
             .map_err(|_| "invalid encrypted credential; sign in again".into())
@@ -110,10 +114,10 @@ impl<K: Keys> Envelope<K> {
             files::write(&self.marker(key), HEADER)?;
         }
         // Preserve the old file/key until the new key and atomic replacement are durable.
-        self.keys.set(&native_id, secret.as_ref())?;
-        files::write(&self.path(key), &file)?;
-        self.retire(&group)?;
-        self.keys.clear_legacy(key)
+        store_result(Stage::KeyWrite, self.keys.set(&native_id, secret.as_ref()))?;
+        store_result(Stage::FileWrite, files::write(&self.path(key), &file))?;
+        store_result(Stage::Retire, self.retire(&group))?;
+        store_result(Stage::Retire, self.keys.clear_legacy(key))
     }
 
     pub fn clear(&self, key: &str) -> Result<(), String> {
@@ -304,18 +308,18 @@ fn associated_data(key: &str, header: &[u8]) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::collections::BTreeMap;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
-    #[derive(Default)]
-    struct MemoryKeys {
-        values: Mutex<BTreeMap<String, Vec<u8>>>,
-        legacy: Mutex<BTreeMap<String, String>>,
-        fail: std::sync::atomic::AtomicBool,
-        interrupt_set: std::sync::atomic::AtomicBool,
-        interrupt_clear: std::sync::atomic::AtomicBool,
+    #[derive(Clone, Default)]
+    pub(in crate::runtime::store) struct MemoryKeys {
+        values: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
+        legacy: Arc<Mutex<BTreeMap<String, String>>>,
+        pub(in crate::runtime::store) fail: Arc<std::sync::atomic::AtomicBool>,
+        interrupt_set: Arc<std::sync::atomic::AtomicBool>,
+        pub(in crate::runtime::store) interrupt_clear: Arc<std::sync::atomic::AtomicBool>,
     }
 
     impl Keys for MemoryKeys {

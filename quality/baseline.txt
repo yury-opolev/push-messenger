@@ -133,12 +133,10 @@ cognitive	crates/push-mcp-connections ConnectionConfig::validate_redirect	11
 cognitive	crates/push-mcp-connections Envelope::cleanup_for	19
 cognitive	crates/push-mcp-connections Envelope::clear	14
 cognitive	crates/push-mcp-connections Manager::action	24
-cognitive	crates/push-mcp-connections Manager::forward	23
 cognitive	crates/push-mcp-connections Manager::route_callback	25
 cognitive	crates/push-mcp-connections Manager::serve_endpoint	11
 cognitive	crates/push-mcp-connections Manager::serve_stream	21
 cognitive	crates/push-mcp-connections Manager::sign_in	26
-cognitive	crates/push-mcp-connections Manager::start	19
 cognitive	crates/push-mcp-connections Manager::stream_events	26
 cognitive	crates/push-mcp-connections apply	15
 cognitive	crates/push-mcp-connections consume	51
@@ -369,11 +367,8 @@ cyclomatic	crates/push-mcp-connections ConnectionConfig::validate	17
 cyclomatic	crates/push-mcp-connections ConnectionConfig::validate_redirect	11
 cyclomatic	crates/push-mcp-connections Envelope::cleanup_for	15
 cyclomatic	crates/push-mcp-connections Manager::action	16
-cyclomatic	crates/push-mcp-connections Manager::forward	15
 cyclomatic	crates/push-mcp-connections Manager::route_callback	18
 cyclomatic	crates/push-mcp-connections Manager::serve_stream	20
-cyclomatic	crates/push-mcp-connections Manager::sign_in	14
-cyclomatic	crates/push-mcp-connections Manager::start	12
 cyclomatic	crates/push-mcp-connections Manager::stream_events	13
 cyclomatic	crates/push-mcp-connections apply	12
 cyclomatic	crates/push-mcp-connections consume	21
@@ -384,7 +379,6 @@ cyclomatic	crates/push-mcp-connections private_redirect	15
 cyclomatic	crates/push-mcp-connections production_coda_bridge_launcher_stdio_and_project_isolation (tests)	11
 cyclomatic	crates/push-mcp-connections protected (tests)	20
 cyclomatic	crates/push-mcp-connections server (tests)	11
-cyclomatic	crates/push-mcp-connections store_worker	15
 cyclomatic	crates/push-mcp-connections validate	20
 cyclomatic	crates/push-mcp-connections write_tree	15
 cyclomatic	crates/push-media strip	13
@@ -434,7 +428,6 @@ cyclomatic	crates/push-smoke owner_and_agent_chat_as_distinct_users_and_deletion
 cyclomatic	crates/push-smoke restart_resumes_the_outbox (tests)	11
 cyclomatic	crates/push-smoke run_with (tests)	15
 cyclomatic	crates/push-smoke two_sdk_clients_complete_a_call (tests)	11
-cyclomatic	crates/push-tray-core <Categories as Visit>::record_str	15
 cyclomatic	crates/push-tray-core PathParser::number	16
 cyclomatic	crates/push-tray-core PathParser::run	16
 cyclomatic	crates/push-tray-core Supervisor::command	24
@@ -677,7 +670,6 @@ function-lines	crates/push-gateway subscribe	149
 function-lines	crates/push-gateway upload	118
 function-lines	crates/push-mcp-connections Manager::action	108
 function-lines	crates/push-mcp-connections Manager::discover_oauth	93
-function-lines	crates/push-mcp-connections Manager::forward	102
 function-lines	crates/push-mcp-connections Manager::route_callback	67
 function-lines	crates/push-mcp-connections Manager::serve_stream	88
 function-lines	crates/push-mcp-connections Manager::sign_in	162
@@ -828,10 +820,7 @@ statements	crates/push-domain on_frame	60
 statements	crates/push-domain parse_block	55
 statements	crates/push-gateway Connected::run	54
 statements	crates/push-gateway serve	49
-statements	crates/push-mcp-connections Manager::action	55
-statements	crates/push-mcp-connections Manager::forward	46
 statements	crates/push-mcp-connections Manager::sign_in	56
-statements	crates/push-mcp-connections Manager::start	42
 statements	crates/push-mcp-connections consume	41
 statements	crates/push-mcp-connections validate	43
 statements	crates/push-message-svc answer	50

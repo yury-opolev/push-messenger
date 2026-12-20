@@ -43,6 +43,7 @@ use tauri_plugin_notification::NotificationExt;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 use crate::{commands, theme, window};
+mod config;
 
 const TRAY_ID: &str = "push-agent-tray";
 pub const TITLE: &str = "push-agent-tray";
@@ -58,6 +59,8 @@ pub const SWITCHING: &str = "A switch-over is running. Try again once it has fin
 
 /// The app's state (managed by Tauri).
 pub struct Shell {
+    pub diagnostics: push_tray_core::diagnostics::Handle,
+    pub diagnostics_actions: tokio::sync::Mutex<()>,
     pub protocol_actions: tokio::sync::Mutex<()>,
     pub protocols: Arc<Registrations>,
     pub protocol_status: Mutex<HashMap<String, Registration>>,
@@ -213,13 +216,12 @@ pub fn protocol_directory() -> PathBuf {
 }
 
 fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
-    push_tray_core::diagnostics::init(&paths::default_bridge_dir().with_file_name("tray.log"))
-        .map_err(io::Error::other)?;
-    tracing::info!(event = "tray_started");
-    let exe = std::env::current_exe()?;
     let config_path = paths::tray_json_path();
     let default_dir = paths::default_bridge_dir();
-    let state = load_config(&config_path, &default_dir);
+    let (state, diagnostics) =
+        config::load_diagnostics_config(&config_path, &default_dir).map_err(io::Error::other)?;
+    tracing::info!(event = "tray_started");
+    let exe = std::env::current_exe()?;
     let (supervisor, views, notices) = Supervisor::new(
         Arc::new(ProcessSpawner {
             bridge_exe: supervisor::bridge_exe_next_to(&exe),
@@ -231,6 +233,8 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let (refresh, refresh_receiver) = mpsc::unbounded_channel();
     let handle = tauri::async_runtime::spawn(supervisor.run(command_receiver));
     app.manage(Shell {
+        diagnostics,
+        diagnostics_actions: tokio::sync::Mutex::new(()),
         protocol_actions: tokio::sync::Mutex::new(()),
         protocols: Arc::new(Registrations::new(protocol_directory(), exe.clone())),
         protocol_status: Mutex::default(),
@@ -262,38 +266,6 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     tauri::async_runtime::spawn(begin(app.clone()));
     app.state::<Shell>().request_refresh();
     Ok(())
-}
-
-/// tray.json with the default bridge folder added (and saved) when it is set up. A file
-/// that cannot be read is reported and left alone: the default folder is supervised, and
-/// nothing is saved.
-fn load_config(path: &Path, default_dir: &Path) -> TrayState {
-    let (config, config_error, config_writable) = match TrayConfig::load(path) {
-        Ok(mut config) => {
-            let error = if config.ensure_default(default_dir) {
-                config.save(path).err().map(|error| error.to_string())
-            } else {
-                None
-            };
-            (config, error, true)
-        }
-        Err(error) => {
-            let mut config = TrayConfig::default();
-            config.ensure_default(default_dir);
-            (config, Some(error.to_string()), false)
-        }
-    };
-    TrayState {
-        config,
-        config_error,
-        config_writable,
-        found: Vec::new(),
-        tray_autostart: false,
-        switching: false,
-        selected: None,
-        page_reduce_motion: false,
-        menu_lines: HashMap::new(),
-    }
 }
 
 #[cfg(windows)]

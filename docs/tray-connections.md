@@ -217,11 +217,116 @@ The running tray writes `tray.log`, including in Windows GUI-subsystem release b
 `~/.local/state/push-messenger/tray.log`) on macOS/Linux.
 It is a single **1 MiB maximum** file, reset when the next line would exceed the limit.
 Initialization errors stop tray setup instead of silently disabling diagnostics.
-Only timestamps, levels, source locations and fixed allowlisted event/outcome categories
-are persisted. Arbitrary messages, fields, provider descriptions, URLs (including
-query strings), codes, states and tokens are **discarded**, not regex-filtered.
+Default records keep timestamps, levels, source locations and fixed event/outcome categories.
+Connection records also keep the stage and checked OS, HTTP or OAuth error numbers.
+Arbitrary messages, provider descriptions, query URLs, authorization codes, state values
+and tokens are **discarded**, not regex-filtered.
 Callback-only relay processes never open this file; the owning tray logs the reply
 outcome, avoiding concurrent-process rollover and callback-URI persistence.
+
+### Temporary verbose diagnostics
+
+Check **Verbose diagnostics for 24 h** in the tray window.
+The visible indicator shows its deadline.
+Each connection has **Copy diagnostics**, which copies its last 100 safe records.
+The tray never copies credential files.
+
+You can also add this setting to `tray.json`, choosing a future RFC 3339 deadline:
+
+```json
+"diagnostics": {"level": "verbose", "until": "2026-12-21T08:00:00Z"}
+```
+
+The maximum duration is seven days.
+Expired settings revert to default logging, including when the tray is idle.
+Uncheck the toggle, remove the setting or use `"diagnostics": null` to disable it.
+Disabling or expiry deletes both verbose files.
+Owned temporary files from interrupted writes are removed too.
+Unexpired diagnostic history survives a tray restart.
+Deletion failures are visible and retried; verbose logging stays disabled.
+
+Windows files live in `%LOCALAPPDATA%\push-messenger\diagnostics\connections.jsonl`.
+macOS/Linux use `$XDG_STATE_HOME/push-messenger/diagnostics/connections.jsonl`,
+defaulting to `~/.local/state/push-messenger/diagnostics/connections.jsonl`.
+The private directory permits only the current user and SYSTEM on Windows.
+Unix directory/file permissions are `0700`/`0600`.
+Each file is capped at **5 MiB**, with one `connections.1.jsonl` rotation.
+
+Each JSON line contains `timestamp`, `identity`, `stage`, `outcome` and `detail`.
+`identity` contains `connection`, `epoch` and `attempt`.
+The connection identity is a SHA-256 digest, not its potentially private name.
+The attempt is a random UUID; the epoch is the connection generation.
+Unmatched callbacks are global rather than assigned to a connection.
+Outcomes are `started`, `ok`, `failed`, `cancelled` or `refused`.
+
+| Stage | Meaning | Detail group |
+|---|---|---|
+| `discovery` | Authorization metadata request and validation | Network |
+| `authorize_opened` | Browser dispatch | Local |
+| `callback` | Accepted or refused callback | Callback |
+| `token_exchange` | Authorization-code exchange | Network |
+| `id_verify` | ID-token signature and claims | Network |
+| `key_write` | New envelope key protection/write | Storage |
+| `file_write` | Atomic encrypted record replacement | Storage |
+| `retire` | Old key retirement | Storage |
+| `cleanup` | Startup or sign-out cleanup | Storage |
+| `index_read` | Saved-account index read | Storage |
+| `record_read` | Saved credential read/parse | Storage |
+| `decrypt` | Key recovery and authenticated decryption | Storage |
+| `binding_check` | Stored configuration binding validation | Storage |
+| `refresh` | Refresh request and response validation | Network |
+| `re_save` | Ordered credential persistence completion | Storage |
+| `adapter_connect` | Backend connection resolution | Local |
+| `upstream_request` | MCP HTTP requests, retries and response streams | Network |
+
+Fields outside a stage's detail group are discarded:
+
+| Group | Optional fields |
+|---|---|
+| Network | `http_status`, `os_error`, `oauth_error`, `oauth_code`, `error_codes`, `trace_id`, `correlation_id`, `request_id`, `elapsed_ms`, `timed_out`, `rejected_field`, `error`, `description` |
+| Storage | `os_error`, `elapsed_ms`, `rejected_field`, `error` |
+| Callback | `callback_outcome`, `oauth_error`, `oauth_code`, `error_codes`, `trace_id`, `correlation_id`, `request_id`, `elapsed_ms`, `timed_out`, `rejected_field`, `error`, `description` |
+| Local | `os_error`, `elapsed_ms`, `timed_out`, `rejected_field`, `error` |
+
+HTTP status is a valid status number.
+OS/OAuth codes are checked unsigned numbers; `error_codes` keeps at most eight.
+Timeouts record their elapsed milliseconds and `timed_out` flag.
+Trace, correlation and request IDs must be UUIDs.
+Provider JSON uses `trace_id` and `correlation_id`.
+Request headers are `request-id`, `x-ms-request-id` and `x-request-id`.
+Trace headers are `x-ms-correlation-request-id` and `trace-id`.
+
+Allowed OAuth errors are `invalid_request`, `invalid_client`, `invalid_grant`,
+`unauthorized_client`, `unsupported_grant_type`, `invalid_scope`, `invalid_target`, `access_denied`,
+`server_error`, `temporarily_unavailable`, `interaction_required`, `login_required`
+and `consent_required`.
+Unknown provider strings are discarded.
+
+Rejected field names are `state`, `code`, `issuer`, `redirect`, `error`,
+`error_description`, `error_uri`, `parameters`, `resource`, `binding`,
+`token_type` and `expires_in`; their values are never retained.
+Error categories are `storage`, `secure_store_unavailable`, `secure_store_write`,
+`secure_store_delete`, `invalid_credential`, `binding_mismatch`, `http`,
+`transport`, `identity` and `invalid_response`.
+Callback outcomes are `accepted`, `provider_error`, `no_pending`, `expired`,
+`state_mismatch`, `redirect_mismatch` and `invalid_parameters`.
+
+Raw provider descriptions can contain secrets, even in their first sentence.
+Instead, descriptions are fixed text derived from these known codes:
+
+| OAuth code | Canonical description |
+|---|---|
+| 90009 | The application cannot request a token for itself. |
+| 7000218 | The request requires a client secret or client assertion. |
+| 50076 | The request requires user interaction. |
+| 65001 | The user or administrator has not consented to the application. |
+
+Other codes retain their number without a description.
+This deliberately replaces the requested raw first-sentence logging with safe canonical text.
+Tokens, authorization codes, state, nonce and PKCE values are never logged.
+Neither are cookies, passwords, key material, credential contents, bodies or full query URLs.
+The copy action validates the same typed schema before returning records.
+These guarantees use allowlists, not regex redaction.
 
 ## Security and encrypted persistence
 
