@@ -119,12 +119,24 @@ struct Evaluation<'members> {
     recording: Recording<'members>,
     /// Whether the rule records the conversation now.
     recorded: bool,
-    /// Whether the conversation was recorded before this change.
-    was: bool,
+}
+
+/// Whether the rule records a conversation of these member rows, with the opt-outs that
+/// count now.
+async fn recorded_among<T: Tx>(
+    tx: &mut T,
+    settings: &AuditSettings,
+    members: &[Member],
+) -> DomainResult<bool> {
+    let users: Vec<_> = current(members).iter().map(|row| row.user_id).collect();
+    let states = tx.audit_members(&users).await?;
+    Ok(rule::is_recorded(&settings.config, &states))
 }
 
 /// Applies the rule to the current members of `conversation` and keeps its recording
-/// state. Becoming recorded makes the members list due on the next record queued.
+/// state. Becoming recorded makes the members list due on the next record queued. The
+/// stored state only manages that list: whether a change is recorded comes from the
+/// members and opt-outs, never from the stored state.
 async fn evaluate<'members, T: Tx>(
     tx: &mut T,
     settings: &AuditSettings,
@@ -153,7 +165,6 @@ async fn evaluate<'members, T: Tx>(
     Ok(Evaluation {
         recording,
         recorded,
-        was,
     })
 }
 

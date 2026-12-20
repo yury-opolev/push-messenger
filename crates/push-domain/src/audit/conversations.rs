@@ -1,7 +1,8 @@
 //! Records of conversations: creation, renames and membership changes.
 //!
-//! A membership change is recorded when the conversation is recorded before or after it.
-//! So the trail shows the change that starts recording and the one that stops it.
+//! A membership change is recorded when the rule records the members before it or after
+//! it, with the opt-outs that count at that moment. So the trail shows the change that
+//! starts recording and the one that stops it. The caller holds the conversation lock.
 
 use chrono::{DateTime, Utc};
 use push_audit::Content;
@@ -13,11 +14,12 @@ use uuid::Uuid;
 
 use super::system::{Moment, queue_in};
 use super::{
-    AuditSettings, Draft, Evaluation, RecordingState, actor_of, evaluate, members_list, rule,
-    take_due,
+    AuditSettings, Draft, Evaluation, RecordingState, actor_of, evaluate, members_list,
+    recorded_among, rule, take_due,
 };
 use crate::error::DomainResult;
 use crate::ids::{ConversationId, UserId};
+use crate::model::Member;
 use crate::store::Tx;
 use crate::system::SystemEvent;
 
@@ -38,26 +40,29 @@ pub(crate) async fn conversation_created<T: Tx>(
         title: None,
     });
     let draft = Draft::new(actor_of(tx, creator).await?, at.now, payload);
-    queue_change(tx, settings, &evaluation, draft).await
+    queue_change(tx, settings, (&evaluation, false), draft).await
 }
 
-/// Queues the records of a group change: the system entries it appended, in order. A
-/// membership record always lists the members after the change.
+/// Queues the records of a group change: the system entries it appended, in order.
+/// `before` holds the member rows before the change. A membership record always lists the
+/// members after the change.
 pub(crate) async fn group_changed<T: Tx>(
     tx: &mut T,
     at: Moment<'_>,
     conversation: ConversationId,
+    before: &[Member],
     events: &[SystemEvent],
 ) -> DomainResult<()> {
     let Some(settings) = at.audit else {
         return Ok(());
     };
+    let recorded_before = recorded_among(tx, settings, before).await?;
     let members = tx.members(conversation).await?;
     let evaluation = evaluate(tx, settings, conversation, &members, at.now).await?;
     for event in events {
         let payload = group_payload(settings.config().content, event);
         let draft = Draft::new(actor_of(tx, event.actor()).await?, at.now, payload);
-        queue_change(tx, settings, &evaluation, draft).await?;
+        queue_change(tx, settings, (&evaluation, recorded_before), draft).await?;
     }
     Ok(())
 }
@@ -67,13 +72,13 @@ pub(crate) async fn group_changed<T: Tx>(
 async fn queue_change<T: Tx>(
     tx: &mut T,
     settings: &AuditSettings,
-    evaluation: &Evaluation<'_>,
+    (evaluation, recorded_before): (&Evaluation<'_>, bool),
     mut draft: Draft,
 ) -> DomainResult<()> {
     let kind = draft.payload.kind();
     let membership = kind == RecordKind::MembershipChanged;
     let conversation = evaluation.recording.conversation;
-    if !(evaluation.recorded || membership && evaluation.was) {
+    if !(evaluation.recorded || membership && recorded_before) {
         return Ok(());
     }
     if !settings.includes(kind) {

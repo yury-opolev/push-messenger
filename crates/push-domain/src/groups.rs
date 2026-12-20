@@ -309,7 +309,7 @@ pub(crate) async fn create_group_on<T: Tx>(
     for other in others {
         join(tx, id, *other, Role::Member, seq).await?;
     }
-    audit::group_changed(tx, at, id, std::slice::from_ref(&created)).await?;
+    audit::group_changed(tx, at, id, &[], std::slice::from_ref(&created)).await?;
     users.sort();
     Ok((id, vec![Event::EntriesAvailable { users }]))
 }
@@ -392,6 +392,7 @@ async fn begin_change<'t, T: Tx>(
     Ok(GroupChange {
         tx,
         conversation,
+        members_before: members.clone(),
         members,
         next_seq: Some(seq),
         last_seq: seq - 1,
@@ -406,8 +407,10 @@ async fn begin_change<'t, T: Tx>(
 struct GroupChange<'t, T> {
     tx: &'t mut T,
     conversation: Conversation,
-    /// Every member row as it was when the lock was taken, current and former.
+    /// Every member row, current and former, kept up to date by the change.
     members: Vec<Member>,
+    /// Every member row as it was when the lock was taken.
+    members_before: Vec<Member>,
     /// The `seq` taken by `begin_change` and not used yet.
     next_seq: Option<i64>,
     /// The highest `seq` written so far.
@@ -522,7 +525,8 @@ impl<T: Tx> GroupChange<'_, T> {
         )
         .await?;
         let (at, id) = (self.at, self.conversation.id);
-        audit::group_changed(&mut *self.tx, at, id, &self.appended).await?;
+        let before = &self.members_before;
+        audit::group_changed(&mut *self.tx, at, id, before, &self.appended).await?;
         let members = self.tx.members(id).await?;
 
         let mut users = current_member_ids(&members);

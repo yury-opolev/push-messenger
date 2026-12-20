@@ -7,6 +7,7 @@ mod attachments;
 mod audit;
 mod audit_changes;
 mod audit_identity;
+mod audit_membership;
 mod audit_system;
 mod contacts;
 mod delete;
@@ -37,6 +38,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         ("audit", audit::cases()),
         ("audit_changes", audit_changes::cases()),
         ("audit_identity", audit_identity::cases()),
+        ("audit_membership", audit_membership::cases()),
         ("audit_system", audit_system::cases()),
         ("contacts", contacts::cases()),
         ("delete", delete::cases()),
