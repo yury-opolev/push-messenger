@@ -2,7 +2,7 @@
 
 The audit trail keeps an append-only record of conversations and agent actions. It is for deployments that must investigate what AI agents did. It is off by default. Then nothing is recorded, and a delete still erases.
 
-This feature is being built in stages. So far it has the settings and their checks, and the record schema with its hash chain and verifier. No service writes records yet, so turning audit on records nothing so far.
+This feature is being built in stages. So far it has the settings and their checks, and the record schema with its hash chain and verifier. message-svc queues records of messages, edits and deletes in an outbox. No service drains the outbox to a sink yet.
 
 ## Configuration
 
@@ -109,6 +109,29 @@ audit:
 ```
 
 The checks share one list of cases, `crates/push-audit/tests/fixtures/configs.json`. Run them with `cargo test -p push-audit` and `python deploy/helm/test-audit.py`.
+
+## Recording in message-svc
+
+message-svc reads the settings file at start, checks it and logs it. Settings that the checks refuse stop the service. The chart does not mount the file into message-svc yet.
+
+A send, edit or delete queues its record in the same transaction as the chat change. So a change never commits without its record, and a change that rolls back leaves no record. The records wait in `messaging.audit_outbox` with the configuration version. A later stage adds the writer that drains them in id order. It reads only rows older than every running transaction, so a late commit is not skipped.
+
+### The conversation rule
+
+A conversation is recorded while at least one member is audited. Then every message in it is recorded, whoever sent it. It is not recorded only when every member opted out. The rule is checked for each change, against the current members and opt-outs. So a join, a leave or an opt-out changes only later records.
+
+- With `scope: agents`, a conversation also needs an agent member. An agent is an account with an owner.
+- An opt-out counts only where `optOut.people` or `optOut.agents` allows it. Stored opt-outs are kept when the setting is `disallowed`, but they do not count.
+- The first record since a conversation became recorded lists the members, with their kind and role.
+- `messaging.audit_conversation_state` keeps whether each conversation is recorded now. A conversation without a row was never recorded.
+
+### Edits and deletes
+
+An edit record holds the body before and after the edit. Chat keeps only the latest edit text, but the trail keeps every one. A delete record holds the body and the attachment details that the delete erased from chat. With `content: metadata`, the records keep no bodies.
+
+A record lists attachments only when `include` has `attachments`. It holds their id, type, size and SHA-256. With `attachments: metadata` it leaves out the hash. Chat attachments have no file name, so `name` is empty. The copy of the bytes for `attachments: bytes` comes in a later stage.
+
+With audit off, none of this runs. No rows are written and chat behaves as before.
 
 ## Record schema
 

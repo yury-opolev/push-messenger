@@ -1,0 +1,158 @@
+//! The audit tables: the outbox, the opt-outs and the recording state of conversations.
+
+use chrono::TimeDelta;
+use push_audit::record::chat::{ContentType, MessageSent};
+use push_audit::record::{Actor, AuditRecord, Body, Payload, Timestamp};
+use push_domain::audit::{AuditMember, AuditTx, OptOutChange};
+use push_domain::{ConversationId, Store, Tx, UserId};
+use uuid::Uuid;
+
+use super::{add_users, conversation, start, store_with};
+use crate::{Backend, Case, case_list};
+
+/// A message record of `conversation` by a person, with `body`.
+fn record(conversation: ConversationId, body: &str) -> AuditRecord {
+    AuditRecord {
+        id: Uuid::now_v7(),
+        occurred_at: Timestamp(start() + TimeDelta::microseconds(1)),
+        client_ts: None,
+        actor: Actor::person(Uuid::now_v7()),
+        conversation_id: Some(conversation.0),
+        members_at_time: None,
+        correlation: None,
+        config_version: "v1".into(),
+        policy_version: None,
+        body: Body::Plain(Payload::MessageSent(MessageSent {
+            message_id: Uuid::now_v7(),
+            client_msg_id: None,
+            content_type: ContentType::Text,
+            body: Some(body.into()),
+            answer: None,
+            attachments: Vec::new(),
+        })),
+    }
+}
+
+fn opt_out(user: UserId, opted_out: bool) -> OptOutChange {
+    OptOutChange {
+        user,
+        opted_out,
+        changed_by: user,
+        at: start(),
+    }
+}
+
+async fn queued_records_are_read_back_in_order<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let chat = ConversationId::new();
+    let (first, second) = (record(chat, "one"), record(chat, "two"));
+    let mut tx = store.begin().await.unwrap();
+    tx.queue_audit_record(&first).await.unwrap();
+    tx.queue_audit_record(&second).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let mut tx = store.begin().await.unwrap();
+    let rows = tx.audit_outbox(0, 10).await.unwrap();
+    let records: Vec<&AuditRecord> = rows.iter().map(|row| &row.record).collect();
+    assert_eq!(records, [&first, &second]);
+    assert!(rows[0].id < rows[1].id);
+    let after_first = tx.audit_outbox(rows[0].id, 10).await.unwrap();
+    assert_eq!(after_first.len(), 1);
+    assert_eq!(after_first[0].record, second);
+    assert_eq!(tx.audit_outbox(0, 1).await.unwrap().len(), 1);
+    tx.rollback().await.unwrap();
+}
+
+async fn a_rolled_back_change_drops_its_record<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let mut tx = store.begin().await.unwrap();
+    tx.queue_audit_record(&record(ConversationId::new(), "gone"))
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+
+    let mut tx = store.begin().await.unwrap();
+    assert!(tx.audit_outbox(0, 10).await.unwrap().is_empty());
+    tx.rollback().await.unwrap();
+}
+
+async fn members_report_their_owner_and_latest_opt_out<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let (person, owner, agent) = (UserId::new(), UserId::new(), UserId::new());
+    add_users(&store, &[person, owner, agent]).await;
+    let mut tx = store.begin().await.unwrap();
+    tx.record_agent_owner(agent, owner).await.unwrap();
+    tx.set_audit_opt_out(opt_out(person, true)).await.unwrap();
+    tx.set_audit_opt_out(opt_out(agent, true)).await.unwrap();
+    tx.set_audit_opt_out(opt_out(agent, false)).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let mut tx = store.begin().await.unwrap();
+    let members = tx.audit_members(&[agent, person, owner]).await.unwrap();
+    let expected = [
+        AuditMember {
+            user: agent,
+            owner: Some(owner),
+            opted_out: false,
+        },
+        AuditMember {
+            user: person,
+            owner: None,
+            opted_out: true,
+        },
+        AuditMember {
+            user: owner,
+            owner: None,
+            opted_out: false,
+        },
+    ];
+    assert_eq!(members, expected);
+    tx.rollback().await.unwrap();
+}
+
+async fn an_opt_out_needs_a_known_user<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let mut tx = store.begin().await.unwrap();
+    assert!(
+        tx.set_audit_opt_out(opt_out(UserId::new(), true))
+            .await
+            .is_err()
+    );
+    tx.rollback().await.unwrap();
+}
+
+async fn the_recording_state_is_kept_per_conversation<B: Backend>(backend: &B) {
+    let chat = conversation();
+    let store = store_with(backend, chat.clone()).await;
+    let mut tx = store.begin().await.unwrap();
+    assert_eq!(tx.audit_recording(chat.id).await.unwrap(), None);
+    tx.set_audit_recording(chat.id, true, start())
+        .await
+        .unwrap();
+    tx.set_audit_recording(chat.id, false, start())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let mut tx = store.begin().await.unwrap();
+    assert_eq!(tx.audit_recording(chat.id).await.unwrap(), Some(false));
+    assert_eq!(
+        tx.audit_recording(ConversationId::new()).await.unwrap(),
+        None
+    );
+    tx.rollback().await.unwrap();
+    let mut tx = store.begin().await.unwrap();
+    let unknown = tx.set_audit_recording(ConversationId::new(), true, start());
+    assert!(unknown.await.is_err());
+    tx.rollback().await.unwrap();
+}
+
+pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
+    case_list![
+        queued_records_are_read_back_in_order,
+        a_rolled_back_change_drops_its_record,
+        members_report_their_owner_and_latest_opt_out,
+        an_opt_out_needs_a_known_user,
+        the_recording_state_is_kept_per_conversation,
+    ]
+}

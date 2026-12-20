@@ -13,6 +13,7 @@ use crate::{Backend, Case};
 
 mod agents;
 mod attachments;
+mod audit;
 mod call_history;
 mod contacts;
 mod conversation_view;
@@ -38,6 +39,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         ("contract::conversation_view", conversation_view::cases()),
         ("contract::agents", agents::cases()),
         ("contract::attachments", attachments::cases()),
+        ("contract::audit", audit::cases()),
     ];
     modules
         .into_iter()

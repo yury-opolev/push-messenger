@@ -1,6 +1,7 @@
 use chrono::{DateTime, Utc};
 
 use crate::attachments::MAX_ATTACHMENTS_PER_MESSAGE;
+use crate::audit;
 use crate::clock::Clock;
 use crate::contacts::are_contacts;
 use crate::conversations::require_conversation;
@@ -227,19 +228,8 @@ where
         )
         .await?;
         let group = group_receipt(&mut tx, &conversation, seq, group_before).await?;
-        // A new message shows a hidden direct conversation again to everyone who hid it.
-        let mut shown = Vec::new();
-        if conversation.kind == ConversationKind::Direct {
-            for user in tx.unhide_conversation(conversation.id, now).await? {
-                let peer_deleted = peer_deleted(&mut tx, user, conversation.id).await?;
-                shown.push(Event::ConversationFlags {
-                    user,
-                    conversation: conversation.id,
-                    hidden: false,
-                    peer_deleted,
-                });
-            }
-        }
+        let shown = show_again(&mut tx, &conversation, now).await?;
+        audit::sent(&mut tx, self.audit.as_deref(), &members, &receipt).await?;
         tx.commit().await?;
 
         let mut events = vec![Event::EntriesAvailable {
@@ -363,6 +353,29 @@ where
         tx.rollback().await?;
         receipt_for(&original, sender, kind, content_type)
     }
+}
+
+/// A new message shows a hidden direct conversation again to everyone who hid it. Returns
+/// the flags each of them gets.
+async fn show_again<T: Tx>(
+    tx: &mut T,
+    conversation: &Conversation,
+    now: DateTime<Utc>,
+) -> DomainResult<Vec<Event>> {
+    let mut shown = Vec::new();
+    if conversation.kind != ConversationKind::Direct {
+        return Ok(shown);
+    }
+    for user in tx.unhide_conversation(conversation.id, now).await? {
+        let peer_deleted = peer_deleted(tx, user, conversation.id).await?;
+        shown.push(Event::ConversationFlags {
+            user,
+            conversation: conversation.id,
+            hidden: false,
+            peer_deleted,
+        });
+    }
+    Ok(shown)
 }
 
 /// The receipt of a stored entry, if `sender` stored it as an entry of `kind` and, when

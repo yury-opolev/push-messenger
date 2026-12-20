@@ -17,6 +17,7 @@ chrono.workspace = true
 futures-util = { workspace = true, features = ["alloc"] }
 hmac.workspace = true
 prost.workspace = true
+push-audit.workspace = true
 push-credentials.workspace = true
 push-blob.workspace = true
 push-domain.workspace = true
@@ -38,6 +39,7 @@ uuid.workspace = true
 [dev-dependencies]
 image.workspace = true
 push-credentials = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
 testcontainers-modules.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
 

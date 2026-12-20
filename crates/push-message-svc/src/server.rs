@@ -13,7 +13,7 @@ use push_credentials::startup::{redis_permanent, retry};
 use push_credentials::{
     AuthMode, AzureConfig, RedisConnector, Rejected, ReloadableSecret, SecretReloader,
 };
-use push_domain::{DomainError, Messaging, Quota, SystemClock};
+use push_domain::{DomainError, Quota};
 use push_proto::internal::v1::accounts_server::AccountsServer;
 use push_proto::internal::v1::agent_owners_server::AgentOwnersServer;
 use push_proto::internal::v1::attachments_server::AttachmentsServer;
@@ -181,14 +181,12 @@ pub async fn serve(
     let presence = Arc::new(notifier.presence());
     let attachment_bytes = config.attachments.bytes.build(store.clone()).await?;
     let call_notifier = notifier.clone();
-    let messaging = Arc::new(
-        Messaging::new(store.clone(), SystemClock, notifier)
-            .with_refusal_delay(
-                delta(config.agents.refusal_min),
-                delta(config.agents.refusal_max),
-            )
-            .with_attachments(attachments.is_some()),
-    );
+    let messaging = Arc::new(crate::audit::messaging(
+        store.clone(),
+        notifier,
+        &config.agents,
+        attachments.is_some(),
+    )?);
     // Before readiness and serving, so clients find the built-ins in the first catalog.
     let seeding_fatal = |error: &anyhow::Error| {
         error
@@ -394,7 +392,7 @@ pub async fn serve(
 }
 
 /// A configured duration as a domain time span.
-fn delta(duration: Duration) -> chrono::TimeDelta {
+pub(crate) fn delta(duration: Duration) -> chrono::TimeDelta {
     chrono::TimeDelta::from_std(duration).unwrap_or(chrono::TimeDelta::MAX)
 }
 

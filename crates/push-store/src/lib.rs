@@ -16,6 +16,7 @@
 //! never mixes two services' migrations.
 
 mod attachments;
+mod audit;
 mod codes;
 mod connect;
 mod conversation_views;

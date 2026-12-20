@@ -7,6 +7,7 @@
 mod activity;
 mod agents;
 pub mod attachments;
+pub mod audit;
 pub mod blob;
 pub mod calls;
 pub mod clock;
