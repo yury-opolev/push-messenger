@@ -221,7 +221,11 @@ message-svc keeps each conversation's recording state in `messaging.audit_conver
 
 Clients that do not list `CAPABILITY_AUDIT_DISCLOSURE` in `Identify` get each `audit_recording` entry as a text: "This conversation is recorded for audit. Retention: N days." or "This conversation is no longer recorded for audit." The gateway rewrites it, as it does for attachments.
 
-The rewritten text comes from the nil id, not from the member whose change caused it. So no client takes it as that member's message, and no bridge takes it as its owner's prompt. push-sdk lists the capability in every `Identify` and keeps the entry as a system entry.
+The rewritten text comes from the nil id, not from the member whose change caused it. So no client takes it as that member's message. push-sdk lists the capability in every `Identify` and keeps the entry as a system entry. push-bridge ignores any message from the nil id: it never prompts its backend or replies to one.
+
+Roll out in this order: upgrade the bridges and the SDK clients first, then turn audit on. An older bridge gets the notice as a text from the nil id, and it may answer that text as a stranger's message.
+
+push-sdk lists `CAPABILITY_AUDIT_DISCLOSURE` in its `Identify` whether or not audit is on. That client frame is the one accepted exception to the rule that audit off changes no byte: servers without audit ignore the capability, and every server frame stays the same.
 
 While audit is off, no field is set and requests read and write nothing for audit. The frames are the same bytes as before.
 

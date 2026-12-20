@@ -1,7 +1,7 @@
 //! An audit notice is a system entry: it never reaches the backend as a prompt, whoever
 //! caused it.
 
-use push_sdk::{Event, MessageKind};
+use push_sdk::{ConversationId, Event, MessageKind, UserId};
 
 use super::tests::{Harness, settle};
 
@@ -27,4 +27,22 @@ async fn the_owners_audit_notice_starts_no_turn() {
     h.messenger.inject(Event::MessageAdded(message));
     settle().await;
     assert_eq!(h.count("prompt"), 1, "the owner's text still prompts");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_notice_as_text_from_no_member_gets_no_prompt_and_no_reply() {
+    let h = Harness::started().await;
+    let nobody = UserId(uuid::Uuid::nil());
+    let notice = "This conversation is recorded for audit. Retention: 30 days.";
+    settle().await;
+    let before = h.messenger.calls();
+    for conversation in [h.messenger.conversation(), ConversationId::new()] {
+        let text = h
+            .messenger
+            .message(conversation, nobody, MessageKind::Text, notice);
+        h.messenger.inject(Event::MessageAdded(text));
+    }
+    settle().await;
+    assert_eq!(h.count("prompt"), 0);
+    assert_eq!(h.messenger.calls(), before, "nothing is sent back");
 }

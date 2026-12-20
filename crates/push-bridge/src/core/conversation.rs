@@ -74,7 +74,7 @@ impl<M: Messenger> Core<M> {
     }
 
     async fn on_message(&mut self, message: Message) {
-        if message.sender_id == self.messenger.me() || message.deleted {
+        if self.ignored(&message) {
             return;
         }
         if let Some(seq) = message.seq
@@ -121,6 +121,13 @@ impl<M: Messenger> Core<M> {
             }
             _ => tracing::debug!(event = "message_ignored"),
         }
+    }
+
+    /// A message the bridge never acts on: its own, a deleted one, or one from no member.
+    /// A server sends a notice, such as the audit notice that a client without its
+    /// capability gets as a text, from the nil id; it is never a prompt or a contact's text.
+    fn ignored(&self, message: &Message) -> bool {
+        message.sender_id == self.messenger.me() || message.deleted || message.sender_id.0.is_nil()
     }
 
     /// The text was stored too long before the bridge started for the backend to take it
