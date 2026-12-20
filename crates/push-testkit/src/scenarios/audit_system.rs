@@ -204,8 +204,13 @@ async fn contact_requests_and_decisions_are_recorded<B: Backend>(backend: &B) {
     svc.redeem_invite(alice.user, &invite.code).await.unwrap();
 
     use ContactChange::{Accepted, Blocked, Declined, Requested, Unblocked};
+    let mut steps = contact_steps(&records(&world).await);
+    assert!(
+        steps[6].1.invite_id.take().is_some(),
+        "the invite was the consent"
+    );
     assert_eq!(
-        contact_steps(&records(&world).await),
+        steps,
         [
             (alice.user, step(Requested, &bob, None)),
             (bob.user, step(Accepted, &alice, None)),

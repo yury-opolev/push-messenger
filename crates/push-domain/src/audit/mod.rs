@@ -8,10 +8,12 @@ mod allowed;
 mod calls;
 mod contacts;
 mod conversations;
+mod invites;
 mod records;
 mod rule;
 mod system;
 mod tx;
+mod views;
 
 use std::sync::Arc;
 
@@ -24,14 +26,18 @@ use uuid::Uuid;
 
 pub(crate) use allowed::{action_held, connection_policy, held_action, policies};
 pub(crate) use calls::call_ended;
-pub(crate) use contacts::{ContactStep, Request, contact_changed, contact_requested};
+pub(crate) use contacts::{
+    ContactStep, Request, contact_changed, contact_removed, contact_requested,
+};
 pub(crate) use conversations::{conversation_created, group_changed};
+pub(crate) use invites::{invite_issued, invite_revoked};
 pub(crate) use records::{changed, sent};
-pub(crate) use system::{Moment, account_deleted, agent_enrolled, hidden, lock_conversation};
+pub(crate) use system::{Moment, account_deleted, agent_enrolled, lock_conversation};
 pub use tx::{
     AuditMember, AuditTx, OptOutChange, OutboxRow, RecordedMessage, RecordingState, decode_record,
     encode_record,
 };
+pub(crate) use views::{ViewChange, hidden};
 
 use crate::error::DomainResult;
 use crate::ids::{ConversationId, UserId};

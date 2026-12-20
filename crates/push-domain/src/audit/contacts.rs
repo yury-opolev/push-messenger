@@ -8,6 +8,7 @@ use push_audit::record::{Payload, RecordKind};
 
 use super::Draft;
 use super::allowed::connection_version;
+use super::invites::invite_id;
 use super::system::{Moment, parties};
 use crate::error::DomainResult;
 use crate::ids::UserId;
@@ -23,6 +24,11 @@ pub(crate) struct ContactStep {
     decided_by: Option<Decider>,
     /// The version of the policy that decided.
     policy_version: Option<String>,
+    /// The server made the change.
+    automatic: bool,
+    /// The code of the invite whose redemption was the consent. The record holds the
+    /// invite's id instead.
+    invite_code: Option<String>,
 }
 
 impl ContactStep {
@@ -34,6 +40,16 @@ impl ContactStep {
             change,
             decided_by: None,
             policy_version: None,
+            automatic: false,
+            invite_code: None,
+        }
+    }
+
+    /// The same step, made by redeeming the invite with `code`.
+    pub(crate) fn invite(self, code: &str) -> Self {
+        Self {
+            invite_code: Some(code.to_string()),
+            ..self
         }
     }
 
@@ -109,17 +125,44 @@ pub(crate) async fn contact_changed<T: Tx>(
     let Some(states) = parties(tx, settings, &[step.actor, step.peer]).await? else {
         return Ok(());
     };
+    let invite_id = match step.invite_code.as_deref() {
+        Some(code) => Some(invite_id(tx, code).await?),
+        None => None,
+    };
     let payload = Payload::ContactChanged(ContactChanged {
         peer: step.peer.0,
         change: step.change,
         decided_by: step.decided_by,
-        automatic: false,
-        invite_id: None,
+        automatic: step.automatic,
+        invite_id,
     });
     let actor = super::rule::actor(&states, step.actor);
     let mut record = Draft::new(actor, at.now, payload).build(settings);
     record.policy_version = step.policy_version;
     tx.queue_audit_record(&record).await
+}
+
+/// Queues the end of a deleted agent's relationship with `peer`, when there is one to end:
+/// the agent's own row, or the peer's row that is not a block. Call it before the rows go.
+pub(crate) async fn contact_removed<T: Tx>(
+    tx: &mut T,
+    at: Moment<'_>,
+    (agent, peer): (UserId, UserId),
+) -> DomainResult<()> {
+    if at.recording(RecordKind::ContactChanged).is_none() {
+        return Ok(());
+    }
+    let theirs = tx.get_contact(peer, agent).await?;
+    let ends = tx.get_contact(agent, peer).await?.is_some()
+        || theirs.is_some_and(|state| state != ContactState::Blocked);
+    if !ends {
+        return Ok(());
+    }
+    let step = ContactStep {
+        automatic: true,
+        ..ContactStep::new(agent, peer, ContactChange::Removed)
+    };
+    contact_changed(tx, at, step).await
 }
 
 /// What a request did. A request that meets the peer's own request accepts it. A request

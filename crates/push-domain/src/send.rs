@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 
 use crate::attachments::MAX_ATTACHMENTS_PER_MESSAGE;
-use crate::audit;
+use crate::audit::{self, Moment, ViewChange};
 use crate::clock::Clock;
 use crate::contacts::are_contacts;
 use crate::conversations::require_conversation;
@@ -228,7 +228,7 @@ where
         )
         .await?;
         let group = group_receipt(&mut tx, &conversation, seq, group_before).await?;
-        let shown = show_again(&mut tx, &conversation, now).await?;
+        let shown = show_again(&mut tx, &conversation, self.moment_at(now)).await?;
         audit::sent(&mut tx, self.audit.as_deref(), &members, &receipt).await?;
         tx.commit().await?;
 
@@ -360,13 +360,15 @@ where
 async fn show_again<T: Tx>(
     tx: &mut T,
     conversation: &Conversation,
-    now: DateTime<Utc>,
+    at: Moment<'_>,
 ) -> DomainResult<Vec<Event>> {
     let mut shown = Vec::new();
     if conversation.kind != ConversationKind::Direct {
         return Ok(shown);
     }
-    for user in tx.unhide_conversation(conversation.id, now).await? {
+    for user in tx.unhide_conversation(conversation.id, at.now).await? {
+        let change = ViewChange::automatic(user, conversation.id, false);
+        audit::hidden(tx, at, change).await?;
         let peer_deleted = peer_deleted(tx, user, conversation.id).await?;
         shown.push(Event::ConversationFlags {
             user,

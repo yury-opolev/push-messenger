@@ -162,7 +162,10 @@ The same rule decides the records of other changes. A change in a conversation i
 | A group is renamed. | `conversation.renamed` | The admin |
 | Members are added, removed or leave, or a role changes. | `membership.changed` | The admin or the leaver |
 | A member hides a direct conversation or shows it again. | `conversation.hidden` | The member |
+| A new message shows a hidden conversation again, or a deletion hides one. | `conversation.hidden`, marked `automatic` | The member whose view changed |
 | A contact request, accept, decline, block, unblock or removal. | `contact.changed` | The one who acts |
+| A deleted agent's relationships end. | `contact.changed`, marked `automatic` | The deleted agent |
+| A person issues or revokes an invite. | `invite.changed` | The person |
 | An owner changes an agent's connection, inbound, outgoing or call policy. | `policy.changed` | The owner |
 | An owner approves or declines an agent's held action. | `held_action.decided` | The agent |
 | An owner enrolls an agent. | `agent.enrolled` | The owner |
@@ -175,6 +178,8 @@ The same rule decides the records of other changes. A change in a conversation i
 - Titles are left out with `content: metadata`, as bodies are.
 - A change of no conversation is recorded as a conversation of its parties would be. The parties of a contact step are its two users. The parties of a policy, enrolment or held action are the agent and its owner. A deleted account is its own party.
 - An agent cannot answer contact requests itself. When its owner or its policy decides, the record names the agent as the actor and says who decided in `decided_by`: `owner` or `policy`. A policy decides a request at once, so its record follows the request.
+- An invite is named by an id that the trail gives it, never by its code. `invite.changed` holds when an issued invite expires and how often it can be redeemed. A contact accepted by redeeming an invite names that id in `invite_id`.
+- An automatic view change only reads the rule. It leaves the members list to the next record of the conversation itself.
 - `held_action.decided` has the action's id, the decision and the approver. An approved action that the rules then refused was still approved. Its `policy_version` names the outgoing or call policy that held the action, defaults included. `messaging.audit_held_action` keeps that version from the hold to the decision.
 - A contact decision of an agent's policy has the `policy_version` of the connection policy in force at that moment, defaults included.
 - A policy record holds the new value and a `policy_version`. That version is the SHA-256 of the policy's name and value. Setting the policy in force again is not recorded. A setter takes the agent's lock, so two setters never both record the same change.

@@ -1,5 +1,5 @@
 use super::begin_change;
-use crate::audit::Moment;
+use crate::audit::{self, Moment, ViewChange};
 use crate::error::{DomainError, DomainResult};
 use crate::ids::{ConversationId, UserId};
 use crate::model::Role;
@@ -50,6 +50,8 @@ pub(crate) async fn leave_on<T: Tx>(
             .set_conversation_hidden(conversation, user, true, at.now)
             .await?
         {
+            let view = ViewChange::automatic(user, conversation, true);
+            audit::hidden(&mut *change.tx, at, view).await?;
             events.push(Event::ConversationFlags {
                 user,
                 conversation,

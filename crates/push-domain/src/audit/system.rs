@@ -3,10 +3,10 @@
 //! A change of no conversation is recorded as a conversation of its parties would be.
 
 use chrono::{DateTime, Utc};
-use push_audit::record::system::{AccountDeleted, AgentEnrolled, ConversationHidden};
+use push_audit::record::system::{AccountDeleted, AgentEnrolled};
 use push_audit::record::{Actor, ActorKind, Payload, RecordKind};
 
-use super::{AuditMember, AuditSettings, Draft, Recording, evaluate, rule, take_snapshot};
+use super::{AuditMember, AuditSettings, Draft, Recording, rule, take_snapshot};
 use crate::error::DomainResult;
 use crate::ids::{ConversationId, UserId};
 use crate::store::Tx;
@@ -120,30 +120,4 @@ pub(crate) async fn agent_enrolled<T: Tx>(
     });
     let record = Draft::new(rule::actor(&states, owner), at.now, payload).build(settings);
     tx.queue_audit_record(&record).await
-}
-
-/// Queues `user` hiding a conversation or showing it again, when the rule records the
-/// conversation now.
-pub(crate) async fn hidden<T: Tx>(
-    tx: &mut T,
-    at: Moment<'_>,
-    user: UserId,
-    conversation: ConversationId,
-    hidden: bool,
-) -> DomainResult<()> {
-    let Some(settings) = at.recording(RecordKind::ConversationHidden) else {
-        return Ok(());
-    };
-    let members = tx.members(conversation).await?;
-    let evaluation = evaluate(tx, settings, conversation, &members, at.now).await?;
-    if !evaluation.recorded {
-        return Ok(());
-    }
-    let actor = rule::actor(&evaluation.recording.states, user);
-    let payload = Payload::ConversationHidden(ConversationHidden {
-        hidden,
-        automatic: false,
-    });
-    let draft = Draft::new(actor, at.now, payload);
-    queue_in(tx, settings, &evaluation.recording, draft).await
 }
