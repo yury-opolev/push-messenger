@@ -1,10 +1,30 @@
 use super::*;
 use tracing::instrument::WithSubscriber;
 
-#[derive(Clone, Default)]
+static CALLSITE_GUARDS: std::sync::OnceLock<(tracing::Dispatch, tracing::Dispatch)> =
+    std::sync::OnceLock::new();
+
+#[derive(Clone)]
 pub(in crate::runtime) struct Events {
     pub(in crate::runtime) records: Arc<Mutex<Vec<(String, String)>>>,
     next: Arc<std::sync::atomic::AtomicU64>,
+    _callsite_guard: &'static (tracing::Dispatch, tracing::Dispatch),
+}
+
+impl Default for Events {
+    fn default() -> Self {
+        Self {
+            records: Arc::default(),
+            next: Arc::default(),
+            // Two live no-op registrations avoid the single-dispatch path even between captures.
+            _callsite_guard: CALLSITE_GUARDS.get_or_init(|| {
+                (
+                    tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()),
+                    tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()),
+                )
+            }),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -49,6 +69,23 @@ impl tracing::Subscriber for Events {
     fn enter(&self, _: &tracing::span::Id) {}
 
     fn exit(&self, _: &tracing::span::Id) {}
+}
+
+#[test]
+fn scoped_events_capture_a_callsite_first_registered_on_an_uncaptured_thread() {
+    fn cold_event() {
+        tracing::info!(event = "tray_diagnostic", stage = "callback", detail = "{}");
+    }
+    let subscriber = Events::default();
+    let records = subscriber.records.clone();
+    tracing::subscriber::with_default(subscriber, || {
+        std::thread::spawn(cold_event).join().unwrap();
+        cold_event();
+    });
+    assert_eq!(
+        *lock(&records),
+        vec![("callback".to_owned(), "{}".to_owned())]
+    );
 }
 
 #[tokio::test]

@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::io::AsyncWriteExt;
 pub(super) mod diagnostic_events;
+mod failure_paths;
 mod refresh;
 
 #[tokio::test]
@@ -697,6 +698,7 @@ struct MemoryStore {
     write_error: Mutex<Option<&'static str>>,
     read_error: Mutex<Option<&'static str>>,
     cleanup_error: Mutex<Option<&'static str>>,
+    clear_error: Mutex<Option<&'static str>>,
 }
 #[async_trait::async_trait]
 impl TokenStore for MemoryStore {
@@ -728,6 +730,9 @@ impl TokenStore for MemoryStore {
         Ok(())
     }
     async fn clear(&self, key: &str) -> Result<(), String> {
+        if let Some(error) = *lock(&self.clear_error) {
+            return Err(error.into());
+        }
         if key == "v2/notes" {
             *lock(&self.read_error) = None;
         }
@@ -801,6 +806,7 @@ struct Fake {
     nonce: Arc<Mutex<String>>,
     redirect: Arc<Mutex<String>>,
     id_tokens: Arc<AtomicBool>,
+    access_hash: Arc<Mutex<Option<String>>>,
     bad_nonce: Arc<AtomicBool>,
     invalid_id: Arc<AtomicUsize>,
     pkce_metadata: Arc<AtomicUsize>,
@@ -880,6 +886,7 @@ async fn server() -> Server {
                     "nonce":if f.bad_nonce.load(Ordering::SeqCst){"incorrect".into()}else{lock(&f.nonce).clone()}
                 }).to_string().as_bytes());
                 let mut claims:Value=serde_json::from_slice(&base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(claims).unwrap()).unwrap();
+                add_access_hash(&mut claims, &f);
                 if f.invalid_id.load(Ordering::SeqCst)==2 {claims["aud"]=json!("another-client");}
                 if f.invalid_id.load(Ordering::SeqCst)==3 {claims["iss"]=json!("https://another-issuer.test");}
                 let signed=format!("{header}.{}",encode(claims.to_string().as_bytes()));
@@ -899,6 +906,12 @@ async fn server() -> Server {
         .with_state(fake.clone());
     let task = tokio::spawn(async { axum::serve(listener, routes).await.unwrap() });
     Server { fake, task }
+}
+
+fn add_access_hash(claims: &mut Value, fake: &Fake) {
+    if let Some(hash) = lock(&fake.access_hash).as_ref() {
+        claims["at_hash"] = json!(hash);
+    }
 }
 
 fn refresh_rejection(

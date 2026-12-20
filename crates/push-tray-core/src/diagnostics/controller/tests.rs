@@ -213,15 +213,29 @@ fn unexpired_committed_history_survives_restarting_with_the_effective_config() {
     );
 }
 
-fn interrupted_write(root: &Path, name: &str) -> std::path::PathBuf {
+pub(super) fn interrupted_write(root: &Path, name: &str) -> std::path::PathBuf {
     let path = root.join(name);
-    std::fs::write(&path, b"interrupted synthetic history").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
+    let staging = root.with_file_name("interrupted-fixture");
+    let private = PrivateDirectory::open(&staging).unwrap();
+    private
+        .write("connections.jsonl", b"interrupted synthetic history")
+        .unwrap();
+    std::fs::rename(staging.join("connections.jsonl"), &path).unwrap();
+    std::fs::remove_dir(staging).unwrap();
     path
+}
+
+#[test]
+fn interrupted_write_fixture_retains_private_security_after_rename() {
+    let dir = TestDirectory::new();
+    let root = dir.path().join("diagnostics");
+    let private = PrivateDirectory::open(&root).unwrap();
+    let temporary = interrupted_write(&root, "connections.AAAAAAAAAAAAAAAAAAAAAA.tmp");
+    std::fs::rename(temporary, root.join("connections.jsonl")).unwrap();
+    assert_eq!(
+        private.read("connections.jsonl", 4096).unwrap().unwrap(),
+        b"interrupted synthetic history"
+    );
 }
 
 #[test]
