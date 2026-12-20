@@ -228,8 +228,8 @@ where
         )
         .await?;
         let group = group_receipt(&mut tx, &conversation, seq, group_before).await?;
-        let shown = show_again(&mut tx, &conversation, self.moment_at(now)).await?;
-        audit::sent(&mut tx, self.audit.as_deref(), &members, &receipt).await?;
+        let mut shown = show_again(&mut tx, &conversation, self.moment_at(now)).await?;
+        shown.extend(audit::sent(&mut tx, self.audit.as_deref(), &members, &receipt).await?);
         tx.commit().await?;
 
         let mut events = vec![Event::EntriesAvailable {
@@ -368,7 +368,7 @@ async fn show_again<T: Tx>(
     }
     for user in tx.unhide_conversation(conversation.id, at.now).await? {
         let change = ViewChange::automatic(user, conversation.id, false).under_lock();
-        audit::hidden(tx, at, change).await?;
+        let told = audit::hidden(tx, at, change).await?;
         let peer_deleted = peer_deleted(tx, user, conversation.id).await?;
         shown.push(Event::ConversationFlags {
             user,
@@ -376,6 +376,7 @@ async fn show_again<T: Tx>(
             hidden: false,
             peer_deleted,
         });
+        shown.extend(told);
     }
     Ok(shown)
 }

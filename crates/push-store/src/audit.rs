@@ -1,13 +1,14 @@
 //! The audit tables of the `messaging` schema: the outbox, the recording state of each
 //! conversation and the opt-outs (migration 0016), and the marks of deleted accounts, held
-//! actions and invites (migration 0017).
+//! actions and invites (migration 0017), and what the runs remember about audit
+//! (migrations 0018 and 0019).
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use push_audit::record::AuditRecord;
 use push_domain::audit::{
-    AuditMember, AuditTx, OptOutChange, OutboxRow, RecordedMessage, RecordingState, decode_record,
-    encode_record,
+    AuditMember, AuditRun, AuditStart, AuditTx, MemberView, OptOutChange, OutboxRow,
+    RecordedMessage, RecordingState, decode_record, encode_record,
 };
 use push_domain::{ConversationId, DomainError, DomainResult, MessageId, UserId};
 use sqlx::Row;
@@ -15,6 +16,18 @@ use uuid::Uuid;
 
 use crate::error::store_error;
 use crate::store::PgTx;
+
+/// The run row's columns, null without a row, and whether any conversation is recorded.
+type StartRow = (Option<bool>, Option<i64>, Option<bool>, bool);
+
+/// A row of `messaging.audit_run`.
+fn run((enabled, generation, swept): (bool, i64, bool)) -> AuditRun {
+    AuditRun {
+        enabled,
+        generation,
+        swept,
+    }
+}
 
 #[async_trait]
 impl AuditTx for PgTx {
@@ -250,5 +263,125 @@ impl AuditTx for PgTx {
         .await
         .map_err(store_error)?;
         Ok(())
+    }
+
+    async fn audit_member_views(
+        &mut self,
+        conversation: ConversationId,
+    ) -> DomainResult<Vec<MemberView>> {
+        let rows: Vec<(Uuid, bool, bool)> = sqlx::query_as(
+            "SELECT m.user_id, coalesce(v.hidden, false), d.user_id IS NOT NULL \
+             FROM messaging.conversation_member m \
+             JOIN messaging.conversation c ON c.conversation_id = m.conversation_id \
+             LEFT JOIN messaging.conversation_view v \
+                ON v.conversation_id = m.conversation_id AND v.user_id = m.user_id \
+             LEFT JOIN messaging.conversation_member p \
+                ON p.conversation_id = m.conversation_id AND p.user_id <> m.user_id AND c.kind = 1 \
+             LEFT JOIN messaging.deleted_user d ON d.user_id = p.user_id \
+             WHERE m.conversation_id = $1 ORDER BY m.user_id",
+        )
+        .bind(conversation.0)
+        .fetch_all(self.conn())
+        .await
+        .map_err(store_error)?;
+        Ok(rows
+            .into_iter()
+            .map(|(user, hidden, peer_deleted)| MemberView {
+                user: UserId(user),
+                hidden,
+                peer_deleted,
+            })
+            .collect())
+    }
+
+    async fn audit_run(&mut self) -> DomainResult<Option<AuditRun>> {
+        let row: Option<(bool, i64, bool)> =
+            sqlx::query_as("SELECT enabled, generation, swept FROM messaging.audit_run")
+                .fetch_optional(self.conn())
+                .await
+                .map_err(store_error)?;
+        Ok(row.map(run))
+    }
+
+    async fn audit_start(&mut self) -> DomainResult<AuditStart> {
+        // One read; the EXISTS uses the partial index of recorded conversations.
+        let row: StartRow = sqlx::query_as(
+            "SELECT r.enabled, r.generation, r.swept, EXISTS \
+             (SELECT 1 FROM messaging.audit_conversation_state WHERE recorded) \
+             FROM (SELECT 1) AS one LEFT JOIN messaging.audit_run r ON true",
+        )
+        .fetch_one(self.conn())
+        .await
+        .map_err(store_error)?;
+        let (enabled, generation, swept, recorded) = row;
+        let stored = enabled.zip(generation).zip(swept);
+        Ok(AuditStart {
+            run: stored.map(|((enabled, generation), swept)| run((enabled, generation, swept))),
+            recorded,
+        })
+    }
+
+    async fn lock_audit_run(&mut self) -> DomainResult<Option<AuditRun>> {
+        let row: Option<(bool, i64, bool)> =
+            sqlx::query_as("SELECT enabled, generation, swept FROM messaging.audit_run FOR SHARE")
+                .fetch_optional(self.conn())
+                .await
+                .map_err(store_error)?;
+        Ok(row.map(run))
+    }
+
+    async fn begin_audit_on(&mut self, at: DateTime<Utc>) -> DomainResult<()> {
+        sqlx::query(
+            "INSERT INTO messaging.audit_run (enabled, generation, swept, changed_at) \
+             VALUES (true, 1, false, $1) \
+             ON CONFLICT (singleton) DO UPDATE SET enabled = true, \
+             generation = audit_run.generation + 1, swept = false, changed_at = $1",
+        )
+        .bind(at)
+        .execute(self.conn())
+        .await
+        .map_err(store_error)?;
+        Ok(())
+    }
+
+    async fn claim_audit_off(&mut self, generation: i64, at: DateTime<Utc>) -> DomainResult<bool> {
+        let claimed = sqlx::query(
+            "INSERT INTO messaging.audit_run (enabled, generation, swept, changed_at) \
+             VALUES (false, $1, false, $2) \
+             ON CONFLICT (singleton) DO UPDATE SET enabled = false, swept = false, \
+             changed_at = $2 WHERE audit_run.generation = $1",
+        )
+        .bind(generation)
+        .bind(at)
+        .execute(self.conn())
+        .await
+        .map_err(store_error)?;
+        Ok(claimed.rows_affected() == 1)
+    }
+
+    async fn finish_audit_off(&mut self, generation: i64, at: DateTime<Utc>) -> DomainResult<bool> {
+        let finished = sqlx::query(
+            "UPDATE messaging.audit_run SET swept = true, changed_at = $2 \
+             WHERE generation = $1 AND NOT enabled AND NOT EXISTS \
+             (SELECT 1 FROM messaging.audit_conversation_state WHERE recorded)",
+        )
+        .bind(generation)
+        .bind(at)
+        .execute(self.conn())
+        .await
+        .map_err(store_error)?;
+        Ok(finished.rows_affected() == 1)
+    }
+
+    async fn recorded_conversations(&mut self, limit: u32) -> DomainResult<Vec<ConversationId>> {
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT conversation_id FROM messaging.audit_conversation_state \
+             WHERE recorded ORDER BY conversation_id LIMIT $1",
+        )
+        .bind(i64::from(limit))
+        .fetch_all(self.conn())
+        .await
+        .map_err(store_error)?;
+        Ok(ids.into_iter().map(ConversationId).collect())
     }
 }

@@ -1,10 +1,12 @@
 //! The audit trail's recording rule (A4) for messages, edits and deletes.
 
 use push_audit::record::chat::{AttachmentProof, CardAnswer, ContentType, MessageSent};
-use push_audit::record::{Actor, ActorKind, AuditRecord, Body, Payload};
+use push_audit::record::{Actor, ActorKind, AuditRecord, Body, Payload, RecordKind};
 use push_audit::{AuditConfig, Content, EventFamily, Hash, OptOutRule, Scope};
 use push_domain::audit::{AuditSettings, AuditTx, OptOutChange, RecordingState};
-use push_domain::{ContentType as PushContentType, ConversationId, MessageRef, Store, Tx};
+use push_domain::{
+    ContentType as PushContentType, ConversationId, EntryKind, MessageRef, Store, Tx,
+};
 
 use super::attachments::{images, upload};
 use super::rich::{APPROVAL, answer};
@@ -37,15 +39,24 @@ pub(super) async fn audited<B: Backend>(backend: &B, config: AuditConfig) -> Wor
     }
 }
 
-/// Every queued record, read straight from the store.
+/// Every queued record of a chat change, read straight from the store: without the
+/// records of the trail itself, such as a change of a conversation's recording state.
 pub(super) async fn records<S: Store>(world: &World<S>) -> Vec<AuditRecord> {
+    let trail = [RecordKind::RecordingChanged, RecordKind::OptOutChanged];
+    let mut records = every_record(world).await;
+    records.retain(|record| !trail.contains(&record.body.kind()));
+    records
+}
+
+/// Every queued record, read straight from the store.
+pub(super) async fn every_record<S: Store>(world: &World<S>) -> Vec<AuditRecord> {
     let mut tx = world.store.begin().await.unwrap();
     let rows = tx.audit_outbox(0, 1000).await.unwrap();
     tx.rollback().await.unwrap();
     rows.into_iter().map(|row| row.record).collect()
 }
 
-/// Stores the person's opt-out directly; the API to set it comes later.
+/// Stores the person's opt-out directly, without the recompute that the API runs.
 pub(super) async fn opt_out<S: Store>(world: &World<S>, person: &Person) {
     set_opt_out(world, person, true).await;
 }
@@ -270,8 +281,13 @@ async fn an_edit_keeps_the_previous_body_that_chat_erases<B: Backend>(backend: &
     let pair = |previous: &str, body: &str| (Some(previous.into()), Some(body.into()));
     assert_eq!(edits, [pair("v1", "v2"), pair("v2", "v3")]);
     let entries = world.svc.sync(bob.device, 100).await.unwrap().entries;
-    assert_eq!(entries[1].body, None, "chat erased the first edit");
-    assert_eq!(bodies(&entries[2..]), ["v3"]);
+    assert_eq!(
+        entries[0].kind,
+        EntryKind::System,
+        "the chat starts recorded"
+    );
+    assert_eq!(entries[2].body, None, "chat erased the first edit");
+    assert_eq!(bodies(&entries[3..]), ["v3"]);
     assert_eq!(
         world.entry(chat, last.message_id).await.body.as_deref(),
         Some(&b"v3"[..])

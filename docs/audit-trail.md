@@ -190,6 +190,64 @@ The same rule decides the records of other changes. A change in a conversation i
 - The marker's time is the time of chat's tombstone, when chat first learned of the deletion. A replay does not move it.
 - While audit is off, a deletion writes nothing for the trail. The deleted account's records then keep `retention.days`, as every account's records do. When `deletedAccountDays` is the shorter period, as is usual, nothing expires early. Chat keeps each deletion and its time in its tombstone, so the retention stage can reconcile these deletions later.
 - A call record holds the call id, the peer, the start, answer and end times, the duration, the outcome and whether an agent started it. Audio and transcripts are never recorded. A call has one record, from the caller's side.
+### Disclosure and opt-out
+
+Disclosure is not a setting: while audit is on, every member is told, whether they are audited or opted out.
+
+- `ConversationSummary.audit` says whether the conversation is recorded, for how many days, and why. `self_opted_out` tells an opted-out member that their opt-out does not apply there.
+- The reasons are `member_audited`, `all_opted_out` and `no_agent`. The last one means that `scope: agents` leaves out a conversation without an agent.
+- `Ready.audit` holds the user's own status: whether opting out is available and whether they opted out. Without `opt_out_available`, clients show no opt-out control.
+- `DirectOpened.audit`, `InviteRedeemed.audit` and `Contact.audit` carry the notice before a conversation starts. A contact carries it in `ListContacts` while its request waits for the user, and when a request makes two users contacts.
+- `PreviewInvite` answers with the invite's creator and the notice, so a client shows it before redeeming. It changes nothing. It is checked and refused exactly as `RedeemInvite`, and it counts against the same rate limit, so it reveals nothing more.
+- `RedeemInvite.confirmed_recorded` carries the `recorded` of the notice that the user confirmed. In the redeem's transaction, before the invite is used, message-svc reads the notice again. It first takes both users' locks, after the invite's and the pair's, and holds them until it commits. So an opt-out or opt-in at the same moment comes wholly before or after the read. When it differs, the redeem changes nothing and is answered `AUDIT_NOTICE_CHANGED`, with the current notice in `Error.audit`. The same frame would be refused again, so the error is not marked retryable: show the new notice, and redeem again with the new confirmation.
+- A client that leaves `confirmed_recorded` out redeems as before. With audit off, or between users who are contacts already, the confirmation is not checked.
+- `InviteRedeemed.audit` is the notice as of the redeem, read again when the redeem is answered.
+- A contact request that the caller sent carries no notice while it waits. The notice would tell whether the other id exists.
+- A member is added to a group by an admin, so they cannot see the notice first and cannot consent first. This is how message-svc reads A6 for "being added to a group": the notice comes with the membership change, in its transaction. The add appends an `audit_recording` entry after the entry that added them, which every client shows, and gives them `ConversationFlags` with `audit` set.
+
+message-svc keeps each conversation's recording state in `messaging.audit_conversation_state`. A send, a membership change, a hide, an opt-out or a new conversation checks the rule again in its own transaction. When the answer changes, the change appends an `audit_recording` system entry and queues a `recording.changed` record. Then every current member's devices are woken to sync the entry, and every current member gets `ConversationFlags` with `audit` set.
+
+- The entry's actor is the member whose change caused it. It is the nil id when the settings caused it.
+- So once audit is turned on, each recorded conversation gets its entry at its next send or change. A new conversation starts with it.
+- A `recording.changed` record always lists the members. A members list that was due stays due for the next record.
+- A new direct conversation wakes both members, so the other member reads the notice before the first message.
+- A hide while an account is deleted comes without the conversation lock, so it never changes the state.
+
+`SetAuditOptOut` sets the caller's own opt-out. It answers with the caller's status.
+
+- It is `NOT_ALLOWED` unless the caller is a person and `optOut.people` is `allowed`. The admin never opts anyone out.
+- An agent's owner decides for the agent through auth-svc. That route is not built yet.
+- Each change queues an `opt_out.changed` record, whatever the rule says of the caller's conversations. Setting the same choice again records nothing.
+- A refused request takes no lock.
+- The change takes the lock of each of the caller's conversations in id order, then the caller's lock, as appends do. Then it lists the conversations again. A join that committed in between makes it start over, up to three times, and then it answers `UNAVAILABLE` so that the client retries. It never locks a conversation after the caller.
+- Then it checks each conversation again. Where the state stays, only the caller gets `ConversationFlags` with the new `self_opted_out`.
+
+Clients that do not list `CAPABILITY_AUDIT_DISCLOSURE` in `Identify` get each `audit_recording` entry as a text: "This conversation is recorded for audit. Retention: N days." or "This conversation is no longer recorded for audit." The gateway rewrites it, as it does for attachments.
+
+The rewritten text comes from the nil id, not from the member whose change caused it. So no client takes it as that member's message. push-sdk lists the capability in every `Identify` and keeps the entry as a system entry. push-bridge ignores any message from the nil id: it never prompts its backend or replies to one.
+
+Roll out in this order: upgrade the bridges and the SDK clients first, then turn audit on. An older bridge gets the notice as a text from the nil id, and it may answer that text as a stranger's message.
+
+push-sdk lists `CAPABILITY_AUDIT_DISCLOSURE` in its `Identify` whether or not audit is on. That client frame is the one accepted exception to the rule that audit off changes no byte: servers without audit ignore the capability, and every server frame stays the same.
+
+While audit is off, no field is set and requests read and write nothing for audit. The frames are the same bytes as before.
+
+`messaging.audit_run` remembers the runs of message-svc that had audit on.
+
+- A run with audit on starts a new generation before it serves.
+- A run with audit off checks, in one read at startup, whether any conversation is stored recorded. That read uses an index of the recorded conversations. A deployment that never turned audit on has no row and no recorded conversation, so it pays that one read and nothing else.
+- When a conversation is recorded, the run claims the sweep of the current generation. In the background, it tells each recorded conversation once. It appends an `audit_recording` entry with reason `audit_off` from the nil id, clears the stored state, wakes the members and gives them `ConversationFlags` with `audit` set. It queues no record.
+- Each conversation changes in a transaction of its own, so a sweep that stops halfway goes on at the next start. A group without current members only has its state cleared.
+- When audit is turned on again, each recorded conversation gets a new entry at its next send or change.
+
+During a rolling update, replicas may disagree about audit.
+
+- A run with audit off checks again every 30 seconds for 15 minutes after it starts, and sweeps what an older replica with audit on recorded meanwhile. Then it stops reading. A deployment that never turned audit on does not check again.
+- Each step of a sweep first locks the run row for share. It goes on only while audit is still off in the generation that it claimed. A run with audit on that starts meanwhile starts a new generation, so the sweep stops.
+- While that newer run with audit on is the latest, the run with audit off skips its checks but goes on watching. A run with audit off that starts later claims the new generation, and the watching run then sweeps it too.
+- So toggling audit during a rolling update converges once every replica has the same setting. Complete the rollout within the 15 minutes.
+- One case is left. An old replica with audit on may restart during a rollout that turns audit off. If it records after every window ended, its conversations are swept at the next start of a replica with audit off.
+
 ## Record schema
 
 The record format is a pre-release until the sink writer ships. Until then it may still change under `"v":1`.
@@ -277,5 +335,8 @@ Links alone cannot show that the last days were dropped and rebuilt. So the veri
 Agent action arguments and MCP destinations are checked before they are recorded. A URL with a query string or credentials is refused. So are bearer and basic credentials, web tokens, well-known service tokens, private keys, and assignments to secret names. Values under secret key names are replaced with `[redacted]`. An entry whose key looks like a secret is dropped. Each URL in a text is checked on its own, from its scheme to the next URL. So a bracketed IPv6 host or a list of URLs does not hide a query string or credentials. Floats in arguments are recorded as text. An MCP destination keeps only its host and port. Message bodies are not redacted, because the trail must keep what was sent.
 
 ## Work still to come
+
+- Disclosure (stage S5b): the SDK fields and event, the bindings, and the owner route that opts an agent out.
+- `ERROR_CODE_AUDIT_UNAVAILABLE` is reserved for `onSinkFailure: failClosed`, which needs the sink writer.
 
 - Retention (stages S10 and S11): reconcile account deletions from chat's tombstones in `messaging.deleted_user`. A deletion while audit was off has no `account.deleted` marker, but the tombstone keeps the deletion and its time. Apply `retention.deletedAccountDays` from that time.

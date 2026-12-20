@@ -7,10 +7,10 @@ use chrono::{DateTime, Utc};
 use push_audit::record::AuditRecord;
 use uuid::Uuid;
 
-use super::{InMemoryTx, missing};
+use super::{InMemoryTx, missing, views};
 use crate::audit::{
-    AuditMember, AuditTx, OptOutChange, OutboxRow, RecordedMessage, RecordingState, decode_record,
-    encode_record,
+    AuditMember, AuditRun, AuditStart, AuditTx, MemberView, OptOutChange, OutboxRow,
+    RecordedMessage, RecordingState, decode_record, encode_record,
 };
 use crate::error::{DomainError, DomainResult};
 use crate::ids::{ConversationId, MessageId, UserId};
@@ -32,6 +32,8 @@ pub(super) struct AuditState {
     held_actions: HashMap<Uuid, String>,
     /// The trail's id of each invite, by code.
     invites: HashMap<String, Uuid>,
+    /// What the runs remember about audit.
+    run: Option<AuditRun>,
 }
 
 #[async_trait]
@@ -176,5 +178,106 @@ impl AuditTx for InMemoryTx {
         let invites = &mut self.work.audit.invites;
         invites.entry(code.to_string()).or_insert(invite);
         Ok(())
+    }
+
+    async fn audit_member_views(
+        &mut self,
+        conversation: ConversationId,
+    ) -> DomainResult<Vec<MemberView>> {
+        let users = self.work.members.keys();
+        let users = users
+            .filter(|(id, _)| *id == conversation)
+            .map(|(_, user)| *user);
+        Ok(users
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|user| {
+                let flags = views::flags(&self.work, user);
+                let own = flags
+                    .iter()
+                    .find(|flags| flags.conversation_id == conversation);
+                MemberView {
+                    user,
+                    hidden: own.is_some_and(|flags| flags.hidden),
+                    peer_deleted: own.is_some_and(|flags| flags.peer_deleted),
+                }
+            })
+            .collect())
+    }
+
+    async fn audit_run(&mut self) -> DomainResult<Option<AuditRun>> {
+        Ok(self.work.audit.run)
+    }
+
+    async fn audit_start(&mut self) -> DomainResult<AuditStart> {
+        let audit = &self.work.audit;
+        let recorded = audit
+            .conversations
+            .values()
+            .any(|(state, _)| state.recorded);
+        Ok(AuditStart {
+            run: audit.run,
+            recorded,
+        })
+    }
+
+    async fn lock_audit_run(&mut self) -> DomainResult<Option<AuditRun>> {
+        // A transaction of the in-memory store holds the whole store already.
+        Ok(self.work.audit.run)
+    }
+
+    async fn begin_audit_on(&mut self, _at: DateTime<Utc>) -> DomainResult<()> {
+        let generation = self.work.audit.run.map_or(0, |run| run.generation) + 1;
+        self.work.audit.run = Some(AuditRun {
+            enabled: true,
+            generation,
+            swept: false,
+        });
+        Ok(())
+    }
+
+    async fn claim_audit_off(&mut self, generation: i64, _at: DateTime<Utc>) -> DomainResult<bool> {
+        let run = &mut self.work.audit.run;
+        if run.is_some_and(|run| run.generation != generation) {
+            return Ok(false);
+        }
+        *run = Some(AuditRun {
+            enabled: false,
+            generation,
+            swept: false,
+        });
+        Ok(true)
+    }
+
+    async fn finish_audit_off(
+        &mut self,
+        generation: i64,
+        _at: DateTime<Utc>,
+    ) -> DomainResult<bool> {
+        let audit = &mut self.work.audit;
+        let recorded = audit
+            .conversations
+            .values()
+            .any(|(state, _)| state.recorded);
+        let Some(run) = audit.run.as_mut() else {
+            return Ok(false);
+        };
+        if recorded || run.enabled || run.generation != generation {
+            return Ok(false);
+        }
+        run.swept = true;
+        Ok(true)
+    }
+
+    async fn recorded_conversations(&mut self, limit: u32) -> DomainResult<Vec<ConversationId>> {
+        let states = &self.work.audit.conversations;
+        let mut recorded: Vec<ConversationId> = states
+            .iter()
+            .filter(|(_, (state, _))| state.recorded)
+            .map(|(conversation, _)| *conversation)
+            .collect();
+        recorded.sort();
+        recorded.truncate(limit as usize);
+        Ok(recorded)
     }
 }

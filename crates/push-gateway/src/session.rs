@@ -249,8 +249,7 @@ impl Session {
                         retryable: false,
                         client_msg_id: None,
                         request_id: Some(request.request_id),
-                        retry_after_s: None,
-                        action_id: None,
+                        ..Default::default()
                     }));
                 }
                 Step::Request(request)
@@ -309,6 +308,7 @@ impl Session {
                 .map(|&capability| capability.into())
                 .collect(),
             attachment_max_bytes: 0,
+            audit: None,
         }))
     }
 
@@ -395,10 +395,7 @@ pub(crate) fn error_frame(code: ErrorCode, message: &str) -> Body {
         code: code.into(),
         message: message.to_owned(),
         retryable: false,
-        client_msg_id: None,
-        request_id: None,
-        retry_after_s: None,
-        action_id: None,
+        ..Default::default()
     })
 }
 
@@ -486,6 +483,7 @@ mod tests {
                 heartbeat_ms: 30_000,
                 capabilities: Vec::new(),
                 attachment_max_bytes: 0,
+                audit: None,
             }))
         );
         assert_eq!(session.device(), Some(claims.device));

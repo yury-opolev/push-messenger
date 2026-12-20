@@ -894,22 +894,15 @@ async fn serve(
             Body::Identify(identify) => {
                 let (user, device) = *identity.lock().unwrap();
                 let wanted = i32::from(push_proto::v1::Capability::Attachments);
-                active = identify.capabilities.contains(&wanted)
-                    && !attachments.disabled.load(Ordering::SeqCst);
+                let on = !attachments.disabled.load(Ordering::SeqCst);
+                active = identify.capabilities.contains(&wanted) && on;
                 vec![Body::Ready(Ready {
                     user_id: id_bytes(user.0),
                     device_id: id_bytes(device.0),
                     heartbeat_ms: 30_000,
-                    capabilities: if !attachments.disabled.load(Ordering::SeqCst) {
-                        vec![wanted]
-                    } else {
-                        Vec::new()
-                    },
-                    attachment_max_bytes: if !attachments.disabled.load(Ordering::SeqCst) {
-                        10 * 1024 * 1024
-                    } else {
-                        0
-                    },
+                    capabilities: if on { vec![wanted] } else { Vec::new() },
+                    attachment_max_bytes: if on { 10 * 1024 * 1024 } else { 0 },
+                    audit: None,
                 })]
             }
             Body::Ping(_) => vec![Body::Pong(Pong {})],
@@ -940,6 +933,14 @@ async fn serve(
     }
 }
 
+/// The answer to an `OpenDirect` of the conversation `id`.
+fn opened(id: ConversationId) -> DirectOpened {
+    DirectOpened {
+        conversation_id: id_bytes(id.0),
+        audit: None,
+    }
+}
+
 fn answer(request: Request, log: &Mutex<Log>, attachments: &FakeAttachments) -> Body {
     let request_id = request.request_id;
     let refuse = |code: ErrorCode, message: &str| {
@@ -965,9 +966,7 @@ fn answer(request: Request, log: &Mutex<Log>, attachments: &FakeAttachments) -> 
                 log.conversations.insert(id, (peer, 0));
                 id
             });
-            response::Body::DirectOpened(DirectOpened {
-                conversation_id: id_bytes(id.0),
-            })
+            response::Body::DirectOpened(opened(id))
         }
         Some(request::Body::ListConversations(_)) => {
             response::Body::Conversations(ConversationList::default())
@@ -989,6 +988,7 @@ fn answer(request: Request, log: &Mutex<Log>, attachments: &FakeAttachments) -> 
         }
         Some(request::Body::RedeemInvite(_)) => response::Body::InviteRedeemed(InviteRedeemed {
             user_id: id_bytes(Uuid::now_v7()),
+            audit: None,
         }),
         Some(request::Body::GetPresence(get))
             if get.user_ids.is_empty() || get.user_ids.len() > MAX_PRESENCE_BATCH =>

@@ -3,6 +3,9 @@
 //! A membership change is recorded when the rule records the members before it or after
 //! it, with the opt-outs that count at that moment. So the trail shows the change that
 //! starts recording and the one that stops it. The caller holds the conversation lock.
+//!
+//! The members are told when the change starts or stops recording, and a member who
+//! joins a recorded group is told that it is recorded.
 
 use chrono::{DateTime, Utc};
 use push_audit::Content;
@@ -13,25 +16,29 @@ use push_audit::record::{Payload, RecordKind};
 use uuid::Uuid;
 
 use super::system::{Moment, queue_in};
+use super::transition::{announce, joined_recorded};
 use super::{
-    AuditSettings, Draft, Evaluation, RecordingState, actor_of, evaluate, members_list,
+    AuditSettings, Draft, Evaluation, RecordingState, actor_of, current, evaluate, members_list,
     recorded_among, rule, take_due,
 };
 use crate::error::DomainResult;
 use crate::ids::{ConversationId, UserId};
 use crate::model::Member;
+use crate::notify::Event;
 use crate::store::Tx;
 use crate::system::SystemEvent;
 
-/// Queues the creation of the direct conversation that `creator` opened.
+/// Queues the creation of the direct conversation that `creator` opened. A recorded one
+/// starts with its `AuditRecording` entry, and the events to publish after the commit
+/// wake both members for it.
 pub(crate) async fn conversation_created<T: Tx>(
     tx: &mut T,
     at: Moment<'_>,
     conversation: ConversationId,
     creator: UserId,
-) -> DomainResult<()> {
+) -> DomainResult<Vec<Event>> {
     let Some(settings) = at.audit else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let members = tx.members(conversation).await?;
     let evaluation = evaluate(tx, settings, conversation, &members, at.now).await?;
@@ -40,31 +47,52 @@ pub(crate) async fn conversation_created<T: Tx>(
         title: None,
     });
     let draft = Draft::new(actor_of(tx, creator).await?, at.now, payload);
-    queue_change(tx, settings, (&evaluation, false), draft).await
+    queue_change(tx, settings, (&evaluation, false), draft).await?;
+    announce(tx, settings, &evaluation, Some(creator), at.now).await
 }
 
 /// Queues the records of a group change: the system entries it appended, in order.
 /// `before` holds the member rows before the change. A membership record always lists the
-/// members after the change.
+/// members after the change. Returns the flags events to publish after the commit.
 pub(crate) async fn group_changed<T: Tx>(
     tx: &mut T,
     at: Moment<'_>,
     conversation: ConversationId,
     before: &[Member],
     events: &[SystemEvent],
-) -> DomainResult<()> {
+) -> DomainResult<Vec<Event>> {
     let Some(settings) = at.audit else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let recorded_before = recorded_among(tx, settings, before).await?;
     let members = tx.members(conversation).await?;
     let evaluation = evaluate(tx, settings, conversation, &members, at.now).await?;
     for event in events {
-        let payload = group_payload(settings.config().content, event);
+        let Some(payload) = group_payload(settings.config().content, event) else {
+            continue;
+        };
         let draft = Draft::new(actor_of(tx, event.actor()).await?, at.now, payload);
         queue_change(tx, settings, (&evaluation, recorded_before), draft).await?;
     }
-    Ok(())
+    let cause = events.last().map(SystemEvent::actor);
+    if evaluation.changed {
+        return announce(tx, settings, &evaluation, cause, at.now).await;
+    }
+    let joined = joined(before, &members);
+    if !evaluation.recorded || joined.is_empty() {
+        return Ok(Vec::new());
+    }
+    joined_recorded(tx, settings, &evaluation, (cause, at.now), &joined).await
+}
+
+/// The current members after a change who were not current members before it.
+fn joined(before: &[Member], after: &[Member]) -> Vec<UserId> {
+    let before: Vec<UserId> = current(before).iter().map(|row| row.user_id).collect();
+    current(after)
+        .iter()
+        .map(|row| row.user_id)
+        .filter(|user| !before.contains(user))
+        .collect()
 }
 
 /// Queues `draft` as the rule says. A membership change that `include` leaves out makes
@@ -112,10 +140,11 @@ async fn mark_due<T: Tx>(
 }
 
 /// The payload that records a group's system entry. Titles are left out with
-/// `content: metadata`, as bodies are.
-fn group_payload(content: Content, event: &SystemEvent) -> Payload {
+/// `content: metadata`, as bodies are. `None` for an `AuditRecording` entry, which has
+/// a record of its own.
+fn group_payload(content: Content, event: &SystemEvent) -> Option<Payload> {
     let title = |title: &String| (content == Content::Full).then(|| title.clone());
-    match event {
+    Some(match event {
         SystemEvent::Created { title: named, .. } => {
             Payload::ConversationCreated(ConversationCreated {
                 conversation_kind: ConversationKind::Group,
@@ -144,7 +173,8 @@ fn group_payload(content: Content, event: &SystemEvent) -> Payload {
             [user.0],
             Some(crate::model::Role::Admin),
         ),
-    }
+        SystemEvent::AuditRecording { .. } => return None,
+    })
 }
 
 fn membership(

@@ -495,7 +495,7 @@ where
                 }
                 let by_agent = tx.agent_owner(agent).await? != Some(peer);
                 match create_direct(tx, agent, peer, by_agent, at).await? {
-                    Some(id) => Ok(Carried::Done(Some(id))),
+                    Some(created) => Ok(Carried::Done(Some(created.into_id(events)))),
                     // Created concurrently, which the pair lock rules out: retry.
                     None => Err(DomainError::Conflict),
                 }

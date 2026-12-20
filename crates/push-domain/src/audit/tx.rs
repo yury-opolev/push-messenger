@@ -45,6 +45,34 @@ pub struct RecordedMessage {
     pub captured_seq: Option<i64>,
 }
 
+/// What the runs of message-svc remember about audit (C14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuditRun {
+    /// The last run to start had audit on.
+    pub enabled: bool,
+    /// Rises each time a run with audit on starts. A sweep holds to one generation.
+    pub generation: i64,
+    /// The conversations recorded in that generation were told that audit is off.
+    pub swept: bool,
+}
+
+/// What a run with audit off reads to decide whether to sweep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuditStart {
+    pub run: Option<AuditRun>,
+    /// Some conversation is stored recorded.
+    pub recorded: bool,
+}
+
+/// A member's view flags of a conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemberView {
+    pub user: UserId,
+    pub hidden: bool,
+    /// The other member of a direct conversation was deleted.
+    pub peer_deleted: bool,
+}
+
 /// A queued record and its place in the outbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutboxRow {
@@ -109,6 +137,27 @@ pub trait AuditTx: Send {
     async fn audit_invite(&mut self, code: &str) -> DomainResult<Option<Uuid>>;
     /// Gives the invite with this code its id for the trail. The invite must exist.
     async fn put_audit_invite(&mut self, code: &str, invite: Uuid) -> DomainResult<()>;
+    /// The view flags of every member row of the conversation, by user.
+    async fn audit_member_views(
+        &mut self,
+        conversation: ConversationId,
+    ) -> DomainResult<Vec<MemberView>>;
+    /// The stored run row; `None` if no run ever wrote one.
+    async fn audit_run(&mut self) -> DomainResult<Option<AuditRun>>;
+    /// The run row and whether any conversation is stored recorded, in one read.
+    async fn audit_start(&mut self) -> DomainResult<AuditStart>;
+    /// The stored row, locked against [`Self::begin_audit_on`] until the transaction ends.
+    async fn lock_audit_run(&mut self) -> DomainResult<Option<AuditRun>>;
+    /// A run with audit on starts: enabled, the next generation, not swept.
+    async fn begin_audit_on(&mut self, at: DateTime<Utc>) -> DomainResult<()>;
+    /// A run with audit off claims the sweep of `generation`: disabled, still not swept.
+    /// `false` when another generation started meanwhile.
+    async fn claim_audit_off(&mut self, generation: i64, at: DateTime<Utc>) -> DomainResult<bool>;
+    /// Marks the sweep of `generation` done, if audit is still off in that generation and
+    /// no conversation is stored recorded. Returns whether it did.
+    async fn finish_audit_off(&mut self, generation: i64, at: DateTime<Utc>) -> DomainResult<bool>;
+    /// At most `limit` conversations whose stored state is recorded, by id.
+    async fn recorded_conversations(&mut self, limit: u32) -> DomainResult<Vec<ConversationId>>;
 }
 
 /// A record as the outbox stores it: canonical JSON text. It keeps every character of a

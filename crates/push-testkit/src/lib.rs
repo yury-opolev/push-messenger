@@ -18,6 +18,7 @@ use libtest_mimic::{Arguments, Conclusion, Trial};
 use push_domain::Store;
 
 mod concurrency;
+mod concurrency_audit;
 mod contract;
 mod scenarios;
 mod world;

@@ -1,7 +1,8 @@
 use std::io::Write;
 
 use push_audit::CONFIG_FILE_VARIABLE;
-use push_domain::{InMemoryStore, NoopNotifier};
+use push_domain::audit::AuditTx;
+use push_domain::{InMemoryStore, NoopNotifier, Store, Tx};
 
 use super::*;
 
@@ -110,15 +111,19 @@ fn a_startup_error_names_where_but_never_echoes_a_value() {
     assert!(error.contains("at audit.scope at line 1"), "{error}");
 }
 
-#[test]
-fn the_core_records_nothing_without_audit_settings() {
-    let core = messaging(
-        InMemoryStore::new(),
-        NoopNotifier,
-        &AgentsConfig::default(),
-        true,
-    )
-    .unwrap();
+#[tokio::test]
+async fn the_core_records_nothing_without_audit_settings() {
+    let store = InMemoryStore::new();
+    let agents = AgentsConfig::default();
+    let core = messaging(store.clone(), NoopNotifier, &agents, true).unwrap();
     assert!(core.attachments_enabled());
     assert!(!core.audit_enabled());
+    tokio::task::yield_now().await;
+    let mut tx = store.begin().await.unwrap();
+    assert_eq!(
+        tx.audit_run().await.unwrap(),
+        None,
+        "never on: nothing written"
+    );
+    tx.rollback().await.unwrap();
 }

@@ -25,9 +25,7 @@ use push_proto::internal::v1::{
     SyncRequest,
 };
 use push_proto::v1::frame::Body;
-use push_proto::v1::{
-    Activity, ActivityState, AuthExpiring, CallError, Capability, Error, ErrorCode, SendAck,
-};
+use push_proto::v1::{Activity, ActivityState, AuthExpiring, CallError, Error, ErrorCode, SendAck};
 use push_proto::{MAX_FRAME_BYTES, close, encode_frame, error_from_status, id_bytes, kick_channel};
 use redis::aio::{ConnectionManager, ConnectionManagerConfig};
 use tokio::net::TcpListener;
@@ -44,9 +42,10 @@ use crate::activity::ActivityLimiter;
 use crate::attachments::{Attachments, DOWNLOADS_PER_USER, UserDownloads};
 use crate::config::{Config, messaging_token};
 use crate::drain::Drain;
-use crate::fallback;
+use crate::fallback::Shown;
 use crate::hub::{Hub, Membership, Signal};
 use crate::limits::{Action, FrameBudget, Limits, RedisCounter, Refused, Subject};
+use crate::offer::{Offer, offer};
 use crate::presence::{self, PresenceContext};
 use crate::session::{CallFrame, RetryDelay, Session, Step, error_frame};
 use crate::tokens::{Claims, TokenError, Verifier};
@@ -435,16 +434,7 @@ async fn connection(mut socket: WebSocket, app: App, ip: IpAddr) {
     ) else {
         return;
     };
-    if let Body::Ready(ready) = &mut ready {
-        ready.attachment_max_bytes = if offer
-            .capabilities
-            .contains(&push_proto::v1::Capability::Attachments)
-        {
-            app.config.attachment_max_bytes
-        } else {
-            0
-        };
-    }
+    offer.complete(&mut ready, app.config.attachment_max_bytes);
     take_over(&app, claims.device, membership.connection()).await;
     let presence = presence::track(app.presence.clone(), claims.user, membership.connection());
     let mut connected = Connected {
@@ -466,7 +456,7 @@ async fn connection(mut socket: WebSocket, app: App, ip: IpAddr) {
         attached: false,
         attach_retry: RetryDelay::default(),
         attach_retry_at: None,
-        attachments_active: offer.attachments_active,
+        shown: offer.shown(),
     };
     let kicked = converse(&mut connected, &mut membership, &app, ready).await;
     // A newer connection of the device took over: it is live and keeps its own activity
@@ -632,47 +622,6 @@ struct Admitted {
     claims: Claims,
     membership: Membership,
     offer: Offer,
-}
-
-/// What the server offers a connection, and which offers the client takes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Offer {
-    /// `Ready.capabilities`.
-    capabilities: Vec<Capability>,
-    /// Calls are offered and the client advertised them.
-    calls_active: bool,
-    /// Attachments are offered and the client advertised them; otherwise every `Deliver`
-    /// goes through the fallback ([`crate::fallback`]).
-    attachments_active: bool,
-}
-
-/// What the server offers a connection: each feature the gateway has enabled
-/// (`calls_enabled`, `attachments_enabled`) and message-svc offered; and which of them
-/// are active, the client having `advertised` them too.
-fn offer(
-    calls_enabled: bool,
-    attachments_enabled: bool,
-    response: &IdentifyResponse,
-    advertised: &[i32],
-) -> Offer {
-    let served = |enabled: bool, capability: Capability| {
-        enabled && response.capabilities.contains(&i32::from(capability))
-    };
-    let mut capabilities = Vec::new();
-    let mut active = |enabled: bool, capability: Capability| {
-        if !served(enabled, capability) {
-            return false;
-        }
-        capabilities.push(capability);
-        advertised.contains(&i32::from(capability))
-    };
-    let calls_active = active(calls_enabled, Capability::Calls);
-    let attachments_active = active(attachments_enabled, Capability::Attachments);
-    Offer {
-        capabilities,
-        calls_active,
-        attachments_active,
-    }
 }
 
 /// Waits for the first frame, checks its token and asks message-svc whether the device it
@@ -852,7 +801,7 @@ fn limited(refused: Refused, request_id: u64) -> Error {
         client_msg_id: None,
         request_id: Some(request_id),
         retry_after_s: Some(retry_after_s),
-        action_id: None,
+        ..Default::default()
     }
 }
 
@@ -1039,22 +988,14 @@ struct Connected {
     attach_retry: RetryDelay,
     /// When to retry a failed attach; `None` unless the last one failed.
     attach_retry_at: Option<Instant>,
-    /// Whether the client takes attachments; otherwise entries go out through the
-    /// fallback.
-    attachments_active: bool,
+    /// What the client shows; the rest goes out through the fallbacks.
+    shown: Shown,
 }
 
 impl Connected {
-    /// `body` as this connection may see it: without attachments unless it takes them.
-    fn shown(&self, mut body: Body) -> Body {
-        if !self.attachments_active {
-            match &mut body {
-                Body::Deliver(deliver) => fallback::rewrite_deliver(deliver),
-                Body::Response(response) => fallback::rewrite_response(response),
-                _ => {}
-            }
-        }
-        body
+    /// `body` as this connection may see it: without what its client does not show.
+    fn shown(&self, body: Body) -> Body {
+        self.shown.apply(body)
     }
 
     /// Does what the session asked for a client frame.
@@ -1066,15 +1007,13 @@ impl Connected {
                 let client_msg_id = frame.client_msg_id.clone();
                 // Without the capability on this connection, message-svc may not serve
                 // attachments either (an older replica during a rolling upgrade).
-                if !self.attachments_active && !frame.attachments.is_empty() {
+                if !self.shown.attachments && !frame.attachments.is_empty() {
                     let error = Error {
                         code: ErrorCode::NotAvailable.into(),
                         message: "attachments are not available on this connection".to_owned(),
                         retryable: false,
                         client_msg_id: Some(client_msg_id),
-                        request_id: None,
-                        retry_after_s: None,
-                        action_id: None,
+                        ..Default::default()
                     };
                     return send(&mut self.socket, Body::Error(error)).await;
                 }
@@ -1343,7 +1282,7 @@ impl Connected {
             client_msg_id: Some(client_msg_id.to_vec()),
             request_id: None,
             retry_after_s: Some(retry_after_s),
-            action_id: None,
+            ..Default::default()
         };
         send(&mut self.socket, Body::Error(error)).await?;
         Ok(false)
@@ -1495,7 +1434,7 @@ impl Connected {
             client_msg_id: None,
             request_id: None,
             retry_after_s: Some(1),
-            action_id: None,
+            ..Default::default()
         };
         send(&mut self.socket, Body::Error(error)).await
     }
@@ -1553,7 +1492,7 @@ fn call_error(call_id: Vec<u8>, status: &tonic::Status) -> CallError {
             client_msg_id: None,
             request_id: None,
             retry_after_s: Some(1),
-            action_id: None,
+            ..Default::default()
         }
     } else {
         error_from_status(status)
@@ -1699,53 +1638,6 @@ mod tests {
 
     fn forwarded() -> HeaderName {
         HeaderName::from_static("x-forwarded-for")
-    }
-
-    #[test]
-    fn calls_are_offered_only_when_both_services_serve_them_and_active_when_advertised() {
-        let calls = i32::from(Capability::Calls);
-        let serving = IdentifyResponse {
-            capabilities: vec![calls],
-        };
-        let old = IdentifyResponse::default();
-        let offered = |enabled, response: &IdentifyResponse, advertised: &[i32]| {
-            let offer = offer(enabled, false, response, advertised);
-            (offer.capabilities, offer.calls_active)
-        };
-        assert_eq!(
-            offered(true, &serving, &[calls]),
-            (vec![Capability::Calls], true)
-        );
-        assert_eq!(
-            offered(true, &serving, &[]),
-            (vec![Capability::Calls], false)
-        );
-        assert_eq!(offered(false, &serving, &[calls]), (Vec::new(), false));
-        assert_eq!(offered(true, &old, &[calls]), (Vec::new(), false));
-    }
-
-    #[test]
-    fn attachments_are_offered_when_both_services_serve_them_and_active_when_advertised() {
-        let (calls, images) = (
-            i32::from(Capability::Calls),
-            i32::from(Capability::Attachments),
-        );
-        let serving = IdentifyResponse {
-            capabilities: vec![calls, images],
-        };
-        let both = offer(true, true, &serving, &[calls, images]);
-        assert_eq!(
-            both.capabilities,
-            vec![Capability::Calls, Capability::Attachments]
-        );
-        assert!(both.calls_active && both.attachments_active);
-        let old_client = offer(false, true, &serving, &[]);
-        assert_eq!(old_client.capabilities, vec![Capability::Attachments]);
-        assert!(!old_client.attachments_active);
-        let gateway_off = offer(false, false, &serving, &[images]);
-        assert!(gateway_off.capabilities.is_empty() && !gateway_off.attachments_active);
-        let svc_off = offer(true, true, &IdentifyResponse::default(), &[images]);
-        assert!(svc_off.capabilities.is_empty() && !svc_off.attachments_active);
     }
 
     #[test]

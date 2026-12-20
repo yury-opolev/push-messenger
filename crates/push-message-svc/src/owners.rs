@@ -178,6 +178,7 @@ where
                 .map(|contact| Contact {
                     user_id: id_bytes(contact.user_id.0),
                     state: contact_state(Some(contact.state)).into(),
+                    audit: None,
                 })
                 .collect(),
         }))

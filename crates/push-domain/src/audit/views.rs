@@ -4,9 +4,11 @@ use push_audit::record::system::ConversationHidden;
 use push_audit::record::{Payload, RecordKind};
 
 use super::system::{Moment, queue_in};
+use super::transition::announce;
 use super::{Draft, actor_of, evaluate, members_now, recorded_among, rule};
 use crate::error::DomainResult;
 use crate::ids::{ConversationId, UserId};
+use crate::notify::Event;
 use crate::store::Tx;
 
 /// A change of one member's view of a conversation.
@@ -59,13 +61,16 @@ impl ViewChange {
 /// deleted user's lock is held, and appends take the conversation lock first. So it only
 /// reads the rule and the state. It lists the members when the list is due, or when the
 /// conversation has no state yet, but leaves the list due for the next record.
+///
+/// Under the lock, a change that finds that recording started or stopped tells the
+/// members: the events to publish after the commit.
 pub(crate) async fn hidden<T: Tx>(
     tx: &mut T,
     at: Moment<'_>,
     change: ViewChange,
-) -> DomainResult<()> {
+) -> DomainResult<Vec<Event>> {
     let Some(settings) = at.recording(RecordKind::ConversationHidden) else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let members = tx.members(change.conversation).await?;
     let payload = Payload::ConversationHidden(ConversationHidden {
@@ -74,22 +79,24 @@ pub(crate) async fn hidden<T: Tx>(
     });
     if !change.locked {
         if !recorded_among(tx, settings, &members).await? {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let mut draft = Draft::new(actor_of(tx, change.user).await?, at.now, payload);
         draft.conversation = Some(change.conversation);
         if list_due(tx, change.conversation).await? {
             draft.members_at_time = Some(members_now(tx, &members).await?);
         }
-        return tx.queue_audit_record(&draft.build(settings)).await;
+        tx.queue_audit_record(&draft.build(settings)).await?;
+        return Ok(Vec::new());
     }
     let evaluation = evaluate(tx, settings, change.conversation, &members, at.now).await?;
-    if !evaluation.recorded {
-        return Ok(());
+    if evaluation.recorded {
+        let actor = rule::actor(&evaluation.recording.states, change.user);
+        let draft = Draft::new(actor, at.now, payload);
+        queue_in(tx, settings, &evaluation.recording, draft).await?;
     }
-    let actor = rule::actor(&evaluation.recording.states, change.user);
-    let draft = Draft::new(actor, at.now, payload);
-    queue_in(tx, settings, &evaluation.recording, draft).await
+    let cause = (!change.automatic).then_some(change.user);
+    announce(tx, settings, &evaluation, cause, at.now).await
 }
 
 /// Whether the conversation's next record is due to list the members: it is flagged, or

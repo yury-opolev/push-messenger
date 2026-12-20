@@ -758,9 +758,11 @@ impl Live {
     }
 }
 
-/// What `Identify` advertises: calls and attachments, each when the app asked for it.
+/// What `Identify` advertises: calls and attachments, each when the app asked for it, and
+/// audit disclosure always. The store keeps an `audit_recording` entry as a system entry,
+/// so the gateway must not turn it into a text.
 fn capabilities(calls: bool, attachments: bool) -> Vec<i32> {
-    let mut capabilities = Vec::new();
+    let mut capabilities = vec![Capability::AuditDisclosure.into()];
     if calls {
         capabilities.push(Capability::Calls.into());
     }
@@ -972,6 +974,7 @@ mod tests {
                 heartbeat_ms,
                 capabilities: Vec::new(),
                 attachment_max_bytes: 0,
+                audit: None,
             }),
         )
         .await;

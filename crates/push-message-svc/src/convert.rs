@@ -65,10 +65,7 @@ pub(crate) fn invalid(message: impl Into<String>) -> Status {
             code: ErrorCode::Invalid.into(),
             message: message.into(),
             retryable: false,
-            client_msg_id: None,
-            request_id: None,
-            retry_after_s: None,
-            action_id: None,
+            ..Default::default()
         },
     )
 }
@@ -137,8 +134,6 @@ pub(crate) fn domain_error(error: DomainError) -> Status {
                     error,
                     DomainError::Store(_) | DomainError::RateLimited { .. }
                 ),
-            client_msg_id: None,
-            request_id: None,
             retry_after_s: match error {
                 DomainError::RateLimited { retry_after_s } => Some(retry_after_s),
                 _ => None,
@@ -147,6 +142,7 @@ pub(crate) fn domain_error(error: DomainError) -> Status {
                 DomainError::WaitingForOwner { action_id } => Some(id_bytes(action_id)),
                 _ => None,
             },
+            ..v1::Error::default()
         },
     )
 }

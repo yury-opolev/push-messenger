@@ -530,10 +530,7 @@ mod tests {
                 code: error_code.into(),
                 message: message.to_owned(),
                 retryable: false,
-                client_msg_id: None,
-                request_id: None,
-                retry_after_s: None,
-                action_id: None,
+                ..Default::default()
             },
         )
     }

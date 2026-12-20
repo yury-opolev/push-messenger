@@ -696,6 +696,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         an_agent_deleted_while_waiting_for_its_lock_is_deleted,
     ]
     .into_iter()
+    .chain(crate::concurrency_audit::cases())
     .map(|case| case.within("concurrency"))
     .collect()
 }

@@ -34,7 +34,7 @@ use crate::grpc::{AccountsApi, DirectoryApi, InternalToken, InternalTokens, Mess
 use crate::metrics::Metrics;
 use crate::notify::RedisNotifier;
 use crate::owners::{AgentOwnersApi, run_refusal_sweeper};
-use crate::templates::{TemplatesApi, seed_builtins, seeding_is_permanent};
+use crate::templates::{TemplatesApi, seeding_is_permanent};
 
 /// How long to wait before trying an unreachable dependency again.
 const RETRY_DELAY: Duration = Duration::from_secs(2);
@@ -187,7 +187,8 @@ pub async fn serve(
         &config.agents,
         attachments.is_some(),
     )?);
-    // Before readiness and serving, so clients find the built-ins in the first catalog.
+    // Before readiness and serving, so clients find the built-ins in the first catalog and
+    // a run with audit on has its generation.
     let seeding_fatal = |error: &anyhow::Error| {
         error
             .downcast_ref::<DomainError>()
@@ -195,7 +196,7 @@ pub async fn serve(
     };
     let seeded = retry("templates", RETRY_DELAY, &shutdown, &seeding_fatal, || {
         let messaging = Arc::clone(&messaging);
-        async move { anyhow::Ok(seed_builtins(&messaging).await?) }
+        async move { anyhow::Ok(crate::audit_run::prepare(&messaging).await?) }
     })
     .await;
     match seeded {

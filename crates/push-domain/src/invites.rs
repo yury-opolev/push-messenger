@@ -9,7 +9,7 @@ use chrono::TimeDelta;
 use push_audit::record::system::ContactChange;
 use uuid::Uuid;
 
-use crate::audit::{self, ContactStep};
+use crate::audit::{self, AuditDisclosure, ContactStep};
 use crate::clock::Clock;
 use crate::contacts::{are_contacts, contact_changed, set_contact};
 use crate::error::{DomainError, DomainResult};
@@ -88,6 +88,18 @@ where
         Ok(())
     }
 
+    /// The creator of the invite that `redeemer` may redeem, so a client can show who it
+    /// is, and whether their chat would be recorded, before redeeming. It changes
+    /// nothing and is refused exactly as [`Self::redeem_invite`] would be, so it reveals
+    /// nothing more. It takes the invite's lock for a moment, as a redeem does.
+    pub async fn preview_invite(&self, redeemer: UserId, code: &str) -> DomainResult<UserId> {
+        let code = normalize_code(code).ok_or(DomainError::InviteNotFound)?;
+        let mut tx = self.store.begin().await?;
+        let checked = check_invite(&mut tx, redeemer, &code, self.clock.now()).await;
+        tx.rollback().await?;
+        Ok(checked?.creator())
+    }
+
     /// Makes `redeemer` and the creator of the invite accepted contacts (spec §5.5):
     /// sharing the code is the consent. Returns the creator.
     ///
@@ -97,35 +109,36 @@ where
     /// are already contacts succeed without using up the invite. Any pending request
     /// between the two is replaced by the accepted contact.
     pub async fn redeem_invite(&self, redeemer: UserId, code: &str) -> DomainResult<UserId> {
+        match self.redeem_invite_seen(redeemer, code, None).await? {
+            Redeem::Contact(creator) => Ok(creator),
+            // Without a confirmation, no notice is checked.
+            Redeem::NoticeChanged(_) => Err(DomainError::Conflict),
+        }
+    }
+
+    /// [`Self::redeem_invite`], for a redeemer who confirmed the audit notice that showed
+    /// whether their chat would be recorded: `confirmed` is its `recorded`. When the notice
+    /// differs now, the redeem changes nothing and returns the current notice. The check
+    /// runs in the redeem's transaction, before the invite is used. With audit off, or
+    /// for users who are contacts already, nothing is checked.
+    pub async fn redeem_invite_seen(
+        &self,
+        redeemer: UserId,
+        code: &str,
+        confirmed: Option<bool>,
+    ) -> DomainResult<Redeem> {
         let code = normalize_code(code).ok_or(DomainError::InviteNotFound)?;
-        let now = self.clock.now();
         let mut tx = self.store.begin().await?;
-        let mut invite = tx
-            .lock_invite(&code)
-            .await?
-            .filter(|invite| invite.is_usable(now))
-            .ok_or(DomainError::InviteNotFound)?;
-        let creator = invite.user_id;
-        if creator == redeemer {
-            return Err(ValidationError::SelfTarget.into());
-        }
-        if !tx.user_exists(redeemer).await? {
-            return Err(DomainError::UnknownUser);
-        }
-        tx.lock_contact_pair(creator, redeemer).await?;
-        if tx.get_contact(creator, redeemer).await? == Some(ContactState::Blocked) {
-            return Err(DomainError::InviteNotFound);
-        }
-        if tx.get_contact(redeemer, creator).await? == Some(ContactState::Blocked) {
-            return Err(DomainError::Blocked);
-        }
-        if are_contacts(&mut tx, creator, redeemer).await? {
+        let checked = check_invite(&mut tx, redeemer, &code, self.clock.now()).await?;
+        let Checked::Usable(mut invite) = checked else {
             tx.rollback().await?;
-            return Ok(creator);
-        }
-        // An agent's invite from before agents' policies counts for nothing.
-        if tx.agent_owner(creator).await?.is_some() {
-            return Err(DomainError::InviteNotFound);
+            return Ok(Redeem::Contact(checked.creator()));
+        };
+        let creator = invite.user_id;
+        let seen = (redeemer, creator, confirmed);
+        if let Some(now) = audit::notice_changed(&mut tx, self.moment(), seen).await? {
+            tx.rollback().await?;
+            return Ok(Redeem::NoticeChanged(now));
         }
 
         let accepted = Some(ContactState::Accepted);
@@ -142,8 +155,72 @@ where
         crate::agents::owner_events(&mut tx, &mut events).await?;
         tx.commit().await?;
         self.publish(events).await;
-        Ok(creator)
+        Ok(Redeem::Contact(creator))
     }
+}
+
+/// What a redeem did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Redeem {
+    /// The creator of the invite, now a contact.
+    Contact(UserId),
+    /// The audit notice changed since the redeemer confirmed it: this is the current one.
+    /// Nothing changed.
+    NoticeChanged(AuditDisclosure),
+}
+
+/// What redeeming an invite would do.
+enum Checked {
+    /// Make the redeemer and the creator contacts, using the invite once.
+    Usable(InviteRecord),
+    /// Nothing: they are contacts already.
+    Contacts(UserId),
+}
+
+impl Checked {
+    fn creator(&self) -> UserId {
+        match self {
+            Self::Usable(invite) => invite.user_id,
+            Self::Contacts(creator) => *creator,
+        }
+    }
+}
+
+/// The checks of a redeem, under the invite's lock and the pair's lock. See
+/// [`Messaging::redeem_invite`] for what each refusal means.
+async fn check_invite<T: Tx>(
+    tx: &mut T,
+    redeemer: UserId,
+    code: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> DomainResult<Checked> {
+    let invite = tx
+        .lock_invite(code)
+        .await?
+        .filter(|invite| invite.is_usable(now))
+        .ok_or(DomainError::InviteNotFound)?;
+    let creator = invite.user_id;
+    if creator == redeemer {
+        return Err(ValidationError::SelfTarget.into());
+    }
+    if !tx.user_exists(redeemer).await? {
+        return Err(DomainError::UnknownUser);
+    }
+    tx.lock_contact_pair(creator, redeemer).await?;
+    if tx.get_contact(creator, redeemer).await? == Some(ContactState::Blocked) {
+        return Err(DomainError::InviteNotFound);
+    }
+    if tx.get_contact(redeemer, creator).await? == Some(ContactState::Blocked) {
+        return Err(DomainError::Blocked);
+    }
+    if are_contacts(tx, creator, redeemer).await? {
+        return Ok(Checked::Contacts(creator));
+    }
+    // An agent's invite from before agents' policies counts for nothing.
+    if tx.agent_owner(creator).await?.is_some() {
+        return Err(DomainError::InviteNotFound);
+    }
+    Ok(Checked::Usable(invite))
 }
 
 /// The invite code made from the 50 lowest bits of `random`. A version 4 UUID has 62

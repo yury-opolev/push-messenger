@@ -13,22 +13,27 @@ use crate::model::{Member, Role};
 /// With `scope: agents`, a conversation needs an agent member. Then it is recorded unless
 /// every member opted out, counting an opt-out only where the settings allow it.
 pub(crate) fn is_recorded(config: &AuditConfig, members: &[AuditMember]) -> bool {
-    let in_scope = config.scope == Scope::All || members.iter().any(is_agent);
-    in_scope && members.iter().any(|member| is_audited(config, member))
+    in_scope(config, members) && members.iter().any(|member| !counts_opt_out(config, member))
+}
+
+/// Whether `scope` covers a conversation of these members.
+pub(super) fn in_scope(config: &AuditConfig, members: &[AuditMember]) -> bool {
+    config.scope == Scope::All || members.iter().any(is_agent)
 }
 
 fn is_agent(member: &AuditMember) -> bool {
     member.owner.is_some()
 }
 
-/// A member is audited unless it opted out where opting out is allowed.
-fn is_audited(config: &AuditConfig, member: &AuditMember) -> bool {
+/// Whether the member's stored opt-out counts: opting out is allowed for its kind. A
+/// member is audited unless it does.
+pub(super) fn counts_opt_out(config: &AuditConfig, member: &AuditMember) -> bool {
     let rule = if is_agent(member) {
         config.opt_out.agents
     } else {
         config.opt_out.people
     };
-    !(member.opted_out && rule == OptOutRule::Allowed)
+    member.opted_out && rule == OptOutRule::Allowed
 }
 
 /// The member `user` as the actor of a record: an agent with its owner, or a person.

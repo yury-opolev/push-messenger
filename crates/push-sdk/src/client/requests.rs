@@ -296,9 +296,7 @@ impl Client {
 
     /// Redeems an invite: its creator becomes an accepted contact. Returns the creator.
     pub async fn redeem_invite(&self, code: &str) -> Result<UserId, SdkError> {
-        let body = request::Body::RedeemInvite(RedeemInvite {
-            code: code.to_owned(),
-        });
+        let body = request::Body::RedeemInvite(RedeemInvite::of(code));
         let response::Body::InviteRedeemed(redeemed) = self.request(body).await? else {
             return Err(unexpected());
         };
@@ -500,6 +498,7 @@ mod tests {
             request_id: request.request_id,
             body: Some(response::Body::DirectOpened(v1::DirectOpened {
                 conversation_id: bytes(conversation.0),
+                audit: None,
             })),
         };
         send(&mut socket, Body::Response(answer)).await;
@@ -529,6 +528,7 @@ mod tests {
             request_id: request.request_id,
             body: Some(response::Body::DirectOpened(v1::DirectOpened {
                 conversation_id: bytes(Uuid::now_v7()),
+                audit: None,
             })),
         };
         send(&mut socket, Body::Response(answer)).await;

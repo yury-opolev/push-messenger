@@ -695,7 +695,7 @@ async fn the_client_requests_and_the_directory_run_on_postgres() {
     else {
         panic!("not an invite");
     };
-    let redeem = request::Body::RedeemInvite(RedeemInvite { code: invite.code });
+    let redeem = request::Body::RedeemInvite(RedeemInvite::of(invite.code));
     messaging.request(call(bob, redeem)).await.unwrap();
     let ask = request::Body::ContactRequest(ContactRequest {
         user_id: id_bytes(alice),

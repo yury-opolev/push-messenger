@@ -1781,6 +1781,7 @@ mod tests {
                 conversation_id: bytes(conversation.0),
                 hidden,
                 peer_deleted,
+                audit: None,
             })
         };
         let (back, out) = f.frame(flags(f.conversation, true, true));
@@ -1795,12 +1796,10 @@ mod tests {
         f.frame(flags(f.conversation, true, true));
         assert_eq!(f.events(), []);
         f.frame(flags(f.conversation, false, false));
-        let stored = f
-            .shared
-            .store()
-            .conversation(f.conversation)
-            .unwrap()
-            .unwrap();
+        let stored = {
+            let store = f.shared.store();
+            store.conversation(f.conversation).unwrap().unwrap()
+        };
         assert!(!stored.hidden && stored.peer_deleted);
 
         let (_, out) = f.frame(flags(ConversationId::new(), true, false));

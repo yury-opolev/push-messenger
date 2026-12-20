@@ -266,8 +266,72 @@ async fn redeeming_replaces_a_pending_request<B: Backend>(backend: &B) {
     }
 }
 
+/// A preview names the creator as a redeem would, without using the invite, and is
+/// refused exactly as a redeem would be.
+async fn a_preview_names_the_creator_without_using_the_invite<B: Backend>(backend: &B) {
+    let world = World::new(backend).await;
+    let (alice, bob, carol) = (
+        world.person().await,
+        world.person().await,
+        world.person().await,
+    );
+    let code = invite(&world, &alice, 1).await;
+    world.notifier.take();
+    assert_eq!(
+        world.svc.preview_invite(bob.user, &code).await,
+        Ok(alice.user)
+    );
+    assert_eq!(
+        world.svc.preview_invite(bob.user, &code).await,
+        Ok(alice.user)
+    );
+    assert!(
+        world.notifier.take().is_empty(),
+        "a preview changes nothing"
+    );
+    assert_eq!(
+        world.svc.redeem_invite(bob.user, &code).await,
+        Ok(alice.user)
+    );
+    let used_up = world.svc.preview_invite(carol.user, &code).await;
+    assert_eq!(used_up, Err(DomainError::InviteNotFound));
+
+    let fresh = invite(&world, &alice, 5).await;
+    let own = world.svc.preview_invite(alice.user, &fresh).await;
+    assert!(matches!(own, Err(DomainError::Invalid(_))));
+    world
+        .svc
+        .contact_block(alice.user, carol.user)
+        .await
+        .unwrap();
+    let hidden = world.svc.preview_invite(carol.user, &fresh).await;
+    assert_eq!(
+        hidden,
+        Err(DomainError::InviteNotFound),
+        "never reveals a block"
+    );
+    let unknown = world.svc.preview_invite(carol.user, "0000000000").await;
+    assert_eq!(unknown, Err(DomainError::InviteNotFound));
+    let typo = world.svc.preview_invite(carol.user, "?").await;
+    assert_eq!(typo, Err(DomainError::InviteNotFound));
+}
+
+/// With audit off, a confirmed notice is not checked.
+async fn audit_off_ignores_a_confirmed_notice<B: Backend>(backend: &B) {
+    let world = World::new(backend).await;
+    let (alice, bob) = (world.person().await, world.person().await);
+    let code = invite(&world, &alice, 1).await;
+    let redeemed = world
+        .svc
+        .redeem_invite_seen(bob.user, &code, Some(true))
+        .await;
+    assert_eq!(redeemed, Ok(push_domain::Redeem::Contact(alice.user)));
+}
+
 pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
     case_list![
+        a_preview_names_the_creator_without_using_the_invite,
+        audit_off_ignores_a_confirmed_notice,
         an_invite_has_a_ten_character_code_and_its_limits,
         invites_outside_the_limits_are_refused,
         an_unknown_user_cannot_create_an_invite,

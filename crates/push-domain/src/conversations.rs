@@ -11,7 +11,7 @@ use crate::model::{
     ContactState, Conversation, ConversationFlags, ConversationKind, ConversationOverview,
     ConversationSummary, Member, Receipts, Role, direct_key,
 };
-use crate::notify::Notifier;
+use crate::notify::{Event, Notifier};
 use crate::outgoing::{Ask, Gate, acting_agent, gate};
 use crate::read::visible_group_positions;
 use crate::service::Messaging;
@@ -50,8 +50,13 @@ where
         {
             return self.wait_for_owner(tx, owner, action, new).await;
         }
-        if let Some(id) = create_direct(&mut tx, me, peer, by_agent, self.moment_at(now)).await? {
+        if let Some(created) =
+            create_direct(&mut tx, me, peer, by_agent, self.moment_at(now)).await?
+        {
             tx.commit().await?;
+            let mut events = Vec::new();
+            let id = created.into_id(&mut events);
+            self.publish(events).await;
             return Ok(id);
         }
         // Safety net: the pair lock already serialises callers, but if a concurrent
@@ -79,6 +84,20 @@ pub(crate) async fn existing_direct<T: Tx>(
     tx.find_direct(direct_key(me, peer)).await
 }
 
+/// A direct conversation just created, with the events to publish once it commits.
+pub(crate) struct Created {
+    id: ConversationId,
+    events: Vec<Event>,
+}
+
+impl Created {
+    /// The conversation, adding its events to `events`.
+    pub(crate) fn into_id(self, events: &mut Vec<Event>) -> ConversationId {
+        events.extend(self.events);
+        self.id
+    }
+}
+
 /// Creates the direct conversation of `me` and `peer`, whose locks (pair and users) the
 /// caller holds. `None` when one exists already (a concurrent insert won).
 pub(crate) async fn create_direct<T: Tx>(
@@ -87,7 +106,7 @@ pub(crate) async fn create_direct<T: Tx>(
     peer: UserId,
     by_agent: bool,
     at: Moment<'_>,
-) -> DomainResult<Option<ConversationId>> {
+) -> DomainResult<Option<Created>> {
     let now = at.now;
     let conversation = Conversation {
         id: ConversationId::new(),
@@ -118,8 +137,8 @@ pub(crate) async fn create_direct<T: Tx>(
             tx.create_cursor_if_absent(device, id, 0).await?;
         }
     }
-    audit::conversation_created(tx, at, id, me).await?;
-    Ok(Some(id))
+    let events = audit::conversation_created(tx, at, id, me).await?;
+    Ok(Some(Created { id, events }))
 }
 
 impl<S, C, N> Messaging<S, C, N>

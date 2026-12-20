@@ -34,14 +34,23 @@ pub(crate) enum AuditStartupError {
 }
 
 /// The messaging core with the agents' refusal delay, attachments when `attachments`, and the
-/// audit settings from the environment.
-pub(crate) fn messaging<S: Store, N: Notifier>(
+/// audit settings from the environment. With audit off, it watches in the background for
+/// conversations to tell that they are no longer recorded ([`crate::audit_run::watch`]).
+pub(crate) fn messaging<S, N>(
     store: S,
     notifier: N,
     agents: &AgentsConfig,
     attachments: bool,
-) -> Result<Messaging<S, SystemClock, N>, AuditStartupError> {
+) -> Result<Messaging<S, SystemClock, N>, AuditStartupError>
+where
+    S: Store + Clone + 'static,
+    N: Notifier + Clone + 'static,
+{
     let audit = load(|name| std::env::var(name).ok())?;
+    if !audit.config().enabled {
+        let off = Messaging::new(store.clone(), SystemClock, notifier.clone());
+        tokio::spawn(crate::audit_run::watch(off, crate::audit_run::WATCH));
+    }
     Ok(Messaging::new(store, SystemClock, notifier)
         .with_refusal_delay(delta(agents.refusal_min), delta(agents.refusal_max))
         .with_attachments(attachments)
