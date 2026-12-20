@@ -89,6 +89,8 @@ pub trait AuditTx: Send {
     async fn queue_audit_record(&mut self, record: &AuditRecord) -> DomainResult<()>;
     /// At most `limit` rows with an id above `after`, by id.
     async fn audit_outbox(&mut self, after: i64, limit: u32) -> DomainResult<Vec<OutboxRow>>;
+    /// When chat first learned that `user` was deleted: the time of its tombstone.
+    async fn user_deleted_at(&mut self, user: UserId) -> DomainResult<Option<DateTime<Utc>>>;
     /// Remembers that the trail has the deletion of `user`. Returns whether it is new.
     async fn mark_audit_account_deleted(
         &mut self,

@@ -245,6 +245,22 @@ async fn a_deletion_replayed_after_audit_turned_on_is_marked<B: Backend>(backend
     assert_eq!(deleted(&records(&world).await).len(), 1);
 }
 
+async fn a_replayed_deletion_keeps_the_time_chat_learned_of_it<B: Backend>(backend: &B) {
+    let world = audited(backend, system_only()).await;
+    let person = world.person().await;
+    let world = reconfigured(world, AuditConfig::default());
+    let deleted_at = world.svc.now();
+    world.svc.user_deleted(person.user).await.unwrap();
+    world.clock.advance(chrono::TimeDelta::days(1));
+    let world = reconfigured(world, system_only());
+    world.svc.user_deleted(person.user).await.unwrap();
+
+    let records = records(&world).await;
+    let marker = of_kind(&records, "account.deleted");
+    assert_eq!(marker.len(), 1);
+    assert_eq!(marker[0].occurred_at, Timestamp(deleted_at));
+}
+
 fn call_rows(caller: &Person, callee: &Person, outcome: EndReason) -> Vec<CallHistoryRow> {
     ended_rows(
         Uuid::now_v7(),
@@ -370,6 +386,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         account_deletion_keeps_queued_records_and_names_the_account,
         every_deletion_is_marked_while_audit_is_on,
         a_deletion_replayed_after_audit_turned_on_is_marked,
+        a_replayed_deletion_keeps_the_time_chat_learned_of_it,
         a_call_is_recorded_once_as_metadata,
         changes_between_parties_who_all_opted_out_are_not_recorded,
         audit_turned_off_records_no_call_or_policy,

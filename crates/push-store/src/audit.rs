@@ -169,6 +169,14 @@ impl AuditTx for PgTx {
             .collect()
     }
 
+    async fn user_deleted_at(&mut self, user: UserId) -> DomainResult<Option<DateTime<Utc>>> {
+        sqlx::query_scalar("SELECT deleted_at FROM messaging.deleted_user WHERE user_id = $1")
+            .bind(user.0)
+            .fetch_optional(self.conn())
+            .await
+            .map_err(store_error)
+    }
+
     async fn mark_audit_account_deleted(
         &mut self,
         user: UserId,

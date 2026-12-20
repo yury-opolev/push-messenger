@@ -131,6 +131,10 @@ impl AuditTx for InMemoryTx {
             .collect()
     }
 
+    async fn user_deleted_at(&mut self, user: UserId) -> DomainResult<Option<DateTime<Utc>>> {
+        Ok(self.work.deleted_users.get(&user).copied())
+    }
+
     async fn mark_audit_account_deleted(
         &mut self,
         user: UserId,

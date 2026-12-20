@@ -27,6 +27,19 @@ async fn a_deleted_account_is_marked_once<B: Backend>(backend: &B) {
     tx.rollback().await.unwrap();
 }
 
+async fn the_tombstone_time_is_the_first_deletion<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let user = UserId::new();
+    add_users(&store, &[user]).await;
+    let mut tx = store.begin().await.unwrap();
+    assert_eq!(tx.user_deleted_at(user).await, Ok(None));
+    tx.mark_user_deleted(user, start()).await.unwrap();
+    let later = start() + TimeDelta::days(1);
+    tx.mark_user_deleted(user, later).await.unwrap();
+    assert_eq!(tx.user_deleted_at(user).await, Ok(Some(start())));
+    tx.rollback().await.unwrap();
+}
+
 async fn the_conversation_lock_needs_the_conversation<B: Backend>(backend: &B) {
     let store = backend.store().await;
     let chat = conversation();
@@ -109,6 +122,7 @@ async fn an_invite_keeps_its_first_trail_id<B: Backend>(backend: &B) {
 pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
     case_list![
         a_deleted_account_is_marked_once,
+        the_tombstone_time_is_the_first_deletion,
         the_conversation_lock_needs_the_conversation,
         a_held_action_keeps_the_policy_that_held_it,
         an_invite_keeps_its_first_trail_id,

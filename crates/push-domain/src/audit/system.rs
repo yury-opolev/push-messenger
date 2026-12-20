@@ -71,7 +71,8 @@ pub(super) async fn queue_in<T: Tx>(
 /// queued earlier stay queued.
 ///
 /// The mark of the trail, not chat's tombstone, guards against a replay. So a deletion
-/// that chat learned of while audit was off is marked when it is replayed later.
+/// that chat learned of while audit was off is marked when it is replayed later. The
+/// record keeps the time of chat's tombstone: when chat first learned of the deletion.
 /// auth-svc does not say who deleted the account, so the server is the actor.
 pub(crate) async fn account_deleted<T: Tx>(
     tx: &mut T,
@@ -81,7 +82,8 @@ pub(crate) async fn account_deleted<T: Tx>(
     let Some(settings) = at.audit else {
         return Ok(());
     };
-    if !tx.mark_audit_account_deleted(user, at.now).await? {
+    let deleted_at = tx.user_deleted_at(user).await?.unwrap_or(at.now);
+    if !tx.mark_audit_account_deleted(user, deleted_at).await? {
         return Ok(());
     }
     let states = tx.audit_members(&[user]).await?;
@@ -95,7 +97,7 @@ pub(crate) async fn account_deleted<T: Tx>(
         account_kind,
         owner: owner.map(|owner| owner.0),
     });
-    let record = Draft::new(Actor::service(), at.now, payload).build(settings);
+    let record = Draft::new(Actor::service(), deleted_at, payload).build(settings);
     tx.queue_audit_record(&record).await
 }
 
