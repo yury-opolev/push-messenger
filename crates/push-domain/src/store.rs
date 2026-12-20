@@ -90,7 +90,7 @@ use uuid::Uuid;
 
 use crate::attachments::{Attachment, AttachmentStore};
 use crate::audit::AuditTx;
-use crate::calls::{CallHistoryRow, HistoryCursor};
+use crate::calls::{CallHistoryRow, CallKeys, HistoryCursor};
 use crate::error::DomainResult;
 use crate::ids::{AttachmentId, ClientMsgId, ConversationId, DeviceId, MessageId, UserId};
 use crate::model::{
@@ -741,9 +741,10 @@ pub trait Tx: AuditTx + Send {
 
     /// Stores call history rows. A row whose `(user, call_id)` is stored already is
     /// skipped, keeping the stored one (Postgres: `ON CONFLICT DO NOTHING`), so recording
-    /// an ended call again changes nothing and never shows a hidden row again. Fails with
-    /// `DomainError::Store` if a user or peer is not a known user.
-    async fn insert_call_history(&mut self, rows: &[CallHistoryRow]) -> DomainResult<()>;
+    /// an ended call again changes nothing and never shows a hidden row again. Returns the
+    /// `(user, call_id)` of the rows stored now. Fails with `DomainError::Store` if a user
+    /// or peer is not a known user.
+    async fn insert_call_history(&mut self, rows: &[CallHistoryRow]) -> DomainResult<CallKeys>;
     /// `user`'s rows that are not hidden, newest first by `(ended_at, call_id)`: only
     /// those strictly before `before` and strictly after `since` when given, at most
     /// `limit`.

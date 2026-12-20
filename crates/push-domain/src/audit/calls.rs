@@ -3,27 +3,33 @@
 use push_audit::Label;
 use push_audit::record::chat::{CallDirection as RecordDirection, CallEnded};
 use push_audit::record::{Payload, RecordKind, Timestamp};
+use uuid::Uuid;
 
 use super::system::{Moment, parties};
 use super::{Draft, rule};
 use crate::calls::{CallDirection, CallHistoryRow};
 use crate::error::{DomainError, DomainResult};
+use crate::ids::UserId;
 use crate::store::Tx;
 
 /// Queues one record for each call among `rows` that the rule records between its two
-/// participants. The caller is the actor, so the caller's row stands for the call.
+/// participants. The caller is the actor, so the caller's row stands for the call. Only a
+/// caller row in `stored`, the rows that this write stored, is recorded: writing a call
+/// again records nothing.
 pub(crate) async fn call_ended<T: Tx>(
     tx: &mut T,
     at: Moment<'_>,
     rows: &[CallHistoryRow],
+    stored: &[(UserId, Uuid)],
 ) -> DomainResult<()> {
     let Some(settings) = at.recording(RecordKind::CallEnded) else {
         return Ok(());
     };
-    for row in rows
+    let new = |row: &&CallHistoryRow| stored.contains(&(row.user, row.call_id));
+    let callers = rows
         .iter()
-        .filter(|row| row.direction == CallDirection::Out)
-    {
+        .filter(|row| row.direction == CallDirection::Out);
+    for row in callers.filter(new) {
         let Some(states) = parties(tx, settings, &[row.user, row.peer]).await? else {
             continue;
         };

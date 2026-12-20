@@ -277,12 +277,17 @@ async fn a_call_is_recorded_once_as_metadata<B: Backend>(backend: &B) {
     let (alice, bob) = (world.person().await, world.person().await);
     let answered = call_rows(&alice, &bob, EndReason::Completed);
     world.svc.record_call(&answered).await.unwrap();
+    world.svc.record_call(&answered).await.unwrap();
     let unreachable = call_rows(&bob, &alice, EndReason::Unreachable);
     world.svc.record_call(&unreachable).await.unwrap();
 
     let records = records(&world).await;
     let calls = calls(&records);
-    assert_eq!(calls.len(), 2, "one record for each call: {records:?}");
+    assert_eq!(
+        calls.len(),
+        2,
+        "one record for each call, written again or not"
+    );
     let (record, call) = calls[0];
     assert_eq!(record.actor.id, alice.user.0);
     assert_eq!(record.occurred_at, Timestamp(answered[0].ended_at));

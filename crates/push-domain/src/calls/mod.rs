@@ -9,7 +9,8 @@ mod sdp;
 mod tests;
 
 pub use history::{
-    CallHistoryRow, DEFAULT_CALL_HISTORY_PAGE, HistoryCursor, MAX_CALL_HISTORY_PAGE, ended_rows,
+    CallHistoryRow, CallKeys, DEFAULT_CALL_HISTORY_PAGE, HistoryCursor, MAX_CALL_HISTORY_PAGE,
+    ended_rows,
 };
 pub use machine::{
     CallDirection, CallEvent, CallRecord, CallState, CallView, Candidate, Delivery, EndReason,
