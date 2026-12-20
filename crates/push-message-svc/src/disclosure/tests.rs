@@ -284,6 +284,41 @@ async fn an_invite_carries_the_notice_before_and_after_redeeming() {
     assert_eq!(redeemed.audit, Some(recorded()));
 }
 
+/// The redeem answer carries the notice as of the redeem, not as of the preview.
+#[tokio::test]
+async fn a_redeem_answers_the_notice_as_of_the_redeem() {
+    let on = world(Some(audit_on()));
+    let (alice, carol) = (on.person().await, on.person().await);
+    let create = request::Body::CreateInvite(CreateInvite {
+        expires_in_s: 600,
+        max_uses: 1,
+    });
+    let response::Body::Invite(invite) = on.ask(&alice, create).await else {
+        panic!("not an invite");
+    };
+    let preview = request::Body::PreviewInvite(PreviewInvite {
+        code: invite.code.clone(),
+    });
+    let response::Body::InvitePreview(previewed) = on.ask(&carol, preview).await else {
+        panic!("not a preview");
+    };
+    assert_eq!(previewed.audit, Some(recorded()));
+    for person in [&alice, &carol] {
+        on.ask(person, opt_out(Some(true))).await;
+    }
+    let redeem = request::Body::RedeemInvite(RedeemInvite { code: invite.code });
+    let response::Body::InviteRedeemed(redeemed) = on.ask(&carol, redeem).await else {
+        panic!("not redeemed");
+    };
+    let now = v1::AuditDisclosure {
+        recorded: false,
+        reason: v1::AuditReason::AllOptedOut.into(),
+        self_opted_out: true,
+        ..recorded()
+    };
+    assert_eq!(redeemed.audit, Some(now));
+}
+
 #[tokio::test]
 async fn the_opt_out_request_answers_the_status_or_is_refused() {
     let on = world(Some(audit_on()));
