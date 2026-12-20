@@ -137,7 +137,7 @@ The trail is a set of JSON lines files. Each line is one record with `"v":1`. A 
 
 Optional fields are left out when they have no value. Timestamps are RFC 3339 in UTC with microseconds, such as `2026-12-20T09:30:00.123456Z`.
 
-A reader refuses a line that repeats a key in any object, at any depth. It also refuses a line that has both `payload` and `sealed`, or neither.
+A reader refuses a line that repeats a key in any object, at any depth. It refuses an unknown key, or a `null` that the writer leaves out. It also refuses a line that has both `payload` and `sealed`, or neither.
 
 ### Payload rules
 
@@ -175,7 +175,7 @@ Each day and shard has its own chain. A record's `hash` is the SHA-256 of `prev_
 
 ### Manifests
 
-When a day closes, its manifest lists each archive object with its record count and SHA-256. It also holds the record count of the day, the first and last hash, and `previous`. That is the hash of the previous day's manifest. The manifest's own hash is the SHA-256 of its canonical JSON.
+When a day closes, its manifest lists each archive object with its record count and SHA-256. It also holds the record count of the day, the first and last hash, and `previous`. That is the hash of the previous day's manifest. The manifest's own hash is the SHA-256 of its canonical JSON. A reader refuses a manifest with an unknown key, so its hash covers all of its text.
 
 ### Verification
 
@@ -191,4 +191,4 @@ Links alone cannot show that the last days were dropped and rebuilt. So the veri
 
 ### Redaction
 
-Agent action arguments and MCP destinations are checked before they are recorded. A URL with a query string or credentials is refused. So are bearer and basic credentials, web tokens, well-known service tokens, private keys, and assignments to secret names. Values under secret key names are replaced with `[redacted]`. A key that looks like a secret is replaced with `[redacted]`, and so is its value. Floats in arguments are recorded as text. An MCP destination keeps only its host and port. Message bodies are not redacted, because the trail must keep what was sent.
+Agent action arguments and MCP destinations are checked before they are recorded. A URL with a query string or credentials is refused. So are bearer and basic credentials, web tokens, well-known service tokens, private keys, and assignments to secret names. Values under secret key names are replaced with `[redacted]`. An entry whose key looks like a secret is dropped. A URL is checked whole, so a bracketed IPv6 host does not hide its query string. Floats in arguments are recorded as text. An MCP destination keeps only its host and port. Message bodies are not redacted, because the trail must keep what was sent.

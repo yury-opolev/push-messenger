@@ -8,10 +8,11 @@ use serde::{Deserialize, Serialize};
 use crate::canonical::canonical_json;
 use crate::hash::Hash;
 use crate::record::{Day, RecordVersion};
-use crate::strict::parse_strict;
+use crate::strict::decode_exact;
 
 /// One finalized archive object of a segment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ManifestObject {
     pub name: String,
     pub records: u64,
@@ -33,6 +34,7 @@ impl ManifestObject {
 
 /// The manifest of one day of one shard.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub v: RecordVersion,
     pub day: Day,
@@ -54,9 +56,10 @@ impl Manifest {
         canonical_json(&serde_json::to_value(self).unwrap_or_default()).unwrap_or_default()
     }
 
-    /// Reads a manifest. A repeated key, at any depth, is refused.
+    /// Reads a manifest. A repeated or unknown key, at any depth, is refused. So the hash of
+    /// the manifest read covers everything its text says.
     pub fn decode(text: &str) -> Result<Manifest, serde_json::Error> {
-        serde_json::from_value(parse_strict(text)?)
+        decode_exact(text)
     }
 
     /// The SHA-256 of the canonical JSON: the genesis of the next day's chain.

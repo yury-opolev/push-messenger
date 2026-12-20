@@ -10,7 +10,7 @@ use crate::chain::{ChainedRecord, line_hash};
 use crate::hash::Hash;
 use crate::manifest::{Manifest, ManifestObject};
 use crate::record::Day;
-use crate::strict::parse_strict;
+use crate::strict::{exact, parse_strict};
 
 /// An archive object as read back: its name and its JSON lines.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -381,8 +381,7 @@ impl Walk {
 /// Reads a record line and computes the hash it should have.
 fn read_line(line: &str) -> Result<(ChainedRecord, Hash), String> {
     let mut value = parse_strict(line).map_err(|error| error.to_string())?;
-    let record: ChainedRecord =
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
+    let record: ChainedRecord = exact(&value).map_err(|error| error.to_string())?;
     if let Some(map) = value.as_object_mut() {
         map.remove("hash");
     }

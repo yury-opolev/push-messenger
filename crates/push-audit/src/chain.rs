@@ -10,7 +10,7 @@ use crate::canonical::{CanonicalError, canonical_json};
 use crate::hash::Hash;
 use crate::manifest::{Manifest, ManifestObject};
 use crate::record::{AuditRecord, Day, RecordVersion, Timestamp};
-use crate::strict::parse_strict;
+use crate::strict::decode_exact;
 
 /// The unit of a chain: one day of one shard. Its manifest id is `<day>/<shard>`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -43,9 +43,9 @@ pub struct ChainedLine {
     pub text: String,
 }
 
-/// Reads a record line of the archive. A repeated key, at any depth, is refused.
+/// Reads a record line of the archive. A repeated or unknown key, at any depth, is refused.
 pub fn decode_line(text: &str) -> Result<ChainedRecord, serde_json::Error> {
-    serde_json::from_value(parse_strict(text)?)
+    decode_exact(text)
 }
 
 /// The hash of a record line, given as JSON without its `hash` key.

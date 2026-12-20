@@ -154,6 +154,21 @@ fn a_line_with_a_repeated_key_is_refused() {
 }
 
 #[test]
+fn a_line_with_an_unknown_or_extra_field_is_refused() {
+    let line = pinned("message.sent");
+    let altered = [
+        line.replacen('{', "{\"extra\":1,", 1),
+        line.replacen("\"payload\":{", "\"payload\":{\"extra\":1,", 1),
+        line.replacen("\"actor\":{", "\"actor\":{\"extra\":1,", 1),
+        line.replacen('{', "{\"policy_version\":null,", 1),
+    ];
+
+    for text in altered {
+        assert!(decode_line(&text).is_err(), "{text}");
+    }
+}
+
+#[test]
 fn a_line_must_have_either_a_payload_or_a_sealed_payload() {
     let sealed = PINNED.lines().last().unwrap();
     let neither = sealed.replace("\"sealed\":", "\"other\":");

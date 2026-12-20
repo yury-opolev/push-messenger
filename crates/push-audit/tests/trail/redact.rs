@@ -118,7 +118,44 @@ fn a_key_that_carries_a_secret_is_refused_or_redacted() {
     assert_eq!(check_value(&value), Err(Refusal::ServiceToken));
     assert_eq!(
         Arguments::redacted(value).as_value(),
-        &json!({ "[redacted]": "[redacted]", "path": "notes.txt" })
+        &json!({ "path": "notes.txt" })
+    );
+}
+
+#[test]
+fn a_refused_key_is_dropped_without_touching_a_literal_redacted_key() {
+    let value = json!({
+        "[redacted]": "kept",
+        "ghp_abcdefghijklmnopqrstuvwxyz0123456789": "gone",
+    });
+
+    assert_eq!(
+        Arguments::redacted(value).as_value(),
+        &json!({ "[redacted]": "kept" })
+    );
+}
+
+#[test]
+fn a_url_with_a_bracketed_ipv6_host_is_checked_for_secrets() {
+    let refused = [
+        "http://[::1]:8080/x?token=abc",
+        "http://[::1]:8080/x?q=1",
+        "see (http://[2001:db8::1]/a#frag)",
+        "http://user@[::1]/",
+    ];
+    for text in refused {
+        assert_eq!(check_text(text), Err(Refusal::UrlWithSecrets), "{text}");
+    }
+    assert_eq!(check_text("http://[::1]:8080/x"), Ok(()));
+
+    let key = json!({ "http://[::1]:8080/x?q=1": 1 });
+    let value = json!({ "url": "http://[::1]:8080/x?q=1" });
+    assert_eq!(check_value(&key), Err(Refusal::UrlWithSecrets));
+    assert_eq!(check_value(&value), Err(Refusal::UrlWithSecrets));
+    assert_eq!(Arguments::redacted(key).as_value(), &json!({}));
+    assert_eq!(
+        Arguments::redacted(value).as_value(),
+        &json!({ "url": "[redacted]" })
     );
 }
 

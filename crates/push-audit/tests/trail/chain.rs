@@ -318,6 +318,21 @@ fn a_record_of_another_day_is_found() {
 }
 
 #[test]
+fn an_altered_manifest_cannot_pass_as_the_anchored_one() {
+    let day = archive("2026-12-20", Hash::ZERO, 4);
+    let text = day.manifest.encode();
+    let altered = [
+        text.replacen('{', "{\"note\":\"x\",", 1),
+        text.replacen("{\"name\":", "{\"extra\":1,\"name\":", 1),
+    ];
+
+    for text in altered {
+        assert!(Manifest::decode(&text).is_err(), "{text}");
+    }
+    assert_eq!(Manifest::decode(&text).unwrap().hash(), day.manifest.hash());
+}
+
+#[test]
 fn a_manifest_reads_back_as_itself() {
     let day = archive("2026-12-20", Hash::ZERO, 4);
 

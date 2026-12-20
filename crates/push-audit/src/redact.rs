@@ -77,6 +77,14 @@ pub fn check_text(text: &str) -> Result<(), Refusal> {
     if text.to_ascii_lowercase().contains("private key-----") {
         return Err(Refusal::PrivateKey);
     }
+    // URLs are found before brackets split them, so `http://[::1]/?q` stays one URL.
+    let urls = text.split(|c: char| c.is_whitespace() || "\"'<>".contains(c));
+    if urls
+        .into_iter()
+        .any(|word| is_url(word) && carries_secrets(word))
+    {
+        return Err(Refusal::UrlWithSecrets);
+    }
     let words: Vec<&str> = text
         .split(|c: char| c.is_whitespace() || "\"'<>()[]{},".contains(c))
         .filter(|word| !word.is_empty())
@@ -94,9 +102,6 @@ pub fn check_text(text: &str) -> Result<(), Refusal> {
 }
 
 fn check_word(word: &str) -> Result<(), Refusal> {
-    if is_url(word) && carries_secrets(word) {
-        return Err(Refusal::UrlWithSecrets);
-    }
     if word.starts_with("eyJ") && word.split('.').filter(|part| !part.is_empty()).count() == 3 {
         return Err(Refusal::WebToken);
     }
@@ -155,10 +160,10 @@ pub fn check_value(value: &Value) -> Result<(), Refusal> {
 }
 
 /// The value with every refused text and every value under a secret name replaced, and
-/// floats written as text. A key that is refused becomes `[redacted]`, and so does its value.
+/// floats written as text. An entry whose key is refused is dropped.
 fn redact(value: Value) -> Value {
     match value {
-        Value::Object(map) => Value::Object(map.into_iter().map(redact_entry).collect()),
+        Value::Object(map) => Value::Object(map.into_iter().filter_map(redact_entry).collect()),
         Value::Array(items) => Value::Array(items.into_iter().map(redact).collect()),
         Value::String(text) if check_text(&text).is_err() => Value::from(REDACTED),
         Value::Number(number) if number.is_f64() => Value::from(number.to_string()),
@@ -166,13 +171,13 @@ fn redact(value: Value) -> Value {
     }
 }
 
-fn redact_entry((key, item): (String, Value)) -> (String, Value) {
+fn redact_entry((key, item): (String, Value)) -> Option<(String, Value)> {
     if check_text(&key).is_err() {
-        (REDACTED.to_string(), Value::from(REDACTED))
+        None
     } else if is_secret_name(&key) {
-        (key, Value::from(REDACTED))
+        Some((key, Value::from(REDACTED)))
     } else {
-        (key, redact(item))
+        Some((key, redact(item)))
     }
 }
 

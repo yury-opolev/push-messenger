@@ -5,7 +5,10 @@
 
 use std::fmt;
 
-use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde::Serialize;
+use serde::de::{
+    self, DeserializeOwned, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor,
+};
 use serde_json::{Map, Number, Value};
 
 /// Reads one JSON value and refuses repeated keys and trailing text.
@@ -14,6 +17,27 @@ pub fn parse_strict(text: &str) -> Result<Value, serde_json::Error> {
     let value = StrictValue.deserialize(&mut deserializer)?;
     deserializer.end()?;
     Ok(value)
+}
+
+/// Reads a value of a type strictly. Any field the type would drop is refused, at any depth.
+pub(crate) fn decode_exact<T: DeserializeOwned + Serialize>(
+    text: &str,
+) -> Result<T, serde_json::Error> {
+    exact(&parse_strict(text)?)
+}
+
+/// The value as a type, if writing the type back gives the same value. So an unknown field,
+/// or a `null` that the writer leaves out, is refused rather than ignored.
+pub(crate) fn exact<T: DeserializeOwned + Serialize>(
+    value: &Value,
+) -> Result<T, serde_json::Error> {
+    let typed: T = serde_json::from_value(value.clone())?;
+    if serde_json::to_value(&typed)? != *value {
+        return Err(de::Error::custom(
+            "a field that is unknown or in a form the writer never uses",
+        ));
+    }
+    Ok(typed)
 }
 
 /// Reads a JSON value as `serde_json` does, but refuses repeated keys.
