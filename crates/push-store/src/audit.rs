@@ -195,10 +195,11 @@ impl AuditTx for PgTx {
     }
 
     async fn lock_audit_conversation(&mut self, conversation: ConversationId) -> DomainResult<()> {
-        // The row lock that `next_seq` takes with its UPDATE, held until the end.
+        // The row lock that `next_seq`'s UPDATE takes, which changes no key: FOR NO KEY
+        // UPDATE conflicts with it and leaves foreign key checks of other rows alone.
         let locked: Option<Uuid> = sqlx::query_scalar(
             "SELECT conversation_id FROM messaging.conversation \
-             WHERE conversation_id = $1 FOR UPDATE",
+             WHERE conversation_id = $1 FOR NO KEY UPDATE",
         )
         .bind(conversation.0)
         .fetch_optional(self.conn())
