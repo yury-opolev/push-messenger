@@ -166,11 +166,14 @@ pub(crate) async fn contact_removed<T: Tx>(
 }
 
 /// What a request did. A request that meets the peer's own request accepts it. A request
-/// to an agent may be decided at once by its policy.
+/// to an agent may be decided at once by its policy. A request repeated while it waits,
+/// or while the peer's block hides it, did nothing.
 fn request_steps(request: &Request) -> Vec<ContactStep> {
     let (from, to) = (request.from, request.to);
     match (request.mine, request.theirs) {
-        (Some(ContactState::Accepted), _) | (_, Some(ContactState::RequestedIn)) => Vec::new(),
+        (Some(ContactState::Accepted), _)
+        | (_, Some(ContactState::RequestedIn))
+        | (Some(ContactState::RequestedOut), Some(ContactState::Blocked)) => Vec::new(),
         (_, Some(ContactState::RequestedOut)) => {
             vec![ContactStep::new(from, to, ContactChange::Accepted)]
         }
@@ -242,6 +245,11 @@ mod tests {
         assert_eq!(changes(&mutual), [(ContactChange::Accepted, None)]);
         let hidden = request(None, Some(ContactState::Blocked));
         assert_eq!(changes(&hidden), [(ContactChange::Requested, None)]);
+        let again = request(
+            Some(ContactState::RequestedOut),
+            Some(ContactState::Blocked),
+        );
+        assert_eq!(changes(&again), [], "a repeated request to a blocker");
     }
 
     #[test]

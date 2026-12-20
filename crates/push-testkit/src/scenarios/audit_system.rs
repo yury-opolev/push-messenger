@@ -224,6 +224,21 @@ async fn contact_requests_and_decisions_are_recorded<B: Backend>(backend: &B) {
     );
 }
 
+async fn a_repeated_request_to_a_blocker_is_recorded_once<B: Backend>(backend: &B) {
+    let world = audited(backend, system_only()).await;
+    let (alice, carol) = (world.person().await, world.person().await);
+    let svc = &world.svc;
+    svc.contact_block(alice.user, carol.user).await.unwrap();
+    svc.contact_request(carol.user, alice.user).await.unwrap();
+    svc.contact_request(carol.user, alice.user).await.unwrap();
+
+    let requested: Vec<_> = contact_steps(&records(&world).await)
+        .into_iter()
+        .filter(|(_, step)| step.change == ContactChange::Requested)
+        .collect();
+    assert_eq!(requested.len(), 1, "the replay changed nothing");
+}
+
 async fn an_agents_policy_and_its_owner_decide_its_requests<B: Backend>(backend: &B) {
     let world = audited(backend, system_only()).await;
     let owner = world.person().await;
@@ -387,6 +402,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         group_changes_are_recorded_with_the_members_after_each,
         a_direct_chat_and_its_hiding_are_recorded,
         contact_requests_and_decisions_are_recorded,
+        a_repeated_request_to_a_blocker_is_recorded_once,
         an_agents_policy_and_its_owner_decide_its_requests,
         metadata_settings_leave_titles_out,
         the_rule_decides_system_records_too,

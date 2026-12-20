@@ -78,6 +78,12 @@ async fn a_failed_audit_record_rolls_back_the_send_edit_or_delete() {
     let kept: SendReceipt = service.send_text(text(alice, chat, "kept")).await.unwrap();
     let outbox = "SELECT count(*) FROM messaging.audit_outbox";
     let queued = count(&pool, outbox).await;
+    let sent = "SELECT count(*) FROM messaging.audit_outbox WHERE kind = 'message.sent'";
+    assert_eq!(
+        count(&pool, sent).await,
+        1,
+        "the send that worked queued its record"
+    );
     sqlx::raw_sql(
         "CREATE FUNCTION messaging.refuse_audit() RETURNS trigger LANGUAGE plpgsql AS
              $$ BEGIN RAISE EXCEPTION 'the audit record is refused'; END $$;
