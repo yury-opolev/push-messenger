@@ -4,7 +4,7 @@ use push_audit::record::system::ConversationHidden;
 use push_audit::record::{Payload, RecordKind};
 
 use super::system::{Moment, queue_in};
-use super::{Draft, actor_of, evaluate, recorded_among, rule};
+use super::{Draft, actor_of, evaluate, members_now, recorded_among, rule};
 use crate::error::DomainResult;
 use crate::ids::{ConversationId, UserId};
 use crate::store::Tx;
@@ -17,34 +17,48 @@ pub(crate) struct ViewChange {
     hidden: bool,
     /// The server changed the view, such as a new message showing the conversation again.
     automatic: bool,
+    /// The caller holds the conversation lock.
+    locked: bool,
 }
 
 impl ViewChange {
-    /// `user` hid the conversation, or showed it again.
+    /// `user` hid the conversation, or showed it again, under the conversation lock.
     pub(crate) fn by(user: UserId, conversation: ConversationId, hidden: bool) -> Self {
         Self {
             user,
             conversation,
             hidden,
             automatic: false,
+            locked: true,
         }
     }
 
-    /// The server hid the conversation from `user`, or showed it again.
+    /// The server hid the conversation from `user`, or showed it again, without the
+    /// conversation lock.
     pub(crate) fn automatic(user: UserId, conversation: ConversationId, hidden: bool) -> Self {
         Self {
             automatic: true,
+            locked: false,
             ..Self::by(user, conversation, hidden)
+        }
+    }
+
+    /// The same change, made while the caller holds the conversation lock.
+    pub(crate) fn under_lock(self) -> Self {
+        Self {
+            locked: true,
+            ..self
         }
     }
 }
 
 /// Queues a change of a member's view, when the rule records the conversation now.
 ///
-/// A member's own change comes under the conversation lock ([`super::lock_conversation`]).
-/// An automatic change may come outside it, while an account is deleted. So it only reads
-/// the rule, and leaves the recording state and the members list to the conversation's own
-/// changes.
+/// Under the conversation lock, the change keeps the recording state and takes the members
+/// list when it is due. A change while an account is deleted comes without that lock: the
+/// deleted user's lock is held, and appends take the conversation lock first. So it only
+/// reads the rule and lists the members itself. The list that is due stays due for the
+/// conversation's next record.
 pub(crate) async fn hidden<T: Tx>(
     tx: &mut T,
     at: Moment<'_>,
@@ -58,12 +72,13 @@ pub(crate) async fn hidden<T: Tx>(
         hidden: change.hidden,
         automatic: change.automatic,
     });
-    if change.automatic {
+    if !change.locked {
         if !recorded_among(tx, settings, &members).await? {
             return Ok(());
         }
         let mut draft = Draft::new(actor_of(tx, change.user).await?, at.now, payload);
         draft.conversation = Some(change.conversation);
+        draft.members_at_time = Some(members_now(tx, &members).await?);
         return tx.queue_audit_record(&draft.build(settings)).await;
     }
     let evaluation = evaluate(tx, settings, change.conversation, &members, at.now).await?;

@@ -50,7 +50,7 @@ pub(crate) async fn leave_on<T: Tx>(
             .set_conversation_hidden(conversation, user, true, at.now)
             .await?
         {
-            let view = ViewChange::automatic(user, conversation, true);
+            let view = ViewChange::automatic(user, conversation, true).under_lock();
             audit::hidden(&mut *change.tx, at, view).await?;
             events.push(Event::ConversationFlags {
                 user,

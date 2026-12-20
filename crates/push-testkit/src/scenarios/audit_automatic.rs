@@ -2,10 +2,12 @@
 
 use push_audit::record::system::{ContactChange, InviteChange};
 use push_audit::record::{AuditRecord, Payload};
+use push_audit::{AuditConfig, EventFamily};
 use push_domain::audit::AuditTx;
 use push_domain::{Store, Tx};
 
 use super::audit::{audited, payload, records};
+use super::audit_changes::reconfigured;
 use super::audit_system::{of_kind, system_only};
 use crate::{Backend, Case, World, case_list};
 
@@ -138,6 +140,78 @@ async fn invites_are_recorded_by_id_never_by_code<B: Backend>(backend: &B) {
     assert!(no_record_holds(&world, &[&redeemed.code, &revoked.code]).await);
 }
 
+/// The first record of `conversation`, which must list its members.
+fn first_of(records: &[AuditRecord], conversation: push_domain::ConversationId) -> &AuditRecord {
+    records
+        .iter()
+        .find(|record| record.conversation_id == Some(conversation.0))
+        .expect("a record of the conversation")
+}
+
+async fn an_automatic_unhide_first_in_a_conversation_lists_its_members<B: Backend>(backend: &B) {
+    let world = World::new(backend).await;
+    let (alice, bob) = (world.person().await, world.person().await);
+    let chat = world.direct_chat(&alice, &bob).await;
+    world.svc.hide_conversation(bob.user, chat).await.unwrap();
+    let config = AuditConfig {
+        include: vec![EventFamily::Messages, EventFamily::System],
+        ..system_only()
+    };
+    let world = reconfigured(world, config);
+    world.send(&alice, chat, "shows it again").await;
+
+    let records = records(&world).await;
+    let first = first_of(&records, chat);
+    assert_eq!(first.body.kind().as_str(), "conversation.hidden");
+    assert_eq!(first.members_at_time.as_ref().map(Vec::len), Some(2));
+    assert_eq!(records.last().unwrap().members_at_time, None, "listed once");
+}
+
+async fn an_automatic_hide_first_in_a_conversation_lists_its_members<B: Backend>(backend: &B) {
+    let world = World::new(backend).await;
+    let owner = world.person().await;
+    let agent = world.free_agent(&owner).await;
+    let person = world.person().await;
+    world
+        .svc
+        .contact_request(agent.user, person.user)
+        .await
+        .unwrap();
+    world
+        .svc
+        .contact_accept(person.user, agent.user)
+        .await
+        .unwrap();
+    let chat = world
+        .svc
+        .open_direct(person.user, agent.user)
+        .await
+        .unwrap();
+    let config = AuditConfig {
+        include: vec![EventFamily::Messages, EventFamily::System],
+        ..system_only()
+    };
+    let world = reconfigured(world, config);
+    world.svc.user_deleted(agent.user).await.unwrap();
+    world
+        .svc
+        .unhide_conversation(person.user, chat)
+        .await
+        .unwrap();
+
+    let records = records(&world).await;
+    let first = first_of(&records, chat);
+    assert_eq!(first.body.kind().as_str(), "conversation.hidden");
+    assert_eq!(first.members_at_time.as_ref().map(Vec::len), Some(2));
+    let shown = records.last().unwrap();
+    assert_eq!(shown.conversation_id, Some(chat.0));
+    assert_eq!(
+        shown.members_at_time.as_ref().map(Vec::len),
+        Some(2),
+        "the hide did not take the list that is due"
+    );
+}
+
 /// Whether no queued record holds any of `texts`, as stored.
 async fn no_record_holds<S: Store>(world: &World<S>, texts: &[&str]) -> bool {
     let mut tx = world.store.begin().await.unwrap();
@@ -154,5 +228,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         a_message_showing_a_chat_again_is_recorded_as_automatic,
         a_deleted_agents_hides_and_removals_are_recorded_as_automatic,
         invites_are_recorded_by_id_never_by_code,
+        an_automatic_unhide_first_in_a_conversation_lists_its_members,
+        an_automatic_hide_first_in_a_conversation_lists_its_members,
     ]
 }

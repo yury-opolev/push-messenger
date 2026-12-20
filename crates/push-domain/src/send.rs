@@ -367,7 +367,7 @@ async fn show_again<T: Tx>(
         return Ok(shown);
     }
     for user in tx.unhide_conversation(conversation.id, at.now).await? {
-        let change = ViewChange::automatic(user, conversation.id, false);
+        let change = ViewChange::automatic(user, conversation.id, false).under_lock();
         audit::hidden(tx, at, change).await?;
         let peer_deleted = peer_deleted(tx, user, conversation.id).await?;
         shown.push(Event::ConversationFlags {

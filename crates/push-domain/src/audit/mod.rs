@@ -213,7 +213,12 @@ async fn members_list<T: Tx>(
     tx: &mut T,
     recording: &Recording<'_>,
 ) -> DomainResult<Vec<RecordMember>> {
-    let current = current(recording.members);
+    members_now(tx, recording.members).await
+}
+
+/// The current members among these rows, as a record lists them.
+async fn members_now<T: Tx>(tx: &mut T, members: &[Member]) -> DomainResult<Vec<RecordMember>> {
+    let current = current(members);
     let users: Vec<_> = current.iter().map(|row| row.user_id).collect();
     let states = tx.audit_members(&users).await?;
     Ok(rule::members_at_time(&current, &states))
