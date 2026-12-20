@@ -26,6 +26,20 @@ impl<'settings> Moment<'settings> {
     }
 }
 
+/// Takes the conversation's lock while audit is on, before a change of a member's view.
+/// The change's record and the conversation's appends, which take the same lock, then
+/// queue one after the other: only one of them takes the members list that is due.
+pub(crate) async fn lock_conversation<T: Tx>(
+    tx: &mut T,
+    at: Moment<'_>,
+    conversation: ConversationId,
+) -> DomainResult<()> {
+    match at.audit {
+        Some(_) => tx.lock_audit_conversation(conversation).await,
+        None => Ok(()),
+    }
+}
+
 /// The parties' audit states, when the rule records a change between them.
 pub(super) async fn parties<T: Tx>(
     tx: &mut T,

@@ -27,7 +27,7 @@ pub(crate) use calls::call_ended;
 pub(crate) use contacts::{ContactStep, Request, contact_changed, contact_requested};
 pub(crate) use conversations::{conversation_created, group_changed};
 pub(crate) use records::{changed, sent};
-pub(crate) use system::{Moment, account_deleted, agent_enrolled, hidden};
+pub(crate) use system::{Moment, account_deleted, agent_enrolled, hidden, lock_conversation};
 pub use tx::{
     AuditMember, AuditTx, OptOutChange, OutboxRow, RecordedMessage, RecordingState, decode_record,
     encode_record,

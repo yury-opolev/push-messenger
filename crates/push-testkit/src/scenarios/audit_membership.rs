@@ -101,6 +101,47 @@ async fn the_change_that_starts_recording_is_recorded<B: Backend>(backend: &B) {
     assert!(recorded(&world, group).await);
 }
 
+/// Concurrent hides of one conversation queue one after the other, so only one of them
+/// lists the members that are due.
+async fn concurrent_hides_list_the_members_once<B: Backend>(backend: &B) {
+    let world = audited(backend, system_only()).await;
+    let (alice, bob) = (world.person().await, world.person().await);
+    let chat = world.direct_chat(&alice, &bob).await;
+    let svc = &world.svc;
+    for _ in 0..5 {
+        make_snapshot_due(&world, chat).await;
+        let (first, second) = tokio::join!(
+            svc.hide_conversation(alice.user, chat),
+            svc.hide_conversation(bob.user, chat)
+        );
+        first.unwrap();
+        second.unwrap();
+        svc.unhide_conversation(alice.user, chat).await.unwrap();
+        svc.unhide_conversation(bob.user, chat).await.unwrap();
+    }
+
+    let records = records(&world).await;
+    let listed = of_kind(&records, "conversation.hidden")
+        .iter()
+        .filter(|record| record.members_at_time.is_some())
+        .count();
+    assert_eq!(listed, 5, "one hide in each round lists the members");
+}
+
+async fn make_snapshot_due<S: Store>(world: &World<S>, chat: push_domain::ConversationId) {
+    use push_domain::Tx;
+    use push_domain::audit::{AuditTx, RecordingState};
+    let due = RecordingState {
+        recorded: true,
+        snapshot_due: true,
+    };
+    let mut tx = world.store.begin().await.unwrap();
+    tx.set_audit_recording(chat, due, world.svc.now())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+}
+
 async fn recorded<S: Store>(world: &World<S>, group: push_domain::ConversationId) -> bool {
     use push_domain::Tx;
     use push_domain::audit::AuditTx;
@@ -115,5 +156,6 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         the_last_agent_leaving_a_group_never_recorded_is_recorded,
         a_change_after_everyone_opted_out_is_not_recorded,
         the_change_that_starts_recording_is_recorded,
+        concurrent_hides_list_the_members_once,
     ]
 }

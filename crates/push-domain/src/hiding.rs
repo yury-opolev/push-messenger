@@ -50,6 +50,7 @@ where
         if found.kind != ConversationKind::Direct {
             return Err(ValidationError::NotDirect.into());
         }
+        audit::lock_conversation(&mut tx, self.moment(), conversation).await?;
         let changed = tx
             .set_conversation_hidden(conversation, user, hidden, self.clock.now())
             .await?;

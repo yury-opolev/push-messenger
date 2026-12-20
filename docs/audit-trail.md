@@ -171,6 +171,7 @@ The same rule decides the records of other changes. A change in a conversation i
 
 - A membership record always lists the members after the change. It is recorded when the rule records the members before or after the change, with the opt-outs that count at that moment. So the trail shows the change that starts recording and the one that stops it. The stored recording state only decides which record lists the members.
 - With `system` left out of `include`, a membership change still makes the next record list the members.
+- While audit is on, a hide or unhide takes the conversation's lock first, as a message does. So two changes at once never both list the members that are due.
 - Titles are left out with `content: metadata`, as bodies are.
 - A change of no conversation is recorded as a conversation of its parties would be. The parties of a contact step are its two users. The parties of a policy, enrolment or held action are the agent and its owner. A deleted account is its own party.
 - An agent cannot answer contact requests itself. When its owner or its policy decides, the record names the agent as the actor and says who decided in `decided_by`: `owner` or `policy`. A policy decides a request at once, so its record follows the request.
