@@ -131,14 +131,14 @@ export interface Conversation {
   /** Direct only: the peer's account was deleted. */
   peerDeleted: boolean;
   /** Set while audit is on: whether the conversation is recorded. */
-  audit: AuditDisclosure | null;
+  audit?: AuditDisclosure | null;
 }
 
 export interface Contact {
   userId: string;
   state: 'none' | 'requestedOut' | 'requestedIn' | 'accepted' | 'blocked';
   /** Set while audit is on, for a request the user may accept: show it before accepting. */
-  audit: AuditDisclosure | null;
+  audit?: AuditDisclosure | null;
 }
 
 /** Whether a conversation is recorded for the audit trail; show a banner while `recorded`. */
@@ -220,7 +220,7 @@ export interface ErrorDetail {
   retryable: boolean;
   retryAfterS: number | null;
   /** `audit_notice_changed`: the current notice. */
-  audit: AuditDisclosure | null;
+  audit?: AuditDisclosure;
 }
 
 export type ActivityState = 'typing' | 'working' | 'waiting' | 'idle';
@@ -287,6 +287,7 @@ export type PushEvent =
   | { type: 'conversationChanged'; conversation: Conversation }
   | { type: 'contactChanged'; contact: Contact }
   | { type: 'auditChanged'; conversationId: string; audit: AuditDisclosure }
+  | { type: 'auditStatusChanged'; status: AuditSelf | null }
   | { type: 'activityChanged'; activity: Activity }
   | { type: 'presenceChanged'; presence: Presence }
   | { type: 'agentRequestWaiting'; agentId: string; requesterId: string }
@@ -309,7 +310,7 @@ export class PushError extends Error {
   readonly retryable: boolean;
   readonly retryAfterS: number | null;
   /** `audit_notice_changed`: the current notice; null otherwise. */
-  readonly audit: AuditDisclosure | null;
+  readonly audit?: AuditDisclosure | null;
 }
 
 export class Client {
@@ -437,8 +438,14 @@ export class Client {
   setPresenceSharing(share: boolean): Promise<boolean>;
   presenceSharing(): Promise<boolean>;
 
-  /** The user's own audit status from the last connection or opt-out; null while audit is off. */
+  /**
+   * The user's own audit status from the local data; null while audit is off. Changes arrive
+   * as `auditStatusChanged`. An account without conversations learns an opt-out made on
+   * another device only from `refreshAuditStatus()` or the next connection.
+   */
   auditStatus(): Promise<AuditSelf | null>;
+  /** Asks the server for the user's own audit status and keeps it; null while audit is off. */
+  refreshAuditStatus(): Promise<AuditSelf | null>;
   /**
    * Opts the user out of the audit trail, or back in; resolves to the status now. Rejects with
    * `not_allowed` when opting out is not available, `not_available` while audit is off.

@@ -45,6 +45,19 @@ pub fn invite_notice(notice: &InviteNotice) -> Value {
     })
 }
 
+/// A status, or `null` while audit is off.
+pub fn optional_audit_self(status: Option<&AuditSelf>) -> Value {
+    status.map_or(Value::Null, audit_self)
+}
+
+/// The `auditStatusChanged` event: `{type, status}`, `status` `null` while audit is off.
+pub fn audit_status_changed(status: Option<&AuditSelf>) -> Value {
+    json!({
+        "type": "auditStatusChanged",
+        "status": optional_audit_self(status),
+    })
+}
+
 /// The `auditChanged` event: `{type, conversationId, audit}`.
 pub fn audit_changed(conversation_id: &ConversationId, audit: &AuditDisclosure) -> Value {
     json!({
@@ -90,6 +103,10 @@ mod tests {
             audit_self(&status),
             json!({"enabled": true, "optOutAvailable": false, "optedOut": true})
         );
+        let changed = super::super::event(&push_sdk::Event::AuditStatusChanged(Some(status)));
+        assert_eq!(changed["status"], audit_self(&status));
+        let off = super::super::event(&push_sdk::Event::AuditStatusChanged(None));
+        assert_eq!(off, json!({"type": "auditStatusChanged", "status": null}));
         let user_id = UserId::new();
         let notice = InviteNotice {
             user_id,

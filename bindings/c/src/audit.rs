@@ -44,8 +44,30 @@ pub unsafe extern "C" fn push_client_audit_status(
     guard(error, || {
         let out = place(status_json, "status_json")?;
         let this = unsafe { handle(client) }?;
-        let status = this.client.audit_status()?;
-        put_json(out, &status.as_ref().map_or(Value::Null, json::audit_self));
+        put_json(
+            out,
+            &json::optional_audit_self(this.client.audit_status()?.as_ref()),
+        );
+        Ok(())
+    })
+}
+
+/// Asks the server for the user's own audit status and keeps it; `*status_json` gets it,
+/// or `null` while audit is off. An opt-out on another device reaches an account without
+/// conversations only this way.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn push_client_refresh_audit_status(
+    client: *const PushClient,
+    status_json: *mut *mut c_char,
+    error: *mut *mut PushError,
+) -> i32 {
+    guard(error, || {
+        let out = place(status_json, "status_json")?;
+        let this = unsafe { handle(client) }?;
+        put_json(
+            out,
+            &json::optional_audit_self(wait(this.client.refresh_audit_status())?.as_ref()),
+        );
         Ok(())
     })
 }
@@ -164,6 +186,7 @@ mod tests {
     #[test]
     fn the_status_opt_out_preview_and_redeem_answer_json() {
         let servers = servers();
+        servers.gateway.audit_on();
         let client = open(&servers, memory_store());
         sign_in(client);
         let connected = unsafe { crate::push_client_connect(client, ptr::null_mut()) };
@@ -173,6 +196,9 @@ mod tests {
         assert_eq!(opted.unwrap()["optedOut"], true);
         let status = answer(|out, error| unsafe { push_client_audit_status(client, out, error) });
         assert_eq!(status.unwrap()["optOutAvailable"], true);
+        let refreshed =
+            answer(|out, error| unsafe { push_client_refresh_audit_status(client, out, error) });
+        assert_eq!(refreshed.unwrap()["optedOut"], true);
         let code = c"ABCDEFGHJK".as_ptr();
         let preview =
             answer(|out, error| unsafe { push_client_preview_invite(client, code, out, error) });
@@ -187,6 +213,28 @@ mod tests {
         assert_eq!(notice.unwrap()["recorded"], true);
         assert_eq!(redeem(2).unwrap_err(), ("invalid".to_owned(), None));
         assert!(redeem(PUSH_CONFIRMED_NONE).unwrap()["userId"].is_string());
+        unsafe { crate::push_client_destroy(client) };
+    }
+
+    #[test]
+    fn with_audit_off_the_status_and_notices_are_null() {
+        let servers = servers();
+        let client = open(&servers, memory_store());
+        sign_in(client);
+        let connected = unsafe { crate::push_client_connect(client, ptr::null_mut()) };
+        assert_eq!(connected, crate::PUSH_OK);
+        let refreshed =
+            answer(|out, error| unsafe { push_client_refresh_audit_status(client, out, error) });
+        assert_eq!(refreshed.unwrap(), Value::Null);
+        let status = answer(|out, error| unsafe { push_client_audit_status(client, out, error) });
+        assert_eq!(status.unwrap(), Value::Null);
+        let opted =
+            answer(|out, error| unsafe { push_client_set_audit_opt_out(client, true, out, error) });
+        assert_eq!(opted.unwrap_err(), ("not_available".to_owned(), None));
+        let code = c"ABCDEFGHJK".as_ptr();
+        let preview =
+            answer(|out, error| unsafe { push_client_preview_invite(client, code, out, error) });
+        assert_eq!(preview.unwrap()["audit"], Value::Null);
         unsafe { crate::push_client_destroy(client) };
     }
 }

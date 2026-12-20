@@ -31,24 +31,30 @@ use serde_json::{Value, json};
 mod audit;
 mod calls;
 
-pub use audit::{audit_changed, audit_disclosure, audit_self, invite_notice, optional_audit};
+pub use audit::{
+    audit_changed, audit_disclosure, audit_self, audit_status_changed, invite_notice,
+    optional_audit, optional_audit_self,
+};
 pub use calls::{call_event, call_state, ice_candidate};
 
-/// An error: `{"code", "message", "retryable", "retryAfterS", "audit"}`. `code` is
-/// [`SdkError::code`], identical in Rust, Node and C. `audit` is the current notice for
-/// `audit_notice_changed`, else `null`.
+/// An error: `{"code", "message", "retryable", "retryAfterS"}`. `code` is
+/// [`SdkError::code`], identical in Rust, Node and C. `audit_notice_changed` adds
+/// `"audit"`, the current notice.
 pub fn error(error: &SdkError) -> Value {
     let retry_after_s = match error {
         SdkError::Server { retry_after_s, .. } => *retry_after_s,
         _ => None,
     };
-    json!({
+    let mut shown = json!({
         "code": error.code(),
         "message": error.to_string(),
         "retryable": error.is_retryable(),
         "retryAfterS": retry_after_s,
-        "audit": optional_audit(error.audit_notice()),
-    })
+    });
+    if let Some(audit) = error.audit_notice() {
+        shown["audit"] = audit_disclosure(audit);
+    }
+    shown
 }
 
 /// `{"state": "offline" | "connecting" | "connected" | "reconnecting" | "signedOut" |
@@ -378,6 +384,7 @@ pub fn event(event: &Event) -> Value {
             conversation_id,
             audit,
         } => audit_changed(conversation_id, audit),
+        Event::AuditStatusChanged(status) => audit_status_changed(status.as_ref()),
         Event::SignedOut => json!({"type": "signedOut"}),
         Event::DeviceRemoved => json!({"type": "deviceRemoved"}),
         Event::OpenedElsewhere => json!({"type": "openedElsewhere"}),
@@ -598,7 +605,10 @@ mod tests {
         assert_eq!(error(&cases[4])["code"], "wrong_key");
         assert_eq!(error(&cases[7])["retryAfterS"], 7);
         assert_eq!(error(&cases[0])["retryAfterS"], Value::Null);
-        assert_eq!(error(&cases[0])["audit"], Value::Null);
+        assert!(
+            error(&cases[0]).get("audit").is_none(),
+            "only for a changed notice"
+        );
         let changed = error(&SdkError::AuditNoticeChanged {
             message: "changed".to_owned(),
             audit: push_sdk::AuditDisclosure {
@@ -1129,6 +1139,7 @@ mod tests {
                     self_opted_out: false,
                 },
             },
+            Event::AuditStatusChanged(None),
             Event::SignedOut,
             Event::DeviceRemoved,
             Event::OpenedElsewhere,

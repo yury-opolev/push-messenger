@@ -79,14 +79,10 @@ impl Client {
             changed_since: None,
             include_hidden: true,
         });
-        let response::Body::Conversations(list) = self.request(body).await? else {
+        // The connection stored the listing as it arrived, in order with live changes.
+        let response::Body::Conversations(_) = self.request(body).await? else {
             return Err(unexpected());
         };
-        for summary in &list.conversations {
-            if let Some(changed) = self.inner.shared.store().apply_summary(summary)? {
-                self.inner.shared.emit(Event::ConversationChanged(changed));
-            }
-        }
         self.conversations_with(include_hidden)
     }
 
@@ -167,11 +163,8 @@ impl Client {
         };
         let id =
             ConversationId(Uuid::from_slice(&opened.conversation_id).map_err(|_| unexpected())?);
-        let mut conversation = self.inner.shared.store().open_direct(id, peer)?;
-        if let Some(audit) = AuditDisclosure::from_wire(opened.audit.as_ref()) {
-            let stored = self.inner.shared.store().apply_audit(id, audit)?;
-            conversation = stored.unwrap_or(conversation);
-        }
+        // The connection stored the audit notice as it arrived.
+        let conversation = self.inner.shared.store().open_direct(id, peer)?;
         self.inner
             .shared
             .emit(Event::ConversationChanged(conversation.clone()));

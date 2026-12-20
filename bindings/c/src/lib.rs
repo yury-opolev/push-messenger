@@ -971,7 +971,7 @@ pub(crate) mod tests {
     pub(crate) struct Servers {
         runtime: tokio::runtime::Runtime,
         _auth: FakeAuth,
-        _gateway: AutoGateway,
+        pub(crate) gateway: AutoGateway,
         config: CString,
     }
 
@@ -994,7 +994,7 @@ pub(crate) mod tests {
         Servers {
             runtime,
             _auth: auth,
-            _gateway: gateway,
+            gateway,
             config,
         }
     }

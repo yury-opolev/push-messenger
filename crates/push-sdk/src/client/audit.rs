@@ -12,10 +12,25 @@ use crate::audit::{AuditDisclosure, AuditSelf, InviteNotice};
 use crate::model::{Contact, ContactState, Event};
 
 impl Client {
-    /// The user's own audit status, for settings and profile screens: what the server
-    /// said at the last connection or opt-out. `None` while audit is off.
+    /// The user's own audit status, for settings and profile screens, from the local
+    /// data: what the server said at the last connection, opt-out or refresh, or in a
+    /// conversation's notice. `None` while audit is off. An opt-out on another device
+    /// reaches it through a notice, so an account without conversations needs
+    /// [`Client::refresh_audit_status`].
     pub fn audit_status(&self) -> Result<Option<AuditSelf>, SdkError> {
         self.inner.shared.store().audit_status()
+    }
+
+    /// Asks the server for the user's own audit status, and keeps it. `None` while audit
+    /// is off.
+    pub async fn refresh_audit_status(&self) -> Result<Option<AuditSelf>, SdkError> {
+        match self.audit_opt_out(None).await {
+            Err(error) if error.code() == "not_available" => {
+                self.inner.shared.learn_audit_status(None);
+                Ok(None)
+            }
+            status => status.map(Some),
+        }
     }
 
     /// Opts the user out of the audit trail, or back in; the status now. Offer it only
@@ -23,14 +38,17 @@ impl Client {
     /// `not_allowed`, and `not_available` while audit is off. An agent's owner decides
     /// for the agent, so an agent gets `not_allowed` too.
     pub async fn set_audit_opt_out(&self, opted_out: bool) -> Result<AuditSelf, SdkError> {
-        let body = request::Body::SetAuditOptOut(SetAuditOptOut {
-            opted_out: Some(opted_out),
-        });
+        self.audit_opt_out(Some(opted_out)).await
+    }
+
+    /// `SetAuditOptOut`: without a choice, it only reads the status.
+    async fn audit_opt_out(&self, opted_out: Option<bool>) -> Result<AuditSelf, SdkError> {
+        let body = request::Body::SetAuditOptOut(SetAuditOptOut { opted_out });
         let response::Body::AuditOptOut(status) = self.request(body).await? else {
             return Err(unexpected());
         };
         let status = AuditSelf::from_wire(Some(&status)).ok_or_else(unexpected)?;
-        self.inner.shared.store().set_audit_status(Some(status))?;
+        self.inner.shared.learn_audit_status(Some(status));
         Ok(status)
     }
 
@@ -89,18 +107,26 @@ mod tests {
 
     use super::*;
     use crate::audit::AuditReason;
-    use crate::testing::{AUDIT_RETENTION_DAYS, AutoGateway, FakeAuth, INVITER, UNKNOWN_INVITE};
-    use crate::{Config, MemorySecretStore, Platform};
+    use crate::testing::{AUDIT_RETENTION_DAYS, AutoGateway, FakeAuth, UNKNOWN_INVITE};
+    use crate::{Config, Events, MemorySecretStore, Platform};
 
-    /// A client of [`AutoGateway`], signed in and connected; the fakes stay up with it.
-    async fn connected() -> (Client, FakeAuth, AutoGateway) {
+    /// The fakes, with audit on when asked, before any client connects.
+    async fn fakes(audit: bool) -> (FakeAuth, AutoGateway) {
         let auth = FakeAuth::start().await;
         let gateway = AutoGateway::start(auth.identity.clone()).await;
+        if audit {
+            gateway.audit_on();
+        }
+        (auth, gateway)
+    }
+
+    /// A client of the fakes, signed in and connected: one device of their user.
+    async fn device(auth: &FakeAuth, gateway: &AutoGateway) -> (Client, Events) {
         let config = Config {
             request_timeout: Duration::from_secs(5),
             ..Config::new(&auth.url, &gateway.url, ":memory:")
         };
-        let (client, _events) = Client::open(config, Arc::new(MemorySecretStore::new())).unwrap();
+        let (client, events) = Client::open(config, Arc::new(MemorySecretStore::new())).unwrap();
         client
             .sign_in("a@example.com", "password", "phone", Platform::Ios)
             .await
@@ -110,7 +136,7 @@ mod tests {
             .wait_connected(Duration::from_secs(10))
             .await
             .unwrap();
-        (client, auth, gateway)
+        (client, events)
     }
 
     fn recorded(self_opted_out: bool) -> AuditDisclosure {
@@ -122,36 +148,75 @@ mod tests {
         }
     }
 
+    const STATUS: AuditSelf = AuditSelf {
+        enabled: true,
+        opt_out_available: true,
+        opted_out: false,
+    };
+
+    async fn status_event(events: &mut Events) -> Option<AuditSelf> {
+        loop {
+            let event = tokio::time::timeout(Duration::from_secs(10), events.next())
+                .await
+                .expect("an event within 10 s")
+                .expect("the client is open");
+            if let Event::AuditStatusChanged(status) = event {
+                return status;
+            }
+        }
+    }
+
     #[tokio::test]
     async fn the_status_comes_with_ready_and_follows_the_opt_out() {
-        let (client, _auth, _gateway) = connected().await;
-        let mut status = AuditSelf {
-            enabled: true,
-            opt_out_available: true,
-            opted_out: false,
+        let (auth, gateway) = fakes(true).await;
+        let (client, mut events) = device(&auth, &gateway).await;
+        assert_eq!(client.audit_status().unwrap(), Some(STATUS));
+        assert_eq!(status_event(&mut events).await, Some(STATUS));
+        let opted_out = AuditSelf {
+            opted_out: true,
+            ..STATUS
         };
-        assert_eq!(client.audit_status().unwrap(), Some(status));
-        status.opted_out = true;
-        assert_eq!(client.set_audit_opt_out(true).await.unwrap(), status);
-        assert_eq!(client.audit_status().unwrap(), Some(status));
+        assert_eq!(client.set_audit_opt_out(true).await.unwrap(), opted_out);
+        assert_eq!(client.audit_status().unwrap(), Some(opted_out));
+        assert_eq!(status_event(&mut events).await, Some(opted_out));
         let opened = client.open_direct(UserId::new()).await.unwrap();
         assert_eq!(opened.audit, Some(recorded(true)), "recorded all the same");
     }
 
     #[tokio::test]
-    async fn a_redeem_confirms_the_notice_it_was_shown() {
-        let (client, _auth, _gateway) = connected().await;
-        let inviter = UserId(INVITER);
-        let preview = client.preview_invite("ABCDEFGHJK").await.unwrap();
-        let shown = InviteNotice {
-            user_id: inviter,
-            audit: Some(recorded(false)),
+    async fn a_refresh_learns_an_opt_out_made_on_another_device() {
+        let (auth, gateway) = fakes(true).await;
+        let (first, _first_events) = device(&auth, &gateway).await;
+        let (second, mut second_events) = device(&auth, &gateway).await;
+        assert_eq!(status_event(&mut second_events).await, Some(STATUS));
+        first.set_audit_opt_out(true).await.unwrap();
+        assert_eq!(
+            second.audit_status().unwrap(),
+            Some(STATUS),
+            "the cache is stale"
+        );
+        let refreshed = second.refresh_audit_status().await.unwrap();
+        let opted_out = AuditSelf {
+            opted_out: true,
+            ..STATUS
         };
-        assert_eq!(preview, shown);
+        assert_eq!(refreshed, Some(opted_out));
+        assert_eq!(second.audit_status().unwrap(), Some(opted_out));
+        assert_eq!(status_event(&mut second_events).await, Some(opted_out));
+    }
+
+    #[tokio::test]
+    async fn a_redeem_confirms_the_notice_it_was_shown() {
+        let (auth, gateway) = fakes(true).await;
+        let (client, _events) = device(&auth, &gateway).await;
+        let preview = client.preview_invite("ABCDEFGHJK").await.unwrap();
+        assert_eq!(preview.audit, Some(recorded(false)));
         assert!(
             client.contacts().unwrap().is_empty(),
             "a preview changes nothing"
         );
+        let other = client.preview_invite("ZYXWVUTSRQ").await.unwrap();
+        assert_ne!(other.user_id, preview.user_id, "each code has its creator");
 
         let changed = client.redeem_invite_with("ABCDEFGHJK", Some(false)).await;
         let Err(error) = changed else {
@@ -163,18 +228,39 @@ mod tests {
         assert!(client.contacts().unwrap().is_empty());
 
         let redeemed = client.redeem_invite_with("ABCDEFGHJK", Some(true)).await;
-        assert_eq!(redeemed.unwrap(), shown);
+        assert_eq!(redeemed.unwrap(), preview);
         let contact = Contact {
             audit: Some(recorded(false)),
-            ..Contact::new(inviter, ContactState::Accepted)
+            ..Contact::new(preview.user_id, ContactState::Accepted)
         };
         assert_eq!(client.contacts().unwrap(), [contact]);
-        assert_eq!(client.redeem_invite("ABCDEFGHJK").await.unwrap(), inviter);
+        let again = client.redeem_invite("ABCDEFGHJK").await.unwrap();
+        assert_eq!(again, preview.user_id);
+    }
+
+    #[tokio::test]
+    async fn with_audit_off_nothing_carries_a_notice() {
+        let (auth, gateway) = fakes(false).await;
+        let (client, _events) = device(&auth, &gateway).await;
+        assert_eq!(client.audit_status().unwrap(), None);
+        assert_eq!(client.refresh_audit_status().await.unwrap(), None);
+        let refused = client.set_audit_opt_out(true).await.unwrap_err();
+        assert_eq!(refused.code(), "not_available");
+        assert_eq!(client.open_direct(UserId::new()).await.unwrap().audit, None);
+        let preview = client.preview_invite("ABCDEFGHJK").await.unwrap();
+        assert_eq!(preview.audit, None);
+        let redeemed = client.redeem_invite_with("ABCDEFGHJK", Some(true)).await;
+        assert_eq!(
+            redeemed.unwrap().audit,
+            None,
+            "not checked while audit is off"
+        );
     }
 
     #[tokio::test]
     async fn an_unknown_invite_is_refused_before_and_at_the_redeem() {
-        let (client, _auth, _gateway) = connected().await;
+        let (auth, gateway) = fakes(true).await;
+        let (client, _events) = device(&auth, &gateway).await;
         let preview = client.preview_invite(UNKNOWN_INVITE).await.unwrap_err();
         assert_eq!(preview.code(), "invite_not_found");
         assert_eq!(preview.audit_notice(), None);

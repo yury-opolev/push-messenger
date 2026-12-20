@@ -470,6 +470,11 @@ class Client {
     return settled(() => this.#native.auditStatus());
   }
 
+  /** Asks the server for the user's own audit status and keeps it; null while audit is off. */
+  refreshAuditStatus() {
+    return settled(() => this.#native.refreshAuditStatus());
+  }
+
   /** Opts the user out of the audit trail, or back in; resolves to the status now. */
   setAuditOptOut(optedOut) {
     return settled(() => this.#native.setAuditOptOut(optedOut));

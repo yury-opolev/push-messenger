@@ -198,6 +198,13 @@ const char *push_error_audit_json(const PushError *error);
 // `{enabled, optOutAvailable, optedOut}`, or `null` while audit is off. Local data only.
 int32_t push_client_audit_status(const PushClient *client, char **status_json, PushError **error);
 
+// Asks the server for the user's own audit status and keeps it; `*status_json` gets it,
+// or `null` while audit is off. An opt-out on another device reaches an account without
+// conversations only this way.
+int32_t push_client_refresh_audit_status(const PushClient *client,
+                                         char **status_json,
+                                         PushError **error);
+
 // Opts the user out of the audit trail, or back in; `*status_json` gets the status now.
 int32_t push_client_set_audit_opt_out(const PushClient *client,
                                       bool opted_out,

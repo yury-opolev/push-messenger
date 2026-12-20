@@ -12,7 +12,7 @@ use push_proto::v1;
 
 use crate::SdkError;
 use crate::attachments::AttachmentInfo;
-use crate::audit::AuditDisclosure;
+use crate::audit::{AuditDisclosure, AuditSelf};
 use crate::calls::CallEvent;
 use crate::outgoing::{AgentSettings, OutgoingAction};
 
@@ -518,6 +518,9 @@ pub enum Event {
         conversation_id: ConversationId,
         audit: AuditDisclosure,
     },
+    /// The user's own audit status changed: from a connection's `Ready`, an opt-out here or
+    /// on another device, or a refresh. `None`: audit is off.
+    AuditStatusChanged(Option<AuditSelf>),
     /// Another member's live activity in a conversation changed: show it until its
     /// `expires_at_ms` unless a newer one from the same user and conversation replaces
     /// it; [`ActivityState::Idle`] clears it at once. Only while connected; not stored.

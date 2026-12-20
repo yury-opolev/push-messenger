@@ -388,10 +388,12 @@ impl Store {
     }
 
     /// Takes a conversation from a listing: positions only move forward, the unread count
-    /// is the server's. The conversation if it changed.
+    /// is the server's. `keep_audit` keeps the stored audit notice: a live one came after
+    /// the listing was asked. The conversation if it changed.
     pub fn apply_summary(
         &mut self,
         summary: &v1::ConversationSummary,
+        keep_audit: bool,
     ) -> Result<Option<Conversation>, SdkError> {
         let me = self.me()?;
         let id = ConversationId(id_of(&summary.conversation_id)?);
@@ -421,7 +423,8 @@ impl Store {
                  updated_at = MAX(updated_at, excluded.updated_at),
                  hidden = excluded.hidden,
                  peer_deleted = MAX(peer_deleted, excluded.peer_deleted),
-                 started_by_agent = excluded.started_by_agent, audit = excluded.audit",
+                 started_by_agent = excluded.started_by_agent,
+                 audit = CASE WHEN ?15 THEN audit ELSE excluded.audit END",
             params![
                 bytes(id.0),
                 kind.code(),
@@ -437,6 +440,7 @@ impl Store {
                 summary.peer_deleted,
                 summary.started_by_agent,
                 AuditDisclosure::from_wire(summary.audit.as_ref()).map(AuditDisclosure::code),
+                keep_audit,
             ],
         )?;
         let after = self.conversation(id)?;
@@ -1768,10 +1772,14 @@ pub(crate) mod tests {
             started_by_agent,
             ..Default::default()
         };
-        let listed = f.store.apply_summary(&summary(true)).unwrap().unwrap();
+        let listed = f
+            .store
+            .apply_summary(&summary(true), false)
+            .unwrap()
+            .unwrap();
         assert!(listed.started_by_agent);
         assert_eq!(listed.kind, ConversationKind::Group);
-        assert_eq!(f.store.apply_summary(&summary(true)).unwrap(), None);
+        assert_eq!(f.store.apply_summary(&summary(true), false).unwrap(), None);
         assert!(
             f.store
                 .conversation(group)

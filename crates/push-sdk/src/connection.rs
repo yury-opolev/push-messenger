@@ -496,11 +496,8 @@ impl Connection {
         let calls = advertised_calls && ready.capabilities.contains(&Capability::Calls.into());
         self.shared.set_calls_offered(Some(calls));
         let attachments = ready.capabilities.contains(&Capability::Attachments.into());
-        let max_bytes = if attachments {
-            ready.attachment_max_bytes
-        } else {
-            0
-        };
+        let offered = ready.attachment_max_bytes;
+        let max_bytes = if attachments { offered } else { 0 };
         self.shared
             .attachment_max_bytes
             .store(max_bytes, std::sync::atomic::Ordering::SeqCst);
@@ -588,6 +585,7 @@ impl Connection {
                         let request_id = live.next_request;
                         live.next_request += 1;
                         live.pending.insert(request_id, reply);
+                        self.engine.on_request(request_id, &body);
                         out.push(Body::Request(v1::Request { request_id, body: Some(body) }));
                     }
                 },
@@ -666,6 +664,8 @@ impl Connection {
     ) -> Option<AfterClose> {
         match body {
             Body::Response(answer) => {
+                // A snapshot is stored in the order of the frames, before the app reads it.
+                self.engine.on_answer(&answer);
                 if let Some(reply) = live.pending.remove(&answer.request_id) {
                     let _ = reply.send(answer.body.ok_or_else(|| {
                         SdkError::UnexpectedAnswer(

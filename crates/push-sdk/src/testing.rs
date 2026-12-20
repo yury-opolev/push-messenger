@@ -33,7 +33,7 @@ use uuid::Uuid;
 
 mod audit;
 
-pub use audit::{AUDIT_RETENTION_DAYS, INVITER};
+pub use audit::AUDIT_RETENTION_DAYS;
 
 pub type Server = WebSocketStream<TcpStream>;
 
@@ -446,7 +446,9 @@ pub const FAKE_THUMBNAIL: &[u8] = b"RIFF\x0c\0\0\0WEBPfake";
 /// (answers are not echoed).
 /// `OpenDirect`, `CreateInvite`, `RedeemInvite`, `FetchHistory` and the listings are
 /// answered; so are `GetPresence` (every user offline, last seen this minute; unknown while
-/// sharing is off) and `SetPresenceSharing` (on until switched off, per gateway). Activity
+/// sharing is off) and `SetPresenceSharing` (on until switched off, per gateway). Audit is
+/// off until [`AutoGateway::audit_on`]; `PreviewInvite` and `SetAuditOptOut` are answered
+/// as `testing/audit.rs` says. Activity
 /// frames are taken silently. Any other request is refused with `rejected`.
 ///
 /// Image attachments ([`FakeAttachments`]) are served on the socket's listener, as the
@@ -547,7 +549,7 @@ struct Log {
     /// Each conversation's peer and last `seq`.
     conversations: HashMap<ConversationId, (UserId, i64)>,
     presence_hidden: bool,
-    audit_opted_out: bool,
+    audit: audit::FakeAudit,
     /// Every entry, per conversation, oldest first.
     entries: HashMap<ConversationId, Vec<Deliver>>,
     /// The `SendAck` of every stored send, by `client_msg_id`.
@@ -907,7 +909,7 @@ async fn serve(
                     heartbeat_ms: 30_000,
                     capabilities: if on { vec![wanted] } else { Vec::new() },
                     attachment_max_bytes: if on { 10 * 1024 * 1024 } else { 0 },
-                    audit: Some(audit::status(log)),
+                    audit: audit::status(log),
                 })]
             }
             Body::Ping(_) => vec![Body::Pong(Pong {})],
@@ -956,7 +958,7 @@ fn opened(open: &push_proto::v1::OpenDirect, log: &Mutex<Log>) -> DirectOpened {
     };
     DirectOpened {
         conversation_id: id_bytes(id.0),
-        audit: Some(audit::notice(log)),
+        audit: audit::notice(log),
     }
 }
 

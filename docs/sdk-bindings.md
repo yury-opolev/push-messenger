@@ -135,8 +135,8 @@ padded base64 in the JSON (C); Node hands them over as Buffers.
   a deleted account the user could already see is a
   tombstone: `deleted` true, `displayName` `Deleted agent` or `Deleted account`, `handle`
   empty, `ownerUserId`, `ownerDisplayName` and `ownerHandle` null. **Device:** `{deviceId, name, platform, createdAt, lastSeenAt, current}`.
-- **Error** (inside `sendFailed`): `{code, message, retryable, retryAfterS, audit}`;
-  `audit` is `null` except for `audit_notice_changed`.
+- **Error** (inside `sendFailed`): `{code, message, retryable, retryAfterS}`;
+  `audit_notice_changed` adds `audit`, the current notice.
 - **Activity:** `{conversationId, userId, state, label, expiresAtMs}`; `state` is
   `typing`, `working`, `waiting` or `idle`; `label` is plain text to show inert, or `null`;
   `expiresAtMs` is when to stop showing it, on this device's clock (`idle`: at once).
@@ -160,6 +160,7 @@ One ordered stream per client, each event an object with a `type`:
 | `conversationChanged` | `conversation` |
 | `contactChanged` | `contact` |
 | `auditChanged` | `conversationId`, `audit`: a conversation's audit state changed, or the user joined a recorded one; show the notice |
+| `auditStatusChanged` | `status`: the user's own audit status changed, or `null` once audit is off |
 | `activityChanged` | `activity`: another member's activity; a newer one from the same user and conversation replaces it |
 | `presenceChanged` | `presence`: a contact's presence changed |
 | `agentRequestWaiting` | `agentId`, `requesterId`: a request to one of the user's agents waits for the user's decision (owner methods: Rust SDK) |
@@ -238,8 +239,13 @@ what it is told and hands it on.
 The calls:
 
 - `audit_status()` (`auditStatus`, `push_client_audit_status`) reads the user's status
-  from the last connection or opt-out, or `null` while audit is off. It reads the local
-  data only: read it again after `connectionStateChanged` reports `connected`.
+  from the local data, or `null` while audit is off. Changes arrive as
+  `auditStatusChanged`: from each connection, an opt-out, a refresh, or a conversation's
+  notice.
+- `refresh_audit_status()` (`refreshAuditStatus`, `push_client_refresh_audit_status`) asks
+  the server for the status and keeps it. An opt-out on another device reaches this device
+  through a conversation's notice. An account without conversations learns it only from a
+  refresh or the next connection.
 - `set_audit_opt_out(opted_out)` (`setAuditOptOut`, `push_client_set_audit_opt_out`)
   opts the user out, or back in, and answers the status now. The server answers
   `not_allowed` when opting out is not available, and `not_available` while audit is off.
@@ -252,8 +258,18 @@ The calls:
 - `redeem_invite(code)` confirms no notice and redeems as before.
 
 A conversation's notice is in `conversation.audit`. It comes with each listing, with
-`open_direct`, and with each change, which also arrives as `auditChanged`. A contact's
-notice comes with `list_contacts`; a `contactChanged` from the server carries none.
+`open_direct`, and with each change, which also arrives as `auditChanged`. A change can
+come before the conversation is listed: the SDK keeps it, and the conversation is listed
+with kind `unknown` until the next listing. The connection stores listings and changes in
+the order they arrive. A listing asked before a change does not undo it.
+
+A contact's notice comes with `list_contacts`, a contact request's answer and a redeem.
+A contact event from the server keeps the notice while the user may accept the request or
+is a contact. Any other state drops it.
+
+The local data moves to schema 6 with this release. An older SDK refuses to open it
+(`storage`, "the database is from a newer SDK"). To go back, erase the local data and sign
+in again.
 
 An agent's owner opts the agent out through auth-svc. The SDK does not offer that route
 yet.
@@ -458,7 +474,8 @@ const keychainStore = {
 ### Errors
 
 Every failure is a `PushError` with `code`, `message`, `retryable`, `retryAfterS` and
-`audit`, the current notice of `audit_notice_changed` (else `null`). An
+`audit`, the current notice of `audit_notice_changed` (else `null`). In the typings, the
+`audit` fields of existing shapes are optional. An
 argument of the wrong type is `invalid`. Messages never contain a token, a key or a
 message's text.
 

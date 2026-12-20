@@ -58,6 +58,9 @@ async function app(): Promise<void> {
       case 'auditChanged':
         if (event.audit.recorded) console.log(event.conversationId, event.audit.retentionDays);
         break;
+      case 'auditStatusChanged':
+        console.log(event.status?.optedOut);
+        break;
     }
   });
   const account = await client.signIn('a@example.com', 'password', 'laptop', 'desktop');
@@ -110,9 +113,9 @@ async function app(): Promise<void> {
   } catch (error) {
     if (error instanceof PushError && error.code === 'invite_not_found') console.log(error.retryable);
   }
-  const status: AuditSelf | null = await client.auditStatus();
+  const status: AuditSelf | null = (await client.auditStatus()) ?? (await client.refreshAuditStatus());
   if (status?.optOutAvailable) console.log((await client.setAuditOptOut(!status.optedOut)).optedOut);
-  const banner: AuditDisclosure | null = conversation.audit;
+  const banner: AuditDisclosure | null = conversation.audit ?? null;
   console.log(banner?.reason, (await client.contacts())[0]?.audit?.selfOptedOut);
   const preview: InviteNotice = await client.previewInvite('ABCDEFGHJK');
   try {

@@ -487,6 +487,10 @@ int main(int argc, char **argv) {
             !strstr(text, "\"optedOut\":true"))
             fail("opt out of the audit trail", error);
         push_string_free(text);
+        if (push_client_refresh_audit_status(client, &text, &error) != PUSH_OK ||
+            !strstr(text, "\"optedOut\":true"))
+            fail("refresh the audit status", error);
+        push_string_free(text);
         if (push_client_preview_invite(client, "ABCDEFGHJK", &text, &error) != PUSH_OK ||
             !strstr(text, "\"recorded\":true") || !strstr(text, "\"selfOptedOut\":true"))
             fail("preview an invite", error);

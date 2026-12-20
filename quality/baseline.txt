@@ -172,7 +172,6 @@ cognitive	crates/push-sdk Connection::run	30
 cognitive	crates/push-sdk Connection::serve	43
 cognitive	crates/push-sdk Driver::on_call_event	17
 cognitive	crates/push-sdk Driver::run	14
-cognitive	crates/push-sdk Engine::on_listing	13
 cognitive	crates/push-sdk Engine::on_send_ack	14
 cognitive	crates/push-sdk Engine::pump	23
 cognitive	crates/push-sdk FakeAuth::start	33

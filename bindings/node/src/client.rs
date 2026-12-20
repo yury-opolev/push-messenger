@@ -719,8 +719,16 @@ impl NativeClient {
     #[napi(catch_unwind)]
     pub fn audit_status<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
         self.promise(env, |client| async move {
-            let status = client.audit_status()?;
-            Ok(status.as_ref().map_or(Value::Null, json::audit_self))
+            Ok(json::optional_audit_self(client.audit_status()?.as_ref()))
+        })
+    }
+
+    /// Resolves to the status from the server, or null while audit is off.
+    #[napi(catch_unwind)]
+    pub fn refresh_audit_status<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
+        self.promise(env, |client| async move {
+            let status = client.refresh_audit_status().await?;
+            Ok(json::optional_audit_self(status.as_ref()))
         })
     }
 

@@ -335,6 +335,7 @@ pub(crate) struct Engine {
     upload_failures: HashMap<ClientMsgId, u32>,
     /// Outbox rows whose uploads were refused by a send and uploaded again: once only.
     reuploaded: BTreeSet<ClientMsgId>,
+    audit: audit::AuditOrder,
 }
 
 impl Engine {
@@ -352,6 +353,7 @@ impl Engine {
             uploads: Vec::new(),
             upload_failures: HashMap::new(),
             reuploaded: BTreeSet::new(),
+            audit: audit::AuditOrder::default(),
         }
     }
 
@@ -454,6 +456,7 @@ impl Engine {
         self.acks.clear();
         self.reads_sent.clear();
         self.internal.clear();
+        self.audit.restart();
         self.relist = false;
         self.broken = false;
         self.backlog = false;
@@ -601,6 +604,7 @@ impl Engine {
         let request_id = self.next_internal;
         self.next_internal += 1;
         self.internal.insert(request_id, what);
+        self.audit.ask(request_id);
         let body = match what {
             // Hidden ones too: the store keeps the flag, and the app decides.
             Internal::Conversations => request::Body::ListConversations(ListConversations {
@@ -653,8 +657,7 @@ impl Engine {
                 tracing::info!(?what, code = ?error.code(), "a listing failed; the next connection lists again");
             }
             Body::Response(answer) if self.internal.contains_key(&answer.request_id) => {
-                let what = self.internal.remove(&answer.request_id);
-                self.on_listing(what, answer.body, out);
+                self.on_listing(answer.request_id, answer.body, out);
             }
             Body::Receipt(receipt) => self.on_receipt(&receipt),
             Body::ReadPosition(position) => self.on_read_position(&position),
@@ -890,26 +893,10 @@ impl Engine {
         }
     }
 
-    fn on_listing(
-        &mut self,
-        what: Option<Internal>,
-        answer: Option<response::Body>,
-        out: &mut Vec<Body>,
-    ) {
-        match (what, answer) {
+    fn on_listing(&mut self, request_id: u64, answer: Option<response::Body>, out: &mut Vec<Body>) {
+        match (self.internal.remove(&request_id), answer) {
             (Some(Internal::Conversations), Some(response::Body::Conversations(list))) => {
-                for summary in &list.conversations {
-                    let applied = self.shared.store().apply_summary(summary);
-                    match applied {
-                        Ok(Some(conversation)) => {
-                            self.shared.emit(Event::ConversationChanged(conversation));
-                        }
-                        Ok(None) => {}
-                        Err(error) => {
-                            tracing::warn!(code = error.code(), "could not store a listing");
-                        }
-                    }
-                }
+                self.apply_listing(request_id, &list);
                 if std::mem::take(&mut self.relist) {
                     self.ask(Internal::Conversations, out);
                 }
@@ -986,10 +973,10 @@ impl Engine {
             return;
         };
         let contact = Contact::new(user.into(), ContactState::from_wire(event.state()));
-        let changed = self.shared.store().set_contact(contact);
+        let changed = self.shared.store().apply_contact_event(contact);
         match changed {
-            Ok(true) => self.shared.emit(Event::ContactChanged(contact)),
-            Ok(false) => {}
+            Ok(Some(stored)) => self.shared.emit(Event::ContactChanged(stored)),
+            Ok(None) => {}
             Err(error) => tracing::warn!(code = error.code(), "could not store a contact"),
         }
         self.relist(out);
@@ -1001,7 +988,6 @@ impl Engine {
         let Ok(conversation) = Uuid::from_slice(&flags.conversation_id).map(ConversationId) else {
             return;
         };
-        self.on_audit_notice(conversation, flags.audit.as_ref());
         let applied = {
             let mut store = self.shared.store();
             store.conversation(conversation).and_then(|known| {
@@ -1013,6 +999,7 @@ impl Engine {
                 })
             })
         };
+        self.on_audit_notice(conversation, flags.audit.as_ref());
         match applied {
             Ok(Some(Some(changed))) => self.shared.emit(Event::ConversationChanged(changed)),
             Ok(Some(None)) => {}
@@ -1181,11 +1168,11 @@ pub(crate) mod tests {
     use crate::store::tests::{answer_entry, card_entry, entry};
 
     pub(crate) struct Fixture {
-        engine: Engine,
+        pub engine: Engine,
         pub shared: Arc<Shared>,
         events: mpsc::Receiver<Event>,
-        me: UserId,
-        peer: UserId,
+        pub me: UserId,
+        pub peer: UserId,
         pub conversation: ConversationId,
     }
 
@@ -1816,7 +1803,7 @@ pub(crate) mod tests {
         assert_eq!(
             f.shared
                 .store()
-                .apply_summary(&summary)
+                .apply_summary(&summary, false)
                 .unwrap()
                 .map(|c| (c.hidden, c.peer_deleted)),
             Some((true, true))
@@ -1826,8 +1813,8 @@ pub(crate) mod tests {
             peer_deleted: false,
             ..summary
         };
-        let stored = f.shared.store().apply_summary(&shown).unwrap().unwrap();
-        assert!(!stored.hidden && stored.peer_deleted);
+        let stored = f.shared.store().apply_summary(&shown, false).unwrap();
+        assert!(stored.is_some_and(|stored| !stored.hidden && stored.peer_deleted));
     }
 
     #[test]

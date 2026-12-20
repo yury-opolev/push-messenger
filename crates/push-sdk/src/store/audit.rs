@@ -17,15 +17,18 @@ ALTER TABLE contact ADD COLUMN audit INTEGER;
 ";
 
 impl Store {
-    /// A conversation's audit notice, from `ConversationFlags` or `DirectOpened`. The
-    /// conversation if it changed; `None` if it did not, or if it is not stored yet.
+    /// A conversation's audit notice, from `ConversationFlags` or `DirectOpened`. A
+    /// conversation not stored yet is kept with it until a listing tells the rest. The
+    /// conversation if it changed.
     pub fn apply_audit(
         &mut self,
         id: ConversationId,
         audit: AuditDisclosure,
     ) -> Result<Option<Conversation>, SdkError> {
         let changed = self.conn.execute(
-            "UPDATE conversation SET audit = ?2 WHERE id = ?1 AND audit IS NOT ?2",
+            "INSERT INTO conversation (id, audit) VALUES (?1, ?2)
+             ON CONFLICT (id) DO UPDATE SET audit = excluded.audit
+             WHERE audit IS NOT excluded.audit",
             params![bytes(id.0), audit.code()],
         )?;
         if changed == 0 {
@@ -48,8 +51,11 @@ impl Store {
         Ok(code.map(AuditSelf::from_code))
     }
 
-    /// Records the user's own audit status; `None` forgets it.
-    pub fn set_audit_status(&mut self, status: Option<AuditSelf>) -> Result<(), SdkError> {
+    /// Records the user's own audit status; `None` forgets it. True if it changed.
+    pub fn set_audit_status(&mut self, status: Option<AuditSelf>) -> Result<bool, SdkError> {
+        if self.audit_status()? == status {
+            return Ok(false);
+        }
         match status {
             Some(status) => self.conn.execute(
                 "INSERT INTO meta (key, value) VALUES ('audit_self', ?1)
@@ -60,7 +66,7 @@ impl Store {
                 .conn
                 .execute("DELETE FROM meta WHERE key = 'audit_self'", []),
         }?;
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -71,7 +77,7 @@ mod tests {
 
     use super::*;
     use crate::audit::AuditReason;
-    use crate::model::{Contact, ContactState};
+    use crate::model::{Contact, ContactState, ConversationKind};
     use crate::store::tests::{Scratch, fixture};
     use crate::store::{SCHEMA_STEPS, migrate};
 
@@ -97,12 +103,11 @@ mod tests {
             f.store.apply_audit(f.conversation, notice(true)).unwrap(),
             None
         );
+        let early = ConversationId::new();
+        let kept = f.store.apply_audit(early, notice(true)).unwrap().unwrap();
         assert_eq!(
-            f.store
-                .apply_audit(ConversationId::new(), notice(true))
-                .unwrap(),
-            None,
-            "not stored yet"
+            (kept.kind, kept.audit),
+            (ConversationKind::Unknown, Some(notice(true)))
         );
         let summary = |audit: Option<v1::AuditDisclosure>| v1::ConversationSummary {
             conversation_id: bytes(f.conversation.0),
@@ -117,9 +122,9 @@ mod tests {
             reason: v1::AuditReason::AllOptedOut.into(),
             self_opted_out: true,
         };
-        let listed = f.store.apply_summary(&summary(Some(wire))).unwrap();
+        let listed = f.store.apply_summary(&summary(Some(wire)), false).unwrap();
         assert_eq!(listed.unwrap().audit, Some(notice(false)));
-        let listed = f.store.apply_summary(&summary(None)).unwrap();
+        let listed = f.store.apply_summary(&summary(None), false).unwrap();
         assert_eq!(listed.unwrap().audit, None, "audit is off");
     }
 
@@ -132,8 +137,8 @@ mod tests {
             opt_out_available: true,
             opted_out: true,
         };
-        f.store.set_audit_status(Some(status)).unwrap();
-        f.store.set_audit_status(Some(status)).unwrap();
+        assert!(f.store.set_audit_status(Some(status)).unwrap());
+        assert!(!f.store.set_audit_status(Some(status)).unwrap());
         assert_eq!(f.store.audit_status().unwrap(), Some(status));
         f.store.set_audit_status(None).unwrap();
         assert_eq!(f.store.audit_status().unwrap(), None);
@@ -177,5 +182,20 @@ mod tests {
         let changed = store.apply_audit(conversation, notice(true)).unwrap();
         assert_eq!(changed.unwrap().audit, Some(notice(true)));
         assert_eq!(store.audit_status().unwrap(), None);
+    }
+
+    #[test]
+    fn schema_six_opens_again_and_an_older_sdk_refuses_it() {
+        let scratch = Scratch::new();
+        drop(Store::open(&scratch.database(), None).unwrap());
+        let mut store = Store::open(&scratch.database(), None).unwrap();
+        store.set_audit_status(None).unwrap();
+        drop(store);
+        let mut conn = Connection::open(scratch.database()).unwrap();
+        let older = migrate(&mut conn, &SCHEMA_STEPS[..5]);
+        let Err(SdkError::Storage(refused)) = older else {
+            panic!("an SDK with schema 5 opened schema 6: {older:?}");
+        };
+        assert!(refused.contains("newer SDK (schema 6)"), "{refused}");
     }
 }
