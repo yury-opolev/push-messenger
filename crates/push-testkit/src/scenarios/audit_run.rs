@@ -195,6 +195,29 @@ async fn a_restarted_replica_with_audit_on_is_swept_by_a_later_run<B: Backend>(b
     assert_eq!(stored(&off, late).await, Some(false));
 }
 
+/// A run with audit off starts while nothing is recorded and a replica with audit on is
+/// still running. That replica then records in the same generation: the next check sweeps.
+async fn a_recording_in_the_same_generation_after_a_clear_check_is_swept<B: Backend>(backend: &B) {
+    let world = audited(backend, kept(enabled())).await;
+    world.svc.register_audit_on().await.unwrap();
+    let off = reconfigured(world, AuditConfig::default());
+    let clear = off.svc.check_audit_off(None).await.unwrap();
+    let OffCheck::Clear(generation) = clear else {
+        panic!("nothing was recorded yet: {clear:?}");
+    };
+
+    let running = reconfigured(off, kept(enabled()));
+    let late = recorded_chats(&running, 1).await[0];
+    let off = reconfigured(running, AuditConfig::default());
+    let sweep = sweep_of(&off, Some(generation)).await;
+    assert_eq!(sweep.generation(), generation, "the same generation");
+    assert_eq!(
+        off.svc.reconcile_audit_off(sweep).await.unwrap(),
+        Swept::Done
+    );
+    assert_eq!(stored(&off, late).await, Some(false));
+}
+
 /// A run with audit on starts after a sweep told every conversation and before it marks
 /// itself done: the sweep is not marked.
 async fn a_run_with_audit_on_just_before_the_end_keeps_the_sweep_open<B: Backend>(backend: &B) {
@@ -254,6 +277,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         an_older_replica_recording_after_the_sweep_is_swept_again,
         a_run_with_audit_on_stops_a_sweep_midway,
         a_restarted_replica_with_audit_on_is_swept_by_a_later_run,
+        a_recording_in_the_same_generation_after_a_clear_check_is_swept,
         a_run_with_audit_on_just_before_the_end_keeps_the_sweep_open,
         recorded_state_without_a_run_is_swept,
         a_run_that_never_had_audit_on_reads_once_and_writes_nothing,

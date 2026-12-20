@@ -101,9 +101,10 @@ where
 
     /// With audit off, checks in one read whether a sweep is due: some conversation is
     /// stored recorded. When a sweep is due, it claims it. `known` is the generation an
-    /// earlier check of this run claimed or saw. While a newer run with audit on is the
-    /// latest, it claims nothing: [`OffCheck::AuditOn`]. Once a later run with audit off
-    /// claimed that generation, it sweeps it too.
+    /// earlier check of this run claimed or saw. While a run with audit on that started
+    /// after `known` is the latest, it claims nothing: [`OffCheck::AuditOn`]. Once a later
+    /// run with audit off claimed that generation, it sweeps it too. What a replica that
+    /// was already running records in `known` is swept.
     pub async fn check_audit_off(&self, known: Option<i64>) -> DomainResult<OffCheck> {
         if self.audit.is_some() {
             return Ok(OffCheck::Never);
@@ -113,7 +114,9 @@ where
         let generation = start.run.map_or(0, |run| run.generation);
         let check = if start.run.is_none() && !start.recorded {
             OffCheck::Never
-        } else if known.is_some() && start.run.is_some_and(|run| run.enabled) {
+        } else if known.is_some_and(|known| known != generation)
+            && start.run.is_some_and(|run| run.enabled)
+        {
             OffCheck::AuditOn
         } else if !start.recorded {
             OffCheck::Clear(generation)
