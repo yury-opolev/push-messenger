@@ -43,6 +43,9 @@
 // The length of a salt `push_new_salt` makes, in bytes.
 #define PUSH_SALT_LEN 16
 
+// `redeem_invite_with`: no notice confirmed.
+#define PUSH_CONFIRMED_NONE -1
+
 // A client: opaque to C.
 typedef struct PushClient PushClient;
 
@@ -185,6 +188,38 @@ int32_t push_derive_database_key(const uint8_t *secret,
 
 // Writes a new random salt of `PUSH_SALT_LEN` bytes to `salt`.
 int32_t push_new_salt(uint8_t *salt);
+
+// `audit_notice_changed`: the current audit notice as JSON
+// `{recorded, retentionDays, reason, selfOptedOut}`, valid until `push_error_free`. NULL
+// for any other error and for a NULL error.
+const char *push_error_audit_json(const PushError *error);
+
+// The user's own audit status from the last connection or opt-out, as JSON
+// `{enabled, optOutAvailable, optedOut}`, or `null` while audit is off. Local data only.
+int32_t push_client_audit_status(const PushClient *client, char **status_json, PushError **error);
+
+// Opts the user out of the audit trail, or back in; `*status_json` gets the status now.
+int32_t push_client_set_audit_opt_out(const PushClient *client,
+                                      bool opted_out,
+                                      char **status_json,
+                                      PushError **error);
+
+// Shows what redeeming an invite would do and changes nothing; `*notice_json` gets
+// `{userId, audit}`.
+int32_t push_client_preview_invite(const PushClient *client,
+                                   const char *code,
+                                   char **notice_json,
+                                   PushError **error);
+
+// Redeems an invite, confirming the notice the user was shown: `confirmed_recorded` is 1
+// (recorded), 0 (not recorded) or `PUSH_CONFIRMED_NONE`. `*notice_json` gets
+// `{userId, audit}`. A changed notice fails with `audit_notice_changed`, and
+// `push_error_audit_json` gives the current one.
+int32_t push_client_redeem_invite_with(const PushClient *client,
+                                       const char *code,
+                                       int32_t confirmed_recorded,
+                                       char **notice_json,
+                                       PushError **error);
 
 // Signs up; auth-svc emails a verification link.
 int32_t push_client_sign_up(const PushClient *client,

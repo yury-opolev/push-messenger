@@ -491,9 +491,12 @@ when it is stale (CI runs it); regenerate it with
   (`bool *`, `size_t *`, the bytes `push_derive_database_key` writes) are left as they were.
 - **Errors.** A function that can fail returns `PUSH_OK` (0) or `PUSH_ERROR` (-1). Given a
   non-NULL `PushError **error`, it stores an error the caller reads with
-  `push_error_code`, `push_error_message`, `push_error_retryable` and
-  `push_error_retry_after_s` and frees with `push_error_free`. The strings they return
-  live as long as the error.
+  `push_error_code`, `push_error_message`, `push_error_retryable`,
+  `push_error_retry_after_s` and `push_error_audit_json` and frees with `push_error_free`.
+  The strings they return live as long as the error. `push_error_audit_json` gives the
+  notice of `audit_notice_changed`, and NULL for any other error.
+  `push_client_redeem_invite_with` takes `confirmed_recorded` as 1, 0 or
+  `PUSH_CONFIRMED_NONE` (-1).
 - **Strings.** Arguments are UTF-8, NUL-terminated, borrowed for the call. Results
   (`char **`) are UTF-8 — JSON for anything with fields — and belong to the caller, who
   frees them with `push_string_free`. JSON keeps the ABI stable as the SDK grows: a new

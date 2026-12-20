@@ -22,22 +22,19 @@
 //!   (`push_client_set_event_callback`), or are polled (`push_client_next_event`).
 //! - **The secret store** is the app's, as C function pointers ([`PushSecretStore`]).
 
-use std::cell::Cell;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::ptr;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, atomic::AtomicBool, atomic::Ordering};
+use std::{cell::Cell, ptr, thread::JoinHandle, time::Duration};
 
 use push_sdk::{Client, DatabaseKey, Events, SdkError, SecretError, SecretStore};
 use push_sdk_ffi::{block_on, json, on_sdk_thread};
 use serde_json::Value;
 
+mod audit;
 mod client;
 
-pub use client::*;
+pub use {audit::*, client::*};
 
 /// The call succeeded.
 pub const PUSH_OK: i32 = 0;
@@ -57,6 +54,7 @@ pub struct PushError {
     message: CString,
     retryable: bool,
     retry_after_s: i32,
+    audit: Option<CString>,
 }
 
 impl PushError {
@@ -75,6 +73,7 @@ impl PushError {
             message: text("message"),
             retryable: shown["retryable"].as_bool().unwrap_or(false),
             retry_after_s,
+            audit: audit::notice_json(&shown),
         }
     }
 
@@ -84,6 +83,7 @@ impl PushError {
             message: c"the SDK failed unexpectedly (a bug); destroy the client".to_owned(),
             retryable: false,
             retry_after_s: -1,
+            audit: None,
         }
     }
 }
@@ -698,14 +698,14 @@ pub unsafe extern "C" fn push_new_salt(salt: *mut u8) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 
     use push_sdk::testing::{AutoGateway, FakeAuth};
 
     use super::*;
 
-    fn code(error: *mut PushError) -> String {
+    pub(crate) fn code(error: *mut PushError) -> String {
         let code = unsafe { CStr::from_ptr(push_error_code(error)) }
             .to_str()
             .unwrap()
@@ -957,7 +957,7 @@ mod tests {
     }
 
     /// A store that keeps what is saved, so a client can sign in and connect (leaked: tests).
-    fn memory_store() -> PushSecretStore {
+    pub(crate) fn memory_store() -> PushSecretStore {
         PushSecretStore {
             context: Box::into_raw(Box::new(Memory::default())).cast(),
             load: Some(memory_load),
@@ -968,14 +968,14 @@ mod tests {
         }
     }
 
-    struct Servers {
+    pub(crate) struct Servers {
         runtime: tokio::runtime::Runtime,
         _auth: FakeAuth,
         _gateway: AutoGateway,
         config: CString,
     }
 
-    fn servers() -> Servers {
+    pub(crate) fn servers() -> Servers {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -999,7 +999,7 @@ mod tests {
         }
     }
 
-    fn open(servers: &Servers, store: PushSecretStore) -> *mut PushClient {
+    pub(crate) fn open(servers: &Servers, store: PushSecretStore) -> *mut PushClient {
         let (mut client, mut error) = (ptr::null_mut(), ptr::null_mut());
         let opened = unsafe {
             push_client_open(
@@ -1015,7 +1015,7 @@ mod tests {
         client
     }
 
-    fn sign_in(client: *mut PushClient) {
+    pub(crate) fn sign_in(client: *mut PushClient) {
         let (mut account, mut error) = (ptr::null_mut(), ptr::null_mut());
         let status = unsafe {
             push_client_sign_in(

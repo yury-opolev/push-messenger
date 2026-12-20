@@ -477,6 +477,39 @@ int main(int argc, char **argv) {
     }
     step("sent activity; read presence; switched sharing off and on");
 
+    {
+        const char *notice;
+        if (push_client_audit_status(client, &text, &error) != PUSH_OK ||
+            !strstr(text, "\"optOutAvailable\":true") || !strstr(text, "\"optedOut\":false"))
+            fail("the audit status from Ready", error);
+        push_string_free(text);
+        if (push_client_set_audit_opt_out(client, true, &text, &error) != PUSH_OK ||
+            !strstr(text, "\"optedOut\":true"))
+            fail("opt out of the audit trail", error);
+        push_string_free(text);
+        if (push_client_preview_invite(client, "ABCDEFGHJK", &text, &error) != PUSH_OK ||
+            !strstr(text, "\"recorded\":true") || !strstr(text, "\"selfOptedOut\":true"))
+            fail("preview an invite", error);
+        push_string_free(text);
+        if (push_client_redeem_invite_with(client, "ABCDEFGHJK", 0, &text, &error) != PUSH_ERROR ||
+            !error || strcmp(push_error_code(error), "audit_notice_changed") != 0)
+            fail("a redeem against a changed notice", error);
+        notice = push_error_audit_json(error);
+        if (!notice || !strstr(notice, "\"recorded\":true") || text)
+            fail("the error carries the current notice", NULL);
+        push_error_free(error);
+        error = NULL;
+        if (push_client_redeem_invite_with(client, "ABCDEFGHJK", 1, &text, &error) != PUSH_OK ||
+            !strstr(text, "\"userId\":"))
+            fail("redeem with the confirmed notice", error);
+        push_string_free(text);
+        expect_code("a confirmation that is not 0, 1 or none",
+                    push_client_redeem_invite_with(client, "ABCDEFGHJK", 7, &text, &error),
+                    &error, "invalid");
+        if (push_error_audit_json(NULL) != NULL) fail("no notice without an error", NULL);
+    }
+    step("read the audit status; opted out; previewed and redeemed with the notice");
+
     expect_code("a send to an unknown conversation",
                 push_client_send(client, "0199e1c2-0000-7000-8000-0000000000ff", "x", &text, &error),
                 &error, "invalid");
