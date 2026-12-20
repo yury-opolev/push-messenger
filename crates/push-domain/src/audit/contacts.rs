@@ -196,13 +196,14 @@ fn new_request_steps(request: &Request) -> Vec<ContactStep> {
         policy_version: request.policy.map(connection_version),
         ..ContactStep::new(to, from, change)
     });
-    [
-        Some(ContactStep::new(from, to, ContactChange::Requested)),
-        decided,
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
+    // A request the policy holds waits for the owner: its record names the policy, so the
+    // owner's later decision has the reference in force when it was held.
+    let held = decision.is_none().then_some(request.policy).flatten();
+    let requested = ContactStep {
+        policy_version: held.map(connection_version),
+        ..ContactStep::new(from, to, ContactChange::Requested)
+    };
+    [Some(requested), decided].into_iter().flatten().collect()
 }
 
 #[cfg(test)]
@@ -279,5 +280,20 @@ mod tests {
             (ContactChange::Declined, Some(Decider::Policy))
         );
         assert_eq!(changes(&request(None, None)).len(), 1, "held or a person");
+    }
+
+    #[test]
+    fn a_request_the_policy_holds_names_that_policy() {
+        let held = Request {
+            policy: Some(AgentPolicy::Ask),
+            ..request(None, None)
+        };
+        let steps = request_steps(&held);
+        assert_eq!(steps.len(), 1);
+        assert_eq!(
+            steps[0].policy_version,
+            Some(connection_version(AgentPolicy::Ask))
+        );
+        assert_eq!(request_steps(&request(None, None))[0].policy_version, None);
     }
 }
