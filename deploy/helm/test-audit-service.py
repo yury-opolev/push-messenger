@@ -185,10 +185,10 @@ def check_refusals():
     refused(lambda v: v["auditService"].update(enabled="true"), "auditService.enabled must be a boolean")
     refused(lambda v: v.update(audit={"enabled": False}), "push-audit has nothing to do")
     refused(lambda v: v["auditService"].update(archiveUrl=""), "auditService.archiveUrl is required")
-    for url, backend in [("s3://bucket/trail", "s3"), ("gs://bucket/trail", "gcs"),
+    for url, backend in [("gs://bucket/trail", "gcs"),
                          ("https://account.blob.core.windows.net/trail", "azure")]:
         refused(lambda v, url=url: v["auditService"].update(archiveUrl=url),
-                f"WORM verification for {backend} is not yet supported (S7d)")
+                f"WORM verification for {backend} is not yet supported (S7e)")
     refused(lambda v: v["auditService"].update(unlockedArchive=False), "cannot be locked")
     refused(lambda v: v["auditService"].update(volume={}), "set auditService.volume")
     refused(lambda v: v["auditService"].update(archiveUrl="file:///etc/trail"),
@@ -221,6 +221,18 @@ def check_refusals():
     refused(lambda v: v.update(postgres={"enabled": True}), "needs an external PostgreSQL")
 
 
+def check_s3_archive():
+    """An S3 archive, whose lock push-audit verifies at start, needs no override or volume."""
+    values = entra()
+    values["auditService"].update(archiveUrl="s3://audit-trail/push", unlockedArchive=False,
+                                  volume={})
+    pod = find(render(values), "Deployment", "trail-audit")["spec"]["template"]["spec"]
+    env = env_of(pod["containers"][0])
+    assert env["PUSH_AUDIT_ARCHIVE_URL"] == "s3://audit-trail/push"
+    assert "PUSH_AUDIT_UNLOCKED_ARCHIVE" not in env
+    assert "audit-data" not in {volume["name"] for volume in pod["volumes"]}
+
+
 def check_off():
     """Without auditService, audit settings only render their ConfigMap, as before."""
     values = entra()
@@ -243,6 +255,7 @@ def main():
     check_message_svc(docs, deployment)
     check_variants()
     check_refusals()
+    check_s3_archive()
     check_off()
     print("ok   audit service: deployment, policy, drain role, settings and refusals")
 

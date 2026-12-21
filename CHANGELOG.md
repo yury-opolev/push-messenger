@@ -6,6 +6,15 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Verified S3 archive lock (preview).** push-audit now runs with an S3 archive. At each
+  start it proves the bucket's Object Lock. The default retention must be in compliance mode
+  and last at least as long as the retention. A probe object under `lock-probe/` must keep
+  its locked version through a delete marker, an overwrite and a version delete. push-audit
+  reads each archive object by its only version. It refuses an object that a delete marker
+  or a newer version hides. The chart accepts an `s3://` archive without the development
+  override. Azure and GCS archives are still refused until stage S7e. MinIO tests do not
+  prove a provider's WORM storage. See [S3 Object Lock](docs/audit-trail.md#s3-object-lock).
+
 - **Audit archive hardening (preview).** push-audit reaches S3-compatible stores, such as
   MinIO, with `PUSH_AUDIT_S3_ENDPOINT`, `_REGION`, `_PATH_STYLE`, `_ALLOW_HTTP` and key
   files. Each object written to S3 carries its SHA-256, as S3 Object Lock requires.
