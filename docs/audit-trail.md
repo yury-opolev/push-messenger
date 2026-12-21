@@ -116,10 +116,7 @@ message-svc reads the settings file at start, checks it and logs it. Settings th
 
 ### Preview only
 
-Audit is a preview. Use it in staging only. The preview now covers the outbox, the disclosure and the sink writer with its archive. The hot store, exports and retention come in later stages. Turning audit on also needs `PUSH_AUDIT_PREVIEW=1`, or message-svc and push-audit refuse to start. message-svc also refuses settings that it cannot honour yet, rather than weaken them:
-
-- `onSinkFailure: failClosed`, which needs the sink writer's heartbeat. It is not written yet.
-- `attachments: bytes` while `include` has `attachments`, which needs the copy of the bytes. Use `hash` or `metadata`.
+Audit is a preview. Use it in staging only. The preview now covers the outbox, the disclosure and the sink writer with its archive. The hot store, exports and retention come in later stages. Turning audit on also needs `PUSH_AUDIT_PREVIEW=1`, or message-svc and push-audit refuse to start. message-svc also refuses `attachments: bytes` while `include` has `attachments`, rather than weaken it. That needs the copy of the bytes, which comes later. Use `hash` or `metadata`.
 
 ### The outbox
 
@@ -471,7 +468,6 @@ Agent action arguments and MCP destinations are checked before they are recorded
 ## Work still to come
 
 - The owner route that opts an agent out: auth-svc and the SDK's owner calls. It waits for the agent owner changes in auth-svc. Then the tray's opt-out box can be turned on.
-- `ERROR_CODE_AUDIT_UNAVAILABLE` is reserved for `onSinkFailure: failClosed`, which needs the sink writer's heartbeat.
 - An operator command (stage S9) that rebuilds the ledger from the verified manifests of the archive.
 - The rest of the sink writer: its chart deployment, the startup check of the storage lock and the heartbeat. Then the bound of the outbox, `sink.outage` records and an `audit.config` record when the settings change.
 

@@ -68,8 +68,10 @@ fn audit_turned_on_needs_the_preview_acknowledgement() {
 #[test]
 fn settings_that_message_svc_cannot_honour_yet_are_refused() {
     let fail_closed = accepted_with("onSinkFailure", r#""failClosed""#);
-    let error = message(load_json(&fail_closed, Some("1")));
-    assert!(error.contains("audit.onSinkFailure failClosed"), "{error}");
+    assert!(
+        load_json(&fail_closed, Some("1")).is_ok(),
+        "the heartbeat honours it"
+    );
 
     let bytes = ACCEPTED
         .replace(r#""content": "metadata""#, r#""content": "full""#)

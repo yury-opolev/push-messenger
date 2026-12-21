@@ -3,6 +3,7 @@
 mod archive;
 mod common;
 mod drain;
+mod fail_closed;
 mod faulty;
 mod reconcile;
 mod recovery;

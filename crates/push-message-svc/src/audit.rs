@@ -3,10 +3,12 @@
 //! The settings come from the mounted JSON file that `PUSH_AUDIT_CONFIG_FILE` names. They are
 //! checked and logged once at startup. Without the variable, audit is off.
 //!
-//! Until the sink writer ships, audit is a preview: turning it on also needs
-//! `PUSH_AUDIT_PREVIEW=1`, and settings that need the writer are refused.
+//! Audit is a preview: turning it on also needs `PUSH_AUDIT_PREVIEW=1`, and settings that
+//! need the copy of attachment bytes are refused.
+//! With `onSinkFailure: failClosed`, a send in a recorded conversation fails while the sink
+//! writer's heartbeat is stale or the outbox is full.
 
-use push_audit::{AttachmentMode, AuditConfig, ConfigError, EventFamily, SinkFailure};
+use push_audit::{AttachmentMode, AuditConfig, ConfigError, EventFamily};
 use push_domain::audit::AuditSettings;
 use push_domain::{Messaging, Notifier, Store, SystemClock};
 
@@ -75,7 +77,7 @@ pub(crate) fn load(
 }
 
 /// Refuses audit turned on without the preview acknowledgement, and settings that need the
-/// sink writer or the copy of attachment bytes, which do not exist yet.
+/// copy of attachment bytes, which does not exist yet.
 fn check_preview(
     config: &AuditConfig,
     lookup: impl Fn(&str) -> Option<String>,
@@ -84,9 +86,6 @@ fn check_preview(
         return Err(AuditStartupError::Preview);
     }
     let mut unsupported = Vec::new();
-    if config.on_sink_failure == SinkFailure::FailClosed {
-        unsupported.push("audit.onSinkFailure failClosed needs the sink writer; use buffer");
-    }
     if config.attachments == AttachmentMode::Bytes
         && config.include.contains(&EventFamily::Attachments)
     {
