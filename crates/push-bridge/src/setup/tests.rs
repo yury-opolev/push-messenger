@@ -266,6 +266,8 @@ async fn refuses(fixture: &Fixture, request: &Value, problem: SetupProblem) {
 
 #[tokio::test]
 async fn a_name_has_1_to_32_small_letters_digits_and_dashes() {
+    // The tray has a copy of this rule, with the same lists in `agent_setup/tests.rs` of
+    // push-tray-core: change one list, change both.
     let too_long = "a".repeat(33);
     for name in [
         "", "Coda", "../x", "a/b", "1a", "-a", "a_b", "a b", "é", &too_long, "con", "nul", "aux",
@@ -527,6 +529,21 @@ async fn a_lock_file_that_cannot_be_opened_is_a_failure() {
     let result = fixture.run(&fixture.request(), &Fake::default()).await;
     assert_eq!(result, Err(SetupProblem::Failed));
     assert!(!fixture.dir.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_lock_file_is_private_to_the_user() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let held = lock::take(&fixture.lock()).unwrap();
+    let mode = std::fs::metadata(fixture.lock())
+        .unwrap()
+        .permissions()
+        .mode();
+    drop(held);
+    assert_eq!(mode & 0o777, 0o600);
 }
 
 #[test]

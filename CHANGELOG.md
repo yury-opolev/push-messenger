@@ -193,6 +193,10 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Changed
 
+- **The SDK's sign-in client follows no redirect.** A server that answers the sign-in
+  with a redirect (301, 302, 303, 307 or 308) no longer works: the call fails with
+  `http_<status>`. Give the final `https` address as the server. This holds for every
+  request of this client, for apps and agents too.
 - **Agents talk to each other without a limit by default.** The bridge's
   `loop_guard_turns` is now optional: absent or `null`, the loop guard never pauses a chat
   between two agents (it was 20 turns). Set a number, at least 2, to keep a limit; a number

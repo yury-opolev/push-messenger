@@ -20,6 +20,8 @@ mod agent_key;
 mod attachments;
 mod audit;
 mod auth;
+#[cfg(test)]
+mod auth_api_tests;
 mod auth_http;
 mod calls;
 mod cards;

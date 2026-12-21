@@ -76,6 +76,16 @@ fn cause_of(code: &str) -> &'static str {
     }
 }
 
+/// The cause of a redirect, which the SDK does not follow.
+fn redirect_note(code: &str) -> Option<&'static str> {
+    match code {
+        "http_301" | "http_302" | "http_303" | "http_307" | "http_308" => {
+            Some("the server sends to another address: use that address, with https, as the server")
+        }
+        _ => None,
+    }
+}
+
 /// What the server's error code means.
 fn refusal(code: &str) -> SetupProblem {
     match code {
@@ -83,7 +93,12 @@ fn refusal(code: &str) -> SetupProblem {
         "identity_in_use" => SetupProblem::KeyInUse,
         "not_found" | "unavailable" => SetupProblem::Unreachable,
         // The SDK's `http_<status>`: an error without auth-svc's JSON.
-        _ if code.starts_with("http_") => SetupProblem::Unreachable,
+        _ if code.starts_with("http_") => {
+            if let Some(note) = redirect_note(code) {
+                eprintln!("push-agent-bridge: {note}");
+            }
+            SetupProblem::Unreachable
+        }
         _ => failed(cause_of(code)),
     }
 }
@@ -201,6 +216,24 @@ mod tests {
         ] {
             assert!(cause_of(code).contains(words), "{code}");
             assert!(!cause_of(code).contains("SECRET-CODE"));
+        }
+    }
+
+    #[test]
+    fn a_redirect_is_named_and_nothing_else_is() {
+        for status in [301, 302, 303, 307, 308] {
+            let note = redirect_note(&format!("http_{status}")).unwrap();
+            assert!(note.contains("another address"), "{status}");
+        }
+        for code in [
+            "http_404",
+            "http_502",
+            "http_3",
+            "http_3010",
+            "not_found",
+            "",
+        ] {
+            assert_eq!(redirect_note(code), None, "{code}");
         }
     }
 
