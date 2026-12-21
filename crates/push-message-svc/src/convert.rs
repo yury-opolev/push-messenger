@@ -687,6 +687,11 @@ mod tests {
             ),
             (DomainError::Conflict, Code::Aborted, ErrorCode::Unavailable),
             (
+                DomainError::AuditUnavailable,
+                Code::Unavailable,
+                ErrorCode::AuditUnavailable,
+            ),
+            (
                 DomainError::KickFailed("redis down".into()),
                 Code::Unavailable,
                 ErrorCode::Unavailable,
@@ -704,6 +709,7 @@ mod tests {
                 DomainError::DeviceNotKnownYet
                     | DomainError::Conflict
                     | DomainError::KickFailed(_)
+                    | DomainError::AuditUnavailable
                     | DomainError::Store(_)
                     | DomainError::RateLimited { .. }
             );
@@ -717,7 +723,7 @@ mod tests {
         }
         // Only the retryable errors, the template errors, an unknown agent (as an unknown
         // user) and an action that does not wait (as a missing target) share a client code.
-        assert_eq!(client_codes.len(), 29);
+        assert_eq!(client_codes.len(), 30);
         let limited = error_from_status(&domain_error(DomainError::RateLimited {
             retry_after_s: 42,
         }));
