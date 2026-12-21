@@ -66,8 +66,8 @@ async fn files_are_listed_with_their_sha256() {
 
     writer.put("report.json", b"{}".to_vec()).await.unwrap();
     let records = writer.open_lines("records.jsonl").await.unwrap();
-    writer.line(records, "one");
-    writer.line(records, "two");
+    writer.line(records, "one").await.unwrap();
+    writer.line(records, "two").await.unwrap();
     writer.close_lines(records).await.unwrap();
 
     let files = writer.files();
@@ -84,7 +84,7 @@ async fn a_discarded_package_deletes_what_it_wrote_and_aborts_open_files() {
     let mut writer = PackageWriter::new(&package);
     writer.put("report.json", b"{}".to_vec()).await.unwrap();
     let open = writer.open_lines("records.jsonl").await.unwrap();
-    writer.line(open, "partial");
+    writer.line(open, "partial").await.unwrap();
 
     writer.discard().await;
 

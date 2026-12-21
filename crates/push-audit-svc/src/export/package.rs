@@ -181,14 +181,16 @@ impl<'target> PackageWriter<'target> {
         Ok(StreamId(self.streams.len() - 1))
     }
 
-    /// Appends one line, and its line break, to an open file.
-    pub fn line(&mut self, id: StreamId, text: &str) {
-        if let Some(Some(file)) = self.streams.get_mut(id.0) {
-            file.hasher.update(text.as_bytes());
-            file.hasher.update(b"\n");
-            file.object.write(text.as_bytes());
-            file.object.write(b"\n");
-        }
+    /// Appends one line, and its line break, to an open file. It waits while the store is
+    /// behind, so the lines queued for upload stay bounded.
+    pub async fn line(&mut self, id: StreamId, text: &str) -> Result<(), SinkError> {
+        let Some(Some(file)) = self.streams.get_mut(id.0) else {
+            return Ok(());
+        };
+        file.hasher.update(text.as_bytes());
+        file.hasher.update(b"\n");
+        file.object.write(text.as_bytes()).await?;
+        file.object.write(b"\n").await
     }
 
     /// Completes an open file.

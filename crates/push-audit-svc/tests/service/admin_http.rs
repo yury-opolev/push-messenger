@@ -584,6 +584,50 @@ async fn when_two_exports_already_run_a_third_is_busy() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["error"], "busy");
 }
+/// Actions whose export takes a while, and notes that it ran to its end.
+#[derive(Default)]
+struct Slow {
+    finished: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait]
+impl AdminActions for Slow {
+    async fn status(&self, _: &AdminActor) -> Result<Status, ActionError> {
+        Ok(a_status())
+    }
+
+    async fn export(&self, _: &AdminActor, _: ExportInput) -> Result<ExportDone, ActionError> {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        self.finished
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(done())
+    }
+}
+
+#[tokio::test]
+async fn an_export_runs_to_its_end_when_the_caller_hangs_up() {
+    let mut server = listener(false).await;
+    let slow = Arc::new(Slow::default());
+    server.state.actions = slow.clone();
+    let post = request(
+        "POST",
+        "/v1/audit/exports",
+        Some(TOKEN),
+        Some(export_body()),
+    );
+
+    let hung_up = tokio::time::timeout(
+        std::time::Duration::from_millis(50),
+        call(&server.state, post),
+    )
+    .await;
+
+    assert!(hung_up.is_err(), "the caller gave up before the answer");
+    assert!(!slow.finished.load(std::sync::atomic::Ordering::SeqCst));
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    assert!(slow.finished.load(std::sync::atomic::Ordering::SeqCst));
+}
+
 /// The log of the whole test binary. A subscriber for each test would race on the callsites'
 /// cached interest, so one is installed for good and tests look for their own lines.
 fn log() -> &'static Captured {

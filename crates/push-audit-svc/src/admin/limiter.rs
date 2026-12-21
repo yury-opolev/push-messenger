@@ -25,18 +25,25 @@ impl FailureLimiter {
         }
     }
 
-    /// Whether `ip` used up its failures in the window that holds `now`.
+    /// Whether `ip` used up its failures in the window that holds `now`. When live entries
+    /// fill the map, an address it does not know is blocked: it cannot be counted, so it is
+    /// not let through.
     pub fn blocked(&self, ip: IpAddr, now: Instant) -> bool {
-        let seen = self.lock();
-        seen.get(&ip)
-            .is_some_and(|(start, failures)| self.counts(*start, now) && *failures >= self.max)
+        let mut seen = self.lock();
+        self.prune(&mut seen, now);
+        match seen.get(&ip) {
+            Some((start, failures)) => self.counts(*start, now) && *failures >= self.max,
+            None => seen.len() >= MAX_TRACKED,
+        }
     }
 
-    /// Counts one failure of `ip` at `now`.
+    /// Counts one failure of `ip` at `now`. A new address is not counted while live entries
+    /// fill the map.
     pub fn failed(&self, ip: IpAddr, now: Instant) {
         let mut seen = self.lock();
-        if seen.len() >= MAX_TRACKED {
-            seen.retain(|_, (start, _)| now.duration_since(*start) < self.window);
+        self.prune(&mut seen, now);
+        if seen.len() >= MAX_TRACKED && !seen.contains_key(&ip) {
+            return;
         }
         let entry = seen.entry(ip).or_insert((now, 0));
         if !self.counts(entry.0, now) {
@@ -45,6 +52,12 @@ impl FailureLimiter {
         entry.1 = entry.1.saturating_add(1);
     }
 
+    /// Forgets the windows that are over, when the map is full.
+    fn prune(&self, seen: &mut HashMap<IpAddr, (Instant, u32)>, now: Instant) {
+        if seen.len() >= MAX_TRACKED {
+            seen.retain(|_, (start, _)| self.counts(*start, now));
+        }
+    }
     /// Whether a window that started at `start` still holds `now`.
     fn counts(&self, start: Instant, now: Instant) -> bool {
         now.duration_since(start) < self.window
@@ -92,6 +105,21 @@ mod tests {
         assert!(!limiter.blocked(ip(1), later));
         limiter.failed(ip(1), later);
         assert!(!limiter.blocked(ip(1), later));
+    }
+
+    #[test]
+    fn live_entries_that_fill_the_map_block_a_new_address_instead_of_growing_it() {
+        let limiter = FailureLimiter::new(10, Duration::from_secs(60));
+        let start = Instant::now();
+        for number in 0..u32::try_from(MAX_TRACKED).unwrap() {
+            limiter.failed(IpAddr::from(number.to_be_bytes()), start);
+        }
+
+        assert!(limiter.blocked(ip(9), start));
+        limiter.failed(ip(9), start);
+        assert_eq!(limiter.lock().len(), MAX_TRACKED);
+        assert!(!limiter.blocked(IpAddr::from(0u32.to_be_bytes()), start));
+        assert!(!limiter.blocked(ip(9), start + Duration::from_secs(61)));
     }
 
     #[test]

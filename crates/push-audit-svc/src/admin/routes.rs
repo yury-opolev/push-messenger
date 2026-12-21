@@ -138,7 +138,9 @@ fn refused_response(address: IpAddr, refusal: Refusal) -> Response {
 }
 
 async fn status(State(state): State<AdminState>, Admin(actor): Admin) -> Response {
-    match state.actions.status(&actor).await {
+    let actions = state.actions.clone();
+    let done = tokio::spawn(async move { actions.status(&actor).await });
+    match done.await.unwrap_or_else(|error| Err(interrupted(&error))) {
         Ok(status) => Json(status).into_response(),
         Err(error) => action_failure(&error),
     }
@@ -166,10 +168,19 @@ async fn export(
             return failure(StatusCode::BAD_REQUEST, "invalid_request", message);
         }
     };
-    match state.actions.export(&actor, input).await {
+    // The export runs in a task of its own: a caller that hangs up must not cut it off
+    // between its access record and its cleanup.
+    let actions = state.actions.clone();
+    let task = tokio::spawn(async move { actions.export(&actor, input).await });
+    match task.await.unwrap_or_else(|error| Err(interrupted(&error))) {
         Ok(done) => Json(done).into_response(),
         Err(error) => action_failure(&error),
     }
+}
+
+/// The failure of an action whose task panicked or was cancelled.
+fn interrupted(error: &tokio::task::JoinError) -> ActionError {
+    ActionError::Unavailable(format!("the action did not finish: {error}"))
 }
 
 fn action_failure(error: &ActionError) -> Response {

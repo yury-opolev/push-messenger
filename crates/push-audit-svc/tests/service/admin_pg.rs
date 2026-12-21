@@ -168,8 +168,9 @@ async fn an_export_writes_its_package_and_queues_an_access_record_that_the_drain
     assert!(folder.join("manifests/0/2026-12-21.json").exists());
     assert!(done.finished.report.anchor.is_some());
     let rows = access_rows(&world).await;
-    assert_eq!(rows.len(), 1);
-    let row = &rows[0];
+    assert_eq!(rows.len(), 2, "an intent and a completing record");
+    assert!(rows[0]["payload"].get("records").is_none());
+    let row = &rows[1];
     assert_eq!(row["actor"]["kind"], "admin");
     assert_eq!(row["actor"]["id"], Uuid::from_u128(99).to_string());
     assert_eq!(row["actor"]["client_ip"], "192.0.2.9");
@@ -195,7 +196,7 @@ async fn an_export_writes_its_package_and_queues_an_access_record_that_the_drain
             }
         }
     }
-    assert_eq!(accessed, 1);
+    assert_eq!(accessed, 2);
 }
 
 #[tokio::test]

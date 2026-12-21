@@ -83,22 +83,26 @@ impl DaySource for Scripted {
     }
 }
 
-/// An access log that notes whether the package was published when it was asked to record.
+/// An access log that notes which files exist each time it is asked to record, and can fail
+/// the call with a given index.
 struct Log {
     store: TrailStore,
     export_id: Uuid,
-    fail: bool,
+    fail_on: Option<usize>,
     entries: Mutex<Vec<AccessEntry>>,
-    published_at_record: Mutex<Option<bool>>,
+    files_at_record: Mutex<Vec<Vec<String>>>,
 }
 
 #[async_trait]
 impl AccessLog for Log {
     async fn record(&self, entry: &AccessEntry) -> Result<(), AccessError> {
-        let name = format!("{}/{PACKAGE_FILE}", self.export_id);
-        let published = self.store.read(&name).await.unwrap().is_some();
-        *self.published_at_record.lock().unwrap() = Some(published);
-        if self.fail {
+        let files = self.store.list(&self.export_id.to_string()).await.unwrap();
+        let call = {
+            let mut seen = self.files_at_record.lock().unwrap();
+            seen.push(files);
+            seen.len() - 1
+        };
+        if self.fail_on == Some(call) {
             return Err(AccessError::Queue("the outbox is down".into()));
         }
         self.entries.lock().unwrap().push(entry.clone());
@@ -113,7 +117,7 @@ struct Setup {
     export_id: Uuid,
 }
 
-fn setup(fail: bool) -> Setup {
+fn setup(fail_on: Option<usize>) -> Setup {
     let store = TrailStore::new(Arc::new(InMemory::new()));
     let export_id = Uuid::from_u128(42);
     Setup {
@@ -121,9 +125,9 @@ fn setup(fail: bool) -> Setup {
         log: Log {
             store: store.clone(),
             export_id,
-            fail,
+            fail_on,
             entries: Mutex::default(),
-            published_at_record: Mutex::default(),
+            files_at_record: Mutex::default(),
         },
         store,
         export_id,
@@ -194,7 +198,7 @@ async fn names(setup: &Setup) -> Vec<String> {
 
 #[tokio::test]
 async fn an_export_writes_its_files_and_publishes_package_json_last() {
-    let setup = setup(false);
+    let setup = setup(None);
     let outcomes = vec![found_day("2026-12-19", 2), found_day("2026-12-20", 1)];
 
     let finished = run(&setup, outcomes, &request("2026-12-19", "2026-12-20"))
@@ -214,7 +218,15 @@ async fn an_export_writes_its_files_and_publishes_package_json_last() {
     .map(|name| format!("{folder}/{name}"))
     .collect();
     assert_eq!(names(&setup).await, expected);
-    assert_eq!(*setup.log.published_at_record.lock().unwrap(), Some(false));
+    let seen = setup.log.files_at_record.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2, "an intent and a completing record");
+    assert!(seen[0].is_empty(), "the intent comes before the first file");
+    assert!(seen[1].iter().all(|name| !name.ends_with(PACKAGE_FILE)));
+    assert!(
+        seen[1].len() >= 4,
+        "the completing record comes before package.json"
+    );
+    drop(seen);
     assert_eq!(finished.report.records(), 3);
     assert!(finished.report.complete);
     assert_eq!(finished.package.records, 3);
@@ -237,7 +249,7 @@ async fn an_export_writes_its_files_and_publishes_package_json_last() {
 
 #[tokio::test]
 async fn an_export_records_who_asked_what_and_how_many_records_before_publishing() {
-    let setup = setup(false);
+    let setup = setup(None);
 
     run(
         &setup,
@@ -248,9 +260,12 @@ async fn an_export_records_who_asked_what_and_how_many_records_before_publishing
     .unwrap();
 
     let entries = setup.log.entries.lock().unwrap();
-    assert_eq!(entries.len(), 1);
+    assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].action, AccessAction::Export);
-    assert_eq!(entries[0].records, Some(2));
+    assert_eq!(entries[0].records, None, "the intent has no count yet");
+    assert_eq!(entries[1].records, Some(2));
+    assert_eq!(entries[0].filter, entries[1].filter);
+    assert_eq!(entries[0].target, entries[1].target);
     assert_eq!(
         entries[0].target.as_deref(),
         Some("/var/push-audit-exports/case-1")
@@ -264,8 +279,8 @@ async fn an_export_records_who_asked_what_and_how_many_records_before_publishing
 }
 
 #[tokio::test]
-async fn an_access_record_that_cannot_be_queued_leaves_no_package() {
-    let setup = setup(true);
+async fn an_intent_that_cannot_be_queued_stops_the_export_before_a_byte_is_written() {
+    let setup = setup(Some(0));
 
     let failed = run(
         &setup,
@@ -276,6 +291,25 @@ async fn an_access_record_that_cannot_be_queued_leaves_no_package() {
 
     assert!(matches!(failed, Err(ExportError::Access(_))));
     assert!(names(&setup).await.is_empty());
+    assert!(setup.log.entries.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_completing_record_that_cannot_be_queued_deletes_the_files_and_keeps_the_intent() {
+    let setup = setup(Some(1));
+
+    let failed = run(
+        &setup,
+        vec![found_day("2026-12-19", 2)],
+        &request("2026-12-19", "2026-12-19"),
+    )
+    .await;
+
+    assert!(matches!(failed, Err(ExportError::Access(_))));
+    assert!(names(&setup).await.is_empty());
+    let entries = setup.log.entries.lock().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].records, None);
 }
 
 #[tokio::test]
@@ -287,7 +321,7 @@ async fn a_day_that_cannot_be_read_stops_the_export_and_deletes_the_files() {
             Err(ExportError::Unreadable("a line".into()))
         }
     }
-    let setup = setup(false);
+    let setup = setup(None);
     let exports = exports();
     let job = Job {
         source: &mut Broken,
@@ -312,12 +346,16 @@ async fn a_day_that_cannot_be_read_stops_the_export_and_deletes_the_files() {
 
     assert!(matches!(failed, Err(ExportError::Unreadable(_))));
     assert!(names(&setup).await.is_empty());
-    assert!(setup.log.entries.lock().unwrap().is_empty());
+    assert_eq!(
+        setup.log.entries.lock().unwrap().len(),
+        1,
+        "the intent stays"
+    );
 }
 
 #[tokio::test]
 async fn gaps_are_reported_and_make_the_export_incomplete() {
-    let setup = setup(false);
+    let setup = setup(None);
     let outcomes = vec![found_day("2026-12-19", 1), gap_day("2026-12-20")];
 
     let finished = run(&setup, outcomes, &request("2026-12-19", "2026-12-20"))

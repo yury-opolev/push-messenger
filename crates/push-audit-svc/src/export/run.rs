@@ -75,13 +75,17 @@ pub struct Finished {
     pub package: PackageMeta,
 }
 
-/// Runs the export and publishes its package. On failure it deletes what it wrote.
+/// Runs the export and publishes its package. The access is recorded first, as an intent, so
+/// that an export that fails or is cut off still leaves its record. On failure it deletes what
+/// it wrote. The caller must run it to its end: a dropped future skips the cleanup.
 pub async fn run_export(
     job: Job<'_>,
     request: &ExportRequest,
     requester: &AdminActor,
     export_id: Uuid,
 ) -> Result<Finished, ExportError> {
+    let intent = entry(request, requester, None);
+    job.access.record(&intent).await?;
     let mut writer = PackageWriter::new(job.package);
     match write_package(job, request, requester, export_id, &mut writer).await {
         Ok(finished) => Ok(finished),
@@ -89,6 +93,17 @@ pub async fn run_export(
             writer.discard().await;
             Err(error)
         }
+    }
+}
+
+/// The access record of an export: with the count once it is known.
+fn entry(request: &ExportRequest, requester: &AdminActor, records: Option<u64>) -> AccessEntry {
+    AccessEntry {
+        actor: requester.clone(),
+        action: AccessAction::Export,
+        filter: Some(request.filter()),
+        records,
+        target: Some(request.target.clone()),
     }
 }
 
@@ -104,15 +119,9 @@ async fn write_package(
     writer
         .put("report.json", serde_json::to_vec_pretty(&report)?)
         .await?;
+    let completed = entry(request, requester, Some(report.records()));
+    job.access.record(&completed).await?;
     let filter = request.filter();
-    let entry = AccessEntry {
-        actor: requester.clone(),
-        action: AccessAction::Export,
-        filter: Some(filter.clone()),
-        records: Some(report.records()),
-        target: Some(request.target.clone()),
-    };
-    job.access.record(&entry).await?;
     let describe = Describe {
         export_id,
         created_at: chrono::Utc::now(),
@@ -122,7 +131,7 @@ async fn write_package(
     };
     let package = PackageMeta::new(describe, job.exports, writer.files());
     writer.put(PACKAGE_FILE, package.encode()?).await?;
-    security_line(&entry);
+    security_line(&completed);
     Ok(Finished {
         export_id,
         report,
@@ -157,9 +166,11 @@ async fn write_day(
     outcome: &DayOutcome,
 ) -> Result<(), ExportError> {
     for line in &outcome.lines {
-        writer.line(records, line);
+        writer.line(records, line).await?;
         for entry in attachments::entries(line) {
-            writer.line(attached, &serde_json::to_string(&entry)?);
+            writer
+                .line(attached, &serde_json::to_string(&entry)?)
+                .await?;
         }
     }
     if let Some(manifest) = &outcome.manifest {

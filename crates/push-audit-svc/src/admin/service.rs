@@ -25,7 +25,7 @@ use crate::export::package::StorePackage;
 use crate::export::plan::plan;
 use crate::export::run::{ExportRequest, Job, run_export};
 use crate::export::source::Combined;
-use crate::export::target::{TargetError, TargetUrl, resolve};
+use crate::export::target::{TargetError, TargetUrl, confine, resolve};
 use crate::hot::Hot;
 use crate::sink::{self, S3Options};
 use crate::status::{Status, StatusSettings, StatusSources, collect};
@@ -98,6 +98,7 @@ impl AdminActions for TrailAdmin {
         let forbidden: Vec<&str> = self.forbidden.iter().map(String::as_str).collect();
         let target = resolve(&input.target, &self.exports.allowed_targets, &forbidden)
             .map_err(refused_target)?;
+        confine(&target, &self.exports.allowed_targets, &forbidden).map_err(refused_target)?;
         let request = ExportRequest {
             range: input.range,
             conversation: input.conversation,

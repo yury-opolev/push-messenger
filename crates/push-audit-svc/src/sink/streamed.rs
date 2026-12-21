@@ -7,6 +7,9 @@ use object_store::{ObjectStoreExt, WriteMultipart};
 
 use super::{SinkError, TrailStore};
 
+/// The most parts of an object that are uploading at once.
+const MAX_QUEUED_PARTS: usize = 4;
+
 /// An object being written. It is visible only after [`StreamedObject::finish`].
 pub struct StreamedObject {
     store: TrailStore,
@@ -30,9 +33,13 @@ impl TrailStore {
 }
 
 impl StreamedObject {
-    pub fn write(&mut self, bytes: &[u8]) {
+    /// Queues bytes for upload. It first waits until at most `MAX_QUEUED_PARTS` parts are in
+    /// flight, so a slow store cannot make the queue grow without bound.
+    pub async fn write(&mut self, bytes: &[u8]) -> Result<(), SinkError> {
+        self.upload.wait_for_capacity(MAX_QUEUED_PARTS).await?;
         self.upload.write(bytes);
         self.written += u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        Ok(())
     }
 
     /// Completes the object and makes it durable.

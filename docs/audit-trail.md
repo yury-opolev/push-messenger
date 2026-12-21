@@ -616,7 +616,7 @@ Each refusal writes one log line on the `security` target with `event=audit.admi
 
 An export is written by push-audit, not by the CLI. The target is an entry of `audit.exports.allowedTargets` or a child of one. A target is a local directory, such as `/var/push-audit-exports/case-1`, or `blob://<account>/<container>[/<prefix>]`. A blob target is written with the workload identity of push-audit.
 
-The comparison goes segment by segment, so `/var/x-evil` is not under `/var/x`. A target is refused when it has a `.` or `..` segment, an empty segment, a query, a fragment or credentials. It is also refused inside the archive or the staging store. Targets on `s3://` and `gs://` are not supported.
+The comparison goes segment by segment, so `/var/x-evil` is not under `/var/x`. A target is refused when it has a `.` or `..` segment, an empty segment, a query, a fragment or credentials. Escapes such as `%2F` or `%2E%2E` count as what they decode to, so they are refused too. A local target is also resolved with its symbolic links before anything is written. It must lie under an allowed directory and outside the archive and staging stores. Targets on `s3://` and `gs://` are not supported.
 
 ### The package
 
@@ -652,7 +652,7 @@ The hot store reads a whole day for each exported day, so the cost grows with th
 
 ### Access records
 
-Each status read and each export queues an `audit.access` record before the answer is given. The actor has the kind `admin`. Its id is the Entra object id, or the nil id for the operator token. Its `session_id` is `entra:<tenant>` or `operator-token`, and its `client_ip` is the caller's address. An export fills `filter`, `records` and `target`. A status read has no filter. If the record cannot be queued, the export deletes its files and answers `503`, and nothing is published.
+Each status read and each export queues an `audit.access` record before the answer is given. An export queues two. The first states the intent, with the filter and the target and no count. It is queued before the first byte is written, so an export that fails or is cut off still leaves it. The second adds `records` and is queued before `package.json` is published. The export runs to its end even when the caller hangs up. The actor has the kind `admin`. Its id is the Entra object id, or the nil id for the operator token. Its `session_id` is `entra:<tenant>` or `operator-token`, and its `client_ip` is the caller's address. A status read has no filter. If a record cannot be queued, the export deletes its files and answers `503`, and nothing is published.
 
 ### The status
 

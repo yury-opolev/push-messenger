@@ -12,8 +12,8 @@ async fn a_streamed_object_is_whole_only_after_it_finishes() {
         .await
         .unwrap();
 
-    object.write(b"one\n");
-    object.write(b"two\n");
+    object.write(b"one\n").await.unwrap();
+    object.write(b"two\n").await.unwrap();
     assert!(
         store
             .read("exports/a/records.jsonl")
@@ -38,7 +38,7 @@ async fn an_empty_streamed_object_is_created_and_an_aborted_one_is_not() {
     let empty = store.create_streamed("exports/a/empty").await.unwrap();
     empty.finish().await.unwrap();
     let mut gone = store.create_streamed("exports/a/gone").await.unwrap();
-    gone.write(b"partial");
+    gone.write(b"partial").await.unwrap();
     gone.abort().await;
 
     assert_eq!(
@@ -57,7 +57,7 @@ async fn a_streamed_object_syncs_a_local_file() {
         .unwrap();
     let mut object = store.create_streamed("a/records.jsonl").await.unwrap();
 
-    object.write(b"line\n");
+    object.write(b"line\n").await.unwrap();
     object.finish().await.unwrap();
 
     let path = directory.path().join("a/records.jsonl");

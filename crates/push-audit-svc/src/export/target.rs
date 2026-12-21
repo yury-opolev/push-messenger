@@ -109,6 +109,55 @@ pub fn resolve(
     Ok(TargetUrl { place })
 }
 
+/// Checks that a local target, with every symbolic link resolved, lies under an allowed
+/// directory and outside the stores. [`resolve`] compares names only, and a link under an
+/// allowed directory can lead anywhere. The target need not exist: its nearest existing
+/// parent is resolved. Other targets pass.
+pub fn confine(
+    target: &TargetUrl,
+    allowed: &[String],
+    forbidden: &[&str],
+) -> Result<(), TargetError> {
+    let Some(path) = target.local_path() else {
+        return Ok(());
+    };
+    let real = real_path(&path).ok_or(TargetError::NotAllowed)?;
+    let inside = |roots: Vec<PathBuf>| roots.iter().any(|root| real.starts_with(root));
+    let permitted = inside(real_roots(allowed.iter().map(String::as_str)));
+    if permitted && !inside(real_roots(forbidden.iter().copied())) {
+        Ok(())
+    } else {
+        Err(TargetError::NotAllowed)
+    }
+}
+
+/// The resolved directories of the local entries of a list.
+fn real_roots<'entry>(entries: impl Iterator<Item = &'entry str>) -> Vec<PathBuf> {
+    entries
+        .filter_map(|entry| parse(entry).ok())
+        .filter_map(|place| TargetUrl { place }.local_path())
+        .filter_map(|path| real_path(&path))
+        .collect()
+}
+
+/// The path with links resolved, though its last parts may not exist yet.
+fn real_path(path: &std::path::Path) -> Option<PathBuf> {
+    let mut missing = Vec::new();
+    let mut existing = path;
+    loop {
+        if let Ok(real) = std::fs::canonicalize(existing) {
+            return Some(
+                missing
+                    .iter()
+                    .rev()
+                    .fold(real, |real, name| real.join(name)),
+            );
+        }
+        missing.push(existing.file_name()?);
+        existing = existing.parent()?;
+    }
+}
+
 fn parse(text: &str) -> Result<Place, TargetError> {
     if text.starts_with('/') || text.chars().nth(1) == Some(':') {
         return local(text);
@@ -177,7 +226,10 @@ fn checked_segments(path: &str) -> Result<Vec<String>, TargetError> {
         .map(decode)
         .collect::<Result<Vec<_>, _>>()?;
     let bad = |segment: &String| {
-        segment.is_empty() || segment == "." || segment == ".." || segment.contains(['\\', '\0'])
+        segment.is_empty()
+            || segment == "."
+            || segment == ".."
+            || segment.contains(['/', '\\', '\0'])
     };
     if segments.iter().any(bad) {
         return Err(TargetError::Malformed);

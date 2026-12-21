@@ -135,3 +135,100 @@ fn a_local_target_names_its_directory_and_a_file_url() {
     assert!(target.open_url().starts_with("file://"));
     assert!(target.open_url().ends_with("/case-1/"));
 }
+
+#[test]
+fn escaped_slashes_and_dots_are_malformed_in_any_case() {
+    for requested in [
+        "/var/push-audit-exports/%2F..%2Fsecret",
+        "/var/push-audit-exports/%2f",
+        "/var/push-audit-exports/%2E%2E/x",
+        "/var/push-audit-exports/%2e%2e",
+        "/var/push-audit-exports/a%5Cb",
+        "blob://acct/exports/cases/%2e%2E/x",
+        "blob://acct/exports/cases/a%2Fb",
+        "file:///var/push-audit-exports/%2E%2E/x",
+    ] {
+        assert_eq!(
+            resolve_with(requested, &[]).unwrap_err(),
+            TargetError::Malformed,
+            "{requested}"
+        );
+    }
+}
+
+#[test]
+fn an_escaped_name_that_stays_in_one_segment_is_still_allowed() {
+    let target = resolve_with("/var/push-audit-exports/case%201", &[]).unwrap();
+
+    assert_eq!(target.shown(), "/var/push-audit-exports/case 1");
+}
+
+fn target_in(directory: &std::path::Path, child: &str) -> TargetUrl {
+    let allowed = vec![directory.to_str().unwrap().to_string()];
+    let requested = format!("{}/{child}", directory.to_str().unwrap());
+    resolve(&requested, &allowed, &[]).unwrap()
+}
+
+#[test]
+fn a_local_directory_under_the_allowed_root_is_confined_before_it_exists() {
+    let root = tempfile::tempdir().unwrap();
+    let allowed = vec![root.path().to_str().unwrap().to_string()];
+    let target = target_in(root.path(), "case-1/part");
+
+    assert!(confine(&target, &allowed, &[]).is_ok());
+    assert!(!root.path().join("case-1").exists());
+}
+
+#[test]
+fn a_local_directory_inside_the_archive_is_not_confined() {
+    let root = tempfile::tempdir().unwrap();
+    let allowed = vec![root.path().to_str().unwrap().to_string()];
+    let archive = root.path().join("archive");
+    std::fs::create_dir(&archive).unwrap();
+    let forbidden = url::Url::from_directory_path(&archive).unwrap().to_string();
+    let target = target_in(root.path(), "archive/export");
+
+    let refused = confine(&target, &allowed, &[forbidden.as_str()]);
+
+    assert_eq!(refused.unwrap_err(), TargetError::NotAllowed);
+}
+
+/// Makes `link` point at `original`. `false` when the system does not let this user.
+fn link(original: &std::path::Path, link: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(original, link).is_ok();
+    #[cfg(windows)]
+    return std::os::windows::fs::symlink_dir(original, link).is_ok();
+}
+
+#[test]
+fn a_symlink_out_of_the_allowed_root_or_into_the_archive_is_not_confined() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let allowed = vec![root.path().to_str().unwrap().to_string()];
+    let archive = root.path().join("archive");
+    std::fs::create_dir(&archive).unwrap();
+    if !link(outside.path(), &root.path().join("escape"))
+        || !link(&archive, &root.path().join("shortcut"))
+    {
+        return;
+    }
+    let forbidden = url::Url::from_directory_path(&archive).unwrap().to_string();
+
+    let escaped = confine(&target_in(root.path(), "escape/x"), &allowed, &[]);
+    let shortcut = confine(
+        &target_in(root.path(), "shortcut/x"),
+        &allowed,
+        &[forbidden.as_str()],
+    );
+
+    assert_eq!(escaped.unwrap_err(), TargetError::NotAllowed);
+    assert_eq!(shortcut.unwrap_err(), TargetError::NotAllowed);
+}
+
+#[test]
+fn a_blob_target_needs_no_confinement() {
+    let target = resolve_with("blob://acct/exports/cases/c1", &[]).unwrap();
+
+    assert!(confine(&target, &allowed(), &[]).is_ok());
+}
