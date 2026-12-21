@@ -6,7 +6,7 @@
 //! dropped has no marker and loads again the same way: this is also the rebuild.
 
 use push_audit::record::Timestamp;
-use push_audit::{ManifestObject, Segment};
+use push_audit::{ArchiveObject, ManifestObject, Segment};
 
 use super::{Hot, HotError, HotLine, LoadedDay};
 use crate::archive::finalize::official;
@@ -50,11 +50,7 @@ pub async fn load_until(
         if ManifestObject::describe(&object.name, &object.text) != *listed {
             return Err(ArchiveError::Differs(object.name).into());
         }
-        let lines = object
-            .text
-            .lines()
-            .map(HotLine::parse)
-            .collect::<Result<Vec<_>, _>>()?;
+        let lines = object_lines(&object)?;
         writer.insert(&lines).await?;
         records += lines.len() as u64;
     }
@@ -67,4 +63,18 @@ pub async fn load_until(
     };
     writer.mark_loaded(&loaded).await?;
     Ok(Some(records))
+}
+
+/// The lines of an object, each with its place in it.
+fn object_lines(object: &ArchiveObject) -> Result<Vec<HotLine>, HotError> {
+    let place = |index: usize| {
+        u32::try_from(index)
+            .map_err(|_| HotError::Unreadable("an object has too many lines".into()))
+    };
+    object
+        .text
+        .lines()
+        .enumerate()
+        .map(|(index, text)| Ok(HotLine::parse(text)?.within(&object.name, place(index)?)))
+        .collect()
 }

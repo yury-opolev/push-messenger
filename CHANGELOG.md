@@ -6,6 +6,13 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Azure Table Storage hot store (not selectable yet).** push-audit can now keep its hot store
+  in Azure Table Storage instead of PostgreSQL. Lines go into month tables, and a day entity
+  holds the day's generation, lease and loan. A line over 64 KiB is kept as a reference into the
+  archive. The client signs with a Shared Key or an Entra ID token. `hot.backend: tables` is
+  still refused at start. The next stage adds its settings, chart and documents. Nothing changes
+  for a deployment today.
+
 - **Quota, metrics, tiering and attachment copies (preview).** The audit status now shows
   `quota_level` (`ok`, `warn_80`, `critical_95`, `over`), the bytes of each event family and
   the bytes of the archive in each access tier. push-audit logs a warning each time the level

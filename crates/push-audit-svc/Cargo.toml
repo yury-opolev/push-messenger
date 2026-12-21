@@ -23,6 +23,7 @@ base64.workspace = true
 bytes.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
+hmac.workspace = true
 md-5 = "0.10"
 object_store = { version = "0.14.2", default-features = false, features = ["aws", "azure", "fs"] }
 push-audit.workspace = true

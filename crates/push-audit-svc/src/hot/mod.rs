@@ -15,6 +15,7 @@ pub mod query;
 pub mod rehydrate;
 pub mod schema;
 mod sql;
+pub mod tables;
 
 use std::sync::Arc;
 
@@ -26,7 +27,7 @@ use uuid::Uuid;
 use crate::archive::ArchiveError;
 use crate::archive::family_size::FamilySizes;
 
-pub use line::HotLine;
+pub use line::{HotLine, Origin};
 pub use none::NoHot;
 pub use query::Query;
 
@@ -35,6 +36,13 @@ pub use query::Query;
 pub enum HotError {
     #[error("the hot store failed: {0}")]
     Database(#[from] sqlx::Error),
+    #[error("the table store failed: {0}")]
+    Tables(#[from] tables::TableError),
+    /// A change that needs the lock of a day was asked without it, or after it was lost.
+    #[error("the lock of {0} is not held")]
+    NotLocked(Day),
+    #[error("the hot store refused: {0}")]
+    Refused(&'static str),
     /// The hot store is off. Exports read the archive.
     #[error("the hot store is off")]
     Disabled,

@@ -249,7 +249,7 @@ fn immutability(answer: &Answer) -> Result<Option<Retention>, SinkError> {
 }
 
 /// A date as the headers of Azure write it.
-pub(super) fn http_date(time: DateTime<Utc>) -> String {
+pub(crate) fn http_date(time: DateTime<Utc>) -> String {
     time.format("%a, %d %b %Y %H:%M:%S GMT").to_string()
 }
 

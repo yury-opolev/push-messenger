@@ -18,7 +18,7 @@ mod durable;
 pub(crate) mod fake_bucket;
 mod keys;
 mod object;
-mod rest;
+pub(crate) mod rest;
 pub mod retention;
 pub mod s3;
 mod s3_bucket;
@@ -37,6 +37,7 @@ use object_store::path::Path;
 use object_store::{GetOptions, ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload};
 
 pub use azure_container::AzureContainer;
+pub(crate) use azure_container::http_date;
 pub use azure_hold::LegalHold;
 pub use azure_tier::{Availability, Rehydrate};
 pub use bucket::VersionedBucket;

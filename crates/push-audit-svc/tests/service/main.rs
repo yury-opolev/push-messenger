@@ -39,4 +39,7 @@ mod run_loop;
 mod s3_store;
 mod sink_state;
 mod streaming;
+mod tables_hot;
+mod tables_store;
+mod tables_world;
 mod world;

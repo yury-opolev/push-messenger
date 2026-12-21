@@ -7,6 +7,13 @@ use uuid::Uuid;
 
 use super::HotError;
 
+/// Where a line sits in the archive: its object and its place in the object.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Origin {
+    pub object: String,
+    pub index: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HotLine {
     pub day: Day,
@@ -21,6 +28,9 @@ pub struct HotLine {
     pub members: Option<Vec<Uuid>>,
     /// The chained JSONL line, byte for byte as the archive holds it.
     pub text: String,
+    /// The archive object the line was read from, when a store that cannot hold it may point
+    /// there instead. A line that comes from the feed has none.
+    pub origin: Option<Origin>,
 }
 
 impl HotLine {
@@ -41,7 +51,20 @@ impl HotLine {
                 .members_at_time
                 .map(|members| members.into_iter().map(|member| member.id).collect()),
             text: text.to_string(),
+            origin: None,
         })
+    }
+
+    /// The line, marked as line `index` of the archive object `object`.
+    pub fn within(self, object: &str, index: u32) -> HotLine {
+        let origin = Origin {
+            object: object.to_string(),
+            index,
+        };
+        HotLine {
+            origin: Some(origin),
+            ..self
+        }
     }
 }
 
