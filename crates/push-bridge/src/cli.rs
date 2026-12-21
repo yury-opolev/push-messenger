@@ -64,6 +64,34 @@ pub struct Cli {
     pub command: Command,
 }
 
+/// The command that a lone word names; the options that belong to it are taken from
+/// the caller's, so that a leftover option can be refused.
+fn command_named(
+    word: &str,
+    code: &mut Option<String>,
+    reason: &mut Option<String>,
+    drain_timeout: &mut Option<u64>,
+) -> Result<Command, String> {
+    Ok(match word {
+        "keygen" => Command::Keygen,
+        "thumbprint" => Command::Thumbprint,
+        "enroll" => match code.take() {
+            Some(code) => Command::Enroll { code },
+            None => return Err("enroll needs --code <code>".to_owned()),
+        },
+        "run" => Command::Run,
+        "status" => Command::Status,
+        "pause" => Command::Pause {
+            reason: reason.take(),
+            drain_timeout: drain_timeout.take(),
+        },
+        "resume" => Command::Resume,
+        "tools-mcp" => Command::ToolsMcp,
+        "help" => Command::Help,
+        other => return Err(format!("unknown command {other}")),
+    })
+}
+
 /// Parses the arguments after the program's name. `--dir` may come anywhere and
 /// defaults to `default_dir()`; `--name value` and `--name=value` are both accepted.
 pub fn parse(
@@ -160,24 +188,7 @@ pub fn parse(
             Command::Connect { name: name.clone() }
         }
         [] => return Err("no command given".to_owned()),
-        [word] => match word.as_str() {
-            "keygen" => Command::Keygen,
-            "thumbprint" => Command::Thumbprint,
-            "enroll" => match code.take() {
-                Some(code) => Command::Enroll { code },
-                None => return Err("enroll needs --code <code>".to_owned()),
-            },
-            "run" => Command::Run,
-            "status" => Command::Status,
-            "pause" => Command::Pause {
-                reason: reason.take(),
-                drain_timeout: drain_timeout.take(),
-            },
-            "resume" => Command::Resume,
-            "tools-mcp" => Command::ToolsMcp,
-            "help" => Command::Help,
-            other => return Err(format!("unknown command {other}")),
-        },
+        [word] => command_named(word, &mut code, &mut reason, &mut drain_timeout)?,
         [_, extra, ..] => return Err(format!("unexpected argument {extra}")),
     };
     if code.is_some() {

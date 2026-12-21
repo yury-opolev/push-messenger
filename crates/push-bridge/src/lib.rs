@@ -24,6 +24,7 @@ pub mod recorded;
 pub mod render;
 pub mod rich_body;
 pub mod state;
+pub mod status_lines;
 pub mod test_backend;
 pub mod tools;
 pub mod voice;
