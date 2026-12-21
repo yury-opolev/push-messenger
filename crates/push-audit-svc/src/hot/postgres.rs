@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use push_audit::Hash;
 use push_audit::record::Day;
 use push_store::{Connector, StoreOptions};
@@ -16,7 +16,8 @@ use uuid::Uuid;
 use super::query::ActorRole;
 use super::schema::HotRoles;
 use super::{
-    Hot, HotDay, HotError, HotLine, HotMaintenance, HotReader, HotWriter, LoadedDay, Query, sql,
+    DayLock, Hot, HotDay, HotError, HotLine, HotMaintenance, HotReader, HotWriter, LoadedDay,
+    Query, sql,
 };
 
 /// The most rows one INSERT carries.
@@ -26,6 +27,8 @@ pub struct PgHot {
     writer: PgPool,
     export: PgPool,
     maintenance: PgPool,
+    /// Connections that each hold the lock of a day until they are dropped.
+    locks: PgPool,
 }
 
 impl PgHot {
@@ -44,10 +47,15 @@ impl PgHot {
             max_connections: 1,
             ..StoreOptions::default()
         };
+        let locks = StoreOptions {
+            max_connections: 4,
+            ..StoreOptions::default()
+        };
         Ok(PgHot {
             writer: open(connector, &roles.writer, writer).await?,
             export: open(connector, &roles.export, export).await?,
             maintenance: open(connector, &roles.maintenance, maintenance).await?,
+            locks: open(connector, &roles.maintenance, locks).await?,
         })
     }
 }
@@ -128,6 +136,10 @@ impl HotMaintenance for LazyPg {
 
     async fn days(&self) -> Result<Vec<HotDay>, HotError> {
         self.store().await?.days().await
+    }
+
+    async fn try_lock_day(&self, day: Day) -> Result<Option<DayLock>, HotError> {
+        self.store().await?.try_lock_day(day).await
     }
 
     async fn reset_day(&self, day: Day) -> Result<(), HotError> {
@@ -270,6 +282,17 @@ impl HotMaintenance for PgHot {
                 })
             })
             .collect()
+    }
+
+    async fn try_lock_day(&self, day: Day) -> Result<Option<DayLock>, HotError> {
+        // The lock belongs to the session, so the connection leaves the pool and keeps it
+        // until it is dropped, which ends the session.
+        let mut connection = self.locks.acquire().await?.detach();
+        let held: bool = sqlx::query_scalar(sql::TRY_LOCK_DAY)
+            .bind(day.0.num_days_from_ce())
+            .fetch_one(&mut connection)
+            .await?;
+        Ok(held.then(|| DayLock::held(connection)))
     }
 
     async fn reset_day(&self, day: Day) -> Result<(), HotError> {

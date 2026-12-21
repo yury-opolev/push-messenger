@@ -518,7 +518,7 @@ The service signs in as one login that does not inherit the group roles (`NOINHE
 The drain feeds it in two ways:
 
 - Live: after it stages a batch, the drain hands the chained lines to the hot store. This is best effort. When it fails, push-audit logs `hot_behind` and goes on. It never stops the drain or the heartbeat.
-- Sealed: the keeper loads every finalized day that has no marker. It first empties the day, so a line that a fenced drainer fed late cannot stay. It reads the day from the archive and verifies it against the ledger's manifest. Then it inserts the lines and writes the marker last.
+- Sealed: the keeper loads every finalized day that has no marker. It takes a lock on the day, so two loaders never work on one day. A loader that finds the day locked skips it. It empties the day, so a line that a fenced drainer fed late cannot stay. It reads the day from the archive and verifies it against the ledger's manifest. Then it inserts the lines and writes the marker last. The keeper of a drain session stops when the session ends.
 
 The hot store never stops the drain. Its pools open on first use and again after a failure, with a pause between attempts. A hot database that is down at start only leaves the hot store behind, and push-audit logs `hot_behind`. The keeper asks for fresh connection options on each pass, so an Entra token never grows stale.
 

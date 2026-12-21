@@ -74,6 +74,26 @@ pub trait HotReader: Send + Sync {
     async fn candidates(&self, query: &Query) -> Result<Vec<HotLine>, HotError>;
 }
 
+/// The right to load one day. Dropping it lets another loader take the day.
+pub struct DayLock {
+    _held: Box<dyn Send + Sync>,
+}
+
+impl DayLock {
+    /// A lock that holds nothing, for a store that is off.
+    pub fn free() -> DayLock {
+        DayLock {
+            _held: Box::new(()),
+        }
+    }
+
+    pub(crate) fn held(guard: impl Send + Sync + 'static) -> DayLock {
+        DayLock {
+            _held: Box::new(guard),
+        }
+    }
+}
+
 #[async_trait]
 pub trait HotMaintenance: Send + Sync {
     /// Makes sure each day from `from` to `to` has a partition.
@@ -81,6 +101,9 @@ pub trait HotMaintenance: Send + Sync {
 
     /// The partitions that exist, oldest first.
     async fn days(&self) -> Result<Vec<HotDay>, HotError>;
+
+    /// Takes the lock to load `day`, or `None` when another loader holds it.
+    async fn try_lock_day(&self, day: Day) -> Result<Option<DayLock>, HotError>;
 
     /// Empties a day: its lines and its marker go, and an empty partition stays.
     async fn reset_day(&self, day: Day) -> Result<(), HotError>;

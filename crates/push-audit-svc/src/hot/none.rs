@@ -3,7 +3,9 @@
 use async_trait::async_trait;
 use push_audit::record::Day;
 
-use super::{HotDay, HotError, HotLine, HotMaintenance, HotReader, HotWriter, LoadedDay, Query};
+use super::{
+    DayLock, HotDay, HotError, HotLine, HotMaintenance, HotReader, HotWriter, LoadedDay, Query,
+};
 
 pub struct NoHot;
 
@@ -33,6 +35,10 @@ impl HotMaintenance for NoHot {
 
     async fn days(&self) -> Result<Vec<HotDay>, HotError> {
         Ok(Vec::new())
+    }
+
+    async fn try_lock_day(&self, _: Day) -> Result<Option<DayLock>, HotError> {
+        Ok(Some(DayLock::free()))
     }
 
     async fn reset_day(&self, _: Day) -> Result<(), HotError> {

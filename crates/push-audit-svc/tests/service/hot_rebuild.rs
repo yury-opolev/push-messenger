@@ -5,7 +5,9 @@ use std::time::Duration;
 use bytes::Bytes;
 use object_store::ObjectStoreExt;
 use object_store::path::Path;
+use push_audit_svc::archive::ledger::Ledger;
 use push_audit_svc::hot::keeper::{Keeper, Limits};
+use push_audit_svc::hot::load::load_day;
 
 use crate::common::{day, names};
 use crate::hot_fixture::finalized_days;
@@ -123,4 +125,61 @@ async fn lines_a_fenced_drainer_fed_late_do_not_survive_the_load_of_their_day() 
         .unwrap();
 
     assert_eq!(stored(&world).await, archived(&fixture).await);
+}
+
+#[tokio::test]
+async fn a_day_that_another_loader_holds_is_skipped_and_loads_once_it_is_free() {
+    let fixture = finalized_days().await;
+    let world = HotWorld::new().await;
+    let hot = world.hot().await;
+    let target = day("2026-12-21");
+    hot.maintenance().ensure_days(target, target).await.unwrap();
+    let mut ledger = fixture.memory.ledger.clone();
+    let recorded = ledger.finalized_day(0, target).await.unwrap().unwrap();
+    let stores = &fixture.memory.stores;
+
+    let held = hot
+        .maintenance()
+        .try_lock_day(target)
+        .await
+        .unwrap()
+        .unwrap();
+    let busy = hot.maintenance().try_lock_day(target).await.unwrap();
+    let skipped = load_day(stores, &recorded, &hot).await.unwrap();
+    drop(held);
+    let loaded = load_day(stores, &recorded, &hot).await.unwrap();
+
+    assert!(busy.is_none());
+    assert_eq!(skipped, None);
+    assert_eq!(loaded, Some(u64::try_from(fixture.counts[1]).unwrap()));
+}
+
+#[tokio::test]
+async fn two_loaders_of_one_day_leave_it_whole() {
+    let fixture = finalized_days().await;
+    let world = HotWorld::new().await;
+    let hot = world.hot().await;
+    let target = day("2026-12-21");
+    hot.maintenance().ensure_days(target, target).await.unwrap();
+    let mut ledger = fixture.memory.ledger.clone();
+    let recorded = ledger.finalized_day(0, target).await.unwrap().unwrap();
+    let stores = &fixture.memory.stores;
+
+    let (first, second) = tokio::join!(
+        load_day(stores, &recorded, &hot),
+        load_day(stores, &recorded, &hot)
+    );
+
+    first.unwrap();
+    second.unwrap();
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM audit.record")
+        .fetch_one(&world.owner)
+        .await
+        .unwrap();
+    assert_eq!(rows, i64::try_from(fixture.counts[1]).unwrap());
+    let days = hot.maintenance().days().await.unwrap();
+    assert!(
+        days.iter()
+            .any(|hot| hot.day == target && hot.manifest.is_some())
+    );
 }

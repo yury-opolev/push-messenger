@@ -16,6 +16,7 @@ use push_audit::record::{Day, Timestamp};
 use push_store::Connector;
 use sqlx::postgres::PgConnectOptions;
 use tokio::sync::Notify;
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::load::load_day;
@@ -154,8 +155,12 @@ impl Keeper {
             if held.get(&day) == Some(&Some(recorded.manifest)) {
                 continue;
             }
-            let records = load_day(stores, &recorded, &self.hot).await?;
-            tracing::info!(day = %day, records, "a day was loaded into the hot store");
+            match load_day(stores, &recorded, &self.hot).await? {
+                Some(records) => {
+                    tracing::info!(day = %day, records, "a day was loaded into the hot store");
+                }
+                None => tracing::info!(day = %day, "another loader holds the day"),
+            }
         }
         Ok(())
     }
@@ -195,17 +200,14 @@ impl Keeper {
         {
             tracing::warn!(hot_behind = true, error = %error, "the hot store has no partitions");
         }
-        let keeping = Keeping {
-            stop: CancellationToken::new(),
-            wake: Arc::new(Notify::new()),
-        };
+        let (stop, wake) = (CancellationToken::new(), Arc::new(Notify::new()));
         let keeper = self.clone();
-        let (stop, wake) = (keeping.stop.clone(), keeping.wake.clone());
-        tokio::spawn(async move {
+        let (task_stop, task_wake) = (stop.clone(), wake.clone());
+        let task = tokio::spawn(async move {
             let options = || connector.options();
-            keeper.run(&options, &stores, &wake, &stop).await
+            keeper.run(&options, &stores, &task_wake, &task_stop).await
         });
-        keeping
+        Keeping { stop, wake, task }
     }
 
     /// Runs a pass now, and again after `wake` or each interval, until `stop`. A pass that
@@ -247,10 +249,12 @@ impl Keeper {
     }
 }
 
-/// A running keeper. Dropping it stops the keeper.
+/// A running keeper. Dropping it stops the keeper, also in the middle of a load, so a keeper
+/// of an ended session never runs beside the next one.
 pub struct Keeping {
     stop: CancellationToken,
     wake: Arc<Notify>,
+    task: JoinHandle<()>,
 }
 
 impl Keeping {
@@ -263,6 +267,7 @@ impl Keeping {
 impl Drop for Keeping {
     fn drop(&mut self) {
         self.stop.cancel();
+        self.task.abort();
     }
 }
 

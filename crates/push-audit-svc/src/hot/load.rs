@@ -15,17 +15,23 @@ use crate::archive::{ArchiveError, Stores};
 
 /// Loads the day and marks it. Returns how many records it holds. The day is emptied first,
 /// so a line that is not in the archive, such as one a fenced drainer fed late, cannot stay.
+/// One loader holds the day from the reset to the marker. When another one holds it, this
+/// returns `None` and changes nothing.
 pub async fn load_day(
     stores: &Stores,
     recorded: &FinalizedDay,
     hot: &Hot,
-) -> Result<u64, HotError> {
+) -> Result<Option<u64>, HotError> {
+    let maintenance = hot.maintenance();
+    let Some(_lock) = maintenance.try_lock_day(recorded.day).await? else {
+        return Ok(None);
+    };
     let manifest = official(stores, recorded).await?;
     let segment = Segment {
         day: recorded.day,
         shard: recorded.shard,
     };
-    hot.maintenance().reset_day(recorded.day).await?;
+    maintenance.reset_day(recorded.day).await?;
     let writer = hot.writer();
     let mut records = 0;
     for listed in &manifest.objects {
@@ -48,5 +54,5 @@ pub async fn load_day(
         records,
     };
     writer.mark_loaded(&loaded).await?;
-    Ok(records)
+    Ok(Some(records))
 }
