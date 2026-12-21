@@ -38,8 +38,12 @@ struct World {
     contacts: Vec<UserId>,
     chats: Vec<Chat>,
     last_seq: i64,
+    /// What others wrote, oldest first.
+    history: Vec<v1::Deliver>,
     /// The bodies the agent sent, with their chats.
     sent: Vec<(ConversationId, String)>,
+    /// The listings of conversations asked for.
+    listings: usize,
     /// How long a listing of conversations takes.
     listing_delay: Duration,
     /// Where frames for the live connection go.
@@ -100,6 +104,17 @@ impl AgentServer {
 
     /// `sender` writes `text` in `conversation`, and the agent gets it.
     pub fn write(&self, conversation: ConversationId, sender: UserId, text: &str) {
+        self.write_dated(conversation, sender, text, Duration::ZERO);
+    }
+
+    /// Like [`AgentServer::write`], with a text stored `age` ago.
+    pub fn write_dated(
+        &self,
+        conversation: ConversationId,
+        sender: UserId,
+        text: &str,
+        age: Duration,
+    ) {
         let mut world = lock(&self.world);
         world.last_seq += 1;
         let entry = v1::Deliver {
@@ -111,9 +126,10 @@ impl AgentServer {
             sender_id: id_bytes(sender.0),
             content_type: v1::ContentType::Text.into(),
             body: Some(text.into()),
-            server_ts: now_us(),
+            server_ts: now_us() - i64::try_from(age.as_micros()).unwrap(),
             ..Default::default()
         };
+        world.history.push(entry.clone());
         world.push(Body::Deliver(entry));
     }
 
@@ -126,6 +142,11 @@ impl AgentServer {
 
     pub fn come_back(&self) {
         lock(&self.world).away = false;
+    }
+
+    /// How often the agent asked for its conversations so far.
+    pub fn listings(&self) -> usize {
+        lock(&self.world).listings
     }
 
     /// The bodies the agent sent in `conversation`, in order.
@@ -187,6 +208,18 @@ impl World {
         })
     }
 
+    /// The newest entries of a chat, as many as asked for.
+    fn page(&self, fetch: &v1::FetchHistory) -> response::Body {
+        let mut entries = self.history.clone();
+        entries.retain(|entry| entry.conversation_id == fetch.conversation_id);
+        let limit = usize::try_from(fetch.limit).unwrap_or(usize::MAX);
+        let entries = entries.split_off(entries.len().saturating_sub(limit));
+        response::Body::History(v1::HistoryPage {
+            entries,
+            has_more: false,
+        })
+    }
+
     fn contact_list(&self) -> response::Body {
         let contact = |user: &UserId| v1::Contact {
             user_id: id_bytes(user.0),
@@ -205,6 +238,7 @@ impl World {
             Some(request::Body::OpenDirect(open)) => self.open_direct(UserId(
                 Uuid::from_slice(&open.peer_user_id).unwrap_or_default(),
             )),
+            Some(request::Body::FetchHistory(fetch)) => self.page(&fetch),
             Some(request::Body::GetAgentSettings(_)) => {
                 response::Body::AgentSettings(v1::AgentSettings {
                     inbound: v1::InboundPolicy::Contacts.into(),
@@ -255,6 +289,7 @@ fn on_frame(
         Body::Send(send) => lock(world).stored(send),
         Body::Request(request) => {
             let listing = matches!(request.body, Some(request::Body::ListConversations(_)));
+            lock(world).listings += usize::from(listing);
             let delay = lock(world).listing_delay;
             let (world, out) = (world.clone(), out.clone());
             tokio::spawn(async move {
