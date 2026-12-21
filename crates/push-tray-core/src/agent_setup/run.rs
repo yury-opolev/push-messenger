@@ -1,6 +1,6 @@
 //! Runs the bridge's `setup` with a time limit, and reads what it prints.
 
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -12,26 +12,31 @@ const MAX_ANSWER_BYTES: u64 = 4096;
 /// How often the program is looked at while it runs.
 const POLL: Duration = Duration::from_millis(10);
 
+/// How long a program that has answered may take to end. Then it is killed.
+const GRACE: Duration = Duration::from_secs(2);
+
 /// Runs `<exe> --dir <folder> setup`, gives it `input` and closes its standard input, and
-/// returns the first 4 KiB of its standard output. `None` when it could not start, did not
-/// end within `limit` (it is killed and reaped then), or could not be waited for.
+/// returns the first line of its standard output (at most 4 KiB), as soon as it is whole.
+/// `None` when it could not start or printed no line within `limit`.
+///
+/// A program that has answered is given `GRACE` to end, and is killed and reaped when it
+/// does not: the answer is kept in every case, because the bridge stores the agent before
+/// it prints. A program without an answer is killed at the limit.
 ///
 /// The output is read while the program runs, so that a full pipe cannot stop it.
 pub(super) fn run(exe: &Path, folder: &Path, input: Vec<u8>, limit: Duration) -> Option<Vec<u8>> {
     let mut child = command(exe, folder).spawn().ok()?;
     send(child.stdin.take().expect("standard input is piped"), input);
     let answer = receive(child.stdout.take().expect("standard output is piped"));
-    let deadline = Instant::now() + limit;
-    let bytes = answer.recv_timeout(limit).ok();
-    if bytes.is_some() && has_ended_by(&mut child, deadline) {
-        return bytes;
+    let line = answer.recv_timeout(limit).ok();
+    if line.is_none() || !has_ended_by(&mut child, Instant::now() + GRACE) {
+        child.kill().ok();
     }
-    child.kill().ok();
     child.wait().ok();
-    None
+    line
 }
 
-fn command(exe: &Path, folder: &Path) -> Command {
+pub(super) fn command(exe: &Path, folder: &Path) -> Command {
     let mut command = crate::hidden_command(exe);
     command
         .arg("--dir")
@@ -52,23 +57,23 @@ fn send(mut stdin: ChildStdin, input: Vec<u8>) {
     });
 }
 
-/// The head of the output, sent when the program closes it.
+/// The first line of the output, sent when it is whole. The rest is read and thrown away,
+/// so that a full pipe cannot stop the program.
 fn receive(mut stdout: ChildStdout) -> Receiver<Vec<u8>> {
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
         sender.send(read_head(&mut stdout)).ok();
+        io::copy(&mut stdout, &mut io::sink()).ok();
     });
     receiver
 }
 
+/// The bytes up to the first line break, at most 4 KiB. The source is left where it is.
 pub(super) fn read_head(source: &mut impl Read) -> Vec<u8> {
     let mut head = Vec::new();
-    source
-        .by_ref()
-        .take(MAX_ANSWER_BYTES)
-        .read_to_end(&mut head)
+    BufReader::new(source.by_ref().take(MAX_ANSWER_BYTES))
+        .read_until(b'\n', &mut head)
         .ok();
-    io::copy(source, &mut io::sink()).ok();
     head
 }
 

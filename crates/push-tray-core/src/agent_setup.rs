@@ -126,6 +126,8 @@ fn general<T>() -> Result<T, String> {
 
 /// The same rule as the bridge's: 1 to 32 small letters, digits and dashes, a letter
 /// first, and no device name of Windows. So a name cannot leave the agents' folder.
+/// The bridge has the original (`is_name` in push-bridge's `setup/request.rs`): change both
+/// together.
 fn is_name(name: &str) -> bool {
     name.len() <= MAX_NAME_BYTES
         && !DEVICE_NAMES.contains(&name)
@@ -150,13 +152,26 @@ fn request_bytes(form: &SetupForm) -> Result<Vec<u8>, String> {
 fn make_folder(agents_dir: &Path, name: &str) -> Result<(PathBuf, bool), String> {
     let folder = agents_dir.join(name);
     std::fs::create_dir_all(agents_dir).or_else(|_| general())?;
-    match std::fs::create_dir(&folder) {
+    match create_private_dir(&folder) {
         Ok(()) => Ok((folder, true)),
         Err(error) if error.kind() == ErrorKind::AlreadyExists && folder.is_dir() => {
             Ok((folder, false))
         }
         Err(_) => general(),
     }
+}
+
+/// Makes the folder with rights for the user alone.
+#[cfg(unix)]
+fn create_private_dir(folder: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().mode(0o700).create(folder)
+}
+
+/// On Windows the folder takes the rights of the folder above, which are the user's own.
+#[cfg(not(unix))]
+fn create_private_dir(folder: &Path) -> std::io::Result<()> {
+    std::fs::create_dir(folder)
 }
 
 /// The thumbprint of a good answer, else the sentence of the answer's problem. The answer

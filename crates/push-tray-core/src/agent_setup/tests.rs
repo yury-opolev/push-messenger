@@ -45,7 +45,13 @@ const LEAVES_A_FILE: Extra = Extra {
 /// Never ends by itself.
 const NEVER_ENDS: Extra = Extra {
     unix: "exec sleep 60",
-    windows: "ping -n 10 127.0.0.1 >nul",
+    windows: "ping -n 60 127.0.0.1 >nul",
+};
+
+/// Ends, but leaves a program behind that keeps standard output open.
+const LEAVES_A_CHILD: Extra = Extra {
+    unix: "sleep 30 &",
+    windows: "start /b ping -n 30 127.0.0.1",
 };
 
 /// More output than a pipe holds, after the answer.
@@ -58,16 +64,26 @@ fn write_script(dir: &Path, record: &Path, extra: &Extra, answer: &str) -> PathB
     let record = record.display();
     if cfg!(windows) {
         let path = dir.join("bridge.cmd");
+        let print = if answer.is_empty() {
+            String::new()
+        } else {
+            format!("echo {answer}\r\n")
+        };
         let text = format!(
-            "@echo off\r\necho %* > \"{record}\\args.txt\"\r\nfindstr \"^\" > \"{record}\\stdin.txt\"\r\necho {answer}\r\n{}\r\n",
+            "@echo off\r\necho %* > \"{record}\\args.txt\"\r\nfindstr \"^\" > \"{record}\\stdin.txt\"\r\n{print}{}\r\n",
             extra.windows
         );
         std::fs::write(&path, text).unwrap();
         path
     } else {
         let path = dir.join("bridge.sh");
+        let print = if answer.is_empty() {
+            String::new()
+        } else {
+            format!("printf '%s\\n' '{answer}'\n")
+        };
         let text = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{record}/args.txt'\ncat > '{record}/stdin.txt'\nprintf '%s\\n' '{answer}'\n{}\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{record}/args.txt'\ncat > '{record}/stdin.txt'\n{print}{}\n",
             extra.unix
         );
         std::fs::write(&path, text).unwrap();
@@ -117,6 +133,8 @@ fn a_bad_name_is_refused_before_a_folder_is_made() {
         "", "Coda", "1a", "-a", "a b", "a_b", "../x", "a/b", "é", &too_long, "con", "prn", "aux",
         "nul", "com1", "com9", "lpt1", "lpt9",
     ] {
+        // The same names as `a_name_has_1_to_32_small_letters_digits_and_dashes` in
+        // push-bridge's `setup/tests.rs`: change one list, change both.
         let result = set_up(&fake.exe, &agents, &form(name), LONG);
         assert_eq!(
             result,
@@ -126,6 +144,33 @@ fn a_bad_name_is_refused_before_a_folder_is_made() {
     }
     assert!(!agents.exists());
     assert_eq!(fake.read("args.txt"), "", "the program never ran");
+}
+
+#[test]
+fn the_good_names_of_the_bridge_are_good_here_too() {
+    // The same names as `a_name_has_1_to_32_small_letters_digits_and_dashes` in
+    // push-bridge's `setup/tests.rs`: change one list, change both.
+    let longest = "a".repeat(32);
+    for name in ["a", "coda-2", "com", "com10", "console", &longest] {
+        let (_dir, _fake, result) = {
+            let dir = TestDir::new();
+            let fake = Fake::new(&dir, &NOTHING, r#"{"ok":true,"thumbprint":"T"}"#);
+            let result = set_up(&fake.exe, &dir.path().join("agents"), &form(name), LONG);
+            (dir, fake, result)
+        };
+        assert!(result.is_ok(), "name {name}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_new_folder_is_private_to_the_user() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (dir, _fake, _result) = run_with(&LEAVES_A_FILE, r#"{"ok":true,"thumbprint":"T"}"#);
+    let folder = dir.path().join("agents").join("coda");
+    let mode = std::fs::metadata(folder).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
 }
 
 #[test]
@@ -156,14 +201,14 @@ fn a_good_answer_gives_the_folder_and_the_thumbprint() {
 fn the_code_goes_in_standard_input_and_never_in_the_arguments() {
     let (dir, fake, _result) = run_with(&NOTHING, r#"{"ok":true,"thumbprint":"T"}"#);
     let arguments = fake.read("args.txt");
-    assert!(!arguments.contains(CODE), "arguments: {arguments}");
+    assert!(!arguments.contains(CODE), "the code is in an argument");
     assert!(arguments.contains("--dir"));
     assert!(arguments.contains("setup"));
     assert!(arguments.contains("coda"));
     let folder = dir.path().join("agents").join("coda");
     assert!(arguments.contains(&folder.display().to_string()));
     let input: serde_json::Value = serde_json::from_str(fake.read("stdin.txt").trim()).unwrap();
-    assert_eq!(input["code"], CODE);
+    assert!(input["code"] == CODE, "the code is not in standard input");
     assert_eq!(input["server"], "https://chat.example.com");
     assert_eq!(input["name"], "coda");
     assert_eq!(input["coda"], "coda");
@@ -254,9 +299,9 @@ fn an_empty_folder_that_was_there_before_is_left_alone() {
 }
 
 #[test]
-fn a_program_that_never_ends_is_killed_after_the_limit() {
+fn a_program_that_never_answers_is_killed_after_the_limit() {
     let dir = TestDir::new();
-    let fake = Fake::new(&dir, &NEVER_ENDS, r#"{"ok":true,"thumbprint":"T"}"#);
+    let fake = Fake::new(&dir, &NEVER_ENDS, "");
     let agents = dir.path().join("agents");
     let started = Instant::now();
     let result = set_up(
@@ -266,8 +311,80 @@ fn a_program_that_never_ends_is_killed_after_the_limit() {
         Duration::from_millis(500),
     );
     assert_eq!(result, Err(GENERIC.to_owned()));
+    // The program would run for a minute by itself: only the kill ends it sooner.
     assert!(started.elapsed() < Duration::from_secs(20));
     assert!(!agents.join("coda").exists());
+}
+
+#[test]
+fn an_answer_that_came_is_kept_when_the_program_then_hangs() {
+    let dir = TestDir::new();
+    let fake = Fake::new(&dir, &NEVER_ENDS, r#"{"ok":true,"thumbprint":"T"}"#);
+    let started = Instant::now();
+    let result = set_up(&fake.exe, &dir.path().join("agents"), &form("coda"), LONG);
+    assert_eq!(result.map(|(_, thumbprint)| thumbprint), Ok("T".to_owned()));
+    assert!(started.elapsed() < Duration::from_secs(20), "it was killed");
+}
+
+#[test]
+fn a_refusal_that_came_is_kept_when_the_program_then_hangs() {
+    let dir = TestDir::new();
+    let fake = Fake::new(&dir, &NEVER_ENDS, &failure("code_refused"));
+    let result = set_up(&fake.exe, &dir.path().join("agents"), &form("coda"), LONG);
+    assert_eq!(
+        result,
+        Err(
+            "The code is wrong, used or too old. Make a new agent in the web app and use its code."
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_child_that_keeps_standard_output_open_does_not_delay_the_answer() {
+    let dir = TestDir::new();
+    let fake = Fake::new(&dir, &LEAVES_A_CHILD, r#"{"ok":true,"thumbprint":"T"}"#);
+    let started = Instant::now();
+    let result = set_up(&fake.exe, &dir.path().join("agents"), &form("coda"), LONG);
+    assert_eq!(result.map(|(_, thumbprint)| thumbprint), Ok("T".to_owned()));
+    assert!(started.elapsed() < Duration::from_secs(15));
+}
+
+#[test]
+fn a_program_that_does_not_read_its_input_does_not_hold_the_tray() {
+    let dir = TestDir::new();
+    let program = dir.path().join(if cfg!(windows) {
+        "bridge.cmd"
+    } else {
+        "bridge.sh"
+    });
+    let text = if cfg!(windows) {
+        "@echo off\r\necho {\"ok\":true,\"thumbprint\":\"T\"}\r\nping -n 60 127.0.0.1 >nul\r\n"
+    } else {
+        "#!/bin/sh\necho '{\"ok\":true,\"thumbprint\":\"T\"}'\nexec sleep 60\n"
+    };
+    std::fs::write(&program, text).unwrap();
+    make_executable(&program);
+    let mut big = form("coda");
+    big.coda = "c".repeat(4 * 1024 * 1024);
+    let started = Instant::now();
+    let result = set_up(&program, &dir.path().join("agents"), &big, LONG);
+    assert_eq!(result.map(|(_, thumbprint)| thumbprint), Ok("T".to_owned()));
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+fn the_program_gets_its_arguments_and_no_link_variable() {
+    let command = run::command(Path::new("bridge"), Path::new("folder"));
+    let arguments: Vec<_> = command.get_args().collect();
+    assert_eq!(arguments, ["--dir", "folder", "setup"]);
+    let removed = command
+        .get_envs()
+        .any(|(name, value)| name == push_mcp_connections::LINK_ENV && value.is_none());
+    assert!(
+        removed,
+        "the link variable stays in the program's environment"
+    );
 }
 
 #[test]
@@ -302,9 +419,9 @@ fn a_folder_that_cannot_be_made_is_the_general_sentence() {
 }
 
 #[test]
-fn the_output_is_read_to_its_end_and_only_its_head_is_kept() {
-    let mut source = std::io::Cursor::new(vec![b'x'; 100_000]);
-    let head = run::read_head(&mut source);
-    assert_eq!(head.len(), 4096);
-    assert_eq!(source.position(), 100_000, "the rest was read too");
+fn only_the_first_line_of_the_output_is_the_answer() {
+    let mut source = std::io::Cursor::new(b"first\nsecond\n".to_vec());
+    assert_eq!(run::read_head(&mut source), b"first\n");
+    let mut long = std::io::Cursor::new(vec![b'x'; 100_000]);
+    assert_eq!(run::read_head(&mut long).len(), 4096);
 }
