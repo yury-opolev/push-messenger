@@ -6,6 +6,7 @@
     <link rel="stylesheet" href="app.css">
     <script src="chat.js" defer></script>
     <script src="connections.js" defer></script>
+    <script src="agent-setup.js" defer></script>
     <script src="app.js" defer></script>
   </head>
   <body>
@@ -13,12 +14,51 @@
       <button id="showConnections" type="button" hidden>Connections</button>
       <ul id="agents" role="listbox" aria-label="Agents"></ul>
       <p id="noAgents" class="muted" hidden>No agents yet.</p>
+      <button id="addAgent" type="button">Add agent…</button>
       <button id="addFolder" type="button">Add agent folder…</button>
       <span id="addProblem" class="refused" role="status"></span>
     </nav>
 
     <main>
       <p id="configError" class="notice" role="alert" hidden></p>
+      <p id="setupDone" class="done" role="status"></p>
+      <form id="agentSetup" hidden novalidate aria-labelledby="agentSetupTitle" aria-busy="false">
+        <h1 id="agentSetupTitle">Add agent</h1>
+        <p id="setupProblem" class="refused" role="alert"></p>
+        <div class="field">
+          <label for="setupCode">Code</label>
+          <input id="setupCode" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="setupCodeHint">
+          <span id="setupCodeHint" class="hint">Paste what the web app gave you. It works once, for ten minutes.</span>
+        </div>
+        <div class="field">
+          <label for="setupServer">Server</label>
+          <input id="setupServer" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url" aria-describedby="setupServerHint">
+          <span id="setupServerHint" class="hint">Such as https://chat.example.com</span>
+        </div>
+        <div class="field">
+          <label for="setupName">Name on this computer</label>
+          <input id="setupName" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" value="coda" aria-describedby="setupNameHint">
+          <span id="setupNameHint" class="hint">Small letters, digits and dashes.</span>
+        </div>
+        <div class="field">
+          <label for="setupFolder">Folder the agent works in</label>
+          <span class="row">
+            <input id="setupFolder" type="text" autocomplete="off" spellcheck="false" aria-describedby="setupFolderHint">
+            <button id="chooseFolder" type="button">Choose…</button>
+          </span>
+          <span id="setupFolderHint" class="hint">The agent can read and change files here.</span>
+        </div>
+        <div class="field">
+          <label for="setupCoda">Coda program</label>
+          <input id="setupCoda" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" value="coda" aria-describedby="setupCodaHint">
+          <span id="setupCodaHint" class="hint">A name on the PATH, or the full path.</span>
+        </div>
+        <p id="setupKeyWarning" class="notice" hidden>On this computer the agent's key is a plain file. Anyone who can read your files can use it.</p>
+        <p class="row">
+          <button id="setupConnect" type="submit" disabled>Connect</button>
+          <button id="setupCancel" type="button">Cancel</button>
+        </p>
+      </form>
       <section id="connections" hidden aria-label="Connections">
         <h1>Connections</h1>
         <p>Each agent that lists a connection has your access to that server.</p>

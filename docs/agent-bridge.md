@@ -181,6 +181,9 @@ once, and does not advertise calls, so the owner's app shows the agent as unreac
 
 Keep the program somewhere stable: the logon task runs it from that path.
 
+The tray can do the steps 2 to 5 for you: press **Add agent…** and paste the line from the
+web app ([the form](#add-agent)). The steps below are the way by hand.
+
 ### 2. Write `config.json`
 
 Create `%LOCALAPPDATA%\push-messenger\coda-bridge\config.json`. Every field:
@@ -875,7 +878,7 @@ tabs).
 
 **Left:** the agents, each with its name (display name and handle), its badge, its state
 label (followed by the call in a few words, as in the menu, while one runs or rings) and
-its folder; below them "Add agent folder…".
+its folder; below them "Add agent…" and "Add agent folder…".
 
 **Right:** the selected agent, in four tabs.
 
@@ -1080,15 +1083,56 @@ console, or one an earlier tray process started: the bridges are not tied to the
 life, so after a tray crash they keep running and the next tray only shows them, as
 "running (started outside the tray)").
 
+### Add agent…
+
+**Add agent…** connects an agent with a one-time code. In the web app the person makes an
+agent and presses **Copy for the tray**. That copies one line: the server's address, a space
+and the code. In the tray they press **Add agent…** and paste the line in the Code or the
+Server field. Either field takes it and fills both.
+
+| Field | Starts as | Meaning |
+|---|---|---|
+| Code | empty | works once, for ten minutes |
+| Server | empty | the address the code goes to, shown above **Connect** |
+| Name on this computer | `coda` | 1 to 32 small letters, digits and dashes |
+| Folder the agent works in | empty, with **Choose…** | the agent can read and change files there |
+| Coda program | `coda` | a name on the `PATH`, or the full path |
+
+**Connect** stays off until the code, server, name and folder have text. While it works it
+says "Connecting…", and a second press does nothing. Then the form closes, the agent is in
+the list and starts, and a line says "Connected. Key: <thumbprint>. The agent's page in the
+web app must show the same key." Focus moves to the new agent. **Cancel** and Escape close
+the form and give the focus back to **Add agent…**.
+
+The tray makes the folder `%LOCALAPPDATA%\push-messenger\agents\<name>`. On other systems
+it is the matching state folder. Then the tray runs `push-agent-bridge --dir <folder> setup` with the
+fields as [one JSON object](#setup-from-one-json-object) on standard input, for at most 60
+seconds. A name with a space around it is trimmed. Then it adds the folder as **Add agent
+folder…** does. Each answer of `setup` has its own plain sentence. An
+answer that is not known gives "The agent could not be connected. Try again."
+
+When the agent is connected but the tray could not add the folder, the form closes and says
+"The agent is connected, but the tray could not add it. Use Add agent folder… and pick
+<folder>."
+
+The code field is empty when the form closes. It is also empty after a refused code. It stays
+after "The server could not be reached. Check the address and try again.", so that the person
+can try again. The field has `autocomplete="off"`. Windows can keep the clipboard's history,
+so the code works once and for ten minutes only. Outside Windows the key is a plain file,
+and the form then says so: "On this computer the agent's key is a plain file.
+Anyone who can read your files can use it."
+
 ### What it never does
 
-The tray never runs `keygen` or `enroll`, never touches keys, tokens, `config.json` or
-`state.json` (it only reads `config.json`'s `api_url` for "Open in messenger" and opens the
-file in its editor when asked), and never sees message content except the masked [chat
-peek](#chat-peek) in the window's Chat tab (and, when turned on, the menu's last agent
-line): the control channel's other requests and events carry states, counts, names and
-error codes only, and so do the tooltip and the notifications. It changes Scheduled Tasks
-only in a switch-over the user confirmed.
+The tray never touches a key or a token itself. It asks the bridge to set an agent up when
+the person fills in the form: it runs `setup`, and the bridge makes the key and writes
+`config.json` and `state.json`. The tray never runs `keygen` or `enroll`, and never writes
+`config.json` or `state.json`. It only reads `config.json`'s `api_url` for "Open in
+messenger" and opens the file in its editor when asked. It never sees message content except
+the masked [chat peek](#chat-peek) in the window's Chat tab (and, when turned on, the
+menu's last agent line). The control channel's other requests and events carry states,
+counts, names and error codes only, and so do the tooltip and the notifications. It changes
+Scheduled Tasks only in a switch-over the user confirmed.
 
 ### Security
 
@@ -1106,8 +1150,9 @@ only in a switch-over the user confirmed.
   and the global Tauri API is off. It reaches the app only through the app's own commands
   (`window_view`, `agent_view`, `act`, `open_folder`, `open_config`, `open_log`,
   `log_tail`, `peek`, `open_messenger`, `set_agent_setting`, `set_global_setting`,
-  `remove_agent`, `add_folder`, `set_start_at_logon`, `switch_over`, `quit`,
-  `report_motion`), which answer only the `main` window. The page renders everything with
+  `remove_agent`, `add_folder`, `agent_setup_info`, `pick_work_folder`, `set_up_agent`,
+  `set_start_at_logon`, `switch_over`, `quit`, `report_motion`), which answer only the `main`
+  window. Each of the three new ones checks that `tray.json` may be changed. The page renders everything with
   `textContent`, never HTML or Markdown, and shows no links. `peek` answers only while the
   window is visible.
 - "Open in messenger" opens only `https://<host>/` built from the bridge's own

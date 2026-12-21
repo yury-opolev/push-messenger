@@ -12,6 +12,10 @@ lives in [`crates/push-tray-core`](../../crates/push-tray-core); this is the Tau
 shell. The guide:
 [docs/agent-bridge.md](../../docs/agent-bridge.md#13-the-tray-app-push-agent-tray).
 
+**Add agent…** in the window connects an agent with a one-time code: paste the line that
+the web app copies, choose a folder and press Connect. The bridge does the work (`setup`);
+the tray never touches a key or a token itself. See [the form](../../docs/agent-bridge.md#add-agent).
+
 A left click on the tray icon opens the window, a right click shows the menu; an agent's
 menu line opens the window on that agent, and so does a second launch (without an agent).
 Closing the window hides it and remembers its size and place in `tray.json`.
@@ -20,7 +24,7 @@ Closing the window hides it and remembers its size and place in `tray.json`.
 
 Its own Cargo workspace (excluded from the root one), so Tauri stays out of the root
 lockfile, MSRV and Linux CI. No Tauri CLI and no Node are needed: the window's page in
-`dist/` (`index.html`, `app.js`, `app.css`) is plain HTML, CSS and JavaScript, embedded at
+`dist/` (`index.html`, `app.js`, `agent-setup.js`, `app.css`) is plain HTML, CSS and JavaScript, embedded at
 compile time.
 
 ```powershell
@@ -37,6 +41,7 @@ WebView2 runtime (part of Windows 10 and 11) for the window only.
 
 The page's chat rendering and its audit disclosure have Node tests. Run
 `node --test apps/push-agent-tray/tests/chat.test.js apps/push-agent-tray/tests/audit.test.js`.
+The "Add agent…" form has page tests too (`tests/agent-setup.test.js`, in Chromium as below).
 
 The heading and tabs stay fixed. Overview and Settings scroll within their panels;
 Chat and Logs keep their toolbars visible and scroll only the message/log list.

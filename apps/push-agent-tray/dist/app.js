@@ -370,6 +370,12 @@ async function call(problemId, command, args) {
   }
 }
 
+// A new agent is in the list: show it and give it the focus.
+async function onAdded(id) {
+  await refresh();
+  if (id && state.agents.some((agent) => agent.id === id)) select(id, true);
+}
+
 async function setAgentSetting(key, value) {
   const id = state.selected;
   if (!id) return;
@@ -502,11 +508,7 @@ function wire() {
     button.addEventListener("keydown", onTabKey);
   }
 
-  $("addFolder").addEventListener("click", async () => {
-    const id = await call("addProblem", "add_folder");
-    await refresh();
-    if (id && state.agents.some((agent) => agent.id === id)) select(id, true);
-  });
+  wireAgentSetup({ call, onAdded });
 
   $("startAtLogon").addEventListener("change", async (event) => {
     await call("globalProblem", "set_start_at_logon", { on: event.target.checked });
