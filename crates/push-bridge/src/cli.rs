@@ -11,7 +11,7 @@ usage: push-agent-bridge [--dir <folder>] <command>
 commands:
   keygen                 create the key if needed; print its storage and thumbprint
   thumbprint             print the thumbprint of the existing key
-  enroll [--code <code>|-]
+  enroll [--code <code> | --code -]
                          enroll with the owner's one-time code and register this device;
                          the code comes from --code <code>, from standard input with
                          --code -, or from PUSH_AGENT_ENROLL_CODE
@@ -183,7 +183,7 @@ pub fn parse(
                 drain_timeout = Some(seconds);
             }
             "--help" | "-h" => words.push("help".to_owned()),
-            _ if text.starts_with('-') => return Err(format!("unknown option {text}")),
+            _ if text.starts_with('-') => return Err(format!("unknown option {name}")),
             _ => words.push(text),
         }
     }
@@ -193,7 +193,7 @@ pub fn parse(
         }
         [] => return Err("no command given".to_owned()),
         [word] => command_named(word, &mut code, &mut reason, &mut drain_timeout)?,
-        [_, extra, ..] => return Err(format!("unexpected argument {extra}")),
+        [_, _, ..] => return Err("unexpected argument".to_owned()),
     };
     if code.is_some() {
         return Err("--code belongs to enroll".to_owned());
@@ -310,8 +310,10 @@ mod tests {
         for (args, reason) in [
             (&[][..], "no command given"),
             (&["start"], "unknown command start"),
-            (&["run", "status"], "unexpected argument status"),
+            (&["run", "status"], "unexpected argument"),
             (&["--verbose", "run"], "unknown option --verbose"),
+            (&["enroll", "SECRET-CODE"], "unexpected argument"),
+            (&["--cod=SECRET-CODE", "enroll"], "unknown option --cod"),
             (&["run", "--dir"], "--dir needs a folder"),
             (&["--dir=", "run"], "--dir needs a folder"),
             (&["--dir", "a", "--dir", "b", "run"], "--dir is given twice"),

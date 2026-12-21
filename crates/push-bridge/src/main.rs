@@ -8,7 +8,7 @@ mod signer;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use push_bridge::backend::Backend;
@@ -19,6 +19,7 @@ use push_bridge::control::{Action, Calls, ControlCall, ControlHandle, ControlHub
 use push_bridge::core::{Bridge, BridgeError, BridgeOptions, CallFlag};
 use push_bridge::echo::EchoBackend;
 use push_bridge::enroll_code::read_process_code;
+use push_bridge::forward::forward;
 use push_bridge::logging;
 use push_bridge::messenger::{EVENT_QUEUE, Reconnect, SdkMessenger};
 use push_bridge::state::{self, BridgeSecretStore, StateFile};
@@ -33,7 +34,7 @@ use push_bridge_control::{
     AdapterStatus, BridgeState, Call, ErrorBody, Event as ControlEvent, PauseParams, endpoint,
     instance_id,
 };
-use push_sdk::{Client, Event, Events, Platform, SdkError};
+use push_sdk::{Client, Events, Platform, SdkError};
 use serde_json::json;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
@@ -165,8 +166,11 @@ async fn perform_service(dir: &Path, command: Command) -> Result<(), Failure> {
         Command::Connect { name } => push_mcp_connections::adapter::run_stdio(&name)
             .await
             .map_err(|_| Failure::general("connection adapter failed")),
-        // `perform` has done the others.
-        _ => Ok(()),
+        Command::Help
+        | Command::Keygen
+        | Command::Thumbprint
+        | Command::Status
+        | Command::Enroll { .. } => Ok(()),
     }
 }
 
@@ -799,24 +803,6 @@ fn between_runs(call: ControlCall) -> Between {
     };
     let _ = call.reply.send(reply);
     between
-}
-
-/// Forwards the client's events to the bridge loop that currently runs: the returned
-/// sender is replaced for each loop. Events between loops are dropped.
-fn forward(mut events: Events) -> Arc<Mutex<mpsc::Sender<Event>>> {
-    let (closed, _) = mpsc::channel(1);
-    let target = Arc::new(Mutex::new(closed));
-    let current = Arc::clone(&target);
-    tokio::spawn(async move {
-        while let Some(event) = events.next().await {
-            let sender = current
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone();
-            let _ = sender.send(event).await;
-        }
-    });
-    target
 }
 
 #[cfg(test)]

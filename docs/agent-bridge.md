@@ -266,11 +266,12 @@ Pass the code on standard input. Other programs of the same user can read the ar
 a running program, so a code in an argument is worse:
 
 ```powershell
+$code = Read-Host "Code"
 $code | C:\Tools\push-agent-bridge.exe enroll --code -
 ```
 
 Or set `PUSH_AGENT_ENROLL_CODE` and run `enroll` with no code. Only `enroll` reads that
-variable, and `--code` wins over it. A code as an argument still works:
+variable, and `--code` wins over it. Remove the variable after `enroll`, so that the bridge's programs do not inherit it. A code as an argument still works:
 
 ```powershell
 C:\Tools\push-agent-bridge.exe enroll --code <code>
@@ -343,7 +344,7 @@ push-agent-bridge [--dir <folder>] <command>
 |---|---|
 | `keygen` | creates the key if needed; prints its storage and thumbprint |
 | `thumbprint` | prints the thumbprint of the existing key |
-| `enroll [--code <code>\|-]` | enrolls with the owner's one-time code and registers this device. The code comes from `--code -` (one line of standard input), `--code <code>` or `PUSH_AGENT_ENROLL_CODE`. An option wins over the variable. Prefer standard input: other programs of the same user can read arguments |
+| `enroll [--code <code> \| --code -]` | enrolls with the owner's one-time code and registers this device. The code comes from `--code -` (one line of standard input), `--code <code>` or `PUSH_AGENT_ENROLL_CODE`. An option wins over the variable. Prefer standard input: other programs of the same user can read arguments |
 | `run` | runs the bridge until Ctrl-C (what the logon task runs) |
 | `status` | prints the configuration path (and what is wrong with it), the key and its thumbprint, the agent user, the device, the folder, the sessions per folder, voice (`off (no calls section)`, `off (no calls.adapter)`, the voice adapter's state such as `adapter ready (…)`, or configured in a build without voice; [details](#build-with-voice)) and the log's path; no secrets |
 | `pause [--reason <text>] [--drain-timeout <seconds>]` | asks the running bridge (through its [control channel](#14-control-channel-for-other-tools)) to [pause Coda for an upgrade](#15-upgrade-mode): Coda finishes its work (600 s at most by default), saves its state and is stopped; prints "Coda is paused; its program is released." once its program can be replaced. The bridge starts Coda again with its state once the program file changed, and holds the owner's texts meanwhile |

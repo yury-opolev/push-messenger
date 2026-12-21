@@ -5,6 +5,7 @@ pub mod backend;
 pub mod frame;
 pub mod framing;
 pub mod mcp_config;
+pub mod removed_env;
 pub mod rpc;
 #[doc(hidden)]
 pub mod testing;

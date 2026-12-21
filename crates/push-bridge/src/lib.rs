@@ -16,6 +16,7 @@ pub mod echo;
 pub mod enroll_code;
 pub mod exe;
 pub mod folders;
+pub mod forward;
 pub mod images;
 pub mod logging;
 pub mod mask;

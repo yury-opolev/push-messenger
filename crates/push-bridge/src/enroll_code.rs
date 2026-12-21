@@ -82,7 +82,12 @@ fn read_line(input: &mut dyn BufRead) -> Result<String, String> {
     if bytes.len() == MAX_LINE_BYTES && !bytes.ends_with(b"\n") {
         return Err(TOO_LONG.to_owned());
     }
-    String::from_utf8(bytes).map_err(|_| "the code on standard input is not text".to_owned())
+    let text = String::from_utf8(bytes)
+        .map_err(|_| "the code on standard input is not text".to_owned())?;
+    Ok(match text.strip_prefix('\u{feff}') {
+        Some(rest) => rest.to_owned(),
+        None => text,
+    })
 }
 
 fn checked(text: &str, empty: &str) -> Result<String, String> {
@@ -169,6 +174,18 @@ mod tests {
         let result = read_code(&CodeSource::StandardInput, &mut input, &no_env);
         assert_eq!(result, Err("the code is longer than 256 bytes".to_owned()));
         assert!(input.position() < 2_000);
+    }
+
+    #[test]
+    fn one_leading_byte_order_mark_is_not_part_of_the_code() {
+        assert_eq!(
+            read(&CodeSource::StandardInput, "\u{feff}ABCD-1234\r\n"),
+            Ok("ABCD-1234".into())
+        );
+        assert_eq!(
+            read(&CodeSource::StandardInput, "\u{feff}\r\n"),
+            Err("the code on standard input is empty".to_owned())
+        );
     }
 
     #[test]
