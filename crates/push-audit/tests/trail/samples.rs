@@ -1,7 +1,7 @@
 //! One sample record for each kind, with fixed ids and times.
 
 use push_audit::record::agent::{
-    ActionOutcome, ActionTaken, CorrelationQuality, LoopPaused, McpCall, McpStatus,
+    ActionOutcome, ActionTaken, ActionsDropped, CorrelationQuality, LoopPaused, McpCall, McpStatus,
     PermissionDecided, PermissionDecision, Provenance, TurnChanged, TurnPhase,
 };
 use push_audit::record::chat::{
@@ -254,6 +254,7 @@ fn agent_samples() -> Vec<AuditRecord> {
             action: label("send_message"),
             target: Some(id(11)),
             arguments: Some(Arguments::redacted(json!({ "text": "hi", "weight": 0.5 }))),
+            arguments_refused: false,
             outcome: ActionOutcome::Held,
             reason: Some(label("needs_owner_approval")),
             result_status: None,
@@ -266,6 +267,7 @@ fn agent_samples() -> Vec<AuditRecord> {
             method: label("tools/call"),
             tool: Some(label("read_file")),
             arguments: Some(Arguments::redacted(json!({ "path": "notes.txt" }))),
+            arguments_refused: false,
             status: McpStatus::Ok,
             error_code: None,
             result_size: Some(512),
@@ -281,6 +283,10 @@ fn agent_samples() -> Vec<AuditRecord> {
         })),
         agent_record(Payload::LoopPaused(LoopPaused {
             reason: label("agent_turns"),
+        })),
+        agent_record(Payload::ActionsDropped(ActionsDropped {
+            buffer_full: 3,
+            not_member: 1,
         })),
     ]
 }

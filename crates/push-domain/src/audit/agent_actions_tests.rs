@@ -2,7 +2,7 @@
 
 use chrono::{TimeDelta, Utc};
 use push_audit::record::agent::{
-    ActionOutcome, ActionTaken, CorrelationQuality, LoopPaused, McpCall, McpStatus,
+    ActionOutcome, ActionTaken, ActionsDropped, CorrelationQuality, LoopPaused, McpCall, McpStatus,
     PermissionDecided, PermissionDecision, TurnChanged, TurnPhase,
 };
 use push_audit::record::{ActorKind, AuditRecord, Body, Payload, RecordKind};
@@ -57,6 +57,7 @@ fn action(arguments: bool) -> Payload {
         action: label("send_message"),
         target: None,
         arguments: arguments.then(|| Arguments::redacted(json!({ "text": "hi" }))),
+        arguments_refused: false,
         outcome: ActionOutcome::Allowed,
         reason: None,
         result_status: None,
@@ -72,6 +73,7 @@ fn mcp(arguments: bool) -> Payload {
         method: label("tools/call"),
         tool: Some(label("read_file")),
         arguments: arguments.then(|| Arguments::redacted(json!({ "path": "a" }))),
+        arguments_refused: false,
         status: McpStatus::Ok,
         error_code: None,
         result_size: None,
@@ -333,4 +335,66 @@ async fn reported_versions_need_an_agent() {
     };
 
     assert_eq!(svc.record_agent_actions(agent, reporting).await, Ok(()));
+}
+
+fn gaps(records: &[AuditRecord]) -> Vec<ActionsDropped> {
+    records
+        .iter()
+        .filter_map(|record| match payload(record) {
+            Payload::ActionsDropped(gap) => Some(gap.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn events_the_bridge_dropped_leave_a_record_of_the_gap() {
+    let (svc, owner, agent, _) = world(config()).await;
+    let counted = AgentActionBatch {
+        dropped: 3,
+        ..batch(Vec::new())
+    };
+
+    svc.record_agent_actions(agent, counted.clone())
+        .await
+        .unwrap();
+    svc.record_agent_actions(agent, counted).await.unwrap();
+    svc.record_agent_actions(agent, batch(Vec::new()))
+        .await
+        .unwrap();
+
+    let records = records(&svc).await;
+    let expected = ActionsDropped {
+        buffer_full: 3,
+        not_member: 0,
+    };
+    assert_eq!(gaps(&records), [expected], "once, and none without a gap");
+    assert_eq!(records[0].actor.id, agent.0);
+    assert_eq!(records[0].actor.owner_id, Some(owner.0));
+    assert_eq!(records[0].conversation_id, None);
+}
+
+#[tokio::test]
+async fn events_of_a_conversation_the_agent_is_not_in_are_counted_in_the_gap() {
+    let (svc, owner, agent, chat) = world(config()).await;
+    let stranger = user(&svc).await;
+    befriend(&svc, owner, stranger).await;
+    let foreign = svc.open_direct(owner, stranger).await.unwrap();
+    let events = vec![
+        event(Some(foreign), turn()),
+        event(Some(ConversationId::new()), turn()),
+        event(Some(chat), turn()),
+    ];
+
+    svc.record_agent_actions(agent, batch(events))
+        .await
+        .unwrap();
+
+    let records = records(&svc).await;
+    let expected = ActionsDropped {
+        buffer_full: 0,
+        not_member: 2,
+    };
+    assert_eq!(gaps(&records), [expected]);
+    assert_eq!(records.len(), 2, "the turn of the real chat and the gap");
 }

@@ -68,6 +68,10 @@ pub struct ActionTaken {
     /// Left out with `content: metadata`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arguments: Option<Arguments>,
+    /// The agent sent arguments that the server refused to keep: too big, not JSON or holding
+    /// a secret. Independent of the policy's reason.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub arguments_refused: bool,
     pub outcome: ActionOutcome,
     /// A reason code of the policy, such as `not_allowed_by_owner`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -110,6 +114,10 @@ pub struct McpCall {
     /// Left out with `content: metadata`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arguments: Option<Arguments>,
+    /// The agent sent arguments that the server refused to keep: too big, not JSON or holding
+    /// a secret. Independent of the policy's reason.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub arguments_refused: bool,
     pub status: McpStatus,
     /// The JSON-RPC error code, with an error status. The error message is never recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -147,4 +155,17 @@ pub struct PermissionDecided {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoopPaused {
     pub reason: Label,
+}
+
+/// Events of an agent that the trail does not hold, counted so the gap is visible.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionsDropped {
+    /// Dropped by the agent's bridge because its buffer was full.
+    pub buffer_full: u32,
+    /// Refused by the server because the agent was not a member of their conversation.
+    pub not_member: u32,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }

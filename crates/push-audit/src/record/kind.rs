@@ -2,7 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::agent::{ActionTaken, LoopPaused, McpCall, PermissionDecided, TurnChanged};
+use super::agent::{
+    ActionTaken, ActionsDropped, LoopPaused, McpCall, PermissionDecided, TurnChanged,
+};
 use super::chat::{
     AttachmentAccessed, AttachmentStored, CallEnded, MessageDeleted, MessageEdited, MessageSent,
 };
@@ -89,6 +91,7 @@ kinds! {
     McpCall = "mcp.call", Some(AgentActions);
     PermissionDecided = "permission.decided", Some(AgentActions);
     LoopPaused = "agent.loop_paused", Some(AgentActions);
+    ActionsDropped = "agent.actions_dropped", Some(AgentActions);
     ConfigApplied = "audit.config", None;
     RecordingChanged = "recording.changed", None;
     OptOutChanged = "opt_out.changed", None;

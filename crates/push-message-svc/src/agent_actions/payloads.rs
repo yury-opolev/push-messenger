@@ -106,19 +106,15 @@ fn tool_call(call: AgentToolCall) -> Result<ActionTaken, Status> {
         AgentOutcome::Blocked => ActionOutcome::Blocked,
         AgentOutcome::Unspecified => return Err(invalid("outcome is required")),
     };
-    let (arguments, refused) = arguments(&call.arguments_json);
-    let reason = optional_label(&call.reason, "reason")?;
+    let (arguments, arguments_refused) = arguments(&call.arguments_json);
     Ok(ActionTaken {
         action_id: optional_id(&call.action_id, "action_id")?.unwrap_or_else(Uuid::now_v7),
         action: label(&call.action, "action")?,
         target: optional_id(&call.target, "target")?,
         arguments,
+        arguments_refused,
         outcome,
-        reason: reason.or_else(|| {
-            refused
-                .then(|| Label::parse("arguments_refused").ok())
-                .flatten()
-        }),
+        reason: optional_label(&call.reason, "reason")?,
         result_status: optional_label(&call.result_status, "result_status")?,
         result_size: call.result_size,
         duration_ms: call.duration_ms,
@@ -151,12 +147,14 @@ fn mcp_call(call: AgentMcpCall) -> Result<Option<McpCall>, Status> {
         true => CorrelationQuality::Ambiguous,
         false => CorrelationQuality::Exact,
     };
+    let (arguments, arguments_refused) = arguments(&call.arguments_json);
     Ok(Some(McpCall {
         connection: label(&call.connection, "connection")?,
         destination,
         method: label(&call.method, "method")?,
         tool: optional_label(&call.tool, "tool")?,
-        arguments: arguments(&call.arguments_json).0,
+        arguments,
+        arguments_refused,
         status,
         error_code: call.error_code,
         result_size: call.result_size,

@@ -28,7 +28,7 @@ impl Client {
         if self.agent_actions().is_none() {
             return Err(not_available());
         }
-        match self.request(batch.into_request()).await? {
+        match self.request(batch.into_request()?).await? {
             response::Body::Done(_) => Ok(()),
             _ => Err(unexpected()),
         }
@@ -47,7 +47,9 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use push_proto::v1::{AgentAction, AgentTurn, AgentTurnPhase, ClientVersions, ErrorCode};
+    use push_proto::v1::{
+        AgentAction, AgentToolCall, AgentTurn, AgentTurnPhase, ClientVersions, ErrorCode,
+    };
     use uuid::Uuid;
 
     use super::*;
@@ -173,5 +175,47 @@ mod tests {
             expected.map(|(code, retry)| (code.to_owned(), retry))
         );
         assert!(gateway.agent_batches().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_batch_over_a_frame_is_refused_before_it_is_sent_so_the_caller_splits_it() {
+        let (auth, gateway) = fakes().await;
+        gateway.agent_actions_on(true);
+        let (client, _events) = bridge(&auth, &gateway, true).await;
+        let arguments = format!(r#"{{"text":"{}"}}"#, "a".repeat(4096));
+        let call = AgentToolCall {
+            action: "send_message".into(),
+            arguments_json: arguments,
+            ..AgentToolCall::default()
+        };
+        let action = AgentAction {
+            event: Some(agent_action::Event::ToolCall(call)),
+            ..AgentAction::default()
+        };
+        let too_big = RecordBatch {
+            actions: vec![action.clone(); 100],
+            ..batch()
+        };
+        let halves = |part: &[AgentAction]| RecordBatch {
+            actions: part.to_vec(),
+            ..batch()
+        };
+
+        let refused = client
+            .record_agent_actions(too_big.clone())
+            .await
+            .unwrap_err();
+
+        assert_eq!(refused.code(), "invalid");
+        assert!(!refused.is_retryable());
+        assert!(gateway.agent_batches().is_empty());
+        for part in too_big.actions.chunks(25) {
+            client.record_agent_actions(halves(part)).await.unwrap();
+        }
+        assert_eq!(gateway.agent_batches().len(), 4);
+        assert_eq!(
+            client.agent_actions().map(|offer| offer.arguments),
+            Some(true)
+        );
     }
 }

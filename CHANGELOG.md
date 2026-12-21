@@ -18,7 +18,9 @@ Notable changes for consumers of push-messenger. Newest first.
   not store them on the entry, so no recipient sees them. The database has a new migration,
   `0025_audit_agent_actions.sql`. The SDK has `Config::agent_actions`,
   `Client::record_agent_actions` and `Client::set_correlation`. Its local database has a new
-  schema version.
+  schema version. A batch is at most 127 KiB encoded. Events that a bridge dropped, or that
+  the server refused, are counted in an `agent.actions_dropped` record. Refused arguments
+  are a flag, `arguments_refused`, of the action or MCP call.
 
 - **Audit load, ledger rebuild and export expiry (preview).** `POST /v1/audit/loads` and
   `push-admin audit load` bring finalized days back from the archive into the hot store

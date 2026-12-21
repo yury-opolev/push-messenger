@@ -294,3 +294,23 @@ fn a_permission_decision_keeps_the_time_its_prompt_opened() {
         decided
     );
 }
+
+#[test]
+fn refused_arguments_are_a_flag_of_their_own_that_older_lines_lack() {
+    let line = decode_line(pinned("agent.action")).unwrap();
+    let Body::Plain(Payload::ActionTaken(mut action)) = line.record.body else {
+        panic!("not an action record");
+    };
+    assert!(!action.arguments_refused);
+    assert!(
+        !serde_json::to_string(&action)
+            .unwrap()
+            .contains("arguments_refused")
+    );
+
+    action.arguments_refused = true;
+    let text = serde_json::to_string(&action).unwrap();
+
+    assert!(text.contains("\"arguments_refused\":true"), "{text}");
+    assert_eq!(serde_json::from_str::<ActionTaken>(&text).unwrap(), action);
+}

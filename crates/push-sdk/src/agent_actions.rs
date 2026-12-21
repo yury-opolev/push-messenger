@@ -38,13 +38,21 @@ pub struct RecordBatch {
 }
 
 impl RecordBatch {
-    pub(crate) fn into_request(self) -> request::Body {
-        request::Body::RecordAgentActions(v1::RecordAgentActions {
+    /// The request, unless it would not fit in a frame: that is invalid, and the caller
+    /// splits the batch.
+    pub(crate) fn into_request(self) -> Result<request::Body, SdkError> {
+        let batch = v1::RecordAgentActions {
             batch_id: self.batch_id.as_bytes().to_vec(),
             actions: self.actions,
             versions: self.versions,
             dropped: self.dropped,
-        })
+        };
+        if !batch.fits_in_frame() {
+            return Err(SdkError::Invalid(
+                "the batch is bigger than a frame: split it".to_owned(),
+            ));
+        }
+        Ok(request::Body::RecordAgentActions(batch))
     }
 }
 
@@ -132,7 +140,7 @@ mod tests {
             dropped: 4,
         };
 
-        let request::Body::RecordAgentActions(sent) = batch.clone().into_request() else {
+        let request::Body::RecordAgentActions(sent) = batch.clone().into_request().unwrap() else {
             panic!("a record request");
         };
 

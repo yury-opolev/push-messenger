@@ -536,7 +536,8 @@ message Done {}
 // it, and only when Ready listed CAPABILITY_AGENT_ACTIONS. Errors:
 // NOT_ALLOWED for a person. NOT_AVAILABLE while audit is off or does not record agent
 // actions. INVALID for a batch over 100 actions, a bad id or label, or arguments_json over
-// 4 KiB. The server does not record an action of a conversation it does not record.
+// 4 KiB. The whole message is at most 127 KiB encoded, so a full batch of large arguments
+// does not fit: split it. A bigger frame closes the connection. The server does not record an action of a conversation it does not record.
 // Sending the same batch_id again answers Done and records nothing.
 message RecordAgentActions {
   // 16 bytes chosen by the client. Reuse it when a batch is sent again.

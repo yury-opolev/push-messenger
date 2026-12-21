@@ -2,7 +2,7 @@
 //! prompts. The agent's bridge sends them in batches (docs/audit-trail.md).
 
 use chrono::{DateTime, Utc};
-use push_audit::record::agent::{ActionTaken, McpCall};
+use push_audit::record::agent::{ActionTaken, ActionsDropped, McpCall};
 use push_audit::record::{Actor, Payload, Timestamp};
 use push_audit::{Content, EventFamily};
 use uuid::Uuid;
@@ -54,6 +54,8 @@ where
     /// rule records the conversation. An event without a conversation is recorded unless
     /// the agent's opt-out counts. With `content: metadata`, arguments are left out. A full
     /// outbox refuses an event and counts it, but the batch is still accepted, and
+    /// events that the bridge dropped, or of a conversation the agent is not in, are counted in
+    /// one `agent.actions_dropped` record. Also,
     /// `failClosed` does not refuse a batch. The same `batch_id` from the same agent is
     /// answered and records nothing.
     pub async fn record_agent_actions(
@@ -104,10 +106,35 @@ async fn record_batch<T: Tx>(
         tx.report_agent_client(agent, versions, now).await?;
     }
     let actor = rule::actor(&states, agent);
+    let mut gap = ActionsDropped {
+        buffer_full: batch.dropped,
+        not_member: 0,
+    };
     for event in batch.events {
-        record_event(tx, settings, (&actor, &states[0]), event, now).await?;
+        match record_event(tx, settings, (&actor, &states[0]), event, now).await? {
+            Verdict::NotMember => gap.not_member += 1,
+            Verdict::Recorded | Verdict::NotRecorded => {}
+        }
+    }
+    if gap.buffer_full > 0 || gap.not_member > 0 {
+        let gap = AgentEvent {
+            client_ts: None,
+            correlation: None,
+            conversation: None,
+            payload: Payload::ActionsDropped(gap),
+        };
+        record_event(tx, settings, (&actor, &states[0]), gap, now).await?;
     }
     Ok(())
+}
+
+/// What became of an event.
+enum Verdict {
+    Recorded,
+    /// The rule does not record it, or the agent opted out.
+    NotRecorded,
+    /// The agent is not a member of the event's conversation.
+    NotMember,
 }
 
 /// Queues the record of `event` when the rule records it. `who` is the agent's actor and
@@ -118,39 +145,50 @@ async fn record_event<T: Tx>(
     who: (&Actor, &AuditMember),
     event: AgentEvent,
     now: DateTime<Utc>,
-) -> DomainResult<()> {
+) -> DomainResult<Verdict> {
     let (actor, state) = who;
-    if !is_recorded(tx, settings, state, event.conversation).await? {
-        return Ok(());
+    let verdict = verdict(tx, settings, state, event.conversation).await?;
+    if !matches!(verdict, Verdict::Recorded) {
+        return Ok(verdict);
     }
     let mut draft = Draft::new(actor.clone(), now, with_content(settings, event.payload));
     draft.conversation = event.conversation;
     let mut record = draft.build(settings);
     record.client_ts = event.client_ts.map(Timestamp);
     record.correlation = event.correlation.map(Into::into);
-    offer(tx, settings, &record).await.map(drop)
+    offer(tx, settings, &record).await?;
+    Ok(Verdict::Recorded)
 }
 
 /// Whether the rule records an event of `conversation` by the agent with this state.
-async fn is_recorded<T: Tx>(
+async fn verdict<T: Tx>(
     tx: &mut T,
     settings: &AuditSettings,
     agent: &AuditMember,
     conversation: Option<ConversationId>,
-) -> DomainResult<bool> {
+) -> DomainResult<Verdict> {
     let Some(conversation) = conversation else {
-        return Ok(!rule::counts_opt_out(settings.config(), agent));
+        let counts = rule::counts_opt_out(settings.config(), agent);
+        return Ok(if counts {
+            Verdict::NotRecorded
+        } else {
+            Verdict::Recorded
+        });
     };
     let members = tx.members(conversation).await?;
     if !members
         .iter()
         .any(|row| row.is_current() && row.user_id == agent.user)
     {
-        return Ok(false);
+        return Ok(Verdict::NotMember);
     }
-    recorded_among(tx, settings, &members).await
+    let recorded = recorded_among(tx, settings, &members).await?;
+    Ok(if recorded {
+        Verdict::Recorded
+    } else {
+        Verdict::NotRecorded
+    })
 }
-
 /// The payload as the settings keep it: without arguments for `content: metadata`.
 fn with_content(settings: &AuditSettings, payload: Payload) -> Payload {
     if settings.config().content == Content::Full {

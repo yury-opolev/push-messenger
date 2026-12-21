@@ -240,24 +240,32 @@ async fn arguments_that_are_too_big_or_hold_a_secret_are_dropped_and_the_action_
         .await
         .unwrap();
 
-    let kept: Vec<bool> = records(&world)
+    let seen: Vec<(bool, bool, Option<String>)> = records(&world)
         .await
         .iter()
         .map(|record| match payload(record) {
             Payload::ActionTaken(action) => {
                 assert_eq!(action.outcome, ActionOutcome::Refused);
-                action.arguments.is_some()
+                let reason = action
+                    .reason
+                    .as_ref()
+                    .map(|reason| reason.as_str().to_owned());
+                (action.arguments.is_some(), action.arguments_refused, reason)
             }
             other => panic!("{other:?}"),
         })
         .collect();
-    let mut expected = vec![false; secrets.len() + 1];
-    expected.push(true);
-    assert_eq!(kept, expected);
+    let policy = Some("not_allowed_by_owner".to_owned());
+    let mut expected = vec![(false, true, policy.clone()); secrets.len() + 1];
+    expected.push((true, false, policy));
+    assert_eq!(
+        seen, expected,
+        "the policy's reason stays, the refusal is its own flag"
+    );
 }
 
 #[tokio::test]
-async fn an_action_without_a_reason_names_refused_arguments() {
+async fn an_action_without_a_reason_has_no_reason_when_its_arguments_are_refused() {
     let world = world(Some(config())).await;
     let mut action = tool(r#"{"note":"password=hunter2"}"#);
     if let Some(agent_action::Event::ToolCall(call)) = action.event.as_mut() {
@@ -268,13 +276,45 @@ async fn an_action_without_a_reason_names_refused_arguments() {
         .await
         .unwrap();
 
-    let reason = match payload(&records(&world).await[0]) {
-        Payload::ActionTaken(action) => action.reason.clone(),
+    match payload(&records(&world).await[0]) {
+        Payload::ActionTaken(action) => {
+            assert_eq!(
+                (action.reason.clone(), action.arguments_refused),
+                (None, true)
+            );
+        }
         other => panic!("{other:?}"),
-    };
-    assert_eq!(reason.unwrap().as_str(), "arguments_refused");
+    }
 }
 
+#[tokio::test]
+async fn an_mcp_call_with_refused_arguments_says_so() {
+    let world = world(Some(config())).await;
+    let mut refused = mcp("mcp.example.com");
+    let mut fine = mcp("mcp.example.com");
+    for (action, json) in [
+        (&mut refused, r#"{"k":"password=hunter2"}"#),
+        (&mut fine, r#"{"k":1}"#),
+    ] {
+        if let Some(agent_action::Event::McpCall(call)) = action.event.as_mut() {
+            call.arguments_json = json.into();
+        }
+    }
+
+    record(&world.svc, world.agent, batch(vec![refused, fine]))
+        .await
+        .unwrap();
+
+    let seen: Vec<(bool, bool)> = records(&world)
+        .await
+        .iter()
+        .map(|record| match payload(record) {
+            Payload::McpCall(call) => (call.arguments.is_some(), call.arguments_refused),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(seen, [(false, true), (true, false)]);
+}
 #[tokio::test]
 async fn an_mcp_call_to_a_destination_with_secrets_is_dropped_whole() {
     let world = world(Some(config())).await;
@@ -417,4 +457,19 @@ async fn identify_offers_agent_actions_and_their_arguments_to_agents_only() {
     }
 
     assert_eq!(offered, [(true, true), (false, false)]);
+}
+
+#[tokio::test]
+async fn a_batch_over_the_byte_limit_is_invalid_and_a_smaller_one_is_taken() {
+    let world = world(Some(config())).await;
+    let arguments = format!(r#"{{"text":"{}"}}"#, "a".repeat(4000));
+    let too_big = batch(vec![tool(&arguments); MAX_ACTIONS]);
+    let fits = batch(vec![tool(&arguments); 24]);
+
+    let refused = record(&world.svc, world.agent, too_big).await.unwrap_err();
+
+    assert_eq!(code_of(&refused), ErrorCode::Invalid);
+    assert!(refused.message().contains("split"), "{}", refused.message());
+    assert!(records(&world).await.is_empty());
+    assert!(record(&world.svc, world.agent, fits).await.is_ok());
 }

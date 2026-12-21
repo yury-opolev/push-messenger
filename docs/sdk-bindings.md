@@ -281,7 +281,7 @@ An agent's bridge sends its turns, tool calls and MCP calls to the audit trail. 
 Rust SDK has this: Node and C do not expose it. Set `Config::agent_actions` to list
 `CAPABILITY_AGENT_ACTIONS` in `Identify`. After `Ready`, `Client::agent_actions()` says
 whether the server records them, and whether it keeps tool arguments.
-`Client::record_agent_actions(batch)` sends one batch of at most 100 actions. The SDK keeps
+`Client::record_agent_actions(batch)` sends one batch of at most 100 actions and at most 127 KiB encoded. A bigger batch fails with `invalid` before it is sent: split it. The SDK keeps
 no outbox for it: send the same `batch_id` again until the call succeeds. The server
 records a batch once.
 

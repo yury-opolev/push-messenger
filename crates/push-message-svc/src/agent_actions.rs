@@ -33,6 +33,9 @@ pub(crate) async fn record<S: Store, C: Clock, N: Notifier>(
 }
 
 fn batch(call: RecordAgentActions) -> Result<AgentActionBatch, Status> {
+    if !call.fits_in_frame() {
+        return Err(invalid("a batch is at most 127 KiB: split it"));
+    }
     if call.actions.len() > MAX_ACTIONS {
         return Err(invalid(format!(
             "a batch holds at most {MAX_ACTIONS} actions"

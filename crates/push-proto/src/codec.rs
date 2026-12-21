@@ -9,6 +9,9 @@ use crate::v1::{Error, ErrorCode, Frame, frame::Body};
 /// (64 KiB, `push_domain::MAX_TEXT_BYTES`) with room for the other fields.
 pub const MAX_FRAME_BYTES: usize = 128 * 1024;
 
+/// Largest RecordAgentActions message: a frame with room for the request's other fields.
+pub const MAX_AGENT_BATCH_BYTES: usize = MAX_FRAME_BYTES - 1024;
+
 /// Why a WebSocket message is not a usable frame.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FrameError {
