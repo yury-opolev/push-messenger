@@ -165,6 +165,16 @@ impl AuditTx for PgTx {
         audit_capacity::admits(self.conn(), bound).await
     }
 
+    async fn register_audit_config(
+        &mut self,
+        version: &str,
+        settings: &str,
+    ) -> DomainResult<Option<Option<String>>> {
+        crate::register_audit_config(self.conn(), version, settings)
+            .await
+            .map_err(store_error)
+    }
+
     async fn audit_outbox(&mut self, after: i64, limit: u32) -> DomainResult<Vec<OutboxRow>> {
         let rows = sqlx::query(
             "SELECT id, payload FROM messaging.audit_outbox WHERE id > $1 ORDER BY id LIMIT $2",

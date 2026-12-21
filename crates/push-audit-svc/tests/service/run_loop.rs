@@ -462,11 +462,13 @@ async fn serve_opens_the_stores_and_key_and_drains_until_shutdown() {
     served.unwrap();
     assert!(world.outbox().await.is_empty());
     assert_eq!(walk(&files.staging).len(), 1);
-    let state: (Option<chrono::DateTime<chrono::Utc>>, Option<String>) =
-        sqlx::query_as("SELECT healthy_until, config_version FROM messaging.audit_sink_state")
-            .fetch_one(&world.owner)
-            .await
-            .unwrap();
+    let state: (Option<chrono::DateTime<chrono::Utc>>, Option<String>) = sqlx::query_as(
+        "SELECT healthy_until, (SELECT version FROM messaging.audit_config_current) \
+             FROM messaging.audit_sink_state",
+    )
+    .fetch_one(&world.owner)
+    .await
+    .unwrap();
     assert!(state.0.is_some_and(|until| until > chrono::Utc::now()));
     assert_eq!(state.1, Some(config_version));
 }

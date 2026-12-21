@@ -126,6 +126,14 @@ pub trait AuditTx: Send {
     /// Whether the sink takes this transaction's records now: the sink writer's heartbeat
     /// holds by the database clock, and the transaction's share of `bound` has room.
     async fn audit_sink_admits(&mut self, bound: i64) -> DomainResult<bool>;
+    /// Makes `version` the current audit settings, and remembers it with its redacted
+    /// `settings`. `None` when it was current already; otherwise the version before, if any.
+    /// The caller then queues an `audit.config` record in the same transaction.
+    async fn register_audit_config(
+        &mut self,
+        version: &str,
+        settings: &str,
+    ) -> DomainResult<Option<Option<String>>>;
     /// At most `limit` rows with an id above `after`, by id.
     async fn audit_outbox(&mut self, after: i64, limit: u32) -> DomainResult<Vec<OutboxRow>>;
     /// When chat first learned that `user` was deleted: the time of its tombstone.

@@ -30,11 +30,24 @@ INSERT INTO messaging.audit_refusal (shard) SELECT generate_series(0, 15);
 
 -- The open outage that push-audit noticed: since when, the rows waiting before it drained
 -- any, and the highest outbox id then. refused and refused_since copy the refusals not yet
--- reported, for alerts. config_version: the settings of the last audit.config record.
+-- reported, for alerts.
 ALTER TABLE messaging.audit_sink_state
-    ADD COLUMN config_version text,
     ADD COLUMN refused_since timestamptz,
     ADD COLUMN outage_since timestamptz,
     ADD COLUMN outage_buffered bigint CHECK (outage_buffered >= 0),
     ADD COLUMN outage_watermark bigint;
 INSERT INTO messaging.audit_sink_state DEFAULT VALUES ON CONFLICT DO NOTHING;
+
+-- The effective settings that message-svc or push-audit ran with (A2): each version once,
+-- with its settings without secrets. current is the version recorded last; whoever changes
+-- it queues an audit.config record in the same transaction.
+CREATE TABLE messaging.audit_config_version (
+    version       text PRIMARY KEY,
+    settings      text NOT NULL,
+    registered_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE messaging.audit_config_current (
+    singleton  boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    version    text NOT NULL REFERENCES messaging.audit_config_version,
+    changed_at timestamptz NOT NULL DEFAULT now()
+);

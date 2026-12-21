@@ -18,6 +18,8 @@ pub async fn grant_audit_drain_access(pool: &PgPool, role: &str) -> Result<(), s
          GRANT SELECT, INSERT, UPDATE ON messaging.audit_sink_state TO \"{role}\"; \
          GRANT SELECT, UPDATE ON messaging.audit_capacity TO \"{role}\"; \
          GRANT SELECT, UPDATE ON messaging.audit_refusal TO \"{role}\"; \
+         GRANT SELECT, INSERT ON messaging.audit_config_version TO \"{role}\"; \
+         GRANT SELECT, INSERT, UPDATE ON messaging.audit_config_current TO \"{role}\"; \
          GRANT SELECT, INSERT, UPDATE ON messaging.audit_drain_lease TO \"{role}\"; \
          GRANT SELECT, INSERT ON messaging.audit_finalized_day TO \"{role}\"; \
          GRANT SELECT, INSERT, DELETE ON messaging.audit_acked_part TO \"{role}\"; \
@@ -45,7 +47,9 @@ pub async fn grant_messaging_runtime_access(pool: &PgPool, role: &str) -> Result
          REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON messaging.audit_capacity FROM \"{role}\"; \
          GRANT UPDATE (pending) ON messaging.audit_capacity TO \"{role}\"; \
          REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON messaging.audit_refusal FROM \"{role}\"; \
-         GRANT UPDATE (refused, first_at) ON messaging.audit_refusal TO \"{role}\"",
+         GRANT UPDATE (refused, first_at) ON messaging.audit_refusal TO \"{role}\"; \
+         REVOKE UPDATE, DELETE, TRUNCATE ON messaging.audit_config_version FROM \"{role}\"; \
+         REVOKE DELETE, TRUNCATE ON messaging.audit_config_current FROM \"{role}\"",
         runtime_grants("messaging", role)?
     );
     let mut transaction = pool.begin().await?;

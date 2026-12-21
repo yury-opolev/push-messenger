@@ -21,6 +21,8 @@ use sqlx::{Connection, PgConnection, Row};
 use crate::archive::ArchiveError;
 use crate::drain::Drain;
 use crate::ledger_pg::{failed, leased, settle};
+use push_store::register_audit_config;
+
 use crate::trail::{Trail, queue};
 
 /// The counted records waiting, and the highest outbox id.
@@ -188,8 +190,8 @@ async fn refusals(transaction: &mut PgConnection, take: bool) -> Result<Refusals
     Ok(Refusals { refused, first_at })
 }
 
-/// Queues an `audit.config` record when the settings differ from those last recorded, and
-/// remembers them. Returns whether it queued one.
+/// Makes the settings current and queues an `audit.config` record when they differ from the
+/// current ones, as message-svc does when it starts. Returns whether it queued one.
 pub async fn note_config(
     drain: &mut Drain,
     trail: &Trail,
@@ -210,25 +212,18 @@ async fn note_config_in(
     now: DateTime<Utc>,
 ) -> Result<bool, ArchiveError> {
     leased(transaction, generation).await?;
-    locked(transaction).await?;
-    let recorded: Option<String> =
-        sqlx::query_scalar("SELECT config_version FROM messaging.audit_sink_state")
-            .fetch_one(&mut *transaction)
-            .await
-            .map_err(failed)?;
-    if recorded.as_deref() == Some(trail.version.as_str()) {
-        return Ok(false);
-    }
-    let payload = Payload::ConfigApplied(ConfigApplied {
-        settings: trail.settings.clone(),
-        previous_version: recorded,
-    });
-    queue(transaction, &trail.record(now, payload)).await?;
-    sqlx::query("UPDATE messaging.audit_sink_state SET config_version = $1")
-        .bind(&trail.version)
-        .execute(transaction)
+    let settings = trail.settings.to_string();
+    let changed = register_audit_config(transaction, &trail.version, &settings)
         .await
         .map_err(failed)?;
+    let Some(previous_version) = changed else {
+        return Ok(false);
+    };
+    let payload = Payload::ConfigApplied(ConfigApplied {
+        settings: trail.settings.clone(),
+        previous_version,
+    });
+    queue(transaction, &trail.record(now, payload)).await?;
     Ok(true)
 }
 

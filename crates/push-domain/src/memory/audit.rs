@@ -40,6 +40,8 @@ pub(super) struct AuditState {
     refused: u64,
     /// The queued records that count against the bound. Nothing drains this store.
     pending: i64,
+    /// The current audit settings.
+    config_version: Option<String>,
 }
 
 impl InMemoryTx {
@@ -150,6 +152,18 @@ impl AuditTx for InMemoryTx {
         let audit = &self.work.audit;
         let healthy = audit.healthy_until.is_some_and(|until| until > Utc::now());
         Ok(healthy && audit.pending < bound)
+    }
+
+    async fn register_audit_config(
+        &mut self,
+        version: &str,
+        _settings: &str,
+    ) -> DomainResult<Option<Option<String>>> {
+        let current = &mut self.work.audit.config_version;
+        if current.as_deref() == Some(version) {
+            return Ok(None);
+        }
+        Ok(Some(current.replace(version.to_string())))
     }
 
     async fn audit_outbox(&mut self, after: i64, limit: u32) -> DomainResult<Vec<OutboxRow>> {

@@ -363,7 +363,7 @@ With `onSinkFailure: failClosed`, message-svc checks the sink before a send in a
 
 ### The record of the settings
 
-At the start of each drain session, push-audit compares the configuration version with the one it last recorded. When they differ, it queues an `audit.config` record. The record holds the effective settings and the version before. It hides the same details as the startup log line. So each change of the settings is in the trail once, in the order of the other records. Records that message-svc queued under the new settings before push-audit started come before it.
+Each change of the settings is in the trail once. `messaging.audit_config_version` keeps every configuration version with its settings, without the details that the startup log hides. `messaging.audit_config_current` names the current one. message-svc registers its settings when it starts with audit on. push-audit does so at the start of each drain session, also with audit off and a primary sink. Whoever makes a version current queues an `audit.config` record in the same transaction. The record holds the effective settings and the version before. So a change is recorded even while push-audit does not run. A rolling update that runs two versions at once records each switch between them.
 
 ### The storage lock
 

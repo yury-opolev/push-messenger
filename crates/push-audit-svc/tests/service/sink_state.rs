@@ -10,8 +10,9 @@ use push_audit::record::{AuditRecord, Body, Payload};
 use push_audit_svc::Trail;
 use push_audit_svc::drain::Drain;
 use push_audit_svc::sink_state::{Beat, beat, note_config, notice};
+use push_domain::audit::AuditSettings;
 use push_domain::audit::AuditTx;
-use push_domain::{Store, Tx};
+use push_domain::{Messaging, NoopNotifier, Store, SystemClock, Tx};
 use push_store::PgStore;
 use sqlx::PgPool;
 
@@ -241,32 +242,45 @@ async fn refusals_alone_open_an_outage_that_alerts_until_the_backlog_drained() {
     assert_eq!(state(&world).await.1, 0);
 }
 
+/// Settings with audit on, told apart by their bound.
+fn settings(bound: i64) -> AuditConfig {
+    let mut config = AuditConfig {
+        enabled: true,
+        ..AuditConfig::default()
+    };
+    config.retention.days = Some(30);
+    config.buffer.max_records = bound;
+    config
+}
+
+/// message-svc starting with `config`, as its runtime role.
+async fn start_message_svc(world: &World, config: AuditConfig) {
+    let messaging = Messaging::new(runtime(world), SystemClock, NoopNotifier)
+        .with_audit(AuditSettings::new(config));
+    messaging.register_audit_on().await.unwrap();
+}
+
 #[tokio::test]
-async fn the_settings_are_recorded_once_for_each_version_and_only_under_the_lease() {
+async fn each_change_of_the_settings_is_recorded_once_whoever_starts_with_it() {
     let world = World::new().await;
+    let (a, b, c) = (settings(10), settings(20), settings(30));
+
+    start_message_svc(&world, a.clone()).await;
+    start_message_svc(&world, a.clone()).await;
+    start_message_svc(&world, b.clone()).await;
     let (mut drain, generation) = locked_drain(&world).await;
     let now = Utc::now();
-    let first = trail();
-    let mut config = AuditConfig::default();
-    config.buffer.max_records = 20;
-    let changed = Trail::of(&config);
-
     assert!(
-        note_config(&mut drain, &first, generation, now)
+        note_config(&mut drain, &Trail::of(&c), generation, now)
             .await
             .unwrap()
     );
     assert!(
-        !note_config(&mut drain, &first, generation, now)
+        !note_config(&mut drain, &Trail::of(&c), generation, now)
             .await
             .unwrap()
     );
-    assert!(
-        note_config(&mut drain, &changed, generation, now)
-            .await
-            .unwrap()
-    );
-    let fenced = note_config(&mut drain, &first, generation - 1, now).await;
+    let fenced = note_config(&mut drain, &Trail::of(&a), generation - 1, now).await;
 
     assert!(fenced.is_err());
     let records = drain.ready(1000).await.unwrap();
@@ -280,11 +294,13 @@ async fn the_settings_are_recorded_once_for_each_version_and_only_under_the_leas
             other => panic!("{other:?}"),
         })
         .collect();
+    let version = |config: &AuditConfig| config.version().to_string();
     assert_eq!(
         applied,
         [
-            (first.version.clone(), None),
-            (changed.version.clone(), Some(first.version.clone())),
+            (version(&a), None),
+            (version(&b), Some(version(&a))),
+            (version(&c), Some(version(&b))),
         ]
     );
 }
