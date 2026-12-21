@@ -6,6 +6,19 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Verified Azure archive lock (preview).** push-audit now runs with an Azure archive,
+  `https://<account>.blob.core.windows.net/<container>/<prefix>`. The container needs blob
+  versioning and version-level immutability. Its default time-based retention policy must be
+  locked and last at least as long as the retention. At each start the probe object's
+  version must get a locked policy that lasts long enough. A delete must be refused, and an
+  overwrite must keep the first version. push-audit reads each archive object by its only
+  version. Before the ledger records a day, each object's policy is checked again. A short
+  locked policy is extended in place, if push-audit may set policies. The probe now changes
+  S3 objects with its own signed requests too. A GCS archive fails closed at start: the GCS
+  sink is not implemented yet. The chart accepts an Azure archive without the development
+  override. Tests use a stand-in server, so rehearse against a real container once. See
+  [Azure version-level immutability](docs/audit-trail.md#azure-version-level-immutability).
+
 - **Verified S3 archive lock (preview).** push-audit now runs with an S3 archive. At each
   start it proves the bucket's Object Lock. The default retention must be in compliance mode
   and last at least as long as the retention. A probe object under `lock-probe/` must keep
@@ -15,8 +28,7 @@ Notable changes for consumers of push-messenger. Newest first.
   retained in compliance mode for the retention, because the bucket default can change. A
   short retention in compliance mode is extended in place, which needs `s3:PutObjectRetention`.
   Do not expire current versions in the archive. The chart accepts an `s3://` archive
-  without the development override. Azure and GCS archives are still refused until stage
-  S7e. MinIO tests do not prove a provider's WORM storage. See [S3 Object Lock](docs/audit-trail.md#s3-object-lock).
+  without the development override. MinIO tests do not prove a provider's WORM storage. See [S3 Object Lock](docs/audit-trail.md#s3-object-lock).
 
 - **Invitations, admins, admin history and disabling a person.** New setting
   `PUSH_AUTH_JOIN_POLICY` (chart `auth.joinPolicy`): `open` (default) or `invite`. With

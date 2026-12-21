@@ -370,7 +370,7 @@ impl BlobConfig {
                 };
                 builder
                     .build()
-                    .map(ObjectBlobStore::cloud)
+                    .map(ObjectBlobStore::azure)
                     .map_err(|_| config_error())
             }
             Self::S3 { bucket, region } => {

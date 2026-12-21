@@ -4,9 +4,10 @@ use std::sync::Arc;
 
 use object_store::local::LocalFileSystem;
 use push_blob::config::{BlobBuilder, BlobConfig};
+use push_blob::provider::ObjectBlobStore;
 
 use super::s3::S3Options;
-use super::{SinkError, TrailStore};
+use super::{AzureContainer, SinkError, TrailStore};
 
 /// Opens the store at `url`: `file:///path`, `s3://bucket/prefix`, `gs://bucket/prefix` or
 /// `https://account.blob.core.windows.net/container/prefix`. A store in memory is refused,
@@ -29,21 +30,53 @@ pub async fn open(url: &str, s3: &S3Options) -> Result<TrailStore, SinkError> {
     }
 }
 
-/// Opens the archive at `url`, as [`open`] does. An S3 archive reads each object by its only
-/// version, because S3 Object Lock keeps every version ([`super::bucket`]).
+/// Opens the archive at `url`, as [`open`] does. An S3 or Azure archive reads each object by
+/// its only version ([`super::bucket`]). An Azure archive must be named by its `https` URL,
+/// which names its account. A GCS archive opens as a plain store, and the lock check refuses
+/// it.
 pub async fn open_archive(url: &str, s3: &S3Options) -> Result<TrailStore, SinkError> {
     let parsed = url::Url::parse(url).map_err(|_| refused())?;
-    if parsed.scheme() != "s3" {
-        return open(url, s3).await;
+    match parsed.scheme() {
+        "s3" => s3_archive(&parsed, s3).await,
+        "https" => azure_archive(url, &parsed).await,
+        "az" | "azure" => Err(SinkError::Open(
+            "name an Azure archive by its URL https://<account>.blob.core.windows.net/\
+             <container>/<prefix>"
+                .into(),
+        )),
+        _ => open(url, s3).await,
     }
-    let builder = s3.builder(&parsed).ok_or_else(refused)?;
+}
+
+async fn s3_archive(parsed: &url::Url, s3: &S3Options) -> Result<TrailStore, SinkError> {
+    let builder = s3.builder(parsed).ok_or_else(refused)?;
     let blobs = builder.build().await.map_err(|_| refused())?;
     let credentials = blobs.s3_credentials().ok_or_else(refused)?;
-    let bucket = s3.bucket(&parsed, credentials).ok_or_else(refused)??;
+    let bucket = s3.bucket(parsed, credentials).ok_or_else(refused)??;
     Ok(TrailStore::versioned(
         blobs.object_store(),
         Arc::new(bucket),
     ))
+}
+
+async fn azure_archive(url: &str, parsed: &url::Url) -> Result<TrailStore, SinkError> {
+    let blobs = cloud_blobs(url).await?;
+    let credentials = blobs.azure_credentials().ok_or_else(refused)?;
+    let host = parsed.host_str().ok_or_else(refused)?;
+    let path = parsed.path().trim_matches('/');
+    let (container, prefix) = path.split_once('/').unwrap_or((path, ""));
+    let base = url::Url::parse(&format!("https://{host}/{container}")).map_err(|_| refused())?;
+    let container = AzureContainer::new(base, prefix, credentials)?;
+    Ok(TrailStore::versioned(
+        blobs.object_store(),
+        Arc::new(container),
+    ))
+}
+
+/// The cloud store at `url`, as push-blob opens it.
+async fn cloud_blobs(url: &str) -> Result<ObjectBlobStore, SinkError> {
+    let builder = BlobConfig::from_url(url, "").map_err(|_| refused())?;
+    builder.build().await.map_err(|_| refused())
 }
 
 /// The cloud store that `builder` describes.
@@ -59,6 +92,7 @@ fn refused() -> SinkError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sink::bucket::Provider;
 
     #[tokio::test]
     async fn a_directory_url_opens_a_store_of_files() {
@@ -100,18 +134,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_an_s3_archive_reads_by_versions() {
+    async fn a_cloud_archive_reads_by_versions() {
         let options = S3Options::default();
-        let s3 = open_archive("s3://trail-bucket/archive", &options)
-            .await
-            .unwrap();
-        let gcs = open_archive("gs://trail-bucket/archive", &options)
-            .await
-            .unwrap();
-
-        assert!(s3.bucket().is_some());
-        assert!(gcs.bucket().is_none());
-        for url in ["not a url", "s3://trail-bucket/archive?x=1"] {
+        let urls = [
+            ("s3://trail-bucket/archive", Provider::S3),
+            (
+                "https://account.blob.core.windows.net/trail/archive",
+                Provider::Azure,
+            ),
+        ];
+        for (url, provider) in urls {
+            let archive = open_archive(url, &options).await.unwrap();
+            assert_eq!(archive.bucket().unwrap().provider(), provider, "{url}");
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let files = url::Url::from_directory_path(directory.path()).unwrap();
+        let local = open_archive(files.as_str(), &options).await.unwrap();
+        assert!(local.bucket().is_none());
+        let gcs = open_archive("gs://trail-bucket/archive", &options).await;
+        assert!(gcs.unwrap().bucket().is_none());
+        for url in [
+            "not a url",
+            "s3://trail-bucket/archive?x=1",
+            "https://account.blob.core.windows.net/trail?x=1",
+            "az://trail/archive",
+        ] {
             let refused = open_archive(url, &options).await.unwrap_err();
             assert!(matches!(refused, SinkError::Open(_)), "{refused}");
         }

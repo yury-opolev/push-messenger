@@ -134,9 +134,14 @@ async fn the_lock_settings_are_read_or_missing() {
     ];
     let (bucket, server) = bucket(&answers).await;
 
-    assert!(bucket.lock_configuration().await.unwrap().unwrap().enabled);
-    assert_eq!(bucket.lock_configuration().await.unwrap(), None);
-    let refused = bucket.lock_configuration().await.unwrap_err();
+    assert!(
+        matches!(bucket.lock_settings().await.unwrap(), LockSettings::ObjectLock(Some(lock)) if lock.enabled)
+    );
+    assert_eq!(
+        bucket.lock_settings().await.unwrap(),
+        LockSettings::ObjectLock(None)
+    );
+    let refused = bucket.lock_settings().await.unwrap_err();
 
     assert!(refused.to_string().contains("NoSuchBucket"), "{refused}");
     assert_eq!(seen(&server)[0], "GET /trail?object-lock=");
@@ -200,7 +205,7 @@ async fn an_unreachable_bucket_fails_without_showing_its_url() {
     let base = Url::parse(&format!("http://{address}/hidden-bucket")).unwrap();
     let bucket = S3Bucket::new(base, "", "us-east-1".into(), credentials).unwrap();
 
-    let failed = bucket.lock_configuration().await.unwrap_err();
+    let failed = bucket.lock_settings().await.unwrap_err();
 
     assert!(matches!(failed, SinkError::Request(_)), "{failed}");
     for hidden in ["hidden-bucket", "session-token", "secret"] {
@@ -211,14 +216,14 @@ async fn an_unreachable_bucket_fails_without_showing_its_url() {
     let credentials = Arc::new(StaticCredentialProvider::new(credential()));
     let bad_prefix = S3Bucket::new(base, "a//b", "us-east-1".into(), credentials);
     assert!(matches!(bad_prefix, Err(SinkError::Open(_))));
-    assert_eq!(bucket.name_of("days/a").as_deref(), Some("days/a"));
+    assert_eq!(bucket.prefix.name_of("days/a").as_deref(), Some("days/a"));
 }
 
 #[tokio::test]
 async fn a_redirect_is_never_followed_with_the_signature() {
     let (bucket, server) = bucket(&[(307, ""), (200, "")]).await;
 
-    let refused = bucket.lock_configuration().await.unwrap_err();
+    let refused = bucket.lock_settings().await.unwrap_err();
 
     assert!(refused.to_string().contains("HTTP 307"), "{refused}");
     assert_eq!(seen(&server), ["GET /trail?object-lock="]);
@@ -334,4 +339,40 @@ async fn a_retention_is_extended_refused_or_failed_with_a_signed_body() {
     let signed = headers["authorization"].to_str().unwrap();
     assert!(signed.contains("content-md5"), "{signed}");
     assert!(retention_body(until).contains("<RetainUntilDate>2027-12-21T05:00:00.000Z<"));
+}
+
+#[tokio::test]
+async fn the_probe_changes_are_signed_and_never_refused_for_a_lock() {
+    let answers = [(204, ""), (403, DENIED), (200, ""), (403, DENIED)];
+    let (bucket, server) = bucket(&answers).await;
+
+    let deleted = bucket.delete_current("lock-probe/p").await.unwrap();
+    let denied = bucket.delete_current("lock-probe/p").await.unwrap_err();
+    let written = bucket
+        .replace("lock-probe/p", b"new".to_vec())
+        .await
+        .unwrap();
+    let refused = bucket
+        .replace("lock-probe/p", b"new".to_vec())
+        .await
+        .unwrap_err();
+
+    assert_eq!((deleted, written), (Change::Done(None), Change::Done(None)));
+    for error in [denied, refused] {
+        assert!(
+            error.to_string().contains("HTTP 403: AccessDenied"),
+            "{error}"
+        );
+    }
+    assert_eq!(
+        seen(&server)[..3],
+        [
+            "DELETE /trail/arch%20ive%2Bx%3Ay/lock-probe/p",
+            "DELETE /trail/arch%20ive%2Bx%3Ay/lock-probe/p",
+            "PUT /trail/arch%20ive%2Bx%3Ay/lock-probe/p",
+        ]
+    );
+    let requests = server.seen.lock().unwrap();
+    assert!(requests[2].1.contains_key("content-md5"));
+    assert_eq!(bucket.provider(), Provider::S3);
 }

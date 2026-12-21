@@ -8,11 +8,15 @@
 //! An archive in a bucket that keeps versions reads each object by its only version
 //! ([`bucket`]).
 
+mod azure_container;
+mod azure_xml;
 pub mod bucket;
 mod durable;
 #[cfg(test)]
 pub(crate) mod fake_bucket;
+mod keys;
 mod object;
+mod rest;
 pub mod retention;
 pub mod s3;
 mod s3_bucket;
@@ -28,6 +32,7 @@ use futures_util::TryStreamExt;
 use object_store::path::Path;
 use object_store::{GetOptions, ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload};
 
+pub use azure_container::AzureContainer;
 pub use bucket::VersionedBucket;
 pub use durable::{Durability, Files};
 pub use object::{open, open_archive};
@@ -55,8 +60,8 @@ pub enum SinkError {
     #[error("the bucket refused a request: {0}")]
     Request(String),
     #[error(
-        "object {name} is not locked for the retention: {reason}; the bucket's default \
-         retention may have changed (docs/audit-trail.md#s3-object-lock)"
+        "object {name} is not locked for the retention: {reason}; the archive's default \
+         lock may have changed (docs/audit-trail.md#the-storage-lock)"
     )]
     Unlocked { name: String, reason: String },
     #[error("object {0} was not read before its lock was checked")]
@@ -167,21 +172,6 @@ impl TrailStore {
             Err(object_store::Error::AlreadyExists { .. }) => Err(SinkError::Exists(name.into())),
             Err(error) => Err(error.into()),
         }
-    }
-
-    /// Replaces an object and returns the new version id, when the store keeps versions. Only
-    /// the lock probe calls it. A locked archive must refuse it or keep the old version.
-    pub(crate) async fn overwrite(
-        &self,
-        name: &str,
-        bytes: Vec<u8>,
-    ) -> Result<Option<String>, SinkError> {
-        let options = PutOptions::from(PutMode::Overwrite);
-        let written = self
-            .objects
-            .put_opts(&Path::from(name), PutPayload::from(bytes), options)
-            .await?;
-        self.synced(name, true).await.map(|()| written.version)
     }
 
     /// The bytes of an object, or `None` when there is no such object. A store that keeps
@@ -334,15 +324,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_versioned_store_reads_only_objects_with_one_version() {
-        let (store, _) = fake_bucket::FakeVersionedBucket::store(Default::default());
+        let (store, fake) = fake_bucket::FakeVersionedBucket::store(Default::default());
         store.create("days/a", b"one".to_vec()).await.unwrap();
         store.create("days/b", b"two".to_vec()).await.unwrap();
         store.create("days/c", b"three".to_vec()).await.unwrap();
 
-        store
-            .overwrite("days/b", b"changed".to_vec())
-            .await
-            .unwrap();
+        fake.replace("days/b", b"changed".to_vec()).await.unwrap();
         store.delete("days/c").await.unwrap();
 
         assert_eq!(
@@ -405,7 +392,7 @@ mod tests {
         store.create("days/a", b"one".to_vec()).await.unwrap();
         store.read("days/a").await.unwrap();
 
-        store.overwrite("days/a", b"two".to_vec()).await.unwrap();
+        fake.replace("days/a", b"two".to_vec()).await.unwrap();
         let replaced = store.sync("days/a").await.unwrap_err();
 
         assert!(matches!(replaced, SinkError::Shadowed(_)), "{replaced}");

@@ -27,16 +27,17 @@ folder of auditService.volume. Arguments: name, value, root.
 {{- end -}}
 
 {{/*
-Fails for an archive whose lock push-audit cannot verify yet: Azure and GCS. push-audit
-verifies an S3 archive at start. A store of local files cannot be locked, so it needs the
-development override.
+Fails for an archive whose lock push-audit cannot verify: GCS, and https:// URLs that are no
+Azure container. push-audit verifies an S3 or Azure archive at start. A store of local files
+cannot be locked, so it needs the development override.
 */}}
 {{- define "push.checkAuditArchive" -}}
 {{- $url := toString .Values.auditService.archiveUrl -}}
-{{- $scheme := regexReplaceAll "://.*$" $url "" -}}
-{{- $backends := dict "https" "azure" "gs" "gcs" -}}
-{{- if hasKey $backends $scheme -}}
-{{- fail (printf "auditService.archiveUrl: WORM verification for %s is not yet supported (S7e); push-audit refuses this archive" (get $backends $scheme)) -}}
+{{- if hasPrefix "gs://" $url -}}
+{{- fail "auditService.archiveUrl: GCS sink not implemented yet; push-audit refuses a GCS archive" -}}
+{{- end -}}
+{{- if and (hasPrefix "https://" $url) (not (regexMatch "^https://[a-z0-9]+\\.blob\\.core\\.windows\\.net/[a-z0-9-]+(/.*)?$" $url)) -}}
+{{- fail "auditService.archiveUrl: an https:// archive must be an Azure container, https://<account>.blob.core.windows.net/<container>/<prefix>" -}}
 {{- end -}}
 {{- include "push.checkAuditStore" (dict "name" "auditService.archiveUrl" "value" .Values.auditService.archiveUrl "root" .) -}}
 {{- if and (hasPrefix "file://" $url) (not .Values.auditService.unlockedArchive) -}}

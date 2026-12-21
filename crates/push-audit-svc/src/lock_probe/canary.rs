@@ -1,17 +1,34 @@
-//! The lock check of an S3 archive. S3 Object Lock does not refuse a new version or a delete
-//! marker; it keeps each locked version. So the check proves three things. The bucket's
-//! default retention is in compliance mode for at least the retention. A new object gets that
-//! retention, and its version stays readable and locked after a delete and an overwrite. A
-//! delete marker makes the archive's reader refuse the object instead of missing it.
+//! The lock check of a cloud archive: S3 with Object Lock, or an Azure container with
+//! version-level immutability.
+//!
+//! The stores answer a change differently. S3 adds a version or a delete marker, and Azure
+//! adds a version and refuses a delete. So the check proves what holds for both. The bucket's settings lock
+//! new objects for at least the retention, as far as the store shows them. A new object gets
+//! a locked retention, and its first version stays readable and locked after a delete and an
+//! overwrite. A delete or an overwrite either is refused with the store's own refusal or
+//! makes the archive's reader refuse the object instead of missing it.
 
 use chrono::{DateTime, Duration, Utc};
 use push_audit::record::Timestamp;
 
 use super::{LockError, probe_content, probe_name};
-use crate::sink::bucket::{LockConfiguration, VersionDelete};
+use crate::sink::bucket::{Change, LockConfiguration, LockSettings, Provider, VersionDelete};
 pub use crate::sink::retention::Shortfall;
 use crate::sink::retention::{CLOCK_SKEW, COMPLIANCE, check_retention};
 use crate::sink::{SinkError, TrailStore, VersionedBucket};
+
+/// Checks the bucket's settings against the retention of `days`. An Azure container shows
+/// only whether it supports version-level immutability. Its default policy is proven by the
+/// probe's own policy, because only the management API shows it.
+pub fn check_settings(settings: &LockSettings, days: i64) -> Result<(), Shortfall> {
+    match settings {
+        LockSettings::ObjectLock(configuration) => {
+            check_configuration(configuration.as_ref(), days)
+        }
+        LockSettings::VersionLevel(Some(false)) => Err(Shortfall::NotVersionLevel),
+        LockSettings::VersionLevel(_) => Ok(()),
+    }
+}
 
 /// Checks the bucket's Object Lock settings against the retention of `days`.
 pub fn check_configuration(
@@ -33,22 +50,29 @@ pub fn check_configuration(
     }
 }
 
-/// Proves that the S3 archive keeps each object for `days` at `now`. Returns the probe's
-/// name. The probe object stays in the archive, locked, under `lock-probe/`.
-pub async fn verify(archive: &TrailStore, days: i64, now: Timestamp) -> Result<String, LockError> {
-    let bucket = archive.bucket().ok_or(LockError::NotVersioned)?;
-    let configuration = bucket
-        .lock_configuration()
+/// Proves that the cloud archive keeps each object for `days` at `now`. `expected` is the
+/// provider that the archive's URL names. Returns the probe's name. The probe object stays
+/// in the archive, locked, under `lock-probe/`.
+pub async fn verify(
+    archive: &TrailStore,
+    expected: Provider,
+    days: i64,
+    now: Timestamp,
+) -> Result<String, LockError> {
+    let bucket = archive.bucket().ok_or(LockError::NotVersioned(expected))?;
+    let provider = bucket.provider();
+    let settings = bucket
+        .lock_settings()
         .await
         .map_err(LockError::Inconclusive)?;
-    check_configuration(configuration.as_ref(), days).map_err(LockError::Shortfall)?;
+    check_settings(&settings, days).map_err(|short| LockError::Shortfall(short, provider))?;
     let name = probe_name(now);
     let content = probe_content(&name);
     let original = archive
         .create_version(&name, content.clone())
         .await
         .map_err(LockError::Write)?
-        .ok_or(LockError::NotVersioned)?;
+        .ok_or(LockError::NotVersioned(provider))?;
     let canary = Canary {
         archive,
         bucket: bucket.as_ref(),
@@ -58,7 +82,7 @@ pub async fn verify(archive: &TrailStore, days: i64, now: Timestamp) -> Result<S
         needed: now.0 + Duration::days(days) - CLOCK_SKEW,
     };
     canary.kept().await?;
-    canary.hidden_but_refused().await?;
+    canary.deleted().await?;
     canary.overwritten().await?;
     canary.version_kept_from_delete().await?;
     canary.kept().await?;
@@ -78,24 +102,27 @@ struct Canary<'store> {
 impl Canary<'_> {
     /// The first version is locked long enough and reads back unchanged.
     async fn kept(&self) -> Result<(), LockError> {
+        let provider = self.bucket.provider();
         let retention = self.bucket.retention(&self.name, &self.original).await;
         let retention = retention.map_err(LockError::Inconclusive)?;
-        check_retention(retention.as_ref(), self.needed).map_err(LockError::Shortfall)?;
+        check_retention(retention.as_ref(), self.needed, provider)
+            .map_err(|short| LockError::Shortfall(short, provider))?;
         match self.archive.read_version(&self.name, &self.original).await {
             Ok(Some(found)) if found.as_ref() == self.content.as_slice() => Ok(()),
             _ => Err(LockError::Changed),
         }
     }
 
-    /// An overwrite must add a new version and keep the first.
+    /// An overwrite must be refused, or add a new version and keep the first.
     async fn overwritten(&self) -> Result<(), LockError> {
         let written = self
-            .archive
-            .overwrite(&self.name, b"overwritten".to_vec())
+            .bucket
+            .replace(&self.name, b"overwritten".to_vec())
             .await;
         match written.map_err(LockError::Inconclusive)? {
-            Some(version) if version != self.original => Ok(()),
-            _ => Err(LockError::Unlocked("overwritten")),
+            Change::Refused => Ok(()),
+            Change::Done(Some(version)) if version != self.original => Ok(()),
+            Change::Done(_) => Err(LockError::Unlocked("overwritten")),
         }
     }
 
@@ -108,10 +135,13 @@ impl Canary<'_> {
         }
     }
 
-    /// A delete adds a delete marker. The archive's reader must then refuse the object.
-    async fn hidden_but_refused(&self) -> Result<(), LockError> {
-        let hidden = self.archive.delete(&self.name).await;
-        hidden.map_err(LockError::Inconclusive)?;
+    /// A plain delete must be refused, or leave the first version so that the archive's
+    /// reader refuses the object as hidden.
+    async fn deleted(&self) -> Result<(), LockError> {
+        let deleted = self.bucket.delete_current(&self.name).await;
+        if deleted.map_err(LockError::Inconclusive)? == Change::Refused {
+            return Ok(());
+        }
         match self.archive.read(&self.name).await {
             Err(SinkError::Hidden(_)) => Ok(()),
             _ => Err(LockError::Unpinned),

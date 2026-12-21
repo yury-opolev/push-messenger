@@ -16,7 +16,8 @@ use push_audit_svc::archive::ArchiveError;
 use push_audit_svc::archive::ledger::Ledger;
 use push_audit_svc::archive::recover::Recovery;
 use push_audit_svc::sink::bucket::{
-    Extension, LockConfiguration, ObjectVersion, Retention, VersionDelete, VersionedBucket,
+    Change, Extension, LockSettings, ObjectVersion, Provider, Retention, VersionDelete,
+    VersionedBucket,
 };
 use push_audit_svc::sink::{SinkError, TrailStore};
 
@@ -35,6 +36,10 @@ struct Retained {
 
 #[async_trait]
 impl VersionedBucket for Retained {
+    fn provider(&self) -> Provider {
+        Provider::S3
+    }
+
     async fn versions(&self, prefix: &str) -> Result<Vec<ObjectVersion>, SinkError> {
         let listed: Vec<_> = self.objects.list(None).try_collect().await?;
         let own = listed
@@ -49,8 +54,16 @@ impl VersionedBucket for Retained {
         Ok(versions.collect())
     }
 
-    async fn lock_configuration(&self) -> Result<Option<LockConfiguration>, SinkError> {
-        Ok(None)
+    async fn lock_settings(&self) -> Result<LockSettings, SinkError> {
+        Ok(LockSettings::ObjectLock(None))
+    }
+
+    async fn delete_current(&self, _: &str) -> Result<Change, SinkError> {
+        Ok(Change::Refused)
+    }
+
+    async fn replace(&self, _: &str, _: Vec<u8>) -> Result<Change, SinkError> {
+        Ok(Change::Refused)
     }
 
     async fn retention(&self, name: &str, _: &str) -> Result<Option<Retention>, SinkError> {

@@ -537,10 +537,12 @@ auditService:
   # Audit is a preview: true acknowledges it (PUSH_AUDIT_PREVIEW=1), for staging only.
   preview: false
   # The archive and the staging store, which must differ. The archive is s3://bucket/prefix
-  # in a bucket with S3 Object Lock in compliance mode, which push-audit verifies at start
+  # in a bucket with S3 Object Lock in compliance mode, or
+  # https://account.blob.core.windows.net/container/prefix in a container with version-level
+  # immutability and a locked default policy. push-audit verifies it at start
   # (docs/audit-trail.md). For development it may be a folder of local files,
-  # file:///var/lib/push-audit/archive, with unlockedArchive and volume. push-audit cannot
-  # verify an Azure or GCS archive yet (S7e). Staging may be s3://bucket/prefix,
+  # file:///var/lib/push-audit/archive, with unlockedArchive and volume. A GCS archive is
+  # refused: the GCS sink is not implemented yet. Staging may be s3://bucket/prefix,
   # gs://bucket/prefix, https://account.blob.core.windows.net/container/prefix or a folder.
   # No credentials in the URL.
   archiveUrl: ""

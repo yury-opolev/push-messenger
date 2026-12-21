@@ -15,7 +15,7 @@ use aws_sigv4::sign::v4;
 use base64::Engine;
 use md5::Md5;
 use push_audit::record::Timestamp;
-use push_audit_svc::lock_probe::s3::Shortfall;
+use push_audit_svc::lock_probe::canary::Shortfall;
 use push_audit_svc::lock_probe::{self, Backend, Demand, LockError};
 use push_audit_svc::sink::{self, S3Options, SinkError};
 use sha2::{Digest, Sha256};
@@ -237,16 +237,16 @@ async fn only_a_bucket_locked_in_compliance_mode_for_the_retention_passes_the_lo
     assert!(
         matches!(
             short,
-            LockError::Shortfall(Shortfall::Short { kept: 1, needed: 2 })
+            LockError::Shortfall(Shortfall::Short { kept: 1, needed: 2 }, _)
         ),
         "{short}"
     );
     assert!(
-        matches!(governed, LockError::Shortfall(Shortfall::Mode(_))),
+        matches!(governed, LockError::Shortfall(Shortfall::Mode(_), _)),
         "{governed}"
     );
     assert!(
-        matches!(plain, LockError::Shortfall(Shortfall::NotEnabled)),
+        matches!(plain, LockError::Shortfall(Shortfall::NotEnabled, _)),
         "{plain}"
     );
 }

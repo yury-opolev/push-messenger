@@ -1,5 +1,6 @@
-//! The S3 lock check against `FakeVersionedBucket`. These tests show what push-audit does
-//! with each answer of a bucket. They prove nothing about any provider's WORM storage.
+//! The lock check against `FakeVersionedBucket`, answering as S3 or Azure. These tests
+//! show what push-audit does with each answer of a bucket. They prove nothing about any
+//! provider's WORM storage.
 
 use crate::sink::bucket::Retention;
 use crate::sink::fake_bucket::{DeleteAnswer, FakeVersionedBucket, Settings, Versioning};
@@ -30,7 +31,7 @@ fn retention(mode: &str, until: &str) -> Retention {
 async fn a_bucket_that_keeps_each_version_locked_passes_and_keeps_the_probe() {
     let (store, _) = FakeVersionedBucket::store(Settings::default());
 
-    let name = verify(&store, 365, now()).await.unwrap();
+    let name = verify(&store, Provider::S3, 365, now()).await.unwrap();
 
     assert!(
         name.starts_with("lock-probe/20261221T050000.000000Z-"),
@@ -69,11 +70,8 @@ fn the_default_retention_must_be_compliance_for_the_retention() {
         (Some(lock(Some("COMPLIANCE"), None, Some(1))), Ok(())),
     ];
     for (configuration, expected) in cases {
-        assert_eq!(
-            check_configuration(configuration.as_ref(), 365),
-            expected,
-            "{configuration:?}"
-        );
+        let settings = LockSettings::ObjectLock(configuration);
+        assert_eq!(check_settings(&settings, 365), expected, "{settings:?}");
     }
 }
 
@@ -82,7 +80,7 @@ async fn a_bucket_that_does_not_keep_the_probe_is_refused() {
     let early = retention("COMPLIANCE", "2027-01-01T00:00:00Z");
     let cases = [
         Settings {
-            lock: None,
+            lock: LockSettings::ObjectLock(None),
             ..Settings::default()
         },
         Settings {
@@ -113,34 +111,43 @@ async fn a_bucket_that_does_not_keep_the_probe_is_refused() {
     let mut refused = Vec::new();
     for settings in cases {
         let (store, _) = FakeVersionedBucket::store(settings);
-        refused.push(verify(&store, 365, now()).await.unwrap_err());
+        refused.push(verify(&store, Provider::S3, 365, now()).await.unwrap_err());
     }
 
     assert!(matches!(
         refused[0],
-        LockError::Shortfall(Shortfall::NotEnabled)
+        LockError::Shortfall(Shortfall::NotEnabled, Provider::S3)
     ));
-    assert!(matches!(refused[1], LockError::NotVersioned));
+    assert!(matches!(refused[1], LockError::NotVersioned(Provider::S3)));
     assert!(matches!(
         refused[2],
-        LockError::Shortfall(Shortfall::NoRetention)
+        LockError::Shortfall(Shortfall::NoRetention, _)
     ));
     assert!(matches!(
         refused[3],
-        LockError::Shortfall(Shortfall::Expires { .. })
+        LockError::Shortfall(Shortfall::Expires { .. }, _)
     ));
     assert!(matches!(refused[4], LockError::Unlocked("overwritten")));
     assert!(matches!(refused[5], LockError::Unlocked("deleted")));
     assert!(matches!(refused[6], LockError::Unpinned));
     let message = refused[0].to_string();
     assert!(message.contains("COMPLIANCE mode"), "{message}");
+    assert!(
+        refused[1].to_string().contains("S3 Object Lock"),
+        "{}",
+        refused[1]
+    );
 }
 
 #[tokio::test]
 async fn a_failed_request_proves_nothing() {
     let cases = [
         Settings {
-            overwrite_fails: true,
+            replace: DeleteAnswer::Fail,
+            ..Settings::default()
+        },
+        Settings {
+            delete_current: DeleteAnswer::Fail,
             ..Settings::default()
         },
         Settings {
@@ -150,10 +157,80 @@ async fn a_failed_request_proves_nothing() {
     ];
     for settings in cases {
         let (store, _) = FakeVersionedBucket::store(settings);
-        let refused = verify(&store, 365, now()).await.unwrap_err();
+        let refused = verify(&store, Provider::S3, 365, now()).await.unwrap_err();
         assert!(matches!(refused, LockError::Inconclusive(_)), "{refused}");
     }
     let plain = TrailStore::new(std::sync::Arc::new(object_store::memory::InMemory::new()));
-    let unversioned = verify(&plain, 365, now()).await.unwrap_err();
-    assert!(matches!(unversioned, LockError::NotVersioned));
+    let unversioned = verify(&plain, Provider::Azure, 365, now())
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        unversioned,
+        LockError::NotVersioned(Provider::Azure)
+    ));
+    assert!(
+        unversioned
+            .to_string()
+            .contains("version-level immutability")
+    );
+}
+
+#[tokio::test]
+async fn an_azure_container_that_keeps_versions_and_refuses_deletes_passes() {
+    let (store, _) = FakeVersionedBucket::store(Settings::azure());
+
+    let name = verify(&store, Provider::Azure, 365, now()).await.unwrap();
+
+    let shadowed = store.read(&name).await.unwrap_err();
+    assert!(matches!(shadowed, SinkError::Shadowed(_)), "{shadowed}");
+}
+
+#[tokio::test]
+async fn a_policy_that_is_not_locked_or_not_long_enough_is_refused() {
+    let unlocked = retention("Unlocked", "2030-01-01T00:00:00Z");
+    let cases = [
+        Settings {
+            retention: Some(unlocked),
+            ..Settings::azure()
+        },
+        Settings {
+            lock: LockSettings::VersionLevel(Some(false)),
+            ..Settings::azure()
+        },
+    ];
+    let mut refused = Vec::new();
+    for settings in cases {
+        let provider = settings.provider;
+        let (store, _) = FakeVersionedBucket::store(settings);
+        refused.push(verify(&store, provider, 365, now()).await.unwrap_err());
+    }
+
+    let messages: Vec<String> = refused.iter().map(ToString::to_string).collect();
+    assert!(
+        messages[0].contains("in Unlocked mode, not Locked"),
+        "{}",
+        messages[0]
+    );
+    assert!(messages[0].contains("lock its default"), "{}", messages[0]);
+    assert!(
+        messages[1].contains("version-level immutability"),
+        "{}",
+        messages[1]
+    );
+    assert!(messages[1].contains("#the-storage-lock"), "{}", messages[1]);
+}
+
+#[test]
+fn an_azure_container_must_not_deny_version_level_immutability() {
+    let cases = [
+        (LockSettings::VersionLevel(None), Ok(())),
+        (LockSettings::VersionLevel(Some(true)), Ok(())),
+        (
+            LockSettings::VersionLevel(Some(false)),
+            Err(Shortfall::NotVersionLevel),
+        ),
+    ];
+    for (settings, expected) in cases {
+        assert_eq!(check_settings(&settings, 365), expected, "{settings:?}");
+    }
 }

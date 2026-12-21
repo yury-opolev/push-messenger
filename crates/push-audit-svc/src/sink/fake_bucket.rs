@@ -1,6 +1,7 @@
 //! `FakeVersionedBucket`: a store in memory that keeps object versions and delete markers as
-//! S3 does, with settings for the lock answers. Tests use it to check what push-audit does
-//! with each answer. It proves nothing about any provider's WORM storage.
+//! S3 does, with settings for the lock answers. Its settings can also answer as an Azure
+//! container does. Tests use it to check what push-audit does with each
+//! answer. It proves nothing about any provider's WORM storage.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -17,11 +18,12 @@ use object_store::{
 };
 
 use super::bucket::{
-    Extension, LockConfiguration, ObjectVersion, Retention, VersionDelete, VersionedBucket,
+    Change, Extension, LockConfiguration, LockSettings, ObjectVersion, Provider, Retention,
+    VersionDelete, VersionedBucket,
 };
 use super::{SinkError, TrailStore};
 
-/// What the fake does with a request to delete a version.
+/// What the fake does with a request to change or delete a version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeleteAnswer {
     Refuse,
@@ -43,16 +45,20 @@ pub enum Versioning {
 /// How the fake answers.
 #[derive(Clone, Debug)]
 pub struct Settings {
+    pub provider: Provider,
     pub versioning: Versioning,
-    pub lock: Option<LockConfiguration>,
+    pub lock: LockSettings,
     /// The retention of every version.
     pub retention: Option<Retention>,
     pub delete_version: DeleteAnswer,
+    /// What the fake does with a plain delete: `Allow` adds a delete marker.
+    pub delete_current: DeleteAnswer,
+    /// What the fake does with a plain write: `Allow` adds a version.
+    pub replace: DeleteAnswer,
     /// What the fake does with a request to extend a retention.
     pub extend: DeleteAnswer,
     /// Leaves delete markers out of the list of versions, as a broken bucket might.
     pub hide_markers: bool,
-    pub overwrite_fails: bool,
     /// The write time that the list of versions reports for every version.
     pub written: Option<DateTime<Utc>>,
 }
@@ -124,26 +130,53 @@ impl FakeVersionedBucket {
     }
 }
 
+impl Settings {
+    /// An Azure container with version-level immutability and a locked default policy: it
+    /// adds a version on a write and refuses a delete.
+    pub fn azure() -> Settings {
+        Settings {
+            provider: Provider::Azure,
+            lock: LockSettings::VersionLevel(Some(true)),
+            delete_current: DeleteAnswer::Refuse,
+            ..Settings::locked()
+        }
+    }
+
+    /// The default settings with each version retained in the mode `Locked`.
+    fn locked() -> Settings {
+        let retention = Settings::default().retention.map(|kept| Retention {
+            mode: "Locked".into(),
+            ..kept
+        });
+        Settings {
+            retention,
+            ..Settings::default()
+        }
+    }
+}
+
 impl Default for Settings {
     /// A bucket with Object Lock in compliance mode for 365 days, which refuses deleting a
     /// version.
     fn default() -> Self {
         Settings {
+            provider: Provider::S3,
             versioning: Versioning::Enabled,
-            lock: Some(LockConfiguration {
+            lock: LockSettings::ObjectLock(Some(LockConfiguration {
                 enabled: true,
                 mode: Some("COMPLIANCE".into()),
                 days: Some(365),
                 years: None,
-            }),
+            })),
             retention: Some(Retention {
                 mode: "COMPLIANCE".into(),
                 retain_until: "2027-12-21T06:00:00Z".parse().unwrap(),
             }),
             delete_version: DeleteAnswer::Refuse,
+            delete_current: DeleteAnswer::Allow,
+            replace: DeleteAnswer::Allow,
             extend: DeleteAnswer::Allow,
             hide_markers: false,
-            overwrite_fails: false,
             written: Some("2026-12-21T05:00:00Z".parse().unwrap()),
         }
     }
@@ -181,9 +214,6 @@ impl ObjectStore for FakeVersionedBucket {
                 path: name,
                 source: "exists".into(),
             });
-        }
-        if !create && self.settings.overwrite_fails {
-            return Err(failure("connection reset"));
         }
         let id = self.state.add(&name, false);
         let mut result = self.inner.put(&stored(&name, &id), payload).await?;
@@ -261,8 +291,36 @@ impl VersionedBucket for FakeVersionedBucket {
             .collect())
     }
 
-    async fn lock_configuration(&self) -> Result<Option<LockConfiguration>, SinkError> {
+    fn provider(&self) -> Provider {
+        self.settings.provider
+    }
+
+    async fn lock_settings(&self) -> Result<LockSettings, SinkError> {
         Ok(self.settings.lock.clone())
+    }
+
+    async fn delete_current(&self, name: &str) -> Result<Change, SinkError> {
+        match self.settings.delete_current {
+            DeleteAnswer::Refuse => Ok(Change::Refused),
+            DeleteAnswer::Fail => Err(SinkError::Request("HTTP 503: SlowDown".into())),
+            DeleteAnswer::Allow => {
+                self.state.add(name, true);
+                Ok(Change::Done(None))
+            }
+        }
+    }
+
+    async fn replace(&self, name: &str, bytes: Vec<u8>) -> Result<Change, SinkError> {
+        match self.settings.replace {
+            DeleteAnswer::Refuse => Ok(Change::Refused),
+            DeleteAnswer::Fail => Err(SinkError::Request("connection reset".into())),
+            DeleteAnswer::Allow => {
+                let options = PutOptions::from(PutMode::Overwrite);
+                let path = Path::from(name);
+                let written = self.put_opts(&path, PutPayload::from(bytes), options).await;
+                Ok(Change::Done(written?.version))
+            }
+        }
     }
 
     async fn retention(&self, name: &str, version: &str) -> Result<Option<Retention>, SinkError> {

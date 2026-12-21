@@ -345,7 +345,7 @@ The trail key uses the key providers of attachments under its own names. push-au
 | `PUSH_AUDIT_KEY_PROVIDER` | `local`, or a cloud provider such as `azure-key-vault`, `aws-kms` or `gcp-kms`. |
 | `PUSH_AUDIT_KEY_FILE`, `PUSH_AUDIT_KEY_FILE_SECONDARY` | With `local`: files of 32 key bytes. The secondary only unwraps, during a rotation. |
 | `PUSH_AUDIT_KEY_ID`, `PUSH_AUDIT_KEY_UNWRAP_IDS` | With a cloud provider: the key, and older keys that only unwrap. |
-| `PUSH_AUDIT_UNLOCKED_ARCHIVE` | `1` runs with an archive of local files that nothing proves locked. For development only. An S3 archive is always verified. |
+| `PUSH_AUDIT_UNLOCKED_ARCHIVE` | `1` runs with an archive of local files that nothing proves locked. For development only. An S3 or Azure archive is always verified. |
 | `PUSH_AUDIT_S3_ENDPOINT`, `PUSH_AUDIT_S3_REGION` | An S3-compatible endpoint, such as MinIO, and the region. Without a region, `AWS_REGION` or `us-east-1`. |
 | `PUSH_AUDIT_S3_PATH_STYLE`, `PUSH_AUDIT_S3_ALLOW_HTTP` | `false` sends virtual-hosted requests: the bucket becomes the first label of the endpoint's host name. `true` allows plain HTTP to another host. |
 | `PUSH_AUDIT_S3_ACCESS_KEY_FILE`, `PUSH_AUDIT_S3_SECRET_KEY_FILE`, `PUSH_AUDIT_S3_SESSION_TOKEN_FILE` | Files of the keys for a custom endpoint. AWS itself uses its workload identity. |
@@ -374,9 +374,11 @@ Each change of the settings is in the trail once. `messaging.audit_config_versio
 
 ### The storage lock
 
-The archive store must refuse to change or delete an object for the retention period. Set that policy on the container or bucket: a time-based retention policy on Azure, a default retention in compliance mode on S3, or a retention policy on GCS. push-audit itself only creates objects and never replaces one. Keep staging in a separate container or bucket without a lock.
+The archive store must refuse to change or delete an object for the retention period. Set that policy on the bucket or container: a default retention in compliance mode on S3, or a locked default policy with version-level immutability on Azure. push-audit itself only creates objects and never replaces one. Keep staging in a separate container or bucket without a lock.
 
-push-audit must prove the lock before it runs. The stores answer differently. S3 Object Lock keeps each version and accepts a new one, and a delete only adds a delete marker. Azure and GCS refuse a change with their own errors. This stage proves the lock of an S3 archive. It still refuses an Azure or GCS archive at start: "WORM verification for azure is not yet supported (S7e)". Stage S7e will check that their retention policy is locked and lasts as long as the retention.
+push-audit must prove the lock before it runs. The stores answer differently. S3 Object Lock keeps each version and accepts a new one, and a delete only adds a delete marker. An Azure container with version-level immutability also keeps each version, but it refuses a delete with its own error. push-audit proves the lock of an S3 or Azure archive at each start.
+
+A GCS archive fails closed at start: "GCS sink not implemented yet". The chart refuses it too. Staging may still be a GCS bucket.
 
 The lock must last as long as the longer of `retention.days` and `retention.deletedAccountDays`, because one bucket policy keeps every record. A locked period can only be extended, never shortened. So choose it with care.
 
@@ -413,9 +415,41 @@ Do not enable expiration of current versions on the archive's prefixes. On a ver
 
 The tests run the probe against MinIO with Object Lock in compliance mode. They also run it against a fake bucket in memory. Neither proves the WORM storage of a provider. They show only that push-audit checks the answers. Rehearse the probe once against the real bucket before you rely on it.
 
+#### Azure version-level immutability
+
+The management API alone shows a container's time-based retention policy and whether it is locked. push-audit uses only the data plane and the store's own Entra ID token. So it relies on version-level immutability, where each blob version carries its own policy. The data plane shows that policy. A container-level policy without version-level immutability is refused, because nothing proves its lock.
+
+Set up the archive like this:
+
+- Turn on blob versioning for the storage account.
+- Turn on version-level immutability for the container, best when you create it.
+- Set the container's default time-based retention policy to at least the retention, and lock it. A locked policy can be extended, never shortened.
+- Do not use a hierarchical namespace account. It has no version-level immutability.
+
+Each new blob version inherits the locked default. Its properties then show the mode `locked` and the date until which it is kept.
+
+At each start push-audit checks the container and runs a probe:
+
+1. It reads the container's properties. A container that says it has no version-level immutability is refused.
+2. It writes a probe blob under `lock-probe/` and reads its version id. A container without versions is refused.
+3. The probe's version must have a locked policy until at least the start plus the retention. Five minutes of clock skew are allowed.
+4. It deletes the probe. The container must refuse with `BlobImmutableDueToPolicy`.
+5. It overwrites the probe. The container must add a new version, or refuse.
+6. It tries to delete the first version. The container must refuse.
+7. The first version must still read back unchanged, and still be locked.
+
+Any other answer, such as a lost connection or a missing right, proves nothing and stops push-audit. Each start leaves one probe of two small locked versions for the whole retention.
+
+push-audit reads each archive object by its version id, as on S3. Azure has no delete marker: a deleted blob keeps its versions as previous ones. A name without a current version is refused as hidden, and a name with a second version as shadowed.
+
+Before relying on an archive object, push-audit checks the policy of the version it wrote or read. That version must still be the only one. Its policy must be locked until at least its write time plus the retention. A locked policy that is too short is extended in place. That happens after `retention.days` grows, for objects written before. The extension needs the right `Microsoft.Storage/storageAccounts/blobServices/containers/blobs/immutableStorage/runAsSuperUser/action`, which the role Storage Blob Data Owner holds. Without it, a short policy stops the drain with the object's name. An unlocked policy is never repaired.
+
+The identity of push-audit needs to read, list and write blobs in the archive container, as Storage Blob Data Contributor allows. Each start sends about seven small requests and leaves two small versions behind. Each sync of an archive object adds one list request and one request for its properties.
+
+The tests run these requests against a stand-in server that answers as the Blob service's documentation says. Azurite does not support immutability policies, so no emulator is used. Neither proves Azure's WORM storage. Rehearse the probe once against a real container before you rely on it.
+
 A store of local files cannot be locked. push-audit runs with it only with `PUSH_AUDIT_UNLOCKED_ARCHIVE=1`, for development. It then warns loudly at each start. Once for each start of push-audit it queues an `archive.unverified` record, so the trail itself says that nothing proved its archive. `messaging.audit_unverified_run` takes the id of each start once, in the transaction that queues the record. A session that fails and starts again records nothing more.
 
-The probe that Azure and GCS will run is ready. It writes a small object under `lock-probe/`, then tries to overwrite and delete it. Each attempt must fail with the store's own refusal, such as a failed precondition. Any other failure, such as a lost connection, proves nothing and stops push-audit. The probe must then read back unchanged.
 
 ### The chart
 
@@ -428,7 +462,7 @@ The probe that Azure and GCS will run is ready. It writes a small object under `
 
 The chart refuses `auditService` without `audit.enabled` or a primary sink, and without `auditService.preview: true`. It needs an external PostgreSQL, because the bundled one has no drain role. With Entra ID it needs the migration Job, `postgres.external.users.audit` and `azure.workloadIdentity.clientIds.audit`. Both must be push-audit's own: the chart refuses a role or identity that message-svc, auth-svc, the gateway, the worker or the migration Job uses. The Job then grants that role with `PUSH_AUDIT_DRAIN_ROLE`. With passwords, the consumer Secret holds `audit-database-url`. Run `push-message-svc migrate` with `PUSH_AUDIT_DRAIN_ROLE` yourself to grant the role. The chart also refuses `attachments: bytes` with the `attachments` family, which message-svc cannot keep yet.
 
-`auditService.archiveUrl` and `auditService.stagingUrl` name the two stores. The archive is an S3 bucket with Object Lock, such as `s3://audit-trail/push`, which push-audit verifies at start. The chart refuses an Azure or GCS archive, as push-audit does. For development the archive may be a folder such as `file:///var/lib/push-audit/archive`. That needs `auditService.unlockedArchive: true` and `auditService.volume`. That volume is mounted at `/var/lib/push-audit`. Staging may be a cloud store or another folder there. A local trail key is 32 raw bytes under `audit-trail-key` in the Secret `auditService.key.secretName`. Keep it apart from the application keys. A cloud key uses `auditService.key.provider` and `auditService.key.id`. Azure stores and keys need the workload identity of the Entra ID mode.
+`auditService.archiveUrl` and `auditService.stagingUrl` name the two stores. The archive is an S3 bucket with Object Lock, such as `s3://audit-trail/push`, or an Azure container, such as `https://account.blob.core.windows.net/audit-trail/push`. push-audit verifies it at start. The chart refuses a GCS archive and any other `https://` archive, as push-audit does. For development the archive may be a folder such as `file:///var/lib/push-audit/archive`. That needs `auditService.unlockedArchive: true` and `auditService.volume`. That volume is mounted at `/var/lib/push-audit`. Staging may be a cloud store or another folder there. A local trail key is 32 raw bytes under `audit-trail-key` in the Secret `auditService.key.secretName`. Keep it apart from the application keys. A cloud key uses `auditService.key.provider` and `auditService.key.id`. Azure stores and keys need the workload identity of the Entra ID mode.
 
 The image workflow publishes the `audit` image as `ghcr.io/yury-opolev/push-audit`, scanned as the other server images. It is a preview. Pin it by digest in `images.audit`, as the other images. You may also build it from the target `audit` of `deploy/docker/Dockerfile`.
 
@@ -539,6 +573,6 @@ Agent action arguments and MCP destinations are checked before they are recorded
 
 - The owner route that opts an agent out: auth-svc and the SDK's owner calls. It waits for the agent owner changes in auth-svc. Then the tray's opt-out box can be turned on.
 - An operator command (stage S9) that rebuilds the ledger from the verified manifests of the archive.
-- Checks of the storage lock for Azure and GCS archives (stage S7e). Until then push-audit refuses them. Azure needs the container's locked time-based retention policy, which only the management API shows. A version-level immutability policy will be refused. GCS needs the bucket's locked retention policy.
+- A GCS archive sink, deferred because only Azure is used for now. It would check that the bucket's retention policy is locked and long enough. It would also check each object generation's retention and read by generation. Until then push-audit refuses a GCS archive at start.
 
 - Retention (stages S10 and S11): reconcile account deletions from chat's tombstones in `messaging.deleted_user`. A deletion while audit was off has no `account.deleted` marker, but the tombstone keeps the deletion and its time. Apply `retention.deletedAccountDays` from that time.

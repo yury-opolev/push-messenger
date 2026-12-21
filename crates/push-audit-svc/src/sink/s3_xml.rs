@@ -123,7 +123,7 @@ pub fn versions_page(xml: &str) -> Result<VersionsPage, SinkError> {
     Ok(VersionsPage { versions, next })
 }
 
-/// The code of an S3 error answer, such as `AccessDenied`. `None` when it has none.
+/// The code of an S3 or Azure error answer, such as `AccessDenied`. `None` when it has none.
 pub fn error_code(xml: &str) -> Option<String> {
     parse::<ErrorAnswer>(xml, "Error")
         .ok()
@@ -138,7 +138,7 @@ pub fn says_locked(xml: &str) -> bool {
 }
 
 /// The answer `xml`, whose root element must be `root`.
-fn parse<T: for<'de> Deserialize<'de>>(xml: &str, root: &str) -> Result<T, SinkError> {
+pub(super) fn parse<T: for<'de> Deserialize<'de>>(xml: &str, root: &str) -> Result<T, SinkError> {
     if root_of(xml).as_deref() != Some(root) {
         return Err(unreadable());
     }
@@ -160,7 +160,7 @@ fn root_of(xml: &str) -> Option<String> {
     }
 }
 
-fn unreadable() -> SinkError {
+pub(super) fn unreadable() -> SinkError {
     SinkError::Request("the bucket's answer cannot be read".into())
 }
 
