@@ -156,6 +156,7 @@ async fn reading_the_admin_flag_leaves_one_line() {
 async fn disabling_a_person_leaves_one_line_with_what_it_ended() {
     let (world, router, person) = person().await;
     let id = person.user_id;
+    // `invitation_by` makes the person an admin, so the line says the flag was cleared.
     world.invitation_by(Some(id)).await;
     world.invitation_by(Some(id)).await;
     let (status, answer) = operate(&router, "POST", DISABLE, json!({"user_id": id})).await;

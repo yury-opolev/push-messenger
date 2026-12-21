@@ -1,9 +1,9 @@
 //! The operator routes for people when no `tracing` subscriber is set. `tracing` then
 //! hands each event to the `log` crate, and builds the fields of the event for that
-//! logger. A service that sets no subscriber, or a test of another file that sets one,
-//! never runs that second copy of the fields. This file runs it: it is a test binary of
-//! its own, and it never sets a subscriber. A real PostgreSQL is needed (Docker must be
-//! running).
+//! logger. A service that sets no subscriber runs that second copy of the fields. The lib
+//! tests do not run it reliably: the first test that installs a subscriber turns it off for
+//! the rest of the process. This file runs it: it is a test binary of its own, and it never
+//! sets a subscriber. A real PostgreSQL is needed (Docker must be running).
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, Once};
@@ -162,7 +162,8 @@ async fn every_operator_route_for_people_logs_to_the_log_crate_without_a_subscri
     install_recorder();
     let world = world(JoinPolicy::Invite).await;
     let id = insert_person(&world.pool, "log_person").await;
-    let who = id.to_string();
+    let who = format!("user_id={id}");
+    let ip = "ip=10.0.0.9";
     let by_handle = json!({"handle": "log_person"}).to_string();
     let router = &world.router;
 
@@ -173,12 +174,12 @@ async fn every_operator_route_for_people_logs_to_the_log_crate_without_a_subscri
         "old_value=false",
         "new_value=true",
         "selector=\"handle\"",
-        "10.0.0.9",
+        ip,
     ];
     assert_record("auth.admin.admin_flag_changed", Level::Warn, &changed);
 
     send_ok(router, "GET", "/v1/admin/users/admin?handle=log_person", "").await;
-    let read = [&who, "selector=\"handle\"", "10.0.0.9"];
+    let read = [&who, "selector=\"handle\"", ip];
     assert_record("auth.admin.admin_flag_read", Level::Info, &read);
 
     send_ok(router, "POST", "/v1/admin/users/disable", &by_handle).await;
@@ -195,7 +196,7 @@ async fn every_operator_route_for_people_logs_to_the_log_crate_without_a_subscri
     assert_record(
         "auth.admin.user_enabled",
         Level::Warn,
-        &[&who, "selector=\"handle\"", "10.0.0.9"],
+        &[&who, "selector=\"handle\"", ip],
     );
 
     let (_, made) = send_ok(router, "POST", "/v1/admin/operator-invitations", "").await;
@@ -203,7 +204,7 @@ async fn every_operator_route_for_people_logs_to_the_log_crate_without_a_subscri
     assert_record(
         "auth.admin.invitation_created",
         Level::Warn,
-        &[invitation, "10.0.0.9"],
+        &[&format!("invitation_id={invitation}"), ip],
     );
     let code = made["code"].as_str().unwrap();
     assert!(!format!("{:?}", RECORDS.lock().unwrap()).contains(code));
@@ -294,15 +295,13 @@ async fn deleting_an_agent_logs_to_the_log_crate_without_a_subscriber() {
         insert_agent(&world.pool, owner, "operator_deleted").await,
         insert_agent(&world.pool, owner, "admin_deleted").await,
     );
-    let (operator_id, admin_id, owner_id) = (
-        by_operator.to_string(),
-        by_admin.to_string(),
-        owner.to_string(),
-    );
+    let operator_agent = format!("user_id={by_operator}");
+    let owner_field = format!("owner_user_id={owner}");
+    let ip = "ip=10.0.0.9";
 
     let body = json!({"user_id": by_operator}).to_string();
     send_ok(&world.router, "POST", "/v1/admin/users/delete-agent", &body).await;
-    let deleted = [&operator_id, &owner_id, "selector=\"user_id\"", "10.0.0.9"];
+    let deleted = [&operator_agent, &owner_field, "selector=\"user_id\"", ip];
     assert_record("auth.admin.agent_deleted", Level::Warn, &deleted);
 
     let public = router(Api {
@@ -321,25 +320,27 @@ async fn deleting_an_agent_logs_to_the_log_crate_without_a_subscriber() {
         delete_as(&public, &path, &token).await,
         StatusCode::NO_CONTENT
     );
-    let (level, text) = only_record("admin.agent.deleted", &admin_id);
+    let admin_agent = format!("agent_id={by_admin}");
+    let (level, text) = only_record("admin.agent.deleted", &admin_agent);
     assert_eq!(level, Level::Info, "{text}");
-    for field in [&owner_id, "status=204", "10.0.0.9"] {
+    for field in [&format!("owner_id={owner}"), "status=204", ip] {
         assert!(text.contains(field), "{field} is not in {text}");
     }
-    let unknown = Uuid::now_v7().to_string();
+    let unknown = Uuid::now_v7();
     let missing = format!("/v1/admin/agents/{unknown}");
     assert_eq!(
         delete_as(&public, &missing, &token).await,
         StatusCode::NOT_FOUND
     );
-    let (level, text) = only_record("admin.agent.deleted", &unknown);
+    let (level, text) = only_record("admin.agent.deleted", &format!("agent_id={unknown}"));
     assert_eq!(level, Level::Warn, "{text}");
     assert!(text.contains("status=404"), "{text}");
 
-    for agent in [&operator_id, &admin_id] {
-        let (level, text) = only_record("auth.agent.identity_released", agent);
+    for agent in [by_operator, by_admin] {
+        let who = format!("user_id={agent}");
+        let (level, text) = only_record("auth.agent.identity_released", &who);
         assert_eq!(level, Level::Info, "{text}");
-        assert!(text.contains(&owner_id), "{text}");
+        assert!(text.contains(&owner_field), "{text}");
     }
     assert!(!format!("{:?}", RECORDS.lock().unwrap()).contains(&token));
 }
