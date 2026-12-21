@@ -23,7 +23,8 @@ pub struct S3Options {
     pub endpoint: Option<String>,
     /// The region. Without it, `AWS_REGION`, `AWS_DEFAULT_REGION` or `us-east-1`.
     pub region: Option<String>,
-    /// Virtual-hosted requests instead of path-style ones, for a custom endpoint.
+    /// Virtual-hosted requests instead of path-style ones, for a custom endpoint. The bucket
+    /// then becomes the first label of the endpoint's host, which must be a name.
     pub virtual_hosted: bool,
     /// Plain HTTP to a custom endpoint that is not on this host.
     pub allow_http: bool,
@@ -57,7 +58,7 @@ impl S3Options {
     }
 
     /// The builder of the S3 store at `url`, `s3://bucket/prefix`. `None` for a URL that is
-    /// not of S3, or not valid.
+    /// not of S3, or not valid, or a virtual-hosted endpoint that is an address.
     pub fn builder(&self, url: &url::Url) -> Option<BlobBuilder> {
         let bucket = url.host_str().filter(|bucket| !bucket.is_empty())?;
         if !url.username().is_empty()
@@ -78,7 +79,11 @@ impl S3Options {
             .with_allow_http(self.allow_http)
             .with_sha256_checksums();
         if let Some(endpoint) = &self.endpoint {
-            builder = builder.with_endpoint(endpoint.clone());
+            let endpoint = match self.virtual_hosted {
+                true => bucket_endpoint(endpoint, bucket)?,
+                false => endpoint.clone(),
+            };
+            builder = builder.with_endpoint(endpoint);
         }
         if let Some((access, secret, token)) = self.credentials.clone() {
             builder = builder.with_credential_files(CredentialFiles {
@@ -89,6 +94,21 @@ impl S3Options {
         }
         Some(builder)
     }
+}
+
+/// The endpoint of `bucket` for virtual-hosted requests: `https://bucket.minio.example` for
+/// `https://minio.example`. An endpoint whose host starts with the bucket stays as it is.
+fn bucket_endpoint(endpoint: &str, bucket: &str) -> Option<String> {
+    let mut url = url::Url::parse(endpoint).ok()?;
+    let url::Host::Domain(host) = url.host()? else {
+        return None;
+    };
+    let qualified = format!("{bucket}.");
+    if !host.starts_with(&qualified) {
+        let host = format!("{qualified}{host}");
+        url.set_host(Some(&host)).ok()?;
+    }
+    Some(url.as_str().trim_end_matches('/').to_string())
 }
 
 fn region_of_environment() -> Option<String> {
@@ -174,6 +194,32 @@ mod tests {
                 Err(StartupError::Invalid { .. })
             ));
         }
+    }
+
+    #[test]
+    fn a_virtual_hosted_endpoint_is_qualified_with_the_bucket() {
+        for (endpoint, expected) in [
+            ("https://minio.example", Some("https://trail.minio.example")),
+            (
+                "http://minio.example:9000/",
+                Some("http://trail.minio.example:9000"),
+            ),
+            (
+                "https://trail.minio.example",
+                Some("https://trail.minio.example"),
+            ),
+            ("http://127.0.0.1:9000", None),
+            ("not a url", None),
+        ] {
+            assert_eq!(bucket_endpoint(endpoint, "trail").as_deref(), expected);
+        }
+        let hosted = S3Options {
+            endpoint: Some("http://127.0.0.1:9000".into()),
+            virtual_hosted: true,
+            ..S3Options::default()
+        };
+        let url = url::Url::parse("s3://trail/archive").unwrap();
+        assert!(hosted.builder(&url).is_none());
     }
 
     #[test]
