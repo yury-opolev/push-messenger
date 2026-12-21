@@ -125,6 +125,21 @@ async fn a_full_outbox_refuses_counted_records_and_the_sink_starts_unhealthy<B: 
     tx.rollback().await.unwrap();
 }
 
+async fn the_current_settings_change_once_for_each_new_version<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let mut tx = store.begin().await.unwrap();
+    let first = tx.register_audit_config("a", "{}").await.unwrap();
+    let again = tx.register_audit_config("a", "{}").await.unwrap();
+    let changed = tx.register_audit_config("b", "{}").await.unwrap();
+    let back = tx.register_audit_config("a", "{}").await.unwrap();
+    tx.commit().await.unwrap();
+
+    assert_eq!(first, Some(None));
+    assert_eq!(again, None);
+    assert_eq!(changed, Some(Some("a".to_string())));
+    assert_eq!(back, Some(Some("b".to_string())));
+}
+
 async fn members_report_their_owner_and_latest_opt_out<B: Backend>(backend: &B) {
     let store = backend.store().await;
     let (person, owner, agent) = (UserId::new(), UserId::new(), UserId::new());
@@ -287,6 +302,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         queued_records_are_read_back_in_order,
         a_rolled_back_change_drops_its_record,
         a_full_outbox_refuses_counted_records_and_the_sink_starts_unhealthy,
+        the_current_settings_change_once_for_each_new_version,
         members_report_their_owner_and_latest_opt_out,
         an_opt_out_needs_a_known_user,
         the_recording_state_is_kept_per_conversation,
