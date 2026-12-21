@@ -46,6 +46,8 @@ pub const DAYS: &str = "SELECT day, bytes, manifest, rehydrated_until FROM audit
 
 pub const DROP_DAY: &str = "SELECT audit.drop_day($1)";
 
+pub const EXTEND_LOAN: &str = "SELECT audit.extend_loan($1, $2)";
+
 pub const RESET_DAY: &str = "SELECT audit.reset_day($1)";
 
 /// Takes a session lock on a day. The first key is the hot store's own, the second the day.

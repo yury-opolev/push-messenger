@@ -4,11 +4,14 @@
 //! first. So a decision of a former drainer is refused, and a new drainer's generation waits
 //! until a decision in progress commits.
 
+use std::collections::HashSet;
+
 use async_trait::async_trait;
 use push_audit::Hash;
 use push_audit::record::Day;
 use sqlx::postgres::PgRow;
 use sqlx::{Connection, PgConnection, Postgres, Row, Transaction};
+use uuid::Uuid;
 
 use crate::archive::ArchiveError;
 use crate::archive::ledger::{ChainStart, FinalizedDay, Ledger, PartAck};
@@ -96,15 +99,28 @@ impl Drain {
     /// Adds the row of a finalized day that the archive holds and the ledger lost, if the
     /// lease still has generation `lease`. The row keeps the generation that wrote the
     /// manifest. Like finalizing, it takes over the acknowledged parts of the day. A day that
-    /// is recorded already is left as it is: a rebuild only adds.
+    /// is recorded already is left as it is: a rebuild only adds. In the same transaction it
+    /// deletes the outbox rows of the records in `archived`, which a restored database queues
+    /// again, so they are not drained twice. Returns how many rows it deleted.
     pub async fn restore_day(
         &mut self,
         day: &FinalizedDay,
         lease: i64,
-    ) -> Result<(), ArchiveError> {
+        archived: &[Uuid],
+    ) -> Result<u64, ArchiveError> {
         let mut transaction = self.connection.begin().await.map_err(failed)?;
-        let decided = restore_in(&mut transaction, day, lease).await;
-        settle(transaction, decided).await
+        let mut removed = 0;
+        let decided = restore_in(&mut transaction, day, lease, archived)
+            .await
+            .map(|count| removed = count);
+        settle(transaction, decided).await?;
+        Ok(removed)
+    }
+
+    /// How many outbox rows hold a record of `archived`.
+    pub async fn archived_in_outbox(&mut self, archived: &[Uuid]) -> Result<u64, ArchiveError> {
+        let rows = outbox_rows(&mut self.connection, archived).await?;
+        Ok(rows.len() as u64)
     }
 }
 
@@ -112,7 +128,8 @@ async fn restore_in(
     transaction: &mut PgConnection,
     day: &FinalizedDay,
     lease: i64,
-) -> Result<(), ArchiveError> {
+    archived: &[Uuid],
+) -> Result<u64, ArchiveError> {
     leased(transaction, lease).await?;
     sqlx::query(
         "WITH acked AS (DELETE FROM messaging.audit_acked_part \
@@ -127,12 +144,56 @@ async fn restore_in(
     .bind(day.day.0)
     .bind(day.manifest.to_string())
     .bind(day.generation)
-    .execute(transaction)
+    .execute(&mut *transaction)
     .await
     .map_err(failed)?;
-    Ok(())
+    let rows = outbox_rows(transaction, archived).await?;
+    sqlx::query(REMOVE)
+        .bind(&rows)
+        .execute(transaction)
+        .await
+        .map_err(failed)?;
+    Ok(rows.len() as u64)
 }
 
+/// The ids of the outbox rows whose record is one of `archived`. A text match finds the
+/// candidates, and the record's own id decides.
+async fn outbox_rows(
+    connection: &mut PgConnection,
+    archived: &[Uuid],
+) -> Result<Vec<i64>, ArchiveError> {
+    let mut found = Vec::new();
+    for chunk in archived.chunks(500) {
+        let wanted: HashSet<Uuid> = chunk.iter().copied().collect();
+        let patterns: Vec<String> = chunk
+            .iter()
+            .map(|id| format!("%\"id\":\"{id}\"%"))
+            .collect();
+        let candidates: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT id, payload FROM messaging.audit_outbox WHERE payload LIKE ANY($1)",
+        )
+        .bind(&patterns)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(failed)?;
+        found.extend(
+            candidates
+                .into_iter()
+                .filter(|(_, payload)| record_id(payload).is_some_and(|id| wanted.contains(&id)))
+                .map(|(id, _)| id),
+        );
+    }
+    Ok(found)
+}
+
+fn record_id(payload: &str) -> Option<Uuid> {
+    serde_json::from_str::<serde_json::Value>(payload)
+        .ok()?
+        .get("id")?
+        .as_str()?
+        .parse()
+        .ok()
+}
 /// Commits a decision, or rolls it back at once, so a refused decision never keeps the lease
 /// row locked.
 pub(crate) async fn settle(

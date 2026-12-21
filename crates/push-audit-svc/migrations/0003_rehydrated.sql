@@ -19,4 +19,15 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, audit AS $$
      ORDER BY 1
 $$;
 
-REVOKE ALL ON FUNCTION audit.day_status() FROM PUBLIC;
+-- A load of a day that is a loan already moves its end later, never earlier. It returns the end
+-- that counts, or nothing for a day that is not a loan. The maintenance role gets this function
+-- and no right on the table.
+CREATE FUNCTION audit.extend_loan(target date, until timestamptz) RETURNS timestamptz
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, audit AS $$
+    UPDATE audit.loaded_day
+       SET rehydrated_until = greatest(rehydrated_until, until)
+     WHERE day = target AND rehydrated_until IS NOT NULL
+ RETURNING rehydrated_until
+$$;
+
+REVOKE ALL ON FUNCTION audit.day_status(), audit.extend_loan(date, timestamptz) FROM PUBLIC;

@@ -91,7 +91,8 @@ pub fn hot_grants(roles: &HotRoles) -> Result<String, sqlx::Error> {
          GRANT INSERT ON audit.record, audit.loaded_day TO \"{writer}\"; \
          GRANT SELECT ON audit.record, audit.loaded_day TO \"{export}\"; \
          GRANT EXECUTE ON FUNCTION audit.create_day(date), audit.drop_day(date), \
-             audit.day_status(), audit.reset_day(date) TO \"{maintenance}\""
+             audit.day_status(), audit.reset_day(date), \
+             audit.extend_loan(date, timestamptz) TO \"{maintenance}\""
     ))
 }
 

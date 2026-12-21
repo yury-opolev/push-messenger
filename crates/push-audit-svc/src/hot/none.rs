@@ -1,7 +1,7 @@
 //! The hot store that is off: it accepts every write, holds nothing, and cannot be read.
 
 use async_trait::async_trait;
-use push_audit::record::Day;
+use push_audit::record::{Day, Timestamp};
 
 use super::{
     DayLock, HotDay, HotError, HotLine, HotMaintenance, HotReader, HotWriter, LoadedDay, Query,
@@ -51,6 +51,10 @@ impl HotMaintenance for NoHot {
 
     async fn reset_day(&self, _: Day) -> Result<(), HotError> {
         Ok(())
+    }
+
+    async fn extend_loan(&self, _: Day, _: Timestamp) -> Result<Option<Timestamp>, HotError> {
+        Ok(None)
     }
 
     async fn drop_day(&self, _: Day) -> Result<(), HotError> {

@@ -154,6 +154,10 @@ impl HotMaintenance for LazyPg {
         self.store().await?.reset_day(day).await
     }
 
+    async fn extend_loan(&self, day: Day, until: Timestamp) -> Result<Option<Timestamp>, HotError> {
+        self.store().await?.extend_loan(day, until).await
+    }
+
     async fn drop_day(&self, day: Day) -> Result<(), HotError> {
         self.store().await?.drop_day(day).await
     }
@@ -346,6 +350,15 @@ impl HotMaintenance for PgHot {
             .execute(&self.maintenance)
             .await?;
         Ok(())
+    }
+
+    async fn extend_loan(&self, day: Day, until: Timestamp) -> Result<Option<Timestamp>, HotError> {
+        let end: Option<DateTime<Utc>> = sqlx::query_scalar(sql::EXTEND_LOAN)
+            .bind(day.0)
+            .bind(until.0)
+            .fetch_one(&self.maintenance)
+            .await?;
+        Ok(end.map(Timestamp))
     }
 
     async fn drop_day(&self, day: Day) -> Result<(), HotError> {

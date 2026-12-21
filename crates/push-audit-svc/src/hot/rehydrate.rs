@@ -1,7 +1,9 @@
-//! Which days a load request brings back into the hot store, and whether they fit.
+//! Which days a load request brings into the hot store, and whether they fit.
 //!
 //! The plan is pure: the caller reads the facts, and nothing is inserted before the plan
-//! passes the size cap. A loaded day is a loan: the keeper drops it when its time is over.
+//! passes the size cap. A day outside the keeper's window is loaded as a loan, which the keeper
+//! drops when its time is over. A day inside the window is loaded as the keeper would load it,
+//! and stays with the window. A loan that is held already is extended instead.
 
 use push_audit::record::Day;
 use serde::Serialize;
@@ -10,14 +12,25 @@ use serde::Serialize;
 /// archive holds compressed text, and the hot store holds the text and its indexes.
 pub const HOT_BYTES_PER_ARCHIVE_BYTE: u64 = 6;
 
+/// How the hot store holds a day.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Held {
+    No,
+    /// Whole, from the ledger's manifest, as a day of the keeper's window.
+    Window,
+    /// Whole, from the ledger's manifest, as a loan.
+    Loan,
+}
+
 /// What is known of one requested day.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DayFact {
     pub day: Day,
     /// Whether the ledger records the day as finalized.
     pub finalized: bool,
-    /// Whether the hot store holds the day whole already, as a window day or as a loan.
-    pub held: bool,
+    pub held: Held,
+    /// Whether the day lies in the keeper's window.
+    pub window: bool,
     /// What the day's objects take in the archive.
     pub archive_bytes: u64,
 }
@@ -35,10 +48,18 @@ pub struct Skipped {
     pub reason: SkipReason,
 }
 
-/// The days to load, and the days that are left as they are.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+/// A day to load, and whether it is a loan that the keeper drops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Planned {
+    pub day: Day,
+    pub loan: bool,
+}
+
+/// The days to load, the loans to extend, and the days that are left as they are.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoadPlan {
-    pub load: Vec<Day>,
+    pub load: Vec<Planned>,
+    pub extend: Vec<Day>,
     pub skipped: Vec<Skipped>,
 }
 
@@ -51,7 +72,8 @@ pub struct TooLarge {
 }
 
 /// Plans the load of `facts`. The bytes of the loans held already, `loaned_bytes`, count
-/// against `cap_bytes` with the estimate of the days to load.
+/// against `cap_bytes` with the estimate of the loans to make. Days of the window are the
+/// keeper's and do not count.
 pub fn plan_load(
     facts: &[DayFact],
     loaned_bytes: u64,
@@ -59,26 +81,30 @@ pub fn plan_load(
 ) -> Result<LoadPlan, TooLarge> {
     let mut plan = LoadPlan {
         load: Vec::new(),
+        extend: Vec::new(),
         skipped: Vec::new(),
     };
     let mut needed = loaned_bytes;
     for fact in facts {
-        let skip = match (fact.finalized, fact.held) {
-            (false, _) => Some(SkipReason::NotFinalized),
-            (true, true) => Some(SkipReason::AlreadyLoaded),
-            (true, false) => None,
+        let skip = |reason| Skipped {
+            day: fact.day,
+            reason,
         };
-        match skip {
-            Some(reason) => plan.skipped.push(Skipped {
-                day: fact.day,
-                reason,
-            }),
-            None => {
-                plan.load.push(fact.day);
-                needed = needed.saturating_add(
-                    fact.archive_bytes
-                        .saturating_mul(HOT_BYTES_PER_ARCHIVE_BYTE),
-                );
+        match (fact.finalized, fact.held) {
+            (false, _) => plan.skipped.push(skip(SkipReason::NotFinalized)),
+            (true, Held::Window) => plan.skipped.push(skip(SkipReason::AlreadyLoaded)),
+            (true, Held::Loan) => plan.extend.push(fact.day),
+            (true, Held::No) => {
+                plan.load.push(Planned {
+                    day: fact.day,
+                    loan: !fact.window,
+                });
+                if !fact.window {
+                    let estimate = fact
+                        .archive_bytes
+                        .saturating_mul(HOT_BYTES_PER_ARCHIVE_BYTE);
+                    needed = needed.saturating_add(estimate);
+                }
             }
         }
     }

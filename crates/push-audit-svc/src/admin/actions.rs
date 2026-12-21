@@ -44,12 +44,23 @@ pub struct ExportDone {
 pub struct LoadedReport {
     pub day: Day,
     pub records: u64,
+    /// When the keeper drops the day. `None` for a day in the keeper's window, which stays.
+    pub expires_at: Option<Timestamp>,
 }
 
-/// What a load did. The loaded days stay until `expires_at`, then the keeper drops them.
+/// A loan that was held already, and the end that counts now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct ExtendedReport {
+    pub day: Day,
+    pub expires_at: Timestamp,
+}
+
+/// What a load did. `expires_at` is the end the load asked for. A loan that is held already
+/// keeps a later end, so each day states the end that counts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct LoadDone {
     pub loaded: Vec<LoadedReport>,
+    pub extended: Vec<ExtendedReport>,
     pub skipped: Vec<Skipped>,
     /// Days that another loader held: ask again.
     pub busy: Vec<Day>,

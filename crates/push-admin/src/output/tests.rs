@@ -148,3 +148,17 @@ fn a_day_that_is_not_finalized_or_busy_means_the_load_is_not_whole() {
     assert!(!is_fully_loaded(&busy));
     assert!(render_load(&busy).contains("2026-12-04: another loader holds it"));
 }
+
+#[test]
+fn a_loan_that_was_held_already_is_shown_with_the_end_that_counts() {
+    let mut done = load(json!([]), json!([]), json!([]));
+    done["extended"] =
+        json!([{ "day": "2026-12-05", "expires_at": "2027-02-01T00:00:00.000000Z" }]);
+
+    let text = render_load(&done);
+
+    assert!(
+        text.contains("2026-12-05: loan kept until 2027-02-01"),
+        "{text}"
+    );
+}

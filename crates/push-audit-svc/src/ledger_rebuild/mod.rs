@@ -10,8 +10,8 @@
 pub mod plan;
 
 use anyhow::Context;
-use push_audit::Segment;
 use push_audit::record::trail::AccessAction;
+use push_audit::{Segment, decode_line};
 use push_credentials::AzureConfig;
 use push_store::{Connector, tokens_for};
 use tokio_util::sync::CancellationToken;
@@ -20,10 +20,12 @@ use uuid::Uuid;
 use crate::access::{AccessEntry, AccessError, AccessLog, AdminActor, PgAccessLog, security_line};
 use crate::archive::ArchiveError;
 use crate::archive::Stores;
-use crate::archive::finalize::{manifest_name, official};
+use crate::archive::finalize::{manifest_name, official, recorded_manifest};
+use crate::archive::ledger::FinalizedDay;
 use crate::archive::ledger::Ledger;
 use crate::archive::marker::{self, committed};
 use crate::archive::objects::read_manifest;
+use crate::archive::objects::read_object;
 use crate::config::{ServiceConfig, Startup, from_lookup};
 use crate::drain::{Drain, DrainError};
 use crate::service::open_stores;
@@ -58,6 +60,8 @@ pub enum RebuildFailure {
 pub struct Report {
     pub plan: Plan,
     pub applied: bool,
+    /// Outbox rows of the added days' records: deleted when applied, else only counted.
+    pub outbox_rows: u64,
 }
 
 impl Report {
@@ -81,6 +85,17 @@ impl Report {
             "{verb} {count} finalized days, {} to {}, all verified against the archive.",
             first.day, last.day
         ));
+        if self.outbox_rows > 0 {
+            let verb = if self.applied {
+                "Deleted"
+            } else {
+                "Would delete"
+            };
+            lines.push(format!(
+                "{verb} {} outbox rows that hold records of these days already, so they are not drained twice.",
+                self.outbox_rows
+            ));
+        }
         if !self.applied {
             lines.push("This was a dry run. Add --apply to change the ledger.".into());
         }
@@ -125,12 +140,14 @@ impl Rebuild<'_> {
             official(self.stores, day).await?;
         }
         self.record(mode, &plan).await?;
-        if let Some(lease) = lease {
-            self.add(drain, &plan, lease).await?;
-        }
+        let outbox_rows = match lease {
+            Some(lease) => self.add(drain, &plan, lease).await?,
+            None => self.duplicates(drain, &plan).await?,
+        };
         Ok(Report {
             plan,
             applied: lease.is_some(),
+            outbox_rows,
         })
     }
 
@@ -148,16 +165,48 @@ impl Rebuild<'_> {
     }
 
     /// Adds the chain start and the days, and the commit marker of each day that has none.
-    async fn add(&self, drain: &mut Drain, plan: &Plan, lease: i64) -> Result<(), RebuildFailure> {
+    /// Returns how many outbox rows of the days' records it deleted.
+    async fn add(&self, drain: &mut Drain, plan: &Plan, lease: i64) -> Result<u64, RebuildFailure> {
         if let Some(start) = plan.start {
             drain.start_chain(start, lease).await?;
         }
+        let mut removed = 0;
         for day in &plan.days {
-            drain.restore_day(day, lease).await?;
+            let archived = archived_ids(self.stores, day).await?;
+            removed += drain.restore_day(day, lease, &archived).await?;
             marker::write(&self.stores.locked, day).await?;
         }
-        Ok(())
+        Ok(removed)
     }
+
+    /// How many outbox rows hold a record of the days that a rebuild would add.
+    async fn duplicates(&self, drain: &mut Drain, plan: &Plan) -> Result<u64, RebuildFailure> {
+        let mut rows = 0;
+        for day in &plan.days {
+            let archived = archived_ids(self.stores, day).await?;
+            rows += drain.archived_in_outbox(&archived).await?;
+        }
+        Ok(rows)
+    }
+}
+
+/// The ids of the records that the archive holds for `day`, read from its verified objects.
+async fn archived_ids(stores: &Stores, day: &FinalizedDay) -> Result<Vec<Uuid>, ArchiveError> {
+    let manifest = recorded_manifest(stores, day).await?;
+    let segment = Segment {
+        day: day.day,
+        shard: day.shard,
+    };
+    let mut ids = Vec::new();
+    for listed in &manifest.objects {
+        let object = read_object(stores, segment, &listed.name).await?;
+        for line in object.text.lines() {
+            let chained =
+                decode_line(line).map_err(|error| ArchiveError::Invalid(error.to_string()))?;
+            ids.push(chained.record.id);
+        }
+    }
+    Ok(ids)
 }
 
 async fn tail(ledger: &mut dyn Ledger, shard: u32) -> Result<Tail, ArchiveError> {

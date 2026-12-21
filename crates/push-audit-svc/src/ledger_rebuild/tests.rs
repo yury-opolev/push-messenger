@@ -52,11 +52,13 @@ fn the_report_says_what_was_or_would_be_added() {
     let dry = Report {
         plan: plan.clone(),
         applied: false,
+        outbox_rows: 3,
     }
     .render();
     let done = Report {
         plan,
         applied: true,
+        outbox_rows: 0,
     }
     .render();
     let nothing = Report {
@@ -65,6 +67,7 @@ fn the_report_says_what_was_or_would_be_added() {
             days: Vec::new(),
         },
         applied: false,
+        outbox_rows: 0,
     }
     .render();
 
@@ -72,4 +75,5 @@ fn the_report_says_what_was_or_would_be_added() {
     assert!(dry.contains("Chain start: 2026-12-01") && dry.contains("--apply"));
     assert!(done.contains("Added 2 finalized days") && !done.contains("dry run"));
     assert!(nothing.contains("Nothing to do"));
+    assert!(dry.contains("Would delete 3 outbox rows"));
 }

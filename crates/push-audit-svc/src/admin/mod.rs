@@ -22,7 +22,7 @@ use push_audit::record::Timestamp;
 use push_store::Connector;
 use tokio_util::sync::CancellationToken;
 
-pub use actions::{ActionError, AdminActions, ExportDone, LoadDone, LoadedReport};
+pub use actions::{ActionError, AdminActions, ExportDone, ExtendedReport, LoadDone, LoadedReport};
 pub use auth::{Authenticator, Identity, Refusal};
 pub use limiter::FailureLimiter;
 pub use loads::Rehydrate;

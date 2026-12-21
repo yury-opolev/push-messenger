@@ -35,6 +35,7 @@ async fn loading_admin(
     admin.rehydrate = rehydrate.map(|max_bytes| Rehydrate {
         max_bytes,
         ttl: Duration::days(14),
+        window_days: -1,
     });
     admin
 }
@@ -64,8 +65,80 @@ async fn a_load_brings_the_days_back_as_a_loan_and_records_the_access() {
 
     let again = admin.load(&admin_actor(), input()).await.unwrap();
 
-    assert!(again.loaded.is_empty());
-    assert_eq!(again.skipped.len(), 2);
+    assert!(again.loaded.is_empty() && again.skipped.is_empty());
+    assert_eq!(again.extended.len(), 2);
+}
+
+fn limits(ttl_days: i64, window_days: i64) -> Option<Rehydrate> {
+    Some(Rehydrate {
+        max_bytes: 1 << 30,
+        ttl: Duration::days(ttl_days),
+        window_days,
+    })
+}
+
+async fn loan_ends(hot: &HotWorld) -> Vec<Timestamp> {
+    let held = hot.hot().await.maintenance().days().await.unwrap();
+    held.iter().filter_map(|day| day.rehydrated_until).collect()
+}
+
+#[tokio::test]
+async fn a_load_extends_a_shorter_loan_and_never_shortens_a_longer_one() {
+    let world = World::new().await;
+    let memory = memory();
+    let _held = finalized_days(&world, &memory).await;
+    let hot = HotWorld::new().await;
+    let mut admin = loading_admin(&world, &memory, &hot, Some(1 << 30)).await;
+    admin.rehydrate = limits(1, -1);
+    admin.load(&admin_actor(), input()).await.unwrap();
+    let short = loan_ends(&hot).await;
+    admin.rehydrate = limits(14, -1);
+
+    let longer = admin.load(&admin_actor(), input()).await.unwrap();
+    let extended = loan_ends(&hot).await;
+    admin.rehydrate = limits(2, -1);
+    let shorter = admin.load(&admin_actor(), input()).await.unwrap();
+
+    assert!(
+        extended
+            .iter()
+            .zip(&short)
+            .all(|(now, before)| now > before)
+    );
+    assert!(
+        longer
+            .extended
+            .iter()
+            .all(|day| extended.contains(&day.expires_at))
+    );
+    assert_eq!(loan_ends(&hot).await, extended);
+    assert!(
+        shorter
+            .extended
+            .iter()
+            .all(|day| extended.contains(&day.expires_at))
+    );
+}
+
+#[tokio::test]
+async fn a_day_inside_the_keepers_window_is_loaded_for_good_not_as_a_loan() {
+    let world = World::new().await;
+    let memory = memory();
+    let _held = finalized_days(&world, &memory).await;
+    let hot = HotWorld::new().await;
+    let mut admin = loading_admin(&world, &memory, &hot, Some(0)).await;
+    admin.rehydrate = Some(Rehydrate {
+        max_bytes: 0,
+        ttl: Duration::days(14),
+        window_days: 100_000,
+    });
+
+    let done = admin.load(&admin_actor(), input()).await.unwrap();
+
+    assert_eq!(done.loaded.len(), 2);
+    assert!(done.loaded.iter().all(|day| day.expires_at.is_none()));
+    assert!(loan_ends(&hot).await.is_empty());
+    assert_eq!(hot.rows().await, 2);
 }
 
 #[tokio::test]

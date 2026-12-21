@@ -12,7 +12,7 @@ use chrono::{Duration, Utc};
 use push_audit::record::trail::AccessAction;
 use push_audit::record::{Day, Timestamp};
 
-use super::actions::{ActionError, LoadDone, LoadedReport};
+use super::actions::{ActionError, ExtendedReport, LoadDone, LoadedReport};
 use super::request::LoadInput;
 use super::service::{TrailAdmin, unavailable};
 use crate::access::{AccessEntry, AdminActor, access_filter, security_line};
@@ -21,13 +21,15 @@ use crate::archive::read_ledger::ReadLedger;
 use crate::export::plan::DayRange;
 use crate::hot::HotDay;
 use crate::hot::load::load_until;
-use crate::hot::rehydrate::{DayFact, LoadPlan, plan_load};
+use crate::hot::rehydrate::{DayFact, Held, LoadPlan, plan_load};
 
 /// How much a load may bring back, and for how long.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rehydrate {
     pub max_bytes: u64,
     pub ttl: Duration,
+    /// The days before today that the keeper keeps: `audit.hot.days`.
+    pub window_days: i64,
 }
 
 impl Rehydrate {
@@ -37,6 +39,7 @@ impl Rehydrate {
         Rehydrate {
             max_bytes: gigabytes.saturating_mul(1 << 30),
             ttl: Duration::days(hot.rehydrate_ttl_days),
+            window_days: hot.days,
         }
     }
 }
@@ -47,6 +50,18 @@ struct Found {
     recorded: BTreeMap<Day, FinalizedDay>,
     /// What the loans that are held already take.
     loaned_bytes: u64,
+}
+
+/// How the hot store holds `day` of the ledger's `recorded` manifest.
+fn held_state(held: &BTreeMap<Day, HotDay>, day: Day, recorded: Option<&FinalizedDay>) -> Held {
+    let hot = held.get(&day);
+    let same = recorded
+        .is_some_and(|recorded| hot.is_some_and(|hot| hot.manifest == Some(recorded.manifest)));
+    match hot {
+        Some(hot) if same && hot.rehydrated_until.is_some() => Held::Loan,
+        Some(_) if same => Held::Window,
+        _ => Held::No,
+    }
 }
 
 impl TrailAdmin {
@@ -60,7 +75,9 @@ impl TrailAdmin {
         let mut ledger = ReadLedger::connect(&self.connector.options())
             .await
             .map_err(unavailable)?;
-        let found = self.found(&mut ledger, input.range).await;
+        let found = self
+            .found(&mut ledger, input.range, rehydrate.window_days)
+            .await;
         let _ = ledger.close().await;
         let found = found?;
         let plan = plan_load(&found.facts, found.loaned_bytes, rehydrate.max_bytes)?;
@@ -77,7 +94,12 @@ impl TrailAdmin {
         self.load_planned(plan, found.recorded, expires_at).await
     }
 
-    async fn found(&self, ledger: &mut dyn Ledger, range: DayRange) -> Result<Found, ActionError> {
+    async fn found(
+        &self,
+        ledger: &mut dyn Ledger,
+        range: DayRange,
+        window_days: i64,
+    ) -> Result<Found, ActionError> {
         let held: BTreeMap<Day, HotDay> = self
             .hot
             .maintenance()
@@ -92,6 +114,7 @@ impl TrailAdmin {
             .filter(|hot| hot.rehydrated_until.is_some())
             .map(|hot| hot.bytes)
             .sum();
+        let oldest_kept = Day(today().0 - Duration::days(window_days));
         let mut found = Found {
             facts: Vec::new(),
             recorded: BTreeMap::new(),
@@ -102,18 +125,16 @@ impl TrailAdmin {
                 .finalized_day(self.shard, day)
                 .await
                 .map_err(unavailable)?;
-            let is_held = recorded.as_ref().is_some_and(|recorded| {
-                held.get(&day)
-                    .is_some_and(|hot| hot.manifest == Some(recorded.manifest))
-            });
+            let state = held_state(&held, day, recorded.as_ref());
             let archive_bytes = match &recorded {
-                Some(_) if !is_held => self.archive_bytes(day).await?,
+                Some(_) if state == Held::No => self.archive_bytes(day).await?,
                 _ => 0,
             };
             found.facts.push(DayFact {
                 day,
                 finalized: recorded.is_some(),
-                held: is_held,
+                held: state,
+                window: day >= oldest_kept,
                 archive_bytes,
             });
             found
@@ -140,22 +161,43 @@ impl TrailAdmin {
     ) -> Result<LoadDone, ActionError> {
         let mut done = LoadDone {
             loaded: Vec::new(),
+            extended: Vec::new(),
             skipped: plan.skipped,
             busy: Vec::new(),
             expires_at,
         };
-        for day in plan.load {
-            let Some(day_record) = recorded.remove(&day) else {
+        let maintenance = self.hot.maintenance();
+        for day in plan.extend {
+            let end = maintenance
+                .extend_loan(day, expires_at)
+                .await
+                .map_err(unavailable)?;
+            match end {
+                Some(expires_at) => done.extended.push(ExtendedReport { day, expires_at }),
+                None => done.busy.push(day),
+            }
+        }
+        for planned in plan.load {
+            let Some(day_record) = recorded.remove(&planned.day) else {
                 continue;
             };
-            let loaded = load_until(&self.stores, &day_record, &self.hot, Some(expires_at))
+            let until = planned.loan.then_some(expires_at);
+            let loaded = load_until(&self.stores, &day_record, &self.hot, until)
                 .await
                 .map_err(unavailable)?;
             match loaded {
-                Some(records) => done.loaded.push(LoadedReport { day, records }),
-                None => done.busy.push(day),
+                Some(records) => done.loaded.push(LoadedReport {
+                    day: planned.day,
+                    records,
+                    expires_at: until,
+                }),
+                None => done.busy.push(planned.day),
             }
         }
         Ok(done)
     }
+}
+
+fn today() -> Day {
+    Timestamp(Utc::now()).day()
 }

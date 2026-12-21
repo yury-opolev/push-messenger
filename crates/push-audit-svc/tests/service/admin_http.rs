@@ -113,6 +113,7 @@ impl AdminActions for Canned {
         self.callers.lock().unwrap().push(actor.clone());
         Ok(LoadDone {
             loaded: Vec::new(),
+            extended: Vec::new(),
             skipped: Vec::new(),
             busy: Vec::new(),
             expires_at: push_audit::record::Timestamp(chrono::Utc::now()),

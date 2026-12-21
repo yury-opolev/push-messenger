@@ -167,6 +167,13 @@ pub fn render_load(load: &Value) -> String {
         let reason = text(day, &["reason"]).replace('_', " ");
         lines.push(format!("  {}: {reason}", text(day, &["day"])));
     }
+    for day in load["extended"].as_array().into_iter().flatten() {
+        lines.push(format!(
+            "  {}: loan kept until {}",
+            text(day, &["day"]),
+            text(day, &["expires_at"])
+        ));
+    }
     for day in load["busy"].as_array().into_iter().flatten() {
         lines.push(format!(
             "  {}: another loader holds it; ask again",

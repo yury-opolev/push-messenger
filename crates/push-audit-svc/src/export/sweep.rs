@@ -55,17 +55,19 @@ fn visit(directory: &Path, depth: usize, now: Timestamp, removed: &mut Vec<PathB
             continue;
         }
         let path = entry.path();
-        if !expired(&path, now) {
-            if depth < MAX_DEPTH {
-                visit(&path, depth + 1, now, removed);
-            }
-            continue;
+        if expired(&path, now) {
+            remove_package(path, removed);
+        } else if depth < MAX_DEPTH {
+            visit(&path, depth + 1, now, removed);
         }
-        match std::fs::remove_dir_all(&path) {
-            Ok(()) => removed.push(path),
-            Err(error) => {
-                tracing::warn!(package = %path.display(), error = %error, "an expired export package was not deleted");
-            }
+    }
+}
+
+fn remove_package(path: PathBuf, removed: &mut Vec<PathBuf>) {
+    match std::fs::remove_dir_all(&path) {
+        Ok(()) => removed.push(path),
+        Err(error) => {
+            tracing::warn!(package = %path.display(), error = %error, "an expired export package was not deleted");
         }
     }
 }

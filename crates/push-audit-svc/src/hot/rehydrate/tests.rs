@@ -4,26 +4,36 @@ fn day(text: &str) -> Day {
     text.parse().unwrap()
 }
 
-fn fact(text: &str, finalized: bool, held: bool, archive_bytes: u64) -> DayFact {
+fn fact(text: &str, finalized: bool, held: Held, archive_bytes: u64) -> DayFact {
     DayFact {
         day: day(text),
         finalized,
         held,
+        window: false,
         archive_bytes,
     }
 }
 
+fn planned(text: &str, loan: bool) -> Planned {
+    Planned {
+        day: day(text),
+        loan,
+    }
+}
+
 #[test]
-fn a_finalized_day_that_is_not_held_is_loaded() {
+fn a_day_is_loaded_extended_or_left_as_it_is_by_what_the_hot_store_holds() {
     let facts = [
-        fact("2026-12-01", true, false, 10),
-        fact("2026-12-02", true, true, 10),
-        fact("2026-12-03", false, false, 10),
+        fact("2026-12-01", true, Held::No, 10),
+        fact("2026-12-02", true, Held::Window, 10),
+        fact("2026-12-03", false, Held::No, 10),
+        fact("2026-12-04", true, Held::Loan, 10),
     ];
 
     let plan = plan_load(&facts, 0, u64::MAX).unwrap();
 
-    assert_eq!(plan.load, [day("2026-12-01")]);
+    assert_eq!(plan.load, [planned("2026-12-01", true)]);
+    assert_eq!(plan.extend, [day("2026-12-04")]);
     assert_eq!(
         plan.skipped,
         [
@@ -40,11 +50,23 @@ fn a_finalized_day_that_is_not_held_is_loaded() {
 }
 
 #[test]
+fn a_day_in_the_keepers_window_is_no_loan_and_does_not_count_against_the_cap() {
+    let inside = DayFact {
+        window: true,
+        ..fact("2026-12-20", true, Held::No, 1000)
+    };
+
+    let plan = plan_load(&[inside], 0, 0).unwrap();
+
+    assert_eq!(plan.load, [planned("2026-12-20", false)]);
+}
+
+#[test]
 fn the_estimate_counts_the_days_to_load_and_the_loans_that_are_held() {
     let facts = [
-        fact("2026-12-01", true, false, 10),
-        fact("2026-12-02", true, false, 10),
-        fact("2026-12-03", true, true, 1000),
+        fact("2026-12-01", true, Held::No, 10),
+        fact("2026-12-02", true, Held::No, 10),
+        fact("2026-12-03", true, Held::Loan, 1000),
     ];
     let needed = 2 * 10 * HOT_BYTES_PER_ARCHIVE_BYTE + 5;
 
