@@ -3,7 +3,7 @@
 
 use sqlx::PgPool;
 
-use crate::connect::is_principal_name;
+use crate::connect::{is_principal_name, runtime_grants};
 
 /// Grants `role` what the sink writer needs in `push_messaging`: it reads and deletes the
 /// rows of `messaging.audit_outbox` and holds the drain lease. Nothing else. Run it as the
@@ -18,15 +18,24 @@ pub async fn grant_audit_drain_access(pool: &PgPool, role: &str) -> Result<(), s
     sqlx::raw_sql(&grants).execute(pool).await.map(drop)
 }
 
-/// Leaves message-svc's runtime `role` only `INSERT` on the audit outbox, after the
-/// schema-wide grant. It queues records but cannot read, change or delete them. Idempotent.
-pub async fn restrict_audit_outbox(pool: &PgPool, role: &str) -> Result<(), sqlx::Error> {
+/// Grants message-svc's runtime `role` the use of the `messaging` schema, but leaves it only
+/// `INSERT` on the audit outbox and `USAGE` on its id sequence. It queues records but cannot
+/// read, change or delete them, or move the sequence. One transaction applies the grants and
+/// the limits, so the role never holds the wider rights alone. Idempotent.
+pub async fn grant_messaging_runtime_access(pool: &PgPool, role: &str) -> Result<(), sqlx::Error> {
     check(role)?;
-    let revokes = format!(
-        "REVOKE SELECT, UPDATE, DELETE, TRUNCATE ON messaging.audit_outbox FROM \"{role}\"; \
-         REVOKE ALL ON messaging.audit_drain_lease FROM \"{role}\""
+    let statements = format!(
+        "{}; \
+         REVOKE SELECT, UPDATE, DELETE, TRUNCATE ON messaging.audit_outbox FROM \"{role}\"; \
+         REVOKE SELECT, UPDATE ON SEQUENCE messaging.audit_outbox_id_seq FROM \"{role}\"; \
+         REVOKE ALL ON messaging.audit_drain_lease FROM \"{role}\"",
+        runtime_grants("messaging", role)?
     );
-    sqlx::raw_sql(&revokes).execute(pool).await.map(drop)
+    let mut transaction = pool.begin().await?;
+    sqlx::raw_sql(&statements)
+        .execute(&mut *transaction)
+        .await?;
+    transaction.commit().await
 }
 
 fn check(role: &str) -> Result<(), sqlx::Error> {
@@ -48,7 +57,7 @@ mod tests {
         let role = "drain\"; DROP TABLE x; --";
 
         let granted = grant_audit_drain_access(&pool, role).await;
-        let restricted = restrict_audit_outbox(&pool, role).await;
+        let restricted = grant_messaging_runtime_access(&pool, role).await;
 
         assert!(matches!(granted, Err(sqlx::Error::Configuration(_))));
         assert!(matches!(restricted, Err(sqlx::Error::Configuration(_))));

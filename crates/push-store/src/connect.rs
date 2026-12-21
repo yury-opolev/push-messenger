@@ -376,18 +376,26 @@ pub async fn grant_runtime_access(
     schema: &str,
     role: &str,
 ) -> Result<(), sqlx::Error> {
+    sqlx::raw_sql(&runtime_grants(schema, role)?)
+        .execute(pool)
+        .await
+        .map(drop)
+}
+
+/// The statements of [`grant_runtime_access`], for a caller that runs them in its own
+/// transaction.
+pub fn runtime_grants(schema: &str, role: &str) -> Result<String, sqlx::Error> {
     if !is_principal_name(role) || !schema.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
         return Err(sqlx::Error::Configuration(
             "not a valid role or schema name".into(),
         ));
     }
-    let grants = format!(
+    Ok(format!(
         "GRANT USAGE ON SCHEMA {schema} TO \"{role}\"; \
          GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO \"{role}\"; \
          GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA {schema} TO \"{role}\"; \
          GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA {schema} TO \"{role}\""
-    );
-    sqlx::raw_sql(&grants).execute(pool).await.map(drop)
+    ))
 }
 
 /// A role name safe to quote into SQL: 1 to 63 bytes of ASCII letters, digits, `_`, `-`,

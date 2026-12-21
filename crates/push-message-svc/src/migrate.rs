@@ -4,8 +4,8 @@
 use anyhow::Context;
 use push_credentials::{AzureConfig, azure_for};
 use push_store::{
-    Connector, DatabaseTarget, DatabaseVars, grant_audit_drain_access, grant_runtime_access,
-    is_principal_name, postgres_auth, restrict_audit_outbox, tokens_for,
+    Connector, DatabaseTarget, DatabaseVars, grant_audit_drain_access,
+    grant_messaging_runtime_access, is_principal_name, postgres_auth, tokens_for,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -103,8 +103,7 @@ pub async fn migrate(config: MigrateConfig) -> anyhow::Result<()> {
         let pool = connector.single().await?;
         let granted = async {
             if let Some(role) = &config.runtime_role {
-                grant_runtime_access(&pool, "messaging", role).await?;
-                restrict_audit_outbox(&pool, role).await?;
+                grant_messaging_runtime_access(&pool, role).await?;
             }
             if let Some(role) = &config.audit_drain_role {
                 grant_audit_drain_access(&pool, role).await?;
