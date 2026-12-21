@@ -388,10 +388,11 @@ where
         Ok(released)
     }
 
-    /// The agent's conversations for its owner's read-only view: the agent's own listing
-    /// (hidden ones included), each with its peer (direct), the peer's owner when the peer
-    /// is an agent, and the count of messages the agent can see that are not deleted;
-    /// newest activity first. Reads only: nothing of the agent's changes.
+    /// The agent's conversations for its owner's read-only view: the agent's own default
+    /// listing, so without the hidden ones, which [`Self::owner_history`] still reads by id.
+    /// Each has its peer (direct), the peer's owner when the peer is an agent, and the count
+    /// of messages the agent can see that are not deleted; newest activity first. Reads only:
+    /// nothing of the agent's changes.
     pub async fn owner_conversations(
         &self,
         owner: UserId,

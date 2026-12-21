@@ -533,6 +533,9 @@ The admin listener is a boolean; its peers carry both label maps.
 {{- if or (lt $agents 0) (gt $agents 100) (ne (toString $agents) (toString .Values.auth.agentsPerUser)) -}}
 {{- fail "auth.agentsPerUser must be a whole number from 0 to 100" -}}
 {{- end -}}
+{{- if not (has (toString .Values.auth.joinPolicy) (list "open" "invite")) -}}
+{{- fail "auth.joinPolicy must be open or invite" -}}
+{{- end -}}
 {{- if not (kindIs "bool" .Values.auth.admin.enabled) -}}
 {{- fail "auth.admin.enabled must be a boolean" -}}
 {{- end -}}
@@ -811,6 +814,8 @@ token validator's variables come only with Entra sign-in and a validator URL.
 {{- $providers := nospace (toString $signIn.providers) -}}
 - name: PUSH_AGENTS_PER_USER
   value: {{ int .Values.auth.agentsPerUser | quote }}
+- name: PUSH_AUTH_JOIN_POLICY
+  value: {{ .Values.auth.joinPolicy | quote }}
 {{- if ne $providers "password" }}
 - name: PUSH_AUTH_PROVIDERS
   value: {{ $providers | quote }}

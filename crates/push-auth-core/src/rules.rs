@@ -23,6 +23,8 @@ pub const MAX_PASSWORD_CHARS: usize = 128;
 pub const MIN_PASSWORD_CHARS: usize = 8;
 /// Most characters of a display name or device name.
 pub const MAX_NAME_CHARS: usize = 64;
+/// Most characters of an invitation's note.
+pub const MAX_NOTE_CHARS: usize = 80;
 /// Most user ids one `GET /v1/users?ids=…` may ask for.
 pub const MAX_PROFILE_IDS: usize = 100;
 
@@ -84,15 +86,26 @@ pub fn device_name(raw: &str) -> Result<String, Invalid> {
 }
 
 fn name(raw: &str, field: &'static str) -> Result<String, Invalid> {
-    let name = raw.trim();
-    let count = name.chars().count();
-    if count == 0 || count > MAX_NAME_CHARS || name.chars().any(char::is_control) {
-        return Err(invalid(
-            field,
-            "use 1 to 64 characters without control characters",
-        ));
-    }
-    Ok(name.to_owned())
+    label(raw, MAX_NAME_CHARS).ok_or(invalid(
+        field,
+        "use 1 to 64 characters without control characters",
+    ))
+}
+
+/// The note on an invitation: trimmed, 1 to 80 characters, no control characters.
+pub fn invitation_note(raw: &str) -> Result<String, Invalid> {
+    label(raw, MAX_NOTE_CHARS).ok_or(invalid(
+        "note",
+        "use 1 to 80 characters without control characters",
+    ))
+}
+
+/// `raw` trimmed, if it has 1 to `max_chars` characters and no control characters.
+fn label(raw: &str, max_chars: usize) -> Option<String> {
+    let label = raw.trim();
+    let count = label.chars().count();
+    let is_accepted = (1..=max_chars).contains(&count) && !label.chars().any(char::is_control);
+    is_accepted.then(|| label.to_owned())
 }
 
 /// A new password: 8 to 128 characters. Used as typed: never trimmed.
@@ -263,6 +276,25 @@ mod tests {
         assert!(display_name("   ").is_err());
         assert!(display_name("tab\there").is_err());
         assert_eq!(device_name("").unwrap_err().field, "name");
+    }
+
+    #[test]
+    fn invitation_note_takes_80_characters_and_refuses_81_spaces_and_tabs() {
+        assert_eq!(
+            invitation_note("  Ana's laptop "),
+            Ok("Ana's laptop".to_owned())
+        );
+        assert!(invitation_note(&"é".repeat(80)).is_ok());
+        for bad in ["é".repeat(81), "   ".to_owned(), "a\tb".to_owned()] {
+            assert_eq!(
+                invitation_note(&bad),
+                Err(invalid(
+                    "note",
+                    "use 1 to 80 characters without control characters"
+                )),
+                "{bad:?}"
+            );
+        }
     }
 
     #[test]

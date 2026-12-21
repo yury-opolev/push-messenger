@@ -1,6 +1,8 @@
-//! The admin API (spec D15): `POST /v1/admin/users/revoke-sessions` signs a user out of
-//! every device, named by id, handle, Entra ID identity or external identity; the template
-//! routes (spec 2026-10-26 rich message templates, D5) list, show and review templates. It
+//! The operator's admin API (spec D15): `POST /v1/admin/users/revoke-sessions` signs a user
+//! out of every device, named by id, handle, Entra ID identity or external identity; other
+//! routes set a person's agent limit and admin flag, disable and enable a person and make an
+//! invitation; the template routes (spec 2026-10-26 rich message templates, D5) list, show
+//! and review templates. The routes of an admin (a person) are in `admin_view`. This API
 //! is served only on its own listener (`PUSH_AUTH_ADMIN_ADDR`), and only
 //! when `PUSH_AUTH_ADMIN_TOKEN` is set; the chart never routes it through the Ingress. The
 //! token is compared in constant time over SHA-256 digests and never logged. Calls with the
@@ -10,9 +12,9 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use axum::body::to_bytes;
-use axum::extract::rejection::{PathRejection, QueryRejection};
-use axum::extract::{ConnectInfo, Path, Query, Request, State};
+use axum::body::{Bytes, to_bytes};
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{ConnectInfo, Query, Request, State};
 use axum::http::header::{AUTHORIZATION, CACHE_CONTROL};
 use axum::http::{Extensions, HeaderMap, HeaderValue};
 use axum::response::{IntoResponse, Response};
@@ -29,14 +31,13 @@ use crate::identity::{MAX_ISSUER_CHARS, MAX_SUBJECT_CHARS, is_provider_id};
 use crate::limits::{Action, Limits};
 use crate::rules::{self, Invalid};
 use crate::service::Auth;
-use crate::templates::{
-    NoTemplates, ReviewAction, TemplateRegistry, TemplateStatus, TemplateSummary,
-};
+use crate::templates::{NoTemplates, TemplateRegistry};
+
+mod accounts;
+mod templates;
 
 /// Largest request body.
 const MAX_BODY_BYTES: usize = 4 * 1024;
-/// Longest template ref accepted in a path; message-svc checks the ref's rules.
-const MAX_REF_CHARS: usize = 160;
 
 /// Whom to sign out.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,28 +195,56 @@ impl AdminApi {
     }
 }
 
+const REVOKE_SESSIONS_PATH: &str = "/v1/admin/users/revoke-sessions";
+const AGENT_LIMIT_PATH: &str = "/v1/admin/users/agent-limit";
+const ADMIN_FLAG_PATH: &str = "/v1/admin/users/admin";
+const DISABLE_PATH: &str = "/v1/admin/users/disable";
+const ENABLE_PATH: &str = "/v1/admin/users/enable";
+const OPERATOR_INVITATIONS_PATH: &str = "/v1/admin/operator-invitations";
+const TEMPLATES_PATH: &str = "/v1/admin/templates";
+const TEMPLATE_PATH: &str = "/v1/admin/templates/{template}";
+const APPROVE_PATH: &str = "/v1/admin/templates/{template}/approve";
+const REJECT_PATH: &str = "/v1/admin/templates/{template}/reject";
+const REVOKE_PATH: &str = "/v1/admin/templates/{template}/revoke";
+
+/// Every path [`admin_router`] serves. The router uses the same path constants, but a new
+/// route can still be added without a table entry, so a test checks that each entry is
+/// served. None is served on the public listener.
+#[cfg(test)]
+pub(crate) const OPERATOR_PATHS: &[&str] = &[
+    REVOKE_SESSIONS_PATH,
+    AGENT_LIMIT_PATH,
+    ADMIN_FLAG_PATH,
+    DISABLE_PATH,
+    ENABLE_PATH,
+    OPERATOR_INVITATIONS_PATH,
+    TEMPLATES_PATH,
+    TEMPLATE_PATH,
+    APPROVE_PATH,
+    REJECT_PATH,
+    REVOKE_PATH,
+];
+
 /// The admin router; serve it with `into_make_service_with_connect_info::<SocketAddr>()`.
 pub fn admin_router(admin: AdminApi) -> Router {
     Router::new()
-        .route("/v1/admin/users/revoke-sessions", post(revoke_sessions))
+        .route(REVOKE_SESSIONS_PATH, post(revoke_sessions))
+        .route(AGENT_LIMIT_PATH, post(set_agent_limit).get(get_agent_limit))
         .route(
-            "/v1/admin/users/agent-limit",
-            post(set_agent_limit).get(get_agent_limit),
+            ADMIN_FLAG_PATH,
+            post(accounts::set_admin).get(accounts::get_admin),
         )
-        .route("/v1/admin/templates", get(list_templates))
-        .route("/v1/admin/templates/{template}", get(show_template))
+        .route(DISABLE_PATH, post(accounts::disable_person))
+        .route(ENABLE_PATH, post(accounts::enable_person))
         .route(
-            "/v1/admin/templates/{template}/approve",
-            post(approve_template),
+            OPERATOR_INVITATIONS_PATH,
+            post(accounts::operator_invitation),
         )
-        .route(
-            "/v1/admin/templates/{template}/reject",
-            post(reject_template),
-        )
-        .route(
-            "/v1/admin/templates/{template}/revoke",
-            post(revoke_template),
-        )
+        .route(TEMPLATES_PATH, get(templates::list_templates))
+        .route(TEMPLATE_PATH, get(templates::show_template))
+        .route(APPROVE_PATH, post(templates::approve_template))
+        .route(REJECT_PATH, post(templates::reject_template))
+        .route(REVOKE_PATH, post(templates::revoke_template))
         .layer(axum::middleware::map_response(
             |mut response: Response| async move {
                 response
@@ -262,9 +291,7 @@ async fn set_agent_limit(
     request: Request,
 ) -> Result<Response, AuthError> {
     let ip = admin.admit(request.headers(), request.extensions()).await?;
-    let bytes = to_bytes(request.into_body(), MAX_BODY_BYTES)
-        .await
-        .map_err(|_| invalid("expected a JSON object of at most 4 KiB"))?;
+    let bytes = read_body(request).await?;
     let mut body: serde_json::Map<String, Value> = serde_json::from_slice(&bytes)
         .map_err(|_| invalid("expected a user selector and agent_limit"))?;
     let value = body
@@ -301,6 +328,17 @@ struct AgentLimitQuery {
     handle: Option<String>,
 }
 
+impl AgentLimitQuery {
+    /// The one account the query names, by id or by handle.
+    fn selector(self) -> Result<UserSelector, AuthError> {
+        match (self.user_id, self.handle) {
+            (Some(id), None) => Ok(UserSelector::Id(id)),
+            (None, Some(handle)) => Ok(UserSelector::Handle(rules::handle(&handle)?)),
+            _ => Err(invalid("give exactly one of user_id or handle")),
+        }
+    }
+}
+
 async fn get_agent_limit(
     State(admin): State<AdminApi>,
     query: Result<Query<AgentLimitQuery>, QueryRejection>,
@@ -308,11 +346,7 @@ async fn get_agent_limit(
 ) -> Result<Response, AuthError> {
     let ip = admin.admit(request.headers(), request.extensions()).await?;
     let Query(query) = query.map_err(|_| invalid("expected user_id or handle"))?;
-    let selector = match (query.user_id, query.handle) {
-        (Some(id), None) => UserSelector::Id(id),
-        (None, Some(handle)) => UserSelector::Handle(rules::handle(&handle)?),
-        _ => return Err(invalid("give exactly one of user_id or handle")),
-    };
+    let selector = query.selector()?;
     let user_id = admin.auth.find_user(&selector).await?;
     let (answer, _) = admin.auth.agent_allowance(user_id, None).await?;
     tracing::info!(
@@ -338,6 +372,20 @@ struct EntraSubject {
     object_id: Uuid,
 }
 
+/// The whole body of `request`, at most [`MAX_BODY_BYTES`].
+async fn read_body(request: Request) -> Result<Bytes, AuthError> {
+    to_bytes(request.into_body(), MAX_BODY_BYTES)
+        .await
+        .map_err(|_| invalid("expected a JSON object of at most 4 KiB"))
+}
+
+/// The one account the body of `request` names; any other field is refused.
+async fn read_selector(request: Request) -> Result<UserSelector, AuthError> {
+    serde_json::from_slice::<RevokeBody>(&read_body(request).await?)
+        .map_err(|_| invalid("expected exactly one of user_id, handle, entra or external"))?
+        .selector()
+}
+
 fn invalid(reason: &'static str) -> AuthError {
     AuthError::Invalid(Invalid {
         field: "body",
@@ -353,12 +401,7 @@ async fn revoke_sessions(
     request: Request,
 ) -> Result<Response, AuthError> {
     let ip = admin.admit(request.headers(), request.extensions()).await?;
-    let bytes = to_bytes(request.into_body(), MAX_BODY_BYTES)
-        .await
-        .map_err(|_| invalid("expected a JSON object of at most 4 KiB"))?;
-    let body: RevokeBody = serde_json::from_slice(&bytes)
-        .map_err(|_| invalid("expected exactly one of user_id, handle, entra or external"))?;
-    let selector = body.selector()?;
+    let selector = read_selector(request).await?;
     let user_id = admin.auth.find_user(&selector).await?;
     let revoked = admin.auth.revoke_user_sessions(user_id).await?;
     tracing::warn!(
@@ -390,137 +433,6 @@ fn external_selector(external: ExternalSubject) -> Result<UserSelector, AuthErro
         issuer: external.issuer,
         subject: external.subject,
     })
-}
-
-#[derive(Deserialize)]
-struct StatusQuery {
-    #[serde(default)]
-    status: Option<String>,
-}
-
-/// `GET /v1/admin/templates?status=pending|approved|rejected|revoked` (absent: every
-/// status), newest submission first: `{templates: [summary]}`.
-async fn list_templates(
-    State(admin): State<AdminApi>,
-    query: Result<Query<StatusQuery>, QueryRejection>,
-    request: Request,
-) -> Result<Response, AuthError> {
-    admin.admit(request.headers(), request.extensions()).await?;
-    let bad_status = || {
-        AuthError::Invalid(Invalid {
-            field: "status",
-            reason: "expected pending, approved, rejected or revoked",
-        })
-    };
-    let status = match query.map(|Query(query)| query.status) {
-        Ok(None) => None,
-        Ok(Some(name)) => Some(TemplateStatus::parse(&name).ok_or_else(bad_status)?),
-        Err(_) => return Err(bad_status()),
-    };
-    let templates: Vec<Value> = admin
-        .templates
-        .list(status, 0)
-        .await?
-        .iter()
-        .map(TemplateSummary::to_json)
-        .collect();
-    Ok(Json(json!({ "templates": templates })).into_response())
-}
-
-/// `GET /v1/admin/templates/{ref}`: the summary's fields, `definition`, `outline` and
-/// `events`, the audit trail.
-async fn show_template(
-    State(admin): State<AdminApi>,
-    path: Result<Path<String>, PathRejection>,
-    request: Request,
-) -> Result<Response, AuthError> {
-    admin.admit(request.headers(), request.extensions()).await?;
-    let template = template_ref(path)?;
-    let detail = admin.templates.get(&template).await?;
-    Ok(Json(detail.to_json()).into_response())
-}
-
-async fn approve_template(
-    State(admin): State<AdminApi>,
-    path: Result<Path<String>, PathRejection>,
-    request: Request,
-) -> Result<Response, AuthError> {
-    review(admin, path, request, ReviewAction::Approve).await
-}
-
-async fn reject_template(
-    State(admin): State<AdminApi>,
-    path: Result<Path<String>, PathRejection>,
-    request: Request,
-) -> Result<Response, AuthError> {
-    review(admin, path, request, ReviewAction::Reject).await
-}
-
-async fn revoke_template(
-    State(admin): State<AdminApi>,
-    path: Result<Path<String>, PathRejection>,
-    request: Request,
-) -> Result<Response, AuthError> {
-    review(admin, path, request, ReviewAction::Revoke).await
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReviewBody {
-    reviewer: String,
-    #[serde(default)]
-    note: Option<String>,
-}
-
-/// `POST /v1/admin/templates/{ref}/approve|reject|revoke` with `{reviewer, note?}`: the
-/// reviewed version's summary. message-svc checks the reviewer label (1 to 64 printable
-/// characters) and keeps it in the audit trail.
-async fn review(
-    admin: AdminApi,
-    path: Result<Path<String>, PathRejection>,
-    request: Request,
-    action: ReviewAction,
-) -> Result<Response, AuthError> {
-    let ip = admin.admit(request.headers(), request.extensions()).await?;
-    let template = template_ref(path)?;
-    let bytes = to_bytes(request.into_body(), MAX_BODY_BYTES)
-        .await
-        .map_err(|_| invalid("expected a JSON object of at most 4 KiB"))?;
-    let body: ReviewBody = serde_json::from_slice(&bytes)
-        .map_err(|_| invalid("expected {\"reviewer\", \"note\"?} and nothing else"))?;
-    let summary = admin
-        .templates
-        .review(&template, action, &body.reviewer, body.note.as_deref())
-        .await?;
-    tracing::warn!(
-        target: "security",
-        event = "auth.admin.template_reviewed",
-        template = summary.template.as_str(),
-        action = action.as_str(),
-        status = summary.status.as_str(),
-        reviewer = body.reviewer.as_str(),
-        ip = ip.map(tracing::field::display),
-        "an operator reviewed a template"
-    );
-    Ok(Json(summary.to_json()).into_response())
-}
-
-/// The `{ref}` of a path, decoded: letters, digits and `.`, `_`, `-`, `@` only, so no
-/// decoded `/` or `%` reaches message-svc; it checks the ref's own rules.
-fn template_ref(path: Result<Path<String>, PathRejection>) -> Result<String, AuthError> {
-    let bad = || {
-        AuthError::Invalid(Invalid {
-            field: "template",
-            reason: "expected a template ref, <publisher>.<name>@<version>",
-        })
-    };
-    let Path(template) = path.map_err(|_| bad())?;
-    let allowed = |byte: u8| byte.is_ascii_alphanumeric() || b"._-@".contains(&byte);
-    if (1..=MAX_REF_CHARS).contains(&template.len()) && template.bytes().all(allowed) {
-        Ok(template)
-    } else {
-        Err(bad())
-    }
 }
 
 impl Auth {
