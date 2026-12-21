@@ -1,6 +1,6 @@
 //! The operator routes for people (spec 2026-12-18 invitations and admins, 7.4 and 7.4a):
-//! make or clear an admin, read the flag, disable and enable a person, and make an
-//! invitation that no person made. They are served only on the operator listener, like the
+//! make or clear an admin, read the flag, disable and enable a person, delete an agent, and
+//! make an invitation that no person made. They are served only on the operator listener, like the
 //! rest of the admin API.
 
 use axum::Json;
@@ -99,6 +99,26 @@ pub(super) async fn enable_person(
     );
     let answer = json!({"user_id": user_id, "handle": handle, "disabled_at": null});
     Ok(Json(answer).into_response())
+}
+
+/// `POST /v1/admin/users/delete-agent {selector…}`: `{user_id, owner_user_id}`. Does what the
+/// owner's delete does, for an enrolled agent whose owner may be disabled. A person or an
+/// app account is `invalid`, a waiting or deleted agent `agent_not_found`. Nobody is told:
+/// no email, no notice.
+pub(super) async fn delete_agent(
+    State(admin): State<AdminApi>,
+    request: Request,
+) -> Result<Response, AuthError> {
+    let ip = admin.admit(request.headers(), request.extensions()).await?;
+    let selector = read_selector(request).await?;
+    let user_id = admin.auth.find_user(&selector).await?;
+    let owner_user_id = admin.auth.delete_enrolled_agent(user_id, None).await?;
+    tracing::warn!(
+        target: "security", event = "auth.admin.agent_deleted",
+        actor = "admin_token", %user_id, %owner_user_id, selector = selector.kind(),
+        ip = ip.map(tracing::field::display), "an operator deleted an agent"
+    );
+    Ok(Json(json!({"user_id": user_id, "owner_user_id": owner_user_id})).into_response())
 }
 
 /// `POST /v1/admin/operator-invitations {note?, lifetime_hours?}`: 201 `{invitation_id,

@@ -410,7 +410,8 @@ async fn there_is_no_admin_write_path() {
         ("DELETE", format!("{base}/contacts/{other}")),
         ("POST", format!("{base}/conversations")),
         ("PUT", format!("{base}/calls")),
-        ("DELETE", base.clone()),
+        // The agent itself may be deleted (see `admin_delete_agent`), never changed.
+        ("PATCH", base.clone()),
     ] {
         let (status, _) = raw(&api, method, &path, &person.access_token, "{}").await;
         assert!(

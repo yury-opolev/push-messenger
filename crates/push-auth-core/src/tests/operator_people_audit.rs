@@ -1,6 +1,6 @@
 //! Every operator route for people leaves exactly one audit line with its own fields
-//! (spec 2026-12-18 invitations and admins, 7.4 and 7.4a), and the two routes that read a
-//! body refuse one that is not JSON. The lines are read from the log buffer of the whole
+//! (spec 2026-12-18 invitations and admins, 7.4 and 7.4a), and the routes that read a body
+//! refuse one that is not JSON. The lines are read from the log buffer of the whole
 //! test binary, so each test looks only for the ids it made.
 
 use axum::Router;
@@ -14,7 +14,7 @@ use std::net::SocketAddr;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use super::operator_accounts::{TOKEN, handle_of, operate, operator};
+use super::operator_accounts::{TOKEN, agent_of, handle_of, operate, operator};
 use super::{
     Offer, World, capture_logs, captured_logs, entra_user, security_events, world,
     world_with_policy,
@@ -24,6 +24,7 @@ use crate::{JoinPolicy, Tokens};
 const ADMIN: &str = "/v1/admin/users/admin";
 const DISABLE: &str = "/v1/admin/users/disable";
 const ENABLE: &str = "/v1/admin/users/enable";
+const DELETE_AGENT: &str = "/v1/admin/users/delete-agent";
 const INVITATIONS: &str = "/v1/admin/operator-invitations";
 
 /// A call with the operator token whose body is sent as it is, JSON or not.
@@ -155,6 +156,7 @@ async fn reading_the_admin_flag_leaves_one_line() {
 async fn disabling_a_person_leaves_one_line_with_what_it_ended() {
     let (world, router, person) = person().await;
     let id = person.user_id;
+    // `invitation_by` makes the person an admin, so the line says the flag was cleared.
     world.invitation_by(Some(id)).await;
     world.invitation_by(Some(id)).await;
     let (status, answer) = operate(&router, "POST", DISABLE, json!({"user_id": id})).await;
@@ -180,6 +182,18 @@ async fn enabling_a_person_leaves_one_line() {
     let line = only_line("auth.admin.user_enabled", "user_id", id);
     assert_operator_line(&line, Some("handle"));
     assert_eq!(lines_of("auth.admin.user_disabled", id).len(), 1);
+    assert!(!captured_logs().contains(TOKEN));
+}
+
+#[tokio::test]
+async fn deleting_an_agent_leaves_one_line_with_its_owner() {
+    let (world, router, owner) = person().await;
+    let agent = agent_of(&world, owner.user_id).await;
+    let (status, answer) = operate(&router, "POST", DELETE_AGENT, json!({"user_id": agent})).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let line = only_line("auth.admin.agent_deleted", "user_id", agent);
+    assert_operator_line(&line, Some("user_id"));
+    assert_eq!(line["owner_user_id"], owner.user_id.to_string(), "{line}");
     assert!(!captured_logs().contains(TOKEN));
 }
 
@@ -224,15 +238,18 @@ async fn an_empty_body_makes_an_invitation_with_the_default_lifetime() {
 }
 
 #[tokio::test]
-async fn a_body_that_is_not_json_is_invalid_on_both_routes() {
+async fn a_body_that_is_not_json_is_invalid_on_every_route_that_reads_one() {
     let (_, router, _) = person().await;
     let admin = "expected a user selector and is_admin";
     let invitation = "expected a JSON object with only note and lifetime_hours";
+    let selector = "expected exactly one of user_id, handle, entra or external";
     for (uri, body, message) in [
         (ADMIN, "is_admin=true", admin),
         (ADMIN, "{\"is_admin\": tru", admin),
         (INVITATIONS, "note=hello", invitation),
         (INVITATIONS, "{\"note\": ", invitation),
+        (DELETE_AGENT, "user_id=1", selector),
+        (DELETE_AGENT, "{\"user_id\": ", selector),
     ] {
         let (status, answer) = send_raw(&router, "POST", uri, body).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{uri} {body}: {answer}");

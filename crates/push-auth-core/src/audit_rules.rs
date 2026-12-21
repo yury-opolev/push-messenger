@@ -299,6 +299,11 @@ pub(crate) const ADMIN_EVENTS: &[(&str, &str, &str)] = &[
     ),
     ("GET", "/v1/admin/agents", "admin.view.agents"),
     (
+        "DELETE",
+        "/v1/admin/agents/{agent_id}",
+        "admin.agent.deleted",
+    ),
+    (
         "GET",
         "/v1/admin/agents/{agent_id}/conversations",
         "admin.view.conversations",
@@ -366,14 +371,15 @@ pub(crate) fn owner_event(method: &Method, route: &str, ok: bool) -> Option<&'st
     Some(if ok { action } else { "agent.owner.refused" })
 }
 
-/// The view event of an admin route (`admin.view.*`), whatever the answer was: what an
-/// admitted admin tried to read. None for any other route, the invitation routes included.
+/// The event of an admin route that reads (`admin.view.*`) or deletes (`admin.agent.*`),
+/// whatever the answer was: what an admitted admin tried. None for any other route, the
+/// invitation routes included.
 pub(crate) fn admin_view_event(method: &Method, route: &str) -> Option<&'static str> {
     ADMIN_EVENTS
         .iter()
         .find(|(wanted, admin_route, _)| *wanted == routed_method(method) && *admin_route == route)
         .map(|(_, _, action)| *action)
-        .filter(|action| action.starts_with("admin.view."))
+        .filter(|action| action.starts_with("admin.view.") || action.starts_with("admin.agent."))
 }
 
 /// The event of an answer of an admin route, if `route` is one: what the admin did, or

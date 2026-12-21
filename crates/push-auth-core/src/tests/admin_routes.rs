@@ -25,6 +25,7 @@ use crate::{Auth, AuthError, Tokens};
 
 const INVITATIONS: &str = "/v1/admin/invitations";
 const AGENTS: &str = "/v1/admin/agents";
+const AGENT: &str = "/v1/admin/agents/{agent_id}";
 const REVOKE: &str = "/v1/admin/invitations/{invitation_id}/revoke";
 const CONVERSATIONS: &str = "/v1/admin/agents/{agent_id}/conversations";
 const MESSAGES: &str = "/v1/admin/agents/{agent_id}/conversations/{conversation_id}/messages";
@@ -145,7 +146,7 @@ pub(super) async fn raw(
 }
 
 /// The admin routes, with made-up ids in the paths.
-fn routes() -> [(&'static str, String); 8] {
+fn routes() -> [(&'static str, String); 9] {
     let made_up = |template: &str| {
         template
             .replace("{invitation_id}", &Uuid::now_v7().to_string())
@@ -159,6 +160,7 @@ fn routes() -> [(&'static str, String); 8] {
         ("GET", INVITATIONS.to_owned()),
         ("POST", made_up(REVOKE)),
         ("GET", AGENTS.to_owned()),
+        ("DELETE", made_up(AGENT)),
         ("GET", made_up(CONVERSATIONS)),
         ("GET", made_up(MESSAGES)),
         ("GET", made_up(ATTACHMENT)),
@@ -166,10 +168,11 @@ fn routes() -> [(&'static str, String); 8] {
     ]
 }
 
-const ALL_PATHS: [&str; 7] = [
+const ALL_PATHS: [&str; 8] = [
     INVITATIONS,
     REVOKE,
     AGENTS,
+    AGENT,
     CONVERSATIONS,
     MESSAGES,
     ATTACHMENT,
@@ -626,4 +629,27 @@ async fn an_undecodable_agent_id_is_gated_like_any_other() {
         .collect();
     assert_eq!(refused.len(), 1, "{refused:?}");
     assert_eq!(refused[0]["route"], CONVERSATIONS);
+}
+
+#[tokio::test]
+async fn an_undecodable_id_in_a_delete_is_gated_like_any_other() {
+    capture_logs();
+    let (world, auth, router, owner) = setup().await;
+    let person = admin(&auth).await;
+    let agent = insert_agent(&world.pool, owner.user_id, "kept", true, false).await;
+    let path = "/v1/admin/agents/%FF";
+    let (status, _) = raw(&router, "DELETE", path, "", "").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let ordinary = show(&router, "DELETE", path, &owner.access_token, "").await;
+    let missing = show(&router, "DELETE", "/v1/nothing", &owner.access_token, "").await;
+    assert_eq!(ordinary, missing);
+    let (status, _) = raw(&router, "DELETE", path, &person.access_token, "").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let kept: Option<bool> =
+        sqlx::query_scalar("SELECT disabled_at IS NULL FROM auth.user_account WHERE user_id = $1")
+            .bind(agent)
+            .fetch_optional(&world.pool)
+            .await
+            .unwrap();
+    assert_eq!(kept, Some(true));
 }

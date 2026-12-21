@@ -220,7 +220,7 @@ async fn an_agent_cannot_be_disabled_or_enabled_here() {
             assert_eq!(answer["error"]["code"], "invalid");
             let message = answer["error"]["message"].as_str().unwrap();
             assert!(
-                message.contains("agents are deleted by their owner"),
+                message.contains("an agent is deleted, not disabled: use delete-agent"),
                 "{message}"
             );
             assert_eq!(world.standing(agent).await, before, "{uri}");

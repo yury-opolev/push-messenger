@@ -1,6 +1,7 @@
-//! An admin reads another owner's agent through the real services, and a disabled person
-//! is cut off. Real auth-svc (with its operator listener), worker, message-svc and gateway
-//! on PostgreSQL and Redis. No cloud or mocks.
+//! An admin reads another owner's agent through the real services, a disabled person is
+//! cut off, and an admin deletes the agent of a disabled owner. Real auth-svc (with its
+//! operator listener), worker, message-svc and gateway on PostgreSQL and Redis. No cloud or
+//! mocks.
 
 mod common;
 
@@ -515,8 +516,21 @@ async fn assert_non_admin_is_not_found(
     assert_eq!(status, 404, "an admin who does not own the agent");
 }
 
-/// The operator disables the person: the open socket closes with 4003 within 10 seconds.
-async fn disable(http: &reqwest::Client, stack: &Stack, friend: &Account, socket: &mut Socket) {
+/// The close code of `socket`, which must close within 10 seconds.
+async fn close_code(socket: &mut Socket) -> u16 {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Message::Close(Some(frame)) = socket.next().await.unwrap().unwrap() {
+                break u16::from(frame.code);
+            }
+        }
+    })
+    .await
+    .expect("the socket closes within 10 seconds")
+}
+
+/// The operator disables `person`.
+async fn disable_person(http: &reqwest::Client, stack: &Stack, person: &Account) {
     let url = format!(
         "{}/v1/admin/users/disable",
         stack.admin_url.as_ref().unwrap()
@@ -525,20 +539,46 @@ async fn disable(http: &reqwest::Client, stack: &Stack, friend: &Account, socket
         http,
         &url,
         Some(stack.admin_token),
-        json!({"user_id": friend.user}),
+        json!({"user_id": person.user}),
     )
     .await;
     assert!(disabled["disabled_at"].is_string(), "{disabled}");
-    let close = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            if let Message::Close(Some(frame)) = socket.next().await.unwrap().unwrap() {
-                break u16::from(frame.code);
-            }
-        }
-    })
-    .await
-    .expect("the disabled person's socket closes within 10 seconds");
-    assert_eq!(close, 4003);
+}
+
+/// The operator disables the person: the open socket closes with 4003 within 10 seconds.
+async fn disable(http: &reqwest::Client, stack: &Stack, friend: &Account, socket: &mut Socket) {
+    disable_person(http, stack, friend).await;
+    assert_eq!(close_code(socket).await, 4003);
+}
+
+/// The owner is disabled, so only an admin can stop the agent: the admin deletes it and
+/// its open socket closes with 4003. A second delete is 404.
+async fn assert_admin_deletes_a_disabled_owners_agent(
+    http: &reqwest::Client,
+    stack: &Stack,
+    people: [&Account; 2],
+    agent: (&Account, &mut Socket),
+) {
+    let [owner, admin] = people;
+    let (agent, socket) = agent;
+    disable_person(http, stack, owner).await;
+    // The agent keeps running: it answers, so the close below comes from the delete.
+    let asked = request(
+        socket,
+        30,
+        request::Body::ListConversations(v1::ListConversations::default()),
+    )
+    .await;
+    assert!(
+        matches!(asked, response::Body::Conversations(_)),
+        "{asked:?}"
+    );
+    let url = format!("{}/v1/admin/agents/{}", stack.auth_url, agent.user);
+    let deleted = http.delete(&url).bearer_auth(&admin.token).send().await;
+    assert_eq!(deleted.unwrap().status(), 204);
+    assert_eq!(close_code(socket).await, 4003);
+    let again = http.delete(&url).bearer_auth(&admin.token).send().await;
+    assert_eq!(again.unwrap().status(), 404);
 }
 
 /// Whether `entries` hold a message of `sender` with `text`.
@@ -602,12 +642,14 @@ async fn an_admin_reads_another_owners_agent_and_a_disabled_person_is_cut_off() 
     let [owner_socket, friend_socket] = sockets;
     let mut sockets = [owner_socket, friend_socket, agent_socket];
     let chats = chat(&http, &stack, [&owner, &friend, &agent], &mut sockets).await;
-    let [_, mut friend_socket, _] = sockets;
+    let [_, mut friend_socket, mut agent_socket] = sockets;
 
     grant_admin(&http, &stack, admin.user).await;
     assert_admin_reads_what_the_owner_reads(&http, &stack, [&owner, &admin], &agent, &chats).await;
     assert_non_admin_is_not_found(&http, &stack, &friend, &admin, &agent).await;
     disable(&http, &stack, &friend, &mut friend_socket).await;
     assert_old_messages_remain(&http, &stack, [&owner, &friend, &agent], &chats).await;
+    let agent_side = (&agent, &mut agent_socket);
+    assert_admin_deletes_a_disabled_owners_agent(&http, &stack, [&owner, &admin], agent_side).await;
     stack.stop().await;
 }
