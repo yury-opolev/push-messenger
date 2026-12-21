@@ -41,6 +41,7 @@ mod secrets;
 mod server;
 mod service;
 mod sign_in;
+mod signing_keys;
 mod startup;
 pub mod stops;
 pub mod templates;
