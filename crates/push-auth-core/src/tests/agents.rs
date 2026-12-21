@@ -34,7 +34,7 @@ pub(super) fn principal(object: Uuid) -> Principal {
     }
 }
 
-async fn wait_for_account_waiters(pool: &sqlx::PgPool, count: i64) {
+pub(super) async fn wait_for_account_waiters(pool: &sqlx::PgPool, count: i64) {
     use std::time::Duration;
 
     tokio::time::timeout(Duration::from_secs(5), async {

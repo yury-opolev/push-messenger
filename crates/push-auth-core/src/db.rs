@@ -63,7 +63,28 @@ pub fn is_role_name(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
+
+    /// The files are read, not `MIGRATOR`: two branches that each add the next number merge
+    /// without a conflict, and the build does not object.
+    #[test]
+    fn every_migration_number_is_used_once() {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/migrations");
+        let mut names_by_number: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            let (number, _) = name.split_once('_').expect("a number, then a name");
+            names_by_number
+                .entry(number.to_owned())
+                .or_default()
+                .push(name);
+        }
+        assert!(!names_by_number.is_empty());
+        names_by_number.retain(|_, names| names.len() > 1);
+        assert_eq!(names_by_number, BTreeMap::new(), "a number used twice");
+    }
 
     #[test]
     fn only_plain_role_names_are_accepted() {

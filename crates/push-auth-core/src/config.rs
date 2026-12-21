@@ -16,7 +16,10 @@ use push_store::{DatabaseTarget, DatabaseVars, StoreOptions, postgres_auth};
 use crate::agent_key::AgentKeySettings;
 use crate::db::is_role_name;
 use crate::entra::{EntraAppSettings, EntraSettings, Providers};
+use crate::join_policy::JoinPolicy;
 use crate::turn::TurnSettings;
+
+mod accounts;
 
 /// How the service runs. Read from the environment by [`Config::from_env`]:
 ///
@@ -65,6 +68,7 @@ use crate::turn::TurnSettings;
 /// | `PUSH_AUTH_AGENT_KEY_AUDIENCE` | with `agent-key`: the `aud` every key assertion must carry, 1 to 256 visible ASCII characters | `PUSH_AUTH_PUBLIC_URL` without a trailing `/` |
 /// | `PUSH_AUTH_AGENT_KEY_MAX_SESSION_HOURS` | with `agent-key`: maximum session age of a key-backed device, 1 to 720 | `24` |
 /// | `PUSH_AGENTS_PER_USER` | active + unexpired pending agents per human owner, 0 to 100; 0 disables reservation/redemption | `2` |
+/// | `PUSH_AUTH_JOIN_POLICY` | `open` (anyone who can sign in gets an account) or `invite` (a new person needs an invitation); `invite` is refused with the `password` provider | `open` |
 /// | `PUSH_AUTH_ADMIN_TOKEN` | the admin API's bearer token, 32 to 256 visible ASCII characters; unset: no admin listener (spec 2026-10-19 D15) | none |
 /// | `PUSH_AUTH_ADMIN_ADDR` | address of the admin listener; never expose it publicly | `0.0.0.0:8082` |
 /// | `PUSH_SECRET_OVERLAP` | `true` or `false`: opt in to two simultaneous generations of the application secrets during a rollover; auth then accepts the `_SECONDARY` values below next to the primary ones and keeps issuing with the primary | `false` |
@@ -120,6 +124,8 @@ pub struct Config {
     pub agent_key: Option<AgentKeySettings>,
     /// Maximum active + unexpired pending agents per human owner (0 disables enrollment).
     pub agents_per_user: u32,
+    /// Who may join: anyone who can sign in, or only a person with an invitation.
+    pub join_policy: JoinPolicy,
     /// The admin API's bearer token; without it there is no admin listener.
     pub admin_token: Option<String>,
     /// Overlap only: the standby admin token, required with `admin_token`.
@@ -181,6 +187,7 @@ impl std::fmt::Debug for Config {
             .field("entra_app", &self.entra_app)
             .field("agent_key", &self.agent_key)
             .field("agents_per_user", &self.agents_per_user)
+            .field("join_policy", &self.join_policy)
             .field(
                 "admin_token",
                 &self.admin_token.as_ref().map(|_| "<redacted>"),
@@ -275,17 +282,6 @@ impl Config {
             "PUSH_AUTH_LINK_KEY_SECONDARY",
             link_secret,
         )?;
-        let client_ip_header =
-            match lookup("PUSH_AUTH_CLIENT_IP_HEADER").filter(|v| !v.is_empty()) {
-                None => None,
-                Some(value) => Some(HeaderName::try_from(value.as_str()).map_err(|_| {
-                    ConfigError::Invalid {
-                        name: "PUSH_AUTH_CLIENT_IP_HEADER",
-                        value: value.clone(),
-                        reason: "not a valid header name".to_owned(),
-                    }
-                })?),
-            };
         let hash_concurrency: usize = parsed(&lookup, "PUSH_AUTH_HASH_CONCURRENCY", 2)?;
         if hash_concurrency == 0 {
             return Err(ConfigError::Invalid {
@@ -362,17 +358,6 @@ impl Config {
         } else {
             None
         };
-        let agents_value = lookup("PUSH_AGENTS_PER_USER").unwrap_or_else(|| "2".to_owned());
-        let agents_per_user = agents_value
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .filter(|count| *count <= 100)
-            .ok_or_else(|| ConfigError::Invalid {
-                name: "PUSH_AGENTS_PER_USER",
-                value: agents_value,
-                reason: "use a whole number from 0 to 100".to_owned(),
-            })?;
         let admin_token = push_credentials::application_secret(&lookup, "PUSH_AUTH_ADMIN_TOKEN")
             .map_err(problem)?;
         if let Some(token) = &admin_token {
@@ -404,7 +389,7 @@ impl Config {
             link_key,
             signing_key_secondary,
             link_key_secondary,
-            client_ip_header,
+            client_ip_header: accounts::client_ip_header(lookup_dyn)?,
             hash_concurrency,
             hash_queue: parsed(&lookup, "PUSH_AUTH_HASH_QUEUE", 32)?,
             http_addr: parsed(&lookup, "PUSH_HTTP_ADDR", ([0, 0, 0, 0], 8080).into())?,
@@ -417,7 +402,8 @@ impl Config {
             entra,
             entra_app,
             agent_key,
-            agents_per_user,
+            agents_per_user: accounts::agents_per_user(lookup_dyn)?,
+            join_policy: accounts::join_policy(lookup_dyn, &providers)?,
             admin_token,
             admin_token_secondary,
             admin_addr: parsed(&lookup, "PUSH_AUTH_ADMIN_ADDR", ([0, 0, 0, 0], 8082).into())?,
@@ -974,6 +960,7 @@ mod tests {
         assert!(!configured.providers.entra);
         assert!(configured.providers.entra_app);
         assert_eq!(configured.agents_per_user, 2);
+        assert_eq!(configured.join_policy, JoinPolicy::Open);
         assert_eq!(configured.entra_app, Some(EntraAppSettings::default()));
         let mut policies = variables.clone();
         policies.extend([

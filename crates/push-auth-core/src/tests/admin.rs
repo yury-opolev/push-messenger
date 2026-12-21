@@ -73,7 +73,7 @@ async fn revoke(router: &Router, bearer: Option<&str>, body: Value) -> (StatusCo
     .await
 }
 
-async fn admin_call(
+pub(super) async fn admin_call(
     router: &Router,
     bearer: Option<&str>,
     method: &str,

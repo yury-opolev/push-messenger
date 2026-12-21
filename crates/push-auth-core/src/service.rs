@@ -7,7 +7,7 @@
 //! retryable `unavailable`.
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use push_credentials::ReloadableSecret;
 use sqlx::{PgPool, Row};
@@ -16,68 +16,23 @@ use uuid::Uuid;
 use crate::entra::EntraSignIn;
 use crate::error::AuthError;
 use crate::identity::{Admission, Authenticator};
+use crate::join_policy::JoinPolicy;
 use crate::links::{LinkClaims, LinkError, LinkSigner, Purpose, password_stamp};
 use crate::outbox::{self, Email, Event, LINK_MINUTES};
 use crate::password::{Checked, HashGate, Passwords};
 use crate::rules;
 use crate::tokens::AccessTokens;
 
+mod account_exists;
+mod types;
+
+use account_exists::account_exists;
+pub use types::{RegistrationToken, Settings, SignIn, Signup};
+
 /// How long a registration token is valid, in seconds (spec §5.1: 5 minutes).
 pub const REGISTRATION_TOKEN_SECONDS: i64 = 5 * 60;
 /// How long an email link is valid, in seconds (spec §5.1: 30 minutes).
 pub const LINK_SECONDS: i64 = LINK_MINUTES as i64 * 60;
-
-/// What the service is built from.
-#[derive(Debug, Clone)]
-pub struct Settings {
-    /// The public base URL that email links start with, such as
-    /// `https://api.example.com`; never taken from a request's `Host` header.
-    pub public_url: String,
-    pub passwords: Passwords,
-    pub links: LinkSigner,
-    pub tokens: AccessTokens,
-    /// Most password hashes computed at once.
-    pub hash_concurrency: usize,
-    /// Most requests waiting for a hash slot; more are refused at once.
-    pub hash_queue: usize,
-    /// Longest wait for a hash slot.
-    pub hash_wait: Duration,
-}
-
-/// A new account.
-#[derive(Debug, Clone)]
-pub struct Signup {
-    pub email: String,
-    pub password: String,
-    pub handle: String,
-    pub display_name: String,
-}
-
-/// Proof that an account may register one device (spec §5.3).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RegistrationToken {
-    pub token: String,
-    pub expires_in_s: i64,
-}
-
-/// Which ways to sign in the service offers (spec 2026-10-19 D9).
-#[derive(Debug, Clone)]
-pub struct SignIn {
-    /// Email and password: signup, links, login.
-    pub password: bool,
-    /// Microsoft Entra ID, with its token checker.
-    pub entra: Option<EntraSignIn>,
-}
-
-impl Default for SignIn {
-    /// Email and password only: today's behaviour.
-    fn default() -> Self {
-        Self {
-            password: true,
-            entra: None,
-        }
-    }
-}
 
 /// The substitutable parts of sign-in (spec D6): an external authenticator and an
 /// admission.
@@ -101,6 +56,7 @@ pub struct Auth {
     sign_in: SignIn,
     identity: Identity,
     pub(crate) agents_per_user: u32,
+    join_policy: JoinPolicy,
 }
 
 /// Seconds since the Unix epoch.
@@ -137,6 +93,7 @@ impl Auth {
             sign_in: SignIn::default(),
             identity: Identity::default(),
             agents_per_user: 2,
+            join_policy: JoinPolicy::default(),
         }
     }
 
@@ -215,6 +172,16 @@ impl Auth {
     pub fn with_agents_per_user(mut self, maximum: u32) -> Self {
         self.agents_per_user = maximum;
         self
+    }
+
+    /// Who may join; `open` unless set.
+    pub fn with_join_policy(mut self, policy: JoinPolicy) -> Self {
+        self.join_policy = policy;
+        self
+    }
+
+    pub(crate) fn join_policy(&self) -> JoinPolicy {
+        self.join_policy
     }
 
     pub(crate) fn app_tenants(&self) -> Option<&[Uuid]> {
@@ -358,7 +325,11 @@ impl Auth {
     /// email. A handle held by any account, this email's own included, is reported as
     /// taken (handles are public through lookup anyway), so that answer never depends on
     /// the email either.
+    ///
+    /// A signup carries no invitation, so [`JoinPolicy::Invite`] refuses every one, before
+    /// anything that depends on the email.
     pub async fn signup(&self, signup: Signup) -> Result<(), AuthError> {
+        self.join_policy.required_code(None)?;
         let email = rules::email(&signup.email)?;
         let handle = rules::handle(&signup.handle)?;
         let display_name = rules::display_name(&signup.display_name)?;
@@ -417,22 +388,7 @@ impl Auth {
                     to,
                 }
             }
-            None => {
-                let existing = sqlx::query(
-                    "SELECT user_id, email::text, handle::text \
-                     FROM auth.user_account WHERE email = $1::citext",
-                )
-                .bind(&email)
-                .fetch_one(&mut *tx)
-                .await?;
-                Event::EmailSend {
-                    user_id: existing.get(0),
-                    to: existing.get(1),
-                    email: Email::AccountExists {
-                        handle: existing.get(2),
-                    },
-                }
-            }
+            None => account_exists(&mut tx, &email).await?,
         };
         outbox::write(&mut tx, &event).await?;
         tx.commit().await?;

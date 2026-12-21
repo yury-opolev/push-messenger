@@ -6,10 +6,13 @@
 //! knows the contacts and conversations (spec §5.5).
 
 pub mod admin;
+mod admin_view;
 pub mod agent_key;
+mod agent_view;
 mod agents;
 pub mod api;
 mod audit;
+mod audit_rules;
 pub mod calls;
 mod config;
 mod db;
@@ -17,18 +20,26 @@ mod devices;
 mod directory;
 pub mod entra;
 mod error;
+mod error_codes;
 mod external;
 pub mod identity;
+mod invitation_routes;
+pub mod invitations;
+mod join_policy;
 pub mod limits;
 pub mod links;
 pub mod outbox;
+mod own_profile;
 pub mod owners;
 pub mod password;
+mod people;
 mod profiles;
 pub mod rules;
 mod secrets;
 mod server;
 mod service;
+mod sign_in;
+mod startup;
 pub mod templates;
 pub mod tokens;
 pub mod turn;
@@ -46,11 +57,12 @@ pub use db::{
 pub use devices::{Caller, DeviceInfo, MAX_ACTIVE_DEVICES, REFRESH_GRACE, Tokens};
 pub use directory::{Directory, GrpcDirectory, NoDirectory};
 pub use error::AuthError;
-pub use external::{EntraRegistration, ExternalRegistration};
+pub use external::{EntraRegistration, ExternalRegistration, NewAccount};
 pub use identity::{
     AGENT_KEY_PROVIDER, Admission, AdmissionDecision, AuthenticationError, Authenticator,
     ENTRA_PROVIDER, Principal, RequestMeta,
 };
+pub use join_policy::JoinPolicy;
 pub use owners::{AgentOwnerApi, GrpcAgentOwners, NoAgentOwners};
 pub use profiles::{OwnProfile, PublicProfile};
 pub use server::{Overrides, init_logging, migrate, serve, serve_with, terminated};

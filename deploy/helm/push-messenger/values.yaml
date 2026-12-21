@@ -189,8 +189,12 @@ auth:
   # Default active + unexpired pending agents per human owner, 0-100; admin overrides per user.
   # Global 0 disables reservation/redemption even with an override.
   agentsPerUser: 2
+  # Who may join. open: anyone who can sign in gets an account; invite: a new person
+  # needs an invitation. invite is refused with the password provider.
+  joinPolicy: open
   admin:
-    # Serves auth-svc's admin API (session revocation, agent limits) on port 8082: never
+    # Serves auth-svc's operator API on port 8082: sign a user out, agent limits, admins,
+    # disabling a person, the first invitation and template review. Never
     # through the chart's Ingresses, and only from networkPolicy.adminPeers (or a
     # kubectl port-forward). Its bearer token is the Secret's auth-admin-token: generated
     # for a chart-managed Secret, required in a consumer-managed one.

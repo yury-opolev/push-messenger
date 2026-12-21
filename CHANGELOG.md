@@ -14,9 +14,21 @@ Notable changes for consumers of push-messenger. Newest first.
   or a newer version hides. Before the ledger records a day, each of its objects must be
   retained in compliance mode for the retention, because the bucket default can change. A
   short retention in compliance mode is extended in place, which needs `s3:PutObjectRetention`.
-  Do not expire current versions in the archive. The chart accepts an `s3://` archive without the development
-  override. Azure and GCS archives are still refused until stage S7e. MinIO tests do not
-  prove a provider's WORM storage. See [S3 Object Lock](docs/audit-trail.md#s3-object-lock).
+  Do not expire current versions in the archive. The chart accepts an `s3://` archive
+  without the development override. Azure and GCS archives are still refused until stage
+  S7e. MinIO tests do not prove a provider's WORM storage. See [S3 Object Lock](docs/audit-trail.md#s3-object-lock).
+
+- **Invitations, admins, admin history and disabling a person.** New setting
+  `PUSH_AUTH_JOIN_POLICY` (chart `auth.joinPolicy`): `open` (default) or `invite`. With
+  `invite`, a new person sends a one-time code in `invitation_code` on the external
+  sign-in body. The errors are `invitation_required` and `invitation_invalid`, both 403.
+  Human accounts get an `is_admin` flag that only the operator sets. Admins make, list and
+  revoke invitations. They also read any agent's history, read-only and audited, under
+  `/v1/admin/invitations` and `/v1/admin/agents`. Everyone else gets 404. The operator can
+  disable and enable a person, which ends every session. `GET /v1/users/me` adds
+  `is_admin`. The chart's auth Ingress routes the two prefixes, never `/v1/admin`.
+  Additive auth migration `0013_invitations.sql`.
+  See [invitations and admins](docs/invitations-and-admins.md).
 
 - **Audit archive hardening (preview).** push-audit reaches S3-compatible stores, such as
   MinIO, with `PUSH_AUDIT_S3_ENDPOINT`, `_REGION`, `_PATH_STYLE`, `_ALLOW_HTTP` and key

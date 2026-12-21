@@ -17,6 +17,9 @@ use axum::response::Response;
 use uuid::Uuid;
 
 use crate::api::{Api, client_ip};
+use crate::audit_rules::{
+    EVENT_RULES, When, admin_event, admin_view_event, find_event, join_event, owner_event,
+};
 use crate::identity::AGENT_KEY_ROUTE;
 
 /// The error code of a refused request ([`crate::AuthError::code`]), attached to its
@@ -56,6 +59,17 @@ pub(crate) struct OwnerAudit {
     pub action: Option<Uuid>,
     /// Its kind (`request`, `chat`, `group`, `invite`, `call`).
     pub kind: Option<&'static str>,
+    /// The invitation an admin made or asked to revoke; logged as `invitation_id`.
+    pub invitation: Option<Uuid>,
+    /// How that invitation stands after a revoke, which leaves a used or expired one as it
+    /// was.
+    pub invitation_state: Option<&'static str>,
+    /// Whether the admin gate let the caller in: a later 404 is then a mistake of an
+    /// admin, not a refusal of somebody else.
+    pub admitted: bool,
+    /// The true owner of the agent an admin read; logged as `owner_id`. In the admin
+    /// routes `owner` holds the admin.
+    pub agent_owner: Option<Uuid>,
 }
 
 impl OwnerAudit {
@@ -88,7 +102,9 @@ pub(crate) async fn audit(State(api): State<Api>, request: Request, next: Next) 
     let response = next.run(request).await;
     let status = response.status();
     let code = response.extensions().get::<ErrorCode>().map(|code| code.0);
-    let event = if route == AGENT_KEY_ROUTE && api.auth.agent_key_offered() {
+    let event = if let Some(refused) = join_event(status, code) {
+        Some(refused)
+    } else if route == AGENT_KEY_ROUTE && api.auth.agent_key_offered() {
         sign_in_event(
             status,
             code,
@@ -100,8 +116,10 @@ pub(crate) async fn audit(State(api): State<Api>, request: Request, next: Next) 
     } else {
         event(&method, &route, status, code)
     };
+    let owner = response.extensions().get::<OwnerAudit>().copied();
+    let event = admitted_view_event(&method, &route, owner)
+        .or_else(|| event.filter(|event| !is_refusal_of_an_admin(event, owner)));
     if let Some(event) = event {
-        let owner = response.extensions().get::<OwnerAudit>().copied();
         let mut subject = response
             .extensions()
             .get::<Subject>()
@@ -113,6 +131,27 @@ pub(crate) async fn audit(State(api): State<Api>, request: Request, next: Next) 
         log(event, &route, status, code, ip, subject, owner);
     }
     response
+}
+
+/// The view event of a route an admitted admin read, whatever the answer was: a failed
+/// view is logged as the route's own event (the line carries the status and the code), so
+/// probing by an admin shows. `admin.refused` stays for everyone else.
+fn admitted_view_event(
+    method: &Method,
+    route: &str,
+    owner: Option<OwnerAudit>,
+) -> Option<&'static str> {
+    owner
+        .is_some_and(|owner| owner.admitted)
+        .then(|| admin_view_event(method, route))
+        .flatten()
+}
+
+/// An `admin.refused` for a caller the gate admitted: spec 7.8 keeps that event for others.
+/// [`admitted_view_event`] has already named the view routes, so this is about the
+/// invitation routes.
+fn is_refusal_of_an_admin(event: &str, owner: Option<OwnerAudit>) -> bool {
+    event == "admin.refused" && owner.is_some_and(|owner| owner.admitted)
 }
 
 fn log(
@@ -137,44 +176,14 @@ fn log(
     let policy = policy.as_deref();
     let action_id = owner.action.map(tracing::field::display);
     let kind = owner.kind;
+    let invitation_id = owner.invitation.map(tracing::field::display);
+    let invitation_state = owner.invitation_state;
+    let owner_id = owner.agent_owner.map(tracing::field::display);
     if (200..300).contains(&status) {
-        tracing::info!(target: "security", event, route, status, code, ip, user_id, device_id, agent_id, peer_id, conversation_id, count, policy, action_id, kind, "security event");
+        tracing::info!(target: "security", event, route, status, code, ip, user_id, device_id, agent_id, peer_id, conversation_id, count, policy, action_id, kind, invitation_id, invitation_state, owner_id, "security event");
     } else {
-        tracing::warn!(target: "security", event, route, status, code, ip, user_id, device_id, agent_id, peer_id, conversation_id, count, policy, action_id, kind, "security event");
+        tracing::warn!(target: "security", event, route, status, code, ip, user_id, device_id, agent_id, peer_id, conversation_id, count, policy, action_id, kind, invitation_id, invitation_state, owner_id, "security event");
     }
-}
-
-/// The event of an answer of an agent's owner route, if `route` is one: what the owner did,
-/// or `agent.owner.refused` (a stranger probing, a missing request).
-fn owner_event(method: &Method, route: &str, ok: bool) -> Option<&'static str> {
-    let action = match (method.as_str(), route) {
-        ("GET", "/v1/agents/{agent_id}/policy") => "agent.policy.read",
-        ("PUT", "/v1/agents/{agent_id}/policy") => "agent.policy.changed",
-        ("GET", "/v1/agents/{agent_id}/requests") => "agent.requests.listed",
-        ("POST", "/v1/agents/{agent_id}/requests/{user_id}/approve") => "agent.request.approved",
-        ("POST", "/v1/agents/{agent_id}/requests/{user_id}/decline") => "agent.request.declined",
-        ("POST", "/v1/agents/{agent_id}/requests/{user_id}/block") => "agent.request.blocked",
-        ("GET", "/v1/agents/{agent_id}/contacts") => "agent.contacts.listed",
-        ("DELETE", "/v1/agents/{agent_id}/contacts/{user_id}") => "agent.contact.removed",
-        ("GET", "/v1/agents/{agent_id}/conversations") => "agent.view.conversations",
-        ("GET", "/v1/agents/{agent_id}/conversations/{conversation_id}/messages") => {
-            "agent.view.history"
-        }
-        ("GET", "/v1/agents/{agent_id}/calls") => "agent.view.calls",
-        (
-            "GET",
-            "/v1/agents/{agent_id}/conversations/{conversation_id}/messages/{message_id}/attachments/{attachment_id}/link",
-        ) => "agent.view.attachment_link",
-        ("GET", "/v1/agents/{agent_id}/outgoing-policy") => "agent.outgoing_policy.read",
-        ("PUT", "/v1/agents/{agent_id}/outgoing-policy") => "agent.outgoing_policy.changed",
-        ("GET", "/v1/agents/{agent_id}/inbound-policy") => "agent.inbound_policy.read",
-        ("PUT", "/v1/agents/{agent_id}/inbound-policy") => "agent.inbound_policy.changed",
-        ("GET", "/v1/agents/{agent_id}/outgoing") => "agent.outgoing.listed",
-        ("POST", "/v1/agents/{agent_id}/outgoing/{action_id}/approve") => "agent.outgoing.approved",
-        ("POST", "/v1/agents/{agent_id}/outgoing/{action_id}/decline") => "agent.outgoing.declined",
-        _ => return None,
-    };
-    Some(if ok { action } else { "agent.owner.refused" })
 }
 
 /// The event of an answer, if it is security-relevant. Unavailable answers (503) are
@@ -191,39 +200,18 @@ pub(crate) fn event(
     if status == StatusCode::SERVICE_UNAVAILABLE {
         return None;
     }
-    let ok = status.is_success();
     if status != StatusCode::UNAUTHORIZED
-        && let Some(event) = owner_event(method, route, ok)
+        && let Some(event) = owner_event(method, route, status.is_success())
+            .or_else(|| admin_event(method, route, status))
     {
         return Some(event);
     }
-    let bad_link = matches!(code, Some("link_invalid" | "link_expired"));
-    let event = match (method.as_str(), route) {
-        ("POST", "/v1/auth/signup") if ok => "auth.signup",
-        ("POST", "/v1/auth/login") if ok => "auth.login.success",
-        ("POST", "/v1/auth/login") if status != StatusCode::BAD_REQUEST => "auth.login.failure",
-        ("POST", "/v1/auth/entra") if ok => "auth.entra.success",
-        ("POST", "/v1/auth/entra") if status != StatusCode::BAD_REQUEST => "auth.entra.failure",
-        ("POST", "/v1/auth/refresh") if ok => return None,
-        ("POST", "/v1/auth/refresh") => "auth.refresh.refused",
-        ("POST", "/v1/auth/verify") if ok => "auth.email.verified",
-        ("POST", "/v1/auth/password/forgot") if ok => "auth.password.forgot",
-        ("POST", "/v1/auth/password/reset") if ok => "auth.password.reset",
-        ("POST", "/v1/auth/verify" | "/v1/auth/password/reset") if bad_link => "auth.link.invalid",
-        ("POST", "/v1/devices") if ok => "auth.device.registered",
-        ("POST", "/v1/agents") if ok => "auth.agent.reserved",
-        ("PATCH", "/v1/agents/{agent_id}") if ok => "auth.agent.updated",
-        ("DELETE", "/v1/agents/{agent_id}") if ok => "auth.agent.deleted",
-        (_, "/v1/agents" | "/v1/agents/{agent_id}") if !ok => "auth.agent.refused",
-        ("POST", "/v1/devices") if code == Some("too_many_devices") => "auth.device.limit",
-        ("DELETE", "/v1/devices/{device_id}") if ok => "auth.device.revoked",
-        ("POST", "/v1/templates") if ok => "auth.template.submitted",
-        ("POST", "/v1/templates") if status == StatusCode::CONFLICT => "auth.template.refused",
-        ("DELETE", "/v1/calls/{call_id}") if ok => "calls.history.hidden",
-        _ if status == StatusCode::UNAUTHORIZED => "auth.token.refused",
-        _ => return None,
-    };
-    Some(event)
+    if let Some(event) = find_event(EVENT_RULES, method, route, status, code) {
+        return event;
+    }
+    When::Unauthorized
+        .holds(status, code)
+        .then_some("auth.token.refused")
 }
 
 /// The event of an answer of the external authenticator's route,
@@ -280,6 +268,74 @@ mod tests {
             external_event(response.status(), Some(code)),
             Some("auth.external.failure"),
             "bad, expired and spent codes share the actual EnrollmentInvalid response"
+        );
+    }
+
+    #[test]
+    fn only_a_403_for_want_of_an_invitation_is_a_refused_join() {
+        for (status, code, expected) in [
+            (403, Some("invitation_required"), Some("auth.join.refused")),
+            (403, Some("invitation_invalid"), Some("auth.join.refused")),
+            (403, Some("sign_in_not_permitted"), None),
+            (403, None, None),
+            (400, Some("invitation_invalid"), None),
+            (200, None, None),
+        ] {
+            let status = StatusCode::from_u16(status).unwrap();
+            assert_eq!(join_event(status, code), expected, "{status} {code:?}");
+        }
+    }
+
+    #[test]
+    fn each_admin_route_maps_to_its_event_and_a_refusal_to_admin_refused() {
+        use crate::audit_rules::ADMIN_EVENTS;
+
+        let events: Vec<&str> = ADMIN_EVENTS.iter().map(|(_, _, event)| *event).collect();
+        assert_eq!(
+            events,
+            [
+                "admin.invitation.created",
+                "admin.invitation.listed",
+                "admin.invitation.revoked",
+                "admin.view.agents",
+                "admin.view.conversations",
+                "admin.view.history",
+                "admin.view.attachment_link",
+                "admin.view.calls",
+            ]
+        );
+        for (method, route, expected) in ADMIN_EVENTS {
+            let method = Method::from_bytes(method.as_bytes()).unwrap();
+            let of =
+                |status: u16| event(&method, route, StatusCode::from_u16(status).unwrap(), None);
+            assert_eq!(of(200), Some(*expected), "{route}");
+            assert_eq!(of(201), Some(*expected), "{route}");
+            assert_eq!(of(404), Some("admin.refused"), "{route}");
+            assert_eq!(of(400), None, "{route}");
+            assert_eq!(of(401), Some("auth.token.refused"), "{route}");
+            assert_eq!(of(429), Some("auth.rate_limited"), "{route}");
+        }
+        let get = Method::GET;
+        let status = StatusCode::NOT_FOUND;
+        assert_eq!(event(&get, "/v1/admin/users/admin", status, None), None);
+    }
+
+    #[test]
+    fn head_is_audited_as_get() {
+        use crate::audit_rules::{admin_event, owner_event};
+
+        let ok = StatusCode::OK;
+        assert_eq!(
+            admin_event(&Method::HEAD, "/v1/admin/agents", ok),
+            Some("admin.view.agents")
+        );
+        assert_eq!(
+            owner_event(&Method::HEAD, "/v1/agents/{agent_id}/policy", true),
+            Some("agent.policy.read")
+        );
+        assert_eq!(
+            admin_event(&Method::HEAD, "/v1/admin/invitations", ok),
+            Some("admin.invitation.listed")
         );
     }
 
@@ -640,6 +696,268 @@ mod tests {
                 "{method} {route} {status}"
             );
         }
+    }
+
+    /// The answer of `event` for `method route status code`.
+    fn classify(
+        method: &str,
+        route: &str,
+        status: u16,
+        code: Option<&str>,
+    ) -> Option<&'static str> {
+        let method = Method::from_bytes(method.as_bytes()).unwrap();
+        event(&method, route, StatusCode::from_u16(status).unwrap(), code)
+    }
+
+    #[test]
+    fn every_event_rule_answers_as_before() {
+        let cases = [
+            ("POST", "/v1/auth/signup", 201, None, Some("auth.signup")),
+            ("POST", "/v1/auth/signup", 400, Some("invalid"), None),
+            (
+                "POST",
+                "/v1/auth/login",
+                200,
+                None,
+                Some("auth.login.success"),
+            ),
+            (
+                "POST",
+                "/v1/auth/login",
+                401,
+                None,
+                Some("auth.login.failure"),
+            ),
+            ("POST", "/v1/auth/login", 400, Some("invalid"), None),
+            (
+                "POST",
+                "/v1/auth/entra",
+                200,
+                None,
+                Some("auth.entra.success"),
+            ),
+            (
+                "POST",
+                "/v1/auth/entra",
+                403,
+                None,
+                Some("auth.entra.failure"),
+            ),
+            ("POST", "/v1/auth/entra", 400, Some("invalid"), None),
+            ("POST", "/v1/auth/refresh", 200, None, None),
+            (
+                "POST",
+                "/v1/auth/refresh",
+                400,
+                None,
+                Some("auth.refresh.refused"),
+            ),
+            (
+                "POST",
+                "/v1/auth/refresh",
+                401,
+                None,
+                Some("auth.refresh.refused"),
+            ),
+            (
+                "POST",
+                "/v1/auth/verify",
+                200,
+                None,
+                Some("auth.email.verified"),
+            ),
+            (
+                "POST",
+                "/v1/auth/verify",
+                400,
+                Some("link_expired"),
+                Some("auth.link.invalid"),
+            ),
+            ("POST", "/v1/auth/verify", 400, Some("invalid"), None),
+            (
+                "POST",
+                "/v1/auth/password/forgot",
+                202,
+                None,
+                Some("auth.password.forgot"),
+            ),
+            (
+                "POST",
+                "/v1/auth/password/forgot",
+                400,
+                Some("link_invalid"),
+                None,
+            ),
+            (
+                "POST",
+                "/v1/auth/password/reset",
+                200,
+                None,
+                Some("auth.password.reset"),
+            ),
+            (
+                "POST",
+                "/v1/auth/password/reset",
+                400,
+                Some("link_invalid"),
+                Some("auth.link.invalid"),
+            ),
+            (
+                "POST",
+                "/v1/devices",
+                201,
+                None,
+                Some("auth.device.registered"),
+            ),
+            (
+                "POST",
+                "/v1/devices",
+                409,
+                Some("too_many_devices"),
+                Some("auth.device.limit"),
+            ),
+            ("POST", "/v1/devices", 409, Some("conflict"), None),
+            ("POST", "/v1/devices", 401, None, Some("auth.token.refused")),
+            ("POST", "/v1/agents", 201, None, Some("auth.agent.reserved")),
+            (
+                "PATCH",
+                "/v1/agents/{agent_id}",
+                204,
+                None,
+                Some("auth.agent.updated"),
+            ),
+            (
+                "DELETE",
+                "/v1/agents/{agent_id}",
+                204,
+                None,
+                Some("auth.agent.deleted"),
+            ),
+            ("GET", "/v1/agents", 200, None, None),
+            ("GET", "/v1/agents", 401, None, Some("auth.agent.refused")),
+            ("POST", "/v1/agents", 409, None, Some("auth.agent.refused")),
+            (
+                "PATCH",
+                "/v1/agents/{agent_id}",
+                404,
+                None,
+                Some("auth.agent.refused"),
+            ),
+            (
+                "DELETE",
+                "/v1/devices/{device_id}",
+                204,
+                None,
+                Some("auth.device.revoked"),
+            ),
+            ("DELETE", "/v1/devices/{device_id}", 404, None, None),
+            (
+                "POST",
+                "/v1/templates",
+                201,
+                None,
+                Some("auth.template.submitted"),
+            ),
+            (
+                "POST",
+                "/v1/templates",
+                409,
+                None,
+                Some("auth.template.refused"),
+            ),
+            ("POST", "/v1/templates", 400, None, None),
+            (
+                "DELETE",
+                "/v1/calls/{call_id}",
+                204,
+                None,
+                Some("calls.history.hidden"),
+            ),
+            ("GET", "/v1/calls/{call_id}", 204, None, None),
+            ("GET", "/v1/users/me", 401, None, Some("auth.token.refused")),
+            ("GET", "/v1/users/me", 403, None, None),
+            (
+                "POST",
+                "/v1/auth/signup",
+                429,
+                None,
+                Some("auth.rate_limited"),
+            ),
+            ("GET", "/v1/anything", 429, None, Some("auth.rate_limited")),
+            ("POST", "/v1/auth/login", 503, None, None),
+            ("GET", "/v1/users/me", 503, None, None),
+        ];
+        for (method, route, status, code, expected) in cases {
+            let answer = classify(method, route, status, code);
+            assert_eq!(answer, expected, "{method} {route} {status} {code:?}");
+        }
+        let agent = "/v1/agents/{agent_id}";
+        let owner_cases = [
+            ("GET", "/policy", "agent.policy.read"),
+            ("PUT", "/policy", "agent.policy.changed"),
+            ("GET", "/requests", "agent.requests.listed"),
+            (
+                "POST",
+                "/requests/{user_id}/approve",
+                "agent.request.approved",
+            ),
+            (
+                "POST",
+                "/requests/{user_id}/decline",
+                "agent.request.declined",
+            ),
+            ("POST", "/requests/{user_id}/block", "agent.request.blocked"),
+            ("GET", "/contacts", "agent.contacts.listed"),
+            ("DELETE", "/contacts/{user_id}", "agent.contact.removed"),
+            ("GET", "/conversations", "agent.view.conversations"),
+            (
+                "GET",
+                "/conversations/{conversation_id}/messages",
+                "agent.view.history",
+            ),
+            ("GET", "/calls", "agent.view.calls"),
+            (
+                "GET",
+                "/conversations/{conversation_id}/messages/{message_id}/attachments/{attachment_id}/link",
+                "agent.view.attachment_link",
+            ),
+            ("GET", "/outgoing-policy", "agent.outgoing_policy.read"),
+            ("PUT", "/outgoing-policy", "agent.outgoing_policy.changed"),
+            ("GET", "/inbound-policy", "agent.inbound_policy.read"),
+            ("PUT", "/inbound-policy", "agent.inbound_policy.changed"),
+            ("GET", "/outgoing", "agent.outgoing.listed"),
+            (
+                "POST",
+                "/outgoing/{action_id}/approve",
+                "agent.outgoing.approved",
+            ),
+            (
+                "POST",
+                "/outgoing/{action_id}/decline",
+                "agent.outgoing.declined",
+            ),
+        ];
+        assert_eq!(owner_cases.len(), 19, "one case for each owner route");
+        for (method, suffix, expected) in owner_cases {
+            let route = format!("{agent}{suffix}");
+            assert_eq!(
+                classify(method, &route, 200, None),
+                Some(expected),
+                "{method} {route}"
+            );
+            let refused = classify(method, &route, 404, Some("not_found"));
+            assert_eq!(refused, Some("agent.owner.refused"), "{method} {route} 404");
+            let signed_out = classify(method, &route, 401, None);
+            assert_eq!(
+                signed_out,
+                Some("auth.token.refused"),
+                "{method} {route} 401"
+            );
+        }
+        assert_eq!(
+            classify("DELETE", "/v1/agents/{agent_id}/policy", 405, None),
+            None
+        );
     }
 
     #[test]

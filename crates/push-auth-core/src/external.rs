@@ -5,7 +5,7 @@
 
 use rand::RngCore;
 use serde_json::Map;
-use sqlx::Row;
+use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
 use crate::devices::{Tokens, revoke_refresh_tokens, set_session};
@@ -14,6 +14,7 @@ use crate::error::AuthError;
 use crate::identity::{
     ENTRA_PROVIDER, MAX_ISSUER_CHARS, MAX_SUBJECT_CHARS, Principal, informational, is_provider_id,
 };
+use crate::invitations::{claim_invitation, log_invited};
 use crate::links::{LinkClaims, Purpose};
 use crate::outbox::{self, Event};
 use crate::rules;
@@ -28,6 +29,25 @@ pub struct ExternalRegistration {
 
 /// Plan 13A's name of [`ExternalRegistration`].
 pub type EntraRegistration = ExternalRegistration;
+
+/// What a sign-in brings for the account it may create; an existing account ignores it.
+#[derive(Clone, Copy, Default)]
+pub struct NewAccount<'a> {
+    /// The handle asked for; without it a random `u…` handle is chosen.
+    pub handle: Option<&'a str>,
+    /// The one-time code of an invitation, which the `invite` policy needs.
+    pub invitation_code: Option<&'a str>,
+}
+
+impl std::fmt::Debug for NewAccount<'_> {
+    /// Says whether there is a code, never the code.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewAccount")
+            .field("handle", &self.handle)
+            .field("has_invitation_code", &self.invitation_code.is_some())
+            .finish()
+    }
+}
 
 /// An external account: the user and the identity row that names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,17 +87,19 @@ impl Principal {
 impl Auth {
     /// `POST /v1/auth/{provider} {token}`: the account of `principal`, created on its first
     /// sign-in, and a registration token bound to the identity and to the end of the
-    /// session it starts. `handle` names a new account (it is ignored afterwards); without
-    /// it a random `u…` handle is chosen. `Unauthorized` unless the principal's provider is
-    /// offered and the principal keeps the rules. `entra-app` and `agent-key` are
-    /// linked-only: an unlinked principal is refused before any account insertion.
-    pub async fn sign_in_external(
+    /// session it starts. `new_account` describes the account to create (it is ignored once
+    /// the account exists). `Unauthorized` unless the principal's provider is offered and
+    /// the principal keeps the rules. `entra-app` and `agent-key` are linked-only: an
+    /// unlinked principal is refused before any account insertion. Under the `invite`
+    /// policy a new account needs a waiting invitation and uses it up:
+    /// `InvitationRequired` without a code, `InvitationInvalid` for any other code.
+    pub async fn join_external(
         &self,
         principal: &Principal,
-        handle: Option<&str>,
+        new_account: NewAccount<'_>,
     ) -> Result<ExternalRegistration, AuthError> {
         let (principal, max_session) = self.offered(principal)?;
-        let account = self.external_account(&principal, handle).await?;
+        let account = self.external_account(&principal, new_account).await?;
         let mut tx = self.pool.begin().await?;
         self.lock_enabled_account(&mut tx, account.user_id).await?;
         let now = unix_now();
@@ -101,15 +123,17 @@ impl Auth {
     }
 
     /// `POST /v1/auth/{provider} {token, device_id}` for an active device of the account:
-    /// a new session for it and new tokens; its earlier refresh tokens are revoked.
-    pub async fn sign_in_external_device(
+    /// a new session for it and new tokens; its earlier refresh tokens are revoked. A new
+    /// person's account is made as in [`Auth::join_external`] and stays, although the
+    /// answer is then `DeviceNotFound`.
+    pub async fn join_external_device(
         &self,
         principal: &Principal,
-        handle: Option<&str>,
+        new_account: NewAccount<'_>,
         device_id: Uuid,
     ) -> Result<Tokens, AuthError> {
         let (principal, max_session) = self.offered(principal)?;
-        let account = self.external_account(&principal, handle).await?;
+        let account = self.external_account(&principal, new_account).await?;
         let session = Some(unix_now() + max_session);
         let mut tx = self.pool.begin().await?;
         self.lock_enabled_account(&mut tx, account.user_id).await?;
@@ -132,6 +156,34 @@ impl Auth {
             .await?;
         tx.commit().await?;
         Ok(tokens)
+    }
+
+    /// [`Auth::join_external`] without an invitation.
+    pub async fn sign_in_external(
+        &self,
+        principal: &Principal,
+        handle: Option<&str>,
+    ) -> Result<ExternalRegistration, AuthError> {
+        let new_account = NewAccount {
+            handle,
+            invitation_code: None,
+        };
+        self.join_external(principal, new_account).await
+    }
+
+    /// [`Auth::join_external_device`] without an invitation.
+    pub async fn sign_in_external_device(
+        &self,
+        principal: &Principal,
+        handle: Option<&str>,
+        device_id: Uuid,
+    ) -> Result<Tokens, AuthError> {
+        let new_account = NewAccount {
+            handle,
+            invitation_code: None,
+        };
+        self.join_external_device(principal, new_account, device_id)
+            .await
     }
 
     /// Plan 13A's entry point: [`Auth::sign_in_external`] for an Entra ID identity.
@@ -172,13 +224,13 @@ impl Auth {
     async fn external_account(
         &self,
         principal: &Principal,
-        handle: Option<&str>,
+        new_account: NewAccount<'_>,
     ) -> Result<ExternalAccount, AuthError> {
         for _ in 0..2 {
             if let Some(found) = self.find_external(principal).await? {
                 return Ok(found);
             }
-            if let Some(created) = self.create_external(principal, handle).await? {
+            if let Some(created) = self.create_external(principal, new_account).await? {
                 return Ok(created);
             }
         }
@@ -220,7 +272,7 @@ impl Auth {
     async fn create_external(
         &self,
         principal: &Principal,
-        handle: Option<&str>,
+        new_account: NewAccount<'_>,
     ) -> Result<Option<ExternalAccount>, AuthError> {
         // Agent identities must be bound by enrollment, never by a first sign-in. An unknown
         // key is no vouched-for identity at all: an invalid credential.
@@ -233,47 +285,23 @@ impl Auth {
         if crate::identity::AGENT_PROVIDERS.contains(&principal.provider.as_str()) {
             return Err(crate::identity::not_permitted(principal));
         }
-        let requested = handle.map(rules::handle).transpose()?;
+        let requested = new_account.handle.map(rules::handle).transpose()?;
+        // Before the first write: a refusal for a missing code changes nothing.
+        let code = self
+            .join_policy()
+            .required_code(new_account.invitation_code)?;
         let user_id = Uuid::now_v7();
         crate::agents::expire(&self.pool).await?;
         let mut tx = self.pool.begin().await?;
-        let mut created = false;
-        for _ in 0..HANDLE_ATTEMPTS {
-            let candidate = requested.clone().unwrap_or_else(generated_handle);
-            let display_name = principal
-                .name
-                .as_deref()
-                .and_then(|name| rules::display_name(name).ok())
-                .unwrap_or_else(|| candidate.clone());
-            // Active from the start: email_verified_at is the first sign-in (spec D5).
-            let inserted = sqlx::query(
-                "INSERT INTO auth.user_account \
-                 (user_id, email, handle, display_name, password_hash, email_verified_at) \
-                 VALUES ($1, NULL, $2, $3, NULL, now()) \
-                 ON CONFLICT (handle) DO NOTHING RETURNING 1",
-            )
-            .bind(user_id)
-            .bind(&candidate)
-            .bind(&display_name)
-            .fetch_optional(&mut *tx)
-            .await?;
-            if inserted.is_some() {
-                created = true;
-                break;
-            }
-            if requested.is_some() {
-                return Err(AuthError::HandleTaken);
-            }
-        }
-        if !created {
-            return Err(AuthError::Unavailable);
-        }
+        insert_account(&mut tx, user_id, principal, requested.as_deref()).await?;
         let identity_id = Uuid::now_v7();
+        // No conflict target: `tenant_id` has a unique key too (migration 0005). With only one
+        // key named, two sign-ins that start together meet at the other, which is an error.
         let linked = sqlx::query(
             "INSERT INTO auth.external_identity \
              (identity_id, provider, issuer, subject, user_id, email) \
              VALUES ($1, $2, $3, $4, $5, $6) \
-             ON CONFLICT (provider, issuer, subject) DO NOTHING RETURNING 1",
+             ON CONFLICT DO NOTHING RETURNING 1",
         )
         .bind(identity_id)
         .bind(&principal.provider)
@@ -287,30 +315,81 @@ impl Auth {
             tx.rollback().await?;
             return Ok(None);
         }
+        // An error drops the transaction: the account goes, the code stays waiting.
+        let claimed = match code {
+            Some(code) => Some(claim_invitation(&mut tx, code, user_id).await?),
+            None => None,
+        };
         outbox::write(&mut tx, &Event::UserVerified { user_id }).await?;
         tx.commit().await?;
-        if principal.provider == ENTRA_PROVIDER {
-            tracing::info!(
-                target: "security",
-                event = "auth.entra.provisioned",
-                %user_id,
-                tenant = %principal.issuer,
-                "an account was created for an Entra ID user"
-            );
-        } else {
-            tracing::info!(
-                target: "security",
-                event = "auth.external.provisioned",
-                %user_id,
-                provider = %principal.provider,
-                issuer = %principal.issuer,
-                "an account was created for an external identity"
-            );
+        log_provisioned(principal, user_id);
+        if let Some(claimed) = &claimed {
+            log_invited(user_id, claimed);
         }
         Ok(Some(ExternalAccount {
             user_id,
             identity_id,
         }))
+    }
+}
+
+/// Inserts the account row for `principal` in `tx`. A requested handle is tried once
+/// (`HandleTaken` if it is taken); a generated one is retried `HANDLE_ATTEMPTS` times
+/// (`Unavailable` if all are taken). Active from the start: `email_verified_at` is the
+/// first sign-in (spec D5).
+async fn insert_account(
+    tx: &mut PgConnection,
+    user_id: Uuid,
+    principal: &Principal,
+    requested: Option<&str>,
+) -> Result<(), AuthError> {
+    for _ in 0..HANDLE_ATTEMPTS {
+        let candidate = requested.map_or_else(generated_handle, str::to_owned);
+        let display_name = principal
+            .name
+            .as_deref()
+            .and_then(|name| rules::display_name(name).ok())
+            .unwrap_or_else(|| candidate.clone());
+        let inserted = sqlx::query(
+            "INSERT INTO auth.user_account \
+             (user_id, email, handle, display_name, password_hash, email_verified_at) \
+             VALUES ($1, NULL, $2, $3, NULL, now()) \
+             ON CONFLICT (handle) DO NOTHING RETURNING 1",
+        )
+        .bind(user_id)
+        .bind(&candidate)
+        .bind(&display_name)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if inserted.is_some() {
+            return Ok(());
+        }
+        if requested.is_some() {
+            return Err(AuthError::HandleTaken);
+        }
+    }
+    Err(AuthError::Unavailable)
+}
+
+/// The security line for a new account: Entra ID users and other external identities.
+fn log_provisioned(principal: &Principal, user_id: Uuid) {
+    if principal.provider == ENTRA_PROVIDER {
+        tracing::info!(
+            target: "security",
+            event = "auth.entra.provisioned",
+            %user_id,
+            tenant = %principal.issuer,
+            "an account was created for an Entra ID user"
+        );
+    } else {
+        tracing::info!(
+            target: "security",
+            event = "auth.external.provisioned",
+            %user_id,
+            provider = %principal.provider,
+            issuer = %principal.issuer,
+            "an account was created for an external identity"
+        );
     }
 }
 
