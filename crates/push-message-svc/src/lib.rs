@@ -25,6 +25,7 @@ mod disclosure;
 mod grpc;
 mod listeners;
 mod metrics;
+mod migrate;
 mod notify;
 mod owners;
 mod presence;
@@ -38,19 +39,18 @@ pub use attachments::{
     run_garbage_collection,
 };
 pub use calls::{CallHistory, CallHistoryApi, CallService, CallsApi, RedisCalls};
-pub use config::{
-    AgentsConfig, AttachmentsConfig, CallsConfig, Config, ConfigError, MigrateConfig,
-};
+pub use config::{AgentsConfig, AttachmentsConfig, CallsConfig, Config, ConfigError};
 pub use grpc::{
     AccountsApi, DirectoryApi, InternalToken, InternalTokens, MAX_VISIBLE_USERS, MessagingApi,
 };
 pub use listeners::Listeners;
 pub use metrics::{Metrics, SignalFrame};
+pub use migrate::{MigrateConfig, migrate};
 pub use notify::RedisNotifier;
 pub use owners::{AgentOwnersApi, run_refusal_sweeper};
 pub use presence::{
     FixedPresence, OfflinePresence, PresenceRead, PresenceStates, PresenceUnavailable,
     RedisPresence,
 };
-pub use server::{init_logging, migrate, serve, terminated};
+pub use server::{init_logging, serve, terminated};
 pub use templates::{TemplatesApi, seed_builtins};

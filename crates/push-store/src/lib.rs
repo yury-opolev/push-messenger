@@ -20,6 +20,7 @@ mod audit;
 mod codes;
 mod connect;
 mod conversation_views;
+mod drain_role;
 mod error;
 mod locks;
 mod options;
@@ -31,6 +32,7 @@ pub use connect::{
     grant_runtime_access, is_permanent, is_permanent_startup, is_principal_name, postgres_auth,
     tokens_for,
 };
+pub use drain_role::grant_audit_drain_access;
 pub use options::StoreOptions;
 pub use store::{PgStore, PgTx};
 
