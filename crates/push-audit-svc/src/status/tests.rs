@@ -47,7 +47,7 @@ fn inputs() -> StatusInputs {
             backend: "azure",
             at: Timestamp(now()),
         }),
-        bridges: BridgeStatus { tracked: false },
+        bridges: BridgeStatus::not_tracked(),
     }
 }
 
@@ -163,9 +163,12 @@ fn the_sink_is_healthy_only_with_a_fresh_heartbeat_and_no_open_outage() {
     assert_eq!(health(Some(10), false).outbox_depth, 4);
 }
 
-#[test]
-fn bridges_are_not_tracked_yet() {
-    assert_eq!(NotTracked.report(), BridgeStatus { tracked: false });
+#[tokio::test]
+async fn the_bridges_of_a_fake_source_are_not_tracked() {
+    assert_eq!(
+        NotTracked.report().await.unwrap(),
+        BridgeStatus::not_tracked()
+    );
 }
 
 #[test]
@@ -229,8 +232,8 @@ impl StatusSources for Fake {
         inputs().lock
     }
 
-    fn bridges(&self) -> BridgeStatus {
-        NotTracked.report()
+    async fn bridges(&self) -> Result<BridgeStatus, StatusError> {
+        NotTracked.report().await
     }
 }
 
@@ -273,4 +276,35 @@ fn the_lock_state_is_set_once_and_read_by_every_clone() {
     state.set(inputs().lock.unwrap());
 
     assert_eq!(reader.get(), inputs().lock);
+}
+
+#[test]
+fn a_tracked_status_lists_the_agents_that_did_not_report() {
+    let status = BridgeStatus {
+        tracked: true,
+        detail: Some(BridgeDetail {
+            agents: 3,
+            reporting: 2,
+            without_support: vec![SilentAgent {
+                agent_id: uuid::Uuid::from_u128(7),
+                last_report: None,
+            }],
+        }),
+    };
+
+    let json = serde_json::to_value(&status).unwrap();
+
+    assert_eq!(
+        json,
+        serde_json::json!({
+            "tracked": true,
+            "agents": 3,
+            "reporting": 2,
+            "without_support": [{ "agent_id": "00000000-0000-0000-0000-000000000007" }]
+        })
+    );
+    assert_eq!(
+        serde_json::to_value(BridgeStatus::not_tracked()).unwrap(),
+        serde_json::json!({ "tracked": false })
+    );
 }

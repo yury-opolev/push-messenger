@@ -474,9 +474,10 @@ fn open_client(config: &Config, state: &Arc<StateFile>) -> Result<(Client, Event
     sdk.allow_insecure_transport = config.allow_insecure_transport;
     // The owner's images reach the backend (docs/agent-bridge.md, "Images").
     sdk.attachments = true;
-    // Calls are advertised later, while the voice adapter can listen ([`advertise`]);
-    // until then the owner's app shows the agent as unreachable.
-    sdk.calls = false;
+    // The bridge records the agent's turns and actions for the audit trail.
+    sdk.agent_actions = true;
+    // Calls stay off, as the SDK's default has them: they are advertised later, while the voice
+    // adapter can listen ([`advertise`]). Until then the owner's app shows the agent as unreachable.
     let secrets = Arc::new(BridgeSecretStore::new(Arc::clone(state)));
     Client::open(sdk, secrets).map_err(|e| Failure::general(format!("Cannot start: {e}")))
 }

@@ -2,6 +2,17 @@ use super::diagnostics::{self, Details, Outcome, Stage};
 use std::time::Duration;
 use tokio::time::Instant;
 
+/// The client for upstream MCP servers: no redirects, no proxy.
+pub(super) fn upstream_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(5))
+        .read_timeout(super::STREAM_IDLE)
+        .build()
+        .map_err(|_| "cannot create HTTP client".into())
+}
+
 pub(super) fn chunk_error(error: reqwest::Error) -> &'static str {
     if error.is_timeout() {
         "MCP stream idle"
@@ -16,6 +27,19 @@ pub(super) fn elapsed(started: Instant, timed_out: bool) -> Details {
         timed_out: Some(timed_out),
         ..Details::default()
     }
+}
+
+/// Reports how an upstream request ended: its body was read to the end, or it failed or timed out.
+pub(super) fn stream_done(started: Instant, result: &Result<(), String>) {
+    let outcome = if result.is_ok() {
+        Outcome::Ok
+    } else {
+        Outcome::Failed
+    };
+    let expired = result
+        .as_ref()
+        .is_err_and(|error| error == "MCP stream expired" || error == "MCP stream idle");
+    diagnostics::emit(Stage::UpstreamRequest, outcome, elapsed(started, expired));
 }
 
 pub(super) fn stream_elapsed(

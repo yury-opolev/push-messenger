@@ -29,6 +29,7 @@ use super::contacts::ContactChat;
 use crate::actions::{ActionCode, ActionResult};
 use crate::messenger::{Messenger, Peer};
 use crate::state::PendingKind;
+use crate::trail::ActionNote;
 use crate::voice::speech;
 
 /// Without a refusal from the server this long after the invite, the call rings.
@@ -40,7 +41,7 @@ pub(super) const TRANSCRIPT_TITLE: &str = "🎤 voice";
 pub(super) enum Caller {
     /// The backend's `call` action.
     Action {
-        kind: &'static str,
+        note: ActionNote,
         reply: oneshot::Sender<ActionResult>,
     },
     /// The owner approved the call: a note in the owner's chat.
@@ -120,7 +121,10 @@ impl<M: Messenger> Core<M> {
             ..
         } = call;
         let (kind, reply) = match caller {
-            Caller::Action { kind, reply } => (kind, Some(reply)),
+            Caller::Action { note, reply } => {
+                self.trail_action(note, &result);
+                ("call", Some(reply))
+            }
             Caller::Approved => ("call", None),
         };
         tracing::info!(event = "agent_action", kind, code = result.code.as_str());

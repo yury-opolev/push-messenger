@@ -26,6 +26,7 @@ pub mod rich_body;
 pub mod state;
 pub mod test_backend;
 pub mod tools;
+pub mod trail;
 pub mod voice;
 
 #[cfg(test)]

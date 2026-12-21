@@ -15,6 +15,7 @@ use zeroize::Zeroize;
 use crate::{ConnectionConfig, Link, State, Status, adapter, secure_url};
 mod acquisition;
 mod actions;
+pub mod audit;
 mod callback;
 pub mod diagnostics;
 mod http;
@@ -23,6 +24,7 @@ mod persistence;
 mod startup;
 mod store;
 mod upstream;
+pub use audit::{McpObserver, McpSeen, NoObserver, redact_destination, redacted_arguments};
 pub use store::SecureStore;
 
 const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
@@ -124,6 +126,55 @@ struct Connection {
     refresh: AsyncMutex<()>,
     writes: mpsc::UnboundedSender<Write>,
 }
+impl Connection {
+    /// A connection for config, starting, and the receiver of its credential writes.
+    fn from_config(
+        config: ConnectionConfig,
+    ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<Write>), String> {
+        config.validate()?;
+        use sha2::Digest;
+        let binding = format!(
+            "{:x}",
+            sha2::Sha256::digest(serde_json::to_vec(&config).unwrap())
+        );
+        let status = Status {
+            name: config.name.clone(),
+            mode: "oauth".into(),
+            resource: secure_url(&config.url)?
+                .host_str()
+                .unwrap_or_default()
+                .into(),
+            state: State::Starting,
+            account: None,
+            scopes: config.scopes.clone(),
+            expires_at: None,
+            last_use: None,
+            last_status: None,
+            error: None,
+        };
+        let (writes, receiver) = mpsc::unbounded_channel();
+        let connection = Arc::new(Self {
+            enabled: std::sync::atomic::AtomicBool::new(true),
+            key: format!("v2/{}", config.name),
+            config,
+            binding,
+            session: Mutex::new(Session {
+                epoch: Epoch {
+                    number: 0,
+                    cancel: CancellationToken::new(),
+                },
+                tokens: None,
+                status,
+                revoking: false,
+                pending: None,
+            }),
+            action: AsyncMutex::new(()),
+            refresh: AsyncMutex::new(()),
+            writes,
+        });
+        Ok((connection, receiver))
+    }
+}
 enum Write {
     Save {
         epoch: Epoch,
@@ -142,6 +193,7 @@ pub struct Manager {
     connections: BTreeMap<String, Arc<Connection>>,
     store: Arc<dyn TokenStore>,
     browser: Arc<dyn Browser>,
+    observer: Arc<dyn McpObserver>,
     cancel: CancellationToken,
     permits: Arc<Semaphore>,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
@@ -153,59 +205,22 @@ impl Manager {
         store: Arc<dyn TokenStore>,
         browser: Arc<dyn Browser>,
     ) -> Result<Arc<Self>, String> {
+        Self::start_observed(configs, store, browser, Arc::new(NoObserver)).await
+    }
+    /// Starts the manager and tells `observer` of every MCP request that passes through it.
+    pub async fn start_observed(
+        configs: Vec<ConnectionConfig>,
+        store: Arc<dyn TokenStore>,
+        browser: Arc<dyn Browser>,
+        observer: Arc<dyn McpObserver>,
+    ) -> Result<Arc<Self>, String> {
         crate::validate_configs(&configs)?;
         let cleanup = startup::cleanup_store(&configs, store.as_ref()).await;
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .connect_timeout(Duration::from_secs(5))
-            .read_timeout(STREAM_IDLE)
-            .build()
-            .map_err(|_| "cannot create HTTP client")?;
+        let client = http::upstream_client()?;
         let mut connections = BTreeMap::new();
         let mut writers = Vec::new();
         for config in configs {
-            config.validate()?;
-            use sha2::Digest;
-            let binding = format!(
-                "{:x}",
-                sha2::Sha256::digest(serde_json::to_vec(&config).unwrap())
-            );
-            let status = Status {
-                name: config.name.clone(),
-                mode: "oauth".into(),
-                resource: secure_url(&config.url)?
-                    .host_str()
-                    .unwrap_or_default()
-                    .into(),
-                state: State::Starting,
-                account: None,
-                scopes: config.scopes.clone(),
-                expires_at: None,
-                last_use: None,
-                last_status: None,
-                error: None,
-            };
-            let (writes, receiver) = mpsc::unbounded_channel();
-            let c = Arc::new(Connection {
-                enabled: std::sync::atomic::AtomicBool::new(true),
-                key: format!("v2/{}", config.name),
-                config,
-                binding,
-                session: Mutex::new(Session {
-                    epoch: Epoch {
-                        number: 0,
-                        cancel: CancellationToken::new(),
-                    },
-                    tokens: None,
-                    status,
-                    revoking: false,
-                    pending: None,
-                }),
-                action: AsyncMutex::new(()),
-                refresh: AsyncMutex::new(()),
-                writes,
-            });
+            let (c, receiver) = Connection::from_config(config)?;
             if connections
                 .insert(c.config.name.clone(), c.clone())
                 .is_some()
@@ -219,6 +234,7 @@ impl Manager {
             connections,
             store,
             browser,
+            observer,
             cancel: CancellationToken::new(),
             permits: Arc::new(Semaphore::new(32)),
             tasks: Mutex::default(),
@@ -333,24 +349,16 @@ impl Manager {
             return;
         };
         let connection = self.connections.get(name).cloned();
-        diagnostics::span(
-            name,
-            connection
-                .as_ref()
-                .map_or(0, |c| lock(&c.session).epoch.number),
-        )
-        .in_scope(|| {
-            diagnostics::emit(
-                diagnostics::Stage::AdapterConnect,
-                if connection.is_some() {
-                    diagnostics::Outcome::Ok
-                } else {
-                    diagnostics::Outcome::Refused
-                },
-                diagnostics::Details::default(),
-            )
+        note_adapter_connect(name, connection.as_ref());
+        let instance = first
+            .get("instance")
+            .and_then(Value::as_str)
+            .filter(|id| id.len() <= 64)
+            .map(str::to_owned);
+        let session = Arc::new(AdapterSession {
+            instance,
+            ..AdapterSession::default()
         });
-        let session = Arc::new(AdapterSession::default());
         let (tx, mut rx) = mpsc::channel::<Value>(32);
         let mut requests = tokio::task::JoinSet::new();
         let mut pending = Vec::new();
@@ -666,6 +674,8 @@ struct AdapterSession {
     version: AsyncMutex<Option<String>>,
     epoch: Mutex<Option<u64>>,
     get_started: std::sync::atomic::AtomicBool,
+    /// The bridge this adapter was started by, for the audit trail.
+    instance: Option<String>,
 }
 
 struct AdapterRequest {
@@ -674,6 +684,22 @@ struct AdapterRequest {
     message: Value,
     reply: mpsc::Sender<Value>,
     start_events: bool,
+}
+
+/// Reports that an adapter asked for connection `name`.
+fn note_adapter_connect(name: &str, connection: Option<&Arc<Connection>>) {
+    let epoch = connection.map_or(0, |c| lock(&c.session).epoch.number);
+    diagnostics::span(name, epoch).in_scope(|| {
+        diagnostics::emit(
+            diagnostics::Stage::AdapterConnect,
+            if connection.is_some() {
+                diagnostics::Outcome::Ok
+            } else {
+                diagnostics::Outcome::Refused
+            },
+            diagnostics::Details::default(),
+        )
+    });
 }
 
 fn message_method_initialized(data: &[u8]) -> bool {

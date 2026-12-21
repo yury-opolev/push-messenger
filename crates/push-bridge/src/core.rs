@@ -3,6 +3,7 @@
 //! to push-messenger through a [`Messenger`].
 
 mod acting;
+mod acting_owner;
 mod calling;
 mod clock;
 mod contact_calls;
@@ -15,6 +16,7 @@ mod loop_guard;
 mod recording;
 mod report;
 mod requests;
+mod trail_hooks;
 mod turns;
 mod upgrade;
 mod voice;
@@ -31,6 +33,8 @@ mod images_tests;
 mod inbound_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod trail_tests;
 #[cfg(test)]
 mod voice_tests;
 
@@ -61,6 +65,7 @@ use crate::control::{Calls, ControlCall, ControlHandle};
 use crate::messenger::Messenger;
 use crate::render::{TurnRenderer, reply_bodies};
 use crate::state::{PendingKind, State, StateFile};
+use crate::trail::Decision;
 use crate::voice::VoiceSetup;
 use crate::voice::phone::Line;
 use crate::voice::policy::Verdict;
@@ -247,7 +252,7 @@ impl<M: Messenger> Bridge<M> {
             owner,
             conversation,
         );
-        core.control = control;
+        core.trail_control(control);
         core.contacts.notice = notice;
         core.agent_name = agent_name;
         core.owner_display = owner_display;
@@ -368,7 +373,7 @@ enum Internal {
     },
     /// The server answered the backend's action `kind`; the core finishes it.
     Acted {
-        kind: &'static str,
+        note: crate::trail::ActionNote,
         reply: oneshot::Sender<ActionResult>,
         acted: acting::Acted,
     },
@@ -739,7 +744,7 @@ impl<M: Messenger> Core<M> {
             Internal::Voice { call_id, event } => self.on_voice(call_id, event).await,
             Internal::Dialed { result } => self.dialed(result).await,
             Internal::ContactPrompted { chat, result } => self.contact_prompted(chat, result).await,
-            Internal::Acted { kind, reply, acted } => self.acted(kind, reply, acted).await,
+            Internal::Acted { note, reply, acted } => self.acted(note, reply, acted).await,
             Internal::ApprovedChat { kind, result } => self.approved_send(kind, result),
             Internal::Reconciled { result } => self.reconciled(result).await,
             Internal::Settings { result } => self.settings_read(result),
@@ -780,7 +785,7 @@ impl<M: Messenger> Core<M> {
                 self.cards.close(card);
             }
             self.peek_card(request.card, CardState::Declined);
-            self.request_closed(&request.kind, "declined");
+            self.request_closed(request, "declined", Decision::Denied);
         }
         if !open.is_empty() {
             drop(open);
@@ -790,6 +795,7 @@ impl<M: Messenger> Core<M> {
         self.update_activity(false).await;
         self.publish();
         self.backend.stop().await;
+        self.trail_closed().await;
         self.running_since = None;
         self.running_tasks.clear();
         self.publish();

@@ -78,7 +78,6 @@ cognitive	crates/push-bridge split	11
 cognitive	crates/push-bridge the_control_channel_serves_status_and_shutdown (tests)	13
 cognitive	crates/push-bridge validate_adapter	23
 cognitive	crates/push-bridge write_loop	16
-cognitive	crates/push-bridge-control request_from_value	13
 cognitive	crates/push-credentials <Pair as Watched>::poll	16
 cognitive	crates/push-credentials refresh	18
 cognitive	crates/push-credentials secret_reload	12
@@ -272,7 +271,6 @@ cyclomatic	crates/push-bridge Bridge::run	14
 cyclomatic	crates/push-bridge CallsConfig::validate	11
 cyclomatic	crates/push-bridge Command::name	24
 cyclomatic	crates/push-bridge Config::validate	19
-cyclomatic	crates/push-bridge ControlHub::request	11
 cyclomatic	crates/push-bridge Core::approved	12
 cyclomatic	crates/push-bridge Core::call_owner_if_due	11
 cyclomatic	crates/push-bridge Core::call_unanswered	19
@@ -579,7 +577,6 @@ file-lines	crates/push-tray-core/src/supervisor.rs	1243
 file-lines	crates/push-tray-core/src/supervisor/tests.rs (tests)	1084
 file-lines	crates/push-voice-adapter-proto/src/message.rs	675
 file-lines	deploy/helm/test-chart.ps1 (tests)	2340
-function-lines	apps/push-agent-tray begin	70
 function-lines	apps/push-agent-tray connection_action	81
 function-lines	apps/push-agent-tray menu_peek	66
 function-lines	apps/push-agent-tray peek	67
@@ -635,7 +632,6 @@ function-lines	crates/push-bridge run_checked	130
 function-lines	crates/push-bridge serve	85
 function-lines	crates/push-bridge tools	94
 function-lines	crates/push-bridge validate_adapter	66
-function-lines	crates/push-bridge-control request_from_value	74
 function-lines	crates/push-credentials SecretReloader::watch	75
 function-lines	crates/push-domain Definition::check_layout	115
 function-lines	crates/push-domain Messaging::carry_out	67
@@ -659,7 +655,6 @@ function-lines	crates/push-mcp-connections Manager::discover_oauth	93
 function-lines	crates/push-mcp-connections Manager::route_callback	67
 function-lines	crates/push-mcp-connections Manager::serve_stream	88
 function-lines	crates/push-mcp-connections Manager::sign_in	162
-function-lines	crates/push-mcp-connections Manager::start	117
 function-lines	crates/push-mcp-connections Manager::stream_events	73
 function-lines	crates/push-mcp-connections Registrations::ensure	61
 function-lines	crates/push-mcp-connections consume	80

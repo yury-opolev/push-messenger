@@ -3,6 +3,7 @@
 //! transport ([`transport`]).
 
 pub mod endpoint;
+pub mod mcp_record;
 pub mod protocol;
 pub mod transport;
 

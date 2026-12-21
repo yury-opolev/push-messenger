@@ -78,10 +78,7 @@ impl<M: Messenger> Core<M> {
                     self.task_completed(&description, status, report.as_deref());
                 }
             }
-            BackendEvent::Error(message) => match &mut self.turn {
-                Some(turn) => turn.renderer.note(&message),
-                None => self.reply(&message),
-            },
+            BackendEvent::Error(message) => self.backend_error(&message),
             BackendEvent::TurnEnded { interrupted } => {
                 self.speech_turn_ended();
                 self.end_turn(interrupted).await;
@@ -405,6 +402,7 @@ impl<M: Messenger> Core<M> {
     /// While draining for a pause it counts as released.
     async fn exited(&mut self) {
         tracing::warn!(event = "backend_exited");
+        self.trail_exited();
         if self.pause.is_some() {
             return self.exited_while_paused().await;
         }
@@ -448,6 +446,7 @@ impl<M: Messenger> Core<M> {
         turn.renderer.note(note);
         let updates = turn.renderer.finish(false);
         self.apply(&mut turn.pages, updates);
+        self.trail_turn_cut();
         self.report_turn_ended(true);
         true
     }
@@ -529,6 +528,7 @@ impl<M: Messenger> Core<M> {
         self.session = Some(started.session_id);
         self.engine_instance = started.engine_instance;
         self.version = started.version;
+        self.trail_backend();
         self.running_since = Some(Instant::now());
         self.running_tasks.clear();
         self.restore_next = false;

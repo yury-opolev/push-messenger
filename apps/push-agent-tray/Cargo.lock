@@ -3461,6 +3461,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "push-audit"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
 name = "push-bridge-control"
 version = "0.1.0"
 dependencies = [
@@ -3487,6 +3500,7 @@ dependencies = [
  "objc2-app-kit",
  "objc2-foundation",
  "openidconnect",
+ "push-audit",
  "push-bridge-control",
  "reqwest 0.12.28",
  "ring",

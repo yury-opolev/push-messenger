@@ -16,7 +16,7 @@ use push_audit_svc::hot::query::{ActorRole, Matcher};
 use push_audit_svc::hot::{HotError, HotLine, HotReader, LoadedDay, Query};
 use uuid::Uuid;
 
-use crate::common::{day, finalized_day};
+use crate::common::{Memory, day, finalized_day};
 use crate::hot_fixture::{ALICE, BOB, CAROL, Fixture, finalized_days};
 use crate::hot_world::HotWorld;
 
@@ -53,10 +53,16 @@ impl HotReader for FakeHot {
 
 /// The days of the fixture as a hot store that loaded all of them.
 async fn loaded_hot(fixture: &Fixture) -> FakeHot {
+    hot_of(&fixture.memory, &["2026-12-20", "2026-12-21", "2026-12-22"]).await
+}
+
+/// The finalized days of memory as a hot store that loaded them.
+pub async fn hot_of(memory: &Memory, days: &[&str]) -> FakeHot {
     let mut hot = FakeHot::default();
-    let mut ledger = fixture.memory.ledger.clone();
-    for text in ["2026-12-20", "2026-12-21", "2026-12-22"] {
-        let archived = finalized_day(&fixture.memory.stores, &mut ledger, day(text))
+    let mut ledger = memory.ledger.clone();
+    for text in days {
+        let text = *text;
+        let archived = finalized_day(&memory.stores, &mut ledger, day(text))
             .await
             .unwrap();
         let lines = archived
@@ -76,7 +82,7 @@ async fn loaded_hot(fixture: &Fixture) -> FakeHot {
     hot
 }
 
-fn query(from: &str, to: &str, actor: Option<(u128, ActorRole)>) -> Query {
+pub fn query(from: &str, to: &str, actor: Option<(u128, ActorRole)>) -> Query {
     Query {
         from: day(from),
         to: day(to),
@@ -86,12 +92,12 @@ fn query(from: &str, to: &str, actor: Option<(u128, ActorRole)>) -> Query {
 }
 
 /// What an export of `query` gives: the lines and the report of each day.
-async fn exported(
-    fixture: &Fixture,
+pub async fn exported(
+    memory: &Memory,
     hot: Arc<dyn HotReader>,
     query: &Query,
 ) -> (Vec<String>, Vec<DayReport>) {
-    let mut ledger = fixture.memory.ledger.clone();
+    let mut ledger = memory.ledger.clone();
     let range = DayRange {
         from: query.from,
         to: query.to,
@@ -101,7 +107,7 @@ async fn exported(
         .await
         .unwrap();
     let plans = plan(range, &facts);
-    let mut source = Combined::new(fixture.memory.stores.clone(), Box::new(ledger), hot, 0);
+    let mut source = Combined::new(memory.stores.clone(), Box::new(ledger), hot, 0);
     let mut matcher = Matcher::new(query);
     let (mut lines, mut reports) = (Vec::new(), Vec::new());
     for planned in &plans {
@@ -128,8 +134,9 @@ async fn hot_and_archive_exports_give_the_same_lines_as_the_archive_scan() {
         let scanned = scan(&fixture.memory.stores, &mut ledger, 0, &query)
             .await
             .unwrap();
-        let (from_hot, reports) = exported(&fixture, hot.clone(), &query).await;
-        let (from_archive, _) = exported(&fixture, Arc::new(FakeHot::default()), &query).await;
+        let (from_hot, reports) = exported(&fixture.memory, hot.clone(), &query).await;
+        let (from_archive, _) =
+            exported(&fixture.memory, Arc::new(FakeHot::default()), &query).await;
 
         assert!(!scanned.is_empty(), "{query:?}");
         assert_eq!(from_hot, scanned, "{query:?}");
@@ -150,7 +157,7 @@ async fn a_tampered_hot_line_falls_back_to_the_archive_and_is_noted() {
         .await
         .unwrap();
 
-    let (lines, reports) = exported(&fixture, Arc::new(hot), &query).await;
+    let (lines, reports) = exported(&fixture.memory, Arc::new(hot), &query).await;
 
     assert_eq!(lines, scanned);
     assert_eq!(reports[0].source, "hot");
@@ -166,7 +173,7 @@ async fn a_marker_for_another_manifest_reads_the_archive_and_is_noted() {
     hot.loaded[0].manifest = push_audit::Hash::of(&[b"another"]);
     let query = query("2026-12-20", "2026-12-20", None);
 
-    let (lines, reports) = exported(&fixture, Arc::new(hot), &query).await;
+    let (lines, reports) = exported(&fixture.memory, Arc::new(hot), &query).await;
 
     assert_eq!(lines.len(), fixture.counts[0]);
     assert_eq!(reports[0].source, "archive");
@@ -178,7 +185,7 @@ async fn days_that_cannot_be_given_are_reported_as_gaps() {
     let fixture = finalized_days().await;
     let query = query("2026-12-19", "2026-12-23", None);
 
-    let (lines, reports) = exported(&fixture, Arc::new(FakeHot::default()), &query).await;
+    let (lines, reports) = exported(&fixture.memory, Arc::new(FakeHot::default()), &query).await;
 
     let sources: Vec<_> = reports.iter().map(|report| report.source).collect();
     assert_eq!(sources, ["gap", "archive", "archive", "archive", "open"]);
@@ -208,7 +215,7 @@ async fn a_day_whose_archive_objects_are_gone_is_a_gap_that_names_the_problem() 
         .unwrap();
     let query = query("2026-12-20", "2026-12-22", None);
 
-    let (_, reports) = exported(&fixture, Arc::new(FakeHot::default()), &query).await;
+    let (_, reports) = exported(&fixture.memory, Arc::new(FakeHot::default()), &query).await;
 
     assert_eq!(reports[0].source, "archive");
     assert_eq!(reports[1].source, "gap");
@@ -242,7 +249,7 @@ async fn an_export_from_the_postgres_hot_store_equals_the_archive_scan() {
     for query in queries {
         let scanned = scan(stores, &mut ledger, 0, &query).await.unwrap();
 
-        let (lines, reports) = exported(&fixture, hot.clone(), &query).await;
+        let (lines, reports) = exported(&fixture.memory, hot.clone(), &query).await;
 
         assert_eq!(lines, scanned, "{query:?}");
         assert!(
@@ -260,7 +267,7 @@ async fn an_open_day_gives_what_the_hot_store_holds_so_far_and_is_never_complete
     hot.lines.insert(day("2026-12-23"), partial);
     let query = query("2026-12-22", "2026-12-23", None);
 
-    let (lines, reports) = exported(&fixture, Arc::new(hot), &query).await;
+    let (lines, reports) = exported(&fixture.memory, Arc::new(hot), &query).await;
 
     assert_eq!(reports[1].source, "open");
     assert_eq!(reports[1].records, 2);
@@ -276,7 +283,7 @@ async fn an_open_day_with_an_unreadable_line_gives_nothing_and_says_so() {
         .insert(day("2026-12-23"), vec!["not a record line".into()]);
     let query = query("2026-12-23", "2026-12-23", None);
 
-    let (lines, reports) = exported(&fixture, Arc::new(hot), &query).await;
+    let (lines, reports) = exported(&fixture.memory, Arc::new(hot), &query).await;
 
     assert!(lines.is_empty());
     assert_eq!(reports[0].notes, ["hot_unavailable"]);
@@ -291,7 +298,7 @@ async fn a_hot_store_that_cannot_say_what_it_loaded_is_left_out() {
     };
     let query = query("2026-12-20", "2026-12-22", None);
 
-    let (lines, reports) = exported(&fixture, Arc::new(down), &query).await;
+    let (lines, reports) = exported(&fixture.memory, Arc::new(down), &query).await;
 
     assert!(reports.iter().all(|report| report.source == "archive"));
     assert_eq!(lines.len(), fixture.counts.iter().sum::<usize>());
@@ -303,7 +310,7 @@ async fn a_hot_store_that_is_off_is_left_out_too() {
     let off = push_audit_svc::hot::Hot::none().reader();
     let query = query("2026-12-20", "2026-12-23", None);
 
-    let (_, reports) = exported(&fixture, off, &query).await;
+    let (_, reports) = exported(&fixture.memory, off, &query).await;
 
     let sources: Vec<_> = reports.iter().map(|report| report.source).collect();
     assert_eq!(sources, ["archive", "archive", "archive", "open"]);

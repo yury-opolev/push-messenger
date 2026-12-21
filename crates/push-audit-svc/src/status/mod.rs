@@ -4,6 +4,7 @@
 //!
 //! [`build`] only puts facts together. [`sources::StatusSources`] reads them.
 
+pub mod bridges;
 pub mod sources;
 
 use chrono::{DateTime, Utc};
@@ -11,6 +12,7 @@ use push_audit::record::{Day, Timestamp};
 use serde::Serialize;
 use serde_json::Value;
 
+pub use bridges::PgBridgeReport;
 pub use sources::{BridgeReport, LockSeen, LockState, NotTracked, StatusError, StatusSources};
 
 const GIB: u64 = 1 << 30;
@@ -34,10 +36,41 @@ pub struct Immutability {
     pub backend: String,
 }
 
-/// What the bridges report. Nothing tracks them yet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+/// What the agents' bridges report about their support for agent actions. Not tracked while
+/// nothing reads the reports (the tests' fakes).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct BridgeStatus {
     pub tracked: bool,
+    #[serde(flatten)]
+    pub detail: Option<BridgeDetail>,
+}
+
+impl BridgeStatus {
+    pub fn not_tracked() -> Self {
+        Self {
+            tracked: false,
+            detail: None,
+        }
+    }
+}
+
+/// How many agents there are, how many reported lately, and which did not.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct BridgeDetail {
+    pub agents: i64,
+    /// The agents that reported in the last seven days.
+    pub reporting: i64,
+    /// The agents with no report in seven days, at most 100. An agent that never connected
+    /// is one of them.
+    pub without_support: Vec<SilentAgent>,
+}
+
+/// An agent whose bridge did not report in seven days.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SilentAgent {
+    pub agent_id: uuid::Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_report: Option<DateTime<Utc>>,
 }
 
 /// Everything [`build`] needs, read once.
@@ -96,7 +129,7 @@ pub async fn collect(
         finalized_in_window: span.finalized_in_window,
         hot_days: sources.hot_days().await?,
         lock: sources.lock(),
-        bridges: sources.bridges(),
+        bridges: sources.bridges().await?,
     };
     Ok(build(&inputs))
 }
@@ -151,7 +184,7 @@ pub fn build(inputs: &StatusInputs) -> Status {
         hot: hot(inputs),
         sink: sink(inputs),
         immutability: immutability(inputs.lock.as_ref()),
-        bridges: inputs.bridges,
+        bridges: inputs.bridges.clone(),
     }
 }
 

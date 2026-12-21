@@ -25,6 +25,7 @@ use push_tray_core::connections::{
     push_mcp_connections::runtime::{Manager as ConnectionManager, SecureStore},
 };
 use push_tray_core::icon::{self, Frame, Theme};
+use push_tray_core::mcp_audit::{EndpointDial, McpRouter};
 use push_tray_core::menu::{self, Item, MenuCommand};
 use push_tray_core::schedtask::{self, Offer, PowerShellScheduler, TaskFor};
 use push_tray_core::state::IconState;
@@ -351,24 +352,7 @@ async fn begin(app: AppHandle) {
         .await;
     }
     if !configs.is_empty() {
-        match ConnectionManager::start(
-            configs,
-            Arc::new(SecureStore),
-            Arc::new(connections::DesktopBrowser),
-        )
-        .await
-        {
-            Ok(manager) => {
-                if let Err(error) = manager.serve_discovery().await {
-                    app.state::<Shell>().state().config_error = Some(error);
-                }
-
-                let _ = app.state::<Shell>().connections.set(manager);
-            }
-            Err(error) => {
-                app.state::<Shell>().state().config_error = Some(format!("Connections: {error}"))
-            }
-        }
+        start_connections(&app, configs).await;
     }
     rescan(&app).await;
     let worker = app.clone();
@@ -380,6 +364,34 @@ async fn begin(app: AppHandle) {
     let shell = app.state::<Shell>();
     shell.state().tray_autostart = enabled;
     shell.set_instances();
+}
+
+/// Starts the tray's MCP connections. Each request through them is told to the bridge that
+/// the adapter serves, for the audit trail.
+async fn start_connections(
+    app: &AppHandle,
+    configs: Vec<connections::push_mcp_connections::ConnectionConfig>,
+) {
+    let observer = McpRouter::start(Arc::new(EndpointDial));
+    let started = ConnectionManager::start_observed(
+        configs,
+        Arc::new(SecureStore),
+        Arc::new(connections::DesktopBrowser),
+        observer,
+    )
+    .await;
+    match started {
+        Ok(manager) => {
+            if let Err(error) = manager.serve_discovery().await {
+                app.state::<Shell>().state().config_error = Some(error);
+            }
+
+            let _ = app.state::<Shell>().connections.set(manager);
+        }
+        Err(error) => {
+            app.state::<Shell>().state().config_error = Some(format!("Connections: {error}"))
+        }
+    }
 }
 
 pub async fn register_protocol(

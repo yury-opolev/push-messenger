@@ -69,16 +69,18 @@ impl LockState {
 }
 
 /// What the bridges report about themselves.
+#[async_trait]
 pub trait BridgeReport: Send + Sync {
-    fn report(&self) -> BridgeStatus;
+    async fn report(&self) -> Result<BridgeStatus, StatusError>;
 }
 
 /// No bridge reports yet.
 pub struct NotTracked;
 
+#[async_trait]
 impl BridgeReport for NotTracked {
-    fn report(&self) -> BridgeStatus {
-        BridgeStatus { tracked: false }
+    async fn report(&self) -> Result<BridgeStatus, StatusError> {
+        Ok(BridgeStatus::not_tracked())
     }
 }
 
@@ -108,7 +110,7 @@ pub trait StatusSources: Send + Sync {
 
     fn lock(&self) -> Option<LockSeen>;
 
-    fn bridges(&self) -> BridgeStatus;
+    async fn bridges(&self) -> Result<BridgeStatus, StatusError>;
 }
 
 /// The sources of a running push-audit.
@@ -223,8 +225,8 @@ impl StatusSources for PgStatusSources {
         self.lock.get()
     }
 
-    fn bridges(&self) -> BridgeStatus {
-        self.bridges.report()
+    async fn bridges(&self) -> Result<BridgeStatus, StatusError> {
+        self.bridges.report().await
     }
 }
 

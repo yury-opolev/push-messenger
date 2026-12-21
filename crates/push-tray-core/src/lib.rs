@@ -16,6 +16,7 @@ pub mod glyph;
 pub mod history;
 pub mod icon;
 pub mod logtail;
+pub mod mcp_audit;
 pub mod menu;
 pub mod open;
 pub mod paths;

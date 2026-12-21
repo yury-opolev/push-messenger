@@ -5,12 +5,14 @@ use push_bridge_control::{CardState, PeekKind};
 use push_sdk::OpenCard;
 use tokio::time::Instant;
 
+use super::trail_hooks::decision_of;
 use super::{Core, OpenRequest};
 use crate::backend::{
     Answer, BackendCommand, BackendRequest, PermissionMode, RequestKind, Responder,
 };
 use crate::cards::{self, CardKind, CardPlan};
 use crate::messenger::Messenger;
+use crate::trail::Decision;
 
 impl<M: Messenger> Core<M> {
     pub(super) async fn open_request(&mut self, request: BackendRequest) {
@@ -106,7 +108,7 @@ impl<M: Messenger> Core<M> {
             self.cards.close(card);
         }
         self.peek_card(request.card, CardState::Answered);
-        self.request_closed(&request.kind, "answered");
+        self.request_closed(&request, "answered", decision_of(&answer));
         match request.responder {
             Some(responder) => responder.answer(answer),
             None if answer == Answer::Permission(true) => {
@@ -135,7 +137,7 @@ impl<M: Messenger> Core<M> {
                 self.cards.close(card);
             }
             self.peek_card(request.card, CardState::Expired);
-            self.request_closed(&request.kind, "expired");
+            self.request_closed(&request, "expired", Decision::Expired);
             let answer = cards::timeout_answer(&request.kind);
             if let (Some(responder), Some(answer)) = (request.responder, answer) {
                 responder.answer(answer);
@@ -160,7 +162,7 @@ impl<M: Messenger> Core<M> {
                 self.cards.close(card);
             }
             self.peek_card(request.card, CardState::Declined);
-            self.request_closed(&request.kind, "declined");
+            self.request_closed(&request, "declined", Decision::Denied);
         }
         self.reply(why);
     }
@@ -180,7 +182,7 @@ impl<M: Messenger> Core<M> {
                 self.cards.close(card);
             }
             self.peek_card(request.card, CardState::Declined);
-            self.request_closed(&request.kind, "declined");
+            self.request_closed(&request, "declined", Decision::Denied);
         }
         self.reply("Turning approvals off was cancelled: the session changed.");
     }

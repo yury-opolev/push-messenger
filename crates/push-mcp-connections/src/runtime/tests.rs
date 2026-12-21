@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::io::AsyncWriteExt;
 pub(super) mod diagnostic_events;
 mod failure_paths;
+mod observed;
 mod refresh;
 
 #[tokio::test]

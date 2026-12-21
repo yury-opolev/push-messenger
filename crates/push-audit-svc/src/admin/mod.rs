@@ -38,7 +38,7 @@ use crate::config::ServiceConfig;
 use crate::hot::Hot;
 use crate::lock_probe::Backend;
 use crate::status::sources::{PgStatusSources, SizeCache};
-use crate::status::{LockSeen, LockState, NotTracked, StatusSettings};
+use crate::status::{LockSeen, LockState, PgBridgeReport, StatusSettings};
 use crate::trail::Trail;
 
 /// Failed sign-ins of one address that are allowed in a window.
@@ -111,7 +111,7 @@ fn trail_admin(config: &ServiceConfig, runtime: Runtime) -> TrailAdmin {
         hot_enabled,
         shard,
         lock,
-        bridges: Arc::new(NotTracked),
+        bridges: Arc::new(PgBridgeReport::new(runtime.connector.clone())),
         sizes: SizeCache::default(),
     };
     TrailAdmin {

@@ -651,3 +651,23 @@ async fn nothing_kept_lists_nothing() {
     settle().await;
     assert!(!h.messenger.calls().contains(&Call::OutgoingActions));
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_note_or_message_to_the_owner_that_cannot_be_sent_fails_with_a_code() {
+    let h = Harness::started().await;
+    h.messenger.fail_next("send_rich", SdkError::Offline);
+    let note = act(
+        &h,
+        Action::NotifyOwner {
+            text: "done".into(),
+        },
+    )
+    .await;
+    h.messenger.fail_next("send_rich", SdkError::Offline);
+    let message = act(&h, send("owner", "hello")).await;
+
+    assert_eq!(note.code, ActionCode::Failed);
+    assert_eq!(note.detail, "the note could not be sent");
+    assert_eq!(message.code, ActionCode::Failed);
+    assert_eq!(message.detail, "the message could not be sent");
+}

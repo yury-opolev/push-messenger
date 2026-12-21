@@ -94,6 +94,7 @@ impl<M: Messenger> Core<M> {
         chat.paused = true;
         let peer = named(&chat.handle);
         tracing::info!(event = "loop_guard_paused", turns = limit);
+        self.trail_loop_paused(conversation);
         self.contact_reply(
             conversation,
             &format!(

@@ -14,10 +14,13 @@ impl Manager {
         let epoch = lock(&c.session).epoch.clone();
         let span = diagnostics::span(&c.config.name, epoch.number);
         async {
+            let started = audit::Started::now();
             let result = tokio::select! {
                 _=epoch.cancel.cancelled()=>Err("signed out".into()),
                 result=self.forward(c, &epoch, request.session.clone(), &request.message, &request.reply)=>result
             };
+            audit::report(&self.observer, c, &request.session, &request.message, &started, &result);
+            let result = result.map(drop);
             if result.is_ok() && request.start_events {
                 tokio::select! {
                     _=epoch.cancel.cancelled()=>{},
@@ -44,7 +47,7 @@ impl Manager {
         session: Arc<AdapterSession>,
         message: &Value,
         sender: &mpsc::Sender<Value>,
-    ) -> Result<(), String> {
+    ) -> Result<audit::Observed, String> {
         {
             let mut session_epoch = lock(&session.epoch);
             if session_epoch.is_some_and(|number| number != epoch.number) {
@@ -73,7 +76,7 @@ impl Manager {
         request: &UpstreamRequest<'_>,
         response: reqwest::Response,
         sender: &mpsc::Sender<Value>,
-    ) -> Result<(), String> {
+    ) -> Result<audit::Observed, String> {
         let epoch = request.epoch;
         let session = request.session;
         let message = request.message;
@@ -93,10 +96,12 @@ impl Manager {
             .and_then(|value| value.to_str().ok())
             .is_some_and(|value| value.starts_with("text/event-stream"));
         let negotiated = (message["method"] == "initialize").then_some(&session.version);
+        let result_size = response.content_length();
+        let (tap, tapped) = audit::tap(sender.clone(), message.get("id").cloned());
         let body = consume(
             response,
             sse,
-            sender,
+            &tap,
             message.get("id").cloned(),
             None,
             negotiated,
@@ -107,21 +112,13 @@ impl Manager {
             result=tokio::time::timeout(STREAM_LIFETIME, body)=>result
                 .map_err(|_| "MCP stream expired".to_owned()).and_then(|result| result)
         };
-        diagnostics::emit(
-            Stage::UpstreamRequest,
-            if result.is_ok() {
-                Outcome::Ok
-            } else {
-                Outcome::Failed
-            },
-            http::elapsed(
-                started,
-                result.as_ref().is_err_and(|error| {
-                    error == "MCP stream expired" || error == "MCP stream idle"
-                }),
-            ),
-        );
-        result
+        drop(tap);
+        let error_code = tapped.await.ok().flatten();
+        http::stream_done(started, &result);
+        result.map(|()| audit::Observed {
+            result_size,
+            error_code,
+        })
     }
 
     async fn authorized_post(

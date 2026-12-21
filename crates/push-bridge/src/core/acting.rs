@@ -27,6 +27,7 @@ use crate::actions::{
 use crate::messenger::{Messenger, Peer};
 use crate::render::formatted_bodies;
 use crate::state::{PendingAction, PendingKind};
+use crate::trail::ActionNote;
 
 /// Kept waiting actions older than this are dropped (spec §7.3).
 const PENDING_KEPT_MS: i64 = 48 * 3_600 * 1_000;
@@ -64,7 +65,7 @@ impl<M: Messenger> Core<M> {
     /// Runs a backend's action; its result goes back on the request's oneshot.
     pub(super) async fn start_action(&mut self, request: ActionRequest) {
         let ActionRequest { action, reply } = request;
-        let kind = action.kind();
+        let note = self.trail_note(&action);
         let acted = match action {
             Action::NotifyOwner { text } => Acted::Finished(self.notify_owner(&text)),
             Action::SendMessage {
@@ -106,7 +107,7 @@ impl<M: Messenger> Core<M> {
                         Ok(Err(error)) => Acted::Finished(super::images::image_refused(&error)),
                         Err(_) => Acted::Finished(ActionResult::failed("the file cannot be read")),
                     };
-                    let _ = internal.send(Internal::Acted { kind, reply, acted });
+                    let _ = internal.send(Internal::Acted { note, reply, acted });
                 });
                 return;
             }
@@ -116,18 +117,18 @@ impl<M: Messenger> Core<M> {
                 let owner = self.owner;
                 tokio::spawn(async move {
                     let acted = run(messenger.as_ref(), owner, action).await;
-                    let _ = internal.send(Internal::Acted { kind, reply, acted });
+                    let _ = internal.send(Internal::Acted { note, reply, acted });
                 });
                 return;
             }
         };
-        self.acted(kind, reply, acted).await;
+        self.acted(note, reply, acted).await;
     }
 
     /// Finishes an action the server answered.
     pub(super) async fn acted(
         &mut self,
-        kind: &'static str,
+        note: ActionNote,
         reply: oneshot::Sender<ActionResult>,
         acted: Acted,
     ) {
@@ -150,33 +151,17 @@ impl<M: Messenger> Core<M> {
             Acted::CallOwner { reason } => self.call_owner_for_agent(reason).await,
             Acted::CallContact { peer, reason } => {
                 // Answered once the server took or refused the invite.
-                let caller = Caller::Action { kind, reply };
+                let caller = Caller::Action { note, reply };
                 return self.call_contact(peer, reason, caller).await;
             }
         };
-        tracing::info!(event = "agent_action", kind, code = result.code.as_str());
+        tracing::info!(
+            event = "agent_action",
+            kind = note.kind,
+            code = result.code.as_str()
+        );
+        self.trail_action(note, &result);
         let _ = reply.send(result);
-    }
-
-    /// `notify_owner`: a note titled with the backend's name in the owner's chat, as its
-    /// background messages are.
-    fn notify_owner(&self, text: &str) -> ActionResult {
-        let bodies = formatted_bodies(Some(&self.name), text, self.format);
-        if bodies.iter().all(|body| self.send_rich(body).is_some()) {
-            ActionResult::done("the owner was notified")
-        } else {
-            ActionResult::failed("the note could not be sent")
-        }
-    }
-
-    /// `send_message` to the owner: a reply in the owner's chat.
-    fn send_to_owner(&self, text: &str) -> ActionResult {
-        let bodies = formatted_bodies(None, text, self.format);
-        if bodies.iter().all(|body| self.send_rich(body).is_some()) {
-            ActionResult::done("sent to the owner").with_conversation(self.conversation.to_string())
-        } else {
-            ActionResult::failed("the message could not be sent")
-        }
     }
 
     /// Sends the backend's `text` into `conversation`: plain text to an agent (a turn

@@ -93,7 +93,7 @@ fn a_status() -> Status {
         finalized_in_window: Vec::new(),
         hot_days: None,
         lock: None,
-        bridges: BridgeStatus { tracked: false },
+        bridges: BridgeStatus::not_tracked(),
     })
 }
 
@@ -388,8 +388,8 @@ impl StatusSources for NoSources {
         None
     }
 
-    fn bridges(&self) -> BridgeStatus {
-        BridgeStatus { tracked: false }
+    async fn bridges(&self) -> Result<BridgeStatus, StatusError> {
+        Ok(BridgeStatus::not_tracked())
     }
 }
 

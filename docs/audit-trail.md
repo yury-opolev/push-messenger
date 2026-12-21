@@ -266,6 +266,67 @@ During a rolling update, replicas may disagree about audit.
 - So toggling audit during a rolling update converges once every replica has the same setting. Complete the rollout within the 15 minutes.
 - One case is left. An old replica with audit on may restart during a rollout that turns audit off. If it records after every window ended, its conversations are swept at the next start of a replica with audit off.
 
+## Agent actions
+
+An agent's bridge reports what the agent does. The trail then shows a request from the owner's message to the last tool call, across agents. The records have the families `agentActions` (`agent.turn`, `agent.action`, `mcp.call`, `permission.decided`, `agent.loop_paused`, `agent.actions_dropped`). They are recorded only while `audit.include` has `agentActions`.
+
+### Transport
+
+The bridge sends a `RecordAgentActions` request (`Request` field 29). The server answers `Done`.
+
+- Only an agent may send it. A person gets `NOT_ALLOWED`. Audit off, or `agentActions` left out of `include`, gives `NOT_AVAILABLE`.
+- The server lists `CAPABILITY_AGENT_ACTIONS` (4) in `Ready` only for a client that advertised it. `AuditSelf.agent_arguments` says whether the server keeps tool arguments, which it does with `content: full`.
+- A batch has a `batch_id` of 16 bytes. A batch sent again with the same id is answered and records nothing. The server forgets an id after one day.
+- A batch holds at most 100 actions, and each `arguments_json` is at most 4 KiB. Ids are 16 bytes or empty. A turn id or a trigger needs a correlation id. A bad value gets `INVALID`, and it is not worth sending again.
+- A batch is at most 127 KiB encoded. A bigger frame closes the connection, so the SDK refuses it before it sends it as `INVALID`, and the bridge splits its batches by encoded size.
+- The gateway limits a user to 120 of these requests a minute.
+- The server takes the actor from the session, not from the batch. The record names the agent and its owner. It has no device id.
+- An event of a conversation is recorded only while the agent is a member and the conversation is recorded. An event without a conversation is recorded unless the opt-out of the agent counts. Skipped events are counted in an `agent.actions_dropped` record, with the events that the bridge dropped.
+- A full outbox refuses an event and counts it, but the batch is still accepted. `failClosed` does not refuse a batch.
+- Arguments that hold a secret, or are too big, are dropped, and the record has `arguments_refused`. With `content: metadata` the server keeps no arguments.
+
+### What the bridge records
+
+push-bridge keeps its events in a buffer in memory. It sends a batch every two seconds, or at fifty events, with one batch in flight. After a failure it sends the same batch again with the same id.
+
+- The buffer holds 2000 events. When it is full, the bridge drops the newest and reports the count in `dropped` of the next batch. A crash loses at most what the last two seconds held.
+- The bridge splits a batch by encoded size, so no batch is refused as too big. It sends numbers as numbers, but floats as text, because the server refuses floats.
+- `NOT_AVAILABLE` from the server, or a connection that does not offer agent actions, clears the buffer and stops the bridge until the next connection offers them again. While there is no connection, events wait.
+- Each connection starts with a batch that names the versions of the bridge, the tray, and the backend, even with no events. So an idle agent still reports.
+- A turn records `started` with its provenance, and then `finished`, `interrupted`, `cancelled`, `failed` or `timed_out`. Provenance names the backend and its version, the bridge, and the tray that started it. The model is recorded only when the backend reports it. A failed turn has an error code such as `backend_exited`, never an error message.
+- A tool call records what the policy did: `allowed`, `held`, `refused` or `blocked`, with the reason code. The `action_id` of a held action is the id of its `held_action.decided` record. Arguments leave out texts that are recorded as messages already. A path outside the allowed roots is not recorded.
+- A permission prompt records one `permission.decided` record when a person answers it, with the time it opened. A prompt that expires, or that is declined with its turn, is recorded too, without an approver.
+- The loop guard records `agent.loop_paused` for the chat that it paused.
+
+### Ids
+
+Each turn has a correlation id and a turn id. A turn that a message prompted also has that message as its `trigger_message_id`. A turn that the agent starts on its own has none.
+
+- The bridge puts the ids of the running turn on the messages that it sends. The server records them with the `message.sent` record only. It does not store them on the entry, so no recipient sees them.
+- The ids stay with their agent. The next agent starts its own turn with its own ids. Its `trigger_message_id` is the message id of the first agent's message. So an export joins the second turn to the `message.sent` record of the first, and that record names the first turn.
+- When two turns run at once, a message or a tool call belongs to no turn the bridge can name. It carries no ids. The bridge does not guess.
+
+### MCP calls
+
+The tray reports the MCP requests that pass through it. The bridge records them as `mcp.call`.
+
+- The tray tells the bridge with the control request `record_mcp`. It is the one request of the control channel that carries content: the redacted tool arguments. The bridge checks the record again, refuses a destination that is not a host with a port, and takes at most 60 records a second.
+- The tray keeps a host and a port as the destination. It never keeps a user, a path or a query. It redacts the arguments with the same rules as the server, and writes floats as text. It never reports a token or an answer. It reports the size of the answer when the server says it, and the JSON-RPC error code of an error answer.
+- Each adapter says which bridge it serves. The bridge puts its instance id in the environment of the adapter, as `PUSH_BRIDGE_INSTANCE`. A request without a bridge is dropped and counted. So is a request when the bridge does not run, or the queue of the tray is full.
+- The bridge places a request in the turn that ran while the request did. If exactly one turn ran, the record is exact. If none or several did, the record is ambiguous. It lists the candidate turns and names none.
+
+### Status
+
+`GET /v1/audit/status` has a `bridges` object. It holds `agents`, `reporting`, and `without_support`. `reporting` counts the agents whose bridge reported in the last seven days. `without_support` lists the other agents, up to 100, with the time of their last report. An agent that never connected is in the list too. So the list means "no report in seven days", not "an old bridge".
+
+### Residual risks
+
+- Any process of the same user may send `record_mcp` to a bridge, as it may send any control request. The records are not signed.
+- The buffer is in memory. A crash loses the last two seconds, and `dropped` shows only what a running bridge dropped.
+- An MCP request that overlaps two turns names both as candidates. The trail does not say which one made it.
+- The server cannot check what a bridge says. A bridge that is changed can leave out events or name the wrong turn. The trail records what each agent reports, next to what the server saw: the messages.
+- Roll out in this order: upgrade the server, then the bridges and the tray. An older bridge sends nothing, and shows in `without_support`.
+
 ## The sink writer
 
 `push-audit` is the only process that holds the trail key and the archive's credentials. It is built from the crate `push-audit-svc`, as the image target `audit` of `deploy/docker/Dockerfile`. The chart deploys it with `auditService.enabled`, as [the chart](#the-chart) explains. With audit off and no primary sink it exits at once, without reading anything else.
@@ -666,7 +727,7 @@ Each status read, load and export queues an `audit.access` record before the ans
 
 The status holds the configuration version and the settings without secrets. It shows the archive's size against `quota.maxGb`, and its oldest and newest day. It shows the hot store's days, size and backlog. The backlog is the finalized days of the hot window that are not loaded, and `hot_behind` says there are some. It shows the sink's heartbeat and open outage, and the records waiting in the outbox. The archive's size is cached for ten minutes.
 
-`immutability` is `verified` with the time of the start probe and the kind of store. It is `unverified` for a store that cannot be locked, such as local files. `bridges` says `tracked: false` until the bridges report.
+`immutability` is `verified` with the time of the start probe and the kind of store. It is `unverified` for a store that cannot be locked, such as local files. `bridges` counts the agents and lists those whose bridge did not report in seven days (see Agent actions).
 
 ### push-admin
 
@@ -779,7 +840,7 @@ Agent action arguments and MCP destinations are checked before they are recorded
 - The bundled PostgreSQL still has no drain role and no hot database. The chart keeps refusing it with `auditService` (stage S8b).
 - The owner route that opts an agent out: auth-svc and the SDK's owner calls. It waits for the agent owner changes in auth-svc. Then the tray's opt-out box can be turned on.
 - A copy of the attachment bytes into an export package (stage S11).
-- Bridge capabilities in the status (stage S10). The admin listener shares its token check with auth-svc's admin API once `push_credentials::TokenDigests` replaces the copy there.
+- The admin listener shares its token check with auth-svc's admin API once `push_credentials::TokenDigests` replaces the copy there.
 - A GCS archive sink, deferred because only Azure is used for now. It would check that the bucket's retention policy is locked and long enough. It would also check each object generation's retention and read by generation. Until then push-audit refuses a GCS archive at start.
 
 - Retention (stages S10 and S11): reconcile account deletions from chat's tombstones in `messaging.deleted_user`. A deletion while audit was off has no `account.deleted` marker, but the tombstone keeps the deletion and its time. Apply `retention.deletedAccountDays` from that time.

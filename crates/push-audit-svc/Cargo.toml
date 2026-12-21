@@ -53,6 +53,7 @@ push-auth-core = { workspace = true, features = ["testing"] }
 push-domain.workspace = true
 push-message-svc.workspace = true
 push-proto.workspace = true
+push-testkit.workspace = true
 tempfile.workspace = true
 testcontainers-modules.workspace = true
 tonic.workspace = true

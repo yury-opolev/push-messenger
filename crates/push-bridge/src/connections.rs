@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use push_bridge_control::instance_id;
 use push_mcp_connections::{Link, Selection};
 use tokio::sync::mpsc;
 
@@ -18,11 +19,20 @@ pub struct Connections {
 }
 
 impl Connections {
+    /// The servers Coda gets. Each carries the bridge's instance id, so the tray knows which
+    /// bridge an MCP request is for (the audit trail's record_mcp).
     pub fn servers(&self) -> serde_json::Map<String, serde_json::Value> {
-        Link {
+        let mut servers = Link {
             connections: vec![],
         }
-        .servers(&self.selection)
+        .servers(&self.selection);
+        if let Some(bridge_dir) = self.dir.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+            let env = serde_json::json!({ push_mcp_connections::adapter::INSTANCE_ENV: instance_id(bridge_dir) });
+            for server in servers.values_mut() {
+                server["env"] = env.clone();
+            }
+        }
+        servers
     }
 }
 
@@ -108,6 +118,24 @@ mod tests {
         );
         assert!(connections.servers()["notes"].get("url").is_none());
     }
+    #[test]
+    fn each_server_names_the_bridge_that_started_it() {
+        let dir = std::path::Path::new("bridge-folder");
+        let connections = Connections {
+            dir: dir.join("coda-mcp"),
+            user_file: None,
+            selection: Selection::Names(vec!["notes".into()]),
+            link: Arc::new(Mutex::new(None)),
+        };
+
+        let servers = connections.servers();
+
+        assert_eq!(
+            servers["notes"]["env"][push_mcp_connections::adapter::INSTANCE_ENV],
+            instance_id(dir)
+        );
+    }
+
     #[test]
     fn owner_notice_is_once_per_unready_transition() {
         let (sender, mut receiver) = mpsc::unbounded_channel();

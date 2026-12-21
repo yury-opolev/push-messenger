@@ -17,6 +17,7 @@ use crate::commands;
 use crate::images::{self, MAX_QUEUED_IMAGES};
 use crate::mask::cap;
 use crate::messenger::Messenger;
+use crate::trail::Decision;
 
 /// Characters of an undelivered text quoted back to the owner.
 const UNDELIVERED_SHOWN: usize = 500;
@@ -83,6 +84,7 @@ impl<M: Messenger> Core<M> {
         {
             return;
         }
+        self.trail_inbound(&message);
         self.loop_message(message.conversation_id, message.sender_id)
             .await;
         match message.kind {
@@ -395,6 +397,7 @@ impl<M: Messenger> Core<M> {
             code = error.code.as_str()
         );
         self.report_error(error);
+        self.trail_backend_failed(error);
         self.reply(&error.to_string());
     }
 
@@ -412,7 +415,7 @@ impl<M: Messenger> Core<M> {
         let request = self.open.remove(index);
         self.cards.close(id);
         self.peek_card(Some(id), CardState::Declined);
-        self.request_closed(&request.kind, "declined");
+        self.request_closed(&request, "declined", Decision::Denied);
         if let Some(responder) = request.responder {
             responder.answer(Answer::Decline);
         }

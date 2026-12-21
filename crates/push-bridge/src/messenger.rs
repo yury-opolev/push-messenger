@@ -17,6 +17,8 @@ use push_sdk::{
 use serde_json::json;
 use tokio::sync::{Notify, mpsc, oneshot};
 
+use crate::trail::{Trail, TrailLink};
+
 pub use crate::rich_body::{param, template};
 pub use call::Call;
 
@@ -28,7 +30,7 @@ pub const EVENT_QUEUE: usize = 10_000;
 
 /// What the core needs from push-messenger.
 #[async_trait::async_trait]
-pub trait Messenger: Send + Sync + 'static {
+pub trait Messenger: TrailLink + Send + Sync + 'static {
     /// The agent's own user id.
     fn me(&self) -> UserId;
     /// The agent's owner, from its own profile (`owner_user_id`).
@@ -192,16 +194,20 @@ pub struct SdkMessenger {
     client: Client,
     me: UserId,
     reconnect: Option<Reconnect>,
+    trail: Trail,
 }
 
 impl SdkMessenger {
     /// `NotSignedIn` when the client has no signed-in account.
     pub fn new(client: Client) -> Result<Self, SdkError> {
         let me = client.account()?.ok_or(SdkError::NotSignedIn)?.user_id;
+        let trail = Trail::new();
+        trail.attach(Arc::new(client.clone()));
         Ok(Self {
             client,
             me,
             reconnect: None,
+            trail,
         })
     }
 
@@ -226,6 +232,12 @@ impl SdkMessenger {
             }
         });
         receiver
+    }
+}
+
+impl TrailLink for SdkMessenger {
+    fn trail(&self) -> &Trail {
+        &self.trail
     }
 }
 
@@ -475,6 +487,7 @@ pub struct TestMessenger {
     events: mpsc::Sender<Event>,
     recorded: Mutex<Recorded>,
     changed: Notify,
+    trail: Trail,
 }
 
 impl TestMessenger {
@@ -498,6 +511,7 @@ impl TestMessenger {
             events,
             recorded: Mutex::new(recorded),
             changed: Notify::new(),
+            trail: Trail::new(),
         };
         (Arc::new(messenger), receiver)
     }
@@ -551,7 +565,7 @@ impl TestMessenger {
         group
     }
 
-    /// The next call of `method` (`lookup`, `request_contact`, `open_direct`,
+    /// The next call of `method` (`lookup`, `request_contact`, `open_direct`, `send_rich`,
     /// `create_group`, `add_members`, `outgoing_actions`, `agent_settings`) fails with
     /// `error`.
     pub fn fail_next(&self, method: &'static str, error: SdkError) {
@@ -877,6 +891,12 @@ impl TestMessenger {
     }
 }
 
+impl TrailLink for TestMessenger {
+    fn trail(&self) -> &Trail {
+        &self.trail
+    }
+}
+
 #[async_trait::async_trait]
 impl Messenger for TestMessenger {
     fn audit(&self, conversation: ConversationId) -> Option<Option<AuditDisclosure>> {
@@ -917,6 +937,9 @@ impl Messenger for TestMessenger {
 
     fn send_rich(&self, conversation: ConversationId, body: &str) -> Result<ClientMsgId, SdkError> {
         check_rich(body)?;
+        if let Some(error) = self.failure("send_rich") {
+            return Err(error);
+        }
         let id = ClientMsgId::new();
         self.record(Call::SendRich {
             conversation,

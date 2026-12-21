@@ -6,6 +6,18 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Agent actions from the bridge and the tray (preview).** push-bridge now sends the turns,
+  tool calls, permission decisions and loop pauses of its agent to the audit trail. It also
+  puts the ids of a turn on the messages that turn sends. The tray tells the bridge about the
+  MCP requests that pass through it. The trail can then follow a request from the owner's
+  message through one agent to the next agent's turn. The bridge keeps up to 2000 events in
+  memory and sends a batch every two seconds. It reports the events that it had to drop. The
+  control channel has a new request, `record_mcp`. It is the one request that carries content:
+  the tray's redacted tool arguments. A tray sets `PUSH_TRAY_VERSION` when it starts a bridge.
+  A bridge sets `PUSH_BRIDGE_INSTANCE` for the MCP adapters of its backend. The audit status
+  shows `bridges` with the agents that did not report in seven days. Nothing changes while
+  audit is off or leaves `agentActions` out of `include`.
+
 - **Agent action records and correlation ids (preview).** An agent's bridge can send its
   turns, tool calls, MCP calls and permission decisions to the audit trail. The new request
   `RecordAgentActions` (`Request` field 29) carries a batch of at most 100 actions and is
