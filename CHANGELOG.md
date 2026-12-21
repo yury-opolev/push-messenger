@@ -6,6 +6,19 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Audit archive hardening (preview).** push-audit reaches S3-compatible stores, such as
+  MinIO, with `PUSH_AUDIT_S3_ENDPOINT`, `_REGION`, `_PATH_STYLE`, `_ALLOW_HTTP` and key
+  files. Each object written to S3 carries its SHA-256, as S3 Object Lock requires.
+  Finalize now streams a day: it holds one object of at most 64 MiB and one part at a
+  time, and verifies the day object by object. An outbox row that holds no valid record
+  no longer stalls the drain. push-audit moves it to `messaging.audit_quarantine` with its
+  payload, frees its place in the bound and records the gap as `outbox.quarantined`.
+  Migration 0024 adds the table. See
+  [unreadable outbox rows](docs/audit-trail.md#unreadable-outbox-rows). The image
+  workflow now scans and publishes `ghcr.io/yury-opolev/push-audit`. S3,
+  Azure and GCS archives are still refused until a later stage verifies their lock. See
+  [variables](docs/audit-trail.md#variables).
+
 - **Audit sink writer operations (preview).** `auditService.enabled` in the chart deploys
   push-audit and mounts the audit settings into message-svc. It is off by default, and the
   chart then renders as before. The new image target is `audit`. push-audit refuses S3,

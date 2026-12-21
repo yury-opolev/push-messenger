@@ -143,7 +143,7 @@ impl Archive {
             return staging::delete(&self.stores.staging, &stale, true).await;
         }
         if last_open == Some(found.day) {
-            self.writer = resume(segment, self.genesis, &found.parts.accepted)?;
+            self.writer = resume(segment, self.genesis, &found.parts.accepted);
             self.chained = accepted;
             return Ok(());
         }

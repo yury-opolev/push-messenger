@@ -94,42 +94,6 @@ async fn the_run_loop_removes_rows_a_crash_left_chained_and_drains_the_rest() {
 }
 
 #[tokio::test]
-async fn an_unreadable_row_stalls_the_run_loop_and_stays_queued() {
-    let world = World::new().await;
-    let memory = memory();
-    sqlx::query(
-        "INSERT INTO messaging.audit_outbox (occurred_at, kind, payload, config_version) \
-         VALUES (now(), 'x', 'not a record', 'v')",
-    )
-    .execute(&world.owner)
-    .await
-    .unwrap();
-    let connector = Connector::from_options(world.drain_options());
-    let shutdown = CancellationToken::new();
-    let stopper = shutdown.clone();
-
-    let stopping = async {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        stopper.cancel();
-    };
-    let trail = trail();
-    tokio::join!(
-        drain_until(&connector, &memory.stores, &trail, quick(), &shutdown),
-        stopping
-    );
-
-    // The unreadable row, and the audit.config record queued behind it.
-    assert_eq!(world.outbox().await.len(), 2);
-    assert!(names(&memory.stores.staging, "staging").await.is_empty());
-    let heartbeat: Option<chrono::DateTime<chrono::Utc>> =
-        sqlx::query_scalar("SELECT healthy_until FROM messaging.audit_sink_state")
-            .fetch_one(&world.owner)
-            .await
-            .unwrap();
-    assert_eq!(heartbeat, None, "a stalled drain renews no heartbeat");
-}
-
-#[tokio::test]
 async fn a_cycle_rolls_the_day_before_it_drains_and_waits_for_a_clock_behind() {
     let world = World::new().await;
     let memory = memory();

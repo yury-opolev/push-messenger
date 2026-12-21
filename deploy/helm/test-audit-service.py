@@ -188,7 +188,7 @@ def check_refusals():
     for url, backend in [("s3://bucket/trail", "s3"), ("gs://bucket/trail", "gcs"),
                          ("https://account.blob.core.windows.net/trail", "azure")]:
         refused(lambda v, url=url: v["auditService"].update(archiveUrl=url),
-                f"WORM verification for {backend} is not yet supported (S7c)")
+                f"WORM verification for {backend} is not yet supported (S7d)")
     refused(lambda v: v["auditService"].update(unlockedArchive=False), "cannot be locked")
     refused(lambda v: v["auditService"].update(volume={}), "set auditService.volume")
     refused(lambda v: v["auditService"].update(archiveUrl="file:///etc/trail"),

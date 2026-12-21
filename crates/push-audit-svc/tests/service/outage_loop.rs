@@ -3,26 +3,19 @@
 
 use std::time::Duration;
 
-use push_audit::record::Timestamp;
-use push_audit_svc::archive::staging;
 use push_audit_svc::{Settings, drain_until};
 use push_store::Connector;
 use tokio_util::sync::CancellationToken;
 
-use crate::common::memory;
+use crate::common::{memory, staged_lines};
 use crate::sink_state::{offer, runtime, trail};
 use crate::world::World;
 
 /// The staged lines of today that hold a `sink.outage` record.
 async fn staged_outages(stores: &push_audit_svc::archive::Stores) -> Vec<String> {
-    let segment = push_audit::Segment {
-        day: Timestamp(chrono::Utc::now()).day(),
-        shard: 0,
-    };
-    let parts = staging::read(stores, segment).await.unwrap_or_default();
-    parts
+    let lines = staged_lines(stores).await.unwrap_or_default();
+    lines
         .into_iter()
-        .flat_map(|part| part.lines)
         .filter(|line| line.contains("\"kind\":\"sink.outage\""))
         .collect()
 }

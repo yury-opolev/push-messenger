@@ -533,7 +533,7 @@ auditService:
   # Audit is a preview: true acknowledges it (PUSH_AUDIT_PREVIEW=1), for staging only.
   preview: false
   # The archive and the staging store, which must differ. push-audit cannot verify the
-  # lock of a cloud archive yet (S7c), so the archive is a folder of local files:
+  # lock of a cloud archive yet (S7d), so the archive is a folder of local files:
   # file:///var/lib/push-audit/archive, with unlockedArchive and volume. Staging may also be
   # s3://bucket/prefix, gs://bucket/prefix or
   # https://account.blob.core.windows.net/container/prefix. No credentials in the URL.

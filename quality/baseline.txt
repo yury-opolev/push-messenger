@@ -26,7 +26,7 @@ cognitive	crates/push-auth-core validate	11
 cognitive	crates/push-auth-core verify	12
 cognitive	crates/push-blob <ObjectBlobStore as BlobStore>::put	16
 cognitive	crates/push-blob BlobConfig::build_with	22
-cognitive	crates/push-blob BlobConfig::from_lookup	14
+cognitive	crates/push-blob BlobConfig::from_lookup	12
 cognitive	crates/push-blob BlobConfig::from_url_with_lookup	16
 cognitive	crates/push-blob EncryptedBlobStore::get_at	19
 cognitive	crates/push-blob ObjectBlobStore::page_objects	17
@@ -260,7 +260,7 @@ cyclomatic	crates/push-blob <ObjectBlobStore as BlobStore>::get	11
 cyclomatic	crates/push-blob <ObjectBlobStore as BlobStore>::put	12
 cyclomatic	crates/push-blob Aws::new	12
 cyclomatic	crates/push-blob BlobConfig::build_with	19
-cyclomatic	crates/push-blob BlobConfig::from_lookup	13
+cyclomatic	crates/push-blob BlobConfig::from_lookup	12
 cyclomatic	crates/push-blob BlobConfig::from_url_with_lookup	22
 cyclomatic	crates/push-blob EncryptedBlobStore::get_at	18
 cyclomatic	crates/push-blob ObjectBlobStore::page_objects	12
@@ -528,7 +528,7 @@ file-lines	crates/push-auth-core/src/server.rs	519
 file-lines	crates/push-auth-core/src/service.rs	567
 file-lines	crates/push-auth-core/src/tests/agents.rs (tests)	1593
 file-lines	crates/push-auth-core/src/tests/owners.rs (tests)	1101
-file-lines	crates/push-blob/src/config.rs	683
+file-lines	crates/push-blob/src/config.rs	679
 file-lines	crates/push-bridge/src/backend.rs	567
 file-lines	crates/push-bridge/src/coda/backend.rs	1435
 file-lines	crates/push-bridge/src/coda/backend/tests.rs (tests)	1581
@@ -613,8 +613,8 @@ function-lines	crates/push-auth-core serve_with	262
 function-lines	crates/push-auth-core validate	82
 function-lines	crates/push-auth-core verify	64
 function-lines	crates/push-blob <ObjectBlobStore as BlobStore>::put	97
-function-lines	crates/push-blob BlobConfig::build_with	115
-function-lines	crates/push-blob BlobConfig::from_lookup	73
+function-lines	crates/push-blob BlobConfig::build_with	102
+function-lines	crates/push-blob BlobConfig::from_lookup	72
 function-lines	crates/push-blob BlobConfig::from_url_with_lookup	72
 function-lines	crates/push-blob EncryptedBlobStore::get_at	112
 function-lines	crates/push-blob EncryptedBlobStore::put_at	75
@@ -735,7 +735,6 @@ parameters	crates/push-auth-core log	7
 parameters	crates/push-auth-core recheck	6
 parameters	crates/push-auth-core send (tests)	6,6
 parameters	crates/push-blob Server::push (tests)	6
-parameters	crates/push-blob build_compatible_s3	7
 parameters	crates/push-bridge Bridge::new	6
 parameters	crates/push-bridge Core::new	7
 parameters	crates/push-domain <InMemoryTx as Tx>::resolve_outgoing	6

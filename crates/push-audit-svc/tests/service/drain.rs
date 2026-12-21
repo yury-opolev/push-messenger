@@ -210,7 +210,7 @@ async fn a_former_drainer_cannot_finalize_a_day() {
 }
 
 #[tokio::test]
-async fn an_unreadable_record_stops_the_drain_and_stays_queued() {
+async fn an_unreadable_record_stops_the_batch_and_stays_queued_for_the_run_loop() {
     let world = World::new().await;
     sqlx::query(
         "INSERT INTO messaging.audit_outbox (occurred_at, kind, payload, config_version) \
@@ -224,7 +224,9 @@ async fn an_unreadable_record_stops_the_drain_and_stays_queued() {
     let refused = drain.ready(10).await.err().unwrap();
 
     assert!(
-        refused.to_string().contains("does not hold a valid record"),
+        refused
+            .to_string()
+            .contains("does not hold a valid record (invalid_record)"),
         "{refused}"
     );
     assert_eq!(world.outbox().await.len(), 1);
