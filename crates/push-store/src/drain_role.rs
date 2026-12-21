@@ -8,7 +8,7 @@ use crate::connect::{is_principal_name, runtime_grants};
 /// Grants `role` what the sink writer needs in `push_messaging`: it reads and deletes the
 /// rows of `messaging.audit_outbox` and queues the trail's own records there, writes its
 /// heartbeat, holds the drain lease, and records the chain start, acknowledged parts and
-/// finalized days. It may lock the capacity rows, which needs `UPDATE` on a column: the
+/// finalized days. It moves unreadable rows to `messaging.audit_quarantine`. It may lock the capacity rows, which needs `UPDATE` on a column: the
 /// shard key, which the freed counts reference, so it cannot change. Nothing else. Run it as the owner after every migration. Idempotent.
 pub async fn grant_audit_drain_access(pool: &PgPool, role: &str) -> Result<(), sqlx::Error> {
     check(role)?;
@@ -26,7 +26,8 @@ pub async fn grant_audit_drain_access(pool: &PgPool, role: &str) -> Result<(), s
          GRANT SELECT, INSERT, UPDATE ON messaging.audit_drain_lease TO \"{role}\"; \
          GRANT SELECT, INSERT ON messaging.audit_finalized_day TO \"{role}\"; \
          GRANT SELECT, INSERT, DELETE ON messaging.audit_acked_part TO \"{role}\"; \
-         GRANT SELECT, INSERT ON messaging.audit_chain_start TO \"{role}\""
+         GRANT SELECT, INSERT ON messaging.audit_chain_start TO \"{role}\"; \
+         GRANT SELECT, INSERT ON messaging.audit_quarantine TO \"{role}\""
     );
     sqlx::raw_sql(&grants).execute(pool).await.map(drop)
 }
@@ -46,6 +47,7 @@ pub async fn grant_messaging_runtime_access(pool: &PgPool, role: &str) -> Result
          REVOKE ALL ON messaging.audit_finalized_day FROM \"{role}\"; \
          REVOKE ALL ON messaging.audit_acked_part FROM \"{role}\"; \
          REVOKE ALL ON messaging.audit_chain_start FROM \"{role}\"; \
+         REVOKE ALL ON messaging.audit_quarantine FROM \"{role}\"; \
          REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON messaging.audit_sink_state FROM \"{role}\"; \
          REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON messaging.audit_capacity FROM \"{role}\"; \
          GRANT UPDATE (queued, refused, first_refused_at, refused_backlog, refused_watermark) \

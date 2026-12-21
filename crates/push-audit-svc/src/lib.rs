@@ -13,6 +13,7 @@ mod key_ids;
 pub mod keys;
 mod ledger_pg;
 pub mod lock_probe;
+pub mod quarantine;
 pub mod service;
 pub mod sink;
 pub mod sink_state;

@@ -399,12 +399,20 @@ The `audit` image is a preview, and the image workflow does not publish it. Buil
 
 ### Limits
 
-These limits stay until the next stage:
+An archive object holds at most 64 MiB of text and one batch more. Reading an object back accepts up to 1 GiB of text, which bounds the memory a damaged object can take.
 
-- An archive object holds at most 64 MiB of text and one batch more. Reading an object back accepts up to 1 GiB of text.
-- An outbox row that does not hold a valid record stalls the drain. push-audit logs it with the state `stalled` and the row id, and later records wait behind it. Stage S7c moves such rows aside on its own. Until then, remove the row as described below.
+### Unreadable outbox rows
 
-To remove an unreadable row, connect to the messaging database as its owner. First copy the row to a safe place for inspection, for example with `\copy (SELECT * FROM messaging.audit_outbox WHERE id = <id>) TO 'row.csv' CSV`. Then run `SELECT messaging.audit_remove_unreadable(<id>)`. It deletes the row, frees its place in the bound and counts it as refused. So the next `sink.outage` record states the gap. Do not delete outbox rows with `TRUNCATE`, which frees nothing.
+An outbox row that holds no valid record cannot be chained. Its JSON may be broken, it may not be a record, or it may have no canonical form. push-audit moves such a row aside on its own, so it never stalls the drain. One transaction under the lease does all of this:
+
+- It moves the row with its raw payload to `messaging.audit_quarantine`, with a reason and the reader's error.
+- It deletes the row from the outbox, which frees its place in the bound once.
+- It counts the row in `quarantined` and `quarantined_at` of `messaging.audit_sink_state`, for alerts.
+- It queues an `outbox.quarantined` record with the row's id and the reason. The record never holds the payload.
+
+So the trail states each gap, and no row is dropped in silence. push-audit also logs the row with the state `quarantined`. Inspect the rows in `messaging.audit_quarantine` as the database owner. Keep them as long as the trail. The drain role can add rows there but never change or delete them.
+
+`messaging.audit_remove_unreadable` from an earlier stage still works, but it is no longer needed. Do not delete outbox rows by hand, and never with `TRUNCATE`, which frees nothing.
 
 ## Record schema
 
@@ -460,7 +468,7 @@ A reader refuses a line that repeats a key in any object, at any depth. It refus
 | `calls` | `call.ended` |
 | `system` | `conversation.created`, `conversation.renamed`, `membership.changed`, `conversation.hidden`, `contact.changed`, `invite.changed`, `policy.changed`, `agent.enrolled`, `account.deleted`, `held_action.decided` |
 | `agentActions` | `agent.turn`, `agent.action`, `mcp.call`, `permission.decided`, `agent.loop_paused` |
-| always recorded | `audit.config`, `recording.changed`, `opt_out.changed`, `sink.outage`, `audit.access`, `keys.destroyed`, `archive.unverified` |
+| always recorded | `audit.config`, `recording.changed`, `opt_out.changed`, `sink.outage`, `audit.access`, `keys.destroyed`, `archive.unverified`, `outbox.quarantined` |
 
 The family decides whether `include` in the settings records a kind. The trail's own kinds are always recorded. `crates/push-audit/tests/fixtures/records.jsonl` pins one line for each kind. It pins an attachment in each of the three modes too.
 
@@ -496,7 +504,6 @@ Agent action arguments and MCP destinations are checked before they are recorded
 
 - The owner route that opts an agent out: auth-svc and the SDK's owner calls. It waits for the agent owner changes in auth-svc. Then the tray's opt-out box can be turned on.
 - An operator command (stage S9) that rebuilds the ledger from the verified manifests of the archive.
-- A quarantine for unreadable outbox rows (stage S7c).
 - Checks of the storage lock for S3, Azure and GCS archives (stage S7c). Until then push-audit refuses them.
 
 - Retention (stages S10 and S11): reconcile account deletions from chat's tombstones in `messaging.deleted_user`. A deletion while audit was off has no `account.deleted` marker, but the tombstone keeps the deletion and its time. Apply `retention.deletedAccountDays` from that time.

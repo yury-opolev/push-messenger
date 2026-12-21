@@ -10,7 +10,11 @@ Notable changes for consumers of push-messenger. Newest first.
   MinIO, with `PUSH_AUDIT_S3_ENDPOINT`, `_REGION`, `_PATH_STYLE`, `_ALLOW_HTTP` and key
   files. Each object written to S3 carries its SHA-256, as S3 Object Lock requires.
   Finalize now streams a day: it holds one object of at most 64 MiB and one part at a
-  time, and verifies the day object by object. S3,
+  time, and verifies the day object by object. An outbox row that holds no valid record
+  no longer stalls the drain. push-audit moves it to `messaging.audit_quarantine` with its
+  payload, frees its place in the bound and records the gap as `outbox.quarantined`.
+  Migration 0024 adds the table. See
+  [unreadable outbox rows](docs/audit-trail.md#unreadable-outbox-rows). S3,
   Azure and GCS archives are still refused until a later stage verifies their lock. See
   [variables](docs/audit-trail.md#variables).
 

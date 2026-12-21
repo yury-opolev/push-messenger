@@ -51,6 +51,16 @@ pub struct ArchiveUnverified {
     pub reason: Label,
 }
 
+/// An outbox row that held no valid record was moved aside, so the trail has a gap there. The
+/// row's contents stay with the operator, never in the trail.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutboxQuarantined {
+    /// The id of the outbox row.
+    pub outbox_id: u64,
+    /// Why it could not be read, such as `invalid_json`.
+    pub reason: Label,
+}
+
 /// What an admin did with the trail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

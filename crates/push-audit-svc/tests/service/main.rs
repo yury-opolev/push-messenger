@@ -9,6 +9,7 @@ mod faulty;
 mod minio;
 mod notes;
 mod outage_loop;
+mod quarantine;
 mod reconcile;
 mod recovery;
 mod run_loop;
