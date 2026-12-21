@@ -32,17 +32,12 @@ async fn after_two_migrations_the_runtime_role_only_queues_and_the_drain_role_on
     for wanted in ["INSERT", "SELECT", "UPDATE", "DELETE"] {
         runtime.push(privilege(&world, "push_runtime", outbox, wanted).await);
     }
-    runtime.push(
-        privilege(
-            &world,
-            "push_runtime",
-            "messaging.audit_outbox_id_seq",
-            "USAGE",
-        )
-        .await,
-    );
+    for wanted in ["USAGE", "UPDATE"] {
+        let sequence = "messaging.audit_outbox_id_seq";
+        runtime.push(privilege(&world, "push_runtime", sequence, wanted).await);
+    }
     runtime.push(privilege(&world, "push_runtime", lease, "SELECT").await);
-    assert_eq!(runtime, [true, false, false, false, true, false]);
+    assert_eq!(runtime, [true, false, false, false, true, false, false]);
     let mut drain = vec![];
     for (object, wanted) in [
         (outbox, "SELECT"),

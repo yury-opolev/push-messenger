@@ -26,15 +26,22 @@ pub fn manifest_name(segment: Segment) -> String {
 }
 
 /// Finalizes a day whose chain started at `genesis`, as drain `generation`, and returns the
-/// hash of its manifest. Stale parts are reported and deleted with the others.
+/// hash of its manifest. Only the parts `chained` count: those this drainer recovered or
+/// wrote. Any other part of the day is a late upload of an older drainer. It is reported as
+/// stale and deleted, and its rows, never acknowledged, are drained again.
 pub async fn finalize(
     stores: &Stores,
     segment: Segment,
     genesis: Hash,
     generation: i64,
+    chained: &[String],
 ) -> Result<Hash, ArchiveError> {
-    let parts = staging::read(stores, segment).await?;
+    let parts = staging::read_named(stores, segment, chained).await?;
     let walked = staging::walk(segment.day, parts, Some(genesis))?;
+    if let Some(stale) = walked.stale.first() {
+        let reason = format!("{} does not continue the chain", stale.name);
+        return Err(ArchiveError::Invalid(reason));
+    }
     let objects = group(segment, &walked.accepted)?;
     let manifest = manifest(segment, genesis, &objects)?;
     verified(ArchiveDay {
@@ -49,10 +56,29 @@ pub async fn finalize(
         .await?
         .filter(|day| day.manifest == manifest)
         .ok_or(ArchiveError::Differs(manifest_name(segment)))?;
-    staging::delete(&stores.staging, &walked.accepted, false).await?;
-    staging::delete(&stores.staging, &walked.stale, true).await?;
+    sync_day(&stores.locked, &manifest).await?;
+    let listed = staging::list(&stores.staging, segment).await?;
+    let late: Vec<String> = listed
+        .into_iter()
+        .filter(|name| !chained.contains(name))
+        .collect();
+    staging::delete(&stores.staging, chained, false).await?;
+    staging::delete(&stores.staging, &late, true).await?;
     tracing::info!(day = %segment.day, records = manifest.records, "finalized");
     Ok(manifest.hash())
+}
+
+/// Syncs the objects and the manifest of a finalized day again. A run that crashed may have
+/// written them without a sync, and they are about to replace the staged parts.
+pub async fn sync_day(locked: &TrailStore, manifest: &Manifest) -> Result<(), ArchiveError> {
+    for object in &manifest.objects {
+        locked.sync(&object.name).await?;
+    }
+    let segment = Segment {
+        day: manifest.day,
+        shard: manifest.shard,
+    };
+    Ok(locked.sync(&manifest_name(segment)).await?)
 }
 
 /// The manifest of the latest finalized day of a shard.

@@ -3,8 +3,10 @@
 //! The archive is a container or bucket whose policy the operator locks. Only finalized daily
 //! objects and manifests go there. Staging holds the parts of the open day and is deleted
 //! after the day is finalized and verified. A store of local files syncs each object it
-//! creates or deletes to disk before it reports success.
+//! creates or deletes to disk before it reports success. A file can become visible before its
+//! sync fails, so anything found in such a store is synced again before it is relied on.
 
+mod durable;
 mod object;
 
 use std::path::PathBuf;
@@ -15,6 +17,7 @@ use futures_util::TryStreamExt;
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload};
 
+pub use durable::{Durability, Files};
 pub use object::open;
 
 /// Why an object store refused or failed an operation.
@@ -34,23 +37,28 @@ pub enum SinkError {
 #[derive(Clone, Debug)]
 pub struct TrailStore {
     objects: Arc<dyn ObjectStore>,
-    /// The directory of a store of local files, which are synced after each change.
-    files: Option<PathBuf>,
+    /// What makes a change durable, for stores that need a step after the write.
+    durability: Option<Arc<dyn Durability>>,
 }
 
 impl TrailStore {
     pub fn new(objects: Arc<dyn ObjectStore>) -> TrailStore {
         TrailStore {
             objects,
-            files: None,
+            durability: None,
         }
     }
 
     /// A store of the local files under `root`, synced to disk after each change.
     pub fn files(objects: Arc<dyn ObjectStore>, root: PathBuf) -> TrailStore {
+        TrailStore::durable(objects, Arc::new(Files { root }))
+    }
+
+    /// A store whose changes `durability` makes durable after each write and delete.
+    pub fn durable(objects: Arc<dyn ObjectStore>, durability: Arc<dyn Durability>) -> TrailStore {
         TrailStore {
             objects,
-            files: Some(root),
+            durability: Some(durability),
         }
     }
 
@@ -97,31 +105,19 @@ impl TrailStore {
         }
     }
 
-    /// Syncs a created file and its folders, or the folder of a deleted file. Folders can be
-    /// synced only on Unix; elsewhere the file's own sync has to do.
+    /// Makes an object that exists durable again, as a create does. Call it before relying on
+    /// an object that an earlier, possibly failed, run wrote.
+    pub async fn sync(&self, name: &str) -> Result<(), SinkError> {
+        self.synced(name, true).await
+    }
+
     async fn synced(&self, name: &str, created: bool) -> Result<(), SinkError> {
-        let Some(root) = &self.files else {
+        let Some(durability) = self.durability.clone() else {
             return Ok(());
         };
-        let path = root.join(name);
-        if created {
-            // Windows syncs only a file opened for writing.
-            let file = tokio::fs::OpenOptions::new()
-                .write(true)
-                .open(&path)
-                .await?;
-            file.sync_all().await?;
-        }
-        if cfg!(unix) {
-            for folder in path
-                .ancestors()
-                .skip(1)
-                .take_while(|folder| folder.starts_with(root))
-            {
-                tokio::fs::File::open(folder).await?.sync_all().await?;
-            }
-        }
-        Ok(())
+        let name = name.to_string();
+        let synced = tokio::task::spawn_blocking(move || durability.sync(&name, created)).await;
+        Ok(synced.map_err(std::io::Error::other)??)
     }
 }
 

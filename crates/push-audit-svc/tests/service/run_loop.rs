@@ -187,6 +187,52 @@ async fn a_writer_that_lost_its_lease_mid_upload_leaves_only_a_stale_part() {
     assert!(world.outbox().await.is_empty());
 }
 
+#[tokio::test]
+async fn an_upload_landing_after_recovery_is_reported_stale_and_never_archived() {
+    let world = World::new().await;
+    let memory = memory();
+    let faulty = Arc::new(Faulty::over(memory.staging.clone()));
+    let held = Stores {
+        staging: TrailStore::new(faulty.clone()),
+        ..memory.stores.clone()
+    };
+    let mut owner = world.owner.acquire().await.unwrap();
+    queue(&mut owner, 1).await;
+    queue(&mut owner, 2).await;
+    let (mut old_drain, old) = next_holder(&world).await;
+    let mut old_archive = resume(&held, "2026-12-20", old).await;
+    let gate = faulty.hold_uploads();
+    let lost = tokio::spawn(async move {
+        let now = at("2026-12-20T10:00:00Z");
+        cycle(&mut old_drain, &mut old_archive, 10, now).await
+    });
+    faulty.waiting.notified().await;
+    world.terminate_drainers().await;
+
+    let (mut drain, new) = next_holder(&world).await;
+    let recovery = Recovery::find(memory.stores.clone(), 0, new).await.unwrap();
+    drain.remove(&recovery.chained(), new).await.unwrap();
+    let mut archive = recovery.resume(day("2026-12-20")).await.unwrap();
+    gate.add_permits(1);
+    assert!(lost.await.unwrap().is_err());
+    assert_eq!(names(&memory.stores.staging, "staging").await.len(), 1);
+
+    let moved = cycle(&mut drain, &mut archive, 10, at("2026-12-21T00:00:01Z")).await;
+
+    assert_eq!(moved.unwrap(), 2, "the rows go into the next day, once");
+    assert_eq!(
+        manifest(&memory.stores, day("2026-12-20"))
+            .await
+            .unwrap()
+            .records,
+        0
+    );
+    let staged = names(&memory.stores.staging, "staging").await;
+    assert_eq!(staged.len(), 1);
+    assert!(staged[0].contains("/2026-12-21/"), "{staged:?}");
+    assert!(world.outbox().await.is_empty());
+}
+
 /// Asks the binary to stop as Kubernetes does. Windows has no SIGTERM, so it is killed.
 fn stop(child: &mut std::process::Child) -> bool {
     if cfg!(unix) {

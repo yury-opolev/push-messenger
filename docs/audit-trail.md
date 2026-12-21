@@ -275,7 +275,7 @@ During a rolling update, replicas may disagree about audit.
 
 ### Draining the outbox
 
-push-audit connects to message-svc's database as its own role. `push-message-svc migrate` grants the role named by `PUSH_AUDIT_DRAIN_ROLE` reading and deleting `messaging.audit_outbox`, and the drain lease. Nothing else. Create the role first, as you create the other roles. It must not be the runtime role. The step leaves the runtime role only `INSERT` on the outbox, so message-svc queues records but cannot read, change or delete them. A message-svc that runs as the database owner keeps every right.
+push-audit connects to message-svc's database as its own role. `push-message-svc migrate` grants the role named by `PUSH_AUDIT_DRAIN_ROLE` reading and deleting `messaging.audit_outbox`, and the drain lease. Nothing else. Create the role first, as you create the other roles. It must not be the runtime role. The step leaves the runtime role only `INSERT` on the outbox and `USAGE` on its id sequence, so message-svc queues records but cannot read, change or delete them. One transaction applies the runtime role's grants and these limits. A message-svc that runs as the database owner keeps every right.
 
 One drainer runs at a time. It holds a PostgreSQL advisory lock on its own connection and does all its work on that connection. A second replica waits for the lock. Each drainer that takes the lock raises the generation in `messaging.audit_drain_lease`. A drainer deletes outbox rows only while the lease still holds its generation. So a drainer that lost its connection during an upload can never acknowledge it.
 
@@ -287,7 +287,7 @@ A record whose clock day is before the open day is not chained. push-audit waits
 
 Each batch is chained into the day's segment and written to the staging store as one sealed part. A part is created once and never replaced. Its name holds the first sequence number and the drain generation. The outbox rows are deleted only after the part is written.
 
-A drainer that lost its lease may still finish an upload, so a part can fork the chain or land in a finished day. Reading a day walks its chain from the genesis, by sequence number and newest generation first. At a fork the newer generation wins. A part of an older generation than the one before it is stale too. A stale part is logged, never chained, and deleted with the day. Its rows were never acknowledged, so they are drained again. A gap or a broken link is no fork, and it stops the drain.
+A drainer that lost its lease may still finish an upload, so a part can fork the chain or land in a finished day. Reading a day walks its chain from the genesis, by sequence number and newest generation first. At a fork the newer generation wins. A part of an older generation than the one before it is stale too. A stale part is logged, never chained, and deleted with the day. Its rows were never acknowledged, so they are drained again. A day is finalized only from the parts that the current drainer recovered or wrote. Any other part of the day, such as an upload that landed after the restart, is stale. A gap or a broken link is no fork, and it stops the drain.
 
 After a day ends, push-audit finalizes it. It groups the parts into one object for each hour and writes them to the archive store. Then it writes the day's manifest, which links to the manifest of the day before. A day without records gets an empty manifest, so the days form one unbroken chain.
 
@@ -311,7 +311,7 @@ The trail has its own key. Each archive object and staging part has a fresh data
 
 A staged part is checked before its outbox rows count. It must have one distinct row for each record, and records of its own day and shard in sequence.
 
-The trail key uses the key providers of attachments under its own names. push-audit refuses to start when the trail key is the attachment key. It compares local keys by their bytes, and cloud keys by the key id that wrapping resolves.
+The trail key uses the key providers of attachments under its own names. push-audit refuses to start when the trail key is the attachment key. It compares local keys by their bytes. It compares cloud keys by their canonical ids: the configured key and unwrap ids on both sides, and the id that wrapping resolves for the trail key. A version in an id is ignored. Cloud key ids must be full ids: a Key Vault key URL, a KMS key ARN or a Cloud KMS key name. An alias is refused, on either side, because it cannot be compared.
 
 ### Variables
 
@@ -325,7 +325,7 @@ The trail key uses the key providers of attachments under its own names. push-au
 | `PUSH_AUDIT_KEY_FILE`, `PUSH_AUDIT_KEY_FILE_SECONDARY` | With `local`: files of 32 key bytes. The secondary only unwraps, during a rotation. |
 | `PUSH_AUDIT_KEY_ID`, `PUSH_AUDIT_KEY_UNWRAP_IDS` | With a cloud provider: the key, and older keys that only unwrap. |
 
-A store URL is `file:///path`, `s3://bucket/prefix`, `gs://bucket/prefix` or `https://account.blob.core.windows.net/container/prefix`. A store in memory is refused, because it loses the trail on restart. Local files are synced to disk after each write and delete.
+A store URL is `file:///path`, `s3://bucket/prefix`, `gs://bucket/prefix` or `https://account.blob.core.windows.net/container/prefix`. A store in memory is refused, because it loses the trail on restart. Local files are synced to disk after each write and delete. A file can become visible before its sync fails. So push-audit syncs a staged part again before it deletes the part's rows, and a finalized day's objects and manifest again before it deletes the day's parts.
 
 ### The storage lock
 

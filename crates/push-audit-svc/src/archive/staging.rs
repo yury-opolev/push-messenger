@@ -63,16 +63,17 @@ fn identity(segment: Segment, first_seq: u64, generation: i64) -> Identity {
     }
 }
 
-/// Writes the chained lines of one batch as a new part of `generation`.
+/// Writes the chained lines of one batch as a new part of `generation`, and returns its
+/// name. A batch without lines writes nothing.
 pub async fn write(
     stores: &Stores,
     segment: Segment,
     generation: i64,
     lines: &[ChainedLine],
     outbox: Vec<i64>,
-) -> Result<(), ArchiveError> {
+) -> Result<Option<String>, ArchiveError> {
     let Some(first) = lines.first() else {
-        return Ok(());
+        return Ok(None);
     };
     let text: String = lines
         .iter()
@@ -82,7 +83,7 @@ pub async fn write(
     let name = identity.name.clone();
     let sealed = seal(stores.keys.as_ref(), &text, identity, outbox).await?;
     stores.staging.create(&name, sealed).await?;
-    Ok(())
+    Ok(Some(name))
 }
 
 /// The days that have parts, oldest first.
@@ -99,11 +100,26 @@ pub async fn days(staging: &TrailStore, shard: u32) -> Result<Vec<Day>, ArchiveE
     Ok(days.into_iter().collect())
 }
 
+/// The names of the parts of a day.
+pub async fn list(staging: &TrailStore, segment: Segment) -> Result<Vec<String>, ArchiveError> {
+    Ok(staging.list(&day_prefix(segment)).await?)
+}
+
 /// The parts of a day, each checked against its name, by sequence number and newest
 /// generation first.
 pub async fn read(stores: &Stores, segment: Segment) -> Result<Vec<StagedPart>, ArchiveError> {
+    let names = list(&stores.staging, segment).await?;
+    read_named(stores, segment, &names).await
+}
+
+/// The parts `names` of a day, read and checked like [`read`] does.
+pub async fn read_named(
+    stores: &Stores,
+    segment: Segment,
+    names: &[String],
+) -> Result<Vec<StagedPart>, ArchiveError> {
     let mut parts = Vec::new();
-    for name in stores.staging.list(&day_prefix(segment)).await? {
+    for name in names.iter().cloned() {
         let sealed = stores
             .staging
             .read(&name)
@@ -194,23 +210,27 @@ pub fn walk(
     Ok(walked)
 }
 
-/// Deletes parts, and reports those that were stale.
-pub async fn delete(
+/// Deletes parts by name, and reports those that were stale.
+pub async fn delete<'name>(
     staging: &TrailStore,
-    parts: &[StagedPart],
+    names: impl IntoIterator<Item = &'name String>,
     stale: bool,
 ) -> Result<(), ArchiveError> {
-    for part in parts {
+    for name in names {
         if stale {
             tracing::warn!(
-                part = part.name,
-                generation = part.generation,
+                part = name,
                 "a stale staging part was ignored; its rows were never acknowledged"
             );
         }
-        staging.delete(&part.name).await?;
+        staging.delete(name).await?;
     }
     Ok(())
+}
+
+/// The names of `parts`.
+pub fn names(parts: &[StagedPart]) -> Vec<String> {
+    parts.iter().map(|part| part.name.clone()).collect()
 }
 
 fn invalid(name: &str, reason: &dyn std::fmt::Display) -> ArchiveError {

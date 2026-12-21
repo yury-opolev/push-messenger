@@ -62,6 +62,8 @@ pub struct Archive {
     writer: ChainWriter,
     genesis: Hash,
     generation: i64,
+    /// The parts of the open day's chain, as this drainer recovered or wrote them.
+    chained: Vec<String>,
 }
 
 impl Archive {
@@ -69,10 +71,13 @@ impl Archive {
     pub async fn roll(&mut self, today: Day) -> Result<(), ArchiveError> {
         while self.writer.segment().day < today {
             let finished = self.writer.segment();
+            let (genesis, chained) = (self.genesis, &self.chained);
             self.genesis =
-                finalize::finalize(&self.stores, finished, self.genesis, self.generation).await?;
+                finalize::finalize(&self.stores, finished, genesis, self.generation, chained)
+                    .await?;
             let next = segment(next(finished.day), finished.shard);
             self.writer = ChainWriter::new(next, self.genesis);
+            self.chained.clear();
         }
         Ok(())
     }
@@ -94,7 +99,8 @@ impl Archive {
             lines.push(writer.append(queued.record, now)?);
         }
         let segment = writer.segment();
-        staging::write(&self.stores, segment, self.generation, &lines, outbox).await?;
+        let written = staging::write(&self.stores, segment, self.generation, &lines, outbox);
+        self.chained.extend(written.await?);
         self.writer = writer;
         Ok(())
     }

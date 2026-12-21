@@ -1,13 +1,15 @@
 //! Restarts: no outbox row is chained twice, and a half-cleaned day settles.
 
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use object_store::ObjectStoreExt;
 use object_store::path::Path;
 use push_audit_svc::archive::recover::Recovery;
 use push_audit_svc::archive::sealed::{open, seal};
 use push_audit_svc::archive::{ArchiveError, Stores};
-use push_audit_svc::sink::TrailStore;
+use push_audit_svc::sink::{Durability, SinkError, TrailStore};
 
 use crate::common::{at, day, manifest, memory, names, queued, resume};
 use crate::faulty::Faulty;
@@ -117,4 +119,91 @@ async fn a_part_under_another_name_or_with_other_rows_is_refused_before_its_rows
         .unwrap();
     let refused = Recovery::find(memory.stores.clone(), 0, 5).await;
     assert!(matches!(refused, Err(ArchiveError::Invalid(_))));
+}
+
+/// Syncs that fail while `failing` is set, and remember what they synced.
+#[derive(Debug, Default)]
+struct Flaky {
+    failing: AtomicBool,
+    synced: Mutex<Vec<String>>,
+}
+
+impl Flaky {
+    fn fail(&self, failing: bool) {
+        self.failing.store(failing, Ordering::SeqCst);
+    }
+
+    fn synced(&self, name: &str) -> bool {
+        self.synced
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|synced| synced == name)
+    }
+}
+
+impl Durability for Flaky {
+    fn sync(&self, name: &str, created: bool) -> std::io::Result<()> {
+        if self.failing.load(Ordering::SeqCst) {
+            return Err(std::io::Error::other("the disk refused"));
+        }
+        if created {
+            self.synced.lock().unwrap().push(name.to_string());
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_visible_object_whose_sync_failed_is_synced_again_before_its_rows_or_parts_go() {
+    let memory = memory();
+    let flaky = Arc::new(Flaky::default());
+    let stores = Stores {
+        locked: TrailStore::durable(memory.locked.clone(), flaky.clone()),
+        staging: TrailStore::durable(memory.staging.clone(), flaky.clone()),
+        ..memory.stores.clone()
+    };
+    let mut archive = resume(&stores, "2026-12-20", 1).await;
+    flaky.fail(true);
+
+    let appended = archive
+        .append(queued(1..3), at("2026-12-20T10:00:00Z"))
+        .await;
+    assert!(matches!(
+        appended,
+        Err(ArchiveError::Sink(SinkError::Sync(_)))
+    ));
+    let part = names(&stores.staging, "staging").await.remove(0);
+    assert!(
+        Recovery::find(stores.clone(), 0, 2).await.is_err(),
+        "no rows before a sync"
+    );
+    flaky.fail(false);
+    let recovery = Recovery::find(stores.clone(), 0, 3).await.unwrap();
+    assert_eq!(recovery.chained(), [1, 2]);
+    assert!(flaky.synced(&part));
+
+    let mut archive = recovery.resume(day("2026-12-20")).await.unwrap();
+    flaky.fail(true);
+    assert!(archive.roll(day("2026-12-21")).await.is_err());
+    assert_eq!(
+        names(&stores.staging, "staging").await,
+        std::slice::from_ref(&part)
+    );
+    let objects = names(&stores.locked, "days").await;
+    assert_eq!(
+        objects.len(),
+        1,
+        "the object is visible though its sync failed"
+    );
+    flaky.fail(false);
+    flaky.synced.lock().unwrap().clear();
+
+    archive.roll(day("2026-12-21")).await.unwrap();
+    assert!(
+        flaky.synced(&objects[0]),
+        "the existing object is synced again"
+    );
+    assert!(flaky.synced("manifests/0/2026-12-20.json"));
+    assert!(names(&stores.staging, "staging").await.is_empty());
 }

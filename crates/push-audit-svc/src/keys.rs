@@ -11,20 +11,19 @@ use std::sync::Arc;
 use push_blob::keys::{KeyWrapper, LocalKeyWrapper};
 
 use crate::config::StartupError;
+use crate::key_ids::canonical_key;
 
 pub const PROVIDER: &str = "PUSH_AUDIT_KEY_PROVIDER";
 pub const FILE: &str = "PUSH_AUDIT_KEY_FILE";
 pub const FILE_SECONDARY: &str = "PUSH_AUDIT_KEY_FILE_SECONDARY";
 pub const ID: &str = "PUSH_AUDIT_KEY_ID";
+pub const UNWRAP_IDS: &str = "PUSH_AUDIT_KEY_UNWRAP_IDS";
 
 /// The cloud variables, each with the attachment variable it stands for.
 const CLOUD: [(&str, &str); 4] = [
     (PROVIDER, "PUSH_ATTACHMENT_KEY_PROVIDER"),
     (ID, "PUSH_ATTACHMENT_KEY_ID"),
-    (
-        "PUSH_AUDIT_KEY_UNWRAP_IDS",
-        "PUSH_ATTACHMENT_KEY_UNWRAP_IDS",
-    ),
+    (UNWRAP_IDS, "PUSH_ATTACHMENT_KEY_UNWRAP_IDS"),
     (
         "PUSH_AUDIT_KEK_MIN_RSA_BITS",
         "PUSH_ATTACHMENT_KEK_MIN_RSA_BITS",
@@ -52,7 +51,8 @@ impl std::fmt::Debug for TrailKey {
 }
 
 impl TrailKey {
-    /// Reads the key settings. A key that is also the attachment key is refused.
+    /// Reads the key settings. A local key file that is also an attachment key file is
+    /// refused, and cloud key ids must be full ids. [`TrailKey::build`] compares the keys.
     pub fn from_lookup(lookup: &dyn Fn(&str) -> Option<String>) -> Result<TrailKey, StartupError> {
         let get = |name: &str| lookup(name).filter(|value| !value.trim().is_empty());
         let provider = get(PROVIDER).ok_or(StartupError::Missing(PROVIDER))?;
@@ -76,8 +76,16 @@ impl TrailKey {
             });
         }
         let id = get(ID).ok_or(StartupError::Missing(ID))?;
-        if get("PUSH_ATTACHMENT_KEY_ID") == Some(id) {
-            return Err(StartupError::SharedKey);
+        for (name, value) in [(ID, Some(id)), (UNWRAP_IDS, get(UNWRAP_IDS))] {
+            let value = value.unwrap_or_default();
+            if crate::key_distinct::ids(&value).any(|id| canonical_key(id).is_none()) {
+                return Err(StartupError::Invalid {
+                    name,
+                    reason: "must hold full key ids: a Key Vault key URL, a KMS key ARN or a \
+                             Cloud KMS key name"
+                        .into(),
+                });
+            }
         }
         let values = CLOUD
             .iter()
@@ -176,15 +184,20 @@ mod tests {
         assert_eq!(values["PUSH_ATTACHMENT_KEY_PROVIDER"], "aws-kms");
         assert_eq!(format!("{cloud:?}"), "TrailKey::Cloud");
 
-        let shared = TrailKey::from_lookup(&lookup(&[
-            (PROVIDER, "aws-kms"),
-            (ID, "arn:aws:kms:eu-west-1:000000000000:key/files"),
-            (
-                "PUSH_ATTACHMENT_KEY_ID",
-                "arn:aws:kms:eu-west-1:000000000000:key/files",
-            ),
-        ]));
-        assert!(matches!(shared, Err(StartupError::SharedKey)));
+        for (name, value) in [
+            (ID, "alias/trail"),
+            (UNWRAP_IDS, "arn:aws:kms:eu-west-1:0:alias/x"),
+        ] {
+            let mut pairs = vec![(PROVIDER, "aws-kms"), (ID, "arn:aws:kms:eu-west-1:0:key/t")];
+            pairs.push((name, value));
+            let refused = TrailKey::from_lookup(&|wanted: &str| {
+                let found = pairs.iter().rev().find(|(key, _)| *key == wanted);
+                found.map(|(_, value)| value.to_string())
+            });
+            assert!(
+                matches!(refused, Err(StartupError::Invalid { name: refused, .. }) if refused == name)
+            );
+        }
         let missing = TrailKey::from_lookup(&lookup(&[(PROVIDER, "aws-kms")]));
         assert!(matches!(missing, Err(StartupError::Missing(ID))));
     }

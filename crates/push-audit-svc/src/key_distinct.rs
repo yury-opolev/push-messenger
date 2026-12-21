@@ -1,12 +1,18 @@
 //! The trail key must not be the attachment key. Settings name keys in many ways, so the keys
-//! are compared as loaded: local keys by their bytes, cloud keys by the key id that wrapping
-//! resolves, which may add a version to the configured id.
+//! are compared as loaded: local keys by their bytes, cloud keys by their canonical ids. On
+//! the trail's side these are the configured ids and the id that wrapping resolves. On the
+//! attachments' side they are the configured key and unwrap ids, which must be full ids.
+
+use std::collections::BTreeMap;
 
 use push_blob::keys::KeyWrapper;
 use zeroize::Zeroizing;
 
 use crate::config::StartupError;
+use crate::key_ids::canonical_key;
 use crate::keys::TrailKey;
+
+const ATTACHMENT_IDS: [&str; 2] = ["PUSH_ATTACHMENT_KEY_ID", "PUSH_ATTACHMENT_KEY_UNWRAP_IDS"];
 
 /// Refuses a trail key that is one of the attachment keys that `lookup` names.
 pub async fn check(
@@ -20,9 +26,12 @@ pub async fn check(
             let trail: Vec<Vec<u8>> = trail.into_iter().flatten().filter_map(read).collect();
             attachment_files(lookup).any(|bytes| trail.contains(&bytes))
         }
-        TrailKey::Cloud(_) => {
-            let resolved = resolved_id(wrapper).await?;
-            attachment_ids(lookup).any(|id| same_key(&id, &resolved))
+        TrailKey::Cloud(values) => {
+            let mut trail = trail_keys(values);
+            trail.extend(canonical_key(&resolved_id(wrapper).await?));
+            attachment_keys(lookup)?
+                .iter()
+                .any(|key| trail.contains(key))
         }
     };
     if shared {
@@ -47,16 +56,34 @@ fn attachment_files(
     .filter_map(|path| read(std::path::Path::new(&path)))
 }
 
-fn attachment_ids(
+/// The ids in a comma-separated value, without empty entries.
+pub fn ids(value: &str) -> impl Iterator<Item = &str> {
+    value.split(',').map(str::trim).filter(|id| !id.is_empty())
+}
+
+/// The canonical keys of the trail's configured ids, kept under the attachment names.
+fn trail_keys(values: &BTreeMap<&'static str, String>) -> Vec<String> {
+    let configured = ATTACHMENT_IDS.iter().filter_map(|name| values.get(name));
+    configured
+        .flat_map(|value| ids(value).filter_map(canonical_key).collect::<Vec<_>>())
+        .collect()
+}
+
+/// The canonical keys of the attachment ids. An id that is not full is refused: the trail key
+/// could not be proven distinct from it.
+fn attachment_keys(
     lookup: &(dyn Fn(&str) -> Option<String> + Sync),
-) -> impl Iterator<Item = String> {
-    let primary = lookup("PUSH_ATTACHMENT_KEY_ID");
-    let others = lookup("PUSH_ATTACHMENT_KEY_UNWRAP_IDS").unwrap_or_default();
-    let others: Vec<String> = others.split(',').map(|id| id.trim().to_string()).collect();
-    primary
-        .into_iter()
-        .chain(others)
-        .filter(|id| !id.is_empty())
+) -> Result<Vec<String>, StartupError> {
+    let mut keys = Vec::new();
+    for name in ATTACHMENT_IDS {
+        for id in ids(&lookup(name).unwrap_or_default()) {
+            keys.push(canonical_key(id).ok_or(StartupError::Invalid {
+                name,
+                reason: "must hold full key ids, so the trail key can be proven distinct".into(),
+            })?);
+        }
+    }
+    Ok(keys)
 }
 
 /// The key id that the trail key writes into a wrapped data key.
@@ -64,15 +91,6 @@ async fn resolved_id(wrapper: &dyn KeyWrapper) -> Result<String, StartupError> {
     let probe = Zeroizing::new([0; 32]);
     let wrapped = wrapper.wrap(&probe).await.map_err(|_| StartupError::Key)?;
     Ok(wrapped.key_id)
-}
-
-/// Whether two key ids name the same key: equal, or one is the other with a version.
-fn same_key(configured: &str, resolved: &str) -> bool {
-    let normal = |id: &str| id.trim().trim_end_matches('/').to_ascii_lowercase();
-    let (configured, resolved) = (normal(configured), normal(resolved));
-    configured == resolved
-        || resolved.starts_with(&format!("{configured}/"))
-        || configured.starts_with(&format!("{resolved}/"))
 }
 
 #[cfg(test)]
@@ -112,29 +130,54 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_cloud_trail_key_that_resolves_to_an_attachment_key_is_refused() {
+    async fn a_cloud_trail_key_that_shares_a_canonical_key_with_an_attachment_key_is_refused() {
         let wrapper = LocalKeyWrapper::from_keys([6; 32], None);
-        let resolved = resolved_id(&wrapper).await.unwrap();
-        let key = TrailKey::Cloud(BTreeMap::new());
-        let versioned = format!("{resolved}/version-2");
-        let names = BTreeMap::from([
+        let trail = "https://trail.vault.azure.net/keys/audit";
+        let unwrap = "projects/p/locations/l/keyRings/r/cryptoKeys/old";
+        let key = TrailKey::Cloud(BTreeMap::from([
+            ("PUSH_ATTACHMENT_KEY_ID", trail.to_string()),
+            ("PUSH_ATTACHMENT_KEY_UNWRAP_IDS", unwrap.to_string()),
+        ]));
+        let attachment = |names: BTreeMap<&'static str, &'static str>| {
+            move |name: &str| names.get(name).map(|value| value.to_string())
+        };
+
+        let versioned = attachment(BTreeMap::from([(
+            "PUSH_ATTACHMENT_KEY_ID",
+            "https://TRAIL.vault.azure.net/keys/Audit/0123",
+        )]));
+        let unwrap_only = attachment(BTreeMap::from([
             (
                 "PUSH_ATTACHMENT_KEY_ID",
-                "https://other.example.test/keys/files".to_string(),
+                "arn:aws:kms:eu-west-1:000000000000:key/files",
             ),
             (
                 "PUSH_ATTACHMENT_KEY_UNWRAP_IDS",
-                format!(" , {}/", resolved.to_uppercase()),
+                " , projects/p/locations/l/keyRings/r/cryptoKeys/old/cryptoKeyVersions/2",
             ),
-        ]);
+        ]));
+        let distinct = attachment(BTreeMap::from([(
+            "PUSH_ATTACHMENT_KEY_ID",
+            "https://trail.vault.azure.net/keys/files",
+        )]));
+        let alias = attachment(BTreeMap::from([("PUSH_ATTACHMENT_KEY_ID", "alias/files")]));
 
-        let shared = check(&key, &wrapper, &|name| names.get(name).cloned()).await;
-
-        assert!(matches!(shared, Err(StartupError::SharedKey)));
-        assert!(same_key(&resolved, &versioned));
-        assert!(!same_key(
-            "https://vault/keys/trail",
-            "https://vault/keys/trail-2"
+        for shared in [
+            &versioned as &(dyn Fn(&str) -> Option<String> + Sync),
+            &unwrap_only,
+        ] {
+            assert!(matches!(
+                check(&key, &wrapper, shared).await,
+                Err(StartupError::SharedKey)
+            ));
+        }
+        assert!(check(&key, &wrapper, &distinct).await.is_ok());
+        assert!(matches!(
+            check(&key, &wrapper, &alias).await,
+            Err(StartupError::Invalid {
+                name: "PUSH_ATTACHMENT_KEY_ID",
+                ..
+            })
         ));
         assert!(check(&key, &wrapper, &|_| None).await.is_ok());
     }

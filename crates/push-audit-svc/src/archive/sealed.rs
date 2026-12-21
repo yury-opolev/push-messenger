@@ -18,6 +18,8 @@ use zeroize::Zeroizing;
 use super::ArchiveError;
 use super::format_jsonl::{compress, decompress};
 
+/// Version 2 names the object in its header. Version 1 was never released.
+const HEADER_VERSION: u32 = 2;
 const CIPHER: &str = "A256GCM";
 const COMPRESSION: &str = "zstd";
 const NONCE: [u8; 12] = [0; 12];
@@ -76,7 +78,7 @@ pub async fn seal(
         .try_fill_bytes(data_key.as_mut())
         .map_err(|_| ArchiveError::Key)?;
     let header = Header {
-        v: 1,
+        v: HEADER_VERSION,
         cipher: CIPHER.into(),
         compression: COMPRESSION.into(),
         object: identity,
@@ -109,7 +111,7 @@ pub async fn open(
         .ok_or_else(|| invalid("the object has no header"))?;
     let (head, ciphertext) = (&sealed[..split], &sealed[split + 1..]);
     let header: Header = serde_json::from_slice(head).map_err(invalid)?;
-    if header.v != 1 || header.cipher != CIPHER || header.compression != COMPRESSION {
+    if header.v != HEADER_VERSION || header.cipher != CIPHER || header.compression != COMPRESSION {
         return Err(invalid("the object has an unknown format"));
     }
     if header.object.name != name {
@@ -205,11 +207,12 @@ mod tests {
             .unwrap();
         let text = String::from_utf8_lossy(&sealed).into_owned();
         assert!(!text.contains("outbox"));
+        assert!(text.starts_with("{\"v\":2,"), "{text}");
 
         for bytes in [
             b"no header at all".to_vec(),
-            b"{\"v\":1}\nrest".to_vec(),
-            sealed.replacen_header("\"v\":1", "\"v\":2"),
+            b"{\"v\":2}\nrest".to_vec(),
+            sealed.replacen_header("\"v\":2", "\"v\":1"),
         ] {
             assert!(matches!(
                 open(&trail, &bytes, "a").await,
