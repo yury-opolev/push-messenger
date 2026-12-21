@@ -9,7 +9,9 @@ use push_audit_svc::archive::objects::{OBJECT_TEXT_BYTES, Source};
 use push_audit_svc::archive::sealed::{Identity, ObjectKind, seal};
 use push_audit_svc::archive::staging;
 
-use crate::common::{Memory, at, day, memory, queued, resume};
+use push_audit_svc::archive::Queued;
+
+use crate::common::{Memory, at, day, memory, queued, record, resume};
 
 fn today() -> Segment {
     Segment {
@@ -93,9 +95,15 @@ async fn a_part_that_changed_after_it_was_read_is_refused() {
         shard: 0,
         generation: part.generation,
     };
-    let other_rows = seal(memory.stores.keys.as_ref(), &text, identity, vec![7, 8, 9]);
+    // The same records and rows, sealed again: only the fingerprint tells it apart.
+    let resealed = seal(
+        memory.stores.keys.as_ref(),
+        &text,
+        identity,
+        part.outbox.clone(),
+    );
 
-    let replaced = PutPayload::from(other_rows.await.unwrap());
+    let replaced = PutPayload::from(resealed.await.unwrap());
     let location = Path::from(part.name.as_str());
     memory.staging.put(&location, replaced).await.unwrap();
 
@@ -104,4 +112,36 @@ async fn a_part_that_changed_after_it_was_read_is_refused() {
         matches!(&refused, Err(ArchiveError::Invalid(reason)) if reason.contains("changed")),
         "{refused:?}"
     );
+}
+
+#[tokio::test]
+async fn a_staged_part_keeps_metadata_of_one_size_whatever_its_records_hold() {
+    let memory = memory();
+    let mut ledger = memory.ledger.clone();
+    let mut archive = resume(&memory.stores, &mut ledger, "2026-12-20", 1).await;
+    for (id, size) in [(1, 10), (2, 100_000)] {
+        let mut large = record(1);
+        large.config_version = "v".repeat(size);
+        let batch = vec![Queued { id, record: large }];
+        archive
+            .append(batch, at("2026-12-20T10:00:00Z"))
+            .await
+            .unwrap();
+    }
+
+    let parts = staging::read(&memory.stores, today()).await.unwrap();
+
+    // What a part keeps: its fixed fields, its name and one outbox id for each record.
+    let kept: Vec<usize> = parts
+        .iter()
+        .map(|part| {
+            std::mem::size_of_val(part) + part.name.len() + std::mem::size_of_val(&*part.outbox)
+        })
+        .collect();
+    assert_eq!(kept[0], kept[1], "{parts:?}");
+    assert!(kept[1] < 1000);
+    let text = staging::text(&memory.stores, today(), &parts[1])
+        .await
+        .unwrap();
+    assert!(text.len() > 100_000);
 }

@@ -11,8 +11,10 @@
 //! it, is stale: it is reported and never chained, and its rows were never acknowledged. A
 //! gap or a broken link is no fork, so the walk stops there with an error.
 //!
-//! A part read back keeps only what the walk needs, not its records. [`text`] reads a part
-//! again when its records are needed, so no reader holds a whole day in memory.
+//! A part read back keeps only what the walk needs: fixed-size links, its outbox rows and a
+//! fingerprint of its sealed bytes, never its records. [`text`] reads a part again when its
+//! records are needed, and refuses it unless it has the same fingerprint. So no reader holds
+//! a whole day of records in memory.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -21,7 +23,7 @@ use chrono::Timelike;
 use push_audit::record::Day;
 use push_audit::{ChainedLine, Hash, Segment, decode_line};
 
-use super::sealed::{Identity, ObjectKind, open, seal};
+use super::sealed::{Identity, ObjectKind, Opened, open, seal};
 use super::{ArchiveError, Stores};
 use crate::sink::TrailStore;
 
@@ -32,13 +34,13 @@ pub struct StagedPart {
     pub generation: i64,
     /// The outbox rows whose records the part holds, one for each line.
     pub outbox: Vec<i64>,
-    /// The first and the last record line, without line breaks.
-    pub first_line: String,
-    pub last_line: String,
+    /// The SHA-256 of the sealed bytes, which a part read again must still have.
+    pub fingerprint: Hash,
     /// The hour of the day when the first record was chained.
     pub hour: u32,
     pub first_seq: u64,
     pub previous: Hash,
+    pub first_hash: Hash,
     pub last_seq: u64,
     pub last_hash: Hash,
 }
@@ -142,7 +144,7 @@ pub async fn text(
     part: &StagedPart,
 ) -> Result<String, ArchiveError> {
     let (again, lines) = read_part(stores, segment, part.name.clone()).await?;
-    if again != *part {
+    if again.fingerprint != part.fingerprint || again != *part {
         return Err(invalid(&part.name, &"changed since it was first read"));
     }
     Ok(lines.iter().map(|line| format!("{line}\n")).collect())
@@ -159,27 +161,30 @@ async fn read_part(
         .read(&name)
         .await?
         .ok_or_else(|| invalid(&name, &"vanished while it was read"))?;
+    let fingerprint = Hash::of(&[sealed.as_ref()]);
     let opened = open(stores.keys.as_ref(), &sealed, &name).await?;
-    let lines: Vec<String> = opened.text.lines().map(str::to_string).collect();
-    let part = checked(segment, name, opened.identity, opened.outbox, &lines)?;
-    Ok((part, lines))
+    checked(segment, name, opened, fingerprint)
 }
 
 /// A part whose sealed identity matches its name, with one distinct outbox row for each of
-/// its consecutive records of the segment.
+/// its consecutive records of the segment, and its record lines.
 fn checked(
     segment: Segment,
     name: String,
-    sealed: Identity,
-    outbox: Vec<i64>,
-    lines: &[String],
-) -> Result<StagedPart, ArchiveError> {
+    opened: Opened,
+    fingerprint: Hash,
+) -> Result<(StagedPart, Vec<String>), ArchiveError> {
+    let Opened {
+        text,
+        outbox,
+        identity: sealed,
+    } = opened;
+    let lines: Vec<String> = text.lines().map(str::to_string).collect();
     let records = lines
         .iter()
         .map(|line| decode_line(line).map_err(|error| invalid(&name, &error)))
         .collect::<Result<Vec<_>, _>>()?;
-    let ends = (records.first(), records.last(), lines.first(), lines.last());
-    let (Some(first), Some(last), Some(first_line), Some(last_line)) = ends else {
+    let (Some(first), Some(last)) = (records.first(), records.last()) else {
         return Err(invalid(&name, &"holds no records"));
     };
     let distinct: HashSet<&i64> = outbox.iter().filter(|id| **id > 0).collect();
@@ -197,18 +202,19 @@ fn checked(
             &"does not match its name, records or outbox rows",
         ));
     }
-    Ok(StagedPart {
+    let part = StagedPart {
         generation: sealed.generation,
+        fingerprint,
         hour: first.recorded_at.0.hour(),
         first_seq: first.seq,
         previous: first.prev_hash,
+        first_hash: first.hash,
         last_seq: last.seq,
         last_hash: last.hash,
-        first_line: first_line.clone(),
-        last_line: last_line.clone(),
         name,
         outbox,
-    })
+    };
+    Ok((part, lines))
 }
 
 /// Walks the chain of `day` from `genesis`, or from its first part when the genesis is not

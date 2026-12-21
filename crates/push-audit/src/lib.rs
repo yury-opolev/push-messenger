@@ -40,7 +40,7 @@ mod verify;
 mod version;
 
 pub use canonical::{Bytes, CanonicalError, canonical_json};
-pub use chain::{ChainWriter, ChainedLine, ChainedRecord, Segment, decode_line};
+pub use chain::{ChainEnd, ChainWriter, ChainedLine, ChainedRecord, Segment, decode_line};
 pub use choices::{
     ArchiveFormat, AttachmentMode, BlobProvider, Content, Erasure, EventFamily, ExportSinkType,
     HotBackend, OptOutRule, PostgresAuth, Scope, SinkFailure, SinkType, TablesAuth, TablesProvider,

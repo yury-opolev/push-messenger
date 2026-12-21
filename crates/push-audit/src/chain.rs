@@ -54,6 +54,16 @@ pub(crate) fn line_hash(previous: Hash, without_hash: &Value) -> Result<Hash, Ca
     Ok(Hash::of(&[&previous.0, text.as_bytes()]))
 }
 
+/// Where the chain of a segment that holds records ends: enough to continue it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChainEnd {
+    /// The hash of the first record.
+    pub first_hash: Hash,
+    /// The sequence number and hash of the last record.
+    pub last_seq: u64,
+    pub last_hash: Hash,
+}
+
 /// Chains the records of one segment, in the order they are appended.
 #[derive(Clone, Debug)]
 pub struct ChainWriter {
@@ -84,12 +94,22 @@ impl ChainWriter {
         first: &ChainedRecord,
         last: &ChainedRecord,
     ) -> ChainWriter {
+        let end = ChainEnd {
+            first_hash: first.hash,
+            last_seq: last.seq,
+            last_hash: last.hash,
+        };
+        ChainWriter::resume_at(segment, genesis, end)
+    }
+
+    /// Continues a segment after a restart, from where its chain ends.
+    pub fn resume_at(segment: Segment, genesis: Hash, end: ChainEnd) -> ChainWriter {
         ChainWriter {
             segment,
             genesis,
-            records: last.seq,
-            first_hash: Some(first.hash),
-            last_hash: last.hash,
+            records: end.last_seq,
+            first_hash: Some(end.first_hash),
+            last_hash: end.last_hash,
         }
     }
 

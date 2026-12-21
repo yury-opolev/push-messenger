@@ -288,7 +288,7 @@ A drainer that lost its lease may still finish an upload, so a part can fork the
 
 After a day ends, push-audit finalizes it. It groups the parts into one object for each hour and writes them to the archive store. A new object also starts once the text of one passes 64 MiB. Then it writes the day's manifest, which links to the manifest of the day before. A day without records gets an empty manifest, so the days form one unbroken chain.
 
-Finalize never holds a whole day in memory. It holds one object and one part at a time. A first pass builds each object from the staged parts, walks its chain and keeps only its count and hash. A second pass builds the objects again and writes them. Each must match what the first pass found, and a part that changed in between is refused. A third pass reads the objects back one at a time and verifies the day. A restart keeps only the first and last record of each staged part, so it never reads a whole day either.
+Finalize never holds a whole day in memory. It holds one object and one part at a time. A first pass builds each object from the staged parts, walks its chain and keeps only its count and hash. A second pass builds the objects again and writes them. Each must match what the first pass found. A third pass reads the objects back one at a time and verifies the day. Between reads, push-audit keeps only a few fixed-size facts of each part: its links, its outbox rows and the SHA-256 of its sealed bytes. A part read again must have the same SHA-256, or it is refused. A restart keeps the same facts, so it never holds a whole day either.
 
 ### The ledger
 
