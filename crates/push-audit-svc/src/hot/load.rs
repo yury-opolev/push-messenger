@@ -1,0 +1,50 @@
+//! Loading a finalized day from the archive into the hot store.
+//!
+//! The day is read back and verified against the ledger's manifest first. Then its objects
+//! are read one at a time and each must be the one the manifest describes before its lines
+//! go in. The marker comes last, so a marker means the whole day was loaded. A day that was
+//! dropped has no marker and loads again the same way: this is also the rebuild.
+
+use push_audit::{ManifestObject, Segment};
+
+use super::{HotError, HotLine, HotWriter, LoadedDay};
+use crate::archive::finalize::official;
+use crate::archive::ledger::FinalizedDay;
+use crate::archive::objects::read_object;
+use crate::archive::{ArchiveError, Stores};
+
+/// Loads the day and marks it. Returns how many records it holds. A line that is in the hot
+/// store already is left as it is.
+pub async fn load_day(
+    stores: &Stores,
+    recorded: &FinalizedDay,
+    hot: &dyn HotWriter,
+) -> Result<u64, HotError> {
+    let manifest = official(stores, recorded).await?;
+    let segment = Segment {
+        day: recorded.day,
+        shard: recorded.shard,
+    };
+    let mut records = 0;
+    for listed in &manifest.objects {
+        let object = read_object(stores, segment, &listed.name).await?;
+        if ManifestObject::describe(&object.name, &object.text) != *listed {
+            return Err(ArchiveError::Differs(object.name).into());
+        }
+        let lines = object
+            .text
+            .lines()
+            .map(HotLine::parse)
+            .collect::<Result<Vec<_>, _>>()?;
+        hot.insert(&lines).await?;
+        records += lines.len() as u64;
+    }
+    let loaded = LoadedDay {
+        day: recorded.day,
+        shard: recorded.shard,
+        manifest: recorded.manifest,
+        records,
+    };
+    hot.mark_loaded(&loaded).await?;
+    Ok(records)
+}

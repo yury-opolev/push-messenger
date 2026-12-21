@@ -70,6 +70,7 @@ cannot be locked, so it needs the development override.
 {{- fail "auditService.stagingUrl must differ from auditService.archiveUrl: staging is deleted, the archive is locked" -}}
 {{- end -}}
 {{- include "push.checkAuditKey" . -}}
+{{- include "push.checkAuditHot" . -}}
 {{- if include "push.entraPostgres" . -}}
 {{- if not .Values.migrations.job.enabled -}}
 {{- fail "auditService.enabled with azure-entra needs migrations.job.enabled, which grants the drain role" -}}
@@ -139,6 +140,79 @@ cannot be locked, so it needs the development override.
       name: {{ include "push.secretName" . }}
       key: audit-database-url
 {{- end }}
+{{- end -}}
+
+{{/* "true" when push-audit keeps a hot store in PostgreSQL. */}}
+{{- define "push.auditHotEnabled" -}}
+{{- if and (include "push.auditServiceEnabled" .) (eq .Values.audit.hot.backend "postgres") -}}true{{- end -}}
+{{- end -}}
+
+{{/* push-audit's hot database: its own database, as the same login. */}}
+{{- define "push.auditHotDatabaseEnv" -}}
+{{- $pg := .Values.postgres.external -}}
+{{- if include "push.entraPostgres" . }}
+- name: PUSH_AUDIT_HOT_DATABASE_HOST
+  value: {{ $pg.host | quote }}
+- name: PUSH_AUDIT_HOT_DATABASE_PORT
+  value: {{ $pg.port | quote }}
+- name: PUSH_AUDIT_HOT_DATABASE_NAME
+  value: {{ .Values.audit.hot.postgres.database | quote }}
+- name: PUSH_AUDIT_HOT_DATABASE_USER
+  value: {{ $pg.users.audit | quote }}
+{{- if $pg.caConfigMap }}
+- name: PUSH_AUDIT_HOT_DATABASE_CA_FILE
+  value: /etc/push/postgres-ca/ca.crt
+{{- end }}
+{{- else }}
+- name: PUSH_AUDIT_HOT_DATABASE_URL
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "push.secretName" . }}
+      key: audit-hot-database-url
+{{- end }}
+{{- end -}}
+
+{{/*
+With a password and no migration Job, push-audit migrates the hot database before it starts,
+as the database's owner (secret key audit-hot-owner-url).
+*/}}
+{{- define "push.auditHotMigrateInit" -}}
+{{- if and (include "push.auditHotEnabled" .) (not (include "push.entraPostgres" .)) -}}
+- name: hot-migrate
+  image: {{ include "push.image" .Values.images.audit }}
+  imagePullPolicy: {{ .Values.images.pullPolicy }}
+  args: ["migrate"]
+  {{- include "push.containerSecurity" . | nindent 2 }}
+  env:
+    - name: PUSH_DATABASE_URL
+      valueFrom:
+        secretKeyRef:
+          name: {{ include "push.secretName" . }}
+          key: audit-hot-owner-url
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+{{- end -}}
+{{- end -}}
+
+{{/* Fails for a hot store the chart cannot run yet. */}}
+{{- define "push.checkAuditHot" -}}
+{{- $hot := .Values.audit.hot -}}
+{{- if eq $hot.backend "tables" -}}
+{{- fail "audit.hot.backend tables is not implemented yet: use postgres or none" -}}
+{{- end -}}
+{{- if eq $hot.backend "postgres" -}}
+{{- if $hot.postgres.host -}}
+{{- fail "audit.hot.postgres.host is not supported by the chart yet: leave it unset to use postgres.external.host" -}}
+{{- end -}}
+{{- if eq $hot.postgres.database .Values.postgres.external.databases.messaging -}}
+{{- fail "audit.hot.postgres.database must differ from postgres.external.databases.messaging: each database has its own migrations" -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{/* The trail key: files from its own Secret, or a cloud key. */}}

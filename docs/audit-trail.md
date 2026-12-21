@@ -116,7 +116,7 @@ message-svc reads the settings file at start, checks it and logs it. Settings th
 
 ### Preview only
 
-Audit is a preview. Use it in staging only. The preview now covers the outbox, the disclosure and the sink writer with its archive. The hot store, exports and retention come in later stages. Turning audit on also needs `PUSH_AUDIT_PREVIEW=1`, or message-svc and push-audit refuse to start. message-svc also refuses `attachments: bytes` while `include` has `attachments`, rather than weaken it. That needs the copy of the bytes, which comes later. Use `hash` or `metadata`.
+Audit is a preview. Use it in staging only. The preview now covers the outbox, the disclosure, the sink writer with its archive, and the hot store. Exports and retention come in later stages. Turning audit on also needs `PUSH_AUDIT_PREVIEW=1`, or message-svc and push-audit refuse to start. message-svc also refuses `attachments: bytes` while `include` has `attachments`, rather than weaken it. That needs the copy of the bytes, which comes later. Use `hash` or `metadata`.
 
 ### The outbox
 
@@ -460,7 +460,9 @@ A store of local files cannot be locked. push-audit runs with it only with `PUSH
 - A NetworkPolicy that lets nothing in. With `networkPolicy.egress.enabled` it lets push-audit reach DNS, PostgreSQL and the HTTPS ranges.
 - The ConfigMap `<release>-audit` mounted into push-audit and message-svc, with `PUSH_AUDIT_PREVIEW=1`. A change of the settings rolls both.
 
-The chart refuses `auditService` without `audit.enabled` or a primary sink, and without `auditService.preview: true`. It needs an external PostgreSQL, because the bundled one has no drain role. With Entra ID it needs the migration Job, `postgres.external.users.audit` and `azure.workloadIdentity.clientIds.audit`. Both must be push-audit's own: the chart refuses a role or identity that message-svc, auth-svc, the gateway, the worker or the migration Job uses. The Job then grants that role with `PUSH_AUDIT_DRAIN_ROLE`. With passwords, the consumer Secret holds `audit-database-url`. Run `push-message-svc migrate` with `PUSH_AUDIT_DRAIN_ROLE` yourself to grant the role. The chart also refuses `attachments: bytes` with the `attachments` family, which message-svc cannot keep yet.
+The chart refuses `auditService` without `audit.enabled` or a primary sink, and without `auditService.preview: true`. It needs an external PostgreSQL, because the bundled one has no drain role and no hot database yet. With Entra ID it needs the migration Job, `postgres.external.users.audit` and `azure.workloadIdentity.clientIds.audit`. Both must be push-audit's own: the chart refuses a role or identity that message-svc, auth-svc, the gateway, the worker or the migration Job uses. The Job then grants that role with `PUSH_AUDIT_DRAIN_ROLE`. With passwords, the consumer Secret holds `audit-database-url`. Run `push-message-svc migrate` with `PUSH_AUDIT_DRAIN_ROLE` yourself to grant the role. The chart also refuses `attachments: bytes` with the `attachments` family, which message-svc cannot keep yet.
+
+Unless `audit.hot.backend` is `none`, push-audit also gets the hot database (see "The hot store"). With Entra ID the Job gets a step `audit-hot` that runs `push-audit migrate` on `audit.hot.postgres.database`, and push-audit signs in to it as `postgres.external.users.audit`. With passwords, the Secret holds `audit-hot-database-url`, the service's login, and `audit-hot-owner-url`, the owner's URL. An init container then runs `push-audit migrate` before each start. The chart refuses `audit.hot.backend: tables`, a hot database named like message-svc's, and `audit.hot.postgres.host`, which it does not support yet.
 
 `auditService.archiveUrl` and `auditService.stagingUrl` name the two stores. The archive is an S3 bucket with Object Lock, such as `s3://audit-trail/push`, or an Azure container, such as `https://account.blob.core.windows.net/audit-trail/push`. push-audit verifies it at start. The chart refuses a GCS archive and any other `https://` archive, as push-audit does. For development the archive may be a folder such as `file:///var/lib/push-audit/archive`. That needs `auditService.unlockedArchive: true` and `auditService.volume`. That volume is mounted at `/var/lib/push-audit`. Staging may be a cloud store or another folder there. A local trail key is 32 raw bytes under `audit-trail-key` in the Secret `auditService.key.secretName`. Keep it apart from the application keys. A cloud key uses `auditService.key.provider` and `auditService.key.id`. Azure stores and keys need the workload identity of the Entra ID mode.
 
@@ -482,6 +484,92 @@ An outbox row that holds no valid record cannot be chained. Its JSON may be brok
 So the trail states each gap, and no row is dropped in silence. push-audit also logs the row with the state `quarantined`. Inspect the rows in `messaging.audit_quarantine` as the database owner. Keep them as long as the trail. The drain role can add rows there but never read their payloads, change or delete them.
 
 `messaging.audit_remove_unreadable` from an earlier stage still works, but it is no longer needed. Do not delete outbox rows by hand, and never with `TRUNCATE`, which frees nothing.
+
+## The hot store
+
+The hot store keeps recent records in PostgreSQL for fast export. It is a cache. The archive stays the record, and the hot store can be dropped and rebuilt from it at any time. `hot.backend` picks it: `postgres` is the default, `none` turns it off, and `tables` is refused until stage S12. With `none`, exports read the archive.
+
+### Database and schema
+
+The hot store has a database of its own, `hot.postgres.database`, named `push_audit` by default. It must not be message-svc's database, because each database has its own migrations. push-audit refuses to start when the names are the same. The migrations are in `crates/push-audit-svc/migrations` and start at `0001`.
+
+The schema `audit` belongs to the identity that migrates. The service never owns it. It holds these objects:
+
+- `audit.record` is partitioned by day. Each row has the day, shard, sequence number, record id, conversation, actor, kind, time and member ids of a snapshot. It also holds `line`, the chained JSONL line as the archive holds it. So the hot output matches the archive output byte for byte.
+- `audit.loaded_day` has one row for each day that was loaded whole from its verified manifest. The row is the marker.
+- `audit.create_day`, `audit.drop_day` and `audit.day_status` are functions that run with the owner's rights. Only the owner of a table may create or drop its partitions, so the maintenance role gets these functions and no table rights. `audit.drop_day` refuses a day without a marker.
+
+### Roles
+
+Three group roles split the work. They cannot log in.
+
+| Role | Default name | Rights |
+| --- | --- | --- |
+| Writer | `push_audit_writer` | `INSERT` on both tables. It cannot read, change or delete. |
+| Export | `push_audit_export` | `SELECT` on both tables. |
+| Maintenance | `push_audit_maintenance` | `EXECUTE` on the three functions. No table rights. |
+
+The names come from `PUSH_AUDIT_HOT_WRITER_ROLE`, `PUSH_AUDIT_HOT_EXPORT_ROLE` and `PUSH_AUDIT_HOT_MAINTENANCE_ROLE`. A write is `INSERT … ON CONFLICT DO NOTHING`, which needs only `INSERT`. So a line that is in the store already is left as it is.
+
+The service signs in as one login that does not inherit the group roles (`NOINHERIT`). Each connection pool runs `SET ROLE` for its job. This separates code paths. It does not protect against a compromised process, which holds the login and so every role. The archive remains the record.
+
+### Feeding the hot store
+
+The drain feeds it in two ways:
+
+- Live: after it stages a batch, the drain hands the chained lines to the hot store. This is best effort. When it fails, push-audit logs `hot_behind` and goes on. It never stops the drain or the heartbeat.
+- Sealed: the keeper loads every finalized day that has no marker. It reads the day from the archive and verifies it against the ledger's manifest. Then it inserts the lines and writes the marker last.
+
+So gaps from the live feed heal when a day is finalized. A rebuild is the same step: after a `DROP` there is no marker, so the day loads again. The open day is only as complete as the live feed. A day is complete exactly when it has a marker, and export (stage S9) relies on that.
+
+### The keeper
+
+The keeper runs beside the drain, on a connection of its own. So a slow load never delays the heartbeat. It runs at the start of a session, after each day roll, and every `hot_interval` (10 minutes). Each pass does three things:
+
+1. It makes partitions for the days kept and for the next seven days. It starts at the first day of the chain.
+2. It loads the finalized days that have no marker.
+3. It prunes.
+
+Pruning goes from the oldest day. A day is due when it is older than `hot.days`, or while the days take more than `hot.maxGb`. A due day is dropped only when all of these hold:
+
+- It is before today.
+- The ledger records it as finalized.
+- Its marker holds the same manifest hash as the ledger.
+
+The first due day that cannot go ends the pass, so no hole opens behind it. It is logged with the reason. With a size cap the keeper does not load days older than the oldest loaded day, because the cap would only drop them again. The logs carry `hot_bytes`, `hot_oldest_day` and `hot_pruned_day`.
+
+### Queries
+
+A query selects days, a conversation, and an actor as author, member or both. One matcher decides each record in chain order. The hot store pre-filters in SQL. The archive scan reads every finalized day of the query. Both pass their records through the matcher, so they give the same lines.
+
+A person is a member of a conversation from the latest member list at or before a record. Only the queried days count. A conversation whose list lies before the range has no known members. Stage S9 may add a seed from earlier days.
+
+### Setting it up
+
+`push-audit migrate` migrates the hot database and grants the roles. It reads `PUSH_DATABASE_URL`, or `PUSH_DATABASE_HOST`, `_PORT`, `_NAME`, `_USER` and `_CA_FILE` with Entra ID. Run it as the identity that owns the database. The name defaults to `push_audit`.
+
+The group roles and the login come first. On a plain server:
+
+```sql
+CREATE ROLE push_audit_writer NOLOGIN;
+CREATE ROLE push_audit_export NOLOGIN;
+CREATE ROLE push_audit_maintenance NOLOGIN;
+CREATE ROLE push_audit LOGIN NOINHERIT PASSWORD '…';
+GRANT push_audit_writer, push_audit_export, push_audit_maintenance TO push_audit;
+REVOKE ALL ON DATABASE push_audit FROM PUBLIC;
+GRANT CONNECT ON DATABASE push_audit TO push_audit;
+```
+
+On Azure Database for PostgreSQL with Entra ID, the Entra administrator creates the login with `pgaadauth_create_principal` and then runs `ALTER ROLE "<principal>" NOINHERIT` and the three `GRANT` statements. The same principal is `postgres.external.users.audit`. Add the export role to the identity of the export service when stage S9 exists.
+
+The hot store's variables:
+
+| Variable | Meaning |
+| --- | --- |
+| `PUSH_AUDIT_HOT_DATABASE_URL` | The hot database as the service's login. In Entra mode use `_HOST`, `_PORT`, `_NAME`, `_USER` and `_CA_FILE`. |
+| `PUSH_AUDIT_HOT_WRITER_ROLE`, `PUSH_AUDIT_HOT_EXPORT_ROLE`, `PUSH_AUDIT_HOT_MAINTENANCE_ROLE` | The group role names. |
+
+Turning the default `hot.backend: postgres` on is a change for preview installs: push-audit now needs the hot database. Set `hot.backend: none` to keep the old behavior.
 
 ## Record schema
 
@@ -571,6 +659,8 @@ Agent action arguments and MCP destinations are checked before they are recorded
 
 ## Work still to come
 
+- The `tables` hot store (stage S12), rehydration of old days into the hot store, and a seed of member lists from days before a query's range. All three come with the export in stage S9 and later.
+- The bundled PostgreSQL still has no drain role and no hot database. The chart keeps refusing it with `auditService` (stage S8b).
 - The owner route that opts an agent out: auth-svc and the SDK's owner calls. It waits for the agent owner changes in auth-svc. Then the tray's opt-out box can be turned on.
 - An operator command (stage S9) that rebuilds the ledger from the verified manifests of the archive.
 - A GCS archive sink, deferred because only Azure is used for now. It would check that the bucket's retention policy is locked and long enough. It would also check each object generation's retention and read by generation. Until then push-audit refuses a GCS archive at start.

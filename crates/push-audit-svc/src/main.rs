@@ -1,6 +1,7 @@
 use tokio_util::sync::CancellationToken;
 
-/// Runs push-audit until Ctrl-C or SIGTERM. With audit off it exits at once.
+/// Runs push-audit until Ctrl-C or SIGTERM. With audit off it exits at once. With the
+/// argument `migrate` it migrates the hot database and returns.
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
@@ -9,6 +10,10 @@ async fn main() -> anyhow::Result<()> {
         .json()
         .with_env_filter(filter)
         .init();
+    let lookup = |name: &str| std::env::var(name).ok();
+    if std::env::args().nth(1).as_deref() == Some("migrate") {
+        return push_audit_svc::hot::schema::migrate(&lookup).await;
+    }
     let shutdown = CancellationToken::new();
     let signal = shutdown.clone();
     tokio::spawn(async move {
@@ -16,7 +21,7 @@ async fn main() -> anyhow::Result<()> {
         tracing::info!("shutting down");
         signal.cancel();
     });
-    push_audit_svc::run(&|name| std::env::var(name).ok(), shutdown).await
+    push_audit_svc::run(&lookup, shutdown).await
 }
 
 /// Resolves on Ctrl-C, or on SIGTERM where there is one.

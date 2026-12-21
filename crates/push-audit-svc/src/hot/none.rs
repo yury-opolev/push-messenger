@@ -1,0 +1,41 @@
+//! The hot store that is off: it accepts every write, holds nothing, and cannot be read.
+
+use async_trait::async_trait;
+use push_audit::record::Day;
+
+use super::{HotDay, HotError, HotLine, HotMaintenance, HotReader, HotWriter, LoadedDay, Query};
+
+pub struct NoHot;
+
+#[async_trait]
+impl HotWriter for NoHot {
+    async fn insert(&self, _: &[HotLine]) -> Result<(), HotError> {
+        Ok(())
+    }
+
+    async fn mark_loaded(&self, _: &LoadedDay) -> Result<(), HotError> {
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl HotReader for NoHot {
+    async fn candidates(&self, _: &Query) -> Result<Vec<HotLine>, HotError> {
+        Err(HotError::Disabled)
+    }
+}
+
+#[async_trait]
+impl HotMaintenance for NoHot {
+    async fn ensure_days(&self, _: Day, _: Day) -> Result<(), HotError> {
+        Ok(())
+    }
+
+    async fn days(&self) -> Result<Vec<HotDay>, HotError> {
+        Ok(Vec::new())
+    }
+
+    async fn drop_day(&self, _: Day) -> Result<(), HotError> {
+        Ok(())
+    }
+}

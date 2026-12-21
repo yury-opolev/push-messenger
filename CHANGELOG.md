@@ -6,6 +6,23 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Hot store (preview).** push-audit keeps recent records in a PostgreSQL database of its
+  own, `audit.hot.postgres.database` (default `push_audit`), for fast export. The archive
+  stays the record. The drain hands each batch to the hot store. A keeper loads every
+  finalized day from the verified archive, makes partitions, and prunes days past
+  `audit.hot.days` or `audit.hot.maxGb`. Rebuilding after a loss is the same load. Three
+  group roles split the work: a writer that only inserts, an export role that only reads,
+  and a maintenance role that only runs the partition functions. `push-audit migrate`
+  migrates the database and grants the roles. `audit.hot.backend: none` turns it off, and
+  `tables` is refused until it exists. The chart adds the hot database to push-audit. With
+  Entra ID the migration Job has a step for it. With passwords an init container migrates it.
+  The bundled PostgreSQL is still refused with `auditService`. See
+  [The hot store](docs/audit-trail.md#the-hot-store).
+
+  **Breaking for preview installs:** the default `audit.hot.backend` is `postgres`. So
+  push-audit now needs the hot database and its variables. Create the roles and the login,
+  run `push-audit migrate`, or set `audit.hot.backend: none`.
+
 - **Verified Azure archive lock (preview).** push-audit now runs with an Azure archive,
   `https://<account>.blob.core.windows.net/<container>/<prefix>`. The container needs blob
   versioning and version-level immutability. Its default time-based retention policy must be

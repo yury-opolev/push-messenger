@@ -10,6 +10,7 @@
 //! | `PUSH_AUDIT_KEY_PROVIDER` | `local`, or a cloud key provider of attachments. |
 //! | `PUSH_AUDIT_UNLOCKED_ARCHIVE` | `1` runs with an archive of local files, unverified, for development. |
 //! | `PUSH_AUDIT_S3_*` | The endpoint, region and credential files of S3 stores ([`S3Options`]). |
+//! | `PUSH_AUDIT_HOT_*` | The hot store's database and roles ([`HotConfig`]). |
 //!
 //! In Entra mode the database is named by `PUSH_MESSAGING_DATABASE_HOST`, `_PORT`, `_NAME`,
 //! `_USER` and `_CA_FILE` instead of the URL.
@@ -21,6 +22,9 @@ use push_store::{DatabaseTarget, DatabaseVars, postgres_auth};
 use crate::keys::TrailKey;
 use crate::sink::S3Options;
 
+mod hot;
+
+pub use hot::{HOT_DATABASE, HotConfig};
 pub const PREVIEW_VARIABLE: &str = "PUSH_AUDIT_PREVIEW";
 pub const ARCHIVE_URL: &str = "PUSH_AUDIT_ARCHIVE_URL";
 pub const STAGING_URL: &str = "PUSH_AUDIT_STAGING_URL";
@@ -68,6 +72,8 @@ pub enum Startup {
 pub struct ServiceConfig {
     pub audit: AuditConfig,
     pub database: DatabaseTarget,
+    /// The hot store of recent records.
+    pub hot: HotConfig,
     pub azure: Option<AzureConfig>,
     pub archive_url: String,
     pub staging_url: String,
@@ -107,11 +113,13 @@ pub fn from_lookup(lookup: &dyn Fn(&str) -> Option<String>) -> Result<Startup, S
     let mode = postgres_auth(lookup).map_err(problem)?;
     let database =
         DatabaseTarget::from_lookup(lookup, mode, &MESSAGING_DATABASE, None).map_err(problem)?;
-    let azure = azure_for(lookup, &[database.mode()]).map_err(problem)?;
+    let hot = HotConfig::from_lookup(lookup, &audit, mode, &database)?;
+    let azure = azure_for(lookup, &[database.mode(), hot.mode()]).map_err(problem)?;
     let (archive_url, staging_url) = locations(lookup)?;
     Ok(Startup::Run(Box::new(ServiceConfig {
         audit,
         database,
+        hot,
         azure,
         archive_url,
         staging_url,
@@ -162,7 +170,7 @@ fn refused(error: ConfigError) -> StartupError {
     }
 }
 
-fn problem(problem: ConfigProblem) -> StartupError {
+pub(crate) fn problem(problem: ConfigProblem) -> StartupError {
     match problem {
         ConfigProblem::Missing(name) => StartupError::Missing(name),
         ConfigProblem::Invalid { name, reason } => StartupError::Invalid { name, reason },

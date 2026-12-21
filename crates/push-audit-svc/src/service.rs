@@ -9,12 +9,13 @@
 //! ends the session. The records then wait in the outbox, and a new session starts
 //! after a pause.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use chrono::Utc;
 use push_audit::record::Timestamp;
-use push_credentials::AzureConfig;
+use push_credentials::{AzureConfig, TokenSource};
 use push_store::{Connector, tokens_for};
 use sqlx::postgres::PgConnectOptions;
 use tokio_util::sync::CancellationToken;
@@ -22,8 +23,10 @@ use tokio_util::sync::CancellationToken;
 use crate::archive::ledger::Ledger;
 use crate::archive::recover::Recovery;
 use crate::archive::{Archive, Stores};
-use crate::config::{ServiceConfig, Startup, from_lookup};
+use crate::config::{HotConfig, ServiceConfig, Startup, from_lookup};
 use crate::drain::Drain;
+use crate::hot::Hot;
+use crate::hot::keeper::{Keeper, Keeping};
 use crate::lock_probe::{self, Backend, Demand, lock_days};
 use crate::quarantine::{self, Unreadable};
 use crate::sink::{self, TrailStore};
@@ -44,6 +47,8 @@ pub struct Settings {
     pub heartbeat: Duration,
     /// How long one heartbeat holds. message-svc's failClosed refuses sends after it.
     pub healthy_for: Duration,
+    /// How often the keeper of the hot store runs, besides each day roll.
+    pub hot_interval: Duration,
 }
 
 impl Default for Settings {
@@ -54,8 +59,17 @@ impl Default for Settings {
             shard: 0,
             heartbeat: Duration::from_secs(10),
             healthy_for: Duration::from_secs(60),
+            hot_interval: Duration::from_secs(600),
         }
     }
+}
+
+/// What a drain session feeds besides the archive.
+#[derive(Clone, Copy)]
+pub struct Pipeline<'run> {
+    pub trail: &'run Trail,
+    /// The keeper of the hot store, if there is one.
+    pub keeper: Option<&'run Keeper>,
 }
 
 /// Reads the settings through `lookup` and drains until `shutdown`. With audit off and no
@@ -95,6 +109,7 @@ pub async fn serve(
     let azure = config.azure.as_ref().map(AzureConfig::source).transpose()?;
     let tokens = tokens_for(&config.database, azure.as_ref(), shutdown.clone()).await?;
     let connector = Connector::for_target(&config.database, tokens.as_ref())?;
+    let keeper = keeper(&config.hot, azure.as_ref(), settings, &shutdown).await?;
     let trail = Trail {
         unverified: (backend == Backend::Files).then(|| Unverified {
             backend: backend.name(),
@@ -102,8 +117,35 @@ pub async fn serve(
         }),
         ..Trail::of(&config.audit)
     };
-    drain_until(&connector, &stores, &trail, settings, &shutdown).await;
+    let pipeline = Pipeline {
+        trail: &trail,
+        keeper: keeper.as_ref(),
+    };
+    drain_with(&connector, &stores, pipeline, settings, &shutdown).await;
     Ok(())
+}
+
+/// Opens the hot store, and the keeper that tends it. `None` when the hot store is off.
+async fn keeper(
+    config: &HotConfig,
+    azure: Option<&Arc<dyn TokenSource>>,
+    settings: Settings,
+    shutdown: &CancellationToken,
+) -> anyhow::Result<Option<Keeper>> {
+    let Some(target) = &config.target else {
+        return Ok(None);
+    };
+    let tokens = tokens_for(target, azure, shutdown.clone()).await?;
+    let connector = Connector::for_target(target, tokens.as_ref())?;
+    let hot = Hot::postgres(&connector, &config.roles)
+        .await
+        .context("the hot store")?;
+    Ok(Some(Keeper::new(
+        hot,
+        config.limits,
+        settings.hot_interval,
+        settings.shard,
+    )))
 }
 
 /// Proves the archive's lock, or refuses an archive whose lock this stage cannot verify. A
@@ -120,7 +162,8 @@ async fn verify_lock(config: &ServiceConfig, archive: &TrailStore) -> anyhow::Re
     Ok(backend)
 }
 
-/// Runs drain sessions until `shutdown`, with a pause after each failure.
+/// Runs drain sessions until `shutdown`, with a pause after each failure. It keeps no hot
+/// store.
 pub async fn drain_until(
     connector: &Connector,
     stores: &Stores,
@@ -128,9 +171,24 @@ pub async fn drain_until(
     settings: Settings,
     shutdown: &CancellationToken,
 ) {
+    let pipeline = Pipeline {
+        trail,
+        keeper: None,
+    };
+    drain_with(connector, stores, pipeline, settings, shutdown).await;
+}
+
+/// Runs drain sessions that feed `pipeline` until `shutdown`, with a pause after each failure.
+pub async fn drain_with(
+    connector: &Connector,
+    stores: &Stores,
+    pipeline: Pipeline<'_>,
+    settings: Settings,
+    shutdown: &CancellationToken,
+) {
     while !shutdown.is_cancelled() {
         let options = connector.options();
-        if let Err(error) = session(&options, stores, trail, settings, shutdown).await {
+        if let Err(error) = session(&options, stores, pipeline, settings, shutdown).await {
             report(&error);
             pause(settings.interval, shutdown).await;
         }
@@ -149,10 +207,11 @@ fn report(error: &anyhow::Error) {
 async fn session(
     options: &PgConnectOptions,
     stores: &Stores,
-    trail: &Trail,
+    pipeline: Pipeline<'_>,
     settings: Settings,
     shutdown: &CancellationToken,
 ) -> anyhow::Result<()> {
+    let trail = pipeline.trail;
     let mut drain = Drain::connect(options).await?;
     let Some(generation) = locked(&mut drain, settings.interval, shutdown).await? else {
         return Ok(());
@@ -161,7 +220,8 @@ async fn session(
     if trail_notes::note_unverified(&mut drain, trail, generation).await? {
         tracing::warn!("the archive is unverified; recorded archive.unverified");
     }
-    let mut archive = recover(&mut drain, stores, settings.shard, generation).await?;
+    let recovered = recover(&mut drain, stores, settings.shard, generation).await?;
+    let (mut archive, keeping) = feeding(pipeline, recovered, options, stores).await;
     if trail_notes::note_config(&mut drain, trail, generation, Utc::now()).await? {
         tracing::info!(version = %trail.version, "the audit settings changed; recording them");
     }
@@ -176,7 +236,11 @@ async fn session(
         sink_state::notice(&mut drain, generation).await?;
         let now = Timestamp(Utc::now());
         let behind = now.day() < archive.day();
+        let open = archive.day();
         let moved = cycle(&mut drain, &mut archive, settings.batch, now).await;
+        if archive.day() != open {
+            keeping.as_ref().inspect(|keeping| keeping.wake());
+        }
         let moved = quarantined(&mut drain, trail, generation, moved).await?;
         if !behind {
             pulse.tick(&mut drain).await?;
@@ -187,6 +251,21 @@ async fn session(
     }
     drain.close().await?;
     Ok(())
+}
+
+/// The archive that also feeds the hot store, and the keeper that tends it. Without a keeper,
+/// the archive stays as it is.
+async fn feeding(
+    pipeline: Pipeline<'_>,
+    archive: Archive,
+    options: &PgConnectOptions,
+    stores: &Stores,
+) -> (Archive, Option<Keeping>) {
+    let Some(keeper) = pipeline.keeper else {
+        return (archive, None);
+    };
+    let keeping = keeper.start(options.clone(), stores.clone()).await;
+    (archive.with_hot(keeper.hot().writer()), Some(keeping))
 }
 
 /// The outcome of a cycle. A cycle that an unreadable row stopped chained nothing. The row is

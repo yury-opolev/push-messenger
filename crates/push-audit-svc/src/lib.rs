@@ -8,6 +8,7 @@
 pub mod archive;
 pub mod config;
 pub mod drain;
+pub mod hot;
 mod key_distinct;
 mod key_ids;
 pub mod keys;
@@ -21,5 +22,5 @@ pub mod trail;
 pub mod trail_notes;
 
 pub use config::{Startup, StartupError};
-pub use service::{Settings, cycle, drain_until, run, serve};
+pub use service::{Pipeline, Settings, cycle, drain_until, drain_with, run, serve};
 pub use trail::Trail;

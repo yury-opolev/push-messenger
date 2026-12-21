@@ -3,7 +3,9 @@ use std::collections::BTreeMap;
 
 use push_audit::CONFIG_FILE_VARIABLE;
 
+use super::hot::{EXPORT_ROLE, WRITER_ROLE};
 use super::*;
+use crate::hot::schema::HotRoles;
 
 const ENABLED: &str = r#"{"enabled": true, "retention": {"days": 365, "deletedAccountDays": 365},
     "sink": {"primary": {"type": "immutableBlob", "provider": "s3", "container": "trail",
@@ -29,6 +31,10 @@ impl Environment {
             (
                 MESSAGING_DATABASE.url,
                 "postgres://drain:secret@db/push_messaging".to_string(),
+            ),
+            (
+                HOT_DATABASE.url,
+                "postgres://audit:secret@db/push_audit".to_string(),
             ),
             (ARCHIVE_URL, "s3://archive-bucket/trail".to_string()),
             (STAGING_URL, "s3://staging-bucket/trail".to_string()),
@@ -161,6 +167,9 @@ fn entra_mode_reads_the_database_host_and_the_identity() {
         .with("PUSH_POSTGRES_AUTH", "azure-entra")
         .with(MESSAGING_DATABASE.host, "db.example.test")
         .with(MESSAGING_DATABASE.user, "push-audit-drain")
+        .without(HOT_DATABASE.url)
+        .with(HOT_DATABASE.host, "db.example.test")
+        .with(HOT_DATABASE.user, "push-audit")
         .read();
 
     let Ok(Startup::Run(config)) = entra else {
@@ -170,6 +179,71 @@ fn entra_mode_reads_the_database_host_and_the_identity() {
     assert!(
         matches!(config.database, DatabaseTarget::Entra(ref database) if database.name == "push_messaging")
     );
+    assert!(
+        matches!(config.hot.target, Some(DatabaseTarget::Entra(ref database)) if database.name == "push_audit")
+    );
+}
+
+/// `ENABLED` with the hot store's settings given as `hot`.
+fn enabled_with_hot(hot: &str) -> String {
+    ENABLED.replacen(
+        "\"enabled\": true,",
+        &format!("\"enabled\": true, \"hot\": {hot},"),
+        1,
+    )
+}
+
+#[test]
+fn a_hot_store_of_postgres_needs_its_database_and_none_needs_nothing() {
+    let missing = Environment::new(ENABLED).without(HOT_DATABASE.url).read();
+    assert!(matches!(missing, Err(StartupError::Missing(name)) if name == HOT_DATABASE.url));
+
+    let off = enabled_with_hot(r#"{"backend": "none"}"#);
+    let Ok(Startup::Run(config)) = Environment::new(&off).without(HOT_DATABASE.url).read() else {
+        panic!("a hot store that is off needs no database");
+    };
+    assert!(config.hot.target.is_none());
+    assert_eq!(config.hot.roles, HotRoles::default());
+}
+
+#[test]
+fn the_hot_database_must_not_be_the_messaging_database() {
+    let same = Environment::new(ENABLED)
+        .with(
+            HOT_DATABASE.url,
+            "postgres://audit:secret@db/push_messaging",
+        )
+        .read();
+
+    assert!(matches!(same, Err(StartupError::Invalid { name, .. }) if name == HOT_DATABASE.name));
+}
+
+#[test]
+fn the_tables_backend_is_refused_until_it_exists() {
+    let tables = enabled_with_hot(r#"{"backend": "tables", "tables": {"account": "audit"}}"#);
+
+    let refused = Environment::new(&tables).read();
+
+    assert!(
+        matches!(refused, Err(StartupError::Invalid { name, ref reason }) if name == "audit.hot.backend" && reason.contains("not implemented"))
+    );
+}
+
+#[test]
+fn hot_roles_are_read_and_checked() {
+    let renamed = Environment::new(ENABLED)
+        .with(WRITER_ROLE, " writer_x ")
+        .read();
+    let Ok(Startup::Run(config)) = renamed else {
+        panic!("{renamed:?}");
+    };
+    assert_eq!(config.hot.roles.writer, "writer_x");
+    assert_eq!(config.hot.roles.export, "push_audit_export");
+
+    let bad = Environment::new(ENABLED)
+        .with(EXPORT_ROLE, "export\"; --")
+        .read();
+    assert!(matches!(bad, Err(StartupError::Invalid { name, .. }) if name == EXPORT_ROLE));
 }
 
 #[test]

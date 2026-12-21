@@ -1,5 +1,5 @@
 """The audit sink writer in the chart (auditService): push-audit's Deployment, its
-ServiceAccount and NetworkPolicy, the drain role of the migration Job, the settings that
+ServiceAccount and NetworkPolicy, the drain role and the hot database step of the migration Job, the settings that
 message-svc mounts, and the refusals. Off, the render is the default one.
 
 Renders without a kubeconfig and never prints rendered output. Synthetic values only.
@@ -102,6 +102,10 @@ def check_deployment(docs):
         "PUSH_MESSAGING_DATABASE_PORT": "5432",
         "PUSH_MESSAGING_DATABASE_NAME": "push_messaging",
         "PUSH_MESSAGING_DATABASE_USER": "audit-drain",
+        "PUSH_AUDIT_HOT_DATABASE_HOST": "db.example.test",
+        "PUSH_AUDIT_HOT_DATABASE_PORT": "5432",
+        "PUSH_AUDIT_HOT_DATABASE_NAME": "push_audit",
+        "PUSH_AUDIT_HOT_DATABASE_USER": "audit-drain",
         "PUSH_AUDIT_ARCHIVE_URL": SERVICE["archiveUrl"],
         "PUSH_AUDIT_STAGING_URL": SERVICE["stagingUrl"],
         "PUSH_AUDIT_KEY_PROVIDER": "local",
@@ -164,6 +168,13 @@ def check_variants():
     env = env_of(pod["containers"][0])
     assert env["PUSH_MESSAGING_DATABASE_URL"] == {"secretKeyRef": {
         "name": "consumer-credentials", "key": "audit-database-url"}}
+    assert env["PUSH_AUDIT_HOT_DATABASE_URL"] == {"secretKeyRef": {
+        "name": "consumer-credentials", "key": "audit-hot-database-url"}}
+    init = pod["initContainers"][0]
+    assert init["name"] == "hot-migrate" and init["args"] == ["migrate"]
+    assert init["image"] == "push-messenger/audit:dev"
+    assert env_of(init) == {"PUSH_DATABASE_URL": {"secretKeyRef": {
+        "name": "consumer-credentials", "key": "audit-hot-owner-url"}}}
     assert env["PUSH_AUDIT_KEY_ID"] == "https://vault.example.test/keys/trail/1"
     assert env["PUSH_AUDIT_KEY_UNWRAP_IDS"] == "https://vault.example.test/keys/old/1"
     assert env["PUSH_AUDIT_UNLOCKED_ARCHIVE"] == "1"
@@ -174,6 +185,27 @@ def check_variants():
     pod = find(render(secondary), "Deployment", "trail-audit")["spec"]["template"]["spec"]
     assert env_of(pod["containers"][0])["PUSH_AUDIT_KEY_FILE_SECONDARY"] == \
         "/etc/push/audit-key/audit-trail-key-secondary"
+
+
+def check_hot(docs):
+    """The hot database is migrated by its own step of the Job, after message-svc."""
+    job = find(docs, "Job", "trail-migrate")["spec"]["template"]["spec"]
+    names = [step["name"] for step in job["initContainers"]] + [c["name"] for c in job["containers"]]
+    assert names == ["message-svc", "audit-hot", "auth", "worker"], names
+    step = next(c for c in job["initContainers"] if c["name"] == "audit-hot")
+    assert step["image"] == "push-messenger/audit:dev" and step["args"] == ["migrate"]
+    env = env_of(step)
+    assert env["PUSH_DATABASE_NAME"] == "push_audit" and env["PUSH_DATABASE_USER"] == "migrate"
+    assert env["PUSH_DATABASE_HOST"] == "db.example.test"
+    pod = find(docs, "Deployment", "trail-audit")["spec"]["template"]["spec"]
+    assert "initContainers" not in pod, "Entra migrates in the Job"
+    off = entra()
+    off["audit"]["hot"] = {"backend": "none"}
+    docs = render(off)
+    pod = find(docs, "Deployment", "trail-audit")["spec"]["template"]["spec"]
+    assert not any(name.startswith("PUSH_AUDIT_HOT") for name in env_of(pod["containers"][0]))
+    job = find(docs, "Job", "trail-migrate")["spec"]["template"]["spec"]
+    assert [step["name"] for step in job["initContainers"]] == ["message-svc", "auth"]
 
 
 def check_refusals():
@@ -217,6 +249,12 @@ def check_refusals():
         gateway="id-audit"), "not azure.workloadIdentity.clientIds.gateway")
     refused(lambda v: v["azure"]["workloadIdentity"]["clientIds"].update(audit=""),
             "azure.workloadIdentity.clientIds.audit")
+    refused(lambda v: v["audit"].update(hot={"backend": "tables", "tables": {"account": "audit"}}),
+            "audit.hot.backend tables is not implemented yet")
+    refused(lambda v: v["audit"].update(hot={"postgres": {"database": "push_messaging"}}),
+            "audit.hot.postgres.database must differ")
+    refused(lambda v: v["audit"].update(hot={"postgres": {"host": "other.example.test"}}),
+            "audit.hot.postgres.host is not supported")
     refused(lambda v: v["audit"].update(attachments="bytes"), "cannot keep attachment bytes yet")
     refused(lambda v: v.update(postgres={"enabled": True}), "needs an external PostgreSQL")
 
@@ -254,6 +292,7 @@ def main():
     docs = render(entra())
     deployment = check_deployment(docs)
     check_policy(docs)
+    check_hot(docs)
     check_message_svc(docs, deployment)
     check_variants()
     check_refusals()

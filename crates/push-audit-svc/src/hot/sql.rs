@@ -1,0 +1,37 @@
+//! The statements of the hot store. Each takes its values as parameters.
+
+/// Inserts a batch from parallel arrays. The members come as `{id,id}` texts, because
+/// the lists of the rows differ in length. A row that exists already is left as it is.
+pub const INSERT: &str = "\
+    INSERT INTO audit.record \
+        (day, shard, seq, record_id, conversation_id, actor_id, kind, occurred_at, members, line) \
+    SELECT day, shard, seq, record_id, conversation_id, actor_id, kind, occurred_at, \
+           members::uuid[], line \
+    FROM UNNEST($1::date[], $2::int[], $3::bigint[], $4::uuid[], $5::uuid[], $6::uuid[], \
+                $7::text[], $8::timestamptz[], $9::text[], $10::text[]) \
+        AS batch(day, shard, seq, record_id, conversation_id, actor_id, kind, occurred_at, \
+                 members, line) \
+    ON CONFLICT DO NOTHING";
+
+pub const MARK_LOADED: &str = "\
+    INSERT INTO audit.loaded_day (day, shard, manifest, records) VALUES ($1, $2, $3, $4) \
+    ON CONFLICT DO NOTHING";
+
+/// The lines that may match a query: $1 and $2 bound the days, $3 is the conversation, $4 the
+/// actor, $5 whether the actor's own records count and $6 whether those of the conversations
+/// that listed the actor count.
+pub const CANDIDATES: &str = "\
+    SELECT line FROM audit.record AS record \
+    WHERE record.day BETWEEN $1 AND $2 \
+      AND ($3::uuid IS NULL OR record.conversation_id = $3) \
+      AND ($4::uuid IS NULL OR ($5 AND record.actor_id = $4) OR ($6 AND \
+           record.conversation_id IN (SELECT listed.conversation_id FROM audit.record AS listed \
+               WHERE listed.day BETWEEN $1 AND $2 AND listed.members @> ARRAY[$4::uuid]))) \
+    ORDER BY record.day, record.shard, record.seq";
+
+pub const ENSURE_DAYS: &str = "\
+    SELECT audit.create_day(day::date) FROM generate_series($1::date, $2::date, '1 day') AS day";
+
+pub const DAYS: &str = "SELECT day, bytes, manifest FROM audit.day_status()";
+
+pub const DROP_DAY: &str = "SELECT audit.drop_day($1)";

@@ -68,6 +68,10 @@ fn an_archive_of_local_files_stops_the_binary_without_the_override() {
             "PUSH_MESSAGING_DATABASE_URL",
             "postgres://drain@127.0.0.1:1/push_messaging",
         )
+        .env(
+            "PUSH_AUDIT_HOT_DATABASE_URL",
+            "postgres://audit@127.0.0.1:1/push_audit",
+        )
         .env("PUSH_AUDIT_ARCHIVE_URL", folder("archive"))
         .env("PUSH_AUDIT_STAGING_URL", folder("staging"))
         .env("PUSH_AUDIT_KEY_PROVIDER", "local")

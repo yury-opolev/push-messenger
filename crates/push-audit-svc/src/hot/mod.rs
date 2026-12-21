@@ -1,0 +1,127 @@
+//! The hot store: recent records in PostgreSQL, for fast export. The archive stays the record.
+//!
+//! The store sits behind three small traits, so the drain, the keeper and the export depend
+//! on none of its storage. [`Hot::none`] does nothing and makes exports read the archive.
+//! A day counts as loaded only when its marker exists: the marker is written after the day
+//! was read back from the archive and verified against the ledger's manifest.
+
+pub mod archive_query;
+pub mod keeper;
+mod line;
+pub mod load;
+mod none;
+pub mod postgres;
+pub mod query;
+pub mod schema;
+mod sql;
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use push_audit::Hash;
+use push_audit::record::Day;
+
+use crate::archive::ArchiveError;
+
+pub use line::HotLine;
+pub use none::NoHot;
+pub use query::Query;
+
+/// Why the hot store cannot serve.
+#[derive(Debug, thiserror::Error)]
+pub enum HotError {
+    #[error("the hot store failed: {0}")]
+    Database(#[from] sqlx::Error),
+    /// The hot store is off. Exports read the archive.
+    #[error("the hot store is off")]
+    Disabled,
+    #[error("a record line cannot be read: {0}")]
+    Unreadable(String),
+    #[error(transparent)]
+    Archive(#[from] ArchiveError),
+}
+
+/// A day that was loaded whole from its verified manifest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoadedDay {
+    pub day: Day,
+    pub shard: u32,
+    pub manifest: Hash,
+    pub records: u64,
+}
+
+/// A partition of the hot store: its day, its size, and the manifest it was loaded from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HotDay {
+    pub day: Day,
+    pub bytes: u64,
+    pub manifest: Option<Hash>,
+}
+
+#[async_trait]
+pub trait HotWriter: Send + Sync {
+    /// Stores the lines. A line that is stored already is left as it is.
+    async fn insert(&self, lines: &[HotLine]) -> Result<(), HotError>;
+
+    /// Marks a day as loaded from its manifest.
+    async fn mark_loaded(&self, day: &LoadedDay) -> Result<(), HotError>;
+}
+
+#[async_trait]
+pub trait HotReader: Send + Sync {
+    /// The lines that may match `query`, by day, shard and sequence number. A superset is
+    /// allowed: [`query::Matcher`] decides.
+    async fn candidates(&self, query: &Query) -> Result<Vec<HotLine>, HotError>;
+}
+
+#[async_trait]
+pub trait HotMaintenance: Send + Sync {
+    /// Makes sure each day from `from` to `to` has a partition.
+    async fn ensure_days(&self, from: Day, to: Day) -> Result<(), HotError>;
+
+    /// The partitions that exist, oldest first.
+    async fn days(&self) -> Result<Vec<HotDay>, HotError>;
+
+    /// Drops the partition and the marker of a day that has a marker.
+    async fn drop_day(&self, day: Day) -> Result<(), HotError>;
+}
+
+/// The hot store as the drain, the keeper and the export use it.
+#[derive(Clone)]
+pub struct Hot {
+    writer: Arc<dyn HotWriter>,
+    reader: Arc<dyn HotReader>,
+    maintenance: Arc<dyn HotMaintenance>,
+}
+
+impl Hot {
+    pub fn new(
+        writer: Arc<dyn HotWriter>,
+        reader: Arc<dyn HotReader>,
+        maintenance: Arc<dyn HotMaintenance>,
+    ) -> Hot {
+        Hot {
+            writer,
+            reader,
+            maintenance,
+        }
+    }
+
+    /// No hot store: every write is accepted and dropped.
+    pub fn none() -> Hot {
+        let none = Arc::new(NoHot);
+        Hot::new(none.clone(), none.clone(), none)
+    }
+
+    pub fn writer(&self) -> Arc<dyn HotWriter> {
+        self.writer.clone()
+    }
+
+    pub fn reader(&self) -> Arc<dyn HotReader> {
+        self.reader.clone()
+    }
+
+    pub fn maintenance(&self) -> Arc<dyn HotMaintenance> {
+        self.maintenance.clone()
+    }
+}
