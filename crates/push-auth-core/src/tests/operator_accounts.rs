@@ -23,7 +23,7 @@ use crate::external::NewAccount;
 use crate::limits::{Limits, MemoryCounter};
 use crate::{AuthError, Directory, JoinPolicy, Principal, Tokens};
 
-const TOKEN: &str = "operator-token-of-the-account-tests-0123456789";
+pub(super) const TOKEN: &str = "operator-token-of-the-account-tests-0123456789";
 const FLAG: &str = "/v1/admin/users/admin";
 const INVITATIONS: &str = "/v1/admin/operator-invitations";
 
