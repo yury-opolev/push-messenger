@@ -245,7 +245,7 @@ impl<M: Messenger> Core<M> {
             call.unmute();
         }
         tracing::info!(event = "contact_prompt", call = true);
-        self.prompt_contact(peer, chat, text).await;
+        self.prompt_contact(None, peer, chat, text).await;
     }
 
     /// The bridge stops: a call to a contact still undecided fails.

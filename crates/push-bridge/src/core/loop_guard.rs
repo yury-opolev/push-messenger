@@ -121,12 +121,19 @@ impl<M: Messenger> Core<M> {
 
     /// A message by `sender` (not the agent) in `conversation`: a person's starts a chat
     /// with an agent's count again.
-    pub(super) async fn loop_message(&mut self, conversation: ConversationId, sender: UserId) {
-        if !self.loops.chats.contains_key(&conversation) {
+    pub(super) fn loop_message(&mut self, conversation: ConversationId, sender: UserId) {
+        let Some(chat) = self.loops.chats.get(&conversation) else {
             return;
-        }
-        let person =
-            sender == self.owner || self.peer(sender).await.is_some_and(|peer| !peer.agent);
+        };
+        let peers = &self.contacts.peers;
+        // A sender whose profile was never read is not the other agent when that one's was.
+        let agent_read = peers
+            .values()
+            .filter_map(|(peer, _)| peer.as_ref())
+            .any(|peer| peer.agent && peer.handle == chat.handle);
+        let person = sender == self.owner
+            || (agent_read && !peers.contains_key(&sender))
+            || self.known_peer(sender).is_some_and(|peer| !peer.agent);
         if !person {
             return;
         }

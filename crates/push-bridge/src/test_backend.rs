@@ -58,6 +58,8 @@ struct Script {
     accepts_contacts: bool,
     /// Who each contact prompt was from, in order.
     contact_infos: Vec<ContactInfo>,
+    /// The next contact prompts wait for these before they are taken.
+    contact_holds: VecDeque<oneshot::Receiver<()>>,
     /// Takes images with prompts and steers.
     accepts_images: bool,
     /// The images prompted or steered with, in order.
@@ -101,6 +103,7 @@ impl TestBackend {
                 text_format: TextFormat::Plain,
                 accepts_contacts: false,
                 contact_infos: Vec::new(),
+                contact_holds: VecDeque::new(),
                 accepts_images: false,
                 images: Vec::new(),
                 steers_images: true,
@@ -259,6 +262,13 @@ impl TestBackend {
             .collect()
     }
 
+    /// The next contact prompt is taken only once the sender is used or dropped.
+    pub fn hold_next_contact(&self) -> oneshot::Sender<()> {
+        let (release, hold) = oneshot::channel();
+        self.lock().contact_holds.push_back(hold);
+        release
+    }
+
     /// Who each contact prompt so far was from, in order.
     pub fn contact_infos(&self) -> Vec<ContactInfo> {
         self.lock().contact_infos.clone()
@@ -388,6 +398,10 @@ impl Backend for TestBackend {
         info: ContactInfo,
         text: &str,
     ) -> Result<(), BackendError> {
+        let hold = self.lock().contact_holds.pop_front();
+        if let Some(hold) = hold {
+            let _ = hold.await;
+        }
         self.lock().contact_infos.push(info);
         self.record(format!("contact {} {text}", contact.0));
         Ok(())

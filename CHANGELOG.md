@@ -218,10 +218,13 @@ Notable changes for consumers of push-messenger. Newest first.
 ### Fixed
 
 - **The agent bridge answers a contact's first text in a new chat.** The bridge dropped it
-  without a word when the text came before the kind of the chat was known. The next text
-  was answered. The bridge now keeps such a text until the server says that the chat is
-  direct, also while the server is away and over a restart. A group is still never
-  answered. See [a new chat](docs/agent-bridge.md#22-inbound-policy-and-agent-turns).
+  without a word when the text came before the kind of the chat was known. The bridge now
+  keeps a contact's texts until the server says that the sender is an accepted contact and
+  that the chat is direct. They wait in their order, also while the server is away. An
+  accepted contact no longer hears "This agent is private." when the bridge could not ask.
+  A group is still never answered. Few texts may wait, and the owner is told how many were
+  lost. After a restart, waiting texts of the last 10 minutes are answered. See
+  [texts that wait](docs/agent-bridge.md#22-inbound-policy-and-agent-turns).
 
 ### Security
 

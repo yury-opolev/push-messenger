@@ -8,6 +8,9 @@ use crate::core::PRIVATE;
 use crate::core::tests::{Harness, settle};
 use crate::messenger::{Call, param};
 
+/// The owner hears of lost texts at most once in this time.
+const HOUR: Duration = Duration::from_secs(3_600);
+
 /// Longer than the texts wait for a server that answers without the kind.
 const GIVEN_UP: Duration = Duration::from_secs(60);
 
@@ -58,12 +61,10 @@ async fn texts_wait_for_the_kind_and_are_answered_once_in_order() {
         "nothing before the kind is known"
     );
     tokio::time::sleep(GIVEN_UP).await;
-    // A command is answered by the core at once, an echo by the backend a little later.
-    let mut said = said(&h, chat);
-    said.sort();
+    let said = said(&h, chat);
     assert_eq!(said.len(), 3, "{said:?}");
-    assert!(said[0].starts_with("Echo: "), "{said:?}");
-    assert_eq!(said[1], "echo: one");
+    assert_eq!(said[0], "echo: one");
+    assert!(said[1].starts_with("Echo: "), "{said:?}");
     assert!(said[2].starts_with("echo: two"), "{said:?}");
     assert!(h.replies().iter().all(|reply| !reply.contains("@alice")));
 }
@@ -94,7 +95,7 @@ async fn the_owner_alone_hears_of_texts_whose_chat_stays_unknown() {
     assert!(said(&h, chat).is_empty());
     let told = said(&h, h.messenger.conversation());
     assert_eq!(told.len(), 1, "{told:?}");
-    assert!(told[0].starts_with("Texts from @alice that did not reach Echo: 2."));
+    assert!(told[0].starts_with("Texts that did not reach Echo: 2 from @alice."));
     assert!(!told[0].contains("secret"));
     // The next text asks again.
     h.messenger.says(alice, "three");
@@ -130,4 +131,306 @@ async fn someone_blocked_while_their_text_waits_does_not_reach_the_agent() {
         )));
     tokio::time::sleep(GIVEN_UP).await;
     assert_eq!(said(&h, chat), [PRIVATE]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_backend_gets_a_contacts_texts_one_after_the_other() {
+    let mut h = Harness::named("Test");
+    h.backend.set_accepts_contacts(true);
+    h.messenger.set_inbound(InboundPolicy::Contacts);
+    let alice = h.messenger.add_user("alice", false);
+    h.messenger.set_contact(alice, ContactState::Accepted);
+    let first = h.backend.hold_next_contact();
+    h.start();
+    settle().await;
+    h.messenger.says(alice, "one");
+    settle().await;
+    h.messenger.says(alice, "two");
+    settle().await;
+    assert_eq!(h.count("contact"), 0);
+    drop(first);
+    h.backend.wait_for("contact", 2).await;
+    let calls = h.backend.calls();
+    let taken: Vec<&String> = calls
+        .iter()
+        .filter(|call| call.starts_with("contact"))
+        .collect();
+    assert!(
+        taken[0].ends_with(" one") && taken[1].ends_with(" two"),
+        "{taken:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_open_question_takes_the_texts_that_wait_behind_it() {
+    let (h, alice, chat) = started().await;
+    for text in ["ask", "blue", "bye"] {
+        h.messenger.says(alice, text);
+    }
+    tokio::time::sleep(GIVEN_UP).await;
+    let said = said(&h, chat);
+    assert_eq!(
+        said[said.len() - 2..],
+        ["you chose: Blue", "echo: bye"],
+        "{said:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_relationship_that_cannot_be_asked_again_is_not_a_no() {
+    let (h, alice, chat) = started().await;
+    // The kind comes after the relationship is out of date, and the server is gone again.
+    for _ in 0..20 {
+        h.messenger.next_kind(Err(SdkError::Offline));
+    }
+    h.messenger.next_relationship(Ok(ContactState::Accepted));
+    for _ in 0..3 {
+        h.messenger.next_relationship(Err(SdkError::Offline));
+    }
+    h.messenger.says(alice, "one");
+    h.messenger.says(alice, "two");
+    tokio::time::sleep(10 * GIVEN_UP).await;
+    assert_eq!(said(&h, chat), ["echo: one", "echo: two"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_accepted_relationship_out_of_date_is_not_a_yes() {
+    let (h, alice, chat) = started().await;
+    h.messenger.says(alice, "one");
+    tokio::time::sleep(2 * GIVEN_UP).await;
+    h.messenger.next_relationship(Err(SdkError::Offline));
+    h.messenger.next_relationship(Ok(ContactState::Blocked));
+    h.messenger.says(alice, "two");
+    settle().await;
+    assert_eq!(said(&h, chat), ["echo: one"]);
+    tokio::time::sleep(GIVEN_UP).await;
+    assert_eq!(said(&h, chat), ["echo: one", PRIVATE]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_contacts_text_waits_while_nobody_can_say_who_they_are() {
+    let (h, alice, chat) = started().await;
+    h.messenger.next_relationship(Err(SdkError::Offline));
+    h.messenger.next_relationship(Err(SdkError::Timeout));
+    h.messenger.says(alice, "one");
+    settle().await;
+    assert!(said(&h, chat).is_empty());
+    tokio::time::sleep(GIVEN_UP).await;
+    assert_eq!(said(&h, chat), ["echo: one"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_owners_own_agent_waits_while_its_profile_cannot_be_read() {
+    let (h, _, _) = started().await;
+    h.messenger.change_inbound(InboundPolicy::OwnerAgents);
+    let own = h.messenger.add_agent("own", h.messenger.owner_id());
+    h.messenger.set_contact(own, ContactState::Accepted);
+    h.messenger.fail_next_profile(SdkError::Offline);
+    h.messenger.says(own, "one");
+    tokio::time::sleep(GIVEN_UP).await;
+    let chat = h.messenger.conversation_with(own);
+    assert_eq!(said(&h, chat), ["echo: one"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_owner_is_not_held_up_by_a_waiting_contact() {
+    let (h, alice, chat) = started().await;
+    h.messenger.delay_answers(Duration::from_secs(20));
+    h.messenger.says(alice, "one");
+    settle().await;
+    h.messenger.owner_says("hello");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let edits = h.messenger.edits();
+    assert!(edits.iter().any(|(_, body)| body.contains("echo: hello")));
+    tokio::time::sleep(2 * GIVEN_UP).await;
+    assert_eq!(said(&h, chat), ["echo: one"]);
+}
+
+/// The server is away for the next `count` questions about a chat.
+fn away(h: &Harness, count: usize) {
+    for _ in 0..count {
+        h.messenger.next_kind(Err(SdkError::Offline));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_contact_has_few_texts_waiting_and_the_owner_hears_of_the_rest() {
+    let (h, alice, chat) = started().await;
+    away(&h, 5);
+    for number in 0..25 {
+        h.messenger.says(alice, &format!("{number}"));
+    }
+    tokio::time::sleep(GIVEN_UP).await;
+    let answers: Vec<String> = (0..20).map(|number| format!("echo: {number}")).collect();
+    assert_eq!(said(&h, chat), answers);
+    let told = said(&h, h.messenger.conversation());
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains(": 5 from @alice."), "{told:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn long_texts_fill_the_room_sooner() {
+    let (h, alice, chat) = started().await;
+    away(&h, 5);
+    let long = "x".repeat(100 * 1024);
+    for _ in 0..3 {
+        h.messenger.says(alice, &long);
+    }
+    tokio::time::sleep(GIVEN_UP).await;
+    let starts = said(&h, chat);
+    let starts = starts.iter().filter(|text| text.starts_with("echo: "));
+    assert_eq!(starts.count(), 2);
+    let told = said(&h, h.messenger.conversation());
+    assert!(told[0].contains(": 1 from @alice."), "{told:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn all_contacts_together_have_room_for_few_texts_too() {
+    let (h, _, _) = started().await;
+    away(&h, 100);
+    let mut chats = Vec::new();
+    for number in 0..11 {
+        let user = h.messenger.add_user(&format!("user-{number}"), false);
+        h.messenger.set_contact(user, ContactState::Accepted);
+        chats.push(h.messenger.conversation_with(user));
+        for _ in 0..20 {
+            h.messenger.says(user, "hi");
+        }
+    }
+    tokio::time::sleep(10 * GIVEN_UP).await;
+    let answered: usize = chats.iter().map(|chat| said(&h, *chat).len()).sum();
+    assert_eq!(answered, 200);
+    let told = said(&h, h.messenger.conversation());
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains(": 20 from others."), "{told:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_owner_hears_of_lost_texts_once_an_hour() {
+    let (h, alice, _) = started().await;
+    let bob = h.messenger.add_user("bob", false);
+    h.messenger.set_contact(bob, ContactState::Accepted);
+    for (user, wait) in [(alice, GIVEN_UP), (alice, GIVEN_UP), (bob, GIVEN_UP)] {
+        for _ in 0..7 {
+            h.messenger.next_kind(Ok(None));
+        }
+        h.messenger.says(user, "one");
+        tokio::time::sleep(wait).await;
+    }
+    let owner = h.messenger.conversation();
+    assert_eq!(said(&h, owner).len(), 1);
+    tokio::time::sleep(HOUR).await;
+    let told = said(&h, owner);
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(told[1].contains("1 from @alice"), "{told:?}");
+    assert!(told[1].contains("1 from @bob"), "{told:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_owner_does_not_hear_of_contacts_the_policy_keeps_out() {
+    let (h, alice, chat) = started().await;
+    h.messenger.change_inbound(InboundPolicy::OwnerOnly);
+    for _ in 0..7 {
+        h.messenger.next_kind(Ok(None));
+    }
+    h.messenger.says(alice, "one");
+    tokio::time::sleep(GIVEN_UP).await;
+    assert!(said(&h, chat).is_empty());
+    assert!(said(&h, h.messenger.conversation()).is_empty());
+    h.messenger.says(alice, "two");
+    tokio::time::sleep(GIVEN_UP).await;
+    assert_eq!(said(&h, chat), [PRIVATE]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_text_deleted_or_edited_while_it_waits_is_not_answered_as_written() {
+    let (h, alice, chat) = started().await;
+    away(&h, 3);
+    let mut deleted = h.messenger.says(alice, "one");
+    let mut edited = h.messenger.says(alice, "two");
+    settle().await;
+    (deleted.deleted, deleted.body) = (true, None);
+    h.messenger.inject(Event::MessageDeleted(deleted));
+    edited.body = Some("three".to_owned());
+    h.messenger.inject(Event::MessageEdited(edited));
+    tokio::time::sleep(GIVEN_UP).await;
+    assert_eq!(said(&h, chat), ["echo: three"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_bridge_does_not_stop_later_for_a_waiting_text() {
+    let (mut h, alice, _) = started().await;
+    away(&h, 1_000);
+    h.messenger.says(alice, "one");
+    settle().await;
+    h.stop().await.unwrap();
+    settle().await;
+    let held = std::sync::Arc::strong_count(&h.messenger);
+    assert_eq!(held, 1, "nothing asks for the text any more");
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_what_still_waits_is_noted_for_the_next_run() {
+    let (mut h, alice, chat) = started().await;
+    let bob = h.messenger.add_user("bob", false);
+    h.messenger.set_contact(bob, ContactState::Accepted);
+    for _ in 0..7 {
+        h.messenger.next_kind(Ok(None));
+    }
+    h.messenger.says(alice, "one");
+    settle().await;
+    let noted = h.state.get().unhandled.waiting;
+    assert!(noted.contains_key(&chat.to_string()), "also for a kill");
+    // Given up: nobody asks about it again.
+    tokio::time::sleep(GIVEN_UP).await;
+    away(&h, 1_000);
+    let first = h.messenger.says(bob, "two");
+    h.messenger.says(bob, "three");
+    settle().await;
+    h.stop().await.unwrap();
+    let with_bob = h.messenger.conversation_with(bob);
+    let waiting = [(with_bob.to_string(), first.seq.unwrap())];
+    assert_eq!(h.state.get().unhandled.waiting, waiting.into());
+}
+
+/// A text of `sender` that an earlier run left, stored `minutes` ago.
+fn left(h: &Harness, sender: UserId, text: &str, minutes: i64) -> push_sdk::Message {
+    let chat = h.messenger.conversation_with(sender);
+    let mut message = h.messenger.message(chat, sender, MessageKind::Text, text);
+    message.server_ts = message.server_ts.map(|now| now - minutes * 60_000_000);
+    h.messenger.keep_in_history(message.clone());
+    message
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_next_run_answers_young_texts_before_newer_ones() {
+    let mut h = Harness::named("Test");
+    h.backend.set_accepts_contacts(true);
+    h.messenger.set_inbound(InboundPolicy::Contacts);
+    let alice = h.messenger.add_user("alice", false);
+    h.messenger.set_contact(alice, ContactState::Accepted);
+    left(&h, alice, "handled", 3);
+    let first = left(&h, alice, "too old", 11);
+    left(&h, alice, "young", 9);
+    let chat = h.messenger.conversation_with(alice).to_string();
+    let seq = first.seq.unwrap();
+    h.state
+        .update(|state| state.unhandled.waiting = [(chat, seq)].into())
+        .unwrap();
+    h.messenger.delay_answers(Duration::from_secs(1));
+    h.start();
+    settle().await;
+    // The server delivers this one, and has it in the history too.
+    let new = left(&h, alice, "new", 0);
+    h.messenger.inject(Event::MessageAdded(new));
+    let late = left(&h, alice, "late", 12);
+    h.messenger.inject(Event::MessageAdded(late));
+    tokio::time::sleep(GIVEN_UP).await;
+    let calls = h.backend.calls();
+    let prompts = calls.iter().filter(|call| call.starts_with("contact"));
+    let texts: Vec<&str> = prompts.filter_map(|call| call.split(' ').nth(2)).collect();
+    assert_eq!(texts, ["young", "new", "late"]);
+    assert!(h.state.get().unhandled.waiting.is_empty());
+    let told = said(&h, h.messenger.conversation());
+    assert!(told[0].contains(": 1 from @alice."), "{told:?}");
 }

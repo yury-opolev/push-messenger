@@ -10,6 +10,7 @@ use push_sdk::{SecretError, SecretStore};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::unhandled::Unhandled;
 use crate::whole_file;
 
 /// The state file's name in the bridge's folder.
@@ -41,6 +42,8 @@ pub struct State {
     /// The agent's actions waiting for its owner, by action id: what the bridge still
     /// has to do once the owner approves (spec 2026-11-09 proactive agents §7.3).
     pub pending_actions: BTreeMap<String, PendingAction>,
+    /// Contacts' texts that did not reach the backend.
+    pub unhandled: Unhandled,
 }
 
 /// An action of the agent that waits for its owner.

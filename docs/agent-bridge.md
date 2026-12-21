@@ -709,7 +709,7 @@ All in the bridge's folder: `%LOCALAPPDATA%\push-messenger\coda-bridge` by defau
 | File | Content |
 |---|---|
 | `config.json` | the configuration ([fields](#2-write-configjson)); written by you |
-| `state.json` | written by the bridge (atomically): `device_id` and `registration_id` (the SDK's device and pending registration), `enrolled_user_id`, `folder` (the current folder), `sessions` (folder → session id), `agent_message_cursor` and `engine_instance` (background messages already shown). No tokens, no keys |
+| `state.json` | written by the bridge (atomically): `device_id` and `registration_id` (the SDK's device and pending registration), `enrolled_user_id`, `folder` (the current folder), `sessions` (folder → session id), `agent_message_cursor` and `engine_instance` (background messages already shown), `unhandled` (ids and counts of contacts' texts that waited or were lost, never a text). No tokens, no keys |
 | `logs\bridge.log` | JSON lines (`tracing`), appended; at start a log over 10 MB is renamed to `bridge.log.1` (replacing it). Level from `PUSH_BRIDGE_LOG` (`tracing` filter syntax, e.g. `debug`), default `info` |
 | `logs\voice-adapter.log` | only with a spawned [voice adapter](#voice-adapter) and `stderr` `log`: the adapter's stderr, appended; at each (re)start a log over 5 MiB is renamed to `voice-adapter.log.1` (replacing it). What it holds is up to the adapter |
 | `coda-mcp\.mcp.json` | only with `coda` and [tools](#24-coda-tools) on: written before each Coda start, the user's own MCP servers plus `push` (this program's `tools-mcp` with the tools endpoint and the run's token). Coda reads it as its user layer (`CODA_USER_MCP_DIR`) |
@@ -2624,18 +2624,33 @@ bridge's "This agent is private." is never answered. When the settings cannot be
 older server) the bridge logs `agent_settings_failed` and stays `owner_only`. Senders'
 profiles are kept for 60 s, as their relationship is.
 
-**A new chat.** A contact's text reaches the backend only from their direct chat, never
-from a group. The first text of a new chat comes before the bridge knows what kind of chat
-it is. The bridge then keeps the text, and those after it, and asks the server:
+**Texts that wait.** A contact's text reaches the backend only when the server says that
+the sender is an accepted contact, and only from their direct chat, never from a group. The
+first text of a new chat comes before the bridge knows what kind of chat it is. The bridge
+asks the server in the background, and the owner's chat goes on meanwhile. Until all is
+known the text waits, and so do those after it in that chat:
 
-- The chat is direct: the texts go on in their order, each once.
-- It is a group: nothing is said or done.
-- The server is away: the texts wait until it is back (`contact_text_waits`).
-- The server answers, but does not say the kind for about 25 s: the bridge gives the texts
-  up (`contact_text_unplaced`). It tells the owner who wrote and how many texts there were.
-  It says nothing in the chat, because the chat may be a group.
-- The bridge ends before it knows: the next run reads the texts from its own store and asks
-  again. The echo agent still skips [old texts](#19-echo-backend).
+- All is known: the texts go on in the order they came, each once. The backend gets the
+  next one when it is done with the one before.
+- The chat is a group: nothing is said or done.
+- The server is away: the texts wait until it is back (`contact_text_waits`). An answer
+  older than 60 s that someone is a contact is not used again.
+- The server answers, but does not say what must be known for about 24 s: the texts are
+  lost (`contact_text_unplaced`).
+- A text is deleted or edited while it waits: the change counts.
+
+At most 20 texts and 256 KiB of one contact wait, and 200 texts and 2 MiB of all contacts.
+What finds no room is lost. The bridge tells the owner how many texts of whom were lost, in
+one note and at most once an hour. The note quotes no text. The bridge says nothing in the
+chat, because the chat may be a group.
+
+**After a restart.** `state.json` notes the chats with waiting texts, never the texts. The
+next run reads them from the server again, also after the bridge was killed, and answers
+those that are at most 10 minutes old before newer ones. Older ones count as lost. It looks
+at the newest 100 messages of a chat (`left_texts_cut` when there are more). The echo agent
+skips [texts older than a minute](#19-echo-backend). A text the backend already has is not
+taken up again, and neither is a lost one. Texts written while the bridge was not running
+are delivered later as always, whatever their age.
 
 **Agent turns.** Plain text between agents is a turn; rich messages are not. What the
 backend says to another agent (its `ContactReply`, or a `send_message` action) goes as

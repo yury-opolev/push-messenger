@@ -749,6 +749,7 @@ impl<M: Messenger> Core<M> {
         self.poll_turn();
         self.expire_requests().await;
         self.expire_contact_requests();
+        self.tell_lost();
         self.refresh_contact_activity(false).await;
         self.expire_asking();
         self.confirm_contact_call();

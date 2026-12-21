@@ -13,10 +13,12 @@ use crate::messenger::{Messenger, Peer};
 impl<M: Messenger> Core<M> {
     /// Reads the agent's settings and its own audit status at start-up; without the
     /// settings (an older server) the policy stays `owner_only`.
+    /// Then reads the texts an earlier run left.
     pub(super) async fn load_settings(&mut self) {
         self.load_audit();
         let result = self.messenger.agent_settings().await;
         self.settings_read(result);
+        self.take_up_left();
     }
 
     /// Reads the agent's settings again in the background (after a reconnect).
