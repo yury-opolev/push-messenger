@@ -7,7 +7,7 @@ mod remote;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use push_bridge::agent_client::{SignInError, open_client, sign_in_once};
@@ -19,9 +19,9 @@ use push_bridge::control::{Action, Calls, ControlCall, ControlHandle, ControlHub
 use push_bridge::core::{Bridge, BridgeError, BridgeOptions, CallFlag};
 use push_bridge::echo::EchoBackend;
 use push_bridge::enroll_code::read_process_code;
-use push_bridge::forward::forward;
+use push_bridge::forward::{forward, listen};
 use push_bridge::logging;
-use push_bridge::messenger::{EVENT_QUEUE, Reconnect, SdkMessenger};
+use push_bridge::messenger::{Reconnect, SdkMessenger, unplaced_texts};
 use push_bridge::setup;
 use push_bridge::signer::{KeyError, open_key};
 use push_bridge::state::{self, StateFile};
@@ -561,9 +561,9 @@ async fn run(dir: &Path) -> Result<(), Failure> {
             break Err(Failure::sign_in(error));
         }
         tracing::info!(event = "signed_in");
-        // Before connecting, so the new connection's first events reach this loop.
-        let (sender, messenger_events) = mpsc::channel(EVENT_QUEUE);
-        *target.lock().unwrap_or_else(PoisonError::into_inner) = sender;
+        // Before connecting: the new connection's first events reach this loop, and its
+        // listing hides which texts an earlier run never placed.
+        let messenger_events = listen(&target, unplaced_texts(&client));
         if let Err(error) = client.connect() {
             break Err(Failure::general(format!("Cannot connect: {error}")));
         }

@@ -19,9 +19,11 @@ use tokio::sync::{Notify, mpsc, oneshot};
 
 pub use crate::rich_body::{param, template};
 pub use call::Call;
+pub use kinds::unplaced_texts;
 
 mod audit;
 mod call;
+mod kinds;
 
 /// Events waiting for the core, as the SDK's own queue.
 pub const EVENT_QUEUE: usize = 10_000;
@@ -93,13 +95,12 @@ pub trait Messenger: Send + Sync + 'static {
         Err(not_available("conversations"))
     }
     /// Whether `conversation` is the direct conversation with `peer`; never opens one.
+    /// `None`: not even the server says what kind of conversation it is.
     async fn is_direct(
         &self,
         conversation: ConversationId,
         peer: UserId,
-    ) -> Result<bool, SdkError> {
-        Ok(self.existing_direct(peer).await? == Some(conversation))
-    }
+    ) -> Result<Option<bool>, SdkError>;
     /// Whether the agent is a member of the group `group` (`false` when unknown).
     async fn is_group_member(&self, _group: ConversationId) -> Result<bool, SdkError> {
         Err(not_available("conversations"))
@@ -360,17 +361,8 @@ impl Messenger for SdkMessenger {
         &self,
         conversation: ConversationId,
         peer: UserId,
-    ) -> Result<bool, SdkError> {
-        let with_peer = |conversation: &push_sdk::Conversation| {
-            conversation.kind == ConversationKind::Direct && conversation.peer == Some(peer)
-        };
-        if let Some(known) = self.client.conversation(conversation)? {
-            return Ok(with_peer(&known));
-        }
-        let listed = self.client.list_conversations().await?;
-        Ok(listed
-            .iter()
-            .any(|known| known.id == conversation && with_peer(known)))
+    ) -> Result<Option<bool>, SdkError> {
+        kinds::is_direct(&self.client, conversation, peer).await
     }
 
     async fn create_group(
@@ -451,6 +443,8 @@ struct Recorded {
     attachments: HashMap<AttachmentId, Vec<u8>>,
     /// The next downloads wait for these before they return.
     download_holds: VecDeque<oneshot::Receiver<()>>,
+    /// What the next questions for a conversation's kind get (see [`kinds`]).
+    kinds: VecDeque<Result<Option<bool>, SdkError>>,
     /// The audit state the SDK stored (see [`audit`]).
     audit: audit::Stored,
 }
@@ -911,8 +905,8 @@ impl Messenger for TestMessenger {
         &self,
         conversation: ConversationId,
         peer: UserId,
-    ) -> Result<bool, SdkError> {
-        Ok(self.lock().conversations.get(&peer) == Some(&conversation))
+    ) -> Result<Option<bool>, SdkError> {
+        self.scripted_kind(conversation, peer)
     }
 
     fn send_rich(&self, conversation: ConversationId, body: &str) -> Result<ClientMsgId, SdkError> {

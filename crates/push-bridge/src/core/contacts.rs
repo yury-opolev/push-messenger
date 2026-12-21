@@ -12,6 +12,7 @@ use push_sdk::{
 };
 use tokio::time::{Duration, Instant};
 
+use super::placing::ContactDone;
 use super::{Core, Internal};
 use crate::backend::{Answer, BackendError, BackendRequest, ContactId, RequestKind, Responder};
 use crate::cards::{self, CardKind, TypedOutcome};
@@ -95,7 +96,9 @@ pub(super) struct Contacts {
     /// Each user's profile (`None` when hidden) and when it was read.
     pub(super) peers: std::collections::HashMap<UserId, (Option<Peer>, Instant)>,
     /// Each contact's direct conversation with the agent.
-    conversations: std::collections::HashMap<UserId, ConversationId>,
+    pub(super) conversations: std::collections::HashMap<UserId, ConversationId>,
+    /// The texts whose chat may be a group (see [`super::placing`]).
+    pub(super) unplaced: super::placing::Unplaced,
     /// The contacts' open questions, oldest first.
     pub(super) open: Vec<ContactRequest>,
     /// The activity shown in each contact's conversation (not idle), and when it was sent.
@@ -112,6 +115,7 @@ impl Default for Contacts {
             states: std::collections::HashMap::new(),
             peers: std::collections::HashMap::new(),
             conversations: std::collections::HashMap::new(),
+            unplaced: super::placing::Unplaced::default(),
             open: Vec::new(),
             activity: std::collections::HashMap::new(),
             notice: NOTICE.to_owned(),
@@ -129,8 +133,7 @@ impl<M: Messenger> Core<M> {
         if !self.is_contact(user).await {
             return self.stranger(user, conversation);
         }
-        if !self.is_direct_with(user, conversation).await {
-            tracing::debug!(event = "contact_text_elsewhere");
+        if !self.in_direct_chat(&message) {
             return;
         }
         if self.before_start(&message) {
@@ -225,25 +228,6 @@ impl<M: Messenger> Core<M> {
         }
     }
 
-    /// Whether `conversation` is the direct chat with `user` (not a group); never opens
-    /// one.
-    async fn is_direct_with(&mut self, user: UserId, conversation: ConversationId) -> bool {
-        if let Some(known) = self.contacts.conversations.get(&user) {
-            return *known == conversation;
-        }
-        match self.messenger.is_direct(conversation, user).await {
-            Ok(true) => {
-                self.contacts.conversations.insert(user, conversation);
-                true
-            }
-            Ok(false) => false,
-            Err(error) => {
-                tracing::warn!(event = "contact_conversation_failed", code = error.code());
-                false
-            }
-        }
-    }
-
     /// A contact's text: `/help` and `/status` run, other commands are the owner's; with
     /// a question open the text answers it; else it goes to the backend. People (not
     /// `agent`s) are told once that the owner reads along.
@@ -306,7 +290,7 @@ impl<M: Messenger> Core<M> {
             let result = backend
                 .contact_prompt(ContactId(user.to_string()), info, &text)
                 .await;
-            let _ = internal.send(Internal::ContactPrompted { chat, result });
+            let _ = internal.send(Internal::Contact(ContactDone::Prompted { chat, result }));
         });
     }
 

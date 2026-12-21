@@ -6,6 +6,8 @@ use async_trait::async_trait;
 use push_sdk::{Event, Events};
 use tokio::sync::mpsc;
 
+use crate::messenger::EVENT_QUEUE;
+
 /// Where events come from; `None` once there are no more.
 #[async_trait]
 pub trait EventSource: Send + 'static {
@@ -37,6 +39,16 @@ pub fn forward(mut events: impl EventSource) -> Arc<Mutex<mpsc::Sender<Event>>> 
     target
 }
 
+/// Makes a new receiver the target of [`forward`]. It gets `first` before any new event.
+pub fn listen(target: &Mutex<mpsc::Sender<Event>>, first: Vec<Event>) -> mpsc::Receiver<Event> {
+    let (sender, receiver) = mpsc::channel(EVENT_QUEUE + first.len());
+    for event in first {
+        let _ = sender.try_send(event);
+    }
+    *target.lock().unwrap_or_else(PoisonError::into_inner) = sender;
+    receiver
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -56,13 +68,6 @@ mod tests {
         Event::ConnectionStateChanged(state)
     }
 
-    /// Makes a new receiver the target.
-    fn listen(target: &Mutex<mpsc::Sender<Event>>) -> mpsc::Receiver<Event> {
-        let (sender, receiver) = mpsc::channel(8);
-        *target.lock().unwrap() = sender;
-        receiver
-    }
-
     async fn next(receiver: &mut mpsc::Receiver<Event>) -> Option<Event> {
         tokio::time::timeout(Duration::from_secs(10), receiver.recv())
             .await
@@ -74,7 +79,9 @@ mod tests {
         let (source, events) = mpsc::channel(8);
         let target = forward(events);
 
-        let mut first = listen(&target);
+        let earlier = event(ConnectionState::Offline);
+        let mut first = listen(&target, vec![earlier.clone()]);
+        assert_eq!(next(&mut first).await, Some(earlier));
         source
             .send(event(ConnectionState::Connecting))
             .await
@@ -84,7 +91,7 @@ mod tests {
             Some(event(ConnectionState::Connecting))
         );
 
-        let mut second = listen(&target);
+        let mut second = listen(&target, Vec::new());
         source.send(event(ConnectionState::Offline)).await.unwrap();
         assert_eq!(
             next(&mut second).await,
@@ -103,7 +110,7 @@ mod tests {
         );
         let (client, events) = Client::open(config, Arc::new(MemorySecretStore::new())).unwrap();
         let target = forward(events);
-        let mut listener = listen(&target);
+        let mut listener = listen(&target, Vec::new());
 
         client.connect().unwrap();
 

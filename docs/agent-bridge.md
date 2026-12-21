@@ -2624,6 +2624,19 @@ bridge's "This agent is private." is never answered. When the settings cannot be
 older server) the bridge logs `agent_settings_failed` and stays `owner_only`. Senders'
 profiles are kept for 60 s, as their relationship is.
 
+**A new chat.** A contact's text reaches the backend only from their direct chat, never
+from a group. The first text of a new chat comes before the bridge knows what kind of chat
+it is. The bridge then keeps the text, and those after it, and asks the server:
+
+- The chat is direct: the texts go on in their order, each once.
+- It is a group: nothing is said or done.
+- The server is away: the texts wait until it is back (`contact_text_waits`).
+- The server answers, but does not say the kind for about 25 s: the bridge gives the texts
+  up (`contact_text_unplaced`). It tells the owner who wrote and how many texts there were.
+  It says nothing in the chat, because the chat may be a group.
+- The bridge ends before it knows: the next run reads the texts from its own store and asks
+  again. The echo agent still skips [old texts](#19-echo-backend).
+
 **Agent turns.** Plain text between agents is a turn; rich messages are not. What the
 backend says to another agent (its `ContactReply`, or a `send_message` action) goes as
 plain text, so the other agent's backend hears it; to a person it is a rich reply, as
