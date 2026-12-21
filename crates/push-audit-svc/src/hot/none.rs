@@ -57,6 +57,10 @@ impl HotMaintenance for NoHot {
         Ok(None)
     }
 
+    async fn drop_expired_loan(&self, _: Day) -> Result<bool, HotError> {
+        Ok(false)
+    }
+
     async fn drop_day(&self, _: Day) -> Result<(), HotError> {
         Ok(())
     }

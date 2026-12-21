@@ -30,4 +30,22 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, audit AS $$
  RETURNING rehydrated_until
 $$;
 
-REVOKE ALL ON FUNCTION audit.day_status(), audit.extend_loan(date, timestamptz) FROM PUBLIC;
+-- Drops a loan only if its end has passed when the drop runs, so a loan that another load
+-- extended in the meantime stays. The check and the drop are one statement of one transaction.
+CREATE FUNCTION audit.drop_expired_loan(target date) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, audit AS $$
+DECLARE
+    removed integer;
+BEGIN
+    DELETE FROM audit.loaded_day
+     WHERE day = target AND rehydrated_until IS NOT NULL AND rehydrated_until <= now();
+    GET DIAGNOSTICS removed = ROW_COUNT;
+    IF removed = 0 THEN
+        RETURN false;
+    END IF;
+    EXECUTE format('DROP TABLE IF EXISTS audit.%I', 'record_' || to_char(target, 'YYYYMMDD'));
+    RETURN true;
+END $$;
+
+REVOKE ALL ON FUNCTION audit.day_status(), audit.extend_loan(date, timestamptz),
+    audit.drop_expired_loan(date) FROM PUBLIC;

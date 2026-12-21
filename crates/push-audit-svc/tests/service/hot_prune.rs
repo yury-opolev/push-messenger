@@ -117,3 +117,49 @@ async fn a_loan_stays_until_its_time_is_over_and_the_window_goes_on_around_it() 
     assert!(after.contains(&"2026-12-21".to_string()), "{after:?}");
     assert!(after.contains(&"2026-12-22".to_string()), "{after:?}");
 }
+
+#[tokio::test]
+async fn an_expired_loan_is_dropped_only_if_it_is_still_expired_when_the_drop_runs() {
+    let fixture = finalized_days().await;
+    let world = HotWorld::new().await;
+    let hot = world.hot().await;
+    let mut ledger = fixture.memory.ledger.clone();
+    let stores = &fixture.memory.stores;
+    let until = |text: &str| Some(Timestamp(text.parse().unwrap()));
+    for (loaned, expires) in [
+        ("2026-12-20", "2020-01-01T00:00:00Z"),
+        ("2026-12-21", "2099-01-01T00:00:00Z"),
+    ] {
+        let recorded = ledger.finalized_day(0, day(loaned)).await.unwrap().unwrap();
+        load_until(stores, &recorded, &hot, until(expires))
+            .await
+            .unwrap();
+    }
+    let recorded = ledger
+        .finalized_day(0, day("2026-12-22"))
+        .await
+        .unwrap()
+        .unwrap();
+    load_day(stores, &recorded, &hot).await.unwrap();
+    let maintenance = hot.maintenance();
+
+    // A snapshot that called the day expired, taken before another load extended it.
+    let extended = maintenance
+        .drop_expired_loan(day("2026-12-21"))
+        .await
+        .unwrap();
+    let window_day = maintenance
+        .drop_expired_loan(day("2026-12-22"))
+        .await
+        .unwrap();
+    let expired = maintenance
+        .drop_expired_loan(day("2026-12-20"))
+        .await
+        .unwrap();
+
+    assert!(!extended && !window_day && expired);
+    let after = kept(&world).await;
+    assert!(!after.contains(&"2026-12-20".to_string()), "{after:?}");
+    assert!(after.contains(&"2026-12-21".to_string()), "{after:?}");
+    assert!(after.contains(&"2026-12-22".to_string()), "{after:?}");
+}

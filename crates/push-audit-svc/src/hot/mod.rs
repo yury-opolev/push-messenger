@@ -123,6 +123,10 @@ pub trait HotMaintenance: Send + Sync {
     /// when the day is not a loan.
     async fn extend_loan(&self, day: Day, until: Timestamp) -> Result<Option<Timestamp>, HotError>;
 
+    /// Drops a loan whose end has passed, as one step, so a loan that was extended meanwhile
+    /// stays. `false` when nothing was dropped.
+    async fn drop_expired_loan(&self, day: Day) -> Result<bool, HotError>;
+
     /// Drops the partition and the marker of a day that has a marker.
     async fn drop_day(&self, day: Day) -> Result<(), HotError>;
 }

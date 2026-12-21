@@ -158,6 +158,10 @@ impl HotMaintenance for LazyPg {
         self.store().await?.extend_loan(day, until).await
     }
 
+    async fn drop_expired_loan(&self, day: Day) -> Result<bool, HotError> {
+        self.store().await?.drop_expired_loan(day).await
+    }
+
     async fn drop_day(&self, day: Day) -> Result<(), HotError> {
         self.store().await?.drop_day(day).await
     }
@@ -359,6 +363,13 @@ impl HotMaintenance for PgHot {
             .fetch_one(&self.maintenance)
             .await?;
         Ok(end.map(Timestamp))
+    }
+
+    async fn drop_expired_loan(&self, day: Day) -> Result<bool, HotError> {
+        Ok(sqlx::query_scalar(sql::DROP_EXPIRED_LOAN)
+            .bind(day.0)
+            .fetch_one(&self.maintenance)
+            .await?)
     }
 
     async fn drop_day(&self, day: Day) -> Result<(), HotError> {

@@ -211,3 +211,31 @@ async fn rows_the_restored_days_already_hold_leave_the_outbox_so_they_are_not_dr
         .unwrap();
     assert_eq!(left, [unrelated]);
 }
+
+#[tokio::test]
+async fn matching_a_big_outbox_reads_it_once_and_counts_exactly_the_archived_records() {
+    let world = World::new().await;
+    let rows: Vec<String> = sqlx::query_scalar(
+        "INSERT INTO messaging.audit_outbox (occurred_at, kind, payload, config_version) \
+         SELECT now(), 'chat.message', \
+                format('{\"actor\":{\"id\":\"%s\"},\"id\":\"%s\"}', gen_random_uuid(), gen_random_uuid()), 'c' \
+         FROM generate_series(1, 20000) RETURNING payload",
+    )
+    .fetch_all(&world.owner)
+    .await
+    .unwrap();
+    let id = |payload: &String| {
+        let value: serde_json::Value = serde_json::from_str(payload).unwrap();
+        value["id"].as_str().unwrap().parse::<uuid::Uuid>().unwrap()
+    };
+    let mut archived: Vec<uuid::Uuid> = rows.iter().take(15000).map(id).collect();
+    let actors: Vec<uuid::Uuid> = (0..5000).map(|_| uuid::Uuid::new_v4()).collect();
+    archived.extend(actors);
+    let mut drain = world.drain().await;
+
+    let started = std::time::Instant::now();
+    let found = drain.archived_in_outbox(&archived).await.unwrap();
+
+    assert_eq!(found, 15000);
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}

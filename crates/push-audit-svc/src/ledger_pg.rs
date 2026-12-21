@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 
 use async_trait::async_trait;
+use futures_util::TryStreamExt;
 use push_audit::Hash;
 use push_audit::record::Day;
 use sqlx::postgres::PgRow;
@@ -156,36 +157,28 @@ async fn restore_in(
     Ok(rows.len() as u64)
 }
 
-/// The ids of the outbox rows whose record is one of `archived`. A text match finds the
-/// candidates, and the record's own id decides.
+/// The ids of the outbox rows whose record is one of `archived`. It reads the outbox once, in a
+/// stream, and decides by each record's own id. The outbox is bounded by the buffer, so one pass
+/// costs about as much as the batch of one drain.
 async fn outbox_rows(
     connection: &mut PgConnection,
     archived: &[Uuid],
 ) -> Result<Vec<i64>, ArchiveError> {
+    let wanted: HashSet<Uuid> = archived.iter().copied().collect();
     let mut found = Vec::new();
-    for chunk in archived.chunks(500) {
-        let wanted: HashSet<Uuid> = chunk.iter().copied().collect();
-        let patterns: Vec<String> = chunk
-            .iter()
-            .map(|id| format!("%\"id\":\"{id}\"%"))
-            .collect();
-        let candidates: Vec<(i64, String)> = sqlx::query_as(
-            "SELECT id, payload FROM messaging.audit_outbox WHERE payload LIKE ANY($1)",
-        )
-        .bind(&patterns)
-        .fetch_all(&mut *connection)
-        .await
-        .map_err(failed)?;
-        found.extend(
-            candidates
-                .into_iter()
-                .filter(|(_, payload)| record_id(payload).is_some_and(|id| wanted.contains(&id)))
-                .map(|(id, _)| id),
-        );
+    if wanted.is_empty() {
+        return Ok(found);
+    }
+    let mut rows =
+        sqlx::query_as::<_, (i64, String)>("SELECT id, payload FROM messaging.audit_outbox")
+            .fetch(&mut *connection);
+    while let Some((id, payload)) = rows.try_next().await.map_err(failed)? {
+        if record_id(&payload).is_some_and(|record| wanted.contains(&record)) {
+            found.push(id);
+        }
     }
     Ok(found)
 }
-
 fn record_id(payload: &str) -> Option<Uuid> {
     serde_json::from_str::<serde_json::Value>(payload)
         .ok()?

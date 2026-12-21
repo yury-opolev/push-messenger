@@ -195,8 +195,9 @@ impl Keeper {
             tracing::info!(hot_pruned_day = %day, "a day was pruned from the hot store");
         }
         for day in expired_loans(&days, Timestamp(chrono::Utc::now())) {
-            maintenance.drop_day(day).await?;
-            tracing::info!(hot_expired_day = %day, "a loaded day was dropped: its time is over");
+            if maintenance.drop_expired_loan(day).await? {
+                tracing::info!(hot_expired_day = %day, "a loaded day was dropped: its time is over");
+            }
         }
         let bytes: u64 = days.iter().map(|hot| hot.bytes).sum();
         let oldest = days.first().map(|hot| hot.day.to_string());
