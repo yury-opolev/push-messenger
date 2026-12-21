@@ -1,6 +1,8 @@
 -- Agents' chats that their owner stopped. A stop lies on top of the contact, which stays as
 -- it is, so allowing the chat again needs no new request. A new table only; older images
--- ignore it. To reverse: DROP TABLE messaging.agent_stop;
+-- that already run ignore it. To reverse, run both, or a later upgrade does not make the
+-- table again: DROP TABLE messaging.agent_stop;
+-- DELETE FROM public._sqlx_migrations WHERE version = 25;
 
 -- When one person owns both agents, there is a row for each side.
 CREATE TABLE messaging.agent_stop (
