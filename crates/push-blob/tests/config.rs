@@ -63,7 +63,7 @@ async fn development_static_keys_cannot_target_production_s3() {
             "storage error: blob configuration"
         );
     }
-    BlobConfig::DevelopmentS3 {
+    let store = BlobConfig::DevelopmentS3 {
         bucket: "bucket".into(),
         region: "us-east-1".into(),
         endpoint: "https://minio.namespace.svc".into(),
@@ -76,6 +76,15 @@ async fn development_static_keys_cannot_target_production_s3() {
     .build()
     .await
     .unwrap();
+    let credential = store.s3_credentials().unwrap().get_credential().await;
+    assert_eq!(credential.unwrap().key_id, "development-test-access");
+    let local = BlobConfig::Local {
+        root: root.0.clone(),
+    }
+    .build()
+    .await
+    .unwrap();
+    assert!(local.s3_credentials().is_none());
 }
 
 #[tokio::test]

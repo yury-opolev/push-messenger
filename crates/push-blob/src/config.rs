@@ -580,7 +580,7 @@ fn build_s3(builder: AmazonS3Builder, sha256: bool) -> DomainResult<ObjectBlobSt
     };
     builder
         .build()
-        .map(ObjectBlobStore::cloud)
+        .map(ObjectBlobStore::s3)
         .map_err(|_| config_error())
 }
 
