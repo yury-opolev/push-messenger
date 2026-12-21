@@ -3,17 +3,18 @@
 //! The drain appends each batch to the open day's chain and stages it as a sealed part. When
 //! the day is over, [`Archive::roll`] finalizes it, and the hash of its manifest becomes the
 //! genesis of the next day. A day without records gets a manifest too, so the days stay one
-//! unbroken chain.
+//! unbroken chain. A restart goes through [`recover::Recovery`].
 
 pub mod finalize;
 pub mod format_jsonl;
+pub mod recover;
 pub mod sealed;
 pub mod staging;
 
 use std::sync::Arc;
 
 use push_audit::record::{AuditRecord, Day, Timestamp};
-use push_audit::{CanonicalError, ChainWriter, Hash, Manifest, Segment, decode_line};
+use push_audit::{CanonicalError, ChainWriter, Hash, Segment, decode_line};
 use push_blob::keys::KeyWrapper;
 
 use crate::sink::{SinkError, TrailStore};
@@ -36,6 +37,8 @@ pub enum ArchiveError {
     Missing(String),
     #[error("the finalized day {day} does not verify: {problems}")]
     Unverified { day: Day, problems: String },
+    #[error("the clock reads {now}, before the open day {open}; waiting for it")]
+    ClockBehind { now: Day, open: Day },
 }
 
 /// The locked archive, the staging area and the trail key.
@@ -53,100 +56,36 @@ pub struct Queued {
     pub record: AuditRecord,
 }
 
-/// The chain of the open day.
+/// The chain of the open day, written by one drain generation.
 pub struct Archive {
     stores: Stores,
     writer: ChainWriter,
     genesis: Hash,
-}
-
-/// An archive as a restart finds it.
-pub struct Reopened {
-    pub archive: Archive,
-    /// The outbox rows of the last staged part. A crash may have left them in the outbox
-    /// though they are chained, so the drain removes them before it reads.
-    pub chained: Vec<i64>,
+    generation: i64,
 }
 
 impl Archive {
-    /// Picks up where the last run stopped: finalizes staged days that are over, resumes the
-    /// chain of the last staged day, then rolls to `today`.
-    pub async fn open(stores: Stores, shard: u32, today: Day) -> Result<Reopened, ArchiveError> {
-        let latest = finalize::latest_manifest(&stores.locked, shard).await?;
-        let staged = staging::days(&stores.staging, shard).await?;
-        let last_parts = match staged.last() {
-            Some(day) => staging::read(&stores, segment(*day, shard)).await?,
-            None => Vec::new(),
-        };
-        let chained = last_parts.last().map(|part| part.outbox.clone());
-        let finalized = latest.as_ref().map(|manifest| manifest.day);
-        let genesis = latest.as_ref().map_or(Hash::ZERO, Manifest::hash);
-        let start = finalized
-            .and_then(Day::next)
-            .or(staged.first().copied())
-            .unwrap_or(today);
-        let mut archive = Archive {
-            writer: ChainWriter::new(segment(start, shard), genesis),
-            genesis,
-            stores,
-        };
-        for day in &staged {
-            archive
-                .catch_up(*day, finalized, &staged, &last_parts)
-                .await?;
-        }
-        archive.roll(today).await?;
-        Ok(Reopened {
-            archive,
-            chained: chained.unwrap_or_default(),
-        })
-    }
-
-    /// One staged day found at start: settled again when finalized before, resumed when it is
-    /// the last, finalized otherwise.
-    async fn catch_up(
-        &mut self,
-        day: Day,
-        finalized: Option<Day>,
-        staged: &[Day],
-        last_parts: &[StagedPart],
-    ) -> Result<(), ArchiveError> {
-        let shard = self.writer.segment().shard;
-        if finalized.is_some_and(|finalized| day <= finalized) {
-            return self.settle(segment(day, shard)).await;
-        }
-        if staged.last() == Some(&day) {
-            self.writer = resume(segment(day, shard), self.genesis, last_parts)?;
-            return Ok(());
-        }
-        self.genesis = finalize::finalize(&self.stores, segment(day, shard), self.genesis).await?;
-        self.writer = ChainWriter::new(segment(next(day), shard), self.genesis);
-        Ok(())
-    }
-
-    /// Finalizes again a day whose manifest exists, so its staging is verified and deleted.
-    async fn settle(&self, segment: Segment) -> Result<(), ArchiveError> {
-        let name = finalize::manifest_name(segment);
-        let manifest = finalize::read_manifest(&self.stores.locked, &name)
-            .await?
-            .ok_or(ArchiveError::Missing(name))?;
-        finalize::finalize(&self.stores, segment, manifest.previous).await?;
-        Ok(())
-    }
-
     /// Finalizes every day before `today`, empty days too, and opens the chain of `today`.
     pub async fn roll(&mut self, today: Day) -> Result<(), ArchiveError> {
         while self.writer.segment().day < today {
             let finished = self.writer.segment();
-            self.genesis = finalize::finalize(&self.stores, finished, self.genesis).await?;
-            self.writer =
-                ChainWriter::new(segment(next(finished.day), finished.shard), self.genesis);
+            self.genesis =
+                finalize::finalize(&self.stores, finished, self.genesis, self.generation).await?;
+            let next = segment(next(finished.day), finished.shard);
+            self.writer = ChainWriter::new(next, self.genesis);
         }
         Ok(())
     }
 
-    /// Chains a batch at `now` and stages it. On failure nothing is chained.
+    /// Chains a batch at `now` and stages it. On failure nothing is chained. A clock that
+    /// reads a day before the open one is refused: the record would land in the wrong day.
     pub async fn append(&mut self, batch: Vec<Queued>, now: Timestamp) -> Result<(), ArchiveError> {
+        if now.day() < self.day() {
+            return Err(ArchiveError::ClockBehind {
+                now: now.day(),
+                open: self.day(),
+            });
+        }
         let mut writer = self.writer.clone();
         let mut lines = Vec::with_capacity(batch.len());
         let mut outbox = Vec::with_capacity(batch.len());
@@ -154,7 +93,8 @@ impl Archive {
             outbox.push(queued.id);
             lines.push(writer.append(queued.record, now)?);
         }
-        staging::write(&self.stores, writer.segment(), &lines, outbox).await?;
+        let segment = writer.segment();
+        staging::write(&self.stores, segment, self.generation, &lines, outbox).await?;
         self.writer = writer;
         Ok(())
     }
@@ -162,6 +102,10 @@ impl Archive {
     /// The day the chain is open for.
     pub fn day(&self) -> Day {
         self.writer.segment().day
+    }
+
+    pub fn generation(&self) -> i64 {
+        self.generation
     }
 }
 
@@ -174,6 +118,7 @@ fn next(day: Day) -> Day {
     day.next().unwrap_or(day)
 }
 
+/// The writer that continues the accepted parts of a day.
 fn resume(
     segment: Segment,
     genesis: Hash,

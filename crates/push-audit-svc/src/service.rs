@@ -1,8 +1,9 @@
 //! The run loop of push-audit: one drain session after another until shutdown.
 //!
-//! A session connects, waits for the drainer's lock, reopens the archive and removes the
-//! outbox rows that the last staged part already holds. Then it drains batch by batch, and
-//! rolls the archive to the next day when the day changes. Any failure ends the session.
+//! A session connects, waits for the drainer's lock and its lease generation, finds what the
+//! last run left, and removes the outbox rows that staged parts already hold. Only then does
+//! it finalize and delete staged parts. It drains batch by batch, and rolls the archive to
+//! the next day when the day changes. Any failure ends the session.
 //! The records then wait in the outbox, and a new session starts after a pause.
 
 use std::time::Duration;
@@ -15,9 +16,10 @@ use push_store::{Connector, tokens_for};
 use sqlx::postgres::PgConnectOptions;
 use tokio_util::sync::CancellationToken;
 
+use crate::archive::recover::Recovery;
 use crate::archive::{Archive, Stores};
 use crate::config::{ServiceConfig, Startup, from_lookup};
-use crate::drain::Drain;
+use crate::drain::{Drain, DrainError};
 use crate::sink;
 
 /// How the drain paces itself.
@@ -87,13 +89,29 @@ pub async fn drain_until(
 ) {
     while !shutdown.is_cancelled() {
         if let Err(error) = session(&connector.options(), stores, settings, shutdown).await {
-            tracing::error!(
-                error = format!("{error:#}"),
-                "the drain stopped; the outbox keeps the records"
-            );
+            report(&error);
             pause(settings.interval, shutdown).await;
         }
     }
+}
+
+/// Logs why a session ended. An unreadable outbox row stalls the drain until an operator
+/// removes it, so it is logged with the state `stalled` and the row's id.
+fn report(error: &anyhow::Error) {
+    if let Some(DrainError::Unreadable { id, .. }) = error.downcast_ref::<DrainError>() {
+        tracing::error!(
+            state = "stalled",
+            row = id,
+            error = format!("{error:#}"),
+            "the drain is stalled on an unreadable outbox row; later records wait behind it"
+        );
+        return;
+    }
+    tracing::error!(
+        state = "retrying",
+        error = format!("{error:#}"),
+        "the drain stopped; the outbox keeps the records"
+    );
 }
 
 async fn session(
@@ -103,14 +121,16 @@ async fn session(
     shutdown: &CancellationToken,
 ) -> anyhow::Result<()> {
     let mut drain = Drain::connect(options).await?;
-    if !locked(&mut drain, settings.interval, shutdown).await? {
+    let Some(generation) = locked(&mut drain, settings.interval, shutdown).await? else {
         return Ok(());
+    };
+    let recovery = Recovery::find(stores.clone(), settings.shard, generation).await?;
+    for part in recovery.stale() {
+        tracing::warn!(part, "a stale staging part is ignored");
     }
-    let today = Timestamp(Utc::now()).day();
-    let reopened = Archive::open(stores.clone(), settings.shard, today).await?;
-    drain.remove(&reopened.chained).await?;
-    let mut archive = reopened.archive;
-    tracing::info!(day = %archive.day(), "draining the audit outbox");
+    drain.remove(&recovery.chained(), generation).await?;
+    let mut archive = recovery.resume(Timestamp(Utc::now()).day()).await?;
+    tracing::info!(day = %archive.day(), generation, "draining the audit outbox");
     while !shutdown.is_cancelled() {
         let now = Timestamp(Utc::now());
         if cycle(&mut drain, &mut archive, settings.batch, now).await? == 0 {
@@ -121,18 +141,21 @@ async fn session(
     Ok(())
 }
 
-/// Waits for the drainer's lock. `false` when shutdown came first.
+/// Waits for the drainer's lock and returns the new lease generation. `None` when shutdown
+/// came first.
 async fn locked(
     drain: &mut Drain,
     interval: Duration,
     shutdown: &CancellationToken,
-) -> anyhow::Result<bool> {
-    while !drain.try_lock().await? {
+) -> anyhow::Result<Option<i64>> {
+    loop {
+        if let Some(generation) = drain.try_lock().await? {
+            return Ok(Some(generation));
+        }
         if !pause(interval, shutdown).await {
-            return Ok(false);
+            return Ok(None);
         }
     }
-    Ok(true)
 }
 
 /// Sleeps for `interval`. `false` when shutdown came first.
@@ -144,13 +167,18 @@ async fn pause(interval: Duration, shutdown: &CancellationToken) -> bool {
 }
 
 /// One step at `now`: rolls the archive to `now`'s day, then chains, stages and removes at
-/// most `batch` records. Returns how many it moved.
+/// most `batch` records. Returns how many it moved. A clock behind the open day moves
+/// nothing, so the next step tries again.
 pub async fn cycle(
     drain: &mut Drain,
     archive: &mut Archive,
     batch: u32,
     now: Timestamp,
 ) -> anyhow::Result<usize> {
+    if now.day() < archive.day() {
+        tracing::warn!(now = %now, open = %archive.day(), "the clock is behind the open day");
+        return Ok(0);
+    }
     archive.roll(now.day()).await?;
     let queued = drain.ready(batch).await?;
     if queued.is_empty() {
@@ -158,6 +186,6 @@ pub async fn cycle(
     }
     let ids: Vec<i64> = queued.iter().map(|queued| queued.id).collect();
     archive.append(queued, now).await?;
-    drain.remove(&ids).await?;
+    drain.remove(&ids, archive.generation()).await?;
     Ok(ids.len())
 }

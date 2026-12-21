@@ -2,11 +2,14 @@
 //!
 //! Each object gets a fresh data key, wrapped by the trail key. The object is one line of
 //! JSON, the header, then the AES-256-GCM ciphertext of the compressed text. The header is
-//! the associated data, so an object with a changed header does not open. A data key seals
-//! one object only, so the nonce is fixed.
+//! the associated data, so an object with a changed header does not open. The header names
+//! the object: its name, kind, day, shard and the drain generation that wrote it. An object
+//! copied or moved to another name does not open there. A data key seals one object only, so
+//! the nonce is fixed.
 
 use aes_gcm::aead::{Aead, Payload};
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
+use push_audit::record::Day;
 use push_blob::keys::{Dek, KeyWrapper, WrappedKey};
 use rand::TryRngCore;
 use serde::{Deserialize, Serialize};
@@ -19,12 +22,33 @@ const CIPHER: &str = "A256GCM";
 const COMPRESSION: &str = "zstd";
 const NONCE: [u8; 12] = [0; 12];
 
+/// What an object is. Sealed into its header, so it cannot be changed or moved.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Identity {
+    pub name: String,
+    pub kind: ObjectKind,
+    pub day: Day,
+    pub shard: u32,
+    pub generation: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObjectKind {
+    /// A staged batch.
+    Part,
+    /// A finalized object of the archive.
+    Archive,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Header {
     v: u32,
     cipher: String,
     compression: String,
+    object: Identity,
     key: WrappedKey,
     /// The outbox rows a staging part holds, so a restart can remove them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -36,12 +60,14 @@ struct Header {
 pub struct Opened {
     pub text: String,
     pub outbox: Vec<i64>,
+    pub identity: Identity,
 }
 
-/// Compresses and seals `text` with a fresh data key.
+/// Compresses and seals `text` with a fresh data key, as the object `identity`.
 pub async fn seal(
     keys: &dyn KeyWrapper,
     text: &str,
+    identity: Identity,
     outbox: Vec<i64>,
 ) -> Result<Vec<u8>, ArchiveError> {
     let compressed = compress(text)?;
@@ -53,6 +79,7 @@ pub async fn seal(
         v: 1,
         cipher: CIPHER.into(),
         compression: COMPRESSION.into(),
+        object: identity,
         key: keys.wrap(&data_key).await.map_err(|_| ArchiveError::Key)?,
         outbox,
     };
@@ -69,8 +96,13 @@ pub async fn seal(
     Ok(sealed)
 }
 
-/// Opens a sealed object and expands its text.
-pub async fn open(keys: &dyn KeyWrapper, sealed: &[u8]) -> Result<Opened, ArchiveError> {
+/// Opens the sealed object read from `name` and expands its text. An object sealed under
+/// another name is refused.
+pub async fn open(
+    keys: &dyn KeyWrapper,
+    sealed: &[u8],
+    name: &str,
+) -> Result<Opened, ArchiveError> {
     let split = sealed
         .iter()
         .position(|byte| *byte == b'\n')
@@ -79,6 +111,12 @@ pub async fn open(keys: &dyn KeyWrapper, sealed: &[u8]) -> Result<Opened, Archiv
     let header: Header = serde_json::from_slice(head).map_err(invalid)?;
     if header.v != 1 || header.cipher != CIPHER || header.compression != COMPRESSION {
         return Err(invalid("the object has an unknown format"));
+    }
+    if header.object.name != name {
+        return Err(invalid(format!(
+            "{name} holds the object {}",
+            header.object.name
+        )));
     }
     let data_key = keys
         .unwrap(&header.key)
@@ -94,6 +132,7 @@ pub async fn open(keys: &dyn KeyWrapper, sealed: &[u8]) -> Result<Opened, Archiv
     Ok(Opened {
         text: decompress(&compressed)?,
         outbox: header.outbox,
+        identity: header.object,
     })
 }
 
@@ -111,40 +150,59 @@ mod tests {
 
     use super::*;
 
+    fn identity(name: &str) -> Identity {
+        Identity {
+            name: name.into(),
+            kind: ObjectKind::Part,
+            day: "2026-12-20".parse().unwrap(),
+            shard: 0,
+            generation: 3,
+        }
+    }
+
     #[tokio::test]
-    async fn a_sealed_object_opens_only_with_the_trail_key_and_unchanged() {
+    async fn a_sealed_object_opens_only_with_the_trail_key_unchanged_and_under_its_name() {
         let trail = LocalKeyWrapper::from_keys([7; 32], None);
         let other = LocalKeyWrapper::from_keys([8; 32], None);
 
-        let sealed = seal(&trail, "line one\nline two\n", vec![4, 5])
+        let sealed = seal(&trail, "line one\nline two\n", identity("a"), vec![4, 5])
             .await
             .unwrap();
 
-        let opened = open(&trail, &sealed).await.unwrap();
+        let opened = open(&trail, &sealed, "a").await.unwrap();
         assert_eq!(opened.text, "line one\nline two\n");
         assert_eq!(opened.outbox, [4, 5]);
+        assert_eq!(opened.identity, identity("a"));
         assert!(!sealed.windows(8).any(|window| window == b"line one"));
         assert!(matches!(
-            open(&other, &sealed).await,
+            open(&other, &sealed, "a").await,
             Err(ArchiveError::Key)
+        ));
+        assert!(matches!(
+            open(&trail, &sealed, "b").await,
+            Err(ArchiveError::Invalid(_))
         ));
         let mut changed = sealed.clone();
         *changed.last_mut().unwrap() ^= 1;
         assert!(matches!(
-            open(&trail, &changed).await,
+            open(&trail, &changed, "a").await,
             Err(ArchiveError::Invalid(_))
         ));
-        let header = sealed.replacen_header("[4,5]", "[4,6]");
-        assert!(matches!(
-            open(&trail, &header).await,
-            Err(ArchiveError::Invalid(_))
-        ));
+        for (from, to) in [("[4,5]", "[4,6]"), ("\"generation\":3", "\"generation\":4")] {
+            let altered = sealed.replacen_header(from, to);
+            assert!(matches!(
+                open(&trail, &altered, "a").await,
+                Err(ArchiveError::Invalid(_))
+            ));
+        }
     }
 
     #[tokio::test]
     async fn an_object_without_a_known_header_is_refused() {
         let trail = LocalKeyWrapper::from_keys([7; 32], None);
-        let sealed = seal(&trail, "text\n", Vec::new()).await.unwrap();
+        let sealed = seal(&trail, "text\n", identity("a"), Vec::new())
+            .await
+            .unwrap();
         let text = String::from_utf8_lossy(&sealed).into_owned();
         assert!(!text.contains("outbox"));
 
@@ -154,7 +212,7 @@ mod tests {
             sealed.replacen_header("\"v\":1", "\"v\":2"),
         ] {
             assert!(matches!(
-                open(&trail, &bytes).await,
+                open(&trail, &bytes, "a").await,
                 Err(ArchiveError::Invalid(_))
             ));
         }

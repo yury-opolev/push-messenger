@@ -2,10 +2,12 @@
 //!
 //! The archive is a container or bucket whose policy the operator locks. Only finalized daily
 //! objects and manifests go there. Staging holds the parts of the open day and is deleted
-//! after the day is finalized and verified.
+//! after the day is finalized and verified. A store of local files syncs each object it
+//! creates or deletes to disk before it reports success.
 
 mod object;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -24,17 +26,32 @@ pub enum SinkError {
     Store(#[from] object_store::Error),
     #[error("the object store cannot be opened: {0}")]
     Open(String),
+    #[error("a local file cannot be synced to disk: {0}")]
+    Sync(#[from] std::io::Error),
 }
 
 /// One object store, addressed by object names such as `manifests/0/2026-12-20.json`.
 #[derive(Clone, Debug)]
 pub struct TrailStore {
     objects: Arc<dyn ObjectStore>,
+    /// The directory of a store of local files, which are synced after each change.
+    files: Option<PathBuf>,
 }
 
 impl TrailStore {
     pub fn new(objects: Arc<dyn ObjectStore>) -> TrailStore {
-        TrailStore { objects }
+        TrailStore {
+            objects,
+            files: None,
+        }
+    }
+
+    /// A store of the local files under `root`, synced to disk after each change.
+    pub fn files(objects: Arc<dyn ObjectStore>, root: PathBuf) -> TrailStore {
+        TrailStore {
+            objects,
+            files: Some(root),
+        }
     }
 
     /// Writes a new object. An object of that name is never replaced.
@@ -45,7 +62,7 @@ impl TrailStore {
             .put_opts(&Path::from(name), PutPayload::from(bytes), options)
             .await;
         match written {
-            Ok(_) => Ok(()),
+            Ok(_) => self.synced(name, true).await,
             Err(object_store::Error::AlreadyExists { .. }) => Err(SinkError::Exists(name.into())),
             Err(error) => Err(error.into()),
         }
@@ -75,9 +92,36 @@ impl TrailStore {
     /// Deletes an object. Deleting an object that is gone already succeeds.
     pub async fn delete(&self, name: &str) -> Result<(), SinkError> {
         match self.objects.delete(&Path::from(name)).await {
-            Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
+            Ok(()) | Err(object_store::Error::NotFound { .. }) => self.synced(name, false).await,
             Err(error) => Err(error.into()),
         }
+    }
+
+    /// Syncs a created file and its folders, or the folder of a deleted file. Folders can be
+    /// synced only on Unix; elsewhere the file's own sync has to do.
+    async fn synced(&self, name: &str, created: bool) -> Result<(), SinkError> {
+        let Some(root) = &self.files else {
+            return Ok(());
+        };
+        let path = root.join(name);
+        if created {
+            // Windows syncs only a file opened for writing.
+            let file = tokio::fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .await?;
+            file.sync_all().await?;
+        }
+        if cfg!(unix) {
+            for folder in path
+                .ancestors()
+                .skip(1)
+                .take_while(|folder| folder.starts_with(root))
+            {
+                tokio::fs::File::open(folder).await?.sync_all().await?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -113,5 +157,26 @@ mod tests {
         store.delete("staging/x").await.unwrap();
 
         assert!(store.read("staging/x").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_store_of_files_syncs_what_it_creates_and_deletes() {
+        let directory = tempfile::tempdir().unwrap();
+        let objects = object_store::local::LocalFileSystem::new_with_prefix(directory.path());
+        let store = TrailStore::files(Arc::new(objects.unwrap()), directory.path().into());
+
+        store.create("days/0/a", b"kept".to_vec()).await.unwrap();
+        assert_eq!(
+            std::fs::read(directory.path().join("days/0/a")).unwrap(),
+            b"kept"
+        );
+        store.delete("days/0/a").await.unwrap();
+
+        assert!(!directory.path().join("days/0/a").exists());
+        let gone = TrailStore::files(Arc::new(InMemory::new()), directory.path().join("gone"));
+        assert!(matches!(
+            gone.create("y", Vec::new()).await,
+            Err(SinkError::Sync(_))
+        ));
     }
 }

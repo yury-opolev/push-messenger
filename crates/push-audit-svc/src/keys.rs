@@ -86,8 +86,18 @@ impl TrailKey {
         Ok(TrailKey::Cloud(values))
     }
 
-    /// The key wrapper. Cloud providers read their identity from `lookup`.
+    /// The key wrapper. Cloud providers read their identity from `lookup`. A key that loads
+    /// as one of the attachment keys that `lookup` names is refused.
     pub async fn build(
+        &self,
+        lookup: &(dyn Fn(&str) -> Option<String> + Sync),
+    ) -> Result<Arc<dyn KeyWrapper>, StartupError> {
+        let wrapper = self.wrapper(lookup).await?;
+        crate::key_distinct::check(self, wrapper.as_ref(), lookup).await?;
+        Ok(wrapper)
+    }
+
+    async fn wrapper(
         &self,
         lookup: &(dyn Fn(&str) -> Option<String> + Sync),
     ) -> Result<Arc<dyn KeyWrapper>, StartupError> {

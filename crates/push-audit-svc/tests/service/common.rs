@@ -7,8 +7,9 @@ use push_audit::record::trail::OptOutChanged;
 use push_audit::record::{Actor, AuditRecord, Body, Day, Payload, Timestamp};
 use push_audit::{ArchiveDay, ArchiveObject, Manifest};
 use push_audit_svc::archive::finalize::{manifest_name, read_manifest};
+use push_audit_svc::archive::recover::Recovery;
 use push_audit_svc::archive::sealed::open;
-use push_audit_svc::archive::{Queued, Stores};
+use push_audit_svc::archive::{Archive, Queued, Stores};
 use push_audit_svc::sink::TrailStore;
 use push_blob::keys::LocalKeyWrapper;
 use uuid::Uuid;
@@ -32,6 +33,17 @@ pub fn memory() -> Memory {
         locked,
         staging,
     }
+}
+
+/// The archive as drain `generation` finds and resumes it on `today`.
+pub async fn resume(stores: &Stores, today: &str, generation: i64) -> Archive {
+    let recovery = Recovery::find(stores.clone(), 0, generation).await.unwrap();
+    recovery.resume(day(today)).await.unwrap()
+}
+
+/// The names of the objects of `store` under `prefix`.
+pub async fn names(store: &TrailStore, prefix: &str) -> Vec<String> {
+    store.list(prefix).await.unwrap()
 }
 
 pub fn day(text: &str) -> Day {
@@ -81,7 +93,8 @@ pub async fn finalized(stores: &Stores, from: Day, to: Day) -> Vec<ArchiveDay> {
         let mut objects = Vec::new();
         for listed in &manifest.objects {
             let sealed = stores.locked.read(&listed.name).await.unwrap().unwrap();
-            let text = open(stores.keys.as_ref(), &sealed).await.unwrap().text;
+            let opened = open(stores.keys.as_ref(), &sealed, &listed.name).await;
+            let text = opened.unwrap().text;
             objects.push(ArchiveObject {
                 name: listed.name.clone(),
                 text,

@@ -8,6 +8,7 @@
 pub mod archive;
 pub mod config;
 pub mod drain;
+mod key_distinct;
 pub mod keys;
 pub mod service;
 pub mod sink;

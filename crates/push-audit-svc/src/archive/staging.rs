@@ -1,26 +1,45 @@
 //! Staging: the sealed parts of days that are not finalized yet, in the unlocked store.
 //!
-//! Each drained batch becomes one part, named by the sequence number of its first record:
-//! `staging/<shard>/<day>/<seq>.part`. A part is created once, so two writers that
-//! continue the same chain collide on the name instead of forking it.
+//! Each drained batch becomes one part, named by the sequence number of its first record and
+//! the drain generation that wrote it: `staging/<shard>/<day>/<seq>-<generation>.part`.
+//!
+//! A drainer that lost its lease may still finish an upload. Its part then forks the chain
+//! or lands in a day that is already final. Reading a day therefore walks the chain from its
+//! genesis, by sequence number and newest generation first. A part counts when it starts
+//! where the chain stands and links to it. At a fork the newer generation wins. A part that
+//! starts before where the chain stands, or is of an older generation than the part before
+//! it, is stale: it is reported and never chained, and its rows were never acknowledged. A
+//! gap or a broken link is no fork, so the walk stops there with an error.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use push_audit::record::Day;
-use push_audit::{ChainedLine, Segment};
+use push_audit::{ChainedLine, Hash, Segment, decode_line};
 
-use super::sealed::{open, seal};
+use super::sealed::{Identity, ObjectKind, open, seal};
 use super::{ArchiveError, Stores};
 use crate::sink::TrailStore;
 
-/// One part read back.
+/// One part read back and checked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StagedPart {
     pub name: String,
-    /// The outbox rows whose records the part holds.
+    pub generation: i64,
+    /// The outbox rows whose records the part holds, one for each line.
     pub outbox: Vec<i64>,
     /// The record lines, without line breaks.
     pub lines: Vec<String>,
+    pub first_seq: u64,
+    pub previous: Hash,
+    pub last_seq: u64,
+    pub last_hash: Hash,
+}
+
+/// The parts of a day, split by the walk along its chain.
+#[derive(Debug, Default)]
+pub struct Walked {
+    pub accepted: Vec<StagedPart>,
+    pub stale: Vec<StagedPart>,
 }
 
 fn shard_prefix(shard: u32) -> String {
@@ -31,10 +50,24 @@ fn day_prefix(segment: Segment) -> String {
     format!("{}/{}", shard_prefix(segment.shard), segment.day)
 }
 
-/// Writes the chained lines of one batch as a new part.
+fn identity(segment: Segment, first_seq: u64, generation: i64) -> Identity {
+    Identity {
+        name: format!(
+            "{}/{first_seq:020}-{generation:020}.part",
+            day_prefix(segment)
+        ),
+        kind: ObjectKind::Part,
+        day: segment.day,
+        shard: segment.shard,
+        generation,
+    }
+}
+
+/// Writes the chained lines of one batch as a new part of `generation`.
 pub async fn write(
     stores: &Stores,
     segment: Segment,
+    generation: i64,
     lines: &[ChainedLine],
     outbox: Vec<i64>,
 ) -> Result<(), ArchiveError> {
@@ -45,8 +78,9 @@ pub async fn write(
         .iter()
         .map(|line| format!("{}\n", line.text))
         .collect();
-    let sealed = seal(stores.keys.as_ref(), &text, outbox).await?;
-    let name = format!("{}/{:020}.part", day_prefix(segment), first.seq);
+    let identity = identity(segment, first.seq, generation);
+    let name = identity.name.clone();
+    let sealed = seal(stores.keys.as_ref(), &text, identity, outbox).await?;
     stores.staging.create(&name, sealed).await?;
     Ok(())
 }
@@ -59,34 +93,126 @@ pub async fn days(staging: &TrailStore, shard: u32) -> Result<Vec<Day>, ArchiveE
             .split('/')
             .nth(2)
             .and_then(|day| day.parse::<Day>().ok())
-            .ok_or_else(|| ArchiveError::Invalid(format!("{name} is not a staging part")))?;
+            .ok_or_else(|| invalid(&name, &"is not a staging part"))?;
         days.insert(day);
     }
     Ok(days.into_iter().collect())
 }
 
-/// The parts of a day, in chain order.
+/// The parts of a day, each checked against its name, by sequence number and newest
+/// generation first.
 pub async fn read(stores: &Stores, segment: Segment) -> Result<Vec<StagedPart>, ArchiveError> {
     let mut parts = Vec::new();
     for name in stores.staging.list(&day_prefix(segment)).await? {
-        let sealed =
-            stores.staging.read(&name).await?.ok_or_else(|| {
-                ArchiveError::Invalid(format!("{name} vanished while it was read"))
-            })?;
-        let opened = open(stores.keys.as_ref(), &sealed).await?;
-        parts.push(StagedPart {
+        let sealed = stores
+            .staging
+            .read(&name)
+            .await?
+            .ok_or_else(|| invalid(&name, &"vanished while it was read"))?;
+        let opened = open(stores.keys.as_ref(), &sealed, &name).await?;
+        let lines: Vec<String> = opened.text.lines().map(str::to_string).collect();
+        parts.push(checked(
+            segment,
             name,
-            outbox: opened.outbox,
-            lines: opened.text.lines().map(str::to_string).collect(),
-        });
+            opened.identity,
+            opened.outbox,
+            lines,
+        )?);
     }
+    parts.sort_by_key(|part| (part.first_seq, std::cmp::Reverse(part.generation)));
     Ok(parts)
 }
 
-/// Deletes the parts of a finalized day.
-pub async fn delete(staging: &TrailStore, parts: &[StagedPart]) -> Result<(), ArchiveError> {
+/// A part whose sealed identity matches its name, with one distinct outbox row for each of
+/// its consecutive records of the segment.
+fn checked(
+    segment: Segment,
+    name: String,
+    sealed: Identity,
+    outbox: Vec<i64>,
+    lines: Vec<String>,
+) -> Result<StagedPart, ArchiveError> {
+    let records = lines
+        .iter()
+        .map(|line| decode_line(line).map_err(|error| invalid(&name, &error)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let (Some(first), Some(last)) = (records.first(), records.last()) else {
+        return Err(invalid(&name, &"holds no records"));
+    };
+    let distinct: HashSet<&i64> = outbox.iter().filter(|id| **id > 0).collect();
+    let consecutive = records.iter().zip(first.seq..).all(|(record, seq)| {
+        record.seq == seq && record.day == segment.day && record.shard == segment.shard
+    });
+    if sealed != identity(segment, first.seq, sealed.generation)
+        || sealed.name != name
+        || distinct.len() != lines.len()
+        || outbox.len() != lines.len()
+        || !consecutive
+    {
+        return Err(invalid(
+            &name,
+            &"does not match its name, records or outbox rows",
+        ));
+    }
+    Ok(StagedPart {
+        generation: sealed.generation,
+        first_seq: first.seq,
+        previous: first.prev_hash,
+        last_seq: last.seq,
+        last_hash: last.hash,
+        name,
+        outbox,
+        lines,
+    })
+}
+
+/// Walks the chain of `day` from `genesis`, or from its first part when the genesis is not
+/// known yet. `parts` come in the order [`read`] gives.
+pub fn walk(
+    day: Day,
+    parts: Vec<StagedPart>,
+    genesis: Option<Hash>,
+) -> Result<Walked, ArchiveError> {
+    let mut walked = Walked::default();
+    let (mut next_seq, mut last_hash, mut generation) = (1, genesis, 0);
     for part in parts {
+        if part.first_seq < next_seq || part.generation < generation {
+            walked.stale.push(part);
+            continue;
+        }
+        if part.first_seq > next_seq || last_hash.is_some_and(|hash| hash != part.previous) {
+            return Err(ArchiveError::Unverified {
+                day,
+                problems: format!("the staged chain breaks at {}", part.name),
+            });
+        }
+        next_seq = part.last_seq + 1;
+        last_hash = Some(part.last_hash);
+        generation = part.generation;
+        walked.accepted.push(part);
+    }
+    Ok(walked)
+}
+
+/// Deletes parts, and reports those that were stale.
+pub async fn delete(
+    staging: &TrailStore,
+    parts: &[StagedPart],
+    stale: bool,
+) -> Result<(), ArchiveError> {
+    for part in parts {
+        if stale {
+            tracing::warn!(
+                part = part.name,
+                generation = part.generation,
+                "a stale staging part was ignored; its rows were never acknowledged"
+            );
+        }
         staging.delete(&part.name).await?;
     }
     Ok(())
+}
+
+fn invalid(name: &str, reason: &dyn std::fmt::Display) -> ArchiveError {
+    ArchiveError::Invalid(format!("{name} {reason}"))
 }

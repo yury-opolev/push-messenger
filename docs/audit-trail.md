@@ -275,15 +275,19 @@ During a rolling update, replicas may disagree about audit.
 
 ### Draining the outbox
 
-push-audit connects to message-svc's database as its own role. `push-message-svc migrate` grants the role named by `PUSH_AUDIT_DRAIN_ROLE` reading and deleting `messaging.audit_outbox`, and nothing else. Create the role first, as you create the other roles.
+push-audit connects to message-svc's database as its own role. `push-message-svc migrate` grants the role named by `PUSH_AUDIT_DRAIN_ROLE` reading and deleting `messaging.audit_outbox`, and the drain lease. Nothing else. Create the role first, as you create the other roles. It must not be the runtime role. The step leaves the runtime role only `INSERT` on the outbox, so message-svc queues records but cannot read, change or delete them. A message-svc that runs as the database owner keeps every right.
 
-One drainer runs at a time. It holds a PostgreSQL advisory lock on its own connection and does all its work on that connection. A second replica waits for the lock.
+One drainer runs at a time. It holds a PostgreSQL advisory lock on its own connection and does all its work on that connection. A second replica waits for the lock. Each drainer that takes the lock raises the generation in `messaging.audit_drain_lease`. A drainer deletes outbox rows only while the lease still holds its generation. So a drainer that lost its connection during an upload can never acknowledge it.
 
-Ids are taken before commit, so a row with a lower id can commit after a higher one. The drain therefore reads only rows whose transaction is older than every running transaction. It reads them in id order and deletes them once they are chained. A late commit is drained in a later batch, never skipped.
+The order of the chain is the order in which rows become safe to read, not their id order. Ids are taken before commit, so a row with a lower id can commit after a higher one. The drain reads only rows whose transaction is older than every running transaction. Each row keeps the full 64-bit id of the transaction that queued it, so this stays exact past transaction id wraparound. Among the rows it reads, it goes by id. A late commit is drained in a later batch, never skipped. So ids can go down along the chain, and the chain's order is the one that counts.
+
+A record whose clock day is before the open day is not chained. push-audit waits until the clock reaches the open day, so no record lands in the wrong day.
 
 ### Staging and the daily archive
 
-Each batch is chained into the day's segment and written to the staging store as one sealed part. A part is created once and never replaced. So a second writer that continues the same chain fails on the name instead of forking it. The outbox rows are deleted only after the part is written.
+Each batch is chained into the day's segment and written to the staging store as one sealed part. A part is created once and never replaced. Its name holds the first sequence number and the drain generation. The outbox rows are deleted only after the part is written.
+
+A drainer that lost its lease may still finish an upload, so a part can fork the chain or land in a finished day. Reading a day walks its chain from the genesis, by sequence number and newest generation first. At a fork the newer generation wins. A part of an older generation than the one before it is stale too. A stale part is logged, never chained, and deleted with the day. Its rows were never acknowledged, so they are drained again. A gap or a broken link is no fork, and it stops the drain.
 
 After a day ends, push-audit finalizes it. It groups the parts into one object for each hour and writes them to the archive store. Then it writes the day's manifest, which links to the manifest of the day before. A day without records gets an empty manifest, so the days form one unbroken chain.
 
@@ -291,19 +295,23 @@ The day is verified before anything is written to the archive. After the writes,
 
 | Object | Name |
 | --- | --- |
-| Staging part | `staging/<shard>/<day>/<first seq>.part` |
+| Staging part | `staging/<shard>/<day>/<first seq>-<generation>.part` |
 | Archive object | `days/<shard>/<day>/<hour>-<first seq>.jsonl.zst` |
 | Manifest | `manifests/<shard>/<day>.json` |
 
 ### Restarts
 
-At start, push-audit finds the last manifest and the staged days. It finalizes staged days that are over, and resumes the chain of the last one. A crash can leave the last part written while its rows are still in the outbox. Each part names its outbox rows, so push-audit deletes them before it drains again. No record is chained twice.
+A restart has two steps. First push-audit only reads. It finds the last manifest and the staged days, and walks the open days. A finished day that still has parts is read back from the archive and verified against its manifest. Its parts whose records are all in the archive count, and the rest are stale. Each part names its outbox rows. push-audit deletes the rows of every part that counts before it changes anything.
+
+Only then does it delete the parts of finished days and finalize staged days that are over. Then it resumes the chain of the last one. A crash between the two steps leaves every part in staging, so the next start finds the same rows again. No record is chained twice. A finished day whose parts were only partly deleted is settled the same way.
 
 ### Encryption
 
-The trail has its own key. Each archive object and staging part has a fresh data key, which the trail key wraps. The contents are compressed with zstd and sealed with AES-256-GCM. Manifests hold only names, counts and hashes, so they are not sealed.
+The trail has its own key. Each archive object and staging part has a fresh data key, which the trail key wraps. The contents are compressed with zstd and sealed with AES-256-GCM. The sealed header names the object: its name, kind, day, shard and drain generation. An object copied to another name does not open there. Manifests hold only names, counts and hashes, so they are not sealed.
 
-The trail key uses the key providers of attachments under its own names. push-audit refuses to start when the trail key is the attachment key.
+A staged part is checked before its outbox rows count. It must have one distinct row for each record, and records of its own day and shard in sequence.
+
+The trail key uses the key providers of attachments under its own names. push-audit refuses to start when the trail key is the attachment key. It compares local keys by their bytes, and cloud keys by the key id that wrapping resolves.
 
 ### Variables
 
@@ -317,11 +325,19 @@ The trail key uses the key providers of attachments under its own names. push-au
 | `PUSH_AUDIT_KEY_FILE`, `PUSH_AUDIT_KEY_FILE_SECONDARY` | With `local`: files of 32 key bytes. The secondary only unwraps, during a rotation. |
 | `PUSH_AUDIT_KEY_ID`, `PUSH_AUDIT_KEY_UNWRAP_IDS` | With a cloud provider: the key, and older keys that only unwrap. |
 
-A store URL is `file:///path`, `s3://bucket/prefix`, `gs://bucket/prefix` or `https://account.blob.core.windows.net/container/prefix`.
+A store URL is `file:///path`, `s3://bucket/prefix`, `gs://bucket/prefix` or `https://account.blob.core.windows.net/container/prefix`. A store in memory is refused, because it loses the trail on restart. Local files are synced to disk after each write and delete.
 
 ### The storage lock
 
 The archive store must refuse to change or delete an object for the retention period. Set that policy on the container or bucket: a time-based retention policy on Azure, a default retention in compliance mode on S3, or a retention policy on GCS. push-audit itself only creates objects and never replaces one. It does not yet check the lock at start. Until it does, nothing proves that the store refuses changes. Keep staging in a separate container or bucket without a lock.
+
+### Limits
+
+These limits stay until the next stage:
+
+- Finalize holds a whole day of records in memory. Reading an object back accepts up to 1 GiB of text. A day of a few million records fits. A larger day needs a streaming finalize.
+- An outbox row that does not hold a valid record stalls the drain. push-audit logs it with the state `stalled` and the row id, and later records wait behind it. Remove or repair the row by hand. A later stage moves such rows aside and records the gap.
+- S3 stores take only the bucket and prefix from the URL. Custom endpoints, such as MinIO, and the checksums that S3 Object Lock needs come later.
 
 ## Record schema
 

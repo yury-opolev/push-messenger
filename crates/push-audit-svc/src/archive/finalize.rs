@@ -1,10 +1,10 @@
-//! Finalizing a day: its staging parts become sealed objects and a manifest in the locked
+//! Finalizing a day: its staged chain becomes sealed objects and a manifest in the locked
 //! store. The parts are deleted only after the day reads back from there and verifies.
 //!
 //! The day is verified before anything is written, so a broken chain never reaches the
-//! locked store. A new object starts with each hour, and when the text of one passes a size bound. Every
-//! step can run again after a crash: an object or manifest that exists already must hold
-//! exactly what would be written.
+//! locked store. A new object starts with each hour, and when the text of one passes a size
+//! bound. Every step can run again after a crash: an object or manifest that exists already
+//! must hold exactly what would be written.
 
 use chrono::Timelike;
 use push_audit::record::RecordVersion;
@@ -12,7 +12,7 @@ use push_audit::{
     ArchiveDay, ArchiveObject, Hash, Manifest, ManifestObject, Segment, decode_line, verify_day,
 };
 
-use super::sealed::{open, seal};
+use super::sealed::{Identity, ObjectKind, open, seal};
 use super::staging::{self, StagedPart};
 use super::{ArchiveError, Stores};
 use crate::sink::{SinkError, TrailStore};
@@ -25,25 +25,32 @@ pub fn manifest_name(segment: Segment) -> String {
     format!("manifests/{}/{}.json", segment.shard, segment.day)
 }
 
-/// Finalizes a day whose chain started at `genesis`, and returns the hash of its manifest.
+/// Finalizes a day whose chain started at `genesis`, as drain `generation`, and returns the
+/// hash of its manifest. Stale parts are reported and deleted with the others.
 pub async fn finalize(
     stores: &Stores,
     segment: Segment,
     genesis: Hash,
+    generation: i64,
 ) -> Result<Hash, ArchiveError> {
     let parts = staging::read(stores, segment).await?;
-    let objects = group(segment, &parts)?;
+    let walked = staging::walk(segment.day, parts, Some(genesis))?;
+    let objects = group(segment, &walked.accepted)?;
     let manifest = manifest(segment, genesis, &objects)?;
     verified(ArchiveDay {
         manifest: manifest.clone(),
         objects: objects.clone(),
     })?;
     for object in &objects {
-        write_object(stores, object).await?;
+        write_object(stores, segment, generation, object).await?;
     }
     write_manifest(&stores.locked, &manifest).await?;
-    verify(stores, &manifest).await?;
-    staging::delete(&stores.staging, &parts).await?;
+    read_verified(stores, segment)
+        .await?
+        .filter(|day| day.manifest == manifest)
+        .ok_or(ArchiveError::Differs(manifest_name(segment)))?;
+    staging::delete(&stores.staging, &walked.accepted, false).await?;
+    staging::delete(&stores.staging, &walked.stale, true).await?;
     tracing::info!(day = %segment.day, records = manifest.records, "finalized");
     Ok(manifest.hash())
 }
@@ -60,14 +67,31 @@ pub async fn latest_manifest(
     }
 }
 
+/// A finalized day read back from the locked store and verified against its manifest.
+/// `None` when the day has no manifest.
+pub async fn read_verified(
+    stores: &Stores,
+    segment: Segment,
+) -> Result<Option<ArchiveDay>, ArchiveError> {
+    let Some(manifest) = read_manifest(&stores.locked, &manifest_name(segment)).await? else {
+        return Ok(None);
+    };
+    let mut objects = Vec::new();
+    for listed in &manifest.objects {
+        objects.push(read_object(stores, segment, &listed.name).await?);
+    }
+    let day = ArchiveDay { manifest, objects };
+    verified(day.clone())?;
+    Ok(Some(day))
+}
+
 fn group(segment: Segment, parts: &[StagedPart]) -> Result<Vec<ArchiveObject>, ArchiveError> {
     let mut objects: Vec<(u32, ArchiveObject)> = Vec::new();
     for part in parts {
         let Some(first) = part.lines.first() else {
             continue;
         };
-        let record = decode_line(first).map_err(invalid)?;
-        let hour = record.recorded_at.0.hour();
+        let hour = decode_line(first).map_err(invalid)?.recorded_at.0.hour();
         let text: String = part.lines.iter().map(|line| format!("{line}\n")).collect();
         match objects.last_mut() {
             Some((open_hour, object))
@@ -78,7 +102,7 @@ fn group(segment: Segment, parts: &[StagedPart]) -> Result<Vec<ArchiveObject>, A
             _ => {
                 let name = format!(
                     "days/{}/{}/{hour:02}-{:020}.jsonl.zst",
-                    segment.shard, segment.day, record.seq
+                    segment.shard, segment.day, part.first_seq
                 );
                 objects.push((hour, ArchiveObject { name, text }));
             }
@@ -117,25 +141,53 @@ fn manifest(
     })
 }
 
-async fn write_object(stores: &Stores, object: &ArchiveObject) -> Result<(), ArchiveError> {
-    let sealed = seal(stores.keys.as_ref(), &object.text, Vec::new()).await?;
+async fn write_object(
+    stores: &Stores,
+    segment: Segment,
+    generation: i64,
+    object: &ArchiveObject,
+) -> Result<(), ArchiveError> {
+    let identity = Identity {
+        name: object.name.clone(),
+        kind: ObjectKind::Archive,
+        day: segment.day,
+        shard: segment.shard,
+        generation,
+    };
+    let sealed = seal(stores.keys.as_ref(), &object.text, identity, Vec::new()).await?;
     match stores.locked.create(&object.name, sealed).await {
-        Err(SinkError::Exists(_)) if read_object(stores, &object.name).await? == *object => Ok(()),
+        Err(SinkError::Exists(_))
+            if read_object(stores, segment, &object.name).await? == *object =>
+        {
+            Ok(())
+        }
         Err(SinkError::Exists(name)) => Err(ArchiveError::Differs(name)),
         written => Ok(written?),
     }
 }
 
-async fn read_object(stores: &Stores, name: &str) -> Result<ArchiveObject, ArchiveError> {
+/// An archive object of `segment`, opened under its name.
+async fn read_object(
+    stores: &Stores,
+    segment: Segment,
+    name: &str,
+) -> Result<ArchiveObject, ArchiveError> {
     let sealed = stores
         .locked
         .read(name)
         .await?
         .ok_or_else(|| ArchiveError::Missing(name.into()))?;
-    let text = open(stores.keys.as_ref(), &sealed).await?.text;
+    let opened = open(stores.keys.as_ref(), &sealed, name).await?;
+    let identity = &opened.identity;
+    if identity.kind != ObjectKind::Archive
+        || identity.day != segment.day
+        || identity.shard != segment.shard
+    {
+        return Err(ArchiveError::Invalid(format!("{name} is not of its day")));
+    }
     Ok(ArchiveObject {
         name: name.into(),
-        text,
+        text: opened.text,
     })
 }
 
@@ -164,24 +216,6 @@ pub async fn read_manifest(
     };
     let text = std::str::from_utf8(&bytes).map_err(invalid)?;
     Manifest::decode(text).map(Some).map_err(invalid)
-}
-
-/// Reads the day back from the locked store and verifies it against the manifest written.
-async fn verify(stores: &Stores, written: &Manifest) -> Result<(), ArchiveError> {
-    let segment = Segment {
-        day: written.day,
-        shard: written.shard,
-    };
-    let name = manifest_name(segment);
-    let manifest = read_manifest(&stores.locked, &name)
-        .await?
-        .filter(|manifest| manifest == written)
-        .ok_or(ArchiveError::Differs(name))?;
-    let mut objects = Vec::new();
-    for listed in &manifest.objects {
-        objects.push(read_object(stores, &listed.name).await?);
-    }
-    verified(ArchiveDay { manifest, objects })
 }
 
 /// Succeeds when the day verifies against the genesis its manifest links to.

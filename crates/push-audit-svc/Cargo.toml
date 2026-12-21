@@ -18,7 +18,7 @@ anyhow.workspace = true
 bytes.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
-object_store = { version = "0.14.2", default-features = false }
+object_store = { version = "0.14.2", default-features = false, features = ["fs"] }
 push-audit.workspace = true
 push-blob.workspace = true
 push-credentials.workspace = true
@@ -28,19 +28,20 @@ serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "time"] }
+tokio = { workspace = true, features = ["fs", "macros", "rt-multi-thread", "signal", "time"] }
 tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+url = "2"
 uuid.workspace = true
 zeroize.workspace = true
 zstd = { version = "0.13", default-features = false }
 
 [dev-dependencies]
+async-trait.workspace = true
 push-message-svc.workspace = true
 tempfile.workspace = true
 testcontainers-modules.workspace = true
-url = "2"
 
 [lints]
 workspace = true
