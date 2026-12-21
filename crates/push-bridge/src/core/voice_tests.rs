@@ -1855,7 +1855,7 @@ async fn the_agent_calls_a_contact_who_talks_with_the_backend_as_that_contact() 
         v.h.backend.contact_infos(),
         [crate::backend::ContactInfo {
             handle: Some("bob".into()),
-            agent: false
+            ..Default::default()
         }]
     );
     assert_eq!(v.h.count("steer"), 0);
