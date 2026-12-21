@@ -65,9 +65,12 @@ impl<M: Messenger> Core<M> {
         recorded
     }
 
-    /// Whether `conversation` is recorded for audit.
+    /// Whether `conversation` is recorded for audit. Audit off in the agent's own status
+    /// wins over any notice: a reconnect's `Ready` says so before a listing clears them.
     pub(super) fn recorded(&self, conversation: ConversationId) -> bool {
-        self.notice(conversation)
+        let on = self.messenger.audit_status().is_some_and(|own| own.enabled);
+        on && self
+            .notice(conversation)
             .is_some_and(|audit| audit.recorded)
     }
 

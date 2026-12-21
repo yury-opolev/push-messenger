@@ -84,6 +84,7 @@ async fn owner_says(h: &Harness, text: &str, kind: &str, count: usize) {
 #[tokio::test(start_paused = true)]
 async fn the_backend_gets_the_flag_apart_from_the_owner_s_text() {
     let h = Harness::started().await;
+    h.messenger.change_audit_status(Some(ON));
     owner_says(&h, "one", "prompt", 1).await;
     h.messenger
         .change_audit(h.messenger.conversation(), notice(true));
@@ -108,6 +109,7 @@ async fn the_backend_gets_the_flag_apart_from_the_owner_s_text() {
 #[tokio::test(start_paused = true)]
 async fn a_change_during_a_turn_reaches_the_backend_before_the_steer() {
     let h = Harness::started().await;
+    h.messenger.change_audit_status(Some(ON));
     owner_says(&h, "one", "prompt", 1).await;
     h.backend.turn_started(TurnSource::Prompt);
     settle().await;
@@ -135,6 +137,7 @@ async fn audit_off_tells_the_backend_nothing() {
 #[tokio::test(start_paused = true)]
 async fn a_start_takes_the_stored_flag() {
     let h = Harness::started().await;
+    h.messenger.change_audit_status(Some(ON));
     h.messenger
         .store_audit(h.messenger.conversation(), Some(notice(true)));
     owner_says(&h, "/new", "start", 2).await;
@@ -194,6 +197,7 @@ async fn a_conversation_snapshot_refreshes_the_flag_and_the_status() {
 #[tokio::test(start_paused = true)]
 async fn an_event_counts_only_until_the_conversation_is_stored_or_audit_is_off() {
     let h = Harness::started().await;
+    h.messenger.change_audit_status(Some(ON));
     let owner = h.messenger.conversation();
     h.messenger.inject(Event::AuditChanged {
         conversation_id: owner,
@@ -233,6 +237,7 @@ async fn a_contact_s_text_carries_their_chat_s_flag_only() {
     h.messenger.set_inbound(InboundPolicy::Contacts);
     h.start();
     settle().await;
+    h.messenger.change_audit_status(Some(ON));
     let [alice, bob] = ["alice", "bob"].map(|handle| {
         let user = h.messenger.add_user(handle, false);
         h.messenger.set_contact(user, ContactState::Accepted);
@@ -257,10 +262,42 @@ async fn a_contact_s_text_carries_their_chat_s_flag_only() {
 #[tokio::test(start_paused = true)]
 async fn echo_s_ask_works_in_a_recorded_chat() {
     let mut h = Harness::echo(300);
+    h.messenger.change_audit_status(Some(ON));
     h.messenger
         .store_audit(h.messenger.conversation(), Some(notice(true)));
     h.start();
     settle().await;
     h.messenger.owner_says("ask");
     h.card(1).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn audit_off_overrides_a_stored_notice_before_the_listing() {
+    let mut h = Harness::named("Test");
+    h.backend.set_accepts_contacts(true);
+    h.messenger.set_inbound(InboundPolicy::Contacts);
+    h.start();
+    settle().await;
+    let alice = h.messenger.add_user("alice", false);
+    h.messenger.set_contact(alice, ContactState::Accepted);
+    h.messenger.change_audit_status(Some(ON));
+    for conversation in [
+        h.messenger.conversation(),
+        h.messenger.conversation_with(alice),
+    ] {
+        h.messenger.change_audit(conversation, notice(true));
+    }
+    h.backend.wait_for("recorded true", 1).await;
+    // A reconnect's Ready says audit is off; the stored notices stay until a listing.
+    h.messenger.change_audit_status(None);
+    h.backend.wait_for("recorded false", 1).await;
+    owner_says(&h, "hi", "prompt", 1).await;
+    h.messenger.says(alice, "hello");
+    h.backend.wait_for("contact", 1).await;
+    assert_eq!(
+        calls(&h, &["prompt", "recorded"]),
+        ["recorded true", "recorded false", "prompt hi"]
+    );
+    assert!(!h.backend.contact_infos()[0].recorded);
+    assert_eq!(h.control_status().audit, None);
 }

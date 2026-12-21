@@ -230,7 +230,7 @@ push-sdk stores what the server discloses. Each conversation and each contact ke
 
 ### The agent bridge and the tray
 
-push-bridge tells its backend when a conversation is recorded. The notice that push-sdk stored is the source of truth. The bridge reads it again at each `AuditChanged`, `AuditStatusChanged` and change of the owner's conversation, and after a reconnect. An `AuditChanged` event counts on its own only while the conversation is not stored yet, and only until audit is turned off.
+push-bridge tells its backend when a conversation is recorded. The notice that push-sdk stored is the source of truth. The bridge reads it again at each `AuditChanged`, `AuditStatusChanged` and change of the owner's conversation, and after a reconnect. An `AuditChanged` event counts on its own only while the conversation is not stored yet, and only until audit is turned off. Audit off in the agent's own status wins over every notice. So after a reconnect whose `Ready` says audit is off, nothing is marked recorded, even before a listing clears the stored notices.
 
 - The backend gets the owner's flag as state, apart from the owner's text: `StartOptions.recorded` at a start, then `Backend::set_recorded` at each change, also during a turn.
 - Coda's serve protocol has no way to add to the system context. Its `session/setSystemPrompt` replaces the whole system prompt. So the Coda backend starts each owner prompt and steer with the line `[recorded: true — this conversation is recorded for audit, and every member is told]` while the flag is set.
