@@ -15,6 +15,9 @@ commands:
                          enroll with the owner's one-time code and register this device;
                          the code comes from --code <code>, from standard input with
                          --code -, or from PUSH_AGENT_ENROLL_CODE
+  setup                  set a new agent up from one JSON object on standard input
+                         (server, code, name, work_folder, coda): write config.json,
+                         make the key and enroll; print one line of JSON
   run                    run the bridge (what the scheduled task runs)
   status                 print the configuration path, the key, the device, the folder
                          and the sessions (no secrets)
@@ -41,6 +44,8 @@ pub enum Command {
     Enroll {
         code: CodeSource,
     },
+    /// Sets a new agent up from the JSON object on standard input.
+    Setup,
     Run,
     Status,
     /// Pauses the running bridge's backend for an upgrade.
@@ -78,17 +83,25 @@ fn command_named(
     drain_timeout: &mut Option<u64>,
 ) -> Result<Command, String> {
     Ok(match word {
-        "keygen" => Command::Keygen,
-        "thumbprint" => Command::Thumbprint,
         "enroll" => Command::Enroll {
             code: code_source(code.take()),
         },
-        "run" => Command::Run,
-        "status" => Command::Status,
         "pause" => Command::Pause {
             reason: reason.take(),
             drain_timeout: drain_timeout.take(),
         },
+        _ => return plain_command(word),
+    })
+}
+
+/// The command without options that a word names.
+fn plain_command(word: &str) -> Result<Command, String> {
+    Ok(match word {
+        "keygen" => Command::Keygen,
+        "thumbprint" => Command::Thumbprint,
+        "setup" => Command::Setup,
+        "run" => Command::Run,
+        "status" => Command::Status,
         "resume" => Command::Resume,
         "tools-mcp" => Command::ToolsMcp,
         "help" => Command::Help,
@@ -239,6 +252,7 @@ mod tests {
     fn commands_parse() {
         assert_eq!(command(&["keygen"]), Command::Keygen);
         assert_eq!(command(&["thumbprint"]), Command::Thumbprint);
+        assert_eq!(command(&["setup"]), Command::Setup);
         assert_eq!(command(&["run"]), Command::Run);
         assert_eq!(command(&["status"]), Command::Status);
         for help in ["help", "--help", "-h"] {
@@ -336,6 +350,7 @@ mod tests {
                 "--code needs the enrollment code",
             ),
             (&["run", "--code", "x"], "--code belongs to enroll"),
+            (&["setup", "--code", "x"], "--code belongs to enroll"),
             (&["pause", "--reason"], "--reason needs a text"),
             (&["pause", "--reason", " "], "--reason needs a text"),
             (

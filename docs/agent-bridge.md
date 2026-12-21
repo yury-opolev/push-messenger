@@ -328,7 +328,7 @@ Each agent is one instance with its own folder, key, task and agent account:
 $dir = "$env:LOCALAPPDATA\push-messenger\coda-bridge-docs"
 # config.json in $dir with "key": {"name": "push-messenger-coda-docs"} and its own roots
 C:\Tools\push-agent-bridge.exe --dir $dir keygen
-C:\Tools\push-agent-bridge.exe --dir $dir enroll --code <code of the second agent>
+C:\Tools\push-agent-bridge.exe --dir $dir enroll --code -   # then type the code of the second agent
 & .\crates\push-bridge\scripts\install.ps1 -Exe C:\Tools\push-agent-bridge.exe -Dir $dir -TaskName push-agent-bridge-docs
 ```
 
@@ -346,6 +346,7 @@ push-agent-bridge [--dir <folder>] <command>
 | `keygen` | creates the key if needed; prints its storage and thumbprint |
 | `thumbprint` | prints the thumbprint of the existing key |
 | `enroll [--code <code> \| --code -]` | enrolls with the owner's one-time code and registers this device. The code comes from `--code -` (one line of standard input), `--code <code>` or `PUSH_AGENT_ENROLL_CODE`. An option wins over the variable. Prefer standard input: other programs of the same user can read arguments |
+| `setup` | sets a new agent up from one JSON object on standard input: writes `config.json`, makes the key and enrolls. It prints one line of JSON ([details](#setup-from-one-json-object)) |
 | `run` | runs the bridge until Ctrl-C (what the logon task runs) |
 | `status` | prints the configuration path (and what is wrong with it), the key and its thumbprint, the agent user, the device, the folder, the sessions per folder, voice (`off (no calls section)`, `off (no calls.adapter)`, the voice adapter's state such as `adapter ready (…)`, or configured in a build without voice; [details](#build-with-voice)) and the log's path; no secrets |
 | `pause [--reason <text>] [--drain-timeout <seconds>]` | asks the running bridge (through its [control channel](#14-control-channel-for-other-tools)) to [pause Coda for an upgrade](#15-upgrade-mode): Coda finishes its work (600 s at most by default), saves its state and is stopped; prints "Coda is paused; its program is released." once its program can be replaced. The bridge starts Coda again with its state once the program file changed, and holds the owner's texts meanwhile |
@@ -354,8 +355,8 @@ push-agent-bridge [--dir <folder>] <command>
 
 `--dir` may come anywhere; `--dir=<folder>`, `--code=<code>`, `--reason=<text>` and
 `--drain-timeout=<seconds>` work too. `keygen`, `thumbprint` and `status` read
-`config.json` without validating it; `enroll` and `run` validate it first. `enroll` and
-`run` write the log; the others print only. `pause` and `resume` find the bridge by its
+`config.json` without validating it; `enroll` and `run` validate it first. `setup` writes
+it. `enroll` and `run` write the log; the others print only. `pause` and `resume` find the bridge by its
 folder (the `--dir`), name the backend as the bridge's status does ("The agent" while the
 bridge is still signing in), and fail with exit code 1 when no bridge runs for the folder
 ("The bridge in <dir> is not running (no control channel)."), when it does not answer in
@@ -367,8 +368,56 @@ paused (not_paused)", `exe_unavailable`, or `unavailable` while it signs in).
 |---|---|
 | 0 | done (`run`: stopped by Ctrl-C or by a `shutdown` on the control channel, such as the tray's Stop) |
 | 1 | failed: a bad command line, an unreadable or invalid `config.json` or `state.json`, a wrong, expired or spent enrollment code, or one whose owner is disabled (`enrollment_invalid`), another refused sign-in or enrollment (for example `identity_in_use`, `rate_limited`, the network), the account is not an owned agent, the device was removed, or the bridge's data was opened elsewhere |
-| 2 | not set up: no key (`run keygen first`), not enrolled (`run push-agent-bridge enroll --code <code>`), or the server does not accept the key (`token_invalid`: enroll again) |
+| 2 | not set up: no key (`run keygen first`), not enrolled (`run push-agent-bridge enroll --code -`), or the server does not accept the key (`token_invalid`: enroll again) |
 | 3 | the key provider failed: the message carries its code, such as `NTE_BAD_KEYSET (0x80090016)`, never key material |
+
+### Setup from one JSON object
+
+`setup` does the steps 2 to 5 of [section 4](#4-setup-on-windows) at once. A program such as
+the tray runs it, and gives it one JSON object on standard input:
+
+```json
+{"server": "https://push.example.com", "code": "<code>", "name": "coda", "work_folder": "C:\\src", "coda": "coda"}
+```
+
+| Field | Meaning |
+|---|---|
+| `server` | the server's address, without a path. It must be `https`; `http` is only for this computer (`localhost`, `127.0.0.1`, `[::1]`) |
+| `code` | the owner's one-time code |
+| `name` | the agent's name on this computer: 1 to 32 small letters, digits and dashes, with a letter first |
+| `work_folder` | the full path of the folder the agent works in. It becomes the only root and the default folder |
+| `coda` | Coda's program: a name on the `PATH`, or the full path. `config.json` gets the full path |
+
+The object may have 16 KiB at most, and no other fields. `--dir` names the agent's folder,
+which `setup` makes when it is missing. The key is called `push-messenger-agent-<name>`. On
+Windows it is in Windows key storage. Elsewhere it is the plain file `agent-key.p8`.
+
+The answer is one line on standard output. The exit code is 0 or 1:
+
+```json
+{"ok": true, "user_id": "<user id>", "thumbprint": "<thumbprint>"}
+{"ok": false, "code": "bad_name"}
+```
+
+| `code` | Meaning |
+|---|---|
+| `bad_request` | the input is no such JSON object, or it holds no usable code |
+| `bad_server` | the address is not allowed |
+| `bad_name` | the name is not allowed |
+| `no_folder` | the work folder does not exist, or the path is not full |
+| `no_coda` | the program was not found or cannot be opened |
+| `already_set_up` | the folder has an agent, or a file or key that `setup` did not make. Nothing changes |
+| `key_failed` | the key could not be opened or made |
+| `code_refused` | the code is wrong, used or too old |
+| `unreachable` | the server did not answer, or it is no push-messenger |
+| `failed` | anything else |
+
+The one-time code is never in the answer, in an error or in a file.
+
+**A failed `setup` can be repeated** with the same name and folder. That also holds when the
+server took the code and its answer was lost. The server then knows the key already, so
+`setup` signs in with the key alone and stores the agent's id. The agent of the first code is
+the one that is connected. An agent made for the new code stays unused.
 
 ## 6. Behaviour
 
@@ -678,7 +727,7 @@ The tray keeps `tray.json` outside the bridge folders
 
 | Symptom | Cause and fix |
 |---|---|
-| Exit 2, "This agent is not enrolled: run `push-agent-bridge enroll --code <code>`…" | `state.json` has no `enrolled_user_id`: enroll with a new code. A new `--dir` starts unenrolled |
+| Exit 2, "This agent is not enrolled: run `push-agent-bridge enroll --code -`…" | `state.json` has no `enrolled_user_id`: enroll with a new code. A new `--dir` starts unenrolled |
 | Exit 2, "The server does not accept this agent's key (token_invalid)…" | No live agent is bound to this key: it was never enrolled, the agent was deleted, `key.name` names another key, or `audience` does not match `PUSH_AUTH_AGENT_KEY_AUDIENCE` (also check the clock: assertions live 120 s with 60 s of skew). Compare `thumbprint` with `GET /v1/agents`; enroll again with a new code |
 | Exit 2, "…: run `push-agent-bridge keygen` first." | No key named `key.name` (or no `agent-key.p8`). Create it; if the agent was enrolled with a key that is gone, delete the agent and enroll a new one (key rotation is not supported) |
 | Exit 1, "The enrollment code is wrong, expired or already used." | `enrollment_invalid`: codes work once, for ten minutes, and not while the owner is disabled. Create a new one, or ask the operator to enable the owner |
@@ -712,7 +761,7 @@ Not run in CI: it needs a deployment with `agent-key`, a Windows machine with Co
 owner's app. Use a scratch root folder.
 
 1. **Create an agent and enroll.** `keygen`, create the agent, compare the thumbprint,
-   `enroll --code <code>`, `install.ps1`. The agent shows in the owner's contacts, and
+   `enroll --code -`, `install.ps1`. The agent shows in the owner's contacts, and
    `status` shows the agent user and the device.
 2. **Ask something harmless** ("What is in this folder?"). One reply appears, shows
    thinking and steps while it runs, ends with text, and the activity goes working → idle.

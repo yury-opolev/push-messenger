@@ -534,7 +534,7 @@ file-lines	crates/push-bridge/src/core/tests.rs (tests)	2249
 file-lines	crates/push-bridge/src/core/upgrade.rs	653
 file-lines	crates/push-bridge/src/core/voice.rs	524
 file-lines	crates/push-bridge/src/core/voice_tests.rs (tests)	1930
-file-lines	crates/push-bridge/src/main.rs	719
+file-lines	crates/push-bridge/src/main.rs	709
 file-lines	crates/push-bridge/src/messenger.rs	963
 file-lines	crates/push-bridge/src/render.rs	694
 file-lines	crates/push-bridge/src/voice/adapter/link.rs	736

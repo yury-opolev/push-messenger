@@ -4,13 +4,13 @@
 
 mod cli;
 mod remote;
-mod signer;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
+use push_bridge::agent_client::{SignInError, open_client, sign_in_once};
 use push_bridge::backend::Backend;
 use push_bridge::coda::mcp_config::{MCP_DIR, current_user_mcp_file};
 use push_bridge::coda::{CodaBackend, ToolsLink};
@@ -22,7 +22,9 @@ use push_bridge::enroll_code::read_process_code;
 use push_bridge::forward::forward;
 use push_bridge::logging;
 use push_bridge::messenger::{EVENT_QUEUE, Reconnect, SdkMessenger};
-use push_bridge::state::{self, BridgeSecretStore, StateFile};
+use push_bridge::setup::{self, ServerEnroller};
+use push_bridge::signer::{KeyError, open_key};
+use push_bridge::state::{self, StateFile};
 use push_bridge::status_lines::{adapter_metrics, voice_status};
 use push_bridge::tools::endpoint::{ActionSink, ToolsServer};
 use push_bridge::tools::{self, endpoint_text, new_token, tools_endpoint};
@@ -34,14 +36,13 @@ use push_bridge_control::{
     AdapterStatus, BridgeState, Call, ErrorBody, Event as ControlEvent, PauseParams, endpoint,
     instance_id,
 };
-use push_sdk::{Client, Events, Platform, SdkError};
+use push_sdk::{Client, Platform, SdkError};
 use serde_json::json;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
 use crate::cli::{Cli, Command, USAGE};
 use crate::remote::RemoteError;
-use crate::signer::{KeyError, open_key};
 
 /// A new sign-in after the server signed the agent out waits at least this long after the
 /// one before.
@@ -54,7 +55,7 @@ const PAUSE_GRACE: Duration = Duration::from_secs(150);
 /// How long `resume` waits for the bridge's answer.
 const RESUME_TIMEOUT: Duration = Duration::from_secs(30);
 
-const ENROLL_HINT: &str = "This agent is not enrolled: run `push-agent-bridge enroll --code <code>` with a code from the agents page.";
+const ENROLL_HINT: &str = "This agent is not enrolled: run `push-agent-bridge enroll --code -` and give it a code from the agents page.";
 
 /// Whether this build has voice (feature `voice`: push-sdk's media helper).
 const VOICE_BUILT: bool = cfg!(feature = "voice");
@@ -96,6 +97,20 @@ impl Failure {
                 Self::setup(format!("{what}: run `push-agent-bridge keygen` first."))
             }
             KeyError::Signer(error) => Self::signer(&error.to_string()),
+        }
+    }
+
+    /// The client could not start.
+    fn client(error: SdkError) -> Self {
+        Self::general(format!("Cannot start: {error}"))
+    }
+
+    fn enroll(error: SignInError) -> Self {
+        match error {
+            SignInError::Key(error) => Self::key(error),
+            SignInError::State(error) => Self::general(error.to_string()),
+            SignInError::Client(error) => Self::client(error),
+            SignInError::Server(error) => Self::sign_in(error),
         }
     }
 
@@ -148,6 +163,7 @@ async fn perform(dir: &Path, command: Command) -> Result<(), Failure> {
             let code = read_process_code(&code).map_err(Failure::general)?;
             enroll(dir, &code).await
         }
+        Command::Setup => setup(dir).await,
         other => perform_service(dir, other).await,
     }
 }
@@ -170,7 +186,8 @@ async fn perform_service(dir: &Path, command: Command) -> Result<(), Failure> {
         | Command::Keygen
         | Command::Thumbprint
         | Command::Status
-        | Command::Enroll { .. } => Ok(()),
+        | Command::Enroll { .. }
+        | Command::Setup => Ok(()),
     }
 }
 
@@ -401,20 +418,6 @@ async fn resume(dir: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
-/// A client with the in-memory database and the bridge's secret store.
-fn open_client(config: &Config, state: &Arc<StateFile>) -> Result<(Client, Events), Failure> {
-    let mut sdk = push_sdk::Config::new(&config.api_url, &config.socket_url(), ":memory:");
-    sdk.host = config.host.clone();
-    sdk.allow_insecure_transport = config.allow_insecure_transport;
-    // The owner's images reach the backend (docs/agent-bridge.md, "Images").
-    sdk.attachments = true;
-    // Calls are advertised later, while the voice adapter can listen ([`advertise`]);
-    // until then the owner's app shows the agent as unreachable.
-    sdk.calls = false;
-    let secrets = Arc::new(BridgeSecretStore::new(Arc::clone(state)));
-    Client::open(sdk, secrets).map_err(|e| Failure::general(format!("Cannot start: {e}")))
-}
-
 fn start_logging(dir: &Path) -> Result<(), Failure> {
     logging::init(dir)
         .map(drop)
@@ -424,31 +427,28 @@ fn start_logging(dir: &Path) -> Result<(), Failure> {
 async fn enroll(dir: &Path, code: &str) -> Result<(), Failure> {
     let config = load_config(dir, true)?;
     start_logging(dir)?;
-    let key = open_key(&config.key, dir, true).map_err(Failure::key)?;
-    let state = load_state(dir)?;
-    let (client, _events) = open_client(&config, &state)?;
-    let account = client
-        .enroll_with_agent_key(
-            Arc::clone(&key.signer),
-            Some(&config.audience()),
-            code,
-            &config.device_name(),
-            Platform::Desktop,
-        )
-        .await;
-    let _ = client.close().await;
-    let account = account.map_err(Failure::sign_in)?;
-    state
+    let agent = sign_in_once(&config, dir, Some(code))
+        .await
+        .map_err(Failure::enroll)?;
+    let account = agent.account;
+    load_state(dir)?
         .update(|state| state.enrolled_user_id = Some(account.user_id.to_string()))
         .map_err(|e| Failure::general(e.to_string()))?;
     tracing::info!(event = "enrolled");
     println!(
         "Enrolled as {}; device {}. Key thumbprint {}.",
-        account.user_id,
-        account.device_id,
-        key.thumbprint()
+        account.user_id, account.device_id, agent.thumbprint
     );
     Ok(())
+}
+
+/// Prints the one line of JSON that the caller reads.
+async fn setup(dir: &Path) -> Result<(), Failure> {
+    let result = setup::run(dir, &mut std::io::stdin().lock(), &ServerEnroller).await;
+    println!("{}", setup::answer(&result));
+    result
+        .map(drop)
+        .map_err(|_| Failure::general("setup failed"))
 }
 
 async fn run(dir: &Path) -> Result<(), Failure> {
@@ -491,7 +491,7 @@ async fn run(dir: &Path) -> Result<(), Failure> {
         default_mode: config.default_permission_mode,
         loop_guard_turns: config.loop_guard_turns,
     };
-    let (client, events) = open_client(&config, &state)?;
+    let (client, events) = open_client(&config, &state).map_err(Failure::client)?;
     let voice = voice_setup(&config, &client, dir);
     let adapter = voice.as_ref().map(|voice| voice.adapter.clone());
     let call_flag: CallFlag = Arc::new(watch::channel(false).0);

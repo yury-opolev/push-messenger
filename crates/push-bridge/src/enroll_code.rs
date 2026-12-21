@@ -84,13 +84,16 @@ fn read_line(input: &mut dyn BufRead) -> Result<String, String> {
     }
     let text = String::from_utf8(bytes)
         .map_err(|_| "the code on standard input is not text".to_owned())?;
-    Ok(match text.strip_prefix('\u{feff}') {
-        Some(rest) => rest.to_owned(),
-        None => text,
-    })
+    Ok(without_mark(&text).to_owned())
 }
 
-fn checked(text: &str, empty: &str) -> Result<String, String> {
+/// The text without the byte order mark that Windows programs may put first.
+pub(crate) fn without_mark(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
+/// The code without blanks around it; `empty` is the error for a code that is not there.
+pub(crate) fn checked(text: &str, empty: &str) -> Result<String, String> {
     let code = text.trim();
     if code.is_empty() {
         return Err(empty.to_owned());

@@ -3,9 +3,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::config::{KeyConfig, KeyStorage};
 use push_agent_key::software::SoftwareKey;
 use push_agent_key::{AgentKey, AgentPublicKey, AgentSigner, SignerError};
-use push_bridge::config::{KeyConfig, KeyStorage};
 
 /// The software key's file in the bridge's folder.
 pub const SOFTWARE_KEY_FILE: &str = "agent-key.p8";
@@ -42,6 +42,15 @@ pub enum KeyError {
     Missing(String),
     /// The key provider failed; its code, never key material.
     Signer(SignerError),
+}
+
+/// Whether the key is there. It makes nothing; a key that cannot be opened is an error.
+pub fn key_exists(config: &KeyConfig, dir: &Path) -> Result<bool, SignerError> {
+    match open_key(config, dir, false) {
+        Ok(_) => Ok(true),
+        Err(KeyError::Missing(_)) => Ok(false),
+        Err(KeyError::Signer(error)) => Err(error),
+    }
 }
 
 /// Opens the key in `config`'s storage; with `create`, makes a new one when there is none.
