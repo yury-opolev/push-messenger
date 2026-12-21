@@ -147,6 +147,8 @@ fn a_c_program_signs_in_sends_and_reads_events() {
     let (auth, gateway) = runtime.block_on(async {
         let auth = FakeAuth::start().await;
         let gateway = AutoGateway::start(auth.identity.clone()).await;
+        // The program reads the audit status and notices.
+        gateway.audit_on();
         (auth, gateway)
     });
     // The program finds the shared library next to it (Windows) or by its rpath.

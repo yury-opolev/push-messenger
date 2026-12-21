@@ -1,12 +1,15 @@
 //! auth-svc's user and device events, applied in message-svc through its `Accounts` API.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use push_credentials::ReloadableSecret;
 use push_proto::id_bytes;
 use push_proto::internal::v1::accounts_client::AccountsClient;
-use push_proto::internal::v1::{AccountAgent, AccountDevice, AccountUser};
+use push_proto::internal::v1::{AccountAgent, AccountDevice, AccountUser, BootRequest};
 use serde_json::Value;
+use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
 use tonic::codegen::InterceptedService;
 use tonic::metadata::{Ascii, MetadataValue};
 use tonic::service::Interceptor;
@@ -105,6 +108,42 @@ pub struct Accounts {
 }
 
 impl Accounts {
+    /// Watches the opaque serving identity on the existing authenticated Accounts channel.
+    /// A changed boot wakes reconciliation; outages retry without touching account state.
+    pub(crate) async fn watch_boots(self, changed: Arc<Notify>, shutdown: CancellationToken) {
+        let mut previous = None;
+        let mut attempts: i32 = 0;
+        loop {
+            let result = tokio::select! {
+                () = shutdown.cancelled() => return,
+                result = self.boot() => result,
+            };
+            match result {
+                Ok(boot) => {
+                    attempts = 0;
+                    if previous != Some(boot) {
+                        previous = Some(boot);
+                        changed.notify_one();
+                    }
+                }
+                Err(status) => {
+                    attempts = attempts.saturating_add(1);
+                    tracing::warn!(attempts, last_error_code = ?status.code(), "Accounts boot check failed; retrying");
+                }
+            }
+            tokio::select! {
+                () = shutdown.cancelled() => return,
+                () = tokio::time::sleep(Duration::from_secs(5)) => {}
+            }
+        }
+    }
+
+    pub(crate) async fn boot(&self) -> Result<Uuid, Status> {
+        let reply = self.client.clone().boot(BootRequest {}).await?.into_inner();
+        Uuid::from_slice(&reply.boot_id)
+            .map_err(|_| Status::data_loss("invalid Accounts boot identity"))
+    }
+
     /// A client for message-svc's Accounts API at `url` (`http://host:50052`) that presents `token`, the
     /// shared internal token message-svc requires for this API. It connects on first use
     /// and reconnects by itself.

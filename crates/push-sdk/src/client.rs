@@ -7,11 +7,13 @@
 //! at once. It is cheap to clone, and every clone is the same client.
 
 mod attachments;
+mod audit;
 mod calls;
 mod owners;
 mod presence;
 mod requests;
 mod sending;
+mod views;
 
 pub use calls::Calls;
 
@@ -881,11 +883,6 @@ impl Client {
 
     // ----- local data -----
 
-    /// Every conversation this device knows, most recently changed first.
-    pub fn conversations(&self) -> Result<Vec<Conversation>, SdkError> {
-        self.inner.shared.store().conversations()
-    }
-
     pub fn conversation(&self, id: ConversationId) -> Result<Option<Conversation>, SdkError> {
         self.inner.shared.store().conversation(id)
     }
@@ -915,8 +912,8 @@ impl Client {
 mod tests {
     use std::sync::atomic::Ordering;
 
-    use push_proto::v1::Ready;
     use push_proto::v1::frame::Body;
+    use push_proto::v1::{Capability, Ready};
 
     use uuid::Uuid;
 
@@ -1077,6 +1074,7 @@ mod tests {
                 heartbeat_ms: 30_000,
                 capabilities,
                 attachment_max_bytes,
+                audit: None,
             };
             send(&mut socket, Body::Ready(ready)).await;
             (socket, identify)
@@ -1102,6 +1100,11 @@ mod tests {
         Client::open(test_config(auth, gateway, database), secrets.clone()).unwrap()
     }
 
+    /// Audit disclosure, which every Identify advertises.
+    fn audit() -> i32 {
+        Capability::AuditDisclosure.into()
+    }
+
     fn test_config(auth: &FakeAuth, gateway: &FakeGateway, database: &str) -> Config {
         Config {
             request_timeout: Duration::from_secs(3),
@@ -1112,7 +1115,7 @@ mod tests {
     #[tokio::test]
     async fn calls_advertising_changes_reconnect_with_the_new_capability() {
         let calls = || vec![i32::from(push_proto::v1::Capability::Calls)];
-        let advertised = calls;
+        let advertised = || vec![audit(), i32::from(Capability::Calls)];
         let within = Duration::from_secs(5);
         let mut f = Fixture::with_calls().await;
         assert!(f.client.calls_advertised());
@@ -1127,7 +1130,7 @@ mod tests {
         let (_second, identify) = tokio::time::timeout(within, f.ready_with(calls()))
             .await
             .expect("a new Identify within 5 s");
-        assert!(identify.capabilities.is_empty(), "nothing advertised");
+        assert_eq!(identify.capabilities, [audit()], "nothing else advertised");
         f.client.wait_connected(within).await.unwrap();
         assert!(!f.client.calls().available(), "not advertised any more");
 
@@ -1152,10 +1155,7 @@ mod tests {
         f.gateway.quiet(Duration::from_millis(300)).await;
         f.client.connect().unwrap();
         let (_socket, identify) = f.ready_with(Vec::new()).await;
-        assert_eq!(
-            identify.capabilities,
-            vec![i32::from(push_proto::v1::Capability::Calls)]
-        );
+        assert_eq!(identify.capabilities, [audit(), Capability::Calls.into()]);
     }
 
     #[tokio::test]
@@ -1177,7 +1177,7 @@ mod tests {
         let (_socket, identify) = f.ready_with(Vec::new()).await;
         assert_eq!(
             identify.capabilities,
-            vec![i32::from(Capability::Attachments)]
+            [audit(), Capability::Attachments.into()]
         );
     }
 
@@ -1202,7 +1202,7 @@ mod tests {
                 .wait_connected(Duration::from_secs(5))
                 .await
                 .unwrap();
-            assert!(identify.capabilities.is_empty(), "app has not opted in");
+            assert_eq!(identify.capabilities, [audit()], "app has not opted in");
             assert_eq!(f.client.attachment_max_bytes(), expected);
             f.client.disconnect().unwrap();
             tokio::time::timeout(Duration::from_secs(5), async {
@@ -1613,6 +1613,10 @@ mod tests {
         assert_eq!(answered, Some((Some(2), Some("hello".to_owned()))));
         let hidden = client.hide_conversation(conversation.id).await.unwrap();
         assert!(hidden.hidden);
+        assert!(client.list_conversations().await.unwrap().is_empty());
+        assert!(client.conversations().unwrap().is_empty());
+        assert!(client.list_conversations_with(true).await.unwrap()[0].hidden);
+        assert!(client.conversations_with(true).unwrap()[0].hidden);
         assert!(
             client
                 .conversation(conversation.id)

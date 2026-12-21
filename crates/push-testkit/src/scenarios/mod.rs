@@ -4,6 +4,15 @@ use crate::{Backend, Case};
 
 mod agents;
 mod attachments;
+mod audit;
+mod audit_allowed;
+mod audit_automatic;
+mod audit_changes;
+mod audit_disclosure;
+mod audit_identity;
+mod audit_membership;
+mod audit_run;
+mod audit_system;
 mod contacts;
 mod delete;
 mod devices;
@@ -30,6 +39,15 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
     let modules: Vec<(&str, Vec<Case<B>>)> = vec![
         ("agents", agents::cases()),
         ("attachments", attachments::cases()),
+        ("audit", audit::cases()),
+        ("audit_allowed", audit_allowed::cases()),
+        ("audit_automatic", audit_automatic::cases()),
+        ("audit_changes", audit_changes::cases()),
+        ("audit_disclosure", audit_disclosure::cases()),
+        ("audit_identity", audit_identity::cases()),
+        ("audit_membership", audit_membership::cases()),
+        ("audit_run", audit_run::cases()),
+        ("audit_system", audit_system::cases()),
         ("contacts", contacts::cases()),
         ("delete", delete::cases()),
         ("devices", devices::cases()),

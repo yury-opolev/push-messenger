@@ -1,6 +1,7 @@
 use chrono::{DateTime, Utc};
 
 use crate::attachments::MAX_ATTACHMENTS_PER_MESSAGE;
+use crate::audit::{self, Moment, ViewChange};
 use crate::clock::Clock;
 use crate::contacts::are_contacts;
 use crate::conversations::require_conversation;
@@ -227,19 +228,8 @@ where
         )
         .await?;
         let group = group_receipt(&mut tx, &conversation, seq, group_before).await?;
-        // A new message shows a hidden direct conversation again to everyone who hid it.
-        let mut shown = Vec::new();
-        if conversation.kind == ConversationKind::Direct {
-            for user in tx.unhide_conversation(conversation.id, now).await? {
-                let peer_deleted = peer_deleted(&mut tx, user, conversation.id).await?;
-                shown.push(Event::ConversationFlags {
-                    user,
-                    conversation: conversation.id,
-                    hidden: false,
-                    peer_deleted,
-                });
-            }
-        }
+        let mut shown = show_again(&mut tx, &conversation, self.moment_at(now)).await?;
+        shown.extend(audit::sent(&mut tx, self.audit.as_deref(), &members, &receipt).await?);
         tx.commit().await?;
 
         let mut events = vec![Event::EntriesAvailable {
@@ -314,6 +304,10 @@ where
             return receipt_for(&original, sender, kind, content_type).map(Prepared::Retry);
         }
 
+        tx.lock_users(&[sender]).await?;
+        if tx.is_user_deleted(sender).await? {
+            return Err(DomainError::NotAllowed);
+        }
         let members = tx.members(conversation.id).await?;
         let member = members
             .iter()
@@ -359,6 +353,32 @@ where
         tx.rollback().await?;
         receipt_for(&original, sender, kind, content_type)
     }
+}
+
+/// A new message shows a hidden direct conversation again to everyone who hid it. Returns
+/// the flags each of them gets.
+async fn show_again<T: Tx>(
+    tx: &mut T,
+    conversation: &Conversation,
+    at: Moment<'_>,
+) -> DomainResult<Vec<Event>> {
+    let mut shown = Vec::new();
+    if conversation.kind != ConversationKind::Direct {
+        return Ok(shown);
+    }
+    for user in tx.unhide_conversation(conversation.id, at.now).await? {
+        let change = ViewChange::automatic(user, conversation.id, false).under_lock();
+        let told = audit::hidden(tx, at, change).await?;
+        let peer_deleted = peer_deleted(tx, user, conversation.id).await?;
+        shown.push(Event::ConversationFlags {
+            user,
+            conversation: conversation.id,
+            hidden: false,
+            peer_deleted,
+        });
+        shown.extend(told);
+    }
+    Ok(shown)
 }
 
 /// The receipt of a stored entry, if `sender` stored it as an entry of `kind` and, when

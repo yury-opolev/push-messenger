@@ -221,12 +221,8 @@ pub(crate) fn notifications(events: &[Event]) -> Vec<(String, Vec<u8>)> {
                 hidden,
                 peer_deleted,
             } => {
-                let kind = Kind::ConversationFlags(push_proto::v1::ConversationFlags {
-                    conversation_id: id_bytes(conversation.0),
-                    hidden: *hidden,
-                    peer_deleted: *peer_deleted,
-                });
-                messages.push(message(user.0, kind));
+                let flags = (*hidden, *peer_deleted);
+                messages.push(crate::disclosure::flags(*user, *conversation, flags, None));
             }
             Event::AgentContact {
                 owner,
@@ -259,7 +255,7 @@ pub(crate) fn notifications(events: &[Event]) -> Vec<(String, Vec<u8>)> {
                 });
                 messages.push(message(to.0, kind));
             }
-            _ => {}
+            other => messages.extend(crate::disclosure::notifications(other)),
         }
     }
     messages
@@ -272,7 +268,7 @@ fn kick_reason(reason: KickReason) -> internal::KickReason {
     }
 }
 
-fn message(user: uuid::Uuid, kind: Kind) -> (String, Vec<u8>) {
+pub(crate) fn message(user: uuid::Uuid, kind: Kind) -> (String, Vec<u8>) {
     let notification = Notification { kind: Some(kind) };
     (notify_channel(user), notification.encode_to_vec())
 }
@@ -505,6 +501,7 @@ mod tests {
                     conversation_id: id_bytes(conversation.0),
                     hidden: true,
                     peer_deleted: true,
+                    audit: None,
                 })
             )]
         );

@@ -53,6 +53,10 @@
   (dict "component" "auth" "rules" $authRules)
   (dict "component" "gateway" "rules" $gatewayRules)
   (dict "component" "worker" "rules" $workerRules)) -}}
+{{- /* push-audit serves nothing (auditService.enabled). */ -}}
+{{- if include "push.auditServiceEnabled" . -}}
+{{- $policies = append $policies (dict "component" "audit" "rules" (list)) -}}
+{{- end -}}
 
 {{- /* Opt-in egress (networkPolicy.egress.enabled): DNS, the release's own peers, the
 datastores (bundled: their pods; external: their CIDRs), HTTPS and extra rules. */ -}}
@@ -97,7 +101,8 @@ datastores (bundled: their pods; external: their CIDRs), HTTPS and extra rules. 
   "message-svc" (concat $postgresTo $redisTo $https)
   "gateway" (concat (list (dict "peer" "auth" "port" 8080) (dict "peer" "message-svc" "port" 50051)) $redisTo $https)
   "worker" (concat (list (dict "peer" "message-svc" "port" 50052)) $postgresTo $https)
-  "migrate" (concat $postgresTo $https) -}}
+  "migrate" (concat $postgresTo $https)
+  "audit" (concat $postgresTo $https) -}}
 {{- end -}}
 {{- range $policies -}}
 {{- $context := dict "root" $ "component" .component -}}

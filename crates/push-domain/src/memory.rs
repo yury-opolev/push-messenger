@@ -17,7 +17,7 @@ use crate::attachments::{
     Attachment, AttachmentStore, BlobDeletion, BlobRecord, GcReport, QUOTA_DAY, QUOTA_HOUR, Quota,
     QuotaUsage, UPLOAD_TTL, check_quota,
 };
-use crate::calls::{CallHistoryRow, HistoryCursor};
+use crate::calls::{CallHistoryRow, CallKeys, HistoryCursor};
 use crate::error::{DomainError, DomainResult};
 use crate::ids::{AttachmentId, ClientMsgId, ConversationId, DeviceId, MessageId, UserId};
 use crate::model::{
@@ -30,35 +30,12 @@ use crate::store::{InsertOutcome, Store, Tx};
 use crate::templates::TemplateRef;
 use crate::validation::ValidationError;
 
-fn missing(what: &str) -> DomainError {
-    DomainError::Store(format!("foreign key violation: {what} does not exist"))
-}
+mod audit;
+mod call_history;
+mod constraints;
+mod views;
 
-/// The CHECK constraints of `template_version`: a version is reviewed unless pending, and
-/// has a change number exactly when approved or revoked.
-fn check_template_status(template: &StoredTemplate) -> DomainResult<()> {
-    let status = template.status;
-    if (status == TemplateStatus::Pending) != template.reviewed_at.is_none() {
-        return Err(DomainError::Store(format!(
-            "check violation: a {} template {} a review time",
-            status.as_str(),
-            if template.reviewed_at.is_some() {
-                "has"
-            } else {
-                "lacks"
-            }
-        )));
-    }
-    let listed = matches!(status, TemplateStatus::Approved | TemplateStatus::Revoked);
-    if listed != template.change_seq.is_some() {
-        return Err(DomainError::Store(format!(
-            "check violation: a {} template {} a change number",
-            status.as_str(),
-            if listed { "lacks" } else { "has" }
-        )));
-    }
-    Ok(())
-}
+use constraints::{check_template_status, missing};
 
 /// A call history row and when its user hid it.
 type HistoryEntry = (CallHistoryRow, Option<DateTime<Utc>>);
@@ -67,6 +44,7 @@ type HistoryEntry = (CallHistoryRow, Option<DateTime<Utc>>);
 struct State {
     users: HashSet<UserId>,
     agent_owners: HashMap<UserId, UserId>,
+    agent_deletion_views_applied: HashSet<UserId>,
     /// The last password reset message-svc heard of, per user.
     password_resets: HashMap<UserId, DateTime<Utc>>,
     devices: HashMap<DeviceId, DeviceRow>,
@@ -115,6 +93,7 @@ struct State {
     blob_repair_cursors: HashMap<String, (DateTime<Utc>, Option<String>)>,
     /// The upload log of the quotas: `(user, at, received bytes)`.
     attachment_uploads: Vec<(UserId, DateTime<Utc>, u64)>,
+    audit: audit::AuditState,
 }
 
 impl State {
@@ -1124,35 +1103,7 @@ impl Tx for InMemoryTx {
     }
 
     async fn conversation_flags(&mut self, user: UserId) -> DomainResult<Vec<ConversationFlags>> {
-        let state = &self.work;
-        Ok(state
-            .members
-            .keys()
-            .filter(|(_, member)| *member == user)
-            .filter_map(|(conversation, _)| {
-                let found = state.conversations.get(conversation)?;
-                if found.kind != ConversationKind::Direct {
-                    return None;
-                }
-                let view = state.conversation_views.get(&(*conversation, user));
-                let deleted = state
-                    .members
-                    .keys()
-                    .filter(|(id, peer)| id == conversation && *peer != user)
-                    .find_map(|(_, peer)| state.deleted_users.get(peer));
-                let changed_at = match (view, deleted) {
-                    (None, None) => return None,
-                    (Some((_, at)), None) | (None, Some(at)) => *at,
-                    (Some((_, viewed)), Some(deleted)) => (*viewed).max(*deleted),
-                };
-                Some(ConversationFlags {
-                    conversation_id: *conversation,
-                    hidden: view.is_some_and(|(hidden, _)| *hidden),
-                    peer_deleted: deleted.is_some(),
-                    changed_at,
-                })
-            })
-            .collect())
+        Ok(views::flags(&self.work, user))
     }
 
     async fn mark_user_deleted(&mut self, user: UserId, at: DateTime<Utc>) -> DomainResult<bool> {
@@ -1164,6 +1115,13 @@ impl Tx for InMemoryTx {
         }
         self.work.deleted_users.insert(user, at);
         Ok(true)
+    }
+
+    async fn mark_agent_deletion_views_applied(&mut self, user: UserId) -> DomainResult<bool> {
+        if !self.work.deleted_users.contains_key(&user) {
+            return Err(missing("deleted user"));
+        }
+        Ok(self.work.agent_deletion_views_applied.insert(user))
     }
 
     async fn direct_peers(&mut self, user: UserId) -> DomainResult<Vec<(ConversationId, UserId)>> {
@@ -1770,19 +1728,8 @@ impl Tx for InMemoryTx {
             .collect())
     }
 
-    async fn insert_call_history(&mut self, rows: &[CallHistoryRow]) -> DomainResult<()> {
-        for row in rows {
-            if !self.work.users.contains(&row.user) || !self.work.users.contains(&row.peer) {
-                return Err(missing("user"));
-            }
-        }
-        for row in rows {
-            self.work
-                .call_history
-                .entry((row.user, row.call_id))
-                .or_insert_with(|| (row.clone(), None));
-        }
-        Ok(())
+    async fn insert_call_history(&mut self, rows: &[CallHistoryRow]) -> DomainResult<CallKeys> {
+        call_history::insert(&mut self.work, rows)
     }
 
     async fn call_history(

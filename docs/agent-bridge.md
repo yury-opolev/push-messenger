@@ -846,7 +846,9 @@ its folder; below them "Add agent folder…".
   with its owner, newest last, each with its time, as plain text. "Open in messenger"
   opens `https://<host>/`, the host of `api_url` in the bridge's `config.json`, when that
   is an `https://` URL. The tab refreshes when the bridge says the peek changed, and at
-  least every 2 s while it is shown; never while the window is hidden.
+  least every 2 s while it is shown; never while the window is hidden. While the chat is
+  recorded for audit, a banner above the messages says "This conversation is recorded
+  for audit. Retention: N days." (the status's `audit`).
 - **Logs:** a live tail of `<folder>\logs\bridge.log`: the last 500 lines, followed as the
   file grows (and read again when it is rotated). Each JSON line is shown as time, level,
   event and its other fields; "Raw" shows the lines as written. A level filter (Info: all;
@@ -857,7 +859,9 @@ its folder; below them "Add agent folder…".
   read-only, and "Open config" (opens it in its editor: the tray itself never writes
   `config.json`); "Remove agent from tray" (asks again inline; the folder leaves
   `tray.json` and the tray stops the bridge if it runs it; the agent stays enrolled and
-  its folder is untouched).
+  its folder is untouched). "Audit trail" shows the agent's own status: off, on, or on
+  with the agent opted out. Where the server lets owners opt agents out, a box shows that
+  choice. It cannot be changed in the tray yet, and the tray sends nothing for it.
 
 **Bottom:** "Start at logon", "Reduce motion", "Show last agent line in the menu",
 "Switch from Scheduled Task…" (when offered) and "Quit".
@@ -1215,6 +1219,7 @@ Field names are camelCase; absent values are `null`.
 | `lastError` | `{code, at}` of the last failed Coda call |
 | `startedAt` | when the bridge started, Unix ms |
 | `call` | the [voice call](#18-voice-calls) while one runs or rings, else `null` (absent from older bridges): `{phase, direction, speaking, listening, muted, since}`. `phase` is `ringing` (the owner's call waits for the owner's confirmation, or the bridge's call rings the owner), `connecting` or `in_call`; `direction` is `incoming` (the owner called the agent) or `outgoing` (the agent calls the owner, `notify_by_call` or the `call` action, or a [contact](#the-agent-calls-a-contact)); `speaking`: the agent's voice plays; `listening`: the owner speaks; `muted`: the agent's voice is muted (`mute`); `since`: when the call entered its phase, Unix ms |
+| `audit` | only while [audit](audit-trail.md#the-agent-bridge-and-the-tray) is on (absent otherwise): `{recorded, retentionDays, enabled, optOutAvailable, optedOut}`. `recorded` and `retentionDays` are for the owner's chat; the rest is the agent's own status. Flags and a number only |
 | `adapter` | the voice adapter, only with `calls.adapter` (absent otherwise): `{state, name, version, capabilities, reason, retryAt, metrics}`. `state` is `off`, `starting`, `handshaking`, `ready` or `backoff`; while ready, `name`, `version` and `capabilities` (`stt`, `tts`, `vad`, `barge_in`, `partials`) from its hello; while backing off, `reason` (content-free) and `retryAt` (Unix ms); `metrics`: `{calls, framesToAdapter, framesFromAdapter, droppedToAdapter, droppedFromAdapter, restarts, speaks, finalToSpeak, speakToAudio}`, the latencies as `{lastMs, avgMs, maxMs}` (final transcript → `speak`, `speak` → its first audio) |
 
 ### Limits
@@ -2592,7 +2597,11 @@ message-<nonce>>>>
 ```
 
 (`person` for a person). `<nonce>` is 16 random hex characters, new for each message, so
-a text that imitates the header or the markers stays inside its own fence. Coda answers with `send_message`; the turn shows in the owner's
+a text that imitates the header or the markers stays inside its own fence. While their
+chat is [recorded for audit](audit-trail.md#the-agent-bridge-and-the-tray), the line
+`[recorded: true — this conversation is recorded for audit, and every member is told]`
+follows the header. While the owner's chat is recorded, the bridge sets Coda's flag, and
+Coda's owner prompts and steers start with the line. With audit off, nothing changes. Coda answers with `send_message`; the turn shows in the owner's
 chat like every turn. Coda's turns, its session and its cards stay the owner's: the
 contact sees only what Coda sends them.
 

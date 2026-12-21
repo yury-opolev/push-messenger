@@ -1,8 +1,90 @@
-//! The fallback for clients without `CAPABILITY_ATTACHMENTS` (image attachments design
-//! §1): a `Deliver` with attachments loses them, and its body says what it had instead.
+//! The fallbacks for clients without a capability. Without `CAPABILITY_ATTACHMENTS` (image
+//! attachments design §1), a `Deliver` with attachments loses them, and its body says what
+//! it had instead. Without `CAPABILITY_AUDIT_DISCLOSURE` (docs/audit-trail.md), an
+//! `audit_recording` system entry becomes a plain text, so every client shows it.
 
-use push_proto::fallback_text;
-use push_proto::v1::{Deliver, Response, response};
+use push_proto::v1::frame::Body;
+use push_proto::v1::{ContentType, Deliver, response};
+use push_proto::{fallback_text, id_bytes};
+use serde::Deserialize;
+use uuid::Uuid;
+
+/// What a connection's client shows, as its Identify listed it. A feature it does not show
+/// reaches it through the fallback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shown {
+    pub attachments: bool,
+    pub audit: bool,
+}
+
+impl Shown {
+    /// `body` as this client may see it.
+    pub fn apply(self, mut body: Body) -> Body {
+        match &mut body {
+            Body::Deliver(deliver) => self.rewrite(deliver),
+            Body::Response(response) => {
+                if let Some(response::Body::History(history)) = response.body.as_mut() {
+                    history
+                        .entries
+                        .iter_mut()
+                        .for_each(|entry| self.rewrite(entry));
+                }
+            }
+            _ => {}
+        }
+        body
+    }
+
+    fn rewrite(self, deliver: &mut Deliver) {
+        if !self.attachments {
+            rewrite_deliver(deliver);
+        }
+        if !self.audit {
+            rewrite_audit(deliver);
+        }
+    }
+}
+
+/// The part of an `audit_recording` system entry body that the text needs.
+#[derive(Deserialize)]
+struct AuditRecording {
+    v: u32,
+    #[serde(rename = "type")]
+    kind: String,
+    recorded: bool,
+    retention_days: u32,
+}
+
+/// Turns an `audit_recording` system entry into a text entry that says the same, sent by
+/// the nil id rather than the member whose change caused it. Any other entry is left as
+/// it is.
+pub fn rewrite_audit(deliver: &mut Deliver) {
+    if deliver.content_type() != ContentType::SystemEvent {
+        return;
+    }
+    let Some(body) = deliver.body.as_deref() else {
+        return;
+    };
+    let Ok(event) = serde_json::from_slice::<AuditRecording>(body) else {
+        return;
+    };
+    if event.v != 1 || event.kind != "audit_recording" {
+        return;
+    }
+    deliver.set_content_type(ContentType::Text);
+    deliver.body = Some(audit_text(event.recorded, event.retention_days).into_bytes());
+    // From no member: an old client must not take the notice as a member's message.
+    deliver.sender_id = id_bytes(Uuid::nil());
+}
+
+/// What an old client shows for a change of a conversation's recording state.
+pub fn audit_text(recorded: bool, retention_days: u32) -> String {
+    if recorded {
+        format!("This conversation is recorded for audit. Retention: {retention_days} days.")
+    } else {
+        "This conversation is no longer recorded for audit.".to_owned()
+    }
+}
 
 /// Clears the attachments of `deliver` and, unless the message is deleted (no body),
 /// sets its body to [`fallback_text`]: `[image]` (or `[n images]`), then `" "` and the
@@ -19,17 +101,9 @@ pub fn rewrite_deliver(deliver: &mut Deliver) {
     *caption = fallback_text(count, caption);
 }
 
-/// [`rewrite_deliver`] on every entry of a history page; other responses carry no
-/// entries and are left as they are.
-pub fn rewrite_response(response: &mut Response) {
-    if let Some(response::Body::History(history)) = response.body.as_mut() {
-        history.entries.iter_mut().for_each(rewrite_deliver);
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use push_proto::v1::{Attachment, HistoryPage};
+    use push_proto::v1::{Attachment, EntryKind, HistoryPage, Response};
 
     use super::*;
 
@@ -130,14 +204,20 @@ mod tests {
 
     #[test]
     fn every_entry_of_a_history_page_is_rewritten() {
-        let mut page = Response {
+        let page = Response {
             request_id: 4,
             body: Some(response::Body::History(HistoryPage {
                 entries: vec![entry(Some("a"), 1), entry(Some("b"), 0), entry(None, 1)],
                 ..HistoryPage::default()
             })),
         };
-        rewrite_response(&mut page);
+        let shown = Shown {
+            attachments: false,
+            audit: true,
+        };
+        let Body::Response(page) = shown.apply(Body::Response(page)) else {
+            panic!("still a response");
+        };
         let Some(response::Body::History(history)) = page.body else {
             panic!("still a history page");
         };
@@ -156,5 +236,62 @@ mod tests {
                 .iter()
                 .all(|entry| entry.attachments.is_empty())
         );
+    }
+
+    const RECORDED: &str = concat!(
+        r#"{"v":1,"type":"audit_recording","actor":"00000000-0000-0000-0000-000000000000","#,
+        r#""recorded":true,"retention_days":30,"reason":"member_audited"}"#
+    );
+
+    fn system(body: &str) -> Deliver {
+        Deliver {
+            sender_id: vec![7; 16],
+            kind: EntryKind::System.into(),
+            content_type: ContentType::SystemEvent.into(),
+            body: Some(body.as_bytes().to_vec()),
+            ..Deliver::default()
+        }
+    }
+
+    #[test]
+    fn an_audit_entry_reaches_an_old_client_as_a_text() {
+        let old = Shown {
+            attachments: true,
+            audit: false,
+        };
+        let Body::Deliver(text) = old.apply(Body::Deliver(system(RECORDED))) else {
+            panic!("still a deliver");
+        };
+        assert_eq!(text.content_type(), ContentType::Text);
+        assert_eq!(text.kind(), EntryKind::System);
+        assert_eq!(text.sender_id, vec![0; 16], "from no member");
+        let expected = "This conversation is recorded for audit. Retention: 30 days.";
+        assert_eq!(text.body.as_deref(), Some(expected.as_bytes()));
+        let stopped = RECORDED.replace(r#""recorded":true"#, r#""recorded":false"#);
+        let mut entry = system(&stopped);
+        rewrite_audit(&mut entry);
+        let expected = "This conversation is no longer recorded for audit.";
+        assert_eq!(entry.body.as_deref(), Some(expected.as_bytes()));
+    }
+
+    #[test]
+    fn other_entries_and_new_clients_keep_the_audit_entry() {
+        let new = Shown {
+            attachments: true,
+            audit: true,
+        };
+        let original = Body::Deliver(system(RECORDED));
+        assert_eq!(new.apply(original.clone()), original);
+        let left = r#"{"v":1,"type":"member_left","actor":"00000000-0000-0000-0000-000000000001"}"#;
+        let later = RECORDED.replace(r#""v":1"#, r#""v":2"#);
+        let mut text = system(RECORDED);
+        text.set_content_type(ContentType::Text);
+        for kept in [system(left), system(&later), text, Deliver::default()] {
+            let mut entry = kept.clone();
+            rewrite_audit(&mut entry);
+            assert_eq!(entry, kept);
+        }
+        let other = Body::Pong(push_proto::v1::Pong {});
+        assert_eq!(new.apply(other.clone()), other);
     }
 }

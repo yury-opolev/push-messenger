@@ -8,6 +8,7 @@ pub(super) struct Pending {
     pub state: oauth2::CsrfToken,
     pub generation: u64,
     pub deadline: tokio::time::Instant,
+    pub span: tracing::Span,
     pub sender: oneshot::Sender<Result<String, String>>,
 }
 
@@ -30,7 +31,51 @@ fn matching_redirect(uri: &url::Url, expected: &url::Url) -> bool {
 
 enum CallbackValue {
     Code(String),
-    ProviderError(String),
+    ProviderError {
+        display: String,
+        detail: Box<diagnostics::Details>,
+    },
+}
+
+fn provider_error(error: &str, description: &str, uri: &url::Url) -> CallbackValue {
+    let display: String = format!("{error}: {description}")
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(512)
+        .collect();
+    let display = format!("Authorization refused: {display}");
+    let ids: BTreeMap<_, _> = uri
+        .query_pairs()
+        .filter(|(key, _)| ["trace_id", "correlation_id"].contains(&key.as_ref()))
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+    let mut detail = diagnostics::Details::provider(
+        &json!({
+            "error": error, "error_description": description,
+            "trace_id": ids.get("trace_id"), "correlation_id": ids.get("correlation_id"),
+        }),
+        400,
+    );
+    detail.http_status = None;
+    detail.callback_outcome = Some(CallbackOutcome::ProviderError);
+    CallbackValue::ProviderError {
+        display,
+        detail: Box::new(detail),
+    }
+}
+
+fn callback_result(value: CallbackValue) -> (CallbackOutcome, Result<String, String>) {
+    match value {
+        CallbackValue::Code(code) => (CallbackOutcome::Accepted, Ok(code)),
+        CallbackValue::ProviderError { display, detail } => {
+            diagnostics::emit(
+                diagnostics::Stage::Callback,
+                diagnostics::Outcome::Refused,
+                *detail,
+            );
+            (CallbackOutcome::ProviderError, Err(display))
+        }
+    }
 }
 
 fn parse_callback(
@@ -90,14 +135,7 @@ fn parse_callback(
             .get("error_description")
             .map(String::as_str)
             .unwrap_or("");
-        let display: String = format!("{error}: {description}")
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(512)
-            .collect();
-        return Ok(CallbackValue::ProviderError(format!(
-            "Authorization refused: {display}"
-        )));
+        return Ok(provider_error(error, description, uri));
     }
     if params.contains_key("error_description") {
         return Err(CallbackOutcome::InvalidParameters);
@@ -117,12 +155,36 @@ fn callback_code(
     state: &str,
     issuer: &str,
 ) -> Result<String, String> {
-    match parse_callback(uri, expected, state, issuer)
-        .map_err(|reason| reason.message().to_owned())?
-    {
-        CallbackValue::Code(code) => Ok(code),
-        CallbackValue::ProviderError(error) => Err(error),
-    }
+    let parsed = parse_callback(uri, expected, state, issuer);
+    let outcome = match &parsed {
+        Ok(CallbackValue::Code(_)) => CallbackOutcome::Accepted,
+        Ok(CallbackValue::ProviderError { .. }) => CallbackOutcome::ProviderError,
+        Err(reason) => *reason,
+    };
+    report_callback(outcome);
+    callback_result(parsed.map_err(|reason| reason.message().to_owned())?).1
+}
+
+fn report_callback(outcome: CallbackOutcome) {
+    let rejected_field = match outcome {
+        CallbackOutcome::StateMismatch => Some(diagnostics::RejectedField::State),
+        CallbackOutcome::RedirectMismatch => Some(diagnostics::RejectedField::Redirect),
+        CallbackOutcome::InvalidParameters => Some(diagnostics::RejectedField::Parameters),
+        _ => None,
+    };
+    diagnostics::emit(
+        diagnostics::Stage::Callback,
+        if outcome.accepted() {
+            diagnostics::Outcome::Ok
+        } else {
+            diagnostics::Outcome::Refused
+        },
+        diagnostics::Details {
+            callback_outcome: Some(outcome),
+            rejected_field,
+            ..diagnostics::Details::default()
+        },
+    );
 }
 
 impl Manager {
@@ -132,9 +194,43 @@ impl Manager {
     }
 
     pub(super) fn callback_outcome(&self, value: &str) -> CallbackOutcome {
-        let outcome = self.route_callback(value);
-        tracing::info!(event = "oauth_callback", outcome = ?outcome);
-        outcome
+        self.callback_span(value).in_scope(|| {
+            let outcome = self.route_callback(value);
+            tracing::info!(event = "oauth_callback", outcome = ?outcome);
+            report_callback(outcome);
+            outcome
+        })
+    }
+
+    fn callback_span(&self, value: &str) -> tracing::Span {
+        if value.len() > 16 * 1024 || value.chars().any(char::is_control) {
+            return diagnostics::span("", 0);
+        }
+        let Ok(uri) = url::Url::parse(value) else {
+            return diagnostics::span("", 0);
+        };
+        let states: Vec<_> = uri
+            .query_pairs()
+            .filter(|(key, _)| key == "state")
+            .collect();
+        if states.len() != 1 {
+            return diagnostics::span("", 0);
+        }
+        for connection in self.connections.values() {
+            let session = lock(&connection.session);
+            let Some(pending) = session.pending.as_ref() else {
+                continue;
+            };
+            if bool::from(
+                states[0]
+                    .1
+                    .as_bytes()
+                    .ct_eq(pending.state.secret().as_bytes()),
+            ) {
+                return pending.span.clone();
+            }
+        }
+        diagnostics::span("", 0)
     }
 
     fn route_callback(&self, value: &str) -> CallbackOutcome {
@@ -187,10 +283,7 @@ impl Manager {
                 Ok(result) => result,
                 Err(reason) => return reason,
             };
-            let (outcome, result) = match result {
-                CallbackValue::Code(code) => (CallbackOutcome::Accepted, Ok(code)),
-                CallbackValue::ProviderError(error) => (CallbackOutcome::ProviderError, Err(error)),
-            };
+            let (outcome, result) = callback_result(result);
             let pending = session.pending.take().expect("checked pending");
             return if pending.sender.send(result).is_ok() {
                 outcome
@@ -282,6 +375,30 @@ pub(super) async fn loopback(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn callback_provider_error_logs_known_codes_but_not_description_values() {
+        let subscriber = super::super::tests::diagnostic_events::Events::default();
+        let records = subscriber.records.clone();
+        tracing::subscriber::with_default(subscriber, || {
+            let expected = url::Url::parse("com.example.app://auth").unwrap();
+            let uri = url::Url::parse(
+                "com.example.app://auth?state=correct&error=invalid_target&error_description=AADSTS90009%3A%20TOKEN_SECRET",
+            ).unwrap();
+            assert!(callback_code(&uri, &expected, "correct", "https://issuer.example").is_err());
+        });
+        let records = lock(&records);
+        assert!(
+            records.iter().any(|(stage, detail)| {
+                let detail: Value = serde_json::from_str(detail).unwrap();
+                stage == "callback"
+                    && detail["oauth_error"] == "invalid_target"
+                    && detail["oauth_code"] == 90009
+            }),
+            "callback provider refusal must retain only known error and numeric code: {records:?}"
+        );
+        assert!(!format!("{records:?}").contains("TOKEN_SECRET"));
+    }
     #[test]
     fn callback_code_accepts_only_private_authority_empty_root_equivalence() {
         for configured in ["com.example.app://auth", "com.example.app://auth/"] {

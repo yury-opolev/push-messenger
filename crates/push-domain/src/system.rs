@@ -1,4 +1,5 @@
-//! System entries: membership and settings changes recorded in a group's log (spec §6).
+//! System entries: membership and settings changes recorded in a group's log (spec §6),
+//! and changes of a conversation's audit recording state in any conversation's log.
 //!
 //! A system entry has `kind = System` and `content_type = SystemEvent`, and its body is
 //! the event as compact JSON with a format version and a type tag:
@@ -13,6 +14,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::audit::AuditReason;
 use crate::ids::UserId;
 use crate::model::Role;
 
@@ -50,6 +52,14 @@ pub enum SystemEvent {
     },
     /// No admin remained after `actor` left, so `user` became an admin automatically.
     AdminPromoted { actor: UserId, user: UserId },
+    /// The conversation started or stopped being recorded for the audit trail. `actor` is
+    /// the member whose change caused it, or the nil id when the settings did.
+    AuditRecording {
+        actor: UserId,
+        recorded: bool,
+        retention_days: u32,
+        reason: AuditReason,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -69,7 +79,8 @@ impl SystemEvent {
             | Self::MemberLeft { actor }
             | Self::Renamed { actor, .. }
             | Self::RoleChanged { actor, .. }
-            | Self::AdminPromoted { actor, .. } => *actor,
+            | Self::AdminPromoted { actor, .. }
+            | Self::AuditRecording { actor, .. } => *actor,
         }
     }
 
@@ -146,6 +157,12 @@ mod tests {
                 actor: user(1),
                 user: user(3),
             },
+            SystemEvent::AuditRecording {
+                actor: user(1),
+                recorded: true,
+                retention_days: 30,
+                reason: AuditReason::MemberAudited,
+            },
         ];
         for event in events {
             assert_eq!(SystemEvent::decode(&event.encode()), Some(event));
@@ -215,6 +232,18 @@ mod tests {
                 concat!(
                     r#"{"v":1,"type":"admin_promoted","actor":"00000000-0000-0000-0000-000000000001","#,
                     r#""user":"00000000-0000-0000-0000-000000000002"}"#
+                ),
+            ),
+            (
+                SystemEvent::AuditRecording {
+                    actor: a,
+                    recorded: false,
+                    retention_days: 7,
+                    reason: AuditReason::AllOptedOut,
+                },
+                concat!(
+                    r#"{"v":1,"type":"audit_recording","actor":"00000000-0000-0000-0000-000000000001","#,
+                    r#""recorded":false,"retention_days":7,"reason":"all_opted_out"}"#
                 ),
             ),
         ];

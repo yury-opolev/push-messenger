@@ -7,6 +7,7 @@
 mod activity;
 mod agents;
 pub mod attachments;
+pub mod audit;
 pub mod blob;
 pub mod calls;
 pub mod clock;
@@ -52,6 +53,7 @@ pub use edit::{DeleteMessage, EditText, MessageRef};
 pub use error::{DomainError, DomainResult};
 pub use history::HistoryPage;
 pub use ids::{AttachmentId, CallId, ClientMsgId, ConversationId, DeviceId, MessageId, UserId};
+pub use invites::Redeem;
 pub use memory::InMemoryStore;
 pub use model::{
     AgentPolicy, AgentSettings, ContactState, ContactSummary, ContentType, Conversation,

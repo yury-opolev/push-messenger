@@ -13,7 +13,7 @@ use push_credentials::startup::{redis_permanent, retry};
 use push_credentials::{
     AuthMode, AzureConfig, RedisConnector, Rejected, ReloadableSecret, SecretReloader,
 };
-use push_domain::{DomainError, Messaging, Quota, SystemClock};
+use push_domain::{DomainError, Quota};
 use push_proto::internal::v1::accounts_server::AccountsServer;
 use push_proto::internal::v1::agent_owners_server::AgentOwnersServer;
 use push_proto::internal::v1::attachments_server::AttachmentsServer;
@@ -21,7 +21,7 @@ use push_proto::internal::v1::calls_server::CallsServer;
 use push_proto::internal::v1::directory_server::DirectoryServer;
 use push_proto::internal::v1::messaging_server::MessagingServer;
 use push_proto::internal::v1::templates_server::TemplatesServer;
-use push_store::{Connector, PgStore, grant_runtime_access, is_permanent_startup, tokens_for};
+use push_store::{Connector, PgStore, is_permanent_startup, tokens_for};
 use tokio::task::JoinSet;
 use tokio_stream::wrappers::TcpListenerStream;
 use tokio_util::sync::CancellationToken;
@@ -29,12 +29,12 @@ use tokio_util::sync::CancellationToken;
 use crate::Listeners;
 use crate::attachments::{AttachmentSettings, AttachmentsApi, LinkKeys, run_garbage_collection};
 use crate::calls::{CallHistory, CallHistoryApi, CallService, CallsApi, RedisCalls};
-use crate::config::{AttachmentsConfig, Config, MigrateConfig, token_pair};
+use crate::config::{AttachmentsConfig, Config, token_pair};
 use crate::grpc::{AccountsApi, DirectoryApi, InternalToken, InternalTokens, MessagingApi};
 use crate::metrics::Metrics;
 use crate::notify::RedisNotifier;
 use crate::owners::{AgentOwnersApi, run_refusal_sweeper};
-use crate::templates::{TemplatesApi, seed_builtins, seeding_is_permanent};
+use crate::templates::{TemplatesApi, seeding_is_permanent};
 
 /// How long to wait before trying an unreachable dependency again.
 const RETRY_DELAY: Duration = Duration::from_secs(2);
@@ -181,15 +181,14 @@ pub async fn serve(
     let presence = Arc::new(notifier.presence());
     let attachment_bytes = config.attachments.bytes.build(store.clone()).await?;
     let call_notifier = notifier.clone();
-    let messaging = Arc::new(
-        Messaging::new(store.clone(), SystemClock, notifier)
-            .with_refusal_delay(
-                delta(config.agents.refusal_min),
-                delta(config.agents.refusal_max),
-            )
-            .with_attachments(attachments.is_some()),
-    );
-    // Before readiness and serving, so clients find the built-ins in the first catalog.
+    let messaging = Arc::new(crate::audit::messaging(
+        store.clone(),
+        notifier,
+        &config.agents,
+        attachments.is_some(),
+    )?);
+    // Before readiness and serving, so clients find the built-ins in the first catalog and
+    // a run with audit on has its generation.
     let seeding_fatal = |error: &anyhow::Error| {
         error
             .downcast_ref::<DomainError>()
@@ -197,7 +196,7 @@ pub async fn serve(
     };
     let seeded = retry("templates", RETRY_DELAY, &shutdown, &seeding_fatal, || {
         let messaging = Arc::clone(&messaging);
-        async move { anyhow::Ok(seed_builtins(&messaging).await?) }
+        async move { anyhow::Ok(crate::audit_run::prepare(&messaging).await?) }
     })
     .await;
     match seeded {
@@ -394,7 +393,7 @@ pub async fn serve(
 }
 
 /// A configured duration as a domain time span.
-fn delta(duration: Duration) -> chrono::TimeDelta {
+pub(crate) fn delta(duration: Duration) -> chrono::TimeDelta {
     chrono::TimeDelta::from_std(duration).unwrap_or(chrono::TimeDelta::MAX)
 }
 
@@ -532,35 +531,6 @@ where
         }
     }
     result
-}
-
-/// `push-message-svc migrate`: applies the migrations of `push_messaging` and, with
-/// `PUSH_DATABASE_RUNTIME_ROLE`, grants that role the use of the `messaging` schema, then
-/// returns. For a migration job whose identity owns the database while the service runs
-/// as another (`PUSH_RUN_MIGRATIONS=false`).
-pub async fn migrate(config: MigrateConfig) -> anyhow::Result<()> {
-    push_credentials::install_crypto_provider();
-    let shutdown = CancellationToken::new();
-    let azure = config
-        .azure
-        .as_ref()
-        .map(AzureConfig::source)
-        .transpose()
-        .context("the Azure identity")?;
-    let tokens = tokens_for(&config.database, azure.as_ref(), shutdown.clone())
-        .await
-        .context("PostgreSQL credentials")?;
-    let connector = Connector::for_target(&config.database, tokens.as_ref())?;
-    connector.migrate(&push_store::MIGRATOR, &[]).await?;
-    if let Some(role) = &config.runtime_role {
-        let pool = connector.single().await?;
-        let granted = grant_runtime_access(&pool, "messaging", role).await;
-        pool.close().await;
-        granted?;
-    }
-    shutdown.cancel();
-    tracing::info!("push_messaging is migrated");
-    Ok(())
 }
 
 /// Waits for the health server to stop.

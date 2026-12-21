@@ -5,7 +5,7 @@
 
 use serde::Serialize;
 
-use push_bridge_control::AdapterStatus;
+use push_bridge_control::{AdapterStatus, AuditInfo};
 
 use crate::menu::{AgentAction, enabled};
 use crate::policy::MAX_EXITS;
@@ -83,6 +83,8 @@ pub struct AgentView {
     /// Newest first, at most [`crate::history::HISTORY_CAP`].
     pub history: Vec<HistoryEntry>,
     pub settings: AgentSettings,
+    /// Audit disclosure from the bridge: only while audit is on.
+    pub audit: Option<AuditInfo>,
 }
 
 /// An action button.
@@ -226,13 +228,19 @@ pub fn agent_view(
                 state: state.clone(),
             })
             .collect(),
-        settings: AgentSettings {
-            autostart: instance.map_or(view.autostart, |instance| instance.autostart),
-            show_peek: instance.is_none_or(|instance| instance.show_peek),
-            peek_messages: instance
-                .map_or(PEEK_MESSAGES_DEFAULT, |instance| instance.peek_messages()),
-            config_path: view.dir.join("config.json").display().to_string(),
-        },
+        settings: agent_settings(view, instance),
+        audit: status.and_then(|status| status.audit),
+    }
+}
+
+/// The agent's settings from tray.json's `instance` (the defaults, and the view's
+/// autostart, without one).
+fn agent_settings(view: &InstanceView, instance: Option<&tray_config::Instance>) -> AgentSettings {
+    AgentSettings {
+        autostart: instance.map_or(view.autostart, |instance| instance.autostart),
+        show_peek: instance.is_none_or(|instance| instance.show_peek),
+        peek_messages: instance.map_or(PEEK_MESSAGES_DEFAULT, |instance| instance.peek_messages()),
+        config_path: view.dir.join("config.json").display().to_string(),
     }
 }
 
@@ -615,6 +623,24 @@ mod tests {
         );
         let json = serde_json::to_value(agent_view(&view, None, 0)).unwrap();
         assert_eq!(json["voiceAdapter"], "backing off (not_found)");
+    }
+
+    #[test]
+    fn the_audit_flags_pass_through_only_while_audit_is_on() {
+        let mut view = view("a", AgentState::Idle, true);
+        view.status = Some(status());
+        let json = serde_json::to_value(agent_view(&view, None, 0)).unwrap();
+        assert_eq!(json["audit"], serde_json::Value::Null, "audit off");
+        let audit = AuditInfo {
+            recorded: true,
+            retention_days: 30,
+            enabled: true,
+            ..AuditInfo::default()
+        };
+        view.status.as_mut().unwrap().audit = Some(audit);
+        let json = serde_json::to_value(agent_view(&view, None, 0)).unwrap();
+        assert_eq!(json["audit"]["retentionDays"], 30);
+        assert_eq!(json["audit"]["optOutAvailable"], false);
     }
 
     #[test]

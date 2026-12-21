@@ -211,10 +211,7 @@ fn submit_error(error: DomainError) -> Status {
                 code: ErrorCode::Unavailable.into(),
                 message: "the account is not ready yet; retry shortly".to_owned(),
                 retryable: true,
-                client_msg_id: None,
-                request_id: None,
-                retry_after_s: None,
-                action_id: None,
+                ..Default::default()
             },
         ),
         other => domain_error(other),

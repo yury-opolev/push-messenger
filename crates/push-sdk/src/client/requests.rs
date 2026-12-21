@@ -8,14 +8,15 @@ use push_domain::{
 use push_proto::v1::{
     AddMembers, ContactAccept, ContactBlock, ContactDecline, ContactRequest, ContactUnblock,
     CreateGroup, CreateInvite, FetchHistory, GetAgentSettings, HideConversation, ListContacts,
-    ListConversations, ListOutgoingActions, OpenDirect, RedeemInvite, RevokeInvite,
-    UnhideConversation, request, response,
+    ListConversations, ListOutgoingActions, OpenDirect, RevokeInvite, UnhideConversation, request,
+    response,
 };
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::Client;
 use crate::SdkError;
+use crate::audit::AuditDisclosure;
 use crate::auth::{Device, Profile};
 use crate::connection::Command;
 use crate::model::{ConnectionState, Contact, ContactState, Conversation, Event, Invite, Message};
@@ -64,22 +65,25 @@ impl Client {
         .await
     }
 
-    /// Lists the conversations from the server and stores what changed. Hidden ones are
-    /// listed too, with `hidden` set.
+    /// Lists visible conversations from the server and stores what changed.
     pub async fn list_conversations(&self) -> Result<Vec<Conversation>, SdkError> {
+        self.list_conversations_with(false).await
+    }
+
+    /// Refreshes all server flags, then filters public results. Hidden history stays stored.
+    pub async fn list_conversations_with(
+        &self,
+        include_hidden: bool,
+    ) -> Result<Vec<Conversation>, SdkError> {
         let body = request::Body::ListConversations(ListConversations {
             changed_since: None,
             include_hidden: true,
         });
-        let response::Body::Conversations(list) = self.request(body).await? else {
+        // The connection stored the listing as it arrived, in order with live changes.
+        let response::Body::Conversations(_) = self.request(body).await? else {
             return Err(unexpected());
         };
-        for summary in &list.conversations {
-            if let Some(changed) = self.inner.shared.store().apply_summary(summary)? {
-                self.inner.shared.emit(Event::ConversationChanged(changed));
-            }
-        }
-        self.conversations()
+        self.conversations_with(include_hidden)
     }
 
     /// Hides a direct conversation from the user's own listings, on all of their devices;
@@ -108,7 +112,7 @@ impl Client {
         let Some(stored) = stored else {
             // Not stored yet: a listing brings it with its flags.
             return self
-                .list_conversations()
+                .list_conversations_with(true)
                 .await?
                 .into_iter()
                 .find(|conversation| conversation.id == id)
@@ -157,12 +161,10 @@ impl Client {
         let response::Body::DirectOpened(opened) = self.request(body).await? else {
             return Err(unexpected());
         };
-        let id = Uuid::from_slice(&opened.conversation_id).map_err(|_| unexpected())?;
-        let conversation = self
-            .inner
-            .shared
-            .store()
-            .open_direct(ConversationId(id), peer)?;
+        let id =
+            ConversationId(Uuid::from_slice(&opened.conversation_id).map_err(|_| unexpected())?);
+        // The connection stored the audit notice as it arrived.
+        let conversation = self.inner.shared.store().open_direct(id, peer)?;
         self.inner
             .shared
             .emit(Event::ConversationChanged(conversation.clone()));
@@ -180,12 +182,7 @@ impl Client {
         let listed: Vec<Contact> = list
             .contacts
             .iter()
-            .filter_map(|contact| {
-                Some(Contact {
-                    user_id: UserId(Uuid::from_slice(&contact.user_id).ok()?),
-                    state: ContactState::from_wire(contact.state()),
-                })
-            })
+            .filter_map(Contact::from_wire)
             .collect();
         let changed = self.inner.shared.store().replace_contacts(&listed)?;
         for contact in changed {
@@ -202,10 +199,7 @@ impl Client {
         Ok(listed
             .into_iter()
             .find(|contact| contact.user_id == user)
-            .unwrap_or(Contact {
-                user_id: user,
-                state: ContactState::None,
-            }))
+            .unwrap_or(Contact::new(user, ContactState::None)))
     }
 
     /// Asks `user` to become a contact (spec §5.5).
@@ -217,8 +211,8 @@ impl Client {
             return Err(unexpected());
         };
         let contact = Contact {
-            user_id: user,
-            state: ContactState::from_wire(contact.state()),
+            audit: AuditDisclosure::from_wire(contact.audit.as_ref()),
+            ..Contact::new(user, ContactState::from_wire(contact.state()))
         };
         if self.inner.shared.store().set_contact(contact)? {
             self.inner.shared.emit(Event::ContactChanged(contact));
@@ -288,22 +282,10 @@ impl Client {
     }
 
     /// Redeems an invite: its creator becomes an accepted contact. Returns the creator.
+    /// It confirms no audit notice: [`Client::redeem_invite_with`] does.
     pub async fn redeem_invite(&self, code: &str) -> Result<UserId, SdkError> {
-        let body = request::Body::RedeemInvite(RedeemInvite {
-            code: code.to_owned(),
-        });
-        let response::Body::InviteRedeemed(redeemed) = self.request(body).await? else {
-            return Err(unexpected());
-        };
-        let creator = UserId(Uuid::from_slice(&redeemed.user_id).map_err(|_| unexpected())?);
-        let contact = Contact {
-            user_id: creator,
-            state: ContactState::Accepted,
-        };
-        if self.inner.shared.store().set_contact(contact)? {
-            self.inner.shared.emit(Event::ContactChanged(contact));
-        }
-        Ok(creator)
+        let redeemed = self.redeem_invite_with(code, None).await?;
+        Ok(redeemed.user_id)
     }
 
     pub async fn revoke_invite(&self, code: &str) -> Result<(), SdkError> {
@@ -493,6 +475,7 @@ mod tests {
             request_id: request.request_id,
             body: Some(response::Body::DirectOpened(v1::DirectOpened {
                 conversation_id: bytes(conversation.0),
+                audit: None,
             })),
         };
         send(&mut socket, Body::Response(answer)).await;
@@ -522,6 +505,7 @@ mod tests {
             request_id: request.request_id,
             body: Some(response::Body::DirectOpened(v1::DirectOpened {
                 conversation_id: bytes(Uuid::now_v7()),
+                audit: None,
             })),
         };
         send(&mut socket, Body::Response(answer)).await;

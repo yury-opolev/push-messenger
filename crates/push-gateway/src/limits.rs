@@ -80,7 +80,10 @@ impl Action {
     /// The action a request is limited as, if any.
     pub fn of(body: &request::Body) -> Option<Self> {
         match body {
-            request::Body::RedeemInvite(_) => Some(Self::RedeemInvite),
+            // A preview checks a code as a redeem does, so it shares the redeem's budget.
+            request::Body::RedeemInvite(_) | request::Body::PreviewInvite(_) => {
+                Some(Self::RedeemInvite)
+            }
             request::Body::ContactRequest(_) => Some(Self::ContactRequest),
             request::Body::CreateInvite(_) => Some(Self::CreateInvite),
             request::Body::GetPresence(_) => Some(Self::Presence),
@@ -382,7 +385,9 @@ impl Default for FrameBudget {
 mod tests {
     use std::collections::HashMap;
 
-    use push_proto::v1::{ContactRequest, CreateInvite, GetPresence, ListContacts, RedeemInvite};
+    use push_proto::v1::{
+        ContactRequest, CreateInvite, GetPresence, ListContacts, PreviewInvite, RedeemInvite,
+    };
 
     use super::*;
 
@@ -445,6 +450,8 @@ mod tests {
         let list = request::Body::ListContacts(ListContacts {});
         let presence = request::Body::GetPresence(GetPresence::default());
         assert_eq!(Action::of(&redeem), Some(Action::RedeemInvite));
+        let preview = request::Body::PreviewInvite(PreviewInvite::default());
+        assert_eq!(Action::of(&preview), Some(Action::RedeemInvite));
         assert_eq!(Action::of(&ask), Some(Action::ContactRequest));
         assert_eq!(Action::of(&invite), Some(Action::CreateInvite));
         assert_eq!(Action::of(&presence), Some(Action::Presence));

@@ -3,8 +3,10 @@
 //! actions on an agent's relationships, and the release of refused requests.
 
 use chrono::{DateTime, TimeDelta, Utc};
+use push_audit::record::system::ContactChange;
 use uuid::Uuid;
 
+use crate::audit::{self, ContactStep};
 use crate::calls::{CallHistoryRow, HistoryCursor};
 use crate::clock::Clock;
 use crate::contacts::{are_contacts, contact_changed, set_contact};
@@ -107,12 +109,14 @@ pub enum OwnerAction {
     Block,
 }
 
-/// What `agent`'s policy makes of a new request from `from`; `owner` owns `agent`.
+/// What `agent`'s policy makes of a new request from `from`; `owner` owns `agent`. Sets
+/// `decided` to the policy in force, defaults included, when the policy decides; a
+/// deleted agent and its owner's request follow fixed rules instead.
 pub(crate) async fn resolve<T: Tx>(
     tx: &mut T,
-    from: UserId,
-    agent: UserId,
+    (from, agent): (UserId, UserId),
     owner: UserId,
+    decided: &mut Option<AgentPolicy>,
 ) -> DomainResult<Resolution> {
     if tx.is_user_deleted(agent).await? {
         return Ok(Resolution::Refuse);
@@ -121,6 +125,7 @@ pub(crate) async fn resolve<T: Tx>(
         return Ok(Resolution::Accept);
     }
     let policy = tx.agent_policy(agent).await?.unwrap_or_default();
+    *decided = Some(policy);
     let accepted = match policy {
         AgentPolicy::AutoAny => true,
         AgentPolicy::RefuseAll => return Ok(Resolution::Refuse),
@@ -250,6 +255,7 @@ where
     ) -> DomainResult<AgentPolicy> {
         self.require_owned(owner, agent).await?;
         let mut tx = self.store.begin().await?;
+        audit::connection_policy(&mut tx, self.moment(), (owner, agent), policy).await?;
         tx.set_agent_policy(agent, policy, self.clock.now()).await?;
         tx.commit().await?;
         Ok(policy)
@@ -283,8 +289,8 @@ where
             return Err(DomainError::NotAllowed);
         }
         match action {
-            OwnerAction::Approve => self.accept_as(agent, user).await,
-            OwnerAction::Decline => self.decline_as(agent, user).await,
+            OwnerAction::Approve => self.accept_as(agent, user, true).await,
+            OwnerAction::Decline => self.decline_as(agent, user, true).await,
             OwnerAction::Block => self.block_as(agent, user).await,
         }
     }
@@ -325,8 +331,8 @@ where
         let mine = tx.get_contact(agent, user).await?;
         tx.rollback().await?;
         match mine {
-            Some(ContactState::RequestedIn) => return self.decline_as(agent, user).await,
-            Some(ContactState::Blocked) => return self.contact_unblock(agent, user).await,
+            Some(ContactState::RequestedIn) => return self.decline_as(agent, user, true).await,
+            Some(ContactState::Blocked) => return self.unblock_as(agent, user, true).await,
             Some(ContactState::Accepted | ContactState::RequestedOut) => {}
             None => return Ok(()),
         }
@@ -339,6 +345,8 @@ where
         ) {
             set_contact(&mut tx, agent, user, None).await?;
             events.push(contact_changed(agent, user, None));
+            let removed = ContactStep::new(agent, user, ContactChange::Removed).owner_if(true);
+            audit::contact_changed(&mut tx, self.moment(), removed).await?;
             if matches!(
                 tx.get_contact(user, agent).await?,
                 Some(ContactState::Accepted | ContactState::RequestedIn)
@@ -390,7 +398,7 @@ where
         agent: UserId,
     ) -> DomainResult<Vec<AgentConversation>> {
         self.require_owned(owner, agent).await?;
-        let summaries = self.list_conversations_with(agent, None, true).await?;
+        let summaries = self.list_conversations_with(agent, None, false).await?;
         let mut tx = self.store.begin().await?;
         let counts: std::collections::HashMap<ConversationId, i64> =
             tx.message_counts(agent).await?.into_iter().collect();

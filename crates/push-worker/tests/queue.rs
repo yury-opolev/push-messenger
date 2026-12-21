@@ -23,6 +23,7 @@ async fn worker_database() -> (ContainerAsync<Postgres>, PgPool) {
         .start()
         .await
         .expect("start a Postgres container (is Docker running?)");
+    eprintln!("queue fixture container: {}", container.id());
     let port = container.get_host_port_ipv4(5432).await.unwrap();
     // Docker publishes ports on IPv4; "localhost" would try IPv6 first on every connect.
     let admin = PgPool::connect(&format!(
@@ -64,6 +65,55 @@ async fn job_row(pool: &PgPool, id: Uuid) -> Option<(i32, Option<String>, bool, 
     .fetch_optional(pool)
     .await
     .unwrap()
+}
+
+#[tokio::test]
+async fn poisoned_deletions_retry_but_unknown_poison_stays_buried() {
+    let (_container, pool) = worker_database().await;
+    let queue = Queue::new(pool.clone(), Duration::from_secs(60));
+    let deletion = job("user.deleted");
+    let unknown = job("future.unknown");
+    queue
+        .enqueue(&[deletion.clone(), unknown.clone()])
+        .await
+        .unwrap();
+    for claimed in queue.claim(10).await.unwrap() {
+        queue
+            .finish(&claimed, Outcome::Poison("old worker".into()))
+            .await
+            .unwrap();
+    }
+    assert!(!job_row(&pool, deletion.id).await.unwrap().2);
+    assert!(job_row(&pool, unknown.id).await.unwrap().2);
+    // An upgraded worker also claims deletions buried by an older worker.
+    sqlx::query("UPDATE worker.job SET dead_at = now() - interval '40 days', run_after = now() WHERE job_id = $1")
+        .bind(deletion.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        queue
+            .delete_dead(Duration::from_secs(30 * 86400), 100)
+            .await
+            .unwrap(),
+        0
+    );
+    let retry = queue.claim(10).await.unwrap();
+    assert_eq!(retry.len(), 1);
+    assert_eq!((retry[0].id, retry[0].attempts), (deletion.id, 2));
+    assert!(!job_row(&pool, deletion.id).await.unwrap().2);
+    queue
+        .finish(
+            &retry[0],
+            Outcome::Failed {
+                reason: "PermissionDenied".into(),
+                max_attempts: Some(1),
+            },
+        )
+        .await
+        .unwrap();
+    let row = job_row(&pool, deletion.id).await.unwrap();
+    assert_eq!(row, (2, Some("PermissionDenied".into()), false, true));
 }
 
 #[tokio::test]

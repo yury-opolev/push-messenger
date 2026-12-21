@@ -319,6 +319,7 @@ at start-up.
 | `PUSH_CALLS_DISCONNECT_GRACE_SECONDS` | how long a party device may be gone before its call fails, 5 to 120 | `30` |
 | `PUSH_ATTACHMENTS_ENABLED` | `true` or `false`: serve image attachments ([docs/attachments.md](docs/attachments.md), which lists the limits, quotas and link TTL variables) | `false` |
 | `PUSH_ATTACHMENT_LINK_KEY` (or `_FILE`) | base64 of at least 32 bytes, the HMAC key of attachment download links | required when attachments are enabled |
+| `PUSH_AUDIT_DRAIN_ROLE` | `push-message-svc migrate` only: the role of the audit sink writer, granted only reading and deleting `messaging.audit_outbox` and the drain lease; it must differ from `PUSH_DATABASE_RUNTIME_ROLE`, which keeps only `INSERT` on the outbox ([audit trail](docs/audit-trail.md#the-sink-writer)) | none |
 
 `push-gateway`:
 
@@ -355,7 +356,7 @@ at start-up.
 | `PUSH_HTTP_ADDR` | address of the API | `0.0.0.0:8080` |
 | `PUSH_HEALTH_ADDR` | address of `/healthz` and `/readyz` | `0.0.0.0:8081` |
 | `PUSH_DB_MAX_CONNECTIONS` | pool size, at least 1 | `10` |
-| `PUSH_AUTH_WORKER_ROLE` | the worker's role: granted `auth.outbox` and the two cleanup functions at start-up | none |
+| `PUSH_AUTH_WORKER_ROLE` | the worker's role: granted `auth.outbox`, the two cleanup functions and the bounded deleted-agent query at start-up | none |
 | `PUSH_MESSAGE_SVC_URL` | Directory gRPC URL of message-svc, `http://host:50053` (plain `http://` only), asked whose profiles a caller may see and serving the template registry; without it `GET /v1/users` and the template routes answer 503 | none |
 | `PUSH_DIRECTORY_TOKEN` | message-svc's token for its `Directory` and `Templates` APIs, the same value as message-svc's, 32 to 256 visible ASCII characters; required with `PUSH_MESSAGE_SVC_URL` | none |
 | `PUSH_AUTH_PROVIDERS` | `password`, `entra`, `entra-app`, `agent-key`, `external`, comma-separated; `entra-app` is opt-in app-only authentication for human-enrolled owned agents, never auto-provisioning; `agent-key` is opt-in key-pair sign-in for the same owned agents, never auto-provisioning either ([guide](docs/agent-key-sign-in.md)); without `password` the password routes answer 404 ([guide](docs/entra-sign-in.md)); `external` supplies a custom authenticator ([wrapper](docs/entra-sign-in.md#your-own-wrapper)) | `password` |

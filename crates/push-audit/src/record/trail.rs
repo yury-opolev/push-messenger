@@ -1,0 +1,110 @@
+//! Payloads about the trail itself: settings, recording state, outages, access and erasure.
+//!
+//! These kinds have no family, so they are always recorded while audit is on.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
+
+use super::time::{Day, Timestamp};
+use crate::label::Label;
+
+/// The effective settings at start, when they changed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigApplied {
+    pub settings: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_version: Option<String>,
+}
+
+/// A conversation became recorded or stopped being recorded.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordingChanged {
+    pub recorded: bool,
+    pub reason: Label,
+    pub retention_days: u32,
+}
+
+/// An account opted out of the trail or back in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OptOutChanged {
+    pub subject: Uuid,
+    pub opted_out: bool,
+}
+
+/// A period when the sink was down, with how many records waited or were refused.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SinkOutage {
+    pub started_at: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<Timestamp>,
+    pub buffered: u64,
+    pub refused: u64,
+}
+
+/// Nothing proves that the archive refuses changes: push-audit ran with the development
+/// override on an archive it cannot verify, such as a store of local files.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveUnverified {
+    /// The kind of store, such as `file`.
+    pub backend: Label,
+    pub reason: Label,
+}
+
+/// What an admin did with the trail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccessAction {
+    Export,
+    Load,
+    Query,
+}
+
+/// How a person or agent filter matches records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilterMode {
+    /// Records the account caused.
+    Author,
+    /// Records of conversations the account was a member of.
+    Member,
+    Both,
+}
+
+/// A filter on a person or agent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActorFilter {
+    pub id: Uuid,
+    pub mode: FilterMode,
+}
+
+/// The filters of an export, load or query.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessFilter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<ActorFilter>,
+    pub from_day: Day,
+    pub to_day: Day,
+}
+
+/// An export, load or query of the trail by an admin.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrailAccessed {
+    pub action: AccessAction,
+    pub filter: AccessFilter,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub records: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+}
+
+/// The data keys of an account were destroyed, so its sealed payloads can no longer be read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeysDestroyed {
+    pub subject: Uuid,
+    /// The months of the destroyed keys, as `YYYY-MM`.
+    pub months: Vec<String>,
+    pub reason: Label,
+}

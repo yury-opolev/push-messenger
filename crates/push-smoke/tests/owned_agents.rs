@@ -116,7 +116,12 @@ async fn request(socket: &mut Socket, id: u64, body: request::Body) -> response:
     }
 }
 
-async fn converse(sender: &mut Socket, recipient: &mut Socket, conversation: &[u8], author: Uuid) {
+async fn converse(
+    sender: &mut Socket,
+    recipient: &mut Socket,
+    conversation: &[u8],
+    author: Uuid,
+) -> v1::Deliver {
     let client_msg_id = id_bytes(Uuid::now_v7());
     send(
         sender,
@@ -141,13 +146,167 @@ async fn converse(sender: &mut Socket, recipient: &mut Socket, conversation: &[u
             && entry.client_msg_id == client_msg_id
         {
             assert_eq!(entry.sender_id, id_bytes(author));
+            assert_eq!(entry.conversation_id.as_slice(), conversation);
             assert_eq!(
                 entry.body.as_deref(),
                 Some(b"owned agent conversation".as_slice())
             );
-            break;
+            return entry;
         }
     }
+}
+
+async fn listed_chat(
+    socket: &mut Socket,
+    request_id: u64,
+    conversation: &[u8],
+    include_hidden: bool,
+) -> Option<v1::ConversationSummary> {
+    let response::Body::Conversations(list) = request(
+        socket,
+        request_id,
+        request::Body::ListConversations(v1::ListConversations {
+            changed_since: None,
+            include_hidden,
+        }),
+    )
+    .await
+    else {
+        panic!("a conversation list");
+    };
+    list.conversations
+        .into_iter()
+        .find(|summary| summary.conversation_id.as_slice() == conversation)
+}
+
+async fn deleted_flags(socket: &mut Socket, conversation: &[u8]) -> v1::ConversationFlags {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let Body::ConversationFlags(flags) = next(socket).await
+                && flags.conversation_id.as_slice() == conversation
+                && flags.peer_deleted
+            {
+                return flags;
+            }
+        }
+    })
+    .await
+    .expect("user.deleted publishes the peer's conversation flags")
+}
+
+async fn unhide_with_flags(socket: &mut Socket, conversation: &[u8]) {
+    let request_id = 1005;
+    send(
+        socket,
+        Body::Request(v1::Request {
+            request_id,
+            body: Some(request::Body::UnhideConversation(v1::UnhideConversation {
+                conversation_id: conversation.to_vec(),
+            })),
+        }),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let (mut done, mut shown) = (false, false);
+        loop {
+            match next(socket).await {
+                Body::Response(answer) if answer.request_id == request_id => {
+                    assert_eq!(answer.body, Some(response::Body::Done(v1::Done {})));
+                    done = true;
+                }
+                Body::ConversationFlags(flags)
+                    if flags.conversation_id.as_slice() == conversation =>
+                {
+                    assert_eq!((flags.hidden, flags.peer_deleted), (false, true));
+                    shown = true;
+                }
+                Body::Error(error) => panic!("unhide failed {error:?}"),
+                _ => {}
+            }
+            if done && shown {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("explicit unhide completes and publishes retained peer_deleted");
+}
+
+async fn history(socket: &mut Socket, request_id: u64, conversation: &[u8]) -> Vec<v1::Deliver> {
+    let response::Body::History(page) = request(
+        socket,
+        request_id,
+        request::Body::FetchHistory(v1::FetchHistory {
+            conversation_id: conversation.to_vec(),
+            before_seq: None,
+            limit: 100,
+        }),
+    )
+    .await
+    else {
+        panic!("a history page");
+    };
+    assert!(!page.has_more);
+    page.entries
+}
+
+async fn deleted_chat_visibility_and_history(
+    socket: &mut Socket,
+    conversation: &[u8],
+    agent: Uuid,
+    messages: &[v1::Deliver],
+) {
+    let flags = deleted_flags(socket, conversation).await;
+    assert_eq!((flags.hidden, flags.peer_deleted), (true, true));
+    request(
+        socket,
+        3,
+        request::Body::ContactUnblock(v1::ContactUnblock {
+            user_id: id_bytes(agent),
+        }),
+    )
+    .await;
+    let hidden = listed_chat(socket, 1000, conversation, true)
+        .await
+        .expect("include_hidden recovers the deleted agent's chat");
+    assert_eq!((hidden.hidden, hidden.peer_deleted), (true, true));
+    assert_eq!(hidden.members.len(), 2);
+    for message in messages {
+        assert!(hidden.members.contains(&message.sender_id));
+    }
+    assert!(
+        listed_chat(socket, 1001, conversation, false)
+            .await
+            .is_none()
+    );
+    let again = request(
+        socket,
+        1002,
+        request::Body::HideConversation(v1::HideConversation {
+            conversation_id: conversation.to_vec(),
+        }),
+    )
+    .await;
+    assert_eq!(again, response::Body::Done(v1::Done {}));
+    let still_hidden = listed_chat(socket, 1003, conversation, true).await.unwrap();
+    assert_eq!(
+        (still_hidden.hidden, still_hidden.peer_deleted),
+        (true, true)
+    );
+    assert_eq!(
+        history(socket, 1004, conversation).await.as_slice(),
+        messages
+    );
+    unhide_with_flags(socket, conversation).await;
+    let shown = listed_chat(socket, 1006, conversation, false)
+        .await
+        .expect("explicit unhide restores the default listing");
+    assert_eq!((shown.hidden, shown.peer_deleted), (false, true));
+    assert_eq!(shown.members, hidden.members);
+    assert_eq!(
+        history(socket, 1007, conversation).await.as_slice(),
+        messages
+    );
 }
 
 #[tokio::test]
@@ -161,7 +320,12 @@ async fn owner_and_agent_chat_as_distinct_users_and_deletion_kicks_the_live_agen
     )
     .unwrap();
     let stub = StubOpenId::start().await;
-    let (mut datastores, _containers) = common::password_datastores().await;
+    let (mut datastores, containers) = common::password_datastores().await;
+    eprintln!(
+        "owned_agents fixtures: postgres={}, redis={}",
+        containers.0.id(),
+        containers.1.id(),
+    );
     let auth_url = datastores
         .auth
         .iter()
@@ -280,14 +444,14 @@ async fn owner_and_agent_chat_as_distinct_users_and_deletion_kicks_the_live_agen
     else {
         panic!("direct conversation");
     };
-    converse(
+    let agent_message = converse(
         &mut agent_socket,
         &mut owner_socket,
         &chat.conversation_id,
         agent_id,
     )
     .await;
-    converse(
+    let owner_message = converse(
         &mut owner_socket,
         &mut agent_socket,
         &chat.conversation_id,
@@ -462,8 +626,8 @@ async fn owner_and_agent_chat_as_distinct_users_and_deletion_kicks_the_live_agen
             .unwrap();
     assert!(messages > 0, "deletion preserves authored history");
 
-    // Peers who could see the agent get its tombstone; the chat says its peer is deleted
-    // once the worker relayed user.deleted, and the owner can hide it.
+    // The tombstone and automatic hide retain history; explicit unhide restores the chat
+    // with peer_deleted still set.
     let profiles: Value = http
         .get(format!("{}/v1/users?ids={agent_id}", stack.auth_url))
         .bearer_auth(owner_token)
@@ -479,63 +643,13 @@ async fn owner_and_agent_chat_as_distinct_users_and_deletion_kicks_the_live_agen
                "kind": "agent", "owner_user_id": null, "owner_display_name": null,
                "owner_handle": null, "deleted": true, "state": "deleted"}]})
     );
-    request(
+    deleted_chat_visibility_and_history(
         &mut owner_socket,
-        3,
-        request::Body::ContactUnblock(v1::ContactUnblock {
-            user_id: id_bytes(agent_id),
-        }),
+        &chat.conversation_id,
+        agent_id,
+        &[agent_message, owner_message],
     )
     .await;
-    let list = |include_hidden| {
-        request::Body::ListConversations(v1::ListConversations {
-            changed_since: None,
-            include_hidden,
-        })
-    };
-    let mut request_id = 4;
-    let flags = tokio::time::timeout(Duration::from_secs(30), async {
-        loop {
-            request_id += 1;
-            let response::Body::Conversations(listed) =
-                request(&mut owner_socket, request_id, list(true)).await
-            else {
-                panic!("a conversation list");
-            };
-            let summary = listed
-                .conversations
-                .iter()
-                .find(|summary| summary.conversation_id == chat.conversation_id)
-                .cloned()
-                .expect("the chat with the deleted agent is listed");
-            if summary.peer_deleted {
-                break (summary.hidden, summary.peer_deleted);
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    })
-    .await
-    .expect("user.deleted is relayed to message-svc");
-    assert_eq!(flags, (false, true));
-    let hidden = request(
-        &mut owner_socket,
-        90,
-        request::Body::HideConversation(v1::HideConversation {
-            conversation_id: chat.conversation_id.clone(),
-        }),
-    )
-    .await;
-    assert_eq!(hidden, response::Body::Done(v1::Done {}));
-    let response::Body::Conversations(listed) = request(&mut owner_socket, 91, list(false)).await
-    else {
-        panic!("a conversation list");
-    };
-    assert!(
-        listed
-            .conversations
-            .iter()
-            .all(|summary| summary.conversation_id != chat.conversation_id)
-    );
     owner_socket.close(None).await.unwrap();
     auth_db.close().await;
     message_db.close().await;

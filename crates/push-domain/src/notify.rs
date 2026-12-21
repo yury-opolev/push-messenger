@@ -31,6 +31,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
 
 use crate::activity::ActivityState;
+use crate::audit::AuditDisclosure;
 use crate::ids::{ConversationId, DeviceId, UserId};
 use crate::model::{AgentSettings, ContactState, OutgoingAction};
 use crate::presence::PresenceView;
@@ -82,7 +83,7 @@ pub enum Event {
         view: PresenceView,
     },
     /// `user`'s flags of a conversation changed: they hid or unhid it (on any device), a
-    /// new message un-hid it, or the other member of the direct conversation was deleted.
+    /// new message un-hid it, a direct peer was deleted, or agent deletion left a singleton group.
     /// Published to `user` only, with the current flags.
     ConversationFlags {
         user: UserId,
@@ -107,6 +108,16 @@ pub enum Event {
     /// An agent's outgoing action, as now stored: to the owner when it starts waiting and
     /// when it is resolved, to the agent when it is resolved. Published to `to` only.
     Outgoing { to: UserId, action: OutgoingAction },
+    /// `user`'s flags of a conversation with its audit disclosure: the conversation started
+    /// or stopped being recorded, or `user` joined it while recorded. Published to `user`
+    /// only, while audit is on.
+    AuditFlags {
+        user: UserId,
+        conversation: ConversationId,
+        hidden: bool,
+        peer_deleted: bool,
+        audit: AuditDisclosure,
+    },
 }
 
 /// Why devices are kicked.

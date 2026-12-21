@@ -105,10 +105,7 @@ pub fn error_from_status(status: &tonic::Status) -> Error {
             code: ErrorCode::Unavailable.into(),
             message: "the message service is unavailable".to_owned(),
             retryable: true,
-            client_msg_id: None,
-            request_id: None,
-            retry_after_s: None,
-            action_id: None,
+            ..Error::default()
         },
     }
 }
@@ -400,8 +397,7 @@ mod tests {
             retryable: false,
             client_msg_id: Some(id_bytes(Uuid::now_v7())),
             request_id: Some(7),
-            retry_after_s: None,
-            action_id: None,
+            ..Error::default()
         };
         let status = error_status(tonic::Code::FailedPrecondition, error.clone());
         assert_eq!(status.code(), tonic::Code::FailedPrecondition);
@@ -422,10 +418,7 @@ mod tests {
             code: ErrorCode::NotMember.into(),
             message: "not a member of this conversation".to_owned(),
             retryable: false,
-            client_msg_id: None,
-            request_id: None,
-            retry_after_s: None,
-            action_id: None,
+            ..Error::default()
         };
         let status = error_status(tonic::Code::FailedPrecondition, error.clone());
         let rich = RpcStatus::decode(status.details()).unwrap();

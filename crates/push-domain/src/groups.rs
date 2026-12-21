@@ -3,6 +3,7 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::audit::{self, Moment};
 use crate::clock::Clock;
 use crate::contacts::are_contacts;
 use crate::conversations::require_conversation;
@@ -18,6 +19,9 @@ use crate::service::{Messaging, current_member_ids};
 use crate::store::{Store, Tx};
 use crate::system::SystemEvent;
 use crate::validation::{MAX_GROUP_MEMBERS, ValidationError, validate_title};
+
+mod leave;
+pub(crate) use leave::leave_on;
 
 impl<S, C, N> Messaging<S, C, N>
 where
@@ -61,7 +65,8 @@ where
                 return self.wait_for_owner(tx, owner, action, new).await;
             }
         }
-        let (id, events) = create_group_on(&mut tx, creator, title, &others, by_agent, now).await?;
+        let at = self.moment_at(now);
+        let (id, events) = create_group_on(&mut tx, creator, title, &others, by_agent, at).await?;
         tx.commit().await?;
         self.publish(events).await;
         Ok(id)
@@ -85,7 +90,7 @@ where
         users: &[UserId],
     ) -> DomainResult<()> {
         let mut tx = self.store.begin().await?;
-        let mut change = begin_change(&mut tx, conversation, self.clock.now()).await?;
+        let mut change = begin_change(&mut tx, conversation, self.moment()).await?;
         let Some(added) = change.to_add(admin, users)? else {
             return tx.rollback().await;
         };
@@ -96,7 +101,7 @@ where
             change.tx.lock_users(&locked).await?;
             let ask = Ask::invite(conversation, added.clone());
             if let Gate::Waiting { action, new } =
-                gate(&mut *change.tx, admin, ask.clone(), change.now).await?
+                gate(&mut *change.tx, admin, ask.clone(), change.at.now).await?
             {
                 // The change took the group's next `seq`, so it cannot commit: the gate
                 // runs again on a transaction of its own (and stores a new action there).
@@ -132,7 +137,7 @@ where
             return Err(ValidationError::SelfTarget.into());
         }
         let mut tx = self.store.begin().await?;
-        let mut change = begin_change(&mut tx, conversation, self.clock.now()).await?;
+        let mut change = begin_change(&mut tx, conversation, self.moment()).await?;
         change.require_admin(admin)?;
         let mut removed = change.member(user).cloned().ok_or(DomainError::NotMember)?;
         if !removed.is_current() {
@@ -160,27 +165,10 @@ where
         conversation: ConversationId,
     ) -> DomainResult<()> {
         let mut tx = self.store.begin().await?;
-        let mut change = begin_change(&mut tx, conversation, self.clock.now()).await?;
-        let mut leaver = change.member(user).cloned().ok_or(DomainError::NotMember)?;
-        if !leaver.is_current() {
+        let events = leave_on(&mut tx, user, conversation, self.moment(), false).await?;
+        if events.is_empty() {
             return tx.rollback().await;
         }
-        leaver.left_at_seq = Some(
-            change
-                .append(&SystemEvent::MemberLeft { actor: user })
-                .await?,
-        );
-        change.put_member(leaver).await?;
-        if let Some(mut heir) = change.heir() {
-            let promoted = SystemEvent::AdminPromoted {
-                actor: user,
-                user: heir.user_id,
-            };
-            change.append(&promoted).await?;
-            heir.role = Role::Admin;
-            change.put_member(heir).await?;
-        }
-        let events = change.finish(Some(user)).await?;
         tx.commit().await?;
         self.publish(events).await;
         Ok(())
@@ -197,7 +185,7 @@ where
     ) -> DomainResult<()> {
         let title = validate_title(title)?;
         let mut tx = self.store.begin().await?;
-        let mut change = begin_change(&mut tx, conversation, self.clock.now()).await?;
+        let mut change = begin_change(&mut tx, conversation, self.moment()).await?;
         change.require_admin(admin)?;
         if change.conversation.title.as_deref() == Some(title.as_str()) {
             return tx.rollback().await;
@@ -225,7 +213,7 @@ where
         role: Role,
     ) -> DomainResult<()> {
         let mut tx = self.store.begin().await?;
-        let mut change = begin_change(&mut tx, conversation, self.clock.now()).await?;
+        let mut change = begin_change(&mut tx, conversation, self.moment()).await?;
         change.require_admin(admin)?;
         let mut member = change
             .member(user)
@@ -283,8 +271,9 @@ pub(crate) async fn create_group_on<T: Tx>(
     title: String,
     others: &[UserId],
     by_agent: bool,
-    now: DateTime<Utc>,
+    at: Moment<'_>,
 ) -> DomainResult<(ConversationId, Vec<Event>)> {
+    let now = at.now;
     for other in others {
         if !are_contacts(tx, creator, *other).await? {
             return Err(DomainError::NotContact);
@@ -320,8 +309,11 @@ pub(crate) async fn create_group_on<T: Tx>(
     for other in others {
         join(tx, id, *other, Role::Member, seq).await?;
     }
+    let disclosed = audit::group_changed(tx, at, id, &[], std::slice::from_ref(&created)).await?;
     users.sort();
-    Ok((id, vec![Event::EntriesAvailable { users }]))
+    let mut events = vec![Event::EntriesAvailable { users }];
+    events.extend(disclosed);
+    Ok((id, events))
 }
 
 /// Carries out `agent`'s approved invite `action_id` of `members` to `conversation` on
@@ -335,9 +327,9 @@ pub(crate) async fn approved_invite<T: Tx>(
     action_id: Uuid,
     conversation: ConversationId,
     members: &[UserId],
-    now: DateTime<Utc>,
+    at: Moment<'_>,
 ) -> DomainResult<Option<Vec<Event>>> {
-    let mut change = begin_change(tx, conversation, now).await?;
+    let mut change = begin_change(tx, conversation, at).await?;
     let added = change.to_add(agent, members)?;
     let mut locked = added.clone().unwrap_or_default();
     locked.push(agent);
@@ -386,12 +378,12 @@ async fn add_on<T: Tx>(
 
 /// Locks a group for a membership or settings change and takes the next `seq`. Rolling
 /// `tx` back without committing gives back the `seq`.
-async fn begin_change<T: Tx>(
-    tx: &mut T,
+async fn begin_change<'t, T: Tx>(
+    tx: &'t mut T,
     conversation: ConversationId,
-    now: DateTime<Utc>,
-) -> DomainResult<GroupChange<'_, T>> {
-    let seq = tx.next_seq(conversation, now).await?;
+    at: Moment<'t>,
+) -> DomainResult<GroupChange<'t, T>> {
+    let seq = tx.next_seq(conversation, at.now).await?;
     // Read under the lock, so the title compared by a rename is the current one.
     let conversation = require_conversation(tx, conversation).await?;
     if conversation.kind != ConversationKind::Group {
@@ -402,11 +394,13 @@ async fn begin_change<T: Tx>(
     Ok(GroupChange {
         tx,
         conversation,
+        members_before: members.clone(),
         members,
         next_seq: Some(seq),
         last_seq: seq - 1,
-        now,
+        at,
         before,
+        appended: Vec::new(),
     })
 }
 
@@ -415,15 +409,19 @@ async fn begin_change<T: Tx>(
 struct GroupChange<'t, T> {
     tx: &'t mut T,
     conversation: Conversation,
-    /// Every member row as it was when the lock was taken, current and former.
+    /// Every member row, current and former, kept up to date by the change.
     members: Vec<Member>,
+    /// Every member row as it was when the lock was taken.
+    members_before: Vec<Member>,
     /// The `seq` taken by `begin_change` and not used yet.
     next_seq: Option<i64>,
     /// The highest `seq` written so far.
     last_seq: i64,
-    now: DateTime<Utc>,
+    at: Moment<'t>,
     /// The group-wide positions before the change.
     before: Option<GroupPositions>,
+    /// The system events appended so far, in order, for the audit trail.
+    appended: Vec<SystemEvent>,
 }
 
 impl<T: Tx> GroupChange<'_, T> {
@@ -507,11 +505,12 @@ impl<T: Tx> GroupChange<'_, T> {
     async fn append(&mut self, event: &SystemEvent) -> DomainResult<i64> {
         let seq = match self.next_seq.take() {
             Some(seq) => seq,
-            None => self.tx.next_seq(self.conversation.id, self.now).await?,
+            None => self.tx.next_seq(self.conversation.id, self.at.now).await?,
         };
         self.tx
-            .insert_entry(system_entry(self.conversation.id, seq, event, self.now))
+            .insert_entry(system_entry(self.conversation.id, seq, event, self.at.now))
             .await?;
+        self.appended.push(event.clone());
         self.last_seq = seq;
         Ok(seq)
     }
@@ -527,13 +526,17 @@ impl<T: Tx> GroupChange<'_, T> {
             self.before,
         )
         .await?;
-        let members = self.tx.members(self.conversation.id).await?;
+        let (at, id) = (self.at, self.conversation.id);
+        let before = &self.members_before;
+        let disclosed = audit::group_changed(&mut *self.tx, at, id, before, &self.appended).await?;
+        let members = self.tx.members(id).await?;
 
         let mut users = current_member_ids(&members);
         users.extend(also_tell);
         users.sort();
         let mut events = vec![Event::EntriesAvailable { users }];
         events.extend(group);
+        events.extend(disclosed);
         Ok(events)
     }
 }
@@ -569,7 +572,7 @@ async fn join<T: Tx>(
 
 /// The log entry recording `event` at `seq`. Its sender is the event's actor; no device
 /// sent it.
-fn system_entry(
+pub(crate) fn system_entry(
     conversation: ConversationId,
     seq: i64,
     event: &SystemEvent,

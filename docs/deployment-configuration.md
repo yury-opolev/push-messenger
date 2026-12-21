@@ -9,6 +9,12 @@ Source builds require **Rust 1.91.1 or newer** (the workspace MSRV); the optiona
 Use matching service images built from the same source revision. Merely deploying
 prebuilt images with Helm does not require a Rust toolchain.
 
+## Deleted-agent upgrades
+
+For deleted-agent upgrades, use matching service images, run the usual migration jobs,
+and follow the [backfill and worker-role guide](deleted-accounts.md#repair-and-backfill)
+before rolling out the chart.
+
 ## Ownership
 
 The chart deploys the four services, bundled PostgreSQL 17 and Redis, and their
@@ -86,6 +92,7 @@ Each workload receives only the keys it uses, as individual `secretKeyRef`s (nev
 | `turn-cloudflare-token` | auth-svc with `external` `cloudflare` | the Cloudflare TURN key's API token |
 | `turn-twilio-token` | auth-svc with `external` `twilio` | the Twilio account's auth token |
 | `attachment-link-key` | message-svc only, when `attachments.enabled` (the default) | the HMAC key of attachment download links: standard base64 of at least 32 bytes, e.g. `openssl rand -base64 32`; generated (32 random bytes) for a chart-managed Secret |
+| `audit-database-url` | push-audit, when `auditService.enabled` with `postgres.external.auth: password` | message-svc's database as push-audit's drain role (docs/audit-trail.md) |
 
 The three `turn-*` keys may be named otherwise in a consumer-managed Secret:
 `calls.turn.external.sharedSecret`, `.cloudflare.apiTokenSecret` and
@@ -717,7 +724,7 @@ images:
     digest: ""              # sha256:<64 lowercase hex>; takes precedence over tag
 ```
 
-Each of `auth`, `messageSvc`, `gateway`, `worker` and `smoke` accepts a digest,
+Each of `auth`, `messageSvc`, `gateway`, `worker`, `smoke` and `audit` accepts a digest,
 rendered as `repository@digest`. Use the digest your own publication returned for
 **each** image; they differ. For example (synthetic, non-deployable):
 `digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`.

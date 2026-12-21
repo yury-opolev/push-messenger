@@ -9,6 +9,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::admin_routes::{agent_token, insert_agent};
 use super::agents::{call, caller, principal, setup, wait_for_account_waiters};
 use super::operator_accounts::{agent_of, handle_of, operate, operator, public_api};
 use super::{Offer, World, capture_logs, entra_user, security_events, world};
@@ -56,6 +57,14 @@ impl World {
             .collect();
         devices.sort_by_key(Value::to_string);
         devices
+    }
+
+    /// The agents the worker's reconciliation would treat as deleted (migration 0012).
+    async fn agents_to_reconcile(&self) -> Vec<Uuid> {
+        sqlx::query_scalar("SELECT user_id FROM auth.deleted_agents_after(NULL, 100)")
+            .fetch_all(&self.pool)
+            .await
+            .unwrap()
     }
 
     /// When the person was disabled, and whether they are an admin.
@@ -183,6 +192,34 @@ async fn an_agent_cannot_be_disabled_or_enabled_here() {
             assert_eq!(world.standing(agent).await, before, "{uri}");
         }
     }
+}
+
+/// The worker takes a verified agent with `disabled_at` for a deleted one and hides its
+/// chats (docs/deleted-accounts.md), so no operator route may set it on a live agent.
+#[tokio::test]
+async fn no_operator_route_makes_a_live_agent_look_deleted() {
+    let (world, auth, _, owner) = setup().await;
+    let agent = agent_token(&auth, &owner).await;
+    let deleted = insert_agent(&world.pool, owner.user_id, "deleted_bot", true, true).await;
+    let router = operator(&world);
+    for (uri, account, expected) in [
+        (DISABLE, agent.user_id, StatusCode::BAD_REQUEST),
+        (DISABLE, owner.user_id, StatusCode::OK),
+        (ENABLE, owner.user_id, StatusCode::OK),
+    ] {
+        let (status, answer) = operate(&router, "POST", uri, json!({"user_id": account})).await;
+        assert_eq!(status, expected, "{uri} {answer}");
+        assert_eq!(world.standing(agent.user_id).await, (None, false), "{uri}");
+        auth.authenticate(&agent.access_token).await.unwrap();
+        assert_eq!(world.agents_to_reconcile().await, [deleted], "{uri}");
+    }
+    assert!(
+        world
+            .outbox()
+            .await
+            .iter()
+            .all(|(kind, _)| kind != "user.deleted")
+    );
 }
 
 /// An old app account says `kind = 'user'` and has no owner who could delete it.

@@ -1,6 +1,6 @@
-//! Per-user hiding of direct conversations, and deleted accounts (spec
-//! 2026-11-06-tombstones-hide-design.md).
+//! Per-user direct hiding and deleted agents (published contract: docs/deleted-accounts.md).
 
+use crate::audit::{self, Moment, ViewChange};
 use crate::clock::Clock;
 use crate::conversations::{require_conversation, require_member};
 use crate::error::DomainResult;
@@ -50,60 +50,76 @@ where
         if found.kind != ConversationKind::Direct {
             return Err(ValidationError::NotDirect.into());
         }
+        audit::lock_conversation(&mut tx, self.moment(), conversation).await?;
         let changed = tx
             .set_conversation_hidden(conversation, user, hidden, self.clock.now())
             .await?;
-        let peer_deleted = changed && peer_deleted(&mut tx, user, conversation).await?;
-        tx.commit().await?;
-        if changed {
-            self.publish(vec![Event::ConversationFlags {
-                user,
-                conversation,
-                hidden,
-                peer_deleted,
-            }])
-            .await;
+        if !changed {
+            return tx.commit().await;
         }
+        let peer_deleted = peer_deleted(&mut tx, user, conversation).await?;
+        let change = ViewChange::by(user, conversation, hidden);
+        let told = audit::hidden(&mut tx, self.moment(), change).await?;
+        tx.commit().await?;
+        let mut events = vec![Event::ConversationFlags {
+            user,
+            conversation,
+            hidden,
+            peer_deleted,
+        }];
+        events.extend(told);
+        self.publish(events).await;
         Ok(())
     }
 
-    /// auth-svc deleted `user`'s account (`user.deleted`, relayed by the worker): records
-    /// it once, keeping the first time, and tells the other member of each of `user`'s
-    /// direct conversations that its peer is deleted. Records an unknown user too, so the
-    /// relay is order-independent. A repeat changes and publishes nothing. Everything the
-    /// user uploaded, claimed or not, and their upload log are deleted.
+    /// Records auth's deletion, preserving its first time and all message history.
+    /// Agents hide direct chats once and leave groups with normal membership entries.
+    /// Human deletion keeps each peer's hide choice. Replay repairs legacy tombstones
+    /// and incomplete cleanup, without undoing later direct unhide.
     pub async fn user_deleted(&self, user: UserId) -> DomainResult<()> {
         let mut tx = self.store.begin().await?;
         tx.lock_users(&[user]).await?;
         tx.insert_user(user).await?;
         let agent = tx.agent_owner(user).await?.is_some();
-        if !tx.mark_user_deleted(user, self.clock.now()).await? {
-            tx.rollback().await?;
-            // A redelivery finishes a cleanup an earlier delivery may not have finished.
-            if agent {
-                self.forget_deleted_agent(user).await?;
-            }
-            return Ok(());
-        }
+        let first = tx.mark_user_deleted(user, self.clock.now()).await?;
+        audit::account_deleted(&mut tx, self.moment(), user).await?;
+        let apply_views = agent && tx.mark_agent_deletion_views_applied(user).await?;
         tx.delete_user_attachments(user).await?;
         let mut events = Vec::new();
-        for (conversation, peer) in tx.direct_peers(user).await? {
-            let hidden = tx
-                .conversation_flags(peer)
-                .await?
-                .into_iter()
-                .any(|flags| flags.conversation_id == conversation && flags.hidden);
-            events.push(Event::ConversationFlags {
-                user: peer,
-                conversation,
-                hidden,
-                peer_deleted: true,
-            });
+        if first || apply_views {
+            events = deleted_direct_views(&mut tx, user, apply_views, self.moment()).await?;
         }
         tx.commit().await?;
         self.publish(events).await;
         if agent {
+            self.leave_deleted_agent_groups(user).await?;
             self.forget_deleted_agent(user).await?;
+        }
+        Ok(())
+    }
+
+    async fn leave_deleted_agent_groups(&self, user: UserId) -> DomainResult<()> {
+        let mut tx = self.store.begin().await?;
+        let groups = tx.conversation_overviews(user, None, 0).await?;
+        tx.rollback().await?;
+        for group in groups {
+            if group.conversation.kind == ConversationKind::Group {
+                let mut tx = self.store.begin().await?;
+                let events = crate::groups::leave_on(
+                    &mut tx,
+                    user,
+                    group.conversation.id,
+                    self.moment(),
+                    true,
+                )
+                .await?;
+                if events.is_empty() {
+                    tx.rollback().await?;
+                } else {
+                    tx.commit().await?;
+                    self.publish(events).await;
+                }
+            }
         }
         Ok(())
     }
@@ -125,6 +141,7 @@ where
             let mut tx = self.store.begin().await?;
             tx.lock_contact_pair(agent, peer).await?;
             let mut events = Vec::new();
+            audit::contact_removed(&mut tx, self.moment(), (agent, peer)).await?;
             tx.delete_contact(agent, peer).await?;
             if matches!(
                 tx.get_contact(peer, agent).await?,
@@ -145,6 +162,37 @@ where
         }
         Ok(())
     }
+}
+
+async fn deleted_direct_views<T: Tx>(
+    tx: &mut T,
+    user: UserId,
+    hide: bool,
+    at: Moment<'_>,
+) -> DomainResult<Vec<Event>> {
+    let mut events = Vec::new();
+    for (conversation, peer) in tx.direct_peers(user).await? {
+        if hide
+            && tx
+                .set_conversation_hidden(conversation, peer, true, at.now)
+                .await?
+        {
+            let change = ViewChange::automatic(peer, conversation, true);
+            audit::hidden(tx, at, change).await?;
+        }
+        let hidden = tx
+            .conversation_flags(peer)
+            .await?
+            .into_iter()
+            .any(|flags| flags.conversation_id == conversation && flags.hidden);
+        events.push(Event::ConversationFlags {
+            user: peer,
+            conversation,
+            hidden,
+            peer_deleted: true,
+        });
+    }
+    Ok(events)
 }
 
 /// Whether the other member of `user`'s direct conversation is recorded deleted.

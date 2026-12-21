@@ -46,7 +46,7 @@ async fn password_admin(auth: &Auth, pool: &PgPool) -> Tokens {
 }
 
 /// The token of an enrolled agent of `owner`, through the real flow.
-async fn agent_token(auth: &Auth, owner: &Tokens) -> Tokens {
+pub(super) async fn agent_token(auth: &Auth, owner: &Tokens) -> Tokens {
     let reserved = auth
         .reserve_agent(caller(owner), "token_agent", "Token agent")
         .await

@@ -24,33 +24,16 @@ use tauri::{AppHandle, Manager, WebviewWindow, Wry};
 use crate::app::{self, Shell};
 use crate::window;
 
+mod diagnostics;
+mod registry;
+
 /// How long `peek` waits for a `peek_changed` before fetching anyway.
 const PEEK_WAIT: Duration = Duration::from_secs(2);
 const GONE: &str = "This agent is no longer in the tray.";
 const HIDDEN: &str = "hidden";
 
 pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
-    tauri::generate_handler![
-        window_view,
-        agent_view,
-        act,
-        open_folder,
-        open_config,
-        open_log,
-        log_tail,
-        peek,
-        open_messenger,
-        set_agent_setting,
-        set_global_setting,
-        remove_agent,
-        add_folder,
-        set_start_at_logon,
-        switch_over,
-        quit,
-        report_motion,
-        connections_view,
-        connection_action,
-    ]
+    registry::handler()
 }
 
 fn main_only(window: &WebviewWindow) -> Result<(), String> {

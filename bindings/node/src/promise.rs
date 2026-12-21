@@ -1,9 +1,15 @@
-//! Promises settled from SDK threads.
+//! Promises settled from SDK threads, and how a [`NativeClient`] runs its calls.
+
+use std::future::Future;
+use std::sync::{Arc, Mutex};
 
 use napi::bindgen_prelude::{Object, ToNapiValue};
 use napi::{Env, JsDeferred, Status};
-use push_sdk::SdkError;
+use push_sdk::{Client, Events, SdkError};
 use push_sdk_ffi::json;
+
+use crate::client::NativeClient;
+use crate::pending::Tracked;
 
 type Resolver<T> = Box<dyn FnOnce(Env) -> napi::Result<T> + Send>;
 
@@ -45,5 +51,58 @@ impl<T: ToNapiValue + Send + 'static> Drop for Settle<T> {
         if let Some(deferred) = self.deferred.take() {
             deferred.reject(failure(&SdkError::Closed));
         }
+    }
+}
+
+impl NativeClient {
+    pub fn new((client, events): (Client, Events)) -> Self {
+        Self {
+            client: Mutex::new(Some(client)),
+            events: Mutex::new(Some(events)),
+            pending: Arc::default(),
+        }
+    }
+
+    pub(crate) fn client(&self) -> napi::Result<Client> {
+        self.client
+            .lock()
+            .ok()
+            .and_then(|client| client.clone())
+            .ok_or_else(|| failure(&SdkError::Closed))
+    }
+
+    /// Runs `work` on the client's runtime; its result settles the promise.
+    pub(crate) fn promise<'env, T, F>(
+        &self,
+        env: &'env Env,
+        work: impl FnOnce(Client) -> F,
+    ) -> napi::Result<Object<'env>>
+    where
+        T: ToNapiValue + Send + 'static,
+        F: Future<Output = Result<T, SdkError>> + Send + 'static,
+    {
+        let client = self.client()?;
+        let registration = self
+            .pending
+            .register()
+            .ok_or_else(|| failure(&SdkError::Closed))?;
+        let id = registration.id();
+        let (settle, promise) = Settle::new(env)?;
+        let future = work(client.clone());
+        // A task dropped unfinished (aborted by `close`, or never started) drops `settle`,
+        // which rejects with `closed`.
+        let task = Tracked::new(async move { settle.finish(future.await) }, registration);
+        if let Ok(handle) = client.spawn(task) {
+            self.pending.started(id, handle);
+        }
+        Ok(promise)
+    }
+
+    /// A call answered at once.
+    pub(crate) fn now<T>(
+        &self,
+        work: impl FnOnce(&Client) -> Result<T, SdkError>,
+    ) -> napi::Result<T> {
+        work(&self.client()?).map_err(|error| failure(&error))
     }
 }

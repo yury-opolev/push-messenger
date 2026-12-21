@@ -16,19 +16,26 @@
 //! never mixes two services' migrations.
 
 mod attachments;
+mod audit;
+mod audit_capacity;
+mod audit_config;
 mod codes;
 mod connect;
+mod conversation_views;
+mod drain_role;
 mod error;
 mod locks;
 mod options;
 mod rows;
 mod store;
 
+pub use audit_config::register_audit_config;
 pub use connect::{
     Connector, DatabaseTarget, DatabaseVars, EntraDatabase, POSTGRES_SCOPE, check_allow_listed,
     grant_runtime_access, is_permanent, is_permanent_startup, is_principal_name, postgres_auth,
     tokens_for,
 };
+pub use drain_role::{grant_audit_drain_access, grant_messaging_runtime_access};
 pub use options::StoreOptions;
 pub use store::{PgStore, PgTx};
 

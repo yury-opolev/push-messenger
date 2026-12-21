@@ -1,4 +1,8 @@
+use super::diagnostics::{Details, Outcome, Stage};
 use super::*;
+mod identity;
+mod scopes;
+use scopes::refresh_scopes;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Metadata {
@@ -52,7 +56,13 @@ pub(super) async fn bounded(response: reqwest::Response) -> Result<Vec<u8>, Stri
     let mut stream = response.bytes_stream();
     let mut bytes = Vec::new();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|_| "HTTP response failed")?;
+        let chunk = chunk.map_err(|error| {
+            if error.is_timeout() {
+                "HTTP response timed out"
+            } else {
+                "HTTP response failed"
+            }
+        })?;
         if bytes.len() + chunk.len() > crate::MAX_CONTROL_BYTES {
             return Err("metadata response too large".into());
         }
@@ -61,20 +71,47 @@ pub(super) async fn bounded(response: reqwest::Response) -> Result<Vec<u8>, Stri
     Ok(bytes)
 }
 
+async fn bounded_traced(
+    response: reqwest::Response,
+    stage: Stage,
+) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
+    let mut detail = Details::http(&response);
+    let started = tokio::time::Instant::now();
+    let result = bounded(response).await.map(zeroize::Zeroizing::new);
+    if let Err(error) = &result {
+        detail.elapsed_ms = started.elapsed().as_millis().try_into().ok();
+        detail.timed_out = Some(error == "HTTP response timed out");
+        diagnostics::emit(stage, Outcome::Failed, detail);
+    }
+    result
+}
+
+fn callback_timeout(started: tokio::time::Instant) -> &'static str {
+    let mut detail = http::elapsed(started, true);
+    detail.callback_outcome = Some(crate::CallbackOutcome::Expired);
+    diagnostics::emit(Stage::Callback, Outcome::Failed, detail);
+    "sign-in timed out"
+}
+
 impl Manager {
     async fn metadata_json<T: serde::de::DeserializeOwned>(&self, url: &str) -> Result<T, String> {
         secure_url(url)?;
-        let r = self
-            .client
-            .get(url)
-            .timeout(Duration::from_secs(10))
-            .send()
-            .await
-            .map_err(|_| "discovery request failed")?;
+        let request = self.client.get(url).timeout(Duration::from_secs(10));
+        let r = http::send(
+            Stage::Discovery,
+            request,
+            Duration::from_secs(10),
+            "discovery request failed",
+            "discovery request timed out",
+        )
+        .await?;
         if !r.status().is_success() {
+            diagnostics::emit(Stage::Discovery, Outcome::Failed, Details::http(&r));
             return Err("discovery request refused".into());
         }
-        serde_json::from_slice(&bounded(r).await?).map_err(|_| "invalid discovery metadata".into())
+        diagnostics::emit(Stage::Discovery, Outcome::Started, Details::http(&r));
+        serde_json::from_slice(&bounded_traced(r, Stage::Discovery).await?)
+            .map_err(|_| "invalid discovery metadata".into())
     }
 
     async fn discover_oauth(
@@ -92,14 +129,7 @@ impl Manager {
         let (issuer, mut discovered_scopes) = if let Some(authority) = authority {
             (authority.clone(), vec![])
         } else {
-            let r = self
-                .client
-                .get(url)
-                .header("accept", "application/json, text/event-stream")
-                .timeout(Duration::from_secs(10))
-                .send()
-                .await
-                .map_err(|_| "protected resource discovery failed")?;
+            let r = self.protected_response(url).await?;
             let challenge = r
                 .headers()
                 .get("www-authenticate")
@@ -171,8 +201,42 @@ impl Manager {
         ))
     }
 
+    async fn discover_traced(
+        &self,
+        c: &Connection,
+    ) -> Result<(Metadata, Option<String>, Vec<String>, Option<String>), String> {
+        diagnostics::emit(Stage::Discovery, Outcome::Started, Details::default());
+        let discovered = self.discover_oauth(c).await;
+        diagnostics::emit(
+            Stage::Discovery,
+            if discovered.is_ok() {
+                Outcome::Ok
+            } else {
+                Outcome::Failed
+            },
+            Details::default(),
+        );
+        discovered
+    }
+
+    async fn protected_response(&self, url: &str) -> Result<reqwest::Response, String> {
+        let request = self
+            .client
+            .get(url)
+            .header("accept", "application/json, text/event-stream")
+            .timeout(Duration::from_secs(10));
+        http::send(
+            Stage::Discovery,
+            request,
+            Duration::from_secs(10),
+            "protected resource discovery failed",
+            "protected resource discovery timed out",
+        )
+        .await
+    }
+
     pub(super) async fn sign_in(&self, c: &Connection, epoch: &Epoch) -> Result<Tokens, String> {
-        let (metadata, client_id, scopes, resource) = self.discover_oauth(c).await?;
+        let (metadata, client_id, scopes, resource) = self.discover_traced(c).await?;
         let (challenge, verifier) = oauth2::PkceCodeChallenge::new_random_sha256();
         let state = oauth2::CsrfToken::new_random();
         let nonce = openidconnect::Nonce::new_random();
@@ -205,6 +269,7 @@ impl Manager {
                 state: state.clone(),
                 generation: epoch.number,
                 deadline: tokio::time::Instant::now() + Duration::from_secs(180),
+                span: tracing::Span::current(),
                 sender,
             });
             Some(receiver)
@@ -225,8 +290,19 @@ impl Manager {
         if let Some(resource) = &resource {
             auth.query_pairs_mut().append_pair("resource", resource);
         }
+        let started = tokio::time::Instant::now();
         let code = tokio::time::timeout(Duration::from_secs(180), async {
-            self.browser.open(auth.as_str()).await?;
+            let opened = self.browser.open(auth.as_str()).await;
+            diagnostics::emit(
+                Stage::AuthorizeOpened,
+                if opened.is_ok() {
+                    Outcome::Ok
+                } else {
+                    Outcome::Failed
+                },
+                Details::default(),
+            );
+            opened?;
             if let Some(listener) = listener {
                 callback::loopback(listener, &redirect, state.secret(), &metadata.issuer).await
             } else {
@@ -237,7 +313,7 @@ impl Manager {
             }
         })
         .await
-        .map_err(|_| "sign-in timed out")??;
+        .map_err(|_| callback_timeout(started))??;
         let code = zeroize::Zeroizing::new(code);
         let mut form = vec![
             ("grant_type", "authorization_code"),
@@ -249,95 +325,33 @@ impl Manager {
         if let Some(resource) = &resource {
             form.push(("resource", resource));
         }
-        let response = self
+        let request = self
             .client
             .post(&metadata.token_endpoint)
             .timeout(Duration::from_secs(15))
-            .form(&form)
-            .send()
-            .await
-            .map_err(|_| "token exchange failed")?;
+            .form(&form);
+        let response = http::send(
+            Stage::TokenExchange,
+            request,
+            Duration::from_secs(15),
+            "token exchange failed",
+            "token exchange timed out",
+        )
+        .await?;
         let mut tokens =
             token_response(response, None, metadata, client_id, resource, scopes).await?;
-        if let Some(id_token) = &tokens.id_token {
-            use openidconnect::core::{CoreIdToken, CoreIdTokenVerifier, CoreJsonWebKeySet};
-            use openidconnect::{AccessToken, AccessTokenHash, ClientId, IssuerUrl};
-            let keys: CoreJsonWebKeySet = self
-                .metadata_json(
-                    tokens
-                        .metadata
-                        .jwks_uri
-                        .as_deref()
-                        .ok_or("ID token issuer has no JWKS URI")?,
-                )
-                .await?;
-            let verifier = CoreIdTokenVerifier::new_public_client(
-                ClientId::new(tokens.client_id.clone()),
-                IssuerUrl::new(tokens.metadata.issuer.clone()).map_err(|_| "invalid issuer")?,
-                keys,
-            )
-            .set_allowed_algs(
-                tokens
-                    .metadata
-                    .id_token_signing_alg_values_supported
-                    .clone(),
-            );
-            let id_token: CoreIdToken = id_token.parse().map_err(|_| "invalid ID token")?;
-            let claims = id_token
-                .claims(&verifier, &nonce)
-                .map_err(|_| "ID token verification failed")?;
-            if let Some(expected) = claims.access_token_hash() {
-                let actual = AccessTokenHash::from_token(
-                    &AccessToken::new(tokens.access_token.clone()),
-                    id_token
-                        .signing_alg()
-                        .map_err(|_| "invalid ID token algorithm")?,
-                    id_token
-                        .signing_key(&verifier)
-                        .map_err(|_| "invalid ID token key")?,
-                )
-                .map_err(|_| "invalid access token hash")?;
-                if &actual != expected {
-                    return Err("access token hash mismatch".into());
-                }
-            }
-            tokens.account = Some(
-                claims
-                    .preferred_username()
-                    .map(|s| s.as_str())
-                    .unwrap_or_else(|| claims.subject().as_str())
-                    .chars()
-                    .take(256)
-                    .collect(),
-            );
-        }
-        if let Some(userinfo) = &tokens.metadata.userinfo_endpoint {
-            let r = self
-                .client
-                .get(userinfo)
-                .bearer_auth(&tokens.access_token)
-                .timeout(Duration::from_secs(10))
-                .send()
-                .await
-                .map_err(|_| "account lookup failed")?;
-            if r.status().is_success() {
-                let v: serde_json::Value = serde_json::from_slice(&bounded(r).await?)
-                    .map_err(|_| "invalid account response")?;
-                // Never trust an unverified ID token's claims. Read identity only from
-                // the TLS-protected issuer userinfo endpoint using its access token.
-                if tokens.account.is_none() {
-                    tokens.account = v
-                        .get("preferred_username")
-                        .or_else(|| v.get("sub"))
-                        .and_then(|s| s.as_str())
-                        .map(|s| s.chars().take(256).collect());
-                }
-            }
-        }
+        self.verify_id_token(&mut tokens, &nonce).await?;
+        self.lookup_account(&mut tokens).await?;
         Ok(tokens)
     }
 
-    pub(super) async fn refresh(&self, tokens: &mut Tokens) -> Result<(), String> {
+    pub(super) async fn refresh(
+        &self,
+        tokens: &mut Tokens,
+        configured_scopes: &[String],
+    ) -> Result<(), String> {
+        let scopes = refresh_scopes(&tokens.scopes, configured_scopes);
+        let scope = scopes.join(" ");
         let refresh = tokens
             .refresh_token
             .as_deref()
@@ -347,24 +361,32 @@ impl Manager {
             ("refresh_token", refresh),
             ("client_id", &tokens.client_id),
         ];
+        if !scope.is_empty() {
+            form.push(("scope", scope.as_str()));
+        }
         if let Some(resource) = &tokens.resource {
             form.push(("resource", resource));
         }
-        let response = self
+        let request = self
             .client
             .post(&tokens.metadata.token_endpoint)
             .timeout(Duration::from_secs(15))
-            .form(&form)
-            .send()
-            .await
-            .map_err(|_| "silent refresh failed")?;
+            .form(&form);
+        let response = http::send(
+            Stage::Refresh,
+            request,
+            Duration::from_secs(15),
+            "silent refresh failed",
+            "silent refresh timed out",
+        )
+        .await?;
         let mut next = token_response(
             response,
             Some(tokens),
             tokens.metadata.clone(),
             tokens.client_id.clone(),
             tokens.resource.clone(),
-            tokens.scopes.clone(),
+            scopes,
         )
         .await?;
         next.account = tokens.account.clone();
@@ -381,10 +403,56 @@ async fn token_response(
     resource: Option<String>,
     scopes: Vec<String>,
 ) -> Result<Tokens, String> {
+    let stage = if previous.is_some() {
+        Stage::Refresh
+    } else {
+        Stage::TokenExchange
+    };
+    let mut detail = Details::http(&response);
     if !response.status().is_success() {
+        let status = response.status().as_u16();
+        diagnostics::emit(stage, Outcome::Failed, detail);
+        let bytes = bounded_traced(response, stage).await?;
+        if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
+            diagnostics::emit(stage, Outcome::Failed, Details::provider(&value, status));
+        }
         return Err("OAuth token request refused; sign in again".into());
     }
-    let bytes = zeroize::Zeroizing::new(bounded(response).await?);
+    let bytes = bounded_traced(response, stage).await?;
+    let result = parse_tokens(
+        &bytes,
+        TokenContext {
+            previous,
+            metadata,
+            client_id,
+            resource,
+            scopes,
+        },
+    );
+    detail.error = result
+        .is_err()
+        .then_some(diagnostics::ErrorKind::InvalidResponse);
+    diagnostics::emit(
+        stage,
+        if result.is_ok() {
+            Outcome::Ok
+        } else {
+            Outcome::Failed
+        },
+        detail,
+    );
+    result
+}
+
+struct TokenContext<'a> {
+    previous: Option<&'a Tokens>,
+    metadata: Metadata,
+    client_id: String,
+    resource: Option<String>,
+    scopes: Vec<String>,
+}
+
+fn parse_tokens(bytes: &[u8], context: TokenContext<'_>) -> Result<Tokens, String> {
     #[derive(Deserialize)]
     struct Wire {
         access_token: String,
@@ -395,7 +463,7 @@ async fn token_response(
         scope: Option<String>,
         id_token: Option<String>,
     }
-    let mut wire: Wire = serde_json::from_slice(&bytes).map_err(|_| "invalid token response")?;
+    let mut wire: Wire = serde_json::from_slice(bytes).map_err(|_| "invalid token response")?;
     if !wire.token_type.eq_ignore_ascii_case("bearer")
         || wire.access_token.is_empty()
         || wire.access_token.len() > 16 * 1024
@@ -412,15 +480,15 @@ async fn token_response(
         access_token: wire.access_token,
         refresh_token: wire
             .refresh_token
-            .or_else(|| previous.and_then(|t| t.refresh_token.clone())),
+            .or_else(|| context.previous.and_then(|t| t.refresh_token.clone())),
         expires_at: now().saturating_add(wire.expires_in.unwrap_or(300).min(365 * 86400)),
         account: None,
-        scopes: wire.scope.map_or(scopes, |s| {
+        scopes: wire.scope.map_or(context.scopes, |s| {
             s.split_whitespace().map(str::to_owned).collect()
         }),
-        metadata,
-        client_id,
-        resource,
+        metadata: context.metadata,
+        client_id: context.client_id,
+        resource: context.resource,
         id_token: wire.id_token,
     })
 }

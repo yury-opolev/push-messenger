@@ -495,7 +495,7 @@ async fn make_pair(
             match socket::ask(
                 &mut b,
                 1,
-                request::Body::RedeemInvite(RedeemInvite { code: invite.code }),
+                request::Body::RedeemInvite(RedeemInvite::of(invite.code)),
             )
             .await?
             {

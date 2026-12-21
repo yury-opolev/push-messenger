@@ -4227,6 +4227,56 @@ dependencies = [
 ]
 
 [[package]]
+name = "push-audit"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
+name = "push-audit-svc"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "anyhow",
+ "async-trait",
+ "bytes",
+ "chrono",
+ "futures-util",
+ "object_store",
+ "push-audit",
+ "push-blob",
+ "push-credentials",
+ "push-domain",
+ "push-message-svc",
+ "push-proto",
+ "push-store",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "testcontainers-modules",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tonic",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+ "zeroize",
+ "zstd",
+]
+
+[[package]]
 name = "push-auth"
 version = "0.1.0"
 dependencies = [
@@ -4389,6 +4439,7 @@ dependencies = [
  "futures-util",
  "proptest",
  "pulldown-cmark",
+ "push-audit",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -4500,7 +4551,9 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "tracing-core",
  "url",
+ "uuid",
  "windows-sys 0.61.2",
  "winreg",
  "zeroize",
@@ -4530,6 +4583,7 @@ dependencies = [
  "hmac 0.12.1",
  "image",
  "prost",
+ "push-audit",
  "push-blob",
  "push-credentials",
  "push-domain",
@@ -4539,6 +4593,7 @@ dependencies = [
  "redis",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "testcontainers-modules",
  "thiserror 2.0.21",
  "tokio",
@@ -4680,6 +4735,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "futures-util",
+ "push-audit",
  "push-credentials",
  "push-domain",
  "push-testkit",
@@ -4700,6 +4756,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "libtest-mimic",
+ "push-audit",
  "push-domain",
  "tokio",
  "uuid",
@@ -4710,6 +4767,7 @@ name = "push-tray-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "chrono",
  "push-bridge-control",
  "push-mcp-connections",
  "serde",
@@ -7815,6 +7873,34 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[package]]
+name = "zstd"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b04655dc7bf4abd8ebe23dac6bef20fceea52a29ad19e37a4101b3951d7e8b45"
+dependencies = [
+ "zstd-safe",
+]
+
+[[package]]
+name = "zstd-safe"
+version = "7.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df2575690b2a3eccad509fe7898cdde32a5afca06a06449ff4dcfb318c7b7281"
+dependencies = [
+ "zstd-sys",
+]
+
+[[package]]
+name = "zstd-sys"
+version = "2.2.0+zstd.1.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3f4089cda6dda4dc43c43dd9f8964140064fd2f752f3da46c3a483c3c175160"
+dependencies = [
+ "cc",
+ "pkg-config",
+]
 
 [[package]]
 name = "zune-core"

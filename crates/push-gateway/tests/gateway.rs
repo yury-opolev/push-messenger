@@ -967,13 +967,12 @@ async fn requests_edits_deletes_and_reads_go_through_and_group_requests_are_refu
     let Body::Response(answer) = request(&mut alice_socket, 1, ask).await else {
         panic!("the contact request failed");
     };
-    assert_eq!(
-        answer.body,
-        Some(response::Body::Contact(Contact {
-            user_id: id_bytes(bob),
-            state: ContactState::RequestedOut.into(),
-        }))
-    );
+    let pending = Contact {
+        user_id: id_bytes(bob),
+        state: ContactState::RequestedOut.into(),
+        audit: None,
+    };
+    assert_eq!(answer.body, Some(response::Body::Contact(pending)));
     let accept = request::Body::ContactAccept(ContactAccept {
         user_id: id_bytes(alice),
     });
@@ -1104,19 +1103,14 @@ async fn redeeming_invites_is_rate_limited() {
     let stack = stack().await;
     let (user, device) = person(&stack).await;
     let mut socket = ready(&stack, user, device).await;
+    let guess = || request::Body::RedeemInvite(RedeemInvite::of("0000000000"));
     for attempt in 1..=20 {
-        let guess = request::Body::RedeemInvite(RedeemInvite {
-            code: "0000000000".to_owned(),
-        });
-        let Body::Error(error) = request(&mut socket, attempt, guess).await else {
+        let Body::Error(error) = request(&mut socket, attempt, guess()).await else {
             panic!("a made-up code was redeemed");
         };
         assert_eq!(error.code(), ErrorCode::InviteNotFound);
     }
-    let guess = request::Body::RedeemInvite(RedeemInvite {
-        code: "0000000000".to_owned(),
-    });
-    let Body::Error(error) = request(&mut socket, 21, guess).await else {
+    let Body::Error(error) = request(&mut socket, 21, guess()).await else {
         panic!("a made-up code was redeemed");
     };
     assert_eq!(error.code(), ErrorCode::RateLimited);

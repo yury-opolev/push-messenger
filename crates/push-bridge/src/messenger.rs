@@ -9,13 +9,19 @@ use std::time::Duration;
 
 use push_domain::templates::{RichBody, builtins};
 use push_sdk::{
-    ActivityState, AgentSettings, AttachmentId, AttachmentInfo, Client, ClientMsgId, ContactState,
-    ConversationId, ConversationKind, Event, Events, ImageUpload, InboundPolicy, Message,
-    MessageId, MessageKind, MessageStatus, OutboxKind, OutgoingAction, OutgoingPolicy, Profile,
-    SdkError, UserId,
+    ActivityState, AgentSettings, AttachmentId, AttachmentInfo, AuditDisclosure, AuditSelf, Client,
+    ClientMsgId, ContactState, ConversationId, ConversationKind, Event, Events, ImageUpload,
+    InboundPolicy, Message, MessageId, MessageKind, MessageStatus, OutboxKind, OutgoingAction,
+    OutgoingPolicy, Profile, SdkError, UserId,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::sync::{Notify, mpsc, oneshot};
+
+pub use crate::rich_body::{param, template};
+pub use call::Call;
+
+mod audit;
+mod call;
 
 /// Events waiting for the core, as the SDK's own queue.
 pub const EVENT_QUEUE: usize = 10_000;
@@ -121,6 +127,15 @@ pub trait Messenger: Send + Sync + 'static {
     /// The agent's actions waiting for its owner and those resolved lately, oldest first.
     async fn outgoing_actions(&self) -> Result<Vec<OutgoingAction>, SdkError> {
         Err(not_available("outgoing_actions"))
+    }
+    /// The stored `conversation`'s audit notice: `None` when it is not stored, `Some(None)`
+    /// while audit is off.
+    fn audit(&self, _conversation: ConversationId) -> Option<Option<AuditDisclosure>> {
+        None
+    }
+    /// The agent's own stored audit status (`None` while audit is off).
+    fn audit_status(&self) -> Option<AuditSelf> {
+        None
     }
     /// The full image of `attachment` on `message` (its size and SHA-256 checked).
     async fn download_attachment(
@@ -378,6 +393,14 @@ impl Messenger for SdkMessenger {
         self.client.outgoing_actions().await
     }
 
+    fn audit(&self, conversation: ConversationId) -> Option<Option<AuditDisclosure>> {
+        Some(self.client.conversation(conversation).ok()??.audit)
+    }
+
+    fn audit_status(&self) -> Option<AuditSelf> {
+        self.client.audit_status().ok()?
+    }
+
     async fn download_attachment(
         &self,
         message: MessageId,
@@ -397,66 +420,6 @@ impl Messenger for SdkMessenger {
             .await
             .map(|message| message.client_msg_id)
     }
-}
-
-/// One call the core made on a [`TestMessenger`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Call {
-    SendRich {
-        conversation: ConversationId,
-        id: ClientMsgId,
-        body: String,
-    },
-    EditRich {
-        conversation: ConversationId,
-        id: ClientMsgId,
-        body: String,
-    },
-    SendText {
-        conversation: ConversationId,
-        id: ClientMsgId,
-        text: String,
-    },
-    Activity {
-        conversation: ConversationId,
-        state: ActivityState,
-        label: Option<String>,
-    },
-    /// Signed in again and connected.
-    Reconnect,
-    Lookup {
-        handle: String,
-    },
-    RequestContact {
-        user: UserId,
-    },
-    OpenDirect {
-        peer: UserId,
-    },
-    CreateGroup {
-        title: String,
-        members: Vec<UserId>,
-    },
-    AddMembers {
-        group: ConversationId,
-        users: Vec<UserId>,
-    },
-    OutgoingActions,
-    /// The profiles of `users` were read.
-    Peers {
-        users: Vec<UserId>,
-    },
-    AgentSettings,
-    /// The full image of an attachment was fetched.
-    DownloadAttachment {
-        message: MessageId,
-        attachment: AttachmentId,
-    },
-    SendImages {
-        conversation: ConversationId,
-        images: Vec<ImageUpload>,
-        caption: String,
-    },
 }
 
 #[derive(Default)]
@@ -488,6 +451,8 @@ struct Recorded {
     attachments: HashMap<AttachmentId, Vec<u8>>,
     /// The next downloads wait for these before they return.
     download_holds: VecDeque<oneshot::Receiver<()>>,
+    /// The audit state the SDK stored (see [`audit`]).
+    audit: audit::Stored,
 }
 
 /// The agent's settings with `inbound`, the outgoing policies at the server's defaults.
@@ -914,6 +879,14 @@ impl TestMessenger {
 
 #[async_trait::async_trait]
 impl Messenger for TestMessenger {
+    fn audit(&self, conversation: ConversationId) -> Option<Option<AuditDisclosure>> {
+        self.lock().audit.conversations.get(&conversation).copied()
+    }
+
+    fn audit_status(&self) -> Option<AuditSelf> {
+        self.lock().audit.status
+    }
+
     fn me(&self) -> UserId {
         self.me
     }
@@ -1197,23 +1170,6 @@ fn now_us() -> i64 {
     i64::try_from(now.as_micros()).unwrap_or(i64::MAX)
 }
 
-/// The template a RICH body names, such as `agent.reply@1`.
-pub fn template(body: &str) -> String {
-    serde_json::from_str::<Value>(body)
-        .ok()
-        .and_then(|value| value.get("tpl").and_then(Value::as_str).map(str::to_owned))
-        .unwrap_or_default()
-}
-
-/// A string parameter of a RICH body.
-pub fn param(body: &str, name: &str) -> Option<String> {
-    serde_json::from_str::<Value>(body)
-        .ok()?
-        .pointer(&format!("/params/{name}"))?
-        .as_str()
-        .map(str::to_owned)
-}
-
 /// Waits until `done()` holds, rechecking whenever `changed` is notified; panics after 60 s.
 pub(crate) async fn wait(changed: &Notify, what: &str, done: impl Fn() -> bool) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
@@ -1302,7 +1258,8 @@ mod tests {
             panic!("stored");
         };
         let answer = messenger.answer(id, &["approve"]);
-        let body: Value = serde_json::from_str(answer.body.as_deref().unwrap()).unwrap();
+        let body: serde_json::Value =
+            serde_json::from_str(answer.body.as_deref().unwrap()).unwrap();
         assert_eq!(body["card"], card.message_id.unwrap().to_string());
         assert_eq!(answer.sender_id, messenger.owner_id());
         assert_eq!(answer.kind, MessageKind::Answer);

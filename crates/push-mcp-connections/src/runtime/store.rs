@@ -1,13 +1,23 @@
 use super::TokenStore;
 use zeroize::Zeroizing;
+pub(super) mod diagnostics;
 mod envelope;
 mod files;
 mod native_list;
+mod operations;
+pub(super) use operations::store_result;
+#[cfg(any(test, windows))]
+mod protected;
 #[cfg(windows)]
 mod windows;
 
-/// AES-256-GCM files with keys in Credential Manager / Keychain / Secret Service.
+/// AES-256-GCM files with user-protected keys.
 pub struct SecureStore;
+
+#[cfg(windows)]
+type PlatformKeys = protected::ProtectedKeys<NativeKeys, windows::UserProtection>;
+#[cfg(not(windows))]
+type PlatformKeys = NativeKeys;
 
 struct NativeKeys {
     service: String,
@@ -93,18 +103,31 @@ fn delete(entry: keyring::Entry) -> Result<(), String> {
     }
 }
 
-fn native() -> Result<envelope::Envelope<NativeKeys>, String> {
+fn platform_keys(root: &std::path::Path, keys: NativeKeys) -> PlatformKeys {
+    #[cfg(windows)]
+    {
+        protected::ProtectedKeys::new(root.to_owned(), keys, windows::UserProtection)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = root;
+        keys
+    }
+}
+
+fn native() -> Result<envelope::Envelope<PlatformKeys>, String> {
+    let root = files::root()?;
     Ok(envelope::Envelope {
-        root: files::root()?,
-        keys: NativeKeys::default(),
+        keys: platform_keys(&root, NativeKeys::default()),
+        root,
     })
 }
 
 pub(super) fn public_error(error: &str) -> Option<&str> {
-    if error
-        .strip_prefix("OS secure store write failed (Win32 error ")
-        .and_then(|code| code.strip_suffix(')'))
-        .is_some_and(|code| code.bytes().all(|b| b.is_ascii_digit()) && code.parse::<u32>().is_ok())
+    if file_error_code(error).is_some()
+        || ["write", "read"]
+            .iter()
+            .any(|operation| native_error_code(error, operation).is_some())
     {
         return Some(error);
     }
@@ -136,44 +159,47 @@ pub(super) fn public_error(error: &str) -> Option<&str> {
 }
 
 pub(super) fn invalid_record(error: &str) -> bool {
+    let message = file_error_code(error).map_or(error, |(message, _)| message);
     matches!(
-        error,
+        message,
         "invalid stored credential"
             | "encrypted credential file unreadable; sign in again"
             | "encrypted credential file missing; sign in again"
             | "encrypted credential key missing; sign in again"
             | "invalid encrypted credential; sign in again"
             | "encrypted credential authentication failed; sign in again"
-    )
+    ) || native_error_code(error, "read")
+        .is_some_and(|code| matches!(code, 13 | 0x80090005 | 0x8009000b))
 }
 
-#[async_trait::async_trait]
-impl TokenStore for SecureStore {
-    async fn cleanup(&self) -> Result<(), String> {
-        tokio::task::spawn_blocking(|| native()?.cleanup())
-            .await
-            .map_err(|_| "OS secure store unavailable")?
-    }
-    async fn get(&self, key: &str) -> Result<Option<String>, String> {
-        let key = key.to_owned();
-        tokio::task::spawn_blocking(move || native()?.get(&key))
-            .await
-            .map_err(|_| "OS secure store unavailable")?
-    }
+pub(super) fn native_error_code(error: &str, operation: &str) -> Option<u32> {
+    let prefix = format!("OS secure store {operation} failed (Win32 error ");
+    let code = error.strip_prefix(&prefix)?.strip_suffix(')')?;
+    checked_numeric_code(code)
+}
 
-    async fn set(&self, key: &str, value: &str) -> Result<(), String> {
-        let key = key.to_owned();
-        let value = Zeroizing::new(value.to_owned());
-        tokio::task::spawn_blocking(move || native()?.set(&key, &value))
-            .await
-            .map_err(|_| "OS secure store unavailable")?
+pub(super) fn file_error_code(error: &str) -> Option<(&str, u32)> {
+    let (message, suffix) = error.rsplit_once(" (OS error ")?;
+    const MESSAGES: &[&str] = &[
+        "encrypted credential directory unavailable",
+        "cannot create private credential directory",
+        "unsafe encrypted credential directory",
+        "unsafe encrypted credential file",
+        "encrypted credential file unreadable; sign in again",
+        "encrypted credential file write failed",
+        "encrypted credential file deletion failed",
+    ];
+    if !MESSAGES.contains(&message) {
+        return None;
     }
+    Some((message, checked_numeric_code(suffix.strip_suffix(')')?)?))
+}
 
-    async fn clear(&self, key: &str) -> Result<(), String> {
-        let key = key.to_owned();
-        tokio::task::spawn_blocking(move || native()?.clear(&key))
-            .await
-            .map_err(|_| "OS secure store unavailable")?
+fn checked_numeric_code(code: &str) -> Option<u32> {
+    if !code.is_empty() && code.bytes().all(|byte| byte.is_ascii_digit()) {
+        code.parse().ok()
+    } else {
+        None
     }
 }
 
@@ -184,7 +210,7 @@ fn entry(key: &str) -> Result<keyring::Entry, String> {
 
 #[cfg(all(test, windows))]
 pub(super) struct SyntheticStore {
-    inner: envelope::Envelope<NativeKeys>,
+    inner: envelope::Envelope<PlatformKeys>,
     connection: String,
 }
 
@@ -192,16 +218,17 @@ pub(super) struct SyntheticStore {
 impl SyntheticStore {
     pub fn new(connection: String) -> Self {
         let isolation = oauth2::CsrfToken::new_random();
+        let root = files::root()
+            .unwrap()
+            .join(format!("synthetic-{}", isolation.secret()));
+        let keys = NativeKeys {
+            service: format!("{KEY_SERVICE}.synthetic-{}", &isolation.secret()[..16]),
+            group: Some(envelope::id(&connection)),
+        };
         Self {
             inner: envelope::Envelope {
-                root: files::root()
-                    .unwrap()
-                    .join(format!("synthetic-{}", isolation.secret())),
-                keys: NativeKeys {
-                    // Production cleanup must never enumerate an isolated fixture's keys.
-                    service: format!("{KEY_SERVICE}.synthetic-{}", &isolation.secret()[..16]),
-                    group: Some(envelope::id(&connection)),
-                },
+                keys: platform_keys(&root, keys),
+                root,
             },
             connection,
         }
@@ -230,5 +257,78 @@ impl TokenStore for SyntheticStore {
     }
     async fn clear(&self, key: &str) -> Result<(), String> {
         self.inner.clear(key)
+    }
+}
+
+#[cfg(all(test, windows))]
+mod protected_key_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn native_keys_are_private_dpapi_files_and_rotate_on_resave() {
+        let connection = format!("dpapi-{}", oauth2::CsrfToken::new_random().secret());
+        let store = SyntheticStore::new(connection.clone());
+        let value = "SYNTHETIC_REFRESH_ONLY";
+        store.set(&connection, value).await.unwrap();
+        assert_eq!(
+            store.get(&connection).await.unwrap().as_deref(),
+            Some(value)
+        );
+        let first = key_files(&store.inner.root);
+        assert_eq!(first.len(), 1, "keys must not depend on Credential Manager");
+        assert!(files::validate_file(&first[0]).unwrap());
+        let protected = std::fs::read(&first[0]).unwrap();
+        assert!(!protected.is_empty());
+        store.set(&connection, value).await.unwrap();
+        let second = key_files(&store.inner.root);
+        assert_eq!(second.len(), 1);
+        assert_ne!(first, second, "each save must use a fresh key");
+        assert_eq!(
+            store.get(&connection).await.unwrap().as_deref(),
+            Some(value)
+        );
+        store.clear(&connection).await.unwrap();
+        assert!(key_files(&store.inner.root).is_empty());
+    }
+
+    fn key_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("key-") && name.ends_with(".dpapi"))
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod error_tests {
+    use super::*;
+
+    #[test]
+    fn native_errors_expose_only_checked_codes_and_classify_damage() {
+        for operation in ["read", "write"] {
+            for code in [0, 8, 13, u32::MAX] {
+                let error = format!("OS secure store {operation} failed (Win32 error {code})");
+                assert_eq!(public_error(&error), Some(error.as_str()));
+            }
+        }
+        for code in ["", "-1", "+13", " 13", "4294967296", "SYNTHETIC_SECRET"] {
+            let error = format!("OS secure store read failed (Win32 error {code})");
+            assert_eq!(public_error(&error), None);
+        }
+        assert!(invalid_record(
+            "OS secure store read failed (Win32 error 13)"
+        ));
+        assert!(!invalid_record(
+            "OS secure store read failed (Win32 error 8)"
+        ));
+        assert_eq!(
+            public_error("OS secure store read failed (Win32 error 13) SYNTHETIC_SECRET"),
+            None
+        );
     }
 }

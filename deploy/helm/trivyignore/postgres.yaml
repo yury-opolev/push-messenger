@@ -1,8 +1,15 @@
 # Accepted findings of the Trivy scans of the chart's pinned PostgreSQL image (postgres.image;
 # chart-images in .github/workflows/ci.yml and .github/workflows/image-rescan.yml). Each entry
 # says why it does not apply to the image as the chart runs it, is limited to the affected
-# file (paths) and expires, so it is reviewed again. Prefer moving to a digest that fixes it;
-# add an entry only with a reason (docs/calls.md, "Security updates of the chart's images").
+# file (paths) or package version (purls: a newer digest no longer matches) and expires, so
+# it is reviewed again. Prefer moving to a digest that fixes it; add an entry only with a
+# reason (docs/calls.md, "Security updates of the chart's images").
+#
+# busybox (CVE-2026-124747): heap overflow in BusyBox wget when it resumes an FTP download.
+# Nothing in the image runs wget: the chart runs the entrypoint and postgres, and the probes
+# run pg_isready. The fix (1.38.0-r12) is in Alpine 3.25 but not in an official
+# postgres:17-alpine build on 2026-12-21: the newest (17.12, Alpine 3.25.1, 2026-12-17) is
+# pinned.
 #
 # gosu: the Go standard library gosu 1.19 was built with (go1.24.6). The entrypoint runs
 # gosu once, as root, to switch to the postgres user and exec postgres: it parses its argv
@@ -12,6 +19,13 @@
 # image's gosu reports no affected vulnerable symbols. The five December advisories
 # below appear only at module level, not as imported packages or called symbols.
 vulnerabilities:
+  - id: CVE-2026-124747
+    purls:
+      - "pkg:apk/alpine/busybox@1.38.0-r9"
+      - "pkg:apk/alpine/busybox-binsh@1.38.0-r9"
+      - "pkg:apk/alpine/ssl_client@1.38.0-r9"
+    statement: BusyBox wget FTP resume; nothing in the image runs wget
+    expired_at: 2027-01-15
   - id: CVE-2025-61726
     paths: ["usr/local/bin/gosu"]
     statement: Go standard library in gosu; not reachable from gosu's privilege drop

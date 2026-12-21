@@ -26,6 +26,11 @@ images:
     repository: push-messenger/worker
     tag: dev
     digest: ""
+  # push-audit, deployed only with auditService.enabled.
+  audit:
+    repository: push-messenger/audit
+    tag: dev
+    digest: ""
   pullPolicy: IfNotPresent
 
 # Changing this rolls out new auth, gateway, message-svc and worker pods even when the image tags
@@ -407,7 +412,7 @@ calls:
       # it when Alpine ships fixes, and set this to its digest (docs/calls.md §13.7). The
       # default is for quick starts only: the same Dockerfile built and published by this
       # repository (ghcr.io/yury-opolev/push-coturn), scanned by CI and weekly.
-      image: ghcr.io/yury-opolev/push-coturn:4.18.0-alpine-r4@sha256:3f676790d0473f32337779ba1875860aa9b8b708c9b28f67298ed082338e3628
+      image: ghcr.io/yury-opolev/push-coturn:4.18.0-alpine-r5@sha256:aff8d7d0adf92cbfb07f804658c3aad8cee34b1567e7e826057800d7bc6bc8e3
       # true: an init container copies /usr/bin/turnserver without its file capabilities into
       # an emptyDir and coturn runs the copy (works with any coturn image, upstream's
       # included). false: coturn runs /opt/coturn/bin/turnserver from the image, no init
@@ -444,13 +449,130 @@ calls:
         # The key with its auth token (default turn-twilio-token).
         authTokenSecret: ""
 
+# Audit trail (docs/audit-trail.md). Off by default: nothing is recorded and deletes erase.
+# Change it through a reviewed deploy. The chart refuses the settings push-audit refuses.
+# Only with auditService.enabled do push-audit and message-svc read them.
+audit:
+  enabled: false
+  # all | agents (only conversations with at least one agent member)
+  scope: all
+  # full | metadata (no bodies and no argument values)
+  content: full
+  include: [messages, edits, deletes, system, attachments, calls, agentActions]
+  # bytes | hash | metadata. metadata content cannot keep bytes.
+  attachments: bytes
+  optOut:
+    # disallowed | allowed: whether each person may opt out.
+    people: disallowed
+    # disallowed | allowed: whether an agent's owner may opt the agent out.
+    agents: disallowed
+  retention:
+    # Required positive days with enabled or a primary sink. The storage lock equals the
+    # longer of the two, and a locked period can only be extended.
+    days: null
+    deletedAccountDays: null
+    legalHold: false
+  # none | cryptoShred
+  erasure: none
+  sink:
+    # Required with enabled, for example
+    # { type: immutableBlob, provider: azure, container: audit-trail, keyRef: audit-trail-key }.
+    # provider: azure | s3 | gcs. keyRef names the trail's own encryption key.
+    primary: null
+    # jsonl (zstd). parquet is planned and refused for now.
+    format: jsonl
+    # Copies for SIEM pipelines: [{ type: otlp | syslog | webhook, endpoint: "..." }].
+    # An endpoint must not carry a query string or credentials.
+    export: []
+  hot:
+    # postgres | tables | none
+    backend: postgres
+    postgres:
+      # null uses the chart's database settings.
+      host: null
+      database: push_audit
+      # password | entra
+      auth: password
+    tables:
+      provider: azure
+      # Required with backend tables.
+      account: null
+      # workloadIdentity | key
+      auth: workloadIdentity
+    # The hot window, at most retention.days.
+    days: 90
+    # Size cap; null for none. Whichever limit is reached first prunes the oldest day.
+    maxGb: 20
+    rehydrateMaxGb: 20
+    rehydrateTtlDays: 14
+  # The archive size limit.
+  quota:
+    maxGb: 500
+  # Archive tier ages in days; set ones must increase. null skips a tier.
+  tiering:
+    coolAfterDays: 30
+    coldAfterDays: 180
+    archiveAfterDays: null
+  # buffer | failClosed
+  onSinkFailure: buffer
+  buffer:
+    # Outbox bound while the sink is down. Over it, new records are counted and refused.
+    maxRecords: 1000000
+  exports:
+    # Local paths or storage URLs that admin exports may write to.
+    allowedTargets: [/var/push-audit-exports]
+    expiryDays: 30
+    label: Confidential
+  backfill: false
+
+# The audit sink writer push-audit (docs/audit-trail.md, "The chart"). Off by default.
+# true deploys one push-audit replica and mounts the audit settings into message-svc. It
+# needs audit.enabled or audit.sink.primary, and an external PostgreSQL. With azure-entra
+# it needs migrations.job.enabled, postgres.external.users.audit and
+# azure.workloadIdentity.clientIds.audit. With password, secrets.existingSecret holds
+# audit-database-url, message-svc's database as the drain role.
+auditService:
+  enabled: false
+  # Audit is a preview: true acknowledges it (PUSH_AUDIT_PREVIEW=1), for staging only.
+  preview: false
+  # The archive and the staging store, which must differ. push-audit cannot verify the
+  # lock of a cloud archive yet (S7c), so the archive is a folder of local files:
+  # file:///var/lib/push-audit/archive, with unlockedArchive and volume. Staging may also be
+  # s3://bucket/prefix, gs://bucket/prefix or
+  # https://account.blob.core.windows.net/container/prefix. No credentials in the URL.
+  archiveUrl: ""
+  stagingUrl: ""
+  key:
+    # local: 32 raw key bytes under audit-trail-key in the Secret key.secretName, never
+    # the attachment key. Or azure-key-vault, aws-kms or gcp-kms with a full key id.
+    provider: local
+    secretName: ""
+    # local only: also mount audit-trail-key-secondary, a key that only unwraps.
+    secondary: false
+    id: ""
+    # Older cloud key ids that only unwrap, separated by commas.
+    unwrapIds: ""
+  # Development only: runs with an archive of local files that nothing proves locked. Each
+  # drain session then records archive.unverified in the trail.
+  unlockedArchive: false
+  # A Kubernetes VolumeSource mounted at /var/lib/push-audit for local stores, such as
+  # { persistentVolumeClaim: { claimName: push-audit } }.
+  volume: {}
+  resources:
+    requests:
+      cpu: 50m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 2Gi
+
 postgres:
   # true: the bundled PostgreSQL below. false: an external server (postgres.external);
   # the bundled settings below are then unused.
   enabled: true
   # Pinned by digest (the multi-arch index of postgres:17-alpine), so every install runs
   # the same bytes; set another tag@digest to move.
-  image: postgres:17-alpine@sha256:af0fdbc877fc571fd90e131fc083cd84b6ab35e2123a34192592c016cffb8428
+  image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
   # Bootstrap administrator password, used only by bundled PostgreSQL.
   # Empty: generated on install and kept on upgrades. Use letters and digits only.
   password: ""
@@ -490,6 +612,9 @@ postgres:
       worker: ""
       # The migration Job's role (migrations.job.enabled).
       migrate: ""
+      # push-audit's drain role (auditService.enabled): a role of its own, used by no
+      # other workload and not by the migration Job.
+      audit: ""
     # A ConfigMap in the release namespace whose key ca.crt is a PEM bundle trusted
     # instead of the system roots. Empty: the system roots (Azure's public CAs).
     caConfigMap: ""
@@ -533,6 +658,8 @@ azure:
       gateway: ""
       worker: ""
       migrate: ""
+      # push-audit (auditService.enabled): an identity of its own.
+      audit: ""
     # webhook: the AKS workload-identity webhook projects the token and sets AZURE_*.
     # chart: the chart does both (clusters without the webhook; the local rehearsal).
     injection: webhook

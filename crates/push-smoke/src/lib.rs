@@ -332,6 +332,7 @@ async fn befriend(
     let pending = Contact {
         user_id: id_bytes(bob.user),
         state: ContactState::RequestedOut.into(),
+        audit: None,
     };
     if asked != response::Body::Contact(pending) {
         bail!("alice's contact request was answered with something else");
@@ -360,10 +361,11 @@ async fn befriend(
     let response::Body::Invite(invite) = alice.conn.request(create, "alice's invite").await? else {
         bail!("alice's invite was answered with something else");
     };
-    let redeem = request::Body::RedeemInvite(RedeemInvite { code: invite.code });
+    let redeem = request::Body::RedeemInvite(RedeemInvite::of(invite.code));
     let redeemed = carol.conn.request(redeem, "carol's redeem").await?;
     let creator = InviteRedeemed {
         user_id: id_bytes(alice.user),
+        audit: None,
     };
     if redeemed != response::Body::InviteRedeemed(creator) {
         bail!("carol's redeem was answered with something else");

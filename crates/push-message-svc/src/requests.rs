@@ -15,8 +15,7 @@ use push_proto::internal::v1::{
     DeleteRequest, EditRequest, ReadUpToRequest, ReadUpToResponse, RequestCall,
 };
 use push_proto::v1::{
-    self, Contact, ContactList, ConversationList, DirectOpened, DirectReceipts, Done,
-    GetAgentSettings, GroupCreated, GroupReceipts, HistoryPage, Invite, InviteRedeemed,
+    self, DirectReceipts, Done, GetAgentSettings, GroupCreated, GroupReceipts, HistoryPage, Invite,
     ListContacts, ListOutgoingActions, OutgoingActionList, PresenceList, PresenceSharing, SendAck,
     conversation_summary, delete, edit, request, response,
 };
@@ -25,8 +24,9 @@ use tonic::Status;
 
 use crate::attachments::{AttachmentSettings, delivers, not_available};
 use crate::convert::{
-    self, Viewer, contact_state, domain_error, from_micros, invalid, micros, parse_id, send_ack,
+    self, Viewer, domain_error, from_micros, invalid, micros, parse_id, send_ack,
 };
+use crate::disclosure;
 use crate::presence::{self, PresenceRead, PresenceStates, PresenceUnavailable};
 use crate::sizes::{HISTORY_BUDGET, newest_within};
 
@@ -160,9 +160,7 @@ async fn answer<S: Store, C: Clock, N: Notifier>(
                 .list_conversations_with(user, since, list.include_hidden)
                 .await
                 .map_err(domain_error)?;
-            response::Body::Conversations(ConversationList {
-                conversations: summaries.into_iter().map(summary).collect(),
-            })
+            disclosure::conversations(messaging, user, summaries).await?
         }
         request::Body::HideConversation(hide) => {
             let conversation = parse_id(&hide.conversation_id, "conversation_id", ConversationId)?;
@@ -191,24 +189,10 @@ async fn answer<S: Store, C: Clock, N: Notifier>(
             })
         }
         request::Body::OpenDirect(open) => {
-            let peer = parse_id(&open.peer_user_id, "peer_user_id", UserId)?;
-            let conversation = messaging
-                .open_direct(user, peer)
-                .await
-                .map_err(domain_error)?;
-            response::Body::DirectOpened(DirectOpened {
-                conversation_id: id_bytes(conversation.0),
-            })
+            disclosure::open_direct(messaging, user, &open.peer_user_id).await?
         }
         request::Body::ContactRequest(contact) => {
-            let state = messaging
-                .contact_request(user, other(&contact.user_id)?)
-                .await
-                .map_err(domain_error)?;
-            response::Body::Contact(Contact {
-                user_id: contact.user_id,
-                state: contact_state(Some(state)).into(),
-            })
+            disclosure::contact_request(messaging, user, contact.user_id).await?
         }
         request::Body::ContactAccept(contact) => done(
             messaging
@@ -231,16 +215,7 @@ async fn answer<S: Store, C: Clock, N: Notifier>(
                 .await,
         )?,
         request::Body::ListContacts(ListContacts {}) => {
-            let contacts = messaging.list_contacts(user).await.map_err(domain_error)?;
-            response::Body::Contacts(ContactList {
-                contacts: contacts
-                    .into_iter()
-                    .map(|contact| Contact {
-                        user_id: id_bytes(contact.user_id.0),
-                        state: contact_state(Some(contact.state)).into(),
-                    })
-                    .collect(),
-            })
+            disclosure::list_contacts(messaging, user).await?
         }
         request::Body::CreateInvite(create) => {
             let expires_in = TimeDelta::seconds(i64::from(create.expires_in_s));
@@ -256,13 +231,7 @@ async fn answer<S: Store, C: Clock, N: Notifier>(
             })
         }
         request::Body::RedeemInvite(redeem) => {
-            let creator = messaging
-                .redeem_invite(user, &redeem.code)
-                .await
-                .map_err(domain_error)?;
-            response::Body::InviteRedeemed(InviteRedeemed {
-                user_id: id_bytes(creator.0),
-            })
+            disclosure::redeem_invite(messaging, user, redeem).await?
         }
         request::Body::RevokeInvite(revoke) => {
             done(messaging.revoke_invite(user, &revoke.code).await)?
@@ -300,12 +269,7 @@ async fn answer<S: Store, C: Clock, N: Notifier>(
             done(messaging.rename_group(user, group, &rename.title).await)?
         }
         request::Body::SetRole(set) => {
-            let group = group(&set.conversation_id)?;
-            let role = match set.role() {
-                v1::Role::Admin => Role::Admin,
-                v1::Role::Member => Role::Member,
-                v1::Role::Unspecified => return Err(invalid("role must be admin or member")),
-            };
+            let (group, role) = (group(&set.conversation_id)?, role(set.role())?);
             done(
                 messaging
                     .set_role(user, group, other(&set.user_id)?, role)
@@ -355,7 +319,20 @@ async fn answer<S: Store, C: Clock, N: Notifier>(
                 .map_err(domain_error)?;
             response::Body::AttachmentLink(settings.link(target.id, user, messaging.now()))
         }
+        request::Body::SetAuditOptOut(set) => disclosure::opt_out(messaging, user, set).await?,
+        request::Body::PreviewInvite(preview) => {
+            disclosure::preview_invite(messaging, user, &preview.code).await?
+        }
     })
+}
+
+/// The role a `SetRole` gives.
+fn role(role: v1::Role) -> Result<Role, Status> {
+    match role {
+        v1::Role::Admin => Ok(Role::Admin),
+        v1::Role::Member => Ok(Role::Member),
+        v1::Role::Unspecified => Err(invalid("role must be admin or member")),
+    }
 }
 
 /// `GetPresence`: one presence per distinct id, in request order. Users the viewer may not
@@ -465,7 +442,7 @@ fn done(result: DomainResult<()>) -> Result<response::Body, Status> {
     Ok(response::Body::Done(Done {}))
 }
 
-fn summary(summary: ConversationSummary) -> v1::ConversationSummary {
+pub(crate) fn summary(summary: ConversationSummary) -> v1::ConversationSummary {
     let receipts = match summary.receipts {
         Receipts::Direct {
             peer_delivered_seq,
@@ -500,6 +477,7 @@ fn summary(summary: ConversationSummary) -> v1::ConversationSummary {
         hidden: summary.hidden,
         peer_deleted: summary.peer_deleted,
         started_by_agent: summary.started_by_agent,
+        audit: None,
     }
 }
 

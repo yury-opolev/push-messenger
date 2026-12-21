@@ -89,7 +89,8 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::attachments::{Attachment, AttachmentStore};
-use crate::calls::{CallHistoryRow, HistoryCursor};
+use crate::audit::AuditTx;
+use crate::calls::{CallHistoryRow, CallKeys, HistoryCursor};
 use crate::error::DomainResult;
 use crate::ids::{AttachmentId, ClientMsgId, ConversationId, DeviceId, MessageId, UserId};
 use crate::model::{
@@ -116,7 +117,7 @@ pub trait Store: AttachmentStore + Send + Sync {
 }
 
 #[async_trait]
-pub trait Tx: Send {
+pub trait Tx: AuditTx + Send {
     async fn commit(self) -> DomainResult<()>;
     async fn rollback(self) -> DomainResult<()>;
     /// Marks a point that [`Tx::rollback_to_savepoint`] goes back to; it goes back to the
@@ -482,14 +483,17 @@ pub trait Tx: Send {
         conversation: ConversationId,
         at: DateTime<Utc>,
     ) -> DomainResult<Vec<UserId>>;
-    /// `user`'s flags of each direct conversation `user` is a member of that `user` ever
-    /// hid or unhid, or whose other member is recorded deleted. `changed_at` is the later of
-    /// the last hide or unhide and the deletion. The order is unspecified.
+    /// `user`'s flags of each conversation with a stored view or a deleted direct peer.
+    /// Group `peer_deleted` is always false. `changed_at` is the later of the last view
+    /// change and the direct peer's deletion. The order is unspecified.
     async fn conversation_flags(&mut self, user: UserId) -> DomainResult<Vec<ConversationFlags>>;
     /// Records that `user`'s account was deleted at `at`. Returns whether it was recorded
     /// now: a repeated call keeps the first time and returns `false`. Fails with
     /// `DomainError::Store` when `user` is not known.
     async fn mark_user_deleted(&mut self, user: UserId, at: DateTime<Utc>) -> DomainResult<bool>;
+    /// Marks the agent's deletion-driven direct views in the same transaction as hiding.
+    /// A separate marker lets legacy tombstones be repaired without undoing later unhide.
+    async fn mark_agent_deletion_views_applied(&mut self, user: UserId) -> DomainResult<bool>;
     /// The direct conversations `user` is a member of, each with its other member. The
     /// order is unspecified.
     async fn direct_peers(&mut self, user: UserId) -> DomainResult<Vec<(ConversationId, UserId)>>;
@@ -737,9 +741,10 @@ pub trait Tx: Send {
 
     /// Stores call history rows. A row whose `(user, call_id)` is stored already is
     /// skipped, keeping the stored one (Postgres: `ON CONFLICT DO NOTHING`), so recording
-    /// an ended call again changes nothing and never shows a hidden row again. Fails with
-    /// `DomainError::Store` if a user or peer is not a known user.
-    async fn insert_call_history(&mut self, rows: &[CallHistoryRow]) -> DomainResult<()>;
+    /// an ended call again changes nothing and never shows a hidden row again. Returns the
+    /// `(user, call_id)` of the rows stored now. Fails with `DomainError::Store` if a user
+    /// or peer is not a known user.
+    async fn insert_call_history(&mut self, rows: &[CallHistoryRow]) -> DomainResult<CallKeys>;
     /// `user`'s rows that are not hidden, newest first by `(ended_at, call_id)`: only
     /// those strictly before `before` and strictly after `since` when given, at most
     /// `limit`.

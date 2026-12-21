@@ -995,6 +995,7 @@ mod tests {
             conversation_id: id_bytes(Uuid::now_v7()),
             hidden: true,
             peer_deleted: true,
+            audit: None,
         };
         let payload = Notification {
             kind: Some(Kind::ConversationFlags(flags.clone())),

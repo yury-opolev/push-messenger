@@ -16,9 +16,9 @@ use futures_util::{SinkExt, StreamExt};
 use push_domain::{ConversationId, DeviceId, MAX_PRESENCE_BATCH, UserId};
 use push_proto::v1::frame::Body;
 use push_proto::v1::{
-    ContactList, ContentType, ConversationList, Deliver, DirectOpened, EntryKind, ErrorCode,
-    InviteRedeemed, Pong, Presence, PresenceList, PresenceSharing, PresenceState, Ready, Request,
-    Response, SendAck, request, response,
+    ContactList, ContentType, ConversationList, Deliver, DirectOpened, EntryKind, ErrorCode, Pong,
+    Presence, PresenceList, PresenceSharing, PresenceState, Ready, Request, Response, SendAck,
+    request, response,
 };
 use push_proto::{decode_frame, encode_frame};
 use serde_json::{Value, json};
@@ -30,6 +30,10 @@ use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::{WebSocketStream, accept_async};
 use uuid::Uuid;
+
+mod audit;
+
+pub use audit::AUDIT_RETENTION_DAYS;
 
 pub type Server = WebSocketStream<TcpStream>;
 
@@ -442,7 +446,9 @@ pub const FAKE_THUMBNAIL: &[u8] = b"RIFF\x0c\0\0\0WEBPfake";
 /// (answers are not echoed).
 /// `OpenDirect`, `CreateInvite`, `RedeemInvite`, `FetchHistory` and the listings are
 /// answered; so are `GetPresence` (every user offline, last seen this minute; unknown while
-/// sharing is off) and `SetPresenceSharing` (on until switched off, per gateway). Activity
+/// sharing is off) and `SetPresenceSharing` (on until switched off, per gateway). Audit is
+/// off until [`AutoGateway::audit_on`]; `PreviewInvite` and `SetAuditOptOut` are answered
+/// as `testing/audit.rs` says. Activity
 /// frames are taken silently. Any other request is refused with `rejected`.
 ///
 /// Image attachments ([`FakeAttachments`]) are served on the socket's listener, as the
@@ -543,6 +549,7 @@ struct Log {
     /// Each conversation's peer and last `seq`.
     conversations: HashMap<ConversationId, (UserId, i64)>,
     presence_hidden: bool,
+    audit: audit::FakeAudit,
     /// Every entry, per conversation, oldest first.
     entries: HashMap<ConversationId, Vec<Deliver>>,
     /// The `SendAck` of every stored send, by `client_msg_id`.
@@ -894,22 +901,15 @@ async fn serve(
             Body::Identify(identify) => {
                 let (user, device) = *identity.lock().unwrap();
                 let wanted = i32::from(push_proto::v1::Capability::Attachments);
-                active = identify.capabilities.contains(&wanted)
-                    && !attachments.disabled.load(Ordering::SeqCst);
+                let on = !attachments.disabled.load(Ordering::SeqCst);
+                active = identify.capabilities.contains(&wanted) && on;
                 vec![Body::Ready(Ready {
                     user_id: id_bytes(user.0),
                     device_id: id_bytes(device.0),
                     heartbeat_ms: 30_000,
-                    capabilities: if !attachments.disabled.load(Ordering::SeqCst) {
-                        vec![wanted]
-                    } else {
-                        Vec::new()
-                    },
-                    attachment_max_bytes: if !attachments.disabled.load(Ordering::SeqCst) {
-                        10 * 1024 * 1024
-                    } else {
-                        0
-                    },
+                    capabilities: if on { vec![wanted] } else { Vec::new() },
+                    attachment_max_bytes: if on { 10 * 1024 * 1024 } else { 0 },
+                    audit: audit::status(log),
                 })]
             }
             Body::Ping(_) => vec![Body::Pong(Pong {})],
@@ -940,6 +940,28 @@ async fn serve(
     }
 }
 
+/// The answer to an `OpenDirect`: the conversation with the peer, created the first time.
+fn opened(open: &push_proto::v1::OpenDirect, log: &Mutex<Log>) -> DirectOpened {
+    let peer = UserId(Uuid::from_slice(&open.peer_user_id).unwrap_or_default());
+    let id = {
+        let mut log = log.lock().unwrap();
+        let existing = log
+            .conversations
+            .iter()
+            .find(|(_, (known, _))| *known == peer)
+            .map(|(id, _)| *id);
+        existing.unwrap_or_else(|| {
+            let id = ConversationId::new();
+            log.conversations.insert(id, (peer, 0));
+            id
+        })
+    };
+    DirectOpened {
+        conversation_id: id_bytes(id.0),
+        audit: audit::notice(log),
+    }
+}
+
 fn answer(request: Request, log: &Mutex<Log>, attachments: &FakeAttachments) -> Body {
     let request_id = request.request_id;
     let refuse = |code: ErrorCode, message: &str| {
@@ -952,23 +974,7 @@ fn answer(request: Request, log: &Mutex<Log>, attachments: &FakeAttachments) -> 
         })
     };
     let body = match request.body {
-        Some(request::Body::OpenDirect(open)) => {
-            let peer = UserId(Uuid::from_slice(&open.peer_user_id).unwrap_or_default());
-            let mut log = log.lock().unwrap();
-            let existing = log
-                .conversations
-                .iter()
-                .find(|(_, (known, _))| *known == peer)
-                .map(|(id, _)| *id);
-            let id = existing.unwrap_or_else(|| {
-                let id = ConversationId::new();
-                log.conversations.insert(id, (peer, 0));
-                id
-            });
-            response::Body::DirectOpened(DirectOpened {
-                conversation_id: id_bytes(id.0),
-            })
-        }
+        Some(request::Body::OpenDirect(open)) => response::Body::DirectOpened(opened(&open, log)),
         Some(request::Body::ListConversations(_)) => {
             response::Body::Conversations(ConversationList::default())
         }
@@ -984,12 +990,11 @@ fn answer(request: Request, log: &Mutex<Log>, attachments: &FakeAttachments) -> 
                 uses: 0,
             })
         }
-        Some(request::Body::RedeemInvite(redeem)) if redeem.code == UNKNOWN_INVITE => {
-            return refuse(ErrorCode::InviteNotFound, "no such invite");
-        }
-        Some(request::Body::RedeemInvite(_)) => response::Body::InviteRedeemed(InviteRedeemed {
-            user_id: id_bytes(Uuid::now_v7()),
-        }),
+        Some(
+            body @ (request::Body::RedeemInvite(_)
+            | request::Body::PreviewInvite(_)
+            | request::Body::SetAuditOptOut(_)),
+        ) => return audit::answer(request_id, body, log),
         Some(request::Body::GetPresence(get))
             if get.user_ids.is_empty() || get.user_ids.len() > MAX_PRESENCE_BATCH =>
         {

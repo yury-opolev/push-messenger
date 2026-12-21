@@ -21,9 +21,9 @@ after(() => fakes.stop());
 const PEER = '0199e1c2-0000-7000-8000-000000000001';
 
 /** A client signed in and connected, closed after the test (a listener keeps Node running). */
-async function connected(t, settings = {}) {
+async function connected(t, settings = {}, servers = fakes) {
   const client = await Client.open(
-    { authUrl: fakes.authUrl, socketUrl: fakes.socketUrl, databasePath: ':memory:', ...settings },
+    { authUrl: servers.authUrl, socketUrl: servers.socketUrl, databasePath: ':memory:', ...settings },
     memoryStore(),
   );
   t.after(() => client.close());
@@ -66,6 +66,51 @@ test('sends a message: the local echo, messageSent, the answer, the stored histo
   const deleted = await events.next((event) => event.type === 'messageDeleted');
   assert.equal(deleted.message.body, null);
   await client.markRead(conversation.id, 2);
+  await client.close();
+});
+
+test('audit: the status, the opt-out, and an invite redeemed with the notice shown', async (t) => {
+  const audited = await startFakes(['--audit']);
+  t.after(() => audited.stop());
+  const { client, events } = await connected(t, {}, audited);
+  const status = { enabled: true, optOutAvailable: true, optedOut: false };
+  assert.deepEqual(await client.auditStatus(), status);
+  assert.deepEqual((await events.next((event) => event.type === 'auditStatusChanged')).status, status);
+  const optedOut = { ...status, optedOut: true };
+  assert.deepEqual(await client.setAuditOptOut(true), optedOut);
+  await events.next((event) => event.type === 'auditStatusChanged' && event.status.optedOut);
+  assert.deepEqual(await client.refreshAuditStatus(), optedOut);
+  const statuses = () => events.seen.filter((event) => event.type === 'auditStatusChanged').map((event) => event.status);
+  assert.deepEqual(statuses(), [status, optedOut], 'each change once, a refresh without a change adds none');
+  const notice = { recorded: true, retentionDays: 365, reason: 'memberAudited', selfOptedOut: true };
+  assert.deepEqual((await client.openDirect(PEER)).audit, notice);
+  const preview = await client.previewInvite('ABCDEFGHJK');
+  assert.deepEqual(preview.audit, notice);
+  await assert.rejects(client.redeemInviteWith('ABCDEFGHJK', false), (error) => {
+    code('audit_notice_changed')(error);
+    assert.equal(error.retryable, false);
+    assert.deepEqual(error.audit, notice);
+    return true;
+  });
+  assert.deepEqual(await client.contacts(), []);
+  assert.deepEqual(await client.redeemInviteWith('ABCDEFGHJK', true), preview);
+  assert.deepEqual(await client.contacts(), [{ userId: preview.userId, state: 'accepted', audit: notice }]);
+  await assert.rejects(client.previewInvite('NOSUCHCODE'), code('invite_not_found'));
+  await client.close();
+});
+
+test('audit off: no status, no notices, and errors without an audit field', async (t) => {
+  const { client } = await connected(t);
+  assert.equal(await client.auditStatus(), null);
+  assert.equal(await client.refreshAuditStatus(), null);
+  await assert.rejects(client.setAuditOptOut(true), (error) => {
+    code('not_available')(error);
+    assert.equal(error.audit, null);
+    return true;
+  });
+  assert.equal((await client.openDirect(PEER)).audit, null);
+  assert.equal((await client.previewInvite('ABCDEFGHJK')).audit, null);
+  assert.equal((await client.redeemInviteWith('ABCDEFGHJK', true)).audit, null);
   await client.close();
 });
 

@@ -421,3 +421,9 @@ time {
 #connections { min-height: 0; overflow: auto; }
 .connection { border-bottom: 1px solid currentColor; padding-bottom: 1rem; }
 .helper-log { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16rem; overflow: auto; }
+
+.audit-banner {
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  padding: 6px 8px;
+}

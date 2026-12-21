@@ -10,71 +10,9 @@ use axum::{
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::io::AsyncWriteExt;
-
-#[tokio::test]
-async fn resource_indicator_applies_to_authorize_token_refresh_and_binding() {
-    let server = server().await;
-    for resource in [
-        None,
-        Some(json!("api://example-app")),
-        Some(json!(false)),
-        Some(Value::Null),
-    ] {
-        let mut value = serde_json::to_value(config(&server.fake)).unwrap();
-        if let Some(resource) = &resource {
-            value["resource"] = resource.clone();
-        }
-        let cfg: ConnectionConfig = serde_json::from_value(value.clone()).unwrap();
-        let store = Arc::new(MemoryStore::default());
-        let manager = Manager::start(vec![cfg], store.clone(), Arc::new(TestBrowser::default()))
-            .await
-            .unwrap();
-        manager.action("notes", Action::SignIn).await.unwrap();
-        manager.action("notes", Action::Refresh).await.unwrap();
-        let expected = match resource {
-            None => Some(format!("{}/mcp", server.fake.base)),
-            Some(Value::String(value)) => Some(value),
-            _ => None,
-        };
-        let requests = std::mem::take(&mut *lock(&server.fake.resources));
-        assert_eq!(
-            requests,
-            vec![expected.clone(), expected.clone(), expected.clone()],
-            "authorize/token/refresh"
-        );
-        manager.shutdown();
-        let resumed = Manager::start(
-            vec![serde_json::from_value(value.clone()).unwrap()],
-            store.clone(),
-            Arc::new(TestBrowser::default()),
-        )
-        .await
-        .unwrap();
-        wait_state(&resumed, State::Ready).await;
-        assert_eq!(
-            std::mem::take(&mut *lock(&server.fake.resources)),
-            vec![expected],
-            "persisted resource on startup refresh"
-        );
-        resumed.shutdown();
-        value["resource"] = json!("urn:different:resource");
-        let changed = Manager::start(
-            vec![serde_json::from_value(value).unwrap()],
-            store.clone(),
-            Arc::new(TestBrowser::default()),
-        )
-        .await
-        .unwrap();
-        wait_state(&changed, State::NeedsSignIn).await;
-        assert!(
-            lock(&server.fake.resources).is_empty(),
-            "changed binding must not refresh"
-        );
-        changed.action("notes", Action::SignOut).await.unwrap();
-        assert!(lock(&store.values).is_empty());
-        changed.shutdown();
-    }
-}
+pub(super) mod diagnostic_events;
+mod failure_paths;
+mod refresh;
 
 #[tokio::test]
 async fn private_callback_slash_compatibility_and_actionable_rejections() {
@@ -760,6 +698,7 @@ struct MemoryStore {
     write_error: Mutex<Option<&'static str>>,
     read_error: Mutex<Option<&'static str>>,
     cleanup_error: Mutex<Option<&'static str>>,
+    clear_error: Mutex<Option<&'static str>>,
 }
 #[async_trait::async_trait]
 impl TokenStore for MemoryStore {
@@ -791,6 +730,9 @@ impl TokenStore for MemoryStore {
         Ok(())
     }
     async fn clear(&self, key: &str) -> Result<(), String> {
+        if let Some(error) = *lock(&self.clear_error) {
+            return Err(error.into());
+        }
         if key == "v2/notes" {
             *lock(&self.read_error) = None;
         }
@@ -845,6 +787,7 @@ struct Fake {
     refresh_padding: Arc<AtomicUsize>,
     reject: Arc<AtomicBool>,
     bad_refresh: Arc<AtomicBool>,
+    require_refresh_scope: Arc<AtomicBool>,
     reject_always: Arc<AtomicBool>,
     oidc_only: Arc<AtomicBool>,
     sse: Arc<AtomicBool>,
@@ -863,6 +806,7 @@ struct Fake {
     nonce: Arc<Mutex<String>>,
     redirect: Arc<Mutex<String>>,
     id_tokens: Arc<AtomicBool>,
+    access_hash: Arc<Mutex<Option<String>>>,
     bad_nonce: Arc<AtomicBool>,
     invalid_id: Arc<AtomicUsize>,
     pkce_metadata: Arc<AtomicUsize>,
@@ -920,8 +864,8 @@ async fn server() -> Server {
             if q["grant_type"]=="refresh_token" {
                 f.refreshes.fetch_add(1,Ordering::SeqCst);
                 f.refresh_gate.wait().await;
-                if f.bad_refresh.load(Ordering::SeqCst) {
-                    return (StatusCode::BAD_REQUEST,Json(json!({"error":"invalid_grant","error_description":"SECRET_MUST_NOT_LEAK"})));
+                if let Some(rejection) = refresh_rejection(&f, &q) {
+                    return rejection;
                 }
             } else {
                 assert_eq!(q["code"],"test-code");
@@ -942,6 +886,7 @@ async fn server() -> Server {
                     "nonce":if f.bad_nonce.load(Ordering::SeqCst){"incorrect".into()}else{lock(&f.nonce).clone()}
                 }).to_string().as_bytes());
                 let mut claims:Value=serde_json::from_slice(&base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(claims).unwrap()).unwrap();
+                add_access_hash(&mut claims, &f);
                 if f.invalid_id.load(Ordering::SeqCst)==2 {claims["aud"]=json!("another-client");}
                 if f.invalid_id.load(Ordering::SeqCst)==3 {claims["iss"]=json!("https://another-issuer.test");}
                 let signed=format!("{header}.{}",encode(claims.to_string().as_bytes()));
@@ -962,6 +907,39 @@ async fn server() -> Server {
     let task = tokio::spawn(async { axum::serve(listener, routes).await.unwrap() });
     Server { fake, task }
 }
+
+fn add_access_hash(claims: &mut Value, fake: &Fake) {
+    if let Some(hash) = lock(&fake.access_hash).as_ref() {
+        claims["at_hash"] = json!(hash);
+    }
+}
+
+fn refresh_rejection(
+    fake: &Fake,
+    form: &HashMap<String, String>,
+) -> Option<(StatusCode, Json<Value>)> {
+    if fake.bad_refresh.load(Ordering::SeqCst) {
+        return Some((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "invalid_grant", "error_description": "SECRET_MUST_NOT_LEAK"
+            })),
+        ));
+    }
+    if fake.require_refresh_scope.load(Ordering::SeqCst)
+        && form.get("scope").is_none_or(String::is_empty)
+    {
+        return Some((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "invalid_request", "error_codes": [90009],
+                "error_description": "AADSTS90009: a refresh scope is required."
+            })),
+        ));
+    }
+    None
+}
+
 fn metadata(f: &Fake) -> Json<Value> {
     let mut value = json!({"issuer":f.base,"authorization_endpoint":format!("{}/authorize",f.base),
         "token_endpoint":format!("{}/token",f.base),"userinfo_endpoint":format!("{}/userinfo",f.base),
@@ -1341,31 +1319,6 @@ async fn optional_pkce_metadata_never_downgrades_from_s256() {
     }
 }
 
-#[tokio::test]
-async fn oidc_fallback_refresh_failure_and_second_401_fail_closed() {
-    for bad_refresh in [true, false] {
-        let s = server().await;
-        s.fake.oidc_only.store(true, Ordering::SeqCst);
-        let m = manager(&s.fake, Arc::default()).await;
-        m.action("notes", Action::SignIn).await.unwrap();
-        s.fake.bad_refresh.store(bad_refresh, Ordering::SeqCst);
-        s.fake.reject_always.store(true, Ordering::SeqCst);
-        assert!(
-            roundtrip(&m, Arc::default(), initialize(1))
-                .await
-                .unwrap_err()
-                .contains("needs sign-in")
-        );
-        assert_eq!(s.fake.refreshes.load(Ordering::SeqCst), 1);
-        assert_eq!(m.statuses()[0].state, State::NeedsSignIn);
-        assert!(
-            !serde_json::to_string(&m.link())
-                .unwrap()
-                .contains("SECRET_MUST_NOT_LEAK")
-        );
-        m.shutdown();
-    }
-}
 #[tokio::test]
 async fn signout_wins_over_delayed_startup_read() {
     let s = server().await;

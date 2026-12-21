@@ -12,6 +12,7 @@ use push_proto::v1;
 
 use crate::SdkError;
 use crate::attachments::AttachmentInfo;
+use crate::audit::{AuditDisclosure, AuditSelf};
 use crate::calls::CallEvent;
 use crate::outgoing::{AgentSettings, OutgoingAction};
 
@@ -95,6 +96,9 @@ pub struct Conversation {
     /// A direct chat an agent opened with someone other than its owner, or a group an
     /// agent created.
     pub started_by_agent: bool,
+    /// Set while audit is on: whether the conversation is recorded (docs/audit-trail.md).
+    /// Absent for a group the user left.
+    pub audit: Option<AuditDisclosure>,
 }
 
 impl std::fmt::Debug for Conversation {
@@ -114,6 +118,7 @@ impl std::fmt::Debug for Conversation {
             .field("hidden", &self.hidden)
             .field("peer_deleted", &self.peer_deleted)
             .field("started_by_agent", &self.started_by_agent)
+            .field("audit", &self.audit)
             .finish()
     }
 }
@@ -284,6 +289,30 @@ impl ContactState {
 pub struct Contact {
     pub user_id: UserId,
     pub state: ContactState,
+    /// Set while audit is on, for a request the user may accept, or one that made them
+    /// contacts: whether their direct conversation would be recorded. Show it before
+    /// accepting. A contact event carries none: list the contacts to read it.
+    pub audit: Option<AuditDisclosure>,
+}
+
+impl Contact {
+    /// A relationship with no audit notice.
+    pub fn new(user_id: UserId, state: ContactState) -> Self {
+        Self {
+            user_id,
+            state,
+            audit: None,
+        }
+    }
+
+    /// `None` when it names no user.
+    pub(crate) fn from_wire(contact: &v1::Contact) -> Option<Self> {
+        Some(Self {
+            user_id: UserId(uuid::Uuid::from_slice(&contact.user_id).ok()?),
+            state: ContactState::from_wire(contact.state()),
+            audit: AuditDisclosure::from_wire(contact.audit.as_ref()),
+        })
+    }
 }
 
 /// An invite code to share as a link or QR code.
@@ -482,6 +511,16 @@ pub enum Event {
     /// unread count).
     ConversationChanged(Conversation),
     ContactChanged(Contact),
+    /// A conversation's audit state changed, or the user joined a recorded conversation
+    /// (docs/audit-trail.md): show the notice. The stored conversation holds it too, when
+    /// it is stored already.
+    AuditChanged {
+        conversation_id: ConversationId,
+        audit: AuditDisclosure,
+    },
+    /// The user's own audit status changed: from a connection's `Ready`, an opt-out here or
+    /// on another device, or a refresh. `None`: audit is off.
+    AuditStatusChanged(Option<AuditSelf>),
     /// Another member's live activity in a conversation changed: show it until its
     /// `expires_at_ms` unless a newer one from the same user and conversation replaces
     /// it; [`ActivityState::Idle`] clears it at once. Only while connected; not stored.

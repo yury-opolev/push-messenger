@@ -1,0 +1,498 @@
+# Audit trail
+
+The audit trail keeps an append-only record of conversations and agent actions. It is for deployments that must investigate what AI agents did. It is off by default. Then nothing is recorded, and a delete still erases.
+
+This feature is being built in stages. So far it has the settings and their checks, and the record schema with its hash chain and verifier. message-svc queues records of messages, edits, deletes, system changes, calls and accounts in an outbox. The sink writer `push-audit` drains the outbox into a sealed daily archive. The chart deploys it with `auditService.enabled`.
+
+## Configuration
+
+The settings live under `audit:` in the chart values. They change only through a reviewed deploy. The services read the same tree as a JSON file named by `PUSH_AUDIT_CONFIG_FILE`. Without that variable, audit is off.
+
+The chart writes that file as `audit.json` in the ConfigMap `<release>-audit`. It does so when audit is on or a primary sink is set. Otherwise the chart renders exactly what it rendered before audit existed. push-audit and message-svc mount the ConfigMap only with `auditService.enabled`.
+
+| Setting | Default | Values |
+|---|---|---|
+| `enabled` | `false` | `true` records from that moment on. |
+| `scope` | `all` | `all`, or `agents` for conversations with at least one agent member. |
+| `content` | `full` | `full`, or `metadata` for no bodies and no argument values. |
+| `include` | every family | `messages`, `edits`, `deletes`, `system`, `attachments`, `calls`, `agentActions` |
+| `attachments` | `bytes` | `bytes`, `hash` or `metadata` |
+| `optOut.people`, `optOut.agents` | `disallowed` | `disallowed` or `allowed` |
+| `retention.days`, `retention.deletedAccountDays` | none | Positive days. Required when audit is on. |
+| `retention.legalHold` | `false` | `true` suspends expiry. |
+| `erasure` | `none` | `none` or `cryptoShred` |
+| `sink.primary` | none | `{ type: immutableBlob, provider, container, keyRef }`. Required when audit is on. |
+| `sink.format` | `jsonl` | `jsonl`, compressed with zstd. `parquet` is planned. |
+| `sink.export` | `[]` | `{ type: otlp, syslog or webhook, endpoint }` |
+| `hot.backend` | `postgres` | `postgres`, `tables` or `none` |
+| `hot.postgres` | database `push_audit`, auth `password` | `host`, `database`, `auth` (`password` or `entra`) |
+| `hot.tables` | provider `azure`, auth `workloadIdentity` | `provider`, `account`, `auth` (`workloadIdentity` or `key`) |
+| `hot.days`, `hot.maxGb` | `90`, `20` | The hot window and its size cap. `null` removes the cap. |
+| `hot.rehydrateMaxGb`, `hot.rehydrateTtlDays` | `20`, `14` | Limits of a temporary load from the archive. |
+| `quota.maxGb` | `500` | The archive size limit. |
+| `tiering` | `30`, `180`, none | `coolAfterDays`, `coldAfterDays`, `archiveAfterDays`. `null` skips a tier. |
+| `onSinkFailure` | `buffer` | `buffer` or `failClosed` |
+| `buffer.maxRecords` | `1000000` | The outbox bound while the sink is down. |
+| `exports` | `[/var/push-audit-exports]`, `30`, `Confidential` | `allowedTargets`, `expiryDays`, `label` |
+| `backfill` | `false` | `true` records the current chat state once. |
+
+The archive format is `jsonl` for now. Parquet needs a large new dependency, so it comes in a later stage.
+
+In `buffer` mode, records wait in an outbox while the sink is down. Over `buffer.maxRecords`, new records are counted and refused, and messages still flow. The sink writer then adds a `sink.outage` record that states the gap. In `failClosed` mode, a send in a recorded conversation fails instead while the sink is down. See [heartbeat and outages](#heartbeat-and-outages).
+
+A primary sink that stays after audit is turned off keeps its retention. The trail can then still be exported.
+
+### Refused settings
+
+The chart and the services refuse these settings with the same words:
+
+- `enabled` without `sink.primary`.
+- `enabled` or a primary sink without `retention.days` and `retention.deletedAccountDays`.
+- A number of days, gigabytes or records that is not a positive whole number.
+- A number of days or gigabytes over 1,000,000, or `buffer.maxRecords` over 1,000,000,000. The chart holds numbers as floats, and these bounds keep them exact.
+- `content: metadata` together with `attachments: bytes`.
+- `hot.days` over `retention.days`.
+- Tier ages that do not increase.
+- An unknown value, such as an unknown event family or backend, and an unknown key.
+- A value of the wrong type, such as `enabled: "false"` or a number as an export target.
+- `null` for a setting without a `null` value, such as `enabled` or `retention.legalHold`. Helm drops such a key, so the chart refuses it rather than take a default.
+- `enabled` with an empty `include`.
+- A primary sink without `provider`, `container` or `keyRef`.
+- `sink.format: parquet`, until it ships.
+- `hot.backend: tables` without `hot.tables.account`.
+- An export sink without an endpoint, or with a query string, fragment or user name in it.
+- A `hot.postgres.host` that is not a bare host name with an optional port, such as a connection URL.
+- An empty export target.
+- An export target URL with a user name, query string or fragment.
+- `onSinkFailure: failClosed` without `sink.primary`.
+
+### Retention of deleted accounts
+
+The storage lock covers a whole container. It therefore keeps every record for the longer of the two retention periods. A shorter `deletedAccountDays` applies only to exports and the hot store. Only `erasure: cryptoShred` makes it real, because it destroys the keys. The services warn at start when the periods differ and `erasure` is `none`.
+
+A locked period can only be extended, never shortened. Choose it with care.
+
+### Configuration version
+
+The version is the SHA-256 of the effective settings as JSON. That JSON has sorted keys, no spaces and every default. The same settings always give the same version. Each record will refer to it.
+
+At start, a service logs the effective settings and the version on one line. The line hides `keyRef` and keeps only the scheme, host and port of each export endpoint. It hides an endpoint whose host it cannot verify. Export target URLs lose their user name, query and fragment. A PostgreSQL host that is not a bare host name is hidden. Debug output hides the same details.
+
+### Examples
+
+```yaml
+# Strict AI-interaction audit: every conversation, no opt-outs, two years, fail closed.
+audit:
+  enabled: true
+  retention: { days: 730, deletedAccountDays: 730 }
+  sink:
+    primary: { type: immutableBlob, provider: azure, container: audit-trail, keyRef: audit-trail-key }
+  hot: { backend: tables, days: 90, tables: { account: auditaccount } }
+  onSinkFailure: failClosed
+
+# Agents only, metadata, people may opt out, one year.
+audit:
+  enabled: true
+  scope: agents
+  content: metadata
+  attachments: hash
+  optOut: { people: allowed, agents: disallowed }
+  retention: { days: 365, deletedAccountDays: 365 }
+  sink:
+    primary: { type: immutableBlob, provider: s3, container: audit-trail, keyRef: audit-trail-key }
+  hot: { backend: postgres, days: 30 }
+  erasure: cryptoShred
+
+# Privacy first: no trail, deletes erase.
+audit:
+  enabled: false
+```
+
+The checks share one list of cases, `crates/push-audit/tests/fixtures/configs.json`. Run them with `cargo test -p push-audit` and `python deploy/helm/test-audit.py`.
+
+## Recording in message-svc
+
+message-svc reads the settings file at start, checks it and logs it. Settings that the checks refuse stop the service. The error names the setting or the line and column, never the value. The chart mounts the file into message-svc with `auditService.enabled`.
+
+### Preview only
+
+Audit is a preview. Use it in staging only. The preview now covers the outbox, the disclosure and the sink writer with its archive. The hot store, exports and retention come in later stages. Turning audit on also needs `PUSH_AUDIT_PREVIEW=1`, or message-svc and push-audit refuse to start. message-svc also refuses `attachments: bytes` while `include` has `attachments`, rather than weaken it. That needs the copy of the bytes, which comes later. Use `hash` or `metadata`.
+
+### The outbox
+
+A change queues its record in the same transaction as the chat change. So a change never commits without its record, and a change that rolls back leaves no record. A failed record write fails the chat change too.
+
+The records wait in `messaging.audit_outbox` with the configuration version. Each record is stored as canonical JSON text, not `jsonb`, because `jsonb` refuses the character `\u0000` that a body may hold. The sink writer drains the outbox, as the next section explains.
+
+### The conversation rule
+
+A conversation is recorded while at least one member is audited. Then every message in it is recorded, whoever sent it. It is not recorded only when every member opted out. The rule is checked when each message is sent, against the current members and opt-outs. So a join, a leave or an opt-out changes only later messages.
+
+- With `scope: agents`, a conversation also needs an agent member. An agent is an account with an owner.
+- An opt-out counts only where `optOut.people` or `optOut.agents` allows it. Stored opt-outs are kept when the setting is `disallowed`, but they do not count.
+- When a conversation becomes recorded, the next record queued for it lists the members, with their kind and role. That may be a message, edit or delete record, whichever comes first.
+- `messaging.audit_conversation_state` keeps whether each conversation is recorded now. A conversation without a row was never recorded.
+
+### Edits and deletes
+
+An edit or delete follows the message it changes. `messaging.audit_message` lists the messages that the rule recorded when they were sent. Their edits and deletes are recorded, even after every member opted out. The edits and deletes of other messages are never recorded, even when the conversation is recorded later. So no change copies earlier content into the trail. Messages sent before audit was turned on are not recorded.
+
+An edit record holds the body before and after the edit. Chat keeps only the latest edit text, but the trail keeps every one. A delete record holds the body and the attachment details that the delete erased from chat.
+
+A record holds the body that is replaced or erased only if that body was written while audit was on with `content: full`. `audit_message` keeps the seq of that revision. Each send and edit updates it, whichever families `include` selects. So `include: [deletes]` still keeps the erased body. A body written while audit was off, or while `content` was `metadata`, never enters the trail later. Then the edit or delete record leaves the old body out.
+
+A record lists attachments only when `include` has `attachments`. It holds their id, type, size and SHA-256. With `attachments: metadata` it leaves out the hash. Chat attachments have no file name, so `name` is empty.
+
+### Bodies are kept as sent
+
+Message, edit and delete records keep bodies exactly as they were sent. They are the evidence that rebuilds a conversation, so they are never redacted. Only `content: metadata` leaves them out. The rule that a record never holds tokens, keys, credentials or URLs with query strings applies to the metadata that services add. It does not apply to what people and agents wrote.
+
+With audit off, none of this runs. No rows are written and chat behaves as before.
+
+### System, call and identity records
+
+The same rule decides the records of other changes. A change in a conversation is recorded when the conversation is recorded at that moment. Each family in `include` is chosen on its own.
+
+| Change | Kind | Actor |
+| --- | --- | --- |
+| A group or direct conversation is created. | `conversation.created` | The creator |
+| A group is renamed. | `conversation.renamed` | The admin |
+| Members are added, removed or leave, or a role changes. | `membership.changed` | The admin or the leaver |
+| A member hides a direct conversation or shows it again. | `conversation.hidden` | The member |
+| A new message shows a hidden conversation again, or a deletion hides one. | `conversation.hidden`, marked `automatic` | The member whose view changed |
+| A contact request, accept, decline, block, unblock or removal. | `contact.changed` | The one who acts |
+| A deleted agent's relationships end. | `contact.changed`, marked `automatic` | The deleted agent |
+| A person issues or revokes an invite. | `invite.changed` | The person |
+| An owner changes an agent's connection, inbound, outgoing or call policy. | `policy.changed` | The owner |
+| An owner approves or declines an agent's held action. | `held_action.decided` | The agent |
+| An owner enrolls an agent. | `agent.enrolled` | The owner |
+| A person or agent is deleted. Always, while audit is on. | `account.deleted` | The server |
+| A call ends. | `call.ended` | The caller |
+
+- A membership record always lists the members after the change. It is recorded when the rule records the members before or after the change, with the opt-outs that count at that moment. So the trail shows the change that starts recording and the one that stops it. The stored recording state only decides which record lists the members.
+- With `system` left out of `include`, a membership change still makes the next record list the members.
+- While audit is on, a hide or unhide takes the conversation's lock first, as a message does. So two changes at once never both list the members that are due.
+- Titles are left out with `content: metadata`, as bodies are.
+- A change of no conversation is recorded as a conversation of its parties would be. The parties of a contact step are its two users. The parties of a policy, enrolment or held action are the agent and its owner. A deleted account is its own party.
+- An agent cannot answer contact requests itself. When its owner or its policy decides, the record names the agent as the actor and says who decided in `decided_by`: `owner` or `policy`. A policy decides a request at once, so its record follows the request.
+- An invite is named by an id that the trail gives it, never by its code. `invite.changed` holds when an issued invite expires and how often it can be redeemed. A contact accepted by redeeming an invite names that id in `invite_id`.
+- An automatic view change during a send or a group change holds the conversation lock, so it takes the members list when it is due. A hide while an account is deleted comes without that lock, so it only reads the rule and the recording state. It lists the members only when the list is due, or when the conversation was never recorded. It never clears that flag. So the first record of a conversation always lists its members. When that first record is such a hide, the next record lists the same members again. That repeat is accepted: both lists agree.
+- `held_action.decided` has the action's id, the decision and the approver. An approved action that the rules then refused was still approved. Its `policy_version` names the outgoing or call policy that held the action, defaults included. `messaging.audit_held_action` keeps that version from the hold to the decision.
+- A contact decision of an agent's policy has the `policy_version` of the connection policy in force at that moment, defaults included. A request that the policy holds for the owner has it too, so the owner's later decision can be read against the policy that held it.
+- A policy record holds the new value and a `policy_version`. That version is the SHA-256 of the policy's name and value. Setting the policy in force again is not recorded. A setter takes the agent's lock, so two setters never both record the same change.
+- An enrolment names the agent and its owner. The record has no key thumbprint yet, because auth-svc does not pass it to message-svc.
+- `account.deleted` is the marker that `retention.deletedAccountDays` counts from. So while audit is on, every deletion queues it, whatever the scope, the opt-outs and `include` say. It holds only the account's kind, its owner for an agent, and the time.
+- auth-svc does not say who deleted the account, so the server is the actor. Records queued before the deletion stay in the outbox.
+- `messaging.audit_deleted_account` marks each deletion that the trail has, so a replay is not recorded again. Chat's own tombstone does not decide this. A deletion that chat learned of while audit was off is marked when it is replayed later.
+- The marker's time is the time of chat's tombstone, when chat first learned of the deletion. A replay does not move it.
+- While audit is off, a deletion writes nothing for the trail. The deleted account's records then keep `retention.days`, as every account's records do. When `deletedAccountDays` is the shorter period, as is usual, nothing expires early. Chat keeps each deletion and its time in its tombstone, so the retention stage can reconcile these deletions later.
+- A call record holds the call id, the peer, the start, answer and end times, the duration, the outcome and whether an agent started it. Audio and transcripts are never recorded. A call has one record, from the caller's side.
+### Disclosure and opt-out
+
+Disclosure is not a setting: while audit is on, every member is told, whether they are audited or opted out.
+
+- `ConversationSummary.audit` says whether the conversation is recorded, for how many days, and why. `self_opted_out` tells an opted-out member that their opt-out does not apply there.
+- The reasons are `member_audited`, `all_opted_out` and `no_agent`. The last one means that `scope: agents` leaves out a conversation without an agent.
+- `Ready.audit` holds the user's own status: whether opting out is available and whether they opted out. Without `opt_out_available`, clients show no opt-out control.
+- `DirectOpened.audit`, `InviteRedeemed.audit` and `Contact.audit` carry the notice before a conversation starts. A contact carries it in `ListContacts` while its request waits for the user, and when a request makes two users contacts.
+- `PreviewInvite` answers with the invite's creator and the notice, so a client shows it before redeeming. It changes nothing. It is checked and refused exactly as `RedeemInvite`, and it counts against the same rate limit, so it reveals nothing more.
+- `RedeemInvite.confirmed_recorded` carries the `recorded` of the notice that the user confirmed. In the redeem's transaction, before the invite is used, message-svc reads the notice again. It first takes both users' locks, after the invite's and the pair's, and holds them until it commits. So an opt-out or opt-in at the same moment comes wholly before or after the read. When it differs, the redeem changes nothing and is answered `AUDIT_NOTICE_CHANGED`, with the current notice in `Error.audit`. The same frame would be refused again, so the error is not marked retryable: show the new notice, and redeem again with the new confirmation.
+- A client that leaves `confirmed_recorded` out redeems as before. With audit off, or between users who are contacts already, the confirmation is not checked.
+- `InviteRedeemed.audit` is the notice as of the redeem, read again when the redeem is answered.
+- A contact request that the caller sent carries no notice while it waits. The notice would tell whether the other id exists.
+- A member is added to a group by an admin, so they cannot see the notice first and cannot consent first. This is how message-svc reads A6 for "being added to a group": the notice comes with the membership change, in its transaction. The add appends an `audit_recording` entry after the entry that added them, which every client shows, and gives them `ConversationFlags` with `audit` set.
+
+message-svc keeps each conversation's recording state in `messaging.audit_conversation_state`. A send, a membership change, a hide, an opt-out or a new conversation checks the rule again in its own transaction. When the answer changes, the change appends an `audit_recording` system entry and queues a `recording.changed` record. Then every current member's devices are woken to sync the entry, and every current member gets `ConversationFlags` with `audit` set.
+
+- The entry's actor is the member whose change caused it. It is the nil id when the settings caused it.
+- So once audit is turned on, each recorded conversation gets its entry at its next send or change. A new conversation starts with it.
+- A `recording.changed` record always lists the members. A members list that was due stays due for the next record.
+- A new direct conversation wakes both members, so the other member reads the notice before the first message.
+- A hide while an account is deleted comes without the conversation lock, so it never changes the state.
+
+`SetAuditOptOut` sets the caller's own opt-out. It answers with the caller's status.
+
+- It is `NOT_ALLOWED` unless the caller is a person and `optOut.people` is `allowed`. The admin never opts anyone out.
+- An agent's owner decides for the agent through auth-svc. That route is not built yet.
+- Each change queues an `opt_out.changed` record, whatever the rule says of the caller's conversations. Setting the same choice again records nothing.
+- A refused request takes no lock.
+- The change takes the lock of each of the caller's conversations in id order, then the caller's lock, as appends do. Then it lists the conversations again. A join that committed in between makes it start over, up to three times, and then it answers `UNAVAILABLE` so that the client retries. It never locks a conversation after the caller.
+- Then it checks each conversation again. Where the state stays, only the caller gets `ConversationFlags` with the new `self_opted_out`.
+
+Clients that do not list `CAPABILITY_AUDIT_DISCLOSURE` in `Identify` get each `audit_recording` entry as a text: "This conversation is recorded for audit. Retention: N days." or "This conversation is no longer recorded for audit." The gateway rewrites it, as it does for attachments.
+
+The rewritten text comes from the nil id, not from the member whose change caused it. So no client takes it as that member's message. push-sdk lists the capability in every `Identify` and keeps the entry as a system entry. push-bridge ignores any message from the nil id: it never prompts its backend or replies to one.
+
+push-sdk stores what the server discloses. Each conversation and each contact keeps its last notice, and the user's own status is kept from `Ready`. A notice in `ConversationFlags` becomes the `AuditChanged` event, and a changed `self_opted_out` in it updates the user's own status. Listings and notices are stored in the order they arrive, so a listing asked before a change does not undo it. Apps read the status, opt out, and preview and redeem invites with the calls in [the bindings guide](sdk-bindings.md#audit-disclosure). Node and C have the same calls.
+
+### The agent bridge and the tray
+
+push-bridge tells its backend when a conversation is recorded. The notice that push-sdk stored is the source of truth. The bridge reads it again at each `AuditChanged`, `AuditStatusChanged` and change of the owner's conversation, and after a reconnect. An `AuditChanged` event counts on its own only while the conversation is not stored yet, and only until audit is turned off. Audit off in the agent's own status wins over every notice. So after a reconnect whose `Ready` says audit is off, nothing is marked recorded, even before a listing clears the stored notices.
+
+- The backend gets the owner's flag as state, apart from the owner's text: `StartOptions.recorded` at a start, then `Backend::set_recorded` at each change, also during a turn.
+- Coda's serve protocol has no way to add to the system context. Its `session/setSystemPrompt` replaces the whole system prompt. So the Coda backend starts each owner prompt and steer with the line `[recorded: true — this conversation is recorded for audit, and every member is told]` while the flag is set.
+- The echo backend ignores the flag, so its commands work the same in a recorded chat.
+- A contact's framed text has the same line after its header while their chat with the agent is recorded. A contact who called the agent is posted in the owner's chat, so the owner's flag counts.
+- The backend gets the `recorded` flag only. It never learns the reason, the retention, or whether a member opted out.
+- While audit is off, prompts and framed texts are the same bytes as before.
+
+The control channel's status has an `audit` object only while audit is on. It holds `recorded` and `retentionDays` for the owner's conversation, and the agent's own `enabled`, `optOutAvailable` and `optedOut`.
+
+The tray shows that object. Its Chat tab shows "This conversation is recorded for audit. Retention: N days." while the owner's conversation is recorded. Its Settings tab shows the agent's own status.
+
+- The tray runs no messenger session of its own. It shows the agent's status, as its bridge reports it, and it has no person to opt out.
+- The owner opts an agent out. The tray shows that choice as a box that cannot be changed, because the owner route is not built yet. It makes no request.
+- Without `optOutAvailable`, the box is hidden.
+
+Roll out in this order: upgrade the bridges and the SDK clients first, then turn audit on. An older bridge gets the notice as a text from the nil id, and it may answer that text as a stranger's message.
+
+push-sdk lists `CAPABILITY_AUDIT_DISCLOSURE` in its `Identify` whether or not audit is on. That client frame is the one accepted exception to the rule that audit off changes no byte: servers without audit ignore the capability, and every server frame stays the same.
+
+While audit is off, no field is set and requests read and write nothing for audit. The frames are the same bytes as before.
+
+`messaging.audit_run` remembers the runs of message-svc that had audit on.
+
+- A run with audit on starts a new generation before it serves.
+- A run with audit off checks, in one read at startup, whether any conversation is stored recorded. That read uses an index of the recorded conversations. A deployment that never turned audit on has no row and no recorded conversation, so it pays that one read and nothing else.
+- When a conversation is recorded, the run claims the sweep of the current generation. In the background, it tells each recorded conversation once. It appends an `audit_recording` entry with reason `audit_off` from the nil id, clears the stored state, wakes the members and gives them `ConversationFlags` with `audit` set. It queues no record.
+- Each conversation changes in a transaction of its own, so a sweep that stops halfway goes on at the next start. A group without current members only has its state cleared.
+- When audit is turned on again, each recorded conversation gets a new entry at its next send or change.
+
+During a rolling update, replicas may disagree about audit.
+
+- A run with audit off checks again every 30 seconds for 15 minutes after it starts, and sweeps what an older replica with audit on recorded meanwhile. Then it stops reading. A deployment that never turned audit on does not check again.
+- Each step of a sweep first locks the run row for share. It goes on only while audit is still off in the generation that it claimed. A run with audit on that starts meanwhile starts a new generation, so the sweep stops.
+- While that newer run with audit on is the latest, the run with audit off skips its checks but goes on watching. A run with audit off that starts later claims the new generation, and the watching run then sweeps it too.
+- So toggling audit during a rolling update converges once every replica has the same setting. Complete the rollout within the 15 minutes.
+- One case is left. An old replica with audit on may restart during a rollout that turns audit off. If it records after every window ended, its conversations are swept at the next start of a replica with audit off.
+
+## The sink writer
+
+`push-audit` is the only process that holds the trail key and the archive's credentials. It is built from the crate `push-audit-svc`, as the image target `audit` of `deploy/docker/Dockerfile`. The chart deploys it with `auditService.enabled`, as [the chart](#the-chart) explains. With audit off and no primary sink it exits at once, without reading anything else.
+
+### Draining the outbox
+
+push-audit connects to message-svc's database as its own role. `push-message-svc migrate` grants the role named by `PUSH_AUDIT_DRAIN_ROLE` reading and deleting `messaging.audit_outbox`, the drain lease, and the ledger tables. Nothing else. Create the role first, as you create the other roles. It must not be the runtime role. The step leaves the runtime role only `INSERT` on the outbox and `USAGE` on its id sequence, so message-svc queues records but cannot read, change or delete them. One transaction applies the runtime role's grants and these limits. A message-svc that runs as the database owner keeps every right.
+
+One drainer runs at a time. It holds a PostgreSQL advisory lock on its own connection and does all its work on that connection. A second replica waits for the lock. Each drainer that takes the lock raises the generation in `messaging.audit_drain_lease`. A drainer deletes outbox rows only while the lease still holds its generation. So a drainer that lost its connection during an upload can never acknowledge it.
+
+The order of the chain is the order in which rows become safe to read, not their id order. Ids are taken before commit, so a row with a lower id can commit after a higher one. The drain reads only rows whose transaction is older than every running transaction. Each row keeps the full 64-bit id of the transaction that queued it, so this stays exact past transaction id wraparound. Among the rows it reads, it goes by id. A late commit is drained in a later batch, never skipped. So ids can go down along the chain, and the chain's order is the one that counts.
+
+A record whose clock day is before the open day is not chained. push-audit waits until the clock reaches the open day, so no record lands in the wrong day.
+
+### Staging and the daily archive
+
+Each batch is chained into the day's segment and written to the staging store as one sealed part. A part is created once and never replaced. Its name holds the first sequence number and the drain generation. The outbox rows are deleted only after the part is written.
+
+A drainer that lost its lease may still finish an upload, so a part can fork the chain or land in a finished day. Reading a day walks its chain from the genesis, by sequence number and newest generation first. At a fork the newer generation wins. A part of an older generation than the one before it is stale too. A stale part is logged, never chained, and deleted with the day. Its rows were never acknowledged, so they are drained again. A day is finalized only from the parts that the current drainer recovered or wrote. Any other part of the day, such as an upload that landed after the restart, is stale. A gap or a broken link is no fork, and it stops the drain.
+
+After a day ends, push-audit finalizes it. It groups the parts into one object for each hour and writes them to the archive store. Then it writes the day's manifest, which links to the manifest of the day before. A day without records gets an empty manifest, so the days form one unbroken chain.
+
+### The ledger
+
+PostgreSQL decides which manifest of a day counts. Objects and manifests are named by the drain generation that wrote them, so a former drainer can still publish its own. But a day is finalized only when `messaging.audit_finalized_day` records it, with the manifest's hash and the parts it holds. push-audit inserts that row in one transaction that locks the lease row and checks its generation. It also refuses a manifest that leaves out a part whose rows were acknowledged. Only after the commit does it delete the day's parts.
+
+Acknowledging a part works the same way. One transaction locks the lease row, checks the generation and deletes the part's outbox rows. It records the part in `messaging.audit_acked_part` until the day is finalized. A part of a day that is finalized without it is refused, so its rows stay in the outbox and go into a later day.
+
+A restart trusts only the manifest whose hash the ledger records. It reports and ignores the manifests of former drainers.
+
+The ledger also records where each shard's chain starts: its first day and the genesis that day links to. The first drainer records it in `messaging.audit_chain_start`, under the lease, before it chains any record. A later drainer starts on the same day, so every day from the start has a manifest. A staged part of a day that the chain does not cover is a late upload. Such a day comes before the start, or is finished but has no ledger record. Its parts are stale, and they are deleted, so their rows drain again.
+
+The ledger lists each acknowledged part of a day that is not finalized. At a restart every such part must be in the staged chain of an open day, because its rows are no longer in the outbox. push-audit stops with an error when one is not: when its day is not covered, or its staged file is missing.
+
+After the ledger commits a finalized day, push-audit writes a commit marker `committed/<shard>/<day>.json` to the archive store. It holds the manifest hash and the generation. A former drainer's manifest never gets one.
+
+### Restoring the ledger and the archive
+
+The ledger is the record of the chain, and the archive holds its contents. push-audit refuses to chain when the archive holds manifests, objects or commit markers that the ledger does not account for. That happens when the ledger is empty while the archive is not, or when the archive holds days before the recorded start. It also happens when a commit marker names a day after the ledger's latest one, or another manifest than the ledger records. Then the ledger is missing or behind, for example after the database alone was restored to an earlier point. A crash between the commit and its marker leaves the latest day without one. The next start writes it.
+
+One double fault cannot be detected. A crash can come between a day's commit and its marker. If the database is then restored to before that commit, the day's manifest has no marker. It then looks like the uncommitted manifest of a former drainer, so push-audit does not refuse it. Refusing every manifest without a marker would stall normal takeovers, so this risk is accepted.
+
+So always restore the ledger and the archive from the same point. If only the database was rolled back, stop push-audit first. Copy every manifest, object and commit marker of the days after the restored ledger's latest day to a safe place for inspection. Then remove them from the archive, and restart push-audit. Restore the messaging database's ledger tables together with the archive, from the same point in time. A later stage adds an operator command that rebuilds the ledger from the verified manifests.
+
+The day is verified before anything is written to the archive. After the writes, push-audit reads the day back from the archive and verifies it again. Only then does it delete the day's parts from staging. A day that does not verify stops the drain, and its records stay in staging and in the outbox.
+
+| Object | Name |
+| --- | --- |
+| Staging part | `staging/<shard>/<day>/<first seq>-<generation>.part` |
+| Archive object | `days/<shard>/<day>/<generation>/<hour>-<first seq>.jsonl.zst` |
+| Manifest | `manifests/<shard>/<day>/<generation>.json` |
+
+### Restarts
+
+A restart has two steps. First push-audit only reads. It finds the last day that the ledger records, and verifies and syncs that day's manifest and objects again, because its hash starts the next day. It finds the staged days and walks the open days. A finished day that still has parts is read back from the archive and verified against the recorded hash. Its parts that the ledger lists count, and the rest are stale. Each part names its outbox rows. push-audit deletes the rows of every part that counts before it changes anything.
+
+Only then does it delete the parts of finished days and finalize staged days that are over. Then it resumes the chain of the last one. A crash between the two steps leaves every part in staging, so the next start finds the same rows again. No record is chained twice. A finished day whose parts were only partly deleted is settled the same way.
+
+### Encryption
+
+The trail has its own key. Each archive object and staging part has a fresh data key, which the trail key wraps. The contents are compressed with zstd and sealed with AES-256-GCM. The sealed header names the object: its name, kind, day, shard and drain generation. An object copied to another name does not open there. Manifests hold only names, counts and hashes, so they are not sealed.
+
+A staged part is checked before its outbox rows count. It must have one distinct row for each record, and records of its own day and shard in sequence.
+
+The trail key uses the key providers of attachments under its own names. push-audit refuses to start when the trail key is the attachment key. It compares local keys by their bytes. It compares cloud keys by their canonical ids: the configured key and unwrap ids on both sides, and the id that wrapping resolves for the trail key. A version in an id is ignored. Cloud key ids must be full ids: a Key Vault key URL, a KMS key ARN or a Cloud KMS key name. An alias is refused, on either side, because it cannot be compared.
+
+### Variables
+
+| Variable | Meaning |
+| --- | --- |
+| `PUSH_AUDIT_CONFIG_FILE`, `PUSH_AUDIT_PREVIEW` | The settings file and the preview acknowledgement, as for message-svc. |
+| `PUSH_MESSAGING_DATABASE_URL` | message-svc's database as the drain role. In Entra mode use `_HOST`, `_PORT`, `_NAME`, `_USER` and `_CA_FILE`. |
+| `PUSH_AUDIT_ARCHIVE_URL` | The archive store, for finalized days and manifests. |
+| `PUSH_AUDIT_STAGING_URL` | The staging store. It must differ from the archive. |
+| `PUSH_AUDIT_KEY_PROVIDER` | `local`, or a cloud provider such as `azure-key-vault`, `aws-kms` or `gcp-kms`. |
+| `PUSH_AUDIT_KEY_FILE`, `PUSH_AUDIT_KEY_FILE_SECONDARY` | With `local`: files of 32 key bytes. The secondary only unwraps, during a rotation. |
+| `PUSH_AUDIT_KEY_ID`, `PUSH_AUDIT_KEY_UNWRAP_IDS` | With a cloud provider: the key, and older keys that only unwrap. |
+| `PUSH_AUDIT_UNLOCKED_ARCHIVE` | `1` runs with an archive of local files that nothing proves locked. For development only. |
+
+A store URL is `file:///path`, `s3://bucket/prefix`, `gs://bucket/prefix` or `https://account.blob.core.windows.net/container/prefix`. A store in memory is refused, because it loses the trail on restart. Local files are synced to disk after each write and delete. A file can become visible before its sync fails. So push-audit syncs a staged part again before it deletes the part's rows, and a finalized day's objects and manifest again before it deletes the day's parts.
+
+### Heartbeat and outages
+
+push-audit writes a heartbeat into `messaging.audit_sink_state` every 10 seconds. Each one holds for 60 seconds by the database clock. message-svc reads that clock as it checks, after it holds its shard's lock, so after any wait for it. It renews it only after a drain cycle went through. An unreadable row, a failure of the database, the stores or the key, or a clock behind the open day stops it. A long finalize at the end of a day delays it too.
+
+The outbox has a bound, `buffer.maxRecords`. `messaging.audit_capacity` counts the records that wait against it, in up to 16 shards. A transaction counts its records in the shard of its transaction id. Each shard holds an equal slice of the bound, so the sum never passes it. A slice can fill before the others, so refusals may start a little before the whole bound waits. A record whose slice is full is not queued. Its refusal is counted in the same row, with the time of the first one, and the chat change still commits. Both counts belong to the chat transaction, so a change that rolls back counts nothing.
+
+A producer locks only its shard's row, and it locks it first, in a statement of its own, whether it queues or refuses. Its decision and a refusal's notes then see every record committed before. Deletes never touch that row. A trigger on the outbox counts each deleted row once in `messaging.audit_capacity_freed`, whoever deletes it. push-audit marks reported refusals there too. A shard's waiting records are its queued records less the freed ones. So a chat change never waits on a delete. Only the report of refusals takes the shard rows too, so a refusal lands wholly before the report or after it. push-audit waits at most 200 milliseconds for them. If a chat change holds one longer, push-audit keeps the outage open until a later heartbeat. So it never deadlocks with a chat change.
+
+The trail's own records do not count and are never refused: `audit.config`, `recording.changed`, `opt_out.changed`, `sink.outage` and the others without a family. They are few, so the outbox can pass the bound by a few of them.
+
+push-audit opens an outage when it finds its last heartbeat expired, or finds refused records. It checks at the start of a session and before each cycle, so before it acknowledges any row. It notes the start: the time the heartbeat ran out, or the first refusal. It notes `buffered`, the counted records waiting then, and the watermark, the highest outbox id then. For an expired heartbeat push-audit counts them itself, before it drains anything. A refusal counts them in the chat transaction that refuses. The first refusal of a shard notes the records waiting in every shard and the highest id given. An outage that refusals open takes the largest of these notes. So a refusal that commits while a cycle runs still counts the rows that the cycle drains. The outage closes at the first heartbeat after no row up to the watermark waits. In that transaction push-audit takes every refusal, queues one `sink.outage` record and starts the count again. The record holds the start, the end, `buffered` and the refusals. Its start is the earliest of the two times. A refusal counted after that starts the next outage.
+
+For alerts, `messaging.audit_sink_state` holds `refused` and `refused_since`: the refusals not reported yet, as of the last heartbeat. `outage_since` is set while an outage is open.
+
+With `onSinkFailure: failClosed`, message-svc checks the sink before a send in a recorded conversation. It refuses the send with `ERROR_CODE_AUDIT_UNAVAILABLE` before the first heartbeat, after the last one expired, and while the transaction's slice of the bound is full. It checks this whatever `include` records. The error is retryable. Nothing of the refused send is stored, so nothing is counted. Other changes, such as edits and system records, follow the bound as in `buffer` mode. Conversations that are not recorded send as usual.
+
+### The record of the settings
+
+Each change of the settings is in the trail once. `messaging.audit_config_version` keeps every configuration version with its settings, without the details that the startup log hides. `messaging.audit_config_current` names the current one. message-svc registers its settings when it starts with audit on. push-audit does so at the start of each drain session, also with audit off and a primary sink. Whoever makes a version current queues an `audit.config` record in the same transaction. The record holds the effective settings and the version before. So a change is recorded even while push-audit does not run. A rolling update that runs two versions at once records each switch between them.
+
+### The storage lock
+
+The archive store must refuse to change or delete an object for the retention period. Set that policy on the container or bucket: a time-based retention policy on Azure, a default retention in compliance mode on S3, or a retention policy on GCS. push-audit itself only creates objects and never replaces one. Keep staging in a separate container or bucket without a lock.
+
+push-audit must prove the lock before it runs, and this stage proves it for no store yet. The stores answer differently. S3 Object Lock keeps each version and accepts a new one, and a delete only adds a delete marker. Azure and GCS refuse a change with their own errors. So push-audit refuses an S3, Azure or GCS archive at start: "WORM verification for s3 is not yet supported (S7c)". Stage S7c adds checks for each store. For S3 they cover the version id, compliance mode, the retain-until date, the original version and delete markers. For Azure they cover a locked retention policy.
+
+A store of local files cannot be locked. push-audit runs with it only with `PUSH_AUDIT_UNLOCKED_ARCHIVE=1`, for development. It then warns loudly at each start. Once for each start of push-audit it queues an `archive.unverified` record, so the trail itself says that nothing proved its archive. `messaging.audit_unverified_run` takes the id of each start once, in the transaction that queues the record. A session that fails and starts again records nothing more.
+
+The probe that verified stores will run is ready. It writes a small object under `lock-probe/`, then tries to overwrite and delete it. Each attempt must fail with the store's own refusal, such as a failed precondition. Any other failure, such as a lost connection, proves nothing and stops push-audit. The probe must then read back unchanged.
+
+### The chart
+
+`auditService` in the chart values deploys push-audit. It is off by default, and a chart without it renders exactly as before. Turned on, the chart adds these objects:
+
+- A Deployment `<release>-audit` with one replica. A second pod during a rollout only waits for the advisory lock. push-audit serves nothing, so it has no Service and no probes.
+- Its own ServiceAccount, without a mounted token. With Entra ID it carries `azure.workloadIdentity.clientIds.audit`.
+- A NetworkPolicy that lets nothing in. With `networkPolicy.egress.enabled` it lets push-audit reach DNS, PostgreSQL and the HTTPS ranges.
+- The ConfigMap `<release>-audit` mounted into push-audit and message-svc, with `PUSH_AUDIT_PREVIEW=1`. A change of the settings rolls both.
+
+The chart refuses `auditService` without `audit.enabled` or a primary sink, and without `auditService.preview: true`. It needs an external PostgreSQL, because the bundled one has no drain role. With Entra ID it needs the migration Job, `postgres.external.users.audit` and `azure.workloadIdentity.clientIds.audit`. Both must be push-audit's own: the chart refuses a role or identity that message-svc, auth-svc, the gateway, the worker or the migration Job uses. The Job then grants that role with `PUSH_AUDIT_DRAIN_ROLE`. With passwords, the consumer Secret holds `audit-database-url`. Run `push-message-svc migrate` with `PUSH_AUDIT_DRAIN_ROLE` yourself to grant the role. The chart also refuses `attachments: bytes` with the `attachments` family, which message-svc cannot keep yet.
+
+`auditService.archiveUrl` and `auditService.stagingUrl` name the two stores. The chart refuses a cloud archive, as push-audit does. So the archive is a folder such as `file:///var/lib/push-audit/archive`, which needs `auditService.unlockedArchive: true` and `auditService.volume`. That volume is mounted at `/var/lib/push-audit`. Staging may be a cloud store or another folder there. A local trail key is 32 raw bytes under `audit-trail-key` in the Secret `auditService.key.secretName`. Keep it apart from the application keys. A cloud key uses `auditService.key.provider` and `auditService.key.id`. Azure stores and keys need the workload identity of the Entra ID mode.
+
+The `audit` image is a preview, and the image workflow does not publish it. Build it from the target `audit` of `deploy/docker/Dockerfile` and push it to your registry. Scan it as CI does, with Trivy. Then pin it by digest in `images.audit`, as the other images.
+
+### Limits
+
+These limits stay until the next stage:
+
+- Finalize holds a whole day of records in memory. Reading an object back accepts up to 1 GiB of text. A day of a few million records fits. A larger day needs a streaming finalize.
+- An outbox row that does not hold a valid record stalls the drain. push-audit logs it with the state `stalled` and the row id, and later records wait behind it. Stage S7c moves such rows aside on its own. Until then, remove the row as described below.
+- S3 stores take only the bucket and prefix from the URL. Custom endpoints, such as MinIO, and the checksums that S3 Object Lock needs come later.
+
+To remove an unreadable row, connect to the messaging database as its owner. First copy the row to a safe place for inspection, for example with `\copy (SELECT * FROM messaging.audit_outbox WHERE id = <id>) TO 'row.csv' CSV`. Then run `SELECT messaging.audit_remove_unreadable(<id>)`. It deletes the row, frees its place in the bound and counts it as refused. So the next `sink.outage` record states the gap. Do not delete outbox rows with `TRUNCATE`, which frees nothing.
+
+## Record schema
+
+The record format is a pre-release while audit is a preview. Until then it may still change under `"v":1`.
+
+The trail is a set of JSON lines files. Each line is one record with `"v":1`. A reader refuses any other version. The `push-audit` crate holds the model, the encoding, the chain and the verifier.
+
+### Fields
+
+| Field | Meaning |
+| --- | --- |
+| `v` | Schema version, always `1`. |
+| `id` | Record id, a UUID. |
+| `kind` | One of the record kinds below. |
+| `occurred_at` | When the event happened, by the server clock. |
+| `client_ts` | When the client says it happened, if it said. |
+| `recorded_at` | When the sink writer chained the record. |
+| `actor` | Who acted: `id` and `kind` (`person`, `agent` or `service`). It may add `owner_id`, `device_id`, `session_id`, `agent_key_thumbprint` and `client_ip`. |
+| `conversation_id` | The conversation, if the event belongs to one. |
+| `members_at_time` | The members of the conversation when the event happened, with their kind and role. |
+| `correlation` | `correlation_id`, with the optional `turn_id` and `trigger_message_id` of an agent turn. |
+| `config_version` | The configuration version in force. |
+| `policy_version` | The policy version in force, for agent actions. |
+| `day`, `shard`, `seq` | The place in the chain. `seq` starts at 1 each day and shard. |
+| `prev_hash`, `hash` | The chain links, as 64 lowercase hex digits. |
+| `payload` | The fields of the kind, in clear text. |
+| `sealed` | The payload sealed with the subject's key: `key_id`, `nonce` and `ciphertext`. A record has `payload` or `sealed`, never both. |
+
+Optional fields are left out when they have no value. Timestamps are RFC 3339 in UTC with microseconds, such as `2026-12-20T09:30:00.123456Z`.
+
+A reader refuses a line that repeats a key in any object, at any depth. It refuses an unknown key, or a `null` that the writer leaves out. It also refuses a line that has both `payload` and `sealed`, or neither.
+
+### Payload rules
+
+- An attachment has `sha256` only with `attachments: hash` or `bytes`. With `bytes` it also has `object`, the archive copy. With `metadata` it has neither.
+- A card answer in `message.sent` has `answer`, with `card_message_id` and the chosen `option_ids` in their order.
+- `attachment.accessed` records who read an attachment. The actor is the reader.
+- `agent.action` has an `action_id`. When the action was held, `held_action.decided` carries the same `action_id`.
+- `audit.access` has a `filter`. Its optional `actor` has an `id` and a `mode`: `author`, `member` or `both`.
+- Agent metadata uses labels, not free text. This covers tools, methods, connections, statuses, reasons, error codes and versions.
+- A label is at most 128 ASCII letters, digits and `. _ - / : +` or `@`. It must not look like a secret.
+- `mcp.call` has a `status` of `ok`, `error`, `timed_out` or `cancelled`. It may add the JSON-RPC `error_code`.
+- Error messages are free text, so the trail never keeps them.
+
+### Record kinds
+
+| Family | Kinds |
+| --- | --- |
+| `messages` | `message.sent` |
+| `edits` | `message.edited` |
+| `deletes` | `message.deleted` |
+| `attachments` | `attachment.stored`, `attachment.accessed` |
+| `calls` | `call.ended` |
+| `system` | `conversation.created`, `conversation.renamed`, `membership.changed`, `conversation.hidden`, `contact.changed`, `invite.changed`, `policy.changed`, `agent.enrolled`, `account.deleted`, `held_action.decided` |
+| `agentActions` | `agent.turn`, `agent.action`, `mcp.call`, `permission.decided`, `agent.loop_paused` |
+| always recorded | `audit.config`, `recording.changed`, `opt_out.changed`, `sink.outage`, `audit.access`, `keys.destroyed`, `archive.unverified` |
+
+The family decides whether `include` in the settings records a kind. The trail's own kinds are always recorded. `crates/push-audit/tests/fixtures/records.jsonl` pins one line for each kind. It pins an attachment in each of the three modes too.
+
+### Canonical encoding
+
+Records and manifests are hashed in one canonical JSON form. Object keys are sorted, and there is no white space. Numbers are whole numbers, and a record with a float is refused. Bytes are standard base64 with padding.
+
+### Hash chain
+
+Each day and shard has its own chain. A record's `hash` is the SHA-256 of `prev_hash` as 32 bytes, followed by the canonical record without `hash`. The first record of a day links to the hash of the previous day's manifest. The very first day links to 64 zeros.
+
+### Manifests
+
+When a day closes, its manifest lists each archive object with its record count and SHA-256. It also holds the record count of the day, the first and last hash, and `previous`. That is the hash of the previous day's manifest. The manifest's own hash is the SHA-256 of its canonical JSON. A reader refuses a manifest with an unknown key, so its hash covers all of its contents. The hash is over the canonical JSON, not the exact text. Key order and spaces in the stored text do not change it.
+
+### Verification
+
+The verifier takes the expected shard and day range, and the hash the first manifest links to. It walks the days of that shard in order. It reports a missing, changed, unlisted or repeated object, and an unreadable line. It reports a record of another day or shard, a gap and a record out of order. It reports a broken link and a record changed after it was chained. It reports a record count, first hash or last hash that differs from the manifest. It also reports a manifest that does not link to the one before it. It reports a missing, repeated or out-of-range day, and a manifest of another shard. So a record that was edited, deleted, inserted or moved is found.
+
+Links alone cannot show that the last days were dropped and rebuilt. So the verifier also takes an optional anchor. That is the hash of the last manifest of the range, kept where the archive cannot change it. Its `Assurance` states what was proven:
+
+| Result | Meaning |
+| --- | --- |
+| `Complete` | No problems, and the last manifest matches the anchor. |
+| `ConsistentOnly` | No problems, but there was no anchor. A rebuilt end of the archive cannot be ruled out. |
+| `Failed` | At least one problem was found. |
+
+### Redaction
+
+Agent action arguments and MCP destinations are checked before they are recorded. A URL with a query string or credentials is refused. So are bearer and basic credentials, web tokens, well-known service tokens, private keys, and assignments to secret names. Values under secret key names are replaced with `[redacted]`. An entry whose key looks like a secret is dropped. Each URL in a text is checked on its own, from its scheme to the next URL. So a bracketed IPv6 host or a list of URLs does not hide a query string or credentials. Floats in arguments are recorded as text. An MCP destination keeps only its host and port. Message bodies are not redacted, because the trail must keep what was sent.
+
+## Work still to come
+
+- The owner route that opts an agent out: auth-svc and the SDK's owner calls. It waits for the agent owner changes in auth-svc. Then the tray's opt-out box can be turned on.
+- An operator command (stage S9) that rebuilds the ledger from the verified manifests of the archive.
+- A finalize that streams a day instead of holding it in memory, a quarantine for unreadable outbox rows, and S3 endpoint options with Object Lock checksums (stage S7c).
+- Checks of the storage lock for S3, Azure and GCS archives (stage S7c). Until then push-audit refuses them.
+
+- Retention (stages S10 and S11): reconcile account deletions from chat's tombstones in `messaging.deleted_user`. A deletion while audit was off has no `account.deleted` marker, but the tombstone keeps the deletion and its time. Apply `retention.deletedAccountDays` from that time.

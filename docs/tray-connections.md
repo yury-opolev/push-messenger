@@ -54,6 +54,15 @@ does not implement RFC 8707 resource indicators and can reject a transport URL w
 AADSTS9010010 / `invalid_target`. No provider is detected or special-cased implicitly.
 Changing this setting invalidates the stored credential binding; sign in again.
 
+### Refresh scopes
+
+Refresh requests use the granted scopes we saved. If none were saved, they use
+the configured scopes. They keep `offline_access` when it was configured. The
+resource choice stays the same.
+
+This lets Entra choose the API audience when one app is both client and API.
+It avoids a scope-less refresh that the provider can refuse with AADSTS90009.
+
 ### Redirects
 
 Omit `redirect` to retain exactly the existing
@@ -208,11 +217,116 @@ The running tray writes `tray.log`, including in Windows GUI-subsystem release b
 `~/.local/state/push-messenger/tray.log`) on macOS/Linux.
 It is a single **1 MiB maximum** file, reset when the next line would exceed the limit.
 Initialization errors stop tray setup instead of silently disabling diagnostics.
-Only timestamps, levels, source locations and fixed allowlisted event/outcome categories
-are persisted. Arbitrary messages, fields, provider descriptions, URLs (including
-query strings), codes, states and tokens are **discarded**, not regex-filtered.
+Default records keep timestamps, levels, source locations and fixed event/outcome categories.
+Connection records also keep the stage and checked OS, HTTP or OAuth error numbers.
+Arbitrary messages, provider descriptions, query URLs, authorization codes, state values
+and tokens are **discarded**, not regex-filtered.
 Callback-only relay processes never open this file; the owning tray logs the reply
 outcome, avoiding concurrent-process rollover and callback-URI persistence.
+
+### Temporary verbose diagnostics
+
+Check **Verbose diagnostics for 24 h** in the tray window.
+The visible indicator shows its deadline.
+Each connection has **Copy diagnostics**, which copies its last 100 safe records.
+The tray never copies credential files.
+
+You can also add this setting to `tray.json`, choosing a future RFC 3339 deadline:
+
+```json
+"diagnostics": {"level": "verbose", "until": "2026-12-21T08:00:00Z"}
+```
+
+The maximum duration is seven days.
+Expired settings revert to default logging, including when the tray is idle.
+Uncheck the toggle, remove the setting or use `"diagnostics": null` to disable it.
+Disabling or expiry deletes both verbose files.
+Owned temporary files from interrupted writes are removed too.
+Unexpired diagnostic history survives a tray restart.
+Deletion failures are visible and retried; verbose logging stays disabled.
+
+Windows files live in `%LOCALAPPDATA%\push-messenger\diagnostics\connections.jsonl`.
+macOS/Linux use `$XDG_STATE_HOME/push-messenger/diagnostics/connections.jsonl`,
+defaulting to `~/.local/state/push-messenger/diagnostics/connections.jsonl`.
+The private directory permits only the current user and SYSTEM on Windows.
+Unix directory/file permissions are `0700`/`0600`.
+Each file is capped at **5 MiB**, with one `connections.1.jsonl` rotation.
+
+Each JSON line contains `timestamp`, `identity`, `stage`, `outcome` and `detail`.
+`identity` contains `connection`, `epoch` and `attempt`.
+The connection identity is a SHA-256 digest, not its potentially private name.
+The attempt is a random UUID; the epoch is the connection generation.
+Unmatched callbacks are global rather than assigned to a connection.
+Outcomes are `started`, `ok`, `failed`, `cancelled` or `refused`.
+
+| Stage | Meaning | Detail group |
+|---|---|---|
+| `discovery` | Authorization metadata request and validation | Network |
+| `authorize_opened` | Browser dispatch | Local |
+| `callback` | Accepted or refused callback | Callback |
+| `token_exchange` | Authorization-code exchange | Network |
+| `id_verify` | ID-token signature and claims | Network |
+| `key_write` | New envelope key protection/write | Storage |
+| `file_write` | Atomic encrypted record replacement | Storage |
+| `retire` | Old key retirement | Storage |
+| `cleanup` | Startup or sign-out cleanup | Storage |
+| `index_read` | Saved-account index read | Storage |
+| `record_read` | Saved credential read/parse | Storage |
+| `decrypt` | Key recovery and authenticated decryption | Storage |
+| `binding_check` | Stored configuration binding validation | Storage |
+| `refresh` | Refresh request and response validation | Network |
+| `re_save` | Ordered credential persistence completion | Storage |
+| `adapter_connect` | Backend connection resolution | Local |
+| `upstream_request` | MCP HTTP requests, retries and response streams | Network |
+
+Fields outside a stage's detail group are discarded:
+
+| Group | Optional fields |
+|---|---|
+| Network | `http_status`, `os_error`, `oauth_error`, `oauth_code`, `error_codes`, `trace_id`, `correlation_id`, `request_id`, `elapsed_ms`, `timed_out`, `rejected_field`, `error`, `description` |
+| Storage | `os_error`, `elapsed_ms`, `rejected_field`, `error` |
+| Callback | `callback_outcome`, `oauth_error`, `oauth_code`, `error_codes`, `trace_id`, `correlation_id`, `request_id`, `elapsed_ms`, `timed_out`, `rejected_field`, `error`, `description` |
+| Local | `os_error`, `elapsed_ms`, `timed_out`, `rejected_field`, `error` |
+
+HTTP status is a valid status number.
+OS/OAuth codes are checked unsigned numbers; `error_codes` keeps at most eight.
+Timeouts record their elapsed milliseconds and `timed_out` flag.
+Trace, correlation and request IDs must be UUIDs.
+Provider JSON uses `trace_id` and `correlation_id`.
+Request headers are `request-id`, `x-ms-request-id` and `x-request-id`.
+Trace headers are `x-ms-correlation-request-id` and `trace-id`.
+
+Allowed OAuth errors are `invalid_request`, `invalid_client`, `invalid_grant`,
+`unauthorized_client`, `unsupported_grant_type`, `invalid_scope`, `invalid_target`, `access_denied`,
+`server_error`, `temporarily_unavailable`, `interaction_required`, `login_required`
+and `consent_required`.
+Unknown provider strings are discarded.
+
+Rejected field names are `state`, `code`, `issuer`, `redirect`, `error`,
+`error_description`, `error_uri`, `parameters`, `resource`, `binding`,
+`token_type` and `expires_in`; their values are never retained.
+Error categories are `storage`, `secure_store_unavailable`, `secure_store_write`,
+`secure_store_delete`, `invalid_credential`, `binding_mismatch`, `http`,
+`transport`, `identity` and `invalid_response`.
+Callback outcomes are `accepted`, `provider_error`, `no_pending`, `expired`,
+`state_mismatch`, `redirect_mismatch` and `invalid_parameters`.
+
+Raw provider descriptions can contain secrets, even in their first sentence.
+Instead, descriptions are fixed text derived from these known codes:
+
+| OAuth code | Canonical description |
+|---|---|
+| 90009 | The application cannot request a token for itself. |
+| 7000218 | The request requires a client secret or client assertion. |
+| 50076 | The request requires user interaction. |
+| 65001 | The user or administrator has not consented to the application. |
+
+Other codes retain their number without a description.
+This deliberately replaces the requested raw first-sentence logging with safe canonical text.
+Tokens, authorization codes, state, nonce and PKCE values are never logged.
+Neither are cookies, passwords, key material, credential contents, bodies or full query URLs.
+The copy action validates the same typed schema before returning records.
+These guarantees use allowlists, not regex redaction.
 
 ## Security and encrypted persistence
 
@@ -221,19 +335,18 @@ outcome, avoiding concurrent-process rollover and callback-URI persistence.
   Configuration changes cannot reuse old credentials; Sign out can still delete them.
   Access and ID tokens are memory-only.
 - Each encryption generates a fresh, single-use random 256-bit data key and a random
-  128-bit key id using the OS CSPRNG. The native entry name is
-  `v2.<first 128 bits of SHA256(connection key), hex>.<hex key id>` in service
-  `push-agent-tray.mcp.keys`;
-  only **32 bytes**, never the serialized refresh credential, occupy that entry.
-  Windows uses the current user's encrypted Credential Manager with
-  `CRED_PERSIST_LOCAL_MACHINE` (local persistence across logons, **not** the unrelated
-  DPAPI `CRYPTPROTECT_LOCAL_MACHINE` protection scope). No machine-scope DPAPI flag,
-  enterprise roaming, plaintext fallback or embedded encryption key is used.
-  Windows targets are limited to 128 UTF-16 code units and use a constant
-  `push-agent-tray` username (at most 32 code units), not the duplicated key id.
-  Numeric Win32 write errors are surfaced without native names or key material.
-  macOS uses native Keychain; Linux uses native Secret Service. Native key wrapping
-  remains OS/provider-controlled, including Keychain/Secret Service protection policy.
+  128-bit key id using the OS CSPRNG. Its name is
+  `v2.<first 128 bits of SHA256(connection key), hex>.<hex key id>`.
+  Only **32 bytes** of key material are stored, never the serialized refresh credential.
+  Windows keeps `key-<versioned id>.dpapi` beside the encrypted credential.
+  DPAPI protects it with the current user's logon credentials and entropy bound to
+  its key id. `CRYPTPROTECT_UI_FORBIDDEN` prevents prompts.
+  `CRYPTPROTECT_LOCAL_MACHINE` is never used. These keys stay on this computer and
+  do not roam. Credential Manager has a shared size limit, so it is not used for
+  new envelope keys. Native plaintext is cleared before `LocalFree`.
+  Numeric Win32 read and write errors do not include native names or key material.
+  macOS keeps native Keychain and Linux keeps native Secret Service.
+  Their key storage remains unchanged, in service `push-agent-tray.mcp.keys`.
 - Refresh credentials and the account index use **AES-256-GCM**. Each key encrypts exactly
   once, with a fixed all-zero 96-bit nonce; keys are never loaded for encryption or reused
   by another record/write. This follows the
@@ -256,7 +369,7 @@ outcome, avoiding concurrent-process rollover and callback-URI persistence.
   overhead: at most **65,496 bytes** of serialized plaintext. Oversize writes are
   rejected before replacing the previous record. Writes use private create-new
   temporary files, flush, and atomic replacement. Every save first persists the new
-  native key entry, atomically replaces the file naming that key id, and only then
+  protected data key, atomically replaces the file naming that key id, and only then
   deletes unreferenced previous keys. An interruption before replacement leaves the
   old file/key valid; afterwards the new file/key are valid. No encryption retries
   reuse a key. Deletion or persistence failures remain explicit.
@@ -266,11 +379,17 @@ outcome, avoiding concurrent-process rollover and callback-URI persistence.
   on the next successful refresh, then deleted. V1 files remain readable (including
   their former 65,500-byte plaintext limit) and migrate to v2 on their next write;
   their shared native key is retained until no sibling v1 record references it.
-  Existing v2 entries with full 256-bit group hashes remain readable and discoverable
-  for cleanup; subsequent writes use short groups and fresh key ids. File hashes,
+  Existing v2 entries with full 256-bit group hashes remain readable;
+  subsequent writes use short groups and fresh key ids. On Windows a successful
+  re-save removes the old Credential Manager keys named by the prior record.
+  Private atomic `key-<id>.retiring` files save those IDs before record replacement.
+  Startup retries targeted deletion after a failure or restart. The IDs stay until
+  native deletion succeeds and no sibling record references them.
+  It never lists unrelated native entries or writes new native keys. File hashes,
   authenticated headers and the encryption algorithm are unchanged.
-  Refresh-token growth uses the same envelope path. Startup enumerates this service's
-  versioned native key names and removes unreferenced keys, recognized temporary files
+  Refresh-token growth uses the same envelope path. Startup checks owned records
+  and lists DPAPI key files on Windows. macOS and Linux list this service's native keys.
+  It removes unreferenced keys, recognized temporary files
   and keyless ciphertext files. Sign out/Remove connection revoke every versioned key
   for that connection and remove all account/index files and the marker, even if the
   index cannot be decrypted. Other connections and unrelated native entries are untouched.

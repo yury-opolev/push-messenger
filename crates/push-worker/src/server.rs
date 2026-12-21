@@ -27,6 +27,7 @@ use crate::email::{Mailbox, MailboxSender, Mailer};
 use crate::http::{Http, router};
 use crate::jobs::Jobs;
 use crate::queue::{Job, Outcome, Queue};
+use crate::reconciliation::Reconciliation;
 use crate::relay::OutboxRelay;
 
 /// How long to wait before trying an unreachable dependency again.
@@ -184,21 +185,14 @@ pub async fn serve(
             interval: CLEANUP_INTERVAL,
         },
     );
-    let jobs = match sender {
-        Some(sender) => Jobs::new(
-            accounts,
-            Mailer::new(
-                pool.clone(),
-                sender,
-                Templates::new(config.product_name.clone()),
-            ),
-        ),
-        None => {
-            tracing::info!("email is off (PUSH_EMAIL_SENDER=none)");
-            Jobs::without_email(accounts)
-        }
-    };
-    let jobs = jobs.with_cleanup(cleanup);
+    let reconciliation = Reconciliation::new(auth.clone(), accounts.clone());
+    let jobs = jobs_for(
+        &pool,
+        accounts,
+        sender,
+        config.product_name.clone(),
+        cleanup,
+    );
     let relay = OutboxRelay::new(auth.clone(), queue.clone(), OUTBOX_BATCH);
     let deliveries = webhooks.map(|webhooks| Deliveries::new(pool.clone(), Arc::new(webhooks)));
     let _ = ready.pool.set(pool.clone());
@@ -211,6 +205,7 @@ pub async fn serve(
         shutdown.clone(),
     ));
     let job_loop = tokio::spawn(run_jobs(queue, jobs, moved, config.poll, shutdown.clone()));
+    let reconciliation_loop = tokio::spawn(reconciliation.run(shutdown.clone()));
     tracing::info!(addr = %config.http_addr, "serving HTTP");
     let result = axum::serve(
         http,
@@ -223,6 +218,7 @@ pub async fn serve(
     .await;
     relay_loop.await?;
     job_loop.await?;
+    reconciliation_loop.await?;
     if let Some(reload_task) = reload_task {
         let _ = reload_task.await;
     }
@@ -231,6 +227,26 @@ pub async fn serve(
     tracing::info!("stopped");
     result?;
     finish(health_server).await
+}
+
+fn jobs_for(
+    pool: &PgPool,
+    accounts: Accounts,
+    sender: Option<Arc<dyn EmailSender>>,
+    product_name: String,
+    cleanup: Cleanup,
+) -> Jobs {
+    let jobs = match sender {
+        Some(sender) => Jobs::new(
+            accounts,
+            Mailer::new(pool.clone(), sender, Templates::new(product_name)),
+        ),
+        None => {
+            tracing::info!("email is off (PUSH_EMAIL_SENDER=none)");
+            Jobs::without_email(accounts)
+        }
+    };
+    jobs.with_cleanup(cleanup)
 }
 
 /// Moves auth-svc's outbox into the queue: batch after batch while there is something,
@@ -326,8 +342,10 @@ fn log(job: &Job, outcome: &Outcome) {
         }
         Outcome::Failed { reason, .. } => tracing::warn!(
             job_id = %job.id,
+            event_id = %job.id,
             kind = %job.kind,
             attempts = job.attempts,
+            last_error_code = reason.strip_prefix("message-svc answered ").unwrap_or("InvalidPayload"),
             reason,
             "job failed; retrying later"
         ),
@@ -463,6 +481,52 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
+
+    struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Capture {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn failed_deletion_logs_identify_the_event_attempt_and_error_code() {
+        let bytes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let writer = bytes.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(move || Capture(writer.clone()))
+            .finish();
+        let job = Job {
+            id: uuid::Uuid::now_v7(),
+            kind: "user.deleted".into(),
+            payload: serde_json::json!({"never_log": "payload"}),
+            attempts: 3,
+            claimed_at: chrono::Utc::now(),
+        };
+        tracing::subscriber::with_default(subscriber, || {
+            log(
+                &job,
+                &Outcome::Failed {
+                    reason: "message-svc answered PermissionDenied".into(),
+                    max_attempts: None,
+                },
+            )
+        });
+        let value: serde_json::Value = serde_json::from_slice(&bytes.lock().unwrap()).unwrap();
+        let fields = &value["fields"];
+        assert_eq!(fields["event_id"], job.id.to_string());
+        assert_eq!(fields["kind"], "user.deleted");
+        assert_eq!(fields["attempts"], 3);
+        assert_eq!(fields["last_error_code"], "PermissionDenied");
+        assert!(!value.to_string().contains("never_log"));
+    }
 
     async fn metrics(reloader: SecretReloader) -> (StatusCode, Option<String>, String) {
         let health = Health {

@@ -40,6 +40,8 @@ pub struct Messaging<S, C, N> {
     pub(crate) refusal_delay: crate::agents::RefusalDelay,
     /// Whether sends may carry attachments; off by default.
     pub(crate) attachments_enabled: bool,
+    /// The audit settings while audit is on; `None` records nothing.
+    pub(crate) audit: Option<std::sync::Arc<crate::audit::AuditSettings>>,
 }
 
 impl<S, C, N> Messaging<S, C, N>
@@ -61,6 +63,7 @@ where
             policy,
             refusal_delay: crate::agents::RefusalDelay::default(),
             attachments_enabled: false,
+            audit: None,
         }
     }
 

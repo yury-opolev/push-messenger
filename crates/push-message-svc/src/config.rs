@@ -651,56 +651,6 @@ pub(crate) fn token_pair(primary: &str, secondary: Option<&str>) -> Result<(), (
     Ok(())
 }
 
-/// What `push-message-svc migrate` reads: the database variables above, the identity,
-/// and `PUSH_DATABASE_RUNTIME_ROLE`, a role granted the use of the `messaging` schema
-/// when the migrating identity is not the one the service runs as.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MigrateConfig {
-    pub database: DatabaseTarget,
-    pub azure: Option<AzureConfig>,
-    pub runtime_role: Option<String>,
-}
-
-impl MigrateConfig {
-    pub fn from_env() -> Result<Self, ConfigError> {
-        Self::from_lookup(|name| std::env::var(name).ok())
-    }
-
-    pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
-        let lookup_dyn: &dyn Fn(&str) -> Option<String> = &lookup;
-        let mode = postgres_auth(lookup_dyn).map_err(problem)?;
-        let database = DatabaseTarget::from_lookup(
-            lookup_dyn,
-            mode,
-            &DatabaseVars::own("push_messaging"),
-            None,
-        )
-        .map_err(problem)?;
-        let azure = azure_for(lookup_dyn, &[database.mode()]).map_err(problem)?;
-        let runtime_role = runtime_role(&lookup)?;
-        Ok(Self {
-            database,
-            azure,
-            runtime_role,
-        })
-    }
-}
-
-/// `PUSH_DATABASE_RUNTIME_ROLE`: a principal name, or unset.
-fn runtime_role(lookup: &impl Fn(&str) -> Option<String>) -> Result<Option<String>, ConfigError> {
-    match lookup("PUSH_DATABASE_RUNTIME_ROLE").filter(|role| !role.trim().is_empty()) {
-        None => Ok(None),
-        Some(role) if push_store::is_principal_name(role.trim()) => {
-            Ok(Some(role.trim().to_owned()))
-        }
-        Some(role) => Err(ConfigError::Invalid {
-            name: "PUSH_DATABASE_RUNTIME_ROLE",
-            value: role,
-            reason: "expected 1 to 63 ASCII letters, digits, _ - . or @".to_owned(),
-        }),
-    }
-}
-
 /// A datastore or identity variable that is missing or invalid; values are never shown.
 pub(crate) fn problem(problem: ConfigProblem) -> ConfigError {
     match problem {

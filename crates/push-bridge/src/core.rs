@@ -4,6 +4,7 @@
 
 mod acting;
 mod calling;
+mod clock;
 mod contact_calls;
 mod contacts;
 mod control;
@@ -11,6 +12,7 @@ mod conversation;
 mod images;
 mod inbound;
 mod loop_guard;
+mod recording;
 mod report;
 mod requests;
 mod turns;
@@ -19,6 +21,8 @@ mod voice;
 
 #[cfg(test)]
 mod actions_tests;
+#[cfg(test)]
+mod audit_tests;
 #[cfg(test)]
 mod echo_tests;
 #[cfg(test)]
@@ -34,7 +38,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use push_bridge_control::{
     AgentInfo, BridgeState, CallDirection, CallInfo, CallPhase, CardState, PeekKind,
@@ -61,6 +65,7 @@ use crate::voice::VoiceSetup;
 use crate::voice::phone::Line;
 use crate::voice::policy::Verdict;
 use crate::voice::session::SessionEvent;
+use clock::Clock;
 
 /// How often the core polls the reply, the cards' deadlines and the activity.
 const TICK: Duration = Duration::from_millis(500);
@@ -408,29 +413,6 @@ struct OpenRequest {
     notified: bool,
 }
 
-/// Unix ms that follow tokio's clock (paused in tests).
-struct Clock {
-    wall_ms: i64,
-    base: Instant,
-}
-
-impl Clock {
-    fn new() -> Self {
-        let wall = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        Self {
-            wall_ms: i64::try_from(wall.as_millis()).unwrap_or(i64::MAX),
-            base: Instant::now(),
-        }
-    }
-
-    fn now_ms(&self) -> i64 {
-        let elapsed = i64::try_from(self.base.elapsed().as_millis()).unwrap_or(i64::MAX);
-        self.wall_ms.saturating_add(elapsed)
-    }
-}
-
 struct Core<M: Messenger> {
     messenger: Arc<M>,
     backend: Arc<dyn Backend>,
@@ -454,6 +436,8 @@ struct Core<M: Messenger> {
     internal: mpsc::UnboundedSender<Internal>,
     owner: UserId,
     conversation: ConversationId,
+    /// Which conversations are recorded for audit, and the agent's own status.
+    recording: recording::Recording,
     clock: Clock,
 
     folder: PathBuf,
@@ -564,10 +548,7 @@ impl<M: Messenger> Core<M> {
         let labels = backend.activity_labels();
         let answer_timeout = backend.answer_timeout();
         let clock = Clock::new();
-        let skip_before_us = backend.skip_texts_older_than().map(|age| {
-            let age_ms = i64::try_from(age.as_millis()).unwrap_or(i64::MAX);
-            clock.now_ms().saturating_sub(age_ms).saturating_mul(1000)
-        });
+        let skip_before_us = backend.skip_texts_older_than().map(|age| clock.ago_us(age));
         Self {
             messenger,
             backend,
@@ -586,6 +567,7 @@ impl<M: Messenger> Core<M> {
             internal,
             owner,
             conversation,
+            recording: recording::Recording::default(),
             clock,
             session: None,
             version: None,

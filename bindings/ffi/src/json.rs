@@ -19,28 +19,42 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use push_sdk::{
-    Account, Activity, ActivityState, AgentSettings, AttachmentInfo, AttachmentLink, CallDirection,
-    CallEvent, CallState, CallStatus, ConnectionState, Contact, ContactState, Conversation,
-    ConversationKind, DatabaseKey, Device, Event, IceCandidate, ImageUpload, InboundPolicy, Invite,
-    Message, MessageKind, MessageStatus, OutboxKind, OutgoingAction, OutgoingKind, OutgoingPolicy,
-    OutgoingState, Platform, Presence, PresenceState, Profile, SdkError, SdpKind,
+    Account, Activity, ActivityState, AgentSettings, AttachmentInfo, AttachmentLink, ClientMsgId,
+    ConnectionState, Contact, ContactState, Conversation, ConversationId, ConversationKind,
+    DatabaseKey, Device, Event, ImageUpload, InboundPolicy, Invite, Message, MessageKind,
+    MessageStatus, OutboxKind, OutgoingAction, OutgoingKind, OutgoingPolicy, OutgoingState,
+    Platform, Presence, PresenceState, Profile, SdkError,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+mod audit;
+mod calls;
+
+pub use audit::{
+    audit_changed, audit_disclosure, audit_self, audit_status_changed, invite_notice,
+    optional_audit, optional_audit_self,
+};
+pub use calls::{call_event, call_state, ice_candidate};
+
 /// An error: `{"code", "message", "retryable", "retryAfterS"}`. `code` is
-/// [`SdkError::code`], identical in Rust, Node and C.
+/// [`SdkError::code`], identical in Rust, Node and C. `audit_notice_changed` adds
+/// `"audit"`, the current notice.
 pub fn error(error: &SdkError) -> Value {
     let retry_after_s = match error {
         SdkError::Server { retry_after_s, .. } => *retry_after_s,
         _ => None,
     };
-    json!({
+    let mut shown = json!({
         "code": error.code(),
         "message": error.to_string(),
         "retryable": error.is_retryable(),
         "retryAfterS": retry_after_s,
-    })
+    });
+    if let Some(audit) = error.audit_notice() {
+        shown["audit"] = audit_disclosure(audit);
+    }
+    shown
 }
 
 /// `{"state": "offline" | "connecting" | "connected" | "reconnecting" | "signedOut" |
@@ -235,11 +249,16 @@ pub fn conversation(conversation: &Conversation) -> Value {
         "updatedAt": conversation.updated_at,
         "hidden": conversation.hidden,
         "peerDeleted": conversation.peer_deleted,
+        "audit": optional_audit(conversation.audit.as_ref()),
     })
 }
 
 pub fn contact(contact: &Contact) -> Value {
-    json!({ "userId": contact.user_id.to_string(), "state": contact_state(contact.state) })
+    json!({
+        "userId": contact.user_id.to_string(),
+        "state": contact_state(contact.state),
+        "audit": optional_audit(contact.audit.as_ref()),
+    })
 }
 
 fn contact_state(state: ContactState) -> &'static str {
@@ -318,117 +337,6 @@ pub fn presence(presence: &Presence) -> Value {
     })
 }
 
-/// `{candidate, sdpMid, sdpMLineIndex, usernameFragment, endOfCandidates}`, as an
-/// `RTCIceCandidateInit` plus the end-of-candidates flag.
-pub fn ice_candidate(candidate: &IceCandidate) -> Value {
-    json!({
-        "candidate": candidate.candidate,
-        "sdpMid": candidate.sdp_mid,
-        "sdpMLineIndex": candidate.sdp_mline_index,
-        "usernameFragment": candidate.username_fragment,
-        "endOfCandidates": candidate.end_of_candidates,
-    })
-}
-
-/// `{callId, peerUserId, direction, status, offerSdp, expiresAtMs, answeredAtMs,
-/// thisDevice}`: `direction` is `incoming` or `outgoing`, `status` `ringing` or `active`.
-pub fn call_state(state: &CallState) -> Value {
-    let direction = match state.direction {
-        CallDirection::Incoming => "incoming",
-        CallDirection::Outgoing => "outgoing",
-    };
-    let status = match state.status {
-        CallStatus::Ringing => "ringing",
-        CallStatus::Active => "active",
-    };
-    json!({
-        "callId": state.call_id.to_string(),
-        "peerUserId": state.peer_user_id.to_string(),
-        "direction": direction,
-        "status": status,
-        "offerSdp": state.offer_sdp,
-        "expiresAtMs": state.expires_at_ms,
-        "answeredAtMs": state.answered_at_ms,
-        "thisDevice": state.this_device,
-    })
-}
-
-/// A call event: `{"type": "incoming" | "accepted" | "taken" | "ended" | "peerIce" |
-/// "peerRenegotiate" | "error" | "synced" | "historyChanged", …}` (see
-/// `docs/sdk-bindings.md`). The SDP and candidates are included: the app needs them.
-pub fn call_event(event: &CallEvent) -> Value {
-    let sdp_kind = |kind: &SdpKind| match kind {
-        SdpKind::Offer => "offer",
-        SdpKind::Answer => "answer",
-    };
-    match event {
-        CallEvent::Incoming {
-            call_id,
-            caller_id,
-            offer_sdp,
-            expires_at_ms,
-        } => json!({
-            "type": "incoming",
-            "callId": call_id.to_string(),
-            "callerId": caller_id.to_string(),
-            "offerSdp": offer_sdp,
-            "expiresAtMs": expires_at_ms,
-        }),
-        CallEvent::Accepted {
-            call_id,
-            answer_sdp,
-            answered_device_id,
-        } => json!({
-            "type": "accepted",
-            "callId": call_id.to_string(),
-            "answerSdp": answer_sdp,
-            "answeredDeviceId": answered_device_id.to_string(),
-        }),
-        CallEvent::Taken { call_id } => {
-            json!({"type": "taken", "callId": call_id.to_string()})
-        }
-        CallEvent::Ended {
-            call_id,
-            reason,
-            duration_s,
-        } => json!({
-            "type": "ended",
-            "callId": call_id.to_string(),
-            "reason": reason.as_str(),
-            "durationS": duration_s,
-        }),
-        CallEvent::PeerIce { call_id, candidate } => json!({
-            "type": "peerIce",
-            "callId": call_id.to_string(),
-            "candidate": ice_candidate(candidate),
-        }),
-        CallEvent::PeerRenegotiate { call_id, sdp, kind } => json!({
-            "type": "peerRenegotiate",
-            "callId": call_id.to_string(),
-            "sdp": sdp,
-            "kind": sdp_kind(kind),
-        }),
-        CallEvent::Error {
-            call_id,
-            error: failure,
-            ..
-        } => json!({
-            "type": "error",
-            "callId": call_id.to_string(),
-            "error": error(failure),
-        }),
-        CallEvent::Synced { calls, gone } => json!({
-            "type": "synced",
-            "calls": list(calls, call_state),
-            "gone": gone.iter().map(ToString::to_string).collect::<Vec<_>>(),
-        }),
-        CallEvent::HistoryChanged { latest_ended_at_ms } => json!({
-            "type": "historyChanged",
-            "latestEndedAtMs": latest_ended_at_ms,
-        }),
-    }
-}
-
 /// Each of `items` with `shape`, as an array.
 pub fn list<T>(items: &[T], shape: impl Fn(&T) -> Value) -> Value {
     Value::Array(items.iter().map(shape).collect())
@@ -455,20 +363,7 @@ pub fn event(event: &Event) -> Value {
             client_msg_id,
             kind,
             error: failure,
-        } => {
-            let kind = match kind {
-                OutboxKind::Send => "send",
-                OutboxKind::Edit => "edit",
-                OutboxKind::Delete => "delete",
-            };
-            json!({
-                "type": "sendFailed",
-                "conversationId": conversation_id.to_string(),
-                "clientMsgId": client_msg_id.to_string(),
-                "kind": kind,
-                "error": error(failure),
-            })
-        }
+        } => send_failed(conversation_id, client_msg_id, *kind, failure),
         Event::ReceiptChanged {
             conversation_id,
             peer_delivered_seq,
@@ -485,6 +380,11 @@ pub fn event(event: &Event) -> Value {
         Event::ContactChanged(changed) => {
             json!({"type": "contactChanged", "contact": contact(changed)})
         }
+        Event::AuditChanged {
+            conversation_id,
+            audit,
+        } => audit_changed(conversation_id, audit),
+        Event::AuditStatusChanged(status) => audit_status_changed(status.as_ref()),
         Event::SignedOut => json!({"type": "signedOut"}),
         Event::DeviceRemoved => json!({"type": "deviceRemoved"}),
         Event::OpenedElsewhere => json!({"type": "openedElsewhere"}),
@@ -516,6 +416,27 @@ pub fn event(event: &Event) -> Value {
             "action": outgoing_action(action),
         }),
     }
+}
+
+/// The `sendFailed` event.
+fn send_failed(
+    conversation_id: &ConversationId,
+    client_msg_id: &ClientMsgId,
+    kind: OutboxKind,
+    failure: &SdkError,
+) -> Value {
+    let kind = match kind {
+        OutboxKind::Send => "send",
+        OutboxKind::Edit => "edit",
+        OutboxKind::Delete => "delete",
+    };
+    json!({
+        "type": "sendFailed",
+        "conversationId": conversation_id.to_string(),
+        "clientMsgId": client_msg_id.to_string(),
+        "kind": kind,
+        "error": error(failure),
+    })
 }
 
 fn outgoing_policy(policy: OutgoingPolicy) -> &'static str {
@@ -646,7 +567,10 @@ pub fn id<T: FromStr>(text: &str, what: &str) -> Result<T, SdkError> {
 
 #[cfg(test)]
 mod tests {
-    use push_sdk::{ClientMsgId, ConversationId, DeviceId, UserId};
+    use push_sdk::{
+        CallDirection, CallEvent, CallState, CallStatus, ClientMsgId, ConversationId, DeviceId,
+        IceCandidate, SdpKind, UserId,
+    };
 
     use super::*;
 
@@ -681,6 +605,22 @@ mod tests {
         assert_eq!(error(&cases[4])["code"], "wrong_key");
         assert_eq!(error(&cases[7])["retryAfterS"], 7);
         assert_eq!(error(&cases[0])["retryAfterS"], Value::Null);
+        assert!(
+            error(&cases[0]).get("audit").is_none(),
+            "only for a changed notice"
+        );
+        let changed = error(&SdkError::AuditNoticeChanged {
+            message: "changed".to_owned(),
+            audit: push_sdk::AuditDisclosure {
+                recorded: true,
+                retention_days: 90,
+                reason: push_sdk::AuditReason::NoAgent,
+                self_opted_out: false,
+            },
+        });
+        assert_eq!(changed["code"], "audit_notice_changed");
+        assert_eq!(changed["retryable"], false);
+        assert_eq!(changed["audit"]["reason"], "noAgent");
     }
 
     #[test]
@@ -1122,6 +1062,15 @@ mod tests {
             SdkError::Secrets(text()),
             SdkError::Signer(text()),
             SdkError::Closed,
+            SdkError::AuditNoticeChanged {
+                message: text(),
+                audit: push_sdk::AuditDisclosure {
+                    recorded: false,
+                    retention_days: 1,
+                    reason: push_sdk::AuditReason::AllOptedOut,
+                    self_opted_out: true,
+                },
+            },
         ];
         for failure in &errors {
             let retryable = if failure.is_retryable() { "yes" } else { "no" };
@@ -1178,11 +1127,19 @@ mod tests {
                 hidden: false,
                 peer_deleted: false,
                 started_by_agent: false,
+                audit: None,
             }),
-            Event::ContactChanged(Contact {
-                user_id: user,
-                state: ContactState::Accepted,
-            }),
+            Event::ContactChanged(Contact::new(user, ContactState::Accepted)),
+            Event::AuditChanged {
+                conversation_id,
+                audit: push_sdk::AuditDisclosure {
+                    recorded: true,
+                    retention_days: 1,
+                    reason: push_sdk::AuditReason::MemberAudited,
+                    self_opted_out: false,
+                },
+            },
+            Event::AuditStatusChanged(None),
             Event::SignedOut,
             Event::DeviceRemoved,
             Event::OpenedElsewhere,

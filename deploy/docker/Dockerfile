@@ -5,6 +5,7 @@
 #   docker build -f deploy/docker/Dockerfile --target message-svc -t push-messenger/message-svc:dev .
 #   docker build -f deploy/docker/Dockerfile --target gateway -t push-messenger/gateway:dev .
 #   docker build -f deploy/docker/Dockerfile --target worker -t push-messenger/worker:dev .
+#   docker build -f deploy/docker/Dockerfile --target audit -t push-messenger/audit:dev .
 #   docker build -f deploy/docker/Dockerfile --target smoke -t push-messenger/smoke:dev .
 #   docker build -f deploy/docker/Dockerfile --target load -t push-messenger/load:dev .
 #
@@ -24,12 +25,12 @@ COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build --release --locked \
-        -p push-auth -p push-message-svc -p push-gateway -p push-worker \
+        -p push-auth -p push-message-svc -p push-gateway -p push-worker -p push-audit-svc \
     && cargo build --release --locked -p push-smoke -p push-load \
     && mkdir /out \
     && cp target/release/push-auth target/release/push-message-svc \
-        target/release/push-gateway target/release/push-worker target/release/push-smoke \
-        target/release/push-load target/release/push-dev-entra /out/
+        target/release/push-gateway target/release/push-worker target/release/push-audit \
+        target/release/push-smoke target/release/push-load target/release/push-dev-entra /out/
 
 # glibc and libgcc, no shell, no package manager; runs as uid 65532 ("nonroot"). Debian 13:
 # its glibc runs the bookworm-built binaries, and it gets security updates first (CI fails
@@ -55,6 +56,11 @@ FROM runtime AS worker
 COPY --from=builder /out/push-worker /usr/local/bin/push-worker
 EXPOSE 8080 8081
 ENTRYPOINT ["/usr/local/bin/push-worker"]
+
+# push-audit, the audit sink writer (docs/audit-trail.md). It listens on no port.
+FROM runtime AS audit
+COPY --from=builder /out/push-audit /usr/local/bin/push-audit
+ENTRYPOINT ["/usr/local/bin/push-audit"]
 
 # DEV ONLY: the smoke test, and push-dev-entra for the Entra ID rehearsals on minikube
 # (deploy/minikube/entra-rehearsal.ps1, entra-sign-in-rehearsal.ps1). No service image

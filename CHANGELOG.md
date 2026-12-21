@@ -18,6 +18,92 @@ Notable changes for consumers of push-messenger. Newest first.
   Additive auth migration `0013_invitations.sql`.
   See [invitations and admins](docs/invitations-and-admins.md).
 
+- **Audit sink writer operations (preview).** `auditService.enabled` in the chart deploys
+  push-audit and mounts the audit settings into message-svc. It is off by default, and the
+  chart then renders as before. The new image target is `audit`. push-audit refuses S3,
+  Azure and GCS archives until it can verify their lock. A store of local files runs only
+  with `PUSH_AUDIT_UNLOCKED_ARCHIVE=1`, and the trail then records `archive.unverified`.
+  push-audit writes a heartbeat into `messaging.audit_sink_state`. Over `buffer.maxRecords`,
+  message-svc refuses and counts new records, and messages still flow. The count lives in
+  `messaging.audit_capacity` and the chat transaction. push-audit records each gap as
+  `sink.outage`. message-svc and push-audit queue an `audit.config` record when the settings
+  change. message-svc now accepts `onSinkFailure: failClosed`: sends in recorded
+  conversations fail with `ERROR_CODE_AUDIT_UNAVAILABLE` while the sink is down. Migration
+  0023 adds the tables, and the drain role may now queue records. See
+  [heartbeat and outages](docs/audit-trail.md#heartbeat-and-outages) and
+  [the chart](docs/audit-trail.md#the-chart).
+
+- **Audit sink writer (preview).** The new binary `push-audit` drains message-svc's audit
+  outbox. It chains each record into the day and stages each batch as a sealed part. Once
+  a day ends, it writes the day's hourly objects and manifest to the archive store. It
+  deletes the staged parts only after the day reads back and verifies. The trail has its
+  own key, and objects are compressed with zstd. `push-message-svc migrate` grants the role
+  named by `PUSH_AUDIT_DRAIN_ROLE` only the outbox and the drain lease. The runtime role of
+  `PUSH_DATABASE_RUNTIME_ROLE` now keeps only `INSERT` on the outbox. Migration 0020 adds
+  the drain lease and each outbox row's transaction id. The chart does not deploy
+  push-audit yet, and it needs `PUSH_AUDIT_PREVIEW=1`. See
+  [the sink writer](docs/audit-trail.md#the-sink-writer).
+
+- **Audit disclosure in the agent bridge and the tray (preview).** While a chat is
+  recorded for audit, the bridge tells its backend with `StartOptions.recorded` and the
+  new `Backend::set_recorded`. The Coda backend then adds the line `[recorded: true — …]`
+  to owner prompts and steers, and the bridge adds it to a contact's framed text. With
+  audit off, they are the same bytes as before. `StartOptions` and `ContactInfo` gain a
+  `recorded` field, so Rust code that builds them needs updating. The control channel's status gains an `audit` object
+  while audit is on. The tray shows a recorded banner in Chat and the agent's own status
+  in Settings. Its opt-out box is read-only until the owner route exists. See
+  [the agent bridge and the tray](docs/audit-trail.md#the-agent-bridge-and-the-tray).
+
+- **Audit disclosure in the SDK and the bindings (preview).** push-sdk keeps each
+  conversation's and contact's audit notice and the user's own status. It reports
+  changes as `auditChanged` and `auditStatusChanged`. New calls read and refresh the
+  status, opt out, and preview an invite before a redeem that confirms the notice. A
+  changed notice fails the redeem with `audit_notice_changed` and the current notice.
+  Node and C expose the same calls. In Rust, `Conversation` and `Contact` gain an `audit`
+  field and `Event` gains two variants, so code that builds or matches them all needs
+  updating. The local store moves to schema 6, which older SDKs refuse to open: to go
+  back, erase the local data and sign in again. See
+  [audit disclosure](docs/sdk-bindings.md#audit-disclosure).
+
+- **Audit trail settings.** A new `audit:` block in the chart values and the
+  `push-audit` crate check the settings of the coming audit trail. Audit stays off by
+  default, and no service reads the settings yet. The chart and the crate refuse the
+  same invalid settings. With audit on, the chart renders them as the `<release>-audit`
+  ConfigMap. See [the audit trail](docs/audit-trail.md).
+
+- **Audit record schema, hash chain and verifier.** The `push-audit` crate now defines
+  the audit records as versioned JSON lines, in a canonical form. Each day and shard
+  forms a SHA-256 hash chain, and daily manifests link the days. A verifier finds
+  edited, deleted, inserted and reordered records and broken manifest links. With the
+  expected day range and a trusted anchor, it also proves that no day was dropped or
+  rebuilt. Secrets in agent action arguments are redacted or refused, and agent
+  metadata is limited to plain labels. No service writes records yet. See
+  [the record schema](docs/audit-trail.md#record-schema).
+
+- **Audit outbox in message-svc (preview).** With audit on, each send, edit and delete
+  queues its audit record in its own transaction, as the conversation rule says. Audit
+  stays off by default, and then nothing is written. Turning it on needs
+  `PUSH_AUDIT_PREVIEW=1` until the sink writer ships; use it in staging only. The record
+  format is a pre-release until then and may still change under `"v":1`. See
+  [recording in message-svc](docs/audit-trail.md#recording-in-message-svc).
+
+- **System, call and identity audit records (preview).** With audit on, message-svc also
+  queues records of conversation creation, renames, membership changes, hiding, contact
+  requests and decisions, agent policies, held action decisions, enrolments, account
+  deletions and call metadata. Each record names who allowed an agent's step: the owner
+  or the agent's policy. Account deletion keeps the queued records. See
+  [system, call and identity records](docs/audit-trail.md#system-call-and-identity-records).
+
+- **Deleted-agent conversation cleanup and repair.** Deletion hides direct chats,
+  ends group memberships with the usual system entries, and hides singleton groups.
+  History and tombstone profiles stay intact. Startup and hourly reconciliation
+  repair missed and legacy deletions without undoing later direct-chat unhide.
+  Known poisoned deletion jobs retry with backoff and structured failure logs.
+  Message-svc restarts wake repair through its authenticated boot identity.
+  SDK default lists omit hidden chats; explicit include-hidden lists retain both flags.
+  Refreshes repair cached flags even when another device's hide notification was missed.
+  See [the published contract and backfill steps](docs/deleted-accounts.md).
+
 - **Published server images.** `.github/workflows/server-images.yml` builds
   `push-auth`, `push-message-svc`, `push-gateway` and `push-worker` from
   `deploy/docker/Dockerfile` and pushes them to `ghcr.io/yury-opolev` for `linux/amd64`.
@@ -84,17 +170,23 @@ Notable changes for consumers of push-messenger. Newest first.
     version (only setuid programs are affected; the image has none), now honoured by the
     `images` job and the weekly rescan.
   - `calls.turn.internal.image` moves to
-    `ghcr.io/yury-opolev/push-coturn:4.18.0-alpine-r4@sha256:3f676790d0473f32337779ba1875860aa9b8b708c9b28f67298ed082338e3628`: the same
+    `ghcr.io/yury-opolev/push-coturn:4.18.0-alpine-r5@sha256:aff8d7d0adf92cbfb07f804658c3aad8cee34b1567e7e826057800d7bc6bc8e3`: the same
     upstream coturn 4.18.0 with today's Alpine security updates (busybox, krb5, OpenSSL,
-    libpq and others; no fixable HIGH or CRITICAL finding).
-  - `postgres.image` moves to `postgres:17-alpine@sha256:cc4e2396…` (Alpine 3.25; no
-    fixable HIGH or CRITICAL finding) and `redis.image` to
+    libpq and others; no fixable HIGH or CRITICAL finding). Its busybox 1.37.0-r35 fixes
+    CVE-2026-124747.
+  - `postgres.image` moves to `postgres:17-alpine@sha256:84962f84…` (17.12, Alpine
+    3.25.1, the newest official build) and `redis.image` to
     `redis:7-alpine@sha256:7f7d30b7…` (7.4.12, Alpine 3.22.8, the newest official build).
     Its busybox (CVE-2026-140044, BusyBox httpd under OpenRC) and OpenSSL QUIC
     (CVE-2026-107494, CVE-2026-124709) findings are fixed in Alpine but not yet in a
     redis image; neither is reachable (no httpd or OpenRC; Redis does not use QUIC), so
     they are accepted until 2027-01-15 in `deploy/helm/trivyignore/redis.yaml` for those
     package versions.
+  - The busybox wget fix (CVE-2026-124747, a heap overflow when wget resumes an FTP
+    download) is in Alpine but not yet in a postgres or redis image. Nothing in either
+    image runs wget, so it is accepted until 2027-01-15 in
+    `deploy/helm/trivyignore/postgres.yaml` and `redis.yaml` for the pinned busybox
+    versions.
 
 - **Proactive agents are audited and held by their owner**
   ([design](docs/superpowers/specs/2026-11-09-proactive-agents.md) §9). Every read and
