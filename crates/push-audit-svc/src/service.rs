@@ -17,7 +17,6 @@ use chrono::Utc;
 use push_audit::record::Timestamp;
 use push_credentials::{AzureConfig, TokenSource};
 use push_store::{Connector, tokens_for};
-use sqlx::postgres::PgConnectOptions;
 use tokio_util::sync::CancellationToken;
 
 use crate::archive::ledger::Ledger;
@@ -109,7 +108,7 @@ pub async fn serve(
     let azure = config.azure.as_ref().map(AzureConfig::source).transpose()?;
     let tokens = tokens_for(&config.database, azure.as_ref(), shutdown.clone()).await?;
     let connector = Connector::for_target(&config.database, tokens.as_ref())?;
-    let keeper = keeper(&config.hot, azure.as_ref(), settings, &shutdown).await?;
+    let keeper = keeper(&config.hot, azure.as_ref(), settings, &shutdown).await;
     let trail = Trail {
         unverified: (backend == Backend::Files).then(|| Unverified {
             backend: backend.name(),
@@ -125,27 +124,38 @@ pub async fn serve(
     Ok(())
 }
 
-/// Opens the hot store, and the keeper that tends it. `None` when the hot store is off.
+/// Builds the hot store, and the keeper that tends it. `None` when the hot store is off, or
+/// when its credentials cannot be had: the hot store is only a cache, so the drain must not
+/// depend on it. A database that is down opens later, on first use.
 async fn keeper(
     config: &HotConfig,
     azure: Option<&Arc<dyn TokenSource>>,
     settings: Settings,
     shutdown: &CancellationToken,
-) -> anyhow::Result<Option<Keeper>> {
-    let Some(target) = &config.target else {
-        return Ok(None);
-    };
-    let tokens = tokens_for(target, azure, shutdown.clone()).await?;
-    let connector = Connector::for_target(target, tokens.as_ref())?;
-    let hot = Hot::postgres(&connector, &config.roles)
+) -> Option<Keeper> {
+    let target = config.target.as_ref()?;
+    let connector = match tokens_for(target, azure, shutdown.clone())
         .await
-        .context("the hot store")?;
-    Ok(Some(Keeper::new(
+        .map_err(anyhow::Error::from)
+        .and_then(|tokens| Ok(Connector::for_target(target, tokens.as_ref())?))
+    {
+        Ok(connector) => connector,
+        Err(error) => {
+            tracing::warn!(
+                hot_behind = true,
+                error = format!("{error:#}"),
+                "the hot store is off"
+            );
+            return None;
+        }
+    };
+    let hot = Hot::postgres(&connector, &config.roles);
+    Some(Keeper::new(
         hot,
         config.limits,
         settings.hot_interval,
         settings.shard,
-    )))
+    ))
 }
 
 /// Proves the archive's lock, or refuses an archive whose lock this stage cannot verify. A
@@ -187,8 +197,7 @@ pub async fn drain_with(
     shutdown: &CancellationToken,
 ) {
     while !shutdown.is_cancelled() {
-        let options = connector.options();
-        if let Err(error) = session(&options, stores, pipeline, settings, shutdown).await {
+        if let Err(error) = session(connector, stores, pipeline, settings, shutdown).await {
             report(&error);
             pause(settings.interval, shutdown).await;
         }
@@ -205,14 +214,14 @@ fn report(error: &anyhow::Error) {
 }
 
 async fn session(
-    options: &PgConnectOptions,
+    connector: &Connector,
     stores: &Stores,
     pipeline: Pipeline<'_>,
     settings: Settings,
     shutdown: &CancellationToken,
 ) -> anyhow::Result<()> {
     let trail = pipeline.trail;
-    let mut drain = Drain::connect(options).await?;
+    let mut drain = Drain::connect(&connector.options()).await?;
     let Some(generation) = locked(&mut drain, settings.interval, shutdown).await? else {
         return Ok(());
     };
@@ -221,7 +230,7 @@ async fn session(
         tracing::warn!("the archive is unverified; recorded archive.unverified");
     }
     let recovered = recover(&mut drain, stores, settings.shard, generation).await?;
-    let (mut archive, keeping) = feeding(pipeline, recovered, options, stores).await;
+    let (mut archive, keeping) = feeding(pipeline, recovered, connector, stores).await;
     if trail_notes::note_config(&mut drain, trail, generation, Utc::now()).await? {
         tracing::info!(version = %trail.version, "the audit settings changed; recording them");
     }
@@ -258,13 +267,13 @@ async fn session(
 async fn feeding(
     pipeline: Pipeline<'_>,
     archive: Archive,
-    options: &PgConnectOptions,
+    connector: &Connector,
     stores: &Stores,
 ) -> (Archive, Option<Keeping>) {
     let Some(keeper) = pipeline.keeper else {
         return (archive, None);
     };
-    let keeping = keeper.start(options.clone(), stores.clone()).await;
+    let keeping = keeper.start(connector.clone(), stores.clone()).await;
     (archive.with_hot(keeper.hot().writer()), Some(keeping))
 }
 

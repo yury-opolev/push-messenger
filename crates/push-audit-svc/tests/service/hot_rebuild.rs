@@ -102,3 +102,25 @@ async fn a_tampered_object_stops_the_load_before_its_marker_and_its_lines() {
         .unwrap();
     assert_eq!(rows, ["2026-12-20"]);
 }
+
+#[tokio::test]
+async fn lines_a_fenced_drainer_fed_late_do_not_survive_the_load_of_their_day() {
+    let fixture = finalized_days().await;
+    let world = HotWorld::new().await;
+    let keeper = keeper(&world).await;
+    let hot = keeper.hot();
+    let stale = day("2026-12-21");
+    hot.maintenance().ensure_days(stale, stale).await.unwrap();
+    hot.writer()
+        .insert(&crate::hot_store::day_lines("2026-12-21", 2))
+        .await
+        .unwrap();
+    let mut ledger = fixture.memory.ledger.clone();
+
+    keeper
+        .tick(&mut ledger, &fixture.memory.stores, day("2026-12-23"))
+        .await
+        .unwrap();
+
+    assert_eq!(stored(&world).await, archived(&fixture).await);
+}

@@ -7,24 +7,26 @@
 
 use push_audit::{ManifestObject, Segment};
 
-use super::{HotError, HotLine, HotWriter, LoadedDay};
+use super::{Hot, HotError, HotLine, LoadedDay};
 use crate::archive::finalize::official;
 use crate::archive::ledger::FinalizedDay;
 use crate::archive::objects::read_object;
 use crate::archive::{ArchiveError, Stores};
 
-/// Loads the day and marks it. Returns how many records it holds. A line that is in the hot
-/// store already is left as it is.
+/// Loads the day and marks it. Returns how many records it holds. The day is emptied first,
+/// so a line that is not in the archive, such as one a fenced drainer fed late, cannot stay.
 pub async fn load_day(
     stores: &Stores,
     recorded: &FinalizedDay,
-    hot: &dyn HotWriter,
+    hot: &Hot,
 ) -> Result<u64, HotError> {
     let manifest = official(stores, recorded).await?;
     let segment = Segment {
         day: recorded.day,
         shard: recorded.shard,
     };
+    hot.maintenance().reset_day(recorded.day).await?;
+    let writer = hot.writer();
     let mut records = 0;
     for listed in &manifest.objects {
         let object = read_object(stores, segment, &listed.name).await?;
@@ -36,7 +38,7 @@ pub async fn load_day(
             .lines()
             .map(HotLine::parse)
             .collect::<Result<Vec<_>, _>>()?;
-        hot.insert(&lines).await?;
+        writer.insert(&lines).await?;
         records += lines.len() as u64;
     }
     let loaded = LoadedDay {
@@ -45,6 +47,6 @@ pub async fn load_day(
         manifest: recorded.manifest,
         records,
     };
-    hot.mark_loaded(&loaded).await?;
+    writer.mark_loaded(&loaded).await?;
     Ok(records)
 }

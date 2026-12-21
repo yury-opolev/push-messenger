@@ -497,7 +497,7 @@ The schema `audit` belongs to the identity that migrates. The service never owns
 
 - `audit.record` is partitioned by day. Each row has the day, shard, sequence number, record id, conversation, actor, kind, time and member ids of a snapshot. It also holds `line`, the chained JSONL line as the archive holds it. So the hot output matches the archive output byte for byte.
 - `audit.loaded_day` has one row for each day that was loaded whole from its verified manifest. The row is the marker.
-- `audit.create_day`, `audit.drop_day` and `audit.day_status` are functions that run with the owner's rights. Only the owner of a table may create or drop its partitions, so the maintenance role gets these functions and no table rights. `audit.drop_day` refuses a day without a marker.
+- `audit.create_day`, `audit.reset_day`, `audit.drop_day` and `audit.day_status` are functions that run with the owner's rights. Only the owner of a table may create or drop its partitions, so the maintenance role gets these functions and no table rights. `audit.drop_day` refuses a day without a marker. `audit.reset_day` empties a day and removes its marker.
 
 ### Roles
 
@@ -518,7 +518,9 @@ The service signs in as one login that does not inherit the group roles (`NOINHE
 The drain feeds it in two ways:
 
 - Live: after it stages a batch, the drain hands the chained lines to the hot store. This is best effort. When it fails, push-audit logs `hot_behind` and goes on. It never stops the drain or the heartbeat.
-- Sealed: the keeper loads every finalized day that has no marker. It reads the day from the archive and verifies it against the ledger's manifest. Then it inserts the lines and writes the marker last.
+- Sealed: the keeper loads every finalized day that has no marker. It first empties the day, so a line that a fenced drainer fed late cannot stay. It reads the day from the archive and verifies it against the ledger's manifest. Then it inserts the lines and writes the marker last.
+
+The hot store never stops the drain. Its pools open on first use and again after a failure, with a pause between attempts. A hot database that is down at start only leaves the hot store behind, and push-audit logs `hot_behind`. The keeper asks for fresh connection options on each pass, so an Entra token never grows stale.
 
 So gaps from the live feed heal when a day is finalized. A rebuild is the same step: after a `DROP` there is no marker, so the day loads again. The open day is only as complete as the live feed. A day is complete exactly when it has a marker, and export (stage S9) relies on that.
 

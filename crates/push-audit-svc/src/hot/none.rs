@@ -35,6 +35,10 @@ impl HotMaintenance for NoHot {
         Ok(Vec::new())
     }
 
+    async fn reset_day(&self, _: Day) -> Result<(), HotError> {
+        Ok(())
+    }
+
     async fn drop_day(&self, _: Day) -> Result<(), HotError> {
         Ok(())
     }

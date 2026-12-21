@@ -81,7 +81,7 @@ impl HotWorld {
     }
 
     pub async fn hot(&self) -> Hot {
-        Hot::postgres(&self.connector(), &self.roles).await.unwrap()
+        Hot::postgres(&self.connector(), &self.roles)
     }
 
     /// Drops every partition and marker, as a lost or wiped hot database does.

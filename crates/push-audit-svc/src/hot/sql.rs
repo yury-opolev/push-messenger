@@ -35,3 +35,5 @@ pub const ENSURE_DAYS: &str = "\
 pub const DAYS: &str = "SELECT day, bytes, manifest FROM audit.day_status()";
 
 pub const DROP_DAY: &str = "SELECT audit.drop_day($1)";
+
+pub const RESET_DAY: &str = "SELECT audit.reset_day($1)";

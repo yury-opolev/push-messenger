@@ -13,6 +13,7 @@ use std::time::Duration;
 use chrono::Days;
 use push_audit::Hash;
 use push_audit::record::{Day, Timestamp};
+use push_store::Connector;
 use sqlx::postgres::PgConnectOptions;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -153,8 +154,7 @@ impl Keeper {
             if held.get(&day) == Some(&Some(recorded.manifest)) {
                 continue;
             }
-            let writer = self.hot.writer();
-            let records = load_day(stores, &recorded, writer.as_ref()).await?;
+            let records = load_day(stores, &recorded, &self.hot).await?;
             tracing::info!(day = %day, records, "a day was loaded into the hot store");
         }
         Ok(())
@@ -185,7 +185,7 @@ impl Keeper {
     /// Makes the partitions of the days ahead, so the first batches have a place to go, then
     /// starts the keeper on a task of its own, with a connection of its own. It stops when the
     /// returned guard is dropped.
-    pub async fn start(&self, options: PgConnectOptions, stores: Stores) -> Keeping {
+    pub async fn start(&self, connector: Connector, stores: Stores) -> Keeping {
         let today = Timestamp(chrono::Utc::now()).day();
         if let Err(error) = self
             .hot
@@ -201,15 +201,19 @@ impl Keeper {
         };
         let keeper = self.clone();
         let (stop, wake) = (keeping.stop.clone(), keeping.wake.clone());
-        tokio::spawn(async move { keeper.run(&options, &stores, &wake, &stop).await });
+        tokio::spawn(async move {
+            let options = || connector.options();
+            keeper.run(&options, &stores, &wake, &stop).await
+        });
         keeping
     }
 
     /// Runs a pass now, and again after `wake` or each interval, until `stop`. A pass that
-    /// fails is reported, and the next one tries again.
+    /// fails is reported, and the next one tries again. Each pass asks `options` for its
+    /// connection, so an Entra token is never older than its pass.
     pub async fn run(
         &self,
-        options: &PgConnectOptions,
+        options: &(dyn Fn() -> PgConnectOptions + Sync),
         stores: &Stores,
         wake: &Notify,
         stop: &CancellationToken,
@@ -230,8 +234,12 @@ impl Keeper {
         }
     }
 
-    async fn once(&self, options: &PgConnectOptions, stores: &Stores) -> anyhow::Result<()> {
-        let mut drain = Drain::connect(options).await?;
+    async fn once(
+        &self,
+        options: &(dyn Fn() -> PgConnectOptions + Sync),
+        stores: &Stores,
+    ) -> anyhow::Result<()> {
+        let mut drain = Drain::connect(&options()).await?;
         let today = Timestamp(chrono::Utc::now()).day();
         let ticked = self.tick(&mut drain, stores, today).await;
         drain.close().await?;

@@ -1,8 +1,8 @@
 //! The hot store in PostgreSQL. One login serves three pools, each acting as the group role
 //! of its job (`SET ROLE` at connect): see [`super::schema`].
 
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, Utc};
@@ -10,6 +10,7 @@ use push_audit::Hash;
 use push_audit::record::Day;
 use push_store::{Connector, StoreOptions};
 use sqlx::PgPool;
+use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use super::query::ActorRole;
@@ -52,13 +53,91 @@ impl PgHot {
 }
 
 impl Hot {
-    /// The hot store in PostgreSQL.
-    pub async fn postgres(connector: &Connector, roles: &HotRoles) -> Result<Hot, HotError> {
-        let store = Arc::new(PgHot::connect(connector, roles).await?);
-        Ok(Hot::new(store.clone(), store.clone(), store))
+    /// The hot store in PostgreSQL. The pools open on first use, so a database that is down
+    /// when the service starts only leaves the hot store behind.
+    pub fn postgres(connector: &Connector, roles: &HotRoles) -> Hot {
+        let store = Arc::new(LazyPg {
+            connector: connector.clone(),
+            roles: roles.clone(),
+            opened: OnceCell::new(),
+            failed: Mutex::new(None),
+        });
+        Hot::new(store.clone(), store.clone(), store)
     }
 }
 
+/// How long an attempt to open the pools may take.
+const OPEN_LIMIT: Duration = Duration::from_secs(10);
+
+/// How long after a failed attempt the next one waits, so an outage costs the drain nothing.
+const RETRY_AFTER: Duration = Duration::from_secs(30);
+
+/// A hot store in PostgreSQL that opens its pools when first used, and again after a failure.
+struct LazyPg {
+    connector: Connector,
+    roles: HotRoles,
+    opened: OnceCell<PgHot>,
+    failed: Mutex<Option<Instant>>,
+}
+
+impl LazyPg {
+    async fn store(&self) -> Result<&PgHot, HotError> {
+        let waiting = self
+            .failed
+            .lock()
+            .unwrap()
+            .is_some_and(|at| at.elapsed() < RETRY_AFTER);
+        if waiting {
+            return Err(HotError::Database(sqlx::Error::PoolTimedOut));
+        }
+        let opening = PgHot::connect(&self.connector, &self.roles);
+        let opened = self.opened.get_or_try_init(|| async {
+            tokio::time::timeout(OPEN_LIMIT, opening)
+                .await
+                .unwrap_or(Err(HotError::Database(sqlx::Error::PoolTimedOut)))
+        });
+        let result = opened.await;
+        *self.failed.lock().unwrap() = result.is_err().then(Instant::now);
+        result
+    }
+}
+
+#[async_trait]
+impl HotWriter for LazyPg {
+    async fn insert(&self, lines: &[HotLine]) -> Result<(), HotError> {
+        self.store().await?.insert(lines).await
+    }
+
+    async fn mark_loaded(&self, day: &LoadedDay) -> Result<(), HotError> {
+        self.store().await?.mark_loaded(day).await
+    }
+}
+
+#[async_trait]
+impl HotReader for LazyPg {
+    async fn candidates(&self, query: &Query) -> Result<Vec<HotLine>, HotError> {
+        self.store().await?.candidates(query).await
+    }
+}
+
+#[async_trait]
+impl HotMaintenance for LazyPg {
+    async fn ensure_days(&self, from: Day, to: Day) -> Result<(), HotError> {
+        self.store().await?.ensure_days(from, to).await
+    }
+
+    async fn days(&self) -> Result<Vec<HotDay>, HotError> {
+        self.store().await?.days().await
+    }
+
+    async fn reset_day(&self, day: Day) -> Result<(), HotError> {
+        self.store().await?.reset_day(day).await
+    }
+
+    async fn drop_day(&self, day: Day) -> Result<(), HotError> {
+        self.store().await?.drop_day(day).await
+    }
+}
 async fn open(connector: &Connector, role: &str, store: StoreOptions) -> Result<PgPool, HotError> {
     Ok(connector.clone().with_role(role).pool(&store).await?)
 }
@@ -191,6 +270,14 @@ impl HotMaintenance for PgHot {
                 })
             })
             .collect()
+    }
+
+    async fn reset_day(&self, day: Day) -> Result<(), HotError> {
+        sqlx::query(sql::RESET_DAY)
+            .bind(day.0)
+            .execute(&self.maintenance)
+            .await?;
+        Ok(())
     }
 
     async fn drop_day(&self, day: Day) -> Result<(), HotError> {

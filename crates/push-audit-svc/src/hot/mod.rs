@@ -82,6 +82,9 @@ pub trait HotMaintenance: Send + Sync {
     /// The partitions that exist, oldest first.
     async fn days(&self) -> Result<Vec<HotDay>, HotError>;
 
+    /// Empties a day: its lines and its marker go, and an empty partition stays.
+    async fn reset_day(&self, day: Day) -> Result<(), HotError>;
+
     /// Drops the partition and the marker of a day that has a marker.
     async fn drop_day(&self, day: Day) -> Result<(), HotError>;
 }

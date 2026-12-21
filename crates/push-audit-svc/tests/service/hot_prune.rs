@@ -31,8 +31,7 @@ async fn load(world: &HotWorld, fixture: &Fixture, target: Day) {
     let mut ledger = fixture.memory.ledger.clone();
     let recorded = ledger.finalized_day(0, target).await.unwrap().unwrap();
     let hot = world.hot().await;
-    let writer = hot.writer();
-    load_day(&fixture.memory.stores, &recorded, writer.as_ref())
+    load_day(&fixture.memory.stores, &recorded, &hot)
         .await
         .unwrap();
 }
