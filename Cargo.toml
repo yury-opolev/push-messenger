@@ -6,6 +6,7 @@ members = [
     "bindings/node",
     "crates/push-agent-key",
     "crates/push-audit",
+    "crates/push-audit-svc",
     "crates/push-auth",
     "crates/push-auth-core",
     "crates/push-blob",

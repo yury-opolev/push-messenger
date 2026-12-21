@@ -1,0 +1,190 @@
+//! The archive: the chain of the open day in staging, and finalized days in the locked store.
+//!
+//! The drain appends each batch to the open day's chain and stages it as a sealed part. When
+//! the day is over, [`Archive::roll`] finalizes it, and the hash of its manifest becomes the
+//! genesis of the next day. A day without records gets a manifest too, so the days stay one
+//! unbroken chain. A restart goes through [`recover::Recovery`].
+
+pub mod finalize;
+pub mod format_jsonl;
+pub mod ledger;
+pub mod marker;
+mod reconcile;
+pub mod recover;
+pub mod sealed;
+pub mod staging;
+
+use std::sync::Arc;
+
+use push_audit::record::{AuditRecord, Day, Timestamp};
+use push_audit::{CanonicalError, ChainWriter, Hash, Segment, decode_line};
+use push_blob::keys::KeyWrapper;
+
+use crate::sink::{SinkError, TrailStore};
+use finalize::Closing;
+use ledger::{Ledger, PartAck};
+use staging::StagedPart;
+
+/// Why the archive cannot go on. The drain then stops and the outbox keeps the records.
+#[derive(Debug, thiserror::Error)]
+pub enum ArchiveError {
+    #[error(transparent)]
+    Sink(#[from] SinkError),
+    #[error("the trail key cannot wrap or unwrap a data key")]
+    Key,
+    #[error("an archive object is not valid: {0}")]
+    Invalid(String),
+    #[error("a record has no canonical form: {0}")]
+    Canonical(#[from] CanonicalError),
+    #[error("{0} differs from what was written")]
+    Differs(String),
+    #[error("{0} is missing")]
+    Missing(String),
+    #[error("the finalized day {day} does not verify: {problems}")]
+    Unverified { day: Day, problems: String },
+    #[error("the clock reads {now}, before the open day {open}; waiting for it")]
+    ClockBehind { now: Day, open: Day },
+    #[error("drain generation {held} was replaced by {current}; this drainer stops")]
+    Fenced { held: i64, current: i64 },
+    #[error("the ledger refused: {0}")]
+    Refused(String),
+    #[error("the ledger failed: {0}")]
+    Ledger(String),
+    #[error("{0}")]
+    LedgerBehind(String),
+    #[error(
+        "part {part} of {day} was acknowledged, but {reason}; its rows are no longer in the \
+         outbox, so it needs an operator"
+    )]
+    Unreconciled {
+        day: Day,
+        part: String,
+        reason: &'static str,
+    },
+}
+
+/// The locked archive, the staging area and the trail key.
+#[derive(Clone)]
+pub struct Stores {
+    pub locked: TrailStore,
+    pub staging: TrailStore,
+    pub keys: Arc<dyn KeyWrapper>,
+}
+
+/// A record taken from the outbox, with its row id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Queued {
+    pub id: i64,
+    pub record: AuditRecord,
+}
+
+/// The chain of the open day, written by one drain generation.
+pub struct Archive {
+    stores: Stores,
+    writer: ChainWriter,
+    genesis: Hash,
+    generation: i64,
+    /// The parts of the open day's chain, as this drainer recovered or wrote them.
+    chained: Vec<String>,
+}
+
+impl Archive {
+    /// Finalizes every day before `today`, empty days too, and opens the chain of `today`.
+    pub async fn roll(&mut self, ledger: &mut dyn Ledger, today: Day) -> Result<(), ArchiveError> {
+        while self.writer.segment().day < today {
+            let finished = self.writer.segment();
+            let closing = Closing {
+                segment: finished,
+                genesis: self.genesis,
+                generation: self.generation,
+                chained: &self.chained,
+            };
+            self.genesis = finalize::finalize(&self.stores, ledger, closing).await?;
+            let next = segment(next(finished.day), finished.shard);
+            self.writer = ChainWriter::new(next, self.genesis);
+            self.chained.clear();
+        }
+        Ok(())
+    }
+
+    /// Chains a batch at `now` and stages it, and returns the part to acknowledge. On failure
+    /// nothing is chained. A clock that reads a day before the open one is refused: the
+    /// record would land in the wrong day.
+    pub async fn append(
+        &mut self,
+        batch: Vec<Queued>,
+        now: Timestamp,
+    ) -> Result<Option<PartAck>, ArchiveError> {
+        if now.day() < self.day() {
+            return Err(ArchiveError::ClockBehind {
+                now: now.day(),
+                open: self.day(),
+            });
+        }
+        let mut writer = self.writer.clone();
+        let mut lines = Vec::with_capacity(batch.len());
+        let mut outbox = Vec::with_capacity(batch.len());
+        for queued in batch {
+            outbox.push(queued.id);
+            lines.push(writer.append(queued.record, now)?);
+        }
+        let segment = writer.segment();
+        let written = staging::write(
+            &self.stores,
+            segment,
+            self.generation,
+            &lines,
+            outbox.clone(),
+        );
+        let Some(name) = written.await? else {
+            return Ok(None);
+        };
+        self.chained.push(name.clone());
+        self.writer = writer;
+        Ok(Some(PartAck {
+            shard: segment.shard,
+            day: segment.day,
+            name,
+            outbox,
+        }))
+    }
+
+    /// The day the chain is open for.
+    pub fn day(&self) -> Day {
+        self.writer.segment().day
+    }
+
+    pub fn generation(&self) -> i64 {
+        self.generation
+    }
+}
+
+fn segment(day: Day, shard: u32) -> Segment {
+    Segment { day, shard }
+}
+
+/// The day after `day`. The last day there can be has no next one and stays open.
+fn next(day: Day) -> Day {
+    day.next().unwrap_or(day)
+}
+
+/// The writer that continues the accepted parts of a day.
+fn resume(
+    segment: Segment,
+    genesis: Hash,
+    parts: &[StagedPart],
+) -> Result<ChainWriter, ArchiveError> {
+    let first = parts.first().and_then(|part| part.lines.first());
+    let last = parts.last().and_then(|part| part.lines.last());
+    let (Some(first), Some(last)) = (first, last) else {
+        return Ok(ChainWriter::new(segment, genesis));
+    };
+    let read =
+        |line: &str| decode_line(line).map_err(|error| ArchiveError::Invalid(error.to_string()));
+    Ok(ChainWriter::resume(
+        segment,
+        genesis,
+        &read(first)?,
+        &read(last)?,
+    ))
+}

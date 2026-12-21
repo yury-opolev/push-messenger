@@ -1,0 +1,19 @@
+//! push-audit: the audit trail's sink writer (docs/audit-trail.md).
+//!
+//! It drains message-svc's audit outbox as the role `push_audit_drain`, chains each record
+//! into the open day, and stages the batches as sealed parts. Once a day is over, it writes
+//! the day's sealed objects and manifest to the locked archive. Only after the day reads
+//! back from there and verifies does it delete the staged parts. The trail has its own key.
+
+pub mod archive;
+pub mod config;
+pub mod drain;
+mod key_distinct;
+mod key_ids;
+pub mod keys;
+mod ledger_pg;
+pub mod service;
+pub mod sink;
+
+pub use config::{Startup, StartupError};
+pub use service::{Settings, cycle, drain_until, run, serve};

@@ -2,7 +2,7 @@
 
 The audit trail keeps an append-only record of conversations and agent actions. It is for deployments that must investigate what AI agents did. It is off by default. Then nothing is recorded, and a delete still erases.
 
-This feature is being built in stages. So far it has the settings and their checks, and the record schema with its hash chain and verifier. message-svc queues records of messages, edits, deletes, system changes, calls and accounts in an outbox. No service drains the outbox to a sink yet.
+This feature is being built in stages. So far it has the settings and their checks, and the record schema with its hash chain and verifier. message-svc queues records of messages, edits, deletes, system changes, calls and accounts in an outbox. The sink writer `push-audit` drains the outbox into a sealed daily archive. The chart does not deploy it yet.
 
 ## Configuration
 
@@ -116,16 +116,16 @@ message-svc reads the settings file at start, checks it and logs it. Settings th
 
 ### Preview only
 
-Audit is a preview until the sink writer ships. Use it in staging only. Turning it on also needs `PUSH_AUDIT_PREVIEW=1`, or message-svc refuses to start. It also refuses settings that it cannot honour yet, rather than weaken them:
+Audit is a preview. Use it in staging only. The preview now covers the outbox, the disclosure and the sink writer with its archive. The hot store, exports, retention and the startup check of the storage lock come in later stages. Turning audit on also needs `PUSH_AUDIT_PREVIEW=1`, or message-svc and push-audit refuse to start. message-svc also refuses settings that it cannot honour yet, rather than weaken them:
 
-- `onSinkFailure: failClosed`, which needs the sink writer's heartbeat.
+- `onSinkFailure: failClosed`, which needs the sink writer's heartbeat. It is not written yet.
 - `attachments: bytes` while `include` has `attachments`, which needs the copy of the bytes. Use `hash` or `metadata`.
 
 ### The outbox
 
 A change queues its record in the same transaction as the chat change. So a change never commits without its record, and a change that rolls back leaves no record. A failed record write fails the chat change too.
 
-The records wait in `messaging.audit_outbox` with the configuration version. Each record is stored as canonical JSON text, not `jsonb`, because `jsonb` refuses the character `\u0000` that a body may hold. A later stage adds the writer that drains the outbox in id order. It reads only rows older than every running transaction, so a late commit is not skipped.
+The records wait in `messaging.audit_outbox` with the configuration version. Each record is stored as canonical JSON text, not `jsonb`, because `jsonb` refuses the character `\u0000` that a body may hold. The sink writer drains the outbox, as the next section explains.
 
 ### The conversation rule
 
@@ -269,9 +269,101 @@ During a rolling update, replicas may disagree about audit.
 - So toggling audit during a rolling update converges once every replica has the same setting. Complete the rollout within the 15 minutes.
 - One case is left. An old replica with audit on may restart during a rollout that turns audit off. If it records after every window ended, its conversations are swept at the next start of a replica with audit off.
 
+## The sink writer
+
+`push-audit` is the only process that holds the trail key and the archive's credentials. It is built from the crate `push-audit-svc`. The chart does not deploy it yet, so run it by hand in staging. With audit off and no primary sink it exits at once, without reading anything else.
+
+### Draining the outbox
+
+push-audit connects to message-svc's database as its own role. `push-message-svc migrate` grants the role named by `PUSH_AUDIT_DRAIN_ROLE` reading and deleting `messaging.audit_outbox`, the drain lease, and the ledger tables. Nothing else. Create the role first, as you create the other roles. It must not be the runtime role. The step leaves the runtime role only `INSERT` on the outbox and `USAGE` on its id sequence, so message-svc queues records but cannot read, change or delete them. One transaction applies the runtime role's grants and these limits. A message-svc that runs as the database owner keeps every right.
+
+One drainer runs at a time. It holds a PostgreSQL advisory lock on its own connection and does all its work on that connection. A second replica waits for the lock. Each drainer that takes the lock raises the generation in `messaging.audit_drain_lease`. A drainer deletes outbox rows only while the lease still holds its generation. So a drainer that lost its connection during an upload can never acknowledge it.
+
+The order of the chain is the order in which rows become safe to read, not their id order. Ids are taken before commit, so a row with a lower id can commit after a higher one. The drain reads only rows whose transaction is older than every running transaction. Each row keeps the full 64-bit id of the transaction that queued it, so this stays exact past transaction id wraparound. Among the rows it reads, it goes by id. A late commit is drained in a later batch, never skipped. So ids can go down along the chain, and the chain's order is the one that counts.
+
+A record whose clock day is before the open day is not chained. push-audit waits until the clock reaches the open day, so no record lands in the wrong day.
+
+### Staging and the daily archive
+
+Each batch is chained into the day's segment and written to the staging store as one sealed part. A part is created once and never replaced. Its name holds the first sequence number and the drain generation. The outbox rows are deleted only after the part is written.
+
+A drainer that lost its lease may still finish an upload, so a part can fork the chain or land in a finished day. Reading a day walks its chain from the genesis, by sequence number and newest generation first. At a fork the newer generation wins. A part of an older generation than the one before it is stale too. A stale part is logged, never chained, and deleted with the day. Its rows were never acknowledged, so they are drained again. A day is finalized only from the parts that the current drainer recovered or wrote. Any other part of the day, such as an upload that landed after the restart, is stale. A gap or a broken link is no fork, and it stops the drain.
+
+After a day ends, push-audit finalizes it. It groups the parts into one object for each hour and writes them to the archive store. Then it writes the day's manifest, which links to the manifest of the day before. A day without records gets an empty manifest, so the days form one unbroken chain.
+
+### The ledger
+
+PostgreSQL decides which manifest of a day counts. Objects and manifests are named by the drain generation that wrote them, so a former drainer can still publish its own. But a day is finalized only when `messaging.audit_finalized_day` records it, with the manifest's hash and the parts it holds. push-audit inserts that row in one transaction that locks the lease row and checks its generation. It also refuses a manifest that leaves out a part whose rows were acknowledged. Only after the commit does it delete the day's parts.
+
+Acknowledging a part works the same way. One transaction locks the lease row, checks the generation and deletes the part's outbox rows. It records the part in `messaging.audit_acked_part` until the day is finalized. A part of a day that is finalized without it is refused, so its rows stay in the outbox and go into a later day.
+
+A restart trusts only the manifest whose hash the ledger records. It reports and ignores the manifests of former drainers.
+
+The ledger also records where each shard's chain starts: its first day and the genesis that day links to. The first drainer records it in `messaging.audit_chain_start`, under the lease, before it chains any record. A later drainer starts on the same day, so every day from the start has a manifest. A staged part of a day that the chain does not cover is a late upload. Such a day comes before the start, or is finished but has no ledger record. Its parts are stale, and they are deleted, so their rows drain again.
+
+The ledger lists each acknowledged part of a day that is not finalized. At a restart every such part must be in the staged chain of an open day, because its rows are no longer in the outbox. push-audit stops with an error when one is not: when its day is not covered, or its staged file is missing.
+
+After the ledger commits a finalized day, push-audit writes a commit marker `committed/<shard>/<day>.json` to the archive store. It holds the manifest hash and the generation. A former drainer's manifest never gets one.
+
+### Restoring the ledger and the archive
+
+The ledger is the record of the chain, and the archive holds its contents. push-audit refuses to chain when the archive holds manifests, objects or commit markers that the ledger does not account for. That happens when the ledger is empty while the archive is not, or when the archive holds days before the recorded start. It also happens when a commit marker names a day after the ledger's latest one, or another manifest than the ledger records. Then the ledger is missing or behind, for example after the database alone was restored to an earlier point. A crash between the commit and its marker leaves the latest day without one. The next start writes it.
+
+One double fault cannot be detected. A crash can come between a day's commit and its marker. If the database is then restored to before that commit, the day's manifest has no marker. It then looks like the uncommitted manifest of a former drainer, so push-audit does not refuse it. Refusing every manifest without a marker would stall normal takeovers, so this risk is accepted.
+
+So always restore the ledger and the archive from the same point. If only the database was rolled back, stop push-audit first. Copy every manifest, object and commit marker of the days after the restored ledger's latest day to a safe place for inspection. Then remove them from the archive, and restart push-audit. Restore the messaging database's ledger tables together with the archive, from the same point in time. A later stage adds an operator command that rebuilds the ledger from the verified manifests.
+
+The day is verified before anything is written to the archive. After the writes, push-audit reads the day back from the archive and verifies it again. Only then does it delete the day's parts from staging. A day that does not verify stops the drain, and its records stay in staging and in the outbox.
+
+| Object | Name |
+| --- | --- |
+| Staging part | `staging/<shard>/<day>/<first seq>-<generation>.part` |
+| Archive object | `days/<shard>/<day>/<generation>/<hour>-<first seq>.jsonl.zst` |
+| Manifest | `manifests/<shard>/<day>/<generation>.json` |
+
+### Restarts
+
+A restart has two steps. First push-audit only reads. It finds the last day that the ledger records, and verifies and syncs that day's manifest and objects again, because its hash starts the next day. It finds the staged days and walks the open days. A finished day that still has parts is read back from the archive and verified against the recorded hash. Its parts that the ledger lists count, and the rest are stale. Each part names its outbox rows. push-audit deletes the rows of every part that counts before it changes anything.
+
+Only then does it delete the parts of finished days and finalize staged days that are over. Then it resumes the chain of the last one. A crash between the two steps leaves every part in staging, so the next start finds the same rows again. No record is chained twice. A finished day whose parts were only partly deleted is settled the same way.
+
+### Encryption
+
+The trail has its own key. Each archive object and staging part has a fresh data key, which the trail key wraps. The contents are compressed with zstd and sealed with AES-256-GCM. The sealed header names the object: its name, kind, day, shard and drain generation. An object copied to another name does not open there. Manifests hold only names, counts and hashes, so they are not sealed.
+
+A staged part is checked before its outbox rows count. It must have one distinct row for each record, and records of its own day and shard in sequence.
+
+The trail key uses the key providers of attachments under its own names. push-audit refuses to start when the trail key is the attachment key. It compares local keys by their bytes. It compares cloud keys by their canonical ids: the configured key and unwrap ids on both sides, and the id that wrapping resolves for the trail key. A version in an id is ignored. Cloud key ids must be full ids: a Key Vault key URL, a KMS key ARN or a Cloud KMS key name. An alias is refused, on either side, because it cannot be compared.
+
+### Variables
+
+| Variable | Meaning |
+| --- | --- |
+| `PUSH_AUDIT_CONFIG_FILE`, `PUSH_AUDIT_PREVIEW` | The settings file and the preview acknowledgement, as for message-svc. |
+| `PUSH_MESSAGING_DATABASE_URL` | message-svc's database as the drain role. In Entra mode use `_HOST`, `_PORT`, `_NAME`, `_USER` and `_CA_FILE`. |
+| `PUSH_AUDIT_ARCHIVE_URL` | The archive store, for finalized days and manifests. |
+| `PUSH_AUDIT_STAGING_URL` | The staging store. It must differ from the archive. |
+| `PUSH_AUDIT_KEY_PROVIDER` | `local`, or a cloud provider such as `azure-key-vault`, `aws-kms` or `gcp-kms`. |
+| `PUSH_AUDIT_KEY_FILE`, `PUSH_AUDIT_KEY_FILE_SECONDARY` | With `local`: files of 32 key bytes. The secondary only unwraps, during a rotation. |
+| `PUSH_AUDIT_KEY_ID`, `PUSH_AUDIT_KEY_UNWRAP_IDS` | With a cloud provider: the key, and older keys that only unwrap. |
+
+A store URL is `file:///path`, `s3://bucket/prefix`, `gs://bucket/prefix` or `https://account.blob.core.windows.net/container/prefix`. A store in memory is refused, because it loses the trail on restart. Local files are synced to disk after each write and delete. A file can become visible before its sync fails. So push-audit syncs a staged part again before it deletes the part's rows, and a finalized day's objects and manifest again before it deletes the day's parts.
+
+### The storage lock
+
+The archive store must refuse to change or delete an object for the retention period. Set that policy on the container or bucket: a time-based retention policy on Azure, a default retention in compliance mode on S3, or a retention policy on GCS. push-audit itself only creates objects and never replaces one. It does not yet check the lock at start. Until it does, nothing proves that the store refuses changes. Keep staging in a separate container or bucket without a lock.
+
+### Limits
+
+These limits stay until the next stage:
+
+- Finalize holds a whole day of records in memory. Reading an object back accepts up to 1 GiB of text. A day of a few million records fits. A larger day needs a streaming finalize.
+- An outbox row that does not hold a valid record stalls the drain. push-audit logs it with the state `stalled` and the row id, and later records wait behind it. Remove or repair the row by hand. A later stage moves such rows aside and records the gap.
+- S3 stores take only the bucket and prefix from the URL. Custom endpoints, such as MinIO, and the checksums that S3 Object Lock needs come later.
+
 ## Record schema
 
-The record format is a pre-release until the sink writer ships. Until then it may still change under `"v":1`.
+The record format is a pre-release while audit is a preview. Until then it may still change under `"v":1`.
 
 The trail is a set of JSON lines files. Each line is one record with `"v":1`. A reader refuses any other version. The `push-audit` crate holds the model, the encoding, the chain and the verifier.
 
@@ -358,6 +450,8 @@ Agent action arguments and MCP destinations are checked before they are recorded
 ## Work still to come
 
 - The owner route that opts an agent out: auth-svc and the SDK's owner calls. It waits for the agent owner changes in auth-svc. Then the tray's opt-out box can be turned on.
-- `ERROR_CODE_AUDIT_UNAVAILABLE` is reserved for `onSinkFailure: failClosed`, which needs the sink writer.
+- `ERROR_CODE_AUDIT_UNAVAILABLE` is reserved for `onSinkFailure: failClosed`, which needs the sink writer's heartbeat.
+- An operator command (stage S9) that rebuilds the ledger from the verified manifests of the archive.
+- The rest of the sink writer: its chart deployment, the startup check of the storage lock and the heartbeat. Then the bound of the outbox, `sink.outage` records and an `audit.config` record when the settings change.
 
 - Retention (stages S10 and S11): reconcile account deletions from chat's tombstones in `messaging.deleted_user`. A deletion while audit was off has no `account.deleted` marker, but the tombstone keeps the deletion and its time. Apply `retention.deletedAccountDays` from that time.

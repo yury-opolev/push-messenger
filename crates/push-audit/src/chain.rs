@@ -77,6 +77,26 @@ impl ChainWriter {
         }
     }
 
+    /// Continues a segment after a restart, from its first and last chained records.
+    pub fn resume(
+        segment: Segment,
+        genesis: Hash,
+        first: &ChainedRecord,
+        last: &ChainedRecord,
+    ) -> ChainWriter {
+        ChainWriter {
+            segment,
+            genesis,
+            records: last.seq,
+            first_hash: Some(first.hash),
+            last_hash: last.hash,
+        }
+    }
+
+    pub fn segment(&self) -> Segment {
+        self.segment
+    }
+
     /// Chains a record. A record without a canonical form is refused and changes nothing.
     pub fn append(
         &mut self,

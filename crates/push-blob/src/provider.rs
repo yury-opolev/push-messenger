@@ -89,6 +89,11 @@ impl ObjectBlobStore {
             .map_err(|_| error("configuration"))
     }
 
+    /// The objects under this store's prefix, for a service that names its own objects.
+    pub fn object_store(&self) -> Arc<dyn ObjectStore> {
+        Arc::clone(&self.backend)
+    }
+
     /// Clean completed staging objects left by crashes or failed cleanup.
     /// Only call with a grace period longer than the longest upload.
     /// Incomplete multipart uploads require provider lifecycle rules.

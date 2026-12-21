@@ -1,0 +1,10 @@
+//! The sink writer's archive and drain, against stores in memory and PostgreSQL.
+
+mod archive;
+mod common;
+mod drain;
+mod faulty;
+mod reconcile;
+mod recovery;
+mod run_loop;
+mod world;

@@ -319,6 +319,7 @@ at start-up.
 | `PUSH_CALLS_DISCONNECT_GRACE_SECONDS` | how long a party device may be gone before its call fails, 5 to 120 | `30` |
 | `PUSH_ATTACHMENTS_ENABLED` | `true` or `false`: serve image attachments ([docs/attachments.md](docs/attachments.md), which lists the limits, quotas and link TTL variables) | `false` |
 | `PUSH_ATTACHMENT_LINK_KEY` (or `_FILE`) | base64 of at least 32 bytes, the HMAC key of attachment download links | required when attachments are enabled |
+| `PUSH_AUDIT_DRAIN_ROLE` | `push-message-svc migrate` only: the role of the audit sink writer, granted only reading and deleting `messaging.audit_outbox` and the drain lease; it must differ from `PUSH_DATABASE_RUNTIME_ROLE`, which keeps only `INSERT` on the outbox ([audit trail](docs/audit-trail.md#the-sink-writer)) | none |
 
 `push-gateway`:
 
