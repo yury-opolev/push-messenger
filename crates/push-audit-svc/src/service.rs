@@ -26,7 +26,8 @@ use crate::drain::{Drain, DrainError};
 use crate::lock_probe::{self, Backend};
 use crate::sink;
 use crate::sink_state::{self, Beat};
-use crate::trail::Trail;
+use crate::trail::{Trail, Unverified};
+use crate::trail_notes;
 
 /// How the drain paces itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,7 +91,10 @@ pub async fn serve(
     let tokens = tokens_for(&config.database, azure.as_ref(), shutdown.clone()).await?;
     let connector = Connector::for_target(&config.database, tokens.as_ref())?;
     let trail = Trail {
-        unverified: Some(backend.name()),
+        unverified: Some(Unverified {
+            backend: backend.name(),
+            run: uuid::Uuid::new_v4(),
+        }),
         ..Trail::of(&config.audit)
     };
     drain_until(&connector, &stores, &trail, settings, &shutdown).await;
@@ -157,11 +161,11 @@ async fn session(
         return Ok(());
     };
     sink_state::notice(&mut drain, generation).await?;
-    if sink_state::note_unverified(&mut drain, trail, generation).await? {
+    if trail_notes::note_unverified(&mut drain, trail, generation).await? {
         tracing::warn!("the archive is unverified; recorded archive.unverified");
     }
     let mut archive = recover(&mut drain, stores, settings.shard, generation).await?;
-    if sink_state::note_config(&mut drain, trail, generation, Utc::now()).await? {
+    if trail_notes::note_config(&mut drain, trail, generation, Utc::now()).await? {
         tracing::info!(version = %trail.version, "the audit settings changed; recording them");
     }
     tracing::info!(day = %archive.day(), generation, "draining the audit outbox");
@@ -172,6 +176,7 @@ async fn session(
         last: None,
     };
     while !shutdown.is_cancelled() {
+        sink_state::notice(&mut drain, generation).await?;
         let now = Timestamp(Utc::now());
         let behind = now.day() < archive.day();
         let moved = cycle(&mut drain, &mut archive, settings.batch, now).await?;

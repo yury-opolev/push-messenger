@@ -16,8 +16,8 @@ pub async fn grant_audit_drain_access(pool: &PgPool, role: &str) -> Result<(), s
          GRANT SELECT, INSERT, DELETE ON messaging.audit_outbox TO \"{role}\"; \
          GRANT USAGE ON SEQUENCE messaging.audit_outbox_id_seq TO \"{role}\"; \
          GRANT SELECT, INSERT, UPDATE ON messaging.audit_sink_state TO \"{role}\"; \
-         GRANT SELECT, UPDATE ON messaging.audit_capacity TO \"{role}\"; \
-         GRANT SELECT, UPDATE ON messaging.audit_refusal TO \"{role}\"; \
+         GRANT SELECT ON messaging.audit_capacity TO \"{role}\"; \
+         GRANT SELECT, UPDATE ON messaging.audit_capacity_freed TO \"{role}\"; \
          GRANT SELECT, INSERT ON messaging.audit_config_version TO \"{role}\"; \
          GRANT SELECT, INSERT, UPDATE ON messaging.audit_config_current TO \"{role}\"; \
          GRANT SELECT, INSERT, UPDATE ON messaging.audit_drain_lease TO \"{role}\"; \
@@ -45,9 +45,11 @@ pub async fn grant_messaging_runtime_access(pool: &PgPool, role: &str) -> Result
          REVOKE ALL ON messaging.audit_chain_start FROM \"{role}\"; \
          REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON messaging.audit_sink_state FROM \"{role}\"; \
          REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON messaging.audit_capacity FROM \"{role}\"; \
-         GRANT UPDATE (pending) ON messaging.audit_capacity TO \"{role}\"; \
-         REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON messaging.audit_refusal FROM \"{role}\"; \
-         GRANT UPDATE (refused, first_at) ON messaging.audit_refusal TO \"{role}\"; \
+         GRANT UPDATE (queued, refused, first_refused_at) ON messaging.audit_capacity \
+             TO \"{role}\"; \
+         REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON messaging.audit_capacity_freed \
+             FROM \"{role}\"; \
+         REVOKE EXECUTE ON FUNCTION messaging.audit_remove_unreadable(bigint) FROM \"{role}\"; \
          REVOKE UPDATE, DELETE, TRUNCATE ON messaging.audit_config_version FROM \"{role}\"; \
          REVOKE DELETE, TRUNCATE ON messaging.audit_config_current FROM \"{role}\"",
         runtime_grants("messaging", role)?

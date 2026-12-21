@@ -20,8 +20,17 @@ pub struct Trail {
     pub settings: Value,
     /// `buffer.maxRecords`: the bound of the outbox.
     pub bound: i64,
-    /// The backend of an archive that nothing proves locked, for `archive.unverified`.
-    pub unverified: Option<&'static str>,
+    /// An archive that nothing proves locked, for `archive.unverified`.
+    pub unverified: Option<Unverified>,
+}
+
+/// An archive that nothing proves locked, and the start of push-audit that runs with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unverified {
+    /// The kind of store, such as `file`.
+    pub backend: &'static str,
+    /// A fresh id for each start of push-audit.
+    pub run: Uuid,
 }
 
 impl Trail {

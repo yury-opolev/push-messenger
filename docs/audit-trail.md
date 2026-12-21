@@ -349,13 +349,15 @@ A store URL is `file:///path`, `s3://bucket/prefix`, `gs://bucket/prefix` or `ht
 
 ### Heartbeat and outages
 
-push-audit writes a heartbeat into `messaging.audit_sink_state` every 10 seconds. Each one holds for 60 seconds by the database clock. It renews it only after a drain cycle went through. An unreadable row, a failure of the database, the stores or the key, or a clock behind the open day stops it. A long finalize at the end of a day delays it too.
+push-audit writes a heartbeat into `messaging.audit_sink_state` every 10 seconds. Each one holds for 60 seconds by the database clock. message-svc reads that clock as it checks, after any wait of the chat transaction. It renews it only after a drain cycle went through. An unreadable row, a failure of the database, the stores or the key, or a clock behind the open day stops it. A long finalize at the end of a day delays it too.
 
-The outbox has a bound, `buffer.maxRecords`. `messaging.audit_capacity` counts the records that wait against it, in up to 16 shards. A transaction counts its records in the shard of its transaction id. Each shard holds an equal slice of the bound, so the sum never passes it. A slice can fill before the others, so refusals may start a little before the whole bound waits. A record whose slice is full is not queued. Its refusal is counted in `messaging.audit_refusal`, with the time of the first one, and the chat change still commits. Both counts belong to the chat transaction, so a change that rolls back counts nothing. The drain lowers the count in the transaction that deletes the rows.
+The outbox has a bound, `buffer.maxRecords`. `messaging.audit_capacity` counts the records that wait against it, in up to 16 shards. A transaction counts its records in the shard of its transaction id. Each shard holds an equal slice of the bound, so the sum never passes it. A slice can fill before the others, so refusals may start a little before the whole bound waits. A record whose slice is full is not queued. Its refusal is counted in the same row, with the time of the first one, and the chat change still commits. Both counts belong to the chat transaction, so a change that rolls back counts nothing.
+
+A producer locks only its shard's row, and it locks it first, whether it queues or refuses. Deletes never touch that row. A trigger on the outbox counts each deleted row once in `messaging.audit_capacity_freed`, whoever deletes it. push-audit marks reported refusals there too. A shard's waiting records are its queued records less the freed ones. So a chat change never waits on the drain, and the drain never waits on a chat change. They cannot deadlock.
 
 The trail's own records do not count and are never refused: `audit.config`, `recording.changed`, `opt_out.changed`, `sink.outage` and the others without a family. They are few, so the outbox can pass the bound by a few of them.
 
-push-audit opens an outage when it finds its last heartbeat expired, or finds refused records. It checks the heartbeat at the start of a session, before it drains anything. It notes the start: the time the heartbeat ran out, or the first refusal. It notes `buffered`, the counted records waiting then, before it drains any of them. And it notes the watermark: the highest outbox id then. The outage closes at the first heartbeat after no row up to the watermark waits. In that transaction push-audit takes every refusal, queues one `sink.outage` record and starts the count again. The record holds the start, the end, `buffered` and the refusals. Its start is the earliest of the two times. A refusal counted after that starts the next outage.
+push-audit opens an outage when it finds its last heartbeat expired, or finds refused records. It checks at the start of a session and before each cycle, so before it acknowledges any row. It notes the start: the time the heartbeat ran out, or the first refusal. It notes `buffered`, the counted records waiting then, before it drains any of them. And it notes the watermark: the highest outbox id then. The outage closes at the first heartbeat after no row up to the watermark waits. In that transaction push-audit takes every refusal, queues one `sink.outage` record and starts the count again. The record holds the start, the end, `buffered` and the refusals. Its start is the earliest of the two times. A refusal counted after that starts the next outage.
 
 For alerts, `messaging.audit_sink_state` holds `refused` and `refused_since`: the refusals not reported yet, as of the last heartbeat. `outage_since` is set while an outage is open.
 
@@ -371,7 +373,7 @@ The archive store must refuse to change or delete an object for the retention pe
 
 push-audit must prove the lock before it runs, and this stage proves it for no store yet. The stores answer differently. S3 Object Lock keeps each version and accepts a new one, and a delete only adds a delete marker. Azure and GCS refuse a change with their own errors. So push-audit refuses an S3, Azure or GCS archive at start: "WORM verification for s3 is not yet supported (S7c)". Stage S7c adds checks for each store. For S3 they cover the version id, compliance mode, the retain-until date, the original version and delete markers. For Azure they cover a locked retention policy.
 
-A store of local files cannot be locked. push-audit runs with it only with `PUSH_AUDIT_UNLOCKED_ARCHIVE=1`, for development. It then warns loudly at each start. At the start of each drain session it queues an `archive.unverified` record, so the trail itself says that nothing proved its archive.
+A store of local files cannot be locked. push-audit runs with it only with `PUSH_AUDIT_UNLOCKED_ARCHIVE=1`, for development. It then warns loudly at each start. Once for each start of push-audit it queues an `archive.unverified` record, so the trail itself says that nothing proved its archive. A session that fails and starts again records nothing more.
 
 The probe that verified stores will run is ready. It writes a small object under `lock-probe/`, then tries to overwrite and delete it. Each attempt must fail with the store's own refusal, such as a failed precondition. Any other failure, such as a lost connection, proves nothing and stops push-audit. The probe must then read back unchanged.
 
@@ -395,8 +397,10 @@ The `audit` image is a preview, and the image workflow does not publish it. Buil
 These limits stay until the next stage:
 
 - Finalize holds a whole day of records in memory. Reading an object back accepts up to 1 GiB of text. A day of a few million records fits. A larger day needs a streaming finalize.
-- An outbox row that does not hold a valid record stalls the drain. push-audit logs it with the state `stalled` and the row id, and later records wait behind it. Remove or repair the row by hand. A later stage moves such rows aside and records the gap.
+- An outbox row that does not hold a valid record stalls the drain. push-audit logs it with the state `stalled` and the row id, and later records wait behind it. Stage S7c moves such rows aside on its own. Until then, remove the row as described below.
 - S3 stores take only the bucket and prefix from the URL. Custom endpoints, such as MinIO, and the checksums that S3 Object Lock needs come later.
+
+To remove an unreadable row, connect to the messaging database as its owner. First copy the row to a safe place for inspection, for example with `\copy (SELECT * FROM messaging.audit_outbox WHERE id = <id>) TO 'row.csv' CSV`. Then run `SELECT messaging.audit_remove_unreadable(<id>)`. It deletes the row, frees its place in the bound and counts it as refused. So the next `sink.outage` record states the gap. Do not delete outbox rows with `TRUNCATE`, which frees nothing.
 
 ## Record schema
 

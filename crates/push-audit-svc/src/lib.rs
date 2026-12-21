@@ -17,6 +17,7 @@ pub mod service;
 pub mod sink;
 pub mod sink_state;
 pub mod trail;
+pub mod trail_notes;
 
 pub use config::{Startup, StartupError};
 pub use service::{Settings, cycle, drain_until, run, serve};

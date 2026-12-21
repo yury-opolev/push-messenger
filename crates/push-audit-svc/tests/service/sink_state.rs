@@ -9,33 +9,32 @@ use push_audit::record::trail::SinkOutage;
 use push_audit::record::{AuditRecord, Body, Payload};
 use push_audit_svc::Trail;
 use push_audit_svc::drain::Drain;
-use push_audit_svc::sink_state::{Beat, beat, note_config, note_unverified, notice};
-use push_domain::audit::AuditSettings;
+use push_audit_svc::sink_state::{Beat, beat, notice};
 use push_domain::audit::AuditTx;
-use push_domain::{Messaging, NoopNotifier, Store, SystemClock, Tx};
+use push_domain::{Store, Tx};
 use push_store::PgStore;
 use sqlx::PgPool;
 
 use crate::common::record;
 use crate::world::{World, ack};
 
-fn trail() -> Trail {
+pub(crate) fn trail() -> Trail {
     Trail::of(&AuditConfig::default())
 }
 
-fn pulse(generation: i64) -> Beat {
+pub(crate) fn pulse(generation: i64) -> Beat {
     Beat {
         generation,
         healthy_for: Duration::from_secs(60),
     }
 }
 
-fn runtime(world: &World) -> PgStore {
+pub(crate) fn runtime(world: &World) -> PgStore {
     PgStore::new(PgPool::connect_lazy(&world.runtime_url).unwrap())
 }
 
 /// Offers one counted record as message-svc's runtime role does, and commits or rolls back.
-async fn offer(runtime: &PgStore, bound: i64, commit: bool) -> bool {
+pub(crate) async fn offer(runtime: &PgStore, bound: i64, commit: bool) -> bool {
     let mut tx = runtime.begin().await.unwrap();
     let queued = tx
         .queue_audit_record(&record(1), Some(bound))
@@ -50,10 +49,12 @@ async fn offer(runtime: &PgStore, bound: i64, commit: bool) -> bool {
 }
 
 /// The counted records, the refusals, and the counted rows in the outbox.
-async fn counts(world: &World) -> (i64, i64, i64) {
+pub(crate) async fn counts(world: &World) -> (i64, i64, i64) {
     sqlx::query_as(
-        "SELECT (SELECT sum(pending)::bigint FROM messaging.audit_capacity), \
-         (SELECT sum(refused)::bigint FROM messaging.audit_refusal), \
+        "SELECT (SELECT sum(c.queued - f.freed)::bigint FROM messaging.audit_capacity c \
+         JOIN messaging.audit_capacity_freed f ON f.shard = c.shard), \
+         (SELECT sum(c.refused - f.refusals_reported)::bigint FROM messaging.audit_capacity c \
+         JOIN messaging.audit_capacity_freed f ON f.shard = c.shard), \
          (SELECT count(*) FROM messaging.audit_outbox WHERE capacity_shard IS NOT NULL)",
     )
     .fetch_one(&world.owner)
@@ -61,13 +62,13 @@ async fn counts(world: &World) -> (i64, i64, i64) {
     .unwrap()
 }
 
-async fn locked_drain(world: &World) -> (Drain, i64) {
+pub(crate) async fn locked_drain(world: &World) -> (Drain, i64) {
     let mut drain = world.drain().await;
     let generation = drain.try_lock().await.unwrap().unwrap();
     (drain, generation)
 }
 
-async fn outages(drain: &mut Drain) -> Vec<SinkOutage> {
+pub(crate) async fn outages(drain: &mut Drain) -> Vec<SinkOutage> {
     let ready: Vec<AuditRecord> = drain
         .ready(1000)
         .await
@@ -85,7 +86,7 @@ async fn outages(drain: &mut Drain) -> Vec<SinkOutage> {
 }
 
 /// The counted rows waiting, by id.
-async fn counted_rows(world: &World) -> Vec<i64> {
+pub(crate) async fn counted_rows(world: &World) -> Vec<i64> {
     sqlx::query_scalar(
         "SELECT id FROM messaging.audit_outbox WHERE capacity_shard IS NOT NULL ORDER BY id",
     )
@@ -95,7 +96,7 @@ async fn counted_rows(world: &World) -> Vec<i64> {
 }
 
 /// The heartbeat, the refusals left to report and the open outage's start.
-async fn state(world: &World) -> (Option<DateTime<Utc>>, i64, Option<DateTime<Utc>>) {
+pub(crate) async fn state(world: &World) -> (Option<DateTime<Utc>>, i64, Option<DateTime<Utc>>) {
     sqlx::query_as("SELECT healthy_until, refused, outage_since FROM messaging.audit_sink_state")
         .fetch_one(&world.owner)
         .await
@@ -240,100 +241,4 @@ async fn refusals_alone_open_an_outage_that_alerts_until_the_backlog_drained() {
     assert_eq!((reported[0].buffered, reported[0].refused), (1, 1));
     assert_eq!(Some(reported[0].started_at.0), open);
     assert_eq!(state(&world).await.1, 0);
-}
-
-/// Settings with audit on, told apart by their bound.
-fn settings(bound: i64) -> AuditConfig {
-    let mut config = AuditConfig {
-        enabled: true,
-        ..AuditConfig::default()
-    };
-    config.retention.days = Some(30);
-    config.buffer.max_records = bound;
-    config
-}
-
-/// message-svc starting with `config`, as its runtime role.
-async fn start_message_svc(world: &World, config: AuditConfig) {
-    let messaging = Messaging::new(runtime(world), SystemClock, NoopNotifier)
-        .with_audit(AuditSettings::new(config));
-    messaging.register_audit_on().await.unwrap();
-}
-
-#[tokio::test]
-async fn each_change_of_the_settings_is_recorded_once_whoever_starts_with_it() {
-    let world = World::new().await;
-    let (a, b, c) = (settings(10), settings(20), settings(30));
-
-    start_message_svc(&world, a.clone()).await;
-    start_message_svc(&world, a.clone()).await;
-    start_message_svc(&world, b.clone()).await;
-    let (mut drain, generation) = locked_drain(&world).await;
-    let now = Utc::now();
-    assert!(
-        note_config(&mut drain, &Trail::of(&c), generation, now)
-            .await
-            .unwrap()
-    );
-    assert!(
-        !note_config(&mut drain, &Trail::of(&c), generation, now)
-            .await
-            .unwrap()
-    );
-    let fenced = note_config(&mut drain, &Trail::of(&a), generation - 1, now).await;
-
-    assert!(fenced.is_err());
-    let records = drain.ready(1000).await.unwrap();
-    let applied: Vec<_> = records
-        .iter()
-        .map(|queued| match &queued.record.body {
-            Body::Plain(Payload::ConfigApplied(applied)) => (
-                queued.record.config_version.clone(),
-                applied.previous_version.clone(),
-            ),
-            other => panic!("{other:?}"),
-        })
-        .collect();
-    let version = |config: &AuditConfig| config.version().to_string();
-    assert_eq!(
-        applied,
-        [
-            (version(&a), None),
-            (version(&b), Some(version(&a))),
-            (version(&c), Some(version(&b))),
-        ]
-    );
-}
-
-#[tokio::test]
-async fn an_unverified_archive_is_recorded_under_the_lease() {
-    let world = World::new().await;
-    let (mut drain, generation) = locked_drain(&world).await;
-    let unverified = Trail {
-        unverified: Some("file"),
-        ..trail()
-    };
-
-    assert!(
-        !note_unverified(&mut drain, &trail(), generation)
-            .await
-            .unwrap()
-    );
-    assert!(
-        note_unverified(&mut drain, &unverified, generation)
-            .await
-            .unwrap()
-    );
-    let fenced = note_unverified(&mut drain, &unverified, generation - 1).await;
-
-    assert!(fenced.is_err());
-    let records = drain.ready(10).await.unwrap();
-    assert_eq!(records.len(), 1);
-    let Body::Plain(Payload::ArchiveUnverified(recorded)) = &records[0].record.body else {
-        panic!("{:?}", records[0].record);
-    };
-    assert_eq!(
-        (recorded.backend.as_str(), recorded.reason.as_str()),
-        ("file", "unlocked_override")
-    );
 }

@@ -5,28 +5,69 @@
 -- than queue behind long transactions.
 SET LOCAL lock_timeout = '5s';
 
--- The records waiting in the outbox that count against buffer.maxRecords, in 16 shards.
--- A transaction counts its records in the shard of its transaction id. Each shard holds a
--- slice of the bound, so the sum never passes it. The drain lowers the count in the
--- transaction that deletes the rows.
+-- The bound of the outbox, in 16 shards. A transaction counts its records in the shard of
+-- its transaction id; each shard holds a slice of buffer.maxRecords, so the sum never
+-- passes it. Producers write only audit_capacity, and each locks only its shard's row.
+-- Deletes write only audit_capacity_freed. So a chat change never waits on the drain, and
+-- the drain never waits on a chat change. A shard's waiting records are queued less freed.
 CREATE TABLE messaging.audit_capacity (
-    shard   smallint PRIMARY KEY CHECK (shard >= 0 AND shard < 16),
-    pending bigint NOT NULL DEFAULT 0 CHECK (pending >= 0)
+    shard            smallint PRIMARY KEY CHECK (shard >= 0 AND shard < 16),
+    queued           bigint NOT NULL DEFAULT 0 CHECK (queued >= 0),
+    -- Records refused over the bound, and the first refusal not yet reported.
+    refused          bigint NOT NULL DEFAULT 0 CHECK (refused >= 0),
+    first_refused_at timestamptz
 );
 INSERT INTO messaging.audit_capacity (shard) SELECT generate_series(0, 15);
+
+-- What deletes freed, and the refusals that push-audit reported in sink.outage records.
+CREATE TABLE messaging.audit_capacity_freed (
+    shard              smallint PRIMARY KEY REFERENCES messaging.audit_capacity,
+    freed              bigint NOT NULL DEFAULT 0 CHECK (freed >= 0),
+    refusals_reported  bigint NOT NULL DEFAULT 0 CHECK (refusals_reported >= 0),
+    reported_at        timestamptz
+);
+INSERT INTO messaging.audit_capacity_freed (shard) SELECT generate_series(0, 15);
 
 -- The shard a row counts in. NULL for the trail's own records, which do not count, and for
 -- rows queued before this migration.
 ALTER TABLE messaging.audit_outbox ADD COLUMN capacity_shard smallint;
 
--- Records refused over the bound, by shard, with the first refusal. A refusal is counted in
--- the chat transaction, so a change that rolls back counts nothing.
-CREATE TABLE messaging.audit_refusal (
-    shard    smallint PRIMARY KEY CHECK (shard >= 0 AND shard < 16),
-    refused  bigint NOT NULL DEFAULT 0 CHECK (refused >= 0),
-    first_at timestamptz
-);
-INSERT INTO messaging.audit_refusal (shard) SELECT generate_series(0, 15);
+-- Every delete of counted rows frees their capacity once, whoever deletes them: the drain,
+-- or an operator who removes a row by hand. TRUNCATE frees nothing; do not use it.
+CREATE FUNCTION messaging.audit_outbox_freed() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE messaging.audit_capacity_freed f SET freed = f.freed + g.rows
+    FROM (SELECT capacity_shard, count(*) AS rows FROM gone
+          WHERE capacity_shard IS NOT NULL GROUP BY capacity_shard) g
+    WHERE f.shard = g.capacity_shard;
+    RETURN NULL;
+END
+$$;
+CREATE TRIGGER audit_outbox_freed AFTER DELETE ON messaging.audit_outbox
+    REFERENCING OLD TABLE AS gone FOR EACH STATEMENT
+    EXECUTE FUNCTION messaging.audit_outbox_freed();
+
+-- Removes an outbox row that holds no valid record, as its owner, until push-audit can
+-- move such rows aside. It counts the row as refused, so the next sink.outage record
+-- states the gap. Returns whether the row existed.
+CREATE FUNCTION messaging.audit_remove_unreadable(row_id bigint) RETURNS boolean
+LANGUAGE plpgsql AS $$
+DECLARE
+    counted smallint;
+BEGIN
+    DELETE FROM messaging.audit_outbox WHERE id = row_id RETURNING capacity_shard INTO counted;
+    IF NOT FOUND THEN
+        RETURN false;
+    END IF;
+    UPDATE messaging.audit_capacity c SET refused = c.refused + 1,
+        first_refused_at = CASE WHEN c.refused = f.refusals_reported THEN clock_timestamp()
+            ELSE least(coalesce(c.first_refused_at, clock_timestamp()), clock_timestamp()) END
+    FROM messaging.audit_capacity_freed f
+    WHERE c.shard = coalesce(counted, 0) AND f.shard = c.shard;
+    RETURN true;
+END
+$$;
+REVOKE ALL ON FUNCTION messaging.audit_remove_unreadable(bigint) FROM PUBLIC;
 
 -- The open outage that push-audit noticed: since when, the rows waiting before it drained
 -- any, and the highest outbox id then. refused and refused_since copy the refusals not yet
@@ -35,7 +76,9 @@ ALTER TABLE messaging.audit_sink_state
     ADD COLUMN refused_since timestamptz,
     ADD COLUMN outage_since timestamptz,
     ADD COLUMN outage_buffered bigint CHECK (outage_buffered >= 0),
-    ADD COLUMN outage_watermark bigint;
+    ADD COLUMN outage_watermark bigint,
+    -- The start of push-audit that last recorded archive.unverified.
+    ADD COLUMN unverified_run uuid;
 INSERT INTO messaging.audit_sink_state DEFAULT VALUES ON CONFLICT DO NOTHING;
 
 -- The effective settings that message-svc or push-audit ran with (A2): each version once,

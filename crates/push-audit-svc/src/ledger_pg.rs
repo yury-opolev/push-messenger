@@ -14,15 +14,9 @@ use crate::archive::ArchiveError;
 use crate::archive::ledger::{ChainStart, FinalizedDay, Ledger, PartAck};
 use crate::drain::Drain;
 
-/// Deletes the rows of a part and frees what they counted against the bound, in one
-/// statement. A row deleted before frees nothing again.
-const REMOVE: &str = "\
-    WITH gone AS (DELETE FROM messaging.audit_outbox WHERE id = ANY($1) \
-        RETURNING capacity_shard), \
-    freed AS (SELECT capacity_shard, count(*) AS rows FROM gone \
-        WHERE capacity_shard IS NOT NULL GROUP BY capacity_shard) \
-    UPDATE messaging.audit_capacity c SET pending = c.pending - freed.rows \
-    FROM freed WHERE c.shard = freed.capacity_shard";
+/// Deletes the rows of a part. The outbox's trigger frees what they counted against the
+/// bound, once for each row deleted.
+const REMOVE: &str = "DELETE FROM messaging.audit_outbox WHERE id = ANY($1)";
 
 const DAY: &str = "SELECT day, manifest_hash, generation, parts \
     FROM messaging.audit_finalized_day WHERE shard = $1";

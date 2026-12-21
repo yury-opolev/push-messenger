@@ -1,12 +1,13 @@
-//! The sink writer's row in `messaging.audit_sink_state`: its heartbeat, the outages it
-//! reports and the settings it last recorded (docs/audit-trail.md, "Heartbeat and outages").
+//! The sink writer's row in `messaging.audit_sink_state`: its heartbeat and the outages it
+//! reports (docs/audit-trail.md, "Heartbeat and outages").
 //!
 //! Each change runs in one transaction on the drainer's connection. It locks the lease row
 //! and checks the generation first, then locks the state row. So only the current drainer
 //! writes the heartbeat. Times come from the database clock, as message-svc reads them.
 //!
 //! An outage episode opens when the drainer finds its heartbeat expired, or finds refused
-//! records. It notes the start, the counted records waiting before it drains any, and the
+//! records. It looks at the start of each session and before each cycle, so before it
+//! acknowledges any row. It notes the start, the counted records waiting then, and the
 //! highest outbox id then: the watermark. The episode closes once no row up to the
 //! watermark waits. In that transaction the drainer takes the refusals and queues one
 //! `sink.outage` record.
@@ -14,26 +15,48 @@
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
-use push_audit::Label;
-use push_audit::record::trail::{ArchiveUnverified, ConfigApplied, SinkOutage};
+use push_audit::record::trail::SinkOutage;
 use push_audit::record::{Payload, Timestamp};
 use sqlx::{Connection, PgConnection, Row};
 
 use crate::archive::ArchiveError;
 use crate::drain::Drain;
 use crate::ledger_pg::{failed, leased, settle};
-use push_store::register_audit_config;
-
 use crate::trail::{Trail, queue};
 
 /// The counted records waiting, and the highest outbox id.
-const BACKLOG: &str = "SELECT (SELECT coalesce(sum(pending), 0)::bigint \
-    FROM messaging.audit_capacity), \
+const BACKLOG: &str = "SELECT (SELECT coalesce(sum(c.queued - f.freed), 0)::bigint \
+    FROM messaging.audit_capacity c \
+    JOIN messaging.audit_capacity_freed f ON f.shard = c.shard), \
     (SELECT coalesce(max(id), 0) FROM messaging.audit_outbox)";
 
-/// The refusals not yet reported, and the first of them.
-const REFUSALS: &str = "SELECT coalesce(sum(refused), 0)::bigint, min(first_at) \
-    FROM messaging.audit_refusal";
+/// The refusals not yet reported, and the first of them. A first refusal from before the
+/// last report is stale, so the report's time bounds it.
+const REFUSALS: &str = "SELECT coalesce(sum(c.refused - f.refusals_reported), 0)::bigint, \
+    min(greatest(c.first_refused_at, f.reported_at)) \
+        FILTER (WHERE c.refused > f.refusals_reported) \
+    FROM messaging.audit_capacity c \
+    JOIN messaging.audit_capacity_freed f ON f.shard = c.shard";
+
+/// Marks the refusals counted now as reported, without locking a producer's row, and
+/// answers how many there were and the first. Only the drainer writes the reported counts.
+const TAKE: &str = "WITH taken AS (UPDATE messaging.audit_capacity_freed f \
+    SET refusals_reported = s.refused, reported_at = clock_timestamp() \
+    FROM (SELECT c.shard, c.refused, c.first_refused_at, r.refusals_reported AS before, \
+        r.reported_at AS before_at FROM messaging.audit_capacity c \
+        JOIN messaging.audit_capacity_freed r ON r.shard = c.shard) s \
+    WHERE f.shard = s.shard AND s.refused > s.before \
+    RETURNING s.refused - s.before AS refused, \
+        greatest(s.first_refused_at, s.before_at) AS first_at) \
+    SELECT coalesce(sum(refused), 0)::bigint, min(first_at) FROM taken";
+
+/// Whether an outage may be due: none is open, and the heartbeat expired or refusals wait.
+const DUE: &str = "SELECT coalesce((SELECT outage_since IS NULL \
+    AND (healthy_until < clock_timestamp() OR EXISTS (SELECT 1 \
+        FROM messaging.audit_capacity c \
+        JOIN messaging.audit_capacity_freed f ON f.shard = c.shard \
+        WHERE c.refused > f.refusals_reported)) \
+    FROM messaging.audit_sink_state), true)";
 
 /// One heartbeat of the drainer that holds `generation`.
 #[derive(Clone, Copy, Debug)]
@@ -66,9 +89,17 @@ struct Refusals {
     first_at: Option<DateTime<Utc>>,
 }
 
-/// At the start of a session, before it drains anything: opens an outage when the last
-/// heartbeat expired, with the records waiting then.
+/// At the start of a session and before each cycle, so before it acknowledges anything:
+/// opens an outage when the last heartbeat expired or refusals wait, with the records
+/// waiting then. One read when nothing is due.
 pub async fn notice(drain: &mut Drain, generation: i64) -> Result<(), ArchiveError> {
+    let due: bool = sqlx::query_scalar(DUE)
+        .fetch_one(&mut drain.connection)
+        .await
+        .map_err(failed)?;
+    if !due {
+        return Ok(());
+    }
     let mut transaction = drain.connection.begin().await.map_err(failed)?;
     let decided = notice_in(&mut transaction, generation).await;
     settle(transaction, decided).await
@@ -77,11 +108,23 @@ pub async fn notice(drain: &mut Drain, generation: i64) -> Result<(), ArchiveErr
 async fn notice_in(transaction: &mut PgConnection, generation: i64) -> Result<(), ArchiveError> {
     leased(transaction, generation).await?;
     let mut state = locked(transaction).await?;
-    if let Some(expired) = state.healthy_until.filter(|until| *until < state.now) {
-        open(transaction, &mut state, expired).await?;
-    }
-    let seen = refusals(transaction, false).await?;
+    let seen = open_due(transaction, &mut state).await?;
     store(transaction, &state, seen, state.healthy_until).await
+}
+
+/// Opens an outage when the heartbeat expired or refusals wait. Returns the refusals seen.
+async fn open_due(
+    transaction: &mut PgConnection,
+    state: &mut State,
+) -> Result<Refusals, ArchiveError> {
+    if let Some(expired) = state.healthy_until.filter(|until| *until < state.now) {
+        open(transaction, state, expired).await?;
+    }
+    let seen = refusals(transaction).await?;
+    if let Some(first) = seen.first_at {
+        open(transaction, state, first).await?;
+    }
+    Ok(seen)
 }
 
 /// Renews the heartbeat after the drain made progress. Opens an outage for refusals, and
@@ -99,13 +142,7 @@ async fn beat_in(
 ) -> Result<(), ArchiveError> {
     leased(transaction, beat.generation).await?;
     let mut state = locked(transaction).await?;
-    if let Some(expired) = state.healthy_until.filter(|until| *until < state.now) {
-        open(transaction, &mut state, expired).await?;
-    }
-    let seen = refusals(transaction, false).await?;
-    if let Some(first) = seen.first_at {
-        open(transaction, &mut state, first).await?;
-    }
+    let seen = open_due(transaction, &mut state).await?;
     let pending = match state.outage {
         Some(episode) if passed(transaction, episode.watermark).await? => {
             close(transaction, trail, &mut state, episode).await?
@@ -155,7 +192,11 @@ async fn close(
     state: &mut State,
     episode: Episode,
 ) -> Result<Refusals, ArchiveError> {
-    let taken = refusals(transaction, true).await?;
+    let (refused, first_at): (i64, Option<DateTime<Utc>>) = sqlx::query_as(TAKE)
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(failed)?;
+    let taken = Refusals { refused, first_at };
     let started = taken
         .first_at
         .map_or(episode.since, |first| first.min(episode.since));
@@ -167,92 +208,17 @@ async fn close(
     };
     let record = trail.record(state.now, Payload::SinkOutage(outage));
     queue(transaction, &record).await?;
-    sqlx::query("UPDATE messaging.audit_refusal SET refused = 0, first_at = NULL")
-        .execute(&mut *transaction)
-        .await
-        .map_err(failed)?;
     state.outage = None;
     Ok(Refusals::default())
 }
 
-/// The refusals not yet reported. `take` locks them until the transaction ends, so none
-/// counted meanwhile is lost when they are reset.
-async fn refusals(transaction: &mut PgConnection, take: bool) -> Result<Refusals, ArchiveError> {
-    if take {
-        sqlx::query("SELECT 1 FROM messaging.audit_refusal ORDER BY shard FOR UPDATE")
-            .execute(&mut *transaction)
-            .await
-            .map_err(failed)?;
-    }
+/// The refusals not yet reported, as committed now.
+async fn refusals(transaction: &mut PgConnection) -> Result<Refusals, ArchiveError> {
     let (refused, first_at): (i64, Option<DateTime<Utc>>) = sqlx::query_as(REFUSALS)
         .fetch_one(transaction)
         .await
         .map_err(failed)?;
     Ok(Refusals { refused, first_at })
-}
-
-/// Queues an `archive.unverified` record when nothing proves the archive locked. Returns
-/// whether it queued one.
-pub async fn note_unverified(
-    drain: &mut Drain,
-    trail: &Trail,
-    generation: i64,
-) -> Result<bool, ArchiveError> {
-    let Some(backend) = trail.unverified else {
-        return Ok(false);
-    };
-    let label =
-        |text: &str| Label::parse(text).map_err(|_| ArchiveError::Invalid(format!("label {text}")));
-    let payload = Payload::ArchiveUnverified(ArchiveUnverified {
-        backend: label(backend)?,
-        reason: label("unlocked_override")?,
-    });
-    let mut transaction = drain.connection.begin().await.map_err(failed)?;
-    let decided = async {
-        leased(&mut transaction, generation).await?;
-        let state = locked(&mut transaction).await?;
-        queue(&mut transaction, &trail.record(state.now, payload)).await
-    }
-    .await;
-    settle(transaction, decided).await?;
-    Ok(true)
-}
-
-/// Makes the settings current and queues an `audit.config` record when they differ from the
-/// current ones, as message-svc does when it starts. Returns whether it queued one.
-pub async fn note_config(
-    drain: &mut Drain,
-    trail: &Trail,
-    generation: i64,
-    now: DateTime<Utc>,
-) -> Result<bool, ArchiveError> {
-    let mut transaction = drain.connection.begin().await.map_err(failed)?;
-    let decided = note_config_in(&mut transaction, trail, generation, now).await;
-    let noted = decided.as_ref().is_ok_and(|noted| *noted);
-    settle(transaction, decided.map(drop)).await?;
-    Ok(noted)
-}
-
-async fn note_config_in(
-    transaction: &mut PgConnection,
-    trail: &Trail,
-    generation: i64,
-    now: DateTime<Utc>,
-) -> Result<bool, ArchiveError> {
-    leased(transaction, generation).await?;
-    let settings = trail.settings.to_string();
-    let changed = register_audit_config(transaction, &trail.version, &settings)
-        .await
-        .map_err(failed)?;
-    let Some(previous_version) = changed else {
-        return Ok(false);
-    };
-    let payload = Payload::ConfigApplied(ConfigApplied {
-        settings: trail.settings.clone(),
-        previous_version,
-    });
-    queue(transaction, &trail.record(now, payload)).await?;
-    Ok(true)
 }
 
 /// The state row, locked until the transaction ends, with the database's time.
@@ -262,7 +228,7 @@ async fn locked(transaction: &mut PgConnection) -> Result<State, ArchiveError> {
         .await
         .map_err(failed)?;
     let row = sqlx::query(
-        "SELECT now() AS now, healthy_until, outage_since, outage_buffered, \
+        "SELECT clock_timestamp() AS now, healthy_until, outage_since, outage_buffered, \
          outage_watermark FROM messaging.audit_sink_state FOR UPDATE",
     )
     .fetch_one(transaction)
