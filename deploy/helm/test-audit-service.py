@@ -316,8 +316,6 @@ def check_refusals():
         gateway="id-audit"), "not azure.workloadIdentity.clientIds.gateway")
     refused(lambda v: v["azure"]["workloadIdentity"]["clientIds"].update(audit=""),
             "azure.workloadIdentity.clientIds.audit")
-    refused(lambda v: v["audit"].update(hot={"backend": "tables", "tables": {"account": "audit"}}),
-            "audit.hot.backend tables is not implemented yet")
     refused(lambda v: v["audit"].update(hot={"postgres": {"database": "push_messaging"}}),
             "audit.hot.postgres.database must differ")
     refused(lambda v: v["audit"].update(hot={"postgres": {"host": "other.example.test"}}),

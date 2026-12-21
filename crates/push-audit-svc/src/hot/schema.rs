@@ -23,6 +23,12 @@ pub static HOT_MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!();
 /// roles, as the identity that owns the database (`PUSH_DATABASE_*`), then returns.
 pub async fn migrate(lookup: &dyn Fn(&str) -> Option<String>) -> anyhow::Result<()> {
     push_credentials::install_crypto_provider();
+    if let Ok(audit) = push_audit::AuditConfig::from_lookup(lookup)
+        && audit.hot.backend == push_audit::HotBackend::Tables
+    {
+        tracing::info!("the hot store is in Azure Table Storage: there is no database to migrate");
+        return Ok(());
+    }
     let mode = postgres_auth(lookup).map_err(problem)?;
     let owner = DatabaseVars::own("push_audit");
     let database = DatabaseTarget::from_lookup(lookup, mode, &owner, None).map_err(problem)?;
@@ -113,6 +119,20 @@ pub fn hot_grants(roles: &HotRoles) -> Result<String, sqlx::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn migrate_with_the_tables_backend_has_nothing_to_do() {
+        let settings = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(
+            settings.path(),
+            r#"{"hot": {"backend": "tables", "tables": {"account": "pushaudit"}}}"#,
+        )
+        .unwrap();
+        let path = settings.path().to_str().unwrap().to_string();
+        let lookup = |name: &str| (name == push_audit::CONFIG_FILE_VARIABLE).then(|| path.clone());
+
+        migrate(&lookup).await.unwrap();
+    }
 
     #[test]
     fn hot_grants_refuses_bad_role_names() {

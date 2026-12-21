@@ -534,7 +534,7 @@ With `auditService.admin.enabled` the chart also sets `PUSH_AUDIT_ADMIN_*` and o
 
 The chart refuses `auditService` without `audit.enabled` or a primary sink, and without `auditService.preview: true`. It needs an external PostgreSQL, because the bundled one has no drain role and no hot database yet. With Entra ID it needs the migration Job, `postgres.external.users.audit` and `azure.workloadIdentity.clientIds.audit`. Both must be push-audit's own: the chart refuses a role or identity that message-svc, auth-svc, the gateway, the worker or the migration Job uses. The Job then grants that role with `PUSH_AUDIT_DRAIN_ROLE`. With passwords, the consumer Secret holds `audit-database-url`. Run `push-message-svc migrate` with `PUSH_AUDIT_DRAIN_ROLE` yourself to grant the role.
 
-Unless `audit.hot.backend` is `none`, push-audit also gets the hot database (see "The hot store"). With Entra ID the Job gets a step `audit-hot` that runs `push-audit migrate` on `audit.hot.postgres.database`, and push-audit signs in to it as `postgres.external.users.audit`. With passwords, the Secret holds `audit-hot-database-url`, the service's login, and `audit-hot-owner-url`, the owner's URL. An init container then runs `push-audit migrate` before each start. The chart refuses `audit.hot.backend: tables`, a hot database named like message-svc's, and `audit.hot.postgres.host`, which it does not support yet.
+Unless `audit.hot.backend` is `none`, push-audit also gets the hot database (see "The hot store"). With Entra ID the Job gets a step `audit-hot` that runs `push-audit migrate` on `audit.hot.postgres.database`, and push-audit signs in to it as `postgres.external.users.audit`. With passwords, the Secret holds `audit-hot-database-url`, the service's login, and `audit-hot-owner-url`, the owner's URL. An init container then runs `push-audit migrate` before each start. The chart refuses a hot database named like message-svc's, and `audit.hot.postgres.host`, which it does not support yet. With `audit.hot.backend: tables` there is no hot database: no `audit-hot-*` Secret key, no init container and no `audit-hot` step. See [Azure Table Storage](#azure-table-storage).
 
 `auditService.archiveUrl` and `auditService.stagingUrl` name the two stores. The archive is an S3 bucket with Object Lock, such as `s3://audit-trail/push`, or an Azure container, such as `https://account.blob.core.windows.net/audit-trail/push`. push-audit verifies it at start. The chart refuses a GCS archive and any other `https://` archive, as push-audit does. For development the archive may be a folder such as `file:///var/lib/push-audit/archive`. That needs `auditService.unlockedArchive: true` and `auditService.volume`. That volume is mounted at `/var/lib/push-audit`. Staging may be a cloud store or another folder there. A local trail key is 32 raw bytes under `audit-trail-key` in the Secret `auditService.key.secretName`. Keep it apart from the application keys. A cloud key uses `auditService.key.provider` and `auditService.key.id`. Azure stores and keys need the workload identity of the Entra ID mode.
 
@@ -561,7 +561,7 @@ So the trail states each gap, and no row is dropped in silence. push-audit also 
 
 ## The hot store
 
-The hot store keeps recent records in PostgreSQL for fast export. It is a cache. The archive stays the record, and the hot store can be dropped and rebuilt from it at any time. `hot.backend` picks it: `postgres` is the default, `none` turns it off, and `tables` is refused until stage S12. With `none`, exports read the archive.
+The hot store keeps recent records in PostgreSQL for fast export. It is a cache. The archive stays the record, and the hot store can be dropped and rebuilt from it at any time. `hot.backend` picks it: `postgres` is the default, `tables` keeps it in Azure Table Storage (see [Azure Table Storage](#azure-table-storage)), and `none` turns it off. With `none`, exports read the archive. The rest of this section describes PostgreSQL.
 
 ### Database and schema
 
@@ -651,8 +651,42 @@ The hot store's variables:
 
 Turning the default `hot.backend: postgres` on is a change for preview installs: push-audit now needs the hot database. Set `hot.backend: none` to keep the old behavior.
 
-## Retention and erasure
+### Azure Table Storage
 
+`hot.backend: tables` keeps the hot store in an Azure storage account. `hot.tables.account` names it. There is no database, no role and no `push-audit migrate`. The store gives the same lines as PostgreSQL, and the same checks run against both. The archive stays the record. Export never trusts a hot line: it verifies the lines against the manifest and reads the archive when they differ.
+
+The account holds these tables:
+
+- `pushauditdays` has one entity for each day. It holds the day's generation, its lease, its loan and its size. A day that was loaded also has a marker entity for each shard.
+- `pushauditc<YYYYMM>` holds the lines by conversation, and `pushaudita<YYYYMM>` holds an index of them by actor. There is one pair for each month. A whole month goes with one table deletion.
+
+A reset starts the next generation of a day. The loader resets a day before it loads it. The lines of the old generation stop counting at once, and go with their month table. The lock of a day is a lease on its entity. It lasts 60 seconds, and the holder renews it every 20 seconds. Each change that needs the lock names the version of the entity. So a loader that lost its lease fails at its next change and cannot mark a day it did not finish. Clock skew between pods can only refuse or repeat a load. It cannot break the chain, because the export verifies the lines.
+
+A line over 64 KiB does not fit an entity. When it comes from the archive, the store keeps a reference to its object, its place in the object and its SHA-256. The reader fetches it and checks the hash. A line of the live feed that is too big has no such place. It is skipped and logged as `hot_oversize_line`, and the day completes when it is loaded.
+
+The size caps work with some slack:
+
+- The size of a day counts from the moment its marker is written. An open day counts as zero, and it is small.
+- Dropping a day frees its space only when its month table goes. A month table goes when no day of that month is left and the month is over. So the account may hold up to one month more than `hot.maxGb`.
+- Azure takes about 40 seconds to delete a table. A load into that month fails until then, and the keeper tries again at its next pass.
+
+`erasure: cryptoShred` needs `hot.backend: postgres`, which keeps the data keys, and the service refuses `tables` with it. The expiry of a person's records deletes the lines that person authored in every generation. The index entries for members stay, as they do in PostgreSQL.
+
+push-audit signs in in one of two ways:
+
+- `hot.tables.auth: workloadIdentity` is the default. It uses the pod's workload identity, `azure.workloadIdentity.clientIds.audit` in the chart. Give that identity the role Storage Table Data Contributor on the account. The pod needs `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_FEDERATED_TOKEN_FILE`.
+- `hot.tables.auth: key` signs with the account key. `PUSH_AUDIT_HOT_TABLES_KEY_FILE` names a file that holds the key in base64. The chart mounts the key `audit-hot-tables-key` of `secrets.existingSecret` as that file. It is never a variable and never in a log or an error. Prefer the workload identity, so that shared key access can stay off.
+
+The endpoint is `https://<account>.table.core.windows.net`. `PUSH_AUDIT_HOT_TABLES_ENDPOINT` or `auditService.hotTables.endpoint` changes it, for a sovereign cloud. It must be https, or http on this machine for a test. The NetworkPolicy needs port 443 to the account, which `networkPolicy.egress.httpsCidrs` gives.
+
+The tests run against Azurite, pinned by digest in `tests/service/tables_world.rs`. CI scans that image with Trivy in the job `test-images`. Accepted findings are in `deploy/helm/trivyignore/azurite.yaml`, each with a reason and an expiry. Azurite is not Azure, so rehearse once on a real account before you rely on it:
+
+1. Create a storage account and give the identity its role.
+2. Start push-audit with `hot.backend: tables` and let it finalize a day.
+3. Check that the status shows the day as loaded and that an export from the hot store matches the archive.
+4. Delete the `pushaudit*` tables of the test.
+
+## Retention and erasure
 Retention decides when a record may go. Erasure makes the payload of a person's or an agent's records unreadable on request. Both rest on one idea: the chain hashes what is stored, so a sealed payload can be destroyed and the day still verifies.
 
 ### The expiry rule
@@ -1033,7 +1067,7 @@ Agent action arguments and MCP destinations are checked before they are recorded
 
 ## Work still to come
 
-- The `tables` hot store (stage S12), and a seed of member lists from days before a query's range.
+- A seed of member lists from days before a query's range.
 - The bundled PostgreSQL still has no drain role and no hot database. The chart keeps refusing it with `auditService` (stage S8b).
 - The owner route that opts an agent out: auth-svc and the SDK's owner calls. It waits for the agent owner changes in auth-svc. Then the tray's opt-out box can be turned on.
 - The admin listener shares its token check with auth-svc's admin API once `push_credentials::TokenDigests` replaces the copy there.

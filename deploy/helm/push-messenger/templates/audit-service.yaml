@@ -72,6 +72,9 @@ spec:
             {{- if include "push.auditHotEnabled" . }}
             {{- include "push.auditHotDatabaseEnv" . | trim | nindent 12 }}
             {{- end }}
+            {{- with include "push.auditTablesEnv" . }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
             - name: PUSH_AUDIT_ARCHIVE_URL
               value: {{ .Values.auditService.archiveUrl | quote }}
             - name: PUSH_AUDIT_STAGING_URL
@@ -114,6 +117,9 @@ spec:
             {{- with include "push.auditDataMount" . }}
             {{- . | trim | nindent 12 }}
             {{- end }}
+            {{- with include "push.auditTablesMount" . }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
             {{- if include "push.auditCopiesAttachments" . }}
             {{- include "push.auditAttachmentKeysMount" . | nindent 12 }}
             {{- end }}
@@ -127,6 +133,9 @@ spec:
         {{- . | trim | nindent 8 }}
         {{- end }}
         {{- with include "push.auditDataVolume" . }}
+        {{- . | trim | nindent 8 }}
+        {{- end }}
+        {{- with include "push.auditTablesVolume" . }}
         {{- . | trim | nindent 8 }}
         {{- end }}
         {{- if include "push.auditCopiesAttachments" . }}

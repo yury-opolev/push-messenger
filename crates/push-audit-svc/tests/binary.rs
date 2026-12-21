@@ -90,6 +90,32 @@ fn an_archive_of_local_files_stops_the_binary_without_the_override() {
 }
 
 #[test]
+fn a_table_store_with_a_missing_key_file_stops_the_binary_naming_the_variable() {
+    let directory = tempfile::tempdir().unwrap();
+    let settings = directory.path().join("tables.json");
+    let tables = ENABLED.replacen(
+        "\"enabled\": true,",
+        "\"enabled\": true, \"hot\": {\"backend\": \"tables\", \
+         \"tables\": {\"account\": \"pushaudit\", \"auth\": \"key\"}},",
+        1,
+    );
+    std::fs::write(&settings, tables).unwrap();
+
+    let output = local_audit(&directory)
+        .env("PUSH_AUDIT_CONFIG_FILE", &settings)
+        .env(
+            "PUSH_AUDIT_HOT_TABLES_KEY_FILE",
+            directory.path().join("none"),
+        )
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("PUSH_AUDIT_HOT_TABLES_KEY_FILE"), "{error}");
+}
+
+#[test]
 fn the_ledger_command_refuses_bad_arguments_and_audit_off_before_it_connects() {
     let usage = push_audit().args(["ledger", "repair"]).output().unwrap();
     let off = push_audit().args(["ledger", "rebuild"]).output().unwrap();

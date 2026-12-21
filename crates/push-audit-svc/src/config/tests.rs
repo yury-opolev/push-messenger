@@ -180,7 +180,7 @@ fn entra_mode_reads_the_database_host_and_the_identity() {
         matches!(config.database, DatabaseTarget::Entra(ref database) if database.name == "push_messaging")
     );
     assert!(
-        matches!(config.hot.target, Some(DatabaseTarget::Entra(ref database)) if database.name == "push_audit")
+        matches!(config.hot.target, Some(HotTarget::Postgres(DatabaseTarget::Entra(ref database))) if database.name == "push_audit")
     );
 }
 
@@ -241,17 +241,6 @@ fn a_legal_hold_needs_an_azure_archive() {
         )
         .read();
     assert!(matches!(azure, Ok(Startup::Run(_))), "{azure:?}");
-}
-
-#[test]
-fn the_tables_backend_is_refused_until_it_exists() {
-    let tables = enabled_with_hot(r#"{"backend": "tables", "tables": {"account": "audit"}}"#);
-
-    let refused = Environment::new(&tables).read();
-
-    assert!(
-        matches!(refused, Err(StartupError::Invalid { name, ref reason }) if name == "audit.hot.backend" && reason.contains("not implemented"))
-    );
 }
 
 #[test]
@@ -320,3 +309,5 @@ fn a_metrics_address_that_is_not_an_address_is_refused() {
         })
     ));
 }
+
+mod tables;

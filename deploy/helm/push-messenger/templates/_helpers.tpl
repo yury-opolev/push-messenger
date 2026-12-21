@@ -1008,7 +1008,7 @@ annotations:
 
 {{/* Attachment-only Azure identity belongs exclusively to message-svc. Arguments: root, key. */}}
 {{- define "push.identityEnabled" -}}
-{{- if or (include "push.anyEntra" .root) (and (eq .key "messageSvc") (include "push.attachmentAzureIdentity" .root)) -}}true{{- end -}}
+{{- if or (include "push.anyEntra" .root) (and (eq .key "messageSvc") (include "push.attachmentAzureIdentity" .root)) (and (eq .key "audit") (include "push.auditTablesIdentity" .root)) -}}true{{- end -}}
 {{- end -}}
 
 {{/* A PostgreSQL role or database name the services accept: 1-63 of A-Z a-z 0-9 _ - . @ */}}
@@ -1068,7 +1068,7 @@ every identity that reaches it; password mode needs a consumer-managed Secret wi
 {{- fail "redis.external.auth password needs secrets.existingSecret holding redis-url" -}}
 {{- end -}}
 {{- end -}}
-{{- if or (include "push.anyEntra" .) (include "push.attachmentAzureIdentity" .) -}}
+{{- if or (include "push.anyEntra" .) (include "push.attachmentAzureIdentity" .) (include "push.auditTablesIdentity" .) -}}
 {{- if not (has $wi.injection (list "webhook" "chart")) -}}
 {{- fail (printf "azure.workloadIdentity.injection must be webhook or chart, not %q" (toString $wi.injection)) -}}
 {{- end -}}

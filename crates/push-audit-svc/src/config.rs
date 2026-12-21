@@ -27,10 +27,12 @@ use crate::sink::S3Options;
 
 mod admin;
 mod hot;
+mod hot_tables;
 mod metrics;
 
 pub use admin::AdminConfig;
-pub use hot::{HOT_DATABASE, HotConfig};
+pub use hot::{HOT_DATABASE, HotConfig, HotTarget};
+pub use hot_tables::TablesTarget;
 pub const PREVIEW_VARIABLE: &str = "PUSH_AUDIT_PREVIEW";
 pub const ARCHIVE_URL: &str = "PUSH_AUDIT_ARCHIVE_URL";
 pub const STAGING_URL: &str = "PUSH_AUDIT_STAGING_URL";

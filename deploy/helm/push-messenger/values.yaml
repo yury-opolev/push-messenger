@@ -494,11 +494,16 @@ audit:
       database: push_audit
       # password | entra
       auth: password
+    # Azure Table Storage, for recent records without a hot database (docs/audit-trail.md,
+    # "Azure Table Storage"). push-audit needs the Storage Table Data Contributor role on the
+    # account. cryptoShred still needs backend postgres, which keeps the data keys.
     tables:
       provider: azure
-      # Required with backend tables.
+      # Required with backend tables: the storage account name, 3 to 24 lowercase letters
+      # and digits.
       account: null
-      # workloadIdentity | key
+      # workloadIdentity signs in as azure.workloadIdentity.clientIds.audit. key reads the
+      # account key from audit-hot-tables-key in secrets.existingSecret, as a mounted file.
       auth: workloadIdentity
     # The hot window, at most retention.days.
     days: 90
@@ -536,6 +541,7 @@ audit:
 # the migration Job migrates it and the audit principal signs in to it. With password,
 # secrets.existingSecret also holds audit-hot-database-url (the service's login) and
 # audit-hot-owner-url (the owner, for an init container that runs `push-audit migrate`).
+# With audit.hot.backend tables there is no hot database: see audit.hot.tables.
 auditService:
   enabled: false
   # Audit is a preview: true acknowledges it (PUSH_AUDIT_PREVIEW=1), for staging only.
@@ -551,6 +557,10 @@ auditService:
   # No credentials in the URL.
   archiveUrl: ""
   stagingUrl: ""
+  hotTables:
+    # audit.hot.backend tables only. Empty uses https://<account>.table.core.windows.net. Set
+    # it for a sovereign cloud: an https:// URL without credentials, query or fragment.
+    endpoint: ""
   key:
     # local: 32 raw key bytes under audit-trail-key in the Secret key.secretName, never
     # the attachment key. Or azure-key-vault, aws-kms or gcp-kms with a full key id.

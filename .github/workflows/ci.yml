@@ -596,3 +596,45 @@ jobs:
           ignore-unfixed: true
           trivyignores: ${{ matrix.ignorefile }}
           exit-code: "1"
+
+  # The Azurite image of the table tests (tests/service/tables_world.rs) is pinned by digest
+  # and has no HIGH or CRITICAL vulnerability with a fix, unless accepted with a reason and an
+  # expiry in deploy/helm/trivyignore/azurite.yaml. It is a test double and is never deployed.
+  # Like image-scan, PRs scan it when its reference or the scan policy changes.
+  test-images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - id: azurite
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          world=crates/push-audit-svc/tests/service/tables_world.rs
+          image=$(sed -nE 's/^pub const IMAGE: &str = "([^"]+)";$/\1/p' "$world")
+          tag=$(grep -oE '[0-9][0-9.]*@sha256:[0-9a-f]{64}' "$world" | head -n 1)
+          if [ -z "$image" ] || [ -z "$tag" ]; then
+            echo "$world: no Azurite image pinned by digest" >&2
+            exit 1
+          fi
+          scan=true
+          if [ "$EVENT_NAME" = pull_request ]; then
+            changed=$(git diff --name-only "$BASE_SHA" HEAD -- "$world" \
+              .github/workflows/ci.yml deploy/helm/trivyignore/azurite.yaml)
+            if [ -z "$changed" ]; then scan=false; fi
+          fi
+          echo "ref=$image:$tag" >> "$GITHUB_OUTPUT"
+          echo "scan=$scan" >> "$GITHUB_OUTPUT"
+      - if: steps.azurite.outputs.scan == 'true'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ steps.azurite.outputs.ref }}
+          version: v0.76.1
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          trivyignores: deploy/helm/trivyignore/azurite.yaml
+          exit-code: "1"

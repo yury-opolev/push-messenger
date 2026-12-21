@@ -10,6 +10,7 @@ pub mod keeper;
 mod line;
 pub mod load;
 mod none;
+pub(crate) mod open;
 pub mod postgres;
 pub mod query;
 pub mod rehydrate;

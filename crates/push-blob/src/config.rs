@@ -20,6 +20,7 @@ use tokio::io::AsyncReadExt;
 use tokio::sync::{Mutex, OnceCell};
 use zeroize::Zeroizing;
 
+use crate::identity::azure_identity;
 use crate::provider::ObjectBlobStore;
 
 #[derive(Deserialize)]
@@ -413,19 +414,7 @@ impl BlobConfig {
     }
 }
 
-fn azure_identity(lookup: &impl Fn(&str) -> Option<String>) -> DomainResult<AzureIdentity> {
-    let client_id = lookup("AZURE_CLIENT_ID");
-    match lookup("AZURE_FEDERATED_TOKEN_FILE") {
-        Some(token_file) => Ok(AzureIdentity::Workload {
-            client_id: client_id.ok_or_else(config_error)?,
-            tenant_id: lookup("AZURE_TENANT_ID").ok_or_else(config_error)?,
-            token_file: token_file.into(),
-        }),
-        None => Ok(AzureIdentity::Managed { client_id }),
-    }
-}
-
-fn validate_endpoint(endpoint: &str, allow_http: bool) -> DomainResult<url::Url> {
+pub(crate) fn validate_endpoint(endpoint: &str, allow_http: bool) -> DomainResult<url::Url> {
     let url = url::Url::parse(endpoint).map_err(|_| config_error())?;
     let host = url
         .host_str()
@@ -490,7 +479,7 @@ async fn build_compatible_s3(
     build_s3(builder, reach.sha256)
 }
 
-fn config_error() -> DomainError {
+pub(crate) fn config_error() -> DomainError {
     DomainError::Store("blob configuration".into())
 }
 

@@ -15,6 +15,7 @@ use push_audit::{AuditConfig, HotBackend};
 use push_credentials::AuthMode;
 use push_store::{DatabaseTarget, DatabaseVars, is_principal_name};
 
+use super::hot_tables::TablesTarget;
 use super::{StartupError, problem};
 use crate::hot::keeper::Limits;
 use crate::hot::schema::HotRoles;
@@ -34,10 +35,17 @@ pub(super) const EXPORT_ROLE: &str = "PUSH_AUDIT_HOT_EXPORT_ROLE";
 const MAINTENANCE_ROLE: &str = "PUSH_AUDIT_HOT_MAINTENANCE_ROLE";
 const KEYS_ROLE: &str = "PUSH_AUDIT_HOT_KEYS_ROLE";
 
+/// Where the hot store is.
+#[derive(Debug)]
+pub enum HotTarget {
+    Postgres(DatabaseTarget),
+    Tables(TablesTarget),
+}
+
 /// The hot store as push-audit runs it. `target` is `None` when the backend is `none`.
 #[derive(Debug)]
 pub struct HotConfig {
-    pub target: Option<DatabaseTarget>,
+    pub target: Option<HotTarget>,
     pub roles: HotRoles,
     pub limits: Limits,
 }
@@ -45,9 +53,10 @@ pub struct HotConfig {
 impl HotConfig {
     /// How the hot database is signed in to.
     pub fn mode(&self) -> AuthMode {
-        self.target
-            .as_ref()
-            .map_or(AuthMode::Password, DatabaseTarget::mode)
+        match &self.target {
+            Some(HotTarget::Postgres(database)) => database.mode(),
+            _ => AuthMode::Password,
+        }
     }
 
     /// The roles of the hot store, from their variables.
@@ -72,7 +81,10 @@ impl HotConfig {
         };
         let target = match hot.backend {
             HotBackend::None => None,
-            HotBackend::Tables => return Err(refused_tables()),
+            HotBackend::Tables => Some(HotTarget::Tables(TablesTarget::from_lookup(
+                lookup,
+                &hot.tables,
+            )?)),
             HotBackend::Postgres => {
                 let named = |name: &str| {
                     lookup(name).or_else(|| {
@@ -82,7 +94,7 @@ impl HotConfig {
                 let target = DatabaseTarget::from_lookup(&named, mode, &HOT_DATABASE, None)
                     .map_err(problem)?;
                 distinct(&target, messaging)?;
-                Some(target)
+                Some(HotTarget::Postgres(target))
             }
         };
         Ok(HotConfig {
@@ -90,13 +102,6 @@ impl HotConfig {
             roles: roles(lookup)?,
             limits,
         })
-    }
-}
-
-fn refused_tables() -> StartupError {
-    StartupError::Invalid {
-        name: "audit.hot.backend",
-        reason: "tables is not implemented yet: use postgres or none".into(),
     }
 }
 

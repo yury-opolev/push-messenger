@@ -204,11 +204,73 @@ as the database's owner (secret key audit-hot-owner-url).
 {{- end -}}
 {{- end -}}
 
-{{/* Fails for a hot store the chart cannot run yet. */}}
+{{/* "true" when push-audit keeps its hot store in Azure Table Storage. */}}
+{{- define "push.auditTablesEnabled" -}}
+{{- if and (include "push.auditServiceEnabled" .) (eq .Values.audit.hot.backend "tables") -}}true{{- end -}}
+{{- end -}}
+
+{{/* "true" when push-audit signs in to the table service with its workload identity. */}}
+{{- define "push.auditTablesIdentity" -}}
+{{- if and (include "push.auditTablesEnabled" .) (eq .Values.audit.hot.tables.auth "workloadIdentity") -}}true{{- end -}}
+{{- end -}}
+
+{{/* "true" when push-audit signs in to the table service with the account key. */}}
+{{- define "push.auditTablesKey" -}}
+{{- if and (include "push.auditTablesEnabled" .) (eq .Values.audit.hot.tables.auth "key") -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+The table service: the endpoint when it is set (sovereign clouds), and the account key as a
+file, never as a variable. With workload identity push.identityEnv gives the token settings.
+*/}}
+{{- define "push.auditTablesEnv" -}}
+{{- with .Values.auditService.hotTables.endpoint }}
+- name: PUSH_AUDIT_HOT_TABLES_ENDPOINT
+  value: {{ . | quote }}
+{{- end }}
+{{- if include "push.auditTablesKey" . }}
+- name: PUSH_AUDIT_HOT_TABLES_KEY_FILE
+  value: /etc/push/audit-hot-tables/audit-hot-tables-key
+{{- end }}
+{{- end -}}
+
+{{- define "push.auditTablesMount" -}}
+{{- if include "push.auditTablesKey" . }}
+- name: audit-hot-tables-key
+  mountPath: /etc/push/audit-hot-tables
+  readOnly: true
+{{- end }}
+{{- end -}}
+
+{{- define "push.auditTablesVolume" -}}
+{{- if include "push.auditTablesKey" . }}
+- name: audit-hot-tables-key
+  secret:
+    secretName: {{ include "push.secretName" . }}
+    defaultMode: 0440
+    items:
+      - key: audit-hot-tables-key
+        path: audit-hot-tables-key
+{{- end }}
+{{- end -}}
+
+{{/* Fails for a hot store the chart cannot run. */}}
 {{- define "push.checkAuditHot" -}}
 {{- $hot := .Values.audit.hot -}}
 {{- if eq $hot.backend "tables" -}}
-{{- fail "audit.hot.backend tables is not implemented yet: use postgres or none" -}}
+{{- if not (regexMatch "^[a-z0-9]{3,24}$" (toString $hot.tables.account)) -}}
+{{- fail "audit.hot.tables.account must be a storage account name: 3 to 24 lowercase letters and digits" -}}
+{{- end -}}
+{{- $endpoint := .Values.auditService.hotTables.endpoint -}}
+{{- if and $endpoint (not (and (kindIs "string" $endpoint) (regexMatch "^https://[^/@?#[:space:]]+(/[^?#[:space:]]*)?$" $endpoint))) -}}
+{{- fail "auditService.hotTables.endpoint must be an https:// URL without credentials, query or fragment" -}}
+{{- end -}}
+{{- if and (eq $hot.tables.auth "key") (not .Values.secrets.existingSecret) -}}
+{{- fail "audit.hot.tables.auth key needs secrets.existingSecret holding audit-hot-tables-key" -}}
+{{- end -}}
+{{- if include "push.auditTablesIdentity" . -}}
+{{- include "push.checkAuditClientId" . -}}
+{{- end -}}
 {{- end -}}
 {{- if eq $hot.backend "postgres" -}}
 {{- if $hot.postgres.host -}}
@@ -442,9 +504,14 @@ be a role or identity that another workload or the migration Job uses.
 {{- fail (printf "postgres.external.users.audit must be its own role, not postgres.external.users.%s" $key) -}}
 {{- end -}}
 {{- end -}}
+{{- include "push.checkAuditClientId" . -}}
+{{- end -}}
+
+{{/* push-audit's workload identity is its own: no other workload uses its client id. */}}
+{{- define "push.checkAuditClientId" -}}
 {{- $ids := .Values.azure.workloadIdentity.clientIds -}}
 {{- if not $ids.audit -}}
-{{- fail "auditService.enabled with azure-entra needs azure.workloadIdentity.clientIds.audit" -}}
+{{- fail "auditService.enabled needs azure.workloadIdentity.clientIds.audit with azure-entra or audit.hot.tables.auth workloadIdentity" -}}
 {{- end -}}
 {{- range $key := list "auth" "messageSvc" "gateway" "worker" "migrate" -}}
 {{- if eq (toString $ids.audit) (toString (index $ids $key)) -}}

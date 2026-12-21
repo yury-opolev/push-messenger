@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::DataKeys;
 use super::pg::PgDataKeys;
-use crate::config::ServiceConfig;
+use crate::config::{HotTarget, ServiceConfig};
 use push_audit::Erasure;
 
 /// The data keys, when the settings say `erasure: cryptoShred`. The settings check has
@@ -25,11 +25,9 @@ pub async fn open_keys(
     if config.audit.erasure != Erasure::CryptoShred {
         return Ok(None);
     }
-    let target = config
-        .hot
-        .target
-        .as_ref()
-        .context("crypto-shredding needs the PostgreSQL hot store")?;
+    let Some(HotTarget::Postgres(target)) = config.hot.target.as_ref() else {
+        anyhow::bail!("crypto-shredding needs the PostgreSQL hot store");
+    };
     let tokens = tokens_for(target, azure, shutdown.clone())
         .await
         .context("PostgreSQL credentials of the key store")?;

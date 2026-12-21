@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use chrono::Utc;
 use push_audit::record::Timestamp;
-use push_credentials::{AzureConfig, TokenSource};
+use push_credentials::AzureConfig;
 use push_store::{Connector, tokens_for};
 use tokio_util::sync::CancellationToken;
 
@@ -24,7 +24,7 @@ use crate::archive::ledger::Ledger;
 use crate::archive::recover::Recovery;
 use crate::archive::{Archive, Stores};
 use crate::attachments::{self, run::CopyLoop};
-use crate::config::{HotConfig, ServiceConfig, Startup, from_lookup};
+use crate::config::{ServiceConfig, Startup, from_lookup};
 use crate::drain::Drain;
 use crate::erasure::request::Eraser;
 use crate::erasure::setup::open_keys;
@@ -32,6 +32,7 @@ use crate::erasure::{DataKeys, Sealer};
 use crate::export;
 use crate::hot::Hot;
 use crate::hot::keeper::{Keeper, Keeping};
+use crate::hot::open::open_keeper;
 use crate::lock_probe::{self, Backend, Demand, lock_days};
 use crate::metrics::{self, Watcher};
 use crate::quarantine::{self, Unreadable};
@@ -114,7 +115,7 @@ pub async fn serve(
     let azure = config.azure.as_ref().map(AzureConfig::source).transpose()?;
     let tokens = tokens_for(&config.database, azure.as_ref(), shutdown.clone()).await?;
     let connector = Connector::for_target(&config.database, tokens.as_ref())?;
-    let keeper = keeper(&config.hot, azure.as_ref(), settings, &shutdown).await;
+    let keeper = open_keeper(&config.hot, azure.as_ref(), &stores, settings, &shutdown).await;
     let keys = open_keys(&config, stores.keys.clone(), azure.as_ref(), &shutdown).await?;
     let sealer = keys.clone().map(Sealer::new);
     let trail = Trail {
@@ -230,40 +231,6 @@ pub(crate) async fn open_stores(
             .context("staging")?,
         keys: config.key.build(lookup).await?,
     })
-}
-
-/// Builds the hot store, and the keeper that tends it. `None` when the hot store is off, or
-/// when its credentials cannot be had: the hot store is only a cache, so the drain must not
-/// depend on it. A database that is down opens later, on first use.
-async fn keeper(
-    config: &HotConfig,
-    azure: Option<&Arc<dyn TokenSource>>,
-    settings: Settings,
-    shutdown: &CancellationToken,
-) -> Option<Keeper> {
-    let target = config.target.as_ref()?;
-    let connector = match tokens_for(target, azure, shutdown.clone())
-        .await
-        .map_err(anyhow::Error::from)
-        .and_then(|tokens| Ok(Connector::for_target(target, tokens.as_ref())?))
-    {
-        Ok(connector) => connector,
-        Err(error) => {
-            tracing::warn!(
-                hot_behind = true,
-                error = format!("{error:#}"),
-                "the hot store is off"
-            );
-            return None;
-        }
-    };
-    let hot = Hot::postgres(&connector, &config.roles);
-    Some(Keeper::new(
-        hot,
-        config.limits,
-        settings.hot_interval,
-        settings.shard,
-    ))
 }
 
 /// Proves the archive's lock, or refuses an archive whose lock this stage cannot verify. A
