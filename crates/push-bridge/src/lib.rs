@@ -13,6 +13,7 @@ pub mod connections;
 pub mod control;
 pub mod core;
 pub mod echo;
+pub mod enroll_code;
 pub mod exe;
 pub mod folders;
 pub mod images;

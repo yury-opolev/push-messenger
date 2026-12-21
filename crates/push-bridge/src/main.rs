@@ -18,6 +18,7 @@ use push_bridge::config::{self, BackendKind, Config};
 use push_bridge::control::{Action, Calls, ControlCall, ControlHandle, ControlHub, error};
 use push_bridge::core::{Bridge, BridgeError, BridgeOptions, CallFlag};
 use push_bridge::echo::EchoBackend;
+use push_bridge::enroll_code::read_process_code;
 use push_bridge::logging;
 use push_bridge::messenger::{EVENT_QUEUE, Reconnect, SdkMessenger};
 use push_bridge::state::{self, BridgeSecretStore, StateFile};
@@ -142,7 +143,10 @@ async fn perform(dir: &Path, command: Command) -> Result<(), Failure> {
         Command::Keygen => keygen(dir),
         Command::Thumbprint => thumbprint(dir),
         Command::Status => status(dir).await,
-        Command::Enroll { code } => enroll(dir, &code).await,
+        Command::Enroll { code } => {
+            let code = read_process_code(&code).map_err(Failure::general)?;
+            enroll(dir, &code).await
+        }
         other => perform_service(dir, other).await,
     }
 }
@@ -161,11 +165,8 @@ async fn perform_service(dir: &Path, command: Command) -> Result<(), Failure> {
         Command::Connect { name } => push_mcp_connections::adapter::run_stdio(&name)
             .await
             .map_err(|_| Failure::general("connection adapter failed")),
-        Command::Help
-        | Command::Keygen
-        | Command::Thumbprint
-        | Command::Status
-        | Command::Enroll { .. } => Ok(()),
+        // `perform` has done the others.
+        _ => Ok(()),
     }
 }
 

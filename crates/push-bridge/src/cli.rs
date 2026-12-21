@@ -3,13 +3,18 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use push_bridge::enroll_code::{CodeSource, code_source};
+
 pub const USAGE: &str = "\
 usage: push-agent-bridge [--dir <folder>] <command>
 
 commands:
   keygen                 create the key if needed; print its storage and thumbprint
   thumbprint             print the thumbprint of the existing key
-  enroll --code <code>   enroll with the owner's one-time code and register this device
+  enroll [--code <code>|-]
+                         enroll with the owner's one-time code and register this device;
+                         the code comes from --code <code>, from standard input with
+                         --code -, or from PUSH_AGENT_ENROLL_CODE
   run                    run the bridge (what the scheduled task runs)
   status                 print the configuration path, the key, the device, the folder
                          and the sessions (no secrets)
@@ -34,7 +39,7 @@ pub enum Command {
     Keygen,
     Thumbprint,
     Enroll {
-        code: String,
+        code: CodeSource,
     },
     Run,
     Status,
@@ -75,9 +80,8 @@ fn command_named(
     Ok(match word {
         "keygen" => Command::Keygen,
         "thumbprint" => Command::Thumbprint,
-        "enroll" => match code.take() {
-            Some(code) => Command::Enroll { code },
-            None => return Err("enroll needs --code <code>".to_owned()),
+        "enroll" => Command::Enroll {
+            code: code_source(code.take()),
         },
         "run" => Command::Run,
         "status" => Command::Status,
@@ -230,11 +234,25 @@ mod tests {
             assert_eq!(command(&[help]), Command::Help);
         }
         let enroll = Command::Enroll {
-            code: "ABCD-1234".into(),
+            code: CodeSource::Argument("ABCD-1234".into()),
         };
         assert_eq!(command(&["enroll", "--code", "ABCD-1234"]), enroll);
         assert_eq!(command(&["--code=ABCD-1234", "enroll"]), enroll);
         assert_eq!(command(&["enroll", "--code", " ABCD-1234 "]), enroll);
+    }
+
+    #[test]
+    fn enroll_takes_its_code_from_standard_input_or_the_environment() {
+        let source = |code: CodeSource| Command::Enroll { code };
+        assert_eq!(
+            command(&["enroll", "--code", "-"]),
+            source(CodeSource::StandardInput)
+        );
+        assert_eq!(
+            command(&["enroll", "--code=-"]),
+            source(CodeSource::StandardInput)
+        );
+        assert_eq!(command(&["enroll"]), source(CodeSource::Environment));
     }
 
     #[test]
@@ -297,7 +315,6 @@ mod tests {
             (&["run", "--dir"], "--dir needs a folder"),
             (&["--dir=", "run"], "--dir needs a folder"),
             (&["--dir", "a", "--dir", "b", "run"], "--dir is given twice"),
-            (&["enroll"], "enroll needs --code <code>"),
             (&["enroll", "--code"], "--code needs the enrollment code"),
             (
                 &["enroll", "--code", "  "],
