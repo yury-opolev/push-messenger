@@ -6,14 +6,17 @@ use sqlx::PgPool;
 use crate::connect::{is_principal_name, runtime_grants};
 
 /// Grants `role` what the sink writer needs in `push_messaging`: it reads and deletes the
-/// rows of `messaging.audit_outbox` and holds the drain lease. Nothing else. Run it as the
+/// rows of `messaging.audit_outbox`, holds the drain lease, and records acknowledged parts
+/// and finalized days. Nothing else. Run it as the
 /// owner after every migration. Idempotent.
 pub async fn grant_audit_drain_access(pool: &PgPool, role: &str) -> Result<(), sqlx::Error> {
     check(role)?;
     let grants = format!(
         "GRANT USAGE ON SCHEMA messaging TO \"{role}\"; \
          GRANT SELECT, DELETE ON messaging.audit_outbox TO \"{role}\"; \
-         GRANT SELECT, INSERT, UPDATE ON messaging.audit_drain_lease TO \"{role}\""
+         GRANT SELECT, INSERT, UPDATE ON messaging.audit_drain_lease TO \"{role}\"; \
+         GRANT SELECT, INSERT ON messaging.audit_finalized_day TO \"{role}\"; \
+         GRANT SELECT, INSERT, DELETE ON messaging.audit_acked_part TO \"{role}\""
     );
     sqlx::raw_sql(&grants).execute(pool).await.map(drop)
 }
@@ -28,7 +31,9 @@ pub async fn grant_messaging_runtime_access(pool: &PgPool, role: &str) -> Result
         "{}; \
          REVOKE SELECT, UPDATE, DELETE, TRUNCATE ON messaging.audit_outbox FROM \"{role}\"; \
          REVOKE SELECT, UPDATE ON SEQUENCE messaging.audit_outbox_id_seq FROM \"{role}\"; \
-         REVOKE ALL ON messaging.audit_drain_lease FROM \"{role}\"",
+         REVOKE ALL ON messaging.audit_drain_lease FROM \"{role}\"; \
+         REVOKE ALL ON messaging.audit_finalized_day FROM \"{role}\"; \
+         REVOKE ALL ON messaging.audit_acked_part FROM \"{role}\"",
         runtime_grants("messaging", role)?
     );
     let mut transaction = pool.begin().await?;
