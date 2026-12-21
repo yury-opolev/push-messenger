@@ -25,7 +25,7 @@ fn config(on_sink_failure: SinkFailure, max_records: i64) -> AuditConfig {
 }
 
 /// A recorded direct chat and its sender's device. Opening it queues a
-/// `recording.changed` record.
+/// `recording.changed` record, one of the trail's own, which does not count.
 async fn chat(config: AuditConfig) -> (TestService, UserId, DeviceId, ConversationId) {
     let svc = service().0.with_audit(AuditSettings::new(config));
     let (alice, bob) = (user(&svc).await, user(&svc).await);
@@ -64,15 +64,16 @@ async fn outbox(svc: &TestService) -> (Vec<RecordKind>, u64) {
     )
 }
 
+/// A heartbeat that holds until `ahead` from now, by the store's clock: the real one.
 async fn heartbeat(svc: &TestService, ahead: TimeDelta) {
     let mut tx = svc.store.begin().await.unwrap();
-    tx.set_audit_heartbeat(Some(svc.now() + ahead));
+    tx.set_audit_heartbeat(Some(chrono::Utc::now() + ahead));
     tx.commit().await.unwrap();
 }
 
 #[tokio::test]
 async fn over_the_bound_records_are_refused_and_counted_while_messages_still_flow() {
-    let (svc, alice, device, chat) = chat(config(SinkFailure::Buffer, 2)).await;
+    let (svc, alice, device, chat) = chat(config(SinkFailure::Buffer, 1)).await;
 
     send(&svc, (alice, device), chat).await.unwrap();
     send(&svc, (alice, device), chat).await.unwrap();
@@ -101,7 +102,7 @@ async fn fail_closed_refuses_a_send_until_the_heartbeat_holds() {
 
 #[tokio::test]
 async fn fail_closed_refuses_a_send_over_the_bound_and_counts_nothing() {
-    let (svc, alice, device, chat) = chat(config(SinkFailure::FailClosed, 2)).await;
+    let (svc, alice, device, chat) = chat(config(SinkFailure::FailClosed, 1)).await;
     heartbeat(&svc, TimeDelta::seconds(60)).await;
 
     send(&svc, (alice, device), chat).await.unwrap();
@@ -110,6 +111,22 @@ async fn fail_closed_refuses_a_send_over_the_bound_and_counts_nothing() {
     assert_eq!(full, Err(DomainError::AuditUnavailable));
     let kinds = vec![RecordKind::RecordingChanged, RecordKind::MessageSent];
     assert_eq!(outbox(&svc).await, (kinds, 0));
+}
+
+#[tokio::test]
+async fn fail_closed_checks_the_sink_even_when_sends_are_not_included() {
+    let config = AuditConfig {
+        include: vec![EventFamily::Edits],
+        ..config(SinkFailure::FailClosed, 1)
+    };
+    let (svc, alice, device, chat) = chat(config).await;
+
+    let stale = send(&svc, (alice, device), chat).await;
+    heartbeat(&svc, TimeDelta::seconds(60)).await;
+
+    assert_eq!(stale, Err(DomainError::AuditUnavailable));
+    assert_eq!(send(&svc, (alice, device), chat).await, Ok(()));
+    assert_eq!(outbox(&svc).await, (vec![RecordKind::RecordingChanged], 0));
 }
 
 #[tokio::test]

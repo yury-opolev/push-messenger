@@ -240,13 +240,15 @@ async fn take_snapshot<T: Tx>(
 }
 
 /// Queues `record`, or refuses and counts it while the outbox holds `buffer.maxRecords`
-/// records. The chat change still commits then. Returns whether the record was queued.
+/// records. The chat change still commits then. The trail's own kinds, which have no
+/// family, never count and are never refused. Returns whether the record was queued.
 async fn offer<T: Tx>(
     tx: &mut T,
     settings: &AuditSettings,
     record: &AuditRecord,
 ) -> DomainResult<bool> {
-    let bound = settings.config.buffer.max_records;
+    let counted = record.body.kind().family().is_some();
+    let bound = counted.then_some(settings.config.buffer.max_records);
     tx.queue_audit_record(record, bound).await
 }
 

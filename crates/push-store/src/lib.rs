@@ -17,6 +17,7 @@
 
 mod attachments;
 mod audit;
+mod audit_capacity;
 mod codes;
 mod connect;
 mod conversation_views;

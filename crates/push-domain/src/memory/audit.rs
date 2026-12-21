@@ -38,6 +38,8 @@ pub(super) struct AuditState {
     healthy_until: Option<DateTime<Utc>>,
     /// The records refused while the outbox was full.
     refused: u64,
+    /// The queued records that count against the bound. Nothing drains this store.
+    pending: i64,
 }
 
 impl InMemoryTx {
@@ -125,24 +127,29 @@ impl AuditTx for InMemoryTx {
             captured_seq: *captured_seq,
         }))
     }
-    async fn queue_audit_record(&mut self, record: &AuditRecord, bound: i64) -> DomainResult<bool> {
+    async fn queue_audit_record(
+        &mut self,
+        record: &AuditRecord,
+        bound: Option<i64>,
+    ) -> DomainResult<bool> {
         let text = encode_record(record)?;
         let audit = &mut self.work.audit;
-        if i64::try_from(audit.outbox.len()).unwrap_or(i64::MAX) >= bound {
-            audit.refused += 1;
-            return Ok(false);
+        if let Some(bound) = bound {
+            if audit.pending >= bound {
+                audit.refused += 1;
+                return Ok(false);
+            }
+            audit.pending += 1;
         }
         audit.last_id += 1;
         audit.outbox.push((audit.last_id, text));
         Ok(true)
     }
 
-    async fn audit_sink_healthy(&mut self, now: DateTime<Utc>) -> DomainResult<bool> {
-        Ok(self
-            .work
-            .audit
-            .healthy_until
-            .is_some_and(|until| until > now))
+    async fn audit_sink_admits(&mut self, bound: i64) -> DomainResult<bool> {
+        let audit = &self.work.audit;
+        let healthy = audit.healthy_until.is_some_and(|until| until > Utc::now());
+        Ok(healthy && audit.pending < bound)
     }
 
     async fn audit_outbox(&mut self, after: i64, limit: u32) -> DomainResult<Vec<OutboxRow>> {

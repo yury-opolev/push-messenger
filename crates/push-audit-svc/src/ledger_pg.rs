@@ -14,6 +14,16 @@ use crate::archive::ArchiveError;
 use crate::archive::ledger::{ChainStart, FinalizedDay, Ledger, PartAck};
 use crate::drain::Drain;
 
+/// Deletes the rows of a part and frees what they counted against the bound, in one
+/// statement. A row deleted before frees nothing again.
+const REMOVE: &str = "\
+    WITH gone AS (DELETE FROM messaging.audit_outbox WHERE id = ANY($1) \
+        RETURNING capacity_shard), \
+    freed AS (SELECT capacity_shard, count(*) AS rows FROM gone \
+        WHERE capacity_shard IS NOT NULL GROUP BY capacity_shard) \
+    UPDATE messaging.audit_capacity c SET pending = c.pending - freed.rows \
+    FROM freed WHERE c.shard = freed.capacity_shard";
+
 const DAY: &str = "SELECT day, manifest_hash, generation, parts \
     FROM messaging.audit_finalized_day WHERE shard = $1";
 
@@ -168,7 +178,7 @@ async fn acknowledge_in(
         Some(_) => {}
         None => record_ack(transaction, part, shard, generation).await?,
     }
-    sqlx::query("DELETE FROM messaging.audit_outbox WHERE id = ANY($1)")
+    sqlx::query(REMOVE)
         .bind(&part.outbox)
         .execute(&mut *transaction)
         .await

@@ -160,6 +160,7 @@ async fn session(
     let Some(generation) = locked(&mut drain, settings.interval, shutdown).await? else {
         return Ok(());
     };
+    sink_state::notice(&mut drain, generation).await?;
     let mut archive = recover(&mut drain, stores, settings.shard, generation).await?;
     if sink_state::note_config(&mut drain, trail, generation, Utc::now()).await? {
         tracing::info!(version = %trail.version, "the audit settings changed; recording them");
@@ -173,8 +174,11 @@ async fn session(
     };
     while !shutdown.is_cancelled() {
         let now = Timestamp(Utc::now());
+        let behind = now.day() < archive.day();
         let moved = cycle(&mut drain, &mut archive, settings.batch, now).await?;
-        pulse.tick(&mut drain, moved).await?;
+        if !behind {
+            pulse.tick(&mut drain).await?;
+        }
         if moved == 0 {
             pause(settings.interval, shutdown).await;
         }
@@ -211,8 +215,10 @@ struct Pulse<'trail> {
 }
 
 impl Pulse<'_> {
-    /// Renews the heartbeat when it is due, after a cycle that moved `moved` records.
-    async fn tick(&mut self, drain: &mut Drain, moved: usize) -> anyhow::Result<()> {
+    /// Renews the heartbeat when it is due, after a cycle that went through. A cycle that
+    /// fails, as on an unreadable row, ends the session before it, so a stalled drain lets
+    /// the heartbeat expire.
+    async fn tick(&mut self, drain: &mut Drain) -> anyhow::Result<()> {
         if self
             .last
             .is_some_and(|last| last.elapsed() < self.settings.heartbeat)
@@ -221,9 +227,7 @@ impl Pulse<'_> {
         }
         let beat = Beat {
             generation: self.generation,
-            now: Utc::now(),
             healthy_for: self.settings.healthy_for,
-            caught_up: moved < usize::try_from(self.settings.batch).unwrap_or(usize::MAX),
         };
         sink_state::beat(drain, self.trail, beat).await?;
         self.last = Some(Instant::now());

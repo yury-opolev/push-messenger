@@ -1,66 +1,63 @@
-//! The sink writer's state row against PostgreSQL: the heartbeat, the bound that message-svc's
-//! runtime role checks, the outage records and the record of the settings.
+//! The bound of the outbox and the sink writer's state against PostgreSQL: the capacity the
+//! runtime role counts, the heartbeat, the outage episodes and the record of the settings.
 
 use std::time::Duration;
 
-use chrono::{DateTime, SubsecRound, TimeDelta, Utc};
+use chrono::{DateTime, Utc};
 use push_audit::AuditConfig;
-use push_audit::record::{AuditRecord, Body, Payload, RecordKind};
+use push_audit::record::trail::SinkOutage;
+use push_audit::record::{AuditRecord, Body, Payload};
 use push_audit_svc::Trail;
 use push_audit_svc::drain::Drain;
-use push_audit_svc::sink_state::{Beat, beat, note_config};
-use push_domain::Store;
+use push_audit_svc::sink_state::{Beat, beat, note_config, notice};
 use push_domain::audit::AuditTx;
+use push_domain::{Store, Tx};
 use push_store::PgStore;
 use sqlx::PgPool;
 
 use crate::common::record;
-use crate::world::World;
+use crate::world::{World, ack};
 
-fn trail(bound: i64) -> Trail {
-    let mut config = AuditConfig::default();
-    config.buffer.max_records = bound;
-    Trail::of(&config)
+fn trail() -> Trail {
+    Trail::of(&AuditConfig::default())
 }
 
-fn pulse(generation: i64, now: DateTime<Utc>, caught_up: bool) -> Beat {
+fn pulse(generation: i64) -> Beat {
     Beat {
         generation,
-        now,
         healthy_for: Duration::from_secs(60),
-        caught_up,
     }
 }
 
-/// Offers `count` records as message-svc's runtime role does, with `bound`. Returns how many
-/// were queued.
-async fn offer(runtime: &PgStore, count: u128, bound: i64) -> usize {
+fn runtime(world: &World) -> PgStore {
+    PgStore::new(PgPool::connect_lazy(&world.runtime_url).unwrap())
+}
+
+/// Offers one counted record as message-svc's runtime role does, and commits or rolls back.
+async fn offer(runtime: &PgStore, bound: i64, commit: bool) -> bool {
     let mut tx = runtime.begin().await.unwrap();
-    let mut queued = 0;
-    for subject in 0..count {
-        if tx
-            .queue_audit_record(&record(subject), bound)
-            .await
-            .unwrap()
-        {
-            queued += 1;
-        }
+    let queued = tx
+        .queue_audit_record(&record(1), Some(bound))
+        .await
+        .unwrap();
+    if commit {
+        tx.commit().await.unwrap();
+    } else {
+        tx.rollback().await.unwrap();
     }
-    push_domain::Tx::commit(tx).await.unwrap();
     queued
 }
 
-/// The records waiting in the outbox, read as the drain does.
-async fn waiting(drain: &mut Drain) -> Vec<AuditRecord> {
-    let ready = drain.ready(1000).await.unwrap();
-    ready.into_iter().map(|queued| queued.record).collect()
-}
-
-async fn healthy(runtime: &PgStore, at: DateTime<Utc>) -> bool {
-    let mut tx = runtime.begin().await.unwrap();
-    let healthy = tx.audit_sink_healthy(at).await.unwrap();
-    push_domain::Tx::rollback(tx).await.unwrap();
-    healthy
+/// The counted records, the refusals, and the counted rows in the outbox.
+async fn counts(world: &World) -> (i64, i64, i64) {
+    sqlx::query_as(
+        "SELECT (SELECT sum(pending)::bigint FROM messaging.audit_capacity), \
+         (SELECT sum(refused)::bigint FROM messaging.audit_refusal), \
+         (SELECT count(*) FROM messaging.audit_outbox WHERE capacity_shard IS NOT NULL)",
+    )
+    .fetch_one(&world.owner)
+    .await
+    .unwrap()
 }
 
 async fn locked_drain(world: &World) -> (Drain, i64) {
@@ -69,39 +66,64 @@ async fn locked_drain(world: &World) -> (Drain, i64) {
     (drain, generation)
 }
 
-/// Empties the outbox, as a drain that chained every row does.
-async fn clear(owner: &PgPool) {
-    sqlx::query("DELETE FROM messaging.audit_outbox")
-        .execute(owner)
+async fn outages(drain: &mut Drain) -> Vec<SinkOutage> {
+    let ready: Vec<AuditRecord> = drain
+        .ready(1000)
         .await
-        .unwrap();
+        .unwrap()
+        .into_iter()
+        .map(|queued| queued.record)
+        .collect();
+    ready
+        .into_iter()
+        .filter_map(|record| match record.body {
+            Body::Plain(Payload::SinkOutage(outage)) => Some(outage),
+            _ => None,
+        })
+        .collect()
 }
 
-/// Now, to the microsecond that PostgreSQL and the records keep.
-fn now() -> DateTime<Utc> {
-    Utc::now().trunc_subsecs(6)
+/// The counted rows waiting, by id.
+async fn counted_rows(world: &World) -> Vec<i64> {
+    sqlx::query_scalar(
+        "SELECT id FROM messaging.audit_outbox WHERE capacity_shard IS NOT NULL ORDER BY id",
+    )
+    .fetch_all(&world.owner)
+    .await
+    .unwrap()
+}
+
+/// The heartbeat, the refusals left to report and the open outage's start.
+async fn state(world: &World) -> (Option<DateTime<Utc>>, i64, Option<DateTime<Utc>>) {
+    sqlx::query_as("SELECT healthy_until, refused, outage_since FROM messaging.audit_sink_state")
+        .fetch_one(&world.owner)
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
-async fn the_runtime_role_counts_refusals_and_only_a_heartbeat_makes_the_sink_healthy() {
+async fn the_exact_bound_holds_a_rollback_counts_nothing_and_only_a_heartbeat_admits() {
     let world = World::new().await;
-    let runtime = PgStore::new(PgPool::connect_lazy(&world.runtime_url).unwrap());
+    let runtime = runtime(&world);
     let (mut drain, generation) = locked_drain(&world).await;
-    let now = now();
 
-    assert_eq!(offer(&runtime, 5, 3).await, 3);
-    assert!(!healthy(&runtime, now).await);
-    beat(&mut drain, &trail(3), pulse(generation, now, false))
-        .await
-        .unwrap();
+    assert!(offer(&runtime, 1, false).await, "rolled back");
+    assert!(offer(&runtime, 1, true).await);
+    assert!(!offer(&runtime, 1, true).await);
+    assert!(!offer(&runtime, 1, false).await, "a rolled back refusal");
+    assert_eq!(counts(&world).await, (1, 1, 1));
 
-    assert!(healthy(&runtime, now + TimeDelta::seconds(59)).await);
-    assert!(!healthy(&runtime, now + TimeDelta::seconds(61)).await);
-    let refused: i64 = sqlx::query_scalar("SELECT refused FROM messaging.audit_sink_state")
-        .fetch_one(&world.owner)
-        .await
-        .unwrap();
-    assert_eq!(refused, 2);
+    let mut tx = runtime.begin().await.unwrap();
+    assert!(!tx.audit_sink_admits(2).await.unwrap(), "no heartbeat yet");
+    tx.rollback().await.unwrap();
+    beat(&mut drain, &trail(), pulse(generation)).await.unwrap();
+    let mut tx = runtime.begin().await.unwrap();
+    assert!(tx.audit_sink_admits(32).await.unwrap());
+    assert!(
+        !tx.audit_sink_admits(1).await.unwrap(),
+        "the outbox is full"
+    );
+    tx.rollback().await.unwrap();
     let mut connection = runtime.pool().acquire().await.unwrap();
     let forged = sqlx::query("UPDATE messaging.audit_sink_state SET healthy_until = now()")
         .execute(&mut *connection)
@@ -115,74 +137,119 @@ async fn the_runtime_role_counts_refusals_and_only_a_heartbeat_makes_the_sink_he
 }
 
 #[tokio::test]
-async fn once_caught_up_the_drain_reports_refusals_and_the_outbox_takes_records_again() {
+async fn interleaved_producers_never_pass_the_bound_and_every_refusal_is_counted() {
     let world = World::new().await;
-    let runtime = PgStore::new(PgPool::connect_lazy(&world.runtime_url).unwrap());
-    let (mut drain, generation) = locked_drain(&world).await;
-    let started = now();
-    assert_eq!(offer(&runtime, 4, 2).await, 2);
-    clear(&world.owner).await;
-    assert_eq!(offer(&runtime, 1, 2).await, 0, "the floor is not moved yet");
+    let runtime = runtime(&world);
+    let mut producers = Vec::new();
+    for _ in 0..40 {
+        let runtime = runtime.clone();
+        producers.push(tokio::spawn(async move {
+            let mut tx = runtime.begin().await.unwrap();
+            let queued = tx.queue_audit_record(&record(2), Some(8)).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            tx.commit().await.unwrap();
+            queued
+        }));
+    }
+    let mut queued = 0;
+    for producer in producers {
+        queued += i64::from(producer.await.unwrap());
+    }
 
-    beat(&mut drain, &trail(2), pulse(generation, started, false))
-        .await
-        .unwrap();
-    assert!(waiting(&mut drain).await.is_empty(), "not caught up yet");
-    let ended = started + TimeDelta::seconds(5);
-    beat(&mut drain, &trail(2), pulse(generation, ended, true))
-        .await
-        .unwrap();
-
-    let reported = waiting(&mut drain).await;
-    assert_eq!(reported.len(), 1);
-    let Body::Plain(Payload::SinkOutage(outage)) = &reported[0].body else {
-        panic!("{reported:?}");
-    };
-    assert_eq!((outage.refused, outage.buffered), (3, 2));
-    assert_eq!(outage.ended_at.unwrap().0, ended);
-    assert_eq!(
-        offer(&runtime, 1, 2).await,
-        1,
-        "room again after the report"
-    );
+    assert!((1..=8).contains(&queued), "{queued}");
+    assert_eq!(counts(&world).await, (queued, 40 - queued, queued));
 }
 
 #[tokio::test]
-async fn a_stale_heartbeat_starts_an_outage_that_is_reported_with_the_rows_waiting() {
+async fn the_drain_frees_capacity_in_the_transaction_that_deletes_the_rows() {
     let world = World::new().await;
-    let runtime = PgStore::new(PgPool::connect_lazy(&world.runtime_url).unwrap());
+    let runtime = runtime(&world);
     let (mut drain, generation) = locked_drain(&world).await;
-    let first = now();
-    beat(&mut drain, &trail(100), pulse(generation, first, true))
-        .await
-        .unwrap();
-    offer(&runtime, 3, 100).await;
+    assert!(offer(&runtime, 1, true).await);
+    assert!(!offer(&runtime, 1, true).await);
 
-    let later = first + TimeDelta::minutes(5);
-    beat(&mut drain, &trail(100), pulse(generation, later, false))
-        .await
-        .unwrap();
-    clear(&world.owner).await;
-    beat(&mut drain, &trail(100), pulse(generation, later, true))
-        .await
-        .unwrap();
+    let rows = counted_rows(&world).await;
+    ack(&mut drain, &rows, generation).await.unwrap();
+    ack(&mut drain, &rows, generation).await.unwrap();
 
-    let reported = waiting(&mut drain).await;
-    let Body::Plain(Payload::SinkOutage(outage)) = &reported[0].body else {
-        panic!("{reported:?}");
-    };
-    assert_eq!(outage.started_at.0, first + TimeDelta::seconds(60));
-    assert_eq!((outage.buffered, outage.refused), (3, 0));
-    assert_eq!(reported[0].body.kind(), RecordKind::SinkOutage);
+    assert_eq!(counts(&world).await, (0, 1, 0), "freed once");
+    assert!(offer(&runtime, 1, true).await, "room again");
+}
+
+#[tokio::test]
+async fn an_outage_samples_the_backlog_first_and_closes_at_its_watermark_with_every_refusal() {
+    let world = World::new().await;
+    let runtime = runtime(&world);
+    let (mut drain, generation) = locked_drain(&world).await;
+    beat(&mut drain, &trail(), pulse(generation)).await.unwrap();
+    let expired: DateTime<Utc> = sqlx::query_scalar(
+        "UPDATE messaging.audit_sink_state SET healthy_until = now() - interval '5 minutes' \
+         RETURNING healthy_until",
+    )
+    .fetch_one(&world.owner)
+    .await
+    .unwrap();
+    assert!(offer(&runtime, 1, true).await);
+    assert!(!offer(&runtime, 1, true).await);
+
+    notice(&mut drain, generation).await.unwrap();
+    let backlog = counted_rows(&world).await;
+    ack(&mut drain, &backlog, generation).await.unwrap();
+    assert!(offer(&runtime, 1, true).await, "queued after the watermark");
+    assert!(
+        !offer(&runtime, 1, true).await,
+        "refused during the open outage"
+    );
+    assert_eq!(state(&world).await.2, Some(expired));
+    beat(&mut drain, &trail(), pulse(generation)).await.unwrap();
+
+    let reported = outages(&mut drain).await;
+    assert_eq!(reported.len(), 1);
+    assert_eq!(reported[0].started_at.0, expired);
+    assert_eq!((reported[0].buffered, reported[0].refused), (1, 2));
+    let (healthy_until, refused, open) = state(&world).await;
+    assert!(healthy_until.is_some_and(|until| until > Utc::now()));
+    assert_eq!((refused, open), (0, None));
+    assert_eq!(counts(&world).await.1, 0);
+}
+
+#[tokio::test]
+async fn refusals_alone_open_an_outage_that_alerts_until_the_backlog_drained() {
+    let world = World::new().await;
+    let runtime = runtime(&world);
+    let (mut drain, generation) = locked_drain(&world).await;
+    beat(&mut drain, &trail(), pulse(generation)).await.unwrap();
+    assert!(offer(&runtime, 1, true).await);
+    assert!(!offer(&runtime, 1, true).await);
+
+    beat(&mut drain, &trail(), pulse(generation)).await.unwrap();
+    let (_, alerted, open) = state(&world).await;
+    assert_eq!(alerted, 1);
+    assert!(open.is_some());
+    assert!(
+        outages(&mut drain).await.is_empty(),
+        "the backlog still waits"
+    );
+    ack(&mut drain, &counted_rows(&world).await, generation)
+        .await
+        .unwrap();
+    beat(&mut drain, &trail(), pulse(generation)).await.unwrap();
+
+    let reported = outages(&mut drain).await;
+    assert_eq!((reported[0].buffered, reported[0].refused), (1, 1));
+    assert_eq!(Some(reported[0].started_at.0), open);
+    assert_eq!(state(&world).await.1, 0);
 }
 
 #[tokio::test]
 async fn the_settings_are_recorded_once_for_each_version_and_only_under_the_lease() {
     let world = World::new().await;
     let (mut drain, generation) = locked_drain(&world).await;
-    let now = now();
-    let first = trail(10);
-    let changed = trail(20);
+    let now = Utc::now();
+    let first = trail();
+    let mut config = AuditConfig::default();
+    config.buffer.max_records = 20;
+    let changed = Trail::of(&config);
 
     assert!(
         note_config(&mut drain, &first, generation, now)
@@ -202,12 +269,12 @@ async fn the_settings_are_recorded_once_for_each_version_and_only_under_the_leas
     let fenced = note_config(&mut drain, &first, generation - 1, now).await;
 
     assert!(fenced.is_err());
-    let records = waiting(&mut drain).await;
+    let records = drain.ready(1000).await.unwrap();
     let applied: Vec<_> = records
         .iter()
-        .map(|record| match &record.body {
+        .map(|queued| match &queued.record.body {
             Body::Plain(Payload::ConfigApplied(applied)) => (
-                record.config_version.clone(),
+                queued.record.config_version.clone(),
                 applied.previous_version.clone(),
             ),
             other => panic!("{other:?}"),

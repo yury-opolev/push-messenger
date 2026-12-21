@@ -38,7 +38,7 @@ pub(crate) async fn sent<T: Tx>(
     let at = receipt.server_ts;
     let evaluation = evaluate(tx, settings, conversation, members, at).await?;
     if evaluation.recorded {
-        check_sink(tx, settings, at).await?;
+        check_sink(tx, settings).await?;
         record_sent(tx, settings, &evaluation.recording, receipt).await?;
     }
     announce(tx, settings, &evaluation, None, at).await
@@ -80,13 +80,11 @@ fn fail_closed(settings: &AuditSettings) -> bool {
     settings.config().on_sink_failure == SinkFailure::FailClosed
 }
 
-/// With `failClosed`, refuses a send while the sink writer's heartbeat is stale.
-async fn check_sink<T: Tx>(
-    tx: &mut T,
-    settings: &AuditSettings,
-    at: chrono::DateTime<chrono::Utc>,
-) -> DomainResult<()> {
-    if !fail_closed(settings) || tx.audit_sink_healthy(at).await? {
+/// With `failClosed`, refuses a send while the sink writer's heartbeat is stale or the
+/// outbox is full, whether or not the settings record the send itself.
+async fn check_sink<T: Tx>(tx: &mut T, settings: &AuditSettings) -> DomainResult<()> {
+    let bound = settings.config().buffer.max_records;
+    if !fail_closed(settings) || tx.audit_sink_admits(bound).await? {
         return Ok(());
     }
     Err(DomainError::AuditUnavailable)

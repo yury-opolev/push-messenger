@@ -14,8 +14,10 @@ pub async fn grant_audit_drain_access(pool: &PgPool, role: &str) -> Result<(), s
     let grants = format!(
         "GRANT USAGE ON SCHEMA messaging TO \"{role}\"; \
          GRANT SELECT, INSERT, DELETE ON messaging.audit_outbox TO \"{role}\"; \
-         GRANT USAGE, SELECT ON SEQUENCE messaging.audit_outbox_id_seq TO \"{role}\"; \
+         GRANT USAGE ON SEQUENCE messaging.audit_outbox_id_seq TO \"{role}\"; \
          GRANT SELECT, INSERT, UPDATE ON messaging.audit_sink_state TO \"{role}\"; \
+         GRANT SELECT, UPDATE ON messaging.audit_capacity TO \"{role}\"; \
+         GRANT SELECT, UPDATE ON messaging.audit_refusal TO \"{role}\"; \
          GRANT SELECT, INSERT, UPDATE ON messaging.audit_drain_lease TO \"{role}\"; \
          GRANT SELECT, INSERT ON messaging.audit_finalized_day TO \"{role}\"; \
          GRANT SELECT, INSERT, DELETE ON messaging.audit_acked_part TO \"{role}\"; \
@@ -26,8 +28,8 @@ pub async fn grant_audit_drain_access(pool: &PgPool, role: &str) -> Result<(), s
 
 /// Grants message-svc's runtime `role` the use of the `messaging` schema, but leaves it only
 /// `INSERT` on the audit outbox and `USAGE` on its id sequence. It queues records but cannot
-/// read, change or delete them, or move the sequence. Of the sink writer's state it may read
-/// all and change only the count of refused records. One transaction applies the grants and
+/// read, change or delete them, or move the sequence. It may read the sink writer's state,
+/// and change only the counts of pending and refused records. One transaction applies the grants and
 /// the limits, so the role never holds the wider rights alone. Idempotent.
 pub async fn grant_messaging_runtime_access(pool: &PgPool, role: &str) -> Result<(), sqlx::Error> {
     check(role)?;
@@ -40,7 +42,10 @@ pub async fn grant_messaging_runtime_access(pool: &PgPool, role: &str) -> Result
          REVOKE ALL ON messaging.audit_acked_part FROM \"{role}\"; \
          REVOKE ALL ON messaging.audit_chain_start FROM \"{role}\"; \
          REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON messaging.audit_sink_state FROM \"{role}\"; \
-         GRANT UPDATE (refused, refused_since) ON messaging.audit_sink_state TO \"{role}\"",
+         REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON messaging.audit_capacity FROM \"{role}\"; \
+         GRANT UPDATE (pending) ON messaging.audit_capacity TO \"{role}\"; \
+         REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON messaging.audit_refusal FROM \"{role}\"; \
+         GRANT UPDATE (refused, first_at) ON messaging.audit_refusal TO \"{role}\"",
         runtime_grants("messaging", role)?
     );
     let mut transaction = pool.begin().await?;

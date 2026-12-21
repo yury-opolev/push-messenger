@@ -121,6 +121,12 @@ async fn an_unreadable_row_stalls_the_run_loop_and_stays_queued() {
     // The unreadable row, and the audit.config record queued behind it.
     assert_eq!(world.outbox().await.len(), 2);
     assert!(names(&memory.stores.staging, "staging").await.is_empty());
+    let heartbeat: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT healthy_until FROM messaging.audit_sink_state")
+            .fetch_one(&world.owner)
+            .await
+            .unwrap();
+    assert_eq!(heartbeat, None, "a stalled drain renews no heartbeat");
 }
 
 #[tokio::test]
