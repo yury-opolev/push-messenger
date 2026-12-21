@@ -1121,7 +1121,7 @@ The bridge must be as new as the tray. An older bridge has no `setup`, and the f
 If you quit the tray while it connects (up to 60 seconds), the bridge may still finish. The
 tray then does not list the agent. Start the tray again and use **Add agent folder…**. Pick
 `%LOCALAPPDATA%\push-messenger\agents\<name>`. A new try with the same name says "This
-computer already has an agent with that name." until you do.
+computer already has an agent with that name."
 
 The code field is empty when the form closes. It is also empty after a refused code. It stays
 after "The server could not be reached. Check the address and try again.", so that the person

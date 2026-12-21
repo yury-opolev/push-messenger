@@ -51,3 +51,18 @@ fn the_answers_to_the_page_have_the_names_it_reads() {
         serde_json::json!({"id": "a", "thumbprint": "AB:CD"})
     );
 }
+
+#[test]
+fn a_folder_that_is_in_the_tray_already_is_a_success() {
+    let folder = Path::new("C:\\agents\\coda");
+    let added = after_refused_add(true, folder, "AB:CD".into()).unwrap();
+    assert_eq!(added.id, instance_id(folder));
+    assert_eq!(added.thumbprint, "AB:CD");
+}
+
+#[test]
+fn a_folder_that_is_not_in_the_tray_gives_the_sentence() {
+    let folder = Path::new("C:\\agents\\coda");
+    let error = after_refused_add(false, folder, "AB:CD".into()).err().unwrap();
+    assert_eq!(error, not_added_sentence(folder));
+}

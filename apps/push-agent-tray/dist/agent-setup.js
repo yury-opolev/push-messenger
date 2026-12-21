@@ -60,16 +60,19 @@ function setupUpdateButton(running) {
   setupById("agentSetup").setAttribute("aria-busy", String(running));
 }
 
-// The one place that fills both fields from a pasted line.
-function setupOnInput(event) {
-  const pasted = event.target.id === "setupCode" || event.target.id === "setupServer"
-    ? splitPasted(event.target.value) : null;
+// Fills both fields from a pasted line, and drops the sentence of an earlier try.
+function setupFillFrom(pasted) {
   if (pasted) {
     setupById("setupServer").value = pasted.server;
     setupById("setupCode").value = pasted.code;
   }
   setupById("setupProblem").textContent = "";
   setupById("setupCode").removeAttribute("aria-invalid");
+}
+
+function setupOnInput(event) {
+  const isPasteField = event.target.id === "setupCode" || event.target.id === "setupServer";
+  setupFillFrom(isPasteField ? splitPasted(event.target.value) : null);
 }
 
 function wireAgentSetup({ call, onAdded }) {
@@ -146,10 +149,7 @@ function wireAgentSetup({ call, onAdded }) {
     const pasted = splitPasted(event.clipboardData && event.clipboardData.getData("text"));
     if (!pasted) return;
     event.preventDefault();
-    setupById("setupServer").value = pasted.server;
-    setupById("setupCode").value = pasted.code;
-    setupById("setupProblem").textContent = "";
-    setupById("setupCode").removeAttribute("aria-invalid");
+    setupFillFrom(pasted);
     setupUpdateButton(running);
   });
   form.addEventListener("keydown", (event) => {

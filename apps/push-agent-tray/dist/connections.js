@@ -153,5 +153,5 @@ function renderConnections() {
   $("connectionList").replaceChildren(...cards);
 }
 
-document.getElementById("showConnections").addEventListener("click", openConnections);
+document.getElementById("showConnections").addEventListener("click", () => openConnections());
 document.getElementById("verboseDiagnostics").addEventListener("change", setDiagnostics);

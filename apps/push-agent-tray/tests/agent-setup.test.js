@@ -451,6 +451,34 @@ test("Cancel looks and reads as inactive while it runs", async () => {
   } finally { await page.close(); }
 });
 
+test("the Connections button works with the form open", async () => {
+  const page = await openTray();
+  try {
+    await page.evaluate(() => { document.getElementById("showConnections").hidden = false; });
+    await openForm(page);
+    await page.getByLabel("Code", { exact: true }).fill("ABC");
+    await page.getByRole("button", { name: "Connections", exact: true }).click();
+    assert.equal(await page.locator("#agentSetup").isVisible(), false);
+    assert.equal(await page.locator("#connections").isVisible(), true);
+    assert.equal(await heldCode(page), "");
+  } finally { await page.close(); }
+});
+
+test("the key warning is at the top of the fields, above the first field", async () => {
+  const page = await openTray({ plainKey: true });
+  try {
+    await openForm(page);
+    await page.locator("#setupKeyWarning").waitFor();
+    const order = await page.evaluate(() => {
+      const warning = document.getElementById("setupKeyWarning").getBoundingClientRect();
+      const code = document.getElementById("setupCode").getBoundingClientRect();
+      return { warningBottom: warning.bottom, codeTop: code.top, warningTop: warning.top };
+    });
+    assert.ok(order.warningBottom <= order.codeTop, JSON.stringify(order));
+    assert.ok(order.warningTop >= 0, "in view");
+  } finally { await page.close(); }
+});
+
 test("choosing an agent or the connections from anywhere closes the form", async () => {
   for (const leave of ['select("a1", false)', "openConnections()"]) {
     const page = await openTray();

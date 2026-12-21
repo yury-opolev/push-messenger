@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use push_bridge_control::instance_id;
 use push_tray_core::agent_setup::{self, SetupForm};
+use push_tray_core::supervisor::Command;
 use push_tray_core::{paths, supervisor};
 use serde::{Deserialize, Serialize};
 use tauri_plugin_dialog::DialogExt;
@@ -78,12 +79,30 @@ fn not_added_sentence(folder: &Path) -> String {
 /// The folder could not be added. When it is in the tray already (added by hand after an
 /// earlier try), the agent is there and the setup is done. Otherwise the person is told what
 /// to do.
-fn already_listed(app: &AppHandle, folder: &Path, thumbprint: String) -> Result<Added, String> {
-    let id = instance_id(folder);
-    match app.state::<Shell>().view(&id) {
-        Some(_) => Ok(Added { id, thumbprint }),
-        None => Err(not_added_sentence(folder)),
+fn after_refused_add(
+    is_listed: bool,
+    folder: &Path,
+    thumbprint: String,
+) -> Result<Added, String> {
+    if is_listed {
+        Ok(Added {
+            id: instance_id(folder),
+            thumbprint,
+        })
+    } else {
+        Err(not_added_sentence(folder))
     }
+}
+
+/// [`after_refused_add`] for the tray's own list. A listed agent that was added before it was
+/// enrolled has stopped, so it is started now.
+fn already_listed(app: &AppHandle, folder: &Path, thumbprint: String) -> Result<Added, String> {
+    let shell = app.state::<Shell>();
+    let listed = shell.view(&instance_id(folder));
+    if let Some(view) = &listed {
+        shell.send(Command::Start(view.dir.clone())).ok();
+    }
+    after_refused_add(listed.is_some(), folder, thumbprint)
 }
 
 #[tauri::command]

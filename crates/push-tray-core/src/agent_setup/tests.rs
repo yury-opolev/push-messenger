@@ -376,6 +376,8 @@ fn a_program_that_does_not_read_its_input_does_not_hold_the_tray() {
 #[test]
 fn an_answer_that_is_whole_only_when_the_program_is_killed_is_kept() {
     let dir = TestDir::new();
+    // The limit is 5 s, so that a slow computer still starts the program in time; the
+    // kill is what ends the wait, the test takes as long as the limit.
     // No line break at the end: the answer is complete only when the pipe closes. The
     // program loops by itself: a child such as `ping` would keep the pipe open.
     let answer = dir.path().join("answer.json");
@@ -400,7 +402,7 @@ fn an_answer_that_is_whole_only_when_the_program_is_killed_is_kept() {
         &program,
         &dir.path().join("agents"),
         &form("coda"),
-        Duration::from_millis(500),
+        Duration::from_secs(5),
     );
     assert_eq!(result.map(|(_, thumbprint)| thumbprint), Ok("T".to_owned()));
     assert!(started.elapsed() < Duration::from_secs(20));
