@@ -193,10 +193,10 @@ async fn a_bucket_with_object_lock_takes_objects_with_their_sha256() {
     let archive = sink::open_archive("s3://trail/archive", &options)
         .await
         .unwrap();
-    let required = archive.clone().requiring_lock(1);
+    let required = archive.clone().requiring_lock(1).attempt();
     required.read("days/0/a").await.unwrap();
     required.sync("days/0/a").await.unwrap();
-    let longer = archive.requiring_lock(2);
+    let longer = archive.requiring_lock(2).attempt();
     longer.read("days/0/a").await.unwrap();
     longer.sync("days/0/a").await.unwrap();
     let head = signed(&endpoint, "HEAD", "/trail/archive/days/0/a", &[], b"").await;

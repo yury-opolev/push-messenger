@@ -73,9 +73,10 @@ pub struct TrailStore {
     bucket: Option<Arc<dyn VersionedBucket>>,
     /// The days that each object must stay locked, checked when it is synced.
     lock_days: Option<i64>,
-    /// The version of each object that was last written or read and not checked yet. A sync
-    /// checks the lock of exactly that version.
-    pinned: Arc<Mutex<HashMap<String, String>>>,
+    /// The version of each object that this attempt wrote or read and has not checked yet. A
+    /// sync checks the lock of exactly that version. Only an attempt ([`TrailStore::attempt`])
+    /// pins versions, and its pins go with it, so a failed attempt leaves nothing behind.
+    pinned: Option<Arc<Mutex<HashMap<String, String>>>>,
 }
 
 impl TrailStore {
@@ -85,7 +86,17 @@ impl TrailStore {
             durability: None,
             bucket: None,
             lock_days: None,
-            pinned: Arc::default(),
+            pinned: None,
+        }
+    }
+
+    /// The same store for one attempt to write or verify objects and check their lock, such
+    /// as finalizing a day. It pins the version of each object it writes or reads, and its
+    /// pins are dropped with it, whether the attempt succeeds or fails.
+    pub fn attempt(&self) -> TrailStore {
+        TrailStore {
+            pinned: Some(Arc::default()),
+            ..self.clone()
         }
     }
 
@@ -194,18 +205,26 @@ impl TrailStore {
     /// versions.
     fn pin(&self, name: &str, version: &str) {
         if self.bucket.is_some() {
-            self.pins().insert(name.into(), version.into());
+            self.with_pins(|pins| pins.insert(name.into(), version.into()));
         }
     }
 
-    fn pins(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
-        self.pinned
+    /// Runs `change` on the pins of an attempt. `None` for a store that is no attempt.
+    fn with_pins<T>(&self, change: impl FnOnce(&mut HashMap<String, String>) -> T) -> Option<T> {
+        let pinned = self.pinned.as_ref()?;
+        let mut pins = pinned
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Some(change(&mut pins))
+    }
+
+    /// How many versions the store holds pinned, for checks that pins do not pile up.
+    pub fn pins_held(&self) -> usize {
+        self.with_pins(|pins| pins.len()).unwrap_or(0)
     }
 
     fn pinned_version(&self, name: &str) -> Result<String, SinkError> {
-        let version = self.pins().get(name).cloned();
+        let version = self.with_pins(|pins| pins.get(name).cloned()).flatten();
         version.ok_or_else(|| SinkError::Unpinned(name.into()))
     }
 
@@ -265,7 +284,7 @@ impl TrailStore {
         };
         let version = self.pinned_version(name)?;
         retention::check_locked(bucket.as_ref(), name, &version, days).await?;
-        self.pins().remove(name);
+        self.with_pins(|pins| pins.remove(name));
         Ok(())
     }
 
@@ -366,10 +385,10 @@ mod tests {
         store.create("days/a", b"one".to_vec()).await.unwrap();
 
         store.sync("days/a").await.unwrap();
-        let required = store.clone().requiring_lock(365);
+        let required = store.clone().requiring_lock(365).attempt();
         required.read("days/a").await.unwrap();
         required.sync("days/a").await.unwrap();
-        let longer = store.requiring_lock(400);
+        let longer = store.requiring_lock(400).attempt();
         longer.read("days/a").await.unwrap();
         let refused = longer.sync("days/a").await.unwrap_err();
 
@@ -382,7 +401,7 @@ mod tests {
     #[tokio::test]
     async fn the_lock_is_checked_on_the_version_that_was_read() {
         let (store, fake) = fake_bucket::FakeVersionedBucket::store(Default::default());
-        let store = store.requiring_lock(365);
+        let store = store.requiring_lock(365).attempt();
         store.create("days/a", b"one".to_vec()).await.unwrap();
         store.read("days/a").await.unwrap();
 
@@ -391,8 +410,29 @@ mod tests {
 
         assert!(matches!(replaced, SinkError::Shadowed(_)), "{replaced}");
         let unread = TrailStore::versioned(fake.clone(), fake).requiring_lock(365);
+        let unread = unread.attempt();
         let refused = unread.sync("days/a").await.unwrap_err();
         assert!(matches!(refused, SinkError::Unpinned(_)), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn only_an_attempt_pins_versions_and_its_pins_go_with_it() {
+        let (store, _) = fake_bucket::FakeVersionedBucket::store(Default::default());
+        let store = store.requiring_lock(365);
+        store.create("days/a", b"one".to_vec()).await.unwrap();
+        store.read("days/a").await.unwrap();
+        assert_eq!(store.pins_held(), 0);
+
+        let attempt = store.attempt();
+        attempt.read("days/a").await.unwrap();
+        attempt.create("days/b", b"two".to_vec()).await.unwrap();
+
+        assert_eq!(attempt.pins_held(), 2);
+        assert_eq!(store.attempt().pins_held(), 0);
+        attempt.sync("days/a").await.unwrap();
+        assert_eq!(attempt.pins_held(), 1);
+        let unread = store.sync("days/a").await.unwrap_err();
+        assert!(matches!(unread, SinkError::Unpinned(_)), "{unread}");
     }
 
     #[tokio::test]

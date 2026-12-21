@@ -30,6 +30,7 @@ pub fn marker_name(shard: u32, day: Day) -> String {
 /// must say the same. The marker is read back before its sync, so the sync checks the lock of
 /// the version that was read.
 pub async fn write(locked: &TrailStore, recorded: &FinalizedDay) -> Result<(), ArchiveError> {
+    let locked = &locked.attempt();
     let name = marker_name(recorded.shard, recorded.day);
     let marker = Marker {
         manifest: recorded.manifest,

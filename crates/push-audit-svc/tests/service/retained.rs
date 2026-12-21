@@ -157,3 +157,30 @@ async fn a_restart_extends_a_short_commit_marker_or_stops_naming_it_and_the_righ
         "{extended:?}"
     );
 }
+
+#[tokio::test]
+async fn finalizations_that_fail_under_new_generations_hold_no_version_pins() {
+    let mut memory = memory();
+    memory.stores.locked = retained(&memory, "", false).0;
+    let mut ledger = memory.ledger.clone();
+    let mut archive = resume(&memory.stores, &mut ledger, "2026-12-20", 1).await;
+    archive
+        .append(queued(1..3), at("2026-12-20T10:00:00Z"))
+        .await
+        .unwrap();
+    assert!(archive.roll(&mut ledger, day("2026-12-21")).await.is_err());
+
+    for generation in 2..6 {
+        let found = Recovery::find(memory.stores.clone(), &mut ledger, 0, generation).await;
+        let recovery = found.unwrap();
+        for part in recovery.chained() {
+            ledger.acknowledge(&part, generation).await.unwrap();
+        }
+        let resumed = recovery.resume(&mut ledger, day("2026-12-21")).await;
+        assert!(resumed.is_err(), "generation {generation} finalized");
+    }
+
+    assert_eq!(memory.stores.locked.pins_held(), 0);
+    let finalized = ledger.finalized_day(0, day("2026-12-20")).await.unwrap();
+    assert!(finalized.is_none());
+}
