@@ -35,6 +35,7 @@ async fn a_drain_session_feeds_the_table_store_and_its_keeper_makes_the_days() {
         trail: &trail,
         keeper: Some(&keeper),
         sealer: None,
+        forwarders: None,
     };
     let connector = Connector::from_options(world.drain_options());
     let shutdown = CancellationToken::new();

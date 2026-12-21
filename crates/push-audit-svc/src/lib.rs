@@ -13,6 +13,7 @@ pub mod config;
 pub mod drain;
 pub mod erasure;
 pub mod export;
+pub mod forward;
 pub mod hot;
 mod key_distinct;
 mod key_ids;

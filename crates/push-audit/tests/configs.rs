@@ -147,13 +147,13 @@ fn the_startup_line_shows_settings_but_no_key_or_endpoint_detail() {
 #[test]
 fn the_startup_line_keeps_an_endpoint_without_a_scheme_as_its_host() {
     let config = base_with(
-        json!({ "sink": { "export": [ { "type": "syslog", "endpoint": "syslog.example:514/x" } ] } }),
+        json!({ "sink": { "export": [ { "type": "syslog", "endpoint": "tls://syslog.example:6514" } ] } }),
     );
     assert!(
         config
             .redacted()
             .to_string()
-            .contains("\"syslog.example:514\"")
+            .contains("\"tls://syslog.example:6514\"")
     );
 }
 

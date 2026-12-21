@@ -482,8 +482,12 @@ audit:
     primary: null
     # jsonl (zstd). parquet is planned and refused for now.
     format: jsonl
-    # Copies for SIEM pipelines: [{ type: otlp | syslog | webhook, endpoint: "..." }].
-    # An endpoint must not carry a query string or credentials.
+    # Forwarding sinks: copies of the archived lines for a SIEM, over TLS only.
+    # [{ type: otlp | syslog | webhook, endpoint: "...", secretKey: "..." }]
+    # otlp and webhook endpoints are https://...; a syslog endpoint is tls://host:port.
+    # An endpoint must not carry a query string or credentials. secretKey names a key in the
+    # Secret of secrets.existingSecret: the webhook signing secret (required) or the OTLP
+    # bearer token (optional). Syslog takes none. Never put the value here.
     export: []
   hot:
     # postgres | tables | none
@@ -602,6 +606,13 @@ auditService:
   metrics:
     enabled: false
     port: 9090
+  # Forwarding sinks (audit.sink.export, docs/audit-trail.md, "Forwarding sinks"). A sink's
+  # credential is the key audit.sink.export[].secretKey in the Secret of secrets.existingSecret.
+  forward:
+    # A ConfigMap with a PEM bundle of authorities under ca.crt, trusted besides the system roots.
+    caConfigMap: ""
+    # Egress to the sinks, with networkPolicy.egress.enabled: [{ cidr: 10.3.0.0/24, port: 6514 }].
+    egress: []
   attachments:
     # true gives push-audit the attachment store and key settings, to make copies that were
     # queued while audit.attachments was bytes. audit.attachments bytes gives them already.

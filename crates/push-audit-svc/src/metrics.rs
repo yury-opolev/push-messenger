@@ -19,6 +19,7 @@ use axum::routing::get;
 use chrono::Utc;
 use tokio_util::sync::CancellationToken;
 
+use crate::forward::Forwarders;
 use crate::quota::{QuotaLevel, QuotaWatch};
 use crate::status::{Status, StatusError, StatusSettings, StatusSources, collect};
 
@@ -38,6 +39,8 @@ pub struct Watcher {
     pub sources: Arc<dyn StatusSources>,
     pub settings: StatusSettings,
     pub watch: QuotaWatch,
+    /// The forwarding sinks, whose counters join the page.
+    pub forwarders: Forwarders,
 }
 
 impl Watcher {
@@ -46,7 +49,13 @@ impl Watcher {
             sources,
             settings,
             watch: QuotaWatch::default(),
+            forwarders: Forwarders::none(),
         }
+    }
+
+    /// The watcher that also reports the counters of the forwarding sinks.
+    pub fn with_forwarders(self, forwarders: Forwarders) -> Watcher {
+        Watcher { forwarders, ..self }
     }
 
     /// Collects the status. A rise to a higher quota level is logged as a warning, once.
@@ -176,7 +185,7 @@ async fn page(State(watcher): State<Arc<Watcher>>) -> Response {
     match watcher.check().await {
         Ok(checked) => (
             [(header::CONTENT_TYPE, "text/plain; version=0.0.4")],
-            render(&checked.status),
+            render(&checked.status) + &watcher.forwarders.render(),
         )
             .into_response(),
         Err(error) => {

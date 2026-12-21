@@ -35,6 +35,7 @@ async fn a_drain_session_feeds_the_hot_store_and_its_keeper_makes_the_partitions
         trail: &trail,
         keeper: Some(&keeper),
         sealer: None,
+        forwarders: None,
     };
     let connector = Connector::from_options(world.drain_options());
     let shutdown = CancellationToken::new();
@@ -112,6 +113,7 @@ async fn a_hot_database_that_is_down_does_not_stop_the_drain_or_its_heartbeat() 
         trail: &trail,
         keeper: Some(&keeper),
         sealer: None,
+        forwarders: None,
     };
     let connector = Connector::from_options(world.drain_options());
     let shutdown = CancellationToken::new();

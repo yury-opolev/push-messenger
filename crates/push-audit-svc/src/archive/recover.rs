@@ -18,6 +18,7 @@ use super::marker;
 use super::reconcile::{Known, archive_follows_ledger};
 use super::staging::{self, Walked};
 use super::{Archive, ArchiveError, Stores, next, resume, segment};
+use crate::forward::Forwarders;
 use crate::hot::NoHot;
 
 /// What a restart found, before it changes anything.
@@ -123,6 +124,7 @@ impl Recovery {
             stores: self.stores,
             chained: Vec::new(),
             hot: Arc::new(NoHot),
+            forwarders: Forwarders::none(),
             sealer: None,
         };
         for found in self.days {

@@ -91,6 +91,9 @@ spec:
             {{- if include "push.auditCopiesAttachments" . }}
             {{- include "push.attachmentStorageEnv" . | nindent 12 }}
             {{- end }}
+            {{- with include "push.auditForwardEnv" . }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
             {{- if include "push.auditMetricsEnabled" . }}
             - name: PUSH_AUDIT_METRICS_ADDR
               value: {{ printf "0.0.0.0:%d" (int .Values.auditService.metrics.port) | quote }}
@@ -120,6 +123,9 @@ spec:
             {{- with include "push.auditTablesMount" . }}
             {{- . | trim | nindent 12 }}
             {{- end }}
+            {{- with include "push.auditForwardMount" . }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
             {{- if include "push.auditCopiesAttachments" . }}
             {{- include "push.auditAttachmentKeysMount" . | nindent 12 }}
             {{- end }}
@@ -136,6 +142,9 @@ spec:
         {{- . | trim | nindent 8 }}
         {{- end }}
         {{- with include "push.auditTablesVolume" . }}
+        {{- . | trim | nindent 8 }}
+        {{- end }}
+        {{- with include "push.auditForwardVolume" . }}
         {{- . | trim | nindent 8 }}
         {{- end }}
         {{- if include "push.auditCopiesAttachments" . }}

@@ -88,6 +88,7 @@ fn watcher(bytes: u64, fail: bool) -> Arc<Watcher> {
             lifecycle: Default::default(),
         },
         watch: QuotaWatch::default(),
+        forwarders: Forwarders::none(),
     })
 }
 
@@ -176,4 +177,42 @@ async fn an_address_in_use_stops_the_start() {
     let started = start(Some(addr), watcher(0, false), &CancellationToken::new()).await;
 
     assert!(started.is_err());
+}
+
+struct Silent;
+
+#[async_trait]
+impl crate::forward::Transport for Silent {
+    async fn deliver(&self, _: &[Arc<str>]) -> crate::forward::Delivery {
+        std::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn the_page_counts_the_lines_a_forwarding_sink_dropped() {
+    let transports: Vec<(String, Arc<dyn crate::forward::Transport>)> =
+        vec![("webhook-0".into(), Arc::new(Silent))];
+    let forwarders = Forwarders::of(transports, &CancellationToken::new());
+    let lines: Vec<Arc<str>> = (0..crate::forward::QUEUE_LINES + 2)
+        .map(|_| Arc::from("line"))
+        .collect();
+    forwarders.lanes()[0].offer(&lines);
+    let watcher = Arc::try_unwrap(watcher(GIB, false)).ok().unwrap();
+    let request = Request::get("/metrics").body(Body::empty()).unwrap();
+
+    let served = router(Arc::new(watcher.with_forwarders(forwarders)))
+        .oneshot(request)
+        .await
+        .unwrap();
+
+    let body = served.into_body().collect().await.unwrap().to_bytes();
+    let page = String::from_utf8_lossy(&body);
+    assert!(
+        page.contains("push_audit_forward_dropped_total{sink=\"webhook-0\"} 2\n"),
+        "{page}"
+    );
+    assert!(
+        page.contains("push_audit_forward_queue{sink=\"webhook-0\"}"),
+        "{page}"
+    );
 }

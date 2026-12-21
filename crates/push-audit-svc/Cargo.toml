@@ -34,13 +34,16 @@ push-domain.workspace = true
 push-store.workspace = true
 quick-xml = { version = "0.41", features = ["serialize", "overlapped-lists"] }
 rand.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["rustls-tls-native-roots"] }
+rustls.workspace = true
+rustls-native-certs = "0.8"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["fs", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-rustls.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
@@ -52,11 +55,13 @@ zstd = { version = "0.13", default-features = false }
 [dev-dependencies]
 http-body-util.workspace = true
 push-auth-core = { workspace = true, features = ["testing"] }
+push-credentials = { workspace = true, features = ["testing"] }
 push-message-svc.workspace = true
 push-proto.workspace = true
 push-testkit.workspace = true
 tempfile.workspace = true
 testcontainers-modules.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 tonic.workspace = true
 tower.workspace = true
 

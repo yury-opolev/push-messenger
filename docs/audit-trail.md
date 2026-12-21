@@ -23,7 +23,7 @@ The chart writes that file as `audit.json` in the ConfigMap `<release>-audit`. I
 | `erasure` | `none` | `none`, or `cryptoShred` for sealed payloads that erasure makes unreadable. |
 | `sink.primary` | none | `{ type: immutableBlob, provider, container, keyRef }`. Required when audit is on. |
 | `sink.format` | `jsonl` | `jsonl`, compressed with zstd. `parquet` is planned. |
-| `sink.export` | `[]` | `{ type: otlp, syslog or webhook, endpoint }` |
+| `sink.export` | `[]` | Forwarding sinks: `{ type: otlp, syslog or webhook, endpoint, secretKey }`. See [Forwarding sinks](#forwarding-sinks). |
 | `hot.backend` | `postgres` | `postgres`, `tables` or `none` |
 | `hot.postgres` | database `push_audit`, auth `password` | `host`, `database`, `auth` (`password` or `entra`) |
 | `hot.tables` | provider `azure`, auth `workloadIdentity` | `provider`, `account`, `auth` (`workloadIdentity` or `key`) |
@@ -61,6 +61,8 @@ The chart and the services refuse these settings with the same words:
 - `sink.format: parquet`, until it ships.
 - `hot.backend: tables` without `hot.tables.account`.
 - An export sink without an endpoint, or with a query string, fragment or user name in it.
+- An export endpoint that is not TLS: `http://` for a webhook or OTLP sink, anything but `tls://host:port` for syslog.
+- A webhook sink without `secretKey`, a syslog sink with one, or a `secretKey` that is not a key name of lowercase letters, digits and dashes.
 - A `hot.postgres.host` that is not a bare host name with an optional port, such as a connection URL.
 - An empty export target.
 - An export target URL with a user name, query string or fragment.
@@ -415,6 +417,7 @@ The trail key uses the key providers of attachments under its own names. push-au
 | `PUSH_AUDIT_S3_ENDPOINT`, `PUSH_AUDIT_S3_REGION` | An S3-compatible endpoint, such as MinIO, and the region. Without a region, `AWS_REGION` or `us-east-1`. |
 | `PUSH_AUDIT_S3_PATH_STYLE`, `PUSH_AUDIT_S3_ALLOW_HTTP` | `false` sends virtual-hosted requests: the bucket becomes the first label of the endpoint's host name. `true` allows plain HTTP to another host. |
 | `PUSH_AUDIT_S3_ACCESS_KEY_FILE`, `PUSH_AUDIT_S3_SECRET_KEY_FILE`, `PUSH_AUDIT_S3_SESSION_TOKEN_FILE` | Files of the keys for a custom endpoint. AWS itself uses its workload identity. |
+| `PUSH_AUDIT_FORWARD_CA_FILE`, `PUSH_AUDIT_FORWARD_SECRET_<i>` | An extra PEM bundle of authorities for the forwarding sinks, and the credential of sink *i*. See [Forwarding sinks](#forwarding-sinks). |
 | `PUSH_AUDIT_ADMIN_*` | The admin listener, its token and Entra ID sign-in. See "Admin access". |
 | `PUSH_AUDIT_METRICS_ADDR` | The address of the metrics listener, such as `0.0.0.0:9090`. Without it nothing is bound. See "Capacity and tiers". |
 | `PUSH_ATTACHMENT_STORE_*`, `PUSH_ATTACHMENT_KEY_*` | The attachment store and key that message-svc uses. With them push-audit copies attachment bytes. The key only unwraps. See "Attachment copies". |
@@ -540,6 +543,8 @@ Unless `audit.hot.backend` is `none`, push-audit also gets the hot database (see
 
 With `auditService.metrics.enabled` the chart sets `PUSH_AUDIT_METRICS_ADDR` and opens the port `auditService.metrics.port`, by default 9090. The NetworkPolicy then lets only pods labelled `push.io/audit-metrics-scraper: "true"` reach that port. The chart adds no Service or Prometheus object. With `attachments: bytes`, the `attachments` family and a cloud object store for attachments, the chart gives push-audit the same `PUSH_ATTACHMENT_*` settings and the key files of message-svc. It never mounts the volume of a filesystem store, because one pod holds it. The chart refuses `bytes` with such a store. After a switch back to `hash`, set `auditService.attachments.drainLeftoverCopies: true` until the queue is empty.
 
+With forwarding sinks, the chart sets `PUSH_AUDIT_FORWARD_SECRET_<i>` from the key `secretKey` of sink *i* in the consumer Secret. A missing key stops the pod at start. `auditService.forward.caConfigMap` names a ConfigMap whose key `ca.crt` holds extra authorities. The chart mounts it and sets `PUSH_AUDIT_FORWARD_CA_FILE`. With `networkPolicy.egress.enabled`, `auditService.forward.egress` lists the ranges and ports the sinks may reach, as `[{ cidr, port }]`. It is empty by default, so no sink is reachable until you open it.
+
 The image workflow publishes the `audit` image as `ghcr.io/yury-opolev/push-audit`, scanned as the other server images. It is a preview. Pin it by digest in `images.audit`, as the other images. You may also build it from the target `audit` of `deploy/docker/Dockerfile`.
 
 ### Limits
@@ -559,6 +564,46 @@ So the trail states each gap, and no row is dropped in silence. push-audit also 
 
 `messaging.audit_remove_unreadable` from an earlier stage still works, but it is no longer needed. Do not delete outbox rows by hand, and never with `TRUNCATE`, which frees nothing.
 
+## Forwarding sinks
+
+A forwarding sink sends a copy of the archived record lines to another system, such as a SIEM. Set it with `sink.export`. It is a copy and not the system of record. Nothing about it is recorded in the trail.
+
+### What is sent
+
+Each line goes out byte for byte as the archive holds it, with its day, shard, sequence and hash. You can check the copy against the archive. The `content` mode and the redaction were applied when the record was made, so there is no second pass. A sealed payload stays sealed. With `content: full` the copy holds full bodies, so pick `metadata` or no sink when that is too much. Only lines after staging are offered, right after the hot store.
+
+| Type | Endpoint | Format |
+| --- | --- | --- |
+| `webhook` | `https://host/path` | A `POST` of `application/x-ndjson`. The body is the lines joined by a line feed. |
+| `otlp` | `https://host/v1/logs`, as given | OTLP/HTTP JSON logs. One log record for each line, with the line as its body. |
+| `syslog` | `tls://host:port` | RFC 5424 messages over TLS, with octet-counting frames, on one connection that reconnects. |
+
+An OTLP record has the attributes `audit.kind`, `audit.record_id`, `audit.day`, `audit.seq` and `audit.hash`. The resource has `service.name=push-audit`, and `timeUnixNano` is the time of the event. A syslog message has priority 110 (facility 13, informational), the app name `push-audit` and the record kind as message id. A line over 64 KiB becomes a stub with `id`, `kind`, `hash` and `truncated: true`.
+
+### Credentials and signatures
+
+The settings never hold a credential. `secretKey` names a key in the consumer Secret, and the chart passes its value as `PUSH_AUDIT_FORWARD_SECRET_<i>`, where *i* is the place of the sink in the list. A webhook needs a key: it is the signing secret. An OTLP sink may have one: it is sent as a bearer token. Syslog has none.
+
+A webhook request carries two headers. `X-Push-Audit-Timestamp` is the Unix time in seconds. `X-Push-Audit-Signature` is `v1=` and the lowercase hex of `HMAC-SHA256(secret, "<timestamp>.<body>")`. To verify a request, compute that value over the header and the raw body, compare it in constant time, and refuse a timestamp that is too old.
+
+### TLS
+
+Only TLS is used. An `http://`, `udp://` or `tcp://` endpoint is refused when the settings are read, and again where the sink starts. Servers are checked against the system roots. `PUSH_AUDIT_FORWARD_CA_FILE` adds a PEM bundle of authorities. There is no way to turn the check off. A request follows no redirect. An error names the host and never the path or a credential.
+
+### Loss
+
+A sink never slows the drain. The archive offers each batch and goes on. Each sink holds at most 10 000 lines. When the queue is full, the newest lines are dropped and counted. Batches hold up to 500 lines or 1 MiB and go out at least every 2 seconds. A timeout, a connection error, a status 408, 429 or 5xx, and a redirect are tried again, after a random pause from 1 to 60 seconds. Any other 4xx refuses the batch for good, and it is dropped and counted. At shutdown a sink gets 5 seconds to send what is queued, and then gives up. A crash loses the queue.
+
+The metrics show each sink as `sink="<type>-<index>"`:
+
+| Metric | Meaning |
+| --- | --- |
+| `push_audit_forward_sent_total` | Lines the sink took. |
+| `push_audit_forward_dropped_total` | Lines lost to a full queue or an end of the run. |
+| `push_audit_forward_rejected_total` | Lines the sink refused for good. |
+| `push_audit_forward_queue` | Lines that wait. |
+
+A warning in the log says so at most once a minute for each sink. A sink is not immutable, and neither retention nor `cryptoShred` reaches the plain lines it holds. Parquet stays refused.
 ## The hot store
 
 The hot store keeps recent records in PostgreSQL for fast export. It is a cache. The archive stays the record, and the hot store can be dropped and rebuilt from it at any time. `hot.backend` picks it: `postgres` is the default, `tables` keeps it in Azure Table Storage (see [Azure Table Storage](#azure-table-storage)), and `none` turns it off. With `none`, exports read the archive. The rest of this section describes PostgreSQL.

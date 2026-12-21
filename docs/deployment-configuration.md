@@ -94,6 +94,7 @@ Each workload receives only the keys it uses, as individual `secretKeyRef`s (nev
 | `attachment-link-key` | message-svc only, when `attachments.enabled` (the default) | the HMAC key of attachment download links: standard base64 of at least 32 bytes, e.g. `openssl rand -base64 32`; generated (32 random bytes) for a chart-managed Secret |
 | `audit-database-url` | push-audit, when `auditService.enabled` with `postgres.external.auth: password` | message-svc's database as push-audit's drain role (docs/audit-trail.md) |
 | `audit-hot-database-url`, `audit-hot-owner-url` | push-audit, when `auditService.enabled` with `postgres.external.auth: password` and `audit.hot.backend` `postgres` | the hot database as the service's login, and as its owner for `push-audit migrate` (docs/audit-trail.md) |
+| the key named by `audit.sink.export[].secretKey` | push-audit, for a forwarding sink | the webhook signing secret, or the OTLP bearer token (docs/audit-trail.md, "Forwarding sinks"). The pod gets it as `PUSH_AUDIT_FORWARD_SECRET_<i>`. `auditService.forward.caConfigMap` and `.egress` set the extra authorities and the egress to the sinks. |
 
 The three `turn-*` keys may be named otherwise in a consumer-managed Secret:
 `calls.turn.external.sharedSecret`, `.cloudflare.apiTokenSecret` and

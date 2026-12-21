@@ -6,6 +6,18 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Forwarding sinks (preview).** `audit.sink.export` now works. push-audit sends each archived
+  record line, byte for byte, to an OTLP/HTTP JSON endpoint, a webhook or a syslog server. The
+  copy never slows the drain. Each sink queues up to 10 000 lines and drops the rest. Metrics
+  count them: `push_audit_forward_{sent,dropped,rejected}_total` and `push_audit_forward_queue`.
+  A failed batch is tried again after a growing pause. Only TLS is used: `https://` for webhook and OTLP,
+  `tls://host:port` for syslog, with no redirects. The settings now refuse `http://`, `udp://` and
+  `tcp://` endpoints, so change an existing `syslog.example:514` to `tls://syslog.example:6514`.
+  A webhook needs `secretKey` and is signed with HMAC-SHA256 in `X-Push-Audit-Signature`; an OTLP
+  sink may have a bearer token. `secretKey` names a key of the consumer Secret, which the chart
+  passes as `PUSH_AUDIT_FORWARD_SECRET_<i>`. `PUSH_AUDIT_FORWARD_CA_FILE` (chart
+  `auditService.forward.caConfigMap`) adds authorities, and `auditService.forward.egress` opens the
+  network policy. Parquet stays refused.
 - **Hot store on Azure Table Storage (preview).** `audit.hot.backend: tables` keeps the hot store
   in an Azure storage account instead of a PostgreSQL database. Lines go into month tables, and a
   day entity holds the day's generation, lease and loan. A line over 64 KiB is kept as a
@@ -424,6 +436,18 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Forwarding sinks (preview).** `audit.sink.export` now works. push-audit sends each archived
+  record line, byte for byte, to an OTLP/HTTP JSON endpoint, a webhook or a syslog server. The
+  copy never slows the drain. Each sink queues up to 10 000 lines and drops the rest. Metrics
+  count them: `push_audit_forward_{sent,dropped,rejected}_total` and `push_audit_forward_queue`.
+  A failed batch is tried again after a growing pause. Only TLS is used: `https://` for webhook and OTLP,
+  `tls://host:port` for syslog, with no redirects. The settings now refuse `http://`, `udp://` and
+  `tcp://` endpoints, so change an existing `syslog.example:514` to `tls://syslog.example:6514`.
+  A webhook needs `secretKey` and is signed with HMAC-SHA256 in `X-Push-Audit-Signature`; an OTLP
+  sink may have a bearer token. `secretKey` names a key of the consumer Secret, which the chart
+  passes as `PUSH_AUDIT_FORWARD_SECRET_<i>`. `PUSH_AUDIT_FORWARD_CA_FILE` (chart
+  `auditService.forward.caConfigMap`) adds authorities, and `auditService.forward.egress` opens the
+  network policy. Parquet stays refused.
 - **Audit load, ledger rebuild and export expiry (preview).** `POST /v1/audit/loads` and
   `push-admin audit load` bring finalized days back from the archive into the hot store
   for `audit.hot.rehydrateTtlDays`, up to `audit.hot.rehydrateMaxGb`, and the keeper drops

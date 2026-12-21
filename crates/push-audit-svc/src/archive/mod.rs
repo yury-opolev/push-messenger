@@ -24,6 +24,7 @@ use push_audit::{CanonicalError, ChainEnd, ChainWriter, ChainedLine, Hash, Segme
 use push_blob::keys::KeyWrapper;
 
 use crate::erasure::{KeyError, Sealer};
+use crate::forward::Forwarders;
 use crate::hot::{HotError, HotLine, HotWriter};
 use crate::sink::{SinkError, TrailStore};
 use finalize::Closing;
@@ -108,6 +109,8 @@ pub struct Archive {
     chained: Vec<String>,
     /// Where each chained line also goes. It is a copy: the staged part is the record.
     hot: Arc<dyn HotWriter>,
+    /// Where each staged line also goes, for a SIEM. Offering never waits.
+    forwarders: Forwarders,
     /// Seals the payloads of records before they are chained, with `erasure: cryptoShred`.
     sealer: Option<Sealer>,
 }
@@ -116,6 +119,11 @@ impl Archive {
     /// The archive that also feeds the hot store with each batch it chains.
     pub fn with_hot(self, hot: Arc<dyn HotWriter>) -> Archive {
         Archive { hot, ..self }
+    }
+
+    /// The archive that also offers each staged batch to the forwarding sinks.
+    pub fn with_forwarders(self, forwarders: Forwarders) -> Archive {
+        Archive { forwarders, ..self }
     }
 
     /// The archive that seals the payload of each record before it chains it.
@@ -201,6 +209,7 @@ impl Archive {
         self.chained.push(name.clone());
         self.writer = writer;
         self.feed_hot(&lines).await;
+        self.forwarders.offer(&lines);
         Ok(Some(PartAck {
             shard: segment.shard,
             day: segment.day,

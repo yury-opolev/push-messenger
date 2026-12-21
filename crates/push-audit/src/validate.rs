@@ -3,7 +3,10 @@
 //! The chart refuses the same configurations with the same words (`templates/_audit.tpl`).
 
 use crate::choices::{ArchiveFormat, AttachmentMode, Content, Erasure, HotBackend, SinkFailure};
-use crate::config::{AuditConfig, ConfigError, ExportSink, PrimarySink};
+use crate::config::{AuditConfig, ConfigError, PrimarySink};
+
+mod export;
+use export::check_export;
 
 impl AuditConfig {
     /// Checks the settings. Returns the warnings, or every problem at once.
@@ -170,20 +173,6 @@ fn check_primary(primary: &PrimarySink, problems: &mut Vec<String>) {
         "audit.sink.primary.keyRef",
         problems,
     );
-}
-
-fn check_export(export: &ExportSink, problems: &mut Vec<String>) {
-    match export.endpoint.as_deref() {
-        Some(endpoint) if !endpoint.is_empty() => {
-            if carries_secrets(endpoint) {
-                problems.push(
-                    "audit.sink.export.endpoint must not carry a query string, fragment or credentials"
-                        .to_string(),
-                );
-            }
-        }
-        _ => require(false, "audit.sink.export.endpoint", problems),
-    }
 }
 
 fn check_stores(config: &AuditConfig, problems: &mut Vec<String>) {

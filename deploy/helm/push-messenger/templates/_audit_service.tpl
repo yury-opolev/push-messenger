@@ -76,6 +76,7 @@ cannot be locked, so it needs the development override.
 {{- include "push.checkAuditHot" . -}}
 {{- include "push.checkAuditAdmin" . -}}
 {{- include "push.checkAuditMetrics" . -}}
+{{- include "push.checkAuditForward" . -}}
 {{- if include "push.entraPostgres" . -}}
 {{- if not .Values.migrations.job.enabled -}}
 {{- fail "auditService.enabled with azure-entra needs migrations.job.enabled, which grants the drain role" -}}

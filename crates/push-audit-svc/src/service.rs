@@ -30,6 +30,7 @@ use crate::erasure::request::Eraser;
 use crate::erasure::setup::open_keys;
 use crate::erasure::{DataKeys, Sealer};
 use crate::export;
+use crate::forward::{self, Forwarders};
 use crate::hot::Hot;
 use crate::hot::keeper::{Keeper, Keeping};
 use crate::hot::open::open_keeper;
@@ -82,6 +83,8 @@ pub struct Pipeline<'run> {
     pub keeper: Option<&'run Keeper>,
     /// Seals the payloads of records, with `erasure: cryptoShred`.
     pub sealer: Option<&'run Sealer>,
+    /// The forwarding sinks that also get each staged line.
+    pub forwarders: Option<&'run Forwarders>,
 }
 
 /// Reads the settings through `lookup` and drains until `shutdown`. With audit off and no
@@ -125,7 +128,9 @@ pub async fn serve(
         }),
         ..Trail::of(&config.audit)
     };
+    let forwarders = forward::open(&config.audit.sink.export, lookup, &shutdown)?;
     let shared = Shared {
+        forwarders: &forwarders,
         config: &config,
         connector: &connector,
         stores: &stores,
@@ -149,6 +154,7 @@ pub async fn serve(
         trail: &trail,
         keeper: keeper.as_ref(),
         sealer: sealer.as_ref(),
+        forwarders: Some(&forwarders),
     };
     drain_with(&connector, &stores, pipeline, settings, &shutdown).await;
     Ok(())
@@ -163,6 +169,7 @@ struct Shared<'run> {
     backend: Backend,
     keys: Option<Arc<dyn DataKeys>>,
     trail: &'run Trail,
+    forwarders: &'run Forwarders,
 }
 
 /// Starts the admin listener and the metrics listener, which read the status from the same
@@ -176,6 +183,7 @@ async fn listen(shared: &Shared<'_>, shutdown: &CancellationToken) -> anyhow::Re
         backend,
         keys,
         trail,
+        forwarders,
     } = shared;
     let sources = Arc::new(PgStatusSources::live(
         connector,
@@ -192,7 +200,8 @@ async fn listen(shared: &Shared<'_>, shutdown: &CancellationToken) -> anyhow::Re
         sources: sources.clone(),
     };
     admin::start(config, runtime, shutdown).await?;
-    let watcher = Watcher::new(sources, StatusSettings::of(&config.audit, trail));
+    let settings = StatusSettings::of(&config.audit, trail);
+    let watcher = Watcher::new(sources, settings).with_forwarders((*forwarders).clone());
     metrics::start(config.metrics, Arc::new(watcher), shutdown).await
 }
 
@@ -261,6 +270,7 @@ pub async fn drain_until(
         trail,
         keeper: None,
         sealer: None,
+        forwarders: None,
     };
     drain_with(connector, stores, pipeline, settings, shutdown).await;
 }
@@ -349,6 +359,10 @@ async fn feeding(
 ) -> (Archive, Option<Keeping>) {
     let archive = match pipeline.sealer {
         Some(sealer) => archive.with_sealer(sealer.clone()),
+        None => archive,
+    };
+    let archive = match pipeline.forwarders {
+        Some(forwarders) => archive.with_forwarders(forwarders.clone()),
         None => archive,
     };
     let Some(keeper) = pipeline.keeper else {
