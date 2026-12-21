@@ -157,8 +157,10 @@ pub async fn official(stores: &Stores, recorded: &FinalizedDay) -> Result<Manife
     let name = manifest_name(segment, recorded.generation);
     let manifest = read_verified(stores, segment, &name)
         .await?
-        .filter(|manifest| manifest.hash() == recorded.manifest)
-        .ok_or_else(|| ArchiveError::Differs(name.clone()))?;
+        .ok_or_else(|| ArchiveError::Missing(name.clone()))?;
+    if manifest.hash() != recorded.manifest {
+        return Err(ArchiveError::Differs(name));
+    }
     sync_day(&stores.locked, &manifest, &name).await?;
     let folder = format!("manifests/{}/{}", segment.shard, segment.day);
     for other in stores.locked.list(&folder).await? {
@@ -185,10 +187,13 @@ pub async fn recorded_manifest(
         shard: recorded.shard,
     };
     let name = manifest_name(segment, recorded.generation);
-    read_manifest(&stores.locked, &name)
+    let manifest = read_manifest(&stores.locked, &name)
         .await?
-        .filter(|manifest| manifest.hash() == recorded.manifest)
-        .ok_or(ArchiveError::Differs(name))
+        .ok_or_else(|| ArchiveError::Missing(name.clone()))?;
+    match manifest.hash() == recorded.manifest {
+        true => Ok(manifest),
+        false => Err(ArchiveError::Differs(name)),
+    }
 }
 
 /// Syncs the objects and the manifest `name` of a day again. A run that crashed may have

@@ -11,7 +11,7 @@ use crate::hash::Hash;
 use crate::manifest::{Manifest, ManifestObject};
 use crate::record::Day;
 use crate::strict::{exact, parse_strict};
-use crate::verify::{ArchiveObject, Assurance, Problem, Verification};
+use crate::verify::{ArchiveObject, Assurance, Problem, Verification, WithheldLine};
 use crate::withheld::Withheld;
 
 /// The chain of one day, walked object by object as the objects are built.
@@ -137,6 +137,9 @@ pub(crate) struct Walk {
     first_hash: Option<Hash>,
     last_hash: Hash,
     pub(crate) problems: Vec<Problem>,
+    /// Whether a withheld stub is part of the chain, as in an export, or a problem.
+    allow_withheld: bool,
+    withheld: Vec<WithheldLine>,
 }
 
 impl Walk {
@@ -150,6 +153,16 @@ impl Walk {
             first_hash: None,
             last_hash: previous,
             problems: Vec::new(),
+            allow_withheld: false,
+            withheld: Vec::new(),
+        }
+    }
+
+    /// A walk that takes withheld stubs as links, and lists them.
+    pub(crate) fn allowing_withheld(self) -> Walk {
+        Walk {
+            allow_withheld: true,
+            ..self
         }
     }
 
@@ -173,7 +186,7 @@ impl Walk {
                 Ok(Line::Record(record, computed)) => {
                     self.step(&Place::of(&record), computed != record.hash);
                 }
-                Ok(Line::Withheld(stub)) => self.step(&Place::of_stub(&stub), false),
+                Ok(Line::Withheld(stub)) => self.withheld_line(&stub),
                 Err(reason) => self.problems.push(Problem::Unreadable {
                     object: source.to_string(),
                     line: index + 1,
@@ -181,6 +194,19 @@ impl Walk {
                 }),
             }
         }
+    }
+
+    fn withheld_line(&mut self, stub: &Withheld) {
+        if self.allow_withheld {
+            self.withheld.push(WithheldLine {
+                seq: stub.seq,
+                reason: stub.withheld.to_string(),
+            });
+        } else {
+            self.problems
+                .push(Problem::WithheldNotAllowed { seq: stub.seq });
+        }
+        self.step(&Place::of_stub(stub), false);
     }
 
     fn step(&mut self, place: &Place, modified: bool) {
@@ -235,6 +261,7 @@ impl Walk {
             assurance: Assurance::of(&self.problems, false),
             problems: self.problems,
             next_genesis: manifest.hash(),
+            withheld: self.withheld,
         }
     }
 }

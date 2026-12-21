@@ -8,7 +8,7 @@ use push_audit::record::Timestamp;
 use push_blob::keys::{Dek, KeyWrapper};
 use uuid::Uuid;
 
-use super::{DataKeys, Destruction, KeyError, KeyId, KeyState, Month, generate, unwrap};
+use super::{DataKeys, Destruction, KeyError, KeyId, KeyState, Month, generate, throwaway, unwrap};
 
 /// The key of a row: subject, month and generation.
 type Slot = (Uuid, Month, u32);
@@ -82,6 +82,27 @@ impl DataKeys for MemoryKeys {
             },
             key,
         ))
+    }
+
+    async fn key_for(
+        &self,
+        subject: Uuid,
+        month: Month,
+        at: Timestamp,
+    ) -> Result<(KeyId, Dek), KeyError> {
+        let after = {
+            let state = self.state.lock().unwrap();
+            let range = (subject, month, 0)..=(subject, month, u32::MAX);
+            let late = state
+                .destroyed
+                .range(range)
+                .filter(|(_, gone)| gone.at >= at);
+            late.map(|(slot, _)| slot.2).max()
+        };
+        match after {
+            Some(generation) => throwaway(subject, month, generation),
+            None => self.current(subject, month).await,
+        }
     }
 
     async fn find(&self, id: &KeyId) -> Result<KeyState, KeyError> {

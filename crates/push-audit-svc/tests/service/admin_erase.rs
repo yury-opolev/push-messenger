@@ -21,6 +21,7 @@ use push_auth_core::entra::testing::{KEY_A, StubOpenId, TENANT, sign};
 use push_blob::keys::LocalKeyWrapper;
 use push_credentials::TokenDigests;
 use serde_json::{Value, json};
+use sqlx::Connection;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -251,5 +252,33 @@ async fn a_destruction_whose_record_failed_is_queued_by_the_next_request() {
 
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["recorded"], 1);
+    assert_eq!(outbox_kinds(&world, "keys.destroyed").await.len(), 1);
+}
+
+#[tokio::test]
+async fn two_writers_of_one_pending_destruction_queue_one_record() {
+    let world = World::new().await;
+    let hot = HotWorld::new().await;
+    let keys = Arc::new(PgDataKeys::new(
+        &hot.connector(),
+        &HotRoles::default(),
+        wrapper(),
+    ));
+    let subject = Uuid::from_u128(11);
+    let month = Month::of(push_audit::record::Day(chrono::Utc::now().date_naive()));
+    keys.current(subject, month).await.unwrap();
+    keys.destroy(subject, month, &"erasure_request".parse().unwrap())
+        .await
+        .unwrap();
+    let eraser = Eraser::new(keys, Trail::of(&AuditConfig::default()));
+    let mut first = sqlx::PgConnection::connect(&world.drain_url).await.unwrap();
+    let mut second = sqlx::PgConnection::connect(&world.drain_url).await.unwrap();
+
+    let (one, two) = tokio::join!(
+        eraser.record_pending(&mut first),
+        eraser.record_pending(&mut second)
+    );
+
+    assert_eq!(one.unwrap() + two.unwrap(), 1);
     assert_eq!(outbox_kinds(&world, "keys.destroyed").await.len(), 1);
 }

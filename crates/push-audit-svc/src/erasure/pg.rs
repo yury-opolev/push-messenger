@@ -18,7 +18,7 @@ use sqlx::PgPool;
 use tokio::sync::OnceCell;
 use uuid::Uuid;
 
-use super::{DataKeys, Destruction, KeyError, KeyId, KeyState, Month, generate, unwrap};
+use super::{DataKeys, Destruction, KeyError, KeyId, KeyState, Month, generate, throwaway, unwrap};
 use crate::hot::schema::HotRoles;
 
 /// How long a key stays in the cache. Another replica may destroy it meanwhile.
@@ -28,10 +28,16 @@ const CACHE_KEYS: usize = 4096;
 
 const LATEST: &str = "SELECT generation, wrapped FROM audit.data_key \
     WHERE subject = $1 AND month = $2 ORDER BY generation DESC LIMIT 1";
-const PAST: &str = "SELECT COALESCE(max(generation), 0) FROM audit.key_destruction \
-    WHERE subject = $1 AND month = $2";
-const INSERT: &str = "INSERT INTO audit.data_key (subject, month, generation, wrapped) \
-    VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING";
+/// Makes the next key of a month: after the last live one and the last destroyed one.
+const MAKE: &str = "INSERT INTO audit.data_key (subject, month, generation, wrapped) \
+    SELECT $1, $2, GREATEST( \
+        COALESCE((SELECT max(generation) FROM audit.data_key WHERE subject = $1 AND month = $2), 0), \
+        COALESCE((SELECT max(generation) FROM audit.key_destruction \
+                  WHERE subject = $1 AND month = $2), 0)) + 1, $3";
+/// Serializes the makers of the keys of one account and month, until the transaction ends.
+const LOCK: &str = "SELECT pg_advisory_xact_lock(hashtextextended($1::text || $2::text, 0))";
+const AFTER: &str = "SELECT max(generation) FROM audit.key_destruction \
+    WHERE subject = $1 AND month = $2 AND destroyed_at >= $3";
 const WRAPPED: &str = "SELECT wrapped FROM audit.data_key \
     WHERE subject = $1 AND month = $2 AND generation = $3";
 const GONE: &str = "SELECT destroyed_at, reason FROM audit.key_destruction \
@@ -126,27 +132,49 @@ impl PgDataKeys {
             .transpose()
     }
 
-    /// Makes the first key after the last destruction. Another maker may win; the row it
-    /// wrote is the one that counts.
+    /// Makes the first key after the last destruction, unless a maker was faster. The makers of
+    /// one account and month take a lock, so two never give one generation twice.
     async fn make(&self, subject: Uuid, month: Month) -> Result<(u32, String), KeyError> {
-        let pool = self.pool().await?;
-        let past: i32 = sqlx::query_scalar(PAST)
-            .bind(subject)
-            .bind(month.first_day())
-            .fetch_one(pool)
-            .await?;
-        let generation = generation_of(past)? + 1;
         let (_, text) = generate(self.wrapper.as_ref()).await?;
-        sqlx::query(INSERT)
+        let mut transaction = self.pool().await?.begin().await?;
+        sqlx::query(LOCK)
             .bind(subject)
             .bind(month.first_day())
-            .bind(i32::try_from(generation).unwrap_or(i32::MAX))
-            .bind(&text)
-            .execute(pool)
+            .execute(&mut *transaction)
             .await?;
+        let live: Option<(i32, String)> = sqlx::query_as(LATEST)
+            .bind(subject)
+            .bind(month.first_day())
+            .fetch_optional(&mut *transaction)
+            .await?;
+        if live.is_none() {
+            sqlx::query(MAKE)
+                .bind(subject)
+                .bind(month.first_day())
+                .bind(&text)
+                .execute(&mut *transaction)
+                .await?;
+        }
+        transaction.commit().await?;
         self.latest(subject, month)
             .await?
             .ok_or_else(|| KeyError::Invalid("a new key is missing".into()))
+    }
+
+    /// The newest generation of the month destroyed at or after `at`.
+    async fn destroyed_after(
+        &self,
+        subject: Uuid,
+        month: Month,
+        at: Timestamp,
+    ) -> Result<Option<u32>, KeyError> {
+        let found: Option<i32> = sqlx::query_scalar(AFTER)
+            .bind(subject)
+            .bind(month.first_day())
+            .bind(at.0)
+            .fetch_one(self.pool().await?)
+            .await?;
+        found.map(generation_of).transpose()
     }
 }
 
@@ -176,10 +204,28 @@ impl DataKeys for PgDataKeys {
         Ok((id, key))
     }
 
-    async fn find(&self, id: &KeyId) -> Result<KeyState, KeyError> {
-        if let Some(key) = self.cached(id) {
-            return Ok(KeyState::Live(key));
+    /// A cached key is trusted for [`CACHE_FOR`] only: another process may destroy it
+    /// meanwhile, and records that it seals in that time stay readable only by that process.
+    async fn key_for(
+        &self,
+        subject: Uuid,
+        month: Month,
+        at: Timestamp,
+    ) -> Result<(KeyId, Dek), KeyError> {
+        let cached = self
+            .current_id(subject, month)
+            .and_then(|id| Some((id, self.cached(&id)?)));
+        if let Some(found) = cached {
+            return Ok(found);
         }
+        match self.destroyed_after(subject, month, at).await? {
+            Some(generation) => throwaway(subject, month, generation),
+            None => self.current(subject, month).await,
+        }
+    }
+
+    /// Reads the store, never the cache: an export must see a destruction at once.
+    async fn find(&self, id: &KeyId) -> Result<KeyState, KeyError> {
         let pool = self.pool().await?;
         let generation = i32::try_from(id.generation).unwrap_or(i32::MAX);
         let held: Option<String> = sqlx::query_scalar(WRAPPED)
@@ -190,7 +236,6 @@ impl DataKeys for PgDataKeys {
             .await?;
         if let Some(text) = held {
             let key = unwrap(self.wrapper.as_ref(), &text).await?;
-            self.remember(*id, &key);
             return Ok(KeyState::Live(key));
         }
         let gone: Option<(DateTime<Utc>, String)> = sqlx::query_as(GONE)

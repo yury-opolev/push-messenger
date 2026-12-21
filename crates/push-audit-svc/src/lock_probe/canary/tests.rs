@@ -242,9 +242,10 @@ async fn an_azure_archive_keeps_a_hold_on_the_probe() {
 
     legal_hold(&store, &name).await.unwrap();
 
-    let held = fake.held_versions();
-    assert_eq!(held.len(), 1);
-    assert_eq!(held[0].0, name);
+    assert!(
+        fake.held_versions().is_empty(),
+        "the probe is released again"
+    );
 }
 
 #[tokio::test]

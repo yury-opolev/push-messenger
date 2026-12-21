@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use push_audit::record::system::ConversationRenamed;
 use push_audit::retention::Policy;
-use push_audit::{Label, Retention, verify_lines};
+use push_audit::{Label, Retention, verify_export_lines, verify_lines};
 use push_blob::keys::LocalKeyWrapper;
 
 use super::*;
@@ -179,7 +179,13 @@ async fn an_expired_plain_line_becomes_a_stub_and_the_package_still_verifies() {
             .all(|line| line.contains("\"withheld\":\"retention_expired\""))
     );
     assert!(!records.contains("private plans"));
-    assert!(verify_lines(&manifest, records.lines()).problems.is_empty());
+    let verified = verify_export_lines(&manifest, records.lines());
+    assert!(verified.problems.is_empty());
+    assert_eq!(verified.withheld.len(), 2);
+    assert!(!verify_lines(&manifest, records.lines()).problems.is_empty());
+    let report: serde_json::Value =
+        serde_json::from_str(&read(&setup, "report.json").await).unwrap();
+    assert_eq!(report["days"][0]["withheld"], 2);
 }
 
 #[tokio::test]

@@ -271,3 +271,41 @@ async fn a_shredded_payload_is_unrecoverable_and_an_unknown_key_is_missing() {
         }
     );
 }
+
+#[tokio::test]
+async fn a_record_queued_before_an_erasure_is_sealed_unreadable_and_a_later_one_gets_a_new_key() {
+    let store = Arc::new(keys());
+    let sealer = Sealer::new(store.clone());
+    let person = Actor::person(Uuid::from_u128(1));
+    sealer.seal(renamed(person.clone())).await.unwrap();
+    store
+        .destroy(Uuid::from_u128(1), month("2026-12"), &reason())
+        .await
+        .unwrap();
+    let mut later = renamed(person.clone());
+    later.occurred_at = "2099-12-20T09:00:00Z".parse().unwrap();
+
+    let queued_before = sealer.seal(renamed(person)).await.unwrap();
+    let after = sealer.seal(later).await.unwrap();
+
+    let opened = open(sealed_of(&queued_before), queued_before.id, store.as_ref())
+        .await
+        .unwrap();
+    assert!(
+        matches!(opened, Opened::Unrecoverable { since: Some(_), .. }),
+        "{opened:?}"
+    );
+    assert!(
+        sealed_of(&queued_before)
+            .sealed
+            .key_id
+            .ends_with("/2026-12/1")
+    );
+    assert!(sealed_of(&after).sealed.key_id.contains("/2099-12/"));
+    assert!(matches!(
+        open(sealed_of(&after), after.id, store.as_ref())
+            .await
+            .unwrap(),
+        Opened::Payload(_)
+    ));
+}

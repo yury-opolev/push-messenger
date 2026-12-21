@@ -27,6 +27,13 @@ pub struct DayReport {
     pub problems: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<&'static str>,
+    /// The records of the day that a withheld stub stands for, because their retention is over.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub withheld: u64,
+}
+
+fn is_zero(count: &u64) -> bool {
+    *count == 0
 }
 
 impl DayReport {
@@ -39,6 +46,7 @@ impl DayReport {
             gap: None,
             problems: None,
             notes: Vec::new(),
+            withheld: 0,
         }
     }
 

@@ -155,6 +155,20 @@ async fn generate(wrapper: &dyn KeyWrapper) -> Result<(Dek, String), KeyError> {
     Ok((key, text))
 }
 
+/// A random key that is never stored, with the name of the destroyed key `generation`.
+fn throwaway(subject: Uuid, month: Month, generation: u32) -> Result<(KeyId, Dek), KeyError> {
+    let mut key: Dek = Zeroizing::new([0; 32]);
+    rand::rngs::OsRng
+        .try_fill_bytes(key.as_mut())
+        .map_err(|_| KeyError::Wrap)?;
+    let id = KeyId {
+        subject,
+        month,
+        generation,
+    };
+    Ok((id, key))
+}
+
 /// The data key held as `text`.
 async fn unwrap(wrapper: &dyn KeyWrapper, text: &str) -> Result<Dek, KeyError> {
     let wrapped: WrappedKey =

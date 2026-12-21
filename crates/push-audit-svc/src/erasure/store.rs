@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use push_audit::Label;
+use push_audit::record::Timestamp;
 use push_blob::keys::Dek;
 use uuid::Uuid;
 
@@ -19,6 +20,17 @@ pub trait DataKeys: Send + Sync {
     /// The key to seal a record of `subject` in `month`. The same key is returned until it is
     /// destroyed. A key made after a destruction has the next generation.
     async fn current(&self, subject: Uuid, month: Month) -> Result<(KeyId, Dek), KeyError>;
+
+    /// The key to seal a record of `subject` that occurred at `at`. It is [`DataKeys::current`],
+    /// unless the keys of that month were destroyed after `at`. The record was queued before the
+    /// destruction, so it must not become readable again: it gets a key that is never stored, and
+    /// the name of the destroyed generation.
+    async fn key_for(
+        &self,
+        subject: Uuid,
+        month: Month,
+        at: Timestamp,
+    ) -> Result<(KeyId, Dek), KeyError>;
 
     /// What the store knows of the key `id`.
     async fn find(&self, id: &KeyId) -> Result<KeyState, KeyError>;

@@ -96,7 +96,8 @@ async fn account(
         let reason: Label = REASON.parse().map_err(|_| RetentionError::Reason)?;
         done.key_months = keys.destroy(subject, month, &reason).await?.len();
     }
-    if let (true, Some(hot)) = (hot_rows, targets.hot) {
+    // Sealed lines need no deletion: their keys are gone.
+    if let (true, Some(hot), None) = (hot_rows, targets.hot, targets.keys) {
         done.hot_rows = hot
             .expire_subject(subject, after(found.day))
             .await

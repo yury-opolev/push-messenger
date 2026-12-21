@@ -199,6 +199,7 @@ async fn write_day(
     for line in &outcome.lines {
         let shown = retained.show(line).await?;
         write_line(writer, streams, line, &shown).await?;
+        outcome.report.withheld += u64::from(shown.withheld);
         if let Some(note) = shown.note.filter(|note| !notes.contains(note)) {
             notes.push(note);
         }

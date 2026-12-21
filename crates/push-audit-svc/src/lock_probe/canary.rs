@@ -108,7 +108,12 @@ pub async fn legal_hold(archive: &TrailStore, name: &str) -> Result<(), LockErro
         .await
         .map_err(LockError::Inconclusive)?;
     match holder.held(name, &version).await {
-        Ok(true) => Ok(()),
+        // The probe holds no record, so its hold is cleared: the sweep that clears holds
+        // never lists the probe folder.
+        Ok(true) => holder
+            .set_hold(name, &version, false)
+            .await
+            .map_err(LockError::Inconclusive),
         Ok(false) => Err(LockError::HoldIgnored),
         Err(error) => Err(LockError::Inconclusive(error)),
     }

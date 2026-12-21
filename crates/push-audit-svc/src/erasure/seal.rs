@@ -61,7 +61,9 @@ async fn seal_with(mut record: AuditRecord, keys: &dyn DataKeys) -> Result<Audit
     };
     let kind = payload.kind();
     let month = Month::of(record.occurred_at.day());
-    let (key_id, key) = keys.current(record.actor.id, month).await?;
+    let (key_id, key) = keys
+        .key_for(record.actor.id, month, record.occurred_at)
+        .await?;
     let plain = serde_json::to_value(payload)
         .ok()
         .and_then(|mut value| value.get_mut("payload").map(Value::take))

@@ -200,6 +200,9 @@ null value must therefore stay present; the chart defaults supply them.
 {{- if and (not (kindIs "invalid" $a.retention.days)) (gt (float64 $a.hot.days) (float64 $a.retention.days)) -}}
 {{- fail "audit.hot.days must not exceed audit.retention.days" -}}
 {{- end -}}
+{{- if and (eq $a.erasure "none") (ne $a.hot.backend "none") (not (kindIs "invalid" $a.retention.deletedAccountDays)) (gt (float64 $a.hot.days) (float64 $a.retention.deletedAccountDays)) -}}
+{{- fail "audit.hot.days must not exceed audit.retention.deletedAccountDays unless audit.erasure is cryptoShred" -}}
+{{- end -}}
 {{- $previous := 0.0 -}}
 {{- range $age := list $a.tiering.coolAfterDays $a.tiering.coldAfterDays $a.tiering.archiveAfterDays -}}
 {{- if not (kindIs "invalid" $age) -}}

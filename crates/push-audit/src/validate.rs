@@ -13,6 +13,7 @@ impl AuditConfig {
         check_whole_numbers(self, &mut problems);
         check_combinations(self, &mut problems);
         check_erasure(self, &mut problems);
+        check_hot_rows(self, &mut problems);
         check_sinks(self, &mut problems);
         check_stores(self, &mut problems);
         if problems.is_empty() {
@@ -116,6 +117,22 @@ fn check_erasure(config: &AuditConfig, problems: &mut Vec<String>) {
     if config.erasure == Erasure::CryptoShred && config.hot.backend != HotBackend::Postgres {
         problems.push(
             "audit.erasure cryptoShred requires audit.hot.backend postgres, which keeps the data keys"
+                .to_string(),
+        );
+    }
+}
+
+/// Without crypto-shredding the hot rows of a deleted account are deleted, and that day no
+/// longer verifies from the hot store. So the hot window must end before the retention does.
+fn check_hot_rows(config: &AuditConfig, problems: &mut Vec<String>) {
+    let hot_on = config.hot.backend != HotBackend::None;
+    let shorter = config
+        .retention
+        .deleted_account_days
+        .is_some_and(|days| config.hot.days > days);
+    if hot_on && shorter && config.erasure == Erasure::None {
+        problems.push(
+            "audit.hot.days must not exceed audit.retention.deletedAccountDays unless audit.erasure is cryptoShred"
                 .to_string(),
         );
     }

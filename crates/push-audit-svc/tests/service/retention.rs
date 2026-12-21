@@ -15,6 +15,7 @@ use push_audit_svc::erasure::pg::PgDataKeys;
 use push_audit_svc::erasure::request::Eraser;
 use push_audit_svc::erasure::{DataKeys, KeyState, Month};
 use push_audit_svc::export::plan::{DayRange, plan};
+use push_audit_svc::export::report::DayReport;
 use push_audit_svc::export::source::{Combined, DaySource};
 use push_audit_svc::export::{facts, plan::DayFacts};
 use push_audit_svc::hot::keeper::{Keeper, Limits};
@@ -112,8 +113,11 @@ async fn a_tombstone_only_deletion_gets_the_deleted_account_period() {
 
     assert_eq!(first.merged, 2);
     assert_eq!(first.expired.key_months, 1);
-    assert_eq!(first.expired.hot_rows, 1);
-    assert_eq!(hot.rows().await, 0);
+    assert_eq!(
+        first.expired.hot_rows, 0,
+        "sealed rows are not deleted: their keys are"
+    );
+    assert_eq!(hot.rows().await, 1);
     assert!(matches!(
         keys.find(&ids[0]).await.unwrap(),
         KeyState::Destroyed { ref reason, .. } if reason == "retention_expired"
@@ -135,6 +139,42 @@ async fn a_tombstone_only_deletion_gets_the_deleted_account_period() {
     .await
     .unwrap();
     assert_eq!(destroyed, 1, "queued once, not again by the second pass");
+}
+
+#[tokio::test]
+async fn without_crypto_shredding_the_hot_rows_of_a_deleted_account_are_deleted() {
+    let world = World::new().await;
+    let hot = HotWorld::new().await;
+    let gone = Uuid::from_u128(1);
+    tombstone(&world, gone, Duration::days(40)).await;
+    let row_day = Day((Utc::now() - Duration::days(35)).date_naive());
+    let maintenance = hot.hot().await.maintenance();
+    maintenance.ensure_days(row_day, row_day).await.unwrap();
+    sqlx::query(
+        "INSERT INTO audit.record (day, shard, seq, record_id, actor_id, kind, occurred_at, line) \
+         VALUES ($1, 0, 1, $2, $3, 'message.sent', now(), '{}')",
+    )
+    .bind(row_day.0)
+    .bind(Uuid::now_v7())
+    .bind(gone)
+    .execute(&hot.owner)
+    .await
+    .unwrap();
+    let pass = RetentionLoop {
+        policy: Policy::new(&retention(365, 30)),
+        shard: 0,
+        archive: archive(),
+        eraser: None,
+        hot: Some(maintenance),
+    };
+
+    let done = pass
+        .tick(&mut world.drain().await, Timestamp(Utc::now()))
+        .await
+        .unwrap();
+
+    assert_eq!(done.expired.hot_rows, 1);
+    assert_eq!(hot.rows().await, 0);
 }
 
 #[tokio::test]
@@ -188,21 +228,8 @@ async fn days_are_marked_once_their_lock_is_over_and_never_under_a_hold() {
     assert_eq!(days.last(), Some(&day("2026-12-26")));
 }
 
-#[tokio::test]
-async fn an_expired_day_whose_objects_are_gone_is_reported_as_expired_not_as_unverified() {
-    let fixture = fixture_days().await;
-    let memory = &fixture.memory;
-    memory
-        .locked
-        .delete(&Path::from(manifest_name(
-            Segment {
-                day: day("2026-12-20"),
-                shard: 0,
-            },
-            1,
-        )))
-        .await
-        .unwrap();
+/// What an export says of 2026-12-20, whether or not the day is marked as expired.
+async fn report_of_the_first_day(memory: &crate::common::Memory, expired: bool) -> DayReport {
     let range = DayRange {
         from: day("2026-12-20"),
         to: day("2026-12-20"),
@@ -214,25 +241,50 @@ async fn an_expired_day_whose_objects_are_gone_is_reported_as_expired_not_as_unv
         .unwrap();
     let plans = plan(range, &facts);
     let query = crate::export_source::query("2026-12-20", "2026-12-20", None);
+    let marked = expired.then(|| day("2026-12-20")).into_iter().collect();
+    let mut source =
+        Combined::new(memory.stores.clone(), Box::new(ledger), hot, 0).with_expired(marked);
+    let outcome = source
+        .day(&plans[0], &mut Matcher::new(&query))
+        .await
+        .unwrap();
+    outcome.report
+}
 
-    let mut reports = Vec::new();
-    for expired in [false, true] {
-        let marked = expired.then(|| day("2026-12-20")).into_iter().collect();
-        let mut source = Combined::new(
-            memory.stores.clone(),
-            Box::new(ledger.clone()),
-            hot.clone(),
-            0,
-        )
-        .with_expired(marked);
-        let outcome = source
-            .day(&plans[0], &mut Matcher::new(&query))
-            .await
-            .unwrap();
-        reports.push(outcome.report);
-    }
+fn manifest_path() -> Path {
+    let segment = Segment {
+        day: day("2026-12-20"),
+        shard: 0,
+    };
+    Path::from(manifest_name(segment, 1))
+}
 
-    assert_eq!(reports[0].gap, Some("unverified"));
-    assert_eq!(reports[1].gap, Some("expired"));
-    assert!(reports[1].is_complete());
+#[tokio::test]
+async fn an_expired_day_whose_objects_are_gone_is_reported_as_expired_not_as_unverified() {
+    let fixture = fixture_days().await;
+    let memory = &fixture.memory;
+    memory.locked.delete(&manifest_path()).await.unwrap();
+
+    let unmarked = report_of_the_first_day(memory, false).await;
+    let marked = report_of_the_first_day(memory, true).await;
+
+    assert_eq!(unmarked.gap, Some("unverified"));
+    assert_eq!(marked.gap, Some("expired"));
+    assert!(marked.is_complete());
+}
+
+#[tokio::test]
+async fn an_expired_day_with_a_tampered_object_is_still_unverified() {
+    let fixture = fixture_days().await;
+    let memory = &fixture.memory;
+    memory
+        .locked
+        .put(&manifest_path(), "not the manifest".into())
+        .await
+        .unwrap();
+
+    let marked = report_of_the_first_day(memory, true).await;
+
+    assert_eq!(marked.gap, Some("unverified"));
+    assert!(!marked.is_complete());
 }

@@ -134,7 +134,10 @@ impl Combined {
                 lines,
                 manifest: Some(manifest),
             },
-            Err(_) if self.expired.contains(&day) => gap(day, &GapReason::Expired, notes),
+            // Only an object that is gone is expected. A changed one is still a problem.
+            Err(ArchiveError::Missing(_)) if self.expired.contains(&day) => {
+                gap(day, &GapReason::Expired, notes)
+            }
             Err(error) => {
                 let problems = error.to_string();
                 gap(day, &GapReason::Unverified { problems }, notes)

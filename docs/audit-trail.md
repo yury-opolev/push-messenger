@@ -66,6 +66,7 @@ The chart and the services refuse these settings with the same words:
 - An export target URL with a user name, query string or fragment.
 - `onSinkFailure: failClosed` without `sink.primary`.
 - `erasure: cryptoShred` without `hot.backend: postgres`, which keeps the data keys.
+- `hot.days` over `retention.deletedAccountDays`, with a hot store and `erasure: none`. Deleting the hot rows of a deleted account would break the hot day.
 - `retention.legalHold: true` with an archive that is not on Azure. The service refuses it at start.
 
 ### Retention of deleted accounts
@@ -677,7 +678,9 @@ Sealing happens before the chain, so the chain hashes the ciphertext. Destroying
 
 ### The key store
 
-The data keys live in the hot database, in `audit.data_key`, so `erasure: cryptoShred` needs `hot.backend: postgres`. Each key is a random 256-bit key. The trail key wraps it, and only the wrapped key is stored. There is one key for each account and month. The drain keeps a key in memory for at most 30 seconds.
+The data keys live in the hot database, in `audit.data_key`, so `erasure: cryptoShred` needs `hot.backend: postgres`. Each key is a random 256-bit key. The trail key wraps it, and only the wrapped key is stored. There is one key for each account and month. The drain keeps a key in memory for at most 30 seconds. An export never uses that cache, so it sees a destruction at once. A second push-audit process may seal records with a cached key for up to 30 seconds after an erasure. Run the erasure through the process that drains, or wait that long.
+
+A record that was queued before an erasure is sealed with a key that is never stored, and it names the destroyed generation. So it is unreadable from the start, and a late drain cannot bring it back. The makers of a key take a lock, so two never give one generation twice.
 
 Destroying a key deletes its row and adds a row to `audit.key_destruction` with the time and the reason. A record after a destruction gets the next generation of the key. Each destruction is written to the trail as a `keys.destroyed` record, with the account, the months and the reason. A destruction whose record could not be queued stays marked unrecorded. The next request or pass queues it.
 
@@ -718,7 +721,7 @@ A plain record of an account whose retention is over is replaced by a withheld s
 {"day":"2026-01-05","hash":"…","prev_hash":"…","seq":3,"shard":0,"withheld":"retention_expired"}
 ```
 
-A stub keeps the place of the record in the chain, with its sequence number and both hashes. The verifier links it to the lines around it and counts it. It cannot recompute the hash of a stub, so it proves that the chain is continuous and not that the withheld content is unchanged. A stub with a wrong link is found.
+A stub keeps the place of the record in the chain, with its sequence number and both hashes. The verifier links it to the lines around it and counts it. It cannot recompute the hash of a stub, so it proves that the chain is continuous and not that the withheld content is unchanged. A stub with a wrong link is found. Only an export may hold stubs. The archive verifier and the hot store refuse them as a problem. `report.json` counts the stubs of each day as `withheld`.
 
 A day whose lock is over may have no objects left. The export then reports the gap `expired`, and the report stays `complete`. A rebuild of the ledger goes on from the first day the archive still has.
 
@@ -730,7 +733,7 @@ push-audit never deletes an archive object. At `lock_days` after the day, the lo
 
 `retention.legalHold: true` suspends all expiry and sets a legal hold on every archive object. It works on Azure only, because the hold is a feature of a blob version. A start with another archive is refused.
 
-- At start, the lock probe sets a hold on the probe blob and reads it back. A store that ignores the hold stops push-audit.
+- At start, the lock probe sets a hold on the probe blob and reads it back. A store that ignores the hold stops push-audit. The probe is then released, because it holds no record.
 - Each object that push-audit writes while the hold is on is held at once.
 - A sweep holds the objects that were there before. It goes day by day and keeps its progress in `messaging.audit_hold_state`, so a sweep that stops goes on from its last day. Turning the hold off clears every hold the same way.
 - Erasure and expiry are refused while the hold is on.
@@ -812,7 +815,7 @@ A day that neither store gives is a gap in the report, not an error:
 | `before_chain` | The day is before the chain started. Nothing was recorded. It does not make the export incomplete. |
 | `not_finalized` | The day is over but not finalized yet. |
 | `unverified` | The archive could not give a day that verifies, or could not be read, for example an object in an archive tier. |
-| `expired` | The retention of the day is over and its objects may be gone. It does not make the export incomplete. |
+| `expired` | The retention of the day is over and its objects are gone. A day whose object is changed is `unverified`, not `expired`. It does not make the export incomplete. |
 
 A day that is still open gives what the hot store holds, without proof, and is reported as `open`. The export is `complete` only when no day is a gap, except before the chain, and no day is open. `push-admin` then exits with 4.
 

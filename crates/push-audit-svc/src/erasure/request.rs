@@ -15,6 +15,9 @@ use uuid::Uuid;
 use super::{DataKeys, KeyError, Month};
 use crate::trail::{Trail, queue};
 
+/// The advisory lock of the writers of `keys.destroyed` records: the bytes of `keysdest`.
+const RECORD_LOCK: i64 = 0x6b65_7973_6465_7374;
+
 /// Why an account cannot be erased now.
 #[derive(Debug, thiserror::Error)]
 pub enum EraseError {
@@ -69,8 +72,27 @@ impl Eraser {
     }
 
     /// Queues a `keys.destroyed` record for each destruction that is not yet in the trail, and
-    /// marks it recorded. Returns how many records it queued.
+    /// marks it recorded. Returns how many records it queued. A lock of the messaging database
+    /// lets one caller at a time do it, so a request and the retention loop never queue one
+    /// destruction twice.
     pub async fn record_pending(&self, connection: &mut PgConnection) -> Result<usize, EraseError> {
+        let queue_error = |error: sqlx::Error| EraseError::Queue(error.to_string());
+        sqlx::query("SELECT pg_advisory_lock($1)")
+            .bind(RECORD_LOCK)
+            .execute(&mut *connection)
+            .await
+            .map_err(queue_error)?;
+        let queued = self.queue_pending(connection).await;
+        let freed = sqlx::query("SELECT pg_advisory_unlock($1)")
+            .bind(RECORD_LOCK)
+            .execute(&mut *connection)
+            .await;
+        let count = queued?;
+        freed.map_err(queue_error)?;
+        Ok(count)
+    }
+
+    async fn queue_pending(&self, connection: &mut PgConnection) -> Result<usize, EraseError> {
         let waiting = self.keys.unrecorded().await?;
         let count = waiting.len();
         for destruction in waiting {
