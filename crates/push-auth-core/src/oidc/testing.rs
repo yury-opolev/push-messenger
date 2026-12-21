@@ -3,6 +3,9 @@
 
 use std::time::Duration;
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use jsonwebtoken::Algorithm;
 use serde_json::{Value, json};
 
 use super::{OidcSettings, OidcSignIn};
@@ -15,6 +18,19 @@ pub(crate) const ISSUER: &str = "https://accounts.example.com";
 pub(crate) const CLIENT_ID: &str = "web-app.clients.example.com";
 /// A second client id its settings accept.
 pub(crate) const OTHER_CLIENT_ID: &str = "second-app.clients.example.com";
+
+/// `claims` signed with [`KEY_A`] under exactly the JSON text `header`.
+pub(crate) fn sign_with_header(header: &str, claims: &Value) -> String {
+    let message = format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(header),
+        URL_SAFE_NO_PAD.encode(claims.to_string())
+    );
+    let signature =
+        jsonwebtoken::crypto::sign(message.as_bytes(), &KEY_A.encoding(), Algorithm::RS256)
+            .expect("signing with a test key");
+    format!("{message}.{signature}")
+}
 
 pub(crate) struct StubProvider {
     /// Serves the keys: publish others, count fetches, let it fail.

@@ -225,10 +225,55 @@ fn describe(error: reqwest::Error) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::future::IntoFuture;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::Router;
+    use axum::response::Redirect;
+    use axum::routing::get;
     use serde_json::{Value, json};
 
     use super::*;
     use crate::entra::testing::{KEY_A, KEY_B};
+
+    /// Reads `path` of a provider that has `router`, as a sign-in reads its keys.
+    async fn read(router: Router, path: &str) -> Result<Value, String> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, router).into_future());
+        let http = http_client(KeyTiming::default()).unwrap();
+        json_document(&http, &format!("http://{address}{path}")).await
+    }
+
+    #[tokio::test]
+    async fn a_redirect_is_not_followed() {
+        let visits = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&visits);
+        let elsewhere = move || async move {
+            counted.fetch_add(1, Ordering::SeqCst);
+            "{}"
+        };
+        let router = Router::new()
+            .route("/keys", get(async || Redirect::temporary("/elsewhere")))
+            .route("/elsewhere", get(elsewhere));
+        assert_eq!(read(router, "/keys").await, Err("HTTP 307".to_owned()));
+        assert_eq!(visits.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn an_answer_of_256_kib_is_read_and_a_longer_one_is_not() {
+        let text = |bytes: usize| format!("\"{}\"", "a".repeat(bytes - 2));
+        let (longest, too_long) = (text(256 * 1024), text(256 * 1024 + 1));
+        let router = Router::new()
+            .route("/longest", get(async || longest))
+            .route("/too-long", get(async || too_long));
+        assert!(read(router.clone(), "/longest").await.is_ok());
+        assert_eq!(
+            read(router, "/too-long").await,
+            Err("the answer is larger than 256 KiB".to_owned())
+        );
+    }
 
     fn key_ids(keys: &[Value]) -> Result<Vec<String>, String> {
         let set = serde_json::from_value(json!({ "keys": keys })).unwrap();

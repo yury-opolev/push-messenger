@@ -17,8 +17,8 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jsonwebtoken::errors::ErrorKind;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
-use serde::Deserialize;
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, IgnoredAny};
+use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 
 use crate::identity::{AuthenticationError, Authenticator, Principal};
@@ -51,13 +51,22 @@ impl fmt::Debug for OidcSignIn {
 }
 
 impl OidcSignIn {
-    /// A sign-in for `settings`, whose keys are kept as Entra ID's are.
+    /// A sign-in for `settings`, whose keys are kept as Entra ID's are. Both addresses must
+    /// be `https`: whoever can change the keys on their way can make tokens.
     pub fn new(settings: OidcSettings) -> Result<Self, String> {
-        Self::with_timing(settings, KeyTiming::default())
+        settings
+            .check_addresses()
+            .map_err(|problem| format!("provider {}: {problem}", settings.id))?;
+        Self::build(settings, KeyTiming::default())
     }
 
-    /// As [`OidcSignIn::new`] with other key timings (tests).
+    /// For a stub without `https`, with key timings of the test's own.
+    #[cfg(test)]
     pub(crate) fn with_timing(settings: OidcSettings, timing: KeyTiming) -> Result<Self, String> {
+        Self::build(settings, timing)
+    }
+
+    fn build(settings: OidcSettings, timing: KeyTiming) -> Result<Self, String> {
         let http = http_client(timing)
             .map_err(|_| "cannot build the HTTP client for an OpenID provider".to_owned())?;
         Ok(Self {
@@ -135,6 +144,13 @@ struct TokenHeader {
     alg: String,
     #[serde(default)]
     kid: String,
+    /// Whether the header has the member `crit`, whatever its value.
+    #[serde(default, rename = "crit", deserialize_with = "is_there")]
+    has_critical_members: bool,
+}
+
+fn is_there<'de, D: Deserializer<'de>>(member: D) -> Result<bool, D::Error> {
+    IgnoredAny::deserialize(member).map(|_| true)
 }
 
 /// The id of the key that `token` says it is signed with. Refuses what cannot be a good
@@ -146,6 +162,10 @@ fn key_id(token: &str) -> Result<String, &'static str> {
     let header: TokenHeader = decode_part(token, 0)?;
     if header.alg != "RS256" {
         return Err("algorithm");
+    }
+    // RFC 7515, 4.1.11: refuse members that must be understood; none is understood here.
+    if header.has_critical_members {
+        return Err("critical_header");
     }
     if !(1..=MAX_KEY_ID_BYTES).contains(&header.kid.len()) {
         return Err("malformed");
@@ -183,7 +203,7 @@ mod tests {
     use jsonwebtoken::{EncodingKey, Header};
     use serde_json::json;
 
-    use super::testing::{CLIENT_ID, ISSUER, OTHER_CLIENT_ID, StubProvider};
+    use super::testing::{CLIENT_ID, ISSUER, OTHER_CLIENT_ID, StubProvider, sign_with_header};
     use super::*;
     use crate::entra::testing::{KEY_A, KEY_B, sign, sign_as, sign_raw, unix_now, with_algorithm};
     use crate::error::AuthError;
@@ -228,6 +248,30 @@ mod tests {
         let provider = StubProvider::start().await;
         let token = sign(KEY_A, &with(&provider, name, value));
         assert_refused(&provider, &token, reason).await;
+    }
+
+    #[test]
+    fn a_sign_in_takes_https_addresses_only() {
+        let good = OidcSettings {
+            id: "google".to_owned(),
+            issuer: ISSUER.to_owned(),
+            jwks_url: "https://keys.example.com/certs".to_owned(),
+            client_ids: vec![CLIENT_ID.to_owned()],
+            max_session: Duration::from_secs(3600),
+        };
+        assert!(OidcSignIn::new(good.clone()).is_ok());
+        let keys = OidcSettings {
+            jwks_url: "http://keys.example.com/certs".to_owned(),
+            ..good.clone()
+        };
+        let error = OidcSignIn::new(keys).unwrap_err();
+        assert!(error.contains("jwks_url must be"), "{error}");
+        let issuer = OidcSettings {
+            issuer: "http://accounts.example.com".to_owned(),
+            ..good
+        };
+        let error = OidcSignIn::new(issuer).unwrap_err();
+        assert!(error.contains("issuer must be"), "{error}");
     }
 
     #[tokio::test]
@@ -355,6 +399,30 @@ mod tests {
         assert_refused(&provider, &token, "algorithm").await;
     }
 
+    /// RFC 7515, 4.1.11: a header member that must be understood, and is not.
+    #[tokio::test]
+    async fn a_header_with_critical_members_is_refused() {
+        let provider = StubProvider::start().await;
+        for critical in [r#"["b64"]"#, "[]", "null"] {
+            let header = format!(
+                r#"{{"alg":"RS256","kid":"{}","b64":true,"crit":{critical}}}"#,
+                KEY_A.kid
+            );
+            let token = sign_with_header(&header, &provider.claims(SUBJECT));
+            assert_refused(&provider, &token, "critical_header").await;
+        }
+    }
+
+    #[tokio::test]
+    async fn the_type_in_the_header_does_not_matter() {
+        let provider = StubProvider::start().await;
+        for typ in ["", r#""typ":"JWT","#, r#""typ":"other","#] {
+            let header = format!(r#"{{{typ}"alg":"RS256","kid":"{}"}}"#, KEY_A.kid);
+            let token = sign_with_header(&header, &provider.claims(SUBJECT));
+            assert!(provider.sign_in().authenticate(&token).await.is_ok());
+        }
+    }
+
     #[tokio::test]
     async fn an_unknown_key_is_refused() {
         let provider = StubProvider::start().await;
@@ -394,12 +462,18 @@ mod tests {
             let claims = with(&provider, "padding", json!("p".repeat(bytes)));
             sign(KEY_A, &claims)
         };
-        let short = padded(5000);
-        assert!(short.len() < MAX_TOKEN_BYTES);
-        assert!(provider.sign_in().authenticate(&short).await.is_ok());
-        let long = padded(6000);
-        assert!(long.len() > MAX_TOKEN_BYTES);
-        assert_refused(&provider, &long, "malformed").await;
+        let first_of = |length: usize| {
+            (5000..6000)
+                .map(padded)
+                .find(|token| token.len() >= length)
+                .unwrap()
+        };
+        let longest = first_of(8192);
+        assert_eq!(longest.len(), 8192);
+        assert!(provider.sign_in().authenticate(&longest).await.is_ok());
+        let too_long = first_of(8193);
+        assert_eq!(too_long.len(), 8193);
+        assert_refused(&provider, &too_long, "malformed").await;
     }
 
     #[tokio::test]
@@ -440,9 +514,11 @@ mod tests {
         for value in [json!(false), json!("false"), json!(1), Value::Null] {
             let person = principal(&with(&provider, "email_verified", value)).await;
             assert_eq!(person.email, None);
+            assert!(!person.claims.contains_key("email"), "nor in the claims");
         }
         let person = principal(&without(&provider, "email_verified")).await;
         assert_eq!(person.email, None);
+        assert!(!person.claims.contains_key("email"), "nor in the claims");
     }
 
     #[tokio::test]
@@ -450,6 +526,7 @@ mod tests {
         let provider = StubProvider::start().await;
         let person = principal(&with(&provider, "email_verified", json!("true"))).await;
         assert_eq!(person.email.as_deref(), Some("test.person@example.com"));
+        assert_eq!(person.claims["email"], "test.person@example.com");
     }
 
     #[tokio::test]
@@ -522,7 +599,7 @@ mod tests {
     #[tokio::test]
     async fn unknown_keys_fetch_again_only_after_the_usual_wait() {
         let provider = StubProvider::start().await;
-        let sign_in = OidcSignIn::new(provider.settings()).unwrap();
+        let sign_in = OidcSignIn::with_timing(provider.settings(), KeyTiming::default()).unwrap();
         assert!(sign_in.authenticate(&provider.token(SUBJECT)).await.is_ok());
         for kid in ["forged-1", "forged-2"] {
             let token = sign_as(KEY_A, kid, &provider.claims(SUBJECT));

@@ -7,6 +7,7 @@ use std::time::Duration;
 use reqwest::Url;
 use serde::Deserialize;
 use serde_json::Value;
+use serde_json::value::RawValue;
 
 use crate::identity::{
     AGENT_PROVIDERS, ENTRA_PROVIDER, MAX_ISSUER_CHARS, MAX_SESSION_LIMIT, RESERVED_PROVIDER_IDS,
@@ -16,8 +17,9 @@ use crate::identity::{
 /// Most providers in one list.
 const MAX_PROVIDERS: usize = 5;
 
-/// One provider whose ID tokens are accepted. [`OidcSettings::parse_list`] checks the
-/// values; settings built in another way are taken as they are. `Debug` shows the id only.
+/// One provider whose ID tokens are accepted. [`OidcSettings::parse_list`] checks every
+/// value; of settings built in another way only the addresses are checked, by
+/// [`super::OidcSignIn::new`]. `Debug` shows the id only.
 #[derive(Clone, PartialEq, Eq)]
 pub struct OidcSettings {
     /// The provider id: the sign-in route is `/v1/auth/{id}`.
@@ -57,23 +59,39 @@ impl OidcSettings {
     /// The providers in `json`, e.g. `[{"id": "google", "issuer": "https://…", "jwks_url":
     /// "https://…", "client_ids": ["…"], "max_session_hours": 720}]`.
     pub fn parse_list(json: &str) -> Result<Vec<Self>, String> {
-        let is_list_of_objects = serde_json::from_str::<Vec<Value>>(json)
-            .is_ok_and(|entries| entries.iter().all(Value::is_object));
-        if !is_list_of_objects {
-            return Err("must be a JSON list of objects".to_owned());
-        }
-        let entries: Vec<Entry> = serde_json::from_str(json).map_err(|error| error.to_string())?;
+        let entries: Vec<&RawValue> = serde_json::from_str(json)
+            .ok()
+            .filter(|entries: &Vec<&RawValue>| {
+                entries.iter().all(|entry| entry.get().starts_with('{'))
+            })
+            .ok_or("must be a JSON list of objects")?;
         if entries.len() > MAX_PROVIDERS {
             return Err(format!("must hold at most {MAX_PROVIDERS} providers"));
         }
         let mut providers: Vec<Self> = Vec::new();
         for (index, entry) in entries.iter().enumerate() {
-            let provider = entry
-                .settings(&providers)
+            let provider = Entry::read(entry.get())
+                .and_then(|entry| Ok(entry.settings(&providers)?))
                 .map_err(|problem| format!("provider {}: {problem}", index + 1))?;
             providers.push(provider);
         }
         Ok(providers)
+    }
+
+    /// Whether both addresses are clean `https` ones, and the issuer fits the account store.
+    pub(super) fn check_addresses(&self) -> Result<(), &'static str> {
+        let is_issuer = is_https_address(&self.issuer)
+            && !self.issuer.contains('?')
+            && self.issuer.chars().count() <= MAX_ISSUER_CHARS;
+        if !is_issuer {
+            return Err(
+                "issuer must be an https address of at most 256 characters, without a user, a query or a fragment",
+            );
+        }
+        if !is_https_address(&self.jwks_url) {
+            return Err("jwks_url must be an https address without a user or a fragment");
+        }
+        Ok(())
     }
 
     /// Whether tokens made for the app `client_id` are accepted.
@@ -83,20 +101,27 @@ impl OidcSettings {
 }
 
 impl Entry {
+    fn read(json: &str) -> Result<Self, String> {
+        serde_json::from_str(json).map_err(|error| error.to_string())
+    }
+
     /// The checked settings; `earlier` are the providers before this one.
     fn settings(&self, earlier: &[OidcSettings]) -> Result<OidcSettings, &'static str> {
         let id = free_id(&self.id)?;
         if earlier.iter().any(|provider| provider.id == id) {
             return Err("id is used twice");
         }
-        Ok(OidcSettings {
+        // Anything but a text is no address either.
+        let address = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        let settings = OidcSettings {
             id,
-            issuer: issuer(&self.issuer)?,
-            jwks_url: https_address(&self.jwks_url)
-                .ok_or("jwks_url must be an https address without a user or a fragment")?,
+            issuer: address(&self.issuer),
+            jwks_url: address(&self.jwks_url),
             client_ids: client_ids(&self.client_ids)?,
             max_session: max_session(&self.max_session_hours)?,
-        })
+        };
+        settings.check_addresses()?;
+        Ok(settings)
     }
 }
 
@@ -113,22 +138,17 @@ fn free_id(value: &Value) -> Result<String, &'static str> {
     Ok(id.to_owned())
 }
 
-fn issuer(value: &Value) -> Result<String, &'static str> {
-    https_address(value)
-        .filter(|address| !address.contains('?') && address.chars().count() <= MAX_ISSUER_CHARS)
-        .ok_or("issuer must be an https address of at most 256 characters, without a user, a query or a fragment")
-}
-
-/// The address in `value` as written, if it is a clean `https` one. Spaces are refused
-/// first, because parsing a URL drops them.
-fn https_address(value: &Value) -> Option<String> {
-    let address = value.as_str().filter(|address| is_one_word(address))?;
-    let url = Url::parse(address).ok()?;
-    let clean = url.scheme() == "https"
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.fragment().is_none();
-    clean.then(|| address.to_owned())
+/// Whether `address` is a clean `https` one as written. Parsing a URL drops spaces and
+/// mends the slashes after `https:`, so both are looked at first.
+fn is_https_address(address: &str) -> bool {
+    let is_written_well = is_one_word(address)
+        && address
+            .strip_prefix("https://")
+            .is_some_and(|rest| !rest.starts_with(['/', '\\']));
+    is_written_well
+        && Url::parse(address).is_ok_and(|url| {
+            url.username().is_empty() && url.password().is_none() && url.fragment().is_none()
+        })
 }
 
 fn client_ids(value: &Value) -> Result<Vec<String>, &'static str> {
@@ -270,6 +290,9 @@ mod tests {
                 "http://accounts.example.com",
                 "http://127.0.0.1",
                 "accounts.example.com",
+                "https:accounts.example.com",
+                "https:/accounts.example.com",
+                "https:///accounts.example.com",
                 " https://accounts.example.com",
                 "https://somebody@accounts.example.com",
                 "https://:word@accounts.example.com",
@@ -307,21 +330,32 @@ mod tests {
 
     #[test]
     fn a_field_that_is_unknown_missing_or_given_twice_is_named() {
-        let error = parse(&[with("client_secret", json!("hidden-word"))]).unwrap_err();
-        assert!(error.contains("unknown field `client_secret`"), "{error}");
+        let other = with("id", json!("other"));
+        let error =
+            parse(&[other.clone(), with("client_secret", json!("hidden-word"))]).unwrap_err();
+        assert!(
+            error.contains("provider 2: unknown field `client_secret`"),
+            "{error}"
+        );
         assert!(!error.contains("hidden-word"), "{error}");
 
         let mut incomplete = google();
         incomplete.as_object_mut().unwrap().remove("client_ids");
-        let error = parse(&[incomplete]).unwrap_err();
-        assert!(error.contains("missing field `client_ids`"), "{error}");
+        let error = parse(&[other.clone(), incomplete]).unwrap_err();
+        assert!(
+            error.contains("provider 2: missing field `client_ids`"),
+            "{error}"
+        );
 
         let twice = format!(
-            "[{{\"issuer\":\"hidden-word\",{}]",
+            "[{other},{{\"issuer\":\"hidden-word\",{}]",
             &google().to_string()[1..]
         );
         let error = OidcSettings::parse_list(&twice).unwrap_err();
-        assert!(error.contains("duplicate field `issuer`"), "{error}");
+        assert!(
+            error.contains("provider 2: duplicate field `issuer`"),
+            "{error}"
+        );
         assert!(!error.contains("hidden-word"), "{error}");
     }
 

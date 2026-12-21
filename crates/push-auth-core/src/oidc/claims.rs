@@ -3,7 +3,7 @@
 //! over a claim of an unexpected type.
 
 use serde::Deserialize;
-use serde_json::{Map, Value};
+use serde_json::{Map, Number, Value};
 
 use super::OidcSettings;
 use crate::entra::LEEWAY_SECONDS;
@@ -23,13 +23,26 @@ pub(super) struct IdTokenClaims {
     aud: Option<Audience>,
     azp: Option<String>,
     sub: Option<String>,
-    exp: Option<i64>,
-    iat: Option<i64>,
-    nbf: Option<i64>,
+    exp: Option<NumericDate>,
+    iat: Option<NumericDate>,
+    nbf: Option<NumericDate>,
     name: Option<String>,
     email: Option<String>,
     /// A boolean, or the text "true" from Apple.
     email_verified: Option<Value>,
+}
+
+/// Whole seconds since 1970. A fraction is rounded down.
+#[derive(Clone, Copy, PartialEq, PartialOrd, Deserialize)]
+#[serde(from = "Number")]
+struct NumericDate(i64);
+
+impl From<Number> for NumericDate {
+    fn from(number: Number) -> Self {
+        // The conversion of a float stops at the smallest and the largest whole number.
+        let rounded = || number.as_f64().unwrap_or_default().floor() as i64;
+        Self(number.as_i64().unwrap_or_else(rounded))
+    }
 }
 
 #[derive(Deserialize)]
@@ -54,18 +67,23 @@ impl Audience {
 
 impl IdTokenClaims {
     /// The person the claims name, if they are acceptable at `now`; else the reason for the
-    /// security log. `every_claim` is the whole payload, for an admission rule. The address
-    /// is there only when the provider verified it.
+    /// security log. `every_claim` is the whole payload, for an admission rule. An address
+    /// that the provider did not verify is left out of both.
     pub(super) fn principal(
         self,
         settings: &OidcSettings,
         now: i64,
-        every_claim: Map<String, Value>,
+        mut every_claim: Map<String, Value>,
     ) -> Result<Principal, &'static str> {
         self.check_source(settings)?;
         self.check_times(now)?;
-        let email = self.email.as_deref().filter(|_| self.is_email_verified());
-        let (name, email) = (informational(self.name.as_deref()), informational(email));
+        let name = informational(self.name.as_deref());
+        let email = if self.is_email_verified() {
+            informational(self.email.as_deref())
+        } else {
+            every_claim.remove("email");
+            None
+        };
         let subject = self.sub.filter(|subject| is_subject(subject));
         Ok(Principal {
             provider: settings.id.clone(),
@@ -93,7 +111,7 @@ impl IdTokenClaims {
     }
 
     fn check_times(&self, now: i64) -> Result<(), &'static str> {
-        let (Some(expires), Some(issued)) = (self.exp, self.iat) else {
+        let (Some(NumericDate(expires)), Some(NumericDate(issued))) = (self.exp, self.iat) else {
             return Err("malformed");
         };
         let latest_start = now.saturating_add(CLOCK_SKEW_SECONDS);
@@ -106,7 +124,10 @@ impl IdTokenClaims {
         if issued > latest_start {
             return Err("issued_in_future");
         }
-        if self.nbf.is_some_and(|start| start > latest_start) {
+        if self
+            .nbf
+            .is_some_and(|NumericDate(start)| start > latest_start)
+        {
             return Err("not_yet_valid");
         }
         Ok(())
@@ -197,6 +218,26 @@ mod tests {
         ] {
             assert_eq!(verdict(name, value), Err("malformed"), "{name}");
         }
+    }
+
+    /// RFC 7519 allows a fraction of a second. It is rounded down.
+    #[test]
+    fn a_time_may_have_a_fraction() {
+        let now = NOW as f64;
+        for (name, seconds, expected) in [
+            ("exp", now - 59.5, Err("expired")),
+            ("exp", now - 58.5, Ok(())),
+            ("iat", now - 660.5, Err("too_old")),
+            ("iat", now + 60.5, Ok(())),
+            ("iat", now + 61.5, Err("issued_in_future")),
+            ("nbf", now + 60.5, Ok(())),
+            ("nbf", now + 61.5, Err("not_yet_valid")),
+            ("exp", -1e300, Err("expired")),
+            ("iat", 1e300, Err("issued_in_future")),
+        ] {
+            assert_eq!(verdict(name, json!(seconds)), expected, "{name}");
+        }
+        assert_eq!(verdict("iat", json!(u64::MAX)), Err("issued_in_future"));
     }
 
     #[test]
