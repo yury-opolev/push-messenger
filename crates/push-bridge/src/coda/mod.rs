@@ -2,6 +2,7 @@
 //! Content-Length framing.
 
 pub mod backend;
+pub mod frame;
 pub mod framing;
 pub mod mcp_config;
 pub mod rpc;

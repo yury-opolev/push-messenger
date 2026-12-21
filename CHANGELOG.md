@@ -6,6 +6,16 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Audit disclosure in the agent bridge and the tray (preview).** While a chat is
+  recorded for audit, the bridge tells its backend with `StartOptions.recorded` and the
+  new `Backend::set_recorded`. The Coda backend then adds the line `[recorded: true — …]`
+  to owner prompts and steers, and the bridge adds it to a contact's framed text. With
+  audit off, they are the same bytes as before. `StartOptions` and `ContactInfo` gain a
+  `recorded` field, so Rust code that builds them needs updating. The control channel's status gains an `audit` object
+  while audit is on. The tray shows a recorded banner in Chat and the agent's own status
+  in Settings. Its opt-out box is read-only until the owner route exists. See
+  [the agent bridge and the tray](docs/audit-trail.md#the-agent-bridge-and-the-tray).
+
 - **Audit disclosure in the SDK and the bindings (preview).** push-sdk keeps each
   conversation's and contact's audit notice and the user's own status. It reports
   changes as `auditChanged` and `auditStatusChanged`. New calls read and refresh the

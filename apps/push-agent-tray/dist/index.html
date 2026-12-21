@@ -63,6 +63,7 @@
             <button id="openMessenger" type="button" hidden>Open in messenger</button>
             <span id="chatProblem" class="refused" role="status"></span>
           </p>
+          <p id="chatAudit" class="audit-banner" role="status" hidden></p>
           <p id="chatState" class="muted" role="status"></p>
           <ol id="chat" class="chat" aria-label="Last messages" tabindex="0"></ol>
         </div>
@@ -90,6 +91,12 @@
           <p><label><input id="setShowPeek" type="checkbox"> Show chat peek</label></p>
           <p><label>Messages kept <input id="setPeekMessages" type="number" min="10" max="50" step="1"></label></p>
           <p><span id="settingsProblem" class="refused" role="status"></span></p>
+          <h2>Audit trail</h2>
+          <p id="auditStatus"></p>
+          <p id="auditOptOut" hidden>
+            <label><input id="auditOptOutBox" type="checkbox" disabled> Opt this agent out of the audit trail</label>
+            <span class="muted">Only its owner may change this, and the tray cannot change it yet.</span>
+          </p>
           <p class="row">
             <span>config.json: <span id="configPath" class="path"></span></span>
             <button id="openConfig" type="button">Open config</button>

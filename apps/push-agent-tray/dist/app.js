@@ -321,8 +321,7 @@ function renderAgent(agent) {
     control.wrapper.hidden = index >= callActions.length;
   });
   $("ovCall").textContent = agent.call ? agent.call : "no call";
-  $("ovVoiceAdapterLabel").hidden = !agent.voiceAdapter;
-  $("ovVoiceAdapter").hidden = !agent.voiceAdapter;
+  for (const id of ["ovVoiceAdapterLabel", "ovVoiceAdapter"]) $(id).hidden = !agent.voiceAdapter;
   $("ovVoiceAdapter").textContent = text(agent.voiceAdapter);
   $("ovFolder").textContent = text(agent.folder);
   $("ovSession").textContent = text(agent.session);
@@ -346,6 +345,7 @@ function renderAgent(agent) {
   const messages = $("setPeekMessages");
   if (document.activeElement !== messages) messages.value = String(settings.peekMessages || 20);
   $("configPath").textContent = text(settings.configPath);
+  window.PushTrayChat.renderAudit(document, agent.audit);
 }
 
 async function act(action) {

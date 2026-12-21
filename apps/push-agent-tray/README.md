@@ -35,8 +35,8 @@ The exe is `apps/push-agent-tray/target/release/push-agent-tray.exe`. Put it nex
 `push-agent-bridge.exe`: the tray starts the bridge found in its own folder. It needs the
 WebView2 runtime (part of Windows 10 and 11) for the window only.
 
-The page's chat rendering has Node tests (text only, never HTML):
-`node --test apps/push-agent-tray/tests/chat.test.js`.
+The page's chat rendering and its audit disclosure have Node tests. Run
+`node --test apps/push-agent-tray/tests/chat.test.js apps/push-agent-tray/tests/audit.test.js`.
 
 The heading and tabs stay fixed. Overview and Settings scroll within their panels;
 Chat and Logs keep their toolbars visible and scroll only the message/log list.
@@ -48,7 +48,7 @@ tooling (Node is needed for tests only). From the repository root:
 ```powershell
 npm ci --prefix docs/examples/calls/tests
 npm exec --prefix docs/examples/calls/tests -- playwright install chromium
-node --test apps/push-agent-tray/tests/chat.test.js apps/push-agent-tray/tests/layout.test.js
+node --test apps/push-agent-tray/tests/chat.test.js apps/push-agent-tray/tests/audit.test.js apps/push-agent-tray/tests/layout.test.js
 ```
 
 These tests resize the actual page in light/dark mode, switch tabs, exercise keyboard

@@ -371,6 +371,26 @@ pub struct Status {
     /// The voice adapter (`calls.adapter`); absent without one (and from older bridges).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub adapter: Option<AdapterStatus>,
+    /// Audit disclosure, only while audit is on; absent otherwise (and from older bridges).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audit: Option<AuditInfo>,
+}
+
+/// Audit disclosure (docs/audit-trail.md): flags and a number only. It never says which
+/// other member is audited or opted out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AuditInfo {
+    /// The owner's conversation with the agent is recorded for audit.
+    pub recorded: bool,
+    /// How long its records are kept, while it is recorded.
+    pub retention_days: u32,
+    /// The agent's own status: the server records conversations for audit.
+    pub enabled: bool,
+    /// The agent's owner may opt it out. Without it, show no opt-out control.
+    pub opt_out_available: bool,
+    /// The agent is opted out.
+    pub opted_out: bool,
 }
 
 /// The voice adapter's state: content-free (a state, the adapter's name, version and
@@ -863,6 +883,30 @@ mod tests {
     }
 
     #[test]
+    fn the_audit_flags_are_absent_while_audit_is_off() {
+        let off = serde_json::to_value(Status::default()).unwrap();
+        assert!(off.get("audit").is_none(), "{off}");
+        let audit = AuditInfo {
+            recorded: true,
+            retention_days: 30,
+            enabled: true,
+            opt_out_available: true,
+            opted_out: false,
+        };
+        let on = Status {
+            audit: Some(audit),
+            ..Status::default()
+        };
+        let value = serde_json::to_value(&on).unwrap();
+        assert_eq!(
+            value["audit"],
+            json!({"recorded": true, "retentionDays": 30, "enabled": true,
+                "optOutAvailable": true, "optedOut": false})
+        );
+        assert_eq!(serde_json::from_value::<Status>(value).unwrap(), on);
+    }
+
+    #[test]
     fn peek_params_are_optional() {
         for line in [
             r#"{"id":3,"method":"peek"}"#,
@@ -1120,7 +1164,15 @@ mod tests {
             started_at: _,     // a time
             call: _,           // see CallInfo
             adapter: _,        // see AdapterStatus
+            audit: _,          // see AuditInfo
         } = Status::default();
+        let AuditInfo {
+            recorded: _,          // flags …
+            enabled: _,           //
+            opt_out_available: _, //
+            opted_out: _,         //
+            retention_days: _,    // a number of days
+        } = AuditInfo::default();
         let AdapterStatus {
             state: _,        // a fixed state name
             name: _,         // the adapter's program name from its hello

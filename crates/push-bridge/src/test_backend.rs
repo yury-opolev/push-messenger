@@ -336,11 +336,16 @@ impl Backend for TestBackend {
 
     async fn start(&self, options: StartOptions) -> Result<Started, BackendError> {
         self.record(format!(
-            "start folder={} session={} mode={}{}",
+            "start folder={} session={} mode={}{}{}",
             options.folder.display(),
             options.session.as_deref().unwrap_or("None"),
             options.permission_mode,
             if options.restore { " restore=true" } else { "" },
+            if options.recorded {
+                " recorded=true"
+            } else {
+                ""
+            },
         ));
         let hold = self.lock().start_holds.pop_front();
         if let Some(hold) = hold {
@@ -363,6 +368,10 @@ impl Backend for TestBackend {
             version: Some("1.0".to_owned()),
             restored: None,
         })
+    }
+
+    fn set_recorded(&self, recorded: bool) {
+        self.record(format!("recorded {recorded}"));
     }
 
     async fn stop(&self) {
@@ -520,6 +529,7 @@ mod tests {
             session: session.map(str::to_owned),
             permission_mode: PermissionMode::Default,
             restore: false,
+            recorded: false,
         }
     }
 

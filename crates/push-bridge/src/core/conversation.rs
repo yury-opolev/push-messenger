@@ -45,7 +45,7 @@ impl<M: Messenger> Core<M> {
             Event::ContactChanged(contact) => self.contact_changed(contact.user_id, contact.state),
             Event::OutgoingActionChanged(action) => self.outgoing_changed(action).await,
             Event::AgentSettingsChanged(settings) => self.settings_changed(settings),
-            _ => {}
+            other => self.on_audit(other),
         }
         Ok(())
     }
@@ -66,6 +66,7 @@ impl<M: Messenger> Core<M> {
                     self.fetch_pending().await;
                     self.reconcile_actions();
                     self.refresh_settings();
+                    self.refresh_audit();
                 }
                 Ok(())
             }
