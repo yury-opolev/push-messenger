@@ -5,7 +5,8 @@
 //! ([`crate::cng::CngKey`] on Windows).
 
 use std::fmt;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use ring::rand::SystemRandom;
@@ -46,7 +47,7 @@ impl SoftwareKey {
     }
 
     /// The key in the PKCS#8 file at `path`, or a new one written there (with the parent
-    /// folders, and the default permissions of the user's folder).
+    /// folders; only the user can read it). The rights of an older file stay as they are.
     pub fn load_or_create(path: &Path) -> Result<Self, SignerError> {
         let mut key = match fs::read(path) {
             Ok(pkcs8) => Self::from_pkcs8(&pkcs8)?,
@@ -59,7 +60,7 @@ impl SoftwareKey {
                         error("io", &format!("creating the key folder failed: {e}"))
                     })?;
                 }
-                fs::write(path, pkcs8.as_ref())
+                write_whole(path, pkcs8.as_ref())
                     .map_err(|e| error("io", &format!("writing the key file failed: {e}")))?;
                 Self::from_pkcs8(pkcs8.as_ref())?
             }
@@ -68,6 +69,49 @@ impl SoftwareKey {
         key.path = Some(path.to_owned());
         Ok(key)
     }
+}
+
+/// Where a new key is written before it gets its name.
+fn temporary_path(path: &Path) -> PathBuf {
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(".tmp");
+    PathBuf::from(temporary)
+}
+
+/// Writes a new file and then gives it its name, so a stop never leaves half a key.
+fn write_whole(path: &Path, pkcs8: &[u8]) -> io::Result<()> {
+    let temporary = temporary_path(path);
+    // The rest of a run that was stopped.
+    let _ = fs::remove_file(&temporary);
+    let written = private_file()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .and_then(|mut file| {
+            file.write_all(pkcs8)?;
+            file.sync_all()
+        });
+    written
+        .and_then(|()| fs::rename(&temporary, path))
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&temporary);
+        })
+}
+
+/// How to open a file that only the user can read.
+#[cfg(unix)]
+fn private_file() -> OpenOptions {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut options = OpenOptions::new();
+    options.mode(0o600);
+    options
+}
+
+/// The file gets the rights of its folder.
+#[cfg(not(unix))]
+fn private_file() -> OpenOptions {
+    OpenOptions::new()
 }
 
 fn public_key_of(uncompressed: &[u8]) -> Result<AgentPublicKey, SignerError> {
@@ -182,6 +226,58 @@ mod tests {
         let (first, second) = (first.unwrap(), second.unwrap());
         assert_eq!(first.public_key(), second.public_key());
         assert!(second.storage().starts_with("software file "));
+    }
+
+    /// The names of the files in `dir`.
+    fn names(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_stop_while_writing_leaves_no_half_key_behind() {
+        let dir = std::env::temp_dir().join(format!("push-agent-key-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("agent.p8");
+        // What a stopped run leaves: half a key under the temporary name.
+        fs::write(temporary_path(&path), b"half a key").unwrap();
+        let first = SoftwareKey::load_or_create(&path);
+        let second = SoftwareKey::load_or_create(&path);
+        let names = names(&dir);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(first.unwrap().public_key(), second.unwrap().public_key());
+        assert_eq!(names, ["agent.p8"]);
+    }
+
+    #[test]
+    fn a_key_that_cannot_be_put_in_place_is_an_error_without_a_rest() {
+        let dir = std::env::temp_dir().join(format!("push-agent-key-{}", uuid::Uuid::new_v4()));
+        // A folder has the key's name, so the rename fails.
+        let path = dir.join("agent.p8");
+        fs::create_dir_all(&path).unwrap();
+        let result = write_whole(&path, b"key");
+        let names = names(&dir);
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(result.is_err());
+        assert_eq!(names, ["agent.p8"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_user_can_read_a_new_key_file_and_an_old_one_still_opens() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("push-agent-key-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("agent.p8");
+        let first = SoftwareKey::load_or_create(&path);
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        let second = SoftwareKey::load_or_create(&path);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(format!("{mode:o}"), "600");
+        assert_eq!(first.unwrap().public_key(), second.unwrap().public_key());
     }
 
     #[test]
