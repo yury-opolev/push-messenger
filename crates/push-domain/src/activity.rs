@@ -7,7 +7,7 @@ use crate::clock::Clock;
 use crate::conversations::require_conversation;
 use crate::error::{DomainError, DomainResult};
 use crate::ids::{ConversationId, UserId};
-use crate::model::ContactState;
+use crate::model::{ContactState, ConversationKind};
 use crate::notify::{Event, Notifier};
 use crate::service::{Messaging, current_member_ids};
 use crate::store::{Store, Tx};
@@ -56,7 +56,8 @@ where
 {
     /// Publishes `sender`'s activity in `conversation` to the other current members that
     /// have no block with the sender in either direction, and returns them (sorted).
-    /// Skipping a blocked member is silent, so an activity never reveals a block. Idle
+    /// Skipping a blocked member is silent, so an activity never reveals a block. A direct
+    /// chat that an agent's owner stopped is as silent; a group goes on. Idle
     /// drops the label and has a zero ttl. A label is checked even for idle: bad input is
     /// refused whatever the state.
     ///
@@ -75,7 +76,7 @@ where
             _ => (label, ACTIVITY_TTL),
         };
         let mut tx = self.store.begin().await?;
-        require_conversation(&mut tx, conversation).await?;
+        let kind = require_conversation(&mut tx, conversation).await?.kind;
         let members = tx.members(conversation).await?;
         let current = current_member_ids(&members);
         if !current.contains(&sender) {
@@ -83,7 +84,7 @@ where
         }
         let mut to = Vec::with_capacity(current.len() - 1);
         for member in current.into_iter().filter(|member| *member != sender) {
-            if !blocked_either_way(&mut tx, sender, member).await? {
+            if may_hear(&mut tx, kind, sender, member).await? {
                 to.push(member);
             }
         }
@@ -103,6 +104,19 @@ where
     }
 }
 
+/// Whether `member` hears what `sender` does in their conversation of this kind.
+async fn may_hear<T: Tx>(
+    tx: &mut T,
+    kind: ConversationKind,
+    sender: UserId,
+    member: UserId,
+) -> DomainResult<bool> {
+    if blocked_either_way(tx, sender, member).await? {
+        return Ok(false);
+    }
+    Ok(kind != ConversationKind::Direct || !tx.is_stopped(sender, member).await?)
+}
+
 /// Whether either user blocks the other.
 async fn blocked_either_way<T: Tx>(tx: &mut T, a: UserId, b: UserId) -> DomainResult<bool> {
     let blocked = Some(ContactState::Blocked);
@@ -117,7 +131,7 @@ mod tests {
     use crate::error::DomainError;
     use crate::ids::ConversationId;
     use crate::notify::Event;
-    use crate::testing::{befriend, service, user};
+    use crate::testing::{allow_requests, befriend, service, user};
     use crate::validation::ValidationError;
 
     #[tokio::test]
@@ -250,6 +264,36 @@ mod tests {
                 .iter()
                 .all(|event| matches!(event, Event::Activity { to, .. } if *to == vec![bob]))
         );
+    }
+
+    #[tokio::test]
+    async fn typing_is_silent_in_a_stopped_chat() {
+        let (service, notifier) = service();
+        let (owner, agent, person) = (UserId::new(), UserId::new(), user(&service).await);
+        service.enroll_agent(owner, agent).await.unwrap();
+        allow_requests(&service, owner, agent).await;
+        befriend(&service, agent, person).await;
+        let direct = service.open_direct(person, agent).await.unwrap();
+        let group = service
+            .create_group(person, "Team", &[agent])
+            .await
+            .unwrap();
+        service.stop_agent_peer(owner, agent, person).await.unwrap();
+        notifier.take();
+
+        for (sender, other) in [(agent, person), (person, agent)] {
+            let to = service
+                .activity(sender, direct, ActivityState::Typing, None)
+                .await;
+            assert_eq!(to, Ok(vec![]));
+            assert_eq!(notifier.take(), vec![]);
+
+            let to = service
+                .activity(sender, group, ActivityState::Typing, None)
+                .await;
+            assert_eq!(to, Ok(vec![other]), "a shared group goes on");
+            assert_eq!(notifier.take().len(), 1);
+        }
     }
 
     #[tokio::test]

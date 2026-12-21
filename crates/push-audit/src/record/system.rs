@@ -72,6 +72,10 @@ pub enum ContactChange {
     Unblocked,
     /// An owner ended an agent's contact or its own request.
     Removed,
+    /// An owner stopped an agent's chat with the peer. The contact stays.
+    Stopped,
+    /// An owner allowed a stopped chat again.
+    Allowed,
 }
 
 /// Who decided for an agent, when the agent did not.

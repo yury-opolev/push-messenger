@@ -103,7 +103,7 @@ cognitive	crates/push-domain detach	12
 cognitive	crates/push-domain has_ipv4	16
 cognitive	crates/push-domain on_frame	57
 cognitive	crates/push-domain parse_block	28
-cognitive	crates/push-domain permission	20
+cognitive	crates/push-domain permission	11
 cognitive	crates/push-domain sync_view	13
 cognitive	crates/push-domain tick	15
 cognitive	crates/push-gateway Connected::run	25
@@ -333,7 +333,6 @@ cyclomatic	crates/push-domain latin_lookalike	37
 cyclomatic	crates/push-domain on_frame	32
 cyclomatic	crates/push-domain parse_block	22
 cyclomatic	crates/push-domain parse_item	11
-cyclomatic	crates/push-domain permission	15
 cyclomatic	crates/push-domain resolve	12
 cyclomatic	crates/push-gateway Connected::run	26
 cyclomatic	crates/push-gateway Hub::dispatch	13

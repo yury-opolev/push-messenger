@@ -60,6 +60,9 @@
 //! Stopping an agent's chat and allowing it again take the pair lock and then both users'
 //! locks in one call, as a block does. They check for deleted users under those locks, and
 //! a deletion forgets the agent's stops under its user lock, so no stop outlives the agent.
+//! Whoever asks for a stop under the user lock of either side gets an exact answer: a send
+//! (its sender's lock), making a group and adding members (every added user's lock) and an
+//! agent's call (the agent's lock). So each of them is ordered before the stop, or refused.
 //!
 //! Template operations lock in the order publisher ([`Tx::claim_publisher`]) → version
 //! ([`Tx::lock_template`]) → change counter ([`Tx::next_template_change`]). A submission

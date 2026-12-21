@@ -3,8 +3,11 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use push_audit::record::system::ContactChange;
 
+use crate::audit::{self, ContactStep, Moment};
 use crate::clock::Clock;
+use crate::contacts::are_contacts;
 use crate::error::{DomainError, DomainResult};
 use crate::ids::UserId;
 use crate::notify::Notifier;
@@ -32,6 +35,24 @@ pub trait StopTx: Send {
     async fn forget_stops(&mut self, user: UserId) -> DomainResult<()>;
 }
 
+/// Whether the two may write to each other, call each other and add each other to a group:
+/// they are contacts, and no stop exists in either direction. About a stop the
+/// answer is exact under the lock of either user, which a stop holds until it commits.
+pub(crate) async fn may_talk<T: Tx>(tx: &mut T, a: UserId, b: UserId) -> DomainResult<bool> {
+    Ok(are_contacts(tx, a, b).await? && !tx.is_stopped(a, b).await?)
+}
+
+/// Queues the record of a stop, or of its end, that changed the agent's own row.
+async fn record<T: Tx>(
+    tx: &mut T,
+    at: Moment<'_>,
+    (agent, peer): (UserId, UserId),
+    change: ContactChange,
+) -> DomainResult<()> {
+    let step = ContactStep::new(agent, peer, change).owner_if(true);
+    audit::contact_changed(tx, at, step).await
+}
+
 impl<S, C, N> Messaging<S, C, N>
 where
     S: Store,
@@ -51,7 +72,10 @@ where
             return Ok(());
         };
         let now = self.clock.now();
-        tx.put_stop(agent, peer, now).await?;
+        if tx.put_stop(agent, peer, now).await? {
+            let change = ContactChange::Stopped;
+            record(&mut tx, self.moment_at(now), (agent, peer), change).await?;
+        }
         if tx.agent_owner(peer).await? == Some(owner) {
             tx.put_stop(peer, agent, now).await?;
         }
@@ -70,7 +94,10 @@ where
         let Some(mut tx) = self.begin_stop(owner, agent, peer).await? else {
             return Ok(());
         };
-        tx.delete_stop(agent, peer).await?;
+        if tx.delete_stop(agent, peer).await? {
+            let change = ContactChange::Allowed;
+            record(&mut tx, self.moment(), (agent, peer), change).await?;
+        }
         if tx.agent_owner(peer).await? == Some(owner) {
             tx.delete_stop(peer, agent).await?;
         }

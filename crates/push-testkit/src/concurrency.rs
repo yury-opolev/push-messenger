@@ -738,6 +738,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
     ]
     .into_iter()
     .chain(crate::concurrency_audit::cases())
+    .chain(crate::concurrency_stops::cases())
     .map(|case| case.within("concurrency"))
     .collect()
 }

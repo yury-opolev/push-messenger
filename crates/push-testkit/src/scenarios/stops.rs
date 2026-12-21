@@ -1,9 +1,15 @@
 //! An owner stops their agent's chat with somebody and allows it again.
 
+use push_audit::record::system::{ContactChange, Decider};
 use push_domain::validation::ValidationError;
-use push_domain::{ContactState, DomainError, StopTx, Store, Tx, UserId};
+use push_domain::{
+    ContactState, ConversationId, DomainError, MessageRef, OutgoingPolicy, OutgoingPolicyChange,
+    StopTx, Store, Tx, UserId,
+};
 
-use crate::world::{Person, World};
+use super::audit::{audited, records};
+use super::audit_system::{contact_steps, step, system_only};
+use crate::world::{Person, World, delete, edit, text};
 use crate::{Backend, Case, case_list};
 
 /// An owner and one agent of theirs.
@@ -194,6 +200,192 @@ async fn an_agent_that_is_deleted_leaves_no_stop<B: Backend>(backend: &B) {
     assert!(!is_stopped(&world, agent.user, other.user).await);
 }
 
+/// What a new message from `from` answers.
+async fn sent<S: Store + Clone>(
+    world: &World<S>,
+    from: &Person,
+    chat: ConversationId,
+) -> Result<(), DomainError> {
+    let sent = world.svc.send_text(text(from, chat, "hello")).await;
+    sent.map(|_| ())
+}
+
+/// Neither side writes in `chat` or opens it.
+async fn assert_closed<S: Store + Clone>(
+    world: &World<S>,
+    chat: ConversationId,
+    a: &Person,
+    b: &Person,
+) {
+    for (me, peer) in [(a, b), (b, a)] {
+        assert_eq!(sent(world, me, chat).await, Err(DomainError::NotContact));
+        assert_eq!(
+            world.svc.open_direct(me.user, peer.user).await,
+            Err(DomainError::NotContact)
+        );
+    }
+}
+
+async fn a_stopped_pair_cannot_write<B: Backend>(backend: &B) {
+    let (world, owner, agent) = owned(backend).await;
+    let person = world.person().await;
+    let chat = world.direct_chat(&agent, &person).await;
+    let from_agent = world.send(&agent, chat, "from the agent").await;
+    let from_person = world.send(&person, chat, "from the person").await;
+    stop(&world, &owner, &agent, &person).await;
+
+    assert_closed(&world, chat, &agent, &person).await;
+    for (author, receipt) in [(&agent, from_agent), (&person, from_person)] {
+        let target = || MessageRef::Id(receipt.message_id);
+        assert_eq!(
+            world
+                .svc
+                .edit_text(edit(author, chat, target(), "changed"))
+                .await,
+            Err(DomainError::NotContact)
+        );
+        assert_eq!(
+            world
+                .svc
+                .delete_message(delete(author, chat, target()))
+                .await,
+            Err(DomainError::NotContact)
+        );
+    }
+    assert_eq!(world.conversation(chat).await.last_seq, 2);
+}
+
+async fn a_stopped_pair_cannot_open_a_new_chat<B: Backend>(backend: &B) {
+    let (world, owner, agent) = owned(backend).await;
+    let person = world.person().await;
+    world.befriend(&agent, &person).await;
+    stop(&world, &owner, &agent, &person).await;
+    for (me, peer) in [(&agent, &person), (&person, &agent)] {
+        assert_eq!(
+            world.svc.open_direct(me.user, peer.user).await,
+            Err(DomainError::NotContact)
+        );
+    }
+}
+
+async fn allowing_again_restores_the_chat<B: Backend>(backend: &B) {
+    let (world, owner, agent) = owned(backend).await;
+    let person = world.person().await;
+    let chat = world.direct_chat(&agent, &person).await;
+    stop(&world, &owner, &agent, &person).await;
+    assert_closed(&world, chat, &agent, &person).await;
+
+    allow(&world, &owner, &agent, &person).await;
+    for (me, peer) in [(&agent, &person), (&person, &agent)] {
+        assert_eq!(sent(&world, me, chat).await, Ok(()));
+        assert_eq!(
+            world.svc.open_direct(me.user, peer.user).await,
+            Ok(chat),
+            "the same chat, with no new request"
+        );
+    }
+}
+
+async fn a_stop_outlives_the_contact<B: Backend>(backend: &B) {
+    let (world, owner, agent) = owned(backend).await;
+    let person = world.person().await;
+    let chat = world.direct_chat(&agent, &person).await;
+    stop(&world, &owner, &agent, &person).await;
+    world
+        .svc
+        .remove_agent_contact(owner.user, agent.user, person.user)
+        .await
+        .unwrap();
+    world.befriend(&agent, &person).await;
+    assert_accepted(&world, &agent, &person).await;
+    assert_closed(&world, chat, &agent, &person).await;
+}
+
+/// `me` can neither make a group with `peer` nor add them to a group of its own.
+async fn assert_cannot_group<S: Store + Clone>(world: &World<S>, me: &Person, peer: &Person) {
+    let svc = &world.svc;
+    assert_eq!(
+        svc.create_group(me.user, "New", &[peer.user]).await,
+        Err(DomainError::NotContact)
+    );
+    let own = svc.create_group(me.user, "Own", &[]).await.unwrap();
+    assert_eq!(
+        svc.add_members(me.user, own, &[peer.user]).await,
+        Err(DomainError::NotContact)
+    );
+    assert_eq!(world.member(own, peer).await, None);
+}
+
+async fn a_shared_group_goes_on<B: Backend>(backend: &B) {
+    let (world, owner, agent) = owned(backend).await;
+    let groups = OutgoingPolicyChange {
+        groups: Some(OutgoingPolicy::Allowed),
+        ..OutgoingPolicyChange::default()
+    };
+    world
+        .svc
+        .set_outgoing_policy(owner.user, agent.user, groups)
+        .await
+        .unwrap();
+    let [person, third] = [world.person().await, world.person().await];
+    world.befriend(&agent, &person).await;
+    world.befriend(&agent, &third).await;
+    world.befriend(&third, &person).await;
+    let both = [agent.user, person.user];
+    let shared = world
+        .svc
+        .create_group(third.user, "Shared", &both)
+        .await
+        .unwrap();
+    stop(&world, &owner, &agent, &person).await;
+
+    assert_eq!(sent(&world, &agent, shared).await, Ok(()));
+    assert_eq!(sent(&world, &person, shared).await, Ok(()));
+    assert_cannot_group(&world, &agent, &person).await;
+    assert_cannot_group(&world, &person, &agent).await;
+
+    let by_third = world
+        .svc
+        .create_group(third.user, "By a third", &[agent.user])
+        .await
+        .unwrap();
+    world
+        .svc
+        .add_members(third.user, by_third, &[person.user])
+        .await
+        .unwrap();
+    assert_eq!(sent(&world, &agent, by_third).await, Ok(()));
+    assert_eq!(sent(&world, &person, by_third).await, Ok(()));
+}
+
+async fn a_stop_is_recorded_once<B: Backend>(backend: &B) {
+    let world = audited(backend, system_only()).await;
+    let owner = world.person().await;
+    let agent = world.free_agent(&owner).await;
+    let sibling = world.free_agent(&owner).await;
+    let person = world.person().await;
+    // Nothing is stopped yet, so this changes nothing.
+    allow(&world, &owner, &agent, &person).await;
+    for peer in [&person, &sibling] {
+        stop(&world, &owner, &agent, peer).await;
+        stop(&world, &owner, &agent, peer).await;
+        allow(&world, &owner, &agent, peer).await;
+        allow(&world, &owner, &agent, peer).await;
+    }
+
+    let by_owner = Some(Decider::Owner);
+    let steps = contact_steps(&records(&world).await);
+    assert_eq!(
+        steps,
+        [
+            (agent.user, step(ContactChange::Stopped, &person, by_owner)),
+            (agent.user, step(ContactChange::Allowed, &person, by_owner)),
+            (agent.user, step(ContactChange::Stopped, &sibling, by_owner)),
+            (agent.user, step(ContactChange::Allowed, &sibling, by_owner)),
+        ]
+    );
+}
+
 pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
     case_list![
         one_owner_of_both_agents_stops_both,
@@ -201,5 +393,11 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
         a_stop_leaves_the_contacts_alone,
         only_the_owner_stops,
         an_agent_that_is_deleted_leaves_no_stop,
+        a_stopped_pair_cannot_write,
+        a_stopped_pair_cannot_open_a_new_chat,
+        allowing_again_restores_the_chat,
+        a_stop_outlives_the_contact,
+        a_shared_group_goes_on,
+        a_stop_is_recorded_once,
     ]
 }
