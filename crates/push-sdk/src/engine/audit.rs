@@ -1,20 +1,30 @@
 //! Audit disclosure on a connection (docs/audit-trail.md): the user's own status from
-//! `Ready` and the flags, and each conversation's notice from `ConversationFlags`,
-//! listings and `DirectOpened`.
+//! `Ready`, the flags and `SetAuditOptOut`, and each conversation's notice from
+//! `ConversationFlags`, listings and `DirectOpened`.
 //!
-//! Listings and `DirectOpened` are snapshots, which may be older than a live notice that
-//! arrived while they were asked. Each live notice gets a generation. A snapshot keeps the
-//! stored notice of a conversation whose live notice came after the snapshot was asked.
+//! Listings, `DirectOpened` and `SetAuditOptOut` answers are snapshots, which may be older
+//! than a live notice that arrived while they were asked. Each live notice gets a
+//! generation. A snapshot does not replace what a live notice set after it was asked.
+//! Every answer is applied here, in the order of the frames, before the app reads it.
 
 use std::collections::HashMap;
 
 use push_domain::ConversationId;
-use push_proto::v1::{self, request, response};
+use push_proto::v1::frame::Body;
+use push_proto::v1::{self, ErrorCode, request, response};
 use uuid::Uuid;
 
 use super::{Engine, Shared};
 use crate::audit::{AuditDisclosure, AuditSelf};
 use crate::model::Event;
+use crate::store::Flagged;
+
+/// What a snapshot in flight asked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    Conversations,
+    Status,
+}
 
 /// The order of live notices and snapshots, on one client.
 #[derive(Default)]
@@ -22,13 +32,16 @@ pub(super) struct AuditOrder {
     generation: u64,
     /// The generation of each conversation's last live notice.
     live: HashMap<ConversationId, u64>,
+    /// The generation of the last live notice that changed the user's own status.
+    own: u64,
     /// The generation when each snapshot in flight was asked, by request id.
-    asked: HashMap<u64, u64>,
+    asked: HashMap<u64, (u64, Asked)>,
 }
 
 impl AuditOrder {
     pub(super) fn ask(&mut self, request_id: u64) {
-        self.asked.insert(request_id, self.generation);
+        self.asked
+            .insert(request_id, (self.generation, Asked::Conversations));
     }
 
     /// A new connection: the old one's requests are never answered.
@@ -36,8 +49,11 @@ impl AuditOrder {
         self.asked.clear();
     }
 
-    fn answered(&mut self, request_id: u64) -> u64 {
-        self.asked.remove(&request_id).unwrap_or(self.generation)
+    fn answered(&mut self, request_id: u64) -> (u64, Option<Asked>) {
+        match self.asked.remove(&request_id) {
+            Some((asked, what)) => (asked, Some(what)),
+            None => (self.generation, None),
+        }
     }
 
     fn arrived(&mut self, conversation: ConversationId) {
@@ -69,43 +85,72 @@ impl Shared {
         }
     }
 
-    /// A notice tells whether the user opted out: a change made on another device.
-    fn learn_opt_out(&self, opted_out: bool) {
+    /// A notice tells whether the user opted out: a change made on another device. True
+    /// when the status is known, so the notice set it.
+    fn learn_opt_out(&self, opted_out: bool) -> bool {
         let known = self.store().audit_status();
-        if let Ok(Some(status)) = known {
-            self.learn_audit_status(Some(AuditSelf {
-                opted_out,
-                ..status
-            }));
-        }
+        let Ok(Some(status)) = known else {
+            return false;
+        };
+        self.learn_audit_status(Some(AuditSelf {
+            opted_out,
+            ..status
+        }));
+        true
     }
 }
 
 impl Engine {
-    /// One of the app's requests goes out: a snapshot is asked.
+    /// One of the app's requests goes out: a snapshot may be asked.
     pub fn on_request(&mut self, request_id: u64, body: &request::Body) {
-        if matches!(
-            body,
-            request::Body::ListConversations(_) | request::Body::OpenDirect(_)
-        ) {
-            self.audit.ask(request_id);
-        }
+        let what = match body {
+            request::Body::ListConversations(_) | request::Body::OpenDirect(_) => {
+                Asked::Conversations
+            }
+            request::Body::SetAuditOptOut(_) => Asked::Status,
+            _ => return,
+        };
+        self.audit
+            .asked
+            .insert(request_id, (self.audit.generation, what));
     }
 
-    /// The answer to one of the app's requests, before the app reads it: a snapshot is
-    /// stored here, in the order of the frames.
+    /// The answer to one of the app's requests, before the app reads it.
     pub fn on_answer(&mut self, answer: &v1::Response) {
         let request_id = answer.request_id;
         match &answer.body {
             Some(response::Body::Conversations(list)) => self.apply_listing(request_id, list),
             Some(response::Body::DirectOpened(opened)) => self.apply_opened(request_id, opened),
+            Some(response::Body::AuditOptOut(status)) => {
+                self.apply_status(request_id, Some(status));
+            }
             _ => {}
+        }
+    }
+
+    /// A refusal of one of the app's requests: `not_available` to a status read means
+    /// audit is off.
+    pub fn on_refused(&mut self, error: &v1::Error) {
+        let Some(request_id) = error.request_id else {
+            return;
+        };
+        let asked_status = self.audit.asked.get(&request_id).map(|(_, what)| *what);
+        if asked_status == Some(Asked::Status) && error.code() == ErrorCode::NotAvailable {
+            self.apply_status(request_id, None);
+        }
+        self.audit.asked.remove(&request_id);
+    }
+
+    fn apply_status(&mut self, request_id: u64, status: Option<&v1::AuditSelf>) {
+        let (asked, _) = self.audit.answered(request_id);
+        if self.audit.own <= asked {
+            self.shared.take_audit_status(status);
         }
     }
 
     /// A conversation listing, the engine's own or the app's.
     pub(super) fn apply_listing(&mut self, request_id: u64, list: &v1::ConversationList) {
-        let asked = self.audit.answered(request_id);
+        let (asked, _) = self.audit.answered(request_id);
         for summary in &list.conversations {
             let keep = conversation_of(&summary.conversation_id)
                 .is_some_and(|id| self.audit.newer(id, asked));
@@ -122,7 +167,7 @@ impl Engine {
 
     /// `DirectOpened`: the app reports the conversation once it stored the peer.
     fn apply_opened(&mut self, request_id: u64, opened: &v1::DirectOpened) {
-        let asked = self.audit.answered(request_id);
+        let (asked, _) = self.audit.answered(request_id);
         let (Some(id), Some(audit)) = (
             conversation_of(&opened.conversation_id),
             AuditDisclosure::from_wire(opened.audit.as_ref()),
@@ -137,29 +182,44 @@ impl Engine {
         }
     }
 
-    /// A conversation's audit state changed, or the user joined a recorded one: the
-    /// store keeps the notice, also for a conversation not listed yet, and the app is
-    /// told. The notice also tells whether the user opted out.
-    pub(super) fn on_audit_notice(
+    /// The user hid or unhid a conversation (here or on another device), a message showed
+    /// it again, its peer was deleted, or its audit state changed. The flags are stored in
+    /// one update and reported once. For a conversation not stored yet they wait, out of
+    /// the listings, and a listing is asked; its notice is shown at once.
+    pub(super) fn on_conversation_flags(
         &mut self,
-        conversation: ConversationId,
-        audit: Option<&v1::AuditDisclosure>,
+        flags: &v1::ConversationFlags,
+        out: &mut Vec<Body>,
     ) {
-        let Some(audit) = AuditDisclosure::from_wire(audit) else {
+        let Some(conversation) = conversation_of(&flags.conversation_id) else {
             return;
         };
-        self.audit.arrived(conversation);
-        let applied = self.shared.store().apply_audit(conversation, audit);
-        match applied {
-            Ok(Some(changed)) => self.shared.emit(Event::ConversationChanged(changed)),
-            Ok(None) => {}
-            Err(error) => tracing::warn!(code = error.code(), "could not store an audit notice"),
+        let audit = AuditDisclosure::from_wire(flags.audit.as_ref());
+        if audit.is_some() {
+            self.audit.arrived(conversation);
         }
+        let applied = self.shared.store().apply_live_flags(conversation, flags);
+        match applied {
+            Ok(Flagged::Changed(changed)) => self.shared.emit(Event::ConversationChanged(changed)),
+            Ok(Flagged::Unchanged) => {}
+            Ok(Flagged::Pending) => self.relist(out),
+            Err(error) => tracing::warn!(code = error.code(), "could not store conversation flags"),
+        }
+        if let Some(audit) = audit {
+            self.on_audit_notice(conversation, audit);
+        }
+    }
+
+    /// A conversation's audit state changed, or the user joined a recorded one: the app
+    /// is told. The notice also tells whether the user opted out.
+    fn on_audit_notice(&mut self, conversation: ConversationId, audit: AuditDisclosure) {
         self.shared.emit(Event::AuditChanged {
             conversation_id: conversation,
             audit,
         });
-        self.shared.learn_opt_out(audit.self_opted_out);
+        if self.shared.learn_opt_out(audit.self_opted_out) {
+            self.audit.own = self.audit.generation;
+        }
     }
 }
 
@@ -264,22 +324,113 @@ mod tests {
     }
 
     #[test]
-    fn a_notice_for_a_conversation_not_stored_yet_is_kept_until_the_listing() {
+    fn a_notice_for_a_conversation_not_stored_yet_is_shown_but_not_listed() {
         let mut f = fixture();
         let unknown = ConversationId::new();
-        let (_, out) = f.frame(flags(unknown, Some(recorded())));
-        assert_eq!(out.len(), 1, "a listing brings the conversation");
+        let mut early = v1::ConversationFlags {
+            conversation_id: bytes(unknown.0),
+            hidden: true,
+            peer_deleted: false,
+            audit: Some(recorded()),
+        };
+        let (_, out) = f.frame(Body::ConversationFlags(early.clone()));
+        let [Body::Request(relist)] = &out[..] else {
+            panic!("a listing brings the conversation: {out:?}");
+        };
         let events = f.events();
         assert!(matches!(
             &events[..],
-            [Event::ConversationChanged(_), Event::AuditChanged { conversation_id, .. }]
-                if *conversation_id == unknown
+            [Event::AuditChanged { conversation_id, .. }] if *conversation_id == unknown
         ));
+        assert_eq!(
+            f.shared.store().conversation(unknown).unwrap(),
+            None,
+            "not listed"
+        );
+        early.audit = None;
+        f.frame(Body::ConversationFlags(early));
+        let mut listed = listing(&f, Some(recorded()));
+        if let response::Body::Conversations(list) = &mut listed {
+            list.conversations[0].conversation_id = bytes(unknown.0);
+        }
+        f.frame(Body::Response(answer(relist.request_id, listed)));
         assert_eq!(
             stored(&f, unknown),
             Some(notice(true)),
-            "kept before the listing"
+            "the row carries the notice"
         );
+    }
+
+    #[test]
+    fn hidden_and_the_notice_changing_together_report_the_final_conversation() {
+        let mut f = fixture();
+        f.frame(Body::ConversationFlags(v1::ConversationFlags {
+            conversation_id: bytes(f.conversation.0),
+            hidden: true,
+            peer_deleted: false,
+            audit: Some(recorded()),
+        }));
+        let events = f.events();
+        let [
+            Event::ConversationChanged(changed),
+            Event::AuditChanged { .. },
+        ] = &events[..]
+        else {
+            panic!("{events:?}");
+        };
+        assert!(changed.hidden);
+        assert_eq!(changed.audit, Some(notice(true)));
+    }
+
+    #[test]
+    fn a_status_reply_asked_before_a_live_notice_does_not_undo_it() {
+        let mut f = fixture();
+        let status = AuditSelf {
+            enabled: true,
+            opt_out_available: true,
+            opted_out: false,
+        };
+        f.shared.learn_audit_status(Some(status));
+        let read = request::Body::SetAuditOptOut(v1::SetAuditOptOut { opted_out: None });
+        f.engine.on_request(5, &read);
+        f.frame(flags(f.conversation, Some(wire(true, true))));
+        let stale = response::Body::AuditOptOut(v1::AuditSelf {
+            enabled: true,
+            opt_out_available: true,
+            opted_out: false,
+        });
+        f.engine.on_answer(&answer(5, stale.clone()));
+        let opted_out = AuditSelf {
+            opted_out: true,
+            ..status
+        };
+        assert_eq!(f.shared.store().audit_status().unwrap(), Some(opted_out));
+        f.engine.on_request(6, &read);
+        f.engine.on_answer(&answer(6, stale));
+        assert_eq!(
+            f.shared.store().audit_status().unwrap(),
+            Some(status),
+            "asked after"
+        );
+    }
+
+    #[test]
+    fn a_refused_status_read_means_audit_is_off() {
+        let mut f = fixture();
+        f.shared.learn_audit_status(Some(AuditSelf {
+            enabled: true,
+            opt_out_available: false,
+            opted_out: false,
+        }));
+        let read = request::Body::SetAuditOptOut(v1::SetAuditOptOut { opted_out: None });
+        f.engine.on_request(5, &read);
+        let refusal = v1::Error {
+            code: v1::ErrorCode::NotAvailable.into(),
+            request_id: Some(5),
+            ..Default::default()
+        };
+        f.engine.on_refused(&refusal);
+        assert_eq!(f.shared.store().audit_status().unwrap(), None);
     }
 
     #[test]

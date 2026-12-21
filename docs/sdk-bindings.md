@@ -259,9 +259,10 @@ The calls:
 
 A conversation's notice is in `conversation.audit`. It comes with each listing, with
 `open_direct`, and with each change, which also arrives as `auditChanged`. A change can
-come before the conversation is listed: the SDK keeps it, and the conversation is listed
-with kind `unknown` until the next listing. The connection stores listings and changes in
-the order they arrive. A listing asked before a change does not undo it.
+come before the conversation is stored. Then `auditChanged` comes at once, and the SDK
+keeps the change apart. The conversation is not listed until a listing or a message
+stores it. Then it carries the change. The connection stores listings, status answers
+and changes in the order they arrive. An answer asked before a change does not undo it.
 
 A contact's notice comes with `list_contacts`, a contact request's answer and a redeem.
 A contact event from the server keeps the notice while the user may accept the request or

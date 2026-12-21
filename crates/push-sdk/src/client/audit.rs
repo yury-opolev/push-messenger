@@ -25,10 +25,7 @@ impl Client {
     /// is off.
     pub async fn refresh_audit_status(&self) -> Result<Option<AuditSelf>, SdkError> {
         match self.audit_opt_out(None).await {
-            Err(error) if error.code() == "not_available" => {
-                self.inner.shared.learn_audit_status(None);
-                Ok(None)
-            }
+            Err(error) if error.code() == "not_available" => Ok(None),
             status => status.map(Some),
         }
     }
@@ -41,15 +38,14 @@ impl Client {
         self.audit_opt_out(Some(opted_out)).await
     }
 
-    /// `SetAuditOptOut`: without a choice, it only reads the status.
+    /// `SetAuditOptOut`: without a choice, it only reads the status. The connection
+    /// keeps the answer as it arrives, unless a newer live notice changed the status.
     async fn audit_opt_out(&self, opted_out: Option<bool>) -> Result<AuditSelf, SdkError> {
         let body = request::Body::SetAuditOptOut(SetAuditOptOut { opted_out });
         let response::Body::AuditOptOut(status) = self.request(body).await? else {
             return Err(unexpected());
         };
-        let status = AuditSelf::from_wire(Some(&status)).ok_or_else(unexpected)?;
-        self.inner.shared.learn_audit_status(Some(status));
-        Ok(status)
+        AuditSelf::from_wire(Some(&status)).ok_or_else(unexpected)
     }
 
     /// Who an invite would make a contact, and whether their direct conversation would

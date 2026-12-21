@@ -78,9 +78,10 @@ test('audit: the status, the opt-out, and an invite redeemed with the notice sho
   assert.deepEqual((await events.next((event) => event.type === 'auditStatusChanged')).status, status);
   const optedOut = { ...status, optedOut: true };
   assert.deepEqual(await client.setAuditOptOut(true), optedOut);
-  const changed = await events.next((event) => event.type === 'auditStatusChanged' && event.status.optedOut);
-  assert.deepEqual(changed.status, optedOut);
+  await events.next((event) => event.type === 'auditStatusChanged' && event.status.optedOut);
   assert.deepEqual(await client.refreshAuditStatus(), optedOut);
+  const statuses = () => events.seen.filter((event) => event.type === 'auditStatusChanged').map((event) => event.status);
+  assert.deepEqual(statuses(), [status, optedOut], 'each change once, a refresh without a change adds none');
   const notice = { recorded: true, retentionDays: 365, reason: 'memberAudited', selfOptedOut: true };
   assert.deepEqual((await client.openDirect(PEER)).audit, notice);
   const preview = await client.previewInvite('ABCDEFGHJK');

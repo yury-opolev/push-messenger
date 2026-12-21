@@ -982,32 +982,6 @@ impl Engine {
         self.relist(out);
     }
 
-    /// The user hid or unhid a conversation (here or on another device), a message showed
-    /// it again, or its peer was deleted. A conversation not stored yet comes with a listing.
-    fn on_conversation_flags(&mut self, flags: &v1::ConversationFlags, out: &mut Vec<Body>) {
-        let Ok(conversation) = Uuid::from_slice(&flags.conversation_id).map(ConversationId) else {
-            return;
-        };
-        let applied = {
-            let mut store = self.shared.store();
-            store.conversation(conversation).and_then(|known| {
-                Ok(match known {
-                    Some(_) => {
-                        Some(store.apply_flags(conversation, flags.hidden, flags.peer_deleted)?)
-                    }
-                    None => None,
-                })
-            })
-        };
-        self.on_audit_notice(conversation, flags.audit.as_ref());
-        match applied {
-            Ok(Some(Some(changed))) => self.shared.emit(Event::ConversationChanged(changed)),
-            Ok(Some(None)) => {}
-            Ok(None) => self.relist(out),
-            Err(error) => tracing::warn!(code = error.code(), "could not store conversation flags"),
-        }
-    }
-
     /// One of the user's agents' relationships changed: a waiting request, or another
     /// change. Reported, not stored.
     fn on_agent_contact(&self, event: &v1::AgentContactEvent) {

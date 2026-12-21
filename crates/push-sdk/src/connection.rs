@@ -676,6 +676,7 @@ impl Connection {
             }
             Body::Error(error) => match error.request_id {
                 Some(request_id) => {
+                    self.engine.on_refused(&error);
                     if let Some(reply) = live.pending.remove(&request_id) {
                         let _ = reply.send(Err(SdkError::from_frame(&error)));
                     }

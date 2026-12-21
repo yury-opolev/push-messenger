@@ -2,6 +2,7 @@
 //! and the user's own status.
 
 use push_domain::ConversationId;
+use push_proto::v1;
 use rusqlite::{OptionalExtension, params};
 
 use super::{Store, bytes};
@@ -10,31 +11,107 @@ use crate::audit::{AuditDisclosure, AuditSelf};
 use crate::model::Conversation;
 
 /// A conversation's and a contact's audit notice, packed as [`AuditDisclosure::code`];
-/// NULL while the server sets none.
+/// NULL while the server sets none. `pending_conversation_flags` holds the live flags of a
+/// conversation not stored yet, out of every listing; the trigger applies them when the
+/// conversation is first stored, whatever stores it.
 pub(super) const SCHEMA_V6: &str = "
 ALTER TABLE conversation ADD COLUMN audit INTEGER;
 ALTER TABLE contact ADD COLUMN audit INTEGER;
+CREATE TABLE pending_conversation_flags (
+    id           BLOB PRIMARY KEY,
+    hidden       INTEGER,
+    peer_deleted INTEGER,
+    audit        INTEGER
+);
+CREATE TRIGGER conversation_takes_pending_flags AFTER INSERT ON conversation
+WHEN EXISTS (SELECT 1 FROM pending_conversation_flags WHERE id = NEW.id)
+BEGIN
+    UPDATE conversation SET
+        hidden = COALESCE((SELECT hidden FROM pending_conversation_flags WHERE id = NEW.id), hidden),
+        peer_deleted = MAX(peer_deleted, COALESCE(
+            (SELECT peer_deleted FROM pending_conversation_flags WHERE id = NEW.id), 0)),
+        audit = COALESCE((SELECT audit FROM pending_conversation_flags WHERE id = NEW.id), audit)
+    WHERE id = NEW.id;
+    DELETE FROM pending_conversation_flags WHERE id = NEW.id;
+END;
 ";
 
+/// What live flags changed.
+pub(crate) enum Flagged {
+    /// The stored conversation, as it is now.
+    Changed(Conversation),
+    Unchanged,
+    /// The conversation is not stored yet: the flags wait for it.
+    Pending,
+}
+
 impl Store {
-    /// A conversation's audit notice, from `ConversationFlags` or `DirectOpened`. A
-    /// conversation not stored yet is kept with it until a listing tells the rest. The
-    /// conversation if it changed.
+    /// A conversation's audit notice from `DirectOpened`. For a conversation not stored
+    /// yet it waits until the conversation is. The conversation if it changed.
     pub fn apply_audit(
         &mut self,
         id: ConversationId,
         audit: AuditDisclosure,
     ) -> Result<Option<Conversation>, SdkError> {
         let changed = self.conn.execute(
-            "INSERT INTO conversation (id, audit) VALUES (?1, ?2)
-             ON CONFLICT (id) DO UPDATE SET audit = excluded.audit
-             WHERE audit IS NOT excluded.audit",
+            "UPDATE conversation SET audit = ?2 WHERE id = ?1 AND audit IS NOT ?2",
             params![bytes(id.0), audit.code()],
         )?;
-        if changed == 0 {
-            return Ok(None);
+        if changed > 0 {
+            return self.conversation(id);
         }
-        self.conversation(id)
+        if self.conversation(id)?.is_none() {
+            self.conn.execute(
+                "INSERT INTO pending_conversation_flags (id, audit) VALUES (?1, ?2)
+                 ON CONFLICT (id) DO UPDATE SET audit = excluded.audit",
+                params![bytes(id.0), audit.code()],
+            )?;
+        }
+        Ok(None)
+    }
+
+    /// `ConversationFlags`: hidden, the deleted peer and the audit notice, in one update.
+    /// A notice left out keeps the stored one.
+    pub fn apply_live_flags(
+        &mut self,
+        id: ConversationId,
+        flags: &v1::ConversationFlags,
+    ) -> Result<Flagged, SdkError> {
+        let audit = AuditDisclosure::from_wire(flags.audit.as_ref()).map(AuditDisclosure::code);
+        let values = params![bytes(id.0), flags.hidden, flags.peer_deleted, audit];
+        let changed = self.conn.execute(
+            "UPDATE conversation
+             SET hidden = ?2, peer_deleted = MAX(peer_deleted, ?3), audit = COALESCE(?4, audit)
+             WHERE id = ?1 AND (hidden <> ?2 OR peer_deleted < ?3
+                 OR (?4 IS NOT NULL AND audit IS NOT ?4))",
+            values,
+        )?;
+        if changed > 0 {
+            return Ok(self
+                .conversation(id)?
+                .map_or(Flagged::Unchanged, Flagged::Changed));
+        }
+        if self.conversation(id)?.is_some() {
+            return Ok(Flagged::Unchanged);
+        }
+        self.conn.execute(
+            "INSERT INTO pending_conversation_flags (id, hidden, peer_deleted, audit)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (id) DO UPDATE SET hidden = excluded.hidden,
+                 peer_deleted = MAX(peer_deleted, excluded.peer_deleted),
+                 audit = COALESCE(excluded.audit, audit)",
+            values,
+        )?;
+        Ok(Flagged::Pending)
+    }
+
+    /// A listing replaces the flags still waiting for `id`.
+    pub(super) fn forget_pending_flags(&mut self, id: ConversationId) -> Result<(), SdkError> {
+        self.conn.execute(
+            "DELETE FROM pending_conversation_flags WHERE id = ?1",
+            params![bytes(id.0)],
+        )?;
+        Ok(())
     }
 
     /// The user's own audit status from the last `Ready` or opt-out; `None` while audit
@@ -78,6 +155,8 @@ mod tests {
     use super::*;
     use crate::audit::AuditReason;
     use crate::model::{Contact, ContactState, ConversationKind};
+    use crate::store::Flagged;
+    use crate::store::tests::entry;
     use crate::store::tests::{Scratch, fixture};
     use crate::store::{SCHEMA_STEPS, migrate};
 
@@ -104,11 +183,8 @@ mod tests {
             None
         );
         let early = ConversationId::new();
-        let kept = f.store.apply_audit(early, notice(true)).unwrap().unwrap();
-        assert_eq!(
-            (kept.kind, kept.audit),
-            (ConversationKind::Unknown, Some(notice(true)))
-        );
+        assert_eq!(f.store.apply_audit(early, notice(true)).unwrap(), None);
+        assert_eq!(f.store.conversation(early).unwrap(), None, "kept apart");
         let summary = |audit: Option<v1::AuditDisclosure>| v1::ConversationSummary {
             conversation_id: bytes(f.conversation.0),
             kind: v1::ConversationKind::Direct.into(),
@@ -197,5 +273,103 @@ mod tests {
             panic!("an SDK with schema 5 opened schema 6: {older:?}");
         };
         assert!(refused.contains("newer SDK (schema 6)"), "{refused}");
+    }
+
+    fn live_flags(
+        id: ConversationId,
+        hidden: bool,
+        audit: Option<AuditDisclosure>,
+    ) -> v1::ConversationFlags {
+        v1::ConversationFlags {
+            conversation_id: bytes(id.0),
+            hidden,
+            peer_deleted: false,
+            audit: audit.map(|audit| v1::AuditDisclosure {
+                recorded: audit.recorded,
+                retention_days: audit.retention_days,
+                reason: v1::AuditReason::MemberAudited.into(),
+                self_opted_out: audit.self_opted_out,
+            }),
+        }
+    }
+
+    fn summary_of(f: &crate::store::tests::Fixture, id: ConversationId) -> v1::ConversationSummary {
+        v1::ConversationSummary {
+            conversation_id: bytes(id.0),
+            kind: v1::ConversationKind::Direct.into(),
+            members: vec![bytes(f.me.0), bytes(f.peer.0)],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn early_flags_wait_outside_the_listings_until_the_conversation_is_stored() {
+        let mut f = fixture();
+        let early = ConversationId::new();
+        let pending = f
+            .store
+            .apply_live_flags(early, &live_flags(early, true, Some(notice(true))));
+        assert!(matches!(pending.unwrap(), Flagged::Pending));
+        let listed = f.store.conversations().unwrap();
+        assert!(listed.iter().all(|conversation| conversation.id != early));
+        assert_eq!(f.store.conversation(early).unwrap(), None);
+
+        let stored = f
+            .store
+            .apply_summary(&summary_of(&f, early), true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (stored.kind, stored.hidden),
+            (ConversationKind::Direct, true)
+        );
+        assert_eq!(
+            stored.audit,
+            Some(notice(true)),
+            "the waiting notice applies"
+        );
+
+        let delivered = ConversationId::new();
+        f.store
+            .apply_live_flags(delivered, &live_flags(delivered, false, Some(notice(true))))
+            .unwrap();
+        let message = entry(delivered, f.peer, 1, v1::EntryKind::Message);
+        f.store.apply_deliver(&message).unwrap();
+        let stored = f.store.conversation(delivered).unwrap().unwrap();
+        assert_eq!(stored.audit, Some(notice(true)), "a delivery stores it too");
+    }
+
+    #[test]
+    fn a_listing_asked_after_early_flags_replaces_them() {
+        let mut f = fixture();
+        let early = ConversationId::new();
+        f.store
+            .apply_live_flags(early, &live_flags(early, true, Some(notice(true))))
+            .unwrap();
+        let stored = f
+            .store
+            .apply_summary(&summary_of(&f, early), false)
+            .unwrap()
+            .unwrap();
+        assert_eq!((stored.hidden, stored.audit), (false, None));
+    }
+
+    #[test]
+    fn live_flags_change_hidden_and_the_notice_in_one_update() {
+        let mut f = fixture();
+        let flags = live_flags(f.conversation, true, Some(notice(true)));
+        let Flagged::Changed(changed) = f.store.apply_live_flags(f.conversation, &flags).unwrap()
+        else {
+            panic!("not changed");
+        };
+        assert_eq!((changed.hidden, changed.audit), (true, Some(notice(true))));
+        let again = f.store.apply_live_flags(f.conversation, &flags).unwrap();
+        assert!(matches!(again, Flagged::Unchanged));
+        let without = live_flags(f.conversation, true, None);
+        let kept = f.store.apply_live_flags(f.conversation, &without).unwrap();
+        assert!(
+            matches!(kept, Flagged::Unchanged),
+            "no notice keeps the stored one"
+        );
     }
 }

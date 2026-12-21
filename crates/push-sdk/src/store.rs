@@ -29,6 +29,7 @@ mod audit;
 mod contacts;
 pub(crate) mod outbox;
 
+pub(crate) use audit::Flagged;
 use audit::SCHEMA_V6;
 
 /// The schema steps: `SCHEMA_STEPS[n]` brings a database from version `n` to `n + 1`.
@@ -325,7 +326,7 @@ impl Store {
         tx.execute_batch(
             "DELETE FROM outbox; DELETE FROM outbox_attachments; DELETE FROM message;
              DELETE FROM message_attachments; DELETE FROM conversation; DELETE FROM contact;
-             DELETE FROM meta;",
+             DELETE FROM meta; DELETE FROM pending_conversation_flags;",
         )?;
         if let Some(owner) = owner {
             tx.execute(
@@ -397,6 +398,9 @@ impl Store {
     ) -> Result<Option<Conversation>, SdkError> {
         let me = self.me()?;
         let id = ConversationId(id_of(&summary.conversation_id)?);
+        if !keep_audit {
+            self.forget_pending_flags(id)?;
+        }
         let before = self.conversation(id)?;
         let peer = summary
             .members
