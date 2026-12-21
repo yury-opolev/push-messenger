@@ -150,7 +150,7 @@ async fn a_request_to_an_old_contact_says_the_chat_is_closed_when_refused() {
     assert_eq!(result.code, ActionCode::Done, "{result:?}");
     assert_eq!(
         result.detail,
-        "You are contacts already. If your messages are refused, the chat is closed: do not try again."
+        "You are contacts already. If your next message is refused too, the chat is closed: do not try again."
     );
 }
 

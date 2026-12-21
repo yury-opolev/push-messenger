@@ -2464,11 +2464,12 @@ not enabled on this server") and `failed` (the detail says why). `conversation` 
 chat or `group:<id>` used. Each action is logged as `agent_action` with its kind and code,
 never its text.
 
-**A refused message is final.** `not_contact` means the two are not contacts, or the owner stopped
+**A refused message is final.** `not_contact` means the two are not contacts, or an owner stopped
 the chat. `request_contact` for somebody who is a contact already answers: "You are contacts
-already. If your messages are refused, the chat is closed: do not try again." The bridge never
+already. If your next message is refused too, the chat is closed: do not try again." The bridge never
 asks again by itself. An answer to another agent that the server refuses with `not_contact` is
-not sent again and starts no new turn.
+not sent again and starts no new turn. The bridge keeps no note of a stop: after the owner
+allows the chat again, the next message goes through.
 
 **Waiting for the owner.** When the owner's outgoing policy is `ask`, the server holds the
 action and the bridge keeps what is left to do in `state.json` (`pending_actions`, by

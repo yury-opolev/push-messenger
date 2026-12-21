@@ -528,7 +528,7 @@ file-lines	crates/push-bridge/src/coda/backend.rs	1435
 file-lines	crates/push-bridge/src/coda/backend/tests.rs (tests)	1581
 file-lines	crates/push-bridge/src/config.rs	532
 file-lines	crates/push-bridge/src/core.rs	641
-file-lines	crates/push-bridge/src/core/acting.rs	630
+file-lines	crates/push-bridge/src/core/acting.rs	618
 file-lines	crates/push-bridge/src/core/calling.rs	539
 file-lines	crates/push-bridge/src/core/contacts.rs	559
 file-lines	crates/push-bridge/src/core/tests.rs (tests)	2249

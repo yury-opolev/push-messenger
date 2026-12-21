@@ -526,6 +526,36 @@ async fn a_late_reply_to_a_paused_agent_is_dropped() {
     );
 }
 
+/// A peer's question card is refused with `error`; what the agent wrote to the peer.
+async fn after_a_refused_card(error: push_sdk::SdkError) -> Vec<String> {
+    let h = guarded(None).await;
+    let peer = foreign_agent(&h, "peer");
+    let with_peer = h.messenger.conversation_with(peer);
+    h.messenger.fail_next_rich(error);
+    h.messenger.says(peer, "ask");
+    settle().await;
+    let mut texts = replies_to(&h, with_peer);
+    texts.extend(plain_to(&h, with_peer));
+    texts
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_card_refused_as_not_contact_gets_no_note() {
+    assert_eq!(
+        after_a_refused_card(server_error("not_contact")).await,
+        Vec::<String>::new()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_card_refused_for_another_reason_gets_a_note() {
+    let texts = after_a_refused_card(server_error("rate_limited")).await;
+    assert_eq!(
+        texts,
+        ["Could not show the card (rate_limited); the request was declined."]
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_owner_lists_and_resumes_paused_chats() {
     let h = guarded(4).await;
