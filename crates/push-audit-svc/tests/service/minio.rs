@@ -1,7 +1,8 @@
 //! MinIO with S3 Object Lock: a bucket whose default retention is in compliance mode takes the
 //! objects that push-audit writes, each with its SHA-256. The image `push-minio-smoke` is built
 //! from `deploy/docker/minio-smoke.Dockerfile`. Without it, or without Docker, the test says
-//! so and passes. MinIO shows only the S3 interface; it proves no provider's WORM storage.
+//! so and passes, unless `PUSH_TEST_REQUIRE_MINIO=1` asks for MinIO, as CI does. MinIO shows
+//! only the S3 interface; it proves no provider's WORM storage.
 
 use std::time::{Duration, SystemTime};
 
@@ -20,6 +21,8 @@ use testcontainers_modules::testcontainers::{ContainerAsync, GenericImage, Image
 
 use crate::s3_store::credential_files;
 
+/// Set to `1` where MinIO must run, so a failed start fails the test.
+const REQUIRE_MINIO: &str = "PUSH_TEST_REQUIRE_MINIO";
 const ACCESS: &str = "audit-access";
 const SECRET: &str = "audit-secret-key";
 const LOCK: &str = "<ObjectLockConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
@@ -39,6 +42,9 @@ async fn minio() -> Option<(ContainerAsync<GenericImage>, String)> {
         .await;
     let container = match started {
         Ok(container) => container,
+        Err(error) if std::env::var(REQUIRE_MINIO).as_deref() == Ok("1") => {
+            panic!("{REQUIRE_MINIO}=1, but MinIO (push-minio-smoke) cannot start: {error}")
+        }
         Err(error) => {
             eprintln!("skipped: MinIO (push-minio-smoke) cannot start here: {error}");
             return None;
