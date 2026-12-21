@@ -9,6 +9,7 @@ pub mod finalize;
 pub mod format_jsonl;
 pub mod ledger;
 pub mod marker;
+pub mod objects;
 mod reconcile;
 pub mod recover;
 pub mod sealed;
@@ -17,7 +18,7 @@ pub mod staging;
 use std::sync::Arc;
 
 use push_audit::record::{AuditRecord, Day, Timestamp};
-use push_audit::{CanonicalError, ChainWriter, Hash, Segment, decode_line};
+use push_audit::{CanonicalError, ChainEnd, ChainWriter, Hash, Segment};
 use push_blob::keys::KeyWrapper;
 
 use crate::sink::{SinkError, TrailStore};
@@ -169,22 +170,14 @@ fn next(day: Day) -> Day {
 }
 
 /// The writer that continues the accepted parts of a day.
-fn resume(
-    segment: Segment,
-    genesis: Hash,
-    parts: &[StagedPart],
-) -> Result<ChainWriter, ArchiveError> {
-    let first = parts.first().and_then(|part| part.lines.first());
-    let last = parts.last().and_then(|part| part.lines.last());
-    let (Some(first), Some(last)) = (first, last) else {
-        return Ok(ChainWriter::new(segment, genesis));
+fn resume(segment: Segment, genesis: Hash, parts: &[StagedPart]) -> ChainWriter {
+    let (Some(first), Some(last)) = (parts.first(), parts.last()) else {
+        return ChainWriter::new(segment, genesis);
     };
-    let read =
-        |line: &str| decode_line(line).map_err(|error| ArchiveError::Invalid(error.to_string()));
-    Ok(ChainWriter::resume(
-        segment,
-        genesis,
-        &read(first)?,
-        &read(last)?,
-    ))
+    let end = ChainEnd {
+        first_hash: first.first_hash,
+        last_seq: last.last_seq,
+        last_hash: last.last_hash,
+    };
+    ChainWriter::resume_at(segment, genesis, end)
 }

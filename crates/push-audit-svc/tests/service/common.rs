@@ -7,10 +7,12 @@ use async_trait::async_trait;
 use object_store::memory::InMemory;
 use push_audit::record::trail::OptOutChanged;
 use push_audit::record::{Actor, AuditRecord, Body, Day, Payload, Timestamp};
-use push_audit::{ArchiveDay, Manifest};
+use push_audit::{ArchiveDay, Manifest, Segment};
 use push_audit_svc::archive::finalize::official;
 use push_audit_svc::archive::ledger::{ChainStart, FinalizedDay, Ledger, PartAck};
+use push_audit_svc::archive::objects::read_object;
 use push_audit_svc::archive::recover::Recovery;
+use push_audit_svc::archive::staging;
 use push_audit_svc::archive::{Archive, ArchiveError, Queued, Stores};
 use push_audit_svc::sink::TrailStore;
 use push_blob::keys::LocalKeyWrapper;
@@ -213,7 +215,27 @@ pub async fn finalized_day(
     day: Day,
 ) -> Option<ArchiveDay> {
     let recorded = ledger.finalized_day(0, day).await.unwrap()?;
-    Some(official(stores, &recorded).await.unwrap())
+    let manifest = official(stores, &recorded).await.unwrap();
+    let segment = Segment { day, shard: 0 };
+    let mut objects = Vec::new();
+    for listed in &manifest.objects {
+        objects.push(read_object(stores, segment, &listed.name).await.unwrap());
+    }
+    Some(ArchiveDay { manifest, objects })
+}
+
+/// The record lines staged for today in shard 0, part by part.
+pub async fn staged_lines(stores: &Stores) -> Result<Vec<String>, ArchiveError> {
+    let segment = Segment {
+        day: Timestamp(chrono::Utc::now()).day(),
+        shard: 0,
+    };
+    let mut lines = Vec::new();
+    for part in staging::read(stores, segment).await? {
+        let text = staging::text(stores, segment, &part).await?;
+        lines.extend(text.lines().map(str::to_string));
+    }
+    Ok(lines)
 }
 
 /// The finalized days `from` to `to` of shard 0.

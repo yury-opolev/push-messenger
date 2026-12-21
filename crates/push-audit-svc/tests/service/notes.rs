@@ -132,14 +132,13 @@ async fn an_unverified_archive_is_recorded_once_for_each_start_under_the_lease()
 #[tokio::test]
 async fn sessions_that_fail_again_and_again_record_the_unverified_archive_once() {
     let world = World::new().await;
-    sqlx::query(
-        "INSERT INTO messaging.audit_outbox (occurred_at, kind, payload, config_version) \
-         VALUES (now(), 'x', 'not a record', 'v')",
-    )
-    .execute(&world.owner)
-    .await
-    .unwrap();
-    let memory = crate::common::memory();
+    let mut memory = crate::common::memory();
+    // A staging store whose syncs fail, so every session fails at its first part.
+    let folder = tempfile::tempdir().unwrap();
+    memory.stores.staging = push_audit_svc::sink::TrailStore::files(
+        std::sync::Arc::new(object_store::memory::InMemory::new()),
+        folder.path().join("absent"),
+    );
     let connector = push_store::Connector::from_options(world.drain_options());
     let shutdown = tokio_util::sync::CancellationToken::new();
     let settings = push_audit_svc::Settings {

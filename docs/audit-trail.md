@@ -286,7 +286,9 @@ Each batch is chained into the day's segment and written to the staging store as
 
 A drainer that lost its lease may still finish an upload, so a part can fork the chain or land in a finished day. Reading a day walks its chain from the genesis, by sequence number and newest generation first. At a fork the newer generation wins. A part of an older generation than the one before it is stale too. A stale part is logged, never chained, and deleted with the day. Its rows were never acknowledged, so they are drained again. A day is finalized only from the parts that the current drainer recovered or wrote. Any other part of the day, such as an upload that landed after the restart, is stale. A gap or a broken link is no fork, and it stops the drain.
 
-After a day ends, push-audit finalizes it. It groups the parts into one object for each hour and writes them to the archive store. Then it writes the day's manifest, which links to the manifest of the day before. A day without records gets an empty manifest, so the days form one unbroken chain.
+After a day ends, push-audit finalizes it. It groups the parts into one object for each hour and writes them to the archive store. A new object also starts once the text of one passes 64 MiB. Then it writes the day's manifest, which links to the manifest of the day before. A day without records gets an empty manifest, so the days form one unbroken chain.
+
+Finalize never holds a whole day in memory. It holds one object and one part at a time. A first pass builds each object from the staged parts, walks its chain and keeps only its count and hash. A second pass builds the objects again and writes them. Each must match what the first pass found. A third pass reads the objects back one at a time and verifies the day. Between reads, push-audit keeps only a few fixed-size facts of each part: its links, its outbox rows and the SHA-256 of its sealed bytes. A part read again must have the same SHA-256, or it is refused. A restart keeps the same facts, so it never holds a whole day either.
 
 ### The ledger
 
@@ -344,8 +346,11 @@ The trail key uses the key providers of attachments under its own names. push-au
 | `PUSH_AUDIT_KEY_FILE`, `PUSH_AUDIT_KEY_FILE_SECONDARY` | With `local`: files of 32 key bytes. The secondary only unwraps, during a rotation. |
 | `PUSH_AUDIT_KEY_ID`, `PUSH_AUDIT_KEY_UNWRAP_IDS` | With a cloud provider: the key, and older keys that only unwrap. |
 | `PUSH_AUDIT_UNLOCKED_ARCHIVE` | `1` runs with an archive of local files that nothing proves locked. For development only. |
+| `PUSH_AUDIT_S3_ENDPOINT`, `PUSH_AUDIT_S3_REGION` | An S3-compatible endpoint, such as MinIO, and the region. Without a region, `AWS_REGION` or `us-east-1`. |
+| `PUSH_AUDIT_S3_PATH_STYLE`, `PUSH_AUDIT_S3_ALLOW_HTTP` | `false` sends virtual-hosted requests: the bucket becomes the first label of the endpoint's host name. `true` allows plain HTTP to another host. |
+| `PUSH_AUDIT_S3_ACCESS_KEY_FILE`, `PUSH_AUDIT_S3_SECRET_KEY_FILE`, `PUSH_AUDIT_S3_SESSION_TOKEN_FILE` | Files of the keys for a custom endpoint. AWS itself uses its workload identity. |
 
-A store URL is `file:///path`, `s3://bucket/prefix`, `gs://bucket/prefix` or `https://account.blob.core.windows.net/container/prefix`. A store in memory is refused, because it loses the trail on restart. Local files are synced to disk after each write and delete. A file can become visible before its sync fails. So push-audit syncs a staged part again before it deletes the part's rows, and a finalized day's objects and manifest again before it deletes the day's parts.
+A store URL is `file:///path`, `s3://bucket/prefix`, `gs://bucket/prefix` or `https://account.blob.core.windows.net/container/prefix`. A store in memory is refused, because it loses the trail on restart. The S3 settings apply to both stores. Each object written to S3 carries its SHA-256, as a bucket with S3 Object Lock requires. Local files are synced to disk after each write and delete. A file can become visible before its sync fails. So push-audit syncs a staged part again before it deletes the part's rows, and a finalized day's objects and manifest again before it deletes the day's parts.
 
 ### Heartbeat and outages
 
@@ -371,7 +376,7 @@ Each change of the settings is in the trail once. `messaging.audit_config_versio
 
 The archive store must refuse to change or delete an object for the retention period. Set that policy on the container or bucket: a time-based retention policy on Azure, a default retention in compliance mode on S3, or a retention policy on GCS. push-audit itself only creates objects and never replaces one. Keep staging in a separate container or bucket without a lock.
 
-push-audit must prove the lock before it runs, and this stage proves it for no store yet. The stores answer differently. S3 Object Lock keeps each version and accepts a new one, and a delete only adds a delete marker. Azure and GCS refuse a change with their own errors. So push-audit refuses an S3, Azure or GCS archive at start: "WORM verification for s3 is not yet supported (S7c)". Stage S7c adds checks for each store. For S3 they cover the version id, compliance mode, the retain-until date, the original version and delete markers. For Azure they cover a locked retention policy.
+push-audit must prove the lock before it runs, and this stage proves it for no store yet. The stores answer differently. S3 Object Lock keeps each version and accepts a new one, and a delete only adds a delete marker. Azure and GCS refuse a change with their own errors. So push-audit refuses an S3, Azure or GCS archive at start: "WORM verification for s3 is not yet supported (S7d)". Stage S7d adds checks for each store. For S3 they cover the version id, compliance mode, the retain-until date, the original version and delete markers. For Azure and GCS they cover a locked retention policy as long as the retention.
 
 A store of local files cannot be locked. push-audit runs with it only with `PUSH_AUDIT_UNLOCKED_ARCHIVE=1`, for development. It then warns loudly at each start. Once for each start of push-audit it queues an `archive.unverified` record, so the trail itself says that nothing proved its archive. `messaging.audit_unverified_run` takes the id of each start once, in the transaction that queues the record. A session that fails and starts again records nothing more.
 
@@ -390,17 +395,24 @@ The chart refuses `auditService` without `audit.enabled` or a primary sink, and 
 
 `auditService.archiveUrl` and `auditService.stagingUrl` name the two stores. The chart refuses a cloud archive, as push-audit does. So the archive is a folder such as `file:///var/lib/push-audit/archive`, which needs `auditService.unlockedArchive: true` and `auditService.volume`. That volume is mounted at `/var/lib/push-audit`. Staging may be a cloud store or another folder there. A local trail key is 32 raw bytes under `audit-trail-key` in the Secret `auditService.key.secretName`. Keep it apart from the application keys. A cloud key uses `auditService.key.provider` and `auditService.key.id`. Azure stores and keys need the workload identity of the Entra ID mode.
 
-The `audit` image is a preview, and the image workflow does not publish it. Build it from the target `audit` of `deploy/docker/Dockerfile` and push it to your registry. Scan it as CI does, with Trivy. Then pin it by digest in `images.audit`, as the other images.
+The image workflow publishes the `audit` image as `ghcr.io/yury-opolev/push-audit`, scanned as the other server images. It is a preview. Pin it by digest in `images.audit`, as the other images. You may also build it from the target `audit` of `deploy/docker/Dockerfile`.
 
 ### Limits
 
-These limits stay until the next stage:
+An archive object holds at most 64 MiB of text and one batch more. Reading an object back accepts up to 1 GiB of text, which bounds the memory a damaged object can take.
 
-- Finalize holds a whole day of records in memory. Reading an object back accepts up to 1 GiB of text. A day of a few million records fits. A larger day needs a streaming finalize.
-- An outbox row that does not hold a valid record stalls the drain. push-audit logs it with the state `stalled` and the row id, and later records wait behind it. Stage S7c moves such rows aside on its own. Until then, remove the row as described below.
-- S3 stores take only the bucket and prefix from the URL. Custom endpoints, such as MinIO, and the checksums that S3 Object Lock needs come later.
+### Unreadable outbox rows
 
-To remove an unreadable row, connect to the messaging database as its owner. First copy the row to a safe place for inspection, for example with `\copy (SELECT * FROM messaging.audit_outbox WHERE id = <id>) TO 'row.csv' CSV`. Then run `SELECT messaging.audit_remove_unreadable(<id>)`. It deletes the row, frees its place in the bound and counts it as refused. So the next `sink.outage` record states the gap. Do not delete outbox rows with `TRUNCATE`, which frees nothing.
+An outbox row that holds no valid record cannot be chained. Its JSON may be broken, it may not be a record, or it may have no canonical form. push-audit moves such a row aside on its own, so it never stalls the drain. One transaction under the lease does all of this:
+
+- It moves the row with its raw payload to `messaging.audit_quarantine`, with a reason and the reader's error.
+- It deletes the row from the outbox, which frees its place in the bound once.
+- It counts the row in `quarantined` and `quarantined_at` of `messaging.audit_sink_state`, for alerts.
+- It queues an `outbox.quarantined` record with the row's id and the reason. The record never holds the payload.
+
+So the trail states each gap, and no row is dropped in silence. push-audit also logs the row with the state `quarantined`. Inspect the rows in `messaging.audit_quarantine` as the database owner. Keep them as long as the trail. The drain role can add rows there but never read their payloads, change or delete them.
+
+`messaging.audit_remove_unreadable` from an earlier stage still works, but it is no longer needed. Do not delete outbox rows by hand, and never with `TRUNCATE`, which frees nothing.
 
 ## Record schema
 
@@ -456,7 +468,7 @@ A reader refuses a line that repeats a key in any object, at any depth. It refus
 | `calls` | `call.ended` |
 | `system` | `conversation.created`, `conversation.renamed`, `membership.changed`, `conversation.hidden`, `contact.changed`, `invite.changed`, `policy.changed`, `agent.enrolled`, `account.deleted`, `held_action.decided` |
 | `agentActions` | `agent.turn`, `agent.action`, `mcp.call`, `permission.decided`, `agent.loop_paused` |
-| always recorded | `audit.config`, `recording.changed`, `opt_out.changed`, `sink.outage`, `audit.access`, `keys.destroyed`, `archive.unverified` |
+| always recorded | `audit.config`, `recording.changed`, `opt_out.changed`, `sink.outage`, `audit.access`, `keys.destroyed`, `archive.unverified`, `outbox.quarantined` |
 
 The family decides whether `include` in the settings records a kind. The trail's own kinds are always recorded. `crates/push-audit/tests/fixtures/records.jsonl` pins one line for each kind. It pins an attachment in each of the three modes too.
 
@@ -492,7 +504,6 @@ Agent action arguments and MCP destinations are checked before they are recorded
 
 - The owner route that opts an agent out: auth-svc and the SDK's owner calls. It waits for the agent owner changes in auth-svc. Then the tray's opt-out box can be turned on.
 - An operator command (stage S9) that rebuilds the ledger from the verified manifests of the archive.
-- A finalize that streams a day instead of holding it in memory, a quarantine for unreadable outbox rows, and S3 endpoint options with Object Lock checksums (stage S7c).
-- Checks of the storage lock for S3, Azure and GCS archives (stage S7c). Until then push-audit refuses them.
+- Checks of the storage lock for S3, Azure and GCS archives (stage S7d). Until then push-audit refuses them.
 
 - Retention (stages S10 and S11): reconcile account deletions from chat's tombstones in `messaging.deleted_user`. A deletion while audit was off has no `account.deleted` marker, but the tombstone keeps the deletion and its time. Apply `retention.deletedAccountDays` from that time.

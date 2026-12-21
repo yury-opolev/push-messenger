@@ -4,7 +4,6 @@
 use std::sync::Arc;
 
 use push_audit::{AuditConfig, EventFamily, SinkFailure};
-use push_audit_svc::archive::staging;
 use push_audit_svc::{Trail, drain_until};
 use push_domain::audit::AuditSettings;
 use push_domain::{DeviceId, Messaging, NoopNotifier, SystemClock, UserId};
@@ -18,7 +17,7 @@ use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::common::memory;
+use crate::common::{memory, staged_lines};
 use crate::world::World;
 
 type Api = MessagingApi<PgStore, SystemClock, NoopNotifier>;
@@ -98,13 +97,7 @@ async fn a_send_is_refused_until_push_audit_beats_and_then_its_record_is_drained
 
     assert_eq!(refused, Some(ErrorCode::AuditUnavailable));
     assert_eq!(accepted, None, "the heartbeat lets sends through");
-    let today = push_audit::record::Timestamp(chrono::Utc::now()).day();
-    let segment = push_audit::Segment {
-        day: today,
-        shard: 0,
-    };
-    let parts = staging::read(&memory.stores, segment).await.unwrap();
-    let lines: Vec<&String> = parts.iter().flat_map(|part| part.lines.iter()).collect();
+    let lines = staged_lines(&memory.stores).await.unwrap();
     let count = |kind: &str| {
         let field = format!("\"kind\":\"{kind}\"");
         lines.iter().filter(|line| line.contains(&field)).count()

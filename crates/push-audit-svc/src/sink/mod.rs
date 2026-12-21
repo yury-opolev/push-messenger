@@ -8,6 +8,7 @@
 
 mod durable;
 mod object;
+pub mod s3;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -19,6 +20,7 @@ use object_store::{ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload}
 
 pub use durable::{Durability, Files};
 pub use object::open;
+pub use s3::S3Options;
 
 /// Why an object store refused or failed an operation.
 #[derive(Debug, thiserror::Error)]

@@ -4,8 +4,9 @@
 //! last run left, and removes the outbox rows that staged parts already hold. Only then does
 //! it finalize and delete staged parts. It drains batch by batch, and rolls the archive to
 //! the next day when the day changes. It renews its heartbeat as it goes, and queues the
-//! trail's own records: the settings when they change, and the outages of the sink. Any
-//! failure ends the session. The records then wait in the outbox, and a new session starts
+//! trail's own records: the settings when they change, and the outages of the sink. It moves
+//! an outbox row that holds no valid record aside, into the quarantine. Any other failure
+//! ends the session. The records then wait in the outbox, and a new session starts
 //! after a pause.
 
 use std::time::{Duration, Instant};
@@ -22,8 +23,9 @@ use crate::archive::ledger::Ledger;
 use crate::archive::recover::Recovery;
 use crate::archive::{Archive, Stores};
 use crate::config::{ServiceConfig, Startup, UNLOCKED_ARCHIVE, from_lookup};
-use crate::drain::{Drain, DrainError};
+use crate::drain::Drain;
 use crate::lock_probe::{self, Backend};
+use crate::quarantine::{self, Unreadable};
 use crate::sink;
 use crate::sink_state::{self, Beat};
 use crate::trail::{Trail, Unverified};
@@ -81,10 +83,12 @@ pub async fn serve(
     push_credentials::install_crypto_provider();
     let backend = check_lock(config.probe_lock, &config.archive_url)?;
     let stores = Stores {
-        locked: sink::open(&config.archive_url)
+        locked: sink::open(&config.archive_url, &config.s3)
             .await
             .context("the archive")?,
-        staging: sink::open(&config.staging_url).await.context("staging")?,
+        staging: sink::open(&config.staging_url, &config.s3)
+            .await
+            .context("staging")?,
         keys: config.key.build(lookup).await?,
     };
     let azure = config.azure.as_ref().map(AzureConfig::source).transpose()?;
@@ -130,18 +134,8 @@ pub async fn drain_until(
     }
 }
 
-/// Logs why a session ended. An unreadable outbox row stalls the drain until an operator
-/// removes it, so it is logged with the state `stalled` and the row's id.
+/// Logs why a session ended.
 fn report(error: &anyhow::Error) {
-    if let Some(DrainError::Unreadable { id, .. }) = error.downcast_ref::<DrainError>() {
-        tracing::error!(
-            state = "stalled",
-            row = id,
-            error = format!("{error:#}"),
-            "the drain is stalled on an unreadable outbox row; later records wait behind it"
-        );
-        return;
-    }
     tracing::error!(
         state = "retrying",
         error = format!("{error:#}"),
@@ -179,7 +173,8 @@ async fn session(
         sink_state::notice(&mut drain, generation).await?;
         let now = Timestamp(Utc::now());
         let behind = now.day() < archive.day();
-        let moved = cycle(&mut drain, &mut archive, settings.batch, now).await?;
+        let moved = cycle(&mut drain, &mut archive, settings.batch, now).await;
+        let moved = quarantined(&mut drain, trail, generation, moved).await?;
         if !behind {
             pulse.tick(&mut drain).await?;
         }
@@ -189,6 +184,25 @@ async fn session(
     }
     drain.close().await?;
     Ok(())
+}
+
+/// The outcome of a cycle. A cycle that an unreadable row stopped chained nothing. The row is
+/// moved aside, and the cycle counts it as moved, so the next one follows at once.
+async fn quarantined(
+    drain: &mut Drain,
+    trail: &Trail,
+    generation: i64,
+    moved: anyhow::Result<usize>,
+) -> anyhow::Result<usize> {
+    let error = match moved {
+        Ok(moved) => return Ok(moved),
+        Err(error) => error,
+    };
+    let Some(row) = Unreadable::of(&error) else {
+        return Err(error);
+    };
+    quarantine::move_aside(drain, trail, generation, &row).await?;
+    Ok(1)
 }
 
 /// Finds what the last run left, removes the outbox rows of the parts it chained, and
@@ -220,8 +234,7 @@ struct Pulse<'trail> {
 
 impl Pulse<'_> {
     /// Renews the heartbeat when it is due, after a cycle that went through. A cycle that
-    /// fails, as on an unreadable row, ends the session before it, so a stalled drain lets
-    /// the heartbeat expire.
+    /// fails ends the session before it, so a stalled drain lets the heartbeat expire.
     async fn tick(&mut self, drain: &mut Drain) -> anyhow::Result<()> {
         if self
             .last

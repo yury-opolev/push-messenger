@@ -179,6 +179,10 @@ jobs:
           echo "PUSH_BLOB_MINIO_SECRET_KEY_FILE=$GITHUB_WORKSPACE/.minio-smoke/secret-key" >> "$GITHUB_ENV"
       - run: cargo test -p push-blob --test contract --locked minio_contract -- --ignored --nocapture
       - run: cargo test -p push-smoke --test blob_images --locked -- --ignored --nocapture --test-threads 1
+      # push-audit's S3 store against MinIO with Object Lock, from the image built above.
+      - run: cargo test -p push-audit-svc --test service --locked minio -- --nocapture
+        env:
+          PUSH_TEST_REQUIRE_MINIO: "1"
       - name: Clean up disposable server and keys
         if: always()
         run: |

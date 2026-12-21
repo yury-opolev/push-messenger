@@ -747,21 +747,23 @@ Build coturn with `docker build -f deploy/docker/coturn.Dockerfile -t <registry>
 
 ### Published server images
 
-This repository publishes the four server images to GitHub Container Registry
+This repository publishes the five server images to GitHub Container Registry
 (`.github/workflows/server-images.yml`):
 
 - `ghcr.io/yury-opolev/push-auth`
 - `ghcr.io/yury-opolev/push-message-svc`
 - `ghcr.io/yury-opolev/push-gateway`
 - `ghcr.io/yury-opolev/push-worker`
+- `ghcr.io/yury-opolev/push-audit`, the audit sink writer, a preview
 
 They are for `linux/amd64` only. Each image has a tag with the full 40-character
 id of the commit of the run. A `v<version>` git tag adds the tag `<version>`. Each image carries
 provenance, an SBOM and the labels `org.opencontainers.image.source` and
-`org.opencontainers.image.revision`. The build scans each image and does not push if
-a fixable HIGH or CRITICAL finding exists. Findings accepted in
-`deploy/helm/trivyignore/cc-debian13.yaml` do not block. It checks that each pushed
-image is the scanned one. Only `main` and `v*` tags publish. Pin the digest, not the tag, in
+`org.opencontainers.image.revision`. The build first pushes each image under the tag
+`candidate-<commit id>` only. Trivy scans that exact digest. A fixable HIGH or CRITICAL
+finding fails the run, and the image gets no release tag. Findings accepted in
+`deploy/helm/trivyignore/cc-debian13.yaml` do not block. Then the scanned manifest gets
+the release tags, without a rebuild, and the run checks that each tag names that digest. Only `main` and `v*` tags publish. Pin the digest, not the tag, in
 `images.<name>.digest`. For a production registry or another platform, build the
 images yourself as described above.
 

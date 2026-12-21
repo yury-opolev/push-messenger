@@ -16,7 +16,7 @@ use push_audit::record::system::{
 };
 use push_audit::record::trail::{
     AccessAction, AccessFilter, ActorFilter, ArchiveUnverified, ConfigApplied, FilterMode,
-    KeysDestroyed, OptOutChanged, RecordingChanged, SinkOutage, TrailAccessed,
+    KeysDestroyed, OptOutChanged, OutboxQuarantined, RecordingChanged, SinkOutage, TrailAccessed,
 };
 use push_audit::record::{
     Actor, ActorKind, AuditRecord, Body, Correlation, Member, Payload, RecordKind, Sealed,
@@ -334,6 +334,10 @@ fn trail_samples() -> Vec<AuditRecord> {
         trail_record(Payload::ArchiveUnverified(ArchiveUnverified {
             backend: label("file"),
             reason: label("unlocked_override"),
+        })),
+        trail_record(Payload::OutboxQuarantined(OutboxQuarantined {
+            outbox_id: 4711,
+            reason: label("invalid_json"),
         })),
     ]
 }
