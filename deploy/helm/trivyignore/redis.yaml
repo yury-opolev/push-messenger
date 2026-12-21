@@ -17,6 +17,11 @@
 # chart's fixed arguments; the probes are TCP checks. No client data reaches a shell.
 # The fix (1.37.0-r22) is not in an official redis:7-alpine build on 2026-12-17.
 #
+# busybox (CVE-2026-124747): heap overflow in BusyBox wget when it resumes an FTP download.
+# Nothing in the image runs wget: the chart runs the entrypoint and redis-server, and the
+# probes are TCP checks. The fix (1.37.0-r24) is not in an official redis:7-alpine build on
+# 2026-12-21; 7.4.12 (2026-11-12) is still the newest.
+#
 # openssl (CVE-2026-107494, CVE-2026-124709): denial of service in OpenSSL's QUIC stack.
 # Redis uses OpenSSL for TLS over TCP only (and the chart does not turn TLS on); no QUIC
 # code is reachable.
@@ -34,6 +39,13 @@ vulnerabilities:
       - "pkg:apk/alpine/busybox-binsh@1.37.0-r20"
       - "pkg:apk/alpine/ssl_client@1.37.0-r20"
     statement: BusyBox shell word splitting; only the entrypoint runs in a shell, with fixed arguments
+    expired_at: 2027-01-15
+  - id: CVE-2026-124747
+    purls:
+      - "pkg:apk/alpine/busybox@1.37.0-r20"
+      - "pkg:apk/alpine/busybox-binsh@1.37.0-r20"
+      - "pkg:apk/alpine/ssl_client@1.37.0-r20"
+    statement: BusyBox wget FTP resume; nothing in the image runs wget
     expired_at: 2027-01-15
   - id: CVE-2026-107494
     purls:

@@ -135,14 +135,19 @@ Notable changes for consumers of push-messenger. Newest first.
     `ghcr.io/yury-opolev/push-coturn:4.18.0-alpine-r4@sha256:3f676790d0473f32337779ba1875860aa9b8b708c9b28f67298ed082338e3628`: the same
     upstream coturn 4.18.0 with today's Alpine security updates (busybox, krb5, OpenSSL,
     libpq and others; no fixable HIGH or CRITICAL finding).
-  - `postgres.image` moves to `postgres:17-alpine@sha256:cc4e2396…` (Alpine 3.25; no
-    fixable HIGH or CRITICAL finding) and `redis.image` to
+  - `postgres.image` moves to `postgres:17-alpine@sha256:84962f84…` (17.12, Alpine
+    3.25.1, the newest official build) and `redis.image` to
     `redis:7-alpine@sha256:7f7d30b7…` (7.4.12, Alpine 3.22.8, the newest official build).
     Its busybox (CVE-2026-140044, BusyBox httpd under OpenRC) and OpenSSL QUIC
     (CVE-2026-107494, CVE-2026-124709) findings are fixed in Alpine but not yet in a
     redis image; neither is reachable (no httpd or OpenRC; Redis does not use QUIC), so
     they are accepted until 2027-01-15 in `deploy/helm/trivyignore/redis.yaml` for those
     package versions.
+  - The busybox wget fix (CVE-2026-124747, a heap overflow when wget resumes an FTP
+    download) is in Alpine but not yet in a postgres or redis image. Nothing in either
+    image runs wget, so it is accepted until 2027-01-15 in
+    `deploy/helm/trivyignore/postgres.yaml` and `redis.yaml` for the pinned busybox
+    versions.
 
 - **Proactive agents are audited and held by their owner**
   ([design](docs/superpowers/specs/2026-11-09-proactive-agents.md) §9). Every read and
