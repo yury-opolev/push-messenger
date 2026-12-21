@@ -113,7 +113,7 @@ const ACTION_EXPIRY: TimeDelta = TimeDelta::hours(24);
 /// message-svc's `AgentOwners` API. Every method is for `owner`'s `agent`; message-svc
 /// answers `NotFound` for any other pair.
 #[async_trait]
-pub trait AgentOwnerApi: Send + Sync + std::fmt::Debug {
+pub trait AgentOwnerApi: crate::stops::AgentStopApi + std::fmt::Debug {
     /// The agent's policy, one of [`POLICIES`].
     async fn policy(&self, owner: Uuid, agent: Uuid) -> Result<&'static str, AuthError>;
     /// Sets the policy (one of [`POLICIES`]); the policy now.
@@ -213,7 +213,7 @@ pub trait AgentOwnerApi: Send + Sync + std::fmt::Debug {
 /// message-svc's `AgentOwners` API over gRPC.
 #[derive(Debug, Clone)]
 pub struct GrpcAgentOwners {
-    client: AgentOwnersClient<MessageSvc>,
+    pub(crate) client: AgentOwnersClient<MessageSvc>,
 }
 
 impl GrpcAgentOwners {
@@ -229,7 +229,7 @@ impl GrpcAgentOwners {
     }
 }
 
-fn of(owner: Uuid, agent: Uuid) -> AgentRef {
+pub(crate) fn of(owner: Uuid, agent: Uuid) -> AgentRef {
     AgentRef {
         owner_user_id: id_bytes(owner),
         agent_user_id: id_bytes(agent),

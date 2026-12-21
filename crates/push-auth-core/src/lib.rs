@@ -42,6 +42,7 @@ mod server;
 mod service;
 mod sign_in;
 mod startup;
+pub mod stops;
 pub mod templates;
 pub mod tokens;
 pub mod turn;
@@ -71,6 +72,7 @@ pub use server::{Overrides, init_logging, migrate, serve, serve_with, terminated
 pub use service::{
     Auth, LINK_SECONDS, REGISTRATION_TOKEN_SECONDS, RegistrationToken, Settings, SignIn, Signup,
 };
+pub use stops::AgentStopApi;
 pub use templates::{GrpcTemplates, NoTemplates, TemplateRegistry};
 
 #[cfg(test)]

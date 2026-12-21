@@ -259,6 +259,15 @@ service AgentOwners {
   // Ends any relationship of the agent with user_id (accepted, waiting, the agent's own
   // request, the agent's block). Idempotent. The owner: FAILED_PRECONDITION (NOT_ALLOWED).
   rpc RemoveContact(AgentPeerRequest) returns (AgentOwnersDone);
+  // Stops the agent's chat with user_id for its owner: no messages, calls or new groups
+  // between them. The contact stays. Idempotent; an unknown user stores nothing. The
+  // owner: FAILED_PRECONDITION (NOT_ALLOWED).
+  rpc StopPeer(AgentPeerRequest) returns (AgentOwnersDone);
+  // Lifts that stop (and the stop of the owner's other agent with the same peer).
+  // Idempotent; the same errors.
+  rpc AllowPeer(AgentPeerRequest) returns (AgentOwnersDone);
+  // The peers whose chat with the agent its owner stopped, sorted.
+  rpc ListStops(AgentRef) returns (AgentStops);
   // The agent's conversations (read only).
   rpc Conversations(AgentRef) returns (AgentConversations);
   // One page of a conversation's history exactly as the agent sees it (read only).
@@ -338,6 +347,10 @@ message AgentPeerRequest {
 }
 
 message AgentOwnersDone {}
+
+message AgentStops {
+  repeated bytes user_ids = 1;
+}
 
 // One conversation of the agent, for the owner view.
 message AgentConversation {

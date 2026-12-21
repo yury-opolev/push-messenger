@@ -737,7 +737,7 @@ short-lived TURN credentials for the relay the deployment chose:
 | `external`, `provider: generic` | a provider or a coturn of your own speaking the TURN REST scheme (Xirsys, a self-run coturn, …) at `external.urls` | the same scheme with the provider's shared secret |
 | `external`, `provider: cloudflare` | Cloudflare Realtime TURN | auth-svc calls `POST https://rtc.live.cloudflare.com/v1/turn/keys/<keyId>/credentials/generate-ice-servers` with the key's API token (`Bearer`) and `{"ttl": ttlSeconds}`, and hands out the `iceServers` of the answer (URLs on port 53 are dropped: browsers block them) |
 | `external`, `provider: twilio` | Twilio Network Traversal Service | auth-svc calls `POST https://api.twilio.com/2010-04-01/Accounts/<accountSid>/Tokens.json` with Basic auth (account SID and auth token) and `Ttl=ttlSeconds`, and hands out its `ice_servers` (lifetime: the shorter of `ttlSeconds` and Twilio's `ttl`) |
-| `stun-only` | none: `relay: false`. Development only; calls between symmetric NATs fail | none |
+| `stun-only` | none: `relay: false`. No relay: calls between strict networks fail | none |
 
 Provider credentials are kept per user in auth-svc's memory and handed out again until a
 minute (a fifth of `ttlSeconds` when that is shorter) before they expire; concurrent

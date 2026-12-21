@@ -2,10 +2,10 @@
 //! is one more line here and a handler in [`crate::owners`] or [`crate::stops`].
 
 use axum::Router;
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 
 use crate::api::Api;
-use crate::owners;
+use crate::{owners, stops};
 
 /// Every `/v1/agents/{agent_id}/...` route of an agent's owner.
 pub(crate) fn owner_routes() -> Router<Api> {
@@ -44,6 +44,11 @@ pub(crate) fn owner_routes() -> Router<Api> {
         .route(
             "/v1/agents/{agent_id}/contacts/{user_id}",
             delete(owners::remove_contact),
+        )
+        .route("/v1/agents/{agent_id}/stops", get(stops::list_stops))
+        .route(
+            "/v1/agents/{agent_id}/stops/{user_id}",
+            put(stops::stop_peer).delete(stops::allow_peer),
         )
         .route(
             "/v1/agents/{agent_id}/outgoing-policy",

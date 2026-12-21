@@ -14,9 +14,10 @@ use push_domain::{
 use push_proto::id_bytes;
 use push_proto::internal::v1::{
     self as internal, AgentConversations, AgentHistoryRequest, AgentOwnersDone, AgentPeerRequest,
-    AgentPolicyReply, AgentRef, AgentSettingsReply, CallHistoryPage, OutgoingActionReply,
-    OutgoingActions, ResolveAction, ResolveOutgoingRequest, ResolveRequest, SetAgentPolicyRequest,
-    SetInboundRequest, SetOutgoingRequest, WaitingRequest, WaitingRequests, agent_owners_server,
+    AgentPolicyReply, AgentRef, AgentSettingsReply, AgentStops, CallHistoryPage,
+    OutgoingActionReply, OutgoingActions, ResolveAction, ResolveOutgoingRequest, ResolveRequest,
+    SetAgentPolicyRequest, SetInboundRequest, SetOutgoingRequest, WaitingRequest, WaitingRequests,
+    agent_owners_server,
 };
 use push_proto::v1::{self, Contact, ContactList, HistoryPage};
 use tokio_util::sync::CancellationToken;
@@ -196,6 +197,46 @@ where
             .await
             .map_err(domain_error)?;
         Ok(Response::new(AgentOwnersDone {}))
+    }
+
+    async fn stop_peer(
+        &self,
+        request: Request<AgentPeerRequest>,
+    ) -> Result<Response<AgentOwnersDone>, Status> {
+        let request = request.into_inner();
+        let (owner, agent) = agent_ref(request.agent.as_ref())?;
+        let peer = parse_id(&request.user_id, "user_id", UserId)?;
+        self.messaging
+            .stop_agent_peer(owner, agent, peer)
+            .await
+            .map_err(domain_error)?;
+        Ok(Response::new(AgentOwnersDone {}))
+    }
+
+    async fn allow_peer(
+        &self,
+        request: Request<AgentPeerRequest>,
+    ) -> Result<Response<AgentOwnersDone>, Status> {
+        let request = request.into_inner();
+        let (owner, agent) = agent_ref(request.agent.as_ref())?;
+        let peer = parse_id(&request.user_id, "user_id", UserId)?;
+        self.messaging
+            .allow_agent_peer(owner, agent, peer)
+            .await
+            .map_err(domain_error)?;
+        Ok(Response::new(AgentOwnersDone {}))
+    }
+
+    async fn list_stops(&self, request: Request<AgentRef>) -> Result<Response<AgentStops>, Status> {
+        let (owner, agent) = agent_ref(Some(request.get_ref()))?;
+        let peers = self
+            .messaging
+            .agent_stops(owner, agent)
+            .await
+            .map_err(domain_error)?;
+        Ok(Response::new(AgentStops {
+            user_ids: peers.into_iter().map(|peer| id_bytes(peer.0)).collect(),
+        }))
     }
 
     async fn conversations(
