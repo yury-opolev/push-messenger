@@ -29,6 +29,7 @@ pub mod invitations;
 mod join_policy;
 pub mod limits;
 pub mod links;
+pub mod oidc;
 pub mod outbox;
 mod own_profile;
 mod owner_routes;

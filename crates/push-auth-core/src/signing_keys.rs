@@ -222,3 +222,39 @@ fn describe(error: reqwest::Error) -> String {
         "the authority could not be reached".to_owned()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::entra::testing::{KEY_A, KEY_B};
+
+    fn key_ids(keys: &[Value]) -> Result<Vec<String>, String> {
+        let set = serde_json::from_value(json!({ "keys": keys })).unwrap();
+        rsa_keys(set).map(|keys| keys.into_keys().collect())
+    }
+
+    #[test]
+    fn only_rsa_keys_for_signatures_with_an_id_are_taken() {
+        let changed = |name: &str, value: Value| {
+            let mut key = KEY_B.jwk();
+            key[name] = value;
+            key
+        };
+        for other in [
+            changed("use", json!("enc")),
+            changed("kty", json!("EC")),
+            changed("kid", Value::Null),
+            changed("n", Value::Null),
+        ] {
+            let only_a = Ok(vec![KEY_A.kid.to_owned()]);
+            assert_eq!(key_ids(&[KEY_A.jwk(), other.clone()]), only_a);
+            assert!(
+                key_ids(&[other])
+                    .unwrap_err()
+                    .contains("no RSA signing key")
+            );
+        }
+    }
+}
