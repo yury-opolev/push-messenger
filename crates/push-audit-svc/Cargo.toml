@@ -1,0 +1,46 @@
+[package]
+name = "push-audit-svc"
+description = "The audit trail's sink writer: it drains message-svc's audit outbox into a sealed daily archive."
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "push-audit"
+path = "src/main.rs"
+
+[dependencies]
+aes-gcm = { version = "0.10", features = ["zeroize"] }
+anyhow.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+object_store = { version = "0.14.2", default-features = false }
+push-audit.workspace = true
+push-blob.workspace = true
+push-credentials.workspace = true
+push-store.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "time"] }
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+zstd = { version = "0.13", default-features = false }
+
+[dev-dependencies]
+push-message-svc.workspace = true
+tempfile.workspace = true
+testcontainers-modules.workspace = true
+url = "2"
+
+[lints]
+workspace = true

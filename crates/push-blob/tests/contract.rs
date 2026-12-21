@@ -310,3 +310,19 @@ async fn minio_contract() {
     .unwrap();
     contract(Arc::new(store)).await;
 }
+
+#[tokio::test]
+async fn the_object_store_is_shared_with_the_blob_store() {
+    use object_store::ObjectStoreExt;
+
+    let store = ObjectBlobStore::default();
+    let path = object_store::path::Path::from("trail/object");
+    store
+        .object_store()
+        .put(&path, Bytes::from_static(b"kept").into())
+        .await
+        .unwrap();
+
+    let read = store.object_store().get(&path).await.unwrap();
+    assert_eq!(read.bytes().await.unwrap().as_ref(), b"kept");
+}

@@ -347,3 +347,27 @@ fn a_manifest_reads_back_as_itself() {
     let repeated = text.replacen('{', "{\"records\":0,", 1);
     assert!(Manifest::decode(&repeated).is_err());
 }
+
+#[test]
+fn a_resumed_writer_continues_the_chain_it_left() {
+    let whole = archive("2026-12-20", Hash::ZERO, 6);
+    let written = lines(&whole);
+    let first = decode_line(&written[0]).unwrap();
+    let last = decode_line(&written[2]).unwrap();
+
+    let mut resumed = ChainWriter::resume(segment("2026-12-20"), Hash::ZERO, &first, &last);
+    let rest: Vec<String> = samples()
+        .into_iter()
+        .skip(3)
+        .take(3)
+        .map(|sample| {
+            let at = at("2026-12-20T09:30:01.000000Z");
+            resumed.append(sample, at).unwrap().text
+        })
+        .collect();
+
+    assert_eq!(resumed.segment(), segment("2026-12-20"));
+    assert_eq!(rest, written[3..].to_vec());
+    let objects = whole.manifest.objects.clone();
+    assert_eq!(resumed.manifest(objects), whole.manifest);
+}

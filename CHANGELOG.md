@@ -6,6 +6,15 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Audit sink writer (preview).** The new binary `push-audit` drains message-svc's audit
+  outbox. It chains each record into the day and stages each batch as a sealed part. Once
+  a day ends, it writes the day's hourly objects and manifest to the archive store. It
+  deletes the staged parts only after the day reads back and verifies. The trail has its
+  own key, and objects are compressed with zstd. `push-message-svc migrate` grants the role
+  named by `PUSH_AUDIT_DRAIN_ROLE` only the outbox. The chart does not deploy push-audit
+  yet, and it needs `PUSH_AUDIT_PREVIEW=1`. See
+  [the sink writer](docs/audit-trail.md#the-sink-writer).
+
 - **Audit disclosure in the agent bridge and the tray (preview).** While a chat is
   recorded for audit, the bridge tells its backend with `StartOptions.recorded` and the
   new `Backend::set_recorded`. The Coda backend then adds the line `[recorded: true — …]`
