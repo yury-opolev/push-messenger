@@ -228,6 +228,24 @@ The rewritten text comes from the nil id, not from the member whose change cause
 
 push-sdk stores what the server discloses. Each conversation and each contact keeps its last notice, and the user's own status is kept from `Ready`. A notice in `ConversationFlags` becomes the `AuditChanged` event, and a changed `self_opted_out` in it updates the user's own status. Listings and notices are stored in the order they arrive, so a listing asked before a change does not undo it. Apps read the status, opt out, and preview and redeem invites with the calls in [the bindings guide](sdk-bindings.md#audit-disclosure). Node and C have the same calls.
 
+### The agent bridge and the tray
+
+push-bridge tells its backend when a conversation is recorded. It reads the notice that push-sdk stored, and each `AuditChanged` event updates it.
+
+- Each owner prompt starts with the line `[recorded: true — this conversation is recorded for audit, and every member is told]` while the owner's conversation is recorded.
+- A contact's framed text has the same line after its header while their chat with the agent is recorded. A contact who called the agent is posted in the owner's chat, so the owner's flag counts.
+- `StartOptions.recorded` holds the owner's flag when a session starts.
+- The backend gets the `recorded` flag only. It never learns the reason, the retention, or whether a member opted out.
+- While audit is off, prompts and framed texts are the same bytes as before.
+
+The control channel's status has an `audit` object only while audit is on. It holds `recorded` and `retentionDays` for the owner's conversation, and the agent's own `enabled`, `optOutAvailable` and `optedOut`.
+
+The tray shows that object. Its Chat tab shows "This conversation is recorded for audit. Retention: N days." while the owner's conversation is recorded. Its Settings tab shows the agent's own status.
+
+- The tray runs no messenger session of its own. It shows the agent's status, as its bridge reports it, and it has no person to opt out.
+- The owner opts an agent out. The tray shows that choice as a box that cannot be changed, because the owner route is not built yet. It makes no request.
+- Without `optOutAvailable`, the box is hidden.
+
 Roll out in this order: upgrade the bridges and the SDK clients first, then turn audit on. An older bridge gets the notice as a text from the nil id, and it may answer that text as a stranger's message.
 
 push-sdk lists `CAPABILITY_AUDIT_DISCLOSURE` in its `Identify` whether or not audit is on. That client frame is the one accepted exception to the rule that audit off changes no byte: servers without audit ignore the capability, and every server frame stays the same.
@@ -338,7 +356,7 @@ Agent action arguments and MCP destinations are checked before they are recorded
 
 ## Work still to come
 
-- The owner route that opts an agent out: auth-svc and the SDK's owner calls. It waits for the agent owner changes in auth-svc.
+- The owner route that opts an agent out: auth-svc and the SDK's owner calls. It waits for the agent owner changes in auth-svc. Then the tray's opt-out box can be turned on.
 - `ERROR_CODE_AUDIT_UNAVAILABLE` is reserved for `onSinkFailure: failClosed`, which needs the sink writer.
 
 - Retention (stages S10 and S11): reconcile account deletions from chat's tombstones in `messaging.deleted_user`. A deletion while audit was off has no `account.deleted` marker, but the tombstone keeps the deletion and its time. Apply `retention.deletedAccountDays` from that time.
