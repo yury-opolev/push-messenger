@@ -987,6 +987,9 @@ pub struct CodaBackend {
     /// Whether the Coda process started last got the tools' `.mcp.json`: only then does
     /// Coda take contacts' texts (it answers them with `send_message`).
     tools_written: AtomicBool,
+    /// The owner's chat is recorded for audit: Coda's serve protocol has no system context
+    /// to add to, so each owner prompt and steer starts with the recorded line.
+    recorded: AtomicBool,
 }
 
 impl CodaBackend {
@@ -1068,7 +1071,13 @@ impl CodaBackend {
             tools: None,
             connections: None,
             tools_written: AtomicBool::new(false),
+            recorded: AtomicBool::new(false),
         }
+    }
+
+    /// The owner's `text` with the recorded line while the owner's chat is recorded.
+    fn owner_text(&self, text: &str) -> String {
+        crate::recorded::with_header(text, self.recorded.load(Ordering::SeqCst))
     }
 
     /// The running session, for `method`.
@@ -1131,6 +1140,12 @@ impl CodaBackend {
     }
 }
 
+/// Whether `initialize`'s `result` advertises the capability `name`.
+fn supported(result: &Value, name: &str) -> bool {
+    let pointer = format!("/capabilities/{name}/supported");
+    result.pointer(&pointer).and_then(Value::as_bool) == Some(true)
+}
+
 /// Images as Coda's serve protocol takes them: `[{mediaType, base64}]` (coda-proto's
 /// `WireImage`).
 fn wire_images(images: &[PromptImage]) -> Value {
@@ -1190,13 +1205,13 @@ impl Backend for CodaBackend {
         info: ContactInfo,
         text: &str,
     ) -> Result<(), BackendError> {
-        let framed = contact_frame(&info, text);
+        let framed = json!({ "text": contact_frame(&info, text) });
         for _ in 0..CONTACT_ATTEMPTS {
-            match self.prompt(&framed).await {
+            match self.prompt_params(framed.clone()).await {
                 Err(error) if error.kind == ErrorKind::Busy => {}
                 other => return other,
             }
-            match self.steer(&framed).await? {
+            match self.steer_params(framed.clone()).await? {
                 SteerOutcome::Accepted => return Ok(()),
                 SteerOutcome::NoActiveTurn => {}
                 SteerOutcome::TurnEnding => tokio::time::sleep(TURN_ENDING_WAIT).await,
@@ -1214,6 +1229,7 @@ impl Backend for CodaBackend {
     async fn start(&self, options: StartOptions) -> Result<Started, BackendError> {
         const METHOD: &str = "initialize";
         let _lifecycle = self.lifecycle.lock().await;
+        self.set_recorded(options.recorded);
         let current = lock(&self.active).clone();
         let reusable = current
             .as_ref()
@@ -1288,17 +1304,10 @@ impl Backend for CodaBackend {
             message: "Coda sent no session id".to_owned(),
             kind: ErrorKind::Other,
         })?;
-        let turn_events = result
-            .pointer("/capabilities/state.turnEvents/supported")
-            .and_then(Value::as_bool)
-            == Some(true);
-        if turn_events {
+        if supported(&result, "state.turnEvents") {
             lock(&session.tracker).state_events = true;
         }
-        let steering_images = result
-            .pointer("/capabilities/steering.images/supported")
-            .and_then(Value::as_bool)
-            == Some(true);
+        let steering_images = supported(&result, "steering.images");
         session
             .steering_images
             .store(steering_images, Ordering::SeqCst);
@@ -1323,12 +1332,18 @@ impl Backend for CodaBackend {
         }
     }
 
+    fn set_recorded(&self, recorded: bool) {
+        self.recorded.store(recorded, Ordering::SeqCst);
+    }
+
     async fn prompt(&self, text: &str) -> Result<(), BackendError> {
-        self.prompt_params(json!({ "text": text })).await
+        self.prompt_params(json!({ "text": self.owner_text(text) }))
+            .await
     }
 
     async fn steer(&self, text: &str) -> Result<SteerOutcome, BackendError> {
-        self.steer_params(json!({ "text": text })).await
+        self.steer_params(json!({ "text": self.owner_text(text) }))
+            .await
     }
 
     fn accepts_images(&self) -> bool {
@@ -1355,6 +1370,7 @@ impl Backend for CodaBackend {
         images: &[PromptImage],
     ) -> Result<(), BackendError> {
         let mut params = json!({ "images": wire_images(images) });
+        let text = self.owner_text(text);
         if !text.is_empty() {
             params["text"] = json!(text);
         }
@@ -1373,6 +1389,7 @@ impl Backend for CodaBackend {
                 STEERING_IMAGES_UNSUPPORTED.to_owned(),
             ));
         }
+        let text = self.owner_text(text);
         self.steer_params(json!({ "text": text, "images": wire_images(images) }))
             .await
     }

@@ -100,7 +100,7 @@ pub struct StartOptions {
     pub permission_mode: PermissionMode,
     /// Restore the state the backend saved before a planned restart.
     pub restore: bool,
-    /// The owner's conversation is recorded for audit; the core says so in each prompt.
+    /// The owner's conversation is recorded for audit at the start ([`Backend::set_recorded`]).
     pub recorded: bool,
 }
 
@@ -454,6 +454,10 @@ pub trait Backend: Send + Sync + 'static {
     /// changed or it is not running) and opens `options.session`, or a new session when
     /// `None`. [`ErrorKind::SessionNotFound`] when the session is unknown in that folder.
     async fn start(&self, options: StartOptions) -> Result<Started, BackendError>;
+    /// Whether the owner's conversation is recorded for audit, from now on: a backend
+    /// tells its agent so in its own context, never in the owner's text. Only the flag:
+    /// never the reason, the retention or anyone's opt-out. Ignored by default.
+    fn set_recorded(&self, _recorded: bool) {}
     async fn stop(&self);
     /// Runs one prompt; resolves when its turn ends. [`ErrorKind::Busy`] when a turn is
     /// running.

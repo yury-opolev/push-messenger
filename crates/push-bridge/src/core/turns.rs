@@ -487,7 +487,7 @@ impl<M: Messenger> Core<M> {
             session,
             permission_mode: mode,
             restore,
-            recorded: self.recorded(self.conversation),
+            recorded: self.start_recorded(),
         };
         match self.backend.start(options.clone()).await {
             Err(error)

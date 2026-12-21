@@ -370,6 +370,10 @@ impl Backend for TestBackend {
         })
     }
 
+    fn set_recorded(&self, recorded: bool) {
+        self.record(format!("recorded {recorded}"));
+    }
+
     async fn stop(&self) {
         self.record("stop".to_owned());
     }

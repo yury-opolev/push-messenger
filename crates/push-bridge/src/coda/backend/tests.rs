@@ -1477,6 +1477,49 @@ async fn a_contact_s_text_is_a_prompt_and_a_steer_while_busy() {
     within(steered).await.unwrap().unwrap();
 }
 
+#[tokio::test]
+async fn the_owner_s_recorded_flag_heads_owner_prompts_and_steers_only() {
+    use crate::recorded::RECORDED_LINE;
+    let dir = crate::test_dir::TestDir::new();
+    let (mut h, _link) = tools_harness(&dir);
+    let start = StartOptions {
+        recorded: true,
+        ..options("/work/a", None, PermissionMode::Default)
+    };
+    let (started, mut fake, _) = h.spawn_start(start).await;
+    started.unwrap();
+    let mut sent = Vec::new();
+    for (recorded, text) in [(None, "one"), (Some(false), "two"), (Some(true), "three")] {
+        if let Some(recorded) = recorded {
+            h.backend.set_recorded(recorded);
+        }
+        let prompt = h.prompt(text);
+        let (id, params) = within(fake.expect("session/prompt")).await;
+        sent.push(params["text"].as_str().unwrap().to_owned());
+        fake.respond(&id, json!({})).await;
+        within(prompt).await.unwrap().unwrap();
+    }
+    let headed = |text: &str| format!("{RECORDED_LINE}\n{text}");
+    assert_eq!(sent, [headed("one"), "two".to_owned(), headed("three")]);
+    let backend = Arc::clone(&h.backend);
+    let steer = tokio::spawn(async move { backend.steer("four").await });
+    let (id, params) = within(fake.expect("session/steer")).await;
+    assert_eq!(params["text"], headed("four"));
+    fake.respond(&id, json!({"ok": true})).await;
+    within(steer).await.unwrap().unwrap();
+    let backend = Arc::clone(&h.backend);
+    let info = ContactInfo::default();
+    let contact = tokio::spawn(async move {
+        backend
+            .contact_prompt(ContactId("u-1".into()), info, "hi")
+            .await
+    });
+    let (id, params) = within(fake.expect("session/prompt")).await;
+    assert!(!params["text"].as_str().unwrap().contains(RECORDED_LINE));
+    fake.respond(&id, json!({})).await;
+    within(contact).await.unwrap().unwrap();
+}
+
 fn image(media_type: &str, bytes: &[u8]) -> PromptImage {
     PromptImage {
         media_type: media_type.into(),

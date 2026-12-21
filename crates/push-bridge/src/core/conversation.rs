@@ -17,7 +17,6 @@ use crate::commands;
 use crate::images::{self, MAX_QUEUED_IMAGES};
 use crate::mask::cap;
 use crate::messenger::Messenger;
-use crate::recorded;
 
 /// Characters of an undelivered text quoted back to the owner.
 const UNDELIVERED_SHOWN: usize = 500;
@@ -67,6 +66,7 @@ impl<M: Messenger> Core<M> {
                     self.fetch_pending().await;
                     self.reconcile_actions();
                     self.refresh_settings();
+                    self.refresh_audit();
                 }
                 Ok(())
             }
@@ -269,12 +269,11 @@ impl<M: Messenger> Core<M> {
         tracing::info!(event = "prompt", attempt, images = input.images.len());
         let backend = self.backend.clone();
         let internal = self.internal.clone();
-        let text = recorded::with_header(&input.text, self.recorded(self.conversation));
         tokio::spawn(async move {
             let result = if input.images.is_empty() {
-                backend.prompt(&text).await
+                backend.prompt(&input.text).await
             } else {
-                backend.prompt_with_images(&text, &input.images).await
+                backend.prompt_with_images(&input.text, &input.images).await
             };
             let _ = internal.send(Internal::Prompted {
                 input,

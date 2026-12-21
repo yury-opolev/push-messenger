@@ -1,75 +1,87 @@
-//! Audit disclosure for the backend and the control channel (docs/audit-trail.md): which
-//! conversations are recorded, as the messenger said last, the agent's own status, and
-//! who a contact is with that flag.
+//! Audit disclosure for the backend and the control channel (docs/audit-trail.md). The
+//! SDK's store is the source of truth: it keeps each conversation's notice and the
+//! agent's own status in the order the server sent them. A notice event counts only for a
+//! conversation that is not stored yet.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use push_bridge_control::AuditInfo;
-use push_sdk::{AuditDisclosure, AuditSelf, ConversationId, Event, UserId};
+use push_sdk::{AuditDisclosure, ConversationId, Event, UserId};
 
 use super::Core;
 use super::contacts::ContactChat;
 use crate::backend::ContactInfo;
 use crate::messenger::Messenger;
 
-/// What the core knows about audit.
+/// What the core knows about audit beyond the SDK's store.
 #[derive(Default)]
 pub(super) struct Recording {
-    /// Each conversation's notice since the bridge started.
-    conversations: HashMap<ConversationId, AuditDisclosure>,
-    /// The agent's own status; `None` while audit is off.
-    own: Option<AuditSelf>,
+    /// The notices of conversations the SDK had not stored when they came.
+    unstored: HashMap<ConversationId, AuditDisclosure>,
+    /// What the backend was told last: at its start or since.
+    told: AtomicBool,
 }
 
 impl<M: Messenger> Core<M> {
-    /// Reads the agent's own status at the start, for the control channel.
+    /// Reports the agent's own status at the start, for the control channel.
     pub(super) fn load_audit(&mut self) {
-        self.recording.own = self.messenger.audit_status();
         self.report_audit();
     }
 
-    /// An audit event; any other event is ignored.
+    /// An audit event, or a change of the owner's conversation; any other event is
+    /// ignored.
     pub(super) fn on_audit(&mut self, event: Event) {
         match event {
             Event::AuditChanged {
                 conversation_id,
                 audit,
-            } => self.audit_changed(conversation_id, audit),
-            Event::AuditStatusChanged(status) => self.audit_status_changed(status),
-            _ => {}
+            } => {
+                tracing::info!(event = "audit_changed", recorded = audit.recorded);
+                self.recording.unstored.insert(conversation_id, audit);
+            }
+            Event::AuditStatusChanged(None) => self.recording.unstored.clear(),
+            Event::AuditStatusChanged(Some(_)) => {}
+            Event::ConversationChanged(conversation) if conversation.id == self.conversation => {}
+            _ => return,
+        }
+        self.refresh_audit();
+    }
+
+    /// Reads the audit state again: for the control channel, and for the backend when
+    /// the owner's flag changed.
+    pub(super) fn refresh_audit(&mut self) {
+        self.report_audit();
+        let recorded = self.recorded(self.conversation);
+        if self.recording.told.swap(recorded, Ordering::SeqCst) != recorded {
+            self.backend.set_recorded(recorded);
         }
     }
 
-    /// A conversation's audit state changed: its texts say so from now on.
-    fn audit_changed(&mut self, conversation: ConversationId, audit: AuditDisclosure) {
-        tracing::info!(event = "audit_changed", recorded = audit.recorded);
-        self.recording.conversations.insert(conversation, audit);
-        self.report_audit();
+    /// The owner's flag for a backend start, which tells the backend.
+    pub(super) fn start_recorded(&self) -> bool {
+        let recorded = self.recorded(self.conversation);
+        self.recording.told.store(recorded, Ordering::SeqCst);
+        recorded
     }
 
-    /// The agent's own audit status changed; `None`: audit is off.
-    fn audit_status_changed(&mut self, status: Option<AuditSelf>) {
-        self.recording.own = status;
-        self.report_audit();
-    }
-
-    /// Whether `conversation` is recorded for audit: the latest change, else what the
-    /// messenger stored.
+    /// Whether `conversation` is recorded for audit.
     pub(super) fn recorded(&self, conversation: ConversationId) -> bool {
         self.notice(conversation)
             .is_some_and(|audit| audit.recorded)
     }
 
+    /// The stored notice; a notice event's only while the conversation is not stored.
     fn notice(&self, conversation: ConversationId) -> Option<AuditDisclosure> {
-        match self.recording.conversations.get(&conversation) {
-            Some(audit) => Some(*audit),
-            None => self.messenger.audit(conversation),
+        match self.messenger.audit(conversation) {
+            Some(stored) => stored,
+            None => self.recording.unstored.get(&conversation).copied(),
         }
     }
 
     /// The status's audit flags: absent while audit is off.
     fn report_audit(&self) {
-        let own = self.recording.own.filter(|own| own.enabled);
+        let own = self.messenger.audit_status().filter(|own| own.enabled);
         let notice = self
             .notice(self.conversation)
             .filter(|audit| audit.recorded);

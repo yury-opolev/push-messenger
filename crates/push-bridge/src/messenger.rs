@@ -18,6 +18,10 @@ use serde_json::json;
 use tokio::sync::{Notify, mpsc, oneshot};
 
 pub use crate::rich_body::{param, template};
+pub use call::Call;
+
+mod audit;
+mod call;
 
 /// Events waiting for the core, as the SDK's own queue.
 pub const EVENT_QUEUE: usize = 10_000;
@@ -124,8 +128,9 @@ pub trait Messenger: Send + Sync + 'static {
     async fn outgoing_actions(&self) -> Result<Vec<OutgoingAction>, SdkError> {
         Err(not_available("outgoing_actions"))
     }
-    /// The stored `conversation`'s audit notice (`None` while audit is off).
-    fn audit(&self, _conversation: ConversationId) -> Option<AuditDisclosure> {
+    /// The stored `conversation`'s audit notice: `None` when it is not stored, `Some(None)`
+    /// while audit is off.
+    fn audit(&self, _conversation: ConversationId) -> Option<Option<AuditDisclosure>> {
         None
     }
     /// The agent's own stored audit status (`None` while audit is off).
@@ -388,8 +393,8 @@ impl Messenger for SdkMessenger {
         self.client.outgoing_actions().await
     }
 
-    fn audit(&self, conversation: ConversationId) -> Option<AuditDisclosure> {
-        self.client.conversation(conversation).ok()??.audit
+    fn audit(&self, conversation: ConversationId) -> Option<Option<AuditDisclosure>> {
+        Some(self.client.conversation(conversation).ok()??.audit)
     }
 
     fn audit_status(&self) -> Option<AuditSelf> {
@@ -415,66 +420,6 @@ impl Messenger for SdkMessenger {
             .await
             .map(|message| message.client_msg_id)
     }
-}
-
-/// One call the core made on a [`TestMessenger`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Call {
-    SendRich {
-        conversation: ConversationId,
-        id: ClientMsgId,
-        body: String,
-    },
-    EditRich {
-        conversation: ConversationId,
-        id: ClientMsgId,
-        body: String,
-    },
-    SendText {
-        conversation: ConversationId,
-        id: ClientMsgId,
-        text: String,
-    },
-    Activity {
-        conversation: ConversationId,
-        state: ActivityState,
-        label: Option<String>,
-    },
-    /// Signed in again and connected.
-    Reconnect,
-    Lookup {
-        handle: String,
-    },
-    RequestContact {
-        user: UserId,
-    },
-    OpenDirect {
-        peer: UserId,
-    },
-    CreateGroup {
-        title: String,
-        members: Vec<UserId>,
-    },
-    AddMembers {
-        group: ConversationId,
-        users: Vec<UserId>,
-    },
-    OutgoingActions,
-    /// The profiles of `users` were read.
-    Peers {
-        users: Vec<UserId>,
-    },
-    AgentSettings,
-    /// The full image of an attachment was fetched.
-    DownloadAttachment {
-        message: MessageId,
-        attachment: AttachmentId,
-    },
-    SendImages {
-        conversation: ConversationId,
-        images: Vec<ImageUpload>,
-        caption: String,
-    },
 }
 
 #[derive(Default)]
@@ -506,6 +451,8 @@ struct Recorded {
     attachments: HashMap<AttachmentId, Vec<u8>>,
     /// The next downloads wait for these before they return.
     download_holds: VecDeque<oneshot::Receiver<()>>,
+    /// The audit state the SDK stored (see [`audit`]).
+    audit: audit::Stored,
 }
 
 /// The agent's settings with `inbound`, the outgoing policies at the server's defaults.
@@ -932,6 +879,14 @@ impl TestMessenger {
 
 #[async_trait::async_trait]
 impl Messenger for TestMessenger {
+    fn audit(&self, conversation: ConversationId) -> Option<Option<AuditDisclosure>> {
+        self.lock().audit.conversations.get(&conversation).copied()
+    }
+
+    fn audit_status(&self) -> Option<AuditSelf> {
+        self.lock().audit.status
+    }
+
     fn me(&self) -> UserId {
         self.me
     }
