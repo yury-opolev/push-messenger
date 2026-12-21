@@ -30,11 +30,14 @@ const BACKLOG: &str = "SELECT (SELECT coalesce(sum(c.queued - f.freed), 0)::bigi
     JOIN messaging.audit_capacity_freed f ON f.shard = c.shard), \
     (SELECT coalesce(max(id), 0) FROM messaging.audit_outbox)";
 
-/// The refusals not yet reported, and the first of them. A first refusal from before the
-/// last report is stale, so the report's time bounds it.
+/// The refusals not yet reported, the first of them, and the snapshots that the first
+/// refusal of each shard took: the most records waiting and the highest outbox id. A first
+/// refusal from before the last report is stale, so the report's time bounds it.
 const REFUSALS: &str = "SELECT coalesce(sum(c.refused - f.refusals_reported), 0)::bigint, \
     min(greatest(c.first_refused_at, f.reported_at)) \
-        FILTER (WHERE c.refused > f.refusals_reported) \
+        FILTER (WHERE c.refused > f.refusals_reported), \
+    coalesce(max(c.refused_backlog) FILTER (WHERE c.refused > f.refusals_reported), 0), \
+    coalesce(max(c.refused_watermark) FILTER (WHERE c.refused > f.refusals_reported), 0) \
     FROM messaging.audit_capacity c \
     JOIN messaging.audit_capacity_freed f ON f.shard = c.shard";
 
@@ -89,6 +92,14 @@ struct Refusals {
     first_at: Option<DateTime<Utc>>,
 }
 
+/// The refusals not reported yet, with the snapshot their first ones took.
+#[derive(Clone, Copy, Debug, Default)]
+struct Seen {
+    refusals: Refusals,
+    backlog: i64,
+    watermark: i64,
+}
+
 /// At the start of a session and before each cycle, so before it acknowledges anything:
 /// opens an outage when the last heartbeat expired or refusals wait, with the records
 /// waiting then. One read when nothing is due.
@@ -112,7 +123,8 @@ async fn notice_in(transaction: &mut PgConnection, generation: i64) -> Result<()
     store(transaction, &state, seen, state.healthy_until).await
 }
 
-/// Opens an outage when the heartbeat expired or refusals wait. Returns the refusals seen.
+/// Opens an outage when the heartbeat expired, with the backlog now, or when refusals wait,
+/// with the snapshot their first refusal took. Returns the refusals seen.
 async fn open_due(
     transaction: &mut PgConnection,
     state: &mut State,
@@ -121,10 +133,14 @@ async fn open_due(
         open(transaction, state, expired).await?;
     }
     let seen = refusals(transaction).await?;
-    if let Some(first) = seen.first_at {
-        open(transaction, state, first).await?;
+    if let (Some(since), None) = (seen.refusals.first_at, state.outage) {
+        state.outage = Some(Episode {
+            since,
+            buffered: seen.backlog,
+            watermark: seen.watermark,
+        });
     }
-    Ok(seen)
+    Ok(seen.refusals)
 }
 
 /// Renews the heartbeat after the drain made progress. Opens an outage for refusals, and
@@ -212,13 +228,18 @@ async fn close(
     Ok(Refusals::default())
 }
 
-/// The refusals not yet reported, as committed now.
-async fn refusals(transaction: &mut PgConnection) -> Result<Refusals, ArchiveError> {
-    let (refused, first_at): (i64, Option<DateTime<Utc>>) = sqlx::query_as(REFUSALS)
-        .fetch_one(transaction)
-        .await
-        .map_err(failed)?;
-    Ok(Refusals { refused, first_at })
+/// The refusals not yet reported, as committed now, with their snapshot.
+async fn refusals(transaction: &mut PgConnection) -> Result<Seen, ArchiveError> {
+    let (refused, first_at, backlog, watermark): (i64, Option<DateTime<Utc>>, i64, i64) =
+        sqlx::query_as(REFUSALS)
+            .fetch_one(transaction)
+            .await
+            .map_err(failed)?;
+    Ok(Seen {
+        refusals: Refusals { refused, first_at },
+        backlog,
+        watermark,
+    })
 }
 
 /// The state row, locked until the transaction ends, with the database's time.

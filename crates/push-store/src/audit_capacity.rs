@@ -19,8 +19,9 @@ use sqlx::PgConnection;
 use crate::error::store_error;
 
 /// Locks the transaction's shard row, then queues a counted record when its slice of `$6`
-/// has room, or else counts the refusal and keeps the first one not yet reported. Answers
-/// whether the record was queued.
+/// has room, or else counts the refusal. The first refusal not yet reported also notes the
+/// records waiting in every shard and the highest outbox id given, the outage's snapshot.
+/// Answers whether the record was queued.
 const QUEUE: &str = "\
     WITH shard AS (SELECT (pg_current_xact_id()::text::bigint \
         % least(16, greatest($6, 1)))::smallint AS id), \
@@ -35,7 +36,14 @@ const QUEUE: &str = "\
         queued = c.queued + l.fits::int, refused = c.refused + (NOT l.fits)::int, \
         first_refused_at = CASE WHEN l.fits THEN c.first_refused_at \
             WHEN l.fresh THEN clock_timestamp() \
-            ELSE least(coalesce(c.first_refused_at, clock_timestamp()), clock_timestamp()) END \
+            ELSE least(coalesce(c.first_refused_at, clock_timestamp()), clock_timestamp()) END, \
+        refused_backlog = CASE WHEN NOT l.fits AND l.fresh THEN \
+            (SELECT coalesce(sum(a.queued - b.freed), 0) FROM messaging.audit_capacity a \
+             JOIN messaging.audit_capacity_freed b ON b.shard = a.shard) \
+            ELSE c.refused_backlog END, \
+        refused_watermark = CASE WHEN NOT l.fits AND l.fresh THEN \
+            coalesce(pg_sequence_last_value('messaging.audit_outbox_id_seq'), 0) \
+            ELSE c.refused_watermark END \
         FROM locked l WHERE c.shard = l.shard), \
     queued AS (INSERT INTO messaging.audit_outbox \
         (occurred_at, kind, conversation_id, payload, config_version, capacity_shard) \
@@ -48,8 +56,13 @@ const QUEUE_OWN: &str = "\
     (occurred_at, kind, conversation_id, payload, config_version) \
     VALUES ($1, $2, $3, $4, $5)";
 
-/// Whether the heartbeat holds by the database clock as it reads now, after any wait of the
-/// transaction, and the slice of `$1` that this transaction counts in has room.
+/// Locks the transaction's shard row, as a record of the transaction would.
+const LOCK_SHARD: &str = "\
+    SELECT 1 FROM messaging.audit_capacity WHERE shard = \
+    pg_current_xact_id()::text::bigint % least(16, greatest($1, 1)) FOR UPDATE";
+
+/// Whether the heartbeat holds by the database clock as it reads now, after the shard lock,
+/// and the slice of `$1` that this transaction counts in has room.
 const ADMITS: &str = "\
     SELECT coalesce((SELECT healthy_until > clock_timestamp() \
         FROM messaging.audit_sink_state), false) \
@@ -98,7 +111,14 @@ pub(crate) async fn queue(
         .map_err(store_error)
 }
 
+/// Whether the sink takes this transaction's records. It takes the shard lock first, so a
+/// wait behind another producer is over before the heartbeat is read.
 pub(crate) async fn admits(connection: &mut PgConnection, bound: i64) -> DomainResult<bool> {
+    sqlx::query(LOCK_SHARD)
+        .bind(bound)
+        .execute(&mut *connection)
+        .await
+        .map_err(store_error)?;
     sqlx::query_scalar(ADMITS)
         .bind(bound)
         .fetch_one(connection)

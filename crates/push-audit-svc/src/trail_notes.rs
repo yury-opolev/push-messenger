@@ -14,8 +14,9 @@ use crate::ledger_pg::{failed, leased, settle};
 use crate::trail::{Trail, Unverified, queue};
 
 /// Queues an `archive.unverified` record when nothing proves the archive locked, once for
-/// each start of push-audit, tracked in the state row: a session that fails and starts
-/// again records nothing more.
+/// each start of push-audit: `messaging.audit_unverified_run` takes each run id once, in
+/// the transaction that queues the note. A session that fails and starts again records
+/// nothing more.
 /// Returns whether it queued one.
 pub async fn note_unverified(
     drain: &mut Drain,
@@ -39,19 +40,17 @@ async fn note_unverified_in(
     generation: i64,
 ) -> Result<bool, ArchiveError> {
     leased(transaction, generation).await?;
-    sqlx::query("INSERT INTO messaging.audit_sink_state DEFAULT VALUES ON CONFLICT DO NOTHING")
-        .execute(&mut *transaction)
-        .await
-        .map_err(failed)?;
-    let (recorded, now): (Option<uuid::Uuid>, DateTime<Utc>) = sqlx::query_as(
-        "SELECT unverified_run, clock_timestamp() FROM messaging.audit_sink_state FOR UPDATE",
+    let inserted: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "INSERT INTO messaging.audit_unverified_run (run, recorded_at) \
+         VALUES ($1, clock_timestamp()) ON CONFLICT (run) DO NOTHING RETURNING recorded_at",
     )
-    .fetch_one(&mut *transaction)
+    .bind(unverified.run)
+    .fetch_optional(&mut *transaction)
     .await
     .map_err(failed)?;
-    if recorded == Some(unverified.run) {
+    let Some(now) = inserted else {
         return Ok(false);
-    }
+    };
     let label =
         |text: &str| Label::parse(text).map_err(|_| ArchiveError::Invalid(format!("label {text}")));
     let payload = Payload::ArchiveUnverified(ArchiveUnverified {
@@ -59,11 +58,6 @@ async fn note_unverified_in(
         reason: label("unlocked_override")?,
     });
     queue(transaction, &trail.record(now, payload)).await?;
-    sqlx::query("UPDATE messaging.audit_sink_state SET unverified_run = $1")
-        .bind(unverified.run)
-        .execute(transaction)
-        .await
-        .map_err(failed)?;
     Ok(true)
 }
 

@@ -13,9 +13,13 @@ SET LOCAL lock_timeout = '5s';
 CREATE TABLE messaging.audit_capacity (
     shard            smallint PRIMARY KEY CHECK (shard >= 0 AND shard < 16),
     queued           bigint NOT NULL DEFAULT 0 CHECK (queued >= 0),
-    -- Records refused over the bound, and the first refusal not yet reported.
-    refused          bigint NOT NULL DEFAULT 0 CHECK (refused >= 0),
-    first_refused_at timestamptz
+    -- Records refused over the bound, and the first refusal not yet reported. That refusal
+    -- also notes the records waiting in every shard then, and the highest outbox id given,
+    -- so the outage it starts counts the backlog before any of it drained.
+    refused           bigint NOT NULL DEFAULT 0 CHECK (refused >= 0),
+    first_refused_at  timestamptz,
+    refused_backlog   bigint,
+    refused_watermark bigint
 );
 INSERT INTO messaging.audit_capacity (shard) SELECT generate_series(0, 15);
 
@@ -61,7 +65,14 @@ BEGIN
     END IF;
     UPDATE messaging.audit_capacity c SET refused = c.refused + 1,
         first_refused_at = CASE WHEN c.refused = f.refusals_reported THEN clock_timestamp()
-            ELSE least(coalesce(c.first_refused_at, clock_timestamp()), clock_timestamp()) END
+            ELSE least(coalesce(c.first_refused_at, clock_timestamp()), clock_timestamp()) END,
+        refused_backlog = CASE WHEN c.refused = f.refusals_reported THEN
+            (SELECT coalesce(sum(a.queued - b.freed), 0) FROM messaging.audit_capacity a
+             JOIN messaging.audit_capacity_freed b ON b.shard = a.shard)
+            ELSE c.refused_backlog END,
+        refused_watermark = CASE WHEN c.refused = f.refusals_reported THEN coalesce(
+            pg_sequence_last_value('messaging.audit_outbox_id_seq'), 0)
+            ELSE c.refused_watermark END
     FROM messaging.audit_capacity_freed f
     WHERE c.shard = coalesce(counted, 0) AND f.shard = c.shard;
     RETURN true;
@@ -76,9 +87,7 @@ ALTER TABLE messaging.audit_sink_state
     ADD COLUMN refused_since timestamptz,
     ADD COLUMN outage_since timestamptz,
     ADD COLUMN outage_buffered bigint CHECK (outage_buffered >= 0),
-    ADD COLUMN outage_watermark bigint,
-    -- The start of push-audit that last recorded archive.unverified.
-    ADD COLUMN unverified_run uuid;
+    ADD COLUMN outage_watermark bigint;
 INSERT INTO messaging.audit_sink_state DEFAULT VALUES ON CONFLICT DO NOTHING;
 
 -- The effective settings that message-svc or push-audit ran with (A2): each version once,
@@ -93,4 +102,11 @@ CREATE TABLE messaging.audit_config_current (
     singleton  boolean PRIMARY KEY DEFAULT true CHECK (singleton),
     version    text NOT NULL REFERENCES messaging.audit_config_version,
     changed_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- The starts of push-audit that recorded archive.unverified: one note for each start, however
+-- often its sessions fail and begin again.
+CREATE TABLE messaging.audit_unverified_run (
+    run         uuid PRIMARY KEY,
+    recorded_at timestamptz NOT NULL DEFAULT now()
 );

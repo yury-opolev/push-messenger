@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use push_audit_svc::sink_state::{Beat, beat};
+use push_audit_svc::sink_state::{Beat, beat, notice};
 use push_domain::audit::AuditTx;
 use push_domain::{Store, Tx};
 
@@ -128,4 +128,61 @@ async fn removing_an_unreadable_row_frees_it_and_states_the_gap() {
     beat(&mut drain, &trail(), pulse(generation)).await.unwrap();
     let reported = outages(&mut drain).await;
     assert_eq!((reported[0].buffered, reported[0].refused), (0, 1));
+}
+
+#[tokio::test]
+async fn a_send_that_waited_for_the_shard_past_the_heartbeat_is_not_admitted() {
+    let world = World::new().await;
+    let runtime = runtime(&world);
+    let (mut drain, generation) = locked_drain(&world).await;
+    let short = Beat {
+        generation,
+        healthy_for: Duration::from_millis(800),
+    };
+    beat(&mut drain, &trail(), short).await.unwrap();
+    let mut holder = runtime.begin().await.unwrap();
+    assert!(
+        holder.audit_sink_admits(1).await.unwrap(),
+        "holds the only shard"
+    );
+
+    let waiting = {
+        let runtime = runtime.clone();
+        tokio::spawn(async move {
+            let mut tx = runtime.begin().await.unwrap();
+            let started = std::time::Instant::now();
+            let admitted = tx.audit_sink_admits(1).await.unwrap();
+            tx.rollback().await.unwrap();
+            (admitted, started.elapsed())
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    holder.rollback().await.unwrap();
+    let (admitted, waited) = waiting.await.unwrap();
+
+    assert!(
+        waited >= Duration::from_millis(900),
+        "it waited for the lock: {waited:?}"
+    );
+    assert!(!admitted, "the heartbeat ended while it waited");
+}
+
+#[tokio::test]
+async fn a_refusal_between_the_notice_and_the_ack_counts_the_rows_waiting_then() {
+    let world = World::new().await;
+    let runtime = runtime(&world);
+    let (mut drain, generation) = locked_drain(&world).await;
+    beat(&mut drain, &trail(), pulse(generation)).await.unwrap();
+    assert!(offer(&runtime, 1, true).await);
+
+    notice(&mut drain, generation).await.unwrap();
+    assert!(!offer(&runtime, 1, true).await, "refused after the notice");
+    ack(&mut drain, &counted_rows(&world).await, generation)
+        .await
+        .unwrap();
+    beat(&mut drain, &trail(), pulse(generation)).await.unwrap();
+
+    let reported = outages(&mut drain).await;
+    assert_eq!(reported.len(), 1);
+    assert_eq!((reported[0].buffered, reported[0].refused), (1, 1));
 }

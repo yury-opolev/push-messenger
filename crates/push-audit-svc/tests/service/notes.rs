@@ -100,25 +100,22 @@ async fn unverified_rows(world: &World) -> i64 {
 async fn an_unverified_archive_is_recorded_once_for_each_start_under_the_lease() {
     let world = World::new().await;
     let (mut drain, generation) = locked_drain(&world).await;
-    let (first, second) = (unverified(Uuid::new_v4()), unverified(Uuid::new_v4()));
+    let (a, b) = (unverified(Uuid::new_v4()), unverified(Uuid::new_v4()));
 
     let verified = note_unverified(&mut drain, &trail(), generation)
         .await
         .unwrap();
-    let noted = note_unverified(&mut drain, &first, generation)
-        .await
-        .unwrap();
-    let again = note_unverified(&mut drain, &first, generation)
-        .await
-        .unwrap();
-    let fenced = note_unverified(&mut drain, &second, generation - 1).await;
-    let restarted = note_unverified(&mut drain, &second, generation)
-        .await
-        .unwrap();
+    let fenced = note_unverified(&mut drain, &a, generation - 1).await;
+    let mut noted = Vec::new();
+    for run in [&a, &b, &a, &b] {
+        noted.push(note_unverified(&mut drain, run, generation).await.unwrap());
+    }
 
+    assert!(!verified);
     assert_eq!(
-        (verified, noted, again, restarted),
-        (false, true, false, true)
+        noted,
+        [true, true, false, false],
+        "A, B, A, B: one note per run"
     );
     assert!(fenced.is_err());
     let records = drain.ready(10).await.unwrap();
