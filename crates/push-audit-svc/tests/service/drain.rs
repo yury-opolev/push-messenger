@@ -118,7 +118,16 @@ async fn only_one_drainer_holds_the_lock_and_each_holder_raises_the_generation()
     assert_eq!(second.try_lock().await.unwrap(), None);
     first.close().await.unwrap();
 
-    assert_eq!(second.try_lock().await.unwrap(), Some(2));
+    // The server releases the lock when the closed session's backend exits, a moment later.
+    let mut taken = None;
+    for _ in 0..100 {
+        taken = second.try_lock().await.unwrap();
+        if taken.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(taken, Some(2));
 }
 
 #[tokio::test]
@@ -256,14 +265,8 @@ async fn the_chain_start_is_recorded_once_under_the_lease_and_acked_parts_are_li
     ack(&mut drain, &[row], generation).await.unwrap();
     let day = "2026-12-20".parse().unwrap();
     assert_eq!(
-        drain.acked_parts(0, day).await.unwrap(),
-        [format!("part-{row}")]
+        drain.acked_parts(0).await.unwrap(),
+        [(day, format!("part-{row}"))]
     );
-    assert!(
-        drain
-            .acked_parts(0, day.next().unwrap())
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert!(drain.acked_parts(1).await.unwrap().is_empty());
 }

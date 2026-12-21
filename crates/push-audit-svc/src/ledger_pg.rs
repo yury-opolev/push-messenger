@@ -35,16 +35,19 @@ impl Ledger for Drain {
         recorded.ok_or_else(|| ArchiveError::Ledger("the chain start was not recorded".into()))
     }
 
-    async fn acked_parts(&mut self, shard: u32, day: Day) -> Result<Vec<String>, ArchiveError> {
-        sqlx::query_scalar(
-            "SELECT part FROM messaging.audit_acked_part WHERE shard = $1 AND day = $2 \
-             ORDER BY part",
+    async fn acked_parts(&mut self, shard: u32) -> Result<Vec<(Day, String)>, ArchiveError> {
+        let rows: Vec<(chrono::NaiveDate, String)> = sqlx::query_as(
+            "SELECT day, part FROM messaging.audit_acked_part WHERE shard = $1 \
+             ORDER BY day, part",
         )
         .bind(shard_number(shard)?)
-        .bind(day.0)
         .fetch_all(&mut self.connection)
         .await
-        .map_err(failed)
+        .map_err(failed)?;
+        Ok(rows
+            .into_iter()
+            .map(|(day, part)| (Day(day), part))
+            .collect())
     }
 
     async fn latest_day(&mut self, shard: u32) -> Result<Option<FinalizedDay>, ArchiveError> {

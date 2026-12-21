@@ -15,6 +15,7 @@ use push_audit::{
 };
 
 use super::ledger::{FinalizedDay, Ledger};
+use super::marker;
 use super::sealed::{Identity, ObjectKind, open, seal};
 use super::staging::{self, StagedPart};
 use super::{ArchiveError, Stores};
@@ -76,6 +77,7 @@ pub async fn finalize(
         parts: chained.to_vec(),
     };
     ledger.finalize(&finalized).await?;
+    marker::write(&stores.locked, &finalized).await?;
     let listed = staging::list(&stores.staging, segment).await?;
     let late: Vec<String> = listed
         .into_iter()

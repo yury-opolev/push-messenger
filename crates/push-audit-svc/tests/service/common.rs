@@ -46,7 +46,7 @@ pub struct MemoryLedger {
     state: Arc<Mutex<LedgerState>>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct LedgerState {
     starts: BTreeMap<u32, ChainStart>,
     days: BTreeMap<(u32, Day), FinalizedDay>,
@@ -64,13 +64,15 @@ impl Ledger for MemoryLedger {
         Ok(*state.starts.entry(start.shard).or_insert(start))
     }
 
-    async fn acked_parts(&mut self, shard: u32, day: Day) -> Result<Vec<String>, ArchiveError> {
+    async fn acked_parts(&mut self, shard: u32) -> Result<Vec<(Day, String)>, ArchiveError> {
         let state = self.state.lock().unwrap();
-        let of_day = state
+        let of_shard = state
             .acknowledged
             .iter()
-            .filter(|(acked_shard, acked_day, _)| (*acked_shard, *acked_day) == (shard, day));
-        Ok(of_day.map(|(_, _, part)| part.clone()).collect())
+            .filter(|(acked, _, _)| *acked == shard);
+        Ok(of_shard
+            .map(|(_, day, part)| (*day, part.clone()))
+            .collect())
     }
 
     async fn latest_day(&mut self, shard: u32) -> Result<Option<FinalizedDay>, ArchiveError> {
@@ -127,6 +129,16 @@ impl Ledger for MemoryLedger {
             .retain(|(shard, acked_day, _)| (*shard, *acked_day) != (day.shard, day.day));
         state.days.insert((day.shard, day.day), day.clone());
         Ok(())
+    }
+}
+
+impl MemoryLedger {
+    /// A copy of the ledger as it is now, as a restore of the database would bring back.
+    pub fn snapshot(&self) -> MemoryLedger {
+        let state = self.state.lock().unwrap().clone();
+        MemoryLedger {
+            state: Arc::new(Mutex::new(state)),
+        }
     }
 }
 

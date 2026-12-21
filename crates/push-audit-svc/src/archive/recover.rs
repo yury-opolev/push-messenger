@@ -12,6 +12,7 @@ use push_audit::{ChainWriter, Hash};
 
 use super::finalize::{self, Closing, official};
 use super::ledger::{ChainStart, FinalizedDay, Ledger, PartAck};
+use super::marker;
 use super::reconcile::{Known, archive_follows_ledger};
 use super::staging::{self, Walked};
 use super::{Archive, ArchiveError, Stores, next, resume, segment};
@@ -49,6 +50,7 @@ impl Recovery {
         if let Some(recorded) = &latest {
             official(&stores, recorded).await?;
         }
+        marker::reconcile(&stores.locked, ledger, shard, latest.as_ref()).await?;
         let known = Known {
             shard,
             start,

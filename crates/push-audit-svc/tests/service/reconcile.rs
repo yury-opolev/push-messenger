@@ -157,3 +157,112 @@ async fn an_archive_the_ledger_does_not_account_for_stops_the_chain_before_it_st
         matches!(refused, Err(ArchiveError::LedgerBehind(message)) if message.contains("restore"))
     );
 }
+
+#[tokio::test]
+async fn a_ledger_restored_to_an_earlier_day_than_the_archive_is_refused() {
+    let memory = memory();
+    let mut ledger = memory.ledger.clone();
+    let mut archive = resume(&memory.stores, &mut ledger, "2026-12-20", 1).await;
+    let part = archive
+        .append(queued(1..3), at("2026-12-20T10:00:00Z"))
+        .await;
+    ledger
+        .acknowledge(&part.unwrap().unwrap(), 1)
+        .await
+        .unwrap();
+    archive.roll(&mut ledger, day("2026-12-21")).await.unwrap();
+    let mut restored = ledger.snapshot();
+    let part = archive
+        .append(queued(3..4), at("2026-12-21T10:00:00Z"))
+        .await;
+    ledger
+        .acknowledge(&part.unwrap().unwrap(), 1)
+        .await
+        .unwrap();
+    archive.roll(&mut ledger, day("2026-12-22")).await.unwrap();
+
+    let refused = Recovery::find(memory.stores.clone(), &mut restored, 0, 2).await;
+
+    let behind = "committed/0/2026-12-21.json";
+    assert!(
+        matches!(refused, Err(ArchiveError::LedgerBehind(ref message)) if message.contains(behind)),
+        "{:?}",
+        refused.err()
+    );
+    assert!(
+        Recovery::find(memory.stores.clone(), &mut ledger, 0, 2)
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn a_recorded_day_without_its_commit_marker_gets_it_at_the_next_start() {
+    let memory = memory();
+    let mut ledger = memory.ledger.clone();
+    let mut archive = resume(&memory.stores, &mut ledger, "2026-12-20", 1).await;
+    archive.roll(&mut ledger, day("2026-12-21")).await.unwrap();
+    let marker = "committed/0/2026-12-20.json";
+    assert_eq!(names(&memory.stores.locked, "committed").await, [marker]);
+    memory.locked.delete(&Path::from(marker)).await.unwrap();
+
+    Recovery::find(memory.stores.clone(), &mut ledger, 0, 2)
+        .await
+        .unwrap();
+
+    assert_eq!(names(&memory.stores.locked, "committed").await, [marker]);
+}
+
+#[tokio::test]
+async fn an_acknowledged_part_whose_file_is_missing_stops_the_drain() {
+    let memory = memory();
+    let mut ledger = memory.ledger.clone();
+    let mut archive = resume(&memory.stores, &mut ledger, "2026-12-20", 1).await;
+    for rows in [1..3, 3..5] {
+        let part = archive
+            .append(queued(rows), at("2026-12-20T10:00:00Z"))
+            .await;
+        ledger
+            .acknowledge(&part.unwrap().unwrap(), 1)
+            .await
+            .unwrap();
+    }
+    let parts = names(&memory.stores.staging, "staging").await;
+    memory
+        .staging
+        .delete(&Path::from(parts[1].as_str()))
+        .await
+        .unwrap();
+
+    let refused = Recovery::find(memory.stores.clone(), &mut ledger, 0, 2).await;
+
+    assert!(
+        matches!(refused, Err(ArchiveError::Unreconciled { ref part, reason, .. }) if *part == parts[1] && reason.contains("missing")),
+        "{:?}",
+        refused.err()
+    );
+}
+
+#[tokio::test]
+async fn an_acknowledged_day_without_any_staged_file_stops_the_drain() {
+    for (day_text, expected) in [("2026-12-20", "missing"), ("2026-12-19", "does not cover")] {
+        let memory = memory();
+        let mut ledger = memory.ledger.clone();
+        resume(&memory.stores, &mut ledger, "2026-12-20", 1).await;
+        let part = PartAck {
+            shard: 0,
+            day: day(day_text),
+            name: format!("staging/0/{day_text}/00000000000000000001-00000000000000000001.part"),
+            outbox: vec![1],
+        };
+        ledger.acknowledge(&part, 1).await.unwrap();
+
+        let refused = Recovery::find(memory.stores.clone(), &mut ledger, 0, 2).await;
+
+        assert!(
+            matches!(refused, Err(ArchiveError::Unreconciled { reason, .. }) if reason.contains(expected)),
+            "{day_text}: {:?}",
+            refused.err()
+        );
+    }
+}

@@ -2,8 +2,9 @@
 //!
 //! The ledger is the record of the chain. An archive that holds days the ledger does not know
 //! is refused: the ledger is missing or behind. A staged day that the chain does not cover is
-//! a late upload. It is stale when none of its parts was acknowledged, and refused when one
-//! was, since its rows are gone from the outbox.
+//! a late upload, and its parts are stale. Every part that the ledger lists as acknowledged
+//! must be in the chain of an open day: its rows are gone from the outbox. One that is not,
+//! because its day is not covered or its file is missing, stops the drain.
 
 use push_audit::record::Day;
 use push_audit::{Hash, Segment};
@@ -43,13 +44,41 @@ impl Known {
             let (closed, parts) = if let Some(recorded) = finalized {
                 (true, settled(stores, &recorded).await?)
             } else if self.uncovered(day) {
-                (true, orphaned(stores, ledger, segment).await?)
+                (true, orphaned(stores, segment).await?)
             } else {
                 (false, open_day(stores, segment, genesis.take()).await?)
             };
             days.push(FoundDay { day, closed, parts });
         }
+        self.check_acknowledged(ledger, &days).await?;
         Ok(days)
+    }
+
+    /// Refuses an acknowledged part that is not in the chain of an open staged day.
+    async fn check_acknowledged(
+        &self,
+        ledger: &mut dyn Ledger,
+        days: &[FoundDay],
+    ) -> Result<(), ArchiveError> {
+        for (day, part) in ledger.acked_parts(self.shard).await? {
+            let open = days.iter().find(|found| found.day == day && !found.closed);
+            let chained = open.is_some_and(|found| {
+                found
+                    .parts
+                    .accepted
+                    .iter()
+                    .any(|accepted| accepted.name == part)
+            });
+            if chained {
+                continue;
+            }
+            let reason = match self.uncovered(day) {
+                true => "the chain does not cover its day",
+                false => "its staged file is missing or not in the chain",
+            };
+            return Err(ArchiveError::Unreconciled { day, part, reason });
+        }
+        Ok(())
     }
 
     /// A day before the chain start, or a day up to the tip without a ledger record.
@@ -70,11 +99,12 @@ pub(super) async fn archive_follows_ledger(
     if start.is_none() && finalized {
         return Err(behind(shard, "finalized days without a chain start"));
     }
-    for prefix in ["manifests", "days"] {
+    for prefix in ["manifests", "days", "committed"] {
         for name in locked.list(&format!("{prefix}/{shard}")).await? {
             let day = name
                 .split('/')
                 .nth(2)
+                .map(|day| day.trim_end_matches(".json"))
                 .and_then(|day| day.parse::<Day>().ok());
             if start.is_none_or(|start| day.is_none_or(|day| day < start.day)) {
                 return Err(behind(
@@ -94,20 +124,10 @@ fn behind(shard: u32, found: &str) -> ArchiveError {
     ))
 }
 
-/// The parts of a day the chain does not cover: all stale, unless one was acknowledged.
-async fn orphaned(
-    stores: &Stores,
-    ledger: &mut dyn Ledger,
-    segment: Segment,
-) -> Result<Walked, ArchiveError> {
-    let acked = ledger.acked_parts(segment.shard, segment.day).await?;
+/// The parts of a day the chain does not cover: all stale. An acknowledged one among them is
+/// refused by [`Known::check_acknowledged`].
+async fn orphaned(stores: &Stores, segment: Segment) -> Result<Walked, ArchiveError> {
     let parts = staging::read(stores, segment).await?;
-    if let Some(part) = parts.iter().find(|part| acked.contains(&part.name)) {
-        return Err(ArchiveError::Unreconciled {
-            day: segment.day,
-            part: part.name.clone(),
-        });
-    }
     Ok(Walked {
         accepted: Vec::new(),
         stale: parts,

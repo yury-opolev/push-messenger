@@ -50,8 +50,8 @@ pub trait Ledger: Send {
         generation: i64,
     ) -> Result<ChainStart, ArchiveError>;
 
-    /// The acknowledged parts of a day that is not finalized.
-    async fn acked_parts(&mut self, shard: u32, day: Day) -> Result<Vec<String>, ArchiveError>;
+    /// The acknowledged parts of `shard` whose days are not finalized, by day and name.
+    async fn acked_parts(&mut self, shard: u32) -> Result<Vec<(Day, String)>, ArchiveError>;
 
     /// The latest finalized day of `shard`.
     async fn latest_day(&mut self, shard: u32) -> Result<Option<FinalizedDay>, ArchiveError>;
