@@ -160,7 +160,8 @@ async fn a_day_is_dropped_only_with_a_marker() {
         .query(day_table(), &Default::default())
         .await
         .unwrap();
-    assert!(left.is_empty(), "{left:?}");
+    let rows: Vec<&str> = left.iter().map(|entity| entity.row.as_str()).collect();
+    assert_eq!(rows, ["20261220~"], "only the tombstone is left");
 }
 
 #[tokio::test]
@@ -172,7 +173,7 @@ async fn a_loan_only_grows_and_a_day_that_is_not_a_loan_has_none() {
     let later = Timestamp(Utc::now() + chrono::Duration::hours(2));
     assert_eq!(hot.extend_loan(target, soon).await.unwrap(), None);
     hot.reset_day(target).await.unwrap();
-    let mut mark = loaded(target, 1);
+    let mut mark = loaded(target, 0);
     mark.rehydrated_until = Some(soon);
     hot.mark_loaded(&mark).await.unwrap();
 
@@ -198,7 +199,7 @@ async fn an_expired_loan_is_dropped_and_an_extended_one_stays() {
     let target = day("2026-12-20");
     let lock = load(&hot, "2026-12-20", &one_line("2026-12-20")).await;
     hot.reset_day(target).await.unwrap();
-    let mut mark = loaded(target, 1);
+    let mut mark = loaded(target, 0);
     mark.rehydrated_until = Some(Timestamp(Utc::now() - chrono::Duration::seconds(1)));
     hot.mark_loaded(&mark).await.unwrap();
     drop(lock);
@@ -218,7 +219,7 @@ async fn a_loan_that_is_over_goes_with_its_day() {
     let target = day("2026-12-20");
     let _lock = load(&hot, "2026-12-20", &one_line("2026-12-20")).await;
     hot.reset_day(target).await.unwrap();
-    let mut mark = loaded(target, 1);
+    let mut mark = loaded(target, 0);
     mark.rehydrated_until = Some(Timestamp(Utc::now() - chrono::Duration::seconds(1)));
     hot.mark_loaded(&mark).await.unwrap();
 
@@ -245,6 +246,15 @@ async fn a_month_table_goes_only_when_its_month_is_past_and_empty_of_days() {
 
     assert_eq!(with_one_day_left.len(), 5);
     assert_eq!(after.len(), 3);
+    let left = tables
+        .query(day_table(), &Default::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        left.len(),
+        2,
+        "only today's entity and marker are left: {left:?}"
+    );
     assert!(
         after.iter().all(|name| !name.ends_with("202501")),
         "{after:?}"
@@ -285,7 +295,7 @@ async fn a_change_to_the_day_by_someone_else_does_not_cost_the_holder_its_lease(
     let target = day("2026-12-20");
     let _lock = load(&hot, "2026-12-20", &one_line("2026-12-20")).await;
     hot.reset_day(target).await.unwrap();
-    let mut mark = loaded(target, 1);
+    let mut mark = loaded(target, 0);
     mark.rehydrated_until = Some(Timestamp(Utc::now() + chrono::Duration::hours(1)));
     hot.mark_loaded(&mark).await.unwrap();
     let later = Timestamp(Utc::now() + chrono::Duration::hours(2));

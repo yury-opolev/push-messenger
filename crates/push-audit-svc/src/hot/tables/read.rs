@@ -15,6 +15,7 @@ use super::layout::{
 use super::resolve::Resolver;
 use super::state::DayRow;
 use super::store::{Entity, Filter};
+use crate::hot::query::ActorRole;
 use crate::hot::{HotError, HotLine, Query};
 
 /// How many queries run at once.
@@ -47,6 +48,15 @@ fn jobs(days: &BTreeMap<Day, DayRow>, conversations: &Conversations) -> Vec<Job>
     jobs
 }
 
+/// The conversation an index entry ties the actor to, when the entry is of the day's current
+/// generation and of a link that `role` wants.
+fn tied(entry: &Entity, role: ActorRole, days: &BTreeMap<Day, DayRow>) -> Option<Option<Uuid>> {
+    let day = parse_actor_partition(&entry.partition)?;
+    let row = parse_actor_row(&entry.row)?;
+    let current = days.get(&day)?.generation == row.generation;
+    (current && row.link.wanted(role)).then_some(row.conversation)
+}
+
 impl TableHot {
     /// The conversations whose lines may match: the one asked for, those the actor is tied to
     /// by `role`, or `None` when the query holds all.
@@ -67,23 +77,11 @@ impl TableHot {
         let mut found = BTreeSet::new();
         for month in months {
             let [_, table] = month_tables(month);
-            for entity in self.store.query(&table, &filter).await? {
-                let day = parse_actor_partition(&entity.partition);
-                let entry = parse_actor_row(&entity.row);
-                let (Some(day), Some(entry)) = (day, entry) else {
-                    continue;
-                };
-                let current = days
-                    .get(&day)
-                    .is_some_and(|row| row.generation == entry.generation);
-                if current && entry.link.wanted(role) {
-                    found.insert(entry.conversation);
-                }
-            }
+            let entries = self.store.query(&table, &filter).await?;
+            found.extend(entries.iter().filter_map(|entry| tied(entry, role, days)));
         }
         Ok(Some(found))
     }
-
     async fn read_jobs(&self, jobs: Vec<Job>) -> Result<Vec<Entity>, HotError> {
         let reads = stream::iter(jobs)
             .map(|(table, filter)| async move { self.store.query(&table, &filter).await });

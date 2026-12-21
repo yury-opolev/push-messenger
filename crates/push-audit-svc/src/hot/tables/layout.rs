@@ -39,6 +39,15 @@ impl Month {
         }
     }
 
+    /// The first and the last day of the month.
+    pub fn days(self) -> (Day, Day) {
+        let first = chrono::NaiveDate::from_ymd_opt(self.year, self.month, 1);
+        let first = first.unwrap_or(chrono::NaiveDate::MIN);
+        let next = first.checked_add_months(chrono::Months::new(1));
+        let last = next.and_then(|next| next.pred_opt()).unwrap_or(first);
+        (Day(first), Day(last))
+    }
+
     /// The month a table name ends with, for a name that starts with `prefix`.
     pub fn from_table(prefix: &str, name: &str) -> Option<Month> {
         let digits = name.strip_prefix(prefix)?;
@@ -65,6 +74,17 @@ pub fn month_tables(month: Month) -> [String; 2] {
 /// The key of a day: `20261220`.
 pub fn day_key(day: Day) -> String {
     day.0.format("%Y%m%d").to_string()
+}
+
+/// The row key of the tombstone of a dropped day: it keeps the day's last generation, so a
+/// day that comes back never reuses one.
+pub fn tombstone_key(day: Day) -> String {
+    format!("{}~", day_key(day))
+}
+
+/// The day a tombstone's row key names.
+pub fn parse_tombstone(row: &str) -> Option<Day> {
+    parse_day(row.strip_suffix('~')?)
 }
 
 /// The row key of the marker of one shard of a day.
@@ -310,6 +330,13 @@ mod tests {
         assert_eq!(parse_marker(&marker), Some(("20261220", 3)));
         assert_eq!(parse_marker("20261220"), None);
         assert_eq!(parse_day("20261220"), Some(day("2026-12-20")));
+        assert_eq!(
+            parse_tombstone(&tombstone_key(day("2026-12-20"))),
+            Some(day("2026-12-20"))
+        );
+        assert_eq!(parse_tombstone("20261220"), None);
+        let (first, last) = Month::of(day("2026-02-10")).days();
+        assert_eq!((first, last), (day("2026-02-01"), day("2026-02-28")));
         assert_eq!(parse_row(&row_key(2, 9, id)), Some((2, 9)));
         let key = conversation_key(day("2026-12-20"), 0, Some(id));
         assert_eq!(parse_conversation(&key), Some(Some(id)));

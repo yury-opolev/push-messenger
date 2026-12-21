@@ -342,3 +342,21 @@ async fn an_entra_token_goes_as_the_bearer_and_a_failed_batch_is_an_error() {
     let seen = server.seen.lock().unwrap();
     assert_eq!(seen[0].1["authorization"], "Bearer entra-token");
 }
+
+#[tokio::test]
+async fn a_table_that_is_being_deleted_is_made_once_the_deletion_is_done() {
+    let deleting = || {
+        let body = "{\"odata.error\":{\"code\":\"TableBeingDeleted\"}}".to_string();
+        (409, vec![], body)
+    };
+    let (tables, server) = keyed(vec![deleting(), deleting(), (204, vec![], String::new())]).await;
+    tables.create_table("pushauditc202612").await.unwrap();
+    assert_eq!(seen(&server).len(), 3);
+
+    let (tables, server) = keyed(vec![deleting(), deleting(), deleting(), deleting()]).await;
+    let error = tables.create_table("pushauditc202612").await.unwrap_err();
+    assert!(
+        matches!(error, TableError::Status { status: 409, ref code } if code == "TableBeingDeleted")
+    );
+    assert_eq!(seen(&server).len(), 4);
+}

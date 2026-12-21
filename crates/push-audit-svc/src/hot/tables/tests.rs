@@ -2,6 +2,7 @@
 
 mod lock;
 mod read;
+mod review;
 mod write;
 
 use std::sync::Arc;

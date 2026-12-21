@@ -9,16 +9,19 @@ use push_audit::record::{Day, Timestamp};
 use super::TableHot;
 use super::layout::{
     DAYS_PARTITION, Month, day_key, day_table, marker_key, month_tables, parse_day, parse_marker,
+    tombstone_key,
 };
-use super::state::{BYTES, DayRow, GENERATION, LOAN_UNTIL, change, new_day, stamp};
+use super::state::{
+    BYTES, DayRow, GENERATION, LOAN_UNTIL, change, new_day, next_generation, read_tombstone, stamp,
+};
 use super::store::{Entity, Filter, Operation, TableError};
 use crate::hot::{HotDay, HotError, LoadedDay};
 
-/// The entities of the days from `from` to `to`, with their markers.
-fn between(from: Day, to: Day) -> Filter {
+/// The entities of the days from `from` to `to`, with their markers and tombstones.
+pub(super) fn between(from: Day, to: Day) -> Filter {
     Filter::new()
         .partition_eq(DAYS_PARTITION)
-        .row_range(&day_key(from), &format!("{}~", day_key(to)))
+        .row_range(&day_key(from), &format!("{}~~", day_key(to)))
 }
 
 fn manifest_of(entity: &Entity) -> Result<Hash, HotError> {
@@ -43,12 +46,25 @@ impl TableHot {
         Ok(entity.as_ref().and_then(DayRow::parse))
     }
 
-    /// The day entity, made with generation 0 when it is not there.
+    /// The generation a day starts in: the one after its tombstone, or 0.
+    async fn fresh_generation(&self, day: Day) -> Result<u32, HotError> {
+        let key = tombstone_key(day);
+        let tombstone = self.store.get(day_table(), DAYS_PARTITION, &key).await?;
+        Ok(next_generation(
+            tombstone
+                .as_ref()
+                .and_then(read_tombstone)
+                .map(|(_, last)| last),
+        ))
+    }
+
+    /// The day entity, made when it is not there.
     pub(super) async fn ensure_day(&self, day: Day) -> Result<DayRow, HotError> {
         if let Some(row) = self.day_row(day).await? {
             return Ok(row);
         }
-        self.insert_all(day_table(), DAYS_PARTITION, vec![new_day(day)])
+        let generation = self.fresh_generation(day).await?;
+        self.insert_all(day_table(), DAYS_PARTITION, vec![new_day(day, generation)])
             .await?;
         let made = self.day_row(day).await?;
         made.ok_or(HotError::Tables(TableError::Malformed(
@@ -91,12 +107,18 @@ impl TableHot {
         self.store.create_table(day_table()).await?;
         let mut months = BTreeSet::new();
         let mut missing = Vec::new();
-        let held = self.day_rows(from, to).await?;
+        let found = self.store.query(day_table(), &between(from, to)).await?;
+        let held: BTreeMap<Day, DayRow> = found
+            .iter()
+            .filter_map(DayRow::parse)
+            .map(|row| (row.day, row))
+            .collect();
+        let last: BTreeMap<Day, u32> = found.iter().filter_map(read_tombstone).collect();
         let mut next = Some(from);
         while let Some(day) = next.filter(|day| *day <= to) {
             months.insert(Month::of(day));
             if !held.contains_key(&day) {
-                missing.push(new_day(day));
+                missing.push(new_day(day, next_generation(last.get(&day).copied())));
             }
             next = day.next();
         }
@@ -188,12 +210,13 @@ impl TableHot {
             .day_row(loaded.day)
             .await?
             .ok_or(HotError::NotLocked(loaded.day))?;
-        let bytes: u64 = self
-            .line_sizes(loaded.day, row.generation)
-            .await?
-            .iter()
-            .map(|(_, size)| size)
-            .sum();
+        let sizes = self.line_sizes(loaded.day, row.generation).await?;
+        if (sizes.len() as u64) < loaded.records {
+            return Err(HotError::Refused(
+                "lines of the day are missing: its month table went",
+            ));
+        }
+        let bytes: u64 = sizes.iter().map(|(_, size)| size).sum();
         let until = loaded
             .rehydrated_until
             .map(|until| stamp(until.0))

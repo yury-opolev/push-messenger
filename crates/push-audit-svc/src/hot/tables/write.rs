@@ -20,6 +20,16 @@ const MAX_TEXT_BYTES: usize = 64 * 1024;
 /// The most bytes of one transaction that this store sends. The service takes 4 MiB.
 const MAX_TRANSACTION_BYTES: usize = 3_500_000;
 
+/// The waits before each new attempt at a table that is being deleted. Azure takes about 40
+/// seconds to finish a deletion, so the keeper tries again on its next pass.
+const DELETING_WAITS: [std::time::Duration; 5] = [
+    std::time::Duration::from_millis(50),
+    std::time::Duration::from_millis(100),
+    std::time::Duration::from_millis(200),
+    std::time::Duration::from_millis(400),
+    std::time::Duration::from_millis(800),
+];
+
 /// How many requests of the index run at once.
 const CONCURRENCY: usize = 16;
 
@@ -28,6 +38,10 @@ const CONCURRENCY: usize = 16;
 pub(super) struct Prepared {
     pub(super) conversations: Vec<Entity>,
     pub(super) actors: Vec<Entity>,
+}
+
+fn is_deleting(error: &TableError) -> bool {
+    matches!(error, TableError::Status { status: 409, code } if code == "TableBeingDeleted")
 }
 
 /// The hex of the SHA-256 of a text.
@@ -125,7 +139,26 @@ fn chunked(entities: Vec<Entity>) -> Vec<Vec<Entity>> {
 
 impl TableHot {
     /// Runs a transaction, and runs it again after it made the table when it was not there.
+    /// A table that is being deleted is waited for a few times, then reported.
     pub(super) async fn transact_making(
+        &self,
+        table: &str,
+        partition: &str,
+        steps: &[Operation],
+    ) -> Result<Outcome, HotError> {
+        let mut waits = DELETING_WAITS.iter();
+        loop {
+            match self.transact_once(table, partition, steps).await {
+                Err(HotError::Tables(error)) if is_deleting(&error) => match waits.next() {
+                    Some(wait) => tokio::time::sleep(*wait).await,
+                    None => return Err(error.into()),
+                },
+                done => return done,
+            }
+        }
+    }
+
+    async fn transact_once(
         &self,
         table: &str,
         partition: &str,
@@ -138,7 +171,6 @@ impl TableHot {
         self.store.create_table(table).await?;
         Ok(self.store.transact(table, partition, steps).await?)
     }
-
     /// Inserts entities of one partition. One that exists is left as it is.
     pub(super) async fn insert_all(
         &self,

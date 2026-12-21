@@ -4,7 +4,7 @@
 use chrono::{DateTime, SecondsFormat, Utc};
 use push_audit::record::{Day, Timestamp};
 
-use super::layout::{DAYS_PARTITION, day_key, parse_day};
+use super::layout::{DAYS_PARTITION, day_key, parse_day, parse_tombstone, tombstone_key};
 use super::store::Entity;
 
 /// The generation of the lines that count. A reset starts the next one.
@@ -65,14 +65,31 @@ impl DayRow {
     }
 }
 
-/// The entity of a day that has none yet: generation 0, no lease and no loan.
-pub fn new_day(day: Day) -> Entity {
+/// The entity of a day that has none yet: no lease and no loan, in a generation no earlier
+/// load of the day used.
+pub fn new_day(day: Day, generation: u32) -> Entity {
     Entity::new(DAYS_PARTITION, day_key(day))
-        .with(GENERATION, "0")
+        .with(GENERATION, generation.to_string())
         .with(BYTES, "0")
         .with(OWNER, "")
         .with(LEASE_UNTIL, "")
         .with(LOAN_UNTIL, "")
+}
+
+/// The tombstone of a dropped day, which keeps its last generation.
+pub fn tombstone(day: Day, generation: u32) -> Entity {
+    Entity::new(DAYS_PARTITION, tombstone_key(day)).with(GENERATION, generation.to_string())
+}
+
+/// The day and the generation a tombstone keeps.
+pub fn read_tombstone(entity: &Entity) -> Option<(Day, u32)> {
+    let generation = u32::try_from(entity.number(GENERATION)?).ok()?;
+    Some((parse_tombstone(&entity.row)?, generation))
+}
+
+/// The generation a day starts in: after the last one it had before it was dropped.
+pub fn next_generation(tombstone: Option<u32>) -> u32 {
+    tombstone.map_or(0, |last| last + 1)
 }
 
 /// The properties a change of the day entity sets, as a merge of the day's keys.
@@ -95,7 +112,7 @@ mod tests {
     fn a_new_day_reads_back_without_a_lease_or_a_loan() {
         let day: Day = "2026-12-20".parse().unwrap();
 
-        let row = read(new_day(day)).unwrap();
+        let row = read(new_day(day, 0)).unwrap();
 
         assert_eq!((row.day, row.generation, row.bytes), (day, 0, 0));
         assert_eq!(
@@ -110,7 +127,7 @@ mod tests {
         let day: Day = "2026-12-20".parse().unwrap();
         let now = Utc::now();
         let until = now + chrono::Duration::seconds(60);
-        let held = new_day(day)
+        let held = new_day(day, 0)
             .with(OWNER, "me")
             .with(LEASE_UNTIL, stamp(until));
 
@@ -127,6 +144,6 @@ mod tests {
         let marker = Entity::new(DAYS_PARTITION, "20261220_0000000000").with(GENERATION, "0");
 
         assert!(read(marker).is_none());
-        assert!(DayRow::parse(&new_day(day)).is_none());
+        assert!(DayRow::parse(&new_day(day, 0)).is_none());
     }
 }

@@ -27,6 +27,13 @@ const RETRY_AFTER: [Duration; 3] = [
     Duration::from_millis(800),
 ];
 
+/// The waits before each new attempt to make a table that is being deleted.
+const DELETING_WAITS: [Duration; 3] = [
+    Duration::from_millis(250),
+    Duration::from_millis(500),
+    Duration::from_millis(1000),
+];
+
 /// The most bytes of one batch request.
 const MAX_BATCH_BYTES: usize = 4 * 1024 * 1024;
 
@@ -238,17 +245,22 @@ const BY_NAME: [(&str, &str); 1] = [("x-ms-continuation-NextTableName", "NextTab
 impl TableStore for AzureTables {
     async fn create_table(&self, name: &str) -> Result<(), TableError> {
         let body = serde_json::json!({ "TableName": name });
-        let answer = self
-            .send(&Call::new(Method::POST, "Tables").json(&body))
-            .await?;
-        let exists = answer.status == StatusCode::CONFLICT
-            && batch::error_code(&answer.body).as_deref() == Some("TableAlreadyExists");
-        match answer.status.is_success() || exists {
-            true => Ok(()),
-            false => Err(unexpected(&answer)),
+        let mut waits = DELETING_WAITS.iter();
+        loop {
+            let answer = self
+                .send(&Call::new(Method::POST, "Tables").json(&body))
+                .await?;
+            let code = batch::error_code(&answer.body);
+            let exists = answer.status == StatusCode::CONFLICT
+                && code.as_deref() == Some("TableAlreadyExists");
+            let deleting = code.as_deref() == Some("TableBeingDeleted");
+            match (answer.status.is_success() || exists, deleting, waits.next()) {
+                (true, _, _) => return Ok(()),
+                (false, true, Some(wait)) => tokio::time::sleep(*wait).await,
+                _ => return Err(unexpected(&answer)),
+            }
         }
     }
-
     async fn delete_table(&self, name: &str) -> Result<(), TableError> {
         let call = Call::new(Method::DELETE, format!("Tables('{}')", encode_key(name)));
         let answer = self.send(&call).await?;
