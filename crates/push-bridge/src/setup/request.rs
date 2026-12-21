@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use url::{Host, Url};
 
-use super::SetupProblem;
+use super::{SetupProblem, failed};
 use crate::backend::PermissionMode;
 use crate::config::{BackendKind, CodaConfig, Config, KeyConfig, KeyStorage};
 use crate::enroll_code::{checked, without_mark};
@@ -18,6 +18,12 @@ const MAX_REQUEST_BYTES: usize = 16 * 1024;
 
 /// The longest name.
 const MAX_NAME_BYTES: usize = 32;
+
+/// Names that Windows keeps for devices: a folder cannot have them.
+const DEVICE_NAMES: [&str; 22] = [
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
 
 /// What the key's name starts with. The word "agent" keeps it apart from the keys that
 /// people named by hand.
@@ -89,7 +95,9 @@ impl SetupRequest {
             tools: true,
             connections: push_mcp_connections::Selection::default(),
         };
-        config.validate().map_err(|_| SetupProblem::Failed)?;
+        config
+            .validate()
+            .map_err(|_| failed("the configuration is not valid"))?;
         Ok(config)
     }
 }
@@ -120,9 +128,10 @@ fn is_this_computer(url: &Url) -> bool {
     }
 }
 
-/// 1 to 32 small letters, digits and dashes, with a letter first.
+/// 1 to 32 small letters, digits and dashes, with a letter first, and no device of Windows.
 fn is_name(name: &str) -> bool {
     name.len() <= MAX_NAME_BYTES
+        && !DEVICE_NAMES.contains(&name)
         && name.starts_with(|first: char| first.is_ascii_lowercase())
         && name
             .bytes()

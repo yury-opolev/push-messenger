@@ -5,7 +5,7 @@ use std::path::Path;
 use async_trait::async_trait;
 use push_sdk::SdkError;
 
-use super::{Enroller, SetupDone, SetupProblem};
+use super::{Enroller, SetupDone, SetupProblem, failed};
 use crate::agent_client::{SignInError, sign_in_once};
 use crate::config::Config;
 use crate::signer::key_exists;
@@ -56,9 +56,23 @@ fn problem(error: &SignInError) -> SetupProblem {
         SignInError::Server(
             SdkError::Network(_) | SdkError::Timeout | SdkError::Offline | SdkError::Disconnected,
         ) => SetupProblem::Unreachable,
-        SignInError::State(_) | SignInError::Client(_) | SignInError::Server(_) => {
-            SetupProblem::Failed
+        SignInError::State(_) => failed("state.json could not be read"),
+        SignInError::Client(_) | SignInError::Server(_) => {
+            failed("the agent's client could not work")
         }
+    }
+}
+
+/// What a refusal without a problem of its own means. The server's own words and an
+/// unknown code are never shown: a bad server could put the one-time code there.
+fn cause_of(code: &str) -> &'static str {
+    match code {
+        "token_invalid" => {
+            "the server did not accept the key's signature: check this computer's clock and the server's address"
+        }
+        "enrollment_not_permitted" => "agents are switched off on this server",
+        "rate_limited" => "the server had too many requests: wait a few minutes",
+        _ => "the server refused, for a reason that setup does not know",
     }
 }
 
@@ -67,10 +81,10 @@ fn refusal(code: &str) -> SetupProblem {
     match code {
         "enrollment_invalid" => SetupProblem::CodeRefused,
         "identity_in_use" => SetupProblem::KeyInUse,
-        "not_found" => SetupProblem::Unreachable,
+        "not_found" | "unavailable" => SetupProblem::Unreachable,
         // The SDK's `http_<status>`: an error without auth-svc's JSON.
         _ if code.starts_with("http_") => SetupProblem::Unreachable,
-        _ => SetupProblem::Failed,
+        _ => failed(cause_of(code)),
     }
 }
 
@@ -178,6 +192,19 @@ mod tests {
     }
 
     #[test]
+    fn a_failure_says_what_is_known_and_nothing_of_the_servers() {
+        for (code, words) in [
+            ("token_invalid", "clock"),
+            ("enrollment_not_permitted", "switched off"),
+            ("rate_limited", "too many"),
+            ("SECRET-CODE", "refused"),
+        ] {
+            assert!(cause_of(code).contains(words), "{code}");
+            assert!(!cause_of(code).contains("SECRET-CODE"));
+        }
+    }
+
+    #[test]
     fn every_error_has_its_problem() {
         for (error, expected) in [
             (refused("enrollment_invalid"), SetupProblem::CodeRefused),
@@ -186,6 +213,7 @@ mod tests {
             (refused("http_404"), SetupProblem::Unreachable),
             (refused("http_502"), SetupProblem::Unreachable),
             (refused("not_found"), SetupProblem::Unreachable),
+            (refused("unavailable"), SetupProblem::Unreachable),
             (refused("rate_limited"), SetupProblem::Failed),
             (refused("token_invalid"), SetupProblem::Failed),
             (

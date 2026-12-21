@@ -384,13 +384,17 @@ the tray runs it, and gives it one JSON object on standard input:
 |---|---|
 | `server` | the server's address, without a path. It must be `https`; `http` is only for this computer (`localhost`, `127.0.0.1`, `[::1]`) |
 | `code` | the owner's one-time code |
-| `name` | the agent's name on this computer: 1 to 32 small letters, digits and dashes, with a letter first |
+| `name` | the agent's name on this computer: 1 to 32 small letters, digits and dashes, with a letter first. Device names of Windows, such as `con`, are refused |
 | `work_folder` | the full path of the folder the agent works in. It becomes the only root and the default folder |
 | `coda` | Coda's program: a name on the `PATH`, or the full path. `config.json` gets the full path |
 
 The object may have 16 KiB at most, and no other fields. `--dir` names the agent's folder,
 which `setup` makes when it is missing. The key is called `push-messenger-agent-<name>`. On
-Windows it is in Windows key storage. Elsewhere it is the plain file `agent-key.p8`.
+Windows it is in Windows key storage. Elsewhere it is the plain file `agent-key.p8`, which
+only you can read.
+
+One `setup` runs at a time for each user. It holds the lock file `setup.lock` next to the
+default folder of the bridge. The file may stay; the system frees the lock when `setup` ends.
 
 The answer is one line on standard output. The exit code is 0 or 1:
 
@@ -407,10 +411,11 @@ The answer is one line on standard output. The exit code is 0 or 1:
 | `no_folder` | the work folder does not exist, or the path is not full |
 | `no_coda` | the program was not found or cannot be opened |
 | `already_set_up` | the folder has an agent, or a file or key that `setup` did not make. Nothing changes |
+| `busy` | another `setup` of the same user runs. Wait a moment and try again |
 | `key_failed` | the key could not be opened or made |
 | `code_refused` | the code is wrong, used or too old |
 | `unreachable` | the server did not answer, or it is no push-messenger |
-| `failed` | anything else |
+| `failed` | anything else. Standard error says what is known, such as a wrong clock or agents that are switched off |
 
 The one-time code is never in the answer, in an error or in a file.
 

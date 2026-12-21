@@ -22,7 +22,7 @@ use push_bridge::enroll_code::read_process_code;
 use push_bridge::forward::forward;
 use push_bridge::logging;
 use push_bridge::messenger::{EVENT_QUEUE, Reconnect, SdkMessenger};
-use push_bridge::setup::{self, ServerEnroller};
+use push_bridge::setup;
 use push_bridge::signer::{KeyError, open_key};
 use push_bridge::state::{self, StateFile};
 use push_bridge::status_lines::{adapter_metrics, voice_status};
@@ -444,7 +444,7 @@ async fn enroll(dir: &Path, code: &str) -> Result<(), Failure> {
 
 /// Prints the one line of JSON that the caller reads.
 async fn setup(dir: &Path) -> Result<(), Failure> {
-    let result = setup::run(dir, &mut std::io::stdin().lock(), &ServerEnroller).await;
+    let result = setup::run_process(dir).await;
     println!("{}", setup::answer(&result));
     result
         .map(drop)

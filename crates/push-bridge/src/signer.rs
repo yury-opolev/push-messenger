@@ -65,7 +65,7 @@ pub fn open_key(config: &KeyConfig, dir: &Path, create: bool) -> Result<Key, Key
                 )));
             }
             eprintln!(
-                "warning: the key is a plain file ({}), for development only; use \"storage\": \"windows\" for real agents",
+                "warning: the key is a plain file ({}). Anyone who can read your files can use it. On Windows, use \"storage\": \"windows\"",
                 path.display()
             );
             SoftwareKey::load_or_create(&path)

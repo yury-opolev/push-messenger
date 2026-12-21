@@ -2,6 +2,7 @@
 //! key and enrolls, and it finishes an earlier `setup` that stopped half-way. It never
 //! opens or overwrites what it did not make.
 
+mod lock;
 mod request;
 mod server;
 #[cfg(test)]
@@ -14,6 +15,7 @@ use async_trait::async_trait;
 use serde::Serialize;
 use serde_json::json;
 
+pub use lock::lock_path;
 pub use request::SetupRequest;
 pub use server::ServerEnroller;
 
@@ -30,6 +32,8 @@ pub enum SetupProblem {
     BadServer,
     BadName,
     AlreadySetUp,
+    /// Another `setup` of this user runs.
+    Busy,
     NoFolder,
     NoCoda,
     KeyFailed,
@@ -66,15 +70,18 @@ pub trait Enroller: Send + Sync {
     async fn sign_in(&self, config: &Config, dir: &Path) -> Result<SetupDone, SetupProblem>;
 }
 
-/// Sets the agent of `dir` up as the JSON object on `input` says. Nothing is written
-/// before the request and the folder are checked.
+/// Sets the agent of `dir` up as the JSON object on `input` says. Nothing is written in
+/// `dir` before the request and the folder are checked. From the first look at the folder
+/// to the stored id it holds the lock file `lock` ([`lock_path`]).
 pub async fn run(
     dir: &Path,
+    lock: &Path,
     input: &mut dyn BufRead,
     enroller: &dyn Enroller,
 ) -> Result<SetupDone, SetupProblem> {
     let request = SetupRequest::read(input)?;
     let config = request.config()?;
+    let _lock = lock::take(lock)?;
     let is_repeated = made_by_setup(dir, &config.key)?;
     if !is_repeated && enroller.has_key(&config, dir).await? {
         return Err(SetupProblem::AlreadySetUp);
@@ -85,13 +92,20 @@ pub async fn run(
         Err(SetupProblem::KeyInUse) if is_repeated => enroller.sign_in(&config, dir).await?,
         Err(SetupProblem::KeyInUse) => {
             // The key belongs to another folder: this one must not pass for its own.
-            let _ = std::fs::remove_file(dir.join(CONFIG_FILE));
+            std::fs::remove_file(dir.join(CONFIG_FILE))
+                .map_err(|_| failed("config.json could not be removed"))?;
             return Err(SetupProblem::KeyInUse);
         }
         result => result?,
     };
     store_user(dir, &done.user_id)?;
     Ok(done)
+}
+
+/// [`run`] with this process's standard input, the user's lock and the real server.
+pub async fn run_process(dir: &Path) -> Result<SetupDone, SetupProblem> {
+    let mut input = std::io::stdin().lock();
+    run(dir, &lock_path(), &mut input, &ServerEnroller).await
 }
 
 /// Whether an earlier `setup` with the same key stopped half-way in `dir`; false for a
@@ -129,8 +143,10 @@ fn is_there(path: &Path) -> bool {
 }
 
 fn write_config(dir: &Path, config: &Config) -> Result<(), SetupProblem> {
-    let json = serde_json::to_vec_pretty(config).map_err(|_| SetupProblem::Failed)?;
-    whole_file::write(&dir.join(CONFIG_FILE), &json).map_err(|_| SetupProblem::Failed)
+    let json = serde_json::to_vec_pretty(config)
+        .map_err(|_| failed("a path cannot be written in config.json"))?;
+    whole_file::write(&dir.join(CONFIG_FILE), &json)
+        .map_err(|_| failed("config.json could not be written"))
 }
 
 /// Stores the agent's id. The file is read again, because the enroller wrote the device
@@ -138,7 +154,14 @@ fn write_config(dir: &Path, config: &Config) -> Result<(), SetupProblem> {
 fn store_user(dir: &Path, user_id: &str) -> Result<(), SetupProblem> {
     StateFile::load(&dir.join(STATE_FILE))
         .and_then(|state| state.update(|state| state.enrolled_user_id = Some(user_id.to_owned())))
-        .map_err(|_| SetupProblem::Failed)
+        .map_err(|_| failed("state.json could not be written"))
+}
+
+/// Says on standard error what failed, for a person who looks for the cause. The text is
+/// fixed, so nothing from the server or the request can get into it.
+fn failed(what: &'static str) -> SetupProblem {
+    eprintln!("push-agent-bridge: {what}");
+    SetupProblem::Failed
 }
 
 /// The one line for the caller.

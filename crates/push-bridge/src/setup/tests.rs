@@ -110,6 +110,11 @@ impl Fixture {
         self.root.path().join("work")
     }
 
+    /// Not the user's own lock file: tests run at the same time.
+    fn lock(&self) -> PathBuf {
+        self.root.path().join("locks").join("setup.lock")
+    }
+
     fn coda(&self) -> PathBuf {
         self.root.path().join("coda.exe")
     }
@@ -132,7 +137,13 @@ impl Fixture {
     }
 
     async fn run(&self, request: &Value, enroller: &Fake) -> Result<SetupDone, SetupProblem> {
-        run(&self.dir, &mut request.to_string().as_bytes(), enroller).await
+        run(
+            &self.dir,
+            &self.lock(),
+            &mut request.to_string().as_bytes(),
+            enroller,
+        )
+        .await
     }
 
     fn config(&self) -> Config {
@@ -194,7 +205,7 @@ async fn a_byte_order_mark_and_blanks_around_the_code_do_no_harm() {
     let fake = Fake::default();
     let request = fixture.with("code", format!(" {CODE}\r\n"));
     let input = format!("\u{feff}{request}\r\n");
-    let result = run(&fixture.dir, &mut input.as_bytes(), &fake).await;
+    let result = run(&fixture.dir, &fixture.lock(), &mut input.as_bytes(), &fake).await;
     assert_eq!(result, Ok(done()));
     assert_eq!(fake.calls(), [format!("enroll {KEY_NAME} {CODE}")]);
 }
@@ -257,13 +268,14 @@ async fn refuses(fixture: &Fixture, request: &Value, problem: SetupProblem) {
 async fn a_name_has_1_to_32_small_letters_digits_and_dashes() {
     let too_long = "a".repeat(33);
     for name in [
-        "", "Coda", "../x", "a/b", "1a", "-a", "a_b", "a b", "é", &too_long,
+        "", "Coda", "../x", "a/b", "1a", "-a", "a_b", "a b", "é", &too_long, "con", "nul", "aux",
+        "prn", "com1", "lpt9",
     ] {
         let fixture = Fixture::new();
         refuses(&fixture, &fixture.with("name", name), SetupProblem::BadName).await;
     }
     let longest = "a".repeat(32);
-    for name in ["a", "coda-2", &longest] {
+    for name in ["a", "coda-2", "com", "com10", "console", &longest] {
         let fixture = Fixture::new();
         let result = fixture
             .run(&fixture.with("name", name), &Fake::default())
@@ -428,6 +440,103 @@ async fn a_key_in_use_in_a_new_folder_does_not_sign_in() {
     assert_eq!(fixture.files(), BTreeMap::new());
 }
 
+/// An enroller that starts a second `setup` in the same folder while the first enrolls.
+struct Meanwhile<'a> {
+    fixture: &'a Fixture,
+    second: Mutex<Option<Result<SetupDone, SetupProblem>>>,
+}
+
+#[async_trait]
+impl Enroller for Meanwhile<'_> {
+    async fn has_key(&self, _config: &Config, _dir: &Path) -> Result<bool, SetupProblem> {
+        Ok(false)
+    }
+
+    async fn enroll(
+        &self,
+        _config: &Config,
+        _dir: &Path,
+        _code: &str,
+    ) -> Result<SetupDone, SetupProblem> {
+        let request = self.fixture.request().to_string();
+        // The first took the key, so the server would refuse the second.
+        let fake = Fake::enrolling(Err(SetupProblem::KeyInUse));
+        let (dir, lock) = (self.fixture.dir.clone(), self.fixture.lock());
+        // A thread of its own, as `run` cannot move between threads.
+        let second = std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(run(&dir, &lock, &mut request.as_bytes(), &fake))
+        })
+        .join()
+        .unwrap();
+        *self.second.lock().unwrap() = Some(second);
+        Ok(done())
+    }
+
+    async fn sign_in(&self, _config: &Config, _dir: &Path) -> Result<SetupDone, SetupProblem> {
+        Err(SetupProblem::Failed)
+    }
+}
+
+#[tokio::test]
+async fn a_second_setup_at_the_same_time_is_told_to_wait_and_harms_nothing() {
+    let fixture = Fixture::new();
+    let enroller = Meanwhile {
+        fixture: &fixture,
+        second: Mutex::default(),
+    };
+    let request = fixture.request().to_string();
+    let first = run(
+        &fixture.dir,
+        &fixture.lock(),
+        &mut request.as_bytes(),
+        &enroller,
+    )
+    .await;
+    assert_eq!(first, Ok(done()));
+    assert_eq!(
+        enroller.second.into_inner().unwrap(),
+        Some(Err(SetupProblem::Busy))
+    );
+    fixture.config().validate().unwrap();
+    assert_eq!(fixture.enrolled_user().as_deref(), Some(USER));
+}
+
+#[tokio::test]
+async fn a_held_lock_stops_setup_before_it_looks_at_the_folder() {
+    let fixture = Fixture::with_files(&[("state.json", "broken")]);
+    let before = fixture.files();
+    let held = lock::take(&fixture.lock()).unwrap();
+    let fake = Fake::default();
+    let result = fixture.run(&fixture.request(), &fake).await;
+    assert_eq!(result, Err(SetupProblem::Busy));
+    assert_eq!(fixture.files(), before);
+    drop(held);
+    // The file is still there, and it locks nothing.
+    assert!(fixture.lock().exists());
+    let result = fixture.run(&fixture.request(), &fake).await;
+    assert_eq!(result, Err(SetupProblem::AlreadySetUp));
+}
+
+#[tokio::test]
+async fn a_lock_file_that_cannot_be_opened_is_a_failure() {
+    let fixture = Fixture::new();
+    std::fs::create_dir_all(fixture.lock()).unwrap();
+    let result = fixture.run(&fixture.request(), &Fake::default()).await;
+    assert_eq!(result, Err(SetupProblem::Failed));
+    assert!(!fixture.dir.exists());
+}
+
+#[test]
+fn the_lock_is_outside_the_folder_of_every_agent() {
+    let path = lock_path();
+    let default = crate::config::default_dir();
+    assert!(!path.starts_with(&default));
+    assert_eq!(path.parent(), default.parent());
+}
+
 #[tokio::test]
 async fn input_that_is_no_request_is_a_bad_request() {
     let fixture = Fixture::new();
@@ -445,19 +554,25 @@ async fn input_that_is_no_request_is_a_bad_request() {
         format!("{}{padding}", fixture.request()),
     ] {
         let fake = Fake::default();
-        let result = run(&fixture.dir, &mut input.as_bytes(), &fake).await;
+        let result = run(&fixture.dir, &fixture.lock(), &mut input.as_bytes(), &fake).await;
         assert_eq!(result, Err(SetupProblem::BadRequest));
         assert!(!fixture.dir.exists());
     }
-    let not_text = run(&fixture.dir, &mut &b"\xff\xfe"[..], &Fake::default()).await;
+    let not_text = run(
+        &fixture.dir,
+        &fixture.lock(),
+        &mut &b"\xff\xfe"[..],
+        &Fake::default(),
+    )
+    .await;
     assert_eq!(not_text, Err(SetupProblem::BadRequest));
 }
 
 #[tokio::test]
-async fn a_folder_that_cannot_be_written_is_a_failure() {
+async fn a_configuration_that_cannot_be_written_is_a_failure() {
     let fixture = Fixture::new();
-    // A file where the folder of all agents should be.
-    std::fs::write(fixture.root.path().join("agents"), "x").unwrap();
+    // A folder where the new file should be.
+    std::fs::create_dir_all(fixture.dir.join("config.json.tmp")).unwrap();
     let fake = Fake::default();
     let result = fixture.run(&fixture.request(), &fake).await;
     assert_eq!(result, Err(SetupProblem::Failed));
@@ -476,6 +591,7 @@ fn the_answer_is_one_line_of_json() {
         (SetupProblem::BadServer, "bad_server"),
         (SetupProblem::BadName, "bad_name"),
         (SetupProblem::AlreadySetUp, "already_set_up"),
+        (SetupProblem::Busy, "busy"),
         (SetupProblem::NoFolder, "no_folder"),
         (SetupProblem::NoCoda, "no_coda"),
         (SetupProblem::KeyFailed, "key_failed"),
@@ -561,4 +677,142 @@ async fn holds_no_code(fixture: &Fixture, request: &Value, enroller: &Fake) {
     for content in fixture.files().into_values() {
         assert!(!String::from_utf8(content).unwrap().contains(CODE));
     }
+}
+
+/// The real key and server, but with a key file on Windows too, so that a test makes no
+/// key in the user's key storage.
+struct WithKeyFile;
+
+fn with_key_file(config: &Config) -> Config {
+    let mut config = config.clone();
+    config.key.storage = KeyStorage::SoftwareFile;
+    config
+}
+
+#[async_trait]
+impl Enroller for WithKeyFile {
+    async fn has_key(&self, config: &Config, dir: &Path) -> Result<bool, SetupProblem> {
+        ServerEnroller.has_key(&with_key_file(config), dir).await
+    }
+
+    async fn enroll(
+        &self,
+        config: &Config,
+        dir: &Path,
+        code: &str,
+    ) -> Result<SetupDone, SetupProblem> {
+        ServerEnroller
+            .enroll(&with_key_file(config), dir, code)
+            .await
+    }
+
+    async fn sign_in(&self, config: &Config, dir: &Path) -> Result<SetupDone, SetupProblem> {
+        ServerEnroller.sign_in(&with_key_file(config), dir).await
+    }
+}
+
+/// A server that takes the first code and loses its answer. After that it knows the key,
+/// as auth-svc does: every code is refused, and the key alone signs in.
+async fn losing_the_first_answer(user: uuid::Uuid) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut is_known = false;
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request = read_http(&mut stream).await;
+            let (status, body) = if request.contains("enrollment_code") {
+                if !std::mem::replace(&mut is_known, true) {
+                    continue;
+                }
+                let error = json!({"code": "identity_in_use", "message": "in use"});
+                ("409 Conflict", json!({"error": error}))
+            } else if request.starts_with("POST /v1/auth/agent-key") {
+                let answer = json!({"registration_token": "registration", "expires_in_s": 300});
+                ("200 OK", answer)
+            } else {
+                let tokens = json!({
+                    "user_id": user,
+                    "device_id": uuid::Uuid::new_v4(),
+                    "access_token": "access",
+                    "expires_in_s": 900,
+                    "refresh_token": "refresh",
+                });
+                ("200 OK", tokens)
+            };
+            let body = body.to_string();
+            let answer = format!(
+                "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            tokio::io::AsyncWriteExt::write_all(&mut stream, answer.as_bytes())
+                .await
+                .unwrap();
+        }
+    });
+    format!("http://{address}")
+}
+
+/// One request with its whole body.
+async fn read_http(stream: &mut tokio::net::TcpStream) -> String {
+    let mut text = String::new();
+    let mut buffer = [0; 4096];
+    loop {
+        let count = tokio::io::AsyncReadExt::read(stream, &mut buffer)
+            .await
+            .unwrap();
+        text.push_str(std::str::from_utf8(&buffer[..count]).unwrap());
+        let Some((head, body)) = text.split_once("\r\n\r\n") else {
+            continue;
+        };
+        let length = head
+            .to_ascii_lowercase()
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length: ")?.parse().ok())
+            .unwrap_or(0);
+        if count == 0 || body.len() >= length {
+            return text;
+        }
+    }
+}
+
+/// The real key and SDK: the code is taken, the answer is lost, and the next run finishes
+/// with the key alone. Neither run logs the code.
+#[test]
+fn a_lost_answer_is_made_good_with_a_real_key() {
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = logging::subscriber(move || writer.clone(), EnvFilter::new("trace"));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let user = uuid::Uuid::new_v4();
+    let fixture = Fixture::new();
+    let (first, second) = tracing::subscriber::with_default(subscriber, || {
+        runtime.block_on(async {
+            let server = losing_the_first_answer(user).await;
+            let request = fixture.with("server", server).to_string();
+            let first = run(
+                &fixture.dir,
+                &fixture.lock(),
+                &mut request.as_bytes(),
+                &WithKeyFile,
+            )
+            .await;
+            let second = run(
+                &fixture.dir,
+                &fixture.lock(),
+                &mut request.as_bytes(),
+                &WithKeyFile,
+            )
+            .await;
+            (first, second)
+        })
+    });
+    assert_eq!(first, Err(SetupProblem::Unreachable));
+    assert_eq!(second.unwrap().user_id, user.to_string());
+    assert_eq!(fixture.enrolled_user(), Some(user.to_string()));
+    let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert!(!log.contains(CODE));
 }
