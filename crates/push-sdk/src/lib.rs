@@ -20,6 +20,7 @@ mod agent_key;
 mod attachments;
 mod audit;
 mod auth;
+mod auth_http;
 mod calls;
 mod cards;
 mod client;

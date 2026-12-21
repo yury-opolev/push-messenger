@@ -25,7 +25,7 @@ use crate::SdkError;
 use crate::calls::{CallDirection, CallEndReason, CallLogEntry, CallPage, IceServer, IceServers};
 
 /// How long one HTTP request may take.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long one refresh attempt may take.
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(8);
 /// Every refresh attempt ends within this long of the first, inside auth-svc's 30 s grace
@@ -260,13 +260,8 @@ impl Attempts {
 
 impl AuthApi {
     pub fn new(base_url: &str, host: Option<&str>) -> Result<Self, SdkError> {
-        let http = reqwest::Client::builder()
-            .timeout(REQUEST_TIMEOUT)
-            .no_proxy()
-            .build()
-            .map_err(|error| SdkError::Network(error.to_string()))?;
         Ok(Self {
-            http,
+            http: crate::auth_http::client()?,
             base_url: base_url.trim_end_matches('/').to_owned(),
             host: host.map(str::to_owned),
             refresh_attempts: Attempts::REFRESH,
