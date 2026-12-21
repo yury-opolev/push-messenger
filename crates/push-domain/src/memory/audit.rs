@@ -34,6 +34,26 @@ pub(super) struct AuditState {
     invites: HashMap<String, Uuid>,
     /// What the runs remember about audit.
     run: Option<AuditRun>,
+    /// The sink writer's heartbeat.
+    healthy_until: Option<DateTime<Utc>>,
+    /// The records refused while the outbox was full.
+    refused: u64,
+    /// The queued records that count against the bound. Nothing drains this store.
+    pending: i64,
+    /// The current audit settings.
+    config_version: Option<String>,
+}
+
+impl InMemoryTx {
+    /// Sets the sink writer's heartbeat, as push-audit does.
+    pub fn set_audit_heartbeat(&mut self, healthy_until: Option<DateTime<Utc>>) {
+        self.work.audit.healthy_until = healthy_until;
+    }
+
+    /// The records refused while the outbox was full.
+    pub fn audit_refused(&self) -> u64 {
+        self.work.audit.refused
+    }
 }
 
 #[async_trait]
@@ -109,12 +129,41 @@ impl AuditTx for InMemoryTx {
             captured_seq: *captured_seq,
         }))
     }
-    async fn queue_audit_record(&mut self, record: &AuditRecord) -> DomainResult<()> {
+    async fn queue_audit_record(
+        &mut self,
+        record: &AuditRecord,
+        bound: Option<i64>,
+    ) -> DomainResult<bool> {
         let text = encode_record(record)?;
         let audit = &mut self.work.audit;
+        if let Some(bound) = bound {
+            if audit.pending >= bound {
+                audit.refused += 1;
+                return Ok(false);
+            }
+            audit.pending += 1;
+        }
         audit.last_id += 1;
         audit.outbox.push((audit.last_id, text));
-        Ok(())
+        Ok(true)
+    }
+
+    async fn audit_sink_admits(&mut self, bound: i64) -> DomainResult<bool> {
+        let audit = &self.work.audit;
+        let healthy = audit.healthy_until.is_some_and(|until| until > Utc::now());
+        Ok(healthy && audit.pending < bound)
+    }
+
+    async fn register_audit_config(
+        &mut self,
+        version: &str,
+        _settings: &str,
+    ) -> DomainResult<Option<Option<String>>> {
+        let current = &mut self.work.audit.config_version;
+        if current.as_deref() == Some(version) {
+            return Ok(None);
+        }
+        Ok(Some(current.replace(version.to_string())))
     }
 
     async fn audit_outbox(&mut self, after: i64, limit: u32) -> DomainResult<Vec<OutboxRow>> {

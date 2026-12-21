@@ -2,13 +2,13 @@
 
 The audit trail keeps an append-only record of conversations and agent actions. It is for deployments that must investigate what AI agents did. It is off by default. Then nothing is recorded, and a delete still erases.
 
-This feature is being built in stages. So far it has the settings and their checks, and the record schema with its hash chain and verifier. message-svc queues records of messages, edits, deletes, system changes, calls and accounts in an outbox. The sink writer `push-audit` drains the outbox into a sealed daily archive. The chart does not deploy it yet.
+This feature is being built in stages. So far it has the settings and their checks, and the record schema with its hash chain and verifier. message-svc queues records of messages, edits, deletes, system changes, calls and accounts in an outbox. The sink writer `push-audit` drains the outbox into a sealed daily archive. The chart deploys it with `auditService.enabled`.
 
 ## Configuration
 
 The settings live under `audit:` in the chart values. They change only through a reviewed deploy. The services read the same tree as a JSON file named by `PUSH_AUDIT_CONFIG_FILE`. Without that variable, audit is off.
 
-The chart writes that file as `audit.json` in the ConfigMap `<release>-audit`. It does so when audit is on or a primary sink is set. Otherwise the chart renders exactly what it rendered before audit existed. No service mounts the ConfigMap yet.
+The chart writes that file as `audit.json` in the ConfigMap `<release>-audit`. It does so when audit is on or a primary sink is set. Otherwise the chart renders exactly what it rendered before audit existed. push-audit and message-svc mount the ConfigMap only with `auditService.enabled`.
 
 | Setting | Default | Values |
 |---|---|---|
@@ -38,7 +38,7 @@ The chart writes that file as `audit.json` in the ConfigMap `<release>-audit`. I
 
 The archive format is `jsonl` for now. Parquet needs a large new dependency, so it comes in a later stage.
 
-In `buffer` mode, records wait in an outbox while the sink is down. Over `buffer.maxRecords`, new records are counted and refused, and messages still flow.
+In `buffer` mode, records wait in an outbox while the sink is down. Over `buffer.maxRecords`, new records are counted and refused, and messages still flow. The sink writer then adds a `sink.outage` record that states the gap. In `failClosed` mode, a send in a recorded conversation fails instead while the sink is down. See [heartbeat and outages](#heartbeat-and-outages).
 
 A primary sink that stays after audit is turned off keeps its retention. The trail can then still be exported.
 
@@ -112,14 +112,11 @@ The checks share one list of cases, `crates/push-audit/tests/fixtures/configs.js
 
 ## Recording in message-svc
 
-message-svc reads the settings file at start, checks it and logs it. Settings that the checks refuse stop the service. The error names the setting or the line and column, never the value. The chart does not mount the file into message-svc yet.
+message-svc reads the settings file at start, checks it and logs it. Settings that the checks refuse stop the service. The error names the setting or the line and column, never the value. The chart mounts the file into message-svc with `auditService.enabled`.
 
 ### Preview only
 
-Audit is a preview. Use it in staging only. The preview now covers the outbox, the disclosure and the sink writer with its archive. The hot store, exports, retention and the startup check of the storage lock come in later stages. Turning audit on also needs `PUSH_AUDIT_PREVIEW=1`, or message-svc and push-audit refuse to start. message-svc also refuses settings that it cannot honour yet, rather than weaken them:
-
-- `onSinkFailure: failClosed`, which needs the sink writer's heartbeat. It is not written yet.
-- `attachments: bytes` while `include` has `attachments`, which needs the copy of the bytes. Use `hash` or `metadata`.
+Audit is a preview. Use it in staging only. The preview now covers the outbox, the disclosure and the sink writer with its archive. The hot store, exports and retention come in later stages. Turning audit on also needs `PUSH_AUDIT_PREVIEW=1`, or message-svc and push-audit refuse to start. message-svc also refuses `attachments: bytes` while `include` has `attachments`, rather than weaken it. That needs the copy of the bytes, which comes later. Use `hash` or `metadata`.
 
 ### The outbox
 
@@ -271,7 +268,7 @@ During a rolling update, replicas may disagree about audit.
 
 ## The sink writer
 
-`push-audit` is the only process that holds the trail key and the archive's credentials. It is built from the crate `push-audit-svc`. The chart does not deploy it yet, so run it by hand in staging. With audit off and no primary sink it exits at once, without reading anything else.
+`push-audit` is the only process that holds the trail key and the archive's credentials. It is built from the crate `push-audit-svc`, as the image target `audit` of `deploy/docker/Dockerfile`. The chart deploys it with `auditService.enabled`, as [the chart](#the-chart) explains. With audit off and no primary sink it exits at once, without reading anything else.
 
 ### Draining the outbox
 
@@ -346,20 +343,64 @@ The trail key uses the key providers of attachments under its own names. push-au
 | `PUSH_AUDIT_KEY_PROVIDER` | `local`, or a cloud provider such as `azure-key-vault`, `aws-kms` or `gcp-kms`. |
 | `PUSH_AUDIT_KEY_FILE`, `PUSH_AUDIT_KEY_FILE_SECONDARY` | With `local`: files of 32 key bytes. The secondary only unwraps, during a rotation. |
 | `PUSH_AUDIT_KEY_ID`, `PUSH_AUDIT_KEY_UNWRAP_IDS` | With a cloud provider: the key, and older keys that only unwrap. |
+| `PUSH_AUDIT_UNLOCKED_ARCHIVE` | `1` runs with an archive of local files that nothing proves locked. For development only. |
 
 A store URL is `file:///path`, `s3://bucket/prefix`, `gs://bucket/prefix` or `https://account.blob.core.windows.net/container/prefix`. A store in memory is refused, because it loses the trail on restart. Local files are synced to disk after each write and delete. A file can become visible before its sync fails. So push-audit syncs a staged part again before it deletes the part's rows, and a finalized day's objects and manifest again before it deletes the day's parts.
 
+### Heartbeat and outages
+
+push-audit writes a heartbeat into `messaging.audit_sink_state` every 10 seconds. Each one holds for 60 seconds by the database clock. message-svc reads that clock as it checks, after it holds its shard's lock, so after any wait for it. It renews it only after a drain cycle went through. An unreadable row, a failure of the database, the stores or the key, or a clock behind the open day stops it. A long finalize at the end of a day delays it too.
+
+The outbox has a bound, `buffer.maxRecords`. `messaging.audit_capacity` counts the records that wait against it, in up to 16 shards. A transaction counts its records in the shard of its transaction id. Each shard holds an equal slice of the bound, so the sum never passes it. A slice can fill before the others, so refusals may start a little before the whole bound waits. A record whose slice is full is not queued. Its refusal is counted in the same row, with the time of the first one, and the chat change still commits. Both counts belong to the chat transaction, so a change that rolls back counts nothing.
+
+A producer locks only its shard's row, and it locks it first, in a statement of its own, whether it queues or refuses. Its decision and a refusal's notes then see every record committed before. Deletes never touch that row. A trigger on the outbox counts each deleted row once in `messaging.audit_capacity_freed`, whoever deletes it. push-audit marks reported refusals there too. A shard's waiting records are its queued records less the freed ones. So a chat change never waits on a delete. Only the report of refusals takes the shard rows too, so a refusal lands wholly before the report or after it. push-audit waits at most 200 milliseconds for them. If a chat change holds one longer, push-audit keeps the outage open until a later heartbeat. So it never deadlocks with a chat change.
+
+The trail's own records do not count and are never refused: `audit.config`, `recording.changed`, `opt_out.changed`, `sink.outage` and the others without a family. They are few, so the outbox can pass the bound by a few of them.
+
+push-audit opens an outage when it finds its last heartbeat expired, or finds refused records. It checks at the start of a session and before each cycle, so before it acknowledges any row. It notes the start: the time the heartbeat ran out, or the first refusal. It notes `buffered`, the counted records waiting then, and the watermark, the highest outbox id then. For an expired heartbeat push-audit counts them itself, before it drains anything. A refusal counts them in the chat transaction that refuses. The first refusal of a shard notes the records waiting in every shard and the highest id given. An outage that refusals open takes the largest of these notes. So a refusal that commits while a cycle runs still counts the rows that the cycle drains. The outage closes at the first heartbeat after no row up to the watermark waits. In that transaction push-audit takes every refusal, queues one `sink.outage` record and starts the count again. The record holds the start, the end, `buffered` and the refusals. Its start is the earliest of the two times. A refusal counted after that starts the next outage.
+
+For alerts, `messaging.audit_sink_state` holds `refused` and `refused_since`: the refusals not reported yet, as of the last heartbeat. `outage_since` is set while an outage is open.
+
+With `onSinkFailure: failClosed`, message-svc checks the sink before a send in a recorded conversation. It refuses the send with `ERROR_CODE_AUDIT_UNAVAILABLE` before the first heartbeat, after the last one expired, and while the transaction's slice of the bound is full. It checks this whatever `include` records. The error is retryable. Nothing of the refused send is stored, so nothing is counted. Other changes, such as edits and system records, follow the bound as in `buffer` mode. Conversations that are not recorded send as usual.
+
+### The record of the settings
+
+Each change of the settings is in the trail once. `messaging.audit_config_version` keeps every configuration version with its settings, without the details that the startup log hides. `messaging.audit_config_current` names the current one. message-svc registers its settings when it starts with audit on. push-audit does so at the start of each drain session, also with audit off and a primary sink. Whoever makes a version current queues an `audit.config` record in the same transaction. The record holds the effective settings and the version before. So a change is recorded even while push-audit does not run. A rolling update that runs two versions at once records each switch between them.
+
 ### The storage lock
 
-The archive store must refuse to change or delete an object for the retention period. Set that policy on the container or bucket: a time-based retention policy on Azure, a default retention in compliance mode on S3, or a retention policy on GCS. push-audit itself only creates objects and never replaces one. It does not yet check the lock at start. Until it does, nothing proves that the store refuses changes. Keep staging in a separate container or bucket without a lock.
+The archive store must refuse to change or delete an object for the retention period. Set that policy on the container or bucket: a time-based retention policy on Azure, a default retention in compliance mode on S3, or a retention policy on GCS. push-audit itself only creates objects and never replaces one. Keep staging in a separate container or bucket without a lock.
+
+push-audit must prove the lock before it runs, and this stage proves it for no store yet. The stores answer differently. S3 Object Lock keeps each version and accepts a new one, and a delete only adds a delete marker. Azure and GCS refuse a change with their own errors. So push-audit refuses an S3, Azure or GCS archive at start: "WORM verification for s3 is not yet supported (S7c)". Stage S7c adds checks for each store. For S3 they cover the version id, compliance mode, the retain-until date, the original version and delete markers. For Azure they cover a locked retention policy.
+
+A store of local files cannot be locked. push-audit runs with it only with `PUSH_AUDIT_UNLOCKED_ARCHIVE=1`, for development. It then warns loudly at each start. Once for each start of push-audit it queues an `archive.unverified` record, so the trail itself says that nothing proved its archive. `messaging.audit_unverified_run` takes the id of each start once, in the transaction that queues the record. A session that fails and starts again records nothing more.
+
+The probe that verified stores will run is ready. It writes a small object under `lock-probe/`, then tries to overwrite and delete it. Each attempt must fail with the store's own refusal, such as a failed precondition. Any other failure, such as a lost connection, proves nothing and stops push-audit. The probe must then read back unchanged.
+
+### The chart
+
+`auditService` in the chart values deploys push-audit. It is off by default, and a chart without it renders exactly as before. Turned on, the chart adds these objects:
+
+- A Deployment `<release>-audit` with one replica. A second pod during a rollout only waits for the advisory lock. push-audit serves nothing, so it has no Service and no probes.
+- Its own ServiceAccount, without a mounted token. With Entra ID it carries `azure.workloadIdentity.clientIds.audit`.
+- A NetworkPolicy that lets nothing in. With `networkPolicy.egress.enabled` it lets push-audit reach DNS, PostgreSQL and the HTTPS ranges.
+- The ConfigMap `<release>-audit` mounted into push-audit and message-svc, with `PUSH_AUDIT_PREVIEW=1`. A change of the settings rolls both.
+
+The chart refuses `auditService` without `audit.enabled` or a primary sink, and without `auditService.preview: true`. It needs an external PostgreSQL, because the bundled one has no drain role. With Entra ID it needs the migration Job, `postgres.external.users.audit` and `azure.workloadIdentity.clientIds.audit`. Both must be push-audit's own: the chart refuses a role or identity that message-svc, auth-svc, the gateway, the worker or the migration Job uses. The Job then grants that role with `PUSH_AUDIT_DRAIN_ROLE`. With passwords, the consumer Secret holds `audit-database-url`. Run `push-message-svc migrate` with `PUSH_AUDIT_DRAIN_ROLE` yourself to grant the role. The chart also refuses `attachments: bytes` with the `attachments` family, which message-svc cannot keep yet.
+
+`auditService.archiveUrl` and `auditService.stagingUrl` name the two stores. The chart refuses a cloud archive, as push-audit does. So the archive is a folder such as `file:///var/lib/push-audit/archive`, which needs `auditService.unlockedArchive: true` and `auditService.volume`. That volume is mounted at `/var/lib/push-audit`. Staging may be a cloud store or another folder there. A local trail key is 32 raw bytes under `audit-trail-key` in the Secret `auditService.key.secretName`. Keep it apart from the application keys. A cloud key uses `auditService.key.provider` and `auditService.key.id`. Azure stores and keys need the workload identity of the Entra ID mode.
+
+The `audit` image is a preview, and the image workflow does not publish it. Build it from the target `audit` of `deploy/docker/Dockerfile` and push it to your registry. Scan it as CI does, with Trivy. Then pin it by digest in `images.audit`, as the other images.
 
 ### Limits
 
 These limits stay until the next stage:
 
 - Finalize holds a whole day of records in memory. Reading an object back accepts up to 1 GiB of text. A day of a few million records fits. A larger day needs a streaming finalize.
-- An outbox row that does not hold a valid record stalls the drain. push-audit logs it with the state `stalled` and the row id, and later records wait behind it. Remove or repair the row by hand. A later stage moves such rows aside and records the gap.
+- An outbox row that does not hold a valid record stalls the drain. push-audit logs it with the state `stalled` and the row id, and later records wait behind it. Stage S7c moves such rows aside on its own. Until then, remove the row as described below.
 - S3 stores take only the bucket and prefix from the URL. Custom endpoints, such as MinIO, and the checksums that S3 Object Lock needs come later.
+
+To remove an unreadable row, connect to the messaging database as its owner. First copy the row to a safe place for inspection, for example with `\copy (SELECT * FROM messaging.audit_outbox WHERE id = <id>) TO 'row.csv' CSV`. Then run `SELECT messaging.audit_remove_unreadable(<id>)`. It deletes the row, frees its place in the bound and counts it as refused. So the next `sink.outage` record states the gap. Do not delete outbox rows with `TRUNCATE`, which frees nothing.
 
 ## Record schema
 
@@ -415,7 +456,7 @@ A reader refuses a line that repeats a key in any object, at any depth. It refus
 | `calls` | `call.ended` |
 | `system` | `conversation.created`, `conversation.renamed`, `membership.changed`, `conversation.hidden`, `contact.changed`, `invite.changed`, `policy.changed`, `agent.enrolled`, `account.deleted`, `held_action.decided` |
 | `agentActions` | `agent.turn`, `agent.action`, `mcp.call`, `permission.decided`, `agent.loop_paused` |
-| always recorded | `audit.config`, `recording.changed`, `opt_out.changed`, `sink.outage`, `audit.access`, `keys.destroyed` |
+| always recorded | `audit.config`, `recording.changed`, `opt_out.changed`, `sink.outage`, `audit.access`, `keys.destroyed`, `archive.unverified` |
 
 The family decides whether `include` in the settings records a kind. The trail's own kinds are always recorded. `crates/push-audit/tests/fixtures/records.jsonl` pins one line for each kind. It pins an attachment in each of the three modes too.
 
@@ -450,8 +491,8 @@ Agent action arguments and MCP destinations are checked before they are recorded
 ## Work still to come
 
 - The owner route that opts an agent out: auth-svc and the SDK's owner calls. It waits for the agent owner changes in auth-svc. Then the tray's opt-out box can be turned on.
-- `ERROR_CODE_AUDIT_UNAVAILABLE` is reserved for `onSinkFailure: failClosed`, which needs the sink writer's heartbeat.
 - An operator command (stage S9) that rebuilds the ledger from the verified manifests of the archive.
-- The rest of the sink writer: its chart deployment, the startup check of the storage lock and the heartbeat. Then the bound of the outbox, `sink.outage` records and an `audit.config` record when the settings change.
+- A finalize that streams a day instead of holding it in memory, a quarantine for unreadable outbox rows, and S3 endpoint options with Object Lock checksums (stage S7c).
+- Checks of the storage lock for S3, Azure and GCS archives (stage S7c). Until then push-audit refuses them.
 
 - Retention (stages S10 and S11): reconcile account deletions from chat's tombstones in `messaging.deleted_user`. A deletion while audit was off has no `account.deleted` marker, but the tombstone keeps the deletion and its time. Apply `retention.deletedAccountDays` from that time.

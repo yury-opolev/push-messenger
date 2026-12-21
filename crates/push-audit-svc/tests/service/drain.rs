@@ -52,7 +52,7 @@ async fn after_two_migrations_the_runtime_role_only_queues_and_the_drain_role_on
     ] {
         drain.push(privilege(&world, "push_audit_drain", object, wanted).await);
     }
-    assert_eq!(drain, [true, true, false, false, true, false, false]);
+    assert_eq!(drain, [true, true, true, false, true, false, true]);
     let mut runtime = PgConnection::connect(&world.runtime_url).await.unwrap();
     sqlx::query(
         "INSERT INTO messaging.audit_outbox (occurred_at, kind, payload, config_version) \

@@ -264,3 +264,25 @@ async fn audit_off_records_no_contact_or_policy() {
 
     assert!(records(&svc).await.is_empty());
 }
+
+#[tokio::test]
+async fn a_start_records_its_settings_only_when_they_changed() {
+    let svc = audited(system_only());
+
+    svc.register_audit_on().await.unwrap();
+    svc.register_audit_on().await.unwrap();
+
+    let records = records(&svc).await;
+    let applied: Vec<_> = payloads(&records)
+        .into_iter()
+        .filter_map(|payload| match payload {
+            Payload::ConfigApplied(applied) => Some(applied.previous_version.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(applied, [None]);
+    assert_eq!(
+        records[0].config_version,
+        AuditSettings::new(system_only()).version()
+    );
+}

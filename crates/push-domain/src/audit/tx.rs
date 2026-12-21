@@ -113,8 +113,27 @@ pub trait AuditTx: Send {
     ) -> DomainResult<()>;
     /// The message, if the rule recorded it when it was sent.
     async fn audit_message(&mut self, message: MessageId) -> DomainResult<Option<RecordedMessage>>;
-    /// Adds a record to the outbox.
-    async fn queue_audit_record(&mut self, record: &AuditRecord) -> DomainResult<()>;
+    /// Adds a record to the outbox. With a `bound`, the record counts against it: when this
+    /// transaction's share of the bound is full, the record is refused, and the refusal is
+    /// counted for the sink writer's next `sink.outage` record. Both count only if the
+    /// transaction commits. Without a bound, the record is the trail's own and does not
+    /// count. Returns whether the record was queued.
+    async fn queue_audit_record(
+        &mut self,
+        record: &AuditRecord,
+        bound: Option<i64>,
+    ) -> DomainResult<bool>;
+    /// Whether the sink takes this transaction's records now: the sink writer's heartbeat
+    /// holds by the database clock, and the transaction's share of `bound` has room.
+    async fn audit_sink_admits(&mut self, bound: i64) -> DomainResult<bool>;
+    /// Makes `version` the current audit settings, and remembers it with its redacted
+    /// `settings`. `None` when it was current already; otherwise the version before, if any.
+    /// The caller then queues an `audit.config` record in the same transaction.
+    async fn register_audit_config(
+        &mut self,
+        version: &str,
+        settings: &str,
+    ) -> DomainResult<Option<Option<String>>>;
     /// At most `limit` rows with an id above `after`, by id.
     async fn audit_outbox(&mut self, after: i64, limit: u32) -> DomainResult<Vec<OutboxRow>>;
     /// When chat first learned that `user` was deleted: the time of its tombstone.

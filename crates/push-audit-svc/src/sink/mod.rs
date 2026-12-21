@@ -76,6 +76,15 @@ impl TrailStore {
         }
     }
 
+    /// Replaces an object. Only the lock probe calls it, and a locked archive must refuse it.
+    pub(crate) async fn overwrite(&self, name: &str, bytes: Vec<u8>) -> Result<(), SinkError> {
+        let options = PutOptions::from(PutMode::Overwrite);
+        self.objects
+            .put_opts(&Path::from(name), PutPayload::from(bytes), options)
+            .await?;
+        self.synced(name, true).await
+    }
+
     /// The bytes of an object, or `None` when there is no such object.
     pub async fn read(&self, name: &str) -> Result<Option<Bytes>, SinkError> {
         match self.objects.get(&Path::from(name)).await {

@@ -1,0 +1,101 @@
+{{- /*
+push-audit, the audit sink writer (auditService.enabled, docs/audit-trail.md). One replica:
+it holds a PostgreSQL advisory lock, so a second one during a rollout only waits. It serves
+nothing, so it has no Service and no probes.
+*/ -}}
+{{- if include "push.auditServiceEnabled" . -}}
+{{- $context := dict "root" . "component" "audit" -}}
+{{- $name := include "push.name" $context -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "push.labels" $context | nindent 4 }}
+  {{- $annotations := deepCopy .Values.serviceAccounts.annotations }}
+  {{- with .Values.azure.workloadIdentity.clientIds.audit }}
+  {{- $_ := set $annotations "azure.workload.identity/client-id" . }}
+  {{- end }}
+  {{- with $annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "push.labels" $context | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "push.selector" $context | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "push.labels" $context | nindent 8 }}
+        {{- with include "push.identityLabels" (dict "root" . "key" "audit") }}
+        {{- . | trim | nindent 8 }}
+        {{- end }}
+      annotations:
+        # A changed setting starts a new pod, which records it in the trail.
+        push-messenger/audit-settings: {{ include "push.auditPayload" . | sha256sum | quote }}
+        {{- with .Values.buildId }}
+        push-messenger/build-id: {{ . | quote }}
+        {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      serviceAccountName: {{ $name }}
+      securityContext:
+        fsGroup: 65532
+      # On SIGTERM push-audit ends its session; the outbox keeps every record not staged.
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: audit
+          image: {{ include "push.image" .Values.images.audit }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          {{- include "push.containerSecurity" . | nindent 10 }}
+          env:
+            {{- with include "push.identityEnv" (dict "root" . "key" "audit") }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
+            {{- include "push.auditSettingsEnv" . | nindent 12 }}
+            {{- include "push.auditDatabaseEnv" . | trim | nindent 12 }}
+            - name: PUSH_AUDIT_ARCHIVE_URL
+              value: {{ .Values.auditService.archiveUrl | quote }}
+            - name: PUSH_AUDIT_STAGING_URL
+              value: {{ .Values.auditService.stagingUrl | quote }}
+            {{- include "push.auditKeyEnv" . | nindent 12 }}
+            {{- if .Values.auditService.unlockedArchive }}
+            # Development only: nothing proves that the archive refuses changes.
+            - name: PUSH_AUDIT_UNLOCKED_ARCHIVE
+              value: "1"
+            {{- end }}
+          resources:
+            {{- toYaml .Values.auditService.resources | nindent 12 }}
+          volumeMounts:
+            {{- include "push.auditSettingsMount" . | nindent 12 }}
+            {{- with include "push.auditKeyMount" . }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
+            {{- with include "push.auditDataMount" . }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
+            {{- with include "push.identityMounts" (dict "root" . "key" "audit" "postgres" true "redis" false) }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
+      volumes:
+        {{- include "push.auditSettingsVolume" . | nindent 8 }}
+        {{- with include "push.auditKeyVolume" . }}
+        {{- . | trim | nindent 8 }}
+        {{- end }}
+        {{- with include "push.auditDataVolume" . }}
+        {{- . | trim | nindent 8 }}
+        {{- end }}
+        {{- with include "push.identityVolumes" (dict "root" . "key" "audit" "postgres" true "redis" false) }}
+        {{- . | trim | nindent 8 }}
+        {{- end }}
+{{- end }}

@@ -86,7 +86,7 @@ pub(crate) async fn hidden<T: Tx>(
         if list_due(tx, change.conversation).await? {
             draft.members_at_time = Some(members_now(tx, &members).await?);
         }
-        tx.queue_audit_record(&draft.build(settings)).await?;
+        super::enqueue(tx, settings, &draft.build(settings)).await?;
         return Ok(Vec::new());
     }
     let evaluation = evaluate(tx, settings, change.conversation, &members, at.now).await?;

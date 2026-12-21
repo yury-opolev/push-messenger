@@ -12,8 +12,13 @@ mod key_distinct;
 mod key_ids;
 pub mod keys;
 mod ledger_pg;
+pub mod lock_probe;
 pub mod service;
 pub mod sink;
+pub mod sink_state;
+pub mod trail;
+pub mod trail_notes;
 
 pub use config::{Startup, StartupError};
 pub use service::{Settings, cycle, drain_until, run, serve};
+pub use trail::Trail;

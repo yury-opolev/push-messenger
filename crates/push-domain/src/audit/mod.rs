@@ -16,6 +16,8 @@ mod opt_out;
 mod records;
 mod rule;
 mod run;
+#[cfg(test)]
+mod sink_tests;
 mod status;
 mod system;
 #[cfg(test)]
@@ -237,14 +239,37 @@ async fn take_snapshot<T: Tx>(
     Ok(Some(members_list(tx, recording).await?))
 }
 
-/// Queues the record of `entry`, the entry the change appended, with `payload`.
+/// Queues `record`, or refuses and counts it while the outbox holds `buffer.maxRecords`
+/// records. The chat change still commits then. The trail's own kinds, which have no
+/// family, never count and are never refused. Returns whether the record was queued.
+async fn offer<T: Tx>(
+    tx: &mut T,
+    settings: &AuditSettings,
+    record: &AuditRecord,
+) -> DomainResult<bool> {
+    let counted = record.body.kind().family().is_some();
+    let bound = counted.then_some(settings.config.buffer.max_records);
+    tx.queue_audit_record(record, bound).await
+}
+
+/// [`offer`] for a change that goes on whether or not its record was queued.
+async fn enqueue<T: Tx>(
+    tx: &mut T,
+    settings: &AuditSettings,
+    record: &AuditRecord,
+) -> DomainResult<()> {
+    offer(tx, settings, record).await.map(drop)
+}
+
+/// Queues the record of `entry`, the entry the change appended, with `payload`. Returns
+/// whether it was queued.
 async fn queue<T: Tx>(
     tx: &mut T,
     settings: &AuditSettings,
     recording: &Recording<'_>,
     entry: &Entry,
     payload: Payload,
-) -> DomainResult<()> {
+) -> DomainResult<bool> {
     let members_at_time = take_snapshot(tx, recording, entry.server_ts).await?;
     let mut actor = rule::actor(&recording.states, entry.sender_id);
     actor.device_id = entry.sender_device_id.map(|device| device.0);
@@ -257,7 +282,7 @@ async fn queue<T: Tx>(
     };
     let mut record = draft.build(settings);
     record.client_ts = entry.client_ts.map(Timestamp);
-    tx.queue_audit_record(&record).await
+    offer(tx, settings, &record).await
 }
 
 /// A record before its id and settings are added.

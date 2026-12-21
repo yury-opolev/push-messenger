@@ -17,11 +17,11 @@ impl AuditConfig {
     pub fn redacted(&self) -> Redacted<'_> {
         Redacted(self)
     }
-}
 
-impl fmt::Display for Redacted<'_> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut settings = self.0.to_json();
+    /// The effective settings as JSON, without the trail key reference or export endpoint
+    /// details: what the log line and the `audit.config` record show.
+    pub fn redacted_settings(&self) -> Value {
+        let mut settings = self.to_json();
         if let Some(key) = settings
             .pointer_mut("/sink/primary/keyRef")
             .filter(|key| !key.is_null())
@@ -42,10 +42,17 @@ impl fmt::Display for Redacted<'_> {
                 .iter_mut()
                 .for_each(|target| rewrite(target, redact_target));
         }
+        settings
+    }
+}
+
+impl fmt::Display for Redacted<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "audit configuration version={} settings={settings}",
-            self.0.version()
+            "audit configuration version={} settings={}",
+            self.0.version(),
+            self.0.redacted_settings()
         )
     }
 }

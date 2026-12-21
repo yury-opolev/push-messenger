@@ -41,7 +41,7 @@ pub(crate) async fn call_ended<T: Tx>(
         let payload = Payload::CallEnded(call(row)?);
         let actor = rule::actor(&states, row.user);
         let record = Draft::new(actor, row.ended_at, payload).build(settings);
-        tx.queue_audit_record(&record).await?;
+        super::enqueue(tx, settings, &record).await?;
     }
     Ok(())
 }

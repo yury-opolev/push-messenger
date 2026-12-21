@@ -139,7 +139,7 @@ pub(crate) async fn contact_changed<T: Tx>(
     let actor = super::rule::actor(&states, step.actor);
     let mut record = Draft::new(actor, at.now, payload).build(settings);
     record.policy_version = step.policy_version;
-    tx.queue_audit_record(&record).await
+    super::enqueue(tx, settings, &record).await
 }
 
 /// Queues the end of a deleted agent's relationship with `peer`, when there is one to end:

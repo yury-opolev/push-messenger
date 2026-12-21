@@ -9,7 +9,10 @@
 
 use super::disclosure::{AuditDisclosure, AuditReason};
 use super::transition::flags_of;
-use super::{AuditRun, AuditTx, RecordingState, current};
+use push_audit::record::trail::ConfigApplied;
+use push_audit::record::{Actor, Payload};
+
+use super::{AuditRun, AuditTx, Draft, RecordingState, current};
 use crate::clock::Clock;
 use crate::error::DomainResult;
 use crate::groups::system_entry;
@@ -90,12 +93,27 @@ where
 {
     /// A run with audit on starts a new generation, before it serves: a sweep of a replica
     /// with audit off then stops at its next step. With audit off it does nothing.
+    /// It also registers the effective settings, and queues an `audit.config` record when
+    /// they differ from the current ones (A2).
     pub async fn register_audit_on(&self) -> DomainResult<()> {
-        if self.audit.is_none() {
+        let Some(settings) = self.audit.as_deref() else {
             return Ok(());
-        }
+        };
+        let now = self.clock.now();
         let mut tx = self.store.begin().await?;
-        tx.begin_audit_on(self.clock.now()).await?;
+        tx.begin_audit_on(now).await?;
+        let redacted = settings.config().redacted_settings();
+        let changed = tx
+            .register_audit_config(settings.version(), &redacted.to_string())
+            .await?;
+        if let Some(previous_version) = changed {
+            let payload = Payload::ConfigApplied(ConfigApplied {
+                settings: redacted,
+                previous_version,
+            });
+            let record = Draft::new(Actor::service(), now, payload).build(settings);
+            super::enqueue(&mut tx, settings, &record).await?;
+        }
         tx.commit().await
     }
 

@@ -116,9 +116,16 @@ pub(crate) fn domain_error(error: DomainError) -> Status {
         DomainError::OutgoingNotFound => (Code::NotFound, ErrorCode::TargetNotFound),
         DomainError::NotAvailable(_) => (Code::FailedPrecondition, ErrorCode::NotAvailable),
         DomainError::Conflict => (Code::Aborted, ErrorCode::Unavailable),
+        DomainError::AuditUnavailable => (Code::Unavailable, ErrorCode::AuditUnavailable),
         DomainError::KickFailed(_) => (Code::Unavailable, ErrorCode::Unavailable),
         DomainError::Store(_) => (Code::Unavailable, ErrorCode::Unavailable),
     };
+    wire_error(code, error_code, error)
+}
+
+/// The status of `error` with its client error code: its message, whether a retry may
+/// help, and the details some errors carry.
+fn wire_error(code: Code, error_code: ErrorCode, error: DomainError) -> Status {
     let message = match &error {
         DomainError::Store(_) => "a temporary storage problem; retry".to_owned(),
         DomainError::KickFailed(_) => "the change was saved but not delivered; retry".to_owned(),
@@ -680,6 +687,11 @@ mod tests {
             ),
             (DomainError::Conflict, Code::Aborted, ErrorCode::Unavailable),
             (
+                DomainError::AuditUnavailable,
+                Code::Unavailable,
+                ErrorCode::AuditUnavailable,
+            ),
+            (
                 DomainError::KickFailed("redis down".into()),
                 Code::Unavailable,
                 ErrorCode::Unavailable,
@@ -697,6 +709,7 @@ mod tests {
                 DomainError::DeviceNotKnownYet
                     | DomainError::Conflict
                     | DomainError::KickFailed(_)
+                    | DomainError::AuditUnavailable
                     | DomainError::Store(_)
                     | DomainError::RateLimited { .. }
             );
@@ -710,7 +723,7 @@ mod tests {
         }
         // Only the retryable errors, the template errors, an unknown agent (as an unknown
         // user) and an action that does not wait (as a missing target) share a client code.
-        assert_eq!(client_codes.len(), 29);
+        assert_eq!(client_codes.len(), 30);
         let limited = error_from_status(&domain_error(DomainError::RateLimited {
             retry_after_s: 42,
         }));

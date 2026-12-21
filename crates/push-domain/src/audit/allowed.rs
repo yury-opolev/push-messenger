@@ -113,7 +113,7 @@ pub(crate) async fn held_action<T: Tx>(
     let actor = rule::actor(&states, action.agent);
     let mut record = Draft::new(actor, at.now, payload).build(settings);
     record.policy_version = tx.audit_held_action(action.action_id).await?;
-    tx.queue_audit_record(&record).await
+    super::enqueue(tx, settings, &record).await
 }
 
 /// The version of a policy: the SHA-256 of its name and value. Records made under the
@@ -159,7 +159,7 @@ async fn queue_policy<T: Tx>(
     let mut record =
         Draft::new(rule::actor(&states, change.owner), at.now, payload).build(settings);
     record.policy_version = Some(version);
-    tx.queue_audit_record(&record).await
+    super::enqueue(tx, settings, &record).await
 }
 
 /// The value of one of an agent's policies, as a label. The outgoing policy covers

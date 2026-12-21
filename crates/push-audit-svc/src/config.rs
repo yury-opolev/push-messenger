@@ -8,6 +8,7 @@
 //! | `PUSH_AUDIT_ARCHIVE_URL` | The locked archive: finalized days and manifests. |
 //! | `PUSH_AUDIT_STAGING_URL` | The unlocked staging area of the open day. |
 //! | `PUSH_AUDIT_KEY_PROVIDER` | `local`, or a cloud key provider of attachments. |
+//! | `PUSH_AUDIT_UNLOCKED_ARCHIVE` | `1` skips the lock probe of the archive, for development. |
 //!
 //! In Entra mode the database is named by `PUSH_MESSAGING_DATABASE_HOST`, `_PORT`, `_NAME`,
 //! `_USER` and `_CA_FILE` instead of the URL.
@@ -21,6 +22,7 @@ use crate::keys::TrailKey;
 pub const PREVIEW_VARIABLE: &str = "PUSH_AUDIT_PREVIEW";
 pub const ARCHIVE_URL: &str = "PUSH_AUDIT_ARCHIVE_URL";
 pub const STAGING_URL: &str = "PUSH_AUDIT_STAGING_URL";
+pub const UNLOCKED_ARCHIVE: &str = "PUSH_AUDIT_UNLOCKED_ARCHIVE";
 
 /// message-svc's database, which push-audit reaches as the drain role.
 pub const MESSAGING_DATABASE: DatabaseVars = DatabaseVars {
@@ -68,6 +70,8 @@ pub struct ServiceConfig {
     pub archive_url: String,
     pub staging_url: String,
     pub key: TrailKey,
+    /// Whether the archive must prove its lock at start ([`crate::lock_probe`]).
+    pub probe_lock: bool,
 }
 
 impl std::fmt::Debug for ServiceConfig {
@@ -77,6 +81,7 @@ impl std::fmt::Debug for ServiceConfig {
             .field("enabled", &self.audit.enabled)
             .field("database", &self.database)
             .field("key", &self.key)
+            .field("probe_lock", &self.probe_lock)
             .finish_non_exhaustive()
     }
 }
@@ -107,7 +112,21 @@ pub fn from_lookup(lookup: &dyn Fn(&str) -> Option<String>) -> Result<Startup, S
         archive_url,
         staging_url,
         key: TrailKey::from_lookup(lookup)?,
+        probe_lock: probe_lock(lookup)?,
     })))
+}
+
+/// Whether the lock probe runs. `PUSH_AUDIT_UNLOCKED_ARCHIVE=1` skips it, for development
+/// only: nothing then proves that the archive refuses changes.
+fn probe_lock(lookup: &dyn Fn(&str) -> Option<String>) -> Result<bool, StartupError> {
+    match lookup(UNLOCKED_ARCHIVE).as_deref().map(str::trim) {
+        None | Some("") => Ok(true),
+        Some("1") => Ok(false),
+        Some(_) => Err(StartupError::Invalid {
+            name: UNLOCKED_ARCHIVE,
+            reason: "must be 1 or unset".into(),
+        }),
+    }
 }
 
 /// The archive and staging URLs. They must differ: staging is deleted, the archive is locked.

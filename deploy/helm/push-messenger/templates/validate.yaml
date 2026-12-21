@@ -9,6 +9,7 @@
 {{- include "push.checkAgents" . -}}
 {{- include "push.checkAttachments" . -}}
 {{- include "push.checkAudit" . -}}
+{{- include "push.checkAuditService" . -}}
 {{- range $name := list "auth" "messageSvc" "gateway" "worker" "smoke" -}}
 {{- $_ := include "push.image" (index $.Values.images $name) -}}
 {{- end -}}

@@ -687,7 +687,6 @@ function-lines	crates/push-message-svc Config::from_lookup	107
 function-lines	crates/push-message-svc Metrics::render	66
 function-lines	crates/push-message-svc answer	211
 function-lines	crates/push-message-svc attachment_operation	66
-function-lines	crates/push-message-svc domain_error	73
 function-lines	crates/push-message-svc frame_event	73
 function-lines	crates/push-message-svc get_presence	68
 function-lines	crates/push-message-svc notifications	150

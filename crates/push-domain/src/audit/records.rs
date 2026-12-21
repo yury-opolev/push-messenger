@@ -5,7 +5,7 @@ use push_audit::record::chat::{
     MessageDeleted, MessageEdited, MessageSent,
 };
 use push_audit::record::{Payload, RecordKind};
-use push_audit::{AttachmentMode, Content, EventFamily, Hash};
+use push_audit::{AttachmentMode, Content, EventFamily, Hash, SinkFailure};
 
 use super::transition::announce;
 use super::{AuditSettings, Recording, current, evaluate, queue};
@@ -20,7 +20,9 @@ use crate::templates::AnswerBody;
 /// Queues the record of a message just sent, when audit is on and the rule records it.
 /// `members` are every member row that the send loaded. When the send finds that the
 /// conversation started or stopped being recorded, as after the settings changed, it
-/// tells the members: the events to publish after the commit.
+/// tells the members: the events to publish after the commit. With `onSinkFailure:
+/// failClosed`, a send in a recorded conversation fails with `AuditUnavailable` while the
+/// sink writer's heartbeat is stale or the outbox is full.
 pub(crate) async fn sent<T: Tx>(
     tx: &mut T,
     settings: Option<&AuditSettings>,
@@ -36,6 +38,7 @@ pub(crate) async fn sent<T: Tx>(
     let at = receipt.server_ts;
     let evaluation = evaluate(tx, settings, conversation, members, at).await?;
     if evaluation.recorded {
+        check_sink(tx, settings).await?;
         record_sent(tx, settings, &evaluation.recording, receipt).await?;
     }
     announce(tx, settings, &evaluation, None, at).await
@@ -66,7 +69,25 @@ async fn record_sent<T: Tx>(
         answer: card_answer(&entry),
         attachments,
     });
-    queue(tx, settings, recording, &entry, payload).await
+    let queued = queue(tx, settings, recording, &entry, payload).await?;
+    match queued || !fail_closed(settings) {
+        true => Ok(()),
+        false => Err(DomainError::AuditUnavailable),
+    }
+}
+
+fn fail_closed(settings: &AuditSettings) -> bool {
+    settings.config().on_sink_failure == SinkFailure::FailClosed
+}
+
+/// With `failClosed`, refuses a send while the sink writer's heartbeat is stale or the
+/// outbox is full, whether or not the settings record the send itself.
+async fn check_sink<T: Tx>(tx: &mut T, settings: &AuditSettings) -> DomainResult<()> {
+    let bound = settings.config().buffer.max_records;
+    if !fail_closed(settings) || tx.audit_sink_admits(bound).await? {
+        return Ok(());
+    }
+    Err(DomainError::AuditUnavailable)
 }
 
 /// Queues the record of `change`, an edit or delete of `target`, when audit is on and the
@@ -127,7 +148,9 @@ pub(crate) async fn changed<T: Tx>(
         states: tx.audit_members(&[change.sender_id]).await?,
         members,
     };
-    queue(tx, settings, &recording, change, payload).await
+    queue(tx, settings, &recording, change, payload)
+        .await
+        .map(drop)
 }
 
 /// The entry this transaction appended, as stored.

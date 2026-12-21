@@ -6,6 +6,21 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Audit sink writer operations (preview).** `auditService.enabled` in the chart deploys
+  push-audit and mounts the audit settings into message-svc. It is off by default, and the
+  chart then renders as before. The new image target is `audit`. push-audit refuses S3,
+  Azure and GCS archives until it can verify their lock. A store of local files runs only
+  with `PUSH_AUDIT_UNLOCKED_ARCHIVE=1`, and the trail then records `archive.unverified`.
+  push-audit writes a heartbeat into `messaging.audit_sink_state`. Over `buffer.maxRecords`,
+  message-svc refuses and counts new records, and messages still flow. The count lives in
+  `messaging.audit_capacity` and the chat transaction. push-audit records each gap as
+  `sink.outage`. message-svc and push-audit queue an `audit.config` record when the settings
+  change. message-svc now accepts `onSinkFailure: failClosed`: sends in recorded
+  conversations fail with `ERROR_CODE_AUDIT_UNAVAILABLE` while the sink is down. Migration
+  0023 adds the tables, and the drain role may now queue records. See
+  [heartbeat and outages](docs/audit-trail.md#heartbeat-and-outages) and
+  [the chart](docs/audit-trail.md#the-chart).
+
 - **Audit sink writer (preview).** The new binary `push-audit` drains message-svc's audit
   outbox. It chains each record into the day and stages each batch as a sealed part. Once
   a day ends, it writes the day's hourly objects and manifest to the archive store. It

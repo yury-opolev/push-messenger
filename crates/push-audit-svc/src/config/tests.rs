@@ -171,3 +171,24 @@ fn entra_mode_reads_the_database_host_and_the_identity() {
         matches!(config.database, DatabaseTarget::Entra(ref database) if database.name == "push_messaging")
     );
 }
+
+#[test]
+fn the_lock_probe_runs_unless_the_development_override_skips_it() {
+    let probed = |environment: Environment| match environment.read() {
+        Ok(Startup::Run(config)) => Ok(config.probe_lock),
+        Ok(Startup::Off) => panic!("audit on must run"),
+        Err(error) => Err(error),
+    };
+
+    assert!(probed(Environment::new(ENABLED)).unwrap());
+    assert!(probed(Environment::new(ENABLED).with(UNLOCKED_ARCHIVE, " ")).unwrap());
+    assert!(!probed(Environment::new(ENABLED).with(UNLOCKED_ARCHIVE, "1")).unwrap());
+    let invalid = probed(Environment::new(ENABLED).with(UNLOCKED_ARCHIVE, "yes"));
+    assert!(matches!(
+        invalid,
+        Err(StartupError::Invalid {
+            name: UNLOCKED_ARCHIVE,
+            ..
+        })
+    ));
+}

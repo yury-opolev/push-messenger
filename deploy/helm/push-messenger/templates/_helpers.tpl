@@ -1358,6 +1358,10 @@ datastores this workload reaches. Arguments: root, key, postgres, redis (boolean
     - name: PUSH_AUTH_WORKER_ROLE
       value: {{ . | quote }}
     {{- end }}
+    {{- with $step.drain }}
+    - name: PUSH_AUDIT_DRAIN_ROLE
+      value: {{ . | quote }}
+    {{- end }}
     {{- if $root.Values.postgres.external.caConfigMap }}
     - name: PUSH_DATABASE_CA_FILE
       value: /etc/push/postgres-ca/ca.crt

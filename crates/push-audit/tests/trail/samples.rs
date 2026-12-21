@@ -15,8 +15,8 @@ use push_audit::record::system::{
     PolicyChanged, PolicyName,
 };
 use push_audit::record::trail::{
-    AccessAction, AccessFilter, ActorFilter, ConfigApplied, FilterMode, KeysDestroyed,
-    OptOutChanged, RecordingChanged, SinkOutage, TrailAccessed,
+    AccessAction, AccessFilter, ActorFilter, ArchiveUnverified, ConfigApplied, FilterMode,
+    KeysDestroyed, OptOutChanged, RecordingChanged, SinkOutage, TrailAccessed,
 };
 use push_audit::record::{
     Actor, ActorKind, AuditRecord, Body, Correlation, Member, Payload, RecordKind, Sealed,
@@ -330,6 +330,10 @@ fn trail_samples() -> Vec<AuditRecord> {
             subject: id(2),
             months: vec!["2026-11".to_string(), "2026-12".to_string()],
             reason: label("erasure_request"),
+        })),
+        trail_record(Payload::ArchiveUnverified(ArchiveUnverified {
+            backend: label("file"),
+            reason: label("unlocked_override"),
         })),
     ]
 }

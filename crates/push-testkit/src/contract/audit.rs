@@ -49,8 +49,8 @@ async fn queued_records_are_read_back_in_order<B: Backend>(backend: &B) {
     let chat = ConversationId::new();
     let (first, second) = (record(chat, "one"), record(chat, "two"));
     let mut tx = store.begin().await.unwrap();
-    tx.queue_audit_record(&first).await.unwrap();
-    tx.queue_audit_record(&second).await.unwrap();
+    assert!(tx.queue_audit_record(&first, None).await.unwrap());
+    assert!(tx.queue_audit_record(&second, None).await.unwrap());
     tx.commit().await.unwrap();
 
     let mut tx = store.begin().await.unwrap();
@@ -68,7 +68,7 @@ async fn queued_records_are_read_back_in_order<B: Backend>(backend: &B) {
 async fn a_rolled_back_change_drops_its_record<B: Backend>(backend: &B) {
     let store = backend.store().await;
     let mut tx = store.begin().await.unwrap();
-    tx.queue_audit_record(&record(ConversationId::new(), "gone"))
+    tx.queue_audit_record(&record(ConversationId::new(), "gone"), Some(1))
         .await
         .unwrap();
     tx.rollback().await.unwrap();
@@ -76,6 +76,68 @@ async fn a_rolled_back_change_drops_its_record<B: Backend>(backend: &B) {
     let mut tx = store.begin().await.unwrap();
     assert!(tx.audit_outbox(0, 10).await.unwrap().is_empty());
     tx.rollback().await.unwrap();
+}
+
+async fn a_full_outbox_refuses_counted_records_and_the_sink_starts_unhealthy<B: Backend>(
+    backend: &B,
+) {
+    let store = backend.store().await;
+    let chat = ConversationId::new();
+    let mut tx = store.begin().await.unwrap();
+    assert!(!tx.audit_sink_admits(1).await.unwrap());
+    assert!(
+        tx.queue_audit_record(&record(chat, "rolled back"), Some(1))
+            .await
+            .unwrap()
+    );
+    tx.rollback().await.unwrap();
+
+    let mut tx = store.begin().await.unwrap();
+    assert!(
+        tx.queue_audit_record(&record(chat, "kept"), Some(1))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !tx.queue_audit_record(&record(chat, "refused"), Some(1))
+            .await
+            .unwrap()
+    );
+    assert!(
+        tx.queue_audit_record(&record(chat, "own"), None)
+            .await
+            .unwrap()
+    );
+    tx.commit().await.unwrap();
+
+    let mut tx = store.begin().await.unwrap();
+    assert!(
+        !tx.queue_audit_record(&record(chat, "refused too"), Some(1))
+            .await
+            .unwrap()
+    );
+    assert_eq!(tx.audit_outbox(0, 10).await.unwrap().len(), 2);
+    assert!(
+        tx.queue_audit_record(&record(chat, "room"), Some(32))
+            .await
+            .unwrap()
+    );
+    tx.rollback().await.unwrap();
+}
+
+async fn the_current_settings_change_once_for_each_new_version<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let mut tx = store.begin().await.unwrap();
+    let first = tx.register_audit_config("a", "{}").await.unwrap();
+    let again = tx.register_audit_config("a", "{}").await.unwrap();
+    let changed = tx.register_audit_config("b", "{}").await.unwrap();
+    let back = tx.register_audit_config("a", "{}").await.unwrap();
+    tx.commit().await.unwrap();
+
+    assert_eq!(first, Some(None));
+    assert_eq!(again, None);
+    assert_eq!(changed, Some(Some("a".to_string())));
+    assert_eq!(back, Some(Some("b".to_string())));
 }
 
 async fn members_report_their_owner_and_latest_opt_out<B: Backend>(backend: &B) {
@@ -239,6 +301,8 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
     case_list![
         queued_records_are_read_back_in_order,
         a_rolled_back_change_drops_its_record,
+        a_full_outbox_refuses_counted_records_and_the_sink_starts_unhealthy,
+        the_current_settings_change_once_for_each_new_version,
         members_report_their_owner_and_latest_opt_out,
         an_opt_out_needs_a_known_user,
         the_recording_state_is_kept_per_conversation,

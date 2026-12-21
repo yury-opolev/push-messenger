@@ -3,10 +3,12 @@
 //! A session connects, waits for the drainer's lock and its lease generation, finds what the
 //! last run left, and removes the outbox rows that staged parts already hold. Only then does
 //! it finalize and delete staged parts. It drains batch by batch, and rolls the archive to
-//! the next day when the day changes. Any failure ends the session.
-//! The records then wait in the outbox, and a new session starts after a pause.
+//! the next day when the day changes. It renews its heartbeat as it goes, and queues the
+//! trail's own records: the settings when they change, and the outages of the sink. Any
+//! failure ends the session. The records then wait in the outbox, and a new session starts
+//! after a pause.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use chrono::Utc;
@@ -19,9 +21,13 @@ use tokio_util::sync::CancellationToken;
 use crate::archive::ledger::Ledger;
 use crate::archive::recover::Recovery;
 use crate::archive::{Archive, Stores};
-use crate::config::{ServiceConfig, Startup, from_lookup};
+use crate::config::{ServiceConfig, Startup, UNLOCKED_ARCHIVE, from_lookup};
 use crate::drain::{Drain, DrainError};
+use crate::lock_probe::{self, Backend};
 use crate::sink;
+use crate::sink_state::{self, Beat};
+use crate::trail::{Trail, Unverified};
+use crate::trail_notes;
 
 /// How the drain paces itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +38,10 @@ pub struct Settings {
     pub interval: Duration,
     /// The chain's shard. Version 1 has one shard.
     pub shard: u32,
+    /// How often the heartbeat is renewed.
+    pub heartbeat: Duration,
+    /// How long one heartbeat holds. message-svc's failClosed refuses sends after it.
+    pub healthy_for: Duration,
 }
 
 impl Default for Settings {
@@ -40,6 +50,8 @@ impl Default for Settings {
             batch: 500,
             interval: Duration::from_secs(1),
             shard: 0,
+            heartbeat: Duration::from_secs(10),
+            healthy_for: Duration::from_secs(60),
         }
     }
 }
@@ -67,6 +79,7 @@ pub async fn serve(
     shutdown: CancellationToken,
 ) -> anyhow::Result<()> {
     push_credentials::install_crypto_provider();
+    let backend = check_lock(config.probe_lock, &config.archive_url)?;
     let stores = Stores {
         locked: sink::open(&config.archive_url)
             .await
@@ -77,19 +90,40 @@ pub async fn serve(
     let azure = config.azure.as_ref().map(AzureConfig::source).transpose()?;
     let tokens = tokens_for(&config.database, azure.as_ref(), shutdown.clone()).await?;
     let connector = Connector::for_target(&config.database, tokens.as_ref())?;
-    drain_until(&connector, &stores, settings, &shutdown).await;
+    let trail = Trail {
+        unverified: Some(Unverified {
+            backend: backend.name(),
+            run: uuid::Uuid::new_v4(),
+        }),
+        ..Trail::of(&config.audit)
+    };
+    drain_until(&connector, &stores, &trail, settings, &shutdown).await;
     Ok(())
+}
+
+/// Refuses an archive whose lock this stage cannot verify. A store of local files passes
+/// only with the development override, unverified, and the trail then says so.
+fn check_lock(probe_lock: bool, archive_url: &str) -> anyhow::Result<Backend> {
+    let backend = lock_probe::check(archive_url, !probe_lock).context("the archive's lock")?;
+    tracing::warn!(
+        backend = backend.name(),
+        "{UNLOCKED_ARCHIVE}=1: NOTHING PROVES THAT THE ARCHIVE REFUSES CHANGES; each session \
+         records archive.unverified; use it for development only"
+    );
+    Ok(backend)
 }
 
 /// Runs drain sessions until `shutdown`, with a pause after each failure.
 pub async fn drain_until(
     connector: &Connector,
     stores: &Stores,
+    trail: &Trail,
     settings: Settings,
     shutdown: &CancellationToken,
 ) {
     while !shutdown.is_cancelled() {
-        if let Err(error) = session(&connector.options(), stores, settings, shutdown).await {
+        let options = connector.options();
+        if let Err(error) = session(&options, stores, trail, settings, shutdown).await {
             report(&error);
             pause(settings.interval, shutdown).await;
         }
@@ -118,6 +152,7 @@ fn report(error: &anyhow::Error) {
 async fn session(
     options: &PgConnectOptions,
     stores: &Stores,
+    trail: &Trail,
     settings: Settings,
     shutdown: &CancellationToken,
 ) -> anyhow::Result<()> {
@@ -125,7 +160,46 @@ async fn session(
     let Some(generation) = locked(&mut drain, settings.interval, shutdown).await? else {
         return Ok(());
     };
-    let recovery = Recovery::find(stores.clone(), &mut drain, settings.shard, generation).await?;
+    sink_state::notice(&mut drain, generation).await?;
+    if trail_notes::note_unverified(&mut drain, trail, generation).await? {
+        tracing::warn!("the archive is unverified; recorded archive.unverified");
+    }
+    let mut archive = recover(&mut drain, stores, settings.shard, generation).await?;
+    if trail_notes::note_config(&mut drain, trail, generation, Utc::now()).await? {
+        tracing::info!(version = %trail.version, "the audit settings changed; recording them");
+    }
+    tracing::info!(day = %archive.day(), generation, "draining the audit outbox");
+    let mut pulse = Pulse {
+        trail,
+        generation,
+        settings,
+        last: None,
+    };
+    while !shutdown.is_cancelled() {
+        sink_state::notice(&mut drain, generation).await?;
+        let now = Timestamp(Utc::now());
+        let behind = now.day() < archive.day();
+        let moved = cycle(&mut drain, &mut archive, settings.batch, now).await?;
+        if !behind {
+            pulse.tick(&mut drain).await?;
+        }
+        if moved == 0 {
+            pause(settings.interval, shutdown).await;
+        }
+    }
+    drain.close().await?;
+    Ok(())
+}
+
+/// Finds what the last run left, removes the outbox rows of the parts it chained, and
+/// resumes the archive on today.
+async fn recover(
+    drain: &mut Drain,
+    stores: &Stores,
+    shard: u32,
+    generation: i64,
+) -> anyhow::Result<Archive> {
+    let recovery = Recovery::find(stores.clone(), drain, shard, generation).await?;
     for part in recovery.stale() {
         tracing::warn!(part, "a stale staging part is ignored");
     }
@@ -133,16 +207,36 @@ async fn session(
         drain.acknowledge(&part, generation).await?;
     }
     let today = Timestamp(Utc::now()).day();
-    let mut archive = recovery.resume(&mut drain, today).await?;
-    tracing::info!(day = %archive.day(), generation, "draining the audit outbox");
-    while !shutdown.is_cancelled() {
-        let now = Timestamp(Utc::now());
-        if cycle(&mut drain, &mut archive, settings.batch, now).await? == 0 {
-            pause(settings.interval, shutdown).await;
+    Ok(recovery.resume(drain, today).await?)
+}
+
+/// The heartbeat of a session, renewed at most once each `settings.heartbeat`.
+struct Pulse<'trail> {
+    trail: &'trail Trail,
+    generation: i64,
+    settings: Settings,
+    last: Option<Instant>,
+}
+
+impl Pulse<'_> {
+    /// Renews the heartbeat when it is due, after a cycle that went through. A cycle that
+    /// fails, as on an unreadable row, ends the session before it, so a stalled drain lets
+    /// the heartbeat expire.
+    async fn tick(&mut self, drain: &mut Drain) -> anyhow::Result<()> {
+        if self
+            .last
+            .is_some_and(|last| last.elapsed() < self.settings.heartbeat)
+        {
+            return Ok(());
         }
+        let beat = Beat {
+            generation: self.generation,
+            healthy_for: self.settings.healthy_for,
+        };
+        sink_state::beat(drain, self.trail, beat).await?;
+        self.last = Some(Instant::now());
+        Ok(())
     }
-    drain.close().await?;
-    Ok(())
 }
 
 /// Waits for the drainer's lock and returns the new lease generation. `None` when shutdown

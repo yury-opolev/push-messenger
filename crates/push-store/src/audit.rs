@@ -1,7 +1,7 @@
 //! The audit tables of the `messaging` schema: the outbox, the recording state of each
 //! conversation and the opt-outs (migration 0016), and the marks of deleted accounts, held
-//! actions and invites (migration 0017), and what the runs remember about audit
-//! (migrations 0018 and 0019).
+//! actions and invites (migration 0017), what the runs remember about audit (migrations
+//! 0018 and 0019), and the bound of the outbox with the sink writer's heartbeat (0023).
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -14,6 +14,7 @@ use push_domain::{ConversationId, DomainError, DomainResult, MessageId, UserId};
 use sqlx::Row;
 use uuid::Uuid;
 
+use crate::audit_capacity;
 use crate::error::store_error;
 use crate::store::PgTx;
 
@@ -145,21 +146,33 @@ impl AuditTx for PgTx {
         .map_err(store_error)?;
         Ok(row.map(|captured_seq| RecordedMessage { captured_seq }))
     }
-    async fn queue_audit_record(&mut self, record: &AuditRecord) -> DomainResult<()> {
-        sqlx::query(
-            "INSERT INTO messaging.audit_outbox \
-             (occurred_at, kind, conversation_id, payload, config_version) \
-             VALUES ($1, $2, $3, $4, $5)",
-        )
-        .bind(record.occurred_at.0)
-        .bind(record.body.kind().as_str())
-        .bind(record.conversation_id)
-        .bind(encode_record(record)?)
-        .bind(&record.config_version)
-        .execute(self.conn())
-        .await
-        .map_err(store_error)?;
-        Ok(())
+    async fn queue_audit_record(
+        &mut self,
+        record: &AuditRecord,
+        bound: Option<i64>,
+    ) -> DomainResult<bool> {
+        let row = audit_capacity::Row {
+            occurred_at: record.occurred_at.0,
+            kind: record.body.kind().as_str(),
+            conversation_id: record.conversation_id,
+            payload: encode_record(record)?,
+            config_version: &record.config_version,
+        };
+        audit_capacity::queue(self.conn(), row, bound).await
+    }
+
+    async fn audit_sink_admits(&mut self, bound: i64) -> DomainResult<bool> {
+        audit_capacity::admits(self.conn(), bound).await
+    }
+
+    async fn register_audit_config(
+        &mut self,
+        version: &str,
+        settings: &str,
+    ) -> DomainResult<Option<Option<String>>> {
+        crate::register_audit_config(self.conn(), version, settings)
+            .await
+            .map_err(store_error)
     }
 
     async fn audit_outbox(&mut self, after: i64, limit: u32) -> DomainResult<Vec<OutboxRow>> {
