@@ -2,6 +2,7 @@
 
 use async_trait::async_trait;
 use push_audit::record::{Day, Timestamp};
+use uuid::Uuid;
 
 use super::{
     DayLock, HotDay, HotError, HotLine, HotMaintenance, HotReader, HotWriter, LoadedDay, Query,
@@ -63,5 +64,9 @@ impl HotMaintenance for NoHot {
 
     async fn drop_day(&self, _: Day) -> Result<(), HotError> {
         Ok(())
+    }
+
+    async fn expire_subject(&self, _: Uuid, _: Day) -> Result<u64, HotError> {
+        Ok(0)
     }
 }

@@ -23,7 +23,7 @@ use super::s3_xml;
 
 /// The version of the Blob service API: the first with version-level immutability is
 /// 2020-10-02.
-const API_VERSION: &str = "2023-11-03";
+pub(super) const API_VERSION: &str = "2023-11-03";
 
 /// The error code of a change that an immutability policy refuses.
 const IMMUTABLE: &str = "BlobImmutableDueToPolicy";
@@ -47,16 +47,16 @@ impl std::fmt::Debug for AzureContainer {
 }
 
 /// One request to the container.
-struct Request<'request> {
-    method: Method,
-    name: Option<&'request str>,
-    query: &'request [(&'request str, &'request str)],
-    headers: &'request [(&'static str, String)],
-    body: Vec<u8>,
+pub(super) struct Request<'request> {
+    pub(super) method: Method,
+    pub(super) name: Option<&'request str>,
+    pub(super) query: &'request [(&'request str, &'request str)],
+    pub(super) headers: &'request [(&'static str, String)],
+    pub(super) body: Vec<u8>,
 }
 
 impl<'request> Request<'request> {
-    fn new(method: Method, name: Option<&'request str>) -> Request<'request> {
+    pub(super) fn new(method: Method, name: Option<&'request str>) -> Request<'request> {
         Request {
             method,
             name,
@@ -82,7 +82,7 @@ impl AzureContainer {
         })
     }
 
-    async fn send(&self, request: Request<'_>) -> Result<Answer, SinkError> {
+    pub(super) async fn send(&self, request: Request<'_>) -> Result<Answer, SinkError> {
         let key = request.name.map(|name| self.prefix.key(name));
         let url = wire_url(&self.base, key.as_deref(), request.query);
         let token = self.credentials.get_credential().await?;
@@ -249,7 +249,7 @@ fn immutability(answer: &Answer) -> Result<Option<Retention>, SinkError> {
 }
 
 /// A date as the headers of Azure write it.
-fn http_date(time: DateTime<Utc>) -> String {
+pub(super) fn http_date(time: DateTime<Utc>) -> String {
     time.format("%a, %d %b %Y %H:%M:%S GMT").to_string()
 }
 
@@ -264,9 +264,9 @@ fn refused(answer: &Answer) -> bool {
     answer.status == StatusCode::CONFLICT && code(answer).as_deref() == Some(IMMUTABLE)
 }
 
-fn unexpected(answer: &Answer) -> SinkError {
+pub(super) fn unexpected(answer: &Answer) -> SinkError {
     rest::unexpected(answer, code(answer))
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::sink) mod tests;

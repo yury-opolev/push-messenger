@@ -89,6 +89,26 @@ async fn after_two_migrations_the_runtime_role_only_queues_and_the_drain_role_on
 }
 
 #[tokio::test]
+async fn the_drain_role_keeps_the_retention_state_and_reads_the_deletions() {
+    let world = World::new().await;
+    let mut wanted = vec![];
+    for (object, right) in [
+        ("messaging.deleted_user", "SELECT"),
+        ("messaging.deleted_user", "INSERT"),
+        ("messaging.audit_deleted_account", "SELECT"),
+        ("messaging.audit_deleted_account", "DELETE"),
+        ("messaging.audit_deleted_subject", "UPDATE"),
+        ("messaging.audit_expired_day", "INSERT"),
+        ("messaging.audit_expired_day", "DELETE"),
+        ("messaging.audit_hold_state", "UPDATE"),
+    ] {
+        wanted.push(privilege(&world, "push_audit_drain", object, right).await);
+    }
+
+    assert_eq!(wanted, [true, false, true, false, true, true, false, true]);
+}
+
+#[tokio::test]
 async fn rows_are_drained_in_snapshot_eligible_order_so_ids_may_go_down_along_the_chain() {
     let world = World::new().await;
     let mut drain = world.drain().await;

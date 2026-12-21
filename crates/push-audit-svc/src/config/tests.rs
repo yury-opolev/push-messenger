@@ -219,6 +219,31 @@ fn the_hot_database_must_not_be_the_messaging_database() {
 }
 
 #[test]
+fn a_legal_hold_needs_an_azure_archive() {
+    let held = ENABLED.replacen(
+        "\"deletedAccountDays\": 365",
+        "\"deletedAccountDays\": 365, \"legalHold\": true",
+        1,
+    );
+
+    let refused = Environment::new(&held).read();
+    assert!(
+        matches!(refused, Err(StartupError::Invalid { name, ref reason }) if name == ARCHIVE_URL && reason.contains("legal hold"))
+    );
+    let azure = Environment::new(&held)
+        .with(
+            ARCHIVE_URL,
+            "https://trail.blob.core.windows.net/audit/days",
+        )
+        .with(
+            STAGING_URL,
+            "https://trail.blob.core.windows.net/audit/staging",
+        )
+        .read();
+    assert!(matches!(azure, Ok(Startup::Run(_))), "{azure:?}");
+}
+
+#[test]
 fn the_tables_backend_is_refused_until_it_exists() {
     let tables = enabled_with_hot(r#"{"backend": "tables", "tables": {"account": "audit"}}"#);
 

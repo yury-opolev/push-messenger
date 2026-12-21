@@ -13,12 +13,15 @@ usage:
   push-admin audit load --from <YYYY-MM-DD> --to <YYYY-MM-DD>
                         [--conversation <id>] [--user <id> | --agent <id>]
                         [--as author|member|both] [--server <url>] [--json]
+  push-admin audit erase --subject <id> --reason <label> [--through <YYYY-MM>]
+                         [--server <url>] [--json]
   push-admin audit status [--server <url>] [--json]
 
 The server is --server or PUSH_ADMIN_URL. The credential is PUSH_ADMIN_TOKEN, or
 PUSH_ADMIN_ENTRA_TOKEN for a Microsoft Entra ID token; either may be set as a _FILE.
 The target is a directory or blob://<account>/<container>[/<prefix>] that the server allows.
-A load brings finalized days back into the hot store for a time, and records who asked.";
+A load brings finalized days back into the hot store for a time, and records who asked.
+An erase destroys the data keys of one account, so its sealed payloads cannot be read again.";
 
 /// Why the arguments are not a command. The text is for the person at the terminal.
 #[derive(Debug, PartialEq, Eq)]
@@ -29,6 +32,7 @@ pub enum Command {
     Help,
     Export(ExportArgs),
     Load(LoadArgs),
+    Erase(EraseArgs),
     Status(StatusArgs),
 }
 
@@ -57,6 +61,16 @@ pub struct LoadArgs {
     pub to: String,
     pub conversation: Option<Uuid>,
     pub actor: Option<ActorArg>,
+    pub server: Option<String>,
+    pub json: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct EraseArgs {
+    pub subject: Uuid,
+    pub reason: String,
+    /// The last month to destroy, written `YYYY-MM`.
+    pub through: Option<String>,
     pub server: Option<String>,
     pub json: bool,
 }
@@ -93,6 +107,7 @@ fn audit(args: &[String]) -> Result<Command, UsageError> {
     match name.as_str() {
         "export" => export(rest).map(Command::Export),
         "load" => load(rest).map(Command::Load),
+        "erase" => erase(rest).map(Command::Erase),
         "status" => status(rest).map(Command::Status),
         other => Err(usage_error(format!("unknown command audit {other}"))),
     }
@@ -201,6 +216,27 @@ fn load(args: &[String]) -> Result<LoadArgs, UsageError> {
         to: day(&flags, "--to")?,
         conversation: flags.id("--conversation")?,
         actor: actor(&flags)?,
+        server: flags.optional("--server"),
+        json: flags.switch("--json"),
+    })
+}
+
+fn erase(args: &[String]) -> Result<EraseArgs, UsageError> {
+    let values = ["--subject", "--reason", "--through", "--server"];
+    let flags = Flags::parse(args, &values, &["--json"])?;
+    let through = flags.optional("--through");
+    if let Some(month) = &through
+        && NaiveDate::parse_from_str(&format!("{month}-01"), "%Y-%m-%d").is_err()
+    {
+        return Err(usage_error("--through must be a month written YYYY-MM"));
+    }
+    let subject = flags
+        .id("--subject")?
+        .ok_or_else(|| usage_error("--subject is required"))?;
+    Ok(EraseArgs {
+        subject,
+        reason: flags.required("--reason")?,
+        through,
         server: flags.optional("--server"),
         json: flags.switch("--json"),
     })

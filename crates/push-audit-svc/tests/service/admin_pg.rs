@@ -7,6 +7,7 @@ use chrono::Utc;
 use push_audit::Exports;
 use push_audit::record::trail::AccessAction;
 use push_audit::record::{Body, Payload};
+use push_audit::retention::Policy;
 use push_audit::{AuditConfig, Segment, decode_line};
 use push_audit_svc::access::{AccessLog, AdminActor, PgAccessLog};
 use push_audit_svc::admin::{ActionError, AdminActions, ExportInput, TrailAdmin};
@@ -93,6 +94,9 @@ pub fn trail_admin(
         status: settings(),
         sources: Arc::new(sources),
         permits: TrailAdmin::permits(),
+        keys: None,
+        eraser: None,
+        retention: Policy::new(&AuditConfig::default().retention),
     }
 }
 

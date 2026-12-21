@@ -19,8 +19,8 @@ The chart writes that file as `audit.json` in the ConfigMap `<release>-audit`. I
 | `attachments` | `bytes` | `bytes`, `hash` or `metadata` |
 | `optOut.people`, `optOut.agents` | `disallowed` | `disallowed` or `allowed` |
 | `retention.days`, `retention.deletedAccountDays` | none | Positive days. Required when audit is on. |
-| `retention.legalHold` | `false` | `true` suspends expiry. |
-| `erasure` | `none` | `none` or `cryptoShred` |
+| `retention.legalHold` | `false` | `true` suspends expiry and holds every archive object. Azure only. |
+| `erasure` | `none` | `none`, or `cryptoShred` for sealed payloads that erasure makes unreadable. |
 | `sink.primary` | none | `{ type: immutableBlob, provider, container, keyRef }`. Required when audit is on. |
 | `sink.format` | `jsonl` | `jsonl`, compressed with zstd. `parquet` is planned. |
 | `sink.export` | `[]` | `{ type: otlp, syslog or webhook, endpoint }` |
@@ -65,10 +65,12 @@ The chart and the services refuse these settings with the same words:
 - An empty export target.
 - An export target URL with a user name, query string or fragment.
 - `onSinkFailure: failClosed` without `sink.primary`.
+- `erasure: cryptoShred` without `hot.backend: postgres`, which keeps the data keys.
+- `retention.legalHold: true` with an archive that is not on Azure. The service refuses it at start.
 
 ### Retention of deleted accounts
 
-The storage lock covers a whole container. It therefore keeps every record for the longer of the two retention periods. A shorter `deletedAccountDays` applies only to exports and the hot store. Only `erasure: cryptoShred` makes it real, because it destroys the keys. The services warn at start when the periods differ and `erasure` is `none`.
+The storage lock covers a whole container. It therefore keeps every record for the longer of the two retention periods. A shorter `deletedAccountDays` applies only to exports and the hot store. Only `erasure: cryptoShred` makes it real, because it destroys the keys. The services warn at start when the periods differ and `erasure` is `none`. See [Retention and erasure](#retention-and-erasure).
 
 A locked period can only be extended, never shortened. Choose it with care.
 
@@ -185,7 +187,7 @@ The same rule decides the records of other changes. A change in a conversation i
 - auth-svc does not say who deleted the account, so the server is the actor. Records queued before the deletion stay in the outbox.
 - `messaging.audit_deleted_account` marks each deletion that the trail has, so a replay is not recorded again. Chat's own tombstone does not decide this. A deletion that chat learned of while audit was off is marked when it is replayed later.
 - The marker's time is the time of chat's tombstone, when chat first learned of the deletion. A replay does not move it.
-- While audit is off, a deletion writes nothing for the trail. The deleted account's records then keep `retention.days`, as every account's records do. When `deletedAccountDays` is the shorter period, as is usual, nothing expires early. Chat keeps each deletion and its time in its tombstone, so the retention stage can reconcile these deletions later.
+- While audit is off, a deletion writes nothing for the trail. The deleted account's records then keep `retention.days`, as every account's records do. When `deletedAccountDays` is the shorter period, as is usual, nothing expires early. Chat keeps each deletion and its time in its tombstone. The retention loop reads these tombstones, so a deletion while audit was off still gets `deletedAccountDays` from its time (see [Retention and erasure](#retention-and-erasure)).
 - A call record holds the call id, the peer, the start, answer and end times, the duration, the outcome and whether an agent started it. Audio and transcripts are never recorded. A call has one record, from the caller's side.
 ### Disclosure and opt-out
 
@@ -475,7 +477,7 @@ The identity of push-audit needs these rights on the archive bucket: `s3:PutObje
 
 #### S3 lifecycle
 
-Do not enable expiration of current versions on the archive's prefixes. On a versioned bucket it adds a delete marker to each expired object. push-audit then refuses that object as hidden, and a restart or a finalize that needs it stops. Expiring old records needs handling that knows which deletions are allowed. A later retention stage adds it. Until then the archive keeps every record. A rule that expires only noncurrent versions or old delete markers is also unneeded: push-audit never replaces an archive object.
+Do not enable expiration of current versions on the archive's prefixes. On a versioned bucket it adds a delete marker to each expired object. push-audit then refuses that object as hidden, and a restart or a finalize that needs it stops. Expiring old records needs handling that knows which deletions are allowed. On Azure, see [The days the archive may delete](#the-days-the-archive-may-delete). On S3 the archive keeps every record. A rule that expires only noncurrent versions or old delete markers is also unneeded: push-audit never replaces an archive object.
 
 The tests run the probe against MinIO with Object Lock in compliance mode. They also run it against a fake bucket in memory. Neither proves the WORM storage of a provider. They show only that push-audit checks the answers. Rehearse the probe once against the real bucket before you rely on it.
 
@@ -564,19 +566,22 @@ The schema `audit` belongs to the identity that migrates. The service never owns
 
 - `audit.record` is partitioned by day. Each row has the day, shard, sequence number, record id, conversation, actor, kind, time and member ids of a snapshot. It also holds `line`, the chained JSONL line as the archive holds it. So the hot output matches the archive output byte for byte.
 - `audit.loaded_day` has one row for each day that was loaded whole from its verified manifest. The row is the marker.
+- `audit.data_key` and `audit.key_destruction` hold the data keys of `erasure: cryptoShred` (see [Retention and erasure](#retention-and-erasure)). Migration `0004_erasure.sql` adds them.
+- `audit.expire_subject` deletes the rows of one account before a day. The maintenance role runs it, for the rows of a deleted account whose retention is over.
 - `audit.create_day`, `audit.reset_day`, `audit.drop_day` and `audit.day_status` are functions that run with the owner's rights. Only the owner of a table may create or drop its partitions, so the maintenance role gets these functions and no table rights. `audit.drop_day` refuses a day without a marker. `audit.reset_day` empties a day and removes its marker.
 
 ### Roles
 
-Three group roles split the work. They cannot log in.
+Four group roles split the work. They cannot log in. The keys role needs to exist only with `erasure: cryptoShred`. It cannot read `audit.record`, and no other role can read the keys.
 
 | Role | Default name | Rights |
 | --- | --- | --- |
 | Writer | `push_audit_writer` | `INSERT` on both tables. It cannot read, change or delete. |
 | Export | `push_audit_export` | `SELECT` on both tables. |
-| Maintenance | `push_audit_maintenance` | `EXECUTE` on the three functions. No table rights. |
+| Maintenance | `push_audit_maintenance` | `EXECUTE` on the functions. No table rights. |
+| Keys | `push_audit_keys` | `SELECT`, `INSERT` and `DELETE` on `audit.data_key`. `SELECT`, `INSERT` and `UPDATE (recorded_at)` on `audit.key_destruction`. Needed only with `erasure: cryptoShred`. |
 
-The names come from `PUSH_AUDIT_HOT_WRITER_ROLE`, `PUSH_AUDIT_HOT_EXPORT_ROLE` and `PUSH_AUDIT_HOT_MAINTENANCE_ROLE`. A write is `INSERT … ON CONFLICT DO NOTHING`, which needs only `INSERT`. So a line that is in the store already is left as it is.
+The names come from `PUSH_AUDIT_HOT_WRITER_ROLE`, `PUSH_AUDIT_HOT_EXPORT_ROLE`, `PUSH_AUDIT_HOT_MAINTENANCE_ROLE` and `PUSH_AUDIT_HOT_KEYS_ROLE`. A write is `INSERT … ON CONFLICT DO NOTHING`, which needs only `INSERT`. So a line that is in the store already is left as it is.
 
 The service signs in as one login that does not inherit the group roles (`NOINHERIT`). Each connection pool runs `SET ROLE` for its job. This separates code paths. It does not protect against a compromised process, which holds the login and so every role. The archive remains the record.
 
@@ -623,23 +628,114 @@ The group roles and the login come first. On a plain server:
 CREATE ROLE push_audit_writer NOLOGIN;
 CREATE ROLE push_audit_export NOLOGIN;
 CREATE ROLE push_audit_maintenance NOLOGIN;
+CREATE ROLE push_audit_keys NOLOGIN;
 CREATE ROLE push_audit LOGIN NOINHERIT PASSWORD '…';
-GRANT push_audit_writer, push_audit_export, push_audit_maintenance TO push_audit;
+GRANT push_audit_writer, push_audit_export, push_audit_maintenance, push_audit_keys TO push_audit;
 REVOKE ALL ON DATABASE push_audit FROM PUBLIC;
 GRANT CONNECT ON DATABASE push_audit TO push_audit;
 ```
 
-On Azure Database for PostgreSQL with Entra ID, the Entra administrator creates the login with `pgaadauth_create_principal` and then runs `ALTER ROLE "<principal>" NOINHERIT` and the three `GRANT` statements. The same principal is `postgres.external.users.audit`. It holds all three roles, so the export needs nothing more.
+On Azure Database for PostgreSQL with Entra ID, the Entra administrator creates the login with `pgaadauth_create_principal` and then runs `ALTER ROLE "<principal>" NOINHERIT` and the `GRANT` statement. The same principal is `postgres.external.users.audit`. It holds every role, so the export needs nothing more.
 
 The hot store's variables:
 
 | Variable | Meaning |
 | --- | --- |
 | `PUSH_AUDIT_HOT_DATABASE_URL` | The hot database as the service's login. In Entra mode use `_HOST`, `_PORT`, `_NAME`, `_USER` and `_CA_FILE`. |
-| `PUSH_AUDIT_HOT_WRITER_ROLE`, `PUSH_AUDIT_HOT_EXPORT_ROLE`, `PUSH_AUDIT_HOT_MAINTENANCE_ROLE` | The group role names. |
+| `PUSH_AUDIT_HOT_WRITER_ROLE`, `PUSH_AUDIT_HOT_EXPORT_ROLE`, `PUSH_AUDIT_HOT_MAINTENANCE_ROLE`, `PUSH_AUDIT_HOT_KEYS_ROLE` | The group role names. |
 
 Turning the default `hot.backend: postgres` on is a change for preview installs: push-audit now needs the hot database. Set `hot.backend: none` to keep the old behavior.
 
+## Retention and erasure
+
+Retention decides when a record may go. Erasure makes the payload of a person's or an agent's records unreadable on request. Both rest on one idea: the chain hashes what is stored, so a sealed payload can be destroyed and the day still verifies.
+
+### The expiry rule
+
+A record belongs to its actor, if that actor is a person or an agent. The record of a live account expires `retention.days` after its day. The record of a deleted account expires `retention.deletedAccountDays` after the deletion. It never outlives the storage lock, because the objects go then anyway. A legal hold suspends every expiry.
+
+The retention loop in push-audit runs a pass each hour, beside the keeper. One pass does these steps:
+
+1. It merges the deleted accounts into `messaging.audit_deleted_subject`. It reads the trail's marks in `messaging.audit_deleted_account` and chat's tombstones in `messaging.deleted_user`. The earliest time wins, so a deletion while audit was off counts from the time of its tombstone.
+2. It writes the key destructions that are not yet in the trail.
+3. It sets or clears the legal hold.
+4. Without a legal hold, it destroys the keys of expired months and deletes the hot rows of deleted accounts whose period is over.
+5. It marks the days whose lock is over in `messaging.audit_expired_day`.
+
+A month of keys is destroyed only when the whole month is before the expiry. A pass that fails is logged. The next one tries again.
+
+### Sealed payloads
+
+With `erasure: cryptoShred`, the drain seals the payload of each record of a person or an agent. The kind of the record stays readable, and so do its envelope fields: the actor, the conversation, the members and the time. Records of the trail itself, of the service and of admins stay in the clear.
+
+- The cipher is AES-256-GCM with a random 96-bit nonce.
+- The associated data is the canonical JSON of the record id, the kind and the key id. A payload moved to another record, or given another kind, does not open.
+- The key id is `<account>/<YYYY-MM>/<generation>`. It names the account, the month of the record and the generation of the key.
+- A sealed record carries `sealed` with `key_id`, `nonce` and `ciphertext` instead of `payload`.
+
+Sealing happens before the chain, so the chain hashes the ciphertext. Destroying a key changes no line, and every day still verifies. message-svc never holds keys. If the key store cannot be reached, the drain stops, and the records wait in the outbox.
+
+### The key store
+
+The data keys live in the hot database, in `audit.data_key`, so `erasure: cryptoShred` needs `hot.backend: postgres`. Each key is a random 256-bit key. The trail key wraps it, and only the wrapped key is stored. There is one key for each account and month. The drain keeps a key in memory for at most 30 seconds.
+
+Destroying a key deletes its row and adds a row to `audit.key_destruction` with the time and the reason. A record after a destruction gets the next generation of the key. Each destruction is written to the trail as a `keys.destroyed` record, with the account, the months and the reason. A destruction whose record could not be queued stays marked unrecorded. The next request or pass queues it.
+
+Two risks remain:
+
+- Backups and point-in-time restores of the hot database keep destroyed keys until they age out. Keep the backup window shorter than `retention.deletedAccountDays`, or treat the backup as in scope of an erasure.
+- Losing `audit.data_key` loses every sealed payload. Back the table up with the same care as the trail key.
+
+### Erasure on request
+
+`POST /v1/audit/erasures` destroys the keys of one account. Its JSON body has the `subject`, a `reason` and optionally `through_month`, as `YYYY-MM`. The reason is a label such as `erasure_request`. Without a month, every month up to now is destroyed. `push-admin audit erase` calls it:
+
+```text
+push-admin audit erase --subject <id> --reason erasure_request [--through 2026-06]
+```
+
+The request records an `audit.access` record with the action `erase` before any key goes. It destroys the keys, queues the `keys.destroyed` record and answers with the months it destroyed. These answers refuse it:
+
+| Answer | Meaning |
+| --- | --- |
+| `409 erasure_off` | `erasure` is `none`. Document why in your records of processing. |
+| `409 legal_hold` | A legal hold is on. No account is erased. |
+| `403 forbidden` | The caller is not an audit admin. |
+
+An erasure covers payloads, not the envelope. The actor id, the kind and the time of a record stay in the trail. Plain records, such as those of a trail with `erasure: none`, cannot be erased before the storage lock ends.
+
+### Export of sealed and expired records
+
+An export keeps the lines as the archive holds them. With `erasure: cryptoShred`, the package also has `opened.jsonl`. It has one line for each sealed record:
+
+- `{"record_id": …, "payload": …}` when the key is there.
+- `{"record_id": …, "unrecoverable": "erased 2026-12-21", "reason": "erasure_request"}` when the key was destroyed. The reason is `retention_expired` for an expiry.
+- `{"record_id": …, "unrecoverable": "key_missing"}` when the store never held the key. The day then has the note `key_missing`.
+
+A plain record of an account whose retention is over is replaced by a withheld stub in `records.jsonl`:
+
+```json
+{"day":"2026-01-05","hash":"…","prev_hash":"…","seq":3,"shard":0,"withheld":"retention_expired"}
+```
+
+A stub keeps the place of the record in the chain, with its sequence number and both hashes. The verifier links it to the lines around it and counts it. It cannot recompute the hash of a stub, so it proves that the chain is continuous and not that the withheld content is unchanged. A stub with a wrong link is found.
+
+A day whose lock is over may have no objects left. The export then reports the gap `expired`, and the report stays `complete`. A rebuild of the ledger goes on from the first day the archive still has.
+
+### The days the archive may delete
+
+push-audit never deletes an archive object. At `lock_days` after the day, the loop marks the day in `messaging.audit_expired_day`. Set an Azure lifecycle rule that deletes the current version and the previous versions of the prefixes `days/`, `manifests/` and `committed/` seven days later than the lock, which is `lock_days + 7`. A rule that is shorter than the lock fails harmlessly: the lock refuses it. The data plane cannot show the rule, so the status cannot check it.
+
+### Legal hold
+
+`retention.legalHold: true` suspends all expiry and sets a legal hold on every archive object. It works on Azure only, because the hold is a feature of a blob version. A start with another archive is refused.
+
+- At start, the lock probe sets a hold on the probe blob and reads it back. A store that ignores the hold stops push-audit.
+- Each object that push-audit writes while the hold is on is held at once.
+- A sweep holds the objects that were there before. It goes day by day and keeps its progress in `messaging.audit_hold_state`, so a sweep that stops goes on from its last day. Turning the hold off clears every hold the same way.
+- Erasure and expiry are refused while the hold is on.
+
+push-audit needs the role Storage Blob Data Contributor on the archive container to set a hold. It holds the RBAC action `Microsoft.Storage/storageAccounts/blobServices/containers/write`. The tests use a stand-in server and cannot prove Azure's WORM storage. Rehearse a hold once against a real container before you rely on it.
 ## Admin access
 
 An admin reads the status of the trail and exports it through the admin listener. The `push-admin` command line is its client. Every use of the listener is recorded in the trail itself.
@@ -667,13 +763,14 @@ The answers are JSON with `Cache-Control: no-store`.
 | `429 too_many_failures` | The address failed ten times in a minute. |
 | `400 invalid_request`, `413`, `415` | The body is not valid, is over 4 KiB, or is not JSON. |
 | `400 target_not_allowed`, `target_unsupported`, `target_malformed` | The export target is refused. |
+| `409 erasure_off`, `legal_hold` | An erasure is refused: erasure is off, or a legal hold is on. |
 | `503 unavailable`, `busy` | A store is down, the access cannot be recorded, or two exports already run. |
 
 Each refusal writes one log line on the `security` target with `event=audit.admin.refused`, the address and the reason. It never holds a token.
 
 ### Routes
 
-`GET /v1/audit/status` reads the status. `POST /v1/audit/exports` exports a range of days. Its JSON body has `from`, `to`, `target`, and optionally `conversation` and `actor`. An `actor` has an `id` and a `mode` of `author`, `member` or `both`. Days are `YYYY-MM-DD`. The range runs forward, holds at most 400 days, and ends today or earlier.
+`GET /v1/audit/status` reads the status. `POST /v1/audit/erasures` destroys the keys of an account (see [Retention and erasure](#retention-and-erasure)). `POST /v1/audit/exports` exports a range of days. Its JSON body has `from`, `to`, `target`, and optionally `conversation` and `actor`. An `actor` has an `id` and a `mode` of `author`, `member` or `both`. Days are `YYYY-MM-DD`. The range runs forward, holds at most 400 days, and ends today or earlier.
 
 ### Loading days
 
@@ -695,6 +792,7 @@ An export writes the folder `<target>/<export id>/`:
 | --- | --- |
 | `records.jsonl` | The selected record lines, byte for byte as the archive holds them, in chain order. |
 | `attachments.jsonl` | The metadata of the attachments that the records name. The bytes are not copied. |
+| `opened.jsonl` | With `erasure: cryptoShred`: the opened payload of each sealed record, or why it cannot be opened. |
 | `manifests/<shard>/<day>.json` | The official manifest of each finalized day. |
 | `report.json` | For each day: the source, the number of records, any gap and any note. Also the anchor, the latest manifest of the ledger. |
 | `package.json` | Written last. It holds the export id, the `label`, `created_at`, `expires_at`, the requester, the filter, the record count and the SHA-256 of each other file. |
@@ -714,6 +812,7 @@ A day that neither store gives is a gap in the report, not an error:
 | `before_chain` | The day is before the chain started. Nothing was recorded. It does not make the export incomplete. |
 | `not_finalized` | The day is over but not finalized yet. |
 | `unverified` | The archive could not give a day that verifies, or could not be read, for example an object in an archive tier. |
+| `expired` | The retention of the day is over and its objects may be gone. It does not make the export incomplete. |
 
 A day that is still open gives what the hot store holds, without proof, and is reported as `open`. The export is `complete` only when no day is a gap, except before the chain, and no day is open. `push-admin` then exits with 4.
 
@@ -721,7 +820,7 @@ The hot store reads a whole day for each exported day, so the cost grows with th
 
 ### Access records
 
-Each status read, load and export queues an `audit.access` record before the answer is given. An export queues two. The first states the intent, with the filter and the target and no count. It is queued before the first byte is written, so an export that fails or is cut off still leaves it. The second adds `records` and is queued before `package.json` is published. The export runs to its end even when the caller hangs up. The actor has the kind `admin`. Its id is the Entra object id, or the nil id for the operator token. Its `session_id` is `entra:<tenant>` or `operator-token`, and its `client_ip` is the caller's address. A status read has no filter. A load queues one record with the action `load` and its filter, before the first day is loaded. If a record cannot be queued, the export deletes its files and answers `503`, and nothing is published.
+Each status read, load, erasure and export queues an `audit.access` record before the answer is given. An export queues two. The first states the intent, with the filter and the target and no count. It is queued before the first byte is written, so an export that fails or is cut off still leaves it. The second adds `records` and is queued before `package.json` is published. The export runs to its end even when the caller hangs up. The actor has the kind `admin`. Its id is the Entra object id, or the nil id for the operator token. Its `session_id` is `entra:<tenant>` or `operator-token`, and its `client_ip` is the caller's address. A status read has no filter. A load queues one record with the action `load` and its filter, before the first day is loaded. If a record cannot be queued, the export deletes its files and answers `503`, and nothing is published.
 
 ### The status
 
@@ -735,6 +834,7 @@ The status holds the configuration version and the settings without secrets. It 
 push-admin audit export --from 2026-12-01 --to 2026-12-19 --out blob://acct/exports/case-1 \
     [--conversation <id>] [--user <id> | --agent <id>] [--as author|member|both]
 push-admin audit load --from 2026-11-01 --to 2026-11-05 [--conversation <id>] [--user <id> | --agent <id>]
+push-admin audit erase --subject <id> --reason erasure_request [--through 2026-06]
 push-admin audit status [--json]
 ```
 
@@ -745,7 +845,7 @@ The server is `--server` or `PUSH_ADMIN_URL`. The credential is `PUSH_ADMIN_TOKE
 | 0 | Done. |
 | 1 | The server could not be reached, or failed. |
 | 2 | The arguments or the setup are wrong. |
-| 3 | The server refused: 400, 401 or 403. |
+| 3 | The server refused: 400, 401, 403 or 409. |
 | 4 | An export was written, but the report names gaps. A load left out a day that is not finalized or is busy. |
 
 ## Record schema
@@ -785,7 +885,7 @@ A reader refuses a line that repeats a key in any object, at any depth. It refus
 - A card answer in `message.sent` has `answer`, with `card_message_id` and the chosen `option_ids` in their order.
 - `attachment.accessed` records who read an attachment. The actor is the reader.
 - `agent.action` has an `action_id`. When the action was held, `held_action.decided` carries the same `action_id`.
-- `audit.access` has an `action`: `export`, `load`, `query`, `status` or `rebuild_ledger`. Its optional `filter` has the days and, optionally, a `conversation_id` and an `actor` with an `id` and a `mode`: `author`, `member` or `both`. A status read has no filter. A load queues one record with the action `load` and its filter, before the first day is loaded. It may add `records` and `target`.
+- `audit.access` has an `action`: `export`, `load`, `query`, `status`, `rebuild_ledger` or `erase`. Its optional `filter` has the days and, optionally, a `conversation_id` and an `actor` with an `id` and a `mode`: `author`, `member` or `both`. A status read has no filter. A load queues one record with the action `load` and its filter, before the first day is loaded. It may add `records` and `target`.
 - Agent metadata uses labels, not free text. This covers tools, methods, connections, statuses, reasons, error codes and versions.
 - A label is at most 128 ASCII letters, digits and `. _ - / : +` or `@`. It must not look like a secret.
 - `mcp.call` has a `status` of `ok`, `error`, `timed_out` or `cancelled`. It may add the JSON-RPC `error_code`.
@@ -842,5 +942,4 @@ Agent action arguments and MCP destinations are checked before they are recorded
 - A copy of the attachment bytes into an export package (stage S11).
 - The admin listener shares its token check with auth-svc's admin API once `push_credentials::TokenDigests` replaces the copy there.
 - A GCS archive sink, deferred because only Azure is used for now. It would check that the bucket's retention policy is locked and long enough. It would also check each object generation's retention and read by generation. Until then push-audit refuses a GCS archive at start.
-
-- Retention (stages S10 and S11): reconcile account deletions from chat's tombstones in `messaging.deleted_user`. A deletion while audit was off has no `account.deleted` marker, but the tombstone keeps the deletion and its time. Apply `retention.deletedAccountDays` from that time.
+- Expiry of the hot rows of a loaded day. A day loaded back from the archive brings back the plain lines of an account whose retention is over, until the keeper drops the loan. The retention loop deletes them at its next pass.

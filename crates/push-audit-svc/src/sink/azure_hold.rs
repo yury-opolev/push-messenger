@@ -1,0 +1,61 @@
+//! The legal hold of an archive object, which only Azure offers here: a hold on one blob
+//! version keeps it until the hold is cleared, whatever its retention says.
+//!
+//! The data plane sets it with `Set Blob Legal Hold` and shows it in the headers of Get Blob
+//! Properties. The call needs the Azure RBAC action
+//! `Microsoft.Storage/storageAccounts/blobServices/containers/write`, which the built-in role
+//! Storage Blob Data Contributor holds, on the archive container.
+
+use reqwest::{Method, StatusCode};
+
+use super::SinkError;
+use super::azure_container::{AzureContainer, Request, unexpected};
+
+/// The header that sets, clears and shows a legal hold.
+const HEADER: &str = "x-ms-legal-hold";
+
+/// A store that can hold one version of an object.
+#[async_trait::async_trait]
+pub trait LegalHold: std::fmt::Debug + Send + Sync {
+    /// Sets or clears the hold on one version of the object `name`.
+    async fn set_hold(&self, name: &str, version: &str, held: bool) -> Result<(), SinkError>;
+
+    /// Whether the version is held, as the store shows it.
+    async fn held(&self, name: &str, version: &str) -> Result<bool, SinkError>;
+}
+
+#[async_trait::async_trait]
+impl LegalHold for AzureContainer {
+    async fn set_hold(&self, name: &str, version: &str, held: bool) -> Result<(), SinkError> {
+        let query = [("comp", "legalhold"), ("versionid", version)];
+        let headers = [(HEADER, held.to_string())];
+        let request = Request {
+            query: &query,
+            headers: &headers,
+            ..Request::new(Method::PUT, Some(name))
+        };
+        let answer = self.send(request).await?;
+        match answer.status {
+            StatusCode::OK => Ok(()),
+            _ => Err(unexpected(&answer)),
+        }
+    }
+
+    async fn held(&self, name: &str, version: &str) -> Result<bool, SinkError> {
+        let query = [("versionid", version)];
+        let request = Request {
+            query: &query,
+            ..Request::new(Method::HEAD, Some(name))
+        };
+        let answer = self.send(request).await?;
+        if answer.status != StatusCode::OK {
+            return Err(unexpected(&answer));
+        }
+        Ok(answer
+            .header(HEADER)
+            .is_some_and(|value| value.eq_ignore_ascii_case("true")))
+    }
+}
+
+#[cfg(test)]
+mod tests;

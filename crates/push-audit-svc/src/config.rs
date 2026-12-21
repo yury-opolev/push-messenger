@@ -21,6 +21,7 @@ use push_credentials::{AzureConfig, ConfigProblem, azure_for};
 use push_store::{DatabaseTarget, DatabaseVars, postgres_auth};
 
 use crate::keys::TrailKey;
+use crate::lock_probe::Backend;
 use crate::sink::S3Options;
 
 mod admin;
@@ -121,6 +122,7 @@ pub fn from_lookup(lookup: &dyn Fn(&str) -> Option<String>) -> Result<Startup, S
     let hot = HotConfig::from_lookup(lookup, &audit, mode, &database)?;
     let azure = azure_for(lookup, &[database.mode(), hot.mode()]).map_err(problem)?;
     let (archive_url, staging_url) = locations(lookup)?;
+    check_hold(&audit, &archive_url)?;
     Ok(Startup::Run(Box::new(ServiceConfig {
         audit,
         database,
@@ -167,6 +169,20 @@ fn locations(lookup: &dyn Fn(&str) -> Option<String>) -> Result<(String, String)
         });
     }
     Ok((archive, staging))
+}
+
+/// A legal hold is an Azure feature: it is refused for any other archive.
+fn check_hold(audit: &AuditConfig, archive_url: &str) -> Result<(), StartupError> {
+    let azure = Backend::of(archive_url) == Some(Backend::Azure);
+    if audit.retention.legal_hold && !azure {
+        return Err(StartupError::Invalid {
+            name: ARCHIVE_URL,
+            reason:
+                "audit.retention.legalHold needs an Azure archive; other stores have no legal hold"
+                    .into(),
+        });
+    }
+    Ok(())
 }
 
 fn refused(error: ConfigError) -> StartupError {

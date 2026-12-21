@@ -96,6 +96,7 @@
     { "name": "zero export expiry", "patch": { "exports": { "expiryDays": 0 } }, "error": "audit.exports.expiryDays must be a positive whole number" },
     { "name": "metadata with attachment bytes", "patch": { "content": "metadata", "attachments": "bytes" }, "error": "audit.content metadata cannot keep attachment bytes" },
     { "name": "hot window over retention", "patch": { "hot": { "days": 400 } }, "error": "audit.hot.days must not exceed audit.retention.days" },
+    { "name": "crypto shred without postgres hot store", "patch": { "erasure": "cryptoShred", "hot": { "backend": "none" } }, "error": "audit.erasure cryptoShred requires audit.hot.backend postgres" },
     { "name": "equal tiering ages", "patch": { "tiering": { "coolAfterDays": 180, "coldAfterDays": 180 } }, "error": "audit.tiering ages must increase" },
     { "name": "archive tier before cold", "patch": { "tiering": { "archiveAfterDays": 90 } }, "error": "audit.tiering ages must increase" },
     { "name": "unknown event family", "patch": { "include": ["messages", "screenshots"] }, "error": "audit.include: unknown value \"screenshots\"" },

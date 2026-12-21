@@ -6,6 +6,27 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Retention, expiry, crypto-shred erasure and legal hold (preview).** With
+  `audit.erasure: cryptoShred`, push-audit seals the payload of each record of a person or an
+  agent with a data key of that account and month. The keys live in the hot database, which
+  must be PostgreSQL. Migration `0004_erasure.sql` adds them, and a new group role
+  `push_audit_keys` holds them. The role needs to exist only with `cryptoShred`. Destroying a
+  key makes the payload unreadable, and every day still verifies. A retention loop runs each
+  hour. It reads deleted accounts from the trail's marks and from chat's tombstones, so a
+  deletion while audit was off counts from its tombstone. It destroys the keys of expired
+  months and writes a `keys.destroyed` record. An export of a trail with `cryptoShred` adds
+  `opened.jsonl`. It shows each payload, or `unrecoverable: erased <date>`. A plain record
+  that has expired becomes a withheld stub, and the verifier links the stub into the chain.
+  An export reports the day of an object that the archive may have deleted as `expired`.
+  The admin listener has `POST /v1/audit/erasures`, and `push-admin audit erase` calls it.
+  The new access action is `erase`, and the answers `409 erasure_off` and `409 legal_hold`
+  are new. `retention.legalHold: true` sets a legal hold on every archive object. That works
+  on Azure only, and push-audit refuses another archive at start. The drain role needs the
+  new migration `0026_audit_retention.sql` and its grants: run `push-message-svc migrate`
+  after the upgrade. `audit.erasure: cryptoShred` is now refused without
+  `audit.hot.backend: postgres`. Nothing changes while `erasure` is `none` and no legal hold
+  is on, except that expired days are marked and the hot rows of deleted accounts expire.
+
 - **Agent actions from the bridge and the tray (preview).** push-bridge now sends the turns,
   tool calls, permission decisions and loop pauses of its agent to the audit trail. It also
   puts the ids of a turn on the messages that turn sends. The tray tells the bridge about the

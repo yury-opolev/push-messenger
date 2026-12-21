@@ -5,9 +5,10 @@
 //! archive's first day when the ledger has none. Each day takes the manifest that its commit
 //! marker names. A day without a marker takes the one manifest that links to the day before,
 //! and a day with two of them is ambiguous. A day that does not link, and a missing day, stop
-//! the plan: the operator decides then.
+//! the plan: the operator decides then. The first days may be missing when the archive was allowed
+//! to delete them (`messaging.audit_expired_day`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use push_audit::record::Day;
 use push_audit::{Hash, Manifest};
@@ -68,6 +69,18 @@ pub fn plan(
     tail: &Tail,
     shard: u32,
 ) -> Result<Plan, RebuildError> {
+    plan_expired(candidates, markers, tail, shard, &BTreeSet::new())
+}
+
+/// Plans the rows to add for `shard`, where the archive may have deleted the first days that
+/// are in `expired`.
+pub fn plan_expired(
+    candidates: &[Candidate],
+    markers: &BTreeMap<Day, Committed>,
+    tail: &Tail,
+    shard: u32,
+    expired: &BTreeSet<Day>,
+) -> Result<Plan, RebuildError> {
     let mut by_day: BTreeMap<Day, Vec<&Candidate>> = BTreeMap::new();
     for candidate in candidates {
         by_day
@@ -92,9 +105,13 @@ pub fn plan(
     };
     let mut next = first;
     while let Some(day) = next.filter(|day| *day <= last) {
-        let options = by_day.get(&day).ok_or(RebuildError::Gap(day))?;
+        let Some(options) = by_day.get(&day) else {
+            skippable(&plan, expired, day)?;
+            (previous, next) = (None, day.next());
+            continue;
+        };
         let chosen = choose(day, options, markers.get(&day), previous)?;
-        if previous.is_none() {
+        if starts_chain(previous, tail) {
             plan.start = Some(ChainStart {
                 shard,
                 day,
@@ -112,6 +129,19 @@ pub fn plan(
         next = day.next();
     }
     Ok(plan)
+}
+
+/// A missing day is no gap when it is one of the first days and the archive may have deleted it.
+fn skippable(plan: &Plan, expired: &BTreeSet<Day>, day: Day) -> Result<(), RebuildError> {
+    match plan.days.is_empty() && expired.contains(&day) {
+        true => Ok(()),
+        false => Err(RebuildError::Gap(day)),
+    }
+}
+
+/// Whether the chosen day starts a chain that the ledger does not record yet.
+fn starts_chain(previous: Option<Hash>, tail: &Tail) -> bool {
+    previous.is_none() && tail.chain_start.is_none()
 }
 
 /// The manifest of `day` that counts: the marker's, or else the only one that links to

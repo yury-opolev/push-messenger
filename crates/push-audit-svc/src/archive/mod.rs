@@ -22,6 +22,7 @@ use push_audit::record::{AuditRecord, Day, Timestamp};
 use push_audit::{CanonicalError, ChainEnd, ChainWriter, ChainedLine, Hash, Segment};
 use push_blob::keys::KeyWrapper;
 
+use crate::erasure::{KeyError, Sealer};
 use crate::hot::{HotError, HotLine, HotWriter};
 use crate::sink::{SinkError, TrailStore};
 use finalize::Closing;
@@ -35,6 +36,8 @@ pub enum ArchiveError {
     Sink(#[from] SinkError),
     #[error("the trail key cannot wrap or unwrap a data key")]
     Key,
+    #[error("a data key cannot be had: {0}")]
+    DataKey(#[from] KeyError),
     #[error("an archive object is not valid: {0}")]
     Invalid(String),
     #[error("a record has no canonical form: {0}")]
@@ -102,12 +105,30 @@ pub struct Archive {
     chained: Vec<String>,
     /// Where each chained line also goes. It is a copy: the staged part is the record.
     hot: Arc<dyn HotWriter>,
+    /// Seals the payloads of records before they are chained, with `erasure: cryptoShred`.
+    sealer: Option<Sealer>,
 }
 
 impl Archive {
     /// The archive that also feeds the hot store with each batch it chains.
     pub fn with_hot(self, hot: Arc<dyn HotWriter>) -> Archive {
         Archive { hot, ..self }
+    }
+
+    /// The archive that seals the payload of each record before it chains it.
+    pub fn with_sealer(self, sealer: Sealer) -> Archive {
+        Archive {
+            sealer: Some(sealer),
+            ..self
+        }
+    }
+
+    /// The record as it is chained: sealed, when a sealer is set and the record calls for it.
+    async fn sealed(&self, record: AuditRecord) -> Result<AuditRecord, ArchiveError> {
+        match &self.sealer {
+            Some(sealer) => sealer.seal(record).await.map_err(ArchiveError::from),
+            None => Ok(record),
+        }
     }
 
     /// Hands staged lines to the hot store. It is best effort: when it fails, the sealed day
@@ -160,7 +181,8 @@ impl Archive {
         let mut outbox = Vec::with_capacity(batch.len());
         for queued in batch {
             outbox.push(queued.id);
-            lines.push(writer.append(queued.record, now)?);
+            let record = self.sealed(queued.record).await?;
+            lines.push(writer.append(record, now)?);
         }
         let segment = writer.segment();
         let written = staging::write(

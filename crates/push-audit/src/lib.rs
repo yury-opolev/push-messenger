@@ -33,11 +33,13 @@ mod label;
 mod manifest;
 pub mod record;
 mod redact;
+pub mod retention;
 mod stream;
 mod strict;
 mod validate;
 mod verify;
 mod version;
+mod withheld;
 
 pub use canonical::{Bytes, CanonicalError, canonical_json};
 pub use chain::{ChainEnd, ChainWriter, ChainedLine, ChainedRecord, Segment, decode_line};
@@ -62,3 +64,4 @@ pub use verify::{
     verify_days, verify_lines,
 };
 pub use version::ConfigVersion;
+pub use withheld::{Withheld, WithholdError, withhold};

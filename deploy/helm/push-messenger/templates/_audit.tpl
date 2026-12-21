@@ -232,6 +232,9 @@ null value must therefore stay present; the chart defaults supply them.
 {{- fail "audit.hot.postgres.host must be a host name with an optional port" -}}
 {{- end -}}
 {{- end -}}
+{{- if and (eq $a.erasure "cryptoShred") (ne $a.hot.backend "postgres") -}}
+{{- fail "audit.erasure cryptoShred requires audit.hot.backend postgres, which keeps the data keys" -}}
+{{- end -}}
 {{- if and (eq $a.hot.backend "tables") (empty $a.hot.tables.account) -}}
 {{- fail "audit.hot.tables.account is required when audit.hot.backend is tables" -}}
 {{- end -}}

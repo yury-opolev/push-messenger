@@ -193,3 +193,53 @@ fn an_empty_archive_has_nothing_to_rebuild() {
 
     assert!(plan.days.is_empty() && plan.start.is_none());
 }
+
+#[test]
+fn the_first_days_the_archive_may_have_deleted_are_skipped_without_a_new_chain_start() {
+    let found = chain();
+    let only_last = &found[2..];
+    let expired = BTreeSet::from([day("2026-12-01"), day("2026-12-02")]);
+    let tail = Tail {
+        chain_start: Some(ChainStart {
+            shard: 0,
+            day: day("2026-12-01"),
+            genesis: GENESIS,
+        }),
+        latest: None,
+    };
+
+    let plan = plan_expired(only_last, &no_markers(), &tail, 0, &expired).unwrap();
+    let fresh = plan_expired(only_last, &no_markers(), &empty(), 0, &expired).unwrap();
+
+    assert_eq!(days(&plan), ["2026-12-03"]);
+    assert!(plan.start.is_none());
+    assert_eq!(days(&fresh), ["2026-12-03"]);
+    assert_eq!(fresh.start.unwrap().day, day("2026-12-03"));
+}
+
+#[test]
+fn a_missing_day_that_is_not_expired_or_comes_after_a_chosen_day_is_still_a_gap() {
+    let found = chain();
+    let tail = Tail {
+        chain_start: Some(ChainStart {
+            shard: 0,
+            day: day("2026-12-01"),
+            genesis: GENESIS,
+        }),
+        latest: None,
+    };
+    let middle = BTreeSet::from([day("2026-12-02")]);
+    let without_second = [found[0].clone(), found[2].clone()];
+
+    let not_marked = plan_expired(&found[2..], &no_markers(), &tail, 0, &BTreeSet::new());
+    let in_the_middle = plan_expired(&without_second, &no_markers(), &tail, 0, &middle);
+
+    assert_eq!(
+        not_marked.unwrap_err(),
+        RebuildError::Gap(day("2026-12-01"))
+    );
+    assert_eq!(
+        in_the_middle.unwrap_err(),
+        RebuildError::Gap(day("2026-12-02"))
+    );
+}

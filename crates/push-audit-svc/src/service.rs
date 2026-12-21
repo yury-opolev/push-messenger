@@ -25,11 +25,15 @@ use crate::archive::recover::Recovery;
 use crate::archive::{Archive, Stores};
 use crate::config::{HotConfig, ServiceConfig, Startup, from_lookup};
 use crate::drain::Drain;
+use crate::erasure::Sealer;
+use crate::erasure::request::Eraser;
+use crate::erasure::setup::open_keys;
 use crate::export;
 use crate::hot::Hot;
 use crate::hot::keeper::{Keeper, Keeping};
 use crate::lock_probe::{self, Backend, Demand, lock_days};
 use crate::quarantine::{self, Unreadable};
+use crate::retention::{self, RetentionLoop};
 use crate::sink::{self, TrailStore};
 use crate::sink_state::{self, Beat};
 use crate::trail::{Trail, Unverified};
@@ -71,6 +75,8 @@ pub struct Pipeline<'run> {
     pub trail: &'run Trail,
     /// The keeper of the hot store, if there is one.
     pub keeper: Option<&'run Keeper>,
+    /// Seals the payloads of records, with `erasure: cryptoShred`.
+    pub sealer: Option<&'run Sealer>,
 }
 
 /// Reads the settings through `lookup` and drains until `shutdown`. With audit off and no
@@ -105,14 +111,8 @@ pub async fn serve(
     let tokens = tokens_for(&config.database, azure.as_ref(), shutdown.clone()).await?;
     let connector = Connector::for_target(&config.database, tokens.as_ref())?;
     let keeper = keeper(&config.hot, azure.as_ref(), settings, &shutdown).await;
-    let runtime = admin::Runtime {
-        connector: connector.clone(),
-        stores: stores.clone(),
-        hot: keeper.as_ref().map(|keeper| keeper.hot().clone()),
-        backend,
-    };
-    admin::start(&config, runtime, &shutdown).await?;
-    export::sweep::start(&config.audit.exports.allowed_targets, &shutdown);
+    let keys = open_keys(&config, stores.keys.clone(), azure.as_ref(), &shutdown).await?;
+    let sealer = keys.clone().map(Sealer::new);
     let trail = Trail {
         unverified: (backend == Backend::Files).then(|| Unverified {
             backend: backend.name(),
@@ -120,9 +120,27 @@ pub async fn serve(
         }),
         ..Trail::of(&config.audit)
     };
+    let runtime = admin::Runtime {
+        connector: connector.clone(),
+        stores: stores.clone(),
+        hot: keeper.as_ref().map(|keeper| keeper.hot().clone()),
+        backend,
+        keys: keys.clone(),
+    };
+    admin::start(&config, runtime, &shutdown).await?;
+    export::sweep::start(&config.audit.exports.allowed_targets, &shutdown);
+    let hot = keeper.as_ref().map(|keeper| keeper.hot().maintenance());
+    let retention = RetentionLoop::of(
+        &config,
+        &stores,
+        hot,
+        keys.map(|keys| Eraser::new(keys, trail.clone())),
+    );
+    retention::start(retention, connector.clone(), &shutdown);
     let pipeline = Pipeline {
         trail: &trail,
         keeper: keeper.as_ref(),
+        sealer: sealer.as_ref(),
     };
     drain_with(&connector, &stores, pipeline, settings, &shutdown).await;
     Ok(())
@@ -135,7 +153,9 @@ pub(crate) async fn open_stores(
     locked: TrailStore,
 ) -> anyhow::Result<Stores> {
     Ok(Stores {
-        locked: locked.requiring_lock(lock_days(&config.audit.retention)),
+        locked: locked
+            .requiring_lock(lock_days(&config.audit.retention))
+            .holding(config.audit.retention.legal_hold),
         staging: sink::open(&config.staging_url, &config.s3)
             .await
             .context("staging")?,
@@ -185,6 +205,7 @@ async fn verify_lock(config: &ServiceConfig, archive: &TrailStore) -> anyhow::Re
         unlocked_override: !config.probe_lock,
         days: lock_days(&config.audit.retention),
         now: Timestamp(Utc::now()),
+        legal_hold: config.audit.retention.legal_hold,
     };
     let verified = lock_probe::verify(archive, &config.archive_url, demand).await;
     let (backend, _) = verified.context("the archive's lock")?;
@@ -203,6 +224,7 @@ pub async fn drain_until(
     let pipeline = Pipeline {
         trail,
         keeper: None,
+        sealer: None,
     };
     drain_with(connector, stores, pipeline, settings, shutdown).await;
 }
@@ -289,6 +311,10 @@ async fn feeding(
     connector: &Connector,
     stores: &Stores,
 ) -> (Archive, Option<Keeping>) {
+    let archive = match pipeline.sealer {
+        Some(sealer) => archive.with_sealer(sealer.clone()),
+        None => archive,
+    };
     let Some(keeper) = pipeline.keeper else {
         return (archive, None);
     };

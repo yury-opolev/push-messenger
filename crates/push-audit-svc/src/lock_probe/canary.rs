@@ -89,6 +89,31 @@ pub async fn verify(
     Ok(canary.name)
 }
 
+/// Proves that the archive keeps a legal hold: sets one on the first version of the probe
+/// `name`, and reads it back.
+pub async fn legal_hold(archive: &TrailStore, name: &str) -> Result<(), LockError> {
+    let holder = archive.holder().ok_or(LockError::NoLegalHold)?;
+    let bucket = archive.bucket().ok_or(LockError::NoLegalHold)?;
+    let versions = bucket
+        .versions(name)
+        .await
+        .map_err(LockError::Inconclusive)?;
+    let first = versions
+        .iter()
+        .find(|version| version.name == name && !version.delete_marker)
+        .ok_or(LockError::Changed)?;
+    let version = first.version.clone();
+    holder
+        .set_hold(name, &version, true)
+        .await
+        .map_err(LockError::Inconclusive)?;
+    match holder.held(name, &version).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(LockError::HoldIgnored),
+        Err(error) => Err(LockError::Inconclusive(error)),
+    }
+}
+
 /// The probe object and its first version.
 struct Canary<'store> {
     archive: &'store TrailStore,

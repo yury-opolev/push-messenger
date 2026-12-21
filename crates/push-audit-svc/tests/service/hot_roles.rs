@@ -122,6 +122,63 @@ async fn drop_day_refuses_a_day_without_marker() {
 }
 
 #[tokio::test]
+async fn the_keys_role_reaches_the_keys_and_no_record() {
+    let world = with_partition().await;
+    let keys = world.acting_as("push_audit_keys").await;
+    let subject = Uuid::now_v7();
+
+    sqlx::query(
+        "INSERT INTO audit.data_key (subject, month, generation, wrapped) \
+         VALUES ($1, '2026-12-01', 1, '{}')",
+    )
+    .bind(subject)
+    .execute(&keys)
+    .await
+    .unwrap();
+    let removed = sqlx::query("DELETE FROM audit.data_key WHERE subject = $1")
+        .bind(subject)
+        .execute(&keys)
+        .await
+        .unwrap();
+
+    assert_eq!(removed.rows_affected(), 1);
+    for statement in [
+        "SELECT * FROM audit.record",
+        "UPDATE audit.key_destruction SET reason = 'x'",
+        "DELETE FROM audit.key_destruction",
+    ] {
+        let refused = sqlx::query(statement).execute(&keys).await.unwrap_err();
+        assert_eq!(state(refused), "42501", "{statement}");
+    }
+}
+
+#[tokio::test]
+async fn no_other_role_reads_the_keys_and_maintenance_expires_a_subject_through_a_function() {
+    let world = with_partition().await;
+    let writer = world.acting_as("push_audit_writer").await;
+    let maintenance = world.acting_as("push_audit_maintenance").await;
+    let export = world.acting_as("push_audit_export").await;
+    let id = Uuid::now_v7();
+    insert(&writer, id).await.unwrap();
+
+    for pool in [&writer, &export, &maintenance] {
+        let refused = sqlx::query("SELECT * FROM audit.data_key")
+            .execute(pool)
+            .await
+            .unwrap_err();
+        assert_eq!(state(refused), "42501");
+    }
+    let removed: i64 = sqlx::query_scalar("SELECT audit.expire_subject($1, '2026-12-21')")
+        .bind(id)
+        .fetch_one(&maintenance)
+        .await
+        .unwrap();
+
+    assert_eq!(removed, 1);
+    assert_eq!(world.rows().await, 0);
+}
+
+#[tokio::test]
 async fn create_day_is_idempotent_and_granting_again_changes_nothing() {
     let world = with_partition().await;
     let maintenance = world.acting_as("push_audit_maintenance").await;

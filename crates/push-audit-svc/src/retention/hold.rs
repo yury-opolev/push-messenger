@@ -1,0 +1,161 @@
+//! The sweep of a legal hold: it sets the hold on every version of the archive when
+//! `retention.legalHold` is turned on, and clears it when it is turned off.
+//!
+//! Objects written while the hold is on are held as they are written
+//! ([`TrailStore::holding_new`]). The sweep reaches the ones that were there before. Its
+//! progress is the last day done, in `messaging.audit_hold_state`, so a sweep that stops goes
+//! on from there.
+
+use std::collections::BTreeMap;
+
+use chrono::NaiveDate;
+use push_audit::record::Day;
+use sqlx::PgConnection;
+
+use super::RetentionError;
+use crate::sink::TrailStore;
+use crate::sink::bucket::ObjectVersion;
+
+/// The folders of the archive that hold days, each named `<folder>/<shard>/<day>...`.
+const FOLDERS: [&str; 3] = ["days", "manifests", "committed"];
+
+const STATE: &str = "SELECT held, swept_through FROM messaging.audit_hold_state";
+const START: &str = "INSERT INTO messaging.audit_hold_state (held, swept_through, updated_at) \
+    VALUES ($1, NULL, now()) \
+    ON CONFLICT (singleton) DO UPDATE \
+    SET held = EXCLUDED.held, swept_through = NULL, updated_at = now()";
+const PROGRESS: &str = "UPDATE messaging.audit_hold_state \
+    SET swept_through = $1, updated_at = now()";
+
+/// Where the sweep of the hold stands: whether the hold is wanted and the last day swept.
+#[async_trait::async_trait]
+pub trait HoldProgress: Send {
+    /// The state the last sweep worked for, and the last day it finished.
+    async fn state(&mut self) -> Result<Option<(bool, Option<Day>)>, sqlx::Error>;
+
+    /// Starts a sweep for `held` from the first day.
+    async fn start(&mut self, held: bool) -> Result<(), sqlx::Error>;
+
+    /// Records that `day` is done.
+    async fn done(&mut self, day: Day) -> Result<(), sqlx::Error>;
+}
+
+#[async_trait::async_trait]
+impl HoldProgress for PgConnection {
+    async fn state(&mut self) -> Result<Option<(bool, Option<Day>)>, sqlx::Error> {
+        let state: Option<(bool, Option<NaiveDate>)> =
+            sqlx::query_as(STATE).fetch_optional(&mut *self).await?;
+        Ok(state.map(|(held, through)| (held, through.map(Day))))
+    }
+
+    async fn start(&mut self, held: bool) -> Result<(), sqlx::Error> {
+        sqlx::query(START).bind(held).execute(&mut *self).await?;
+        Ok(())
+    }
+
+    async fn done(&mut self, day: Day) -> Result<(), sqlx::Error> {
+        sqlx::query(PROGRESS)
+            .bind(day.0)
+            .execute(&mut *self)
+            .await?;
+        Ok(())
+    }
+}
+
+/// What a sweep did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Swept {
+    /// How many versions it held or released.
+    pub versions: u64,
+    /// The last day it finished.
+    pub through: Option<Day>,
+    /// Whether it reached the end of the archive.
+    pub complete: bool,
+}
+
+/// Sets (`held`) or clears the hold on the versions of the archive that the last sweep did not
+/// reach, and records its progress. It stops once it has passed `limit` versions, at the end
+/// of a day, and a later call goes on from there.
+pub async fn sweep(
+    progress: &mut dyn HoldProgress,
+    archive: &TrailStore,
+    held: bool,
+    limit: u64,
+) -> Result<Swept, RetentionError> {
+    let Some(done) = resume(progress, held).await? else {
+        return Ok(Swept {
+            complete: true,
+            ..Swept::default()
+        });
+    };
+    let (Some(holder), Some(bucket)) = (archive.holder(), archive.bucket()) else {
+        return match held {
+            true => Err(RetentionError::NoHolder),
+            false => Ok(Swept {
+                complete: true,
+                ..Swept::default()
+            }),
+        };
+    };
+    let mut listed = Vec::new();
+    for folder in FOLDERS {
+        listed.extend(bucket.versions(&format!("{folder}/")).await?);
+    }
+    let mut swept = Swept::default();
+    for (day, versions) in by_day(listed, done) {
+        if swept.versions >= limit {
+            return Ok(swept);
+        }
+        for version in &versions {
+            let (name, id) = (&version.name, &version.version);
+            holder.set_hold(name, id, held).await?;
+        }
+        swept.versions += u64::try_from(versions.len()).unwrap_or(u64::MAX);
+        swept.through = Some(day);
+        progress.done(day).await?;
+    }
+    swept.complete = true;
+    Ok(swept)
+}
+
+/// Where the sweep for the hold `held` goes on: after the last day swept, or from the start
+/// when the sweep was for the other state. `None` when no hold was ever set and none is wanted:
+/// there is nothing to clear.
+async fn resume(
+    progress: &mut dyn HoldProgress,
+    held: bool,
+) -> Result<Option<Option<Day>>, sqlx::Error> {
+    let state = progress.state().await?;
+    if let Some((was, through)) = state
+        && was == held
+    {
+        return Ok(Some(through));
+    }
+    progress.start(held).await?;
+    Ok((held || state.is_some()).then_some(None))
+}
+
+/// The versions of the days after `after`, oldest day first. A delete marker has no version
+/// to hold, and an object that belongs to no day is left out.
+fn by_day(versions: Vec<ObjectVersion>, after: Option<Day>) -> Vec<(Day, Vec<ObjectVersion>)> {
+    let mut days: BTreeMap<Day, Vec<ObjectVersion>> = BTreeMap::new();
+    for version in versions
+        .into_iter()
+        .filter(|version| !version.delete_marker)
+    {
+        let day = day_of(&version.name).filter(|day| after.is_none_or(|after| *day > after));
+        if let Some(day) = day {
+            days.entry(day).or_default().push(version);
+        }
+    }
+    days.into_iter().collect()
+}
+
+/// The day an archive object belongs to, from `<folder>/<shard>/<day>[...]`.
+fn day_of(name: &str) -> Option<Day> {
+    let part = name.split('/').nth(2)?;
+    part.trim_end_matches(".json").parse().ok()
+}
+
+#[cfg(test)]
+mod tests;

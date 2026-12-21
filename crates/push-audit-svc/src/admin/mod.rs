@@ -6,6 +6,7 @@
 
 mod actions;
 mod auth;
+mod erasure;
 mod limiter;
 mod loads;
 mod request;
@@ -19,11 +20,13 @@ use std::time::Duration;
 use anyhow::Context;
 use chrono::Utc;
 use push_audit::record::Timestamp;
+use push_audit::retention::Policy;
 use push_store::Connector;
 use tokio_util::sync::CancellationToken;
 
 pub use actions::{ActionError, AdminActions, ExportDone, ExtendedReport, LoadDone, LoadedReport};
 pub use auth::{Authenticator, Identity, Refusal};
+pub use erasure::{ErasureBody, ErasureInput, validate_erasure};
 pub use limiter::FailureLimiter;
 pub use loads::Rehydrate;
 pub use request::{
@@ -35,6 +38,8 @@ pub use service::TrailAdmin;
 use crate::access::PgAccessLog;
 use crate::archive::Stores;
 use crate::config::ServiceConfig;
+use crate::erasure::DataKeys;
+use crate::erasure::request::Eraser;
 use crate::hot::Hot;
 use crate::lock_probe::Backend;
 use crate::status::sources::{PgStatusSources, SizeCache};
@@ -53,6 +58,8 @@ pub struct Runtime {
     pub hot: Option<Hot>,
     /// The kind of archive store, as the start probe found it.
     pub backend: Backend,
+    /// The data keys, with `erasure: cryptoShred`.
+    pub keys: Option<Arc<dyn DataKeys>>,
 }
 
 /// Binds the listener and serves it until `shutdown`. Nothing is bound without a token or
@@ -115,7 +122,10 @@ fn trail_admin(config: &ServiceConfig, runtime: Runtime) -> TrailAdmin {
         sizes: SizeCache::default(),
     };
     TrailAdmin {
-        access: Arc::new(PgAccessLog::new(runtime.connector.clone(), trail.version)),
+        access: Arc::new(PgAccessLog::new(
+            runtime.connector.clone(),
+            trail.version.clone(),
+        )),
         connector: runtime.connector,
         stores: runtime.stores,
         rehydrate: hot_enabled.then(|| Rehydrate::of(&config.audit.hot)),
@@ -127,5 +137,8 @@ fn trail_admin(config: &ServiceConfig, runtime: Runtime) -> TrailAdmin {
         status,
         sources: Arc::new(sources),
         permits: TrailAdmin::permits(),
+        eraser: runtime.keys.clone().map(|keys| Eraser::new(keys, trail)),
+        keys: runtime.keys,
+        retention: Policy::new(&config.audit.retention),
     }
 }

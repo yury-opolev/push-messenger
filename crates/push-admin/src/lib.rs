@@ -14,7 +14,7 @@ use push_credentials::{ConfigProblem, application_secret};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use cli::{ActorArg, Command, ExportArgs, LoadArgs, StatusArgs, USAGE, UsageError};
+use cli::{ActorArg, Command, EraseArgs, ExportArgs, LoadArgs, StatusArgs, USAGE, UsageError};
 use client::{Client, ClientError, Credential};
 
 pub const DONE: u8 = 0;
@@ -64,6 +64,7 @@ pub async fn run(
         }
         Command::Export(export) => export_command(&export, lookup).await,
         Command::Load(load) => load_command(&load, lookup).await,
+        Command::Erase(erase) => erase_command(&erase, lookup).await,
         Command::Status(status) => status_command(&status, lookup).await,
     };
     match result {
@@ -128,6 +129,21 @@ async fn load_command(args: &LoadArgs, lookup: Lookup<'_>) -> Result<Done, Failu
         GAPS
     };
     Ok(Done { text, code })
+}
+
+async fn erase_command(args: &EraseArgs, lookup: Lookup<'_>) -> Result<Done, Failure> {
+    let client = client_for(args.server.as_deref(), lookup)?;
+    let mut body = json!({ "subject": args.subject, "reason": args.reason });
+    if let Some(month) = &args.through {
+        body["through_month"] = json!(month);
+    }
+    let erased = client.erase(&body).await.map_err(Failure::Call)?;
+    let text = if args.json {
+        pretty(&erased)
+    } else {
+        output::render_erase(&erased)
+    };
+    Ok(Done { text, code: DONE })
 }
 
 fn pretty(value: &Value) -> String {

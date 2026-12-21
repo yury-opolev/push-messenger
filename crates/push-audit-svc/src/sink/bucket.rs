@@ -54,6 +54,16 @@ impl Provider {
         }
     }
 
+    /// What lets push-audit set a legal hold on a version.
+    pub fn hold_right(self) -> &'static str {
+        match self {
+            Provider::S3 => "an S3 archive has no legal hold",
+            Provider::Azure => {
+                "grant push-audit the role Storage Blob Data Contributor on the archive container"
+            }
+        }
+    }
+
     /// What gives each object of the archive a version id.
     pub fn versioning(self) -> &'static str {
         match self {

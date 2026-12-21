@@ -5,6 +5,7 @@
 //! | `GET /v1/audit/status` | Reads the status of the trail. |
 //! | `POST /v1/audit/exports` | Exports days of the trail into a package at an allowed target. |
 //! | `POST /v1/audit/loads` | Loads finalized days back into the hot store for a time. |
+//! | `POST /v1/audit/erasures` | Destroys the data keys of an account, so its sealed payloads cannot be read. |
 //!
 //! A caller is checked before its body is read. A refusal is logged on the `security` target,
 //! with the address and the reason, never the credential. An address that fails ten times in
@@ -31,6 +32,7 @@ use tokio::task::JoinHandle;
 
 use super::actions::{ActionError, AdminActions};
 use super::auth::{Authenticator, Refusal};
+use super::erasure::{ErasureBody, validate_erasure};
 use super::limiter::FailureLimiter;
 use super::request::{ExportBody, Invalid, LoadBody, validate, validate_load};
 use crate::access::AdminActor;
@@ -51,6 +53,7 @@ pub fn router(state: AdminState) -> Router {
         .route("/v1/audit/status", get(status))
         .route("/v1/audit/exports", post(export))
         .route("/v1/audit/loads", post(load))
+        .route("/v1/audit/erasures", post(erase))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(map_response(no_store))
         .with_state(state)
@@ -182,6 +185,24 @@ async fn load(
     .await
 }
 
+async fn erase(
+    State(state): State<AdminState>,
+    Admin(actor): Admin,
+    body: Result<Json<ErasureBody>, JsonRejection>,
+) -> Response {
+    let input = match checked(body, validate_erasure) {
+        Ok(input) => input,
+        Err(response) => return *response,
+    };
+    // Like an export, an erasure goes on when the caller hangs up: the keys may be gone
+    // before the record of their destruction is queued, and the task finishes both.
+    let actions = state.actions.clone();
+    finished(tokio::spawn(
+        async move { actions.erase(&actor, input).await },
+    ))
+    .await
+}
+
 /// The body of a request, parsed and checked as of today, or the response that refuses it.
 fn checked<B, I>(
     body: Result<Json<B>, JsonRejection>,
@@ -213,13 +234,11 @@ fn interrupted(error: &tokio::task::JoinError) -> ActionError {
 
 fn action_failure(error: &ActionError) -> Response {
     let (status, code) = match error {
-        ActionError::TargetNotAllowed => (StatusCode::BAD_REQUEST, "target_not_allowed"),
-        ActionError::TargetUnsupported => (StatusCode::BAD_REQUEST, "target_unsupported"),
-        ActionError::TargetMalformed => (StatusCode::BAD_REQUEST, "target_malformed"),
-        ActionError::HotOff => (StatusCode::BAD_REQUEST, "hot_store_off"),
-        ActionError::LoadTooLarge(_) => (StatusCode::BAD_REQUEST, "load_too_large"),
         ActionError::Busy => (StatusCode::SERVICE_UNAVAILABLE, "busy"),
+        ActionError::ErasureOff => (StatusCode::CONFLICT, "erasure_off"),
+        ActionError::LegalHold => (StatusCode::CONFLICT, "legal_hold"),
         ActionError::Unavailable(_) => (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+        other => bad_request(other),
     };
     if let ActionError::Unavailable(reason) = error {
         tracing::error!(error = %reason, "an admin action failed");
@@ -229,4 +248,16 @@ fn action_failure(error: &ActionError) -> Response {
         other => &other.to_string(),
     };
     failure(status, code, message)
+}
+
+/// The code of a request that the trail refuses because of what it asks.
+fn bad_request(error: &ActionError) -> (StatusCode, &'static str) {
+    let code = match error {
+        ActionError::TargetNotAllowed => "target_not_allowed",
+        ActionError::TargetUnsupported => "target_unsupported",
+        ActionError::TargetMalformed => "target_malformed",
+        ActionError::HotOff => "hot_store_off",
+        _ => "load_too_large",
+    };
+    (StatusCode::BAD_REQUEST, code)
 }

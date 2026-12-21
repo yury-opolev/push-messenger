@@ -13,6 +13,8 @@ use crate::export::package::StorePackage;
 use crate::export::plan::{GapReason, Source};
 use crate::sink::TrailStore;
 
+mod retained;
+
 fn day(text: &str) -> Day {
     text.parse().unwrap()
 }
@@ -167,6 +169,15 @@ async fn run(
     outcomes: Vec<DayOutcome>,
     request: &ExportRequest,
 ) -> Result<Finished, ExportError> {
+    run_retained(setup, outcomes, request, Retained::none()).await
+}
+
+async fn run_retained(
+    setup: &Setup,
+    outcomes: Vec<DayOutcome>,
+    request: &ExportRequest,
+    retained: Retained<'_>,
+) -> Result<Finished, ExportError> {
     let plans: Vec<DayPlan> = outcomes
         .iter()
         .map(|outcome| DayPlan {
@@ -184,6 +195,7 @@ async fn run(
         exports: &exports,
         plans,
         anchor: None,
+        retained,
     };
     run_export(job, request, &admin(), setup.export_id).await
 }
@@ -334,6 +346,7 @@ async fn a_day_that_cannot_be_read_stops_the_export_and_deletes_the_files() {
             hot_mismatch: false,
         }],
         anchor: None,
+        retained: Retained::none(),
     };
 
     let failed = run_export(

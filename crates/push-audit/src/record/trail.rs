@@ -72,6 +72,8 @@ pub enum AccessAction {
     Status,
     /// The admin rebuilt the ledger from the archive.
     RebuildLedger,
+    /// The admin destroyed the data keys of an account. The target names it.
+    Erase,
 }
 
 /// How a person or agent filter matches records.

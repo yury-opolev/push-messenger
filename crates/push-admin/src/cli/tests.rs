@@ -136,3 +136,23 @@ fn a_load_needs_both_days_and_has_no_target() {
     assert!(usage("audit load --from 2026-12-01").contains("--to is required"));
     assert!(usage("audit load --from 2026-12-01 --to 2026-12-02 --out /x").contains("--out"));
 }
+
+#[test]
+fn an_erase_needs_a_subject_and_a_reason_and_reads_its_month() {
+    let id = "00000000-0000-0000-0000-000000000007";
+
+    let Command::Erase(found) = parse(&args(&format!(
+        "audit erase --subject {id} --reason erasure_request --through 2026-06 --json"
+    )))
+    .unwrap() else {
+        panic!("an erase");
+    };
+
+    assert_eq!(found.subject.to_string(), id);
+    assert_eq!(found.through.as_deref(), Some("2026-06"));
+    assert!(found.json);
+    assert!(usage("audit erase --reason r").contains("--subject is required"));
+    assert!(usage(&format!("audit erase --subject {id}")).contains("--reason is required"));
+    let late = format!("audit erase --subject {id} --reason r --through June");
+    assert!(usage(&late).contains("--through"));
+}

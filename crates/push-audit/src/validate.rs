@@ -12,6 +12,7 @@ impl AuditConfig {
         check_requirements(self, &mut problems);
         check_whole_numbers(self, &mut problems);
         check_combinations(self, &mut problems);
+        check_erasure(self, &mut problems);
         check_sinks(self, &mut problems);
         check_stores(self, &mut problems);
         if problems.is_empty() {
@@ -106,6 +107,15 @@ fn check_combinations(config: &AuditConfig, problems: &mut Vec<String>) {
     if ages.windows(2).any(|pair| pair[0] >= pair[1]) {
         problems.push(
             "audit.tiering ages must increase: coolAfterDays, coldAfterDays, then archiveAfterDays"
+                .to_string(),
+        );
+    }
+}
+
+fn check_erasure(config: &AuditConfig, problems: &mut Vec<String>) {
+    if config.erasure == Erasure::CryptoShred && config.hot.backend != HotBackend::Postgres {
+        problems.push(
+            "audit.erasure cryptoShred requires audit.hot.backend postgres, which keeps the data keys"
                 .to_string(),
         );
     }

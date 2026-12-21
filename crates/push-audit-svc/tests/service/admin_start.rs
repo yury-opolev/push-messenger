@@ -67,6 +67,7 @@ fn runtime(world: &World) -> Runtime {
         stores: memory().stores,
         hot: None,
         backend: Backend::Azure,
+        keys: None,
     }
 }
 

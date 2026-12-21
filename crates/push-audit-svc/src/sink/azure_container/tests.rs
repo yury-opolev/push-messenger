@@ -16,13 +16,13 @@ use object_store::StaticCredentialProvider;
 use super::*;
 
 /// One answer: status, headers and body.
-type Canned = (u16, Vec<(&'static str, &'static str)>, &'static str);
+pub(in crate::sink) type Canned = (u16, Vec<(&'static str, &'static str)>, &'static str);
 
 /// What the fake server saw and still has to answer.
 #[derive(Default)]
-struct Server {
+pub(in crate::sink) struct Server {
     answers: Mutex<VecDeque<Canned>>,
-    seen: Mutex<Vec<(String, HeaderMap, Bytes)>>,
+    pub(in crate::sink) seen: Mutex<Vec<(String, HeaderMap, Bytes)>>,
 }
 
 async fn answer(
@@ -48,7 +48,7 @@ fn token(credential: AzureCredential) -> AzureCredentialProvider {
 }
 
 /// The container `trail` with the prefix `arch ive+x` on a local server that gives `answers`.
-async fn container(answers: Vec<Canned>) -> (AzureContainer, Arc<Server>) {
+pub(in crate::sink) async fn container(answers: Vec<Canned>) -> (AzureContainer, Arc<Server>) {
     let server = Arc::new(Server::default());
     server.answers.lock().unwrap().extend(answers);
     let app = Router::new().fallback(answer).with_state(server.clone());
@@ -61,7 +61,7 @@ async fn container(answers: Vec<Canned>) -> (AzureContainer, Arc<Server>) {
     (container, server)
 }
 
-fn seen(server: &Server) -> Vec<String> {
+pub(in crate::sink) fn seen(server: &Server) -> Vec<String> {
     let seen = server.seen.lock().unwrap();
     seen.iter().map(|(request, _, _)| request.clone()).collect()
 }

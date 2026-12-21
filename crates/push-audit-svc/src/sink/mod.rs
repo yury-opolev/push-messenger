@@ -9,6 +9,7 @@
 //! ([`bucket`]).
 
 mod azure_container;
+mod azure_hold;
 mod azure_xml;
 pub mod bucket;
 mod durable;
@@ -35,6 +36,7 @@ use object_store::path::Path;
 use object_store::{GetOptions, ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload};
 
 pub use azure_container::AzureContainer;
+pub use azure_hold::LegalHold;
 pub use bucket::VersionedBucket;
 pub use durable::{Durability, Files};
 pub use object::{open, open_archive};
@@ -85,6 +87,10 @@ pub struct TrailStore {
     /// sync checks the lock of exactly that version. Only an attempt ([`TrailStore::attempt`])
     /// pins versions, and its pins go with it, so a failed attempt leaves nothing behind.
     pinned: Option<Arc<Mutex<HashMap<String, String>>>>,
+    /// What holds a version of an object, for a store that has legal holds: Azure only.
+    holder: Option<Arc<dyn LegalHold>>,
+    /// Every object written to the store is held at once, while a legal hold is on.
+    hold_new: bool,
 }
 
 impl TrailStore {
@@ -95,6 +101,8 @@ impl TrailStore {
             bucket: None,
             lock_days: None,
             pinned: None,
+            holder: None,
+            hold_new: false,
         }
     }
 
@@ -128,6 +136,35 @@ impl TrailStore {
             bucket: Some(bucket),
             ..TrailStore::new(objects)
         }
+    }
+
+    /// The same store with the means to hold versions.
+    pub fn with_holder(self, holder: Arc<dyn LegalHold>) -> TrailStore {
+        TrailStore {
+            holder: Some(holder),
+            ..self
+        }
+    }
+
+    /// The same store, which holds each object it writes from now on, if it can hold at all.
+    pub fn holding_new(self) -> TrailStore {
+        TrailStore {
+            hold_new: self.holder.is_some(),
+            ..self
+        }
+    }
+
+    /// The same store, which holds each object it writes when `on` and it can hold at all.
+    pub fn holding(self, on: bool) -> TrailStore {
+        match on {
+            true => self.holding_new(),
+            false => self,
+        }
+    }
+
+    /// What holds versions of the store's objects, when it has legal holds.
+    pub fn holder(&self) -> Option<&Arc<dyn LegalHold>> {
+        self.holder.as_ref()
     }
 
     /// The bucket's versions, when the store keeps them.
@@ -169,11 +206,20 @@ impl TrailStore {
                 self.synced(name, true).await?;
                 if let Some(version) = &result.version {
                     self.pin(name, version);
+                    self.hold(name, version).await?;
                 }
                 Ok(result.version)
             }
             Err(object_store::Error::AlreadyExists { .. }) => Err(SinkError::Exists(name.into())),
             Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Holds a version that was just written, while a legal hold is on.
+    async fn hold(&self, name: &str, version: &str) -> Result<(), SinkError> {
+        match (&self.holder, self.hold_new) {
+            (Some(holder), true) => holder.set_hold(name, version, true).await,
+            _ => Ok(()),
         }
     }
 

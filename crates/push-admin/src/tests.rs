@@ -31,7 +31,8 @@ async fn serve(status: u16, body: Value) -> (String, Seen) {
     let app = Router::new()
         .route("/v1/audit/status", get(answer.clone()))
         .route("/v1/audit/exports", post(answer.clone()))
-        .route("/v1/audit/loads", post(answer))
+        .route("/v1/audit/loads", post(answer.clone()))
+        .route("/v1/audit/erasures", post(answer))
         .with_state(seen.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -279,4 +280,42 @@ async fn a_load_sends_its_days_and_ends_with_4_when_a_day_could_not_be_loaded() 
     }
 
     assert_eq!(codes, [DONE, GAPS]);
+}
+
+#[tokio::test]
+async fn an_erase_sends_the_subject_and_prints_the_months_and_a_refusal_ends_with_3() {
+    let subject = "00000000-0000-0000-0000-000000000007";
+    let (url, seen) = serve(
+        200,
+        json!({ "subject": subject, "months": ["2026-11", "2026-12"] }),
+    )
+    .await;
+    let environment = [("PUSH_ADMIN_URL", url.as_str()), ("PUSH_ADMIN_TOKEN", "t")];
+    let line =
+        format!("audit erase --subject {subject} --reason erasure_request --through 2026-12");
+
+    let done = run_with(&line, &environment).await;
+
+    assert_eq!(done.code, DONE);
+    assert!(
+        done.out.contains("Destroyed the data keys of"),
+        "{}",
+        done.out
+    );
+    assert!(done.out.contains("2026-11, 2026-12"));
+    let sent: Value = serde_json::from_str(&seen.0.lock().unwrap()[0].1).unwrap();
+    assert_eq!(sent["through_month"], "2026-12");
+    assert_eq!(sent["reason"], "erasure_request");
+    let (url, _) = serve(
+        409,
+        json!({ "error": "legal_hold", "message": "a legal hold is on" }),
+    )
+    .await;
+    let held = run_with(
+        &line,
+        &[("PUSH_ADMIN_URL", url.as_str()), ("PUSH_ADMIN_TOKEN", "t")],
+    )
+    .await;
+    assert_eq!(held.code, REFUSED);
+    assert!(held.err.contains("legal_hold"), "{}", held.err);
 }

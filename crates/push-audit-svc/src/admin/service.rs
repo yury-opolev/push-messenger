@@ -11,23 +11,31 @@ use chrono::Utc;
 use push_audit::Exports;
 use push_audit::record::Timestamp;
 use push_audit::record::trail::AccessAction;
+use push_audit::retention::Policy;
 use push_store::Connector;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use super::actions::{ActionError, AdminActions, ExportDone, LoadDone};
+use super::erasure::ErasureInput;
 use super::loads::Rehydrate;
 use super::request::{ExportInput, LoadInput};
 use crate::access::{AccessEntry, AccessLog, AdminActor, security_line};
 use crate::archive::Stores;
 use crate::archive::read_ledger::ReadLedger;
+use crate::erasure::DataKeys;
+use crate::erasure::request::{Erased, Eraser};
 use crate::export::facts;
 use crate::export::package::StorePackage;
-use crate::export::plan::plan;
+use crate::export::plan::{DayPlan, DayRange, plan};
+use crate::export::report::Anchor;
+use crate::export::retained::{Expiry, Retained};
 use crate::export::run::{ExportRequest, Job, run_export};
 use crate::export::source::Combined;
 use crate::export::target::{TargetError, TargetUrl, confine, resolve};
 use crate::hot::Hot;
+use crate::retention::expired::listed_on;
+use crate::retention::subjects::PgDeleted;
 use crate::sink::{self, S3Options};
 use crate::status::{Status, StatusSettings, StatusSources, collect};
 
@@ -50,11 +58,48 @@ pub struct TrailAdmin {
     pub status: StatusSettings,
     pub sources: Arc<dyn StatusSources>,
     pub permits: Semaphore,
+    /// The data keys, with `erasure: cryptoShred`: exports open sealed payloads with them.
+    pub keys: Option<Arc<dyn DataKeys>>,
+    /// Destroys keys on request, with `erasure: cryptoShred`.
+    pub eraser: Option<Eraser>,
+    pub retention: Policy,
+}
+
+/// The days of an export and where each is read from.
+struct Planned {
+    source: Combined,
+    plans: Vec<DayPlan>,
+    anchor: Option<Anchor>,
 }
 
 impl TrailAdmin {
     pub fn permits() -> Semaphore {
         Semaphore::new(CONCURRENT_EXPORTS)
+    }
+
+    /// Reads what the ledger and the stores say about the days of `range`: where each day is
+    /// read from, which days the archive may have deleted, and the anchor of the chain.
+    async fn planned(&self, range: DayRange) -> Result<Planned, ActionError> {
+        let mut ledger = ReadLedger::connect(&self.connector.options())
+            .await
+            .map_err(unavailable)?;
+        let today = Timestamp(Utc::now()).day();
+        let reader = self.hot.reader();
+        let facts = facts::collect(&mut ledger, reader.as_ref(), self.shard, range, today)
+            .await
+            .map_err(unavailable)?;
+        let anchor = facts::anchor(&mut ledger, self.shard)
+            .await
+            .map_err(unavailable)?;
+        let expired = listed_on(&self.connector, self.shard, range.from, range.to)
+            .await
+            .map_err(unavailable)?;
+        let source = Combined::new(self.stores.clone(), Box::new(ledger), reader, self.shard);
+        Ok(Planned {
+            source: source.with_expired(expired),
+            plans: plan(range, &facts),
+            anchor,
+        })
     }
 
     async fn open_package(
@@ -96,6 +141,10 @@ impl AdminActions for TrailAdmin {
         self.load_days(actor, input).await
     }
 
+    async fn erase(&self, actor: &AdminActor, input: ErasureInput) -> Result<Erased, ActionError> {
+        self.erase_subject(actor, input).await
+    }
+
     async fn export(
         &self,
         actor: &AdminActor,
@@ -114,31 +163,20 @@ impl AdminActions for TrailAdmin {
         };
         let export_id = Uuid::now_v7();
         let package = self.open_package(&target, export_id).await?;
-        let mut ledger = ReadLedger::connect(&self.connector.options())
+        let planned = self.planned(request.range).await?;
+        let mut source = planned.source;
+        let mut deleted = PgDeleted::connect(&self.connector.options())
             .await
             .map_err(unavailable)?;
-        let today = Timestamp(Utc::now()).day();
-        let reader = self.hot.reader();
-        let facts = facts::collect(
-            &mut ledger,
-            reader.as_ref(),
-            self.shard,
-            request.range,
-            today,
-        )
-        .await
-        .map_err(unavailable)?;
-        let anchor = facts::anchor(&mut ledger, self.shard)
-            .await
-            .map_err(unavailable)?;
-        let mut source = Combined::new(self.stores.clone(), Box::new(ledger), reader, self.shard);
+        let expiry = Expiry::new(self.retention, &mut deleted, Timestamp(Utc::now()));
         let job = Job {
             source: &mut source,
             package: &package,
             access: self.access.as_ref(),
             exports: &self.exports,
-            plans: plan(request.range, &facts),
-            anchor,
+            plans: planned.plans,
+            anchor: planned.anchor,
+            retained: Retained::new(self.keys.as_deref(), Some(expiry)),
         };
         let finished = run_export(job, &request, actor, export_id)
             .await

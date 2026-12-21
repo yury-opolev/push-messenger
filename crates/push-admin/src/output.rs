@@ -33,6 +33,22 @@ fn number(value: &Value, path: &[&str]) -> u64 {
     found.as_u64().unwrap_or(0)
 }
 
+/// What an erasure destroyed, as one line.
+pub fn render_erase(erased: &Value) -> String {
+    let months: Vec<&str> = erased["months"]
+        .as_array()
+        .map(|months| months.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let subject = text(erased, &["subject"]);
+    if months.is_empty() {
+        return format!("No data keys of {subject} were left to destroy.\n");
+    }
+    format!(
+        "Destroyed the data keys of {subject} for {}.\n",
+        months.join(", ")
+    )
+}
+
 /// The status as a few lines.
 pub fn render_status(status: &Value) -> String {
     let archive = &status["archive"];

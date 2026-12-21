@@ -3,7 +3,7 @@
 //! container does. Tests use it to check what push-audit does with each
 //! answer. It proves nothing about any provider's WORM storage.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
@@ -17,6 +17,7 @@ use object_store::{
     ObjectStoreExt, PutMode, PutMultipartOptions, PutOptions, PutPayload, PutResult, Result,
 };
 
+use super::LegalHold;
 use super::bucket::{
     Change, Extension, LockConfiguration, LockSettings, ObjectVersion, Provider, Retention,
     VersionDelete, VersionedBucket,
@@ -61,6 +62,8 @@ pub struct Settings {
     pub hide_markers: bool,
     /// The write time that the list of versions reports for every version.
     pub written: Option<DateTime<Utc>>,
+    /// Answers a request to hold a version without holding it, as a store that ignores holds.
+    pub ignore_holds: bool,
 }
 
 /// The versions of each name, oldest first, each with its id and whether it is a delete marker.
@@ -73,6 +76,8 @@ struct State {
     versioning: Versioning,
     /// The retain-until date of each name and version whose retention was extended.
     extended: Mutex<BTreeMap<(String, String), DateTime<Utc>>>,
+    /// The name and version of each held version.
+    holds: Mutex<BTreeSet<(String, String)>>,
 }
 
 impl State {
@@ -112,7 +117,17 @@ impl FakeVersionedBucket {
             }),
             settings,
         });
-        (TrailStore::versioned(fake.clone(), fake.clone()), fake)
+        let store = TrailStore::versioned(fake.clone(), fake.clone());
+        let store = match fake.settings.provider {
+            Provider::Azure => store.with_holder(fake.clone()),
+            Provider::S3 => store,
+        };
+        (store, fake)
+    }
+
+    /// The versions that are held now, as name and version.
+    pub fn held_versions(&self) -> Vec<(String, String)> {
+        self.state.holds.lock().unwrap().iter().cloned().collect()
     }
 
     fn live(&self, name: &str) -> Option<String> {
@@ -178,6 +193,7 @@ impl Default for Settings {
             extend: DeleteAnswer::Allow,
             hide_markers: false,
             written: Some("2026-12-21T05:00:00Z".parse().unwrap()),
+            ignore_holds: false,
         }
     }
 }
@@ -364,6 +380,27 @@ impl VersionedBucket for FakeVersionedBucket {
                 Ok(VersionDelete::Deleted)
             }
         }
+    }
+}
+
+#[async_trait::async_trait]
+impl LegalHold for FakeVersionedBucket {
+    async fn set_hold(&self, name: &str, version: &str, held: bool) -> Result<(), SinkError> {
+        if self.settings.ignore_holds {
+            return Ok(());
+        }
+        let key = (name.to_string(), version.to_string());
+        let mut holds = self.state.holds.lock().unwrap();
+        match held {
+            true => holds.insert(key),
+            false => holds.remove(&key),
+        };
+        Ok(())
+    }
+
+    async fn held(&self, name: &str, version: &str) -> Result<bool, SinkError> {
+        let key = (name.to_string(), version.to_string());
+        Ok(self.state.holds.lock().unwrap().contains(&key))
     }
 }
 

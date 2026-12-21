@@ -5,8 +5,10 @@ use async_trait::async_trait;
 use push_audit::record::{Day, Timestamp};
 use serde::Serialize;
 
+use super::erasure::ErasureInput;
 use super::request::{ExportInput, LoadInput};
 use crate::access::AdminActor;
+use crate::erasure::request::Erased;
 use crate::export::run::Finished;
 use crate::hot::rehydrate::{Skipped, TooLarge};
 use crate::status::Status;
@@ -26,6 +28,10 @@ pub enum ActionError {
     LoadTooLarge(#[from] TooLarge),
     #[error("too many exports or loads are running; try again")]
     Busy,
+    #[error("erasure is off: set audit.erasure to cryptoShred to erase an account")]
+    ErasureOff,
+    #[error("a legal hold is on, so no account is erased")]
+    LegalHold,
     /// The trail cannot do it now: a store is down, or the access cannot be recorded.
     #[error("{0}")]
     Unavailable(String),
@@ -82,4 +88,10 @@ pub trait AdminActions: Send + Sync {
         actor: &AdminActor,
         input: ExportInput,
     ) -> Result<ExportDone, ActionError>;
+
+    /// Destroys the data keys of an account. The access is recorded before any key goes. A
+    /// trail that does not crypto-shred refuses.
+    async fn erase(&self, _: &AdminActor, _: ErasureInput) -> Result<Erased, ActionError> {
+        Err(ActionError::ErasureOff)
+    }
 }

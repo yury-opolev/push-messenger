@@ -46,6 +46,7 @@ async fn each_cloud_archive_is_probed_and_local_files_are_not() {
         unlocked_override: true,
         days: 365,
         now: now(),
+        legal_hold: false,
     };
     for (url, settings, backend) in [
         ("s3://bucket/trail", Settings::default(), Backend::S3),

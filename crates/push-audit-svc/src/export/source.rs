@@ -7,6 +7,7 @@
 //! of a day go through one [`Matcher`] for the whole range, so the member lists of one day
 //! still count on the next. A day that fails leaves the matcher as it was.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -45,6 +46,8 @@ pub trait DaySource: Send {
 pub struct Combined {
     reader: Reader,
     ledger: Box<dyn Ledger>,
+    /// The days whose retention is over: their objects may be gone.
+    expired: BTreeSet<Day>,
 }
 
 /// The stores that a day is read from.
@@ -64,7 +67,13 @@ impl Combined {
         Combined {
             reader: Reader { stores, hot, shard },
             ledger,
+            expired: BTreeSet::new(),
         }
+    }
+
+    /// Reports a day of `expired` that cannot be read as expired, not as unverified.
+    pub fn with_expired(self, expired: BTreeSet<Day>) -> Combined {
+        Combined { expired, ..self }
     }
 }
 
@@ -125,6 +134,7 @@ impl Combined {
                 lines,
                 manifest: Some(manifest),
             },
+            Err(_) if self.expired.contains(&day) => gap(day, &GapReason::Expired, notes),
             Err(error) => {
                 let problems = error.to_string();
                 gap(day, &GapReason::Unverified { problems }, notes)

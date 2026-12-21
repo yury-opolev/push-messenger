@@ -56,6 +56,8 @@ pub enum GapReason {
     NotFinalized,
     /// Neither the hot store nor the archive gave a day that verifies.
     Unverified { problems: String },
+    /// The retention of the day is over, and its objects may be gone.
+    Expired,
 }
 
 /// Where the records of a day come from.

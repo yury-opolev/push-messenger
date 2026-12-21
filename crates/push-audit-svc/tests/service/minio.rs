@@ -153,6 +153,7 @@ async fn verified(
         unlocked_override: false,
         days,
         now: Timestamp(chrono::Utc::now()),
+        legal_hold: false,
     };
     lock_probe::verify(&store, url, demand).await
 }

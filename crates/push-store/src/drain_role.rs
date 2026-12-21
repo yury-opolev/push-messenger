@@ -9,7 +9,7 @@ use crate::connect::{is_principal_name, runtime_grants};
 /// rows of `messaging.audit_outbox` and queues the trail's own records there, writes its
 /// heartbeat, holds the drain lease, and records the chain start, acknowledged parts and
 /// finalized days. It moves unreadable rows to `messaging.audit_quarantine` but cannot read
-/// their payloads back: it may insert there and read only the time of each move. It reads which agents reported their software (`messaging.audit_agent_client`) and the agent ids of `messaging.agent_owner`. It may lock the capacity rows, which needs `UPDATE` on a column: the
+/// their payloads back: it may insert there and read only the time of each move. It reads which agents reported their software (`messaging.audit_agent_client`) and the agent ids of `messaging.agent_owner`. It reads the deletion tombstones and marks of accounts, and keeps the deleted accounts, the expired days and the legal hold state of the trail. It may lock the capacity rows, which needs `UPDATE` on a column: the
 /// shard key, which the freed counts reference, so it cannot change. Nothing else. Run it as the owner after every migration. Idempotent.
 pub async fn grant_audit_drain_access(pool: &PgPool, role: &str) -> Result<(), sqlx::Error> {
     check(role)?;
@@ -30,6 +30,10 @@ pub async fn grant_audit_drain_access(pool: &PgPool, role: &str) -> Result<(), s
          GRANT SELECT, INSERT ON messaging.audit_chain_start TO \"{role}\"; \
          GRANT SELECT ON messaging.audit_agent_client TO \"{role}\"; \
          GRANT SELECT (agent_user_id) ON messaging.agent_owner TO \"{role}\"; \
+         GRANT SELECT ON messaging.deleted_user, messaging.audit_deleted_account TO \"{role}\"; \
+         GRANT SELECT, INSERT, UPDATE ON messaging.audit_deleted_subject TO \"{role}\"; \
+         GRANT SELECT, INSERT ON messaging.audit_expired_day TO \"{role}\"; \
+         GRANT SELECT, INSERT, UPDATE ON messaging.audit_hold_state TO \"{role}\"; \
          REVOKE ALL ON messaging.audit_quarantine FROM \"{role}\"; \
          GRANT INSERT, SELECT (quarantined_at) ON messaging.audit_quarantine TO \"{role}\""
     );

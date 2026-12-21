@@ -95,6 +95,14 @@ pub enum LockError {
     Shortfall(canary::Shortfall, Provider),
     #[error("a delete marker hid the lock probe, but the archive's reader did not refuse it")]
     Unpinned,
+    #[error("the archive has no legal hold; audit.retention.legalHold needs an Azure archive")]
+    NoLegalHold,
+    #[error(
+        "the archive did not keep the legal hold on the lock probe; \
+         {right} (docs/audit-trail.md#legal-hold)",
+        right = Provider::Azure.hold_right()
+    )]
+    HoldIgnored,
 }
 
 /// What the archive's lock must hold.
@@ -105,6 +113,8 @@ pub struct Demand {
     /// The days that each object must stay locked.
     pub days: i64,
     pub now: Timestamp,
+    /// A legal hold is on: the archive must keep a hold on the probe.
+    pub legal_hold: bool,
 }
 
 /// The days that the storage lock must keep each object: the longer of the two retentions,
@@ -131,6 +141,9 @@ pub async fn verify(
         return Ok((backend, None));
     };
     let probe = canary::verify(archive, provider, demand.days, demand.now).await?;
+    if demand.legal_hold {
+        canary::legal_hold(archive, &probe).await?;
+    }
     let days = demand.days;
     tracing::info!(
         backend = backend.name(),

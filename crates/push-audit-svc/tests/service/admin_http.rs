@@ -417,6 +417,9 @@ fn trail_admin(access: Arc<Recording>) -> TrailAdmin {
         },
         sources: Arc::new(NoSources),
         permits: TrailAdmin::permits(),
+        keys: None,
+        eraser: None,
+        retention: push_audit::retention::Policy::new(&Default::default()),
     }
 }
 

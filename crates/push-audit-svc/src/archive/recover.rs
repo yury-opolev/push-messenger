@@ -123,6 +123,7 @@ impl Recovery {
             stores: self.stores,
             chained: Vec::new(),
             hot: Arc::new(NoHot),
+            sealer: None,
         };
         for found in self.days {
             archive.catch_up(ledger, found, last_open).await?;

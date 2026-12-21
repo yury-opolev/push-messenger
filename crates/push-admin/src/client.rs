@@ -88,6 +88,14 @@ impl Client {
         self.send(request).await
     }
 
+    pub async fn erase(&self, body: &Value) -> Result<Value, ClientError> {
+        let request = self
+            .http
+            .post(format!("{}/v1/audit/erasures", self.base))
+            .json(body);
+        self.send(request).await
+    }
+
     async fn send(&self, request: reqwest::RequestBuilder) -> Result<Value, ClientError> {
         let response = request
             .bearer_auth(&self.credential.0)
@@ -100,7 +108,7 @@ impl Client {
             return Ok(body);
         }
         let text = |field: &str| body[field].as_str().unwrap_or("").to_string();
-        if matches!(status.as_u16(), 400 | 401 | 403 | 404 | 413 | 415) {
+        if matches!(status.as_u16(), 400 | 401 | 403 | 404 | 409 | 413 | 415) {
             return Err(ClientError::Refused {
                 status: status.as_u16(),
                 code: text("error"),

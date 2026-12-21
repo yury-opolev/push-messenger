@@ -21,6 +21,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use push_audit::Hash;
 use push_audit::record::{Day, Timestamp};
+use uuid::Uuid;
 
 use crate::archive::ArchiveError;
 
@@ -129,6 +130,10 @@ pub trait HotMaintenance: Send + Sync {
 
     /// Drops the partition and the marker of a day that has a marker.
     async fn drop_day(&self, day: Day) -> Result<(), HotError>;
+
+    /// Deletes the lines of `subject` before `before`, whose retention is over. Returns how
+    /// many it deleted.
+    async fn expire_subject(&self, subject: Uuid, before: Day) -> Result<u64, HotError>;
 }
 
 /// The hot store as the drain, the keeper and the export use it.

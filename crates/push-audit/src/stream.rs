@@ -12,6 +12,7 @@ use crate::manifest::{Manifest, ManifestObject};
 use crate::record::Day;
 use crate::strict::{exact, parse_strict};
 use crate::verify::{ArchiveObject, Assurance, Problem, Verification};
+use crate::withheld::Withheld;
 
 /// The chain of one day, walked object by object as the objects are built.
 pub struct ChainCheck {
@@ -169,7 +170,10 @@ impl Walk {
             }
             self.records += 1;
             match read_line(line) {
-                Ok((record, computed)) => self.step(&record, computed),
+                Ok(Line::Record(record, computed)) => {
+                    self.step(&Place::of(&record), computed != record.hash);
+                }
+                Ok(Line::Withheld(stub)) => self.step(&Place::of_stub(&stub), false),
                 Err(reason) => self.problems.push(Problem::Unreadable {
                     object: source.to_string(),
                     line: index + 1,
@@ -179,20 +183,20 @@ impl Walk {
         }
     }
 
-    fn step(&mut self, record: &ChainedRecord, computed: Hash) {
-        let seq = record.seq;
-        if (record.day, record.shard) != (self.day, self.shard) {
+    fn step(&mut self, place: &Place, modified: bool) {
+        let seq = place.seq;
+        if (place.day, place.shard) != (self.day, self.shard) {
             self.problems.push(Problem::WrongSegment { seq });
         }
         self.check_order(seq);
-        if record.prev_hash != self.last_hash {
+        if place.prev_hash != self.last_hash {
             self.problems.push(Problem::BrokenLink { seq });
         }
-        if computed != record.hash {
+        if modified {
             self.problems.push(Problem::Modified { seq });
         }
-        self.first_hash.get_or_insert(record.hash);
-        self.last_hash = record.hash;
+        self.first_hash.get_or_insert(place.hash);
+        self.last_hash = place.hash;
     }
 
     fn check_order(&mut self, seq: u64) {
@@ -235,13 +239,55 @@ impl Walk {
     }
 }
 
-/// Reads a record line and computes the hash it should have.
-fn read_line(line: &str) -> Result<(ChainedRecord, Hash), String> {
+/// A line as read: a record with the hash it should have, or a stub of a withheld record.
+enum Line {
+    Record(Box<ChainedRecord>, Hash),
+    Withheld(Withheld),
+}
+
+/// Where a line stands in the chain.
+struct Place {
+    seq: u64,
+    day: Day,
+    shard: u32,
+    prev_hash: Hash,
+    hash: Hash,
+}
+
+impl Place {
+    fn of(record: &ChainedRecord) -> Place {
+        Place {
+            seq: record.seq,
+            day: record.day,
+            shard: record.shard,
+            prev_hash: record.prev_hash,
+            hash: record.hash,
+        }
+    }
+
+    fn of_stub(stub: &Withheld) -> Place {
+        Place {
+            seq: stub.seq,
+            day: stub.day,
+            shard: stub.shard,
+            prev_hash: stub.prev_hash,
+            hash: stub.hash,
+        }
+    }
+}
+
+/// Reads a line and, for a record, computes the hash it should have.
+fn read_line(line: &str) -> Result<Line, String> {
     let mut value = parse_strict(line).map_err(|error| error.to_string())?;
+    if value.get("withheld").is_some() {
+        return exact(&value)
+            .map(Line::Withheld)
+            .map_err(|error| error.to_string());
+    }
     let record: ChainedRecord = exact(&value).map_err(|error| error.to_string())?;
     if let Some(map) = value.as_object_mut() {
         map.remove("hash");
     }
     let computed = line_hash(record.prev_hash, &value).map_err(|error| error.to_string())?;
-    Ok((record, computed))
+    Ok(Line::Record(Box::new(record), computed))
 }

@@ -28,10 +28,11 @@ use crate::archive::objects::read_manifest;
 use crate::archive::objects::read_object;
 use crate::config::{ServiceConfig, Startup, from_lookup};
 use crate::drain::{Drain, DrainError};
+use crate::retention::expired;
 use crate::service::open_stores;
 use crate::sink::{self, TrailStore};
 use crate::trail::Trail;
-use plan::{Candidate, Plan, RebuildError, Tail, plan};
+use plan::{Candidate, Plan, RebuildError, Tail, plan_expired};
 
 /// Whether a rebuild changes the ledger.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +52,8 @@ pub enum RebuildFailure {
     Drain(#[from] DrainError),
     #[error(transparent)]
     Access(#[from] AccessError),
+    #[error("the expired days cannot be read: {0}")]
+    Expired(#[from] sqlx::Error),
     #[error("another drainer holds the lock: stop push-audit and run the rebuild again")]
     DrainerRunning,
 }
@@ -135,7 +138,8 @@ impl Rebuild<'_> {
         let found = candidates(&self.stores.locked, self.shard).await?;
         let markers = committed(&self.stores.locked, self.shard).await?;
         let tail = tail(drain, self.shard).await?;
-        let plan = plan(&found, &markers, &tail, self.shard)?;
+        let expired = expired::all(&mut drain.connection, self.shard).await?;
+        let plan = plan_expired(&found, &markers, &tail, self.shard, &expired)?;
         for day in &plan.days {
             official(self.stores, day).await?;
         }

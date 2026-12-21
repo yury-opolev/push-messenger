@@ -6,6 +6,7 @@ pub mod facts;
 pub mod package;
 pub mod plan;
 pub mod report;
+pub mod retained;
 pub mod run;
 pub mod source;
 pub mod sweep;

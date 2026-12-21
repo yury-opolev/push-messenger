@@ -14,6 +14,7 @@ use super::attachments;
 use super::package::{Describe, PACKAGE_FILE, PackageMeta, PackageTarget, PackageWriter, StreamId};
 use super::plan::{DayPlan, DayRange};
 use super::report::{Anchor, DayReport, ExportReport};
+use super::retained::{Retained, Shown};
 use super::source::{DayOutcome, DaySource};
 use crate::access::{AccessEntry, AccessLog, AdminActor, access_filter, security_line};
 use crate::hot::Query;
@@ -53,6 +54,8 @@ pub struct Job<'job> {
     pub exports: &'job Exports,
     pub plans: Vec<DayPlan>,
     pub anchor: Option<Anchor>,
+    /// What the package keeps back or opens, by retention and erasure.
+    pub retained: Retained<'job>,
 }
 
 /// A published package.
@@ -96,13 +99,13 @@ fn entry(request: &ExportRequest, requester: &AdminActor, records: Option<u64>) 
 }
 
 async fn write_package(
-    job: Job<'_>,
+    mut job: Job<'_>,
     request: &ExportRequest,
     requester: &AdminActor,
     export_id: Uuid,
     writer: &mut PackageWriter<'_>,
 ) -> Result<Finished, ExportError> {
-    let days = write_data(job.source, &job.plans, request, writer).await?;
+    let days = write_data(job.source, &job.plans, request, writer, &mut job.retained).await?;
     let report = ExportReport::new(days, job.anchor);
     writer
         .put("report.json", serde_json::to_vec_pretty(&report)?)
@@ -133,34 +136,74 @@ async fn write_data(
     plans: &[DayPlan],
     request: &ExportRequest,
     writer: &mut PackageWriter<'_>,
+    retained: &mut Retained<'_>,
 ) -> Result<Vec<DayReport>, ExportError> {
     let mut matcher = Matcher::new(&request.query());
-    let records = writer.open_lines("records.jsonl").await?;
-    let attached = writer.open_lines("attachments.jsonl").await?;
+    let streams = Streams {
+        records: writer.open_lines("records.jsonl").await?,
+        attached: writer.open_lines("attachments.jsonl").await?,
+        opened: match retained.opens() {
+            true => Some(writer.open_lines("opened.jsonl").await?),
+            false => None,
+        },
+    };
     let mut reports = Vec::with_capacity(plans.len());
     for plan in plans {
-        let outcome = source.day(plan, &mut matcher).await?;
-        write_day(writer, (records, attached), &outcome).await?;
+        let mut outcome = source.day(plan, &mut matcher).await?;
+        write_day(writer, &streams, &mut outcome, retained).await?;
         reports.push(outcome.report);
     }
-    writer.close_lines(records).await?;
-    writer.close_lines(attached).await?;
+    writer.close_lines(streams.records).await?;
+    writer.close_lines(streams.attached).await?;
+    if let Some(opened) = streams.opened {
+        writer.close_lines(opened).await?;
+    }
     Ok(reports)
+}
+
+/// The line files of a package.
+struct Streams {
+    records: StreamId,
+    attached: StreamId,
+    opened: Option<StreamId>,
+}
+
+/// Writes a line as shown, the attachments it names and its opened payload.
+async fn write_line(
+    writer: &mut PackageWriter<'_>,
+    streams: &Streams,
+    line: &str,
+    shown: &Shown,
+) -> Result<(), ExportError> {
+    writer.line(streams.records, &shown.line).await?;
+    for entry in attachments::entries(line)
+        .iter()
+        .filter(|_| !shown.withheld)
+    {
+        let text = serde_json::to_string(entry)?;
+        writer.line(streams.attached, &text).await?;
+    }
+    if let (Some(opened), Some(text)) = (streams.opened, &shown.opened) {
+        writer.line(opened, text).await?;
+    }
+    Ok(())
 }
 
 async fn write_day(
     writer: &mut PackageWriter<'_>,
-    (records, attached): (StreamId, StreamId),
-    outcome: &DayOutcome,
+    streams: &Streams,
+    outcome: &mut DayOutcome,
+    retained: &mut Retained<'_>,
 ) -> Result<(), ExportError> {
+    let mut notes = Vec::new();
     for line in &outcome.lines {
-        writer.line(records, line).await?;
-        for entry in attachments::entries(line) {
-            writer
-                .line(attached, &serde_json::to_string(&entry)?)
-                .await?;
+        let shown = retained.show(line).await?;
+        write_line(writer, streams, line, &shown).await?;
+        if let Some(note) = shown.note.filter(|note| !notes.contains(note)) {
+            notes.push(note);
         }
     }
+    outcome.report.notes.extend(notes);
     if let Some(manifest) = &outcome.manifest {
         let name = format!("manifests/{}/{}.json", manifest.shard, manifest.day);
         writer.put(&name, manifest.encode().into_bytes()).await?;

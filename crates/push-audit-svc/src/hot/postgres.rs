@@ -165,6 +165,10 @@ impl HotMaintenance for LazyPg {
     async fn drop_day(&self, day: Day) -> Result<(), HotError> {
         self.store().await?.drop_day(day).await
     }
+
+    async fn expire_subject(&self, subject: Uuid, before: Day) -> Result<u64, HotError> {
+        self.store().await?.expire_subject(subject, before).await
+    }
 }
 async fn open(connector: &Connector, role: &str, store: StoreOptions) -> Result<PgPool, HotError> {
     Ok(connector.clone().with_role(role).pool(&store).await?)
@@ -370,6 +374,15 @@ impl HotMaintenance for PgHot {
             .bind(day.0)
             .fetch_one(&self.maintenance)
             .await?)
+    }
+
+    async fn expire_subject(&self, subject: Uuid, before: Day) -> Result<u64, HotError> {
+        let removed: i64 = sqlx::query_scalar(sql::EXPIRE_SUBJECT)
+            .bind(subject)
+            .bind(before.0)
+            .fetch_one(&self.maintenance)
+            .await?;
+        Ok(number(removed)?)
     }
 
     async fn drop_day(&self, day: Day) -> Result<(), HotError> {

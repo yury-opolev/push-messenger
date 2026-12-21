@@ -1,0 +1,172 @@
+//! Retention: when records expire, which accounts were deleted, which days the archive may
+//! delete, and the legal hold (docs/audit-trail.md, "Retention").
+//!
+//! One pass of [`RetentionLoop`] merges the deleted accounts, writes the destructions that
+//! are not yet in the trail, sweeps the legal hold, and, unless a hold is on, destroys the keys
+//! of expired records and marks the days the archive may delete. It runs hourly.
+
+pub mod expire;
+pub mod expired;
+pub mod hold;
+pub mod subjects;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::Utc;
+use push_audit::record::Timestamp;
+use push_audit::retention::Policy;
+use push_store::Connector;
+use tokio_util::sync::CancellationToken;
+
+use crate::archive::{ArchiveError, Stores};
+use crate::config::ServiceConfig;
+use crate::drain::{Drain, DrainError};
+use crate::erasure::KeyError;
+use crate::erasure::request::{EraseError, Eraser};
+use crate::hot::HotMaintenance;
+use crate::sink::{SinkError, TrailStore};
+use expire::{Expired, Targets};
+use subjects::SubjectError;
+
+/// How often a pass runs.
+pub const INTERVAL: Duration = Duration::from_secs(3600);
+
+/// The most versions one pass sets or clears a hold on.
+const SWEEP_LIMIT: u64 = 2_000;
+
+/// Why a pass failed. The next one tries again.
+#[derive(Debug, thiserror::Error)]
+pub enum RetentionError {
+    #[error("the messaging database failed: {0}")]
+    Database(#[from] sqlx::Error),
+    #[error(transparent)]
+    Connect(#[from] DrainError),
+    #[error(transparent)]
+    Archive(#[from] ArchiveError),
+    #[error(transparent)]
+    Keys(#[from] KeyError),
+    #[error(transparent)]
+    Erase(#[from] EraseError),
+    #[error(transparent)]
+    Subjects(#[from] SubjectError),
+    #[error("the archive failed: {0}")]
+    Sink(#[from] SinkError),
+    #[error("the archive cannot hold versions, so it cannot keep a legal hold")]
+    NoHolder,
+    #[error("a reason for expiry is not a label")]
+    Reason,
+}
+
+/// What one pass did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    /// The deleted accounts that were added or moved earlier.
+    pub merged: u64,
+    pub expired: Expired,
+    /// The days the archive may now delete, newly marked.
+    pub days_marked: u64,
+    /// The versions a hold was set or cleared on.
+    pub swept: u64,
+}
+
+/// What a pass works on.
+#[derive(Clone)]
+pub struct RetentionLoop {
+    pub policy: Policy,
+    pub shard: u32,
+    /// The locked archive, for the legal hold.
+    pub archive: TrailStore,
+    /// Destroys keys and writes their destruction, with `erasure: cryptoShred`.
+    pub eraser: Option<Eraser>,
+    /// The hot store, to expire the rows of deleted accounts.
+    pub hot: Option<Arc<dyn HotMaintenance>>,
+}
+
+impl RetentionLoop {
+    /// The loop of a running push-audit.
+    pub fn of(
+        config: &ServiceConfig,
+        stores: &Stores,
+        hot: Option<Arc<dyn HotMaintenance>>,
+        eraser: Option<Eraser>,
+    ) -> RetentionLoop {
+        RetentionLoop {
+            policy: Policy::new(&config.audit.retention),
+            shard: 0,
+            archive: stores.locked.clone(),
+            eraser,
+            hot,
+        }
+    }
+
+    /// One pass at `now`.
+    pub async fn tick(&self, drain: &mut Drain, now: Timestamp) -> Result<Report, RetentionError> {
+        let mut report = Report {
+            merged: subjects::merge(&mut drain.connection).await?,
+            ..Report::default()
+        };
+        self.record(drain).await?;
+        let held = self.policy.legal_hold;
+        let swept = hold::sweep(&mut drain.connection, &self.archive, held, SWEEP_LIMIT).await?;
+        report.swept = swept.versions;
+        if held {
+            return Ok(report);
+        }
+        let deleted = subjects::all(&mut drain.connection).await?;
+        let targets = Targets {
+            policy: &self.policy,
+            keys: self.eraser.as_ref().map(Eraser::keys),
+            hot: self.hot.as_deref(),
+        };
+        report.expired = expire::run(&targets, &deleted, now).await?;
+        self.record(drain).await?;
+        report.days_marked = expired::mark(drain, self.shard, &self.policy, now).await?;
+        Ok(report)
+    }
+
+    /// Writes the destructions that are not yet in the trail.
+    async fn record(&self, drain: &mut Drain) -> Result<(), RetentionError> {
+        if let Some(eraser) = &self.eraser {
+            eraser.record_pending(&mut drain.connection).await?;
+        }
+        Ok(())
+    }
+
+    /// Runs a pass at once and then each [`INTERVAL`], until `shutdown`. A pass that fails is
+    /// logged, and the next one tries again. Each pass asks `connector` for its connection,
+    /// so an Entra token is never older than its pass.
+    pub async fn run(&self, connector: &Connector, shutdown: &CancellationToken) {
+        loop {
+            if let Err(error) = self.once(connector).await {
+                tracing::warn!(error = %error, "the retention pass failed; it tries again");
+            }
+            tokio::select! {
+                () = shutdown.cancelled() => return,
+                () = tokio::time::sleep(INTERVAL) => {}
+            }
+        }
+    }
+
+    async fn once(&self, connector: &Connector) -> Result<(), RetentionError> {
+        let mut drain = Drain::connect(&connector.options()).await?;
+        let report = self.tick(&mut drain, Timestamp(Utc::now())).await;
+        drain.close().await?;
+        let report = report?;
+        tracing::info!(
+            merged = report.merged,
+            key_months = report.expired.key_months,
+            hot_rows = report.expired.hot_rows,
+            days_marked = report.days_marked,
+            swept = report.swept,
+            "the retention pass is done"
+        );
+        Ok(())
+    }
+}
+
+/// Starts the retention loop on a task of its own, which stops with `shutdown`.
+pub fn start(retention: RetentionLoop, connector: Connector, shutdown: &CancellationToken) {
+    let stop = shutdown.clone();
+    tokio::spawn(async move { retention.run(&connector, &stop).await });
+}

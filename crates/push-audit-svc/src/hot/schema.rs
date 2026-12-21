@@ -50,6 +50,8 @@ pub struct HotRoles {
     pub writer: String,
     pub export: String,
     pub maintenance: String,
+    /// Holds the data keys of crypto-shredding. It needs to exist only with `erasure: cryptoShred`.
+    pub keys: String,
 }
 
 impl Default for HotRoles {
@@ -58,6 +60,7 @@ impl Default for HotRoles {
             writer: "push_audit_writer".into(),
             export: "push_audit_export".into(),
             maintenance: "push_audit_maintenance".into(),
+            keys: "push_audit_keys".into(),
         }
     }
 }
@@ -71,14 +74,16 @@ pub async fn grant_hot_access(pool: &PgPool, roles: &HotRoles) -> Result<(), sql
     transaction.commit().await
 }
 
-/// The statements of [`grant_hot_access`].
+/// The statements of [`grant_hot_access`]. The keys role is granted only if it exists, so a
+/// deployment without crypto-shredding needs no such role.
 pub fn hot_grants(roles: &HotRoles) -> Result<String, sqlx::Error> {
     let HotRoles {
         writer,
         export,
         maintenance,
+        keys,
     } = roles;
-    let names = [writer, export, maintenance];
+    let names = [writer, export, maintenance, keys];
     if !names.iter().all(|name| is_principal_name(name)) {
         return Err(sqlx::Error::Configuration(
             "a hot store role name is not valid".into(),
@@ -87,12 +92,21 @@ pub fn hot_grants(roles: &HotRoles) -> Result<String, sqlx::Error> {
     let all = format!("\"{writer}\", \"{export}\", \"{maintenance}\"");
     Ok(format!(
         "GRANT USAGE ON SCHEMA audit TO {all}; \
-         REVOKE ALL ON audit.record, audit.loaded_day FROM {all}; \
+         REVOKE ALL ON audit.record, audit.loaded_day, audit.data_key, audit.key_destruction FROM {all}; \
          GRANT INSERT ON audit.record, audit.loaded_day TO \"{writer}\"; \
          GRANT SELECT ON audit.record, audit.loaded_day TO \"{export}\"; \
          GRANT EXECUTE ON FUNCTION audit.create_day(date), audit.drop_day(date), \
              audit.day_status(), audit.reset_day(date), \
-             audit.extend_loan(date, timestamptz), audit.drop_expired_loan(date) TO \"{maintenance}\""
+             audit.extend_loan(date, timestamptz), audit.drop_expired_loan(date), \
+             audit.expire_subject(uuid, date) TO \"{maintenance}\"; \
+         DO $keys$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{keys}') THEN \
+             GRANT USAGE ON SCHEMA audit TO \"{keys}\"; \
+             REVOKE ALL ON audit.record, audit.loaded_day, audit.data_key, audit.key_destruction \
+                 FROM \"{keys}\"; \
+             GRANT SELECT, INSERT, DELETE ON audit.data_key TO \"{keys}\"; \
+             GRANT SELECT, INSERT ON audit.key_destruction TO \"{keys}\"; \
+             GRANT UPDATE (recorded_at) ON audit.key_destruction TO \"{keys}\"; \
+         END IF; END $keys$"
     ))
 }
 

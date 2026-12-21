@@ -66,11 +66,9 @@ async fn azure_archive(url: &str, parsed: &url::Url) -> Result<TrailStore, SinkE
     let path = parsed.path().trim_matches('/');
     let (container, prefix) = path.split_once('/').unwrap_or((path, ""));
     let base = url::Url::parse(&format!("https://{host}/{container}")).map_err(|_| refused())?;
-    let container = AzureContainer::new(base, prefix, credentials)?;
-    Ok(TrailStore::versioned(
-        blobs.object_store(),
-        Arc::new(container),
-    ))
+    let container = Arc::new(AzureContainer::new(base, prefix, credentials)?);
+    let store = TrailStore::versioned(blobs.object_store(), container.clone());
+    Ok(store.with_holder(container))
 }
 
 /// The cloud store at `url`, as push-blob opens it.

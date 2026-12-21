@@ -19,7 +19,7 @@ pub struct DayReport {
     pub source: &'static str,
     /// The records of the day that the filters selected.
     pub records: u64,
-    /// Why the day gave nothing: `before_chain`, `not_finalized` or `unverified`.
+    /// Why the day gave nothing: `before_chain`, `not_finalized`, `expired` or `unverified`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gap: Option<&'static str>,
     /// What was wrong with a day that did not verify.
@@ -48,6 +48,7 @@ impl DayReport {
             GapReason::BeforeChain => ("before_chain", None),
             GapReason::NotFinalized => ("not_finalized", None),
             GapReason::Unverified { problems } => ("unverified", Some(problems.clone())),
+            GapReason::Expired => ("expired", None),
         };
         DayReport {
             gap: Some(gap),
@@ -61,11 +62,11 @@ impl DayReport {
     }
 
     /// Whether the day gave all that it holds. A day before the chain started holds nothing, so
-    /// it is not missing anything.
+    /// it is not missing anything. A day whose retention is over is gone by design.
     pub fn is_complete(&self) -> bool {
         match (self.source, self.gap) {
             ("open", _) => false,
-            (_, Some("before_chain") | None) => true,
+            (_, Some("before_chain" | "expired") | None) => true,
             _ => false,
         }
     }

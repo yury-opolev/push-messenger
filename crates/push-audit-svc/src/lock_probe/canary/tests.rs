@@ -234,3 +234,41 @@ fn an_azure_container_must_not_deny_version_level_immutability() {
         assert_eq!(check_settings(&settings, 365), expected, "{settings:?}");
     }
 }
+
+#[tokio::test]
+async fn an_azure_archive_keeps_a_hold_on_the_probe() {
+    let (store, fake) = FakeVersionedBucket::store(Settings::azure());
+    let name = verify(&store, Provider::Azure, 365, now()).await.unwrap();
+
+    legal_hold(&store, &name).await.unwrap();
+
+    let held = fake.held_versions();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].0, name);
+}
+
+#[tokio::test]
+async fn an_archive_that_ignores_the_hold_or_cannot_hold_fails_the_probe() {
+    let ignoring = Settings {
+        ignore_holds: true,
+        ..Settings::azure()
+    };
+    let (store, _) = FakeVersionedBucket::store(ignoring);
+    let name = verify(&store, Provider::Azure, 365, now()).await.unwrap();
+    let (s3, _) = FakeVersionedBucket::store(Settings::default());
+    let s3_name = verify(&s3, Provider::S3, 365, now()).await.unwrap();
+
+    let ignored = legal_hold(&store, &name).await.unwrap_err();
+    let unsupported = legal_hold(&s3, &s3_name).await.unwrap_err();
+
+    assert!(matches!(ignored, LockError::HoldIgnored), "{ignored}");
+    assert!(
+        ignored
+            .to_string()
+            .contains("Storage Blob Data Contributor")
+    );
+    assert!(
+        matches!(unsupported, LockError::NoLegalHold),
+        "{unsupported}"
+    );
+}

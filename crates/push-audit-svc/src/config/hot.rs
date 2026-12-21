@@ -6,6 +6,7 @@
 //! | `PUSH_AUDIT_HOT_WRITER_ROLE` | The role that inserts. Default `push_audit_writer`. |
 //! | `PUSH_AUDIT_HOT_EXPORT_ROLE` | The role that reads. Default `push_audit_export`. |
 //! | `PUSH_AUDIT_HOT_MAINTENANCE_ROLE` | The role that makes and drops partitions. Default `push_audit_maintenance`. |
+//! | `PUSH_AUDIT_HOT_KEYS_ROLE` | The role that holds the data keys. Default `push_audit_keys`. |
 //!
 //! In Entra mode the database is named by `PUSH_AUDIT_HOT_DATABASE_HOST`, `_PORT`, `_NAME`,
 //! `_USER` and `_CA_FILE` instead of the URL. The name defaults to `audit.hot.postgres.database`.
@@ -31,6 +32,7 @@ pub const HOT_DATABASE: DatabaseVars = DatabaseVars {
 pub(super) const WRITER_ROLE: &str = "PUSH_AUDIT_HOT_WRITER_ROLE";
 pub(super) const EXPORT_ROLE: &str = "PUSH_AUDIT_HOT_EXPORT_ROLE";
 const MAINTENANCE_ROLE: &str = "PUSH_AUDIT_HOT_MAINTENANCE_ROLE";
+const KEYS_ROLE: &str = "PUSH_AUDIT_HOT_KEYS_ROLE";
 
 /// The hot store as push-audit runs it. `target` is `None` when the backend is `none`.
 #[derive(Debug)]
@@ -104,6 +106,7 @@ fn roles(lookup: &dyn Fn(&str) -> Option<String>) -> Result<HotRoles, StartupErr
         writer: role(lookup, WRITER_ROLE, defaults.writer)?,
         export: role(lookup, EXPORT_ROLE, defaults.export)?,
         maintenance: role(lookup, MAINTENANCE_ROLE, defaults.maintenance)?,
+        keys: role(lookup, KEYS_ROLE, defaults.keys)?,
     })
 }
 

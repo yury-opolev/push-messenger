@@ -1,5 +1,6 @@
 //! The sink writer's archive and drain, against stores in memory and PostgreSQL.
 
+mod admin_erase;
 mod admin_http;
 mod admin_load;
 mod admin_pg;
@@ -10,6 +11,7 @@ mod bridges;
 mod capacity;
 mod common;
 mod drain;
+mod erasure;
 mod export_source;
 mod fail_closed;
 mod faulty;
@@ -31,6 +33,7 @@ mod quarantine;
 mod reconcile;
 mod recovery;
 mod retained;
+mod retention;
 mod run_loop;
 mod s3_store;
 mod sink_state;
