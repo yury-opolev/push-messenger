@@ -15,12 +15,19 @@ use sqlx::{Connection, PgConnection, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::archive::ArchiveError;
+use crate::archive::family_size::FamilySizes;
 use crate::archive::ledger::{ChainStart, FinalizedDay, Ledger, PartAck};
 use crate::drain::Drain;
 
 /// Deletes the rows of a part. The outbox's trigger frees what they counted against the
 /// bound, once for each row deleted.
 const REMOVE: &str = "DELETE FROM messaging.audit_outbox WHERE id = ANY($1)";
+
+/// Replaces the family sizes of a day.
+const RECORD_SIZES: &str = "INSERT INTO messaging.audit_day_family (shard, day, family, bytes, records) \
+    SELECT $1, $2, family, bytes, records FROM UNNEST($3::text[], $4::bigint[], $5::bigint[]) \
+        AS sizes(family, bytes, records) \
+    ON CONFLICT (shard, day, family) DO UPDATE SET bytes = EXCLUDED.bytes, records = EXCLUDED.records";
 
 const DAY: &str = "SELECT day, manifest_hash, generation, parts \
     FROM messaging.audit_finalized_day WHERE shard = $1";
@@ -93,6 +100,25 @@ impl Ledger for Drain {
         let mut transaction = self.connection.begin().await.map_err(failed)?;
         let decided = finalize_in(&mut transaction, day).await;
         settle(transaction, decided).await
+    }
+
+    async fn record_sizes(
+        &mut self,
+        shard: u32,
+        day: Day,
+        sizes: &FamilySizes,
+    ) -> Result<(), ArchiveError> {
+        let (families, bytes, records) = sizes.columns();
+        sqlx::query(RECORD_SIZES)
+            .bind(shard_number(shard)?)
+            .bind(day.0)
+            .bind(families)
+            .bind(bytes)
+            .bind(records)
+            .execute(&mut self.connection)
+            .await
+            .map_err(failed)?;
+        Ok(())
     }
 }
 

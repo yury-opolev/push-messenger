@@ -119,6 +119,13 @@ impl State {
         }
     }
 
+    /// Whether an attachment row, a blob record or a queued deletion holds the object.
+    fn blob_referenced(&self, id: AttachmentId) -> bool {
+        self.attachments.contains_key(&id)
+            || self.attachment_blobs.values().any(|b| b.object_id == id)
+            || self.blob_deletions.contains_key(&id)
+    }
+
     fn delete_attachment(&mut self, id: AttachmentId) {
         self.attachments.remove(&id);
         self.attachment_data.remove(&id);
@@ -1971,14 +1978,7 @@ impl crate::BlobStore for InMemoryStore {
 impl AttachmentStore for InMemoryStore {
     async fn reserve_blob(&self, object_id: AttachmentId) -> DomainResult<()> {
         let mut state = self.state.lock().await;
-        if state.blob_intents.contains_key(&object_id)
-            || state.attachments.contains_key(&object_id)
-            || state
-                .attachment_blobs
-                .values()
-                .any(|b| b.object_id == object_id)
-            || state.blob_deletions.contains_key(&object_id)
-        {
+        if state.blob_intents.contains_key(&object_id) || state.blob_referenced(object_id) {
             return Err(DomainError::Conflict);
         }
         state
@@ -1989,12 +1989,8 @@ impl AttachmentStore for InMemoryStore {
 
     async fn claim_orphan(&self, object_id: AttachmentId) -> DomainResult<bool> {
         let mut state = self.state.lock().await;
-        if state.attachments.contains_key(&object_id)
-            || state
-                .attachment_blobs
-                .values()
-                .any(|b| b.object_id == object_id)
-            || state.blob_deletions.contains_key(&object_id)
+        if state.blob_referenced(object_id)
+            || state.audit.copying(object_id)
             || state
                 .blob_intents
                 .get(&object_id)
@@ -2175,11 +2171,12 @@ impl AttachmentStore for InMemoryStore {
         limit: u32,
     ) -> DomainResult<Vec<BlobDeletion>> {
         let mut state = self.state.lock().await;
+        let state = &mut *state;
         let mut result = Vec::new();
         for (deletion, next) in state
             .blob_deletions
             .values_mut()
-            .filter(|(_, next)| *next <= now)
+            .filter(|(due, next)| *next <= now && !state.audit.copying(due.object_id))
             .take(limit.min(1000) as usize)
         {
             deletion.attempts = deletion.attempts.saturating_add(1);
@@ -2212,13 +2209,7 @@ impl AttachmentStore for InMemoryStore {
     }
 
     async fn blob_referenced(&self, object_id: AttachmentId) -> DomainResult<bool> {
-        let state = self.state.lock().await;
-        Ok(state.attachments.contains_key(&object_id)
-            || state
-                .attachment_blobs
-                .values()
-                .any(|b| b.object_id == object_id)
-            || state.blob_deletions.contains_key(&object_id))
+        Ok(self.state.lock().await.blob_referenced(object_id))
     }
 
     async fn quota_usage(&self, user: UserId, now: DateTime<Utc>) -> DomainResult<QuotaUsage> {

@@ -23,8 +23,10 @@ use super::request::{ExportInput, LoadInput};
 use crate::access::{AccessEntry, AccessLog, AdminActor, security_line};
 use crate::archive::Stores;
 use crate::archive::read_ledger::ReadLedger;
+use crate::attachments::CopyKeys;
 use crate::erasure::DataKeys;
 use crate::erasure::request::{Erased, Eraser};
+use crate::export::copies::Copies;
 use crate::export::facts;
 use crate::export::package::StorePackage;
 use crate::export::plan::{DayPlan, DayRange, plan};
@@ -75,6 +77,13 @@ struct Planned {
 impl TrailAdmin {
     pub fn permits() -> Semaphore {
         Semaphore::new(CONCURRENT_EXPORTS)
+    }
+
+    /// The copies of attachments that an export can open: the archive, the trail key and the
+    /// data keys, if there are any.
+    fn copies(&self) -> Copies {
+        let keys = CopyKeys::new(self.stores.keys.clone(), self.keys.clone());
+        Copies::new(self.stores.locked.clone(), keys)
     }
 
     /// Reads what the ledger and the stores say about the days of `range`: where each day is
@@ -176,7 +185,7 @@ impl AdminActions for TrailAdmin {
             exports: &self.exports,
             plans: planned.plans,
             anchor: planned.anchor,
-            retained: Retained::new(self.keys.as_deref(), Some(expiry)),
+            retained: Retained::new(self.keys.as_deref(), Some(expiry)).with_copies(self.copies()),
         };
         let finished = run_export(job, &request, actor, export_id)
             .await

@@ -10,6 +10,7 @@
 
 mod azure_container;
 mod azure_hold;
+mod azure_tier;
 mod azure_xml;
 pub mod bucket;
 mod durable;
@@ -37,6 +38,7 @@ use object_store::{GetOptions, ObjectStore, ObjectStoreExt, PutMode, PutOptions,
 
 pub use azure_container::AzureContainer;
 pub use azure_hold::LegalHold;
+pub use azure_tier::{Availability, Rehydrate};
 pub use bucket::VersionedBucket;
 pub use durable::{Durability, Files};
 pub use object::{open, open_archive};
@@ -91,6 +93,8 @@ pub struct TrailStore {
     holder: Option<Arc<dyn LegalHold>>,
     /// Every object written to the store is held at once, while a legal hold is on.
     hold_new: bool,
+    /// What brings an archived version back, for a store that tiers its blobs: Azure only.
+    rehydrator: Option<Arc<dyn Rehydrate>>,
 }
 
 impl TrailStore {
@@ -103,6 +107,7 @@ impl TrailStore {
             pinned: None,
             holder: None,
             hold_new: false,
+            rehydrator: None,
         }
     }
 
@@ -142,6 +147,14 @@ impl TrailStore {
     pub fn with_holder(self, holder: Arc<dyn LegalHold>) -> TrailStore {
         TrailStore {
             holder: Some(holder),
+            ..self
+        }
+    }
+
+    /// The same store with the means to bring archived versions back.
+    pub fn with_rehydrator(self, rehydrator: Arc<dyn Rehydrate>) -> TrailStore {
+        TrailStore {
+            rehydrator: Some(rehydrator),
             ..self
         }
     }

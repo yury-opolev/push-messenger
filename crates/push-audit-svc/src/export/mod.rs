@@ -2,9 +2,11 @@
 //! may be written (docs/audit-trail.md, "Admin access").
 
 pub mod attachments;
+pub mod copies;
 pub mod facts;
 pub mod package;
 pub mod plan;
+pub mod rehydrating;
 pub mod report;
 pub mod retained;
 pub mod run;

@@ -60,6 +60,9 @@ pods labelled push.io/audit-admin-client "true" only (auditService.enabled). */ 
 {{- if include "push.auditAdminEnabled" . -}}
 {{- $auditRules = list (dict "port" (int .Values.auditService.admin.port) "labelled" (list (dict "push.io/audit-admin-client" "true"))) -}}
 {{- end -}}
+{{- if include "push.auditMetricsEnabled" . -}}
+{{- $auditRules = append $auditRules (dict "port" (int .Values.auditService.metrics.port) "labelled" (list (dict "push.io/audit-metrics-scraper" "true"))) -}}
+{{- end -}}
 {{- $policies = append $policies (dict "component" "audit" "rules" $auditRules) -}}
 {{- end -}}
 

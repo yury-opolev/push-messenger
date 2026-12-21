@@ -85,10 +85,23 @@ spec:
             {{- if include "push.auditAdminEnabled" . }}
             {{- include "push.auditAdminEnv" . | nindent 12 }}
             {{- end }}
-          {{- if include "push.auditAdminEnabled" . }}
+            {{- if include "push.auditCopiesAttachments" . }}
+            {{- include "push.attachmentStorageEnv" . | nindent 12 }}
+            {{- end }}
+            {{- if include "push.auditMetricsEnabled" . }}
+            - name: PUSH_AUDIT_METRICS_ADDR
+              value: {{ printf "0.0.0.0:%d" (int .Values.auditService.metrics.port) | quote }}
+            {{- end }}
+          {{- if or (include "push.auditAdminEnabled" .) (include "push.auditMetricsEnabled" .) }}
           ports:
+            {{- if include "push.auditAdminEnabled" . }}
             - name: admin
               containerPort: {{ int .Values.auditService.admin.port }}
+            {{- end }}
+            {{- if include "push.auditMetricsEnabled" . }}
+            - name: metrics
+              containerPort: {{ int .Values.auditService.metrics.port }}
+            {{- end }}
           {{- end }}
           resources:
             {{- toYaml .Values.auditService.resources | nindent 12 }}
@@ -101,6 +114,9 @@ spec:
             {{- with include "push.auditDataMount" . }}
             {{- . | trim | nindent 12 }}
             {{- end }}
+            {{- if include "push.auditCopiesAttachments" . }}
+            {{- include "push.attachmentStorageMounts" . | nindent 12 }}
+            {{- end }}
             {{- with include "push.identityMounts" (dict "root" . "key" "audit" "postgres" true "redis" false) }}
             {{- . | trim | nindent 12 }}
             {{- end }}
@@ -112,6 +128,9 @@ spec:
         {{- end }}
         {{- with include "push.auditDataVolume" . }}
         {{- . | trim | nindent 8 }}
+        {{- end }}
+        {{- if include "push.auditCopiesAttachments" . }}
+        {{- include "push.attachmentStorageVolumes" . | nindent 8 }}
         {{- end }}
         {{- with include "push.identityVolumes" (dict "root" . "key" "audit" "postgres" true "redis" false) }}
         {{- . | trim | nindent 8 }}

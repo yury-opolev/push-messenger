@@ -118,6 +118,15 @@ pub struct TrailAccessed {
     pub target: Option<String>,
 }
 
+/// The copy of an attachment's bytes could not be made, so the archive holds its hash only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentCopyFailed {
+    pub attachment_id: Uuid,
+    /// The archive object that the record of the send named for the copy.
+    pub object: String,
+    pub reason: Label,
+}
+
 /// The data keys of an account were destroyed, so its sealed payloads can no longer be read.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeysDestroyed {

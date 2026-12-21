@@ -50,6 +50,8 @@ impl VersionedBucket for Retained {
             version: "1".into(),
             delete_marker: false,
             written: Some(meta.last_modified),
+            tier: None,
+            size: None,
         });
         Ok(versions.collect())
     }

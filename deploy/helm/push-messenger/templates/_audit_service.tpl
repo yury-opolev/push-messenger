@@ -60,9 +60,6 @@ cannot be locked, so it needs the development override.
 {{- if .Values.postgres.enabled -}}
 {{- fail "auditService.enabled needs an external PostgreSQL: the bundled one has no drain role" -}}
 {{- end -}}
-{{- if and (eq .Values.audit.attachments "bytes") (has "attachments" .Values.audit.include) -}}
-{{- fail "auditService.enabled: message-svc cannot keep attachment bytes yet; set audit.attachments to hash or metadata" -}}
-{{- end -}}
 {{- if not (kindIs "map" $service.volume) -}}{{- fail "auditService.volume must be a Kubernetes VolumeSource object" -}}{{- end -}}
 {{- include "push.checkAuditArchive" . -}}
 {{- include "push.checkAuditStore" (dict "name" "auditService.stagingUrl" "value" $service.stagingUrl "root" .) -}}
@@ -72,6 +69,7 @@ cannot be locked, so it needs the development override.
 {{- include "push.checkAuditKey" . -}}
 {{- include "push.checkAuditHot" . -}}
 {{- include "push.checkAuditAdmin" . -}}
+{{- include "push.checkAuditMetrics" . -}}
 {{- if include "push.entraPostgres" . -}}
 {{- if not .Values.migrations.job.enabled -}}
 {{- fail "auditService.enabled with azure-entra needs migrations.job.enabled, which grants the drain role" -}}
@@ -251,6 +249,35 @@ checked with auditService.admin.enabled; the exports volume is always checked.
 {{- fail "auditService.admin.enabled needs auditService.admin.tokenSecretKey or auditService.admin.entra" -}}
 {{- end -}}
 {{- end -}}
+{{- end -}}
+
+{{/*
+"true" when push-audit copies attachment bytes: audit keeps them (`attachments: bytes` with the
+`attachments` family) and message-svc stores them encrypted in an object store. push-audit then
+reads that store and unwraps with the attachment key, and nothing else.
+*/}}
+{{- define "push.auditCopiesAttachments" -}}
+{{- $a := .Values.attachments -}}
+{{- if and (include "push.auditServiceEnabled" .) $a.enabled (eq $a.store.type "objectStore") (eq .Values.audit.attachments "bytes") (has "attachments" .Values.audit.include) -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+Fails for metrics settings push-audit would refuse. Called with the admin checks.
+*/}}
+{{- define "push.checkAuditMetrics" -}}
+{{- $metrics := .Values.auditService.metrics -}}
+{{- if not (kindIs "bool" $metrics.enabled) -}}{{- fail "auditService.metrics.enabled must be a boolean" -}}{{- end -}}
+{{- if $metrics.enabled -}}
+{{- $port := int $metrics.port -}}
+{{- if or (lt $port 1024) (gt $port 65535) (eq $port 8081) (eq $port (int .Values.auditService.admin.port)) -}}
+{{- fail "auditService.metrics.port must be a port from 1024 to 65535, other than 8081 and the admin port" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* "true" when push-audit serves its metrics listener. */}}
+{{- define "push.auditMetricsEnabled" -}}
+{{- if and (include "push.auditServiceEnabled" .) .Values.auditService.metrics.enabled -}}true{{- end -}}
 {{- end -}}
 
 {{/* "true" when push-audit serves its admin listener. */}}

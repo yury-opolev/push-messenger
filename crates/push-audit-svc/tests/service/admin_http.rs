@@ -24,8 +24,8 @@ use push_audit_svc::hot::Hot;
 use push_audit_svc::sink::S3Options;
 use push_audit_svc::status::sources::LedgerSpan;
 use push_audit_svc::status::{
-    BridgeStatus, SinkHealth, Status, StatusError, StatusInputs, StatusSettings, StatusSources,
-    build,
+    BridgeStatus, Families, SinkHealth, Status, StatusError, StatusInputs, StatusSettings,
+    StatusSources, Tiers, build,
 };
 use push_auth_core::entra::testing::{API_CLIENT_ID, KEY_A, StubOpenId, TENANT, sign};
 use push_credentials::TokenDigests;
@@ -94,6 +94,8 @@ fn a_status() -> Status {
         hot_days: None,
         lock: None,
         bridges: BridgeStatus::not_tracked(),
+        families: Families::default(),
+        tiers: Tiers::default(),
     })
 }
 
@@ -414,6 +416,7 @@ fn trail_admin(access: Arc<Recording>) -> TrailAdmin {
             quota_max_gb: 1,
             hot_max_gb: None,
             hot_window_days: 3,
+            lifecycle: Default::default(),
         },
         sources: Arc::new(NoSources),
         permits: TrailAdmin::permits(),

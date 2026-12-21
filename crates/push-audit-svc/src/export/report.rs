@@ -57,6 +57,7 @@ impl DayReport {
             GapReason::NotFinalized => ("not_finalized", None),
             GapReason::Unverified { problems } => ("unverified", Some(problems.clone())),
             GapReason::Expired => ("expired", None),
+            GapReason::Rehydrating => ("rehydrating", None),
         };
         DayReport {
             gap: Some(gap),

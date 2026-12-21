@@ -16,6 +16,46 @@ use chrono::{DateTime, Utc};
 use super::SinkError;
 use super::keys::Prefix;
 
+/// The access tier of a blob version. Only Azure tiers its blobs here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Tier {
+    Hot,
+    Cool,
+    Cold,
+    /// Offline: the bytes cannot be read until the blob is rehydrated.
+    Archive,
+    /// An archived blob that was asked back and is still being copied to an online tier.
+    Rehydrating,
+}
+
+impl Tier {
+    /// The tier from the properties of a listed blob: its `AccessTier` and, for an archived
+    /// blob that is coming back, its `ArchiveStatus`. `None` for a tier that is not known.
+    pub fn from_properties(tier: Option<&str>, archive_status: Option<&str>) -> Option<Tier> {
+        if archive_status.is_some_and(|status| status.starts_with("rehydrate-pending")) {
+            return Some(Tier::Rehydrating);
+        }
+        match tier? {
+            "Hot" => Some(Tier::Hot),
+            "Cool" => Some(Tier::Cool),
+            "Cold" => Some(Tier::Cold),
+            "Archive" => Some(Tier::Archive),
+            _ => None,
+        }
+    }
+
+    /// The word for the tier in the status and the metrics.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Tier::Hot => "hot",
+            Tier::Cool => "cool",
+            Tier::Cold => "cold",
+            Tier::Archive => "archive",
+            Tier::Rehydrating => "rehydrating",
+        }
+    }
+}
+
 /// One version or delete marker of an object.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ObjectVersion {
@@ -25,6 +65,10 @@ pub struct ObjectVersion {
     pub delete_marker: bool,
     /// When the version was written, by the bucket's clock.
     pub written: Option<DateTime<Utc>>,
+    /// The access tier, for a store that tiers its blobs. S3 leaves it `None`.
+    pub tier: Option<Tier>,
+    /// The size in bytes, when the list says it.
+    pub size: Option<u64>,
 }
 
 /// The provider of a bucket: what its lock is called and how an operator repairs it.
@@ -260,6 +304,8 @@ pub fn marking_previous(versions: Vec<(ObjectVersion, bool)>) -> Vec<ObjectVersi
             version: String::new(),
             delete_marker: true,
             written: None,
+            tier: None,
+            size: None,
         })
         .collect();
     markers.sort_by(|one, other| one.name.cmp(&other.name));
@@ -287,6 +333,8 @@ mod tests {
             version: id.into(),
             delete_marker,
             written: None,
+            tier: None,
+            size: None,
         }
     }
 

@@ -55,4 +55,7 @@ pub const RESET_DAY: &str = "SELECT audit.reset_day($1)";
 /// Takes a session lock on a day. The first key is the hot store's own, the second the day.
 pub const TRY_LOCK_DAY: &str = "SELECT pg_try_advisory_lock(1096041044, $1)";
 
+/// The bytes of the lines and their number for each kind.
+pub const FAMILY_SIZES: &str = "SELECT kind, bytes, records FROM audit.family_sizes()";
+
 pub const EXPIRE_SUBJECT: &str = "SELECT audit.expire_subject($1, $2)";

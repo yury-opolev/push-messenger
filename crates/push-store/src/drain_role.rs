@@ -34,6 +34,8 @@ pub async fn grant_audit_drain_access(pool: &PgPool, role: &str) -> Result<(), s
          GRANT SELECT, INSERT, UPDATE ON messaging.audit_deleted_subject TO \"{role}\"; \
          GRANT SELECT, INSERT ON messaging.audit_expired_day TO \"{role}\"; \
          GRANT SELECT, INSERT, UPDATE ON messaging.audit_hold_state TO \"{role}\"; \
+         GRANT SELECT, INSERT, UPDATE ON messaging.audit_day_family TO \"{role}\"; \
+         GRANT SELECT, UPDATE, DELETE ON messaging.audit_attachment_copy TO \"{role}\"; \
          REVOKE ALL ON messaging.audit_quarantine FROM \"{role}\"; \
          GRANT INSERT, SELECT (quarantined_at) ON messaging.audit_quarantine TO \"{role}\""
     );
@@ -56,6 +58,8 @@ pub async fn grant_messaging_runtime_access(pool: &PgPool, role: &str) -> Result
          REVOKE ALL ON messaging.audit_acked_part FROM \"{role}\"; \
          REVOKE ALL ON messaging.audit_chain_start FROM \"{role}\"; \
          REVOKE ALL ON messaging.audit_quarantine FROM \"{role}\"; \
+         REVOKE ALL ON messaging.audit_attachment_copy, messaging.audit_day_family FROM \"{role}\"; \
+         GRANT INSERT, SELECT (object_id) ON messaging.audit_attachment_copy TO \"{role}\"; \
          REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON messaging.audit_sink_state FROM \"{role}\"; \
          REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON messaging.audit_capacity FROM \"{role}\"; \
          GRANT UPDATE (queued, refused, first_refused_at, refused_backlog, refused_watermark) \

@@ -3,6 +3,7 @@
 
 use chrono::{DateTime, TimeDelta, Utc};
 use push_domain::attachments::BlobRecord;
+use push_domain::audit::AuditTx;
 use push_domain::{
     Attachment, AttachmentId, AttachmentStore, ConversationId, DomainError, GcReport, MessageId,
     Quota, QuotaUsage, Store, Tx, UserId, ValidationError,
@@ -525,6 +526,8 @@ async fn concurrent_uploads_for_the_last_slot_store_one<B: Backend>(backend: &B)
 pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
     case_list![
         external_blob_deletion_is_transactional_and_leased,
+        garbage_collection_does_not_outrun_the_attachment_copy,
+        only_an_encrypted_object_has_a_copy_to_queue,
         user_delete_and_upload_gc_enqueue_external_blobs,
         blob_reference_switch_is_compare_and_swap,
         repair_fences_late_publication_and_retains_active_writes,
@@ -714,4 +717,90 @@ async fn blob_reference_switch_is_compare_and_swap<B: Backend>(backend: &B) {
             .await
             .unwrap()
     );
+}
+
+/// Stores an object-store attachment of `uploader` and claims it for a message.
+async fn external_in_message<S: Store>(store: &S, uploader: UserId) -> (Attachment, MessageId) {
+    let attachment = upload(uploader, start());
+    store.reserve_blob(attachment.id).await.unwrap();
+    let record = external(attachment.id);
+    store
+        .put(attachment.clone(), record, &roomy(), 3, start())
+        .await
+        .unwrap();
+    let (_, message, _) = claim(store, &[attachment.id], uploader).await;
+    (attachment, message)
+}
+
+/// The audit day of the copies in these tests.
+fn copy_day() -> push_audit::record::Day {
+    "2026-01-01".parse().unwrap()
+}
+
+/// The byte garbage collector leaves an object alone while its copy for the audit trail is
+/// queued, however long ago the message was deleted, and takes it once the copy is done.
+async fn garbage_collection_does_not_outrun_the_attachment_copy<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let alice = UserId::new();
+    add_users(&store, &[alice]).await;
+    let (attachment, message) = external_in_message(&store, alice).await;
+    let mut tx = store.begin().await.unwrap();
+    assert!(
+        tx.queue_attachment_copy(attachment.id, copy_day(), start())
+            .await
+            .unwrap()
+    );
+    tx.commit().await.unwrap();
+    let mut tx = store.begin().await.unwrap();
+    tx.delete_message_attachments(message).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let later = Utc::now() + TimeDelta::days(30);
+    let held = store.claim_blob_deletions(later, 10).await.unwrap();
+    let orphan = store.claim_orphan(attachment.id).await.unwrap();
+    let mut tx = store.begin().await.unwrap();
+    let finished = tx.finish_attachment_copy(attachment.id).await.unwrap();
+    tx.commit().await.unwrap();
+    let freed = store.claim_blob_deletions(later, 10).await.unwrap();
+
+    assert!(held.is_empty(), "the bytes are collected before the copy");
+    assert!(!orphan, "the orphan repair must not take a queued copy");
+    assert!(finished);
+    assert_eq!(freed.len(), 1);
+    assert_eq!(freed[0].object_id, attachment.id);
+}
+
+/// A copy is queued once, and only for an object that is encrypted in an object store.
+async fn only_an_encrypted_object_has_a_copy_to_queue<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let alice = UserId::new();
+    add_users(&store, &[alice]).await;
+    let (encrypted, _) = external_in_message(&store, alice).await;
+    let plain = put(&store, alice, start()).await;
+    claim(&store, &[plain.id], alice).await;
+
+    let mut tx = store.begin().await.unwrap();
+    let first = tx
+        .queue_attachment_copy(encrypted.id, copy_day(), start())
+        .await
+        .unwrap();
+    let again = tx
+        .queue_attachment_copy(encrypted.id, copy_day(), start())
+        .await
+        .unwrap();
+    let database = tx
+        .queue_attachment_copy(plain.id, copy_day(), start())
+        .await
+        .unwrap();
+    let unknown = tx
+        .queue_attachment_copy(AttachmentId::new(), copy_day(), start())
+        .await
+        .unwrap();
+    let gone = tx.finish_attachment_copy(encrypted.id).await.unwrap();
+    let nothing = tx.finish_attachment_copy(encrypted.id).await.unwrap();
+    tx.rollback().await.unwrap();
+
+    assert_eq!((first, again), (true, true));
+    assert_eq!((database, unknown), (false, false));
+    assert_eq!((gone, nothing), (true, false));
 }

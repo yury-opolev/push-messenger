@@ -3,11 +3,11 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use push_audit::canonical_json;
-use push_audit::record::AuditRecord;
+use push_audit::record::{AuditRecord, Day};
 use uuid::Uuid;
 
 use crate::error::{DomainError, DomainResult};
-use crate::ids::{ConversationId, MessageId, UserId};
+use crate::ids::{AttachmentId, ConversationId, MessageId, UserId};
 
 /// What decides whether a member keeps a conversation recorded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,6 +203,20 @@ pub trait AuditTx: Send {
         versions: &AgentVersions,
         at: DateTime<Utc>,
     ) -> DomainResult<()>;
+    /// Queues the copy of an attachment's encrypted bytes for the sink writer. The row keeps
+    /// what the copy needs (the object, its wrapped key and its SHA-256), so it works after
+    /// the attachment is deleted, and the byte garbage collector leaves the object alone
+    /// until the row is gone. `false`, and nothing queued, when the attachment has no
+    /// encrypted object to copy. Queuing the same attachment again keeps the first row.
+    async fn queue_attachment_copy(
+        &mut self,
+        attachment: AttachmentId,
+        day: Day,
+        at: DateTime<Utc>,
+    ) -> DomainResult<bool>;
+    /// Removes the copy row of an attachment, as the sink writer does when the copy is made
+    /// or cannot be. Message-svc never calls it. `false` when there was no such row.
+    async fn finish_attachment_copy(&mut self, attachment: AttachmentId) -> DomainResult<bool>;
 }
 
 /// A record as the outbox stores it: canonical JSON text. It keeps every character of a

@@ -322,9 +322,74 @@ def check_refusals():
             "audit.hot.postgres.database must differ")
     refused(lambda v: v["audit"].update(hot={"postgres": {"host": "other.example.test"}}),
             "audit.hot.postgres.host is not supported")
-    refused(lambda v: v["audit"].update(attachments="bytes"), "cannot keep attachment bytes yet")
     refused(lambda v: v.update(postgres={"enabled": True}), "needs an external PostgreSQL")
 
+
+COPIES = {
+    "attachments": {
+        "enabled": True,
+        "store": {"type": "objectStore", "objectStore": {
+            "url": "https://account.blob.core.windows.net/attachments"}},
+        "encryption": {"keyProvider": "azure-key-vault",
+                       "keyId": "https://vault.vault.azure.net/keys/attachments"},
+    },
+}
+
+
+def check_attachment_copies():
+    """With bytes, push-audit gets the attachment store and key settings to copy from."""
+    values = entra()
+    values["audit"]["attachments"] = "bytes"
+    values.update(copy.deepcopy(COPIES))
+    env = env_of(find(render(values), "Deployment", "trail-audit")
+                 ["spec"]["template"]["spec"]["containers"][0])
+    assert env["PUSH_ATTACHMENT_STORE_URL"] == COPIES["attachments"]["store"]["objectStore"]["url"]
+    assert env["PUSH_ATTACHMENT_KEY_PROVIDER"] == "azure-key-vault"
+    assert env["PUSH_ATTACHMENT_KEY_ID"] == COPIES["attachments"]["encryption"]["keyId"]
+    hashed = entra()
+    hashed.update(copy.deepcopy(COPIES))
+    env = env_of(find(render(hashed), "Deployment", "trail-audit")
+                 ["spec"]["template"]["spec"]["containers"][0])
+    assert not any(name.startswith("PUSH_ATTACHMENT") for name in env), "hash mode copies nothing"
+    plain = entra()
+    plain["audit"]["attachments"] = "bytes"
+    env = env_of(find(render(plain), "Deployment", "trail-audit")
+                 ["spec"]["template"]["spec"]["containers"][0])
+    assert not any(name.startswith("PUSH_ATTACHMENT") for name in env), "no object store, no copy"
+
+
+def metrics_values(**change):
+    values = entra()
+    values["auditService"]["metrics"] = {"enabled": True, **change}
+    return values
+
+
+def check_metrics():
+    """The metrics listener: env, port and the policy that limits who scrapes."""
+    docs = render(metrics_values(port=9100))
+    container = find(docs, "Deployment", "trail-audit")["spec"]["template"]["spec"]["containers"][0]
+    assert env_of(container)["PUSH_AUDIT_METRICS_ADDR"] == "0.0.0.0:9100"
+    assert container["ports"] == [{"name": "metrics", "containerPort": 9100}]
+    spec = find(docs, "NetworkPolicy", "trail-audit")["spec"]
+    assert spec["ingress"] == [{
+        "ports": [{"protocol": "TCP", "port": 9100}],
+        "from": [{"podSelector": {"matchLabels": {"push.io/audit-metrics-scraper": "true"}}}]}]
+    assert find(docs, "Service", "trail-audit-admin") is None, "metrics need no Service"
+    both = admin_values()
+    both["auditService"]["metrics"] = {"enabled": True, "port": 9090}
+    ports = find(render(both), "Deployment", "trail-audit")["spec"]["template"]["spec"]["containers"][0]["ports"]
+    assert [port["name"] for port in ports] == ["admin", "metrics"]
+    off = find(render(entra()), "Deployment", "trail-audit")["spec"]["template"]["spec"]["containers"][0]
+    assert "PUSH_AUDIT_METRICS_ADDR" not in env_of(off)
+
+
+def check_metrics_refusals():
+    render(metrics_values(port=80), "auditService.metrics.port must be")
+    render(metrics_values(port=8081), "auditService.metrics.port must be")
+    render(metrics_values(enabled="yes"), "auditService.metrics.enabled must be a boolean")
+    clash = admin_values()
+    clash["auditService"]["metrics"] = {"enabled": True, "port": 8090}
+    render(clash, "auditService.metrics.port must be")
 
 def check_admin_refusals():
     def refused(values, error):
@@ -391,6 +456,9 @@ def main():
     check_exports_volume()
     check_refusals()
     check_admin_refusals()
+    check_metrics()
+    check_attachment_copies()
+    check_metrics_refusals()
     check_cloud_archives()
     check_off()
     print("ok   audit service: deployment, policy, drain role, settings and refusals")

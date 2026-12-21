@@ -291,3 +291,32 @@ fn the_lock_probe_runs_unless_the_development_override_skips_it() {
         })
     ));
 }
+
+#[test]
+fn the_metrics_listener_is_bound_only_with_an_address() {
+    let address = |env: Environment| match env.read().unwrap() {
+        Startup::Run(config) => config.metrics,
+        Startup::Off => None,
+    };
+
+    let unset = address(Environment::new(ENABLED));
+    let set = address(Environment::new(ENABLED).with(metrics::ADDR_VARIABLE, "0.0.0.0:9090"));
+
+    assert_eq!(unset, None);
+    assert_eq!(set, Some("0.0.0.0:9090".parse().unwrap()));
+}
+
+#[test]
+fn a_metrics_address_that_is_not_an_address_is_refused() {
+    let refused = Environment::new(ENABLED)
+        .with(metrics::ADDR_VARIABLE, "nine thousand")
+        .read();
+
+    assert!(matches!(
+        refused,
+        Err(StartupError::Invalid {
+            name: metrics::ADDR_VARIABLE,
+            ..
+        })
+    ));
+}

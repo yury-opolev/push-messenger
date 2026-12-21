@@ -58,6 +58,8 @@ pub enum GapReason {
     Unverified { problems: String },
     /// The retention of the day is over, and its objects may be gone.
     Expired,
+    /// An object of the day is in the archive tier. It was asked back, which takes hours.
+    Rehydrating,
 }
 
 /// Where the records of a day come from.

@@ -16,6 +16,7 @@ use push_audit::{Manifest, decode_line, verify_lines};
 
 use super::ExportError;
 use super::plan::{DayPlan, GapReason, Source};
+use super::rehydrating::ensure_online;
 use super::report::{DayReport, HOT_FAILED_VERIFICATION, HOT_MISMATCH, HOT_UNAVAILABLE};
 use crate::archive::finalize::recorded_manifest;
 use crate::archive::ledger::{FinalizedDay, Ledger};
@@ -138,6 +139,7 @@ impl Combined {
             Err(ArchiveError::Missing(_)) if self.expired.contains(&day) => {
                 gap(day, &GapReason::Expired, notes)
             }
+            Err(ArchiveError::Rehydrating(_)) => gap(day, &GapReason::Rehydrating, notes),
             Err(error) => {
                 let problems = error.to_string();
                 gap(day, &GapReason::Unverified { problems }, notes)
@@ -184,6 +186,7 @@ impl Reader {
         matcher: &mut Matcher,
     ) -> Result<(Vec<String>, Manifest), ArchiveError> {
         let manifest = recorded_manifest(&self.stores, recorded).await?;
+        ensure_online(&self.stores.locked, &manifest).await?;
         let mut trial = matcher.clone();
         let mut lines = Vec::new();
         scan_day(&self.stores, recorded, &mut trial, &mut lines).await?;

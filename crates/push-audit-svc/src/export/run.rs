@@ -174,14 +174,21 @@ async fn write_line(
     streams: &Streams,
     line: &str,
     shown: &Shown,
+    retained: &mut Retained<'_>,
 ) -> Result<(), ExportError> {
     writer.line(streams.records, &shown.line).await?;
-    for entry in attachments::entries(line)
-        .iter()
-        .filter(|_| !shown.withheld)
-    {
-        let text = serde_json::to_string(entry)?;
-        writer.line(streams.attached, &text).await?;
+    let listed = match shown.entries.is_empty() {
+        true => attachments::entries(line),
+        false => shown.entries.clone(),
+    };
+    for entry in listed.into_iter().filter(|_| !shown.withheld) {
+        let (entry, file) = retained.attach(entry).await;
+        if let Some((name, bytes)) = file {
+            writer.put(&name, bytes).await?;
+        }
+        writer
+            .line(streams.attached, &serde_json::to_string(&entry)?)
+            .await?;
     }
     if let (Some(opened), Some(text)) = (streams.opened, &shown.opened) {
         writer.line(opened, text).await?;
@@ -198,7 +205,7 @@ async fn write_day(
     let mut notes = Vec::new();
     for line in &outcome.lines {
         let shown = retained.show(line).await?;
-        write_line(writer, streams, line, &shown).await?;
+        write_line(writer, streams, line, &shown, retained).await?;
         outcome.report.withheld += u64::from(shown.withheld);
         if let Some(note) = shown.note.filter(|note| !notes.contains(note)) {
             notes.push(note);

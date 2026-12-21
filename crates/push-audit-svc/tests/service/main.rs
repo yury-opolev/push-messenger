@@ -10,6 +10,7 @@ mod archive;
 mod bridges;
 mod capacity;
 mod common;
+mod copies;
 mod drain;
 mod erasure;
 mod export_source;

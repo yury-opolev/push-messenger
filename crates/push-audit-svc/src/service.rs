@@ -23,19 +23,23 @@ use crate::admin;
 use crate::archive::ledger::Ledger;
 use crate::archive::recover::Recovery;
 use crate::archive::{Archive, Stores};
+use crate::attachments::run::CopyLoop;
 use crate::config::{HotConfig, ServiceConfig, Startup, from_lookup};
 use crate::drain::Drain;
-use crate::erasure::Sealer;
 use crate::erasure::request::Eraser;
 use crate::erasure::setup::open_keys;
+use crate::erasure::{DataKeys, Sealer};
 use crate::export;
 use crate::hot::Hot;
 use crate::hot::keeper::{Keeper, Keeping};
 use crate::lock_probe::{self, Backend, Demand, lock_days};
+use crate::metrics::{self, Watcher};
 use crate::quarantine::{self, Unreadable};
 use crate::retention::{self, RetentionLoop};
 use crate::sink::{self, TrailStore};
 use crate::sink_state::{self, Beat};
+use crate::status::StatusSettings;
+use crate::status::sources::PgStatusSources;
 use crate::trail::{Trail, Unverified};
 use crate::trail_notes;
 
@@ -120,15 +124,18 @@ pub async fn serve(
         }),
         ..Trail::of(&config.audit)
     };
-    let runtime = admin::Runtime {
-        connector: connector.clone(),
-        stores: stores.clone(),
+    let shared = Shared {
+        config: &config,
+        connector: &connector,
+        stores: &stores,
         hot: keeper.as_ref().map(|keeper| keeper.hot().clone()),
         backend,
         keys: keys.clone(),
+        trail: &trail,
     };
-    admin::start(&config, runtime, &shutdown).await?;
+    listen(&shared, &shutdown).await?;
     export::sweep::start(&config.audit.exports.allowed_targets, &shutdown);
+    copy_attachments(&shared, lookup, &shutdown).await?;
     let hot = keeper.as_ref().map(|keeper| keeper.hot().maintenance());
     let retention = RetentionLoop::of(
         &config,
@@ -143,6 +150,63 @@ pub async fn serve(
         sealer: sealer.as_ref(),
     };
     drain_with(&connector, &stores, pipeline, settings, &shutdown).await;
+    Ok(())
+}
+
+/// What the listeners and the jobs of a run share.
+struct Shared<'run> {
+    config: &'run ServiceConfig,
+    connector: &'run Connector,
+    stores: &'run Stores,
+    hot: Option<Hot>,
+    backend: Backend,
+    keys: Option<Arc<dyn DataKeys>>,
+    trail: &'run Trail,
+}
+
+/// Starts the admin listener and the metrics listener, which read the status from the same
+/// sources.
+async fn listen(shared: &Shared<'_>, shutdown: &CancellationToken) -> anyhow::Result<()> {
+    let Shared {
+        config,
+        connector,
+        stores,
+        hot,
+        backend,
+        keys,
+        trail,
+    } = shared;
+    let sources = Arc::new(PgStatusSources::live(
+        connector,
+        &stores.locked,
+        hot.clone(),
+        *backend,
+    ));
+    let runtime = admin::Runtime {
+        connector: (*connector).clone(),
+        stores: (*stores).clone(),
+        hot: hot.clone(),
+        backend: *backend,
+        keys: keys.clone(),
+        sources: sources.clone(),
+    };
+    admin::start(config, runtime, shutdown).await?;
+    let watcher = Watcher::new(sources, StatusSettings::of(&config.audit, trail));
+    metrics::start(config.metrics, Arc::new(watcher), shutdown).await
+}
+
+/// Starts the job that copies attachment bytes into the archive, when an attachment store is
+/// set. Without one, message-svc has no encrypted objects to copy.
+async fn copy_attachments(
+    shared: &Shared<'_>,
+    lookup: &(dyn Fn(&str) -> Option<String> + Sync),
+    shutdown: &CancellationToken,
+) -> anyhow::Result<()> {
+    let keys = shared.keys.clone();
+    let trail = shared.trail.clone();
+    if let Some(copying) = CopyLoop::open(lookup, shared.stores, keys, trail).await? {
+        copying.start(shared.connector.clone(), shutdown);
+    }
     Ok(())
 }
 

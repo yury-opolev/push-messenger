@@ -24,6 +24,7 @@ use push_audit::record::{Day, Timestamp};
 use uuid::Uuid;
 
 use crate::archive::ArchiveError;
+use crate::archive::family_size::FamilySizes;
 
 pub use line::HotLine;
 pub use none::NoHot;
@@ -130,6 +131,9 @@ pub trait HotMaintenance: Send + Sync {
 
     /// Drops the partition and the marker of a day that has a marker.
     async fn drop_day(&self, day: Day) -> Result<(), HotError>;
+
+    /// The bytes and records of the lines each family holds.
+    async fn family_sizes(&self) -> Result<FamilySizes, HotError>;
 
     /// Deletes the lines of `subject` before `before`, whose retention is over. Returns how
     /// many it deleted.

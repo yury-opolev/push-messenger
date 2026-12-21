@@ -4,6 +4,8 @@ use async_trait::async_trait;
 use push_audit::record::{Day, Timestamp};
 use uuid::Uuid;
 
+use crate::archive::family_size::FamilySizes;
+
 use super::{
     DayLock, HotDay, HotError, HotLine, HotMaintenance, HotReader, HotWriter, LoadedDay, Query,
 };
@@ -64,6 +66,10 @@ impl HotMaintenance for NoHot {
 
     async fn drop_day(&self, _: Day) -> Result<(), HotError> {
         Ok(())
+    }
+
+    async fn family_sizes(&self) -> Result<FamilySizes, HotError> {
+        Ok(FamilySizes::default())
     }
 
     async fn expire_subject(&self, _: Uuid, _: Day) -> Result<u64, HotError> {

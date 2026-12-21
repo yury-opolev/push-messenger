@@ -1,0 +1,27 @@
+{
+  "rules": [
+    {
+      "enabled": true,
+      "name": "push-audit-archive",
+      "type": "Lifecycle",
+      "definition": {
+        "filters": {
+          "blobTypes": ["blockBlob"],
+          "prefixMatch": [
+            "trail/days/",
+            "trail/manifests/",
+            "trail/attachments/"
+          ]
+        },
+        "actions": {
+          "baseBlob": {
+            "delete": { "daysAfterModificationGreaterThan": 372 }
+          },
+          "version": {
+            "delete": { "daysAfterCreationGreaterThan": 372 }
+          }
+        }
+      }
+    }
+  ]
+}

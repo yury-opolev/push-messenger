@@ -20,6 +20,7 @@ mod audit;
 mod audit_agents;
 mod audit_capacity;
 mod audit_config;
+mod audit_copy;
 mod codes;
 mod connect;
 mod conversation_views;

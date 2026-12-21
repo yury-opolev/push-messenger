@@ -8,6 +8,9 @@ mod agent_actions;
 #[cfg(test)]
 mod agent_actions_tests;
 mod allowed;
+mod attachment_copy;
+#[cfg(test)]
+mod attachment_copy_tests;
 mod calls;
 mod contacts;
 mod conversations;
@@ -42,6 +45,7 @@ use uuid::Uuid;
 
 pub use agent_actions::{AgentActionBatch, AgentEvent};
 pub(crate) use allowed::{action_held, connection_policy, held_action, policies};
+pub use attachment_copy::object_name as attachment_object_name;
 pub(crate) use calls::call_ended;
 pub(crate) use contacts::{
     ContactStep, Request, contact_changed, contact_removed, contact_requested,

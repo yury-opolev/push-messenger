@@ -2,7 +2,9 @@ use chrono::TimeDelta;
 use serde_json::json;
 
 use super::*;
+use crate::archive::family_size::FamilySizes;
 use crate::hot::HotDay;
+use crate::sink::bucket::{ObjectVersion, Tier};
 
 fn day(text: &str) -> Day {
     text.parse().unwrap()
@@ -48,6 +50,8 @@ fn inputs() -> StatusInputs {
             at: Timestamp(now()),
         }),
         bridges: BridgeStatus::not_tracked(),
+        families: Families::default(),
+        tiers: Tiers::default(),
     }
 }
 
@@ -244,6 +248,7 @@ fn settings() -> StatusSettings {
         quota_max_gb: 4,
         hot_max_gb: None,
         hot_window_days: 3,
+        lifecycle: Rules::default(),
     }
 }
 
@@ -307,4 +312,61 @@ fn a_tracked_status_lists_the_agents_that_did_not_report() {
         serde_json::to_value(BridgeStatus::not_tracked()).unwrap(),
         serde_json::json!({ "tracked": false })
     );
+}
+
+#[test]
+fn the_archive_size_is_split_by_family_share_and_the_quota_level_shows() {
+    let mut archive = FamilySizes::default();
+    archive.add_counted("messages", 300, 3);
+    archive.add_counted("edits", 100, 1);
+    let mut hot = FamilySizes::default();
+    hot.add_counted("messages", 40, 1);
+
+    let status = build(&StatusInputs {
+        archive_bytes: 1800 * (GIB / 1000),
+        families: Families { archive, hot },
+        ..inputs()
+    });
+
+    assert_eq!(status.archive.quota_level, QuotaLevel::Warn80);
+    assert_eq!(status.archive.families["messages"], 1350 * (GIB / 1000));
+    assert_eq!(status.archive.families["edits"], 450 * (GIB / 1000));
+    assert_eq!(status.hot.families["messages"], 40);
+}
+
+#[test]
+fn a_trail_without_sizes_has_no_family_and_a_json_level() {
+    let json = serde_json::to_value(build(&inputs())).unwrap();
+
+    assert_eq!(json["archive"]["quota_level"], "ok");
+    assert_eq!(json["archive"]["families"], json!({}));
+}
+
+#[test]
+fn the_bytes_of_the_day_objects_are_counted_in_each_tier() {
+    let version = |tier, size, days| ObjectVersion {
+        name: "days/0/a".into(),
+        version: "v".into(),
+        delete_marker: false,
+        written: Some(now() - TimeDelta::days(days)),
+        tier: Some(tier),
+        size: Some(size),
+    };
+    let versions = [
+        version(Tier::Hot, 10, 1),
+        version(Tier::Hot, 5, 2),
+        version(Tier::Archive, 100, 400),
+    ];
+    let rules = Rules {
+        archive_after_days: Some(365),
+        delete_after_days: 737,
+        ..Rules::default()
+    };
+
+    let tiers = Tiers::of(&versions, &rules, now());
+    let status = build(&StatusInputs { tiers, ..inputs() });
+
+    assert_eq!(status.archive.tiers["hot"], 15);
+    assert_eq!(status.archive.tiers["archive"], 100);
+    assert!(!status.archive.tiering_lagging && !status.archive.expiry_lagging);
 }

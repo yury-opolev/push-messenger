@@ -1,11 +1,13 @@
 //! The admin listener started as push-audit starts it, from its settings.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use push_audit_svc::admin::{self, Runtime};
 use push_audit_svc::config::{Startup, from_lookup};
 use push_audit_svc::lock_probe::Backend;
+use push_audit_svc::status::sources::PgStatusSources;
 use push_store::Connector;
 use tokio_util::sync::CancellationToken;
 
@@ -62,9 +64,17 @@ fn config(
 }
 
 fn runtime(world: &World) -> Runtime {
+    let connector = Connector::from_options(world.drain_options());
+    let stores = memory().stores;
     Runtime {
-        connector: Connector::from_options(world.drain_options()),
-        stores: memory().stores,
+        sources: Arc::new(PgStatusSources::live(
+            &connector,
+            &stores.locked,
+            None,
+            Backend::Azure,
+        )),
+        connector,
+        stores,
         hot: None,
         backend: Backend::Azure,
         keys: None,

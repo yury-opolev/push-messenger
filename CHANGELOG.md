@@ -6,6 +6,26 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Quota, metrics, tiering and attachment copies (preview).** The audit status now shows
+  `quota_level` (`ok`, `warn_80`, `critical_95`, `over`), the bytes of each event family and
+  the bytes of the archive in each access tier. push-audit logs a warning each time the level
+  rises. A new optional listener, `PUSH_AUDIT_METRICS_ADDR` (chart `auditService.metrics`),
+  serves `/metrics` gauges for sizes, quota level, tiers and the health of the sink.
+  `push-audit lifecycle-policy` prints the Azure management policy that tiers and deletes the
+  archive: objects are deleted `lock_days + 7` days after they were written. No code moves
+  objects. An export asks an object in the archive tier back once, and reports the day as
+  `rehydrating`. With `audit.attachments: bytes`, message-svc now queues a copy of each
+  attachment's encrypted bytes when the message is sent, and push-audit copies them into the
+  locked archive. Its key is wrapped again for the trail, or for the sender's data key with
+  `cryptoShred`. The byte garbage collector leaves an object alone until its copy is made.
+  An export adds `attachments/<id>`, checked against the recorded SHA-256. A copy that cannot
+  be made is recorded as `attachment.copy_failed`. push-audit needs the attachment store and
+  key settings of message-svc, and uses the key to unwrap only. message-svc and the chart no
+  longer refuse `attachments: bytes`. The new migrations are `0027_audit_day_family.sql` and
+  `0028_audit_attachment_copy.sql` in the messaging database, and `0005_family_sizes.sql` in
+  the hot database: run `push-message-svc migrate` and `push-audit migrate` after the upgrade.
+  Everything is Azure only. Nothing changes while audit is off.
+
 - **Retention, expiry, crypto-shred erasure and legal hold (preview).** With
   `audit.erasure: cryptoShred`, push-audit seals the payload of each record of a person or an
   agent with a data key of that account and month. The keys live in the hot database, which

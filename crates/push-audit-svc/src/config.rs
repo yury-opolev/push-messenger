@@ -11,6 +11,7 @@
 //! | `PUSH_AUDIT_UNLOCKED_ARCHIVE` | `1` runs with an archive of local files, unverified, for development. |
 //! | `PUSH_AUDIT_S3_*` | The endpoint, region and credential files of S3 stores ([`S3Options`]). |
 //! | `PUSH_AUDIT_HOT_*` | The hot store's database and roles ([`HotConfig`]). |
+//! | `PUSH_AUDIT_METRICS_ADDR` | The metrics listener's address. Without it, none is bound. |
 //! | `PUSH_AUDIT_ADMIN_*` | The admin listener, its token and Entra sign-in ([`AdminConfig`]). |
 //!
 //! In Entra mode the database is named by `PUSH_MESSAGING_DATABASE_HOST`, `_PORT`, `_NAME`,
@@ -26,6 +27,7 @@ use crate::sink::S3Options;
 
 mod admin;
 mod hot;
+mod metrics;
 
 pub use admin::AdminConfig;
 pub use hot::{HOT_DATABASE, HotConfig};
@@ -88,6 +90,8 @@ pub struct ServiceConfig {
     pub probe_lock: bool,
     /// The admin listener, or `None` when no token and no Entra is set.
     pub admin: Option<AdminConfig>,
+    /// The metrics listener's address, or None when none is bound.
+    pub metrics: Option<std::net::SocketAddr>,
 }
 
 impl std::fmt::Debug for ServiceConfig {
@@ -134,6 +138,7 @@ pub fn from_lookup(lookup: &dyn Fn(&str) -> Option<String>) -> Result<Startup, S
         key: TrailKey::from_lookup(lookup)?,
         probe_lock: probe_lock(lookup)?,
         admin: AdminConfig::from_lookup(lookup)?,
+        metrics: metrics::address(lookup)?,
     })))
 }
 

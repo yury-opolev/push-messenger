@@ -5,12 +5,12 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use push_audit::record::AuditRecord;
+use push_audit::record::{AuditRecord, Day};
 use push_domain::audit::{
     AgentVersions, AuditMember, AuditRun, AuditStart, AuditTx, MemberView, OptOutChange, OutboxRow,
     RecordedMessage, RecordingState, decode_record, encode_record,
 };
-use push_domain::{ConversationId, DomainError, DomainResult, MessageId, UserId};
+use push_domain::{AttachmentId, ConversationId, DomainError, DomainResult, MessageId, UserId};
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -418,5 +418,18 @@ impl AuditTx for PgTx {
         audit_agents::report_agent_client(self.conn(), agent.0, versions, at)
             .await
             .map_err(store_error)
+    }
+
+    async fn queue_attachment_copy(
+        &mut self,
+        attachment: AttachmentId,
+        day: Day,
+        at: DateTime<Utc>,
+    ) -> DomainResult<bool> {
+        self.queue_copy(attachment, day, at).await
+    }
+
+    async fn finish_attachment_copy(&mut self, attachment: AttachmentId) -> DomainResult<bool> {
+        self.finish_copy(attachment).await
     }
 }

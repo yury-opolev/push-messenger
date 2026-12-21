@@ -7,6 +7,7 @@ use push_audit::Hash;
 use push_audit::record::Day;
 
 use super::ArchiveError;
+use super::family_size::FamilySizes;
 
 /// A staged part whose outbox rows can be deleted.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,4 +72,15 @@ pub trait Ledger: Send {
     /// acknowledged part of the day is in its manifest. A day recorded already with the same
     /// manifest succeeds; with another one it is refused.
     async fn finalize(&mut self, day: &FinalizedDay) -> Result<(), ArchiveError>;
+
+    /// Records how much of a finalized day each event family takes. A ledger that does not
+    /// track sizes ignores it. Recording again replaces the sizes.
+    async fn record_sizes(
+        &mut self,
+        _shard: u32,
+        _day: Day,
+        _sizes: &FamilySizes,
+    ) -> Result<(), ArchiveError> {
+        Ok(())
+    }
 }

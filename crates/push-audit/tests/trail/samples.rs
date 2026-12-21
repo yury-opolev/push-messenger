@@ -15,8 +15,9 @@ use push_audit::record::system::{
     PolicyChanged, PolicyName,
 };
 use push_audit::record::trail::{
-    AccessAction, AccessFilter, ActorFilter, ArchiveUnverified, ConfigApplied, FilterMode,
-    KeysDestroyed, OptOutChanged, OutboxQuarantined, RecordingChanged, SinkOutage, TrailAccessed,
+    AccessAction, AccessFilter, ActorFilter, ArchiveUnverified, AttachmentCopyFailed,
+    ConfigApplied, FilterMode, KeysDestroyed, OptOutChanged, OutboxQuarantined, RecordingChanged,
+    SinkOutage, TrailAccessed,
 };
 use push_audit::record::{
     Actor, ActorKind, AuditRecord, Body, Correlation, Member, Payload, RecordKind, Sealed,
@@ -348,6 +349,11 @@ fn trail_samples() -> Vec<AuditRecord> {
         })),
         admin_record(AccessAction::Status),
         admin_record(AccessAction::RebuildLedger),
+        trail_record(Payload::AttachmentCopyFailed(AttachmentCopyFailed {
+            attachment_id: id(40),
+            object: "attachments/2026-12-20/00000000-0000-0000-0000-000000000028".to_string(),
+            reason: label("source_missing"),
+        })),
     ]
 }
 

@@ -1,7 +1,9 @@
 use tokio_util::sync::CancellationToken;
 
 /// Runs push-audit until Ctrl-C or SIGTERM. With audit off it exits at once. With the
-/// argument `migrate` it migrates the hot database and returns. With `ledger rebuild` it adds\n/// the finalized days that the ledger lost.
+/// argument `migrate` it migrates the hot database and returns. With `ledger rebuild` it adds
+/// the finalized days that the ledger lost. With `lifecycle-policy` it prints the storage
+/// account's lifecycle policy for the archive and returns.
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
@@ -13,6 +15,10 @@ async fn main() -> anyhow::Result<()> {
     let lookup = |name: &str| std::env::var(name).ok();
     if std::env::args().nth(1).as_deref() == Some("migrate") {
         return push_audit_svc::hot::schema::migrate(&lookup).await;
+    }
+    if std::env::args().nth(1).as_deref() == Some("lifecycle-policy") {
+        print!("{}", push_audit_svc::lifecycle::command(&lookup)?);
+        return Ok(());
     }
     if std::env::args().nth(1).as_deref() == Some("ledger") {
         let args: Vec<String> = std::env::args().skip(2).collect();

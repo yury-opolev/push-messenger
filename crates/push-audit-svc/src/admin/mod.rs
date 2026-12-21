@@ -18,8 +18,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use chrono::Utc;
-use push_audit::record::Timestamp;
 use push_audit::retention::Policy;
 use push_store::Connector;
 use tokio_util::sync::CancellationToken;
@@ -42,8 +40,7 @@ use crate::erasure::DataKeys;
 use crate::erasure::request::Eraser;
 use crate::hot::Hot;
 use crate::lock_probe::Backend;
-use crate::status::sources::{PgStatusSources, SizeCache};
-use crate::status::{LockSeen, LockState, PgBridgeReport, StatusSettings};
+use crate::status::{StatusSettings, StatusSources};
 use crate::trail::Trail;
 
 /// Failed sign-ins of one address that are allowed in a window.
@@ -60,6 +57,8 @@ pub struct Runtime {
     pub backend: Backend,
     /// The data keys, with `erasure: cryptoShred`.
     pub keys: Option<Arc<dyn DataKeys>>,
+    /// What the status reads, shared with the metrics.
+    pub sources: Arc<dyn StatusSources>,
 }
 
 /// Binds the listener and serves it until `shutdown`. Nothing is bound without a token or
@@ -95,32 +94,10 @@ pub async fn start(
 
 fn trail_admin(config: &ServiceConfig, runtime: Runtime) -> TrailAdmin {
     let trail = Trail::of(&config.audit);
-    let lock = LockState::default();
-    lock.set(LockSeen {
-        verified: runtime.backend.provider().is_some(),
-        backend: runtime.backend.name(),
-        at: Timestamp(Utc::now()),
-    });
-    let status = StatusSettings {
-        config_version: trail.version.clone(),
-        settings: trail.settings.clone(),
-        quota_max_gb: config.audit.quota.max_gb,
-        hot_max_gb: config.audit.hot.max_gb,
-        hot_window_days: config.audit.hot.days,
-    };
-    let shard = 0;
+    let status = StatusSettings::of(&config.audit, &trail);
+    let sources = runtime.sources;
     let hot_enabled = runtime.hot.is_some();
     let hot = runtime.hot.unwrap_or_else(Hot::none);
-    let sources = PgStatusSources {
-        connector: runtime.connector.clone(),
-        archive: runtime.stores.locked.clone(),
-        hot: hot.clone(),
-        hot_enabled,
-        shard,
-        lock,
-        bridges: Arc::new(PgBridgeReport::new(runtime.connector.clone())),
-        sizes: SizeCache::default(),
-    };
     TrailAdmin {
         access: Arc::new(PgAccessLog::new(
             runtime.connector.clone(),
@@ -130,12 +107,12 @@ fn trail_admin(config: &ServiceConfig, runtime: Runtime) -> TrailAdmin {
         stores: runtime.stores,
         rehydrate: hot_enabled.then(|| Rehydrate::of(&config.audit.hot)),
         hot,
-        shard,
+        shard: 0,
         exports: config.audit.exports.clone(),
         forbidden: vec![config.archive_url.clone(), config.staging_url.clone()],
         s3: config.s3.clone(),
         status,
-        sources: Arc::new(sources),
+        sources,
         permits: TrailAdmin::permits(),
         eraser: runtime.keys.clone().map(|keys| Eraser::new(keys, trail)),
         keys: runtime.keys,

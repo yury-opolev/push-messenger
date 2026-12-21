@@ -119,7 +119,7 @@ message-svc reads the settings file at start, checks it and logs it. Settings th
 
 ### Preview only
 
-Audit is a preview. Use it in staging only. The preview now covers the outbox, the disclosure, the sink writer with its archive, and the hot store. Exports and retention come in later stages. Turning audit on also needs `PUSH_AUDIT_PREVIEW=1`, or message-svc and push-audit refuse to start. message-svc also refuses `attachments: bytes` while `include` has `attachments`, rather than weaken it. That needs the copy of the bytes, which comes later. Use `hash` or `metadata`.
+Audit is a preview. Use it in staging only. The preview now covers the outbox, the disclosure, the sink writer with its archive, and the hot store. Exports and retention come in later stages. Turning audit on also needs `PUSH_AUDIT_PREVIEW=1`, or message-svc and push-audit refuse to start.
 
 ### The outbox
 
@@ -144,7 +144,7 @@ An edit record holds the body before and after the edit. Chat keeps only the lat
 
 A record holds the body that is replaced or erased only if that body was written while audit was on with `content: full`. `audit_message` keeps the seq of that revision. Each send and edit updates it, whichever families `include` selects. So `include: [deletes]` still keeps the erased body. A body written while audit was off, or while `content` was `metadata`, never enters the trail later. Then the edit or delete record leaves the old body out.
 
-A record lists attachments only when `include` has `attachments`. It holds their id, type, size and SHA-256. With `attachments: metadata` it leaves out the hash. Chat attachments have no file name, so `name` is empty.
+A record lists attachments only when `include` has `attachments`. It holds their id, type, size and SHA-256. With `attachments: metadata` it leaves out the hash. With `attachments: bytes` it also names the archive object that will hold a copy of the bytes. See "Attachment copies". Chat attachments have no file name, so `name` is empty.
 
 ### Bodies are kept as sent
 
@@ -416,6 +416,8 @@ The trail key uses the key providers of attachments under its own names. push-au
 | `PUSH_AUDIT_S3_PATH_STYLE`, `PUSH_AUDIT_S3_ALLOW_HTTP` | `false` sends virtual-hosted requests: the bucket becomes the first label of the endpoint's host name. `true` allows plain HTTP to another host. |
 | `PUSH_AUDIT_S3_ACCESS_KEY_FILE`, `PUSH_AUDIT_S3_SECRET_KEY_FILE`, `PUSH_AUDIT_S3_SESSION_TOKEN_FILE` | Files of the keys for a custom endpoint. AWS itself uses its workload identity. |
 | `PUSH_AUDIT_ADMIN_*` | The admin listener, its token and Entra ID sign-in. See "Admin access". |
+| `PUSH_AUDIT_METRICS_ADDR` | The address of the metrics listener, such as `0.0.0.0:9090`. Without it nothing is bound. See "Capacity and tiers". |
+| `PUSH_ATTACHMENT_STORE_*`, `PUSH_ATTACHMENT_KEY_*` | The attachment store and key that message-svc uses. With them push-audit copies attachment bytes. The key only unwraps. See "Attachment copies". |
 
 A store URL is `file:///path`, `s3://bucket/prefix`, `gs://bucket/prefix` or `https://account.blob.core.windows.net/container/prefix`. A store in memory is refused, because it loses the trail on restart. The S3 settings apply to both stores. Each object written to S3 carries its SHA-256, as a bucket with S3 Object Lock requires. Local files are synced to disk after each write and delete. A file can become visible before its sync fails. So push-audit syncs a staged part again before it deletes the part's rows, and a finalized day's objects and manifest again before it deletes the day's parts.
 
@@ -530,11 +532,13 @@ A store of local files cannot be locked. push-audit runs with it only with `PUSH
 
 With `auditService.admin.enabled` the chart also sets `PUSH_AUDIT_ADMIN_*` and opens the port `auditService.admin.port`, by default 8090. It adds the ClusterIP Service `<release>-audit-admin`, which no Ingress routes. The NetworkPolicy then lets only pods labelled `push.io/audit-admin-client: "true"` reach that port. `auditService.admin.tokenSecretKey` names the key of the consumer Secret that holds the operator token. `auditService.admin.entra` sets Entra ID sign-in and its role, `Audit.Admin` by default. `auditService.admin.requireEntra` refuses the token. The chart refuses an admin listener that nobody can sign in to.
 
-The chart refuses `auditService` without `audit.enabled` or a primary sink, and without `auditService.preview: true`. It needs an external PostgreSQL, because the bundled one has no drain role and no hot database yet. With Entra ID it needs the migration Job, `postgres.external.users.audit` and `azure.workloadIdentity.clientIds.audit`. Both must be push-audit's own: the chart refuses a role or identity that message-svc, auth-svc, the gateway, the worker or the migration Job uses. The Job then grants that role with `PUSH_AUDIT_DRAIN_ROLE`. With passwords, the consumer Secret holds `audit-database-url`. Run `push-message-svc migrate` with `PUSH_AUDIT_DRAIN_ROLE` yourself to grant the role. The chart also refuses `attachments: bytes` with the `attachments` family, which message-svc cannot keep yet.
+The chart refuses `auditService` without `audit.enabled` or a primary sink, and without `auditService.preview: true`. It needs an external PostgreSQL, because the bundled one has no drain role and no hot database yet. With Entra ID it needs the migration Job, `postgres.external.users.audit` and `azure.workloadIdentity.clientIds.audit`. Both must be push-audit's own: the chart refuses a role or identity that message-svc, auth-svc, the gateway, the worker or the migration Job uses. The Job then grants that role with `PUSH_AUDIT_DRAIN_ROLE`. With passwords, the consumer Secret holds `audit-database-url`. Run `push-message-svc migrate` with `PUSH_AUDIT_DRAIN_ROLE` yourself to grant the role.
 
 Unless `audit.hot.backend` is `none`, push-audit also gets the hot database (see "The hot store"). With Entra ID the Job gets a step `audit-hot` that runs `push-audit migrate` on `audit.hot.postgres.database`, and push-audit signs in to it as `postgres.external.users.audit`. With passwords, the Secret holds `audit-hot-database-url`, the service's login, and `audit-hot-owner-url`, the owner's URL. An init container then runs `push-audit migrate` before each start. The chart refuses `audit.hot.backend: tables`, a hot database named like message-svc's, and `audit.hot.postgres.host`, which it does not support yet.
 
 `auditService.archiveUrl` and `auditService.stagingUrl` name the two stores. The archive is an S3 bucket with Object Lock, such as `s3://audit-trail/push`, or an Azure container, such as `https://account.blob.core.windows.net/audit-trail/push`. push-audit verifies it at start. The chart refuses a GCS archive and any other `https://` archive, as push-audit does. For development the archive may be a folder such as `file:///var/lib/push-audit/archive`. That needs `auditService.unlockedArchive: true` and `auditService.volume`. That volume is mounted at `/var/lib/push-audit`. Staging may be a cloud store or another folder there. A local trail key is 32 raw bytes under `audit-trail-key` in the Secret `auditService.key.secretName`. Keep it apart from the application keys. A cloud key uses `auditService.key.provider` and `auditService.key.id`. Azure stores and keys need the workload identity of the Entra ID mode.
+
+With `auditService.metrics.enabled` the chart sets `PUSH_AUDIT_METRICS_ADDR` and opens the port `auditService.metrics.port`, by default 9090. The NetworkPolicy then lets only pods labelled `push.io/audit-metrics-scraper: "true"` reach that port. The chart adds no Service or Prometheus object. With `attachments: bytes`, the `attachments` family and an object store for attachments, the chart gives push-audit the same `PUSH_ATTACHMENT_*` settings and mounts as message-svc. push-audit then copies the bytes.
 
 The image workflow publishes the `audit` image as `ghcr.io/yury-opolev/push-audit`, scanned as the other server images. It is a preview. Pin it by digest in `images.audit`, as the other images. You may also build it from the target `audit` of `deploy/docker/Dockerfile`.
 
@@ -727,7 +731,7 @@ A day whose lock is over may have no objects left. The export then reports the g
 
 ### The days the archive may delete
 
-push-audit never deletes an archive object. At `lock_days` after the day, the loop marks the day in `messaging.audit_expired_day`. Set an Azure lifecycle rule that deletes the current version and the previous versions of the prefixes `days/`, `manifests/` and `committed/` seven days later than the lock, which is `lock_days + 7`. A rule that is shorter than the lock fails harmlessly: the lock refuses it. The data plane cannot show the rule, so the status cannot check it.
+push-audit never deletes an archive object. At `lock_days` after the day, the loop marks the day in `messaging.audit_expired_day`. Set an Azure lifecycle rule that deletes the current version and the previous versions of the prefixes `days/`, `manifests/` and `attachments/` seven days later than the lock, which is `lock_days + 7`. `push-audit lifecycle-policy` prints that rule. A rule that is shorter than the lock fails harmlessly: the lock refuses it. The data plane cannot show the rule, so the status only shows hints that it is late. See "Capacity and tiers".
 
 ### Legal hold
 
@@ -739,6 +743,87 @@ push-audit never deletes an archive object. At `lock_days` after the day, the lo
 - Erasure and expiry are refused while the hold is on.
 
 push-audit needs the role Storage Blob Data Contributor on the archive container to set a hold. It holds the RBAC action `Microsoft.Storage/storageAccounts/blobServices/containers/write`. The tests use a stand-in server and cannot prove Azure's WORM storage. Rehearse a hold once against a real container before you rely on it.
+## Capacity and tiers
+
+### Sizes and the quota
+
+Finalizing a day stores its size in text, and its records, for each event family in `messaging.audit_day_family`. The kinds that the trail writes itself count as `trail`. The status splits the archive's size between the families by those shares. The hot store reports the size of its rows by family through the function `audit.family_sizes()`.
+
+`quota.maxGb` is the limit for the archive. The quota level is the share of it that is used:
+
+| Level | From | `push_audit_quota_level` |
+| --- | --- | --- |
+| `ok` | 0 percent | 0 |
+| `warn_80` | 80 percent | 1 |
+| `critical_95` | 95 percent | 2 |
+| `over` | 100 percent | 3 |
+
+push-audit logs a warning each time the level rises, once. It checks every ten minutes and at each scrape. push-audit never deletes an object because of the quota: the lock decides. So a full quota is a call for the operator to add room, shorten the retention for the future, or move objects to a cooler tier.
+
+To size the quota, take the records a day, the average size of a line, and the retention in days. The text is their product. The archive holds it compressed, so measure the ratio of your own data: the status shows the stored bytes next to the families. A trail of 50,000 records a day, with lines of 1.2 KB, is 60 MB of text a day and about 44 GB over two years, before compression.
+
+### The metrics listener
+
+`PUSH_AUDIT_METRICS_ADDR` binds a listener with `/metrics`. It needs no token and shows only sizes. In the chart, set `auditService.metrics.enabled`. These gauges exist:
+
+| Gauge | Meaning |
+| --- | --- |
+| `push_audit_quota_level` | 0 to 3, as in the table above. |
+| `push_audit_archive_bytes`, `push_audit_archive_quota_bytes` | The size of the archive and the quota. |
+| `push_audit_hot_bytes` | The size of the hot store. |
+| `push_audit_family_bytes{store,family}` | The bytes of each family in the archive and in the hot store. |
+| `push_audit_tier_bytes{tier}` | The bytes of the day objects in each access tier. |
+| `push_audit_tiering_lagging`, `push_audit_expiry_lagging` | 1 while the lifecycle rule looks late. |
+| `push_audit_outbox_depth`, `push_audit_sink_healthy` | The records waiting, and the health of the sink writer. |
+
+There are no Prometheus objects in the chart. Here is a rule set to copy:
+
+```yaml
+groups:
+  - name: push-audit
+    rules:
+      - alert: AuditQuotaWarning
+        expr: push_audit_quota_level >= 1
+        for: 1h
+      - alert: AuditQuotaCritical
+        expr: push_audit_quota_level >= 2
+      - alert: AuditLifecycleLate
+        expr: push_audit_tiering_lagging == 1 or push_audit_expiry_lagging == 1
+        for: 3d
+      - alert: AuditSinkUnhealthy
+        expr: push_audit_sink_healthy == 0
+        for: 5m
+```
+
+### Tiers and the lifecycle rule
+
+No code of push-audit moves or deletes an object. The management policy of the storage account does. `push-audit lifecycle-policy` prints it from the settings. It reads `PUSH_AUDIT_CONFIG_FILE` and `PUSH_AUDIT_ARCHIVE_URL`, and works for an Azure archive only. For each folder `days/`, `manifests/` and `attachments/` of the archive it:
+
+- moves objects to cool, cold and archive at `tiering.coolAfterDays`, `coldAfterDays` and `archiveAfterDays`, and leaves out a tier with no age;
+- deletes objects `lock_days + 7` days after they were written, which is a week after the lock ends.
+
+The rule applies to the current blobs and to their versions. Apply it with `az storage account management-policy create --policy @policy.json`. Azure charges an early deletion fee for an object that leaves a tier too soon: 30 days in cool, 90 in cold and 180 in archive. Choose the ages with that in mind.
+
+The data plane cannot read the policy. So the status lists the bytes in each tier, and sets `tiering_lagging` when an object is in a warmer tier than its age says. It sets `expiry_lagging` when an object outlives its deletion by more than three days. Both are hints, because the rule runs once a day.
+
+An object in the archive tier is offline. An export that needs it asks for it to be copied back to the cold tier, once, with standard priority. That takes up to fifteen hours. The day is reported as `rehydrating`. Run the export again later. Setting the tier of a version needs the role Storage Blob Data Contributor on the archive container, which push-audit already needs for the legal hold. The tests use a stand-in server. Rehearse a rehydration once against a real container.
+
+## Attachment copies
+
+With `attachments: bytes` and the family `attachments`, the trail keeps a copy of each attachment. The copy is the encrypted object exactly as the attachment store holds it, so message-svc never handles a key for the trail.
+
+1. When a message with attachments is sent, message-svc queues a row in `messaging.audit_attachment_copy` in the same transaction. The record of the send names the archive object `attachments/<day>/<attachment id>` and holds the SHA-256.
+2. push-audit reads the row, reads the encrypted object from the attachment store, and unwraps its data key with the attachment key. It wraps the key again, and writes the object into the locked archive. The object is one JSON header line, then the encrypted bytes. It checks the lock of the object. Only then does it delete the row.
+3. The byte garbage collector of message-svc leaves an object alone while its row exists. So deleting the message cannot free the bytes before the copy is made.
+
+The data key is wrapped by the trail key. With `erasure: cryptoShred` it is wrapped by the data key of the account that sent the attachment. Destroying that key then makes the copied bytes unreadable too. A copy made after the destruction gets a key that is never stored.
+
+A copy that cannot be made is tried again with longer pauses. When the attachment store has lost the object, or after twenty failures, the row is removed and the trail records `attachment.copy_failed` with the reason. The record of the send still holds the hash. A hash mode (`attachments: hash`) queues nothing: the record keeps the SHA-256 and the metadata only. Bytes kept in the database's own byte store have no encrypted object to copy, so their record keeps the hash too.
+
+An export adds `attachments/<attachment id>` to its package, decrypted and checked against the recorded SHA-256. The `copy` field of `attachments.jsonl` says `included`, `copy_pending` when push-audit has not made the copy yet, `rehydrating` for an archived copy, `unrecoverable` when the key was destroyed, or `unreadable`.
+
+push-audit needs the settings `PUSH_ATTACHMENT_STORE_*` and `PUSH_ATTACHMENT_KEY_*` of message-svc. It uses the key only to unwrap. On Azure, give its identity the role Storage Blob Data Reader on the attachment container. Give it the data action `Microsoft.KeyVault/vaults/keys/unwrap/action` on the key, in a custom role, and nothing else. This is a residual risk: push-audit can unwrap the data key of every attachment. Keep its identity apart from message-svc's. Local keys are 32-byte files, and the trail key must still differ from the attachment key.
+
 ## Admin access
 
 An admin reads the status of the trail and exports it through the admin listener. The `push-admin` command line is its client. Every use of the listener is recorded in the trail itself.
@@ -794,7 +879,8 @@ An export writes the folder `<target>/<export id>/`:
 | File | Content |
 | --- | --- |
 | `records.jsonl` | The selected record lines, byte for byte as the archive holds them, in chain order. |
-| `attachments.jsonl` | The metadata of the attachments that the records name. The bytes are not copied. |
+| `attachments.jsonl` | The metadata of the attachments that the records name. An attachment with a copy also has a `copy` state. |
+| `attachments/<attachment id>` | The plain bytes of an attachment whose copy is in the archive, checked against the recorded SHA-256. |
 | `opened.jsonl` | With `erasure: cryptoShred`: the opened payload of each sealed record, or why it cannot be opened. |
 | `manifests/<shard>/<day>.json` | The official manifest of each finalized day. |
 | `report.json` | For each day: the source, the number of records, any gap and any note. Also the anchor, the latest manifest of the ledger. |
@@ -815,6 +901,7 @@ A day that neither store gives is a gap in the report, not an error:
 | `before_chain` | The day is before the chain started. Nothing was recorded. It does not make the export incomplete. |
 | `not_finalized` | The day is over but not finalized yet. |
 | `unverified` | The archive could not give a day that verifies, or could not be read, for example an object in an archive tier. |
+| `rehydrating` | An object of the day is in the archive tier. The export asked it back, which takes hours. Export again later. It makes the export incomplete. |
 | `expired` | The retention of the day is over and its objects are gone. A day whose object is changed is `unverified`, not `expired`. It does not make the export incomplete. |
 
 A day that is still open gives what the hot store holds, without proof, and is reported as `open`. The export is `complete` only when no day is a gap, except before the chain, and no day is open. `push-admin` then exits with 4.
@@ -828,6 +915,8 @@ Each status read, load, erasure and export queues an `audit.access` record befor
 ### The status
 
 The status holds the configuration version and the settings without secrets. It shows the archive's size against `quota.maxGb`, and its oldest and newest day. It shows the hot store's days, size and backlog. The backlog is the finalized days of the hot window that are not loaded, and `hot_behind` says there are some. It shows the sink's heartbeat and open outage, and the records waiting in the outbox. The archive's size is cached for ten minutes.
+
+`archive` also holds `quota_level`, the bytes of each event family, the bytes in each tier, and the hints `tiering_lagging` and `expiry_lagging`. `hot` holds the bytes of each family. See "Capacity and tiers".
 
 `immutability` is `verified` with the time of the start probe and the kind of store. It is `unverified` for a store that cannot be locked, such as local files. `bridges` counts the agents and lists those whose bridge did not report in seven days (see Agent actions).
 
@@ -905,7 +994,7 @@ A reader refuses a line that repeats a key in any object, at any depth. It refus
 | `calls` | `call.ended` |
 | `system` | `conversation.created`, `conversation.renamed`, `membership.changed`, `conversation.hidden`, `contact.changed`, `invite.changed`, `policy.changed`, `agent.enrolled`, `account.deleted`, `held_action.decided` |
 | `agentActions` | `agent.turn`, `agent.action`, `mcp.call`, `permission.decided`, `agent.loop_paused`, `agent.actions_dropped` |
-| always recorded | `audit.config`, `recording.changed`, `opt_out.changed`, `sink.outage`, `audit.access`, `keys.destroyed`, `archive.unverified`, `outbox.quarantined` |
+| always recorded | `audit.config`, `recording.changed`, `opt_out.changed`, `sink.outage`, `audit.access`, `keys.destroyed`, `archive.unverified`, `outbox.quarantined`, `attachment.copy_failed` |
 
 The family decides whether `include` in the settings records a kind. The trail's own kinds are always recorded. `crates/push-audit/tests/fixtures/records.jsonl` pins one line for each kind. It pins an attachment in each of the three modes too.
 
@@ -942,7 +1031,6 @@ Agent action arguments and MCP destinations are checked before they are recorded
 - The `tables` hot store (stage S12), and a seed of member lists from days before a query's range.
 - The bundled PostgreSQL still has no drain role and no hot database. The chart keeps refusing it with `auditService` (stage S8b).
 - The owner route that opts an agent out: auth-svc and the SDK's owner calls. It waits for the agent owner changes in auth-svc. Then the tray's opt-out box can be turned on.
-- A copy of the attachment bytes into an export package (stage S11).
 - The admin listener shares its token check with auth-svc's admin API once `push_credentials::TokenDigests` replaces the copy there.
 - A GCS archive sink, deferred because only Azure is used for now. It would check that the bucket's retention policy is locked and long enough. It would also check each object generation's retention and read by generation. Until then push-audit refuses a GCS archive at start.
 - Expiry of the hot rows of a loaded day. A day loaded back from the archive brings back the plain lines of an account whose retention is over, until the keeper drops the loan. The retention loop deletes them at its next pass.

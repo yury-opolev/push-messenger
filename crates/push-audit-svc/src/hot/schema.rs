@@ -98,7 +98,7 @@ pub fn hot_grants(roles: &HotRoles) -> Result<String, sqlx::Error> {
          GRANT EXECUTE ON FUNCTION audit.create_day(date), audit.drop_day(date), \
              audit.day_status(), audit.reset_day(date), \
              audit.extend_loan(date, timestamptz), audit.drop_expired_loan(date), \
-             audit.expire_subject(uuid, date) TO \"{maintenance}\"; \
+             audit.expire_subject(uuid, date), audit.family_sizes() TO \"{maintenance}\"; \
          DO $keys$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{keys}') THEN \
              GRANT USAGE ON SCHEMA audit TO \"{keys}\"; \
              REVOKE ALL ON audit.record, audit.loaded_day, audit.data_key, audit.key_destruction \

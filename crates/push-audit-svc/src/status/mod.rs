@@ -7,11 +7,17 @@
 pub mod bridges;
 pub mod sources;
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use push_audit::record::{Day, Timestamp};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::archive::family_size::FamilySizes;
+use crate::lifecycle::{Lag, Rules};
+use crate::quota::{self, QuotaLevel};
+use crate::sink::bucket::{ObjectVersion, Tier};
 pub use bridges::PgBridgeReport;
 pub use sources::{BridgeReport, LockSeen, LockState, NotTracked, StatusError, StatusSources};
 
@@ -73,6 +79,38 @@ pub struct SilentAgent {
     pub last_report: Option<DateTime<Utc>>,
 }
 
+/// The sizes of the event families. The archive's are uncompressed sizes from the ledger,
+/// which only give the shares of the archive's size. The hot store's are its rows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Families {
+    pub archive: FamilySizes,
+    pub hot: FamilySizes,
+}
+
+/// The bytes of the archive's day objects in each tier, and the hints that the lifecycle
+/// policy is late. Only an Azure archive has tiers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tiers {
+    pub bytes: BTreeMap<Tier, u64>,
+    pub lag: Lag,
+}
+
+impl Tiers {
+    /// The tiers of `versions` as of `now`, judged by the policy `rules`.
+    pub fn of(versions: &[ObjectVersion], rules: &Rules, now: DateTime<Utc>) -> Tiers {
+        let mut bytes = BTreeMap::new();
+        for version in versions {
+            if let (Some(tier), Some(size)) = (version.tier, version.size) {
+                *bytes.entry(tier).or_default() += size;
+            }
+        }
+        Tiers {
+            bytes,
+            lag: rules.lag(versions, now),
+        }
+    }
+}
+
 /// Everything [`build`] needs, read once.
 #[derive(Clone, Debug)]
 pub struct StatusInputs {
@@ -93,6 +131,8 @@ pub struct StatusInputs {
     pub hot_days: Option<Vec<crate::hot::HotDay>>,
     pub lock: Option<LockSeen>,
     pub bridges: BridgeStatus,
+    pub families: Families,
+    pub tiers: Tiers,
 }
 
 /// What the settings say, for the status.
@@ -105,6 +145,22 @@ pub struct StatusSettings {
     pub hot_max_gb: Option<i64>,
     /// How many days before today the hot store keeps.
     pub hot_window_days: i64,
+    /// The ages of the lifecycle policy, to tell when it is late.
+    pub lifecycle: Rules,
+}
+
+impl StatusSettings {
+    /// The settings of the running trail.
+    pub fn of(audit: &push_audit::AuditConfig, trail: &crate::trail::Trail) -> StatusSettings {
+        StatusSettings {
+            config_version: trail.version.clone(),
+            settings: trail.settings.clone(),
+            quota_max_gb: audit.quota.max_gb,
+            hot_max_gb: audit.hot.max_gb,
+            hot_window_days: audit.hot.days,
+            lifecycle: Rules::of(audit),
+        }
+    }
 }
 
 /// Reads the sources and builds the status as of `now`.
@@ -130,6 +186,8 @@ pub async fn collect(
         hot_days: sources.hot_days().await?,
         lock: sources.lock(),
         bridges: sources.bridges().await?,
+        families: sources.families().await?,
+        tiers: sources.tiers(&settings.lifecycle).await?,
     };
     Ok(build(&inputs))
 }
@@ -139,6 +197,16 @@ pub struct ArchiveStatus {
     pub bytes: u64,
     pub quota_bytes: u64,
     pub used_percent: f64,
+    pub quota_level: QuotaLevel,
+    /// The bytes each family takes of the archive, by its share of the uncompressed bytes.
+    pub families: BTreeMap<&'static str, u64>,
+    /// The bytes of the day objects in each tier. Empty without tiers.
+    pub tiers: BTreeMap<&'static str, u64>,
+    /// An object is in a warmer tier than the policy says. The data plane cannot read the
+    /// policy, so this is a hint.
+    pub tiering_lagging: bool,
+    /// An object is still there after the policy should have deleted it.
+    pub expiry_lagging: bool,
     pub oldest_day: Option<Day>,
     pub newest_day: Option<Day>,
 }
@@ -153,6 +221,8 @@ pub struct HotStatus {
     /// The finalized days of the window that the hot store has not loaded.
     pub days_behind: usize,
     pub hot_behind: bool,
+    /// The bytes each family takes of the hot store.
+    pub families: BTreeMap<&'static str, u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -203,9 +273,31 @@ fn archive(inputs: &StatusInputs) -> ArchiveStatus {
         bytes: inputs.archive_bytes,
         quota_bytes,
         used_percent: (used * 10.0).round() / 10.0,
+        quota_level: quota::level(inputs.archive_bytes, inputs.quota_max_gb),
+        families: shares(inputs.archive_bytes, &inputs.families.archive),
+        tiers: inputs
+            .tiers
+            .bytes
+            .iter()
+            .map(|(tier, bytes)| (tier.as_str(), *bytes))
+            .collect(),
+        tiering_lagging: inputs.tiers.lag.tiering,
+        expiry_lagging: inputs.tiers.lag.expiry,
         oldest_day: inputs.oldest_day,
         newest_day: inputs.newest_day,
     }
+}
+
+/// Splits a total of bytes between the families by their share of the sizes.
+fn shares(total: u64, sizes: &FamilySizes) -> BTreeMap<&'static str, u64> {
+    let sum = u128::from(sizes.total_bytes()).max(1);
+    sizes
+        .iter()
+        .map(|(family, count)| {
+            let share = u128::from(total) * u128::from(count.bytes) / sum;
+            (family, u64::try_from(share).unwrap_or(u64::MAX))
+        })
+        .collect()
 }
 
 fn hot(inputs: &StatusInputs) -> HotStatus {
@@ -217,6 +309,7 @@ fn hot(inputs: &StatusInputs) -> HotStatus {
             max_bytes: None,
             days_behind: 0,
             hot_behind: false,
+            families: BTreeMap::new(),
         };
     };
     let loaded = |day: &&Day| {
@@ -235,6 +328,12 @@ fn hot(inputs: &StatusInputs) -> HotStatus {
         max_bytes: inputs.hot_max_gb.map(gib),
         days_behind,
         hot_behind: days_behind > 0,
+        families: inputs
+            .families
+            .hot
+            .iter()
+            .map(|(family, count)| (family, count.bytes))
+            .collect(),
     }
 }
 

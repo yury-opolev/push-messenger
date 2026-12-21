@@ -586,6 +586,12 @@ auditService:
       requiredRole: Audit.Admin
     # true refuses the operator token even when it is set: Entra ID is the only way in.
     requireEntra: false
+  # The metrics listener of push-audit (docs/audit-trail.md, "Capacity"): the sizes of the
+  # archive and the hot store, the quota level and the sink's health as gauges at /metrics.
+  # Off by default. Only pods labelled push.io/audit-metrics-scraper "true" reach the port.
+  metrics:
+    enabled: false
+    port: 9090
   exports:
     # A Kubernetes VolumeSource mounted at /var/push-audit-exports, the default of
     # audit.exports.allowedTargets. An empty object is an emptyDir, whose packages are lost

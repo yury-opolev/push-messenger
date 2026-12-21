@@ -4,16 +4,17 @@ use std::collections::HashMap;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use push_audit::record::AuditRecord;
+use push_audit::record::{AuditRecord, Day};
 use uuid::Uuid;
 
 use super::{InMemoryTx, missing, views};
+use crate::attachments::BlobRecord;
 use crate::audit::{
     AgentVersions, AuditMember, AuditRun, AuditStart, AuditTx, MemberView, OptOutChange, OutboxRow,
     RecordedMessage, RecordingState, decode_record, encode_record,
 };
 use crate::error::{DomainError, DomainResult};
-use crate::ids::{ConversationId, MessageId, UserId};
+use crate::ids::{AttachmentId, ConversationId, MessageId, UserId};
 
 /// `audit_outbox`, `audit_conversation_state`, `audit_message` and `audit_opt_out`.
 #[derive(Debug, Clone, Default)]
@@ -46,6 +47,15 @@ pub(super) struct AuditState {
     agent_batches: HashMap<(UserId, Uuid), DateTime<Utc>>,
     /// What each agent's bridge reported.
     agent_clients: HashMap<UserId, (AgentVersions, DateTime<Utc>)>,
+    /// The queued copies of attachment bytes: the attachment of each object.
+    copies: HashMap<AttachmentId, AttachmentId>,
+}
+
+impl AuditState {
+    /// Whether the copy of the object's bytes is still queued.
+    pub(super) fn copying(&self, object: AttachmentId) -> bool {
+        self.copies.contains_key(&object)
+    }
 }
 
 impl InMemoryTx {
@@ -358,5 +368,33 @@ impl AuditTx for InMemoryTx {
         let clients = &mut self.work.audit.agent_clients;
         clients.insert(agent, (versions.clone(), at));
         Ok(())
+    }
+
+    async fn queue_attachment_copy(
+        &mut self,
+        attachment: AttachmentId,
+        _day: Day,
+        _at: DateTime<Utc>,
+    ) -> DomainResult<bool> {
+        let encrypted =
+            |record: &&BlobRecord| record.backend != "postgres" && record.envelope.is_some();
+        let Some(record) = self
+            .work
+            .attachment_blobs
+            .get(&attachment)
+            .filter(encrypted)
+        else {
+            return Ok(false);
+        };
+        let object = record.object_id;
+        self.work.audit.copies.entry(object).or_insert(attachment);
+        Ok(true)
+    }
+
+    async fn finish_attachment_copy(&mut self, attachment: AttachmentId) -> DomainResult<bool> {
+        let copies = &mut self.work.audit.copies;
+        let before = copies.len();
+        copies.retain(|_, queued| *queued != attachment);
+        Ok(copies.len() < before)
     }
 }

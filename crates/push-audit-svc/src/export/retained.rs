@@ -14,6 +14,8 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::ExportError;
+use super::attachments::{AttachmentEntry, entries_of};
+use super::copies::Copies;
 use crate::erasure::{DataKeys, Opened, open, subject_of};
 use crate::retention::subjects::Deleted;
 
@@ -65,10 +67,14 @@ impl<'job> Expiry<'job> {
     }
 }
 
+/// The opened payload of a sealed line, the note of its day and the attachments it names.
+type Opening = (Option<String>, Option<&'static str>, Vec<AttachmentEntry>);
+
 /// What an export does with each line.
 pub struct Retained<'job> {
     keys: Option<&'job dyn DataKeys>,
     expiry: Option<Expiry<'job>>,
+    copies: Option<Copies>,
 }
 
 /// A line as the package shows it.
@@ -81,6 +87,8 @@ pub struct Shown {
     pub opened: Option<String>,
     /// A note for the day of the line.
     pub note: Option<&'static str>,
+    /// The attachments that the opened payload names. A sealed line names none by itself.
+    pub entries: Vec<AttachmentEntry>,
 }
 
 impl<'job> Retained<'job> {
@@ -89,11 +97,35 @@ impl<'job> Retained<'job> {
         Retained {
             keys: None,
             expiry: None,
+            copies: None,
         }
     }
 
     pub fn new(keys: Option<&'job dyn DataKeys>, expiry: Option<Expiry<'job>>) -> Retained<'job> {
-        Retained { keys, expiry }
+        Retained {
+            keys,
+            expiry,
+            copies: None,
+        }
+    }
+
+    /// The same, and the package holds the bytes of the attachments that have a copy.
+    pub fn with_copies(self, copies: Copies) -> Retained<'job> {
+        Retained {
+            copies: Some(copies),
+            ..self
+        }
+    }
+
+    /// The entry with the state of its copy, and the file of its bytes for the package.
+    pub async fn attach(
+        &mut self,
+        entry: AttachmentEntry,
+    ) -> (AttachmentEntry, Option<(String, Vec<u8>)>) {
+        match self.copies.as_mut() {
+            Some(copies) => copies.attach(entry).await,
+            None => (entry, None),
+        }
     }
 
     /// Whether the package has an `opened.jsonl`.
@@ -109,6 +141,7 @@ impl<'job> Retained<'job> {
                 withheld: false,
                 opened: None,
                 note: None,
+                entries: Vec::new(),
             });
         }
         let unreadable = |error: &dyn std::fmt::Display| ExportError::Unreadable(error.to_string());
@@ -123,32 +156,35 @@ impl<'job> Retained<'job> {
                 withheld: true,
                 opened: None,
                 note: None,
+                entries: Vec::new(),
             });
         }
-        let (opened, note) = Self::opened(self.keys, &chained).await?;
+        let (opened, note, entries) = Self::opened(self.keys, &chained).await?;
         Ok(Shown {
             line: line.to_string(),
             withheld: false,
             opened,
             note,
+            entries,
         })
     }
 
     async fn opened(
         keys: Option<&dyn DataKeys>,
         chained: &ChainedRecord,
-    ) -> Result<(Option<String>, Option<&'static str>), ExportError> {
+    ) -> Result<Opening, ExportError> {
         let (Body::Sealed(sealed), Some(keys)) = (&chained.record.body, keys) else {
-            return Ok((None, None));
+            return Ok((None, None, Vec::new()));
         };
         let id = chained.record.id;
         let outcome = open(sealed, id, keys)
             .await
             .map_err(|error| ExportError::Unreadable(error.to_string()))?;
-        let (value, note) = match outcome {
+        let (value, note, entries) = match outcome {
             Opened::Payload(payload) => (
                 json!({ "record_id": id, "payload": payload_of(&payload) }),
                 None,
+                entries_of(id, &payload),
             ),
             Opened::Unrecoverable {
                 since: Some(at),
@@ -156,6 +192,7 @@ impl<'job> Retained<'job> {
             } => (
                 json!({ "record_id": id, "unrecoverable": format!("erased {}", at.day()), "reason": reason }),
                 None,
+                Vec::new(),
             ),
             Opened::Unrecoverable {
                 since: None,
@@ -163,9 +200,10 @@ impl<'job> Retained<'job> {
             } => (
                 json!({ "record_id": id, "unrecoverable": reason }),
                 Some(KEY_MISSING),
+                Vec::new(),
             ),
         };
-        Ok((Some(value.to_string()), note))
+        Ok((Some(value.to_string()), note, entries))
     }
 }
 

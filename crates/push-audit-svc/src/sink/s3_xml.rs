@@ -110,6 +110,8 @@ pub fn versions_page(xml: &str) -> Result<VersionsPage, SinkError> {
             version: entry.version_id,
             delete_marker,
             written: entry.last_modified,
+            tier: None,
+            size: None,
         })
     };
     let mut versions: Vec<ObjectVersion> = entries(answer.version, false).collect();

@@ -29,6 +29,7 @@ push-audit.workspace = true
 push-auth-core.workspace = true
 push-blob.workspace = true
 push-credentials.workspace = true
+push-domain.workspace = true
 push-store.workspace = true
 quick-xml = { version = "0.41", features = ["serialize", "overlapped-lists"] }
 rand.workspace = true
@@ -50,7 +51,6 @@ zstd = { version = "0.13", default-features = false }
 [dev-dependencies]
 http-body-util.workspace = true
 push-auth-core = { workspace = true, features = ["testing"] }
-push-domain.workspace = true
 push-message-svc.workspace = true
 push-proto.workspace = true
 push-testkit.workspace = true

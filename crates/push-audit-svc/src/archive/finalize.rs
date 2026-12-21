@@ -13,6 +13,7 @@
 use push_audit::record::RecordVersion;
 use push_audit::{ChainCheck, DayCheck, Hash, Manifest, ManifestObject, Problem, Segment};
 
+use super::family_size::FamilySizes;
 use super::ledger::{FinalizedDay, Ledger};
 use super::marker;
 use super::objects::{
@@ -69,7 +70,7 @@ pub async fn finalize(
         parts: &walked.accepted,
         object_bytes: OBJECT_TEXT_BYTES,
     };
-    let manifest = plan(source, genesis).await?;
+    let (manifest, sizes) = plan(source, genesis).await?;
     publish(source, &manifest).await?;
     let finalized = FinalizedDay {
         shard: segment.shard,
@@ -79,6 +80,9 @@ pub async fn finalize(
         parts: chained.to_vec(),
     };
     ledger.finalize(&finalized).await?;
+    ledger
+        .record_sizes(segment.shard, segment.day, &sizes)
+        .await?;
     marker::write(&stores.locked, &finalized).await?;
     let listed = staging::list(&stores.staging, segment).await?;
     let late: Vec<String> = listed
@@ -91,19 +95,21 @@ pub async fn finalize(
     Ok(finalized.manifest)
 }
 
-/// The manifest of the day, from a pass that builds each object, walks its chain and keeps
-/// only its description. A chain with a problem is refused.
-async fn plan(source: Source<'_>, genesis: Hash) -> Result<Manifest, ArchiveError> {
+/// The manifest of the day and the sizes of its families, from a pass that builds each object,
+/// walks its chain and keeps only its description. A chain with a problem is refused.
+async fn plan(source: Source<'_>, genesis: Hash) -> Result<(Manifest, FamilySizes), ArchiveError> {
     let segment = source.segment;
     let mut chain = ChainCheck::new(segment, genesis);
     let mut described = Vec::new();
+    let mut sizes = FamilySizes::default();
     let mut objects = source.objects();
     while let Some(object) = objects.next().await? {
         chain.object(&object);
+        sizes.add_text(&object.text);
         described.push(ManifestObject::describe(&object.name, &object.text));
     }
     checked(segment.day, chain.problems())?;
-    Ok(Manifest {
+    let manifest = Manifest {
         v: RecordVersion,
         day: segment.day,
         shard: segment.shard,
@@ -112,7 +118,8 @@ async fn plan(source: Source<'_>, genesis: Hash) -> Result<Manifest, ArchiveErro
         records: chain.records(),
         first_hash: chain.first_hash(),
         last_hash: chain.last_hash(),
-    })
+    };
+    Ok((manifest, sizes))
 }
 
 /// Builds the objects again and writes them, each only when it is the one the manifest

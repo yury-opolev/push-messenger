@@ -10,11 +10,15 @@ use push_audit::record::{Day, Timestamp};
 use push_store::Connector;
 use sqlx::{Connection, PgConnection};
 
-use super::{BridgeStatus, SinkHealth};
+use super::PgBridgeReport;
+use super::{BridgeStatus, Families, SinkHealth, Tiers};
 use crate::archive::ArchiveError;
+use crate::archive::family_size::{FamilySizes, stored_name};
 use crate::archive::ledger::Ledger;
 use crate::archive::read_ledger::ReadLedger;
 use crate::hot::{Hot, HotDay};
+use crate::lifecycle::Rules;
+use crate::lock_probe::Backend;
 use crate::sink::TrailStore;
 
 /// How long the size of the archive is reused. Listing a large archive costs requests.
@@ -23,6 +27,9 @@ const SIZE_CACHE: Duration = Duration::from_secs(600);
 const OUTBOX_DEPTH: &str = "SELECT coalesce(sum(c.queued - f.freed), 0)::bigint \
     FROM messaging.audit_capacity c \
     JOIN messaging.audit_capacity_freed f ON f.shard = c.shard";
+
+const DAY_FAMILIES: &str = "SELECT family, sum(bytes)::bigint, sum(records)::bigint \
+    FROM messaging.audit_day_family GROUP BY family";
 
 const SINK_HEALTH: &str =
     "SELECT healthy_until, outage_since FROM messaging.audit_sink_state LIMIT 1";
@@ -111,6 +118,17 @@ pub trait StatusSources: Send + Sync {
     fn lock(&self) -> Option<LockSeen>;
 
     async fn bridges(&self) -> Result<BridgeStatus, StatusError>;
+
+    /// The bytes of the archive in each tier, and whether the lifecycle policy looks late. A
+    /// source without tiers reports none.
+    async fn tiers(&self, _rules: &Rules) -> Result<Tiers, StatusError> {
+        Ok(Tiers::default())
+    }
+
+    /// The sizes of the event families. A source that does not know them reports none.
+    async fn families(&self) -> Result<Families, StatusError> {
+        Ok(Families::default())
+    }
 }
 
 /// The sources of a running push-audit.
@@ -126,28 +144,39 @@ pub struct PgStatusSources {
     pub sizes: SizeCache,
 }
 
-/// The size of the archive, and when it was listed.
-#[derive(Default)]
-pub struct SizeCache(Mutex<Option<(Instant, u64)>>);
+/// A value that was listed from the archive, and when.
+struct Slot<T>(Mutex<Option<(Instant, T)>>);
 
-impl SizeCache {
-    fn fresh(&self) -> Option<u64> {
+impl<T> Default for Slot<T> {
+    fn default() -> Self {
+        Slot(Mutex::new(None))
+    }
+}
+
+impl<T: Clone> Slot<T> {
+    fn fresh(&self) -> Option<T> {
         let cached = self
             .0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        cached
-            .filter(|(at, _)| at.elapsed() < SIZE_CACHE)
-            .map(|(_, bytes)| bytes)
+        let (at, value) = cached.as_ref()?;
+        (at.elapsed() < SIZE_CACHE).then(|| value.clone())
     }
 
-    fn store(&self, bytes: u64) {
+    fn store(&self, value: T) {
         let mut cached = self
             .0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *cached = Some((Instant::now(), bytes));
+        *cached = Some((Instant::now(), value));
     }
+}
+
+/// The size of the archive and its tiers, and when they were listed.
+#[derive(Default)]
+pub struct SizeCache {
+    bytes: Slot<u64>,
+    tiers: Slot<Tiers>,
 }
 
 fn failed(error: sqlx::Error) -> StatusError {
@@ -155,6 +184,46 @@ fn failed(error: sqlx::Error) -> StatusError {
 }
 
 impl PgStatusSources {
+    /// The sources of a running push-audit, with the lock as the start probe found it.
+    pub fn live(
+        connector: &Connector,
+        archive: &TrailStore,
+        hot: Option<Hot>,
+        backend: Backend,
+    ) -> PgStatusSources {
+        let lock = LockState::default();
+        lock.set(LockSeen {
+            verified: backend.provider().is_some(),
+            backend: backend.name(),
+            at: Timestamp(Utc::now()),
+        });
+        PgStatusSources {
+            connector: connector.clone(),
+            archive: archive.clone(),
+            hot_enabled: hot.is_some(),
+            hot: hot.unwrap_or_else(Hot::none),
+            shard: 0,
+            lock,
+            bridges: Arc::new(PgBridgeReport::new(connector.clone())),
+            sizes: SizeCache::default(),
+        }
+    }
+
+    /// The sizes of the hot rows. A hot store that cannot report shows none.
+    async fn hot_families(&self) -> FamilySizes {
+        if !self.hot_enabled {
+            return FamilySizes::default();
+        }
+        self.hot
+            .maintenance()
+            .family_sizes()
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(error = %error, "the hot store cannot report its sizes");
+                FamilySizes::default()
+            })
+    }
+
     async fn ledger(&self) -> Result<ReadLedger, StatusError> {
         Ok(ReadLedger::connect(&self.connector.options()).await?)
     }
@@ -212,12 +281,12 @@ impl StatusSources for PgStatusSources {
     }
 
     async fn archive_bytes(&self) -> Result<u64, StatusError> {
-        if let Some(bytes) = self.sizes.fresh() {
+        if let Some(bytes) = self.sizes.bytes.fresh() {
             return Ok(bytes);
         }
         let listed = self.archive.total_size("days").await;
         let bytes = listed.map_err(|error| StatusError::Read(error.to_string()))?;
-        self.sizes.store(bytes);
+        self.sizes.bytes.store(bytes);
         Ok(bytes)
     }
 
@@ -227,6 +296,37 @@ impl StatusSources for PgStatusSources {
 
     async fn bridges(&self) -> Result<BridgeStatus, StatusError> {
         self.bridges.report().await
+    }
+
+    async fn tiers(&self, rules: &Rules) -> Result<Tiers, StatusError> {
+        if let Some(tiers) = self.sizes.tiers.fresh() {
+            return Ok(tiers);
+        }
+        let versions = self.archive.tiered("days").await;
+        let versions = versions.map_err(|error| StatusError::Read(error.to_string()))?;
+        let tiers = Tiers::of(&versions, rules, Utc::now());
+        self.sizes.tiers.store(tiers.clone());
+        Ok(tiers)
+    }
+
+    async fn families(&self) -> Result<Families, StatusError> {
+        let mut connection = self.connected().await?;
+        let rows: Result<Vec<(String, i64, i64)>, _> = sqlx::query_as(DAY_FAMILIES)
+            .fetch_all(&mut connection)
+            .await;
+        let _ = connection.close().await;
+        let mut archive = FamilySizes::default();
+        for (family, bytes, records) in rows.map_err(failed)? {
+            archive.add_counted(
+                stored_name(&family),
+                u64::try_from(bytes).unwrap_or(0),
+                u64::try_from(records).unwrap_or(0),
+            );
+        }
+        Ok(Families {
+            archive,
+            hot: self.hot_families().await,
+        })
     }
 }
 

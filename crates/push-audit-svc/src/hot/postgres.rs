@@ -19,6 +19,7 @@ use super::{
     DayLock, Hot, HotDay, HotError, HotLine, HotMaintenance, HotReader, HotWriter, LoadedDay,
     Query, sql,
 };
+use crate::archive::family_size::{FamilySizes, family_name};
 
 /// The most rows one INSERT carries.
 const BATCH: usize = 500;
@@ -164,6 +165,10 @@ impl HotMaintenance for LazyPg {
 
     async fn drop_day(&self, day: Day) -> Result<(), HotError> {
         self.store().await?.drop_day(day).await
+    }
+
+    async fn family_sizes(&self) -> Result<FamilySizes, HotError> {
+        self.store().await?.family_sizes().await
     }
 
     async fn expire_subject(&self, subject: Uuid, before: Day) -> Result<u64, HotError> {
@@ -374,6 +379,17 @@ impl HotMaintenance for PgHot {
             .bind(day.0)
             .fetch_one(&self.maintenance)
             .await?)
+    }
+
+    async fn family_sizes(&self) -> Result<FamilySizes, HotError> {
+        let rows: Vec<(String, i64, i64)> = sqlx::query_as(sql::FAMILY_SIZES)
+            .fetch_all(&self.maintenance)
+            .await?;
+        let mut sizes = FamilySizes::default();
+        for (kind, bytes, records) in rows {
+            sizes.add_counted(family_name(&kind), number(bytes)?, number(records)?);
+        }
+        Ok(sizes)
     }
 
     async fn expire_subject(&self, subject: Uuid, before: Day) -> Result<u64, HotError> {

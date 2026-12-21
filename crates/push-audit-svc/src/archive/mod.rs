@@ -5,6 +5,7 @@
 //! genesis of the next day. A day without records gets a manifest too, so the days stay one
 //! unbroken chain. A restart goes through [`recover::Recovery`].
 
+pub mod family_size;
 pub mod finalize;
 pub mod format_jsonl;
 pub mod ledger;
@@ -46,6 +47,8 @@ pub enum ArchiveError {
     Differs(String),
     #[error("{0} is missing")]
     Missing(String),
+    #[error("{0} is archived and was asked back; it is read when it is online")]
+    Rehydrating(String),
     #[error("the finalized day {day} does not verify: {problems}")]
     Unverified { day: Day, problems: String },
     #[error("the clock reads {now}, before the open day {open}; waiting for it")]

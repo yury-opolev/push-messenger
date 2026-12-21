@@ -18,8 +18,9 @@ use object_store::{
 };
 
 use super::LegalHold;
+use super::Rehydrate;
 use super::bucket::{
-    Change, Extension, LockConfiguration, LockSettings, ObjectVersion, Provider, Retention,
+    Change, Extension, LockConfiguration, LockSettings, ObjectVersion, Provider, Retention, Tier,
     VersionDelete, VersionedBucket,
 };
 use super::{SinkError, TrailStore};
@@ -78,6 +79,9 @@ struct State {
     extended: Mutex<BTreeMap<(String, String), DateTime<Utc>>>,
     /// The name and version of each held version.
     holds: Mutex<BTreeSet<(String, String)>>,
+    /// The tier of each version that is not hot, and the requests to bring one back.
+    tiers: Mutex<BTreeMap<(String, String), Tier>>,
+    rehydrations: Mutex<Vec<(String, String)>>,
 }
 
 impl State {
@@ -119,7 +123,9 @@ impl FakeVersionedBucket {
         });
         let store = TrailStore::versioned(fake.clone(), fake.clone());
         let store = match fake.settings.provider {
-            Provider::Azure => store.with_holder(fake.clone()),
+            Provider::Azure => store
+                .with_holder(fake.clone())
+                .with_rehydrator(fake.clone()),
             Provider::S3 => store,
         };
         (store, fake)
@@ -128,6 +134,29 @@ impl FakeVersionedBucket {
     /// The versions that are held now, as name and version.
     pub fn held_versions(&self) -> Vec<(String, String)> {
         self.state.holds.lock().unwrap().iter().cloned().collect()
+    }
+
+    /// Puts every version of `name` in `tier`, as a lifecycle rule would.
+    pub fn set_tier(&self, name: &str, tier: Tier) {
+        let versions = self.state.versions.lock().unwrap();
+        let mut tiers = self.state.tiers.lock().unwrap();
+        for (id, _) in versions.get(name).into_iter().flatten() {
+            tiers.insert((name.to_string(), id.clone()), tier);
+        }
+    }
+
+    /// The requests to bring a version back, as name and version, in order.
+    pub fn rehydrations(&self) -> Vec<(String, String)> {
+        self.state.rehydrations.lock().unwrap().clone()
+    }
+
+    fn tier_of(&self, name: &str, version: &str) -> Option<Tier> {
+        let tiers = self.state.tiers.lock().unwrap();
+        let known = tiers.get(&(name.to_string(), version.to_string())).copied();
+        match self.settings.provider {
+            Provider::Azure => known.or(Some(Tier::Hot)),
+            Provider::S3 => None,
+        }
     }
 
     fn live(&self, name: &str) -> Option<String> {
@@ -299,6 +328,8 @@ impl VersionedBucket for FakeVersionedBucket {
                 version: id.clone(),
                 delete_marker: *delete_marker,
                 written: self.settings.written,
+                tier: self.tier_of(name, id),
+                size: None,
             })
         });
         let hide = self.settings.hide_markers;
@@ -401,6 +432,20 @@ impl LegalHold for FakeVersionedBucket {
     async fn held(&self, name: &str, version: &str) -> Result<bool, SinkError> {
         let key = (name.to_string(), version.to_string());
         Ok(self.state.holds.lock().unwrap().contains(&key))
+    }
+}
+
+#[async_trait::async_trait]
+impl Rehydrate for FakeVersionedBucket {
+    async fn rehydrate(&self, name: &str, version: &str) -> Result<(), SinkError> {
+        let key = (name.to_string(), version.to_string());
+        self.state
+            .tiers
+            .lock()
+            .unwrap()
+            .insert(key.clone(), Tier::Rehydrating);
+        self.state.rehydrations.lock().unwrap().push(key);
+        Ok(())
     }
 }
 

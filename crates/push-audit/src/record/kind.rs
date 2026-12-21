@@ -13,8 +13,8 @@ use super::system::{
     ConversationRenamed, HeldActionDecided, InviteChanged, MembershipChanged, PolicyChanged,
 };
 use super::trail::{
-    ArchiveUnverified, ConfigApplied, KeysDestroyed, OptOutChanged, OutboxQuarantined,
-    RecordingChanged, SinkOutage, TrailAccessed,
+    ArchiveUnverified, AttachmentCopyFailed, ConfigApplied, KeysDestroyed, OptOutChanged,
+    OutboxQuarantined, RecordingChanged, SinkOutage, TrailAccessed,
 };
 use crate::choices::EventFamily;
 
@@ -100,6 +100,7 @@ kinds! {
     KeysDestroyed = "keys.destroyed", None;
     ArchiveUnverified = "archive.unverified", None;
     OutboxQuarantined = "outbox.quarantined", None;
+    AttachmentCopyFailed = "attachment.copy_failed", None;
 }
 
 impl RecordKind {

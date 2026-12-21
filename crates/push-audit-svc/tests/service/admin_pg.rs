@@ -50,6 +50,7 @@ fn settings() -> StatusSettings {
         quota_max_gb: config.quota.max_gb,
         hot_max_gb: None,
         hot_window_days: 3,
+        lifecycle: Default::default(),
     }
 }
 

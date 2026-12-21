@@ -1,5 +1,5 @@
 //! The attachments that the records of an export refer to, listed with what the trail keeps of
-//! them. The bytes are not copied: a copy comes with a later stage.
+//! them. With a copy of the bytes in the archive, the package holds the bytes too ([`super::copies`]).
 
 use push_audit::record::chat::{Attachment, AttachmentProof};
 use push_audit::record::{Body, Payload};
@@ -20,6 +20,10 @@ pub struct AttachmentEntry {
     /// The archive object that holds a copy of the bytes, when the trail keeps them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub object: Option<String>,
+    /// What the package has of the copy: `included`, `copy_pending`, `rehydrating`,
+    /// `unrecoverable` or `unreadable`. Only for an attachment that has a copy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub copy: Option<&'static str>,
 }
 
 /// The attachments that a record line names. A line that cannot be read, or whose payload is
@@ -28,11 +32,18 @@ pub fn entries(line: &str) -> Vec<AttachmentEntry> {
     let Ok(chained) = decode_line(line) else {
         return Vec::new();
     };
-    let record_id = chained.record.id;
-    let attachments: &[Attachment] = match &chained.record.body {
-        Body::Plain(Payload::MessageSent(sent)) => &sent.attachments,
-        Body::Plain(Payload::MessageDeleted(deleted)) => &deleted.erased_attachments,
-        Body::Plain(Payload::AttachmentStored(stored)) => std::slice::from_ref(&stored.attachment),
+    match &chained.record.body {
+        Body::Plain(payload) => entries_of(chained.record.id, payload),
+        Body::Sealed(_) => Vec::new(),
+    }
+}
+
+/// The attachments that a payload names, for a record `record_id`.
+pub fn entries_of(record_id: Uuid, payload: &Payload) -> Vec<AttachmentEntry> {
+    let attachments: &[Attachment] = match payload {
+        Payload::MessageSent(sent) => &sent.attachments,
+        Payload::MessageDeleted(deleted) => &deleted.erased_attachments,
+        Payload::AttachmentStored(stored) => std::slice::from_ref(&stored.attachment),
         _ => &[],
     };
     attachments
@@ -55,6 +66,7 @@ fn entry(record_id: Uuid, attachment: &Attachment) -> AttachmentEntry {
         size: attachment.size,
         sha256,
         object,
+        copy: None,
     }
 }
 
