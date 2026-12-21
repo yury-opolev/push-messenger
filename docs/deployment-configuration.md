@@ -751,10 +751,11 @@ This repository publishes the five server images to GitHub Container Registry
 They are for `linux/amd64` only. Each image has a tag with the full 40-character
 id of the commit of the run. A `v<version>` git tag adds the tag `<version>`. Each image carries
 provenance, an SBOM and the labels `org.opencontainers.image.source` and
-`org.opencontainers.image.revision`. The build scans each image and does not push if
-a fixable HIGH or CRITICAL finding exists. Findings accepted in
-`deploy/helm/trivyignore/cc-debian13.yaml` do not block. It checks that each pushed
-image is the scanned one. Only `main` and `v*` tags publish. Pin the digest, not the tag, in
+`org.opencontainers.image.revision`. The build first pushes each image under the tag
+`candidate-<commit id>` only. Trivy scans that exact digest. A fixable HIGH or CRITICAL
+finding fails the run, and the image gets no release tag. Findings accepted in
+`deploy/helm/trivyignore/cc-debian13.yaml` do not block. Then the scanned manifest gets
+the release tags, without a rebuild, and the run checks that each tag names that digest. Only `main` and `v*` tags publish. Pin the digest, not the tag, in
 `images.<name>.digest`. For a production registry or another platform, build the
 images yourself as described above.
 

@@ -4,11 +4,14 @@
 #   ghcr.io/yury-opolev/push-auth, push-message-svc, push-gateway, push-worker, push-audit
 #
 # Every image is tagged with the full commit id; a v<version> tag also adds <version>.
+# Each image is first pushed under a candidate tag, candidate-<commit id>. Trivy scans
+# that exact digest, and only then is the same manifest promoted to the release tags,
+# without a rebuild. A candidate that fails the scan never gets a release tag.
 # Runs on main when the inputs of the images change, on a v* tag, and by hand
 # (workflow_dispatch); a manual run publishes only from main or a v* tag. One job builds all five, so the shared builder stage (the Rust
 # build) is compiled once and the later targets reuse it from the build cache. All five
-# are loaded and scanned before any is pushed; a fixable HIGH or CRITICAL finding fails
-# the run. docs/deployment-configuration.md, "Images".
+# are scanned before any is promoted; a fixable HIGH or CRITICAL finding fails the run.
+# docs/deployment-configuration.md, "Images".
 name: server-images
 
 on:
@@ -62,139 +65,21 @@ jobs:
             fi
             tags+=("$version")
           fi
-          for name in auth message_svc gateway worker audit; do
-            {
-              echo "push_${name}_tags<<END_OF_TAGS"
-              for tag in "${tags[@]}"; do
-                echo "$REGISTRY/push-${name//_/-}:$tag"
-              done
-              echo "END_OF_TAGS"
-            } >> "$GITHUB_OUTPUT"
-          done
+          {
+            echo "tags<<END_OF_TAGS"
+            printf '%s\n' "${tags[@]}"
+            echo "END_OF_TAGS"
+          } >> "$GITHUB_OUTPUT"
           echo "epoch=$(git log -1 --format=%ct)" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      # Only this build writes the cache: it holds the large builder stage, and the other
-      # builds add small layers. Do not add cache-to to the others.
-      # Each image is loaded for the scan before anything is pushed. The first build
-      # compiles the Rust workspace; the others reuse its builder stage from the cache.
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: deploy/docker/Dockerfile
-          target: auth
-          platforms: linux/amd64
-          load: true
-          tags: push-auth:check
-          labels: |
-            org.opencontainers.image.source=${{ env.SOURCE }}
-            org.opencontainers.image.revision=${{ github.sha }}
-          cache-from: type=gha,scope=server-images
-          cache-to: type=gha,scope=server-images,mode=max
-        env:
-          SOURCE_DATE_EPOCH: ${{ steps.meta.outputs.epoch }}
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: deploy/docker/Dockerfile
-          target: message-svc
-          platforms: linux/amd64
-          load: true
-          tags: push-message-svc:check
-          labels: |
-            org.opencontainers.image.source=${{ env.SOURCE }}
-            org.opencontainers.image.revision=${{ github.sha }}
-          cache-from: type=gha,scope=server-images
-        env:
-          SOURCE_DATE_EPOCH: ${{ steps.meta.outputs.epoch }}
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: deploy/docker/Dockerfile
-          target: gateway
-          platforms: linux/amd64
-          load: true
-          tags: push-gateway:check
-          labels: |
-            org.opencontainers.image.source=${{ env.SOURCE }}
-            org.opencontainers.image.revision=${{ github.sha }}
-          cache-from: type=gha,scope=server-images
-        env:
-          SOURCE_DATE_EPOCH: ${{ steps.meta.outputs.epoch }}
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: deploy/docker/Dockerfile
-          target: worker
-          platforms: linux/amd64
-          load: true
-          tags: push-worker:check
-          labels: |
-            org.opencontainers.image.source=${{ env.SOURCE }}
-            org.opencontainers.image.revision=${{ github.sha }}
-          cache-from: type=gha,scope=server-images
-        env:
-          SOURCE_DATE_EPOCH: ${{ steps.meta.outputs.epoch }}
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: deploy/docker/Dockerfile
-          target: audit
-          platforms: linux/amd64
-          load: true
-          tags: push-audit:check
-          labels: |
-            org.opencontainers.image.source=${{ env.SOURCE }}
-            org.opencontainers.image.revision=${{ github.sha }}
-          cache-from: type=gha,scope=server-images
-        env:
-          SOURCE_DATE_EPOCH: ${{ steps.meta.outputs.epoch }}
-      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          trivyignores: deploy/helm/trivyignore/cc-debian13.yaml
-          image-ref: push-auth:check
-          version: v0.76.1
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: "1"
-      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          trivyignores: deploy/helm/trivyignore/cc-debian13.yaml
-          image-ref: push-message-svc:check
-          version: v0.76.1
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: "1"
-      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          trivyignores: deploy/helm/trivyignore/cc-debian13.yaml
-          image-ref: push-gateway:check
-          version: v0.76.1
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: "1"
-      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          trivyignores: deploy/helm/trivyignore/cc-debian13.yaml
-          image-ref: push-worker:check
-          version: v0.76.1
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: "1"
-      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          trivyignores: deploy/helm/trivyignore/cc-debian13.yaml
-          image-ref: push-audit:check
-          version: v0.76.1
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: "1"
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # The same builds again, now from the cache, pushed with the sha tag (and the version
-      # tag on a v* tag), with provenance and an SBOM.
+      # Each image is pushed only under its candidate tag, with provenance and an SBOM. The
+      # first build compiles the Rust workspace and is the only one that writes the cache;
+      # the others reuse its builder stage. Do not add cache-to to the others.
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         id: push-auth
         with:
@@ -205,11 +90,12 @@ jobs:
           push: true
           provenance: mode=max
           sbom: true
-          tags: ${{ steps.meta.outputs.push_auth_tags }}
+          tags: ${{ env.REGISTRY }}/push-auth:candidate-${{ github.sha }}
           labels: |
             org.opencontainers.image.source=${{ env.SOURCE }}
             org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha,scope=server-images
+          cache-to: type=gha,scope=server-images,mode=max
         env:
           SOURCE_DATE_EPOCH: ${{ steps.meta.outputs.epoch }}
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -222,7 +108,7 @@ jobs:
           push: true
           provenance: mode=max
           sbom: true
-          tags: ${{ steps.meta.outputs.push_message_svc_tags }}
+          tags: ${{ env.REGISTRY }}/push-message-svc:candidate-${{ github.sha }}
           labels: |
             org.opencontainers.image.source=${{ env.SOURCE }}
             org.opencontainers.image.revision=${{ github.sha }}
@@ -239,7 +125,7 @@ jobs:
           push: true
           provenance: mode=max
           sbom: true
-          tags: ${{ steps.meta.outputs.push_gateway_tags }}
+          tags: ${{ env.REGISTRY }}/push-gateway:candidate-${{ github.sha }}
           labels: |
             org.opencontainers.image.source=${{ env.SOURCE }}
             org.opencontainers.image.revision=${{ github.sha }}
@@ -256,7 +142,7 @@ jobs:
           push: true
           provenance: mode=max
           sbom: true
-          tags: ${{ steps.meta.outputs.push_worker_tags }}
+          tags: ${{ env.REGISTRY }}/push-worker:candidate-${{ github.sha }}
           labels: |
             org.opencontainers.image.source=${{ env.SOURCE }}
             org.opencontainers.image.revision=${{ github.sha }}
@@ -273,20 +159,75 @@ jobs:
           push: true
           provenance: mode=max
           sbom: true
-          tags: ${{ steps.meta.outputs.push_audit_tags }}
+          tags: ${{ env.REGISTRY }}/push-audit:candidate-${{ github.sha }}
           labels: |
             org.opencontainers.image.source=${{ env.SOURCE }}
             org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha,scope=server-images
         env:
           SOURCE_DATE_EPOCH: ${{ steps.meta.outputs.epoch }}
-      # The pushed amd64 image must be the scanned one: the layer diff_ids of each pushed
-      # image must equal those of the image that was loaded and scanned (diff_ids do not
-      # depend on the image store). A mismatch fails the run. The images are already
-      # pushed by then, so a failure means the packages hold an unscanned image: delete
-      # those tags.
-      - name: The pushed images are the scanned images
+      # Trivy scans the pushed candidate by its digest, so the scanned image is the one
+      # that is promoted.
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          trivyignores: deploy/helm/trivyignore/cc-debian13.yaml
+          image-ref: ${{ env.REGISTRY }}/push-auth@${{ steps.push-auth.outputs.digest }}
+          version: v0.76.1
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          trivyignores: deploy/helm/trivyignore/cc-debian13.yaml
+          image-ref: ${{ env.REGISTRY }}/push-message-svc@${{ steps.push-message-svc.outputs.digest }}
+          version: v0.76.1
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          trivyignores: deploy/helm/trivyignore/cc-debian13.yaml
+          image-ref: ${{ env.REGISTRY }}/push-gateway@${{ steps.push-gateway.outputs.digest }}
+          version: v0.76.1
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          trivyignores: deploy/helm/trivyignore/cc-debian13.yaml
+          image-ref: ${{ env.REGISTRY }}/push-worker@${{ steps.push-worker.outputs.digest }}
+          version: v0.76.1
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          trivyignores: deploy/helm/trivyignore/cc-debian13.yaml
+          image-ref: ${{ env.REGISTRY }}/push-audit@${{ steps.push-audit.outputs.digest }}
+          version: v0.76.1
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      # Promotes each scanned manifest to the release tags without a rebuild, and checks
+      # that every release tag now names the scanned digest.
+      - name: Promote the scanned images
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
           AUTH_DIGEST: ${{ steps.push-auth.outputs.digest }}
           MESSAGE_DIGEST: ${{ steps.push-message-svc.outputs.digest }}
           GATEWAY_DIGEST: ${{ steps.push-gateway.outputs.digest }}
@@ -303,21 +244,29 @@ jobs:
           )
           failed=0
           for name in push-auth push-message-svc push-gateway push-worker push-audit; do
-            index="$REGISTRY/$name@${digests[$name]}"
-            amd64=$(docker buildx imagetools inspect "$index" --raw |
-              jq -er '.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64") | .digest')
-            pushed=$(docker buildx imagetools inspect "$REGISTRY/$name@$amd64" --format '{{json .Image}}' |
-              jq -ce '.rootfs.diff_ids' || true)
-            scanned=$(docker image inspect "$name:check" --format '{{json .RootFS.Layers}}' | jq -c .)
-            if [ -z "$pushed" ] || [ "$pushed" = null ] || [ "$pushed" = '[]' ] || [ "$pushed" != "$scanned" ]; then
-              echo "::error::$name: pushed layers '$pushed' are not the scanned layers '$scanned'" >&2
-              failed=1
+            digest="${digests[$name]}"
+            if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::$name: no digest from the candidate push" >&2
+              exit 1
             fi
+            targets=()
+            while read -r tag; do
+              targets+=(--tag "$REGISTRY/$name:$tag")
+            done <<< "$TAGS"
+            docker buildx imagetools create "${targets[@]}" "$REGISTRY/$name@$digest"
+            while read -r tag; do
+              promoted=$(docker buildx imagetools inspect "$REGISTRY/$name:$tag" --format '{{json .Manifest}}' |
+                jq -r .digest)
+              if [ "$promoted" != "$digest" ]; then
+                echo "::error::$name:$tag is $promoted, not the scanned $digest" >&2
+                failed=1
+              fi
+            done <<< "$TAGS"
           done
           exit "$failed"
       - name: The references to pin
         env:
-          TAGS: ${{ steps.meta.outputs.push_auth_tags }}
+          TAGS: ${{ steps.meta.outputs.tags }}
           AUTH_DIGEST: ${{ steps.push-auth.outputs.digest }}
           MESSAGE_DIGEST: ${{ steps.push-message-svc.outputs.digest }}
           GATEWAY_DIGEST: ${{ steps.push-gateway.outputs.digest }}
@@ -335,8 +284,7 @@ jobs:
             echo "### Published"
             echo
             for name in push-auth push-message-svc push-gateway push-worker push-audit; do
-              while read -r reference; do
-                tag="${reference##*:}"
+              while read -r tag; do
                 echo "\`$REGISTRY/$name:$tag@${digests[$name]}\`"
                 echo
               done <<< "$TAGS"
