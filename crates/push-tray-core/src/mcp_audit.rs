@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use push_bridge_control::{Call, McpRecord, endpoint, transport};
+use push_bridge_control::{Call, MAX_ARGUMENTS_BYTES, McpRecord, endpoint, transport};
 use push_mcp_connections::runtime::{McpObserver, McpSeen};
 use tokio::sync::mpsc;
 
@@ -81,14 +81,16 @@ impl McpObserver for McpRouter {
     }
 }
 
-/// What the bridge is told of `seen`.
+/// What the bridge is told of `seen`. Arguments over the bridge's limit are left out and the
+/// call is kept: the bridge would refuse the whole record.
 fn record_of(seen: McpSeen) -> McpRecord {
+    let fits = |arguments: &serde_json::Value| arguments.to_string().len() <= MAX_ARGUMENTS_BYTES;
     McpRecord {
         connection: seen.connection,
         destination: seen.destination,
         method: seen.method,
         tool: seen.tool,
-        arguments: seen.arguments,
+        arguments: seen.arguments.filter(fits),
         status: seen.status,
         error_code: seen.error_code,
         result_size: seen.result_size,

@@ -242,3 +242,19 @@ async fn the_real_dial_reaches_a_bridge_of_that_instance_and_no_other() {
     assert!(nobody.is_err());
     server.await.unwrap();
 }
+
+#[test]
+fn a_call_with_arguments_of_twenty_kib_is_kept_without_them_and_fits_a_line() {
+    let mut seen = seen_for(Some("0011223344556677"));
+    seen.arguments = Some(json!({ "text": "a".repeat(20 * 1024) }));
+
+    let record = record_of(seen);
+
+    assert_eq!(record.arguments, None);
+    assert_eq!(record.check(), Ok(()));
+    let line = encode(&Request {
+        id: 1,
+        call: Call::RecordMcp(record),
+    });
+    assert!(line.len() < push_bridge_control::MAX_LINE);
+}

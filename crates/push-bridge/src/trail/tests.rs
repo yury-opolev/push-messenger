@@ -279,3 +279,61 @@ fn a_flood_of_actions_is_bounded() {
 
     assert_eq!(trail.buffered().len(), buffer::CAPACITY);
 }
+
+#[test]
+fn the_real_text_of_a_coda_version_is_made_a_label_before_it_enters_the_trail() {
+    let trail = Trail::new();
+    trail.set_backend("Coda CLI", Some("coda (contract 2026-09-1)"));
+
+    trail.turn_started(TurnKey::Owner, None, false, 1);
+
+    let Some(Event::Turn(turn)) = &trail.buffered()[0].event else {
+        panic!("a turn");
+    };
+    let provenance = turn.provenance.as_ref().unwrap();
+    assert_eq!(provenance.backend_version, "coda--contract-2026-09-1-");
+    let versions = trail.lock().next_batch(true).unwrap().versions.unwrap();
+    for text in [
+        &versions.backend_name,
+        &versions.backend_version,
+        &versions.bridge,
+        &provenance.bridge_version,
+    ] {
+        assert!(push_audit::Label::parse(text).is_ok(), "{text}");
+    }
+}
+
+#[test]
+fn a_name_that_is_not_a_label_even_after_cleaning_is_left_out() {
+    let trail = Trail::new();
+    trail.set_backend(
+        &"x".repeat(300),
+        Some("ghp_abcdefghijklmnopqrstuvwxyz0123456789"),
+    );
+
+    let versions = trail.lock().next_batch(true).unwrap().versions.unwrap();
+
+    assert_eq!(versions.backend_name.len(), 128);
+    assert_eq!(versions.backend_version, "");
+}
+
+#[test]
+fn what_coda_reports_as_its_version_is_accepted_as_a_label_by_the_server_check() {
+    let reported = serde_json::json!({
+        "serverInfo": { "name": "coda", "version": "0.14.2" },
+        "contractVersion": "2026-09-1",
+    });
+    let text = crate::coda::backend::version_text(&reported).unwrap();
+    assert_eq!(text, "coda 0.14.2 (contract 2026-09-1)");
+    assert!(
+        push_audit::Label::parse(&text).is_err(),
+        "raw, the server refuses it"
+    );
+    let trail = Trail::new();
+
+    trail.set_backend("Coda", Some(&text));
+
+    let versions = trail.lock().next_batch(true).unwrap().versions.unwrap();
+    assert!(push_audit::Label::parse(&versions.backend_version).is_ok());
+    assert_eq!(versions.backend_version, "coda-0.14.2--contract-2026-09-1-");
+}

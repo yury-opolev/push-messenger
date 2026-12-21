@@ -64,6 +64,27 @@ pub(super) fn code_of(text: &str) -> String {
     }
 }
 
+/// The text as a label the server accepts: ASCII letters, digits and `._-/:+@`, at most 128,
+/// other characters becoming `-`. Text that is still no label, such as one that looks like a
+/// secret, becomes empty, which means unknown.
+pub(super) fn label_of(text: &str) -> String {
+    let cleaned: String = text
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "._-/:+@".contains(c) {
+                c
+            } else {
+                '-'
+            }
+        })
+        .take(128)
+        .collect();
+    match push_audit::Label::parse(&cleaned) {
+        Ok(label) => label.as_str().to_owned(),
+        Err(_) => String::new(),
+    }
+}
+
 fn is_timeout(code: &str) -> bool {
     let code = code.to_ascii_lowercase();
     code.contains("timeout") || code.contains("timed_out")

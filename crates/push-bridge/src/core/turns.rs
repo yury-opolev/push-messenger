@@ -105,11 +105,11 @@ impl<M: Messenger> Core<M> {
 
     async fn begin_turn(&mut self, source: TurnSource) {
         tracing::info!(event = "turn_started", source = ?source);
-        self.report_turn_started(source);
         if let Some(mut turn) = self.turn.take() {
             let updates = turn.renderer.finish(false);
             self.apply(&mut turn.pages, updates);
         }
+        self.report_turn_started(source);
         self.turn();
         self.poll_turn();
         self.update_activity(false).await;
@@ -160,7 +160,6 @@ impl<M: Messenger> Core<M> {
 
     async fn end_turn(&mut self, interrupted: bool) {
         tracing::info!(event = "turn_ended", interrupted);
-        self.report_turn_ended(interrupted);
         if let Some(mut turn) = self.turn.take() {
             let updates = turn.renderer.finish(interrupted);
             self.apply(&mut turn.pages, updates);
@@ -168,6 +167,7 @@ impl<M: Messenger> Core<M> {
         if interrupted {
             self.close_backend_requests("Declined: the turn was stopped.");
         }
+        self.report_turn_ended(interrupted);
         self.update_activity(false).await;
         if std::mem::take(&mut self.new_after_turn) {
             self.new_session().await;

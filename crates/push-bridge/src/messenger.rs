@@ -465,6 +465,8 @@ struct Recorded {
     download_holds: VecDeque<oneshot::Receiver<()>>,
     /// The audit state the SDK stored (see [`audit`]).
     audit: audit::Stored,
+    /// The ids the client would stamp on each send, in order.
+    stamps: Vec<Option<push_sdk::SendCorrelation>>,
 }
 
 /// The agent's settings with `inbound`, the outgoing policies at the server's defaults.
@@ -628,6 +630,11 @@ impl TestMessenger {
     /// The next RICH send is refused by the server with `error` (`Event::SendFailed`).
     pub fn fail_next_rich(&self, error: SdkError) {
         self.lock().refusals.push(error);
+    }
+
+    /// The ids the sends carried, in order: the running turn's, or none.
+    pub fn stamps(&self) -> Vec<Option<push_sdk::SendCorrelation>> {
+        self.lock().stamps.clone()
     }
 
     /// Delivers `event` to the core.
@@ -946,6 +953,8 @@ impl Messenger for TestMessenger {
             id,
             body: body.to_owned(),
         });
+        let stamp = self.trail.correlation();
+        self.lock().stamps.push(stamp);
         let refusal = {
             let mut recorded = self.lock();
             (!recorded.refusals.is_empty()).then(|| recorded.refusals.remove(0))

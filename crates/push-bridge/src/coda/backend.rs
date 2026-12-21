@@ -714,7 +714,7 @@ fn refused(method: &str, message: String) -> BackendError {
 }
 
 /// `serverInfo`, plus the contract version when Coda reports one.
-fn version_text(result: &Value) -> Option<String> {
+pub(crate) fn version_text(result: &Value) -> Option<String> {
     let server = match result.get("serverInfo") {
         Some(Value::String(name)) => Some(name.clone()),
         Some(Value::Object(info)) => {

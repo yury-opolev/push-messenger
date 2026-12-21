@@ -59,6 +59,9 @@ pub(super) async fn flush_once(trail: &Trail, sink: &dyn Sink) {
         Link::Offered(offer) => offer,
     };
     trail.lock().offered();
+    if trail.lock().waiting() {
+        return;
+    }
     for _ in 0..BATCHES_PER_FLUSH {
         let Some(batch) = trail.lock().next_batch(offer.arguments) else {
             return;
@@ -182,7 +185,7 @@ mod tests {
         assert_eq!(fake.sent().len(), 2, "a new connection reports again");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_failed_batch_is_sent_again_with_the_same_id_and_the_actions_after_it() {
         let trail = Trail::new();
         let fake = Fake::new(offered(true));
@@ -192,6 +195,7 @@ mod tests {
 
         flush_once(&trail, fake.as_ref()).await;
         loop_paused(&trail);
+        tokio::time::advance(Duration::from_secs(3)).await;
         flush_once(&trail, fake.as_ref()).await;
 
         let sent = fake.sent();
@@ -323,6 +327,64 @@ mod tests {
         assert_eq!(stamped, vec![Some(ids), None]);
     }
 
+    #[tokio::test]
+    async fn a_refused_batch_does_not_make_the_versions_go_out_again() {
+        let trail = Trail::new();
+        let fake = Fake::new(offered(true));
+        loop_paused(&trail);
+        fake.answer(Err(refusal("invalid", false)));
+
+        flush_once(&trail, fake.as_ref()).await;
+        loop_paused(&trail);
+        flush_once(&trail, fake.as_ref()).await;
+
+        let sent = fake.sent();
+        assert!(sent[0].versions.is_some());
+        assert!(
+            sent[1].versions.is_none(),
+            "the bad field is not sent again"
+        );
+        assert_eq!(sent[1].actions.len(), 1, "the trail goes on");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_batch_waits_longer_each_time_and_honors_retry_after() {
+        let trail = Trail::new();
+        let fake = Fake::new(offered(true));
+        loop_paused(&trail);
+        fake.answer(Err(SdkError::Disconnected));
+        fake.answer(Err(SdkError::Disconnected));
+
+        flush_once(&trail, fake.as_ref()).await;
+        flush_once(&trail, fake.as_ref()).await;
+        assert_eq!(fake.sent().len(), 1, "it waits");
+        tokio::time::advance(Duration::from_secs(2)).await;
+        flush_once(&trail, fake.as_ref()).await;
+        tokio::time::advance(Duration::from_secs(3)).await;
+        flush_once(&trail, fake.as_ref()).await;
+        assert_eq!(fake.sent().len(), 2, "the second wait is longer");
+        tokio::time::advance(Duration::from_secs(2)).await;
+        flush_once(&trail, fake.as_ref()).await;
+        assert_eq!(fake.sent().len(), 3);
+
+        fake.answer(Err(SdkError::Server {
+            code: "rate_limited".into(),
+            message: String::new(),
+            retryable: true,
+            retry_after_s: Some(30),
+            action_id: None,
+        }));
+        loop_paused(&trail);
+        tokio::time::advance(Duration::from_secs(60)).await;
+        flush_once(&trail, fake.as_ref()).await;
+        let before = fake.sent().len();
+        tokio::time::advance(Duration::from_secs(29)).await;
+        flush_once(&trail, fake.as_ref()).await;
+        assert_eq!(fake.sent().len(), before);
+        tokio::time::advance(Duration::from_secs(2)).await;
+        flush_once(&trail, fake.as_ref()).await;
+        assert_eq!(fake.sent().len(), before + 1);
+    }
     #[test]
     fn the_actions_kept_are_the_protocols_own_messages() {
         let trail = Trail::new();

@@ -64,6 +64,11 @@ async fn act(h: &Harness, action: Action) -> ActionResult {
         .expect("an answer")
 }
 
+/// More text than one page holds, so the end of a turn sends a new page.
+fn long() -> String {
+    "word ".repeat(3000)
+}
+
 fn notify() -> Action {
     Action::NotifyOwner {
         text: "done".into(),
@@ -382,4 +387,46 @@ async fn the_loop_guard_pausing_a_chat_is_recorded() {
         .collect();
     assert_eq!(paused.len(), 1);
     assert_eq!(paused[0].conversation_id, chat.0.as_bytes());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_last_page_of_a_turn_is_sent_with_that_turns_ids() {
+    let h = Harness::started().await;
+    h.backend.turn_started(TurnSource::Prompt);
+    settle().await;
+    let ids = h.messenger.trail().correlation().expect("a running turn");
+    let sent_before = h.messenger.stamps().len();
+
+    h.backend.text(&long());
+    h.backend.turn_ended(false);
+    settle().await;
+
+    let stamps = h.messenger.stamps();
+    assert!(stamps.len() > sent_before, "a page went out at the end");
+    assert_eq!(
+        stamps.last().unwrap().as_ref().map(|s| s.turn_id),
+        Some(ids.turn_id)
+    );
+    assert!(h.messenger.trail().correlation().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_turn_that_a_new_one_cuts_short_sends_its_last_page_with_its_own_ids() {
+    let h = Harness::started().await;
+    h.backend.turn_started(TurnSource::Prompt);
+    settle().await;
+    let first = h.messenger.trail().correlation().expect("a running turn");
+    let sent_before = h.messenger.stamps().len();
+
+    h.backend.text(&long());
+    h.backend.turn_started(TurnSource::Prompt);
+    settle().await;
+
+    let stamps = h.messenger.stamps();
+    assert_eq!(
+        stamps[sent_before].as_ref().map(|s| s.turn_id),
+        Some(first.turn_id)
+    );
+    let second = h.messenger.trail().correlation().unwrap();
+    assert_ne!(second.turn_id, first.turn_id);
 }

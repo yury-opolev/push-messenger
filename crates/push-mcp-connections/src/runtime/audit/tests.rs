@@ -176,3 +176,36 @@ async fn the_tap_passes_every_message_on_and_finds_the_error_code() {
     );
     assert_eq!(received.recv().await.unwrap()["id"], 7);
 }
+
+#[test]
+fn arguments_over_the_bridges_limit_leave_the_call_without_them() {
+    let big = json!({ "method": "tools/call", "params": { "arguments": { "text": "a".repeat(20 * 1024) } } });
+    let fits =
+        json!({ "method": "tools/call", "params": { "arguments": { "text": "a".repeat(1024) } } });
+
+    assert_eq!(redacted_arguments(&big), None);
+    assert!(redacted_arguments(&fits).is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn finishing_the_tap_never_waits_on_a_stuck_adapter() {
+    let (outer, _never_read) = mpsc::channel(1);
+    let (tap, task) = tap(outer, Some(json!(1)));
+    tap.send(json!({ "id": 1 })).await.unwrap();
+    tap.send(json!({ "id": 1 })).await.unwrap();
+    drop(tap);
+
+    let found = finish_tap(task, Some(std::time::Duration::from_secs(5))).await;
+
+    assert_eq!(found, None);
+}
+
+#[tokio::test]
+async fn a_failed_request_does_not_wait_for_the_tap_at_all() {
+    let (outer, _never_read) = mpsc::channel(1);
+    let (tap, task) = tap(outer, None);
+    tap.send(json!({})).await.unwrap();
+    tap.send(json!({})).await.unwrap();
+
+    assert_eq!(finish_tap(task, None).await, None);
+}

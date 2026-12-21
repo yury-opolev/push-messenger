@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use push_audit::Arguments;
+use push_bridge_control::MAX_ARGUMENTS_BYTES;
 pub use push_bridge_control::McpOutcome;
 use serde::Serialize;
 use serde_json::Value;
@@ -75,7 +76,9 @@ pub fn redacted_arguments(message: &Value) -> Option<Value> {
         return None;
     }
     let arguments = message.pointer("/params/arguments")?;
-    Some(Arguments::redacted(arguments.clone()).into())
+    let redacted: Value = Arguments::redacted(arguments.clone()).into();
+    // Arguments the bridge would refuse as too big leave the call without them, not out.
+    (redacted.to_string().len() <= MAX_ARGUMENTS_BYTES).then_some(redacted)
 }
 
 /// A name that is a plain word of a protocol, else nothing.
@@ -127,16 +130,27 @@ fn outcome_of(result: &Result<Observed, String>) -> McpOutcome {
     }
 }
 
+/// What a request that ended was.
+pub(super) struct Ended<'a> {
+    pub connection: &'a Connection,
+    pub session: &'a AdapterSession,
+    pub message: &'a Value,
+    pub started: &'a Started,
+}
+
 /// Reports a request that ended to `observer`. A message without an id is a notification,
 /// not a call, and is not reported.
 pub(super) fn report(
     observer: &Arc<dyn McpObserver>,
-    connection: &Connection,
-    session: &AdapterSession,
-    message: &Value,
-    started: &Started,
+    ended: &Ended<'_>,
     result: &Result<Observed, String>,
 ) {
+    let Ended {
+        connection,
+        session,
+        message,
+        started,
+    } = *ended;
     let (Some(_), Some(method)) = (message.get("id"), message["method"].as_str()) else {
         return;
     };
@@ -185,6 +199,26 @@ pub(super) fn tap(
         error_code
     });
     (tap, task)
+}
+
+/// The error code the tap found. A request that failed, timed out or was cancelled does not
+/// wait for the tap, and one that finished waits only for what is left of its lifetime: a
+/// slow adapter must not hold the request open.
+pub(super) async fn finish_tap(
+    mut task: JoinHandle<Option<i64>>,
+    remaining: Option<std::time::Duration>,
+) -> Option<i64> {
+    let Some(remaining) = remaining else {
+        task.abort();
+        return None;
+    };
+    match tokio::time::timeout(remaining, &mut task).await {
+        Ok(found) => found.ok().flatten(),
+        Err(_) => {
+            task.abort();
+            None
+        }
+    }
 }
 
 #[cfg(test)]

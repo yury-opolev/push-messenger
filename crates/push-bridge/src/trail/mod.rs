@@ -15,6 +15,7 @@ use push_sdk::agent_actions::{AgentAction, AgentProvenance, ClientVersions};
 use push_sdk::{ConversationId, SdkError, SendCorrelation, UserId};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::actions::ActionResult;
@@ -33,6 +34,9 @@ mod sender;
 
 /// How long the bridge waits at its end to send what is left.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
+/// The wait after a first failed batch; each failure doubles it up to the longest.
+const RETRY_FIRST: Duration = Duration::from_secs(2);
+const RETRY_LONGEST: Duration = Duration::from_secs(60);
 
 /// The way to the trail of a messenger.
 pub trait TrailLink {
@@ -62,6 +66,10 @@ struct State {
     /// The next batch carries the versions: nothing was reported on this connection yet.
     needs_versions: bool,
     sender: Option<JoinHandle<()>>,
+    /// After a failed batch, nothing is sent before this.
+    not_before: Option<Instant>,
+    /// How long the next failure makes the sender wait, when the server names no time.
+    retry_wait: Duration,
     mcp_rate: mcp::Rate,
 }
 
@@ -74,8 +82,8 @@ impl Default for Trail {
 impl Trail {
     pub fn new() -> Self {
         let versions = ClientVersions {
-            bridge: env!("CARGO_PKG_VERSION").to_owned(),
-            tray: std::env::var("PUSH_TRAY_VERSION").unwrap_or_default(),
+            bridge: events::label_of(env!("CARGO_PKG_VERSION")),
+            tray: events::label_of(&std::env::var("PUSH_TRAY_VERSION").unwrap_or_default()),
             ..ClientVersions::default()
         };
         Self {
@@ -89,6 +97,8 @@ impl Trail {
                     refused: false,
                     needs_versions: true,
                     sender: None,
+                    not_before: None,
+                    retry_wait: RETRY_FIRST,
                     mcp_rate: mcp::Rate::default(),
                 }),
                 wake: Notify::new(),
@@ -120,10 +130,13 @@ impl Trail {
     /// reports.
     pub fn set_backend(&self, name: &str, version: Option<&str>) {
         let mut state = self.lock();
-        let version = version.unwrap_or_default();
+        let (name, version) = (
+            events::label_of(name),
+            events::label_of(version.unwrap_or_default()),
+        );
         if state.versions.backend_name != name || state.versions.backend_version != version {
-            state.versions.backend_name = name.to_owned();
-            state.versions.backend_version = version.to_owned();
+            state.versions.backend_name = name;
+            state.versions.backend_version = version;
             state.needs_versions = true;
         }
     }
@@ -351,6 +364,26 @@ impl State {
     fn answered(&mut self) {
         self.buffer.answered();
         self.needs_versions = false;
+        self.not_before = None;
+        self.retry_wait = RETRY_FIRST;
+    }
+
+    /// Whether a failed batch still makes the sender wait.
+    fn waiting(&self) -> bool {
+        self.not_before.is_some_and(|until| Instant::now() < until)
+    }
+
+    fn back_off(&mut self, error: &SdkError) {
+        let named = match error {
+            SdkError::Server {
+                retry_after_s: Some(seconds),
+                ..
+            } => Some(Duration::from_secs(u64::from(*seconds))),
+            _ => None,
+        };
+        let wait = named.unwrap_or(self.retry_wait).min(RETRY_LONGEST);
+        self.not_before = Some(Instant::now() + wait);
+        self.retry_wait = (self.retry_wait * 2).min(RETRY_LONGEST);
     }
 
     /// A batch failed: the server's word that it takes no agent actions stops the bridge;
@@ -361,8 +394,12 @@ impl State {
                 self.refused = true;
                 self.stop();
             }
-            _ if error.is_retryable() => {}
-            _ => self.buffer.rejected(),
+            _ if error.is_retryable() => self.back_off(error),
+            _ => {
+                // The batch is refused for good: what made it refuse is not sent again.
+                self.needs_versions = false;
+                self.buffer.rejected();
+            }
         }
     }
 }

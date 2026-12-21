@@ -19,7 +19,13 @@ impl Manager {
                 _=epoch.cancel.cancelled()=>Err("signed out".into()),
                 result=self.forward(c, &epoch, request.session.clone(), &request.message, &request.reply)=>result
             };
-            audit::report(&self.observer, c, &request.session, &request.message, &started, &result);
+            let ended = audit::Ended {
+                connection: c,
+                session: &request.session,
+                message: &request.message,
+                started: &started,
+            };
+            audit::report(&self.observer, &ended, &result);
             let result = result.map(drop);
             if result.is_ok() && request.start_events {
                 tokio::select! {
@@ -113,7 +119,10 @@ impl Manager {
                 .map_err(|_| "MCP stream expired".to_owned()).and_then(|result| result)
         };
         drop(tap);
-        let error_code = tapped.await.ok().flatten();
+        let remaining = result
+            .is_ok()
+            .then(|| STREAM_LIFETIME.saturating_sub(started.elapsed()));
+        let error_code = audit::finish_tap(tapped, remaining).await;
         http::stream_done(started, &result);
         result.map(|()| audit::Observed {
             result_size,
