@@ -13,6 +13,7 @@ mod durable;
 #[cfg(test)]
 pub(crate) mod fake_bucket;
 mod object;
+pub mod retention;
 pub mod s3;
 mod s3_bucket;
 mod s3_signing;
@@ -52,6 +53,11 @@ pub enum SinkError {
     Hidden(String),
     #[error("the bucket refused a request: {0}")]
     Request(String),
+    #[error(
+        "object {name} is not locked for the retention: {reason}; the bucket's default \
+         retention may have changed (docs/audit-trail.md#s3-object-lock)"
+    )]
+    Unlocked { name: String, reason: String },
 }
 
 /// One object store, addressed by object names such as `manifests/0/2026-12-20.json`.
@@ -62,6 +68,8 @@ pub struct TrailStore {
     durability: Option<Arc<dyn Durability>>,
     /// The bucket's versions, for a store that reads each object by its only version.
     bucket: Option<Arc<dyn VersionedBucket>>,
+    /// The days that each object must stay locked, checked when it is synced.
+    lock_days: Option<i64>,
 }
 
 impl TrailStore {
@@ -70,6 +78,17 @@ impl TrailStore {
             objects,
             durability: None,
             bucket: None,
+            lock_days: None,
+        }
+    }
+
+    /// The same store, which checks the lock of each object it syncs: its only version must
+    /// be retained in compliance mode for `days` from its write time. Only a store that keeps
+    /// versions checks it.
+    pub fn requiring_lock(self, days: i64) -> TrailStore {
+        TrailStore {
+            lock_days: Some(days),
+            ..self
         }
     }
 
@@ -200,10 +219,17 @@ impl TrailStore {
         }
     }
 
-    /// Makes an object that exists durable again, as a create does. Call it before relying on
-    /// an object that an earlier, possibly failed, run wrote.
+    /// Makes an object that exists durable again, as a create does, and checks its lock when
+    /// the store requires one. Call it before relying on an object that an earlier, possibly
+    /// failed, run wrote.
     pub async fn sync(&self, name: &str) -> Result<(), SinkError> {
-        self.synced(name, true).await
+        self.synced(name, true).await?;
+        match (&self.bucket, self.lock_days) {
+            (Some(bucket), Some(days)) => {
+                retention::check_locked(bucket.as_ref(), name, days).await
+            }
+            _ => Ok(()),
+        }
     }
 
     async fn synced(&self, name: &str, created: bool) -> Result<(), SinkError> {
@@ -292,6 +318,26 @@ mod tests {
                 .bucket()
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn a_versioned_store_checks_the_lock_of_what_it_syncs() {
+        let (store, _) = fake_bucket::FakeVersionedBucket::store(Default::default());
+        store.create("days/a", b"one".to_vec()).await.unwrap();
+
+        store.sync("days/a").await.unwrap();
+        store
+            .clone()
+            .requiring_lock(365)
+            .sync("days/a")
+            .await
+            .unwrap();
+        let refused = store.requiring_lock(400).sync("days/a").await.unwrap_err();
+
+        assert!(matches!(refused, SinkError::Unlocked { .. }), "{refused}");
+        let plain = TrailStore::new(Arc::new(InMemory::new())).requiring_lock(400);
+        plain.create("days/a", Vec::new()).await.unwrap();
+        plain.sync("days/a").await.unwrap();
     }
 
     #[tokio::test]

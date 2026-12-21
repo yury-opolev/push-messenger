@@ -55,6 +55,7 @@ struct ListVersionsResult {
 struct Entry {
     key: String,
     version_id: String,
+    last_modified: Option<DateTime<Utc>>,
 }
 
 #[derive(Deserialize)]
@@ -108,6 +109,7 @@ pub fn versions_page(xml: &str) -> Result<VersionsPage, SinkError> {
             name: entry.key,
             version: entry.version_id,
             delete_marker,
+            written: entry.last_modified,
         })
     };
     let mut versions: Vec<ObjectVersion> = entries(answer.version, false).collect();

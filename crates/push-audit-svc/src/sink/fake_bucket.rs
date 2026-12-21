@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
+use chrono::{DateTime, Utc};
 use futures_util::StreamExt;
 use futures_util::stream::{self, BoxStream};
 use object_store::memory::InMemory;
@@ -48,6 +49,8 @@ pub struct Settings {
     /// Leaves delete markers out of the list of versions, as a broken bucket might.
     pub hide_markers: bool,
     pub overwrite_fails: bool,
+    /// The write time that the list of versions reports for every version.
+    pub written: Option<DateTime<Utc>>,
 }
 
 /// The versions of each name, oldest first, each with its id and whether it is a delete marker.
@@ -134,6 +137,7 @@ impl Default for Settings {
             delete_version: DeleteAnswer::Refuse,
             hide_markers: false,
             overwrite_fails: false,
+            written: Some("2026-12-21T05:00:00Z".parse().unwrap()),
         }
     }
 }
@@ -241,6 +245,7 @@ impl VersionedBucket for FakeVersionedBucket {
                 name: name.clone(),
                 version: id.clone(),
                 delete_marker: *delete_marker,
+                written: self.settings.written,
             })
         });
         let hide = self.settings.hide_markers;

@@ -8,36 +8,10 @@ use chrono::{DateTime, Duration, Utc};
 use push_audit::record::Timestamp;
 
 use super::{LockError, probe_content, probe_name};
-use crate::sink::bucket::{LockConfiguration, Retention, VersionDelete};
+use crate::sink::bucket::{LockConfiguration, VersionDelete};
+pub use crate::sink::retention::Shortfall;
+use crate::sink::retention::{CLOCK_SKEW, COMPLIANCE, check_retention};
 use crate::sink::{SinkError, TrailStore, VersionedBucket};
-
-/// The only retention mode that nobody, not even the account's root user, can shorten.
-const COMPLIANCE: &str = "COMPLIANCE";
-
-/// How far the bucket's clock may be behind push-audit's.
-const CLOCK_SKEW: Duration = Duration::minutes(5);
-
-/// Why the Object Lock of a bucket does not keep the archive for the retention.
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
-pub enum Shortfall {
-    #[error("Object Lock is not enabled on the bucket")]
-    NotEnabled,
-    #[error("the bucket has no default retention")]
-    NoDefault,
-    #[error("the default retention is in {0} mode, not COMPLIANCE")]
-    Mode(String),
-    #[error("the default retention keeps objects {kept} days, less than {needed}")]
-    Short { kept: i64, needed: i64 },
-    #[error("the probe object has no retention")]
-    NoRetention,
-    #[error("the probe object is retained in {0} mode, not COMPLIANCE")]
-    ObjectMode(String),
-    #[error("the probe object is retained until {until}, before {needed}")]
-    Expires {
-        until: DateTime<Utc>,
-        needed: DateTime<Utc>,
-    },
-}
 
 /// Checks the bucket's Object Lock settings against the retention of `days`.
 pub fn check_configuration(
@@ -55,24 +29,6 @@ pub fn check_configuration(
     let kept = configuration.days.or(years).ok_or(Shortfall::NoDefault)?;
     match kept < days {
         true => Err(Shortfall::Short { kept, needed: days }),
-        false => Ok(()),
-    }
-}
-
-/// Checks the retention of one version: compliance mode until `needed` at least.
-pub fn check_retention(
-    retention: Option<&Retention>,
-    needed: DateTime<Utc>,
-) -> Result<(), Shortfall> {
-    let retention = retention.ok_or(Shortfall::NoRetention)?;
-    if retention.mode != COMPLIANCE {
-        return Err(Shortfall::ObjectMode(retention.mode.clone()));
-    }
-    match retention.retain_until < needed {
-        true => Err(Shortfall::Expires {
-            until: retention.retain_until,
-            needed,
-        }),
         false => Ok(()),
     }
 }

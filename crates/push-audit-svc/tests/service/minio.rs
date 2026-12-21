@@ -190,6 +190,20 @@ async fn a_bucket_with_object_lock_takes_objects_with_their_sha256() {
         head.headers().get("x-amz-object-lock-mode").unwrap(),
         "COMPLIANCE"
     );
+    let archive = sink::open_archive("s3://trail/archive", &options)
+        .await
+        .unwrap();
+    archive
+        .clone()
+        .requiring_lock(1)
+        .sync("days/0/a")
+        .await
+        .unwrap();
+    let longer = archive.requiring_lock(2).sync("days/0/a").await;
+    assert!(
+        matches!(longer, Err(SinkError::Unlocked { .. })),
+        "{longer:?}"
+    );
 }
 
 #[tokio::test]

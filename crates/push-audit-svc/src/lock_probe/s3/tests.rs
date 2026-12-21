@@ -1,6 +1,7 @@
 //! The S3 lock check against `FakeVersionedBucket`. These tests show what push-audit does
 //! with each answer of a bucket. They prove nothing about any provider's WORM storage.
 
+use crate::sink::bucket::Retention;
 use crate::sink::fake_bucket::{DeleteAnswer, FakeVersionedBucket, Settings, Versioning};
 
 use super::*;
@@ -73,33 +74,6 @@ fn the_default_retention_must_be_compliance_for_the_retention() {
             expected,
             "{configuration:?}"
         );
-    }
-}
-
-#[test]
-fn the_probe_must_be_retained_in_compliance_mode_long_enough() {
-    let needed = "2027-12-21T04:55:00Z".parse().unwrap();
-    let early = retention("COMPLIANCE", "2027-12-21T04:54:59Z");
-    let cases = [
-        (None, Err(Shortfall::NoRetention)),
-        (
-            Some(retention("GOVERNANCE", "2030-01-01T00:00:00Z")),
-            Err(Shortfall::ObjectMode("GOVERNANCE".into())),
-        ),
-        (
-            Some(early.clone()),
-            Err(Shortfall::Expires {
-                until: early.retain_until,
-                needed,
-            }),
-        ),
-        (
-            Some(retention("COMPLIANCE", "2027-12-21T04:55:00Z")),
-            Ok(()),
-        ),
-    ];
-    for (kept, expected) in cases {
-        assert_eq!(check_retention(kept.as_ref(), needed), expected, "{kept:?}");
     }
 }
 

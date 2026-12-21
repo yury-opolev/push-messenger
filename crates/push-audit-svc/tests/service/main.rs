@@ -12,6 +12,7 @@ mod outage_loop;
 mod quarantine;
 mod reconcile;
 mod recovery;
+mod retained;
 mod run_loop;
 mod s3_store;
 mod sink_state;

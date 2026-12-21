@@ -86,7 +86,7 @@ pub async fn serve(
         .context("the archive")?;
     let backend = verify_lock(&config, &locked).await?;
     let stores = Stores {
-        locked,
+        locked: locked.requiring_lock(lock_days(&config.audit.retention)),
         staging: sink::open(&config.staging_url, &config.s3)
             .await
             .context("staging")?,

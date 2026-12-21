@@ -170,3 +170,16 @@ fn the_credential_headers_are_sensitive_and_never_shown() {
         "{shown}"
     );
 }
+
+#[test]
+fn a_url_that_cannot_be_signed_is_refused() {
+    let refused = signed_headers(
+        "GET",
+        "not a url",
+        &credential(),
+        "us-east-1",
+        SystemTime::now(),
+    );
+
+    assert!(matches!(refused, Err(SinkError::Request(_))));
+}

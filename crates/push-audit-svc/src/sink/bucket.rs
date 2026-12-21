@@ -17,6 +17,8 @@ pub struct ObjectVersion {
     pub name: String,
     pub version: String,
     pub delete_marker: bool,
+    /// When the version was written, by the bucket's clock.
+    pub written: Option<DateTime<Utc>>,
 }
 
 /// The Object Lock settings of a bucket.
@@ -66,6 +68,14 @@ pub trait VersionedBucket: std::fmt::Debug + Send + Sync {
 /// A lifecycle rule that expires current versions leaves only a delete marker, or one with
 /// the old version, so it is refused too.
 pub fn sole_version(versions: &[ObjectVersion], name: &str) -> Result<Option<String>, SinkError> {
+    Ok(sole(versions, name)?.map(|only| only.version.clone()))
+}
+
+/// The only version of the object `name`, as [`sole_version`] finds it.
+pub fn sole<'versions>(
+    versions: &'versions [ObjectVersion],
+    name: &str,
+) -> Result<Option<&'versions ObjectVersion>, SinkError> {
     let own: Vec<&ObjectVersion> = versions
         .iter()
         .filter(|version| version.name == name)
@@ -75,7 +85,7 @@ pub fn sole_version(versions: &[ObjectVersion], name: &str) -> Result<Option<Str
     }
     match own.as_slice() {
         [] => Ok(None),
-        [only] => Ok(Some(only.version.clone())),
+        [only] => Ok(Some(*only)),
         _ => Err(SinkError::Shadowed(name.into())),
     }
 }
@@ -97,6 +107,7 @@ mod tests {
             name: name.into(),
             version: id.into(),
             delete_marker,
+            written: None,
         }
     }
 

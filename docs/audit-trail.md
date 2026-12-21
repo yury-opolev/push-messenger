@@ -399,11 +399,13 @@ At each start push-audit checks the bucket and runs a probe:
 6. It tries to delete the first version for good. The bucket must refuse.
 7. The first version must still read back unchanged, and still be retained.
 
-Any other failure, such as a lost connection, proves nothing and stops push-audit. The probe objects stay in the bucket, locked, one for each start. They are small, and reconciliation ignores `lock-probe/`.
+Any other failure, such as a lost connection, proves nothing and stops push-audit. Each start leaves one probe in the bucket for the whole retention. A probe is two locked versions of under 200 bytes each and one delete marker. So a year of daily restarts keeps about 730 small versions. Reconciliation ignores `lock-probe/`.
 
 A delete marker or a new version hides the locked version from a plain read. So push-audit reads every archive object by its version id. It lists the versions of the object first. An object with exactly one version is read by that version. An object with a delete marker or a second version is refused, and so is its day. Listing the archive includes names that only a delete marker hides. So a deleted object is reported, never skipped.
 
-The identity of push-audit needs these rights on the archive bucket: `s3:PutObject`, `s3:GetObject`, `s3:GetObjectVersion`, `s3:ListBucket`, `s3:ListBucketVersions`, `s3:DeleteObject`, `s3:GetBucketObjectLockConfiguration` and `s3:GetObjectRetention`. The probe also tries `s3:DeleteObjectVersion`. Denying that right is fine, because the retention is the proof and the refused delete only confirms it.
+The bucket's default retention is not fixed. Anyone with `s3:PutBucketObjectLockConfiguration` can shorten it or remove it after the start, for new objects. So the start check alone does not prove that later objects are locked. Before relying on an archive object, push-audit checks the retention of its only version. The version must be in compliance mode until at least its write time plus the retention. push-audit checks every object and the manifest of a day before the ledger records the day. It checks them again at a restart, before it deletes the staged parts of a finished day. The commit marker is checked before staging is deleted. A failed check stops the drain with the object's name, and the records stay in staging and in the outbox.
+
+The identity of push-audit needs these rights on the archive bucket: `s3:PutObject`, `s3:GetObject`, `s3:GetObjectVersion`, `s3:ListBucket`, `s3:ListBucketVersions`, `s3:GetBucketObjectLockConfiguration` and `s3:GetObjectRetention`. It deletes nothing else in the archive. So grant `s3:DeleteObject` only on `lock-probe/*`. The probe also tries `s3:DeleteObjectVersion` there. Grant it only on `lock-probe/*`, or deny it. The retention is the proof, and the refused delete only confirms it. Do not grant `s3:PutBucketObjectLockConfiguration`.
 
 #### S3 lifecycle
 
