@@ -5,6 +5,7 @@
 //! go in. The marker comes last, so a marker means the whole day was loaded. A day that was
 //! dropped has no marker and loads again the same way: this is also the rebuild.
 
+use push_audit::record::Timestamp;
 use push_audit::{ManifestObject, Segment};
 
 use super::{Hot, HotError, HotLine, LoadedDay};
@@ -21,6 +22,16 @@ pub async fn load_day(
     stores: &Stores,
     recorded: &FinalizedDay,
     hot: &Hot,
+) -> Result<Option<u64>, HotError> {
+    load_until(stores, recorded, hot, None).await
+}
+
+/// Loads the day like [`load_day`], and marks it as a loan that the keeper drops at `until`.
+pub async fn load_until(
+    stores: &Stores,
+    recorded: &FinalizedDay,
+    hot: &Hot,
+    until: Option<Timestamp>,
 ) -> Result<Option<u64>, HotError> {
     let maintenance = hot.maintenance();
     let Some(_lock) = maintenance.try_lock_day(recorded.day).await? else {
@@ -52,6 +63,7 @@ pub async fn load_day(
         shard: recorded.shard,
         manifest: recorded.manifest,
         records,
+        rehydrated_until: until,
     };
     writer.mark_loaded(&loaded).await?;
     Ok(Some(records))

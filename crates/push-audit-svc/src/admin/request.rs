@@ -47,12 +47,57 @@ pub struct Invalid(pub &'static str);
 
 /// Checks the days, the range and the filter of a request made on `today`.
 pub fn validate(body: ExportBody, today: Day) -> Result<ExportInput, Invalid> {
-    let from: Day = body
-        .from
+    let (range, actor) = scope(&body.from, &body.to, body.actor, today)?;
+    Ok(ExportInput {
+        range,
+        conversation: body.conversation,
+        actor,
+        target: body.target,
+    })
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoadBody {
+    pub from: String,
+    pub to: String,
+    /// What the load is for. It is recorded in the access record; whole days are loaded.
+    #[serde(default)]
+    pub conversation: Option<Uuid>,
+    #[serde(default)]
+    pub actor: Option<ActorBody>,
+}
+
+/// A load request that passed its checks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoadInput {
+    pub range: DayRange,
+    pub conversation: Option<Uuid>,
+    pub actor: Option<(Uuid, ActorRole)>,
+}
+
+/// Checks a load request made on `today`, like an export request.
+pub fn validate_load(body: LoadBody, today: Day) -> Result<LoadInput, Invalid> {
+    let (range, actor) = scope(&body.from, &body.to, body.actor, today)?;
+    Ok(LoadInput {
+        range,
+        conversation: body.conversation,
+        actor,
+    })
+}
+
+type Actor = Option<(Uuid, ActorRole)>;
+
+fn scope(
+    from: &str,
+    to: &str,
+    actor_body: Option<ActorBody>,
+    today: Day,
+) -> Result<(DayRange, Actor), Invalid> {
+    let from: Day = from
         .parse()
         .map_err(|_| Invalid("from must be a day written YYYY-MM-DD"))?;
-    let to: Day = body
-        .to
+    let to: Day = to
         .parse()
         .map_err(|_| Invalid("to must be a day written YYYY-MM-DD"))?;
     let range = DayRange { from, to };
@@ -66,15 +111,8 @@ pub fn validate(body: ExportBody, today: Day) -> Result<ExportInput, Invalid> {
     if to > today {
         return Err(Invalid("to must not be a day that has not begun"));
     }
-    let actor = body.actor.map(actor).transpose()?;
-    Ok(ExportInput {
-        range,
-        conversation: body.conversation,
-        actor,
-        target: body.target,
-    })
+    Ok((range, actor_body.map(actor).transpose()?))
 }
-
 fn actor(body: ActorBody) -> Result<(Uuid, ActorRole), Invalid> {
     let role = match body.mode.as_deref() {
         None | Some("both") => ActorRole::Both,

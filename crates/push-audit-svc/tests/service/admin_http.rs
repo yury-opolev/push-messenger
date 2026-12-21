@@ -14,7 +14,7 @@ use push_audit::record::trail::AccessAction;
 use push_audit_svc::access::{AccessEntry, AccessError, AccessLog, AdminActor};
 use push_audit_svc::admin::{
     ActionError, AdminActions, AdminState, Authenticator, ExportDone, ExportInput, FailureLimiter,
-    TrailAdmin, router,
+    LoadDone, LoadInput, TrailAdmin, router,
 };
 use push_audit_svc::config::AdminConfig;
 use push_audit_svc::export::package::{Describe, PackageMeta};
@@ -107,6 +107,16 @@ impl AdminActions for Canned {
     async fn export(&self, actor: &AdminActor, _: ExportInput) -> Result<ExportDone, ActionError> {
         self.callers.lock().unwrap().push(actor.clone());
         Ok(done())
+    }
+
+    async fn load(&self, actor: &AdminActor, _: LoadInput) -> Result<LoadDone, ActionError> {
+        self.callers.lock().unwrap().push(actor.clone());
+        Ok(LoadDone {
+            loaded: Vec::new(),
+            skipped: Vec::new(),
+            busy: Vec::new(),
+            expires_at: push_audit::record::Timestamp(chrono::Utc::now()),
+        })
     }
 }
 
@@ -387,6 +397,7 @@ fn trail_admin(access: Arc<Recording>) -> TrailAdmin {
         connector: push_store::Connector::from_url("postgres://nobody@127.0.0.1:1/none").unwrap(),
         stores: memory().stores,
         hot: Hot::none(),
+        rehydrate: None,
         shard: 0,
         exports: Exports {
             allowed_targets: vec!["/var/push-audit-exports".into()],
@@ -489,6 +500,10 @@ impl AdminActions for Failing {
     }
 
     async fn export(&self, _: &AdminActor, _: ExportInput) -> Result<ExportDone, ActionError> {
+        Err((self.0)())
+    }
+
+    async fn load(&self, _: &AdminActor, _: LoadInput) -> Result<LoadDone, ActionError> {
         Err((self.0)())
     }
 }
@@ -602,6 +617,10 @@ impl AdminActions for Slow {
             .store(true, std::sync::atomic::Ordering::SeqCst);
         Ok(done())
     }
+
+    async fn load(&self, _: &AdminActor, _: LoadInput) -> Result<LoadDone, ActionError> {
+        Err(ActionError::Busy)
+    }
 }
 
 #[tokio::test]
@@ -662,4 +681,35 @@ async fn a_refusal_writes_one_security_line_without_the_credential() {
     assert!(lines[0].contains("security"));
     assert!(lines[0].contains("reason"));
     assert!(!logged.contains("a-secret-looking-wrong-token"));
+}
+
+#[tokio::test]
+async fn a_load_request_is_checked_then_reaches_the_actions_and_a_cap_refusal_is_400() {
+    let mut server = listener(false).await;
+    let load = |body: Value| request("POST", "/v1/audit/loads", Some(TOKEN), Some(body));
+    let days = json!({ "from": "2026-12-01", "to": "2026-12-02" });
+
+    let (unauthorized, _, _) = call(
+        &server.state,
+        request("POST", "/v1/audit/loads", None, Some(days.clone())),
+    )
+    .await;
+    let (reversed, _, _) = call(
+        &server.state,
+        load(json!({ "from": "2026-12-03", "to": "2026-12-02" })),
+    )
+    .await;
+    let (status, body, _) = call(&server.state, load(days.clone())).await;
+    server.state.actions = Arc::new(Failing(|| {
+        ActionError::LoadTooLarge(push_audit_svc::hot::rehydrate::TooLarge { needed: 9, cap: 1 })
+    }));
+    let (too_large, refused, _) = call(&server.state, load(days)).await;
+
+    assert_eq!(unauthorized, StatusCode::UNAUTHORIZED);
+    assert_eq!(reversed, StatusCode::BAD_REQUEST);
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["expires_at"].is_string());
+    assert_eq!(too_large, StatusCode::BAD_REQUEST);
+    assert_eq!(refused["error"], "load_too_large");
+    assert_eq!(server.actions.callers.lock().unwrap().len(), 1);
 }

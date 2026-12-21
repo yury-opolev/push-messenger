@@ -6,6 +6,16 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Audit load, ledger rebuild and export expiry (preview).** `POST /v1/audit/loads` and
+  `push-admin audit load` bring finalized days back from the archive into the hot store
+  for `audit.hot.rehydrateTtlDays`, up to `audit.hot.rehydrateMaxGb`, and the keeper drops
+  them afterwards. The hot database has a new migration, `0003_rehydrated.sql`: run
+  `push-audit migrate` after the upgrade. `push-audit ledger rebuild [--apply]` adds the
+  finalized days that the archive holds and the ledger lost. It is a dry run unless
+  `--apply` is given, and it never deletes a ledger row. Each load and each rebuild is
+  recorded as an `audit.access` record. push-audit also deletes expired export packages
+  from local export targets every hour.
+
 - **Audit export, status and admin CLI (preview).** push-audit has an admin listener,
   `PUSH_AUDIT_ADMIN_ADDR` (default `0.0.0.0:8090`), for `GET /v1/audit/status` and
   `POST /v1/audit/exports`. Sign in with an operator token (`PUSH_AUDIT_ADMIN_TOKEN`) or
@@ -331,6 +341,16 @@ Notable changes for consumers of push-messenger. Newest first.
   [calls.md, "Security updates of the chart's images"](docs/calls.md#134-coturn-in-the-chart).
 
 ### Added
+
+- **Audit load, ledger rebuild and export expiry (preview).** `POST /v1/audit/loads` and
+  `push-admin audit load` bring finalized days back from the archive into the hot store
+  for `audit.hot.rehydrateTtlDays`, up to `audit.hot.rehydrateMaxGb`, and the keeper drops
+  them afterwards. The hot database has a new migration, `0003_rehydrated.sql`: run
+  `push-audit migrate` after the upgrade. `push-audit ledger rebuild [--apply]` adds the
+  finalized days that the archive holds and the ledger lost. It is a dry run unless
+  `--apply` is given, and it never deletes a ledger row. Each load and each rebuild is
+  recorded as an `audit.access` record. push-audit also deletes expired export packages
+  from local export targets every hour.
 
 - **Image attachment follow-ups** ([guide](docs/attachments.md)): agent owners can
   inspect inline image metadata and thumbnails and request a download link scoped to

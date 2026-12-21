@@ -1,4 +1,4 @@
-//! The admin actions on a running trail: the status and the export.
+//! The admin actions on a running trail: the status, the export and (in `loads`) the load.
 //!
 //! An export resolves its target against the allow list first, before anything is read or
 //! recorded, so a refused target leaves no access record. It then reads the ledger and the
@@ -15,8 +15,9 @@ use push_store::Connector;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
-use super::actions::{ActionError, AdminActions, ExportDone};
-use super::request::ExportInput;
+use super::actions::{ActionError, AdminActions, ExportDone, LoadDone};
+use super::loads::Rehydrate;
+use super::request::{ExportInput, LoadInput};
 use crate::access::{AccessEntry, AccessLog, AdminActor, security_line};
 use crate::archive::Stores;
 use crate::archive::read_ledger::ReadLedger;
@@ -38,6 +39,8 @@ pub struct TrailAdmin {
     pub connector: Connector,
     pub stores: Stores,
     pub hot: Hot,
+    /// The limits of a load, or `None` when the hot store is off.
+    pub rehydrate: Option<Rehydrate>,
     pub shard: u32,
     pub exports: Exports,
     /// The archive and staging URLs: no export is written into them.
@@ -87,6 +90,10 @@ impl AdminActions for TrailAdmin {
         self.access.record(&entry).await.map_err(unavailable)?;
         security_line(&entry);
         Ok(status)
+    }
+
+    async fn load(&self, actor: &AdminActor, input: LoadInput) -> Result<LoadDone, ActionError> {
+        self.load_days(actor, input).await
     }
 
     async fn export(
@@ -143,7 +150,7 @@ impl AdminActions for TrailAdmin {
     }
 }
 
-fn unavailable(error: impl std::fmt::Display) -> ActionError {
+pub(super) fn unavailable(error: impl std::fmt::Display) -> ActionError {
     ActionError::Unavailable(error.to_string())
 }
 

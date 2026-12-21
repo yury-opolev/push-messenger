@@ -33,11 +33,13 @@ fn inputs() -> StatusInputs {
                 day: day("2026-12-19"),
                 bytes: 100,
                 manifest: Some(push_audit::Hash::ZERO),
+                rehydrated_until: None,
             },
             HotDay {
                 day: day("2026-12-20"),
                 bytes: 50,
                 manifest: None,
+                rehydrated_until: None,
             },
         ]),
         lock: Some(LockSeen {

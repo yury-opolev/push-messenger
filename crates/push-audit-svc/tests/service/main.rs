@@ -1,6 +1,7 @@
 //! The sink writer's archive and drain, against stores in memory and PostgreSQL.
 
 mod admin_http;
+mod admin_load;
 mod admin_pg;
 mod admin_start;
 mod archive;
@@ -20,6 +21,7 @@ mod hot_roles;
 mod hot_session;
 mod hot_store;
 mod hot_world;
+mod ledger_rebuild;
 mod minio;
 mod notes;
 mod outage_loop;

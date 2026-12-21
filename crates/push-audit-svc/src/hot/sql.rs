@@ -14,7 +14,8 @@ pub const INSERT: &str = "\
     ON CONFLICT DO NOTHING";
 
 pub const MARK_LOADED: &str = "\
-    INSERT INTO audit.loaded_day (day, shard, manifest, records) VALUES ($1, $2, $3, $4) \
+    INSERT INTO audit.loaded_day (day, shard, manifest, records, rehydrated_until) \
+    VALUES ($1, $2, $3, $4, $5) \
     ON CONFLICT DO NOTHING";
 
 /// The lines that may match a query: $1 and $2 bound the days, $3 is the conversation, $4 the
@@ -35,13 +36,13 @@ pub const DAY_LINES: &str =
 
 /// The days of a range that were loaded whole, with their manifests.
 pub const LOADED_DAYS: &str = "\
-    SELECT day, shard, manifest, records FROM audit.loaded_day \
+    SELECT day, shard, manifest, records, rehydrated_until FROM audit.loaded_day \
     WHERE day BETWEEN $1 AND $2 ORDER BY day, shard";
 
 pub const ENSURE_DAYS: &str = "\
     SELECT audit.create_day(day::date) FROM generate_series($1::date, $2::date, '1 day') AS day";
 
-pub const DAYS: &str = "SELECT day, bytes, manifest FROM audit.day_status()";
+pub const DAYS: &str = "SELECT day, bytes, manifest, rehydrated_until FROM audit.day_status()";
 
 pub const DROP_DAY: &str = "SELECT audit.drop_day($1)";
 

@@ -12,6 +12,7 @@ pub mod load;
 mod none;
 pub mod postgres;
 pub mod query;
+pub mod rehydrate;
 pub mod schema;
 mod sql;
 
@@ -19,7 +20,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use push_audit::Hash;
-use push_audit::record::Day;
+use push_audit::record::{Day, Timestamp};
 
 use crate::archive::ArchiveError;
 
@@ -48,6 +49,8 @@ pub struct LoadedDay {
     pub shard: u32,
     pub manifest: Hash,
     pub records: u64,
+    /// Set for a day that was loaded back on request: when it is dropped again.
+    pub rehydrated_until: Option<Timestamp>,
 }
 
 /// A partition of the hot store: its day, its size, and the manifest it was loaded from.
@@ -56,6 +59,8 @@ pub struct HotDay {
     pub day: Day,
     pub bytes: u64,
     pub manifest: Option<Hash>,
+    /// Set for a day that was loaded back on request: when it is dropped again.
+    pub rehydrated_until: Option<Timestamp>,
 }
 
 #[async_trait]

@@ -142,6 +142,40 @@ pub fn render_export(export: &Value) -> String {
     lines.join("\n") + "\n"
 }
 
+/// Whether a load brought back every day that was asked for: a day that is loaded already
+/// counts, a day that is not finalized or that another loader holds does not.
+pub fn is_fully_loaded(load: &Value) -> bool {
+    let busy = load["busy"].as_array().is_some_and(|busy| !busy.is_empty());
+    let missing = load["skipped"].as_array().is_some_and(|skipped| {
+        skipped
+            .iter()
+            .any(|day| text(day, &["reason"]) == "not_finalized")
+    });
+    !busy && !missing
+}
+
+/// A load as a few lines: what came back, until when, and the days left as they are.
+pub fn render_load(load: &Value) -> String {
+    let loaded = load["loaded"].as_array().cloned().unwrap_or_default();
+    let records: u64 = loaded.iter().map(|day| number(day, &["records"])).sum();
+    let mut lines = vec![format!(
+        "Loaded {} days ({records} records) until {}.",
+        loaded.len(),
+        text(load, &["expires_at"])
+    )];
+    for day in load["skipped"].as_array().into_iter().flatten() {
+        let reason = text(day, &["reason"]).replace('_', " ");
+        lines.push(format!("  {}: {reason}", text(day, &["day"])));
+    }
+    for day in load["busy"].as_array().into_iter().flatten() {
+        lines.push(format!(
+            "  {}: another loader holds it; ask again",
+            day.as_str().unwrap_or("")
+        ));
+    }
+    lines.join("\n") + "\n"
+}
+
 /// A line about a day that is a gap, still open, or has a note. `None` for a plain day.
 fn finding(day: &Value) -> Option<String> {
     let date = text(day, &["day"]);

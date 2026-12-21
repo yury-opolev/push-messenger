@@ -25,6 +25,7 @@ use crate::archive::recover::Recovery;
 use crate::archive::{Archive, Stores};
 use crate::config::{HotConfig, ServiceConfig, Startup, from_lookup};
 use crate::drain::Drain;
+use crate::export;
 use crate::hot::Hot;
 use crate::hot::keeper::{Keeper, Keeping};
 use crate::lock_probe::{self, Backend, Demand, lock_days};
@@ -99,13 +100,7 @@ pub async fn serve(
         .await
         .context("the archive")?;
     let backend = verify_lock(&config, &locked).await?;
-    let stores = Stores {
-        locked: locked.requiring_lock(lock_days(&config.audit.retention)),
-        staging: sink::open(&config.staging_url, &config.s3)
-            .await
-            .context("staging")?,
-        keys: config.key.build(lookup).await?,
-    };
+    let stores = open_stores(&config, lookup, locked).await?;
     let azure = config.azure.as_ref().map(AzureConfig::source).transpose()?;
     let tokens = tokens_for(&config.database, azure.as_ref(), shutdown.clone()).await?;
     let connector = Connector::for_target(&config.database, tokens.as_ref())?;
@@ -117,6 +112,7 @@ pub async fn serve(
         backend,
     };
     admin::start(&config, runtime, &shutdown).await?;
+    export::sweep::start(&config.audit.exports.allowed_targets, &shutdown);
     let trail = Trail {
         unverified: (backend == Backend::Files).then(|| Unverified {
             backend: backend.name(),
@@ -130,6 +126,21 @@ pub async fn serve(
     };
     drain_with(&connector, &stores, pipeline, settings, &shutdown).await;
     Ok(())
+}
+
+/// The stores of a run: the locked archive that was opened, staging, and the trail key.
+pub(crate) async fn open_stores(
+    config: &ServiceConfig,
+    lookup: &(dyn Fn(&str) -> Option<String> + Sync),
+    locked: TrailStore,
+) -> anyhow::Result<Stores> {
+    Ok(Stores {
+        locked: locked.requiring_lock(lock_days(&config.audit.retention)),
+        staging: sink::open(&config.staging_url, &config.s3)
+            .await
+            .context("staging")?,
+        keys: config.key.build(lookup).await?,
+    })
 }
 
 /// Builds the hot store, and the keeper that tends it. `None` when the hot store is off, or

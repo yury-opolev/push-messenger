@@ -113,3 +113,26 @@ fn help_unknown_commands_and_no_command_are_told_apart() {
     assert!(usage("users list").contains("users"));
     assert!(usage("audit purge").contains("purge"));
 }
+
+#[test]
+fn a_load_names_its_days_and_may_name_who_it_is_for() {
+    let line =
+        format!("audit load --from 2026-12-01 --to 2026-12-03 --user {ID} --as author --json");
+
+    let Command::Load(found) = parse(&args(&line)).unwrap() else {
+        panic!("not a load");
+    };
+
+    assert_eq!(
+        (found.from.as_str(), found.to.as_str()),
+        ("2026-12-01", "2026-12-03")
+    );
+    assert_eq!(found.actor.unwrap().mode, "author");
+    assert!(found.json && found.conversation.is_none() && found.server.is_none());
+}
+
+#[test]
+fn a_load_needs_both_days_and_has_no_target() {
+    assert!(usage("audit load --from 2026-12-01").contains("--to is required"));
+    assert!(usage("audit load --from 2026-12-01 --to 2026-12-02 --out /x").contains("--out"));
+}

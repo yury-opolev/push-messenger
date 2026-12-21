@@ -29,6 +29,7 @@ fn loaded(day: Day, records: u64) -> LoadedDay {
         shard: 0,
         manifest: Hash([4; 32]),
         records,
+        rehydrated_until: None,
     }
 }
 

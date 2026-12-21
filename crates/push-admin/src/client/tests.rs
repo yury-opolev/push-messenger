@@ -27,7 +27,8 @@ async fn serve(status: StatusCode, body: Value) -> (String, Seen) {
     };
     let app = Router::new()
         .route("/v1/audit/status", get(answer.clone()))
-        .route("/v1/audit/exports", post(answer))
+        .route("/v1/audit/exports", post(answer.clone()))
+        .route("/v1/audit/loads", post(answer))
         .with_state(seen.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
@@ -122,4 +123,17 @@ fn errors_read_as_plain_sentences() {
         "refused (403 forbidden): not an audit admin"
     );
     assert_eq!(ClientError::Failed("down".into()).to_string(), "down");
+}
+
+#[tokio::test]
+async fn a_load_posts_to_the_loads_route_with_the_bearer() {
+    let (url, seen) = serve(StatusCode::OK, json!({ "loaded": [] })).await;
+
+    let loaded = client(&url)
+        .load(&json!({ "from": "2026-12-01" }))
+        .await
+        .unwrap();
+
+    assert_eq!(loaded["loaded"], json!([]));
+    assert_eq!(*seen.0.lock().unwrap(), ["Bearer secret-token"]);
 }

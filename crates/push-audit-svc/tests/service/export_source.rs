@@ -70,6 +70,7 @@ async fn loaded_hot(fixture: &Fixture) -> FakeHot {
             shard: 0,
             manifest: archived.manifest.hash(),
             records: archived.manifest.records,
+            rehydrated_until: None,
         });
     }
     hot

@@ -310,7 +310,9 @@ The ledger is the record of the chain, and the archive holds its contents. push-
 
 One double fault cannot be detected. A crash can come between a day's commit and its marker. If the database is then restored to before that commit, the day's manifest has no marker. It then looks like the uncommitted manifest of a former drainer, so push-audit does not refuse it. Refusing every manifest without a marker would stall normal takeovers, so this risk is accepted.
 
-So always restore the ledger and the archive from the same point. If only the database was rolled back, stop push-audit first. Copy every manifest, object and commit marker of the days after the restored ledger's latest day to a safe place for inspection. Then remove them from the archive, and restart push-audit. Restore the messaging database's ledger tables together with the archive, from the same point in time. A later stage adds an operator command that rebuilds the ledger from the verified manifests.
+So always restore the ledger and the archive from the same point. If only the database was rolled back, stop push-audit first. Copy every manifest, object and commit marker of the days after the restored ledger's latest day to a safe place for inspection. Then remove them from the archive, and restart push-audit. Restore the messaging database's ledger tables together with the archive, from the same point in time.
+
+When the ledger cannot be restored from a backup, rebuild it from the archive with `push-audit ledger rebuild`. It is an operator command, because it needs the trail key and the drain lock. Without `--apply` it is a dry run. It reads the manifests and commit markers of the archive. It verifies every day it would add, against the objects of the archive. Then it says what it would add. With `--apply` it takes the drain lock first. It refuses while another drainer holds the lock, so stop push-audit before. It then adds the chain start, if the ledger has none, and the finalized days after the ledger's latest day, in order. It never changes or deletes a row of a finalized day. As finalizing does, it clears the acknowledged parts of each day it adds. A day takes the manifest that its commit marker names. A day without a marker takes the one manifest that links to the day before. The rebuild stops and lists the generations when two manifests link and no marker decides. It also stops at a manifest that does not link, at a missing day, and at a marker whose manifest is not in the archive. It cannot fill a hole in the middle of the ledger: it adds only after the latest day. Each run queues an `audit.access` record with the action `rebuild_ledger`, written by the operator actor `push-audit-cli`, and logs one `security` line.
 
 The day is verified before anything is written to the archive. After the writes, push-audit reads the day back from the archive and verifies it again. Only then does it delete the day's parts from staging. A day that does not verify stops the drain, and its records stay in staging and in the outbox.
 
@@ -542,7 +544,7 @@ Pruning goes from the oldest day. A day is due when it is older than `hot.days`,
 - The ledger records it as finalized.
 - Its marker holds the same manifest hash as the ledger.
 
-The first due day that cannot go ends the pass, so no hole opens behind it. It is logged with the reason. With a size cap the keeper does not load days older than the oldest loaded day, because the cap would only drop them again. The logs carry `hot_bytes`, `hot_oldest_day` and `hot_pruned_day`.
+The first due day that cannot go ends the pass, so no hole opens behind it. A loaded day (see "Loading days") is not part of this window: it is neither counted nor a reason to stop. The keeper drops it when its time is over. It is logged with the reason. With a size cap the keeper does not load days older than the oldest loaded day, because the cap would only drop them again. The logs carry `hot_bytes`, `hot_oldest_day` and `hot_pruned_day`.
 
 ### Queries
 
@@ -612,6 +614,12 @@ Each refusal writes one log line on the `security` target with `event=audit.admi
 
 `GET /v1/audit/status` reads the status. `POST /v1/audit/exports` exports a range of days. Its JSON body has `from`, `to`, `target`, and optionally `conversation` and `actor`. An `actor` has an `id` and a `mode` of `author`, `member` or `both`. Days are `YYYY-MM-DD`. The range runs forward, holds at most 400 days, and ends today or earlier.
 
+### Loading days
+
+`POST /v1/audit/loads` brings finalized days back from the archive into the hot store for a time. Its JSON body has `from` and `to`, with the same limits as an export, and optionally `conversation` and `actor`. The filters are only recorded: whole days are loaded. A day is loaded from its manifest, as the keeper loads one, after it was verified against the ledger. The hot store then holds it until `audit.hot.rehydrateTtlDays` have passed, and the keeper drops it. The migration `0003_rehydrated.sql` adds the column `audit.loaded_day.rehydrated_until`, and `audit.day_status()` returns it. Run `push-audit migrate` after an upgrade.
+
+Before it inserts anything, the load estimates what the days need. It counts six hot bytes for each byte in the archive. It adds what the loans that are held already take. It refuses with `400 load_too_large` when that is more than `audit.hot.rehydrateMaxGb`. It answers `400 hot_store_off` when the hot store is off. A day that is not finalized, or is in the hot store whole already, is skipped and named in the answer. A day that another loader holds is reported as `busy`: ask again. A load that failed half-way leaves a day without a marker. Run the same load again. The answer lists `loaded` days with their record counts, `skipped`, `busy` and `expires_at`.
+
 ### Allowed targets
 
 An export is written by push-audit, not by the CLI. The target is an entry of `audit.exports.allowedTargets` or a child of one. A target is a local directory, such as `/var/push-audit-exports/case-1`, or `blob://<account>/<container>[/<prefix>]`. A blob target is written with the workload identity of push-audit.
@@ -630,7 +638,7 @@ An export writes the folder `<target>/<export id>/`:
 | `report.json` | For each day: the source, the number of records, any gap and any note. Also the anchor, the latest manifest of the ledger. |
 | `package.json` | Written last. It holds the export id, the `label`, `created_at`, `expires_at`, the requester, the filter, the record count and the SHA-256 of each other file. |
 
-`label` is `audit.exports.label`. `expires_at` is `audit.exports.expiryDays` after `created_at`. Nothing deletes a package yet. On Azure Blob, set a lifecycle rule on the prefix. A package without `package.json` is not complete and may be deleted.
+`label` is `audit.exports.label`. `expires_at` is `audit.exports.expiryDays` after `created_at`. push-audit sweeps the local allowed targets every hour. It deletes a package folder when its `package.json` names the folder's own export id and `expires_at` has passed. It follows no link, and it leaves a folder without a readable `package.json` alone. It does not touch blob targets. On Azure Blob, set a lifecycle rule on the prefix. A package without `package.json` is not complete and may be deleted.
 
 The records of a range go through one matcher, so the member lists of one day count on the next day. A person filter sees the members only from member lists inside the range. The report says `member_seed: none`.
 
@@ -652,7 +660,7 @@ The hot store reads a whole day for each exported day, so the cost grows with th
 
 ### Access records
 
-Each status read and each export queues an `audit.access` record before the answer is given. An export queues two. The first states the intent, with the filter and the target and no count. It is queued before the first byte is written, so an export that fails or is cut off still leaves it. The second adds `records` and is queued before `package.json` is published. The export runs to its end even when the caller hangs up. The actor has the kind `admin`. Its id is the Entra object id, or the nil id for the operator token. Its `session_id` is `entra:<tenant>` or `operator-token`, and its `client_ip` is the caller's address. A status read has no filter. If a record cannot be queued, the export deletes its files and answers `503`, and nothing is published.
+Each status read, load and export queues an `audit.access` record before the answer is given. An export queues two. The first states the intent, with the filter and the target and no count. It is queued before the first byte is written, so an export that fails or is cut off still leaves it. The second adds `records` and is queued before `package.json` is published. The export runs to its end even when the caller hangs up. The actor has the kind `admin`. Its id is the Entra object id, or the nil id for the operator token. Its `session_id` is `entra:<tenant>` or `operator-token`, and its `client_ip` is the caller's address. A status read has no filter. A load queues one record with the action `load` and its filter, before the first day is loaded. If a record cannot be queued, the export deletes its files and answers `503`, and nothing is published.
 
 ### The status
 
@@ -665,6 +673,7 @@ The status holds the configuration version and the settings without secrets. It 
 ```text
 push-admin audit export --from 2026-12-01 --to 2026-12-19 --out blob://acct/exports/case-1 \
     [--conversation <id>] [--user <id> | --agent <id>] [--as author|member|both]
+push-admin audit load --from 2026-11-01 --to 2026-11-05 [--conversation <id>] [--user <id> | --agent <id>]
 push-admin audit status [--json]
 ```
 
@@ -676,7 +685,7 @@ The server is `--server` or `PUSH_ADMIN_URL`. The credential is `PUSH_ADMIN_TOKE
 | 1 | The server could not be reached, or failed. |
 | 2 | The arguments or the setup are wrong. |
 | 3 | The server refused: 400, 401 or 403. |
-| 4 | An export was written, but the report names gaps. |
+| 4 | An export was written, but the report names gaps. A load left out a day that is not finalized or is busy. |
 
 ## Record schema
 
@@ -715,7 +724,7 @@ A reader refuses a line that repeats a key in any object, at any depth. It refus
 - A card answer in `message.sent` has `answer`, with `card_message_id` and the chosen `option_ids` in their order.
 - `attachment.accessed` records who read an attachment. The actor is the reader.
 - `agent.action` has an `action_id`. When the action was held, `held_action.decided` carries the same `action_id`.
-- `audit.access` has an `action`: `export`, `load`, `query`, `status` or `rebuild_ledger`. Its optional `filter` has the days and, optionally, a `conversation_id` and an `actor` with an `id` and a `mode`: `author`, `member` or `both`. A status read has no filter. It may add `records` and `target`.
+- `audit.access` has an `action`: `export`, `load`, `query`, `status` or `rebuild_ledger`. Its optional `filter` has the days and, optionally, a `conversation_id` and an `actor` with an `id` and a `mode`: `author`, `member` or `both`. A status read has no filter. A load queues one record with the action `load` and its filter, before the first day is loaded. It may add `records` and `target`.
 - Agent metadata uses labels, not free text. This covers tools, methods, connections, statuses, reasons, error codes and versions.
 - A label is at most 128 ASCII letters, digits and `. _ - / : +` or `@`. It must not look like a secret.
 - `mcp.call` has a `status` of `ok`, `error`, `timed_out` or `cancelled`. It may add the JSON-RPC `error_code`.
@@ -766,11 +775,10 @@ Agent action arguments and MCP destinations are checked before they are recorded
 
 ## Work still to come
 
-- The `tables` hot store (stage S12), rehydration of old days into the hot store (stage S9b), and a seed of member lists from days before a query's range.
+- The `tables` hot store (stage S12), and a seed of member lists from days before a query's range.
 - The bundled PostgreSQL still has no drain role and no hot database. The chart keeps refusing it with `auditService` (stage S8b).
 - The owner route that opts an agent out: auth-svc and the SDK's owner calls. It waits for the agent owner changes in auth-svc. Then the tray's opt-out box can be turned on.
-- An operator command (stage S9b) that rebuilds the ledger from the verified manifests of the archive.
-- A copy of the attachment bytes into an export package (stage S11), and a sweeper that deletes expired local packages (stage S9b).
+- A copy of the attachment bytes into an export package (stage S11).
 - Bridge capabilities in the status (stage S10). The admin listener shares its token check with auth-svc's admin API once `push_credentials::TokenDigests` replaces the copy there.
 - A GCS archive sink, deferred because only Azure is used for now. It would check that the bucket's retention policy is locked and long enough. It would also check each object generation's retention and read by generation. Until then push-audit refuses a GCS archive at start.
 

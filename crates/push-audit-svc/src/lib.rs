@@ -16,6 +16,7 @@ mod key_distinct;
 mod key_ids;
 pub mod keys;
 mod ledger_pg;
+pub mod ledger_rebuild;
 pub mod lock_probe;
 pub mod quarantine;
 pub mod service;

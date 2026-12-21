@@ -92,6 +92,47 @@ impl Ledger for Drain {
     }
 }
 
+impl Drain {
+    /// Adds the row of a finalized day that the archive holds and the ledger lost, if the
+    /// lease still has generation `lease`. The row keeps the generation that wrote the
+    /// manifest. Like finalizing, it takes over the acknowledged parts of the day. A day that
+    /// is recorded already is left as it is: a rebuild only adds.
+    pub async fn restore_day(
+        &mut self,
+        day: &FinalizedDay,
+        lease: i64,
+    ) -> Result<(), ArchiveError> {
+        let mut transaction = self.connection.begin().await.map_err(failed)?;
+        let decided = restore_in(&mut transaction, day, lease).await;
+        settle(transaction, decided).await
+    }
+}
+
+async fn restore_in(
+    transaction: &mut PgConnection,
+    day: &FinalizedDay,
+    lease: i64,
+) -> Result<(), ArchiveError> {
+    leased(transaction, lease).await?;
+    sqlx::query(
+        "WITH acked AS (DELETE FROM messaging.audit_acked_part \
+             WHERE shard = $1 AND day = $2 RETURNING part) \
+         INSERT INTO messaging.audit_finalized_day \
+             (shard, day, manifest_hash, generation, parts) \
+         SELECT $1, $2, $3, $4, coalesce((SELECT array_agg(part ORDER BY part) FROM acked), \
+             ARRAY[]::text[]) \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(shard_number(day.shard)?)
+    .bind(day.day.0)
+    .bind(day.manifest.to_string())
+    .bind(day.generation)
+    .execute(transaction)
+    .await
+    .map_err(failed)?;
+    Ok(())
+}
+
 /// Commits a decision, or rolls it back at once, so a refused decision never keeps the lease
 /// row locked.
 pub(crate) async fn settle(

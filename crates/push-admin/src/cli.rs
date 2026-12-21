@@ -10,11 +10,15 @@ usage:
   push-admin audit export --from <YYYY-MM-DD> --to <YYYY-MM-DD> --out <target>
                           [--conversation <id>] [--user <id> | --agent <id>]
                           [--as author|member|both] [--server <url>] [--json]
+  push-admin audit load --from <YYYY-MM-DD> --to <YYYY-MM-DD>
+                        [--conversation <id>] [--user <id> | --agent <id>]
+                        [--as author|member|both] [--server <url>] [--json]
   push-admin audit status [--server <url>] [--json]
 
 The server is --server or PUSH_ADMIN_URL. The credential is PUSH_ADMIN_TOKEN, or
 PUSH_ADMIN_ENTRA_TOKEN for a Microsoft Entra ID token; either may be set as a _FILE.
-The target is a directory or blob://<account>/<container>[/<prefix>] that the server allows.";
+The target is a directory or blob://<account>/<container>[/<prefix>] that the server allows.
+A load brings finalized days back into the hot store for a time, and records who asked.";
 
 /// Why the arguments are not a command. The text is for the person at the terminal.
 #[derive(Debug, PartialEq, Eq)]
@@ -24,6 +28,7 @@ pub struct UsageError(pub String);
 pub enum Command {
     Help,
     Export(ExportArgs),
+    Load(LoadArgs),
     Status(StatusArgs),
 }
 
@@ -40,6 +45,16 @@ pub struct ExportArgs {
     pub from: String,
     pub to: String,
     pub out: String,
+    pub conversation: Option<Uuid>,
+    pub actor: Option<ActorArg>,
+    pub server: Option<String>,
+    pub json: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct LoadArgs {
+    pub from: String,
+    pub to: String,
     pub conversation: Option<Uuid>,
     pub actor: Option<ActorArg>,
     pub server: Option<String>,
@@ -77,6 +92,7 @@ fn audit(args: &[String]) -> Result<Command, UsageError> {
     }
     match name.as_str() {
         "export" => export(rest).map(Command::Export),
+        "load" => load(rest).map(Command::Load),
         "status" => status(rest).map(Command::Status),
         other => Err(usage_error(format!("unknown command audit {other}"))),
     }
@@ -162,6 +178,27 @@ fn export(args: &[String]) -> Result<ExportArgs, UsageError> {
         from: day(&flags, "--from")?,
         to: day(&flags, "--to")?,
         out: flags.required("--out")?,
+        conversation: flags.id("--conversation")?,
+        actor: actor(&flags)?,
+        server: flags.optional("--server"),
+        json: flags.switch("--json"),
+    })
+}
+
+fn load(args: &[String]) -> Result<LoadArgs, UsageError> {
+    let values = [
+        "--from",
+        "--to",
+        "--conversation",
+        "--user",
+        "--agent",
+        "--as",
+        "--server",
+    ];
+    let flags = Flags::parse(args, &values, &["--json"])?;
+    Ok(LoadArgs {
+        from: day(&flags, "--from")?,
+        to: day(&flags, "--to")?,
         conversation: flags.id("--conversation")?,
         actor: actor(&flags)?,
         server: flags.optional("--server"),

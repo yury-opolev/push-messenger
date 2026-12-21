@@ -4,12 +4,16 @@
 
 use async_trait::async_trait;
 use chrono::Utc;
-use push_audit::record::trail::{AccessAction, AccessFilter, TrailAccessed};
+use push_audit::record::trail::{
+    AccessAction, AccessFilter, ActorFilter, FilterMode, TrailAccessed,
+};
 use push_audit::record::{Actor, AuditRecord, Body, Payload, Timestamp};
 use push_store::Connector;
 use uuid::Uuid;
 
 use crate::drain::Drain;
+use crate::export::plan::DayRange;
+use crate::hot::query::ActorRole;
 use crate::trail::queue;
 
 /// Who used the admin interface: an Entra user by object id, or the operator token.
@@ -28,6 +32,27 @@ impl AdminActor {
             client_ip: self.client_ip.clone(),
             ..Actor::admin(self.id, &self.session)
         }
+    }
+}
+
+/// The filters of a request as an access record states them.
+pub fn access_filter(
+    range: DayRange,
+    conversation: Option<Uuid>,
+    actor: Option<(Uuid, ActorRole)>,
+) -> AccessFilter {
+    AccessFilter {
+        conversation_id: conversation,
+        actor: actor.map(|(id, role)| ActorFilter {
+            id,
+            mode: match role {
+                ActorRole::Author => FilterMode::Author,
+                ActorRole::Member => FilterMode::Member,
+                ActorRole::Both => FilterMode::Both,
+            },
+        }),
+        from_day: range.from,
+        to_day: range.to,
     }
 }
 

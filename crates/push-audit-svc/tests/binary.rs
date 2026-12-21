@@ -48,9 +48,8 @@ fn audit_on_without_the_preview_acknowledgement_stops_the_binary() {
     assert!(error.contains("PUSH_AUDIT_PREVIEW=1"), "{error}");
 }
 
-#[test]
-fn an_archive_of_local_files_stops_the_binary_without_the_override() {
-    let directory = tempfile::tempdir().unwrap();
+/// The binary with audit on, an archive of local files, and databases that nothing listens on.
+fn local_audit(directory: &tempfile::TempDir) -> Command {
     let settings = directory.path().join("audit.json");
     std::fs::write(&settings, ENABLED).unwrap();
     let key = directory.path().join("trail.key");
@@ -60,8 +59,8 @@ fn an_archive_of_local_files_stops_the_binary_without_the_override() {
         std::fs::create_dir_all(&path).unwrap();
         url::Url::from_directory_path(&path).unwrap().to_string()
     };
-
-    let output = push_audit()
+    let mut command = push_audit();
+    command
         .env("PUSH_AUDIT_CONFIG_FILE", &settings)
         .env("PUSH_AUDIT_PREVIEW", "1")
         .env(
@@ -75,15 +74,47 @@ fn an_archive_of_local_files_stops_the_binary_without_the_override() {
         .env("PUSH_AUDIT_ARCHIVE_URL", folder("archive"))
         .env("PUSH_AUDIT_STAGING_URL", folder("staging"))
         .env("PUSH_AUDIT_KEY_PROVIDER", "local")
-        .env("PUSH_AUDIT_KEY_FILE", &key)
-        .output()
-        .unwrap();
+        .env("PUSH_AUDIT_KEY_FILE", &key);
+    command
+}
+
+#[test]
+fn an_archive_of_local_files_stops_the_binary_without_the_override() {
+    let directory = tempfile::tempdir().unwrap();
+
+    let output = local_audit(&directory).output().unwrap();
 
     assert!(!output.status.success());
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(error.contains("cannot be locked"), "{error}");
 }
 
+#[test]
+fn the_ledger_command_refuses_bad_arguments_and_audit_off_before_it_connects() {
+    let usage = push_audit().args(["ledger", "repair"]).output().unwrap();
+    let off = push_audit().args(["ledger", "rebuild"]).output().unwrap();
+
+    assert!(!usage.status.success() && !off.status.success());
+    let usage = String::from_utf8_lossy(&usage.stderr);
+    let off = String::from_utf8_lossy(&off.stderr);
+    assert!(usage.contains("push-audit ledger rebuild"), "{usage}");
+    assert!(off.contains("audit is off"), "{off}");
+}
+
+#[test]
+fn the_ledger_command_opens_the_stores_and_fails_when_the_database_is_down() {
+    let directory = tempfile::tempdir().unwrap();
+
+    let output = local_audit(&directory)
+        .args(["ledger", "rebuild"])
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(!error.contains("cannot be locked"), "{error}");
+    assert!(!error.contains("audit is off"), "{error}");
+}
 #[tokio::test]
 async fn run_with_audit_off_returns_without_connecting() {
     let shutdown = tokio_util::sync::CancellationToken::new();

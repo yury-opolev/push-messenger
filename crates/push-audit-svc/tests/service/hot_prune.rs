@@ -2,10 +2,10 @@
 
 use std::time::Duration;
 
-use push_audit::record::Day;
+use push_audit::record::{Day, Timestamp};
 use push_audit_svc::archive::ledger::Ledger;
 use push_audit_svc::hot::keeper::{Keeper, Limits};
-use push_audit_svc::hot::load::load_day;
+use push_audit_svc::hot::load::{load_day, load_until};
 
 use crate::common::day;
 use crate::hot_fixture::{Fixture, finalized_days};
@@ -86,4 +86,34 @@ async fn the_size_limit_drops_exactly_the_oldest_loaded_day() {
     let after = kept(&world).await;
     assert_eq!(after.first().map(String::as_str), Some("2026-12-21"));
     assert_eq!(after.len(), days.len() - 1);
+}
+
+#[tokio::test]
+async fn a_loan_stays_until_its_time_is_over_and_the_window_goes_on_around_it() {
+    let fixture = finalized_days().await;
+    let world = HotWorld::new().await;
+    let hot = world.hot().await;
+    let mut ledger = fixture.memory.ledger.clone();
+    let stores = &fixture.memory.stores;
+    let limits = Limits {
+        days: 1,
+        max_bytes: None,
+    };
+    let until = |text: &str| Some(Timestamp(text.parse().unwrap()));
+    for (loaned, expires) in [
+        ("2026-12-20", "2020-01-01T00:00:00Z"),
+        ("2026-12-21", "2099-01-01T00:00:00Z"),
+    ] {
+        let recorded = ledger.finalized_day(0, day(loaned)).await.unwrap().unwrap();
+        load_until(stores, &recorded, &hot, until(expires))
+            .await
+            .unwrap();
+    }
+
+    tick(&world, &fixture, limits).await;
+
+    let after = kept(&world).await;
+    assert!(!after.contains(&"2026-12-20".to_string()), "{after:?}");
+    assert!(after.contains(&"2026-12-21".to_string()), "{after:?}");
+    assert!(after.contains(&"2026-12-22".to_string()), "{after:?}");
 }

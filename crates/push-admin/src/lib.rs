@@ -12,8 +12,9 @@ use std::io::Write;
 
 use push_credentials::{ConfigProblem, application_secret};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
-use cli::{Command, ExportArgs, StatusArgs, USAGE, UsageError};
+use cli::{ActorArg, Command, ExportArgs, LoadArgs, StatusArgs, USAGE, UsageError};
 use client::{Client, ClientError, Credential};
 
 pub const DONE: u8 = 0;
@@ -62,6 +63,7 @@ pub async fn run(
             return DONE;
         }
         Command::Export(export) => export_command(&export, lookup).await,
+        Command::Load(load) => load_command(&load, lookup).await,
         Command::Status(status) => status_command(&status, lookup).await,
     };
     match result {
@@ -111,22 +113,45 @@ async fn export_command(args: &ExportArgs, lookup: Lookup<'_>) -> Result<Done, F
     Ok(Done { text, code })
 }
 
+async fn load_command(args: &LoadArgs, lookup: Lookup<'_>) -> Result<Done, Failure> {
+    let client = client_for(args.server.as_deref(), lookup)?;
+    let body = scope_body(&args.from, &args.to, args.conversation, args.actor.as_ref());
+    let load = client.load(&body).await.map_err(Failure::Call)?;
+    let text = if args.json {
+        pretty(&load)
+    } else {
+        output::render_load(&load)
+    };
+    let code = if output::is_fully_loaded(&load) {
+        DONE
+    } else {
+        GAPS
+    };
+    Ok(Done { text, code })
+}
+
 fn pretty(value: &Value) -> String {
     serde_json::to_string_pretty(value).unwrap_or_default() + "\n"
 }
 
-/// The request body: what the server needs and nothing it does not.
+/// The request body of an export: its scope and its target.
 fn export_body(args: &ExportArgs) -> Value {
-    let mut body = json!({ "from": args.from, "to": args.to, "target": args.out });
-    if let Some(conversation) = args.conversation {
+    let mut body = scope_body(&args.from, &args.to, args.conversation, args.actor.as_ref());
+    body["target"] = json!(args.out);
+    body
+}
+
+/// The days and filters of a request: what the server needs and nothing it does not.
+fn scope_body(from: &str, to: &str, conversation: Option<Uuid>, actor: Option<&ActorArg>) -> Value {
+    let mut body = json!({ "from": from, "to": to });
+    if let Some(conversation) = conversation {
         body["conversation"] = json!(conversation);
     }
-    if let Some(actor) = &args.actor {
+    if let Some(actor) = actor {
         body["actor"] = json!({ "id": actor.id, "mode": actor.mode });
     }
     body
 }
-
 fn client_for(server: Option<&str>, lookup: Lookup<'_>) -> Result<Client, Failure> {
     let server = server
         .map(str::to_string)

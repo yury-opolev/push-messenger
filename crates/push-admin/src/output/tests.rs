@@ -111,3 +111,40 @@ fn a_complete_export_with_notes_lists_them() {
     assert!(shown.contains("Complete. Notes:"));
     assert!(shown.contains("[hot_mismatch]"));
 }
+
+fn load(loaded: Value, skipped: Value, busy: Value) -> Value {
+    json!({ "loaded": loaded, "skipped": skipped, "busy": busy, "expires_at": "2027-01-04T00:00:00.000000Z" })
+}
+
+#[test]
+fn a_load_says_what_came_back_and_until_when() {
+    let done = load(
+        json!([{ "day": "2026-12-01", "records": 4 }, { "day": "2026-12-02", "records": 3 }]),
+        json!([{ "day": "2026-12-03", "reason": "already_loaded" }]),
+        json!([]),
+    );
+
+    let text = render_load(&done);
+
+    assert!(
+        text.contains("Loaded 2 days (7 records) until 2027-01-04"),
+        "{text}"
+    );
+    assert!(text.contains("2026-12-03: already loaded"), "{text}");
+    assert!(is_fully_loaded(&done));
+}
+
+#[test]
+fn a_day_that_is_not_finalized_or_busy_means_the_load_is_not_whole() {
+    let not_finalized = load(
+        json!([]),
+        json!([{ "day": "2026-12-03", "reason": "not_finalized" }]),
+        json!([]),
+    );
+    let busy = load(json!([]), json!([]), json!(["2026-12-04"]));
+
+    assert!(!is_fully_loaded(&not_finalized));
+    assert!(render_load(&not_finalized).contains("2026-12-03: not finalized"));
+    assert!(!is_fully_loaded(&busy));
+    assert!(render_load(&busy).contains("2026-12-04: another loader holds it"));
+}

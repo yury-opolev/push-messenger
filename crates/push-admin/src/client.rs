@@ -80,6 +80,14 @@ impl Client {
         self.send(request).await
     }
 
+    pub async fn load(&self, body: &Value) -> Result<Value, ClientError> {
+        let request = self
+            .http
+            .post(format!("{}/v1/audit/loads", self.base))
+            .json(body);
+        self.send(request).await
+    }
+
     async fn send(&self, request: reqwest::RequestBuilder) -> Result<Value, ClientError> {
         let response = request
             .bearer_auth(&self.credential.0)

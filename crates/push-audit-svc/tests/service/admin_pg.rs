@@ -33,7 +33,7 @@ use crate::common::{Memory, at, day, memory, resume};
 use crate::sink_state::{locked_drain, pulse, trail};
 use crate::world::{World, queue};
 
-fn admin_actor() -> AdminActor {
+pub fn admin_actor() -> AdminActor {
     AdminActor {
         id: Uuid::from_u128(99),
         session: "entra:tenant".into(),
@@ -53,7 +53,7 @@ fn settings() -> StatusSettings {
 }
 
 /// The admin actions on a world whose access records go through `access`.
-fn trail_admin(
+pub fn trail_admin(
     world: &World,
     memory: &Memory,
     target: &std::path::Path,
@@ -80,6 +80,7 @@ fn trail_admin(
         connector,
         stores: memory.stores.clone(),
         hot: Hot::none(),
+        rehydrate: None,
         shard: 0,
         exports: Exports {
             allowed_targets: vec![target.to_str().unwrap().into()],
@@ -95,14 +96,14 @@ fn trail_admin(
     }
 }
 
-fn pg_access(world: &World) -> Arc<dyn AccessLog> {
+pub fn pg_access(world: &World) -> Arc<dyn AccessLog> {
     let connector = Connector::from_options(world.drain_options());
     Arc::new(PgAccessLog::new(connector, trail().version))
 }
 
 /// Two records chained on 2026-12-20, then the days 2026-12-20 and 2026-12-21 finalized, with
 /// the drain still holding its lock.
-async fn finalized_days(world: &World, memory: &Memory) -> (Drain, Archive) {
+pub async fn finalized_days(world: &World, memory: &Memory) -> (Drain, Archive) {
     let (mut drain, generation) = locked_drain(world).await;
     let mut archive = resume(&memory.stores, &mut drain, "2026-12-20", generation).await;
     let mut owner = world.owner.acquire().await.unwrap();
@@ -118,7 +119,7 @@ async fn finalized_days(world: &World, memory: &Memory) -> (Drain, Archive) {
     (drain, archive)
 }
 
-fn export_input(target: &std::path::Path) -> ExportInput {
+pub fn export_input(target: &std::path::Path) -> ExportInput {
     ExportInput {
         range: DayRange {
             from: day("2026-12-20"),
@@ -130,7 +131,7 @@ fn export_input(target: &std::path::Path) -> ExportInput {
     }
 }
 
-async fn access_rows(world: &World) -> Vec<Value> {
+pub async fn access_rows(world: &World) -> Vec<Value> {
     let payloads: Vec<String> = sqlx::query_scalar(
         "SELECT payload FROM messaging.audit_outbox WHERE kind = 'audit.access' ORDER BY id",
     )

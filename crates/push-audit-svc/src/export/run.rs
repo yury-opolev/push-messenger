@@ -5,7 +5,7 @@
 //! files are deleted and nothing is published, so no package exists without its record.
 
 use push_audit::Exports;
-use push_audit::record::trail::{AccessAction, AccessFilter, ActorFilter, FilterMode};
+use push_audit::record::trail::{AccessAction, AccessFilter};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -15,7 +15,7 @@ use super::package::{Describe, PACKAGE_FILE, PackageMeta, PackageTarget, Package
 use super::plan::{DayPlan, DayRange};
 use super::report::{Anchor, DayReport, ExportReport};
 use super::source::{DayOutcome, DaySource};
-use crate::access::{AccessEntry, AccessLog, AdminActor, security_line};
+use crate::access::{AccessEntry, AccessLog, AdminActor, access_filter, security_line};
 use crate::hot::Query;
 use crate::hot::query::{ActorRole, Matcher};
 
@@ -41,19 +41,7 @@ impl ExportRequest {
 
     /// The filters as the access record states them.
     pub fn filter(&self) -> AccessFilter {
-        AccessFilter {
-            conversation_id: self.conversation,
-            actor: self.actor.map(|(id, role)| ActorFilter {
-                id,
-                mode: match role {
-                    ActorRole::Author => FilterMode::Author,
-                    ActorRole::Member => FilterMode::Member,
-                    ActorRole::Both => FilterMode::Both,
-                },
-            }),
-            from_day: self.range.from,
-            to_day: self.range.to,
-        }
+        access_filter(self.range, self.conversation, self.actor)
     }
 }
 

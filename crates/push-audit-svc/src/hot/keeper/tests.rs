@@ -14,6 +14,7 @@ fn held(text: &str, bytes: u64, byte: u8) -> HotDay {
         day: day(text),
         bytes,
         manifest: Some(hash(byte)),
+        rehydrated_until: None,
     }
 }
 
@@ -90,4 +91,44 @@ fn the_plan_stops_at_a_day_loaded_from_another_manifest_or_not_marked() {
 
         assert_eq!(plan, [day("2026-12-17")]);
     }
+}
+
+fn at(text: &str) -> Timestamp {
+    Timestamp(text.parse().unwrap())
+}
+
+/// A day loaded back on request, held until `until`. Its manifest is not the ledger's, so
+/// a loan that counted as a window day would stop the plan.
+fn loan(text: &str, until: &str) -> HotDay {
+    HotDay {
+        manifest: None,
+        bytes: 1000,
+        rehydrated_until: Some(at(until)),
+        ..held(text, 0, 0)
+    }
+}
+
+#[test]
+fn a_loan_is_neither_counted_nor_a_stopper_for_the_window() {
+    let mut held = days();
+    held.insert(0, loan("2026-11-01", "2026-12-30T00:00:00Z"));
+    let limits = Limits {
+        days: 30,
+        max_bytes: Some(30),
+    };
+
+    let plan = prune_plan(&held, day("2026-12-22"), limits, &recorded);
+
+    assert_eq!(plan, [day("2026-12-17"), day("2026-12-18")]);
+}
+
+#[test]
+fn only_a_loan_past_its_time_is_dropped() {
+    let mut held = days();
+    held.insert(0, loan("2026-11-01", "2026-12-21T00:00:00Z"));
+    held.insert(1, loan("2026-11-02", "2026-12-23T00:00:00Z"));
+
+    let expired = expired_loans(&held, at("2026-12-22T00:00:00Z"));
+
+    assert_eq!(expired, [day("2026-11-01")]);
 }

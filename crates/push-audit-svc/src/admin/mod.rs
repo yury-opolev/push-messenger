@@ -1,5 +1,5 @@
 //! The admin listener (docs/audit-trail.md, "Admin access"): a second HTTP listener, never in
-//! an Ingress, for the operator's status and export calls.
+//! an Ingress, for the operator's status, export and load calls.
 //!
 //! It is bound once, beside the drain sessions, and so survives a failed session. It runs only
 //! when a token or Entra is set.
@@ -7,6 +7,7 @@
 mod actions;
 mod auth;
 mod limiter;
+mod loads;
 mod request;
 mod routes;
 mod service;
@@ -21,10 +22,13 @@ use push_audit::record::Timestamp;
 use push_store::Connector;
 use tokio_util::sync::CancellationToken;
 
-pub use actions::{ActionError, AdminActions, ExportDone};
+pub use actions::{ActionError, AdminActions, ExportDone, LoadDone, LoadedReport};
 pub use auth::{Authenticator, Identity, Refusal};
 pub use limiter::FailureLimiter;
-pub use request::{ExportBody, ExportInput, Invalid, MAX_RANGE_DAYS, validate};
+pub use loads::Rehydrate;
+pub use request::{
+    ExportBody, ExportInput, Invalid, LoadBody, LoadInput, MAX_RANGE_DAYS, validate, validate_load,
+};
 pub use routes::{AdminState, router};
 pub use service::TrailAdmin;
 
@@ -114,6 +118,7 @@ fn trail_admin(config: &ServiceConfig, runtime: Runtime) -> TrailAdmin {
         access: Arc::new(PgAccessLog::new(runtime.connector.clone(), trail.version)),
         connector: runtime.connector,
         stores: runtime.stores,
+        rehydrate: hot_enabled.then(|| Rehydrate::of(&config.audit.hot)),
         hot,
         shard,
         exports: config.audit.exports.clone(),

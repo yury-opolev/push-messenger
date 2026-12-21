@@ -40,7 +40,8 @@ pub struct Limits {
 /// The days to drop, oldest first. A day is due when it is older than `limits.days` or while
 /// the days take more than `limits.max_bytes`. A due day goes only when it is before `today`
 /// and both the ledger and the hot store hold the same manifest for it. The first due day that
-/// cannot go ends the plan, so no hole opens behind it.
+/// cannot go ends the plan, so no hole opens behind it. A loan (a day loaded back on request)
+/// is not part of the window: it is not counted, and it never ends the plan. See [`expired_loans`].
 pub fn prune_plan(
     days: &[HotDay],
     today: Day,
@@ -48,9 +49,10 @@ pub fn prune_plan(
     finalized: &dyn Fn(Day) -> Option<Hash>,
 ) -> Vec<Day> {
     let oldest_kept = back(today, limits.days);
-    let mut remaining: u64 = days.iter().map(|day| day.bytes).sum();
+    let window = || days.iter().filter(|hot| hot.rehydrated_until.is_none());
+    let mut remaining: u64 = window().map(|day| day.bytes).sum();
     let mut plan = Vec::new();
-    for hot in days {
+    for hot in window() {
         let too_old = hot.day < oldest_kept;
         let too_big = limits.max_bytes.is_some_and(|most| remaining > most);
         if !too_old && !too_big {
@@ -65,6 +67,14 @@ pub fn prune_plan(
         plan.push(hot.day);
     }
     plan
+}
+
+/// The loans whose time is over at `now`, oldest first.
+pub fn expired_loans(days: &[HotDay], now: Timestamp) -> Vec<Day> {
+    days.iter()
+        .filter(|hot| hot.rehydrated_until.is_some_and(|until| until <= now))
+        .map(|hot| hot.day)
+        .collect()
 }
 
 fn back(day: Day, days: i64) -> Day {
@@ -125,7 +135,9 @@ impl Keeper {
         let mut from = started.map_or(today, |started| started.max(oldest));
         if self.limits.max_bytes.is_some() {
             let held = self.hot.maintenance().days().await?;
-            let loaded = held.iter().find(|hot| hot.manifest.is_some());
+            let loaded = held
+                .iter()
+                .find(|hot| hot.manifest.is_some() && hot.rehydrated_until.is_none());
             from = loaded.map_or(from, |loaded| from.max(loaded.day));
         }
         Ok(from)
@@ -169,7 +181,8 @@ impl Keeper {
         let maintenance = self.hot.maintenance();
         let days = maintenance.days().await?;
         let mut finalized = BTreeMap::new();
-        for hot in days.iter().filter(|hot| hot.day < today) {
+        let window = days.iter().filter(|hot| hot.rehydrated_until.is_none());
+        for hot in window.filter(|hot| hot.day < today) {
             if let Some(recorded) = ledger.finalized_day(self.shard, hot.day).await? {
                 finalized.insert(hot.day, recorded.manifest);
             }
@@ -180,6 +193,10 @@ impl Keeper {
         for day in &plan {
             maintenance.drop_day(*day).await?;
             tracing::info!(hot_pruned_day = %day, "a day was pruned from the hot store");
+        }
+        for day in expired_loans(&days, Timestamp(chrono::Utc::now())) {
+            maintenance.drop_day(day).await?;
+            tracing::info!(hot_expired_day = %day, "a loaded day was dropped: its time is over");
         }
         let bytes: u64 = days.iter().map(|hot| hot.bytes).sum();
         let oldest = days.first().map(|hot| hot.day.to_string());

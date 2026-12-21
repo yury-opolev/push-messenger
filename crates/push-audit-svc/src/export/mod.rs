@@ -8,6 +8,7 @@ pub mod plan;
 pub mod report;
 pub mod run;
 pub mod source;
+pub mod sweep;
 pub mod target;
 
 use crate::access::AccessError;

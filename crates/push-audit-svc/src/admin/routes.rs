@@ -4,6 +4,7 @@
 //! |---|---|
 //! | `GET /v1/audit/status` | Reads the status of the trail. |
 //! | `POST /v1/audit/exports` | Exports days of the trail into a package at an allowed target. |
+//! | `POST /v1/audit/loads` | Loads finalized days back into the hot store for a time. |
 //!
 //! A caller is checked before its body is read. A refusal is logged on the `security` target,
 //! with the address and the reason, never the credential. An address that fails ten times in
@@ -23,13 +24,15 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
-use push_audit::record::Timestamp;
+use push_audit::record::{Day, Timestamp};
+use serde::Serialize;
 use serde_json::json;
+use tokio::task::JoinHandle;
 
 use super::actions::{ActionError, AdminActions};
 use super::auth::{Authenticator, Refusal};
 use super::limiter::FailureLimiter;
-use super::request::{ExportBody, Invalid, validate};
+use super::request::{ExportBody, Invalid, LoadBody, validate, validate_load};
 use crate::access::AdminActor;
 
 /// The largest request body.
@@ -47,6 +50,7 @@ pub fn router(state: AdminState) -> Router {
     Router::new()
         .route("/v1/audit/status", get(status))
         .route("/v1/audit/exports", post(export))
+        .route("/v1/audit/loads", post(load))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(map_response(no_store))
         .with_state(state)
@@ -139,11 +143,7 @@ fn refused_response(address: IpAddr, refusal: Refusal) -> Response {
 
 async fn status(State(state): State<AdminState>, Admin(actor): Admin) -> Response {
     let actions = state.actions.clone();
-    let done = tokio::spawn(async move { actions.status(&actor).await });
-    match done.await.unwrap_or_else(|error| Err(interrupted(&error))) {
-        Ok(status) => Json(status).into_response(),
-        Err(error) => action_failure(&error),
-    }
+    finished(tokio::spawn(async move { actions.status(&actor).await })).await
 }
 
 async fn export(
@@ -151,33 +151,61 @@ async fn export(
     Admin(actor): Admin,
     body: Result<Json<ExportBody>, JsonRejection>,
 ) -> Response {
-    let Json(body) = match body {
-        Ok(body) => body,
-        Err(rejection) => {
-            return failure(
-                rejection.status(),
-                "invalid_request",
-                "the body is not a valid request",
-            );
-        }
-    };
-    let today = Timestamp(Utc::now()).day();
-    let input = match validate(body, today) {
+    let input = match checked(body, validate) {
         Ok(input) => input,
-        Err(Invalid(message)) => {
-            return failure(StatusCode::BAD_REQUEST, "invalid_request", message);
-        }
+        Err(response) => return *response,
     };
     // The export runs in a task of its own: a caller that hangs up must not cut it off
     // between its access record and its cleanup.
     let actions = state.actions.clone();
-    let task = tokio::spawn(async move { actions.export(&actor, input).await });
+    finished(tokio::spawn(
+        async move { actions.export(&actor, input).await },
+    ))
+    .await
+}
+
+async fn load(
+    State(state): State<AdminState>,
+    Admin(actor): Admin,
+    body: Result<Json<LoadBody>, JsonRejection>,
+) -> Response {
+    let input = match checked(body, validate_load) {
+        Ok(input) => input,
+        Err(response) => return *response,
+    };
+    // Like an export, a load goes on when the caller hangs up: a half-loaded day is dropped
+    // and loaded again, but its access record must not be left without its answer.
+    let actions = state.actions.clone();
+    finished(tokio::spawn(
+        async move { actions.load(&actor, input).await },
+    ))
+    .await
+}
+
+/// The body of a request, parsed and checked as of today, or the response that refuses it.
+fn checked<B, I>(
+    body: Result<Json<B>, JsonRejection>,
+    validate: impl FnOnce(B, Day) -> Result<I, Invalid>,
+) -> Result<I, Box<Response>> {
+    let Json(body) = body.map_err(|rejection| {
+        Box::new(failure(
+            rejection.status(),
+            "invalid_request",
+            "the body is not a valid request",
+        ))
+    })?;
+    let today = Timestamp(Utc::now()).day();
+    validate(body, today).map_err(|Invalid(message)| {
+        Box::new(failure(StatusCode::BAD_REQUEST, "invalid_request", message))
+    })
+}
+/// The response for an action that ran in a task.
+async fn finished<T: Serialize>(task: JoinHandle<Result<T, ActionError>>) -> Response {
     match task.await.unwrap_or_else(|error| Err(interrupted(&error))) {
         Ok(done) => Json(done).into_response(),
         Err(error) => action_failure(&error),
     }
 }
-
 /// The failure of an action whose task panicked or was cancelled.
 fn interrupted(error: &tokio::task::JoinError) -> ActionError {
     ActionError::Unavailable(format!("the action did not finish: {error}"))
@@ -188,6 +216,8 @@ fn action_failure(error: &ActionError) -> Response {
         ActionError::TargetNotAllowed => (StatusCode::BAD_REQUEST, "target_not_allowed"),
         ActionError::TargetUnsupported => (StatusCode::BAD_REQUEST, "target_unsupported"),
         ActionError::TargetMalformed => (StatusCode::BAD_REQUEST, "target_malformed"),
+        ActionError::HotOff => (StatusCode::BAD_REQUEST, "hot_store_off"),
+        ActionError::LoadTooLarge(_) => (StatusCode::BAD_REQUEST, "load_too_large"),
         ActionError::Busy => (StatusCode::SERVICE_UNAVAILABLE, "busy"),
         ActionError::Unavailable(_) => (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
     };

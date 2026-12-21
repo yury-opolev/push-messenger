@@ -30,7 +30,8 @@ async fn serve(status: u16, body: Value) -> (String, Seen) {
     };
     let app = Router::new()
         .route("/v1/audit/status", get(answer.clone()))
-        .route("/v1/audit/exports", post(answer))
+        .route("/v1/audit/exports", post(answer.clone()))
+        .route("/v1/audit/loads", post(answer))
         .with_state(seen.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -256,4 +257,26 @@ async fn help_prints_the_usage_and_a_bad_command_ends_with_2() {
     assert!(help.out.contains("push-admin audit export"));
     assert_eq!(bad.code, USAGE_ERROR);
     assert!(bad.err.contains("--to is required"));
+}
+
+#[tokio::test]
+async fn a_load_sends_its_days_and_ends_with_4_when_a_day_could_not_be_loaded() {
+    let whole = json!({ "loaded": [{ "day": "2026-12-01", "records": 1 }], "skipped": [],
+                        "busy": [], "expires_at": "2027-01-04T00:00:00Z" });
+    let partial = json!({ "loaded": [], "skipped": [{ "day": "2026-12-01", "reason": "not_finalized" }],
+                          "busy": [], "expires_at": "2027-01-04T00:00:00Z" });
+    let line = "audit load --from 2026-12-01 --to 2026-12-01";
+    let mut codes = Vec::new();
+    for answer in [whole, partial] {
+        let (url, seen) = serve(200, answer).await;
+        let environment = [("PUSH_ADMIN_URL", url.as_str()), ("PUSH_ADMIN_TOKEN", "t")];
+
+        let done = run_with(line, &environment).await;
+
+        codes.push(done.code);
+        let sent: Value = serde_json::from_str(&seen.0.lock().unwrap()[0].1).unwrap();
+        assert_eq!(sent, json!({ "from": "2026-12-01", "to": "2026-12-01" }));
+    }
+
+    assert_eq!(codes, [DONE, GAPS]);
 }

@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use object_store::memory::InMemory;
-use push_audit::record::trail::OptOutChanged;
+use push_audit::record::trail::{FilterMode, OptOutChanged};
 use push_audit::record::{Actor, AuditRecord, Body, Day, Payload, Timestamp};
 use push_audit::{ChainWriter, Hash, ManifestObject, Segment};
 

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use push_audit::Hash;
-use push_audit::record::Day;
+use push_audit::record::{Day, Timestamp};
 use push_store::{Connector, StoreOptions};
 use sqlx::PgPool;
 use tokio::sync::OnceCell;
@@ -162,6 +162,12 @@ async fn open(connector: &Connector, role: &str, store: StoreOptions) -> Result<
     Ok(connector.clone().with_role(role).pool(&store).await?)
 }
 
+/// A day with a marker: day, shard, manifest, records and the end of its loan.
+type LoadedRow = (NaiveDate, i32, String, i64, Option<DateTime<Utc>>);
+
+/// A partition: day, bytes, manifest and the end of its loan.
+type HeldRow = (NaiveDate, i64, Option<String>, Option<DateTime<Utc>>);
+
 /// The columns of a batch, one array for each.
 #[derive(Default)]
 struct Columns {
@@ -236,6 +242,7 @@ impl HotWriter for PgHot {
             .bind(number::<_, i32>(day.shard)?)
             .bind(day.manifest.to_string())
             .bind(number::<_, i64>(day.records)?)
+            .bind(day.rehydrated_until.map(|until| until.0))
             .execute(&self.writer)
             .await?;
         Ok(())
@@ -270,13 +277,13 @@ impl HotReader for PgHot {
     }
 
     async fn loaded_days(&self, from: Day, to: Day) -> Result<Vec<LoadedDay>, HotError> {
-        let rows: Vec<(NaiveDate, i32, String, i64)> = sqlx::query_as(sql::LOADED_DAYS)
+        let rows: Vec<LoadedRow> = sqlx::query_as(sql::LOADED_DAYS)
             .bind(from.0)
             .bind(to.0)
             .fetch_all(&self.export)
             .await?;
         rows.into_iter()
-            .map(|(day, shard, manifest, records)| {
+            .map(|(day, shard, manifest, records, until)| {
                 Ok(LoadedDay {
                     day: Day(day),
                     shard: number(shard)?,
@@ -284,6 +291,7 @@ impl HotReader for PgHot {
                         .parse::<Hash>()
                         .map_err(|error| HotError::Unreadable(error.to_string()))?,
                     records: number(records)?,
+                    rehydrated_until: until.map(Timestamp),
                 })
             })
             .collect()
@@ -302,11 +310,11 @@ impl HotMaintenance for PgHot {
     }
 
     async fn days(&self) -> Result<Vec<HotDay>, HotError> {
-        let rows: Vec<(NaiveDate, i64, Option<String>)> = sqlx::query_as(sql::DAYS)
+        let rows: Vec<HeldRow> = sqlx::query_as(sql::DAYS)
             .fetch_all(&self.maintenance)
             .await?;
         rows.into_iter()
-            .map(|(day, bytes, manifest)| {
+            .map(|(day, bytes, manifest, until)| {
                 let manifest = manifest
                     .map(|text| text.parse::<Hash>())
                     .transpose()
@@ -315,6 +323,7 @@ impl HotMaintenance for PgHot {
                     day: Day(day),
                     bytes: number(bytes)?,
                     manifest,
+                    rehydrated_until: until.map(Timestamp),
                 })
             })
             .collect()

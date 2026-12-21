@@ -92,3 +92,28 @@ fn unknown_fields_and_missing_ones_do_not_parse() {
     assert!(serde_json::from_value::<ExportBody>(extra).is_err());
     assert!(serde_json::from_value::<ExportBody>(json!({ "from": "2026-12-01" })).is_err());
 }
+
+#[test]
+fn a_load_request_is_checked_like_an_export_but_has_no_target() {
+    let id = Uuid::from_u128(2);
+    let body = |value| serde_json::from_value::<LoadBody>(value).unwrap();
+    let load = |value| validate_load(body(value), day("2026-12-20"));
+
+    let input = load(json!({ "from": "2026-12-01", "to": "2026-12-02", "actor": { "id": id } }));
+
+    let input = input.unwrap();
+    assert_eq!(input.range.days().count(), 2);
+    assert_eq!(input.actor, Some((id, ActorRole::Both)));
+    assert!(
+        load(json!({ "from": "2026-12-03", "to": "2026-12-02" }))
+            .unwrap_err()
+            .0
+            .contains("after")
+    );
+    assert!(
+        serde_json::from_value::<LoadBody>(
+            json!({ "from": "2026-12-01", "to": "2026-12-02", "target": "/x" })
+        )
+        .is_err()
+    );
+}
