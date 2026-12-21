@@ -514,7 +514,7 @@ file-lines	apps/push-agent-tray/src/commands.rs	545
 file-lines	bindings/c/src/client.rs	892
 file-lines	bindings/c/src/lib.rs	509
 file-lines	bindings/node/src/client.rs	653
-file-lines	crates/push-auth-core/src/api.rs	983
+file-lines	crates/push-auth-core/src/api.rs	929
 file-lines	crates/push-auth-core/src/config.rs	512
 file-lines	crates/push-auth-core/src/devices.rs	534
 file-lines	crates/push-auth-core/src/entra/mod.rs (tests)	1073
