@@ -204,8 +204,17 @@ def check_refusals():
     refused(lambda v: v["auditService"].update(key={"provider": "aws-kms"}),
             "auditService.key.id is required")
     refused(lambda v: v["migrations"]["job"].update(enabled=False), "needs migrations.job.enabled")
-    refused(lambda v: v["postgres"]["external"]["users"].update(audit="message-svc"),
-            "must not be postgres.external.users.messageSvc")
+    for key, user in [("messageSvc", "message-svc"), ("auth", "auth"), ("worker", "worker"),
+                      ("migrate", "migrate")]:
+        refused(lambda v, user=user: v["postgres"]["external"]["users"].update(audit=user),
+                f"must be its own role, not postgres.external.users.{key}")
+    for key, identity in [("auth", "id-auth"), ("messageSvc", "id-message"),
+                          ("worker", "id-worker"), ("migrate", "id-migrate")]:
+        refused(lambda v, identity=identity:
+                v["azure"]["workloadIdentity"]["clientIds"].update(audit=identity),
+                f"must be its own identity, not azure.workloadIdentity.clientIds.{key}")
+    refused(lambda v: v["azure"]["workloadIdentity"]["clientIds"].update(
+        gateway="id-audit"), "not azure.workloadIdentity.clientIds.gateway")
     refused(lambda v: v["azure"]["workloadIdentity"]["clientIds"].update(audit=""),
             "azure.workloadIdentity.clientIds.audit")
     refused(lambda v: v["audit"].update(attachments="bytes"), "cannot keep attachment bytes yet")

@@ -72,13 +72,7 @@ local files cannot be locked, so it needs the development override.
 {{- if not .Values.migrations.job.enabled -}}
 {{- fail "auditService.enabled with azure-entra needs migrations.job.enabled, which grants the drain role" -}}
 {{- end -}}
-{{- include "push.checkPrincipal" (dict "name" "postgres.external.users.audit" "value" .Values.postgres.external.users.audit) -}}
-{{- if eq .Values.postgres.external.users.audit .Values.postgres.external.users.messageSvc -}}
-{{- fail "postgres.external.users.audit must not be postgres.external.users.messageSvc" -}}
-{{- end -}}
-{{- if not .Values.azure.workloadIdentity.clientIds.audit -}}
-{{- fail "auditService.enabled with azure-entra needs azure.workloadIdentity.clientIds.audit" -}}
-{{- end -}}
+{{- include "push.checkAuditIdentity" . -}}
 {{- end -}}
 {{- $_ := include "push.image" .Values.images.audit -}}
 {{- end -}}
@@ -218,4 +212,27 @@ local files cannot be locked, so it needs the development override.
 - name: audit-data
   {{- toYaml . | nindent 2 }}
 {{- end }}
+{{- end -}}
+
+{{/*
+push-audit's database principal and workload identity are its own: the drain role must not
+be a role or identity that another workload or the migration Job uses.
+*/}}
+{{- define "push.checkAuditIdentity" -}}
+{{- $users := .Values.postgres.external.users -}}
+{{- include "push.checkPrincipal" (dict "name" "postgres.external.users.audit" "value" $users.audit) -}}
+{{- range $key := list "messageSvc" "auth" "worker" "migrate" -}}
+{{- if eq $users.audit (index $users $key) -}}
+{{- fail (printf "postgres.external.users.audit must be its own role, not postgres.external.users.%s" $key) -}}
+{{- end -}}
+{{- end -}}
+{{- $ids := .Values.azure.workloadIdentity.clientIds -}}
+{{- if not $ids.audit -}}
+{{- fail "auditService.enabled with azure-entra needs azure.workloadIdentity.clientIds.audit" -}}
+{{- end -}}
+{{- range $key := list "auth" "messageSvc" "gateway" "worker" "migrate" -}}
+{{- if eq (toString $ids.audit) (toString (index $ids $key)) -}}
+{{- fail (printf "azure.workloadIdentity.clientIds.audit must be its own identity, not azure.workloadIdentity.clientIds.%s" $key) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}

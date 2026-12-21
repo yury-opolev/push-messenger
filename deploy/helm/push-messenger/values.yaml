@@ -609,7 +609,8 @@ postgres:
       worker: ""
       # The migration Job's role (migrations.job.enabled).
       migrate: ""
-      # push-audit's drain role (auditService.enabled). It must not be messageSvc.
+      # push-audit's drain role (auditService.enabled): a role of its own, used by no
+      # other workload and not by the migration Job.
       audit: ""
     # A ConfigMap in the release namespace whose key ca.crt is a PEM bundle trusted
     # instead of the system roots. Empty: the system roots (Azure's public CAs).
@@ -654,7 +655,7 @@ azure:
       gateway: ""
       worker: ""
       migrate: ""
-      # push-audit (auditService.enabled).
+      # push-audit (auditService.enabled): an identity of its own.
       audit: ""
     # webhook: the AKS workload-identity webhook projects the token and sets AZURE_*.
     # chart: the chart does both (clusters without the webhook; the local rehearsal).

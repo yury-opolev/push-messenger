@@ -716,7 +716,7 @@ images:
     digest: ""              # sha256:<64 lowercase hex>; takes precedence over tag
 ```
 
-Each of `auth`, `messageSvc`, `gateway`, `worker` and `smoke` accepts a digest,
+Each of `auth`, `messageSvc`, `gateway`, `worker`, `smoke` and `audit` accepts a digest,
 rendered as `repository@digest`. Use the digest your own publication returned for
 **each** image; they differ. For example (synthetic, non-deployable):
 `digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`.
