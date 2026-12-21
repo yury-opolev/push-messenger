@@ -174,9 +174,10 @@ service Accounts {
   // latest reset counts: a repeated or an older event moves nothing, except one without
   // `reset_at`, which takes message-svc's clock again on every delivery.
   rpc PasswordReset(AccountUser) returns (AccountsResponse);
-  // user.deleted: the account was deleted (an owner deleted an agent). Recorded once (the
-  // first time is kept, and an unknown user is recorded too); the other member of each of
-  // the user's direct conversations is sent ConversationFlags with peer_deleted.
+  // user.deleted: the account was deleted (the owner, an admin or the operator deleted an
+  // agent). Recorded once (the first time is kept, and an unknown user is recorded too);
+  // the other member of each of the user's direct conversations is sent ConversationFlags
+  // with peer_deleted.
   rpc UserDeleted(AccountUser) returns (AccountsResponse);
 }
 
