@@ -10,7 +10,7 @@ use std::{
 use aws_sdk_kms::config::{Credentials, ProvideCredentials, SharedCredentialsProvider};
 use object_store::{
     ClientOptions, CredentialProvider,
-    aws::{AmazonS3Builder, AwsCredential, S3CopyIfNotExists},
+    aws::{AmazonS3Builder, AwsCredential, Checksum, S3CopyIfNotExists},
     azure::MicrosoftAzureBuilder,
     gcp::{GcpCredential, GoogleCloudStorageBuilder},
 };
@@ -73,46 +73,63 @@ pub struct CredentialFiles {
 pub struct BlobBuilder {
     config: BlobConfig,
     prefix: String,
+    reach: Reach,
+}
+
+/// How a store is reached: its endpoint, credentials, identity settings and checksums.
+struct Reach {
     endpoint: Option<String>,
     path_style: bool,
     allow_http: bool,
     credentials: Option<CredentialFiles>,
     identity_env: Option<BTreeMap<String, String>>,
+    sha256: bool,
+}
+
+impl Reach {
+    /// The provider's own endpoint and identity, with path-style requests.
+    fn direct() -> Reach {
+        Reach {
+            endpoint: None,
+            path_style: true,
+            allow_http: false,
+            credentials: None,
+            identity_env: None,
+            sha256: false,
+        }
+    }
 }
 
 impl BlobBuilder {
     pub fn with_endpoint(mut self, endpoint: impl Into<String>) -> Self {
-        self.endpoint = Some(endpoint.into());
+        self.reach.endpoint = Some(endpoint.into());
         self
     }
 
     pub fn with_path_style(mut self, path_style: bool) -> Self {
-        self.path_style = path_style;
+        self.reach.path_style = path_style;
         self
     }
 
     pub fn with_allow_http(mut self, allow_http: bool) -> Self {
-        self.allow_http = allow_http;
+        self.reach.allow_http = allow_http;
         self
     }
 
     pub fn with_credential_files(mut self, credentials: CredentialFiles) -> Self {
-        self.credentials = Some(credentials);
+        self.reach.credentials = Some(credentials);
+        self
+    }
+
+    /// Sends the SHA-256 of each object written to S3, as S3 Object Lock requires.
+    pub fn with_sha256_checksums(mut self) -> Self {
+        self.reach.sha256 = true;
         self
     }
 
     pub async fn build(self) -> DomainResult<ObjectBlobStore> {
         let prefix = object_store::path::Path::parse(&self.prefix).map_err(|_| config_error())?;
-        let store = self
-            .config
-            .build_with(
-                self.endpoint,
-                self.path_style,
-                self.allow_http,
-                self.credentials,
-                self.identity_env,
-            )
-            .await?;
+        let store = self.config.build_with(self.reach).await?;
         Ok(store.prefixed(prefix))
     }
 }
@@ -172,16 +189,15 @@ impl BlobConfig {
                 environment.insert(key.into(), value);
             }
         }
-        builder.identity_env = Some(environment);
+        let reach = &mut builder.reach;
+        reach.identity_env = Some(environment);
         match &mut builder.config {
             Self::S3 { region, .. } => {
-                if let Some(value) = lookup("PUSH_ATTACHMENT_S3_REGION") {
-                    *region = value;
-                }
-                builder.endpoint = lookup("PUSH_ATTACHMENT_S3_ENDPOINT");
-                builder.path_style = bool_value(lookup, "PUSH_ATTACHMENT_S3_PATH_STYLE", true)?;
-                builder.allow_http = bool_value(lookup, "PUSH_ATTACHMENT_S3_ALLOW_HTTP", false)?;
-                builder.credentials = match (
+                *region = lookup("PUSH_ATTACHMENT_S3_REGION").unwrap_or(std::mem::take(region));
+                reach.endpoint = lookup("PUSH_ATTACHMENT_S3_ENDPOINT");
+                reach.path_style = bool_value(lookup, "PUSH_ATTACHMENT_S3_PATH_STYLE", true)?;
+                reach.allow_http = bool_value(lookup, "PUSH_ATTACHMENT_S3_ALLOW_HTTP", false)?;
+                reach.credentials = match (
                     lookup("PUSH_ATTACHMENT_S3_ACCESS_KEY_FILE"),
                     lookup("PUSH_ATTACHMENT_S3_SECRET_KEY_FILE"),
                     lookup("PUSH_ATTACHMENT_S3_SESSION_TOKEN_FILE"),
@@ -196,8 +212,8 @@ impl BlobConfig {
                 };
             }
             Self::Azure { .. } => {
-                builder.endpoint = lookup("PUSH_ATTACHMENT_AZURE_ENDPOINT");
-                builder.allow_http = bool_value(lookup, "PUSH_ATTACHMENT_AZURE_ALLOW_HTTP", false)?;
+                reach.endpoint = lookup("PUSH_ATTACHMENT_AZURE_ENDPOINT");
+                reach.allow_http = bool_value(lookup, "PUSH_ATTACHMENT_AZURE_ALLOW_HTTP", false)?;
             }
             _ => {}
         }
@@ -285,32 +301,27 @@ impl BlobConfig {
         BlobBuilder {
             config: self,
             prefix: prefix.into(),
-            endpoint: None,
-            path_style: true,
-            allow_http: false,
-            credentials: None,
-            identity_env: None,
+            reach: Reach::direct(),
         }
     }
 
     pub async fn build(self) -> DomainResult<ObjectBlobStore> {
-        self.build_with(None, true, false, None, None).await
+        self.build_with(Reach::direct()).await
     }
 
-    async fn build_with(
-        self,
-        endpoint_override: Option<String>,
-        path_style: bool,
-        allow_http: bool,
-        credential_files: Option<CredentialFiles>,
-        identity_env: Option<BTreeMap<String, String>>,
-    ) -> DomainResult<ObjectBlobStore> {
-        if (endpoint_override.is_some() || credential_files.is_some() || allow_http)
+    async fn build_with(self, reach: Reach) -> DomainResult<ObjectBlobStore> {
+        let Reach {
+            endpoint: endpoint_override,
+            allow_http,
+            identity_env,
+            ..
+        } = &reach;
+        if (endpoint_override.is_some() || reach.credentials.is_some() || *allow_http)
             && matches!(&self, Self::Memory | Self::Local { .. } | Self::Gcs { .. })
         {
             return Err(config_error());
         }
-        if credential_files.is_some() && matches!(&self, Self::Azure { .. }) {
+        if reach.credentials.is_some() && matches!(&self, Self::Azure { .. }) {
             return Err(config_error());
         }
         match self {
@@ -325,11 +336,11 @@ impl BlobConfig {
                     .with_account(account)
                     .with_container_name(container);
                 if let Some(authority) = env_value(identity_env.as_ref(), "AZURE_AUTHORITY_HOST") {
-                    validate_endpoint(&authority, allow_http)?;
+                    validate_endpoint(&authority, *allow_http)?;
                     builder = builder.with_authority_host(authority.trim_end_matches('/'));
                 }
-                if let Some(endpoint) = endpoint_override {
-                    let url = validate_endpoint(&endpoint, allow_http)?;
+                if let Some(endpoint) = endpoint_override.clone() {
+                    let url = validate_endpoint(&endpoint, *allow_http)?;
                     builder = builder.with_endpoint(endpoint).with_client_options(
                         ClientOptions::new().with_allow_http(url.scheme() == "http"),
                     );
@@ -363,21 +374,13 @@ impl BlobConfig {
                     .map_err(|_| config_error())
             }
             Self::S3 { bucket, region } => {
-                if let Some(endpoint) = endpoint_override {
-                    build_compatible_s3(
-                        bucket,
-                        region,
-                        endpoint,
-                        credential_files,
-                        path_style,
-                        allow_http,
-                        identity_env.as_ref(),
-                    )
-                    .await
-                } else if credential_files.is_some() {
+                if endpoint_override.is_some() {
+                    build_compatible_s3(bucket, region, reach).await
+                } else if reach.credentials.is_some() {
                     Err(config_error())
                 } else {
-                    build_s3(identity_s3(bucket, region, identity_env.as_ref(), true)?)
+                    let builder = identity_s3(bucket, region, identity_env.as_ref(), true)?;
+                    build_s3(builder, reach.sha256)
                 }
             }
             Self::DevelopmentS3 {
@@ -386,16 +389,12 @@ impl BlobConfig {
                 endpoint,
                 credentials,
             } => {
-                build_compatible_s3(
-                    bucket,
-                    region,
-                    endpoint_override.unwrap_or(endpoint),
-                    credential_files.or(credentials),
-                    path_style,
-                    allow_http,
-                    identity_env.as_ref(),
-                )
-                .await
+                let reach = Reach {
+                    endpoint: Some(endpoint_override.clone().unwrap_or(endpoint)),
+                    credentials: reach.credentials.or(credentials),
+                    ..reach
+                };
+                build_compatible_s3(bucket, region, reach).await
             }
             Self::Gcs { bucket } => {
                 let builder = GoogleCloudStorageBuilder::new()
@@ -452,13 +451,11 @@ fn validate_endpoint(endpoint: &str, allow_http: bool) -> DomainResult<url::Url>
 async fn build_compatible_s3(
     bucket: String,
     region: String,
-    endpoint: String,
-    credentials: Option<CredentialFiles>,
-    path_style: bool,
-    allow_http: bool,
-    identity_env: Option<&BTreeMap<String, String>>,
+    reach: Reach,
 ) -> DomainResult<ObjectBlobStore> {
-    let url = validate_endpoint(&endpoint, allow_http)?;
+    let endpoint = reach.endpoint.ok_or_else(config_error)?;
+    let credentials = reach.credentials;
+    let url = validate_endpoint(&endpoint, reach.allow_http)?;
     if url.path() != "/" {
         return Err(config_error());
     }
@@ -474,10 +471,11 @@ async fn build_compatible_s3(
     {
         return Err(config_error());
     }
+    let identity_env = reach.identity_env.as_ref();
     let mut builder = identity_s3(bucket, region, identity_env, credentials.is_none())?
         .with_endpoint(endpoint)
         .with_allow_http(url.scheme() == "http")
-        .with_virtual_hosted_style_request(!path_style);
+        .with_virtual_hosted_style_request(!reach.path_style);
     if let Some(files) = credentials {
         let access = read_secret(&files.access_key).await?;
         let secret = read_secret(&files.secret_key).await?;
@@ -489,7 +487,7 @@ async fn build_compatible_s3(
             builder = builder.with_token(token.as_str());
         }
     }
-    build_s3(builder)
+    build_s3(builder, reach.sha256)
 }
 
 fn config_error() -> DomainError {
@@ -575,7 +573,11 @@ fn env_value(env: Option<&BTreeMap<String, String>>, key: &str) -> Option<String
     }
 }
 
-fn build_s3(builder: AmazonS3Builder) -> DomainResult<ObjectBlobStore> {
+fn build_s3(builder: AmazonS3Builder, sha256: bool) -> DomainResult<ObjectBlobStore> {
+    let builder = match sha256 {
+        true => builder.with_checksum_algorithm(Checksum::SHA256),
+        false => builder,
+    };
     builder
         .build()
         .map(ObjectBlobStore::cloud)

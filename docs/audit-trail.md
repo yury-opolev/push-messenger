@@ -344,8 +344,11 @@ The trail key uses the key providers of attachments under its own names. push-au
 | `PUSH_AUDIT_KEY_FILE`, `PUSH_AUDIT_KEY_FILE_SECONDARY` | With `local`: files of 32 key bytes. The secondary only unwraps, during a rotation. |
 | `PUSH_AUDIT_KEY_ID`, `PUSH_AUDIT_KEY_UNWRAP_IDS` | With a cloud provider: the key, and older keys that only unwrap. |
 | `PUSH_AUDIT_UNLOCKED_ARCHIVE` | `1` runs with an archive of local files that nothing proves locked. For development only. |
+| `PUSH_AUDIT_S3_ENDPOINT`, `PUSH_AUDIT_S3_REGION` | An S3-compatible endpoint, such as MinIO, and the region. Without a region, `AWS_REGION` or `us-east-1`. |
+| `PUSH_AUDIT_S3_PATH_STYLE`, `PUSH_AUDIT_S3_ALLOW_HTTP` | `false` sends virtual-hosted requests to the endpoint. `true` allows plain HTTP to another host. |
+| `PUSH_AUDIT_S3_ACCESS_KEY_FILE`, `PUSH_AUDIT_S3_SECRET_KEY_FILE`, `PUSH_AUDIT_S3_SESSION_TOKEN_FILE` | Files of the keys for a custom endpoint. AWS itself uses its workload identity. |
 
-A store URL is `file:///path`, `s3://bucket/prefix`, `gs://bucket/prefix` or `https://account.blob.core.windows.net/container/prefix`. A store in memory is refused, because it loses the trail on restart. Local files are synced to disk after each write and delete. A file can become visible before its sync fails. So push-audit syncs a staged part again before it deletes the part's rows, and a finalized day's objects and manifest again before it deletes the day's parts.
+A store URL is `file:///path`, `s3://bucket/prefix`, `gs://bucket/prefix` or `https://account.blob.core.windows.net/container/prefix`. A store in memory is refused, because it loses the trail on restart. The S3 settings apply to both stores. Each object written to S3 carries its SHA-256, as a bucket with S3 Object Lock requires. Local files are synced to disk after each write and delete. A file can become visible before its sync fails. So push-audit syncs a staged part again before it deletes the part's rows, and a finalized day's objects and manifest again before it deletes the day's parts.
 
 ### Heartbeat and outages
 
@@ -398,7 +401,6 @@ These limits stay until the next stage:
 
 - Finalize holds a whole day of records in memory. Reading an object back accepts up to 1 GiB of text. A day of a few million records fits. A larger day needs a streaming finalize.
 - An outbox row that does not hold a valid record stalls the drain. push-audit logs it with the state `stalled` and the row id, and later records wait behind it. Stage S7c moves such rows aside on its own. Until then, remove the row as described below.
-- S3 stores take only the bucket and prefix from the URL. Custom endpoints, such as MinIO, and the checksums that S3 Object Lock needs come later.
 
 To remove an unreadable row, connect to the messaging database as its owner. First copy the row to a safe place for inspection, for example with `\copy (SELECT * FROM messaging.audit_outbox WHERE id = <id>) TO 'row.csv' CSV`. Then run `SELECT messaging.audit_remove_unreadable(<id>)`. It deletes the row, frees its place in the bound and counts it as refused. So the next `sink.outage` record states the gap. Do not delete outbox rows with `TRUNCATE`, which frees nothing.
 
@@ -492,7 +494,7 @@ Agent action arguments and MCP destinations are checked before they are recorded
 
 - The owner route that opts an agent out: auth-svc and the SDK's owner calls. It waits for the agent owner changes in auth-svc. Then the tray's opt-out box can be turned on.
 - An operator command (stage S9) that rebuilds the ledger from the verified manifests of the archive.
-- A finalize that streams a day instead of holding it in memory, a quarantine for unreadable outbox rows, and S3 endpoint options with Object Lock checksums (stage S7c).
+- A finalize that streams a day instead of holding it in memory, and a quarantine for unreadable outbox rows (stage S7c).
 - Checks of the storage lock for S3, Azure and GCS archives (stage S7c). Until then push-audit refuses them.
 
 - Retention (stages S10 and S11): reconcile account deletions from chat's tombstones in `messaging.deleted_user`. A deletion while audit was off has no `account.deleted` marker, but the tombstone keeps the deletion and its time. Apply `retention.deletedAccountDays` from that time.

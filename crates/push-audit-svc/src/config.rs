@@ -9,6 +9,7 @@
 //! | `PUSH_AUDIT_STAGING_URL` | The unlocked staging area of the open day. |
 //! | `PUSH_AUDIT_KEY_PROVIDER` | `local`, or a cloud key provider of attachments. |
 //! | `PUSH_AUDIT_UNLOCKED_ARCHIVE` | `1` skips the lock probe of the archive, for development. |
+//! | `PUSH_AUDIT_S3_*` | The endpoint, region and credential files of S3 stores ([`S3Options`]). |
 //!
 //! In Entra mode the database is named by `PUSH_MESSAGING_DATABASE_HOST`, `_PORT`, `_NAME`,
 //! `_USER` and `_CA_FILE` instead of the URL.
@@ -18,6 +19,7 @@ use push_credentials::{AzureConfig, ConfigProblem, azure_for};
 use push_store::{DatabaseTarget, DatabaseVars, postgres_auth};
 
 use crate::keys::TrailKey;
+use crate::sink::S3Options;
 
 pub const PREVIEW_VARIABLE: &str = "PUSH_AUDIT_PREVIEW";
 pub const ARCHIVE_URL: &str = "PUSH_AUDIT_ARCHIVE_URL";
@@ -69,6 +71,8 @@ pub struct ServiceConfig {
     pub azure: Option<AzureConfig>,
     pub archive_url: String,
     pub staging_url: String,
+    /// How S3 stores are reached.
+    pub s3: S3Options,
     pub key: TrailKey,
     /// Whether the archive must prove its lock at start ([`crate::lock_probe`]).
     pub probe_lock: bool,
@@ -111,6 +115,7 @@ pub fn from_lookup(lookup: &dyn Fn(&str) -> Option<String>) -> Result<Startup, S
         azure,
         archive_url,
         staging_url,
+        s3: S3Options::from_lookup(lookup)?,
         key: TrailKey::from_lookup(lookup)?,
         probe_lock: probe_lock(lookup)?,
     })))

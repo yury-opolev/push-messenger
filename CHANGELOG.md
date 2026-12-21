@@ -6,6 +6,12 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Audit archive hardening (preview).** push-audit reaches S3-compatible stores, such as
+  MinIO, with `PUSH_AUDIT_S3_ENDPOINT`, `_REGION`, `_PATH_STYLE`, `_ALLOW_HTTP` and key
+  files. Each object written to S3 carries its SHA-256, as S3 Object Lock requires. S3,
+  Azure and GCS archives are still refused until a later stage verifies their lock. See
+  [variables](docs/audit-trail.md#variables).
+
 - **Audit sink writer operations (preview).** `auditService.enabled` in the chart deploys
   push-audit and mounts the audit settings into message-svc. It is off by default, and the
   chart then renders as before. The new image target is `audit`. push-audit refuses S3,

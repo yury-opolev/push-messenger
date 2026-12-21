@@ -81,10 +81,12 @@ pub async fn serve(
     push_credentials::install_crypto_provider();
     let backend = check_lock(config.probe_lock, &config.archive_url)?;
     let stores = Stores {
-        locked: sink::open(&config.archive_url)
+        locked: sink::open(&config.archive_url, &config.s3)
             .await
             .context("the archive")?,
-        staging: sink::open(&config.staging_url).await.context("staging")?,
+        staging: sink::open(&config.staging_url, &config.s3)
+            .await
+            .context("staging")?,
         keys: config.key.build(lookup).await?,
     };
     let azure = config.azure.as_ref().map(AzureConfig::source).transpose()?;
