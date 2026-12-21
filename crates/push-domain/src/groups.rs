@@ -30,7 +30,8 @@ where
     N: Notifier,
 {
     /// Creates a group titled `title` (trimmed) with `creator` as its admin and `members`
-    /// as members. Every other member must be an accepted contact of the creator.
+    /// as members. Every other member must be an accepted contact of the creator whose chat
+    /// no owner stopped.
     /// Duplicates, and the creator in `members`, are ignored. A group has at most
     /// `MAX_GROUP_MEMBERS` members, the creator included.
     ///
@@ -72,9 +73,10 @@ where
         Ok(id)
     }
 
-    /// Adds accepted contacts of `admin` to a group as members. Users who are already
-    /// current members are skipped, so adding twice changes nothing; former members
-    /// rejoin. A group has at most `MAX_GROUP_MEMBERS` current members.
+    /// Adds accepted contacts of `admin`, whose chat no owner stopped, to a group as
+    /// members. Users who are already current members are skipped, so adding twice changes
+    /// nothing; former members rejoin. A group has at most `MAX_GROUP_MEMBERS` current
+    /// members.
     ///
     /// A `MembersAdded` entry records the change. The added members see the log from that
     /// entry on, with nothing before it unread, and every active device of theirs starts

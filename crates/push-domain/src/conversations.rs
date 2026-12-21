@@ -24,7 +24,8 @@ where
     C: Clock,
     N: Notifier,
 {
-    /// Returns the direct conversation between two accepted contacts, creating it if needed.
+    /// Returns the direct conversation between two accepted contacts whose chat no owner
+    /// stopped, creating it if needed.
     ///
     /// An agent opening a new one with someone other than its owner passes its owner's
     /// outgoing policy first (spec 2026-11-09 proactive agents §3): `NotAllowedByOwner`,

@@ -28,8 +28,7 @@ where
     /// `allowed` counts the call (`RateLimited`). Two agents that are accepted contacts get
     /// `NotAllowed` (agents talk in messages and cards only); every other refusal is
     /// `NotContact`, so the answer never reveals which ids exist, a block, a stop or an
-    /// agent;
-    /// `Invalid(SelfTarget)` for oneself. Returns whether the caller is an agent (the
+    /// agent; `Invalid(SelfTarget)` for oneself. Returns whether the caller is an agent (the
     /// call is started by an agent).
     ///
     /// [`CALL_GRANT`]: crate::outgoing::CALL_GRANT

@@ -3,8 +3,8 @@
 use push_audit::record::system::{ContactChange, Decider};
 use push_domain::validation::ValidationError;
 use push_domain::{
-    ContactState, ConversationId, DomainError, MessageRef, OutgoingPolicy, OutgoingPolicyChange,
-    StopTx, Store, Tx, UserId,
+    ContactState, ConversationId, DomainError, DomainResult, MessageRef, OutgoingError,
+    OutgoingPolicy, OutgoingPolicyChange, OutgoingState, StopTx, Store, Tx, UserId,
 };
 
 use super::audit::{audited, records};
@@ -386,6 +386,76 @@ async fn a_stop_is_recorded_once<B: Backend>(backend: &B) {
     );
 }
 
+/// The id of the action a held call of the agent waits as.
+fn held<T: std::fmt::Debug>(result: DomainResult<T>) -> uuid::Uuid {
+    match result {
+        Err(DomainError::WaitingForOwner { action_id }) => action_id,
+        other => panic!("expected to wait for the owner, got {other:?}"),
+    }
+}
+
+/// A held chat, group and invite of a pair that is stopped meanwhile end `Failed` with
+/// `not_contact` when the owner approves them: the approval is no way round a stop.
+async fn approving_a_held_action_of_a_stopped_pair_is_refused<B: Backend>(backend: &B) {
+    let (world, owner, agent) = owned(backend).await;
+    let [chat_peer, group_peer, invited, member] = [
+        world.person().await,
+        world.person().await,
+        world.person().await,
+        world.person().await,
+    ];
+    for person in [&chat_peer, &group_peer, &invited, &member] {
+        world.befriend(&agent, person).await;
+    }
+    let policy = |groups| OutgoingPolicyChange {
+        chats: Some(OutgoingPolicy::Ask),
+        groups: Some(groups),
+        ..OutgoingPolicyChange::default()
+    };
+    let set = |groups| {
+        world
+            .svc
+            .set_outgoing_policy(owner.user, agent.user, policy(groups))
+    };
+    set(OutgoingPolicy::Allowed).await.unwrap();
+    let group = world
+        .svc
+        .create_group(agent.user, "Team", &[member.user])
+        .await
+        .unwrap();
+    set(OutgoingPolicy::Ask).await.unwrap();
+    let held_chat = held(world.svc.open_direct(agent.user, chat_peer.user).await);
+    let held_group = held(
+        world
+            .svc
+            .create_group(agent.user, "Other", &[group_peer.user])
+            .await,
+    );
+    let held_invite = held(
+        world
+            .svc
+            .add_members(agent.user, group, &[invited.user])
+            .await,
+    );
+    for peer in [&chat_peer, &group_peer, &invited] {
+        stop(&world, &owner, &agent, peer).await;
+    }
+    for action in [held_chat, held_group, held_invite] {
+        let failed = world
+            .svc
+            .approve_outgoing(owner.user, agent.user, action)
+            .await
+            .unwrap();
+        assert_eq!(failed.state, OutgoingState::Failed);
+        assert_eq!(failed.error, Some(OutgoingError::NotContact));
+    }
+    for peer in [&chat_peer, &group_peer] {
+        let listed = world.svc.list_conversations(peer.user, None).await;
+        assert!(listed.unwrap().is_empty(), "no chat or group was opened");
+    }
+    assert_eq!(world.member(group, &invited).await, None);
+}
+
 pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
     case_list![
         one_owner_of_both_agents_stops_both,
@@ -399,5 +469,6 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
         a_stop_outlives_the_contact,
         a_shared_group_goes_on,
         a_stop_is_recorded_once,
+        approving_a_held_action_of_a_stopped_pair_is_refused,
     ]
 }
