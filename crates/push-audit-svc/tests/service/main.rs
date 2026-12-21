@@ -14,4 +14,5 @@ mod recovery;
 mod run_loop;
 mod s3_store;
 mod sink_state;
+mod streaming;
 mod world;

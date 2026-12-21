@@ -10,8 +10,13 @@
 //! starts before where the chain stands, or is of an older generation than the part before
 //! it, is stale: it is reported and never chained, and its rows were never acknowledged. A
 //! gap or a broken link is no fork, so the walk stops there with an error.
+//!
+//! A part read back keeps only what the walk needs, not its records. [`text`] reads a part
+//! again when its records are needed, so no reader holds a whole day in memory.
 
 use std::collections::{BTreeSet, HashSet};
+
+use chrono::Timelike;
 
 use push_audit::record::Day;
 use push_audit::{ChainedLine, Hash, Segment, decode_line};
@@ -20,15 +25,18 @@ use super::sealed::{Identity, ObjectKind, open, seal};
 use super::{ArchiveError, Stores};
 use crate::sink::TrailStore;
 
-/// One part read back and checked.
+/// One part read back and checked, without its records.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StagedPart {
     pub name: String,
     pub generation: i64,
     /// The outbox rows whose records the part holds, one for each line.
     pub outbox: Vec<i64>,
-    /// The record lines, without line breaks.
-    pub lines: Vec<String>,
+    /// The first and the last record line, without line breaks.
+    pub first_line: String,
+    pub last_line: String,
+    /// The hour of the day when the first record was chained.
+    pub hour: u32,
     pub first_seq: u64,
     pub previous: Hash,
     pub last_seq: u64,
@@ -120,23 +128,41 @@ pub async fn read_named(
 ) -> Result<Vec<StagedPart>, ArchiveError> {
     let mut parts = Vec::new();
     for name in names.iter().cloned() {
-        let sealed = stores
-            .staging
-            .read(&name)
-            .await?
-            .ok_or_else(|| invalid(&name, &"vanished while it was read"))?;
-        let opened = open(stores.keys.as_ref(), &sealed, &name).await?;
-        let lines: Vec<String> = opened.text.lines().map(str::to_string).collect();
-        parts.push(checked(
-            segment,
-            name,
-            opened.identity,
-            opened.outbox,
-            lines,
-        )?);
+        parts.push(read_part(stores, segment, name).await?.0);
     }
     parts.sort_by_key(|part| (part.first_seq, std::cmp::Reverse(part.generation)));
     Ok(parts)
+}
+
+/// The record lines of `part`, each ended by a line break, read again. The part must still be
+/// what it was when it was first read.
+pub async fn text(
+    stores: &Stores,
+    segment: Segment,
+    part: &StagedPart,
+) -> Result<String, ArchiveError> {
+    let (again, lines) = read_part(stores, segment, part.name.clone()).await?;
+    if again != *part {
+        return Err(invalid(&part.name, &"changed since it was first read"));
+    }
+    Ok(lines.iter().map(|line| format!("{line}\n")).collect())
+}
+
+/// A part, checked, and its record lines.
+async fn read_part(
+    stores: &Stores,
+    segment: Segment,
+    name: String,
+) -> Result<(StagedPart, Vec<String>), ArchiveError> {
+    let sealed = stores
+        .staging
+        .read(&name)
+        .await?
+        .ok_or_else(|| invalid(&name, &"vanished while it was read"))?;
+    let opened = open(stores.keys.as_ref(), &sealed, &name).await?;
+    let lines: Vec<String> = opened.text.lines().map(str::to_string).collect();
+    let part = checked(segment, name, opened.identity, opened.outbox, &lines)?;
+    Ok((part, lines))
 }
 
 /// A part whose sealed identity matches its name, with one distinct outbox row for each of
@@ -146,13 +172,14 @@ fn checked(
     name: String,
     sealed: Identity,
     outbox: Vec<i64>,
-    lines: Vec<String>,
+    lines: &[String],
 ) -> Result<StagedPart, ArchiveError> {
     let records = lines
         .iter()
         .map(|line| decode_line(line).map_err(|error| invalid(&name, &error)))
         .collect::<Result<Vec<_>, _>>()?;
-    let (Some(first), Some(last)) = (records.first(), records.last()) else {
+    let ends = (records.first(), records.last(), lines.first(), lines.last());
+    let (Some(first), Some(last), Some(first_line), Some(last_line)) = ends else {
         return Err(invalid(&name, &"holds no records"));
     };
     let distinct: HashSet<&i64> = outbox.iter().filter(|id| **id > 0).collect();
@@ -172,13 +199,15 @@ fn checked(
     }
     Ok(StagedPart {
         generation: sealed.generation,
+        hour: first.recorded_at.0.hour(),
         first_seq: first.seq,
         previous: first.prev_hash,
         last_seq: last.seq,
         last_hash: last.hash,
+        first_line: first_line.clone(),
+        last_line: last_line.clone(),
         name,
         outbox,
-        lines,
     })
 }
 

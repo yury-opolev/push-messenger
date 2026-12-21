@@ -33,6 +33,7 @@ mod label;
 mod manifest;
 pub mod record;
 mod redact;
+mod stream;
 mod strict;
 mod validate;
 mod verify;
@@ -53,6 +54,7 @@ pub use hash::{Hash, HashError};
 pub use label::Label;
 pub use manifest::{Manifest, ManifestObject};
 pub use redact::{Arguments, Destination, REDACTED, Refusal, check_text, check_value};
+pub use stream::{ChainCheck, DayCheck};
 pub use strict::parse_strict;
 pub use validate::{MAX_DAYS_OR_GB, MAX_RECORDS};
 pub use verify::{

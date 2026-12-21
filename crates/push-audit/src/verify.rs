@@ -6,11 +6,10 @@
 
 use std::collections::BTreeSet;
 
-use crate::chain::{ChainedRecord, line_hash};
 use crate::hash::Hash;
 use crate::manifest::{Manifest, ManifestObject};
 use crate::record::Day;
-use crate::strict::{exact, parse_strict};
+use crate::stream::Walk;
 
 /// An archive object as read back: its name and its JSON lines.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,7 +89,7 @@ pub enum Assurance {
 }
 
 impl Assurance {
-    fn of(problems: &[Problem], anchored: bool) -> Assurance {
+    pub(crate) fn of(problems: &[Problem], anchored: bool) -> Assurance {
         match (problems.is_empty(), anchored) {
             (false, _) => Assurance::Failed,
             (true, true) => Assurance::Complete,
@@ -216,7 +215,7 @@ impl RangeWalk<'_> {
 /// This proves only that the day is consistent. Use [`verify_days`] to prove a range complete.
 pub fn verify_day(genesis: Hash, day: &ArchiveDay) -> Verification {
     let manifest = &day.manifest;
-    let mut walk = Walk::new(manifest);
+    let mut walk = Walk::new(manifest.day, manifest.shard, manifest.previous);
     if manifest.previous != genesis {
         walk.problems.push(Problem::ManifestLink {
             day: manifest.day,
@@ -279,112 +278,4 @@ fn check_objects(day: &ArchiveDay, problems: &mut Vec<Problem>) {
             name: object.name.clone(),
         });
     }
-}
-
-/// The state of a walk along the chain of one segment.
-struct Walk {
-    day: Day,
-    shard: u32,
-    records: u64,
-    expected_seq: u64,
-    first_hash: Option<Hash>,
-    last_hash: Hash,
-    problems: Vec<Problem>,
-}
-
-impl Walk {
-    fn new(manifest: &Manifest) -> Walk {
-        Walk {
-            day: manifest.day,
-            shard: manifest.shard,
-            records: 0,
-            expected_seq: 1,
-            first_hash: None,
-            last_hash: manifest.previous,
-            problems: Vec::new(),
-        }
-    }
-
-    fn read_object(&mut self, object: &ArchiveObject) {
-        for (index, line) in object.text.lines().enumerate() {
-            if line.is_empty() {
-                continue;
-            }
-            self.records += 1;
-            match read_line(line) {
-                Ok((record, computed)) => self.step(&record, computed),
-                Err(reason) => self.problems.push(Problem::Unreadable {
-                    object: object.name.clone(),
-                    line: index + 1,
-                    reason,
-                }),
-            }
-        }
-    }
-
-    fn step(&mut self, record: &ChainedRecord, computed: Hash) {
-        let seq = record.seq;
-        if (record.day, record.shard) != (self.day, self.shard) {
-            self.problems.push(Problem::WrongSegment { seq });
-        }
-        self.check_order(seq);
-        if record.prev_hash != self.last_hash {
-            self.problems.push(Problem::BrokenLink { seq });
-        }
-        if computed != record.hash {
-            self.problems.push(Problem::Modified { seq });
-        }
-        self.first_hash.get_or_insert(record.hash);
-        self.last_hash = record.hash;
-    }
-
-    fn check_order(&mut self, seq: u64) {
-        if seq > self.expected_seq {
-            self.problems.push(Problem::Gap {
-                expected: self.expected_seq,
-                found: seq,
-            });
-        } else if seq < self.expected_seq {
-            self.problems.push(Problem::OutOfOrder {
-                expected: self.expected_seq,
-                found: seq,
-            });
-        }
-        match seq.checked_add(1) {
-            Some(after) => self.expected_seq = self.expected_seq.max(after),
-            None => self.problems.push(Problem::SequenceOverflow { seq }),
-        }
-    }
-
-    fn finish(mut self, manifest: &Manifest) -> Verification {
-        if self.records != manifest.records {
-            self.problems.push(Problem::RecordCount {
-                listed: manifest.records,
-                found: self.records,
-            });
-        }
-        if self.first_hash != manifest.first_hash {
-            self.problems.push(Problem::FirstHash);
-        }
-        if self.first_hash.map(|_| self.last_hash) != manifest.last_hash {
-            self.problems.push(Problem::LastHash);
-        }
-        Verification {
-            records: self.records,
-            assurance: Assurance::of(&self.problems, false),
-            problems: self.problems,
-            next_genesis: manifest.hash(),
-        }
-    }
-}
-
-/// Reads a record line and computes the hash it should have.
-fn read_line(line: &str) -> Result<(ChainedRecord, Hash), String> {
-    let mut value = parse_strict(line).map_err(|error| error.to_string())?;
-    let record: ChainedRecord = exact(&value).map_err(|error| error.to_string())?;
-    if let Some(map) = value.as_object_mut() {
-        map.remove("hash");
-    }
-    let computed = line_hash(record.prev_hash, &value).map_err(|error| error.to_string())?;
-    Ok((record, computed))
 }

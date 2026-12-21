@@ -286,7 +286,9 @@ Each batch is chained into the day's segment and written to the staging store as
 
 A drainer that lost its lease may still finish an upload, so a part can fork the chain or land in a finished day. Reading a day walks its chain from the genesis, by sequence number and newest generation first. At a fork the newer generation wins. A part of an older generation than the one before it is stale too. A stale part is logged, never chained, and deleted with the day. Its rows were never acknowledged, so they are drained again. A day is finalized only from the parts that the current drainer recovered or wrote. Any other part of the day, such as an upload that landed after the restart, is stale. A gap or a broken link is no fork, and it stops the drain.
 
-After a day ends, push-audit finalizes it. It groups the parts into one object for each hour and writes them to the archive store. Then it writes the day's manifest, which links to the manifest of the day before. A day without records gets an empty manifest, so the days form one unbroken chain.
+After a day ends, push-audit finalizes it. It groups the parts into one object for each hour and writes them to the archive store. A new object also starts once the text of one passes 64 MiB. Then it writes the day's manifest, which links to the manifest of the day before. A day without records gets an empty manifest, so the days form one unbroken chain.
+
+Finalize never holds a whole day in memory. It holds one object and one part at a time. A first pass builds each object from the staged parts, walks its chain and keeps only its count and hash. A second pass builds the objects again and writes them. Each must match what the first pass found, and a part that changed in between is refused. A third pass reads the objects back one at a time and verifies the day. A restart keeps only the first and last record of each staged part, so it never reads a whole day either.
 
 ### The ledger
 
@@ -399,7 +401,7 @@ The `audit` image is a preview, and the image workflow does not publish it. Buil
 
 These limits stay until the next stage:
 
-- Finalize holds a whole day of records in memory. Reading an object back accepts up to 1 GiB of text. A day of a few million records fits. A larger day needs a streaming finalize.
+- An archive object holds at most 64 MiB of text and one batch more. Reading an object back accepts up to 1 GiB of text.
 - An outbox row that does not hold a valid record stalls the drain. push-audit logs it with the state `stalled` and the row id, and later records wait behind it. Stage S7c moves such rows aside on its own. Until then, remove the row as described below.
 
 To remove an unreadable row, connect to the messaging database as its owner. First copy the row to a safe place for inspection, for example with `\copy (SELECT * FROM messaging.audit_outbox WHERE id = <id>) TO 'row.csv' CSV`. Then run `SELECT messaging.audit_remove_unreadable(<id>)`. It deletes the row, frees its place in the bound and counts it as refused. So the next `sink.outage` record states the gap. Do not delete outbox rows with `TRUNCATE`, which frees nothing.
@@ -494,7 +496,7 @@ Agent action arguments and MCP destinations are checked before they are recorded
 
 - The owner route that opts an agent out: auth-svc and the SDK's owner calls. It waits for the agent owner changes in auth-svc. Then the tray's opt-out box can be turned on.
 - An operator command (stage S9) that rebuilds the ledger from the verified manifests of the archive.
-- A finalize that streams a day instead of holding it in memory, and a quarantine for unreadable outbox rows (stage S7c).
+- A quarantine for unreadable outbox rows (stage S7c).
 - Checks of the storage lock for S3, Azure and GCS archives (stage S7c). Until then push-audit refuses them.
 
 - Retention (stages S10 and S11): reconcile account deletions from chat's tombstones in `messaging.deleted_user`. A deletion while audit was off has no `account.deleted` marker, but the tombstone keeps the deletion and its time. Apply `retention.deletedAccountDays` from that time.

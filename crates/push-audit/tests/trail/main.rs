@@ -5,3 +5,4 @@ mod range;
 mod records;
 mod redact;
 mod samples;
+mod stream;

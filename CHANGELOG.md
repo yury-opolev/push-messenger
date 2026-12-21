@@ -8,7 +8,9 @@ Notable changes for consumers of push-messenger. Newest first.
 
 - **Audit archive hardening (preview).** push-audit reaches S3-compatible stores, such as
   MinIO, with `PUSH_AUDIT_S3_ENDPOINT`, `_REGION`, `_PATH_STYLE`, `_ALLOW_HTTP` and key
-  files. Each object written to S3 carries its SHA-256, as S3 Object Lock requires. S3,
+  files. Each object written to S3 carries its SHA-256, as S3 Object Lock requires.
+  Finalize now streams a day: it holds one object of at most 64 MiB and one part at a
+  time, and verifies the day object by object. S3,
   Azure and GCS archives are still refused until a later stage verifies their lock. See
   [variables](docs/audit-trail.md#variables).
 

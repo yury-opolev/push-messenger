@@ -1,0 +1,237 @@
+//! Verifying a day object by object, so that no reader holds a whole day in memory.
+//!
+//! [`ChainCheck`] walks the chain of a day as its objects are built, before a manifest
+//! exists. [`DayCheck`] checks a finalized day against its manifest, one object at a time, in
+//! the manifest's order. Both find what [`crate::verify_day`] finds.
+
+use std::collections::BTreeSet;
+
+use crate::chain::{ChainedRecord, Segment, line_hash};
+use crate::hash::Hash;
+use crate::manifest::{Manifest, ManifestObject};
+use crate::record::Day;
+use crate::strict::{exact, parse_strict};
+use crate::verify::{ArchiveObject, Assurance, Problem, Verification};
+
+/// The chain of one day, walked object by object as the objects are built.
+pub struct ChainCheck {
+    walk: Walk,
+}
+
+impl ChainCheck {
+    /// A walk of the chain of `segment` that links to `genesis`.
+    pub fn new(segment: Segment, genesis: Hash) -> ChainCheck {
+        ChainCheck {
+            walk: Walk::new(segment.day, segment.shard, genesis),
+        }
+    }
+
+    /// Walks the lines of the next object of the day.
+    pub fn object(&mut self, object: &ArchiveObject) {
+        self.walk.read_object(object);
+    }
+
+    /// The records walked so far.
+    pub fn records(&self) -> u64 {
+        self.walk.records
+    }
+
+    /// The hash of the first record, if there was one.
+    pub fn first_hash(&self) -> Option<Hash> {
+        self.walk.first_hash
+    }
+
+    /// The hash of the last record, if there was one.
+    pub fn last_hash(&self) -> Option<Hash> {
+        self.walk.first_hash.map(|_| self.walk.last_hash)
+    }
+
+    /// What the walk found wrong so far.
+    pub fn problems(&self) -> &[Problem] {
+        &self.walk.problems
+    }
+}
+
+/// A finalized day, checked against its manifest one object at a time.
+pub struct DayCheck {
+    manifest: Manifest,
+    walk: Walk,
+    /// How many of the listed objects were checked.
+    checked: usize,
+}
+
+impl DayCheck {
+    /// Starts the check of the day of `manifest`, whose previous day's manifest has the hash
+    /// `genesis`.
+    pub fn new(genesis: Hash, manifest: Manifest) -> DayCheck {
+        let mut walk = Walk::new(manifest.day, manifest.shard, manifest.previous);
+        if manifest.previous != genesis {
+            walk.problems.push(Problem::ManifestLink {
+                day: manifest.day,
+                expected: genesis,
+            });
+        }
+        let mut seen = BTreeSet::new();
+        for listed in &manifest.objects {
+            if !seen.insert(listed.name.as_str()) {
+                walk.problems.push(Problem::DuplicateListed {
+                    name: listed.name.clone(),
+                });
+            }
+        }
+        DayCheck {
+            manifest,
+            walk,
+            checked: 0,
+        }
+    }
+
+    /// The name of the object to check next, or `None` when every listed object was checked.
+    pub fn next_name(&self) -> Option<&str> {
+        let listed = self.manifest.objects.get(self.checked)?;
+        Some(listed.name.as_str())
+    }
+
+    /// Checks the next object. An object under another name than [`DayCheck::next_name`] is
+    /// not listed there.
+    pub fn object(&mut self, object: &ArchiveObject) {
+        let Some(listed) = self.manifest.objects.get(self.checked) else {
+            return self.unlisted(object);
+        };
+        if listed.name != object.name {
+            return self.unlisted(object);
+        }
+        if ManifestObject::describe(&object.name, &object.text) != *listed {
+            self.walk.problems.push(Problem::ObjectChanged {
+                name: listed.name.clone(),
+            });
+        }
+        self.checked += 1;
+        self.walk.read_object(object);
+    }
+
+    fn unlisted(&mut self, object: &ArchiveObject) {
+        self.walk.problems.push(Problem::ObjectUnlisted {
+            name: object.name.clone(),
+        });
+    }
+
+    /// The outcome. A listed object that was not checked is missing.
+    pub fn finish(mut self) -> Verification {
+        for listed in &self.manifest.objects[self.checked..] {
+            self.walk.problems.push(Problem::ObjectMissing {
+                name: listed.name.clone(),
+            });
+        }
+        self.walk.finish(&self.manifest)
+    }
+}
+
+/// The state of a walk along the chain of one segment.
+pub(crate) struct Walk {
+    day: Day,
+    shard: u32,
+    records: u64,
+    expected_seq: u64,
+    first_hash: Option<Hash>,
+    last_hash: Hash,
+    pub(crate) problems: Vec<Problem>,
+}
+
+impl Walk {
+    /// A walk of the chain of `day` and `shard` that starts at `previous`.
+    pub(crate) fn new(day: Day, shard: u32, previous: Hash) -> Walk {
+        Walk {
+            day,
+            shard,
+            records: 0,
+            expected_seq: 1,
+            first_hash: None,
+            last_hash: previous,
+            problems: Vec::new(),
+        }
+    }
+
+    pub(crate) fn read_object(&mut self, object: &ArchiveObject) {
+        for (index, line) in object.text.lines().enumerate() {
+            if line.is_empty() {
+                continue;
+            }
+            self.records += 1;
+            match read_line(line) {
+                Ok((record, computed)) => self.step(&record, computed),
+                Err(reason) => self.problems.push(Problem::Unreadable {
+                    object: object.name.clone(),
+                    line: index + 1,
+                    reason,
+                }),
+            }
+        }
+    }
+
+    fn step(&mut self, record: &ChainedRecord, computed: Hash) {
+        let seq = record.seq;
+        if (record.day, record.shard) != (self.day, self.shard) {
+            self.problems.push(Problem::WrongSegment { seq });
+        }
+        self.check_order(seq);
+        if record.prev_hash != self.last_hash {
+            self.problems.push(Problem::BrokenLink { seq });
+        }
+        if computed != record.hash {
+            self.problems.push(Problem::Modified { seq });
+        }
+        self.first_hash.get_or_insert(record.hash);
+        self.last_hash = record.hash;
+    }
+
+    fn check_order(&mut self, seq: u64) {
+        if seq > self.expected_seq {
+            self.problems.push(Problem::Gap {
+                expected: self.expected_seq,
+                found: seq,
+            });
+        } else if seq < self.expected_seq {
+            self.problems.push(Problem::OutOfOrder {
+                expected: self.expected_seq,
+                found: seq,
+            });
+        }
+        match seq.checked_add(1) {
+            Some(after) => self.expected_seq = self.expected_seq.max(after),
+            None => self.problems.push(Problem::SequenceOverflow { seq }),
+        }
+    }
+
+    pub(crate) fn finish(mut self, manifest: &Manifest) -> Verification {
+        if self.records != manifest.records {
+            self.problems.push(Problem::RecordCount {
+                listed: manifest.records,
+                found: self.records,
+            });
+        }
+        if self.first_hash != manifest.first_hash {
+            self.problems.push(Problem::FirstHash);
+        }
+        if self.first_hash.map(|_| self.last_hash) != manifest.last_hash {
+            self.problems.push(Problem::LastHash);
+        }
+        Verification {
+            records: self.records,
+            assurance: Assurance::of(&self.problems, false),
+            problems: self.problems,
+            next_genesis: manifest.hash(),
+        }
+    }
+}
+
+/// Reads a record line and computes the hash it should have.
+fn read_line(line: &str) -> Result<(ChainedRecord, Hash), String> {
+    let mut value = parse_strict(line).map_err(|error| error.to_string())?;
+    let record: ChainedRecord = exact(&value).map_err(|error| error.to_string())?;
+    if let Some(map) = value.as_object_mut() {
+        map.remove("hash");
+    }
+    let computed = line_hash(record.prev_hash, &value).map_err(|error| error.to_string())?;
+    Ok((record, computed))
+}

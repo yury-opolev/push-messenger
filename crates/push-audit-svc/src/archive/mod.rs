@@ -9,6 +9,7 @@ pub mod finalize;
 pub mod format_jsonl;
 pub mod ledger;
 pub mod marker;
+pub mod objects;
 mod reconcile;
 pub mod recover;
 pub mod sealed;
@@ -174,8 +175,8 @@ fn resume(
     genesis: Hash,
     parts: &[StagedPart],
 ) -> Result<ChainWriter, ArchiveError> {
-    let first = parts.first().and_then(|part| part.lines.first());
-    let last = parts.last().and_then(|part| part.lines.last());
+    let first = parts.first().map(|part| &part.first_line);
+    let last = parts.last().map(|part| &part.last_line);
     let (Some(first), Some(last)) = (first, last) else {
         return Ok(ChainWriter::new(segment, genesis));
     };
