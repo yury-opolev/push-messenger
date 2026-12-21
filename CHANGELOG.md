@@ -14,7 +14,8 @@ Notable changes for consumers of push-messenger. Newest first.
   no longer stalls the drain. push-audit moves it to `messaging.audit_quarantine` with its
   payload, frees its place in the bound and records the gap as `outbox.quarantined`.
   Migration 0024 adds the table. See
-  [unreadable outbox rows](docs/audit-trail.md#unreadable-outbox-rows). S3,
+  [unreadable outbox rows](docs/audit-trail.md#unreadable-outbox-rows). The image
+  workflow now scans and publishes `ghcr.io/yury-opolev/push-audit`. S3,
   Azure and GCS archives are still refused until a later stage verifies their lock. See
   [variables](docs/audit-trail.md#variables).
 

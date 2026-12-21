@@ -1,12 +1,12 @@
-# Publishes the four server images, built from deploy/docker/Dockerfile (targets auth,
-# message-svc, gateway and worker), linux/amd64 only, with provenance and an SBOM:
+# Publishes the five server images, built from deploy/docker/Dockerfile (targets auth,
+# message-svc, gateway, worker and audit), linux/amd64 only, with provenance and an SBOM:
 #
-#   ghcr.io/yury-opolev/push-auth, push-message-svc, push-gateway, push-worker
+#   ghcr.io/yury-opolev/push-auth, push-message-svc, push-gateway, push-worker, push-audit
 #
 # Every image is tagged with the full commit id; a v<version> tag also adds <version>.
 # Runs on main when the inputs of the images change, on a v* tag, and by hand
-# (workflow_dispatch); a manual run publishes only from main or a v* tag. One job builds all four, so the shared builder stage (the Rust
-# build) is compiled once and the later targets reuse it from the build cache. All four
+# (workflow_dispatch); a manual run publishes only from main or a v* tag. One job builds all five, so the shared builder stage (the Rust
+# build) is compiled once and the later targets reuse it from the build cache. All five
 # are loaded and scanned before any is pushed; a fixable HIGH or CRITICAL finding fails
 # the run. docs/deployment-configuration.md, "Images".
 name: server-images
@@ -62,7 +62,7 @@ jobs:
             fi
             tags+=("$version")
           fi
-          for name in auth message_svc gateway worker; do
+          for name in auth message_svc gateway worker audit; do
             {
               echo "push_${name}_tags<<END_OF_TAGS"
               for tag in "${tags[@]}"; do
@@ -134,6 +134,20 @@ jobs:
           cache-from: type=gha,scope=server-images
         env:
           SOURCE_DATE_EPOCH: ${{ steps.meta.outputs.epoch }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          target: audit
+          platforms: linux/amd64
+          load: true
+          tags: push-audit:check
+          labels: |
+            org.opencontainers.image.source=${{ env.SOURCE }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=server-images
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.meta.outputs.epoch }}
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           trivyignores: deploy/helm/trivyignore/cc-debian13.yaml
@@ -162,6 +176,14 @@ jobs:
         with:
           trivyignores: deploy/helm/trivyignore/cc-debian13.yaml
           image-ref: push-worker:check
+          version: v0.76.1
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          trivyignores: deploy/helm/trivyignore/cc-debian13.yaml
+          image-ref: push-audit:check
           version: v0.76.1
           severity: HIGH,CRITICAL
           ignore-unfixed: true
@@ -241,6 +263,23 @@ jobs:
           cache-from: type=gha,scope=server-images
         env:
           SOURCE_DATE_EPOCH: ${{ steps.meta.outputs.epoch }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: push-audit
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          target: audit
+          platforms: linux/amd64
+          push: true
+          provenance: mode=max
+          sbom: true
+          tags: ${{ steps.meta.outputs.push_audit_tags }}
+          labels: |
+            org.opencontainers.image.source=${{ env.SOURCE }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=server-images
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.meta.outputs.epoch }}
       # The pushed amd64 image must be the scanned one: the layer diff_ids of each pushed
       # image must equal those of the image that was loaded and scanned (diff_ids do not
       # depend on the image store). A mismatch fails the run. The images are already
@@ -252,6 +291,7 @@ jobs:
           MESSAGE_DIGEST: ${{ steps.push-message-svc.outputs.digest }}
           GATEWAY_DIGEST: ${{ steps.push-gateway.outputs.digest }}
           WORKER_DIGEST: ${{ steps.push-worker.outputs.digest }}
+          AUDIT_DIGEST: ${{ steps.push-audit.outputs.digest }}
         run: |
           set -euo pipefail
           declare -A digests=(
@@ -259,9 +299,10 @@ jobs:
             [push-message-svc]="$MESSAGE_DIGEST"
             [push-gateway]="$GATEWAY_DIGEST"
             [push-worker]="$WORKER_DIGEST"
+            [push-audit]="$AUDIT_DIGEST"
           )
           failed=0
-          for name in push-auth push-message-svc push-gateway push-worker; do
+          for name in push-auth push-message-svc push-gateway push-worker push-audit; do
             index="$REGISTRY/$name@${digests[$name]}"
             amd64=$(docker buildx imagetools inspect "$index" --raw |
               jq -er '.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64") | .digest')
@@ -281,17 +322,19 @@ jobs:
           MESSAGE_DIGEST: ${{ steps.push-message-svc.outputs.digest }}
           GATEWAY_DIGEST: ${{ steps.push-gateway.outputs.digest }}
           WORKER_DIGEST: ${{ steps.push-worker.outputs.digest }}
+          AUDIT_DIGEST: ${{ steps.push-audit.outputs.digest }}
         run: |
           declare -A digests=(
             [push-auth]="$AUTH_DIGEST"
             [push-message-svc]="$MESSAGE_DIGEST"
             [push-gateway]="$GATEWAY_DIGEST"
             [push-worker]="$WORKER_DIGEST"
+            [push-audit]="$AUDIT_DIGEST"
           )
           {
             echo "### Published"
             echo
-            for name in push-auth push-message-svc push-gateway push-worker; do
+            for name in push-auth push-message-svc push-gateway push-worker push-audit; do
               while read -r reference; do
                 tag="${reference##*:}"
                 echo "\`$REGISTRY/$name:$tag@${digests[$name]}\`"

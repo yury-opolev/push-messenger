@@ -395,7 +395,7 @@ The chart refuses `auditService` without `audit.enabled` or a primary sink, and 
 
 `auditService.archiveUrl` and `auditService.stagingUrl` name the two stores. The chart refuses a cloud archive, as push-audit does. So the archive is a folder such as `file:///var/lib/push-audit/archive`, which needs `auditService.unlockedArchive: true` and `auditService.volume`. That volume is mounted at `/var/lib/push-audit`. Staging may be a cloud store or another folder there. A local trail key is 32 raw bytes under `audit-trail-key` in the Secret `auditService.key.secretName`. Keep it apart from the application keys. A cloud key uses `auditService.key.provider` and `auditService.key.id`. Azure stores and keys need the workload identity of the Entra ID mode.
 
-The `audit` image is a preview, and the image workflow does not publish it. Build it from the target `audit` of `deploy/docker/Dockerfile` and push it to your registry. Scan it as CI does, with Trivy. Then pin it by digest in `images.audit`, as the other images.
+The image workflow publishes the `audit` image as `ghcr.io/yury-opolev/push-audit`, scanned as the other server images. It is a preview. Pin it by digest in `images.audit`, as the other images. You may also build it from the target `audit` of `deploy/docker/Dockerfile`.
 
 ### Limits
 

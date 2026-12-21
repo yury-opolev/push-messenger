@@ -739,13 +739,14 @@ Build coturn with `docker build -f deploy/docker/coturn.Dockerfile -t <registry>
 
 ### Published server images
 
-This repository publishes the four server images to GitHub Container Registry
+This repository publishes the five server images to GitHub Container Registry
 (`.github/workflows/server-images.yml`):
 
 - `ghcr.io/yury-opolev/push-auth`
 - `ghcr.io/yury-opolev/push-message-svc`
 - `ghcr.io/yury-opolev/push-gateway`
 - `ghcr.io/yury-opolev/push-worker`
+- `ghcr.io/yury-opolev/push-audit`, the audit sink writer, a preview
 
 They are for `linux/amd64` only. Each image has a tag with the full 40-character
 id of the commit of the run. A `v<version>` git tag adds the tag `<version>`. Each image carries
