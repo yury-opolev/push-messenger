@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use bytes::BytesMut;
 use chrono::{DateTime, Utc};
 use futures_util::{StreamExt, stream, stream::BoxStream};
+use object_store::aws::{AmazonS3, AwsCredentialProvider};
 use object_store::{
     Attribute, Attributes, GetOptions, GetRange, MultipartUpload, ObjectMeta, ObjectStore,
     ObjectStoreExt, PutMode, PutMultipartOptions, PutOptions,
@@ -32,6 +33,7 @@ pub struct ObjectBlobStore {
     scope: String,
     scans: Arc<Mutex<HashMap<&'static str, Scan>>>,
     staging_cursor: Arc<Mutex<Option<String>>>,
+    s3_credentials: Option<AwsCredentialProvider>,
 }
 
 struct Scan {
@@ -60,6 +62,7 @@ impl ObjectBlobStore {
             scope: String::new(),
             scans: Arc::default(),
             staging_cursor: Arc::default(),
+            s3_credentials: None,
         }
     }
 
@@ -68,6 +71,20 @@ impl ObjectBlobStore {
         let mut store = Self::new(backend.clone());
         store.pager = Some(backend);
         store
+    }
+
+    /// An S3 store that keeps its credentials, for the requests that `object_store` cannot
+    /// send, such as reading a bucket's Object Lock settings.
+    pub(crate) fn s3(backend: AmazonS3) -> Self {
+        let credentials = Arc::clone(backend.credentials());
+        let mut store = Self::cloud(backend);
+        store.s3_credentials = Some(credentials);
+        store
+    }
+
+    /// The credentials of an S3 store. `None` for any other store.
+    pub fn s3_credentials(&self) -> Option<AwsCredentialProvider> {
+        self.s3_credentials.clone()
     }
 
     pub(crate) fn prefixed(mut self, prefix: Path) -> Self {

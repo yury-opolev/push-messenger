@@ -72,6 +72,17 @@ pub struct Stores {
     pub keys: Arc<dyn KeyWrapper>,
 }
 
+impl Stores {
+    /// The stores for one attempt to finalize or verify a day: the archive pins the versions
+    /// that this attempt writes and reads, and forgets them when the attempt ends.
+    pub fn attempt(&self) -> Stores {
+        Stores {
+            locked: self.locked.attempt(),
+            ..self.clone()
+        }
+    }
+}
+
 /// A record taken from the outbox, with its row id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Queued {

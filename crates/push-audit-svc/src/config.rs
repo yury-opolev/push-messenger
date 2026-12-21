@@ -8,7 +8,7 @@
 //! | `PUSH_AUDIT_ARCHIVE_URL` | The locked archive: finalized days and manifests. |
 //! | `PUSH_AUDIT_STAGING_URL` | The unlocked staging area of the open day. |
 //! | `PUSH_AUDIT_KEY_PROVIDER` | `local`, or a cloud key provider of attachments. |
-//! | `PUSH_AUDIT_UNLOCKED_ARCHIVE` | `1` skips the lock probe of the archive, for development. |
+//! | `PUSH_AUDIT_UNLOCKED_ARCHIVE` | `1` runs with an archive of local files, unverified, for development. |
 //! | `PUSH_AUDIT_S3_*` | The endpoint, region and credential files of S3 stores ([`S3Options`]). |
 //!
 //! In Entra mode the database is named by `PUSH_MESSAGING_DATABASE_HOST`, `_PORT`, `_NAME`,
@@ -121,8 +121,9 @@ pub fn from_lookup(lookup: &dyn Fn(&str) -> Option<String>) -> Result<Startup, S
     })))
 }
 
-/// Whether the lock probe runs. `PUSH_AUDIT_UNLOCKED_ARCHIVE=1` skips it, for development
-/// only: nothing then proves that the archive refuses changes.
+/// Whether the lock probe runs. `PUSH_AUDIT_UNLOCKED_ARCHIVE=1` lets an archive of local
+/// files run without it, for development only: nothing then proves that the archive refuses
+/// changes. An S3 archive is always verified.
 fn probe_lock(lookup: &dyn Fn(&str) -> Option<String>) -> Result<bool, StartupError> {
     match lookup(UNLOCKED_ARCHIVE).as_deref().map(str::trim) {
         None | Some("") => Ok(true),

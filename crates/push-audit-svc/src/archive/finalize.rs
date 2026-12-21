@@ -48,6 +48,8 @@ pub async fn finalize(
     ledger: &mut dyn Ledger,
     closing: Closing<'_>,
 ) -> Result<Hash, ArchiveError> {
+    let attempt = stores.attempt();
+    let stores = &attempt;
     let Closing {
         segment,
         genesis,
@@ -146,6 +148,8 @@ async fn publish(source: Source<'_>, manifest: &Manifest) -> Result<(), ArchiveE
 /// verified against the recorded hash, and synced again. Manifests of former drainers for
 /// that day are reported and ignored.
 pub async fn official(stores: &Stores, recorded: &FinalizedDay) -> Result<Manifest, ArchiveError> {
+    let attempt = stores.attempt();
+    let stores = &attempt;
     let segment = Segment {
         day: recorded.day,
         shard: recorded.shard,

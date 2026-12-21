@@ -22,11 +22,11 @@ use tokio_util::sync::CancellationToken;
 use crate::archive::ledger::Ledger;
 use crate::archive::recover::Recovery;
 use crate::archive::{Archive, Stores};
-use crate::config::{ServiceConfig, Startup, UNLOCKED_ARCHIVE, from_lookup};
+use crate::config::{ServiceConfig, Startup, from_lookup};
 use crate::drain::Drain;
-use crate::lock_probe::{self, Backend};
+use crate::lock_probe::{self, Backend, Demand, lock_days};
 use crate::quarantine::{self, Unreadable};
-use crate::sink;
+use crate::sink::{self, TrailStore};
 use crate::sink_state::{self, Beat};
 use crate::trail::{Trail, Unverified};
 use crate::trail_notes;
@@ -81,11 +81,12 @@ pub async fn serve(
     shutdown: CancellationToken,
 ) -> anyhow::Result<()> {
     push_credentials::install_crypto_provider();
-    let backend = check_lock(config.probe_lock, &config.archive_url)?;
+    let locked = sink::open_archive(&config.archive_url, &config.s3)
+        .await
+        .context("the archive")?;
+    let backend = verify_lock(&config, &locked).await?;
     let stores = Stores {
-        locked: sink::open(&config.archive_url, &config.s3)
-            .await
-            .context("the archive")?,
+        locked: locked.requiring_lock(lock_days(&config.audit.retention)),
         staging: sink::open(&config.staging_url, &config.s3)
             .await
             .context("staging")?,
@@ -95,7 +96,7 @@ pub async fn serve(
     let tokens = tokens_for(&config.database, azure.as_ref(), shutdown.clone()).await?;
     let connector = Connector::for_target(&config.database, tokens.as_ref())?;
     let trail = Trail {
-        unverified: Some(Unverified {
+        unverified: (backend == Backend::Files).then(|| Unverified {
             backend: backend.name(),
             run: uuid::Uuid::new_v4(),
         }),
@@ -105,15 +106,17 @@ pub async fn serve(
     Ok(())
 }
 
-/// Refuses an archive whose lock this stage cannot verify. A store of local files passes
-/// only with the development override, unverified, and the trail then says so.
-fn check_lock(probe_lock: bool, archive_url: &str) -> anyhow::Result<Backend> {
-    let backend = lock_probe::check(archive_url, !probe_lock).context("the archive's lock")?;
-    tracing::warn!(
-        backend = backend.name(),
-        "{UNLOCKED_ARCHIVE}=1: NOTHING PROVES THAT THE ARCHIVE REFUSES CHANGES; each session \
-         records archive.unverified; use it for development only"
-    );
+/// Proves the archive's lock, or refuses an archive whose lock this stage cannot verify. A
+/// store of local files passes only with the development override, unverified, and the trail
+/// then says so.
+async fn verify_lock(config: &ServiceConfig, archive: &TrailStore) -> anyhow::Result<Backend> {
+    let demand = Demand {
+        unlocked_override: !config.probe_lock,
+        days: lock_days(&config.audit.retention),
+        now: Timestamp(Utc::now()),
+    };
+    let verified = lock_probe::verify(archive, &config.archive_url, demand).await;
+    let (backend, _) = verified.context("the archive's lock")?;
     Ok(backend)
 }
 

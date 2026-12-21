@@ -6,6 +6,18 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Verified S3 archive lock (preview).** push-audit now runs with an S3 archive. At each
+  start it proves the bucket's Object Lock. The default retention must be in compliance mode
+  and last at least as long as the retention. A probe object under `lock-probe/` must keep
+  its locked version through a delete marker, an overwrite and a version delete. push-audit
+  reads each archive object by its only version. It refuses an object that a delete marker
+  or a newer version hides. Before the ledger records a day, each of its objects must be
+  retained in compliance mode for the retention, because the bucket default can change. A
+  short retention in compliance mode is extended in place, which needs `s3:PutObjectRetention`.
+  Do not expire current versions in the archive. The chart accepts an `s3://` archive
+  without the development override. Azure and GCS archives are still refused until stage
+  S7e. MinIO tests do not prove a provider's WORM storage. See [S3 Object Lock](docs/audit-trail.md#s3-object-lock).
+
 - **Invitations, admins, admin history and disabling a person.** New setting
   `PUSH_AUTH_JOIN_POLICY` (chart `auth.joinPolicy`): `open` (default) or `invite`. With
   `invite`, a new person sends a one-time code in `invitation_code` on the external

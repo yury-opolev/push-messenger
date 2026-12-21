@@ -4,8 +4,10 @@
 
 use std::path::PathBuf;
 
+use object_store::aws::AwsCredentialProvider;
 use push_blob::config::{BlobBuilder, BlobConfig, CredentialFiles};
 
+use super::{S3Bucket, SinkError};
 use crate::config::StartupError;
 
 pub const S3_ENDPOINT: &str = "PUSH_AUDIT_S3_ENDPOINT";
@@ -68,10 +70,9 @@ impl S3Options {
         {
             return None;
         }
-        let region = self.region.clone().or_else(region_of_environment);
         let config = BlobConfig::S3 {
             bucket: bucket.into(),
-            region: region.unwrap_or_else(|| "us-east-1".into()),
+            region: self.region(),
         };
         let mut builder = config
             .builder(url.path().trim_matches('/'))
@@ -93,6 +94,32 @@ impl S3Options {
             });
         }
         Some(builder)
+    }
+
+    /// The bucket of the S3 store at `url`, for the signed requests that `object_store` cannot
+    /// send. `None` when [`S3Options::builder`] has no builder for `url`.
+    pub fn bucket(
+        &self,
+        url: &url::Url,
+        credentials: AwsCredentialProvider,
+    ) -> Option<Result<S3Bucket, SinkError>> {
+        self.builder(url)?;
+        let bucket = url.host_str()?;
+        let base = match (&self.endpoint, self.virtual_hosted) {
+            (Some(endpoint), true) => bucket_endpoint(endpoint, bucket)?,
+            (Some(endpoint), false) => format!("{}/{bucket}", endpoint.trim_end_matches('/')),
+            (None, _) => format!("https://s3.{}.amazonaws.com/{bucket}", self.region()),
+        };
+        let base = url::Url::parse(&base).ok()?;
+        Some(S3Bucket::new(base, url.path(), self.region(), credentials))
+    }
+
+    /// The region: the configured one, then `AWS_REGION`, `AWS_DEFAULT_REGION` or `us-east-1`.
+    fn region(&self) -> String {
+        self.region
+            .clone()
+            .or_else(region_of_environment)
+            .unwrap_or_else(|| "us-east-1".into())
     }
 }
 
@@ -220,6 +247,30 @@ mod tests {
         };
         let url = url::Url::parse("s3://trail/archive").unwrap();
         assert!(hosted.builder(&url).is_none());
+    }
+
+    #[test]
+    fn the_bucket_of_signed_requests_is_reached_as_the_store_is() {
+        let credentials: AwsCredentialProvider = std::sync::Arc::new(
+            object_store::StaticCredentialProvider::new(object_store::aws::AwsCredential {
+                key_id: "access".into(),
+                secret_key: "secret".into(),
+                token: None,
+            }),
+        );
+        let url = url::Url::parse("s3://trail/archive").unwrap();
+        let minio = |virtual_hosted| S3Options {
+            endpoint: Some("http://minio.example:9000/".into()),
+            region: Some("eu-west-1".into()),
+            virtual_hosted,
+            ..S3Options::default()
+        };
+        for options in [S3Options::default(), minio(false), minio(true)] {
+            let bucket = options.bucket(&url, credentials.clone()).unwrap();
+            assert!(bucket.is_ok());
+        }
+        let refused = url::Url::parse("s3://trail/archive?x=1").unwrap();
+        assert!(S3Options::default().bucket(&refused, credentials).is_none());
     }
 
     #[test]

@@ -29,6 +29,23 @@ pub async fn open(url: &str, s3: &S3Options) -> Result<TrailStore, SinkError> {
     }
 }
 
+/// Opens the archive at `url`, as [`open`] does. An S3 archive reads each object by its only
+/// version, because S3 Object Lock keeps every version ([`super::bucket`]).
+pub async fn open_archive(url: &str, s3: &S3Options) -> Result<TrailStore, SinkError> {
+    let parsed = url::Url::parse(url).map_err(|_| refused())?;
+    if parsed.scheme() != "s3" {
+        return open(url, s3).await;
+    }
+    let builder = s3.builder(&parsed).ok_or_else(refused)?;
+    let blobs = builder.build().await.map_err(|_| refused())?;
+    let credentials = blobs.s3_credentials().ok_or_else(refused)?;
+    let bucket = s3.bucket(&parsed, credentials).ok_or_else(refused)??;
+    Ok(TrailStore::versioned(
+        blobs.object_store(),
+        Arc::new(bucket),
+    ))
+}
+
 /// The cloud store that `builder` describes.
 async fn cloud(builder: BlobBuilder) -> Result<TrailStore, SinkError> {
     let store = builder.build().await.map_err(|_| refused())?;
@@ -80,6 +97,24 @@ mod tests {
         assert!(store.is_ok(), "{store:?}");
         let s3 = open("s3://trail-bucket/archive", &S3Options::default()).await;
         assert!(s3.is_ok(), "{s3:?}");
+    }
+
+    #[tokio::test]
+    async fn only_an_s3_archive_reads_by_versions() {
+        let options = S3Options::default();
+        let s3 = open_archive("s3://trail-bucket/archive", &options)
+            .await
+            .unwrap();
+        let gcs = open_archive("gs://trail-bucket/archive", &options)
+            .await
+            .unwrap();
+
+        assert!(s3.bucket().is_some());
+        assert!(gcs.bucket().is_none());
+        for url in ["not a url", "s3://trail-bucket/archive?x=1"] {
+            let refused = open_archive(url, &options).await.unwrap_err();
+            assert!(matches!(refused, SinkError::Open(_)), "{refused}");
+        }
     }
 
     #[tokio::test]

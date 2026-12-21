@@ -27,18 +27,19 @@ folder of auditService.volume. Arguments: name, value, root.
 {{- end -}}
 
 {{/*
-Fails for an archive whose lock push-audit cannot verify yet: every cloud store. A store of
-local files cannot be locked, so it needs the development override.
+Fails for an archive whose lock push-audit cannot verify yet: Azure and GCS. push-audit
+verifies an S3 archive at start. A store of local files cannot be locked, so it needs the
+development override.
 */}}
 {{- define "push.checkAuditArchive" -}}
 {{- $url := toString .Values.auditService.archiveUrl -}}
 {{- $scheme := regexReplaceAll "://.*$" $url "" -}}
-{{- $backends := dict "s3" "s3" "https" "azure" "gs" "gcs" -}}
+{{- $backends := dict "https" "azure" "gs" "gcs" -}}
 {{- if hasKey $backends $scheme -}}
-{{- fail (printf "auditService.archiveUrl: WORM verification for %s is not yet supported (S7d); push-audit refuses this archive" (get $backends $scheme)) -}}
+{{- fail (printf "auditService.archiveUrl: WORM verification for %s is not yet supported (S7e); push-audit refuses this archive" (get $backends $scheme)) -}}
 {{- end -}}
 {{- include "push.checkAuditStore" (dict "name" "auditService.archiveUrl" "value" .Values.auditService.archiveUrl "root" .) -}}
-{{- if not .Values.auditService.unlockedArchive -}}
+{{- if and (hasPrefix "file://" $url) (not .Values.auditService.unlockedArchive) -}}
 {{- fail "auditService.archiveUrl: a store of local files cannot be locked; set auditService.unlockedArchive true, for development only" -}}
 {{- end -}}
 {{- end -}}
