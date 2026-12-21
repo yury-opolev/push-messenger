@@ -6,6 +6,7 @@ mod acting;
 mod calling;
 mod clock;
 mod contact_calls;
+mod contact_detail;
 mod contacts;
 mod control;
 mod conversation;

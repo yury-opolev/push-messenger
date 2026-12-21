@@ -432,6 +432,42 @@ async fn two_agents_stop_at_the_limit_and_say_so_once() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_answer_refused_as_not_contact_is_final() {
+    let h = guarded(None).await;
+    let peer = foreign_agent(&h, "peer");
+    let with_peer = h.messenger.conversation_with(peer);
+    turn(&h, peer, "hi", 1).await;
+    let sent = h
+        .messenger
+        .calls()
+        .into_iter()
+        .find_map(|call| match call {
+            Call::SendText { id, .. } => Some(id),
+            _ => None,
+        })
+        .expect("the answer was sent");
+    h.messenger.inject(Event::SendFailed {
+        conversation_id: with_peer,
+        client_msg_id: sent,
+        kind: push_sdk::OutboxKind::Send,
+        error: server_error("not_contact"),
+    });
+    settle().await;
+    let calls = h.messenger.calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, Call::RequestContact { .. })),
+        "no new request"
+    );
+    assert_eq!(
+        echoes(&h, with_peer),
+        ["echo: hi"],
+        "no new turn, no resend"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn send_message_counts_and_is_refused_in_a_paused_chat() {
     let h = guarded(4).await;
     let peer = foreign_agent(&h, "peer");

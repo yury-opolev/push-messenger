@@ -12,14 +12,13 @@
 //! Logs carry the action's kind and result code only (`agent_action`): never a text, a
 //! handle or a group's name.
 
-use push_sdk::{
-    ClientMsgId, ContactState, ConversationId, OutgoingAction, OutgoingState, SdkError, UserId,
-};
+use push_sdk::{ClientMsgId, ConversationId, OutgoingAction, OutgoingState, SdkError, UserId};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::calling::Purpose;
 use super::contact_calls::Caller;
+use super::contact_detail::requested;
 use super::{Core, Internal};
 use crate::actions::{
     Action, ActionCode, ActionRequest, ActionResult, Target, group_name, handle, parse_group,
@@ -501,8 +500,8 @@ async fn run_checked<M: Messenger + ?Sized>(
     Ok(match action {
         Action::RequestContact { handle } => {
             let peer = find(messenger, &handle).await?;
-            match messenger.request_contact(peer.user_id).await {
-                Ok(state) => Acted::Finished(ActionResult::done(contact_detail(state, &peer))),
+            match requested(messenger, &peer).await {
+                Ok(detail) => Acted::Finished(ActionResult::done(detail)),
                 Err(error) => refused(
                     &error,
                     PendingKind::Request {
@@ -660,19 +659,6 @@ fn groups_refused(error: &SdkError, pending: PendingKind) -> Acted {
         ));
     }
     refused(error, pending)
-}
-
-/// The relationship after a contact request, for the backend.
-fn contact_detail(state: ContactState, peer: &Peer) -> String {
-    let handle = &peer.handle;
-    match state {
-        ContactState::Accepted => format!("@{handle} is a contact"),
-        ContactState::Blocked => format!("@{handle} is blocked"),
-        ContactState::RequestedIn => format!("@{handle} asked first; the owner decides"),
-        ContactState::RequestedOut | ContactState::None => {
-            format!("contact request sent to @{handle}")
-        }
-    }
 }
 
 /// `outgoing`: how many actions wait, and one line per action.
