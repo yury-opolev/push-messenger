@@ -171,3 +171,47 @@ async fn everyone_but_the_owner_finds_no_stop_routes() {
     }
     assert_eq!(stub.calls(), Vec::<String>::new());
 }
+
+#[tokio::test]
+async fn the_stop_routes_need_a_token_and_obey_the_owner_limit() {
+    let (_world, auth, plain, owner) = setup().await;
+    let agent = new_agent(&plain, &owner.access_token, "atlas").await;
+    let stub = Arc::new(Stub::default());
+    let api = with_owners(auth, Arc::clone(&stub));
+    let peer = Uuid::now_v7();
+    let routes = [
+        ("GET", format!("/v1/agents/{agent}/stops")),
+        ("PUT", format!("/v1/agents/{agent}/stops/{peer}")),
+        ("DELETE", format!("/v1/agents/{agent}/stops/{peer}")),
+    ];
+    for (method, path) in &routes {
+        let (status, _) = call(&api, method, path, "", json!({})).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
+    }
+    let token = owner.access_token.as_str();
+    for _ in 0..600 {
+        let (status, _) = call(&api, "GET", &routes[0].1, token, json!({})).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    for (method, path) in &routes {
+        let (status, answer) = call(&api, method, path, token, json!({})).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{method} {path}");
+        assert_eq!(answer["error"]["code"], "rate_limited");
+    }
+    assert_eq!(
+        stub.calls().len(),
+        600,
+        "a refused call never reaches message-svc"
+    );
+}
+
+#[test]
+fn an_older_message_svc_is_unavailable_not_a_missing_agent() {
+    for rpc in ["StopPeer", "AllowPeer", "ListStops"] {
+        let older = tonic::Status::unimplemented("");
+        assert!(matches!(
+            crate::owners::refused(rpc, &older),
+            AuthError::Unavailable
+        ));
+    }
+}

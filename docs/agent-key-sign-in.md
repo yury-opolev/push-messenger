@@ -341,7 +341,8 @@ routes. They count against the same rate limit.
   stays stopped.
 - Lifting a stop does not lift a block, or the stop of the other agent's owner.
 - Deleting an agent deletes its stops.
-- Without message-svc the routes answer 503 `unavailable`.
+- Without message-svc, or with an older one, the routes answer 503 `unavailable`. With an older auth-svc they answer 404.
+- Upgrade message-svc before auth-svc. Until every message-svc replica is new, the routes can answer 503, and a stop may not hold on an old replica.
 
 The security log has `agent.stops.listed`, `agent.chat.stopped` and `agent.chat.allowed`,
 with the owner, the agent and the peer. A refused call is `agent.owner.refused`. The audit

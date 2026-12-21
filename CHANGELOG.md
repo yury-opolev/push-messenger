@@ -14,9 +14,10 @@ Notable changes for consumers of push-messenger. Newest first.
   both are in go on. The security log has `agent.stops.listed`, `agent.chat.stopped` and
   `agent.chat.allowed`. The audit trail has `contact.changed` records with the new changes
   `stopped` and `allowed`. Additive message-svc migration `0025_agent_stops.sql`. Rolling
-  back past it needs a restore. **Upgrade push-audit before message-svc**, and do not roll
-  push-audit back once a stop was recorded: an older one quarantines the record and cannot
-  read the staged parts that hold it. See [the routes](docs/agent-key-sign-in.md#stop-an-agents-chat)
+  back past it needs a restore. **Upgrade push-audit before message-svc**, in an upgrade of its own: change
+  `images.audit` first and wait until it is ready. Then upgrade message-svc before auth-svc.
+  Do not roll push-audit back once a stop was recorded: an older one quarantines the record
+  and cannot read the staged parts that hold it. See [the routes](docs/agent-key-sign-in.md#stop-an-agents-chat)
   and [the audit trail](docs/audit-trail.md#system-call-and-identity-records).
 
 - **Verified S3 archive lock (preview).** push-audit now runs with an S3 archive. At each

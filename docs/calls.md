@@ -1417,12 +1417,13 @@ keeps messaging working:
    ([deployment-upgrade.md](deployment-upgrade.md)). message-svc applies the history
    migration; nothing else changes.
 2. Wait until every gateway and message-svc replica runs this version.
-3. Choose TURN ([§13](#13-turn)): for production `internal` (public IP, DNS, NSG ports,
+3. Choose TURN ([§13](#13-turn)). For production use `internal` (public IP, DNS, NSG ports,
    `deniedPeerCidrs`, [§13.5](#135-aks)) or an `external` provider (its secret in your
-   Secret); `stun-only` only for development.
+   Secret). `stun-only` has no relay, so calls between strict networks fail.
 4. Set `calls.enabled: true` with the `calls.turn` values and upgrade. Check
-   `GET /v1/calls/ice-servers` answers 200 with `relay: true`, coturn's pod is ready, and
-   a test call between two networks connects (the example page, [§14](#14-browser-recipe)).
+   `GET /v1/calls/ice-servers` answers 200 with `relay: true` (`false` with `stun-only`).
+   Check coturn's pod is ready, and a test call between two networks connects (the example
+   page, [§14](#14-browser-recipe)).
 5. Optionally verify capacity with `push-load calls` ([§15.3](#153-load)) and alert on
    `push_calls_ended_total{reason="failed"}` and `push_turn_credentials_failures_total`.
 
