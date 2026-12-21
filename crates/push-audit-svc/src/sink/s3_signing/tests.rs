@@ -138,10 +138,21 @@ fn the_signature_holds_for_the_url_that_is_sent() {
         for (method, key) in [("GET", Some(KEY)), ("DELETE", Some(KEY)), ("GET", None)] {
             let url = wire_url(&base, key, &QUERY);
             let time = SystemTime::now();
-            let headers = signed_headers(method, &url, &credential(), "eu-west-1", time).unwrap();
+            let headers = signed_headers(
+                &Unsigned::bare(method, &url),
+                &credential(),
+                "eu-west-1",
+                time,
+            )
+            .unwrap();
             assert!(signature_holds(method, &url, &headers), "{method} {url}");
             let raw = url.replace("%2B", "+");
-            let signed_raw = signed_headers(method, &raw, &credential(), "eu-west-1", time);
+            let signed_raw = signed_headers(
+                &Unsigned::bare(method, &raw),
+                &credential(),
+                "eu-west-1",
+                time,
+            );
             assert!(
                 !signature_holds(method, &raw, &signed_raw.unwrap()),
                 "{raw}"
@@ -158,7 +169,12 @@ fn the_credential_headers_are_sensitive_and_never_shown() {
         &[],
     );
 
-    let headers = signed_headers("GET", &url, &credential(), "us-east-1", SystemTime::now());
+    let headers = signed_headers(
+        &Unsigned::bare("GET", &url),
+        &credential(),
+        "us-east-1",
+        SystemTime::now(),
+    );
 
     let headers = headers.unwrap();
     assert!(headers["authorization"].is_sensitive());
@@ -174,8 +190,7 @@ fn the_credential_headers_are_sensitive_and_never_shown() {
 #[test]
 fn a_url_that_cannot_be_signed_is_refused() {
     let refused = signed_headers(
-        "GET",
-        "not a url",
+        &Unsigned::bare("GET", "not a url"),
         &credential(),
         "us-east-1",
         SystemTime::now(),

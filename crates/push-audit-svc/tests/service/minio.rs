@@ -198,10 +198,15 @@ async fn a_bucket_with_object_lock_takes_objects_with_their_sha256() {
     required.sync("days/0/a").await.unwrap();
     let longer = archive.requiring_lock(2);
     longer.read("days/0/a").await.unwrap();
-    let longer = longer.sync("days/0/a").await;
+    longer.sync("days/0/a").await.unwrap();
+    let head = signed(&endpoint, "HEAD", "/trail/archive/days/0/a", &[], b"").await;
+    let until = head.headers()["x-amz-object-lock-retain-until-date"]
+        .to_str()
+        .unwrap();
+    let until: chrono::DateTime<chrono::Utc> = until.parse().unwrap();
     assert!(
-        matches!(longer, Err(SinkError::Unlocked { .. })),
-        "{longer:?}"
+        until > chrono::Utc::now() + chrono::Duration::days(1),
+        "{until}"
     );
 }
 

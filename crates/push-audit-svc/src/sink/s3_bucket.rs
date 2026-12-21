@@ -1,9 +1,14 @@
 //! Signed S3 requests that `object_store` cannot send: the bucket's Object Lock settings, the
-//! retention of a version, deleting a version, and the list of versions and delete markers.
+//! retention of a version and its extension, deleting a version, and the list of versions and
+//! delete markers.
 //! They are signed with the store's own credentials, never follow a redirect, and never show
 //! a URL or a credential in an error. Keys are named as `object_store` names them.
 
 use std::time::{Duration, SystemTime};
+
+use base64::Engine;
+use chrono::{DateTime, SecondsFormat, Utc};
+use md5::{Digest, Md5};
 
 use object_store::aws::AwsCredentialProvider;
 use object_store::path::Path;
@@ -12,8 +17,10 @@ use reqwest::{Method, StatusCode};
 use url::Url;
 
 use super::SinkError;
-use super::bucket::{LockConfiguration, ObjectVersion, Retention, VersionDelete, VersionedBucket};
-use super::s3_signing::{signed_headers, wire_url};
+use super::bucket::{
+    Extension, LockConfiguration, ObjectVersion, Retention, VersionDelete, VersionedBucket,
+};
+use super::s3_signing::{Unsigned, signed_headers, wire_url};
 use super::s3_xml::{self, VersionsPage};
 
 /// How long one request may take.
@@ -98,10 +105,16 @@ impl S3Bucket {
     }
 
     async fn send(&self, method: Method, url: String) -> Result<Answer, SinkError> {
+        self.send_with(Unsigned::bare(method.as_str(), &url)).await
+    }
+
+    async fn send_with(&self, unsigned: Unsigned<'_>) -> Result<Answer, SinkError> {
         let credential = self.credentials.get_credential().await?;
         let now = SystemTime::now();
-        let headers = signed_headers(method.as_str(), &url, &credential, &self.region, now)?;
-        let request = self.client.request(method, url).headers(headers);
+        let headers = signed_headers(&unsigned, &credential, &self.region, now)?;
+        let method = Method::from_bytes(unsigned.method.as_bytes()).map_err(|_| bad_method())?;
+        let request = self.client.request(method, unsigned.url).headers(headers);
+        let request = request.body(unsigned.body.to_vec());
         let response = request.send().await.map_err(failed)?;
         let status = response.status();
         let body = response.text().await.map_err(failed)?;
@@ -182,6 +195,31 @@ impl VersionedBucket for S3Bucket {
             _ => Err(unexpected(&answer)),
         }
     }
+
+    async fn extend_retention(
+        &self,
+        name: &str,
+        version: &str,
+        until: DateTime<Utc>,
+    ) -> Result<Extension, SinkError> {
+        let url = self.url(Some(name), &[("retention", ""), ("versionId", version)]);
+        let body = retention_body(until);
+        let md5 = base64::engine::general_purpose::STANDARD.encode(Md5::digest(&body));
+        let headers = [("content-md5", md5)];
+        let unsigned = Unsigned {
+            method: "PUT",
+            url: &url,
+            headers: &headers,
+            body: body.as_bytes(),
+        };
+        let answer = self.send_with(unsigned).await?;
+        match answer.status {
+            StatusCode::OK | StatusCode::NO_CONTENT => Ok(Extension::Extended),
+            StatusCode::FORBIDDEN => Ok(Extension::Refused),
+            StatusCode::BAD_REQUEST if s3_xml::says_locked(&answer.body) => Ok(Extension::Refused),
+            _ => Err(unexpected(&answer)),
+        }
+    }
 }
 
 fn code(answer: &Answer) -> Option<String> {
@@ -191,6 +229,19 @@ fn code(answer: &Answer) -> Option<String> {
 fn unexpected(answer: &Answer) -> SinkError {
     let code = code(answer).unwrap_or_else(|| "no error code".into());
     SinkError::Request(format!("HTTP {}: {code}", answer.status.as_u16()))
+}
+
+fn bad_method() -> SinkError {
+    SinkError::Request("the request has no valid method".into())
+}
+
+/// The body of a retention in compliance mode until `until`.
+fn retention_body(until: DateTime<Utc>) -> String {
+    format!(
+        "<Retention xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Mode>COMPLIANCE</Mode>\
+         <RetainUntilDate>{}</RetainUntilDate></Retention>",
+        until.to_rfc3339_opts(SecondsFormat::Millis, true)
+    )
 }
 
 fn unexpected_page() -> SinkError {

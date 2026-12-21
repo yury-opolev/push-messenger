@@ -46,6 +46,14 @@ pub enum VersionDelete {
     Refused,
 }
 
+/// The answer to extending the retention of one version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Extension {
+    Extended,
+    /// The bucket refused it, such as for a missing `s3:PutObjectRetention` right.
+    Refused,
+}
+
 /// The requests on a versioned bucket that `object_store` cannot send. Names are relative to
 /// the store's prefix.
 #[async_trait::async_trait]
@@ -58,6 +66,15 @@ pub trait VersionedBucket: std::fmt::Debug + Send + Sync {
 
     /// The retention of one version. `None` when it has none.
     async fn retention(&self, name: &str, version: &str) -> Result<Option<Retention>, SinkError>;
+
+    /// Tries to keep one version in compliance mode until `until`. A retention in compliance
+    /// mode can be extended, never shortened.
+    async fn extend_retention(
+        &self,
+        name: &str,
+        version: &str,
+        until: DateTime<Utc>,
+    ) -> Result<Extension, SinkError>;
 
     /// Tries to delete one version for good.
     async fn delete_version(&self, name: &str, version: &str) -> Result<VersionDelete, SinkError>;

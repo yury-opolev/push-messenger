@@ -1,30 +1,36 @@
 //! The lock of each archive object. The bucket's default retention can change after the start,
 //! so each object of a day must be retained for the retention before the ledger records the
-//! day and its staged parts go. The bucket here is a stand-in that reports one retention for
-//! every object; it proves nothing about any provider's WORM storage.
+//! day and its staged parts go. A short retention in compliance mode is extended in place. The
+//! bucket here is a stand-in that keeps objects under one prefix for 30 days and the others for
+//! 400, unless a retention was extended; it proves nothing about any provider's WORM storage.
 
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use futures_util::TryStreamExt;
 use object_store::ObjectStore;
 use object_store::memory::InMemory;
 use push_audit_svc::archive::ArchiveError;
 use push_audit_svc::archive::ledger::Ledger;
+use push_audit_svc::archive::recover::Recovery;
 use push_audit_svc::sink::bucket::{
-    LockConfiguration, ObjectVersion, Retention, VersionDelete, VersionedBucket,
+    Extension, LockConfiguration, ObjectVersion, Retention, VersionDelete, VersionedBucket,
 };
 use push_audit_svc::sink::{SinkError, TrailStore};
 
 use crate::common::{Memory, at, day, memory, names, queued, resume};
 
-/// A bucket whose every object has one version, retained in compliance mode for `days` from
-/// now.
+/// A bucket whose every object has one version, retained in compliance mode from now: 30 days
+/// under `short`, 400 days elsewhere, unless its retention was extended. It extends a retention
+/// only when `extends` is set.
 #[derive(Debug)]
 struct Retained {
     objects: Arc<InMemory>,
-    days: i64,
+    short: &'static str,
+    extends: bool,
+    extended: Mutex<BTreeMap<String, DateTime<Utc>>>,
 }
 
 #[async_trait]
@@ -47,11 +53,29 @@ impl VersionedBucket for Retained {
         Ok(None)
     }
 
-    async fn retention(&self, _: &str, _: &str) -> Result<Option<Retention>, SinkError> {
+    async fn retention(&self, name: &str, _: &str) -> Result<Option<Retention>, SinkError> {
+        let extended = self.extended.lock().unwrap().get(name).copied();
+        let days = match name.starts_with(self.short) {
+            true => 30,
+            false => 400,
+        };
         Ok(Some(Retention {
             mode: "COMPLIANCE".into(),
-            retain_until: Utc::now() + Duration::days(self.days),
+            retain_until: extended.unwrap_or_else(|| Utc::now() + Duration::days(days)),
         }))
+    }
+
+    async fn extend_retention(
+        &self,
+        name: &str,
+        _: &str,
+        until: DateTime<Utc>,
+    ) -> Result<Extension, SinkError> {
+        if !self.extends {
+            return Ok(Extension::Refused);
+        }
+        self.extended.lock().unwrap().insert(name.into(), until);
+        Ok(Extension::Extended)
     }
 
     async fn delete_version(&self, _: &str, _: &str) -> Result<VersionDelete, SinkError> {
@@ -59,19 +83,22 @@ impl VersionedBucket for Retained {
     }
 }
 
-/// The archive of `memory`, whose objects are retained for `days`, required to keep them 365.
-fn retained(memory: &Memory, days: i64) -> TrailStore {
-    let bucket = Retained {
+/// The archive of `memory`, which keeps objects under `short` too briefly, and requires 365 days.
+fn retained(memory: &Memory, short: &'static str, extends: bool) -> (TrailStore, Arc<Retained>) {
+    let bucket = Arc::new(Retained {
         objects: memory.locked.clone(),
-        days,
-    };
-    TrailStore::versioned(memory.locked.clone(), Arc::new(bucket)).requiring_lock(365)
+        short,
+        extends,
+        extended: Mutex::default(),
+    });
+    let store = TrailStore::versioned(memory.locked.clone(), bucket.clone()).requiring_lock(365);
+    (store, bucket)
 }
 
 #[tokio::test]
 async fn an_object_retained_too_briefly_stops_finalize_before_the_ledger_and_staging() {
     let mut memory = memory();
-    memory.stores.locked = retained(&memory, 30);
+    memory.stores.locked = retained(&memory, "", false).0;
     let mut ledger = memory.ledger.clone();
     let mut archive = resume(&memory.stores, &mut ledger, "2026-12-20", 1).await;
     archive
@@ -89,17 +116,44 @@ async fn an_object_retained_too_briefly_stops_finalize_before_the_ledger_and_sta
         "{refused}"
     );
     assert!(
-        refused
-            .to_string()
-            .contains("default retention may have changed")
+        refused.to_string().contains("s3:PutObjectRetention"),
+        "{refused}"
     );
     let finalized = ledger.finalized_day(0, day("2026-12-20")).await.unwrap();
     assert!(finalized.is_none());
     assert!(!names(&memory.stores.staging, "staging").await.is_empty());
 
-    memory.stores.locked = retained(&memory, 400);
+    memory.stores.locked = retained(&memory, "none/", false).0;
     resume(&memory.stores, &mut ledger, "2026-12-21", 2).await;
     let finalized = ledger.finalized_day(0, day("2026-12-20")).await.unwrap();
     assert!(finalized.is_some());
     assert!(names(&memory.stores.staging, "staging").await.is_empty());
+}
+
+#[tokio::test]
+async fn a_restart_extends_a_short_commit_marker_or_stops_naming_it_and_the_right() {
+    let mut memory = memory();
+    memory.stores.locked = retained(&memory, "none/", false).0;
+    let mut ledger = memory.ledger.clone();
+    let mut archive = resume(&memory.stores, &mut ledger, "2026-12-20", 1).await;
+    archive
+        .append(queued(1..3), at("2026-12-20T10:00:00Z"))
+        .await
+        .unwrap();
+    archive.roll(&mut ledger, day("2026-12-21")).await.unwrap();
+
+    memory.stores.locked = retained(&memory, "committed/", false).0;
+    let stopped = Recovery::find(memory.stores.clone(), &mut ledger, 0, 2).await;
+    let stopped = stopped.err().unwrap().to_string();
+    assert!(stopped.contains("committed/0/2026-12-20.json"), "{stopped}");
+    assert!(stopped.contains("s3:PutObjectRetention"), "{stopped}");
+
+    let (store, bucket) = retained(&memory, "committed/", true);
+    memory.stores.locked = store;
+    resume(&memory.stores, &mut ledger, "2026-12-21", 3).await;
+    let extended = bucket.extended.lock().unwrap().clone();
+    assert!(
+        extended.contains_key("committed/0/2026-12-20.json"),
+        "{extended:?}"
+    );
 }

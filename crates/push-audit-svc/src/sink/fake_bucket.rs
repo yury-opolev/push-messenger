@@ -16,7 +16,9 @@ use object_store::{
     ObjectStoreExt, PutMode, PutMultipartOptions, PutOptions, PutPayload, PutResult, Result,
 };
 
-use super::bucket::{LockConfiguration, ObjectVersion, Retention, VersionDelete, VersionedBucket};
+use super::bucket::{
+    Extension, LockConfiguration, ObjectVersion, Retention, VersionDelete, VersionedBucket,
+};
 use super::{SinkError, TrailStore};
 
 /// What the fake does with a request to delete a version.
@@ -46,6 +48,8 @@ pub struct Settings {
     /// The retention of every version.
     pub retention: Option<Retention>,
     pub delete_version: DeleteAnswer,
+    /// What the fake does with a request to extend a retention.
+    pub extend: DeleteAnswer,
     /// Leaves delete markers out of the list of versions, as a broken bucket might.
     pub hide_markers: bool,
     pub overwrite_fails: bool,
@@ -61,6 +65,8 @@ struct State {
     versions: Mutex<Versions>,
     next: Mutex<u64>,
     versioning: Versioning,
+    /// The retain-until date of each name and version whose retention was extended.
+    extended: Mutex<BTreeMap<(String, String), DateTime<Utc>>>,
 }
 
 impl State {
@@ -135,6 +141,7 @@ impl Default for Settings {
                 retain_until: "2027-12-21T06:00:00Z".parse().unwrap(),
             }),
             delete_version: DeleteAnswer::Refuse,
+            extend: DeleteAnswer::Allow,
             hide_markers: false,
             overwrite_fails: false,
             written: Some("2026-12-21T05:00:00Z".parse().unwrap()),
@@ -258,8 +265,33 @@ impl VersionedBucket for FakeVersionedBucket {
         Ok(self.settings.lock.clone())
     }
 
-    async fn retention(&self, _: &str, _: &str) -> Result<Option<Retention>, SinkError> {
-        Ok(self.settings.retention.clone())
+    async fn retention(&self, name: &str, version: &str) -> Result<Option<Retention>, SinkError> {
+        let extended = self.state.extended.lock().unwrap();
+        let until = extended
+            .get(&(name.to_string(), version.to_string()))
+            .copied();
+        let retention = self.settings.retention.clone();
+        Ok(retention.map(|kept| Retention {
+            retain_until: until.unwrap_or(kept.retain_until),
+            ..kept
+        }))
+    }
+
+    async fn extend_retention(
+        &self,
+        name: &str,
+        version: &str,
+        until: DateTime<Utc>,
+    ) -> Result<Extension, SinkError> {
+        match self.settings.extend {
+            DeleteAnswer::Refuse => Ok(Extension::Refused),
+            DeleteAnswer::Fail => Err(SinkError::Request("HTTP 503: SlowDown".into())),
+            DeleteAnswer::Allow => {
+                let mut extended = self.state.extended.lock().unwrap();
+                extended.insert((name.into(), version.into()), until);
+                Ok(Extension::Extended)
+            }
+        }
     }
 
     async fn delete_version(&self, name: &str, version: &str) -> Result<VersionDelete, SinkError> {

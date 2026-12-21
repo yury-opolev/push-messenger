@@ -12,7 +12,8 @@ Notable changes for consumers of push-messenger. Newest first.
   its locked version through a delete marker, an overwrite and a version delete. push-audit
   reads each archive object by its only version. It refuses an object that a delete marker
   or a newer version hides. Before the ledger records a day, each of its objects must be
-  retained in compliance mode for the retention, because the bucket default can change.
+  retained in compliance mode for the retention, because the bucket default can change. A
+  short retention in compliance mode is extended in place, which needs `s3:PutObjectRetention`.
   Do not expire current versions in the archive. The chart accepts an `s3://` archive without the development
   override. Azure and GCS archives are still refused until stage S7e. MinIO tests do not
   prove a provider's WORM storage. See [S3 Object Lock](docs/audit-trail.md#s3-object-lock).

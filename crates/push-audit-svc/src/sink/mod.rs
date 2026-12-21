@@ -359,7 +359,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_versioned_store_checks_the_lock_of_what_it_syncs() {
-        let (store, _) = fake_bucket::FakeVersionedBucket::store(Default::default());
+        let (store, _) = fake_bucket::FakeVersionedBucket::store(fake_bucket::Settings {
+            extend: fake_bucket::DeleteAnswer::Refuse,
+            ..Default::default()
+        });
         store.create("days/a", b"one".to_vec()).await.unwrap();
 
         store.sync("days/a").await.unwrap();

@@ -299,3 +299,39 @@ async fn the_store_and_the_signed_requests_reach_the_same_key_under_an_escaped_p
         ]
     );
 }
+
+#[tokio::test]
+async fn a_retention_is_extended_refused_or_failed_with_a_signed_body() {
+    let worm = "<Error><Code>InvalidRequest</Code>\
+                <Message>Object is WORM protected and cannot be overwritten</Message></Error>";
+    let answers = [(200, ""), (403, DENIED), (400, worm), (500, "")];
+    let (bucket, server) = bucket(&answers).await;
+    let until = "2027-12-21T05:00:00Z".parse().unwrap();
+
+    let mut answered = Vec::new();
+    for _ in 0..3 {
+        answered.push(
+            bucket
+                .extend_retention("lock-probe/p", "v1/+", until)
+                .await
+                .unwrap(),
+        );
+    }
+    let failed = bucket.extend_retention("lock-probe/p", "v1/+", until).await;
+
+    assert_eq!(
+        answered,
+        [Extension::Extended, Extension::Refused, Extension::Refused]
+    );
+    assert!(matches!(failed, Err(SinkError::Request(_))));
+    assert_eq!(
+        seen(&server)[0],
+        "PUT /trail/arch%20ive%2Bx%3Ay/lock-probe/p?retention=&versionId=v1%2F%2B"
+    );
+    let requests = server.seen.lock().unwrap();
+    let headers = &requests[0].1;
+    assert!(headers.contains_key("content-md5"));
+    let signed = headers["authorization"].to_str().unwrap();
+    assert!(signed.contains("content-md5"), "{signed}");
+    assert!(retention_body(until).contains("<RetainUntilDate>2027-12-21T05:00:00.000Z<"));
+}

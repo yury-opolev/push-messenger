@@ -55,11 +55,31 @@ pub fn wire_url(base: &url::Url, key: Option<&str>, query: &[(&str, &str)]) -> S
     }
 }
 
-/// The headers that sign a request without a body to `url` at `time`. Those that carry a
+/// A request to sign. Its own headers are signed and sent with it.
+#[derive(Clone, Copy, Debug)]
+pub struct Unsigned<'request> {
+    pub method: &'request str,
+    pub url: &'request str,
+    pub headers: &'request [(&'request str, String)],
+    pub body: &'request [u8],
+}
+
+impl<'request> Unsigned<'request> {
+    /// A request without a body or headers of its own.
+    pub fn bare(method: &'request str, url: &'request str) -> Unsigned<'request> {
+        Unsigned {
+            method,
+            url,
+            headers: &[],
+            body: &[],
+        }
+    }
+}
+
+/// The headers of `request` signed at `time`: its own and the signature's. Those that carry a
 /// credential are sensitive.
 pub fn signed_headers(
-    method: &str,
-    url: &str,
+    request: &Unsigned<'_>,
     credential: &AwsCredential,
     region: &str,
     time: SystemTime,
@@ -85,13 +105,25 @@ pub fn signed_headers(
         .build()
         .map_err(|_| unsigned())?
         .into();
-    let signable = SignableRequest::new(method, url, std::iter::empty(), SignableBody::Bytes(&[]))
+    let own = request
+        .headers
+        .iter()
+        .map(|(name, value)| (*name, value.as_str()));
+    let body = SignableBody::Bytes(request.body);
+    let signable = SignableRequest::new(request.method, request.url, own.clone(), body)
         .map_err(|_| unsigned())?;
     let (instructions, _) = sign(signable, &params)
         .map_err(|_| unsigned())?
         .into_parts();
+    header_map(own.chain(instructions.headers()))
+}
+
+/// The headers `pairs`, with those that carry a credential marked sensitive.
+fn header_map<'pair>(
+    pairs: impl Iterator<Item = (&'pair str, &'pair str)>,
+) -> Result<HeaderMap, SinkError> {
     let mut headers = HeaderMap::new();
-    for (name, value) in instructions.headers() {
+    for (name, value) in pairs {
         let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| unsigned())?;
         let mut value = HeaderValue::from_str(value).map_err(|_| unsigned())?;
         value.set_sensitive(SENSITIVE.contains(&name.as_str()));
