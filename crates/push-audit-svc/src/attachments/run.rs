@@ -5,10 +5,13 @@ use std::time::Duration;
 
 use push_audit::{AttachmentMode, AuditConfig, EventFamily};
 use push_store::Connector;
+use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use super::queue::PgCopyQueue;
-use super::{AttachmentSource, CopyError, CopyKeys, copy_due};
+use super::{
+    AttachmentSource, CopyError, CopyKeys, CopyQueue, CopyReport, SourceSettings, copy_rows,
+};
 use crate::archive::Stores;
 use crate::drain::Drain;
 use crate::erasure::DataKeys;
@@ -32,7 +35,9 @@ pub fn wanted(audit: &AuditConfig) -> bool {
 /// What the copy job works with.
 #[derive(Clone)]
 pub struct CopyLoop {
-    source: AttachmentSource,
+    settings: SourceSettings,
+    /// The source, opened when the first copy is due and kept.
+    source: Arc<Mutex<Option<AttachmentSource>>>,
     archive: TrailStore,
     keys: CopyKeys,
     trail: Trail,
@@ -40,22 +45,32 @@ pub struct CopyLoop {
 
 impl CopyLoop {
     /// The job for the settings in `lookup`. `None` without an attachment store: nothing can be
-    /// copied then, and message-svc has queued nothing to copy.
-    pub async fn open(
+    /// copied then. The store and its key are opened when a copy is due, not here, so an
+    /// identity that may not reach them stops nothing until there is a copy to make.
+    pub fn open(
         lookup: &(dyn Fn(&str) -> Option<String> + Sync),
         stores: &Stores,
         data: Option<Arc<dyn DataKeys>>,
         trail: Trail,
-    ) -> Result<Option<CopyLoop>, CopyError> {
-        let Some(source) = AttachmentSource::from_lookup(lookup).await? else {
-            return Ok(None);
-        };
-        Ok(Some(CopyLoop {
-            source,
+    ) -> Option<CopyLoop> {
+        Some(CopyLoop {
+            settings: SourceSettings::from_lookup(lookup)?,
+            source: Arc::default(),
             archive: stores.locked.clone(),
             keys: CopyKeys::new(stores.keys.clone(), data),
             trail,
-        }))
+        })
+    }
+
+    /// The source, opened on first use. A source that cannot open is tried again next pass.
+    async fn source(&self) -> Result<AttachmentSource, CopyError> {
+        let mut opened = self.source.lock().await;
+        if let Some(source) = opened.as_ref() {
+            return Ok(source.clone());
+        }
+        let source = self.settings.open().await?;
+        *opened = Some(source.clone());
+        Ok(source)
     }
 
     /// One pass on a connection of its own.
@@ -67,7 +82,7 @@ impl CopyLoop {
             connection: &mut drain.connection,
             trail: &self.trail,
         };
-        let report = copy_due(&mut queue, &self.source, &self.archive, &self.keys, BATCH).await;
+        let report = self.copy(&mut queue).await;
         let closed = drain.close().await;
         let report = report?;
         if let Err(error) = closed {
@@ -82,6 +97,16 @@ impl CopyLoop {
             );
         }
         Ok(())
+    }
+
+    /// Copies the rows that are due. With none, the source is not even opened.
+    async fn copy(&self, queue: &mut PgCopyQueue<'_>) -> Result<CopyReport, CopyError> {
+        let rows = queue.due(BATCH).await?;
+        if rows.is_empty() {
+            return Ok(CopyReport::default());
+        }
+        let source = self.source().await?;
+        copy_rows(queue, rows, &source, &self.archive, &self.keys).await
     }
 
     async fn run(&self, connector: &Connector, shutdown: &CancellationToken) {

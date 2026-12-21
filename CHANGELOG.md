@@ -24,7 +24,10 @@ Notable changes for consumers of push-messenger. Newest first.
   longer refuse `attachments: bytes`. The new migrations are `0027_audit_day_family.sql` and
   `0028_audit_attachment_copy.sql` in the messaging database, and `0005_family_sizes.sql` in
   the hot database: run `push-message-svc migrate` and `push-audit migrate` after the upgrade.
-  The quota counts manifests and copies too. The status shows the copy queue. A legal
+  `audit.attachments` now defaults to `hash` in push-audit and the chart: `bytes` is an opt-in
+  that needs a cloud object store. push-audit opens the attachment store when the first copy
+  is due, and the chart gives it the settings only for `bytes` or with
+  `auditService.attachments.drainLeftoverCopies`. The quota counts manifests and copies too. The status shows the copy queue. A legal
   hold sweep reaches the copies. Everything is Azure only. Nothing changes while audit is off.
 
 - **Retention, expiry, crypto-shred erasure and legal hold (preview).** With

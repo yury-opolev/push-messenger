@@ -461,7 +461,7 @@ audit:
   content: full
   include: [messages, edits, deletes, system, attachments, calls, agentActions]
   # bytes | hash | metadata. metadata content cannot keep bytes.
-  attachments: bytes
+  attachments: hash
   optOut:
     # disallowed | allowed: whether each person may opt out.
     people: disallowed
@@ -592,6 +592,11 @@ auditService:
   metrics:
     enabled: false
     port: 9090
+  attachments:
+    # true gives push-audit the attachment store and key settings, to make copies that were
+    # queued while audit.attachments was bytes. audit.attachments bytes gives them already.
+    # The key needs keys/read and keys/unwrap/action. Cloud object stores only.
+    drainLeftoverCopies: false
   exports:
     # A Kubernetes VolumeSource mounted at /var/push-audit-exports, the default of
     # audit.exports.allowedTargets. An empty object is an emptyDir, whose packages are lost

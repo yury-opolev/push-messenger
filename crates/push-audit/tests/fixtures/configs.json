@@ -5,7 +5,7 @@
     "scope": "all",
     "content": "full",
     "include": ["messages", "edits", "deletes", "system", "attachments", "calls", "agentActions"],
-    "attachments": "bytes",
+    "attachments": "hash",
     "optOut": { "people": "disallowed", "agents": "disallowed" },
     "retention": { "days": null, "deletedAccountDays": null, "legalHold": false },
     "erasure": "none",

@@ -61,7 +61,10 @@ cannot be locked, so it needs the development override.
 {{- fail "auditService.enabled needs an external PostgreSQL: the bundled one has no drain role" -}}
 {{- end -}}
 {{- if and .Values.audit.enabled (eq .Values.audit.attachments "bytes") (has "attachments" .Values.audit.include) (not (include "push.auditCopiesAttachments" .)) -}}
-{{- fail "audit.attachments bytes needs attachments.enabled with attachments.store.type objectStore, where push-audit can copy the bytes; set audit.attachments to hash or metadata" -}}
+{{- fail "audit.attachments bytes needs attachments.enabled with attachments.store.type objectStore in a cloud store, not a volume, where push-audit can copy the bytes; set audit.attachments to hash or metadata" -}}
+{{- end -}}
+{{- if and $service.attachments.drainLeftoverCopies (not (include "push.auditAttachmentsCloud" .)) -}}
+{{- fail "auditService.attachments.drainLeftoverCopies needs attachments.enabled with attachments.store.type objectStore in a cloud store" -}}
 {{- end -}}
 {{- if not (kindIs "map" $service.volume) -}}{{- fail "auditService.volume must be a Kubernetes VolumeSource object" -}}{{- end -}}
 {{- include "push.checkAuditArchive" . -}}
@@ -255,14 +258,36 @@ checked with auditService.admin.enabled; the exports volume is always checked.
 {{- end -}}
 
 {{/*
-"true" when push-audit may copy attachment bytes: message-svc stores them encrypted in an object
-store. push-audit then reads that store and unwraps with the attachment key, and nothing else.
-It gets the settings whatever `audit.attachments` says, because copies queued while the setting
-was `bytes` stay in the queue until they are made.
+"true" when push-audit may copy attachment bytes: message-svc stores them encrypted in a cloud
+object store, and audit keeps the bytes (`audit.attachments: bytes` with the `attachments`
+family) or `auditService.attachments.drainLeftoverCopies` is set, to make copies that were queued
+before a switch to `hash`. push-audit then reads that store and unwraps with the attachment key.
+It never mounts the volume of a filesystem store: a volume of one pod cannot be shared.
 */}}
-{{- define "push.auditCopiesAttachments" -}}
+{{- define "push.auditAttachmentsCloud" -}}
 {{- $a := .Values.attachments -}}
-{{- if and (include "push.auditServiceEnabled" .) $a.enabled (eq $a.store.type "objectStore") -}}true{{- end -}}
+{{- if and (include "push.auditServiceEnabled" .) $a.enabled (eq $a.store.type "objectStore") (not $a.store.objectStore.volume) -}}true{{- end -}}
+{{- end -}}
+
+{{- define "push.auditCopiesAttachments" -}}
+{{- $bytes := and .Values.audit.enabled (eq .Values.audit.attachments "bytes") (has "attachments" .Values.audit.include) -}}
+{{- if and (include "push.auditAttachmentsCloud" .) (or $bytes .Values.auditService.attachments.drainLeftoverCopies) -}}true{{- end -}}
+{{- end -}}
+
+{{/* The mount of the attachment key files: push-audit needs the key and nothing else of the store. */}}
+{{- define "push.auditAttachmentKeysMount" -}}
+{{- if include "push.attachmentStorageKeys" . }}
+- name: attachment-storage-keys
+  mountPath: {{ .Values.attachments.storageSecrets.mountPath | quote }}
+  readOnly: true
+{{- end }}
+{{- end -}}
+
+{{- define "push.auditAttachmentKeysVolume" -}}
+{{- if include "push.attachmentStorageKeys" . }}
+- name: attachment-storage-keys
+  {{- toYaml .Values.attachments.storageSecrets.volume | nindent 2 }}
+{{- end }}
 {{- end -}}
 
 {{/*

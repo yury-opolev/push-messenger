@@ -115,7 +115,7 @@ spec:
             {{- . | trim | nindent 12 }}
             {{- end }}
             {{- if include "push.auditCopiesAttachments" . }}
-            {{- include "push.attachmentStorageMounts" . | nindent 12 }}
+            {{- include "push.auditAttachmentKeysMount" . | nindent 12 }}
             {{- end }}
             {{- with include "push.identityMounts" (dict "root" . "key" "audit" "postgres" true "redis" false) }}
             {{- . | trim | nindent 12 }}
@@ -130,7 +130,7 @@ spec:
         {{- . | trim | nindent 8 }}
         {{- end }}
         {{- if include "push.auditCopiesAttachments" . }}
-        {{- include "push.attachmentStorageVolumes" . | nindent 8 }}
+        {{- include "push.auditAttachmentKeysVolume" . | nindent 8 }}
         {{- end }}
         {{- with include "push.identityVolumes" (dict "root" . "key" "audit" "postgres" true "redis" false) }}
         {{- . | trim | nindent 8 }}

@@ -204,7 +204,7 @@ async fn copy_attachments(
 ) -> anyhow::Result<()> {
     let keys = shared.keys.clone();
     let trail = shared.trail.clone();
-    match CopyLoop::open(lookup, shared.stores, keys, trail).await? {
+    match CopyLoop::open(lookup, shared.stores, keys, trail) {
         Some(copying) => copying.start(shared.connector.clone(), shutdown),
         None if attachments::run::wanted(&shared.config.audit) => anyhow::bail!(
             "audit.attachments bytes needs PUSH_ATTACHMENT_STORE_* and PUSH_ATTACHMENT_KEY_*: \

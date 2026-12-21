@@ -9,6 +9,7 @@ use push_audit::record::Day;
 use push_audit_svc::Trail;
 use push_audit_svc::archive::family_size::FamilySizes;
 use push_audit_svc::archive::ledger::Ledger;
+use push_audit_svc::attachments::run::CopyLoop;
 use push_audit_svc::attachments::{CopyQueue, PgCopyQueue};
 use push_audit_svc::lock_probe::Backend;
 use push_audit_svc::sink::TrailStore;
@@ -245,7 +246,6 @@ async fn the_copy_job_copies_a_queued_attachment_and_its_export_opens_it() {
     use push_audit::Hash;
     use push_audit_svc::attachments::keys::CopyKeys;
     use push_audit_svc::attachments::open::{Found, open_copy};
-    use push_audit_svc::attachments::run::CopyLoop;
     use sha2::{Digest, Sha256};
 
     const PLAIN: &[u8] = b"an attachment that is longer than one segment";
@@ -267,10 +267,8 @@ async fn the_copy_job_copies_a_queued_attachment_and_its_export_opens_it() {
     .unwrap();
     let named = |name: &str| attachment.lookup.get(name).cloned();
     let trail = Trail::of(&AuditConfig::default());
-    let copying = CopyLoop::open(&named, &memory.stores, None, trail)
-        .await
-        .unwrap()
-        .expect("an attachment store is set");
+    let copying =
+        CopyLoop::open(&named, &memory.stores, None, trail).expect("an attachment store is set");
     let shutdown = tokio_util::sync::CancellationToken::new();
 
     copying.start(Connector::from_options(world.drain_options()), &shutdown);
@@ -400,4 +398,29 @@ async fn message_svc_cannot_read_the_sizes_of_the_families() {
         .await;
 
     assert!(read.is_err());
+}
+
+#[tokio::test]
+async fn a_source_that_cannot_open_stops_nothing_until_a_copy_is_due() {
+    let world = World::new().await;
+    let memory = crate::common::memory();
+    let directory = tempfile::tempdir().unwrap();
+    let store = url::Url::from_directory_path(directory.path()).unwrap();
+    let lookup = std::collections::BTreeMap::from([
+        ("PUSH_ATTACHMENT_STORE_URL", store.to_string()),
+        ("PUSH_ATTACHMENT_KEY_PROVIDER", "local".to_string()),
+        ("PUSH_ATTACHMENT_KEY_FILE", "/no/such/key".to_string()),
+    ]);
+    let named = |name: &str| lookup.get(name).cloned();
+    let trail = Trail::of(&AuditConfig::default());
+    let connector = Connector::from_options(world.drain_options());
+
+    let copying = CopyLoop::open(&named, &memory.stores, None, trail).expect("settings");
+    let idle = copying.once(&connector).await;
+    queued(&world, 9).await;
+    let blocked = copying.once(&connector).await;
+
+    assert!(idle.is_ok(), "no copy is due, so the source is not opened");
+    assert!(blocked.is_err(), "the copy waits for a source that opens");
+    assert_eq!(rows(&world).await, 1, "the row stays queued");
 }

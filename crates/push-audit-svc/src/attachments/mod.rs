@@ -27,7 +27,7 @@ use crate::sink::SinkError;
 pub use copy::{Copied, copy_one};
 pub use keys::CopyKeys;
 pub use queue::{CopyQueue, PgCopyQueue};
-pub use source::AttachmentSource;
+pub use source::{AttachmentSource, SourceSettings};
 
 /// Why a copy cannot be made now.
 #[derive(Debug, thiserror::Error)]
@@ -104,8 +104,20 @@ pub async fn copy_due(
     keys: &CopyKeys,
     limit: u32,
 ) -> Result<CopyReport, CopyError> {
+    let rows = queue.due(limit).await?;
+    copy_rows(queue, rows, source, archive, keys).await
+}
+
+/// Copies `rows`, which `queue` gave as due, and settles each in the queue.
+pub async fn copy_rows(
+    queue: &mut dyn CopyQueue,
+    rows: Vec<CopyRow>,
+    source: &AttachmentSource,
+    archive: &crate::sink::TrailStore,
+    keys: &CopyKeys,
+) -> Result<CopyReport, CopyError> {
     let mut report = CopyReport::default();
-    for row in queue.due(limit).await? {
+    for row in rows {
         match copy_one(source, archive, keys, &row).await {
             Ok(Copied::Done) => {
                 queue.done(&row).await?;
