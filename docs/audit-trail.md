@@ -347,7 +347,7 @@ The trail key uses the key providers of attachments under its own names. push-au
 | `PUSH_AUDIT_KEY_ID`, `PUSH_AUDIT_KEY_UNWRAP_IDS` | With a cloud provider: the key, and older keys that only unwrap. |
 | `PUSH_AUDIT_UNLOCKED_ARCHIVE` | `1` runs with an archive of local files that nothing proves locked. For development only. |
 | `PUSH_AUDIT_S3_ENDPOINT`, `PUSH_AUDIT_S3_REGION` | An S3-compatible endpoint, such as MinIO, and the region. Without a region, `AWS_REGION` or `us-east-1`. |
-| `PUSH_AUDIT_S3_PATH_STYLE`, `PUSH_AUDIT_S3_ALLOW_HTTP` | `false` sends virtual-hosted requests to the endpoint. `true` allows plain HTTP to another host. |
+| `PUSH_AUDIT_S3_PATH_STYLE`, `PUSH_AUDIT_S3_ALLOW_HTTP` | `false` sends virtual-hosted requests: the bucket becomes the first label of the endpoint's host name. `true` allows plain HTTP to another host. |
 | `PUSH_AUDIT_S3_ACCESS_KEY_FILE`, `PUSH_AUDIT_S3_SECRET_KEY_FILE`, `PUSH_AUDIT_S3_SESSION_TOKEN_FILE` | Files of the keys for a custom endpoint. AWS itself uses its workload identity. |
 
 A store URL is `file:///path`, `s3://bucket/prefix`, `gs://bucket/prefix` or `https://account.blob.core.windows.net/container/prefix`. A store in memory is refused, because it loses the trail on restart. The S3 settings apply to both stores. Each object written to S3 carries its SHA-256, as a bucket with S3 Object Lock requires. Local files are synced to disk after each write and delete. A file can become visible before its sync fails. So push-audit syncs a staged part again before it deletes the part's rows, and a finalized day's objects and manifest again before it deletes the day's parts.
@@ -410,7 +410,7 @@ An outbox row that holds no valid record cannot be chained. Its JSON may be brok
 - It counts the row in `quarantined` and `quarantined_at` of `messaging.audit_sink_state`, for alerts.
 - It queues an `outbox.quarantined` record with the row's id and the reason. The record never holds the payload.
 
-So the trail states each gap, and no row is dropped in silence. push-audit also logs the row with the state `quarantined`. Inspect the rows in `messaging.audit_quarantine` as the database owner. Keep them as long as the trail. The drain role can add rows there but never change or delete them.
+So the trail states each gap, and no row is dropped in silence. push-audit also logs the row with the state `quarantined`. Inspect the rows in `messaging.audit_quarantine` as the database owner. Keep them as long as the trail. The drain role can add rows there but never read their payloads, change or delete them.
 
 `messaging.audit_remove_unreadable` from an earlier stage still works, but it is no longer needed. Do not delete outbox rows by hand, and never with `TRUNCATE`, which frees nothing.
 

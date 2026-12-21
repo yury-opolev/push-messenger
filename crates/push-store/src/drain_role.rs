@@ -8,7 +8,8 @@ use crate::connect::{is_principal_name, runtime_grants};
 /// Grants `role` what the sink writer needs in `push_messaging`: it reads and deletes the
 /// rows of `messaging.audit_outbox` and queues the trail's own records there, writes its
 /// heartbeat, holds the drain lease, and records the chain start, acknowledged parts and
-/// finalized days. It moves unreadable rows to `messaging.audit_quarantine`. It may lock the capacity rows, which needs `UPDATE` on a column: the
+/// finalized days. It moves unreadable rows to `messaging.audit_quarantine` but cannot read
+/// their payloads back: it may insert there and read only the time of each move. It may lock the capacity rows, which needs `UPDATE` on a column: the
 /// shard key, which the freed counts reference, so it cannot change. Nothing else. Run it as the owner after every migration. Idempotent.
 pub async fn grant_audit_drain_access(pool: &PgPool, role: &str) -> Result<(), sqlx::Error> {
     check(role)?;
@@ -27,7 +28,8 @@ pub async fn grant_audit_drain_access(pool: &PgPool, role: &str) -> Result<(), s
          GRANT SELECT, INSERT ON messaging.audit_finalized_day TO \"{role}\"; \
          GRANT SELECT, INSERT, DELETE ON messaging.audit_acked_part TO \"{role}\"; \
          GRANT SELECT, INSERT ON messaging.audit_chain_start TO \"{role}\"; \
-         GRANT SELECT, INSERT ON messaging.audit_quarantine TO \"{role}\""
+         REVOKE ALL ON messaging.audit_quarantine FROM \"{role}\"; \
+         GRANT INSERT, SELECT (quarantined_at) ON messaging.audit_quarantine TO \"{role}\""
     );
     sqlx::raw_sql(&grants).execute(pool).await.map(drop)
 }

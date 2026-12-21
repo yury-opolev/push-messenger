@@ -134,4 +134,16 @@ async fn a_former_drainer_cannot_move_a_row_and_a_row_that_is_gone_moves_nothing
             .await
             .unwrap();
     assert_eq!(queued, ["outbox.quarantined"]);
+    let drain_role = sqlx::PgPool::connect(&world.drain_url).await.unwrap();
+    let payload = sqlx::query("SELECT payload FROM messaging.audit_quarantine")
+        .fetch_all(&drain_role)
+        .await;
+    assert!(
+        payload.is_err(),
+        "the drain role cannot read what it moved aside"
+    );
+    let change = sqlx::query("DELETE FROM messaging.audit_quarantine")
+        .execute(&drain_role)
+        .await;
+    assert!(change.is_err());
 }
