@@ -3,9 +3,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::config::{KeyConfig, KeyStorage};
 use push_agent_key::software::SoftwareKey;
 use push_agent_key::{AgentKey, AgentPublicKey, AgentSigner, SignerError};
-use push_bridge::config::{KeyConfig, KeyStorage};
 
 /// The software key's file in the bridge's folder.
 pub const SOFTWARE_KEY_FILE: &str = "agent-key.p8";
@@ -44,6 +44,15 @@ pub enum KeyError {
     Signer(SignerError),
 }
 
+/// Whether the key is there. It makes nothing; a key that cannot be opened is an error.
+pub fn key_exists(config: &KeyConfig, dir: &Path) -> Result<bool, SignerError> {
+    match open_key(config, dir, false) {
+        Ok(_) => Ok(true),
+        Err(KeyError::Missing(_)) => Ok(false),
+        Err(KeyError::Signer(error)) => Err(error),
+    }
+}
+
 /// Opens the key in `config`'s storage; with `create`, makes a new one when there is none.
 pub fn open_key(config: &KeyConfig, dir: &Path, create: bool) -> Result<Key, KeyError> {
     match config.storage {
@@ -56,7 +65,7 @@ pub fn open_key(config: &KeyConfig, dir: &Path, create: bool) -> Result<Key, Key
                 )));
             }
             eprintln!(
-                "warning: the key is a plain file ({}), for development only; use \"storage\": \"windows\" for real agents",
+                "warning: the key is a plain file ({}). Anyone who can read your files can use it. On Windows, use \"storage\": \"windows\"",
                 path.display()
             );
             SoftwareKey::load_or_create(&path)

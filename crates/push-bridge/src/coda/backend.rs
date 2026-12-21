@@ -31,9 +31,7 @@ use crate::mask;
 pub const PROTOCOL_VERSION: &str = "1";
 /// How the bridge names itself in `initialize`.
 pub const CLIENT_INFO: &str = "push-agent-bridge";
-/// Environment variables never passed to Coda: in Coda's Rust engine
-/// `CODA_SERVE_API_KEY` is an LLM credential, not the bridge's to set.
-pub const REMOVED_ENV: [&str; 2] = ["CODA_SERVE_API_KEY", push_mcp_connections::LINK_ENV];
+pub use super::removed_env::REMOVED_ENV;
 /// Appended to every schedule command's reply.
 pub const SCHEDULE_NOTE: &str = "Schedules live in Coda's memory and are lost when Coda restarts.";
 

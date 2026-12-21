@@ -3,13 +3,21 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use push_bridge::enroll_code::{CodeSource, code_source};
+
 pub const USAGE: &str = "\
 usage: push-agent-bridge [--dir <folder>] <command>
 
 commands:
   keygen                 create the key if needed; print its storage and thumbprint
   thumbprint             print the thumbprint of the existing key
-  enroll --code <code>   enroll with the owner's one-time code and register this device
+  enroll [--code <code> | --code -]
+                         enroll with the owner's one-time code and register this device;
+                         the code comes from --code <code>, from standard input with
+                         --code -, or from PUSH_AGENT_ENROLL_CODE
+  setup                  set a new agent up from one JSON object on standard input
+                         (server, code, name, work_folder, coda): write config.json,
+                         make the key and enroll; print one line of JSON
   run                    run the bridge (what the scheduled task runs)
   status                 print the configuration path, the key, the device, the folder
                          and the sessions (no secrets)
@@ -34,8 +42,10 @@ pub enum Command {
     Keygen,
     Thumbprint,
     Enroll {
-        code: String,
+        code: CodeSource,
     },
+    /// Sets a new agent up from the JSON object on standard input.
+    Setup,
     Run,
     Status,
     /// Pauses the running bridge's backend for an upgrade.
@@ -62,6 +72,52 @@ pub struct Cli {
     /// The bridge's folder.
     pub dir: PathBuf,
     pub command: Command,
+}
+
+/// The command that a lone word names; the options that belong to it are taken from
+/// the caller's, so that a leftover option can be refused.
+fn command_named(
+    word: &str,
+    code: &mut Option<String>,
+    reason: &mut Option<String>,
+    drain_timeout: &mut Option<u64>,
+) -> Result<Command, String> {
+    Ok(match word {
+        "enroll" => Command::Enroll {
+            code: code_source(code.take()),
+        },
+        "pause" => Command::Pause {
+            reason: reason.take(),
+            drain_timeout: drain_timeout.take(),
+        },
+        _ => return plain_command(word),
+    })
+}
+
+/// The command without options that a word names.
+fn plain_command(word: &str) -> Result<Command, String> {
+    Ok(match word {
+        "keygen" => Command::Keygen,
+        "thumbprint" => Command::Thumbprint,
+        "setup" => Command::Setup,
+        "run" => Command::Run,
+        "status" => Command::Status,
+        "resume" => Command::Resume,
+        "tools-mcp" => Command::ToolsMcp,
+        "help" => Command::Help,
+        // The word is not shown: it may be the code, given without its option.
+        _ => return Err("unknown command".to_owned()),
+    })
+}
+
+/// Names an unknown option. After a single dash the text is not shown: it may hold the
+/// code.
+fn unknown_option(name: &str) -> String {
+    if name.starts_with("--") {
+        format!("unknown option {name}")
+    } else {
+        "unknown option".to_owned()
+    }
 }
 
 /// Parses the arguments after the program's name. `--dir` may come anywhere and
@@ -151,7 +207,7 @@ pub fn parse(
                 drain_timeout = Some(seconds);
             }
             "--help" | "-h" => words.push("help".to_owned()),
-            _ if text.starts_with('-') => return Err(format!("unknown option {text}")),
+            _ if text.starts_with('-') => return Err(unknown_option(&name)),
             _ => words.push(text),
         }
     }
@@ -160,25 +216,8 @@ pub fn parse(
             Command::Connect { name: name.clone() }
         }
         [] => return Err("no command given".to_owned()),
-        [word] => match word.as_str() {
-            "keygen" => Command::Keygen,
-            "thumbprint" => Command::Thumbprint,
-            "enroll" => match code.take() {
-                Some(code) => Command::Enroll { code },
-                None => return Err("enroll needs --code <code>".to_owned()),
-            },
-            "run" => Command::Run,
-            "status" => Command::Status,
-            "pause" => Command::Pause {
-                reason: reason.take(),
-                drain_timeout: drain_timeout.take(),
-            },
-            "resume" => Command::Resume,
-            "tools-mcp" => Command::ToolsMcp,
-            "help" => Command::Help,
-            other => return Err(format!("unknown command {other}")),
-        },
-        [_, extra, ..] => return Err(format!("unexpected argument {extra}")),
+        [word] => command_named(word, &mut code, &mut reason, &mut drain_timeout)?,
+        [_, _, ..] => return Err("unexpected argument".to_owned()),
     };
     if code.is_some() {
         return Err("--code belongs to enroll".to_owned());
@@ -213,17 +252,32 @@ mod tests {
     fn commands_parse() {
         assert_eq!(command(&["keygen"]), Command::Keygen);
         assert_eq!(command(&["thumbprint"]), Command::Thumbprint);
+        assert_eq!(command(&["setup"]), Command::Setup);
         assert_eq!(command(&["run"]), Command::Run);
         assert_eq!(command(&["status"]), Command::Status);
         for help in ["help", "--help", "-h"] {
             assert_eq!(command(&[help]), Command::Help);
         }
         let enroll = Command::Enroll {
-            code: "ABCD-1234".into(),
+            code: CodeSource::Argument("ABCD-1234".into()),
         };
         assert_eq!(command(&["enroll", "--code", "ABCD-1234"]), enroll);
         assert_eq!(command(&["--code=ABCD-1234", "enroll"]), enroll);
         assert_eq!(command(&["enroll", "--code", " ABCD-1234 "]), enroll);
+    }
+
+    #[test]
+    fn enroll_takes_its_code_from_standard_input_or_the_environment() {
+        let source = |code: CodeSource| Command::Enroll { code };
+        assert_eq!(
+            command(&["enroll", "--code", "-"]),
+            source(CodeSource::StandardInput)
+        );
+        assert_eq!(
+            command(&["enroll", "--code=-"]),
+            source(CodeSource::StandardInput)
+        );
+        assert_eq!(command(&["enroll"]), source(CodeSource::Environment));
     }
 
     #[test]
@@ -280,19 +334,23 @@ mod tests {
     fn mistakes_are_refused_with_a_reason() {
         for (args, reason) in [
             (&[][..], "no command given"),
-            (&["start"], "unknown command start"),
-            (&["run", "status"], "unexpected argument status"),
+            (&["SECRET-CODE"], "unknown command"),
+            (&["-code=SECRET-CODE", "enroll"], "unknown option"),
+            (&["enroll", "-SECRET-CODE"], "unknown option"),
+            (&["run", "status"], "unexpected argument"),
             (&["--verbose", "run"], "unknown option --verbose"),
+            (&["enroll", "SECRET-CODE"], "unexpected argument"),
+            (&["--cod=SECRET-CODE", "enroll"], "unknown option --cod"),
             (&["run", "--dir"], "--dir needs a folder"),
             (&["--dir=", "run"], "--dir needs a folder"),
             (&["--dir", "a", "--dir", "b", "run"], "--dir is given twice"),
-            (&["enroll"], "enroll needs --code <code>"),
             (&["enroll", "--code"], "--code needs the enrollment code"),
             (
                 &["enroll", "--code", "  "],
                 "--code needs the enrollment code",
             ),
             (&["run", "--code", "x"], "--code belongs to enroll"),
+            (&["setup", "--code", "x"], "--code belongs to enroll"),
             (&["pause", "--reason"], "--reason needs a text"),
             (&["pause", "--reason", " "], "--reason needs a text"),
             (

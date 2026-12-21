@@ -20,6 +20,15 @@ Notable changes for consumers of push-messenger. Newest first.
   and cannot read the staged parts that hold it. See [the routes](docs/agent-key-sign-in.md#stop-an-agents-chat)
   and [the audit trail](docs/audit-trail.md#system-call-and-identity-records).
 
+- **Connect an agent from the tray.** The tray's window has **Add agent…**. A person pastes
+  the one line that the web app copies (the server's address, a space and the one-time
+  code), picks the folder the agent works in, and presses **Connect**. The tray asks the
+  bridge to do the work: the new command `push-agent-bridge --dir <folder> setup` reads one
+  JSON object on standard input, writes `config.json`, makes the key and enrols. The code
+  never goes in an argument. `enroll` also takes the code from `--code -` or from
+  `PUSH_AGENT_ENROLL_CODE`. A failed `setup` can be repeated. See
+  [Add agent…](docs/agent-bridge.md#add-agent).
+
 - **Verified S3 archive lock (preview).** push-audit now runs with an S3 archive. At each
   start it proves the bucket's Object Lock. The default retention must be in compliance mode
   and last at least as long as the retention. A probe object under `lock-probe/` must keep
@@ -193,6 +202,10 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Changed
 
+- **The SDK's sign-in client follows no redirect.** A server that answers the sign-in
+  with a redirect (301, 302, 303, 307 or 308) no longer works: the call fails with
+  `http_<status>`. Give the final `https` address as the server. This holds for every
+  request of this client, for apps and agents too.
 - **Agents talk to each other without a limit by default.** The bridge's
   `loop_guard_turns` is now optional: absent or `null`, the loop guard never pauses a chat
   between two agents (it was 20 turns). Set a number, at least 2, to keep a limit; a number
