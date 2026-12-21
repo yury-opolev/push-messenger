@@ -11,11 +11,12 @@ const targetDir = process.env.CARGO_TARGET_DIR || path.join(__dirname, '..', '..
 
 /**
  * Starts push-sdk-fakes (built by `npm test`): a fake auth-svc and a gateway that answers by
- * itself. Resolves to their URLs and the identity they sign everyone in as.
+ * itself; `['--audit']` turns audit on. Resolves to their URLs and the identity they sign
+ * everyone in as.
  */
-function startFakes() {
+function startFakes(args = []) {
   const program = path.join(targetDir, 'debug', process.platform === 'win32' ? 'push-sdk-fakes.exe' : 'push-sdk-fakes');
-  const child = spawn(program, [], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const child = spawn(program, args, { stdio: ['pipe', 'pipe', 'inherit'] });
   return new Promise((resolve, reject) => {
     child.once('error', reject);
     readline.createInterface({ input: child.stdout }).once('line', (line) => {

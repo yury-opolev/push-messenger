@@ -7,6 +7,8 @@
 
 use push_proto::v1::ErrorCode;
 
+use crate::audit::AuditDisclosure;
+
 /// Why an SDK call failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -46,6 +48,14 @@ pub enum SdkError {
         /// `waiting_for_owner`: the id (a UUID) of the agent's action that waits for its
         /// owner ([`crate::OutgoingAction::action_id`]).
         action_id: Option<String>,
+    },
+    /// `audit_notice_changed`: the audit notice changed since the user confirmed it, so
+    /// the redeem changed nothing. Show `audit`, the current notice, and redeem again with
+    /// the new confirmation. Not retryable unchanged.
+    #[error("audit_notice_changed: {message}")]
+    AuditNoticeChanged {
+        message: String,
+        audit: AuditDisclosure,
     },
     /// The request was sent and no answer came in time: it may or may not have been
     /// carried out, so repeating it unchanged could do it twice. Not retryable; check
@@ -94,23 +104,31 @@ impl SdkError {
     /// the variant's name in snake case.
     pub fn code(&self) -> &str {
         match self {
+            Self::Server { code, .. } => code,
+            Self::AuditNoticeChanged { .. } => "audit_notice_changed",
             Self::Invalid(_) => "invalid",
+            Self::UnexpectedAnswer(_) => "unexpected_answer",
+            Self::Network(_) => "network",
+            Self::Storage(_) => "storage",
+            Self::Secrets(_) => "secrets",
+            Self::Signer(_) => "signer",
+            _ => self.state_code(),
+        }
+    }
+
+    /// The code of an error that carries no detail.
+    fn state_code(&self) -> &'static str {
+        match self {
             Self::NotSignedIn => "not_signed_in",
             Self::DeviceRemoved => "device_removed",
             Self::OpenedElsewhere => "opened_elsewhere",
             Self::Offline => "offline",
             Self::Disconnected => "disconnected",
-            Self::Server { code, .. } => code,
             Self::Timeout => "timeout",
-            Self::UnexpectedAnswer(_) => "unexpected_answer",
             Self::ConnectionBusy => "connection_busy",
-            Self::Network(_) => "network",
-            Self::Storage(_) => "storage",
             Self::WrongKey => "wrong_key",
             Self::EncryptionUnavailable => "encryption_unavailable",
-            Self::Secrets(_) => "secrets",
-            Self::Signer(_) => "signer",
-            Self::Closed => "closed",
+            _ => "closed",
         }
     }
 
@@ -131,8 +149,21 @@ impl SdkError {
         }
     }
 
+    /// `audit_notice_changed`: the current audit notice.
+    pub fn audit_notice(&self) -> Option<&AuditDisclosure> {
+        match self {
+            Self::AuditNoticeChanged { audit, .. } => Some(audit),
+            _ => None,
+        }
+    }
+
     /// A gateway `Error` frame.
     pub(crate) fn from_frame(error: &push_proto::v1::Error) -> Self {
+        let audit = AuditDisclosure::from_wire(error.audit.as_ref());
+        if let (ErrorCode::AuditNoticeChanged, Some(audit)) = (error.code(), audit) {
+            let message = error.message.clone();
+            return Self::AuditNoticeChanged { message, audit };
+        }
         Self::Server {
             code: error_code_name(error.code()),
             message: error.message.clone(),
@@ -234,6 +265,40 @@ mod tests {
             signer.to_string(),
             "signer: NTE_BAD_KEYSET: the key does not exist"
         );
+    }
+
+    #[test]
+    fn a_changed_audit_notice_carries_the_current_one() {
+        let notice = push_proto::v1::AuditDisclosure {
+            recorded: true,
+            retention_days: 30,
+            ..Default::default()
+        };
+        let frame = push_proto::v1::Error {
+            code: ErrorCode::AuditNoticeChanged.into(),
+            message: "the notice changed".to_owned(),
+            audit: Some(notice),
+            ..Default::default()
+        };
+        let error = SdkError::from_frame(&frame);
+        assert_eq!(error.code(), "audit_notice_changed");
+        assert!(!error.is_retryable());
+        assert_eq!(
+            error.to_string(),
+            "audit_notice_changed: the notice changed"
+        );
+        assert_eq!(
+            error.audit_notice().map(|audit| audit.retention_days),
+            Some(30)
+        );
+        let bare = SdkError::from_frame(&push_proto::v1::Error {
+            audit: None,
+            ..frame
+        });
+        assert_eq!(bare.code(), "audit_notice_changed", "the server's code");
+        assert_eq!(bare.audit_notice(), None);
+        assert_eq!(SdkError::Closed.code(), "closed");
+        assert_eq!(SdkError::Disconnected.code(), "disconnected");
     }
 
     #[test]

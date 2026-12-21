@@ -27,6 +27,8 @@ use crate::outgoing::{AgentSettings, OutgoingAction};
 use crate::policy::{Acks, Backoff};
 use crate::store::{Applied, Store, bytes};
 
+mod audit;
+
 /// How many events wait for the app at most. An app that stops reading loses the newer
 /// ones and is told so with [`Event::EventsLost`]; the store holds everything anyway.
 pub(crate) const EVENT_QUEUE: usize = 10_000;
@@ -333,6 +335,7 @@ pub(crate) struct Engine {
     upload_failures: HashMap<ClientMsgId, u32>,
     /// Outbox rows whose uploads were refused by a send and uploaded again: once only.
     reuploaded: BTreeSet<ClientMsgId>,
+    audit: audit::AuditOrder,
 }
 
 impl Engine {
@@ -350,6 +353,7 @@ impl Engine {
             uploads: Vec::new(),
             upload_failures: HashMap::new(),
             reuploaded: BTreeSet::new(),
+            audit: audit::AuditOrder::default(),
         }
     }
 
@@ -452,6 +456,7 @@ impl Engine {
         self.acks.clear();
         self.reads_sent.clear();
         self.internal.clear();
+        self.audit.restart();
         self.relist = false;
         self.broken = false;
         self.backlog = false;
@@ -599,6 +604,7 @@ impl Engine {
         let request_id = self.next_internal;
         self.next_internal += 1;
         self.internal.insert(request_id, what);
+        self.audit.ask(request_id);
         let body = match what {
             // Hidden ones too: the store keeps the flag, and the app decides.
             Internal::Conversations => request::Body::ListConversations(ListConversations {
@@ -651,8 +657,7 @@ impl Engine {
                 tracing::info!(?what, code = ?error.code(), "a listing failed; the next connection lists again");
             }
             Body::Response(answer) if self.internal.contains_key(&answer.request_id) => {
-                let what = self.internal.remove(&answer.request_id);
-                self.on_listing(what, answer.body, out);
+                self.on_listing(answer.request_id, answer.body, out);
             }
             Body::Receipt(receipt) => self.on_receipt(&receipt),
             Body::ReadPosition(position) => self.on_read_position(&position),
@@ -888,26 +893,10 @@ impl Engine {
         }
     }
 
-    fn on_listing(
-        &mut self,
-        what: Option<Internal>,
-        answer: Option<response::Body>,
-        out: &mut Vec<Body>,
-    ) {
-        match (what, answer) {
+    fn on_listing(&mut self, request_id: u64, answer: Option<response::Body>, out: &mut Vec<Body>) {
+        match (self.internal.remove(&request_id), answer) {
             (Some(Internal::Conversations), Some(response::Body::Conversations(list))) => {
-                for summary in &list.conversations {
-                    let applied = self.shared.store().apply_summary(summary);
-                    match applied {
-                        Ok(Some(conversation)) => {
-                            self.shared.emit(Event::ConversationChanged(conversation));
-                        }
-                        Ok(None) => {}
-                        Err(error) => {
-                            tracing::warn!(code = error.code(), "could not store a listing");
-                        }
-                    }
-                }
+                self.apply_listing(request_id, &list);
                 if std::mem::take(&mut self.relist) {
                     self.ask(Internal::Conversations, out);
                 }
@@ -916,12 +905,7 @@ impl Engine {
                 let listed: Vec<Contact> = list
                     .contacts
                     .iter()
-                    .filter_map(|contact| {
-                        Some(Contact {
-                            user_id: Uuid::from_slice(&contact.user_id).ok()?.into(),
-                            state: ContactState::from_wire(contact.state()),
-                        })
-                    })
+                    .filter_map(Contact::from_wire)
                     .collect();
                 let replaced = self.shared.store().replace_contacts(&listed);
                 match replaced {
@@ -988,42 +972,14 @@ impl Engine {
         let Ok(user) = Uuid::from_slice(&event.user_id) else {
             return;
         };
-        let contact = Contact {
-            user_id: user.into(),
-            state: ContactState::from_wire(event.state()),
-        };
-        let changed = self.shared.store().set_contact(contact);
+        let contact = Contact::new(user.into(), ContactState::from_wire(event.state()));
+        let changed = self.shared.store().apply_contact_event(contact);
         match changed {
-            Ok(true) => self.shared.emit(Event::ContactChanged(contact)),
-            Ok(false) => {}
+            Ok(Some(stored)) => self.shared.emit(Event::ContactChanged(stored)),
+            Ok(None) => {}
             Err(error) => tracing::warn!(code = error.code(), "could not store a contact"),
         }
         self.relist(out);
-    }
-
-    /// The user hid or unhid a conversation (here or on another device), a message showed
-    /// it again, or its peer was deleted. A conversation not stored yet comes with a listing.
-    fn on_conversation_flags(&mut self, flags: &v1::ConversationFlags, out: &mut Vec<Body>) {
-        let Ok(conversation) = Uuid::from_slice(&flags.conversation_id).map(ConversationId) else {
-            return;
-        };
-        let applied = {
-            let mut store = self.shared.store();
-            store.conversation(conversation).and_then(|known| {
-                Ok(match known {
-                    Some(_) => {
-                        Some(store.apply_flags(conversation, flags.hidden, flags.peer_deleted)?)
-                    }
-                    None => None,
-                })
-            })
-        };
-        match applied {
-            Ok(Some(Some(changed))) => self.shared.emit(Event::ConversationChanged(changed)),
-            Ok(Some(None)) => {}
-            Ok(None) => self.relist(out),
-            Err(error) => tracing::warn!(code = error.code(), "could not store conversation flags"),
-        }
     }
 
     /// One of the user's agents' relationships changed: a waiting request, or another
@@ -1176,7 +1132,7 @@ impl Engine {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use push_domain::{MessageId, UserId};
     use push_proto::v1::{EntryKind, ErrorCode};
 
@@ -1185,16 +1141,16 @@ mod tests {
     use crate::model::{ConversationKind, MessageKind, MessageStatus, PresenceState};
     use crate::store::tests::{answer_entry, card_entry, entry};
 
-    struct Fixture {
-        engine: Engine,
-        shared: Arc<Shared>,
+    pub(crate) struct Fixture {
+        pub engine: Engine,
+        pub shared: Arc<Shared>,
         events: mpsc::Receiver<Event>,
-        me: UserId,
-        peer: UserId,
-        conversation: ConversationId,
+        pub me: UserId,
+        pub peer: UserId,
+        pub conversation: ConversationId,
     }
 
-    fn fixture() -> Fixture {
+    pub(crate) fn fixture() -> Fixture {
         let mut store = Store::open(":memory:", None).unwrap();
         let (me, peer) = (UserId::new(), UserId::new());
         store.bind_owner(me).unwrap();
@@ -1213,7 +1169,7 @@ mod tests {
     }
 
     impl Fixture {
-        fn events(&mut self) -> Vec<Event> {
+        pub(crate) fn events(&mut self) -> Vec<Event> {
             let mut events = Vec::new();
             while let Ok(event) = self.events.try_recv() {
                 events.push(event);
@@ -1221,7 +1177,7 @@ mod tests {
             events
         }
 
-        fn frame(&mut self, body: Body) -> (Option<Body>, Vec<Body>) {
+        pub(crate) fn frame(&mut self, body: Body) -> (Option<Body>, Vec<Body>) {
             let mut out = Vec::new();
             let back = self.engine.on_frame(body, Instant::now(), 0, &mut out);
             (back, out)
@@ -1517,10 +1473,10 @@ mod tests {
             if matches!(request.body, Some(request::Body::ListConversations(_)))));
         assert_eq!(
             f.events(),
-            [Event::ContactChanged(Contact {
-                user_id: f.peer,
-                state: ContactState::Blocked,
-            })]
+            [Event::ContactChanged(Contact::new(
+                f.peer,
+                ContactState::Blocked
+            ))]
         );
     }
 
@@ -1821,7 +1777,7 @@ mod tests {
         assert_eq!(
             f.shared
                 .store()
-                .apply_summary(&summary)
+                .apply_summary(&summary, false)
                 .unwrap()
                 .map(|c| (c.hidden, c.peer_deleted)),
             Some((true, true))
@@ -1831,8 +1787,8 @@ mod tests {
             peer_deleted: false,
             ..summary
         };
-        let stored = f.shared.store().apply_summary(&shown).unwrap().unwrap();
-        assert!(!stored.hidden && stored.peer_deleted);
+        let stored = f.shared.store().apply_summary(&shown, false).unwrap();
+        assert!(stored.is_some_and(|stored| !stored.hidden && stored.peer_deleted));
     }
 
     #[test]

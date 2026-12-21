@@ -6,6 +6,17 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Audit disclosure in the SDK and the bindings (preview).** push-sdk keeps each
+  conversation's and contact's audit notice and the user's own status. It reports
+  changes as `auditChanged` and `auditStatusChanged`. New calls read and refresh the
+  status, opt out, and preview an invite before a redeem that confirms the notice. A
+  changed notice fails the redeem with `audit_notice_changed` and the current notice.
+  Node and C expose the same calls. In Rust, `Conversation` and `Contact` gain an `audit`
+  field and `Event` gains two variants, so code that builds or matches them all needs
+  updating. The local store moves to schema 6, which older SDKs refuse to open: to go
+  back, erase the local data and sign in again. See
+  [audit disclosure](docs/sdk-bindings.md#audit-disclosure).
+
 - **Audit trail settings.** A new `audit:` block in the chart values and the
   `push-audit` crate check the settings of the coming audit trail. Audit stays off by
   default, and no service reads the settings yet. The chart and the crate refuse the

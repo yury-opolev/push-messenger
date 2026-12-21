@@ -130,11 +130,38 @@ export interface Conversation {
   hidden: boolean;
   /** Direct only: the peer's account was deleted. */
   peerDeleted: boolean;
+  /** Set while audit is on: whether the conversation is recorded. */
+  audit?: AuditDisclosure | null;
 }
 
 export interface Contact {
   userId: string;
   state: 'none' | 'requestedOut' | 'requestedIn' | 'accepted' | 'blocked';
+  /** Set while audit is on, for a request the user may accept: show it before accepting. */
+  audit?: AuditDisclosure | null;
+}
+
+/** Whether a conversation is recorded for the audit trail; show a banner while `recorded`. */
+export interface AuditDisclosure {
+  recorded: boolean;
+  /** How long records are kept. */
+  retentionDays: number;
+  reason: 'unspecified' | 'memberAudited' | 'allOptedOut' | 'noAgent' | 'auditOff';
+  /** The user opted out; while `recorded`, their opt-out does not apply here. */
+  selfOptedOut: boolean;
+}
+
+/** The user's own audit status. Show no opt-out control without `optOutAvailable`. */
+export interface AuditSelf {
+  enabled: boolean;
+  optOutAvailable: boolean;
+  optedOut: boolean;
+}
+
+/** An invite's creator and the audit notice of the direct conversation with them. */
+export interface InviteNotice {
+  userId: string;
+  audit: AuditDisclosure | null;
 }
 
 export interface Invite {
@@ -192,6 +219,8 @@ export interface ErrorDetail {
   message: string;
   retryable: boolean;
   retryAfterS: number | null;
+  /** `audit_notice_changed`: the current notice. */
+  audit?: AuditDisclosure;
 }
 
 export type ActivityState = 'typing' | 'working' | 'waiting' | 'idle';
@@ -257,6 +286,8 @@ export type PushEvent =
   | { type: 'receiptChanged'; conversationId: string; peerDeliveredSeq: number; peerReadSeq: number }
   | { type: 'conversationChanged'; conversation: Conversation }
   | { type: 'contactChanged'; contact: Contact }
+  | { type: 'auditChanged'; conversationId: string; audit: AuditDisclosure }
+  | { type: 'auditStatusChanged'; status: AuditSelf | null }
   | { type: 'activityChanged'; activity: Activity }
   | { type: 'presenceChanged'; presence: Presence }
   | { type: 'agentRequestWaiting'; agentId: string; requesterId: string }
@@ -267,11 +298,19 @@ export type PushEvent =
 
 /** A failed call; `code` is the SDK's stable error code, as in Rust and C. */
 export class PushError extends Error {
-  constructor(detail: { code: string; message: string; retryable?: boolean; retryAfterS?: number | null });
+  constructor(detail: {
+    code: string;
+    message: string;
+    retryable?: boolean;
+    retryAfterS?: number | null;
+    audit?: AuditDisclosure | null;
+  });
   readonly name: 'PushError';
   readonly code: string;
   readonly retryable: boolean;
   readonly retryAfterS: number | null;
+  /** `audit_notice_changed`: the current notice; null otherwise. */
+  readonly audit?: AuditDisclosure | null;
 }
 
 export class Client {
@@ -398,6 +437,27 @@ export class Client {
   /** Switches sharing the user's presence on or off (reciprocal); resolves to the setting now. */
   setPresenceSharing(share: boolean): Promise<boolean>;
   presenceSharing(): Promise<boolean>;
+
+  /**
+   * The user's own audit status from the local data; null while audit is off. Changes arrive
+   * as `auditStatusChanged`. An account without conversations learns an opt-out made on
+   * another device only from `refreshAuditStatus()` or the next connection.
+   */
+  auditStatus(): Promise<AuditSelf | null>;
+  /** Asks the server for the user's own audit status and keeps it; null while audit is off. */
+  refreshAuditStatus(): Promise<AuditSelf | null>;
+  /**
+   * Opts the user out of the audit trail, or back in; resolves to the status now. Rejects with
+   * `not_allowed` when opting out is not available, `not_available` while audit is off.
+   */
+  setAuditOptOut(optedOut: boolean): Promise<AuditSelf>;
+  /** Who an invite would make a contact, and the audit notice to show first. Changes nothing. */
+  previewInvite(code: string): Promise<InviteNotice>;
+  /**
+   * Redeems an invite, confirming the `recorded` of the notice shown (null: none). Rejects with
+   * `audit_notice_changed`, whose `audit` is the current notice, when it changed since.
+   */
+  redeemInviteWith(code: string, confirmedRecorded: boolean | null): Promise<InviteNotice>;
 }
 
 export function deriveDatabaseKey(secret: Uint8Array | string, salt: Uint8Array | string): Promise<Uint8Array>;

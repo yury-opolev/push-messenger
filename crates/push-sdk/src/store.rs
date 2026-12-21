@@ -21,16 +21,22 @@ use zeroize::Zeroizing;
 
 use crate::SdkError;
 use crate::attachments::AttachmentInfo;
+use crate::audit::AuditDisclosure;
 use crate::key::DatabaseKey;
-use crate::model::{
-    Contact, ContactState, Conversation, ConversationKind, Message, MessageKind, MessageStatus,
-};
+use crate::model::{Conversation, ConversationKind, Message, MessageKind, MessageStatus};
 
+mod audit;
+mod contacts;
 pub(crate) mod outbox;
+
+pub(crate) use audit::Flagged;
+use audit::SCHEMA_V6;
 
 /// The schema steps: `SCHEMA_STEPS[n]` brings a database from version `n` to `n + 1`.
 /// Each runs in one transaction with the version bump, so a crash leaves the old version.
-const SCHEMA_STEPS: &[&str] = &[SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5];
+const SCHEMA_STEPS: &[&str] = &[
+    SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6,
+];
 
 const SCHEMA_V1: &str = "
 CREATE TABLE meta (
@@ -320,7 +326,7 @@ impl Store {
         tx.execute_batch(
             "DELETE FROM outbox; DELETE FROM outbox_attachments; DELETE FROM message;
              DELETE FROM message_attachments; DELETE FROM conversation; DELETE FROM contact;
-             DELETE FROM meta;",
+             DELETE FROM meta; DELETE FROM pending_conversation_flags;",
         )?;
         if let Some(owner) = owner {
             tx.execute(
@@ -383,34 +389,31 @@ impl Store {
     }
 
     /// Takes a conversation from a listing: positions only move forward, the unread count
-    /// is the server's. The conversation if it changed.
+    /// is the server's. `keep_audit` keeps the stored audit notice: a live one came after
+    /// the listing was asked. The conversation if it changed.
     pub fn apply_summary(
         &mut self,
         summary: &v1::ConversationSummary,
+        keep_audit: bool,
     ) -> Result<Option<Conversation>, SdkError> {
         let me = self.me()?;
         let id = ConversationId(id_of(&summary.conversation_id)?);
+        if !keep_audit {
+            self.forget_pending_flags(id)?;
+        }
         let before = self.conversation(id)?;
         let peer = summary
             .members
             .iter()
             .filter_map(|member| Uuid::from_slice(member).ok())
             .find(|member| *member != me.0);
-        let (delivered, read) = match &summary.receipts {
-            Some(v1::conversation_summary::Receipts::Direct(direct)) => {
-                (direct.peer_delivered_seq, direct.peer_read_seq)
-            }
-            Some(v1::conversation_summary::Receipts::Group(group)) => {
-                (group.all_delivered_seq, group.all_read_seq)
-            }
-            None => (0, 0),
-        };
+        let (delivered, read) = receipts(summary);
         let kind = ConversationKind::from_wire(summary.kind());
         self.conn.execute(
             "INSERT INTO conversation (id, kind, peer_id, title, last_seq, read_seq, read_synced_seq,
                  unread, peer_delivered_seq, peer_read_seq, updated_at, hidden, peer_deleted,
-                 started_by_agent)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                 started_by_agent, audit)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
              ON CONFLICT (id) DO UPDATE SET
                  kind = excluded.kind,
                  peer_id = COALESCE(excluded.peer_id, peer_id),
@@ -424,7 +427,8 @@ impl Store {
                  updated_at = MAX(updated_at, excluded.updated_at),
                  hidden = excluded.hidden,
                  peer_deleted = MAX(peer_deleted, excluded.peer_deleted),
-                 started_by_agent = excluded.started_by_agent",
+                 started_by_agent = excluded.started_by_agent,
+                 audit = CASE WHEN ?15 THEN audit ELSE excluded.audit END",
             params![
                 bytes(id.0),
                 kind.code(),
@@ -439,6 +443,8 @@ impl Store {
                 summary.hidden,
                 summary.peer_deleted,
                 summary.started_by_agent,
+                AuditDisclosure::from_wire(summary.audit.as_ref()).map(AuditDisclosure::code),
+                keep_audit,
             ],
         )?;
         let after = self.conversation(id)?;
@@ -1014,57 +1020,23 @@ impl Store {
         }
         Ok(messages)
     }
+}
 
-    // ----- contacts -----
-
-    pub fn contacts(&self) -> Result<Vec<Contact>, SdkError> {
-        let mut statement = self
-            .conn
-            .prepare("SELECT user_id, state FROM contact WHERE state <> 0 ORDER BY user_id")?;
-        let rows = statement.query_map([], |row| {
-            Ok(Contact {
-                user_id: UserId(uuid_at(row, 0)?),
-                state: ContactState::from_code(row.get(1)?),
-            })
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
-    }
-
-    /// Records a relationship; true if it changed.
-    pub fn set_contact(&mut self, contact: Contact) -> Result<bool, SdkError> {
-        let changed = self.conn.execute(
-            "INSERT INTO contact (user_id, state) VALUES (?1, ?2)
-             ON CONFLICT (user_id) DO UPDATE SET state = excluded.state WHERE state <> excluded.state",
-            params![bytes(contact.user_id.0), contact.state.code()],
-        )?;
-        Ok(changed > 0)
-    }
-
-    /// Replaces every relationship with a listing; the ones that changed.
-    pub fn replace_contacts(&mut self, listed: &[Contact]) -> Result<Vec<Contact>, SdkError> {
-        let mut changed = Vec::new();
-        for contact in self.contacts()? {
-            if !listed.iter().any(|other| other.user_id == contact.user_id) {
-                let none = Contact {
-                    user_id: contact.user_id,
-                    state: ContactState::None,
-                };
-                if self.set_contact(none)? {
-                    changed.push(none);
-                }
-            }
+/// A listed conversation's delivered and read positions.
+fn receipts(summary: &v1::ConversationSummary) -> (i64, i64) {
+    match &summary.receipts {
+        Some(v1::conversation_summary::Receipts::Direct(direct)) => {
+            (direct.peer_delivered_seq, direct.peer_read_seq)
         }
-        for contact in listed {
-            if self.set_contact(*contact)? {
-                changed.push(*contact);
-            }
+        Some(v1::conversation_summary::Receipts::Group(group)) => {
+            (group.all_delivered_seq, group.all_read_seq)
         }
-        Ok(changed)
+        None => (0, 0),
     }
 }
 
 const CONVERSATION_COLUMNS: &str = "SELECT id, kind, peer_id, title, last_seq, read_seq, unread,
-    peer_delivered_seq, peer_read_seq, updated_at, hidden, peer_deleted, started_by_agent
+    peer_delivered_seq, peer_read_seq, updated_at, hidden, peer_deleted, started_by_agent, audit
     FROM conversation";
 
 fn conversation_row(row: &Row<'_>) -> rusqlite::Result<Conversation> {
@@ -1084,6 +1056,7 @@ fn conversation_row(row: &Row<'_>) -> rusqlite::Result<Conversation> {
         hidden: row.get(10)?,
         peer_deleted: row.get(11)?,
         started_by_agent: row.get(12)?,
+        audit: AuditDisclosure::from_code(row.get(13)?),
     })
 }
 
@@ -1803,10 +1776,14 @@ pub(crate) mod tests {
             started_by_agent,
             ..Default::default()
         };
-        let listed = f.store.apply_summary(&summary(true)).unwrap().unwrap();
+        let listed = f
+            .store
+            .apply_summary(&summary(true), false)
+            .unwrap()
+            .unwrap();
         assert!(listed.started_by_agent);
         assert_eq!(listed.kind, ConversationKind::Group);
-        assert_eq!(f.store.apply_summary(&summary(true)).unwrap(), None);
+        assert_eq!(f.store.apply_summary(&summary(true), false).unwrap(), None);
         assert!(
             f.store
                 .conversation(group)
@@ -1815,33 +1792,5 @@ pub(crate) mod tests {
                 .started_by_agent,
             "read back"
         );
-    }
-
-    #[test]
-    fn contacts_follow_the_listing() {
-        let mut f = fixture();
-        let other = UserId::new();
-        let accepted = Contact {
-            user_id: f.peer,
-            state: ContactState::Accepted,
-        };
-        assert!(f.store.set_contact(accepted).unwrap());
-        assert!(!f.store.set_contact(accepted).unwrap());
-        let asked = Contact {
-            user_id: other,
-            state: ContactState::RequestedIn,
-        };
-        let changed = f.store.replace_contacts(&[asked]).unwrap();
-        assert_eq!(
-            changed,
-            [
-                Contact {
-                    user_id: f.peer,
-                    state: ContactState::None
-                },
-                asked
-            ]
-        );
-        assert_eq!(f.store.contacts().unwrap(), [asked]);
     }
 }

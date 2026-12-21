@@ -47,6 +47,7 @@ later (`retryable`). A refusal by a server keeps the server's own code (`not_con
 | `secrets` | no | The app's secret store failed (or, in Node, did not answer within 30 s). |
 | `signer` | no | The app's agent-key signer failed (Rust only); the message carries the key provider's code, such as `NTE_BAD_KEYSET`. Nothing was sent. |
 | `closed` | no | The client was closed. |
+| `audit_notice_changed` | no | The audit notice changed since the user confirmed it, so nothing was redeemed. The error's `audit` holds the current notice ([below](#audit-disclosure)). |
 | `panic` | no | A bug in the SDK, caught at the C boundary. Exists only in C: Node never reports it. Close the client. |
 
 ### Signing in with Microsoft Entra ID
@@ -109,7 +110,8 @@ padded base64 in the JSON (C); Node hands them over as Buffers.
 - **Attachment link:** `{url, expiresAt}`; an absolute URL that needs no token until
   `expiresAt`: never log or share it.
 - **Conversation:** `{id, kind, peer, title, lastSeq, readSeq, unread, peerDeliveredSeq,
-  peerReadSeq, updatedAt, hidden, peerDeleted}`; `kind` is `direct`, `group` or `unknown`.
+  peerReadSeq, updatedAt, hidden, peerDeleted, audit}`; `kind` is `direct`, `group` or
+  `unknown`. `audit` is the [audit notice](#audit-disclosure), or `null`.
   `hidden`: the user hid this direct conversation (on any of their devices; a new message
   shows it again). Default SDK conversation lists omit hidden chats.
   The SDK still stores their flags and history.
@@ -123,8 +125,9 @@ padded base64 in the JSON (C); Node hands them over as Buffers.
   Deleted agents hide direct chats automatically and leave groups.
   Singleton groups are hidden too, with `peerDeleted` false.
   See [the published tombstone and hide contract](deleted-accounts.md).
-- **Contact:** `{userId, state}`; `state` is `none`, `requestedOut`, `requestedIn`,
-  `accepted` or `blocked`.
+- **Contact:** `{userId, state, audit}`; `state` is `none`, `requestedOut`, `requestedIn`,
+  `accepted` or `blocked`. `audit` is the notice of a request the user may accept, or
+  `null`.
 - **Invite:** `{code, expiresAt, maxUses, uses}`. **Profile:** `{userId, handle,
   displayName, kind, ownerUserId, ownerDisplayName, ownerHandle, deleted}`; an agent's
   `ownerDisplayName` and `ownerHandle` name its owner for the notice "Chats with <agent>
@@ -132,7 +135,8 @@ padded base64 in the JSON (C); Node hands them over as Buffers.
   a deleted account the user could already see is a
   tombstone: `deleted` true, `displayName` `Deleted agent` or `Deleted account`, `handle`
   empty, `ownerUserId`, `ownerDisplayName` and `ownerHandle` null. **Device:** `{deviceId, name, platform, createdAt, lastSeenAt, current}`.
-- **Error** (inside `sendFailed`): `{code, message, retryable, retryAfterS}`.
+- **Error** (inside `sendFailed`): `{code, message, retryable, retryAfterS}`;
+  `audit_notice_changed` adds `audit`, the current notice.
 - **Activity:** `{conversationId, userId, state, label, expiresAtMs}`; `state` is
   `typing`, `working`, `waiting` or `idle`; `label` is plain text to show inert, or `null`;
   `expiresAtMs` is when to stop showing it, on this device's clock (`idle`: at once).
@@ -155,6 +159,8 @@ One ordered stream per client, each event an object with a `type`:
 | `receiptChanged` | `conversationId`, `peerDeliveredSeq`, `peerReadSeq` |
 | `conversationChanged` | `conversation` |
 | `contactChanged` | `contact` |
+| `auditChanged` | `conversationId`, `audit`: a conversation's audit state changed, or the user joined a recorded one; show the notice |
+| `auditStatusChanged` | `status`: the user's own audit status changed, or `null` once audit is off |
 | `activityChanged` | `activity`: another member's activity; a newer one from the same user and conversation replaces it |
 | `presenceChanged` | `presence`: a contact's presence changed |
 | `agentRequestWaiting` | `agentId`, `requesterId`: a request to one of the user's agents waits for the user's decision (owner methods: Rust SDK) |
@@ -214,6 +220,60 @@ The protocol, the rules and an agent recipe: [activity-presence.md](activity-pre
   (from either call; before either it counts as on), it drops `presenceChanged` about other
   users, so a change the server sent just before the switch is not shown; the user's own
   presence still arrives.
+
+### Audit disclosure
+
+While a deployment keeps an audit trail, the server tells every member which conversations
+are recorded ([audit-trail.md](audit-trail.md#disclosure-and-opt-out)). The SDK stores
+what it is told and hands it on.
+
+- **Audit notice:** `{recorded, retentionDays, reason, selfOptedOut}`; `reason` is
+  `unspecified`, `memberAudited`, `allOptedOut`, `noAgent` or `auditOff`. Show a banner
+  while `recorded` is set. `selfOptedOut` with `recorded` means the user's opt-out does
+  not apply there.
+- **Audit status:** `{enabled, optOutAvailable, optedOut}`, the user's own status for a
+  settings or profile screen. Show no opt-out control without `optOutAvailable`.
+- **Invite notice:** `{userId, audit}`, an invite's creator and the notice of the direct
+  conversation with them.
+
+The calls:
+
+- `audit_status()` (`auditStatus`, `push_client_audit_status`) reads the user's status
+  from the local data, or `null` while audit is off. Changes arrive as
+  `auditStatusChanged`: from each connection, an opt-out, a refresh, or a conversation's
+  notice.
+- `refresh_audit_status()` (`refreshAuditStatus`, `push_client_refresh_audit_status`) asks
+  the server for the status and keeps it. An opt-out on another device reaches this device
+  through a conversation's notice. An account without conversations learns it only from a
+  refresh or the next connection.
+- `set_audit_opt_out(opted_out)` (`setAuditOptOut`, `push_client_set_audit_opt_out`)
+  opts the user out, or back in, and answers the status now. The server answers
+  `not_allowed` when opting out is not available, and `not_available` while audit is off.
+- `preview_invite(code)` (`previewInvite`, `push_client_preview_invite`) answers the
+  invite notice and changes nothing. It is refused as a redeem would be.
+- `redeem_invite_with(code, confirmed_recorded)` (`redeemInviteWith`,
+  `push_client_redeem_invite_with`) redeems with the `recorded` the user confirmed, and
+  answers the invite notice. When the notice changed since, nothing is redeemed: the error
+  is `audit_notice_changed` with the current notice. Show it and ask again.
+- `redeem_invite(code)` confirms no notice and redeems as before.
+
+A conversation's notice is in `conversation.audit`. It comes with each listing, with
+`open_direct`, and with each change, which also arrives as `auditChanged`. A change can
+come before the conversation is stored. Then `auditChanged` comes at once, and the SDK
+keeps the change apart. The conversation is not listed until a listing or a message
+stores it. Then it carries the change. The connection stores listings, status answers
+and changes in the order they arrive. An answer asked before a change does not undo it.
+
+A contact's notice comes with `list_contacts`, a contact request's answer and a redeem.
+A contact event from the server keeps the notice while the user may accept the request or
+is a contact. Any other state drops it.
+
+The local data moves to schema 6 with this release. An older SDK refuses to open it
+(`storage`, "the database is from a newer SDK"). To go back, erase the local data and sign
+in again.
+
+An agent's owner opts the agent out through auth-svc. The SDK does not offer that route
+yet.
 
 ### Image attachments
 
@@ -414,7 +474,9 @@ const keychainStore = {
 
 ### Errors
 
-Every failure is a `PushError` with `code`, `message`, `retryable` and `retryAfterS`. An
+Every failure is a `PushError` with `code`, `message`, `retryable`, `retryAfterS` and
+`audit`, the current notice of `audit_notice_changed` (else `null`). In the typings, the
+`audit` fields of existing shapes are optional. An
 argument of the wrong type is `invalid`. Messages never contain a token, a key or a
 message's text.
 
@@ -448,9 +510,12 @@ when it is stale (CI runs it); regenerate it with
   (`bool *`, `size_t *`, the bytes `push_derive_database_key` writes) are left as they were.
 - **Errors.** A function that can fail returns `PUSH_OK` (0) or `PUSH_ERROR` (-1). Given a
   non-NULL `PushError **error`, it stores an error the caller reads with
-  `push_error_code`, `push_error_message`, `push_error_retryable` and
-  `push_error_retry_after_s` and frees with `push_error_free`. The strings they return
-  live as long as the error.
+  `push_error_code`, `push_error_message`, `push_error_retryable`,
+  `push_error_retry_after_s` and `push_error_audit_json` and frees with `push_error_free`.
+  The strings they return live as long as the error. `push_error_audit_json` gives the
+  notice of `audit_notice_changed`, and NULL for any other error.
+  `push_client_redeem_invite_with` takes `confirmed_recorded` as 1, 0 or
+  `PUSH_CONFIRMED_NONE` (-1).
 - **Strings.** Arguments are UTF-8, NUL-terminated, borrowed for the call. Results
   (`char **`) are UTF-8 — JSON for anything with fields — and belong to the caller, who
   frees them with `push_string_free`. JSON keeps the ABI stable as the SDK grows: a new

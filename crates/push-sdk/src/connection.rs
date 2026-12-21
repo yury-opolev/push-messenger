@@ -495,20 +495,17 @@ impl Connection {
         };
         let calls = advertised_calls && ready.capabilities.contains(&Capability::Calls.into());
         self.shared.set_calls_offered(Some(calls));
-        self.shared.attachment_max_bytes.store(
-            if ready.capabilities.contains(&Capability::Attachments.into()) {
-                ready.attachment_max_bytes
-            } else {
-                0
-            },
-            std::sync::atomic::Ordering::SeqCst,
-        );
+        let attachments = ready.capabilities.contains(&Capability::Attachments.into());
+        let offered = ready.attachment_max_bytes;
+        let max_bytes = if attachments { offered } else { 0 };
+        self.shared
+            .attachment_max_bytes
+            .store(max_bytes, std::sync::atomic::Ordering::SeqCst);
+        self.shared.take_audit_status(ready.audit.as_ref());
         self.set_state(ConnectionState::Connected);
         let mut out = Vec::new();
-        self.engine.set_attachments(
-            self.advertise_attachments
-                && ready.capabilities.contains(&Capability::Attachments.into()),
-        );
+        self.engine
+            .set_attachments(self.advertise_attachments && attachments);
         self.engine.start(unix_ms(), &mut out);
         let after = loop {
             for id in self.engine.take_uploads() {
@@ -588,6 +585,7 @@ impl Connection {
                         let request_id = live.next_request;
                         live.next_request += 1;
                         live.pending.insert(request_id, reply);
+                        self.engine.on_request(request_id, &body);
                         out.push(Body::Request(v1::Request { request_id, body: Some(body) }));
                     }
                 },
@@ -666,6 +664,8 @@ impl Connection {
     ) -> Option<AfterClose> {
         match body {
             Body::Response(answer) => {
+                // A snapshot is stored in the order of the frames, before the app reads it.
+                self.engine.on_answer(&answer);
                 if let Some(reply) = live.pending.remove(&answer.request_id) {
                     let _ = reply.send(answer.body.ok_or_else(|| {
                         SdkError::UnexpectedAnswer(
@@ -676,6 +676,7 @@ impl Connection {
             }
             Body::Error(error) => match error.request_id {
                 Some(request_id) => {
+                    self.engine.on_refused(&error);
                     if let Some(reply) = live.pending.remove(&request_id) {
                         let _ = reply.send(Err(SdkError::from_frame(&error)));
                     }
