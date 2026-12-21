@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use push_bridge_control::instance_id;
 use push_tray_core::agent_setup::{self, SetupForm};
 use push_tray_core::{paths, supervisor};
 use serde::{Deserialize, Serialize};
@@ -13,8 +14,9 @@ use tauri_plugin_dialog::DialogExt;
 use super::{AppHandle, Manager, Shell, WebviewWindow, main_only};
 use crate::app;
 
-/// How long the bridge may take to set an agent up.
-const SETUP_LIMIT: Duration = Duration::from_secs(60);
+/// How long the bridge may take to set an agent up. The core may wait two seconds more after
+/// it kills the program, so the whole stays within the 60 seconds the form promises.
+const SETUP_LIMIT: Duration = Duration::from_secs(58);
 
 const GENERAL: &str = "The agent could not be connected. Try again.";
 
@@ -71,6 +73,17 @@ fn not_added_sentence(folder: &Path) -> String {
         "The agent is connected, but the tray could not add it. Use Add agent folder… and pick {}.",
         folder.display()
     )
+}
+
+/// The folder could not be added. When it is in the tray already (added by hand after an
+/// earlier try), the agent is there and the setup is done. Otherwise the person is told what
+/// to do.
+fn already_listed(app: &AppHandle, folder: &Path, thumbprint: String) -> Result<Added, String> {
+    let id = instance_id(folder);
+    match app.state::<Shell>().view(&id) {
+        Some(_) => Ok(Added { id, thumbprint }),
+        None => Err(not_added_sentence(folder)),
+    }
 }
 
 #[tauri::command]
@@ -131,7 +144,7 @@ pub(super) async fn set_up_agent(
     .map_err(|_| GENERAL.to_owned())??;
     match app::add_dir(&app, &folder).await {
         Ok(id) => Ok(Added { id, thumbprint }),
-        Err(_) => Err(not_added_sentence(&folder)),
+        Err(_) => already_listed(&app, &folder, thumbprint),
     }
 }
 

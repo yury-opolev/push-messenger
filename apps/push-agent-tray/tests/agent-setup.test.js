@@ -79,6 +79,8 @@ async function fillAll(page) {
   await page.waitForFunction(() => document.getElementById("setupFolder").value !== "");
 }
 
+// What the hidden page still holds: the form is closed, so `open` has not emptied anything.
+const heldCode = (page) => page.evaluate(() => document.getElementById("setupCode").value);
 const connect = (page) => page.getByRole("button", { name: /^Connect/ });
 const setupCalls = (page) => page.evaluate(() => window.calls.filter((entry) => entry.command === "set_up_agent"));
 const problem = (page) => page.locator("#setupProblem").textContent();
@@ -245,13 +247,12 @@ test("Cancel empties the code, closes the form and gives focus back", async () =
     await page.getByRole("button", { name: "Cancel" }).click();
     assert.equal(await page.locator("#agentSetup").isVisible(), false);
     assert.equal(await page.evaluate(() => document.activeElement.id), "addAgent");
+    assert.equal(await heldCode(page), "", "Cancel empties the code");
     await openForm(page);
-    assert.equal(await page.getByLabel("Code", { exact: true }).inputValue(), "");
     await page.getByLabel("Code", { exact: true }).fill("ABC-123");
     await page.keyboard.press("Escape");
     assert.equal(await page.locator("#agentSetup").isVisible(), false);
-    await openForm(page);
-    assert.equal(await page.getByLabel("Code", { exact: true }).inputValue(), "");
+    assert.equal(await heldCode(page), "", "Escape empties the code");
   } finally { await page.close(); }
 });
 
@@ -273,8 +274,8 @@ test("success closes the form, empties the code, says the key and focuses the ne
     assert.equal(await page.locator("#setupDone").getAttribute("role"), "status");
     assert.equal(await page.locator("#agentSetup").isVisible(), false);
     await page.waitForFunction(() => document.activeElement.classList.contains("agent-row"));
+    assert.equal(await heldCode(page), "", "success empties the code");
     await openForm(page);
-    assert.equal(await page.getByLabel("Code", { exact: true }).inputValue(), "");
     assert.equal(await page.locator("#setupDone").textContent(), "", "a new form starts clean");
   } finally { await page.close(); }
 });
@@ -291,8 +292,7 @@ test("an agent that is connected but not added closes the form and says what to 
     assert.equal(await page.locator("#setupDone").textContent(), sentence);
     assert.equal(await page.locator("#agentSetup").isVisible(), false);
     assert.equal(await page.evaluate(() => document.activeElement.id), "addAgent");
-    await openForm(page);
-    assert.equal(await page.getByLabel("Code", { exact: true }).inputValue(), "");
+    assert.equal(await heldCode(page), "");
     assert.equal(await problem(page), "");
   } finally { await page.close(); }
 });
@@ -329,10 +329,161 @@ test("the form is reached by keyboard in a sensible order, in both colour scheme
       assert.equal((await setupCalls(page)).length, 1);
       // Every control can be reached at the smallest size: the form scrolls, the page does not.
       const box = await page.evaluate(() => {
-        const form = document.getElementById("agentSetup");
-        return { scrolls: form.scrollHeight > form.clientHeight, overflowX: document.documentElement.scrollWidth > innerWidth };
+        const fields = document.getElementById("setupFields");
+        const inView = (id) => {
+          const rect = document.getElementById(id).getBoundingClientRect();
+          return rect.top >= 0 && rect.bottom <= innerHeight;
+        };
+        return {
+          scrolls: fields.scrollHeight > fields.clientHeight,
+          overflowX: document.documentElement.scrollWidth > innerWidth,
+          buttonsInView: inView("setupConnect") && inView("setupCancel"),
+        };
       });
       assert.equal(box.overflowX, false);
+      assert.equal(box.scrolls, true, "the fields scroll at the smallest size");
+      assert.equal(box.buttonsInView, true, "the buttons never scroll away");
     } finally { await page.close(); }
   }
+});
+
+// ---- The sentence after a refusal is always in view --------------------------------------
+
+const CODA_MISSING = "Coda was not found. Give the full path to the program.";
+
+async function sentenceIsInView(page) {
+  return page.evaluate(() => {
+    const sentence = document.getElementById("setupProblem").getBoundingClientRect();
+    const form = document.getElementById("agentSetup").getBoundingClientRect();
+    return sentence.height > 0 && sentence.top >= form.top && sentence.bottom <= form.bottom
+      && sentence.top >= 0 && sentence.bottom <= innerHeight;
+  });
+}
+
+for (const [label, options] of [
+  ["the smallest size", { viewport: { width: 640, height: 420 } }],
+  ["900x600 with the plain-key warning", { viewport: { width: 900, height: 600 }, plainKey: true }],
+  ["900x520", { viewport: { width: 900, height: 520 }, plainKey: true }],
+]) {
+  test(`a refusal is in view at ${label}`, async () => {
+    for (const sentence of [WRONG_CODE, UNREACHABLE, CODA_MISSING]) {
+      const page = await openTray(options);
+      try {
+        await openForm(page);
+        await fillAll(page);
+        await page.waitForFunction(() => !document.getElementById("setupKeyWarning").hidden
+          || !window.plainKey);
+        await connect(page).click();
+        await refuse(page, sentence);
+        assert.equal(await sentenceIsInView(page), true, sentence);
+      } finally { await page.close(); }
+    }
+  });
+}
+
+test("the focus goes to the field the sentence is about", async () => {
+  const cases = [
+    [WRONG_CODE, "setupCode"],
+    [UNREACHABLE, "setupServer"],
+    ["The address must start with https://.", "setupServer"],
+    ["Use 1 to 32 small letters, digits and dashes. Start with a letter.", "setupName"],
+    ["This computer already has an agent with that name. Choose another name.", "setupName"],
+    ["That folder does not exist.", "setupFolder"],
+    [CODA_MISSING, "setupCoda"],
+    ["The agent could not be connected. Try again.", "setupConnect"],
+    ["Another agent is being connected on this computer. Wait a moment and try again.", "setupConnect"],
+  ];
+  for (const [sentence, field] of cases) {
+    const page = await openTray();
+    try {
+      await openForm(page);
+      await fillAll(page);
+      await connect(page).click();
+      await refuse(page, sentence);
+      assert.equal(await page.evaluate(() => document.activeElement.id), field, sentence);
+    } finally { await page.close(); }
+  }
+});
+
+// ---- Paste, Cancel while it runs, and the rest of the window --------------------------------
+
+test("a paste over old text replaces it, in either field", async () => {
+  const page = await openTray();
+  try {
+    await openForm(page);
+    for (const id of ["setupServer", "setupCode"]) {
+      await page.getByLabel("Code", { exact: true }).fill("OLD");
+      await page.getByLabel("Server", { exact: true }).fill("https://old.example.com");
+      await page.evaluate((id) => {
+        const data = new DataTransfer();
+        data.setData("text", "https://h.example.com NEW\r\n");
+        const field = document.getElementById(id);
+        field.focus();
+        field.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+      }, id);
+      assert.equal(await page.getByLabel("Server", { exact: true }).inputValue(), "https://h.example.com", id);
+      assert.equal(await page.getByLabel("Code", { exact: true }).inputValue(), "NEW", id);
+    }
+    // Text that is not such a line is pasted as usual: the event is left alone.
+    const prevented = await page.evaluate(() => {
+      const data = new DataTransfer();
+      data.setData("text", "just words");
+      const event = new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true });
+      document.getElementById("setupCode").dispatchEvent(event);
+      return event.defaultPrevented;
+    });
+    assert.equal(prevented, false);
+  } finally { await page.close(); }
+});
+
+test("Cancel looks and reads as inactive while it runs", async () => {
+  const page = await openTray();
+  try {
+    await openForm(page);
+    await fillAll(page);
+    await connect(page).click();
+    await page.getByRole("button", { name: "Connecting…" }).waitFor();
+    assert.equal(await page.locator("#setupCancel").getAttribute("aria-disabled"), "true");
+    await page.evaluate(() => document.getElementById("setupCancel").click());
+    assert.equal(await page.locator("#agentSetup").isVisible(), true, "Cancel did nothing");
+    await page.evaluate(() => window.pending.reject("x"));
+    await page.waitForFunction(() => document.getElementById("setupCancel").getAttribute("aria-disabled") === "false");
+  } finally { await page.close(); }
+});
+
+test("choosing an agent or the connections from anywhere closes the form", async () => {
+  for (const leave of ['select("a1", false)', "openConnections()"]) {
+    const page = await openTray();
+    try {
+      await page.evaluate(() => { window.agents = [{ id: "a1", name: "docs", state: "Running", folder: "C:\\a", settings: {}, history: [] }]; });
+      await page.waitForFunction(() => document.querySelector(".agent-row"));
+      await openForm(page);
+      await page.getByLabel("Code", { exact: true }).fill("ABC");
+      await page.evaluate(leave);
+      assert.equal(await page.locator("#agentSetup").isVisible(), false, leave);
+      assert.equal(await heldCode(page), "", leave);
+    } finally { await page.close(); }
+  }
+});
+
+// ---- The words the page compares are the words of the Rust side -----------------------------
+
+test("the sentences the page compares are the ones the tray sends", () => {
+  const fs = require("node:fs");
+  const core = fs.readFileSync(path.join(__dirname, "../../../crates/push-tray-core/src/agent_setup.rs"), "utf8");
+  const command = fs.readFileSync(path.join(__dirname, "../src/commands/agent_setup.rs"), "utf8");
+  const page = fs.readFileSync(path.join(__dirname, "../dist/agent-setup.js"), "utf8");
+  const words = (text) => text.replace(/\\\n\s*/g, "");
+  for (const sentence of [
+    WRONG_CODE, UNREACHABLE, CODA_MISSING, "The address must start with https://.",
+    "Use 1 to 32 small letters, digits and dashes. Start with a letter.",
+    "This computer already has an agent with that name. Choose another name.",
+    "That folder does not exist.",
+  ]) {
+    assert.ok(words(core).includes(sentence), "core: " + sentence);
+    assert.ok(page.includes(sentence), "page: " + sentence);
+  }
+  const connected = "The agent is connected, but the tray could not add it.";
+  assert.ok(command.includes(connected), "command");
+  assert.ok(page.includes(connected), "page");
 });

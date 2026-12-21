@@ -4,6 +4,17 @@
 "use strict";
 
 const SETUP_WRONG_CODE = "The code is wrong, used or too old. Make a new agent in the web app and use its code.";
+// The field each sentence is about. Any other sentence leaves the focus on Connect.
+// A test ties these words to the ones the tray sends.
+const SETUP_FOCUS = new Map([
+  [SETUP_WRONG_CODE, "setupCode"],
+  ["The server could not be reached. Check the address and try again.", "setupServer"],
+  ["The address must start with https://.", "setupServer"],
+  ["Use 1 to 32 small letters, digits and dashes. Start with a letter.", "setupName"],
+  ["This computer already has an agent with that name. Choose another name.", "setupName"],
+  ["That folder does not exist.", "setupFolder"],
+  ["Coda was not found. Give the full path to the program.", "setupCoda"],
+]);
 const SETUP_CONNECTED = "The agent is connected, but the tray could not add it.";
 const SETUP_FIELDS = ["setupCode", "setupServer", "setupName", "setupFolder", "setupCoda"];
 const SETUP_DEFAULTS = { setupName: "coda", setupCoda: "coda" };
@@ -45,6 +56,7 @@ function setupUpdateButton(running) {
   connect.textContent = running ? "Connecting…" : "Connect";
   // Not "disabled" while it runs: a disabled button would drop the focus.
   connect.setAttribute("aria-disabled", String(running));
+  setupById("setupCancel").setAttribute("aria-disabled", String(running));
   setupById("agentSetup").setAttribute("aria-busy", String(running));
 }
 
@@ -95,7 +107,7 @@ function wireAgentSetup({ call, onAdded }) {
       setupById("setupCode").setAttribute("aria-invalid", "true");
     }
     setupUpdateButton(false);
-    setupById(codeIsUsedUp ? "setupCode" : "setupServer").focus();
+    setupById(SETUP_FOCUS.get(sentence) || "setupConnect").focus();
   };
 
   const submit = async (event) => {
@@ -128,14 +140,32 @@ function wireAgentSetup({ call, onAdded }) {
     setupOnInput(event);
     setupUpdateButton(running);
   });
+  // A pasted line replaces what the field held: look at the pasted text, not at the field.
+  form.addEventListener("paste", (event) => {
+    if (event.target.id !== "setupCode" && event.target.id !== "setupServer") return;
+    const pasted = splitPasted(event.clipboardData && event.clipboardData.getData("text"));
+    if (!pasted) return;
+    event.preventDefault();
+    setupById("setupServer").value = pasted.server;
+    setupById("setupCode").value = pasted.code;
+    setupById("setupProblem").textContent = "";
+    setupById("setupCode").removeAttribute("aria-invalid");
+    setupUpdateButton(running);
+  });
   form.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && !running) close(true);
   });
   setupById("chooseFolder").addEventListener("click", chooseFolder);
   setupById("setupCancel").addEventListener("click", () => { if (!running) close(true); });
-  // Choosing an agent or the connections leaves the form.
-  for (const id of ["agents", "showConnections"]) {
-    setupById(id).addEventListener("click", () => { if (!form.hidden && !running) close(false); });
+  // Choosing an agent or the connections leaves the form, from the list, the keyboard or the
+  // tray's menu alike: those pages' own functions are the one place they all pass.
+  for (const name of ["select", "openConnections"]) {
+    const original = globalThis[name];
+    if (typeof original !== "function") continue;
+    globalThis[name] = (...args) => {
+      if (!form.hidden && !running) close(false);
+      return original(...args);
+    };
   }
 }
 

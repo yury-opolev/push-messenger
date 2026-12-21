@@ -15,6 +15,11 @@ const POLL: Duration = Duration::from_millis(10);
 /// How long a program that has answered may take to end. Then it is killed.
 const GRACE: Duration = Duration::from_secs(2);
 
+/// The most to wait for the reader after the program is gone. The closed pipe ends the
+/// reader by itself, so this is only an upper limit, for a child of the program that still
+/// holds the pipe. On a normal end the wait is over at once.
+const LAST_CHANCE: Duration = Duration::from_secs(2);
+
 /// Runs `<exe> --dir <folder> setup`, gives it `input` and closes its standard input, and
 /// returns the first line of its standard output (at most 4 KiB), as soon as it is whole.
 /// `None` when it could not start or printed no line within `limit`.
@@ -33,7 +38,8 @@ pub(super) fn run(exe: &Path, folder: &Path, input: Vec<u8>, limit: Duration) ->
         child.kill().ok();
     }
     child.wait().ok();
-    line
+    // An answer can come between the limit and the kill: the closed pipe delivers it.
+    line.or_else(|| answer.recv_timeout(LAST_CHANCE).ok())
 }
 
 pub(super) fn command(exe: &Path, folder: &Path) -> Command {

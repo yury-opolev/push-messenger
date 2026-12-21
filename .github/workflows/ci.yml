@@ -319,7 +319,7 @@ jobs:
         working-directory: docs/examples/calls/tests
       - run: npx playwright install chromium
         working-directory: docs/examples/calls/tests
-      - run: node --test apps/push-agent-tray/tests/chat.test.js apps/push-agent-tray/tests/layout.test.js apps/push-agent-tray/tests/connections.test.js apps/push-agent-tray/tests/audit.test.js
+      - run: node --test apps/push-agent-tray/tests/chat.test.js apps/push-agent-tray/tests/layout.test.js apps/push-agent-tray/tests/connections.test.js apps/push-agent-tray/tests/audit.test.js apps/push-agent-tray/tests/agent-setup.test.js
 
   # The browser smoke test of voice calls (docs/calls.md, "Browser smoke test"): the
   # whole stack in process with calls on, the example page docs/examples/calls, and

@@ -24,7 +24,7 @@
       <p id="setupDone" class="done" role="status"></p>
       <form id="agentSetup" hidden novalidate aria-labelledby="agentSetupTitle" aria-busy="false">
         <h1 id="agentSetupTitle">Add agent</h1>
-        <p id="setupProblem" class="refused" role="alert"></p>
+        <div id="setupFields">
         <div class="field">
           <label for="setupCode">Code</label>
           <input id="setupCode" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="setupCodeHint">
@@ -54,10 +54,14 @@
           <span id="setupCodaHint" class="hint">A name on the PATH, or the full path.</span>
         </div>
         <p id="setupKeyWarning" class="notice" hidden>On this computer the agent's key is a plain file. Anyone who can read your files can use it.</p>
-        <p class="row">
-          <button id="setupConnect" type="submit" disabled>Connect</button>
-          <button id="setupCancel" type="button">Cancel</button>
-        </p>
+        </div>
+        <div id="setupFooter">
+          <p id="setupProblem" class="refused" role="alert"></p>
+          <p class="row">
+            <button id="setupConnect" type="submit" disabled>Connect</button>
+            <button id="setupCancel" type="button" aria-disabled="false">Cancel</button>
+          </p>
+        </div>
       </form>
       <section id="connections" hidden aria-label="Connections">
         <h1>Connections</h1>

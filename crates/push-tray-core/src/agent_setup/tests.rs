@@ -374,6 +374,39 @@ fn a_program_that_does_not_read_its_input_does_not_hold_the_tray() {
 }
 
 #[test]
+fn an_answer_that_is_whole_only_when_the_program_is_killed_is_kept() {
+    let dir = TestDir::new();
+    // No line break at the end: the answer is complete only when the pipe closes. The
+    // program loops by itself: a child such as `ping` would keep the pipe open.
+    let answer = dir.path().join("answer.json");
+    std::fs::write(&answer, r#"{"ok":true,"thumbprint":"T"}"#).unwrap();
+    let program = dir.path().join(if cfg!(windows) {
+        "bridge.cmd"
+    } else {
+        "bridge.sh"
+    });
+    let text = if cfg!(windows) {
+        format!(
+            "@echo off\r\ntype \"{}\"\r\n:again\r\ngoto again\r\n",
+            answer.display()
+        )
+    } else {
+        format!("#!/bin/sh\ncat '{}'\nexec sleep 60\n", answer.display())
+    };
+    std::fs::write(&program, text).unwrap();
+    make_executable(&program);
+    let started = Instant::now();
+    let result = set_up(
+        &program,
+        &dir.path().join("agents"),
+        &form("coda"),
+        Duration::from_millis(500),
+    );
+    assert_eq!(result.map(|(_, thumbprint)| thumbprint), Ok("T".to_owned()));
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
 fn the_program_gets_its_arguments_and_no_link_variable() {
     let command = run::command(Path::new("bridge"), Path::new("folder"));
     let arguments: Vec<_> = command.get_args().collect();

@@ -181,8 +181,8 @@ once, and does not advertise calls, so the owner's app shows the agent as unreac
 
 Keep the program somewhere stable: the logon task runs it from that path.
 
-The tray can do the steps 2 to 5 for you: press **Add agent…** and paste the line from the
-web app ([the form](#add-agent)). The steps below are the way by hand.
+The tray can do the steps 2, 3 and 5 for you. First make the agent in the web app (step 4).
+Then press **Add agent…** and paste the line from the web app ([the form](#add-agent)). The steps below are the way by hand.
 
 ### 2. Write `config.json`
 
@@ -376,7 +376,7 @@ paused (not_paused)", `exe_unavailable`, or `unavailable` while it signs in).
 
 ### Setup from one JSON object
 
-`setup` does the steps 2 to 5 of [section 4](#4-setup-on-windows) at once. A program such as
+`setup` does the steps 2, 3 and 5 of [section 4](#4-setup-on-windows) at once. A program such as
 the tray runs it, and gives it one JSON object on standard input:
 
 ```json
@@ -1100,7 +1100,7 @@ Server field. Either field takes it and fills both.
 
 **Connect** stays off until the code, server, name and folder have text. While it works it
 says "Connecting…", and a second press does nothing. Then the form closes, the agent is in
-the list and starts, and a line says "Connected. Key: <thumbprint>. The agent's page in the
+the list and starts, and a line says "Connected. Key: `<thumbprint>`. The agent's page in the
 web app must show the same key." Focus moves to the new agent. **Cancel** and Escape close
 the form and give the focus back to **Add agent…**.
 
@@ -1113,12 +1113,21 @@ answer that is not known gives "The agent could not be connected. Try again."
 
 When the agent is connected but the tray could not add the folder, the form closes and says
 "The agent is connected, but the tray could not add it. Use Add agent folder… and pick
-<folder>."
+`<folder>`."
+
+The bridge must be as new as the tray. An older bridge has no `setup`, and the form then says
+"The agent could not be connected. Try again." every time.
+
+If you quit the tray while it connects (up to 60 seconds), the bridge may still finish. The
+tray then does not list the agent. Start the tray again and use **Add agent folder…**. Pick
+`%LOCALAPPDATA%\push-messenger\agents\<name>`. A new try with the same name says "This
+computer already has an agent with that name." until you do.
 
 The code field is empty when the form closes. It is also empty after a refused code. It stays
 after "The server could not be reached. Check the address and try again.", so that the person
-can try again. The field has `autocomplete="off"`. Windows can keep the clipboard's history,
-so the code works once and for ten minutes only. Outside Windows the key is a plain file,
+can try again. The field has `autocomplete="off"`. Windows can keep the clipboard's history
+and copy it to other devices. The code works once and for ten minutes only, which limits the
+harm. Outside Windows the key is a plain file,
 and the form then says so: "On this computer the agent's key is a plain file.
 Anyone who can read your files can use it."
 

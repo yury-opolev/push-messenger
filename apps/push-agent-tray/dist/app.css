@@ -438,7 +438,7 @@ body.adding #connections {
 #agentSetup {
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  overflow: hidden;
   max-width: 560px;
   display: flex;
   flex-direction: column;
@@ -498,4 +498,27 @@ body.adding #connections {
 #addAgent,
 #addFolder {
   align-self: flex-start;
+}
+
+/* The fields scroll; the sentence and the buttons never do, so a refusal is always seen. */
+#setupFields {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-right: 4px;
+}
+
+#setupFooter {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+button[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
 }
