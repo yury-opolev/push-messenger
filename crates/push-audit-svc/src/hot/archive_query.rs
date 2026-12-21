@@ -26,13 +26,15 @@ pub async fn scan(
     while let Some(day) = next.filter(|day| *day <= query.to) {
         next = day.next();
         if let Some(recorded) = ledger.finalized_day(shard, day).await? {
-            day_lines(stores, &recorded, &mut matcher, &mut lines).await?;
+            scan_day(stores, &recorded, &mut matcher, &mut lines).await?;
         }
     }
     Ok(lines)
 }
 
-async fn day_lines(
+/// Appends the lines of one finalized day that `matcher` selects, read through the ledger's
+/// manifest and verified against it.
+pub(crate) async fn scan_day(
     stores: &Stores,
     recorded: &FinalizedDay,
     matcher: &mut Matcher,

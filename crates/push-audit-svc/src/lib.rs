@@ -5,9 +5,12 @@
 //! the day's sealed objects and manifest to the locked archive. Only after the day reads
 //! back from there and verifies does it delete the staged parts. The trail has its own key.
 
+pub mod access;
+pub mod admin;
 pub mod archive;
 pub mod config;
 pub mod drain;
+pub mod export;
 pub mod hot;
 mod key_distinct;
 mod key_ids;
@@ -18,6 +21,7 @@ pub mod quarantine;
 pub mod service;
 pub mod sink;
 pub mod sink_state;
+pub mod status;
 pub mod trail;
 pub mod trail_notes;
 

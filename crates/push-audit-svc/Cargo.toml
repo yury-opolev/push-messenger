@@ -18,6 +18,7 @@ anyhow.workspace = true
 async-trait.workspace = true
 aws-credential-types = "1.2.14"
 aws-sigv4 = "1.4.5"
+axum.workspace = true
 base64.workspace = true
 bytes.workspace = true
 chrono.workspace = true
@@ -25,6 +26,7 @@ futures-util.workspace = true
 md-5 = "0.10"
 object_store = { version = "0.14.2", default-features = false, features = ["aws", "azure", "fs"] }
 push-audit.workspace = true
+push-auth-core.workspace = true
 push-blob.workspace = true
 push-credentials.workspace = true
 push-store.workspace = true
@@ -33,9 +35,10 @@ rand.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["fs", "macros", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
@@ -45,14 +48,15 @@ zeroize.workspace = true
 zstd = { version = "0.13", default-features = false }
 
 [dev-dependencies]
-axum.workspace = true
+http-body-util.workspace = true
+push-auth-core = { workspace = true, features = ["testing"] }
 push-domain.workspace = true
 push-message-svc.workspace = true
 push-proto.workspace = true
-sha2.workspace = true
 tempfile.workspace = true
 testcontainers-modules.workspace = true
 tonic.workspace = true
+tower.workspace = true
 
 [lints]
 workspace = true

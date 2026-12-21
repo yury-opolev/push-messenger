@@ -1,7 +1,8 @@
 {{- /*
 push-audit, the audit sink writer (auditService.enabled, docs/audit-trail.md). One replica:
-it holds a PostgreSQL advisory lock, so a second one during a rollout only waits. It serves
-nothing, so it has no Service and no probes.
+it holds a PostgreSQL advisory lock, so a second one during a rollout only waits. Unless
+auditService.admin.enabled, it serves nothing, so it has no probes. The admin listener has its
+own Service (audit-admin-service.yaml), which no Ingress routes.
 */ -}}
 {{- if include "push.auditServiceEnabled" . -}}
 {{- $context := dict "root" . "component" "audit" -}}
@@ -81,10 +82,19 @@ spec:
             - name: PUSH_AUDIT_UNLOCKED_ARCHIVE
               value: "1"
             {{- end }}
+            {{- if include "push.auditAdminEnabled" . }}
+            {{- include "push.auditAdminEnv" . | nindent 12 }}
+            {{- end }}
+          {{- if include "push.auditAdminEnabled" . }}
+          ports:
+            - name: admin
+              containerPort: {{ int .Values.auditService.admin.port }}
+          {{- end }}
           resources:
             {{- toYaml .Values.auditService.resources | nindent 12 }}
           volumeMounts:
             {{- include "push.auditSettingsMount" . | nindent 12 }}
+            {{- include "push.auditExportsMount" . | nindent 12 }}
             {{- with include "push.auditKeyMount" . }}
             {{- . | trim | nindent 12 }}
             {{- end }}
@@ -96,6 +106,7 @@ spec:
             {{- end }}
       volumes:
         {{- include "push.auditSettingsVolume" . | nindent 8 }}
+        {{- include "push.auditExportsVolume" . | nindent 8 }}
         {{- with include "push.auditKeyVolume" . }}
         {{- . | trim | nindent 8 }}
         {{- end }}

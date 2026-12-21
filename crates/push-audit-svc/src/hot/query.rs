@@ -35,6 +35,7 @@ pub struct Query {
 }
 
 /// Decides records of a query, in chain order.
+#[derive(Clone)]
 pub struct Matcher {
     query: Query,
     /// Whether the actor is in the latest member list seen of each conversation.

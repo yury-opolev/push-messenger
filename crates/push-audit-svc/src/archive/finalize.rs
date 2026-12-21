@@ -173,6 +173,24 @@ pub async fn official(stores: &Stores, recorded: &FinalizedDay) -> Result<Manife
     Ok(manifest)
 }
 
+/// The manifest of the day that the ledger records as finalized, read from the archive and
+/// checked against the recorded hash. Unlike [`official`], it does not read the day's objects:
+/// it is enough to verify lines that another store holds against it.
+pub async fn recorded_manifest(
+    stores: &Stores,
+    recorded: &FinalizedDay,
+) -> Result<Manifest, ArchiveError> {
+    let segment = Segment {
+        day: recorded.day,
+        shard: recorded.shard,
+    };
+    let name = manifest_name(segment, recorded.generation);
+    read_manifest(&stores.locked, &name)
+        .await?
+        .filter(|manifest| manifest.hash() == recorded.manifest)
+        .ok_or(ArchiveError::Differs(name))
+}
+
 /// Syncs the objects and the manifest `name` of a day again. A run that crashed may have
 /// written them without a sync.
 pub async fn sync_day(

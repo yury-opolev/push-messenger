@@ -25,6 +25,14 @@ impl HotReader for NoHot {
     async fn candidates(&self, _: &Query) -> Result<Vec<HotLine>, HotError> {
         Err(HotError::Disabled)
     }
+
+    async fn day_lines(&self, _: Day, _: u32) -> Result<Vec<String>, HotError> {
+        Err(HotError::Disabled)
+    }
+
+    async fn loaded_days(&self, _: Day, _: Day) -> Result<Vec<LoadedDay>, HotError> {
+        Err(HotError::Disabled)
+    }
 }
 
 #[async_trait]

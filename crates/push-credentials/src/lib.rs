@@ -15,6 +15,7 @@ mod redis_connect;
 mod reload;
 pub mod startup;
 mod token;
+mod token_digests;
 mod tokens;
 
 #[cfg(any(test, feature = "stub"))]
@@ -42,6 +43,7 @@ pub use reload::{
 };
 pub use startup::azure_for;
 pub use token::{AccessToken, TokenError, TokenSource};
+pub use token_digests::TokenDigests;
 pub use tokens::{Tokens, refresh_at};
 
 /// A configuration variable that is missing or not valid. Services turn it into their

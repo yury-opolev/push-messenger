@@ -313,7 +313,7 @@ fn trail_samples() -> Vec<AuditRecord> {
             conversation_id: None,
             ..record(Payload::TrailAccessed(TrailAccessed {
                 action: AccessAction::Export,
-                filter: AccessFilter {
+                filter: Some(AccessFilter {
                     conversation_id: Some(id(10)),
                     actor: Some(ActorFilter {
                         id: id(2),
@@ -321,7 +321,7 @@ fn trail_samples() -> Vec<AuditRecord> {
                     }),
                     from_day: "2026-12-01".parse().unwrap(),
                     to_day: "2026-12-19".parse().unwrap(),
-                },
+                }),
                 records: Some(42),
                 target: Some("/var/push-audit-exports/case-1".to_string()),
             }))
@@ -339,7 +339,26 @@ fn trail_samples() -> Vec<AuditRecord> {
             outbox_id: 4711,
             reason: label("invalid_json"),
         })),
+        admin_record(AccessAction::Status),
+        admin_record(AccessAction::RebuildLedger),
     ]
+}
+
+/// An admin who signed in with the operator token and used an action that has no filter.
+fn admin_record(action: AccessAction) -> AuditRecord {
+    AuditRecord {
+        actor: Actor {
+            client_ip: Some("192.0.2.9".to_string()),
+            ..Actor::admin(Uuid::nil(), "operator-token")
+        },
+        conversation_id: None,
+        ..record(Payload::TrailAccessed(TrailAccessed {
+            action,
+            filter: None,
+            records: None,
+            target: None,
+        }))
+    }
 }
 
 fn sealed_sample() -> AuditRecord {

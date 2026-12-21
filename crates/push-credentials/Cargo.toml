@@ -30,6 +30,7 @@ reqwest = { workspace = true, features = ["rustls-tls-native-roots"] }
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 sqlx = { workspace = true, optional = true }
 testcontainers-modules = { workspace = true, optional = true }
 thiserror.workspace = true

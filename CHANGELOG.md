@@ -6,6 +6,28 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Audit export, status and admin CLI (preview).** push-audit has an admin listener,
+  `PUSH_AUDIT_ADMIN_ADDR` (default `0.0.0.0:8090`), for `GET /v1/audit/status` and
+  `POST /v1/audit/exports`. Sign in with an operator token (`PUSH_AUDIT_ADMIN_TOKEN`) or
+  with a Microsoft Entra ID token that holds the app role `Audit.Admin`.
+  `PUSH_AUDIT_ADMIN_TOKEN_DISABLED=true` makes Entra ID mandatory. The listener is off
+  unless one of them is set. An export is written by push-audit into an allowed target. A
+  target is a local directory or `blob://<account>/<container>/<prefix>`. The package holds
+  the record lines, the attachment metadata, the official manifests, a report and
+  `package.json` with the label and the expiry. Each day is read from the hot store or the
+  archive and checked against the ledger's manifest. A day that cannot be had is a gap in
+  the report. Each
+  status read and export is recorded as an `audit.access` record before it is answered. The
+  new `push-admin` command line (`push-admin audit export|status`) is a client of the
+  listener, and the `audit` image carries it. The chart adds `auditService.admin` and
+  `auditService.exports.volume`. See [Admin access](docs/audit-trail.md#admin-access).
+
+  **Record schema change (preview):** the actor kind `admin`, the `audit.access` actions
+  `status` and `rebuild_ledger`, and an optional `filter` are new under `"v":1`. A reader
+  outside this repository must accept them. The pinned lines of the other kinds are unchanged.
+  `push-audit` also gains `verify_lines`, which checks the lines of a day that another store
+  holds against its manifest, and `push-credentials` gains `TokenDigests`.
+
 - **Hot store (preview).** push-audit keeps recent records in a PostgreSQL database of its
   own, `audit.hot.postgres.database` (default `push_audit`), for fast export. The archive
   stays the record. The drain hands each batch to the hot store. A keeper loads every

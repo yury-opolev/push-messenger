@@ -19,6 +19,7 @@ use push_credentials::{AzureConfig, TokenSource};
 use push_store::{Connector, tokens_for};
 use tokio_util::sync::CancellationToken;
 
+use crate::admin;
 use crate::archive::ledger::Ledger;
 use crate::archive::recover::Recovery;
 use crate::archive::{Archive, Stores};
@@ -109,6 +110,13 @@ pub async fn serve(
     let tokens = tokens_for(&config.database, azure.as_ref(), shutdown.clone()).await?;
     let connector = Connector::for_target(&config.database, tokens.as_ref())?;
     let keeper = keeper(&config.hot, azure.as_ref(), settings, &shutdown).await;
+    let runtime = admin::Runtime {
+        connector: connector.clone(),
+        stores: stores.clone(),
+        hot: keeper.as_ref().map(|keeper| keeper.hot().clone()),
+        backend,
+    };
+    admin::start(&config, runtime, &shutdown).await?;
     let trail = Trail {
         unverified: (backend == Backend::Files).then(|| Unverified {
             backend: backend.name(),

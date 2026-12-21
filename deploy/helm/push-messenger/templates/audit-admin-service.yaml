@@ -1,0 +1,22 @@
+{{- /*
+The admin listener of push-audit (auditService.admin.enabled, docs/audit-trail.md, "Admin
+access"): a ClusterIP Service of its own. No Ingress names it, and the audit NetworkPolicy
+lets only pods labelled push.io/audit-admin-client "true" reach it.
+*/ -}}
+{{- if include "push.auditAdminEnabled" . -}}
+{{- $context := dict "root" . "component" "audit" -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "push.name" $context }}-admin
+  labels:
+    {{- include "push.labels" $context | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "push.selector" $context | nindent 4 }}
+  ports:
+    - name: admin
+      port: {{ int .Values.auditService.admin.port }}
+      targetPort: admin
+{{- end }}

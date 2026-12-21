@@ -126,6 +126,14 @@ impl HotReader for LazyPg {
     async fn candidates(&self, query: &Query) -> Result<Vec<HotLine>, HotError> {
         self.store().await?.candidates(query).await
     }
+
+    async fn day_lines(&self, day: Day, shard: u32) -> Result<Vec<String>, HotError> {
+        self.store().await?.day_lines(day, shard).await
+    }
+
+    async fn loaded_days(&self, from: Day, to: Day) -> Result<Vec<LoadedDay>, HotError> {
+        self.store().await?.loaded_days(from, to).await
+    }
 }
 
 #[async_trait]
@@ -251,6 +259,34 @@ impl HotReader for PgHot {
             .fetch_all(&self.export)
             .await?;
         texts.iter().map(|text| HotLine::parse(text)).collect()
+    }
+
+    async fn day_lines(&self, day: Day, shard: u32) -> Result<Vec<String>, HotError> {
+        Ok(sqlx::query_scalar(sql::DAY_LINES)
+            .bind(day.0)
+            .bind(number::<_, i32>(shard)?)
+            .fetch_all(&self.export)
+            .await?)
+    }
+
+    async fn loaded_days(&self, from: Day, to: Day) -> Result<Vec<LoadedDay>, HotError> {
+        let rows: Vec<(NaiveDate, i32, String, i64)> = sqlx::query_as(sql::LOADED_DAYS)
+            .bind(from.0)
+            .bind(to.0)
+            .fetch_all(&self.export)
+            .await?;
+        rows.into_iter()
+            .map(|(day, shard, manifest, records)| {
+                Ok(LoadedDay {
+                    day: Day(day),
+                    shard: number(shard)?,
+                    manifest: manifest
+                        .parse::<Hash>()
+                        .map_err(|error| HotError::Unreadable(error.to_string()))?,
+                    records: number(records)?,
+                })
+            })
+            .collect()
     }
 }
 

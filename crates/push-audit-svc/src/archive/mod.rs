@@ -10,6 +10,7 @@ pub mod format_jsonl;
 pub mod ledger;
 pub mod marker;
 pub mod objects;
+pub mod read_ledger;
 mod reconcile;
 pub mod recover;
 pub mod sealed;

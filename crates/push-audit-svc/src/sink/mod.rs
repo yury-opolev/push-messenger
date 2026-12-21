@@ -22,6 +22,8 @@ pub mod s3;
 mod s3_bucket;
 mod s3_signing;
 mod s3_xml;
+mod streamed;
+mod usage;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -38,6 +40,7 @@ pub use durable::{Durability, Files};
 pub use object::{open, open_archive};
 pub use s3::S3Options;
 pub use s3_bucket::S3Bucket;
+pub use streamed::StreamedObject;
 
 /// Why an object store refused or failed an operation.
 #[derive(Debug, thiserror::Error)]

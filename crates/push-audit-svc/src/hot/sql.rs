@@ -29,6 +29,15 @@ pub const CANDIDATES: &str = "\
                WHERE listed.day BETWEEN $1 AND $2 AND listed.members @> ARRAY[$4::uuid]))) \
     ORDER BY record.day, record.shard, record.seq";
 
+/// The lines of one day of one shard, in chain order.
+pub const DAY_LINES: &str =
+    "SELECT line FROM audit.record WHERE day = $1 AND shard = $2 ORDER BY seq";
+
+/// The days of a range that were loaded whole, with their manifests.
+pub const LOADED_DAYS: &str = "\
+    SELECT day, shard, manifest, records FROM audit.loaded_day \
+    WHERE day BETWEEN $1 AND $2 ORDER BY day, shard";
+
 pub const ENSURE_DAYS: &str = "\
     SELECT audit.create_day(day::date) FROM generate_series($1::date, $2::date, '1 day') AS day";
 

@@ -72,6 +72,12 @@ pub trait HotReader: Send + Sync {
     /// The lines that may match `query`, by day, shard and sequence number. A superset is
     /// allowed: [`query::Matcher`] decides.
     async fn candidates(&self, query: &Query) -> Result<Vec<HotLine>, HotError>;
+
+    /// Every line of one day of one shard, in sequence order, as the archive holds them.
+    async fn day_lines(&self, day: Day, shard: u32) -> Result<Vec<String>, HotError>;
+
+    /// The days of the range that have a marker, with the manifest each was loaded from.
+    async fn loaded_days(&self, from: Day, to: Day) -> Result<Vec<LoadedDay>, HotError>;
 }
 
 /// The right to load one day. Dropping it lets another loader take the day.

@@ -53,9 +53,14 @@
   (dict "component" "auth" "rules" $authRules)
   (dict "component" "gateway" "rules" $gatewayRules)
   (dict "component" "worker" "rules" $workerRules)) -}}
-{{- /* push-audit serves nothing (auditService.enabled). */ -}}
+{{- /* push-audit serves nothing, or with auditService.admin.enabled its admin port to the
+pods labelled push.io/audit-admin-client "true" only (auditService.enabled). */ -}}
 {{- if include "push.auditServiceEnabled" . -}}
-{{- $policies = append $policies (dict "component" "audit" "rules" (list)) -}}
+{{- $auditRules := list -}}
+{{- if include "push.auditAdminEnabled" . -}}
+{{- $auditRules = list (dict "port" (int .Values.auditService.admin.port) "labelled" (list (dict "push.io/audit-admin-client" "true"))) -}}
+{{- end -}}
+{{- $policies = append $policies (dict "component" "audit" "rules" $auditRules) -}}
 {{- end -}}
 
 {{- /* Opt-in egress (networkPolicy.egress.enabled): DNS, the release's own peers, the
@@ -143,6 +148,11 @@ spec:
             matchLabels:
               app.kubernetes.io/instance: {{ $.Release.Name }}
               push-messenger/network-peer: {{ . }}
+        {{- end }}
+        {{- range .labelled }}
+        - podSelector:
+            matchLabels:
+              {{- toYaml . | nindent 14 }}
         {{- end }}
         {{- range .controllers }}
         - namespaceSelector:

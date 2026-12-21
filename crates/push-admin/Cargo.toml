@@ -1,0 +1,31 @@
+[package]
+name = "push-admin"
+description = "The operator's command line for push-messenger: audit export and status through the admin listener."
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "push-admin"
+path = "src/main.rs"
+
+[dependencies]
+chrono.workspace = true
+push-credentials.workspace = true
+# HTTPS with rustls and the native roots, as the services.
+reqwest = { workspace = true, features = ["rustls-tls-native-roots"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+uuid.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["net"] }
+
+[lints]
+workspace = true

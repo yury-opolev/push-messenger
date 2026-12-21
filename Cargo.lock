@@ -4214,6 +4214,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "push-admin"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "push-credentials",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "push-agent-key"
 version = "0.1.0"
 dependencies = [
@@ -4254,9 +4269,11 @@ dependencies = [
  "bytes",
  "chrono",
  "futures-util",
+ "http-body-util",
  "md-5 0.10.6",
  "object_store",
  "push-audit",
+ "push-auth-core",
  "push-blob",
  "push-credentials",
  "push-domain",
@@ -4276,6 +4293,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tonic",
+ "tower",
  "tracing",
  "tracing-subscriber",
  "url",
@@ -4425,6 +4443,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sqlx",
  "testcontainers-modules",
  "thiserror 2.0.21",

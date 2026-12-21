@@ -349,6 +349,7 @@ The trail key uses the key providers of attachments under its own names. push-au
 | `PUSH_AUDIT_S3_ENDPOINT`, `PUSH_AUDIT_S3_REGION` | An S3-compatible endpoint, such as MinIO, and the region. Without a region, `AWS_REGION` or `us-east-1`. |
 | `PUSH_AUDIT_S3_PATH_STYLE`, `PUSH_AUDIT_S3_ALLOW_HTTP` | `false` sends virtual-hosted requests: the bucket becomes the first label of the endpoint's host name. `true` allows plain HTTP to another host. |
 | `PUSH_AUDIT_S3_ACCESS_KEY_FILE`, `PUSH_AUDIT_S3_SECRET_KEY_FILE`, `PUSH_AUDIT_S3_SESSION_TOKEN_FILE` | Files of the keys for a custom endpoint. AWS itself uses its workload identity. |
+| `PUSH_AUDIT_ADMIN_*` | The admin listener, its token and Entra ID sign-in. See "Admin access". |
 
 A store URL is `file:///path`, `s3://bucket/prefix`, `gs://bucket/prefix` or `https://account.blob.core.windows.net/container/prefix`. A store in memory is refused, because it loses the trail on restart. The S3 settings apply to both stores. Each object written to S3 carries its SHA-256, as a bucket with S3 Object Lock requires. Local files are synced to disk after each write and delete. A file can become visible before its sync fails. So push-audit syncs a staged part again before it deletes the part's rows, and a finalized day's objects and manifest again before it deletes the day's parts.
 
@@ -455,10 +456,13 @@ A store of local files cannot be locked. push-audit runs with it only with `PUSH
 
 `auditService` in the chart values deploys push-audit. It is off by default, and a chart without it renders exactly as before. Turned on, the chart adds these objects:
 
-- A Deployment `<release>-audit` with one replica. A second pod during a rollout only waits for the advisory lock. push-audit serves nothing, so it has no Service and no probes.
+- A Deployment `<release>-audit` with one replica. A second pod during a rollout only waits for the advisory lock. Unless the admin listener is on, push-audit serves nothing, so it has no probes.
 - Its own ServiceAccount, without a mounted token. With Entra ID it carries `azure.workloadIdentity.clientIds.audit`.
 - A NetworkPolicy that lets nothing in. With `networkPolicy.egress.enabled` it lets push-audit reach DNS, PostgreSQL and the HTTPS ranges.
 - The ConfigMap `<release>-audit` mounted into push-audit and message-svc, with `PUSH_AUDIT_PREVIEW=1`. A change of the settings rolls both.
+- A volume `auditService.exports.volume` at `/var/push-audit-exports`, the default export target. Without a value it is an emptyDir, which a restart empties. Real exports go to an Azure Blob target.
+
+With `auditService.admin.enabled` the chart also sets `PUSH_AUDIT_ADMIN_*` and opens the port `auditService.admin.port`, by default 8090. It adds the ClusterIP Service `<release>-audit-admin`, which no Ingress routes. The NetworkPolicy then lets only pods labelled `push.io/audit-admin-client: "true"` reach that port. `auditService.admin.tokenSecretKey` names the key of the consumer Secret that holds the operator token. `auditService.admin.entra` sets Entra ID sign-in and its role, `Audit.Admin` by default. `auditService.admin.requireEntra` refuses the token. The chart refuses an admin listener that nobody can sign in to.
 
 The chart refuses `auditService` without `audit.enabled` or a primary sink, and without `auditService.preview: true`. It needs an external PostgreSQL, because the bundled one has no drain role and no hot database yet. With Entra ID it needs the migration Job, `postgres.external.users.audit` and `azure.workloadIdentity.clientIds.audit`. Both must be push-audit's own: the chart refuses a role or identity that message-svc, auth-svc, the gateway, the worker or the migration Job uses. The Job then grants that role with `PUSH_AUDIT_DRAIN_ROLE`. With passwords, the consumer Secret holds `audit-database-url`. Run `push-message-svc migrate` with `PUSH_AUDIT_DRAIN_ROLE` yourself to grant the role. The chart also refuses `attachments: bytes` with the `attachments` family, which message-svc cannot keep yet.
 
@@ -544,7 +548,7 @@ The first due day that cannot go ends the pass, so no hole opens behind it. It i
 
 A query selects days, a conversation, and an actor as author, member or both. One matcher decides each record in chain order. The hot store pre-filters in SQL. The archive scan reads every finalized day of the query. Both pass their records through the matcher, so they give the same lines.
 
-A person is a member of a conversation from the latest member list at or before a record. Only the queried days count. A conversation whose list lies before the range has no known members. Stage S9 may add a seed from earlier days.
+A person is a member of a conversation from the latest member list at or before a record. Only the queried days count. A conversation whose list lies before the range has no known members. An export has no seed from earlier days either, and its report says `member_seed: none`.
 
 ### Setting it up
 
@@ -562,7 +566,7 @@ REVOKE ALL ON DATABASE push_audit FROM PUBLIC;
 GRANT CONNECT ON DATABASE push_audit TO push_audit;
 ```
 
-On Azure Database for PostgreSQL with Entra ID, the Entra administrator creates the login with `pgaadauth_create_principal` and then runs `ALTER ROLE "<principal>" NOINHERIT` and the three `GRANT` statements. The same principal is `postgres.external.users.audit`. Add the export role to the identity of the export service when stage S9 exists.
+On Azure Database for PostgreSQL with Entra ID, the Entra administrator creates the login with `pgaadauth_create_principal` and then runs `ALTER ROLE "<principal>" NOINHERIT` and the three `GRANT` statements. The same principal is `postgres.external.users.audit`. It holds all three roles, so the export needs nothing more.
 
 The hot store's variables:
 
@@ -572,6 +576,107 @@ The hot store's variables:
 | `PUSH_AUDIT_HOT_WRITER_ROLE`, `PUSH_AUDIT_HOT_EXPORT_ROLE`, `PUSH_AUDIT_HOT_MAINTENANCE_ROLE` | The group role names. |
 
 Turning the default `hot.backend: postgres` on is a change for preview installs: push-audit now needs the hot database. Set `hot.backend: none` to keep the old behavior.
+
+## Admin access
+
+An admin reads the status of the trail and exports it through the admin listener. The `push-admin` command line is its client. Every use of the listener is recorded in the trail itself.
+
+### The listener
+
+push-audit binds a second HTTP listener, `PUSH_AUDIT_ADMIN_ADDR`, by default `0.0.0.0:8090`. No Ingress routes it. It is bound once, beside the drain sessions, so a failed session does not close it. It is off unless a token or Entra ID is set.
+
+| Variable | Meaning |
+| --- | --- |
+| `PUSH_AUDIT_ADMIN_ADDR` | The listener's address. |
+| `PUSH_AUDIT_ADMIN_TOKEN`, `PUSH_AUDIT_ADMIN_TOKEN_SECONDARY` | The operator token and the token of a rollover, or their `_FILE`. Each has 32 to 256 visible ASCII characters. |
+| `PUSH_AUDIT_ADMIN_TOKEN_DISABLED` | `true` refuses the operator token and makes Entra ID the only way in. Use it in production. |
+| `PUSH_AUDIT_ADMIN_ENTRA_ALLOWED_TENANTS`, `PUSH_AUDIT_ADMIN_ENTRA_CLIENT_ID` | Entra ID sign-in. They mean what `PUSH_ENTRA_ALLOWED_TENANTS` and `PUSH_ENTRA_CLIENT_ID` mean for auth-svc. |
+| `PUSH_AUDIT_ADMIN_ENTRA_REQUIRED_ROLE` | The app role that a caller needs. It defaults to `Audit.Admin` and cannot be empty. |
+
+The other `PUSH_ENTRA_*` settings of auth-svc, such as the scope and the authority host, have a twin with the prefix `PUSH_AUDIT_ADMIN_ENTRA_`. A caller sends `Authorization: Bearer <token>`. The token is the operator token, or an Entra ID access token for the API app. Entra ID tokens of a user need an app role assignment. Tokens of an app alone are refused.
+
+The answers are JSON with `Cache-Control: no-store`.
+
+| Answer | Meaning |
+| --- | --- |
+| `401 unauthorized` | No credential, a garbled one, a wrong token, or a token that Entra ID refuses. |
+| `403 forbidden` | A valid Entra ID sign-in without the audit admin role. |
+| `429 too_many_failures` | The address failed ten times in a minute. |
+| `400 invalid_request`, `413`, `415` | The body is not valid, is over 4 KiB, or is not JSON. |
+| `400 target_not_allowed`, `target_unsupported`, `target_malformed` | The export target is refused. |
+| `503 unavailable`, `busy` | A store is down, the access cannot be recorded, or two exports already run. |
+
+Each refusal writes one log line on the `security` target with `event=audit.admin.refused`, the address and the reason. It never holds a token.
+
+### Routes
+
+`GET /v1/audit/status` reads the status. `POST /v1/audit/exports` exports a range of days. Its JSON body has `from`, `to`, `target`, and optionally `conversation` and `actor`. An `actor` has an `id` and a `mode` of `author`, `member` or `both`. Days are `YYYY-MM-DD`. The range runs forward, holds at most 400 days, and ends today or earlier.
+
+### Allowed targets
+
+An export is written by push-audit, not by the CLI. The target is an entry of `audit.exports.allowedTargets` or a child of one. A target is a local directory, such as `/var/push-audit-exports/case-1`, or `blob://<account>/<container>[/<prefix>]`. A blob target is written with the workload identity of push-audit.
+
+The comparison goes segment by segment, so `/var/x-evil` is not under `/var/x`. A target is refused when it has a `.` or `..` segment, an empty segment, a query, a fragment or credentials. It is also refused inside the archive or the staging store. Targets on `s3://` and `gs://` are not supported.
+
+### The package
+
+An export writes the folder `<target>/<export id>/`:
+
+| File | Content |
+| --- | --- |
+| `records.jsonl` | The selected record lines, byte for byte as the archive holds them, in chain order. |
+| `attachments.jsonl` | The metadata of the attachments that the records name. The bytes are not copied. |
+| `manifests/<shard>/<day>.json` | The official manifest of each finalized day. |
+| `report.json` | For each day: the source, the number of records, any gap and any note. Also the anchor, the latest manifest of the ledger. |
+| `package.json` | Written last. It holds the export id, the `label`, `created_at`, `expires_at`, the requester, the filter, the record count and the SHA-256 of each other file. |
+
+`label` is `audit.exports.label`. `expires_at` is `audit.exports.expiryDays` after `created_at`. Nothing deletes a package yet. On Azure Blob, set a lifecycle rule on the prefix. A package without `package.json` is not complete and may be deleted.
+
+The records of a range go through one matcher, so the member lists of one day count on the next day. A person filter sees the members only from member lists inside the range. The report says `member_seed: none`.
+
+### Verification and gaps
+
+The ledger names the manifest of each finalized day. A day from the hot store is read whole and checked against that manifest: its count, its first and last hash, every link and every record hash. A day that fails, or that the hot store cannot give, is read from the archive instead. The report then notes `hot_failed_verification`. A hot marker that names another manifest than the ledger is noted as `hot_mismatch`.
+
+A day that neither store gives is a gap in the report, not an error:
+
+| Gap | Meaning |
+| --- | --- |
+| `before_chain` | The day is before the chain started. Nothing was recorded. It does not make the export incomplete. |
+| `not_finalized` | The day is over but not finalized yet. |
+| `unverified` | The archive could not give a day that verifies, or could not be read, for example an object in an archive tier. |
+
+A day that is still open gives what the hot store holds, without proof, and is reported as `open`. The export is `complete` only when no day is a gap, except before the chain, and no day is open. `push-admin` then exits with 4.
+
+The hot store reads a whole day for each exported day, so the cost grows with the days, not with the matches. One day is held in memory at a time.
+
+### Access records
+
+Each status read and each export queues an `audit.access` record before the answer is given. The actor has the kind `admin`. Its id is the Entra object id, or the nil id for the operator token. Its `session_id` is `entra:<tenant>` or `operator-token`, and its `client_ip` is the caller's address. An export fills `filter`, `records` and `target`. A status read has no filter. If the record cannot be queued, the export deletes its files and answers `503`, and nothing is published.
+
+### The status
+
+The status holds the configuration version and the settings without secrets. It shows the archive's size against `quota.maxGb`, and its oldest and newest day. It shows the hot store's days, size and backlog. The backlog is the finalized days of the hot window that are not loaded, and `hot_behind` says there are some. It shows the sink's heartbeat and open outage, and the records waiting in the outbox. The archive's size is cached for ten minutes.
+
+`immutability` is `verified` with the time of the start probe and the kind of store. It is `unverified` for a store that cannot be locked, such as local files. `bridges` says `tracked: false` until the bridges report.
+
+### push-admin
+
+```text
+push-admin audit export --from 2026-12-01 --to 2026-12-19 --out blob://acct/exports/case-1 \
+    [--conversation <id>] [--user <id> | --agent <id>] [--as author|member|both]
+push-admin audit status [--json]
+```
+
+The server is `--server` or `PUSH_ADMIN_URL`. The credential is `PUSH_ADMIN_TOKEN`, or `PUSH_ADMIN_ENTRA_TOKEN` with a token from `az account get-access-token --scope api://<client id>/.default`. Either may be a `_FILE`. `--user` and `--agent` both name an account id. Without `--as`, an actor is matched as both author and member. The `audit` image carries `push-admin`.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Done. |
+| 1 | The server could not be reached, or failed. |
+| 2 | The arguments or the setup are wrong. |
+| 3 | The server refused: 400, 401 or 403. |
+| 4 | An export was written, but the report names gaps. |
 
 ## Record schema
 
@@ -589,7 +694,7 @@ The trail is a set of JSON lines files. Each line is one record with `"v":1`. A 
 | `occurred_at` | When the event happened, by the server clock. |
 | `client_ts` | When the client says it happened, if it said. |
 | `recorded_at` | When the sink writer chained the record. |
-| `actor` | Who acted: `id` and `kind` (`person`, `agent` or `service`). It may add `owner_id`, `device_id`, `session_id`, `agent_key_thumbprint` and `client_ip`. |
+| `actor` | Who acted: `id` and `kind` (`person`, `agent`, `service` or `admin`). It may add `owner_id`, `device_id`, `session_id`, `agent_key_thumbprint` and `client_ip`. An `admin` has the Entra object id, or the nil id for the operator token, and a `session_id` of `entra:<tenant>` or `operator-token`. |
 | `conversation_id` | The conversation, if the event belongs to one. |
 | `members_at_time` | The members of the conversation when the event happened, with their kind and role. |
 | `correlation` | `correlation_id`, with the optional `turn_id` and `trigger_message_id` of an agent turn. |
@@ -610,7 +715,7 @@ A reader refuses a line that repeats a key in any object, at any depth. It refus
 - A card answer in `message.sent` has `answer`, with `card_message_id` and the chosen `option_ids` in their order.
 - `attachment.accessed` records who read an attachment. The actor is the reader.
 - `agent.action` has an `action_id`. When the action was held, `held_action.decided` carries the same `action_id`.
-- `audit.access` has a `filter`. Its optional `actor` has an `id` and a `mode`: `author`, `member` or `both`.
+- `audit.access` has an `action`: `export`, `load`, `query`, `status` or `rebuild_ledger`. Its optional `filter` has the days and, optionally, a `conversation_id` and an `actor` with an `id` and a `mode`: `author`, `member` or `both`. A status read has no filter. It may add `records` and `target`.
 - Agent metadata uses labels, not free text. This covers tools, methods, connections, statuses, reasons, error codes and versions.
 - A label is at most 128 ASCII letters, digits and `. _ - / : +` or `@`. It must not look like a secret.
 - `mcp.call` has a `status` of `ok`, `error`, `timed_out` or `cancelled`. It may add the JSON-RPC `error_code`.
@@ -661,10 +766,12 @@ Agent action arguments and MCP destinations are checked before they are recorded
 
 ## Work still to come
 
-- The `tables` hot store (stage S12), rehydration of old days into the hot store, and a seed of member lists from days before a query's range. All three come with the export in stage S9 and later.
+- The `tables` hot store (stage S12), rehydration of old days into the hot store (stage S9b), and a seed of member lists from days before a query's range.
 - The bundled PostgreSQL still has no drain role and no hot database. The chart keeps refusing it with `auditService` (stage S8b).
 - The owner route that opts an agent out: auth-svc and the SDK's owner calls. It waits for the agent owner changes in auth-svc. Then the tray's opt-out box can be turned on.
-- An operator command (stage S9) that rebuilds the ledger from the verified manifests of the archive.
+- An operator command (stage S9b) that rebuilds the ledger from the verified manifests of the archive.
+- A copy of the attachment bytes into an export package (stage S11), and a sweeper that deletes expired local packages (stage S9b).
+- Bridge capabilities in the status (stage S10). The admin listener shares its token check with auth-svc's admin API once `push_credentials::TokenDigests` replaces the copy there.
 - A GCS archive sink, deferred because only Azure is used for now. It would check that the bucket's retention policy is locked and long enough. It would also check each object generation's retention and read by generation. Until then push-audit refuses a GCS archive at start.
 
 - Retention (stages S10 and S11): reconcile account deletions from chat's tombstones in `messaging.deleted_user`. A deletion while audit was off has no `account.deleted` marker, but the tombstone keeps the deletion and its time. Apply `retention.deletedAccountDays` from that time.

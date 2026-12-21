@@ -71,6 +71,7 @@ cannot be locked, so it needs the development override.
 {{- end -}}
 {{- include "push.checkAuditKey" . -}}
 {{- include "push.checkAuditHot" . -}}
+{{- include "push.checkAuditAdmin" . -}}
 {{- if include "push.entraPostgres" . -}}
 {{- if not .Values.migrations.job.enabled -}}
 {{- fail "auditService.enabled with azure-entra needs migrations.job.enabled, which grants the drain role" -}}
@@ -213,6 +214,89 @@ as the database's owner (secret key audit-hot-owner-url).
 {{- fail "audit.hot.postgres.database must differ from postgres.external.databases.messaging: each database has its own migrations" -}}
 {{- end -}}
 {{- end -}}
+{{- end -}}
+
+{{/*
+Fails for admin settings push-audit would refuse, or that leave nobody able to sign in. Only
+checked with auditService.admin.enabled; the exports volume is always checked.
+*/}}
+{{- define "push.checkAuditAdmin" -}}
+{{- $exports := .Values.auditService.exports -}}
+{{- if not (kindIs "map" $exports.volume) -}}{{- fail "auditService.exports.volume must be a Kubernetes VolumeSource object" -}}{{- end -}}
+{{- $admin := .Values.auditService.admin -}}
+{{- range $name, $value := dict "auditService.admin.enabled" $admin.enabled "auditService.admin.requireEntra" $admin.requireEntra -}}
+{{- if not (kindIs "bool" $value) -}}{{- fail (printf "%s must be a boolean" $name) -}}{{- end -}}
+{{- end -}}
+{{- if $admin.enabled -}}
+{{- $port := int $admin.port -}}
+{{- if or (lt $port 1024) (gt $port 65535) (eq $port 8081) -}}
+{{- fail "auditService.admin.port must be a port from 1024 to 65535 other than 8081" -}}
+{{- end -}}
+{{- $entra := $admin.entra -}}
+{{- if ne (not (not $entra.clientId)) (not (not $entra.tenants)) -}}
+{{- fail "auditService.admin.entra needs both clientId and tenants" -}}
+{{- end -}}
+{{- if not (and (kindIs "string" $entra.requiredRole) (regexMatch "^[A-Za-z0-9._-]{1,128}$" $entra.requiredRole)) -}}
+{{- fail "auditService.admin.entra.requiredRole must name an app role, not be empty" -}}
+{{- end -}}
+{{- if $admin.tokenSecretKey -}}
+{{- if not (regexMatch "^[A-Za-z0-9._-]+$" (toString $admin.tokenSecretKey)) -}}
+{{- fail "auditService.admin.tokenSecretKey must be a Secret key name" -}}
+{{- end -}}
+{{- end -}}
+{{- if and $admin.requireEntra (not $entra.clientId) -}}
+{{- fail "auditService.admin.requireEntra needs auditService.admin.entra.clientId and tenants: Entra ID is then the only way in" -}}
+{{- end -}}
+{{- if not (or $admin.tokenSecretKey $entra.clientId) -}}
+{{- fail "auditService.admin.enabled needs auditService.admin.tokenSecretKey or auditService.admin.entra" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* "true" when push-audit serves its admin listener. */}}
+{{- define "push.auditAdminEnabled" -}}
+{{- if and (include "push.auditServiceEnabled" .) .Values.auditService.admin.enabled -}}true{{- end -}}
+{{- end -}}
+
+{{/* push-audit's admin listener: its address, operator token and Entra ID sign-in. */}}
+{{- define "push.auditAdminEnv" -}}
+{{- $admin := .Values.auditService.admin -}}
+- name: PUSH_AUDIT_ADMIN_ADDR
+  value: {{ printf "0.0.0.0:%d" (int $admin.port) | quote }}
+{{- with $admin.tokenSecretKey }}
+- name: PUSH_AUDIT_ADMIN_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "push.secretName" $ }}
+      key: {{ . | quote }}
+{{- end }}
+{{- if $admin.entra.clientId }}
+- name: PUSH_AUDIT_ADMIN_ENTRA_CLIENT_ID
+  value: {{ $admin.entra.clientId | quote }}
+- name: PUSH_AUDIT_ADMIN_ENTRA_ALLOWED_TENANTS
+  value: {{ $admin.entra.tenants | quote }}
+- name: PUSH_AUDIT_ADMIN_ENTRA_REQUIRED_ROLE
+  value: {{ $admin.entra.requiredRole | quote }}
+{{- end }}
+{{- if $admin.requireEntra }}
+- name: PUSH_AUDIT_ADMIN_TOKEN_DISABLED
+  value: "true"
+{{- end }}
+{{- end -}}
+
+{{/* The folder of local export packages, /var/push-audit-exports. */}}
+{{- define "push.auditExportsMount" -}}
+- name: audit-exports
+  mountPath: /var/push-audit-exports
+{{- end -}}
+
+{{- define "push.auditExportsVolume" -}}
+- name: audit-exports
+  {{- if .Values.auditService.exports.volume }}
+  {{- toYaml .Values.auditService.exports.volume | nindent 2 }}
+  {{- else }}
+  emptyDir: {}
+  {{- end }}
 {{- end -}}
 
 {{/* The trail key: files from its own Secret, or a cloud key. */}}

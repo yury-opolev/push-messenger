@@ -68,6 +68,10 @@ pub enum AccessAction {
     Export,
     Load,
     Query,
+    /// The admin read the status of the trail.
+    Status,
+    /// The admin rebuilt the ledger from the archive.
+    RebuildLedger,
 }
 
 /// How a person or agent filter matches records.
@@ -99,11 +103,13 @@ pub struct AccessFilter {
     pub to_day: Day,
 }
 
-/// An export, load or query of the trail by an admin.
+/// An export, load, query, status read or ledger rebuild of the trail by an admin.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrailAccessed {
     pub action: AccessAction,
-    pub filter: AccessFilter,
+    /// The filters, or `None` for an action that has none, such as a status read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<AccessFilter>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub records: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

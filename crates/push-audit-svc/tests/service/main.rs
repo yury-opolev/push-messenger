@@ -1,9 +1,13 @@
 //! The sink writer's archive and drain, against stores in memory and PostgreSQL.
 
+mod admin_http;
+mod admin_pg;
+mod admin_start;
 mod archive;
 mod capacity;
 mod common;
 mod drain;
+mod export_source;
 mod fail_closed;
 mod faulty;
 mod hot_equivalence;

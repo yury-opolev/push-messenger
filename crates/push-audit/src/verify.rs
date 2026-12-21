@@ -231,6 +231,18 @@ pub fn verify_day(genesis: Hash, day: &ArchiveDay) -> Verification {
     walk.finish(manifest)
 }
 
+/// Verifies the lines of one day as read from another store, such as the hot store, against the
+/// manifest of that day. The chain starts at the manifest's own `previous` hash, so this proves
+/// the lines are the day the manifest describes, not that the manifest is the archive's.
+pub fn verify_lines<L: AsRef<str>>(
+    manifest: &Manifest,
+    lines: impl IntoIterator<Item = L>,
+) -> Verification {
+    let mut walk = Walk::new(manifest.day, manifest.shard, manifest.previous);
+    walk.read_lines("lines", lines);
+    walk.finish(manifest)
+}
+
 /// The names that appear more than once, each named once.
 fn repeated<'name>(names: impl Iterator<Item = &'name str>) -> BTreeSet<&'name str> {
     let mut seen = BTreeSet::new();

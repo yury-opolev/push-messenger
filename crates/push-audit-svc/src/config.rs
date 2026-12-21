@@ -11,6 +11,7 @@
 //! | `PUSH_AUDIT_UNLOCKED_ARCHIVE` | `1` runs with an archive of local files, unverified, for development. |
 //! | `PUSH_AUDIT_S3_*` | The endpoint, region and credential files of S3 stores ([`S3Options`]). |
 //! | `PUSH_AUDIT_HOT_*` | The hot store's database and roles ([`HotConfig`]). |
+//! | `PUSH_AUDIT_ADMIN_*` | The admin listener, its token and Entra sign-in ([`AdminConfig`]). |
 //!
 //! In Entra mode the database is named by `PUSH_MESSAGING_DATABASE_HOST`, `_PORT`, `_NAME`,
 //! `_USER` and `_CA_FILE` instead of the URL.
@@ -22,8 +23,10 @@ use push_store::{DatabaseTarget, DatabaseVars, postgres_auth};
 use crate::keys::TrailKey;
 use crate::sink::S3Options;
 
+mod admin;
 mod hot;
 
+pub use admin::AdminConfig;
 pub use hot::{HOT_DATABASE, HotConfig};
 pub const PREVIEW_VARIABLE: &str = "PUSH_AUDIT_PREVIEW";
 pub const ARCHIVE_URL: &str = "PUSH_AUDIT_ARCHIVE_URL";
@@ -82,6 +85,8 @@ pub struct ServiceConfig {
     pub key: TrailKey,
     /// Whether the archive must prove its lock at start ([`crate::lock_probe`]).
     pub probe_lock: bool,
+    /// The admin listener, or `None` when no token and no Entra is set.
+    pub admin: Option<AdminConfig>,
 }
 
 impl std::fmt::Debug for ServiceConfig {
@@ -126,6 +131,7 @@ pub fn from_lookup(lookup: &dyn Fn(&str) -> Option<String>) -> Result<Startup, S
         s3: S3Options::from_lookup(lookup)?,
         key: TrailKey::from_lookup(lookup)?,
         probe_lock: probe_lock(lookup)?,
+        admin: AdminConfig::from_lookup(lookup)?,
     })))
 }
 

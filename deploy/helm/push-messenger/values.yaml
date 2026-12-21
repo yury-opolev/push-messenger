@@ -567,6 +567,31 @@ auditService:
   # A Kubernetes VolumeSource mounted at /var/lib/push-audit for local stores, such as
   # { persistentVolumeClaim: { claimName: push-audit } }.
   volume: {}
+  # The admin listener of push-audit: `push-admin audit status|export` and, for a script, the
+  # routes under /v1/audit (docs/audit-trail.md, "Admin access"). Off by default. It is its own
+  # port and Service, never in an Ingress, and only pods labelled push.io/audit-admin-client
+  # "true" reach it (or a kubectl port-forward). Either an operator token or Entra ID signs
+  # in; one of them is required with enabled.
+  admin:
+    enabled: false
+    port: 8090
+    # The key in the Secret of secrets.existingSecret that holds the operator token, 32 to 256
+    # visible ASCII characters. Empty: no token, Entra ID only.
+    tokenSecretKey: ""
+    # Entra ID sign-in. The caller needs the app role requiredRole on the API app.
+    entra:
+      clientId: ""
+      # One tenant id, or several separated by commas.
+      tenants: ""
+      requiredRole: Audit.Admin
+    # true refuses the operator token even when it is set: Entra ID is the only way in.
+    requireEntra: false
+  exports:
+    # A Kubernetes VolumeSource mounted at /var/push-audit-exports, the default of
+    # audit.exports.allowedTargets. An empty object is an emptyDir, whose packages are lost
+    # when the pod restarts: real exports go to an Azure Blob target, such as
+    # blob://<account>/<container>/<prefix>, once audit.exports.allowedTargets lists it.
+    volume: {}
   resources:
     requests:
       cpu: 50m

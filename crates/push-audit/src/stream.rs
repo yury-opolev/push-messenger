@@ -153,7 +153,17 @@ impl Walk {
     }
 
     pub(crate) fn read_object(&mut self, object: &ArchiveObject) {
-        for (index, line) in object.text.lines().enumerate() {
+        self.read_lines(&object.name, object.text.lines());
+    }
+
+    /// Walks lines that came from `source`, which names them in what it reports.
+    pub(crate) fn read_lines<L: AsRef<str>>(
+        &mut self,
+        source: &str,
+        lines: impl IntoIterator<Item = L>,
+    ) {
+        for (index, line) in lines.into_iter().enumerate() {
+            let line = line.as_ref();
             if line.is_empty() {
                 continue;
             }
@@ -161,7 +171,7 @@ impl Walk {
             match read_line(line) {
                 Ok((record, computed)) => self.step(&record, computed),
                 Err(reason) => self.problems.push(Problem::Unreadable {
-                    object: object.name.clone(),
+                    object: source.to_string(),
                     line: index + 1,
                     reason,
                 }),

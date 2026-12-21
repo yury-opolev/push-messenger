@@ -25,11 +25,12 @@ COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build --release --locked \
-        -p push-auth -p push-message-svc -p push-gateway -p push-worker -p push-audit-svc \
+        -p push-auth -p push-message-svc -p push-gateway -p push-worker -p push-audit-svc -p push-admin \
     && cargo build --release --locked -p push-smoke -p push-load \
     && mkdir /out \
     && cp target/release/push-auth target/release/push-message-svc \
         target/release/push-gateway target/release/push-worker target/release/push-audit \
+        target/release/push-admin \
         target/release/push-smoke target/release/push-load target/release/push-dev-entra /out/
 
 # glibc and libgcc, no shell, no package manager; runs as uid 65532 ("nonroot"). Debian 13:
@@ -57,9 +58,12 @@ COPY --from=builder /out/push-worker /usr/local/bin/push-worker
 EXPOSE 8080 8081
 ENTRYPOINT ["/usr/local/bin/push-worker"]
 
-# push-audit, the audit sink writer (docs/audit-trail.md). It listens on no port.
+# push-audit, the audit sink writer (docs/audit-trail.md). It listens on no port unless the
+# admin listener is on (PUSH_AUDIT_ADMIN_*). The image also carries push-admin, the operator's
+# command line, for `kubectl exec` or `kubectl debug` next to the listener.
 FROM runtime AS audit
 COPY --from=builder /out/push-audit /usr/local/bin/push-audit
+COPY --from=builder /out/push-admin /usr/local/bin/push-admin
 ENTRYPOINT ["/usr/local/bin/push-audit"]
 
 # DEV ONLY: the smoke test, and push-dev-entra for the Entra ID rehearsals on minikube

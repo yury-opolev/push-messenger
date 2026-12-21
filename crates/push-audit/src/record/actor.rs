@@ -11,6 +11,8 @@ pub enum ActorKind {
     Agent,
     /// The server, for records that no account caused, such as a sink outage.
     Service,
+    /// An operator who used the admin interface, by Entra object id or by operator token.
+    Admin,
 }
 
 /// The account that caused a record, with what identifies its device or key.
@@ -49,6 +51,15 @@ impl Actor {
     /// The server itself, with the nil id.
     pub fn service() -> Actor {
         Actor::new(Uuid::nil(), ActorKind::Service)
+    }
+
+    /// An admin. The id is the Entra object id, or the nil id for the operator token. The session
+    /// says how the admin signed in, such as `entra:<tenant>` or `operator-token`.
+    pub fn admin(id: Uuid, session: &str) -> Actor {
+        Actor {
+            session_id: Some(session.to_string()),
+            ..Actor::new(id, ActorKind::Admin)
+        }
     }
 
     fn new(id: Uuid, kind: ActorKind) -> Actor {

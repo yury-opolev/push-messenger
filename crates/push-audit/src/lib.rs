@@ -59,6 +59,6 @@ pub use strict::parse_strict;
 pub use validate::{MAX_DAYS_OR_GB, MAX_RECORDS};
 pub use verify::{
     ArchiveDay, ArchiveObject, Assurance, ExpectedRange, Problem, Verification, verify_day,
-    verify_days,
+    verify_days, verify_lines,
 };
 pub use version::ConfigVersion;
