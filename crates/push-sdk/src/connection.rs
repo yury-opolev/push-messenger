@@ -29,7 +29,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::{SinkExt, StreamExt};
 use push_proto::v1::frame::Body;
-use push_proto::v1::{self, Capability, Identify, Ping, ReAuth, request, response};
+use push_proto::v1::{self, Identify, Ping, ReAuth, request, response};
 use push_proto::{decode_frame, encode_frame, id_bytes};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -42,6 +42,9 @@ use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
+mod offers;
+
+use self::offers::capabilities;
 use crate::SdkError;
 use crate::attachments::{AttachmentApi, UploadOutcome, upload_pending};
 use crate::credentials::Credentials;
@@ -150,6 +153,8 @@ pub(crate) struct Connection {
     attachments: AttachmentApi,
     /// [`crate::Config::attachments`]: advertise attachments in `Identify`.
     advertise_attachments: bool,
+    /// [`crate::Config::agent_actions`]: advertise agent actions in `Identify`.
+    advertise_agent_actions: bool,
     pong_timeout: Duration,
     /// How long a connection must stay up to reset the backoff.
     stable: Duration,
@@ -172,6 +177,7 @@ impl Connection {
             endpoint,
             attachments,
             advertise_attachments: false,
+            advertise_agent_actions: false,
             calls,
             state,
             commands,
@@ -183,6 +189,12 @@ impl Connection {
     /// Advertises attachments in `Identify` ([`crate::Config::attachments`]).
     pub fn with_attachments(mut self, advertise: bool) -> Self {
         self.advertise_attachments = advertise;
+        self
+    }
+
+    /// Advertises agent actions in `Identify` ([`crate::Config::agent_actions`]).
+    pub fn with_agent_actions(mut self, advertise: bool) -> Self {
+        self.advertise_agent_actions = advertise;
         self
     }
 
@@ -343,7 +355,7 @@ impl Connection {
             self.credentials.clone(),
             self.shared.clone(),
             self.endpoint.clone(),
-            capabilities(calls, self.advertise_attachments),
+            capabilities(self.advertise(calls)),
         ));
         let shaken = loop {
             tokio::select! {
@@ -493,15 +505,7 @@ impl Connection {
             reauth_at: None,
             uploads: JoinSet::new(),
         };
-        let calls = advertised_calls && ready.capabilities.contains(&Capability::Calls.into());
-        self.shared.set_calls_offered(Some(calls));
-        let attachments = ready.capabilities.contains(&Capability::Attachments.into());
-        let offered = ready.attachment_max_bytes;
-        let max_bytes = if attachments { offered } else { 0 };
-        self.shared
-            .attachment_max_bytes
-            .store(max_bytes, std::sync::atomic::Ordering::SeqCst);
-        self.shared.take_audit_status(ready.audit.as_ref());
+        let attachments = self.take_offers(ready, advertised_calls);
         self.set_state(ConnectionState::Connected);
         let mut out = Vec::new();
         self.engine
@@ -703,6 +707,7 @@ impl Connection {
     /// one; aborting it could lose the only refresh token that still works.
     fn end(&mut self, live: &mut Live) {
         self.shared.set_calls_offered(None);
+        self.shared.agent_actions.set(None);
         self.shared
             .attachment_max_bytes
             .store(0, std::sync::atomic::Ordering::SeqCst);
@@ -757,20 +762,6 @@ impl Live {
         };
         let _ = timeout(Duration::from_secs(2), self.socket.close(Some(frame))).await;
     }
-}
-
-/// What `Identify` advertises: calls and attachments, each when the app asked for it, and
-/// audit disclosure always. The store keeps an `audit_recording` entry as a system entry,
-/// so the gateway must not turn it into a text.
-fn capabilities(calls: bool, attachments: bool) -> Vec<i32> {
-    let mut capabilities = vec![Capability::AuditDisclosure.into()];
-    if calls {
-        capabilities.push(Capability::Calls.into());
-    }
-    if attachments {
-        capabilities.push(Capability::Attachments.into());
-    }
-    capabilities
 }
 
 fn lost(after: AfterClose, ready_for: Option<Duration>, token: String) -> Ended {

@@ -445,6 +445,7 @@ async fn chat(
             body: text.clone().into_bytes(),
             client_ts: None,
             attachments: Vec::new(),
+            ..Default::default()
         }))
         .await?;
     let Body::SendAck(ack) = alice

@@ -8,8 +8,8 @@ use std::sync::Mutex;
 
 use push_proto::v1::frame::Body;
 use push_proto::v1::{
-    self, AuditDisclosure, AuditReason, AuditSelf, ErrorCode, InvitePreview, InviteRedeemed,
-    Response, request, response,
+    self, AuditDisclosure, AuditReason, AuditSelf, Capability, ErrorCode, InvitePreview,
+    InviteRedeemed, RecordAgentActions, Response, request, response,
 };
 use uuid::Uuid;
 
@@ -25,12 +25,40 @@ pub(super) struct FakeAudit {
     opted_out: bool,
     /// The creator of each invite code asked about.
     inviters: HashMap<String, Uuid>,
+    agent: FakeAgentActions,
+}
+
+/// What the fake does with agent actions.
+#[derive(Default)]
+struct FakeAgentActions {
+    /// Offered to a client that advertises them; whether the server keeps arguments.
+    offered: Option<bool>,
+    refusal: Option<ErrorCode>,
+    batches: Vec<RecordAgentActions>,
 }
 
 impl AutoGateway {
     /// Turns audit on for the connections that start from now on.
     pub fn audit_on(&self) {
         self.log.lock().unwrap().audit.on = true;
+    }
+
+    /// Turns audit on and offers agent actions, with their arguments or without, to the
+    /// clients that advertise them and connect from now on.
+    pub fn agent_actions_on(&self, arguments: bool) {
+        let mut log = self.log.lock().unwrap();
+        log.audit.on = true;
+        log.audit.agent.offered = Some(arguments);
+    }
+
+    /// Answers the batches of agent actions from now on with `refusal`, or accepts them again.
+    pub fn agent_actions_refuse(&self, refusal: Option<ErrorCode>) {
+        self.log.lock().unwrap().audit.agent.refusal = refusal;
+    }
+
+    /// The batches of agent actions that were accepted, oldest first.
+    pub fn agent_batches(&self) -> Vec<RecordAgentActions> {
+        self.log.lock().unwrap().audit.agent.batches.clone()
     }
 }
 
@@ -41,7 +69,24 @@ pub(super) fn status(log: &Mutex<Log>) -> Option<AuditSelf> {
         enabled: true,
         opt_out_available: true,
         opted_out: log.audit.opted_out,
+        agent_arguments: log.audit.agent.offered == Some(true),
     })
+}
+
+/// What Ready lists: `attachments, when offered, and agent actions to a client that
+/// advertised them while the fake offers them.
+pub(super) fn ready_capabilities(
+    attachments: Option<i32>,
+    identify: &v1::Identify,
+    log: &Mutex<Log>,
+) -> Vec<i32> {
+    let actions = i32::from(Capability::AgentActions);
+    let offered = log.lock().unwrap().audit.agent.offered.is_some();
+    let wanted = identify.capabilities.contains(&actions) && offered;
+    attachments
+        .into_iter()
+        .chain(wanted.then_some(actions))
+        .collect()
 }
 
 /// The notice of every conversation while audit is on: recorded, whether or not the user
@@ -78,8 +123,24 @@ fn reply(body: request::Body, log: &Mutex<Log>) -> Result<response::Body, v1::Er
             audit: notice(log),
         })),
         request::Body::RedeemInvite(redeem) => redeem_invite(&redeem, log),
+        request::Body::RecordAgentActions(batch) => record_agent_actions(batch, log),
         _ => Err(refusal(ErrorCode::Rejected, "not an audit request")),
     }
+}
+
+fn record_agent_actions(
+    batch: RecordAgentActions,
+    log: &Mutex<Log>,
+) -> Result<response::Body, v1::Error> {
+    let mut log = log.lock().unwrap();
+    if let Some(code) = log.audit.agent.refusal {
+        return Err(refusal(code, "refused by the test"));
+    }
+    if log.audit.agent.offered.is_none() {
+        return Err(refusal(ErrorCode::NotAvailable, "agent actions are off"));
+    }
+    log.audit.agent.batches.push(batch);
+    Ok(response::Body::Done(v1::Done {}))
 }
 
 fn set_opt_out(opted_out: Option<bool>, log: &Mutex<Log>) -> Result<response::Body, v1::Error> {

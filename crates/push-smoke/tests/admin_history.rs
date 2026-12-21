@@ -208,6 +208,7 @@ async fn converse(
             body: text.as_bytes().to_vec(),
             client_ts: None,
             attachments,
+            ..Default::default()
         }),
     )
     .await;

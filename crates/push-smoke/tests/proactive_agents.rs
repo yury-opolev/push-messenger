@@ -327,6 +327,7 @@ async fn converse(sender: &mut Socket, recipient: &mut Socket, conversation: &[u
             body: text.as_bytes().to_vec(),
             client_ts: None,
             attachments: Vec::new(),
+            ..Default::default()
         }),
     )
     .await;

@@ -8,8 +8,9 @@ use push_audit::record::{Payload, RecordKind};
 use push_audit::{AttachmentMode, Content, EventFamily, Hash, SinkFailure};
 
 use super::transition::announce;
-use super::{AuditSettings, Recording, current, evaluate, queue};
+use super::{AuditSettings, Queued, Recording, current, evaluate, queue};
 use crate::attachments::Attachment;
+use crate::correlation::SendCorrelation;
 use crate::error::{DomainError, DomainResult};
 use crate::ids::{ConversationId, MessageId};
 use crate::model::{ContentType, Entry, EntryKind, Member, SendReceipt};
@@ -28,6 +29,7 @@ pub(crate) async fn sent<T: Tx>(
     settings: Option<&AuditSettings>,
     members: &[Member],
     receipt: &SendReceipt,
+    correlation: Option<SendCorrelation>,
 ) -> DomainResult<Vec<Event>> {
     let Some(settings) = settings else {
         return Ok(Vec::new());
@@ -39,7 +41,7 @@ pub(crate) async fn sent<T: Tx>(
     let evaluation = evaluate(tx, settings, conversation, members, at).await?;
     if evaluation.recorded {
         check_sink(tx, settings).await?;
-        record_sent(tx, settings, &evaluation.recording, receipt).await?;
+        record_sent(tx, settings, &evaluation.recording, receipt, correlation).await?;
     }
     announce(tx, settings, &evaluation, None, at).await
 }
@@ -50,6 +52,7 @@ async fn record_sent<T: Tx>(
     settings: &AuditSettings,
     recording: &Recording<'_>,
     receipt: &SendReceipt,
+    correlation: Option<SendCorrelation>,
 ) -> DomainResult<()> {
     // The body is eligible for the trail in full whether or not `messages` is included.
     let content = settings.config().content;
@@ -69,7 +72,11 @@ async fn record_sent<T: Tx>(
         answer: card_answer(&entry),
         attachments,
     });
-    let queued = queue(tx, settings, recording, &entry, payload).await?;
+    let queued = Queued {
+        payload,
+        correlation: correlation.map(Into::into),
+    };
+    let queued = queue(tx, settings, recording, &entry, queued).await?;
     match queued || !fail_closed(settings) {
         true => Ok(()),
         false => Err(DomainError::AuditUnavailable),

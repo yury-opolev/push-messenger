@@ -17,6 +17,7 @@
 
 mod attachments;
 mod audit;
+mod audit_agents;
 mod audit_capacity;
 mod audit_config;
 mod codes;

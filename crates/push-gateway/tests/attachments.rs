@@ -361,6 +361,7 @@ fn message(conversation: &[u8], caption: &str, attachments: &[Uuid]) -> Body {
                 attachment_id: id_bytes(id),
             })
             .collect(),
+        ..Default::default()
     })
 }
 

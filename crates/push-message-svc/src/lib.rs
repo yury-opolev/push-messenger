@@ -9,6 +9,7 @@
 //! built-in templates, and, with calls enabled, runs the call engine (voice calls design,
 //! docs/superpowers/specs/2026-11-03-voice-calls-design.md).
 
+mod agent_actions;
 mod attachment_bytes;
 mod attachment_ops;
 mod attachments;
@@ -21,6 +22,7 @@ pub use byte_config::ByteConfig;
 pub mod calls;
 mod config;
 mod convert;
+mod correlation;
 mod disclosure;
 mod grpc;
 mod listeners;

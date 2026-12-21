@@ -390,8 +390,7 @@ async fn a_message_goes_from_send_to_ack_and_rings_the_recipient() {
                 conversation_id: conversation.clone(),
                 content_type: ContentType::Text.into(),
                 body: b"hello".to_vec(),
-                client_ts: None,
-                attachments: Vec::new(),
+                ..Default::default()
             }),
         })
         .await
@@ -728,8 +727,7 @@ async fn the_client_requests_and_the_directory_run_on_postgres() {
                 conversation_id: created.conversation_id.clone(),
                 content_type: ContentType::Text.into(),
                 body: b"helo".to_vec(),
-                client_ts: None,
-                attachments: Vec::new(),
+                ..Default::default()
             }),
         })
         .await
@@ -1145,10 +1143,10 @@ async fn attachments_are_uploaded_linked_and_downloaded_with_the_gateways_token(
                 conversation_id: conversation,
                 content_type: v1::ContentType::Text.into(),
                 body: b"look".to_vec(),
-                client_ts: None,
                 attachments: vec![AttachmentRef {
                     attachment_id: uploaded.attachment_id.clone(),
                 }],
+                ..Default::default()
             }),
         })
         .await

@@ -59,6 +59,7 @@ async fn send(api: &Api, sender: UserId, device: DeviceId, chat: &[u8]) -> Optio
             body: b"hello".to_vec(),
             client_ts: None,
             attachments: Vec::new(),
+            ..Default::default()
         }),
     };
     let sent = api.send(tonic::Request::new(request)).await;

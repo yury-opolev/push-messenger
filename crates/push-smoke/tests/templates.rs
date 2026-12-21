@@ -215,6 +215,7 @@ async fn send_message(
             body: body.as_bytes().to_vec(),
             client_ts: None,
             attachments: Vec::new(),
+            ..Default::default()
         }),
     )
     .await;

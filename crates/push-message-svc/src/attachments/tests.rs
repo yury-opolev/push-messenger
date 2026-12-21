@@ -167,13 +167,13 @@ impl World {
                 conversation_id: id_bytes(conversation.0),
                 content_type: ContentType::Text.into(),
                 body: caption.as_bytes().to_vec(),
-                client_ts: None,
                 attachments: attachments
                     .iter()
                     .map(|id| AttachmentRef {
                         attachment_id: id.clone(),
                     })
                     .collect(),
+                ..Default::default()
             }),
         };
         self.api

@@ -87,6 +87,8 @@ async fn an_opt_out_is_stored_recorded_and_tells_members_when_recording_stops() 
         AuditSelf {
             opt_out_available: true,
             opted_out: true,
+            agent_actions: false,
+            agent_arguments: false,
         }
     );
     notifier.take();

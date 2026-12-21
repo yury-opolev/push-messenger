@@ -6,6 +6,20 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Agent action records and correlation ids (preview).** An agent's bridge can send its
+  turns, tool calls, MCP calls and permission decisions to the audit trail. The new request
+  `RecordAgentActions` (`Request` field 29) carries a batch of at most 100 actions and is
+  answered `Done`. The new capability `CAPABILITY_AGENT_ACTIONS` (4) tells a client that the
+  server records them, and `AuditSelf.agent_arguments` tells it whether the server keeps
+  tool arguments (`content: full`). A batch is accepted only from an agent, and only while
+  `audit.include` has `agentActions`. A batch sent again with the same id is recorded once.
+  `Send` has three new optional fields, `correlation_id`, `turn_id` and
+  `trigger_message_id`. The server records them with the `message.sent` record only. It does
+  not store them on the entry, so no recipient sees them. The database has a new migration,
+  `0025_audit_agent_actions.sql`. The SDK has `Config::agent_actions`,
+  `Client::record_agent_actions` and `Client::set_correlation`. Its local database has a new
+  schema version.
+
 - **Audit load, ledger rebuild and export expiry (preview).** `POST /v1/audit/loads` and
   `push-admin audit load` bring finalized days back from the archive into the hot store
   for `audit.hot.rehydrateTtlDays`, up to `audit.hot.rehydrateMaxGb`, and the keeper drops

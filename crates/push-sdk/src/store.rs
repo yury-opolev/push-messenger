@@ -13,7 +13,9 @@
 
 use std::time::Duration;
 
-use push_domain::{AttachmentId, ClientMsgId, ConversationId, MAX_UNREAD, MessageId, UserId};
+use push_domain::{
+    AttachmentId, ClientMsgId, ConversationId, MAX_UNREAD, MessageId, SendCorrelation, UserId,
+};
 use push_proto::v1::{self, ContentType, Deliver, EntryKind};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use uuid::Uuid;
@@ -27,15 +29,17 @@ use crate::model::{Conversation, ConversationKind, Message, MessageKind, Message
 
 mod audit;
 mod contacts;
+mod correlation;
 pub(crate) mod outbox;
 
 pub(crate) use audit::Flagged;
 use audit::SCHEMA_V6;
+use correlation::SCHEMA_V7;
 
 /// The schema steps: `SCHEMA_STEPS[n]` brings a database from version `n` to `n + 1`.
 /// Each runs in one transaction with the version bump, so a crash leaves the old version.
 const SCHEMA_STEPS: &[&str] = &[
-    SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6,
+    SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7,
 ];
 
 const SCHEMA_V1: &str = "
@@ -205,6 +209,8 @@ pub(crate) enum Applied {
 /// The local database.
 pub(crate) struct Store {
     conn: Connection,
+    /// The agent turn behind the sends queued now, if any (see [Store::set_correlation]).
+    correlation: Option<SendCorrelation>,
 }
 
 impl Store {
@@ -236,7 +242,10 @@ impl Store {
         // Deleted content is overwritten, not left in free space (see `wipe`).
         conn.pragma_update(None, "secure_delete", "ON")?;
         migrate(&mut conn, SCHEMA_STEPS)?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            correlation: None,
+        })
     }
 
     /// Encrypts the database with `key`, re-encrypts it with a new one, or with `None`

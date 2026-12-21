@@ -319,9 +319,10 @@ async fn answer<S: Store, C: Clock, N: Notifier>(
                 .map_err(domain_error)?;
             response::Body::AttachmentLink(settings.link(target.id, user, messaging.now()))
         }
-        request::Body::SetAuditOptOut(set) => disclosure::opt_out(messaging, user, set).await?,
-        request::Body::PreviewInvite(preview) => {
-            disclosure::preview_invite(messaging, user, &preview.code).await?
+        audit @ (request::Body::SetAuditOptOut(_)
+        | request::Body::PreviewInvite(_)
+        | request::Body::RecordAgentActions(_)) => {
+            disclosure::audit_request(messaging, user, audit).await?
         }
     })
 }

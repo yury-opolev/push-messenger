@@ -132,6 +132,7 @@ async fn converse(
             body: b"owned agent conversation".to_vec(),
             client_ts: None,
             attachments: Vec::new(),
+            ..Default::default()
         }),
     )
     .await;

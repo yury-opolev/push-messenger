@@ -161,12 +161,50 @@ mod tests {
             body: b"hello".to_vec(),
             client_ts: Some(1_700_000_000_000_000),
             attachments: Vec::new(),
+            correlation_id: id_bytes(Uuid::now_v7()),
+            turn_id: id_bytes(Uuid::now_v7()),
+            trigger_message_id: Vec::new(),
         });
         assert_eq!(decode_frame(&encode_frame(send.clone())), Ok(send));
         assert_eq!(
             decode_frame(&encode_frame(Body::Ping(Ping {}))),
             Ok(Body::Ping(Ping {}))
         );
+    }
+
+    #[test]
+    fn agent_action_records_survive_encoding() {
+        use crate::v1::{
+            AgentAction, AgentMcpCall, AgentTurn, Capability, ClientVersions, RecordAgentActions,
+            Request, agent_action, request,
+        };
+        let action = AgentAction {
+            event_id: id_bytes(Uuid::now_v7()),
+            client_ts: 1_700_000_000_000_000,
+            correlation_id: id_bytes(Uuid::now_v7()),
+            turn_id: Vec::new(),
+            trigger_message_id: Vec::new(),
+            conversation_id: Vec::new(),
+            event: Some(agent_action::Event::McpCall(AgentMcpCall {
+                destination: "mcp.example.com:443".to_owned(),
+                ..AgentMcpCall::default()
+            })),
+        };
+        let turn = AgentAction {
+            event: Some(agent_action::Event::Turn(AgentTurn::default())),
+            ..action.clone()
+        };
+        let frame = Body::Request(Request {
+            request_id: 3,
+            body: Some(request::Body::RecordAgentActions(RecordAgentActions {
+                batch_id: id_bytes(Uuid::now_v7()),
+                actions: vec![action, turn],
+                versions: Some(ClientVersions::default()),
+                dropped: 2,
+            })),
+        });
+        assert_eq!(decode_frame(&encode_frame(frame.clone())), Ok(frame));
+        assert_eq!(Capability::AgentActions as i32, 4);
     }
 
     #[test]

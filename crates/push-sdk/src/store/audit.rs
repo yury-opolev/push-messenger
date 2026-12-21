@@ -261,18 +261,18 @@ mod tests {
     }
 
     #[test]
-    fn schema_six_opens_again_and_an_older_sdk_refuses_it() {
+    fn the_latest_schema_opens_again_and_an_older_sdk_refuses_it() {
         let scratch = Scratch::new();
         drop(Store::open(&scratch.database(), None).unwrap());
         let mut store = Store::open(&scratch.database(), None).unwrap();
         store.set_audit_status(None).unwrap();
         drop(store);
         let mut conn = Connection::open(scratch.database()).unwrap();
-        let older = migrate(&mut conn, &SCHEMA_STEPS[..5]);
+        let older = migrate(&mut conn, &SCHEMA_STEPS[..6]);
         let Err(SdkError::Storage(refused)) = older else {
-            panic!("an SDK with schema 5 opened schema 6: {older:?}");
+            panic!("an SDK with schema 6 opened schema 7: {older:?}");
         };
-        assert!(refused.contains("newer SDK (schema 6)"), "{refused}");
+        assert!(refused.contains("newer SDK (schema 7)"), "{refused}");
     }
 
     fn live_flags(

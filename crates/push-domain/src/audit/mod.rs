@@ -4,10 +4,15 @@
 //! conversation does so only when the conversation rule says the conversation is recorded.
 //! With audit off, nothing here runs and nothing is stored.
 
+mod agent_actions;
+#[cfg(test)]
+mod agent_actions_tests;
 mod allowed;
 mod calls;
 mod contacts;
 mod conversations;
+#[cfg(test)]
+mod correlation_tests;
 mod disclosure;
 #[cfg(test)]
 mod disclosure_tests;
@@ -31,10 +36,11 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use push_audit::AuditConfig;
 use push_audit::record::{
-    Actor, AuditRecord, Body, Member as RecordMember, Payload, RecordKind, Timestamp,
+    Actor, AuditRecord, Body, Correlation, Member as RecordMember, Payload, RecordKind, Timestamp,
 };
 use uuid::Uuid;
 
+pub use agent_actions::{AgentActionBatch, AgentEvent};
 pub(crate) use allowed::{action_held, connection_policy, held_action, policies};
 pub(crate) use calls::call_ended;
 pub(crate) use contacts::{
@@ -48,7 +54,7 @@ pub use run::{AuditSweep, OffCheck, Stopped, Swept};
 pub(crate) use status::notice_changed;
 pub(crate) use system::{Moment, account_deleted, agent_enrolled, lock_conversation};
 pub use tx::{
-    AuditMember, AuditRun, AuditStart, AuditTx, MemberView, OptOutChange, OutboxRow,
+    AgentVersions, AuditMember, AuditRun, AuditStart, AuditTx, MemberView, OptOutChange, OutboxRow,
     RecordedMessage, RecordingState, decode_record, encode_record,
 };
 pub(crate) use views::{ViewChange, hidden};
@@ -268,8 +274,12 @@ async fn queue<T: Tx>(
     settings: &AuditSettings,
     recording: &Recording<'_>,
     entry: &Entry,
-    payload: Payload,
+    queued: impl Into<Queued>,
 ) -> DomainResult<bool> {
+    let Queued {
+        payload,
+        correlation,
+    } = queued.into();
     let members_at_time = take_snapshot(tx, recording, entry.server_ts).await?;
     let mut actor = rule::actor(&recording.states, entry.sender_id);
     actor.device_id = entry.sender_device_id.map(|device| device.0);
@@ -282,7 +292,23 @@ async fn queue<T: Tx>(
     };
     let mut record = draft.build(settings);
     record.client_ts = entry.client_ts.map(Timestamp);
+    record.correlation = correlation;
     offer(tx, settings, &record).await
+}
+
+/// The payload of a record and the correlation ids it carries.
+struct Queued {
+    payload: Payload,
+    correlation: Option<Correlation>,
+}
+
+impl From<Payload> for Queued {
+    fn from(payload: Payload) -> Self {
+        Queued {
+            payload,
+            correlation: None,
+        }
+    }
 }
 
 /// A record before its id and settings are added.

@@ -907,7 +907,7 @@ async fn serve(
                     user_id: id_bytes(user.0),
                     device_id: id_bytes(device.0),
                     heartbeat_ms: 30_000,
-                    capabilities: if on { vec![wanted] } else { Vec::new() },
+                    capabilities: audit::ready_capabilities(on.then_some(wanted), &identify, log),
                     attachment_max_bytes: if on { 10 * 1024 * 1024 } else { 0 },
                     audit: audit::status(log),
                 })]
@@ -993,7 +993,8 @@ fn answer(request: Request, log: &Mutex<Log>, attachments: &FakeAttachments) -> 
         Some(
             body @ (request::Body::RedeemInvite(_)
             | request::Body::PreviewInvite(_)
-            | request::Body::SetAuditOptOut(_)),
+            | request::Body::SetAuditOptOut(_)
+            | request::Body::RecordAgentActions(_)),
         ) => return audit::answer(request_id, body, log),
         Some(request::Body::GetPresence(get))
             if get.user_ids.is_empty() || get.user_ids.len() > MAX_PRESENCE_BATCH =>

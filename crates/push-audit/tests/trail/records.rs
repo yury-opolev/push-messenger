@@ -2,7 +2,8 @@
 
 use std::collections::BTreeSet;
 
-use push_audit::record::agent::ActionTaken;
+use push_audit::record::Body;
+use push_audit::record::agent::{ActionTaken, PermissionDecided};
 use push_audit::record::chat::{Attachment, AttachmentProof, ContentType, MessageSent};
 use push_audit::record::system::HeldActionDecided;
 use push_audit::record::trail::ConfigApplied;
@@ -270,5 +271,26 @@ fn metadata_leaves_bodies_out_of_the_line() {
     assert!(
         line.contains(r#""payload":{"content_type":"rich","message_id":"#),
         "{line}"
+    );
+}
+
+#[test]
+fn a_permission_decision_keeps_the_time_its_prompt_opened() {
+    let pinned_line = decode_line(pinned("permission.decided")).unwrap();
+    let Body::Plain(Payload::PermissionDecided(mut decided)) = pinned_line.record.body else {
+        panic!("not a permission record");
+    };
+    assert_eq!(decided.opened_at, None);
+
+    decided.opened_at = Some(at("2026-12-20T09:29:00.000000Z"));
+    let text = serde_json::to_string(&decided).unwrap();
+
+    assert!(
+        text.contains("\"opened_at\":\"2026-12-20T09:29:00.000000Z\""),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<PermissionDecided>(&text).unwrap(),
+        decided
     );
 }

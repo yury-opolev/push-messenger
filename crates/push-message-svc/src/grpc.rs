@@ -26,10 +26,10 @@ use crate::calls::CallsApi;
 use crate::convert::{
     activity_state_from_wire, domain_error, from_micros, invalid, parse_id, send_ack,
 };
-use crate::disclosure;
 use crate::presence::{self, OfflinePresence, PresenceStates};
 use crate::requests;
 use crate::sizes::{SYNC_BUDGET, oldest_within};
+use crate::{correlation, disclosure};
 
 mod accounts;
 pub use accounts::AccountsApi;
@@ -120,6 +120,7 @@ where
                 return Err(invalid("this content type cannot be sent"));
             }
         };
+        let correlation = correlation::from_send(&send)?;
         let command = SendMessage {
             sender,
             device,
@@ -128,6 +129,7 @@ where
             content_type,
             client_ts: send.client_ts.map(from_micros).transpose()?,
             body: send.body,
+            correlation,
             attachments: send
                 .attachments
                 .iter()
@@ -721,6 +723,7 @@ mod tests {
                 body: body.as_bytes().to_vec(),
                 client_ts: None,
                 attachments: Vec::new(),
+                ..Default::default()
             }),
         }
     }

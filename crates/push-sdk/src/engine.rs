@@ -19,6 +19,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::SdkError;
+use crate::agent_actions::OfferSlot;
 use crate::attachments::UploadOutcome;
 use crate::calls::{CallEndReason, CallErrorCode, CallEvent, CallState, IceCandidate, SdpKind};
 use crate::error::{action_id, error_code_name};
@@ -45,6 +46,8 @@ pub(crate) struct Shared {
     /// [`NOT_SERVING`], [`SERVING`] and [`SERVING_CALLS`].
     calls_offered: AtomicU8,
     pub attachment_max_bytes: AtomicU64,
+    /// What the serving connection offers of agent actions.
+    pub agent_actions: OfferSlot,
     /// The calls this client knows to be live, for [`CallEvent::Synced`]'s `gone`.
     live_calls: Mutex<LiveCalls>,
 }
@@ -90,6 +93,7 @@ impl Shared {
             presence_sharing: Mutex::new(None),
             calls_offered: AtomicU8::new(NOT_SERVING),
             attachment_max_bytes: AtomicU64::new(0),
+            agent_actions: OfferSlot::default(),
             live_calls: Mutex::new(LiveCalls::default()),
         }
     }

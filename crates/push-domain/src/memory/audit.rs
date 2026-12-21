@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use super::{InMemoryTx, missing, views};
 use crate::audit::{
-    AuditMember, AuditRun, AuditStart, AuditTx, MemberView, OptOutChange, OutboxRow,
+    AgentVersions, AuditMember, AuditRun, AuditStart, AuditTx, MemberView, OptOutChange, OutboxRow,
     RecordedMessage, RecordingState, decode_record, encode_record,
 };
 use crate::error::{DomainError, DomainResult};
@@ -42,6 +42,10 @@ pub(super) struct AuditState {
     pending: i64,
     /// The current audit settings.
     config_version: Option<String>,
+    /// The agent actions batches claimed, with the time of the claim.
+    agent_batches: HashMap<(UserId, Uuid), DateTime<Utc>>,
+    /// What each agent's bridge reported.
+    agent_clients: HashMap<UserId, (AgentVersions, DateTime<Utc>)>,
 }
 
 impl InMemoryTx {
@@ -328,5 +332,31 @@ impl AuditTx for InMemoryTx {
         recorded.sort();
         recorded.truncate(limit as usize);
         Ok(recorded)
+    }
+
+    async fn claim_agent_batch(
+        &mut self,
+        batch: Uuid,
+        agent: UserId,
+        at: DateTime<Utc>,
+    ) -> DomainResult<bool> {
+        let batches = &mut self.work.audit.agent_batches;
+        let keep_after = at - chrono::TimeDelta::days(1);
+        batches.retain(|_, claimed| *claimed >= keep_after);
+        Ok(batches.insert((agent, batch), at).is_none())
+    }
+
+    async fn report_agent_client(
+        &mut self,
+        agent: UserId,
+        versions: &AgentVersions,
+        at: DateTime<Utc>,
+    ) -> DomainResult<()> {
+        if !self.work.agent_owners.contains_key(&agent) {
+            return Err(missing("agent"));
+        }
+        let clients = &mut self.work.audit.agent_clients;
+        clients.insert(agent, (versions.clone(), at));
+        Ok(())
     }
 }

@@ -16,6 +16,7 @@
 //! The optional feature `calls-media` adds the `media` module: a native WebRTC audio peer for
 //! calls (Rust 1.89 and CMake; docs/calls.md, "Media helper").
 
+pub mod agent_actions;
 mod agent_key;
 mod attachments;
 mod audit;
@@ -40,6 +41,7 @@ mod store;
 #[doc(hidden)]
 pub mod testing;
 
+pub use agent_actions::{AgentActionsOffer, RecordBatch};
 pub use agent_key::{
     AGENT_ASSERTION_LIFETIME_S, AgentClaims, AgentPublicKey, AgentSigner, SignerError,
     assemble_assertion,
@@ -71,7 +73,7 @@ pub use owners::{
     OwnedAgents, OwnerOutgoingAction,
 };
 pub use push_domain::{
-    AttachmentId, CallId, ClientMsgId, ConversationId, DeviceId, MessageId, UserId,
+    AttachmentId, CallId, ClientMsgId, ConversationId, DeviceId, MessageId, SendCorrelation, UserId,
 };
 pub use secrets::{MemorySecretStore, SECRET_KEYS, SecretError, SecretStore};
 

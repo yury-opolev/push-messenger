@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::time::Timestamp;
 use crate::label::Label;
 use crate::redact::{Arguments, Destination};
 
@@ -137,6 +138,9 @@ pub struct PermissionDecided {
     pub decision: PermissionDecision,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approver: Option<Uuid>,
+    /// When the prompt opened, so one record holds both ends of the prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_at: Option<Timestamp>,
 }
 
 /// The loop guard paused an agent.

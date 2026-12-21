@@ -73,6 +73,15 @@ pub struct MemberView {
     pub peer_deleted: bool,
 }
 
+/// The software an agent's bridge reports with its actions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentVersions {
+    pub bridge: String,
+    pub tray: String,
+    pub backend_name: String,
+    pub backend_version: String,
+}
+
 /// A queued record and its place in the outbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutboxRow {
@@ -177,6 +186,23 @@ pub trait AuditTx: Send {
     async fn finish_audit_off(&mut self, generation: i64, at: DateTime<Utc>) -> DomainResult<bool>;
     /// At most `limit` conversations whose stored state is recorded, by id.
     async fn recorded_conversations(&mut self, limit: u32) -> DomainResult<Vec<ConversationId>>;
+    /// Claims a batch of agent actions. `false` when the agent claimed `batch` before, so
+    /// the batch is a replay. Forgets claims more than a day older than `at`, a hundred at a
+    /// time.
+    async fn claim_agent_batch(
+        &mut self,
+        batch: Uuid,
+        agent: UserId,
+        at: DateTime<Utc>,
+    ) -> DomainResult<bool>;
+    /// Remembers the software the agent's bridge reported, replacing its earlier report.
+    /// The agent must exist.
+    async fn report_agent_client(
+        &mut self,
+        agent: UserId,
+        versions: &AgentVersions,
+        at: DateTime<Utc>,
+    ) -> DomainResult<()>;
 }
 
 /// A record as the outbox stores it: canonical JSON text. It keeps every character of a

@@ -6,6 +6,7 @@
 //! and can be awaited from any executor; its plain methods read or change the local store
 //! at once. It is cheap to clone, and every clone is the same client.
 
+mod agent_actions;
 mod attachments;
 mod audit;
 mod calls;
@@ -19,7 +20,7 @@ pub use calls::Calls;
 
 use std::future::Future;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use push_domain::{ConversationId, DeviceId, UserId};
@@ -74,6 +75,9 @@ pub struct Config {
     /// text in place of the images, and [`Client::send_images`] fails with
     /// `not_available`.
     pub attachments: bool,
+    /// Advertises that this app, an agent's bridge, records its actions for the audit trail
+    /// ([Client::agent_actions]). Off by default.
+    pub agent_actions: bool,
 }
 
 impl Config {
@@ -88,6 +92,7 @@ impl Config {
             allow_insecure_transport: false,
             calls: false,
             attachments: false,
+            agent_actions: false,
         }
     }
 
@@ -424,7 +429,8 @@ impl Client {
             state_sender.clone(),
             command_receiver,
         )
-        .with_attachments(config.attachments);
+        .with_attachments(config.attachments)
+        .with_agent_actions(config.agent_actions);
         runtime.spawn(connection.run());
         let inner = Inner {
             runtime: Some(runtime),
@@ -827,29 +833,6 @@ impl Client {
 
     pub fn connection_state(&self) -> ConnectionState {
         *self.inner.state.borrow()
-    }
-
-    /// Whether this client advertises calls in `Identify` ([`Config::calls`], or the
-    /// last [`Client::set_calls_advertised`]).
-    pub fn calls_advertised(&self) -> bool {
-        self.inner.calls_advertised.load(Ordering::SeqCst)
-    }
-
-    /// Starts or stops advertising calls (an agent whose speech service came up or went
-    /// away). A change while connected (or connecting) closes the connection and
-    /// identifies again at once, without backoff; offline, the next connection uses it.
-    /// No change, no reconnect. Only connections that advertise calls ring and may use
-    /// [`Client::calls`].
-    ///
-    /// The reconnect is cheap, and `CallSync` (voice spec D7) restores the state of the
-    /// user's calls after it, but callers must never change this during a call: the call
-    /// would lose its signalling for the reconnect, and without calls advertised the
-    /// server no longer routes it here.
-    pub fn set_calls_advertised(&self, on: bool) {
-        if self.inner.calls_advertised.swap(on, Ordering::SeqCst) != on {
-            // A closed client has no connection to change.
-            let _ = self.command(Command::CapabilitiesChanged);
-        }
     }
 
     /// Encrypts the local database with `key`, re-encrypts it with a new one (the user

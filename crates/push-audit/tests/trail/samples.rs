@@ -277,6 +277,7 @@ fn agent_samples() -> Vec<AuditRecord> {
             request: label("run_command"),
             decision: PermissionDecision::Denied,
             approver: Some(id(1)),
+            opened_at: None,
         })),
         agent_record(Payload::LoopPaused(LoopPaused {
             reason: label("agent_turns"),

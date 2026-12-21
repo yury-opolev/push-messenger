@@ -321,7 +321,6 @@ cyclomatic	crates/push-domain Definition::check_layout	27
 cyclomatic	crates/push-domain Messaging::block	12
 cyclomatic	crates/push-domain Messaging::list_conversations_with	14
 cyclomatic	crates/push-domain Messaging::request_on	14
-cyclomatic	crates/push-domain Messaging::send_message	12
 cyclomatic	crates/push-domain OutgoingError::as_str	11
 cyclomatic	crates/push-domain OutgoingError::code	11
 cyclomatic	crates/push-domain RichBody::check	13

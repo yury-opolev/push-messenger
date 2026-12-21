@@ -221,6 +221,7 @@ async fn audit_on_offers_the_capability_and_the_own_status() {
         enabled: true,
         opt_out_available: true,
         opted_out: false,
+        agent_arguments: false,
     };
     assert_eq!(identified.audit, Some(status));
 }

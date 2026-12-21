@@ -7,16 +7,16 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use push_audit::record::AuditRecord;
 use push_domain::audit::{
-    AuditMember, AuditRun, AuditStart, AuditTx, MemberView, OptOutChange, OutboxRow,
+    AgentVersions, AuditMember, AuditRun, AuditStart, AuditTx, MemberView, OptOutChange, OutboxRow,
     RecordedMessage, RecordingState, decode_record, encode_record,
 };
 use push_domain::{ConversationId, DomainError, DomainResult, MessageId, UserId};
 use sqlx::Row;
 use uuid::Uuid;
 
-use crate::audit_capacity;
 use crate::error::store_error;
 use crate::store::PgTx;
+use crate::{audit_agents, audit_capacity};
 
 /// The run row's columns, null without a row, and whether any conversation is recorded.
 type StartRow = (Option<bool>, Option<i64>, Option<bool>, bool);
@@ -396,5 +396,27 @@ impl AuditTx for PgTx {
         .await
         .map_err(store_error)?;
         Ok(ids.into_iter().map(ConversationId).collect())
+    }
+
+    async fn claim_agent_batch(
+        &mut self,
+        batch: Uuid,
+        agent: UserId,
+        at: DateTime<Utc>,
+    ) -> DomainResult<bool> {
+        audit_agents::claim_agent_batch(self.conn(), batch, agent.0, at)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn report_agent_client(
+        &mut self,
+        agent: UserId,
+        versions: &AgentVersions,
+        at: DateTime<Utc>,
+    ) -> DomainResult<()> {
+        audit_agents::report_agent_client(self.conn(), agent.0, versions, at)
+            .await
+            .map_err(store_error)
     }
 }
