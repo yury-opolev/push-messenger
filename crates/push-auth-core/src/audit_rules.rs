@@ -234,6 +234,17 @@ pub(crate) const OWNER_EVENTS: &[(&str, &str, &str)] = &[
         "/v1/agents/{agent_id}/contacts/{user_id}",
         "agent.contact.removed",
     ),
+    ("GET", "/v1/agents/{agent_id}/stops", "agent.stops.listed"),
+    (
+        "PUT",
+        "/v1/agents/{agent_id}/stops/{user_id}",
+        "agent.chat.stopped",
+    ),
+    (
+        "DELETE",
+        "/v1/agents/{agent_id}/stops/{user_id}",
+        "agent.chat.allowed",
+    ),
     (
         "GET",
         "/v1/agents/{agent_id}/conversations",

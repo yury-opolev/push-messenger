@@ -11,7 +11,8 @@ use push_domain::templates::TemplateRef;
 use push_domain::{
     AgentPolicy, Clock, ContactState, ContentType, DeviceId, DomainError, DomainResult, Event,
     InboundPolicy, MAX_PENDING_PER_USER, OutgoingPolicy, OutgoingPolicyChange, OutgoingState,
-    ReceiptUpdate, ReviewAction, ReviewCommand, SendReceipt, Store, TemplateStatus, Tx, UserId,
+    ReceiptUpdate, ReviewAction, ReviewCommand, SendReceipt, StopTx, Store, TemplateStatus, Tx,
+    UserId,
 };
 use tokio::task::JoinSet;
 use uuid::Uuid;
@@ -676,6 +677,45 @@ async fn an_agent_deleted_while_waiting_for_its_lock_is_deleted<B: Backend>(back
     tx.rollback().await.unwrap();
 }
 
+/// A stop that waits for a deletion of the agent or of its peer stores nothing, though it
+/// saw both alive before it took their locks.
+async fn a_stop_that_waits_for_a_deletion_stores_nothing<B: Backend>(backend: &B) {
+    let world = Arc::new(World::new(backend).await);
+    let [owner, person] = [world.person().await, world.person().await];
+    let [deleted, agent, peer] = [
+        world.agent(&owner).await,
+        world.agent(&owner).await,
+        world.agent(&owner).await,
+    ];
+    for (of, with, gone, answer) in [
+        (deleted, person, deleted, Err(DomainError::AgentNotFound)),
+        (agent, peer, peer, Ok(())),
+    ] {
+        let mut holder = world.store.begin().await.unwrap();
+        holder.lock_users(&[gone.user]).await.unwrap();
+        holder
+            .mark_user_deleted(gone.user, world.clock.now())
+            .await
+            .unwrap();
+        let stop = {
+            let world = Arc::clone(&world);
+            tokio::spawn(async move {
+                world
+                    .svc
+                    .stop_agent_peer(owner.user, of.user, with.user)
+                    .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!stop.is_finished(), "the stop waits for the deletion");
+        holder.commit().await.unwrap();
+        assert_eq!(stop.await.unwrap(), answer);
+        let mut tx = world.store.begin().await.unwrap();
+        assert_eq!(tx.is_stopped(of.user, with.user).await, Ok(false));
+        tx.rollback().await.unwrap();
+    }
+}
+
 /// The scenarios that need a store with concurrent transactions.
 pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
     case_list![
@@ -694,9 +734,11 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         a_revocation_waits_for_a_send_that_read_the_template,
         an_approval_that_conflicts_leaves_the_action_waiting,
         an_agent_deleted_while_waiting_for_its_lock_is_deleted,
+        a_stop_that_waits_for_a_deletion_stores_nothing,
     ]
     .into_iter()
     .chain(crate::concurrency_audit::cases())
+    .chain(crate::concurrency_stops::cases())
     .map(|case| case.within("concurrency"))
     .collect()
 }

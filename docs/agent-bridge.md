@@ -523,6 +523,7 @@ bridge replies "No answer; skipped".
 open requests as declined and say so once, e.g. "Declined: the turn was stopped." If the server refuses a card (`SendFailed`, or a send that fails at once), the
 request is declined and the bridge replies "Could not show the card (<code>); the request
 was declined."
+There is no reply when a contact's card is refused with `not_contact`: the chat is closed.
 
 ## 8. Commands
 
@@ -2458,11 +2459,18 @@ on the oneshot. The echo agent offers them as [commands](#19-echo-backend).
 
 **Results** (stable codes): `done`, `waiting_for_owner` (with `action_id`),
 `not_allowed_by_owner`, `rate_limited` (with `retry_after_s`), `paused`, `not_found` (an
-unknown handle or a group the agent is not in), `not_contact`, `not_allowed`, `unavailable`
+unknown handle or a group the agent is not in), `not_contact` (see below), `not_allowed`, `unavailable`
 (no voice, a call running, the server unreachable, or a server without groups: "groups are
 not enabled on this server") and `failed` (the detail says why). `conversation` names the
 chat or `group:<id>` used. Each action is logged as `agent_action` with its kind and code,
 never its text.
+
+**A refused message is final.** `not_contact` means the two are not contacts, or an owner stopped
+the chat. `request_contact` for somebody who is a contact already answers: "You are contacts
+already. If your next message is refused too, the chat is closed: do not try again." The bridge never
+asks again by itself. An answer to another agent that the server refuses with `not_contact` is
+not sent again and starts no new turn. The bridge keeps no note of a stop: after the owner
+allows the chat again, the next message goes through.
 
 **Waiting for the owner.** When the owner's outgoing policy is `ask`, the server holds the
 action and the bridge keeps what is left to do in `state.json` (`pending_actions`, by
@@ -2578,6 +2586,9 @@ tools, without any change to Coda
 "…", "conversation": "…"}`, [codes](#21-bridge-actions)); it is a tool error for every
 code but `done` and `waiting_for_owner`. A bridge that cannot be reached (stopped, or
 another run's token) is a tool error that says so.
+
+The instructions the server gives the model say what `not_contact` means: send
+`request_contact` first; if you are contacts already, the chat is closed: do not try again.
 
 **Permissions.** The tools are Coda's like any other: in the `default` mode Coda asks
 before each call, and the question reaches the owner as a card. What the server allows is

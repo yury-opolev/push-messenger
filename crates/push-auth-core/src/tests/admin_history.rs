@@ -23,6 +23,7 @@ use crate::calls::{CallCursor, CallEntry};
 use crate::limits::{Limits, MemoryCounter};
 use crate::owners::{AgentOwnerApi, AgentSettings, OutgoingAction, Resolve};
 use crate::service::Auth;
+use crate::stops::AgentStopApi;
 
 /// Records `(call, owner, agent)` for every call; answers the same data to everyone.
 #[derive(Debug)]
@@ -54,6 +55,8 @@ impl Recording {
         self.calls.lock().unwrap().clone()
     }
 }
+
+impl AgentStopApi for Recording {}
 
 #[async_trait::async_trait]
 impl AgentOwnerApi for Recording {

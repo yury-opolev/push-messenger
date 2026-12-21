@@ -530,10 +530,12 @@ impl<M: Messenger> Core<M> {
         if let Some(responder) = request.responder {
             responder.answer(Answer::Decline);
         }
-        self.contact_reply(
-            request.conversation,
-            &format!("Could not show the card ({code}); the request was declined."),
-        );
+        if code != "not_contact" {
+            self.contact_reply(
+                request.conversation,
+                &format!("Could not show the card ({code}); the request was declined."),
+            );
+        }
         true
     }
 

@@ -524,3 +524,99 @@ async fn the_owner_view_marks_conversations_an_agent_started() {
     assert!(mark(started));
     assert!(!mark(owners));
 }
+
+fn peer_request(agent: &AgentRef, peer: UserId) -> AgentPeerRequest {
+    AgentPeerRequest {
+        agent: Some(agent.clone()),
+        user_id: id_bytes(peer.0),
+    }
+}
+
+#[tokio::test]
+async fn the_owner_stops_lists_and_allows_a_chat_again() {
+    let world = world().await;
+    let me = of(world.owner, world.agent);
+    let (peer, other) = (UserId::new(), UserId::new());
+    world.messaging.register_user(peer).await.unwrap();
+    world.messaging.register_user(other).await.unwrap();
+    let listed = || async {
+        let stops = world.api.list_stops(Request::new(me.clone())).await;
+        stops.unwrap().into_inner().user_ids
+    };
+    assert!(listed().await.is_empty());
+    for person in [peer, peer, other] {
+        let request = Request::new(peer_request(&me, person));
+        world.api.stop_peer(request).await.unwrap();
+    }
+    let mut expected = vec![id_bytes(peer.0), id_bytes(other.0)];
+    expected.sort();
+    assert_eq!(listed().await, expected);
+    assert_eq!(
+        world
+            .messaging
+            .agent_stops(world.owner, world.agent)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    for _ in 0..2 {
+        let request = Request::new(peer_request(&me, peer));
+        world.api.allow_peer(request).await.unwrap();
+    }
+    assert_eq!(listed().await, [id_bytes(other.0)]);
+
+    // The owner's own chat with the agent is not for stopping.
+    for owner_as_peer in [
+        world
+            .api
+            .stop_peer(Request::new(peer_request(&me, world.owner)))
+            .await,
+        world
+            .api
+            .allow_peer(Request::new(peer_request(&me, world.owner)))
+            .await,
+    ] {
+        let status = owner_as_peer.unwrap_err();
+        assert_eq!(
+            refused(status),
+            (Code::FailedPrecondition, ErrorCode::NotAllowed)
+        );
+    }
+}
+
+#[tokio::test]
+async fn anyone_but_the_owner_finds_no_agent_to_stop_a_chat_of() {
+    let world = world().await;
+    let stranger = UserId::new();
+    world.messaging.register_user(stranger).await.unwrap();
+    let peer = UserId::new();
+    world.messaging.register_user(peer).await.unwrap();
+    for (owner, agent) in [
+        (stranger, world.agent),
+        (world.agent, world.agent),
+        (world.owner, stranger),
+        (world.owner, UserId::new()),
+    ] {
+        let me = of(owner, agent);
+        let expected = (Code::NotFound, ErrorCode::UserNotFound);
+        let status = world.api.list_stops(Request::new(me.clone())).await;
+        assert_eq!(refused(status.unwrap_err()), expected);
+        let status = world
+            .api
+            .stop_peer(Request::new(peer_request(&me, peer)))
+            .await;
+        assert_eq!(refused(status.unwrap_err()), expected);
+        let status = world
+            .api
+            .allow_peer(Request::new(peer_request(&me, peer)))
+            .await;
+        assert_eq!(refused(status.unwrap_err()), expected);
+    }
+    let owner_stops = world
+        .messaging
+        .agent_stops(world.owner, world.agent)
+        .await
+        .unwrap();
+    assert!(owner_stops.is_empty());
+}

@@ -5,7 +5,6 @@ use uuid::Uuid;
 
 use crate::audit::{self, Moment};
 use crate::clock::Clock;
-use crate::contacts::are_contacts;
 use crate::conversations::require_conversation;
 use crate::error::{DomainError, DomainResult};
 use crate::ids::{ClientMsgId, ConversationId, MessageId, UserId};
@@ -16,6 +15,7 @@ use crate::notify::{Event, Notifier};
 use crate::outgoing::{Ask, Gate, acting_agent, gate, still_waiting};
 use crate::read::{group_positions_before, group_receipt};
 use crate::service::{Messaging, current_member_ids};
+use crate::stops::may_talk;
 use crate::store::{Store, Tx};
 use crate::system::SystemEvent;
 use crate::validation::{MAX_GROUP_MEMBERS, ValidationError, validate_title};
@@ -30,7 +30,8 @@ where
     N: Notifier,
 {
     /// Creates a group titled `title` (trimmed) with `creator` as its admin and `members`
-    /// as members. Every other member must be an accepted contact of the creator.
+    /// as members. Every other member must be an accepted contact of the creator whose chat
+    /// no owner stopped.
     /// Duplicates, and the creator in `members`, are ignored. A group has at most
     /// `MAX_GROUP_MEMBERS` members, the creator included.
     ///
@@ -72,9 +73,10 @@ where
         Ok(id)
     }
 
-    /// Adds accepted contacts of `admin` to a group as members. Users who are already
-    /// current members are skipped, so adding twice changes nothing; former members
-    /// rejoin. A group has at most `MAX_GROUP_MEMBERS` current members.
+    /// Adds accepted contacts of `admin`, whose chat no owner stopped, to a group as
+    /// members. Users who are already current members are skipped, so adding twice changes
+    /// nothing; former members rejoin. A group has at most `MAX_GROUP_MEMBERS` current
+    /// members.
     ///
     /// A `MembersAdded` entry records the change. The added members see the log from that
     /// entry on, with nothing before it unread, and every active device of theirs starts
@@ -263,8 +265,8 @@ pub(crate) fn group_parts(
 }
 
 /// Creates the group of [`Messaging::create_group`] on `tx`, past the creator's gate:
-/// `NotContact` unless every one of `others` is an accepted contact of `creator`. Returns
-/// the group and the events to publish once `tx` commits.
+/// `NotContact` unless every one of `others` is an accepted contact of `creator` and no
+/// owner stopped the two. Returns the group and the events to publish once `tx` commits.
 pub(crate) async fn create_group_on<T: Tx>(
     tx: &mut T,
     creator: UserId,
@@ -274,8 +276,13 @@ pub(crate) async fn create_group_on<T: Tx>(
     at: Moment<'_>,
 ) -> DomainResult<(ConversationId, Vec<Event>)> {
     let now = at.now;
+    let mut users = others.to_vec();
+    users.push(creator);
+    // Before the check, so a stop or a block is either seen here or comes after the group.
+    // Taken already when the gate ran; taking them again changes nothing.
+    tx.lock_users(&users).await?;
     for other in others {
-        if !are_contacts(tx, creator, *other).await? {
+        if !may_talk(tx, creator, *other).await? {
             return Err(DomainError::NotContact);
         }
     }
@@ -301,10 +308,6 @@ pub(crate) async fn create_group_on<T: Tx>(
     };
     tx.insert_entry(system_entry(id, seq, &created, now))
         .await?;
-    let mut users = others.to_vec();
-    users.push(creator);
-    // Taken already when the gate ran; taking them again changes nothing.
-    tx.lock_users(&users).await?;
     join(tx, id, creator, Role::Admin, seq).await?;
     for other in others {
         join(tx, id, *other, Role::Member, seq).await?;
@@ -343,16 +346,19 @@ pub(crate) async fn approved_invite<T: Tx>(
 }
 
 /// Adds `added` (from [`GroupChange::to_add`]) to the group: `NotContact` unless each is
-/// an accepted contact of `admin`. Takes the locks of `locked` (`added`, and the agent
-/// when the gate ran) in one call.
+/// an accepted contact of `admin` and no owner stopped the two. Takes the locks of
+/// `locked` (`added`, and the agent when the gate ran) in one call.
 async fn add_on<T: Tx>(
     change: &mut GroupChange<'_, T>,
     admin: UserId,
     added: Vec<UserId>,
     locked: &[UserId],
 ) -> DomainResult<()> {
+    // Before the check, so a stop or a block is either seen here or comes after the change.
+    // Taken already when the gate ran; taking them again changes nothing.
+    change.tx.lock_users(locked).await?;
     for user in &added {
-        if !are_contacts(&mut *change.tx, admin, *user).await? {
+        if !may_talk(&mut *change.tx, admin, *user).await? {
             return Err(DomainError::NotContact);
         }
     }
@@ -360,8 +366,6 @@ async fn add_on<T: Tx>(
         actor: admin,
         users: added.clone(),
     };
-    // Taken already when the gate ran; taking them again changes nothing.
-    change.tx.lock_users(locked).await?;
     let seq = change.append(&event).await?;
     for user in added {
         join(

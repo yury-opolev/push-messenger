@@ -161,6 +161,7 @@ The same rule decides the records of other changes. A change in a conversation i
 | A member hides a direct conversation or shows it again. | `conversation.hidden` | The member |
 | A new message shows a hidden conversation again, or a deletion hides one. | `conversation.hidden`, marked `automatic` | The member whose view changed |
 | A contact request, accept, decline, block, unblock or removal. | `contact.changed` | The one who acts |
+| An owner stops an agent's chat with somebody, or allows it again. | `contact.changed`, with the change `stopped` or `allowed`, decided by `owner` | The agent |
 | A deleted agent's relationships end. | `contact.changed`, marked `automatic` | The deleted agent |
 | A person issues or revokes an invite. | `invite.changed` | The person |
 | An owner changes an agent's connection, inbound, outgoing or call policy. | `policy.changed` | The owner |
@@ -187,6 +188,8 @@ The same rule decides the records of other changes. A change in a conversation i
 - The marker's time is the time of chat's tombstone, when chat first learned of the deletion. A replay does not move it.
 - While audit is off, a deletion writes nothing for the trail. The deleted account's records then keep `retention.days`, as every account's records do. When `deletedAccountDays` is the shorter period, as is usual, nothing expires early. Chat keeps each deletion and its time in its tombstone, so the retention stage can reconcile these deletions later.
 - A call record holds the call id, the peer, the start, answer and end times, the duration, the outcome and whether an agent started it. Audio and transcripts are never recorded. A call has one record, from the caller's side.
+- A stop of an agent's chat is a `contact.changed` record with the change `stopped` or `allowed`. The agent is the actor, and `decided_by` is `owner`. A record is written only when the agent's own row changed, so a repeat or a second tab writes none. An owner of both agents gets one record, for the agent that was named.
+- **Upgrade order.** The values `stopped` and `allowed` are new. Upgrade push-audit before message-svc. An older push-audit puts such a record in quarantine, and the trail then holds only an `outbox.quarantined` record for the stop. At a restart, an older push-audit cannot read staged parts that hold one, and its drain does not start. So do not roll push-audit back once a stop was recorded. One `helm upgrade` with new images starts every rollout together. So change `images.audit` in an upgrade of its own first, and wait until push-audit is ready. Then upgrade the other images.
 ### Disclosure and opt-out
 
 Disclosure is not a setting: while audit is on, every member is told, whether they are audited or opted out.

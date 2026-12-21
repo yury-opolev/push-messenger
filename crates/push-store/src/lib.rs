@@ -27,6 +27,7 @@ mod error;
 mod locks;
 mod options;
 mod rows;
+mod stops;
 mod store;
 
 pub use audit_config::register_audit_config;

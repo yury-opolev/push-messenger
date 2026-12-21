@@ -7,8 +7,8 @@
 use std::time::Duration;
 
 use push_sdk::{
-    ConnectionState, ConversationId, Event, OutgoingAction, OutgoingKind, OutgoingState, SdkError,
-    UserId,
+    ConnectionState, ContactState, ConversationId, Event, OutgoingAction, OutgoingKind,
+    OutgoingState, SdkError, UserId,
 };
 
 use super::tests::{Harness, settle};
@@ -133,6 +133,63 @@ async fn a_contact_request_goes_to_the_looked_up_user() {
         (unknown.code, unknown.detail.as_str()),
         (ActionCode::NotFound, "no user @nobody")
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_to_an_old_contact_says_the_chat_is_closed_when_refused() {
+    let h = Harness::started().await;
+    let bob = h.messenger.add_user("bob", false);
+    h.messenger.set_contact(bob, ContactState::Accepted);
+    let result = act(
+        &h,
+        Action::RequestContact {
+            handle: "@bob".into(),
+        },
+    )
+    .await;
+    assert_eq!(result.code, ActionCode::Done, "{result:?}");
+    assert_eq!(
+        result.detail,
+        "You are contacts already. If your next message is refused too, the chat is closed: do not try again."
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_that_makes_a_new_contact_keeps_its_detail() {
+    let h = Harness::started().await;
+    let bob = h.messenger.add_user("bob", false);
+    h.messenger.set_contact(bob, ContactState::RequestedIn);
+    let result = act(
+        &h,
+        Action::RequestContact {
+            handle: "@bob".into(),
+        },
+    )
+    .await;
+    assert_eq!(result.detail, "@bob asked first; the owner decides");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_message_is_final_and_asks_for_no_contact() {
+    let h = Harness::started().await;
+    let bob = h.messenger.add_user("bob", false);
+    h.messenger
+        .fail_next("open_direct", server_error("not_contact"));
+    let refused = act(&h, send("@bob", "hi")).await;
+    assert_eq!(refused.code, ActionCode::NotContact);
+    settle().await;
+    let calls = h.messenger.calls();
+    let opened = calls
+        .iter()
+        .filter(|call| **call == Call::OpenDirect { peer: bob })
+        .count();
+    assert_eq!(opened, 1);
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, Call::RequestContact { .. }))
+    );
+    assert!(pending(&h).is_empty());
 }
 
 #[tokio::test(start_paused = true)]

@@ -418,7 +418,7 @@ where
     /// when `peer` is not a verified user: the operation then answers as it would for a
     /// user `me` has no relationship with, so no answer reveals which ids exist (spec
     /// §5.5). An unknown `me` is `UnknownUser`: the gateway only acts for known devices.
-    async fn begin_pair(&self, me: UserId, peer: UserId) -> DomainResult<Option<S::Tx>> {
+    pub(crate) async fn begin_pair(&self, me: UserId, peer: UserId) -> DomainResult<Option<S::Tx>> {
         if me == peer {
             return Err(ValidationError::SelfTarget.into());
         }
