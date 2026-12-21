@@ -271,7 +271,8 @@ $code | C:\Tools\push-agent-bridge.exe enroll --code -
 ```
 
 Or set `PUSH_AGENT_ENROLL_CODE` and run `enroll` with no code. Only `enroll` reads that
-variable, and `--code` wins over it. Remove the variable after `enroll`, so that the bridge's programs do not inherit it. A code as an argument still works:
+variable, and `--code` wins over it. Remove the variable after `enroll`, so that the
+bridge's programs do not inherit it. A code as an argument still works:
 
 ```powershell
 C:\Tools\push-agent-bridge.exe enroll --code <code>

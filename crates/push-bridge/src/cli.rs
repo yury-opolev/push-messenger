@@ -92,8 +92,19 @@ fn command_named(
         "resume" => Command::Resume,
         "tools-mcp" => Command::ToolsMcp,
         "help" => Command::Help,
-        other => return Err(format!("unknown command {other}")),
+        // The word is not shown: it may be the code, given without its option.
+        _ => return Err("unknown command".to_owned()),
     })
+}
+
+/// Names an unknown option. After a single dash the text is not shown: it may hold the
+/// code.
+fn unknown_option(name: &str) -> String {
+    if name.starts_with("--") {
+        format!("unknown option {name}")
+    } else {
+        "unknown option".to_owned()
+    }
 }
 
 /// Parses the arguments after the program's name. `--dir` may come anywhere and
@@ -183,7 +194,7 @@ pub fn parse(
                 drain_timeout = Some(seconds);
             }
             "--help" | "-h" => words.push("help".to_owned()),
-            _ if text.starts_with('-') => return Err(format!("unknown option {name}")),
+            _ if text.starts_with('-') => return Err(unknown_option(&name)),
             _ => words.push(text),
         }
     }
@@ -309,7 +320,9 @@ mod tests {
     fn mistakes_are_refused_with_a_reason() {
         for (args, reason) in [
             (&[][..], "no command given"),
-            (&["start"], "unknown command start"),
+            (&["SECRET-CODE"], "unknown command"),
+            (&["-code=SECRET-CODE", "enroll"], "unknown option"),
+            (&["enroll", "-SECRET-CODE"], "unknown option"),
             (&["run", "status"], "unexpected argument"),
             (&["--verbose", "run"], "unknown option --verbose"),
             (&["enroll", "SECRET-CODE"], "unexpected argument"),
