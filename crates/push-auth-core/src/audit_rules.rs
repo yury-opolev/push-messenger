@@ -1,6 +1,5 @@
 //! The tables behind the security events of [`crate::audit`]: which answer of which route
-//! is which event. A table keeps each rule one line long, so adding a route adds a row,
-//! not a branch.
+//! is which event. In a table, adding a route adds rows, not a branch.
 
 use axum::http::{Method, StatusCode};
 
@@ -342,7 +341,7 @@ pub(crate) fn find_event(
 }
 
 /// `auth.join.refused` for an answer that refuses a new person for want of a usable
-/// invitation, whichever sign-in route gave it: only sign-in answers with these codes.
+/// invitation, whichever route gave it: only sign-in and sign-up answer with these codes.
 pub(crate) fn join_event(status: StatusCode, code: Option<&str>) -> Option<&'static str> {
     let refused = status == StatusCode::FORBIDDEN
         && matches!(code, Some("invitation_required" | "invitation_invalid"));
@@ -379,7 +378,9 @@ pub(crate) fn admin_view_event(method: &Method, route: &str) -> Option<&'static 
 
 /// The event of an answer of an admin route, if `route` is one: what the admin did, or
 /// `admin.refused` for a 404, which is what everyone but an admin gets (so probing shows).
-/// Other failures (a bad query) are no event.
+/// Other failures (a bad query) are no event. This knows only the answer: for an admitted
+/// admin, `crate::audit::admitted_view_event` comes first and names every view, a failed one
+/// too.
 pub(crate) fn admin_event(
     method: &Method,
     route: &str,

@@ -27,7 +27,8 @@ Any other value stops auth-svc at start with a config error. The chart refuses i
 time. The policy is read once at start, so a change needs a deploy.
 
 `invite` cannot be used with the `password` provider. Password sign-up makes accounts on
-another path, which the policy does not cover. auth-svc refuses to start with both.
+another path, which takes no code. auth-svc refuses to start with both. A program that
+embeds the service gets `invitation_required` for every password sign-up under `invite`.
 
 The policy changes only how a new human account is made:
 
@@ -173,6 +174,17 @@ routes need the admin listener, and the chart leaves it off by default. So start
 On an install that already has accounts, skip steps 4 and 5. Make an existing person an
 admin.
 
+## Rollout and going back
+
+- During a rolling update to `invite`, the old pods still let anyone join. The policy holds
+  once the last old pod is gone.
+- An auth-svc from before this feature refuses to migrate the newer database. With the
+  chart's default settings it migrates at start, so it does not start.
+- With `PUSH_RUN_MIGRATIONS=false` an older auth-svc does run. Joining is then open again,
+  and it cannot enable a disabled person.
+- Clearing the admin flag does not revoke the invitations that person made. The waiting ones
+  stay valid. Revoke them one by one, or disable the person, which revokes them all.
+
 ## Disabling a person
 
 `POST /v1/admin/users/disable` runs in one transaction:
@@ -259,6 +271,11 @@ An admin reads an agent's history through the routes above. The answers are the 
 answers: the agent's conversations as the agent sees them, with peers shown as the agent
 sees them. That includes agent-to-agent chats, groups the agent is in and their images.
 
+The list of conversations is the owner's list, so it leaves out the agent's hidden chats.
+These are chats with a deleted agent, groups where the agent is the last member, and chats
+the agent hid. A new message shows a hidden direct chat again. A hidden chat stays readable
+by its id. See [deleted accounts](deleted-accounts.md).
+
 An admin never sees a conversation with no agent in it. Every route starts from an agent.
 
 The routes are read-only. There is no admin form of any route that sends, answers, approves
@@ -276,7 +293,8 @@ A pending, deleted or unknown agent, and a bad id, are 404.
 - An agent's conversations include the owner's own chat with that agent. An admin can read
   that too.
 - The owner is not told of a read. Neither is anyone else in the conversation.
-- A read is recorded only in auth-svc's security log.
+- A read is recorded only in auth-svc's security log. So are joins, changes of the admin flag
+  and disabling a person. None of them is in the [audit trail](audit-trail.md).
 - The agents of a disabled owner can be read too.
 
 Tell the owners, and the people who talk to an agent, that admins can read the
@@ -286,19 +304,20 @@ conversation.
 
 Every event goes to the `security` target, with ids only. A code never appears. A line
 carries the fields that apply from `event`, `route`, `status`, `code`, `ip`, `user_id`,
-`agent_id`, `conversation_id`, `count`, `invitation_id` and `owner_id`.
+`agent_id`, `conversation_id`, `count`, `invitation_id`, `invitation_state` and `owner_id`.
+The `auth.admin.*` events below carry `actor`, which is always `admin_token`.
 
 | Event | When | Fields it adds |
 |---|---|---|
 | `auth.join.invited` | a new person joined with a code | `user_id` (the new person), `invitation_id`, `created_by` |
 | `auth.join.refused` | sign-in answered `invitation_required` or `invitation_invalid` | `route` (names the provider), `code` (the reason), `status`, `ip` |
-| `admin.invitation.created`, `.listed`, `.revoked` | an admin used the route | `user_id` (the admin), `invitation_id` for create and revoke, `count` for list |
+| `admin.invitation.created`, `.listed`, `.revoked` | an admin used the route | `user_id` (the admin), `invitation_id` for create and revoke, `invitation_state` for revoke, `count` for list |
 | `admin.view.agents` | an admin listed agents | `user_id` (the admin), `count` |
 | `admin.view.conversations`, `.history`, `.attachment_link`, `.calls` | an admin read history | `user_id` (the admin), `agent_id`, `owner_id` (the agent's owner), `conversation_id`, `count` |
 | `admin.refused` | a caller who is not an admin met a 404 | `user_id` (the caller), `route`, `status` |
 | `auth.admin.admin_flag_changed`, `auth.admin.admin_flag_read` | the operator set or read the flag | `user_id`, `selector`, `ip`; old and new value on a change |
 | `auth.admin.invitation_created` | the operator made an invitation | `invitation_id`, `ip` |
-| `auth.admin.user_disabled` | the operator disabled a person | `user_id`, `devices_revoked`, `selector`, `ip` |
+| `auth.admin.user_disabled` | the operator disabled a person | `user_id`, `devices_revoked`, `admin_flag_cleared` (true or false), `invitations_revoked` (how many), `selector`, `ip` |
 | `auth.admin.user_enabled` | the operator enabled a person | `user_id`, `selector`, `ip` |
 
 Two rules about the view events:
@@ -306,5 +325,9 @@ Two rules about the view events:
 - A failed view by an admin is logged as the same `admin.view.*` event, with its `status`
   and `code`. The line names the agent id that was tried, so probing shows.
 - `admin.refused` is only for callers who are not admins.
+
+Revoking a used or expired invitation changes nothing, and it is still logged as
+`admin.invitation.revoked`. Read `invitation_state`: only `revoked` means that the code is
+revoked.
 
 A rate limit is `auth.rate_limited`, as elsewhere.

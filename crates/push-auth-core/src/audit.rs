@@ -59,8 +59,11 @@ pub(crate) struct OwnerAudit {
     pub action: Option<Uuid>,
     /// Its kind (`request`, `chat`, `group`, `invite`, `call`).
     pub kind: Option<&'static str>,
-    /// The invitation an admin made, listed or revoked; logged as `invitation_id`.
+    /// The invitation an admin made or asked to revoke; logged as `invitation_id`.
     pub invitation: Option<Uuid>,
+    /// How that invitation stands after a revoke, which leaves a used or expired one as it
+    /// was.
+    pub invitation_state: Option<&'static str>,
     /// Whether the admin gate let the caller in: a later 404 is then a mistake of an
     /// admin, not a refusal of somebody else.
     pub admitted: bool,
@@ -145,6 +148,8 @@ fn admitted_view_event(
 }
 
 /// An `admin.refused` for a caller the gate admitted: spec 7.8 keeps that event for others.
+/// [`admitted_view_event`] has already named the view routes, so this is about the
+/// invitation routes.
 fn is_refusal_of_an_admin(event: &str, owner: Option<OwnerAudit>) -> bool {
     event == "admin.refused" && owner.is_some_and(|owner| owner.admitted)
 }
@@ -172,11 +177,12 @@ fn log(
     let action_id = owner.action.map(tracing::field::display);
     let kind = owner.kind;
     let invitation_id = owner.invitation.map(tracing::field::display);
+    let invitation_state = owner.invitation_state;
     let owner_id = owner.agent_owner.map(tracing::field::display);
     if (200..300).contains(&status) {
-        tracing::info!(target: "security", event, route, status, code, ip, user_id, device_id, agent_id, peer_id, conversation_id, count, policy, action_id, kind, invitation_id, owner_id, "security event");
+        tracing::info!(target: "security", event, route, status, code, ip, user_id, device_id, agent_id, peer_id, conversation_id, count, policy, action_id, kind, invitation_id, invitation_state, owner_id, "security event");
     } else {
-        tracing::warn!(target: "security", event, route, status, code, ip, user_id, device_id, agent_id, peer_id, conversation_id, count, policy, action_id, kind, invitation_id, owner_id, "security event");
+        tracing::warn!(target: "security", event, route, status, code, ip, user_id, device_id, agent_id, peer_id, conversation_id, count, policy, action_id, kind, invitation_id, invitation_state, owner_id, "security event");
     }
 }
 

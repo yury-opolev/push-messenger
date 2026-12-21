@@ -1,8 +1,9 @@
 //! The public HTTP API (spec §2, §5; Entra ID sign-in: spec 2026-10-19 §4): `/v1/auth/*`,
 //! `/v1/devices/*`, `/v1/agents*`, `/v1/users*`, `/v1/templates` (spec 2026-10-26 rich
-//! message templates), `/v1/calls` (call history, voice calls spec §9) and
-//! `/v1/calls/ice-servers` (TURN credentials, voice calls spec §8), JSON in and out, plus
-//! the two small pages that email links open.
+//! message templates), `/v1/calls` (call history, voice calls spec §9),
+//! `/v1/calls/ice-servers` (TURN credentials, voice calls spec §8) and the routes of an
+//! admin, `/v1/admin/invitations*` and `/v1/admin/agents*`, JSON in and out, plus the two
+//! small pages that email links open.
 //!
 //! Errors are `{"error": {"code", "message", "retryable"}}` with the status of
 //! [`AuthError::status`]; 429 answers carry `Retry-After`, 401 answers

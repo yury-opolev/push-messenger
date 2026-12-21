@@ -86,6 +86,7 @@ pub(crate) async fn revoke(
         let invitation_id: Uuid = path_user(&invitation_id)?;
         audit.invitation = Some(invitation_id);
         let record = api.auth.revoke_invitation(invitation_id).await?;
+        audit.invitation_state = Some(record.state.as_str());
         Ok(Json(record.to_json()).into_response())
     }
     .await;

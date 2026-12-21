@@ -388,6 +388,8 @@ async fn the_audit_line_has_the_admin_the_agent_and_the_owner() {
         named("admin.view.attachment_link")["conversation_id"],
         stub.conversation.to_string()
     );
+    // The history just read holds these words, so their absence means something here.
+    assert!(!captured_logs().contains("hidden words"));
 }
 
 #[tokio::test]
@@ -458,16 +460,18 @@ async fn a_failed_view_of_an_admin_leaves_its_own_audit_line() {
     let (status, _) = raw(&api, "GET", &admin_path(agent, "calls?limit=5"), token, "").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 
+    let owner = owner.user_id;
     let cases = [
-        ("admin.view.conversations", 404, unknown, None),
-        ("admin.view.history", 404, agent, Some(owner.user_id)),
-        ("admin.view.calls", 400, agent, Some(owner.user_id)),
-        ("admin.view.calls", 503, agent, Some(owner.user_id)),
+        ("admin.view.conversations", 404, "not_found", unknown, None),
+        ("admin.view.history", 404, "not_found", agent, Some(owner)),
+        ("admin.view.calls", 400, "invalid", agent, Some(owner)),
+        ("admin.view.calls", 503, "unavailable", agent, Some(owner)),
     ];
-    for (event, status, tried, real_owner) in cases {
+    for (event, status, code, tried, real_owner) in cases {
         let found = lines(event, status, person.user_id);
         assert_eq!(found.len(), 1, "{event} {status}: {found:?}");
         assert_eq!(found[0]["user_id"], person.user_id.to_string());
+        assert_eq!(found[0]["code"], code, "{event} {status}");
         assert_eq!(found[0]["agent_id"], tried.to_string());
         assert_eq!(
             found[0]["owner_id"],
@@ -482,7 +486,6 @@ async fn a_failed_view_of_an_admin_leaves_its_own_audit_line() {
         .filter(|line| line["user_id"] == person.user_id.to_string())
         .count();
     assert_eq!(refused, 0, "an admitted admin is no refusal");
-    assert!(!captured_logs().contains("hidden words"));
 }
 
 #[tokio::test]

@@ -117,6 +117,32 @@ async fn open_without_a_code_makes_an_account_as_today() {
     assert_eq!(world.written().await, after_one.and_one_join());
 }
 
+/// auth-svc refuses to start with both; a program that embeds the service has only this.
+#[tokio::test]
+async fn invite_refuses_a_password_signup_like_a_missing_invitation() {
+    capture_logs();
+    let world = world_with_policy(Offer::Password, JoinPolicy::Invite).await;
+    let before = world.written().await;
+    let body = json!({
+        "email": "nadia@example.com",
+        "password": "correct horse",
+        "handle": "nadia",
+        "display_name": "Nadia",
+    });
+    let (status, _, answer) = sign_in(&world, "signup", body.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    assert_eq!(answer["error"]["code"], "invitation_required");
+    assert_eq!(world.written().await, before);
+    assert!(security_events().iter().any(|event| {
+        event["event"] == "auth.join.refused" && event["route"] == "/v1/auth/signup"
+    }));
+
+    let world = world.under(JoinPolicy::Open);
+    let (status, _, answer) = sign_in(&world, "signup", body).await;
+    assert!(status.is_success(), "{status} {answer}");
+    assert_eq!(world.accounts().await, before.accounts + 1);
+}
+
 #[tokio::test]
 async fn open_ignores_and_does_not_claim_a_code() {
     let world = world_with_policy(Offer::Entra, JoinPolicy::Open).await;

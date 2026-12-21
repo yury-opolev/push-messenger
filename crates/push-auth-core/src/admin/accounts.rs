@@ -73,7 +73,9 @@ pub(super) async fn disable_person(
     let disabled = admin.auth.disable_person(user_id).await?;
     tracing::warn!(
         target: "security", event = "auth.admin.user_disabled",
-        %user_id, devices_revoked = disabled.devices_revoked,
+        actor = "admin_token", %user_id, devices_revoked = disabled.devices_revoked,
+        admin_flag_cleared = disabled.was_admin,
+        invitations_revoked = disabled.invitations_revoked,
         selector = selector.kind(), ip = ip.map(tracing::field::display),
         "an operator disabled a person"
     );
@@ -91,7 +93,8 @@ pub(super) async fn enable_person(
     let (user_id, handle) = admin.auth.enable_person(user_id).await?;
     tracing::warn!(
         target: "security", event = "auth.admin.user_enabled",
-        %user_id, selector = selector.kind(), ip = ip.map(tracing::field::display),
+        actor = "admin_token", %user_id, selector = selector.kind(),
+        ip = ip.map(tracing::field::display),
         "an operator enabled a person"
     );
     let answer = json!({"user_id": user_id, "handle": handle, "disabled_at": null});
@@ -119,7 +122,8 @@ pub(super) async fn operator_invitation(
         .await?;
     tracing::warn!(
         target: "security", event = "auth.admin.invitation_created",
-        invitation_id = %created.invitation_id, ip = ip.map(tracing::field::display),
+        actor = "admin_token", invitation_id = %created.invitation_id,
+        ip = ip.map(tracing::field::display),
         "an operator made an invitation"
     );
     Ok((StatusCode::CREATED, Json(created.to_json())).into_response())

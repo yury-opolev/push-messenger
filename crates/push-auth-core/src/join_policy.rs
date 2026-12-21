@@ -23,13 +23,6 @@ impl JoinPolicy {
         }
     }
 
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Open => "open",
-            Self::Invite => "invite",
-        }
-    }
-
     /// The code a new account must claim: `open` ignores any code; `invite` needs one.
     pub(crate) fn required_code(self, code: Option<&str>) -> Result<Option<&str>, AuthError> {
         match (self, code) {
@@ -56,8 +49,6 @@ mod tests {
     fn open_and_invite_parse() {
         assert_eq!(JoinPolicy::parse(Some("open")), Ok(JoinPolicy::Open));
         assert_eq!(JoinPolicy::parse(Some("invite")), Ok(JoinPolicy::Invite));
-        assert_eq!(JoinPolicy::Open.as_str(), "open");
-        assert_eq!(JoinPolicy::Invite.as_str(), "invite");
     }
 
     #[test]

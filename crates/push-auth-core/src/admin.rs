@@ -1,6 +1,8 @@
-//! The admin API (spec D15): `POST /v1/admin/users/revoke-sessions` signs a user out of
-//! every device, named by id, handle, Entra ID identity or external identity; the template
-//! routes (spec 2026-10-26 rich message templates, D5) list, show and review templates. It
+//! The operator's admin API (spec D15): `POST /v1/admin/users/revoke-sessions` signs a user
+//! out of every device, named by id, handle, Entra ID identity or external identity; other
+//! routes set a person's agent limit and admin flag, disable and enable a person and make an
+//! invitation; the template routes (spec 2026-10-26 rich message templates, D5) list, show
+//! and review templates. The routes of an admin (a person) are in `admin_view`. This API
 //! is served only on its own listener (`PUSH_AUTH_ADMIN_ADDR`), and only
 //! when `PUSH_AUTH_ADMIN_TOKEN` is set; the chart never routes it through the Ingress. The
 //! token is compared in constant time over SHA-256 digests and never logged. Calls with the

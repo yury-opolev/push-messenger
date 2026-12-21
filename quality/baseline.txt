@@ -520,7 +520,7 @@ file-lines	crates/push-auth-core/src/config.rs	512
 file-lines	crates/push-auth-core/src/devices.rs	534
 file-lines	crates/push-auth-core/src/entra/mod.rs (tests)	1073
 file-lines	crates/push-auth-core/src/owners.rs	1219
-file-lines	crates/push-auth-core/src/service.rs	544
+file-lines	crates/push-auth-core/src/service.rs	532
 file-lines	crates/push-auth-core/src/tests/agents.rs (tests)	1593
 file-lines	crates/push-auth-core/src/tests/owners.rs (tests)	1101
 file-lines	crates/push-blob/src/config.rs	683
@@ -594,7 +594,6 @@ function-lines	crates/push-auth-core Auth::refresh	110
 function-lines	crates/push-auth-core Auth::register_device	81
 function-lines	crates/push-auth-core Auth::reserve_agent	73
 function-lines	crates/push-auth-core Auth::reset_password	71
-function-lines	crates/push-auth-core Auth::signup	74
 function-lines	crates/push-auth-core Config::from_lookup	188
 function-lines	crates/push-auth-core EntraSignIn::verified	84
 function-lines	crates/push-auth-core Secrets::watch	76

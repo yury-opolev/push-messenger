@@ -32,13 +32,17 @@ impl AdminFlag {
     }
 }
 
-/// A person the operator disabled, and how many devices that signed out.
+/// A person the operator disabled, and what that ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Disabled {
     pub user_id: Uuid,
     pub handle: String,
     pub disabled_at: DateTime<Utc>,
     pub devices_revoked: u64,
+    /// Whether they were an admin until now. For the security log, not the answer.
+    pub was_admin: bool,
+    /// How many of their waiting invitations were revoked. For the security log too.
+    pub invitations_revoked: u64,
 }
 
 impl Disabled {
@@ -220,7 +224,7 @@ impl Auth {
     /// order.
     pub async fn disable_person(&self, user_id: Uuid) -> Result<Disabled, AuthError> {
         let mut transaction = self.pool.begin().await?;
-        lock_ownerless_account(&mut transaction, user_id).await?;
+        let was_admin = lock_ownerless_account(&mut transaction, user_id).await?;
         let (handle, disabled_at) = sqlx::query_as(
             "UPDATE auth.user_account \
              SET disabled_at = coalesce(disabled_at, clock_timestamp()), is_admin = false \
@@ -229,7 +233,7 @@ impl Auth {
         .bind(user_id)
         .fetch_one(&mut *transaction)
         .await?;
-        revoke_waiting_by(&mut transaction, user_id).await?;
+        let invitations_revoked = revoke_waiting_by(&mut transaction, user_id).await?;
         let devices: Vec<(Uuid, Uuid)> = sqlx::query_as(
             "SELECT user_id, device_id FROM auth.device WHERE user_id = $1 \
              AND revoked_at IS NULL ORDER BY device_id FOR UPDATE",
@@ -244,6 +248,8 @@ impl Auth {
             handle,
             disabled_at,
             devices_revoked: devices.len() as u64,
+            was_admin,
+            invitations_revoked,
         })
     }
 
@@ -264,13 +270,14 @@ impl Auth {
     }
 }
 
-/// Locks the row of an account that has no owner; an agent is `Invalid`.
+/// Locks the row of an account that has no owner and answers its admin flag; an agent is
+/// `Invalid`.
 async fn lock_ownerless_account(
     connection: &mut PgConnection,
     user_id: Uuid,
-) -> Result<(), AuthError> {
-    let is_agent: bool = sqlx::query_scalar(
-        "SELECT kind = 'agent' FROM auth.user_account WHERE user_id = $1 FOR UPDATE",
+) -> Result<bool, AuthError> {
+    let (is_agent, is_admin): (bool, bool) = sqlx::query_as(
+        "SELECT kind = 'agent', is_admin FROM auth.user_account WHERE user_id = $1 FOR UPDATE",
     )
     .bind(user_id)
     .fetch_optional(connection)
@@ -282,5 +289,5 @@ async fn lock_ownerless_account(
             reason: "agents are deleted by their owner",
         }));
     }
-    Ok(())
+    Ok(is_admin)
 }

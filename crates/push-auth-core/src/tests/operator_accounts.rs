@@ -372,6 +372,7 @@ async fn an_operator_invitation_has_no_creator_and_lets_a_person_join() {
     assert!(security_events().iter().any(|event| {
         event["event"] == "auth.admin.invitation_created"
             && event["invitation_id"] == invitation_id.to_string()
+            && event["actor"] == "admin_token"
     }));
     assert!(!captured_logs().contains(&code), "the code reached a log");
 

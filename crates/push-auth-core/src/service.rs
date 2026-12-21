@@ -23,8 +23,10 @@ use crate::password::{Checked, HashGate, Passwords};
 use crate::rules;
 use crate::tokens::AccessTokens;
 
+mod account_exists;
 mod types;
 
+use account_exists::account_exists;
 pub use types::{RegistrationToken, Settings, SignIn, Signup};
 
 /// How long a registration token is valid, in seconds (spec §5.1: 5 minutes).
@@ -323,7 +325,11 @@ impl Auth {
     /// email. A handle held by any account, this email's own included, is reported as
     /// taken (handles are public through lookup anyway), so that answer never depends on
     /// the email either.
+    ///
+    /// A signup carries no invitation, so [`JoinPolicy::Invite`] refuses every one, before
+    /// anything that depends on the email.
     pub async fn signup(&self, signup: Signup) -> Result<(), AuthError> {
+        self.join_policy.required_code(None)?;
         let email = rules::email(&signup.email)?;
         let handle = rules::handle(&signup.handle)?;
         let display_name = rules::display_name(&signup.display_name)?;
@@ -382,22 +388,7 @@ impl Auth {
                     to,
                 }
             }
-            None => {
-                let existing = sqlx::query(
-                    "SELECT user_id, email::text, handle::text \
-                     FROM auth.user_account WHERE email = $1::citext",
-                )
-                .bind(&email)
-                .fetch_one(&mut *tx)
-                .await?;
-                Event::EmailSend {
-                    user_id: existing.get(0),
-                    to: existing.get(1),
-                    email: Email::AccountExists {
-                        handle: existing.get(2),
-                    },
-                }
-            }
+            None => account_exists(&mut tx, &email).await?,
         };
         outbox::write(&mut tx, &event).await?;
         tx.commit().await?;

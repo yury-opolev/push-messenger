@@ -1,7 +1,8 @@
-//! The owner's read-only view of an agent's history (spec 2026-11-06 agent connections
-//! and the owner view, §5.1): conversations, messages, attachment links and calls. The
-//! route handlers in `owners` find the owner and the agent; each `answer_*` here builds
-//! the answer for an agent already found, and fills the audit line with what it reads.
+//! The read-only view of an agent's history (spec 2026-11-06 agent connections and the
+//! owner view, §5.1), for its owner and for an admin: conversations, messages, attachment
+//! links and calls. The route handlers in `owners` and `admin_view` find the owner and the
+//! agent; each `answer_*` here builds the answer for an agent already found, and fills the
+//! audit line with what it reads.
 
 use axum::Json;
 use axum::extract::Query;
@@ -24,7 +25,8 @@ use crate::owners::{malformed, path_user, profiles_of, user};
 use crate::rules::Invalid;
 use crate::templates::rfc3339;
 
-/// The agent whose history an owner reads, after the ownership check.
+/// The agent whose history is read, with its real owner: after the ownership check of an
+/// owner route, or after the admin gate.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ViewedAgent {
     pub owner: Uuid,

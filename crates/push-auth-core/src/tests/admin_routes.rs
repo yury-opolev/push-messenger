@@ -427,6 +427,30 @@ async fn an_admin_creates_lists_and_revokes() {
     assert!(!captured_logs().contains(&code), "a code is never logged");
 }
 
+/// Revoking a used invitation changes nothing, so the line says how the invitation stands.
+#[tokio::test]
+async fn the_revoke_line_says_the_state_the_invitation_ended_in() {
+    capture_logs();
+    let (world, auth, router, guest) = setup().await;
+    let person = admin(&auth).await;
+    let waiting = world.invitation_by(Some(person.user_id)).await;
+    let used = world.invitation_by(Some(person.user_id)).await;
+    world.claim(&used.code, guest.user_id).await.unwrap();
+    for (invitation, state) in [(waiting, "revoked"), (used, "used")] {
+        let id = invitation.invitation_id.to_string();
+        let path = format!("{INVITATIONS}/{id}/revoke");
+        let (status, answer) = call(&router, "POST", &path, &person.access_token, json!({})).await;
+        assert_eq!((status, &answer["state"]), (StatusCode::OK, &json!(state)));
+        let event = security_events()
+            .into_iter()
+            .find(|event| {
+                event["event"] == "admin.invitation.revoked" && event["invitation_id"] == id
+            })
+            .expect("the call is audited");
+        assert_eq!(event["invitation_state"], state);
+    }
+}
+
 #[tokio::test]
 async fn clearing_the_flag_takes_effect_on_the_next_call() {
     let (_world, auth, router, _) = setup().await;

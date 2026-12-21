@@ -103,6 +103,8 @@ async fn disable_ends_every_session() {
         handle,
         disabled_at: disabled_at.expect("the person is disabled"),
         devices_revoked: 2,
+        was_admin: false,
+        invitations_revoked: 0,
     };
     assert_eq!(answer, expected.to_json());
     assert_eq!(answer.as_object().unwrap().len(), 4);
@@ -153,6 +155,38 @@ async fn disable_clears_the_flag_and_revokes_their_waiting_invitations_only() {
     ] {
         assert_eq!(world.state(invitation.invitation_id).await, state);
     }
+}
+
+#[tokio::test]
+async fn the_disable_line_says_what_else_it_ended() {
+    capture_logs();
+    let (world, admin) = person().await;
+    world.invitation_by(Some(admin.user_id)).await;
+    world.invitation_by(Some(admin.user_id)).await;
+    let body = json!({"user_id": admin.user_id});
+    for _ in 0..2 {
+        let (status, answer) = operate(&operator(&world), "POST", DISABLE, body.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+    let ended: Vec<Value> = security_events()
+        .into_iter()
+        .filter(|event| event["event"] == "auth.admin.user_disabled")
+        .filter(|event| event["user_id"] == admin.user_id.to_string())
+        .map(|event| {
+            json!([
+                event["actor"],
+                event["admin_flag_cleared"],
+                event["invitations_revoked"]
+            ])
+        })
+        .collect();
+    assert_eq!(
+        ended,
+        [
+            json!(["admin_token", true, 2]),
+            json!(["admin_token", false, 0])
+        ]
+    );
 }
 
 #[tokio::test]
@@ -262,6 +296,7 @@ async fn enable_lets_the_person_sign_in_on_a_new_device_with_the_flag_off() {
         event["event"] == "auth.admin.user_enabled"
             && event["user_id"] == user_id.to_string()
             && event["selector"] == "user_id"
+            && event["actor"] == "admin_token"
     }));
 }
 
