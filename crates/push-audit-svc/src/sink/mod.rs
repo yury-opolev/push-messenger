@@ -15,6 +15,7 @@ pub(crate) mod fake_bucket;
 mod object;
 pub mod s3;
 mod s3_bucket;
+mod s3_signing;
 mod s3_xml;
 
 use std::path::PathBuf;

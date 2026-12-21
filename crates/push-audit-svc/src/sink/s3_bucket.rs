@@ -1,21 +1,19 @@
 //! Signed S3 requests that `object_store` cannot send: the bucket's Object Lock settings, the
 //! retention of a version, deleting a version, and the list of versions and delete markers.
-//! They are signed with the store's own credentials and never show a URL in an error.
+//! They are signed with the store's own credentials, never follow a redirect, and never show
+//! a URL or a credential in an error. Keys are named as `object_store` names them.
 
 use std::time::{Duration, SystemTime};
 
-use aws_credential_types::Credentials;
-use aws_sigv4::http_request::{
-    PayloadChecksumKind, PercentEncodingMode, SignableBody, SignableRequest, SigningSettings,
-    UriPathNormalizationMode, sign,
-};
-use aws_sigv4::sign::v4;
-use object_store::aws::{AwsCredential, AwsCredentialProvider};
+use object_store::aws::AwsCredentialProvider;
+use object_store::path::Path;
+use reqwest::redirect::Policy;
 use reqwest::{Method, StatusCode};
 use url::Url;
 
 use super::SinkError;
 use super::bucket::{LockConfiguration, ObjectVersion, Retention, VersionDelete, VersionedBucket};
+use super::s3_signing::{signed_headers, wire_url};
 use super::s3_xml::{self, VersionsPage};
 
 /// How long one request may take.
@@ -54,22 +52,25 @@ impl S3Bucket {
     ) -> Result<S3Bucket, SinkError> {
         let client = reqwest::Client::builder()
             .timeout(TIMEOUT)
+            .redirect(Policy::none())
             .build()
             .map_err(failed)?;
         Ok(S3Bucket {
             base,
-            prefix: prefix.trim_matches('/').to_string(),
+            prefix: Path::from(prefix).to_string(),
             region,
             credentials,
             client,
         })
     }
 
+    /// The full key of `name`, as `object_store` writes it. A trailing `/` of a prefix stays.
     fn key(&self, name: &str) -> String {
-        match self.prefix.is_empty() {
-            true => name.to_string(),
-            false => format!("{}/{name}", self.prefix),
+        let mut key = Path::from(format!("{}/{name}", self.prefix)).to_string();
+        if name.ends_with('/') {
+            key.push('/');
         }
+        key
     }
 
     /// The name in the store of a full key. `None` for a key outside the store's prefix.
@@ -83,22 +84,16 @@ impl S3Bucket {
         }
     }
 
-    fn url(&self, name: Option<&str>, query: &[(&str, &str)]) -> Url {
-        let mut url = self.base.clone();
-        if let (Some(name), Ok(mut segments)) = (name, url.path_segments_mut()) {
-            segments.pop_if_empty().extend(self.key(name).split('/'));
-        }
-        url.query_pairs_mut().extend_pairs(query);
-        url
+    fn url(&self, name: Option<&str>, query: &[(&str, &str)]) -> String {
+        let key = name.map(|name| self.key(name));
+        wire_url(&self.base, key.as_deref(), query)
     }
 
-    async fn send(&self, method: Method, url: Url) -> Result<Answer, SinkError> {
+    async fn send(&self, method: Method, url: String) -> Result<Answer, SinkError> {
         let credential = self.credentials.get_credential().await?;
-        let headers = signed_headers(method.as_str(), url.as_str(), &credential, &self.region)?;
-        let mut request = self.client.request(method, url);
-        for (name, value) in headers {
-            request = request.header(name, value);
-        }
+        let now = SystemTime::now();
+        let headers = signed_headers(method.as_str(), &url, &credential, &self.region, now)?;
+        let request = self.client.request(method, url).headers(headers);
         let response = request.send().await.map_err(failed)?;
         let status = response.status();
         let body = response.text().await.map_err(failed)?;
@@ -181,46 +176,6 @@ impl VersionedBucket for S3Bucket {
     }
 }
 
-/// The headers that sign a request without a body, at the current time.
-fn signed_headers(
-    method: &str,
-    url: &str,
-    credential: &AwsCredential,
-    region: &str,
-) -> Result<Vec<(String, String)>, SinkError> {
-    let identity = Credentials::new(
-        &credential.key_id,
-        &credential.secret_key,
-        credential.token.clone(),
-        None,
-        "push-audit",
-    )
-    .into();
-    let mut settings = SigningSettings::default();
-    settings.payload_checksum_kind = PayloadChecksumKind::XAmzSha256;
-    settings.percent_encoding_mode = PercentEncodingMode::Single;
-    settings.uri_path_normalization_mode = UriPathNormalizationMode::Disabled;
-    let params = v4::SigningParams::builder()
-        .identity(&identity)
-        .region(region)
-        .name("s3")
-        .time(SystemTime::now())
-        .settings(settings)
-        .build()
-        .map_err(|_| unsigned())?
-        .into();
-    let headers = std::iter::empty();
-    let signable = SignableRequest::new(method, url, headers, SignableBody::Bytes(&[]))
-        .map_err(|_| unsigned())?;
-    let (instructions, _) = sign(signable, &params)
-        .map_err(|_| unsigned())?
-        .into_parts();
-    let signed = instructions.headers();
-    Ok(signed
-        .map(|(name, value)| (name.into(), value.into()))
-        .collect())
-}
-
 fn code(answer: &Answer) -> Option<String> {
     s3_xml::error_code(&answer.body)
 }
@@ -232,10 +187,6 @@ fn unexpected(answer: &Answer) -> SinkError {
 
 fn unexpected_page() -> SinkError {
     SinkError::Request("the list of versions repeats a page".into())
-}
-
-fn unsigned() -> SinkError {
-    SinkError::Request("the request cannot be signed".into())
 }
 
 fn failed(error: reqwest::Error) -> SinkError {
