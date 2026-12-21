@@ -630,3 +630,26 @@ async fn an_undecodable_agent_id_is_gated_like_any_other() {
     assert_eq!(refused.len(), 1, "{refused:?}");
     assert_eq!(refused[0]["route"], CONVERSATIONS);
 }
+
+#[tokio::test]
+async fn an_undecodable_id_in_a_delete_is_gated_like_any_other() {
+    capture_logs();
+    let (world, auth, router, owner) = setup().await;
+    let person = admin(&auth).await;
+    let agent = insert_agent(&world.pool, owner.user_id, "kept", true, false).await;
+    let path = "/v1/admin/agents/%FF";
+    let (status, _) = raw(&router, "DELETE", path, "", "").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let ordinary = show(&router, "DELETE", path, &owner.access_token, "").await;
+    let missing = show(&router, "DELETE", "/v1/nothing", &owner.access_token, "").await;
+    assert_eq!(ordinary, missing);
+    let (status, _) = raw(&router, "DELETE", path, &person.access_token, "").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let kept: Option<bool> =
+        sqlx::query_scalar("SELECT disabled_at IS NULL FROM auth.user_account WHERE user_id = $1")
+            .bind(agent)
+            .fetch_optional(&world.pool)
+            .await
+            .unwrap();
+    assert_eq!(kept, Some(true));
+}

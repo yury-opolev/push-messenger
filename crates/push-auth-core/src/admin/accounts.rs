@@ -112,7 +112,7 @@ pub(super) async fn delete_agent(
     let ip = admin.admit(request.headers(), request.extensions()).await?;
     let selector = read_selector(request).await?;
     let user_id = admin.auth.find_user(&selector).await?;
-    let owner_user_id = admin.auth.delete_enrolled_agent(user_id).await?;
+    let owner_user_id = admin.auth.delete_enrolled_agent(user_id, None).await?;
     tracing::warn!(
         target: "security", event = "auth.admin.agent_deleted",
         actor = "admin_token", %user_id, %owner_user_id, selector = selector.kind(),

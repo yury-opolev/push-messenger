@@ -195,7 +195,8 @@ admin.
 
 `POST /v1/admin/users/disable` runs in one transaction:
 
-1. It refuses an agent: 400 `invalid`, "agents are deleted by their owner".
+1. It refuses an agent: 400 `invalid`, "an agent is deleted, not disabled: use
+   delete-agent".
 2. It sets `disabled_at` if it is not set. A second call changes nothing. It answers the
    same `disabled_at` and `devices_revoked: 0`, since no device is left.
 3. It clears `is_admin`.
@@ -217,9 +218,8 @@ What follows:
   the person brings the profile back.
 - The person's unused agent codes stop working. Redeeming one answers 400
   `enrollment_invalid` while the owner is disabled.
-- The person's running agents keep running. A disabled person's agents: an admin or the
-  operator can delete them, as [below](#deleting-an-agent). The owner cannot, since their
-  session is gone.
+- The person's running agents keep running. An admin or the operator can delete them, as
+  [below](#deleting-an-agent). The owner cannot, since their session is gone.
 - `revoke-sessions` only signs an agent out. It can sign in again with its key or its app.
 
 `POST /v1/admin/users/enable` clears `disabled_at`. Devices stay revoked, so the person

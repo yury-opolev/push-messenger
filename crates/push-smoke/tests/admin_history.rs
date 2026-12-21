@@ -1,6 +1,7 @@
 //! An admin reads another owner's agent through the real services, a disabled person is
-//! cut off, and an admin deletes the agent of a disabled owner. Real auth-svc (with its operator listener), worker, message-svc and gateway
-//! on PostgreSQL and Redis. No cloud or mocks.
+//! cut off, and an admin deletes the agent of a disabled owner. Real auth-svc (with its
+//! operator listener), worker, message-svc and gateway on PostgreSQL and Redis. No cloud or
+//! mocks.
 
 mod common;
 
@@ -561,6 +562,17 @@ async fn assert_admin_deletes_a_disabled_owners_agent(
     let [owner, admin] = people;
     let (agent, socket) = agent;
     disable_person(http, stack, owner).await;
+    // The agent keeps running: it answers, so the close below comes from the delete.
+    let asked = request(
+        socket,
+        30,
+        request::Body::ListConversations(v1::ListConversations::default()),
+    )
+    .await;
+    assert!(
+        matches!(asked, response::Body::Conversations(_)),
+        "{asked:?}"
+    );
     let url = format!("{}/v1/admin/agents/{}", stack.auth_url, agent.user);
     let deleted = http.delete(&url).bearer_auth(&admin.token).send().await;
     assert_eq!(deleted.unwrap().status(), 204);

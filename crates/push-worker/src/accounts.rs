@@ -34,7 +34,7 @@ pub enum AccountEvent {
     UserVerified {
         user: Uuid,
     },
-    /// The account was deleted (an owner deleted an agent).
+    /// The account was deleted (the owner, an admin or the operator deleted an agent).
     UserDeleted {
         user: Uuid,
     },

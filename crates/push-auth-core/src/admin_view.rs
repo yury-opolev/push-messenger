@@ -145,7 +145,7 @@ pub(crate) async fn delete_agent(
 ) -> Response {
     let mut audit = OwnerAudit::default();
     let result = async {
-        admin_of(&api, &headers, ip, Action::AgentManagement, &mut audit).await?;
+        let admin = admin_of(&api, &headers, ip, Action::AgentManagement, &mut audit).await?;
         let Ok(Path(agent_id)) = agent_id else {
             return Err(AuthError::NotFound);
         };
@@ -153,7 +153,7 @@ pub(crate) async fn delete_agent(
         audit.agent = Some(agent);
         let owner = api
             .auth
-            .delete_enrolled_agent(agent)
+            .delete_enrolled_agent(agent, Some(admin))
             .await
             .map_err(|error| match error {
                 AuthError::UserNotFound | AuthError::AgentNotFound | AuthError::Invalid(_) => {

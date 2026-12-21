@@ -6,6 +6,7 @@
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+use crate::agents::HUMAN_ACCOUNT;
 use crate::devices::revoke_devices;
 use crate::error::AuthError;
 use crate::outbox::{self, Event};
@@ -117,6 +118,19 @@ pub(crate) fn log_released(agent: Uuid, owner: Uuid, released: Vec<Released>) {
     }
 }
 
+/// Whether `user_id` is still an enabled, verified human admin. A plain read inside the
+/// caller's transaction, after its locks: it takes no lock, so it adds no lock order.
+async fn is_admin_now(connection: &mut PgConnection, user_id: Uuid) -> Result<bool, AuthError> {
+    Ok(sqlx::query_scalar(&format!(
+        "SELECT EXISTS (SELECT 1 FROM auth.user_account a WHERE a.user_id = $1 \
+         AND {HUMAN_ACCOUNT} AND a.disabled_at IS NULL AND a.email_verified_at IS NOT NULL \
+         AND a.is_admin)"
+    ))
+    .bind(user_id)
+    .fetch_one(connection)
+    .await?)
+}
+
 impl Auth {
     /// Deletes the enrolled, enabled agent `agent` for an admin or the operator, whether its
     /// owner is enabled or not, and answers the owner. Unknown id: `UserNotFound`; a person
@@ -124,8 +138,14 @@ impl Auth {
     ///
     /// The owner is read first, then locked, then the agent is locked and checked again, so
     /// this takes the locks in the order of the owner's own delete: a second delete, or the
-    /// owner's, waits and then finds the agent gone.
-    pub(crate) async fn delete_enrolled_agent(&self, agent: Uuid) -> Result<Uuid, AuthError> {
+    /// owner's, waits and then finds the agent gone. A delete cannot be undone, so for an
+    /// `admin` the flag and `disabled_at` are read again after the locks; one who is no
+    /// longer an active admin gets `NotFound` and nothing changes. The operator passes none.
+    pub(crate) async fn delete_enrolled_agent(
+        &self,
+        agent: Uuid,
+        admin: Option<Uuid>,
+    ) -> Result<Uuid, AuthError> {
         let mut tx = self.pool.begin().await?;
         let row: Option<(bool, Option<Uuid>)> = sqlx::query_as(
             "SELECT kind = 'agent', owner_user_id FROM auth.user_account WHERE user_id = $1",
@@ -147,6 +167,11 @@ impl Auth {
             .await?;
         if !lock_owned_agent(&mut tx, agent, owner).await? {
             return Err(AuthError::AgentNotFound);
+        }
+        if let Some(admin) = admin
+            && !is_admin_now(&mut tx, admin).await?
+        {
+            return Err(AuthError::NotFound);
         }
         let released = remove_agent(&mut tx, agent, true).await?;
         tx.commit().await?;

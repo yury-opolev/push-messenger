@@ -329,5 +329,5 @@ deleted, for example).
 - Each assertion is single-use, enforced in PostgreSQL across every replica; a database
   failure refuses the sign-in (fail closed).
 - Keep the private key non-exportable, preferably in the TPM. Anyone who can use the key
-  can sign in as the agent until the owner deletes it.
+  can sign in as the agent until the owner, an admin or the operator deletes it.
 - Key rotation is not supported yet: delete the agent and enroll a new one.

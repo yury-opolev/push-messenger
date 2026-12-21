@@ -286,7 +286,7 @@ async fn lock_ownerless_account(
     if is_agent {
         return Err(AuthError::Invalid(Invalid {
             field: "user_id",
-            reason: "agents are deleted by their owner",
+            reason: "an agent is deleted, not disabled: use delete-agent",
         }));
     }
     Ok(is_admin)

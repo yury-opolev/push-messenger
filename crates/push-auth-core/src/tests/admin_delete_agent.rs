@@ -358,3 +358,36 @@ async fn two_deletes_at_once_delete_once_whoever_they_are() {
         scene.assert_deleted(&agent).await;
     }
 }
+
+#[tokio::test]
+async fn an_admin_who_lost_the_flag_while_waiting_deletes_nothing() {
+    for how in ["flag cleared", "disabled"] {
+        let scene = scene().await;
+        let agent = scene.enroll("atlas").await;
+        let mut holder = scene.world.pool.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM auth.user_account WHERE user_id = $1 FOR UPDATE")
+            .bind(scene.owner.user_id)
+            .execute(&mut *holder)
+            .await
+            .unwrap();
+        let router = scene.router.clone();
+        let path = format!("/v1/admin/agents/{}", agent.id());
+        let token = scene.admin.access_token.clone();
+        let running =
+            tokio::spawn(async move { call(&router, "DELETE", &path, &token, json!({})).await.0 });
+        wait_for_account_waiters(&scene.world.pool, 1).await;
+        let admin = scene.admin.user_id;
+        if how == "disabled" {
+            scene.auth.disable_person(admin).await.unwrap();
+        } else {
+            scene.auth.set_admin_flag(admin, false).await.unwrap();
+        }
+        holder.commit().await.unwrap();
+
+        let status = tokio::time::timeout(Duration::from_secs(5), running).await;
+        assert_eq!(status.unwrap().unwrap(), StatusCode::NOT_FOUND, "{how}");
+        let device = &agent.device;
+        assert!(scene.auth.authenticate(&device.access_token).await.is_ok());
+        assert_eq!(scene.outbox_count("user.deleted", agent.id()).await, 0);
+    }
+}

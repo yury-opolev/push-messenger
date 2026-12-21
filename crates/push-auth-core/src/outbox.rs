@@ -8,7 +8,7 @@
 //! |---|---|
 //! | `email.send` | `{user_id, to, template, params}` |
 //! | `user.verified` | `{user_id}` |
-//! | `user.deleted` | `{user_id}`: the account was deleted (an owner deleted an agent) |
+//! | `user.deleted` | `{user_id}`: the account was deleted (the owner, an admin or the operator deleted an agent) |
 //! | `user.password_reset` | `{user_id, reset_at}`: every device of the user is to be kicked |
 //! | `device.registered` | `{user_id, device_id}` |
 //! | `device.revoked` | `{user_id, device_id}` |

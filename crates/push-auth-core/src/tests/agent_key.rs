@@ -546,6 +546,23 @@ async fn the_route_is_absent_unless_enabled() {
 }
 
 #[tokio::test]
+async fn an_admins_delete_frees_a_key_agents_key() {
+    let (world, auth, router) = key_world().await;
+    let key = TestKey::generate();
+    let (_, agent) = enrolled(&world, &auth, &router, &key, "deleted_agent").await;
+    auth.delete_enrolled_agent(agent.user_id, None)
+        .await
+        .unwrap();
+    let accounts = world.accounts().await;
+    assert_token_invalid(
+        post_key(&router, json!({"token": key.assertion(KEY_AUDIENCE)})).await,
+        "a key freed by an admin's delete",
+    );
+    assert_eq!(world.accounts().await, accounts, "no account was created");
+    assert!(auth.authenticate(&agent.access_token).await.is_err());
+}
+
+#[tokio::test]
 async fn deleting_a_key_agent_releases_its_key() {
     let (world, auth, router) = key_world().await;
     let key = TestKey::generate();
