@@ -55,7 +55,7 @@ impl Backend {
 #[derive(Debug, thiserror::Error)]
 pub enum LockError {
     #[error(
-        "WORM verification for {0} is not yet supported (S7c); push-audit refuses this archive"
+        "WORM verification for {0} is not yet supported (S7d); push-audit refuses this archive"
     )]
     Unsupported(&'static str),
     #[error(

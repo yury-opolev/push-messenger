@@ -376,7 +376,7 @@ Each change of the settings is in the trail once. `messaging.audit_config_versio
 
 The archive store must refuse to change or delete an object for the retention period. Set that policy on the container or bucket: a time-based retention policy on Azure, a default retention in compliance mode on S3, or a retention policy on GCS. push-audit itself only creates objects and never replaces one. Keep staging in a separate container or bucket without a lock.
 
-push-audit must prove the lock before it runs, and this stage proves it for no store yet. The stores answer differently. S3 Object Lock keeps each version and accepts a new one, and a delete only adds a delete marker. Azure and GCS refuse a change with their own errors. So push-audit refuses an S3, Azure or GCS archive at start: "WORM verification for s3 is not yet supported (S7c)". Stage S7c adds checks for each store. For S3 they cover the version id, compliance mode, the retain-until date, the original version and delete markers. For Azure they cover a locked retention policy.
+push-audit must prove the lock before it runs, and this stage proves it for no store yet. The stores answer differently. S3 Object Lock keeps each version and accepts a new one, and a delete only adds a delete marker. Azure and GCS refuse a change with their own errors. So push-audit refuses an S3, Azure or GCS archive at start: "WORM verification for s3 is not yet supported (S7d)". Stage S7d adds checks for each store. For S3 they cover the version id, compliance mode, the retain-until date, the original version and delete markers. For Azure and GCS they cover a locked retention policy as long as the retention.
 
 A store of local files cannot be locked. push-audit runs with it only with `PUSH_AUDIT_UNLOCKED_ARCHIVE=1`, for development. It then warns loudly at each start. Once for each start of push-audit it queues an `archive.unverified` record, so the trail itself says that nothing proved its archive. `messaging.audit_unverified_run` takes the id of each start once, in the transaction that queues the record. A session that fails and starts again records nothing more.
 
@@ -504,6 +504,6 @@ Agent action arguments and MCP destinations are checked before they are recorded
 
 - The owner route that opts an agent out: auth-svc and the SDK's owner calls. It waits for the agent owner changes in auth-svc. Then the tray's opt-out box can be turned on.
 - An operator command (stage S9) that rebuilds the ledger from the verified manifests of the archive.
-- Checks of the storage lock for S3, Azure and GCS archives (stage S7c). Until then push-audit refuses them.
+- Checks of the storage lock for S3, Azure and GCS archives (stage S7d). Until then push-audit refuses them.
 
 - Retention (stages S10 and S11): reconcile account deletions from chat's tombstones in `messaging.deleted_user`. A deletion while audit was off has no `account.deleted` marker, but the tombstone keeps the deletion and its time. Apply `retention.deletedAccountDays` from that time.

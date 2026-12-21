@@ -35,7 +35,7 @@ local files cannot be locked, so it needs the development override.
 {{- $scheme := regexReplaceAll "://.*$" $url "" -}}
 {{- $backends := dict "s3" "s3" "https" "azure" "gs" "gcs" -}}
 {{- if hasKey $backends $scheme -}}
-{{- fail (printf "auditService.archiveUrl: WORM verification for %s is not yet supported (S7c); push-audit refuses this archive" (get $backends $scheme)) -}}
+{{- fail (printf "auditService.archiveUrl: WORM verification for %s is not yet supported (S7d); push-audit refuses this archive" (get $backends $scheme)) -}}
 {{- end -}}
 {{- include "push.checkAuditStore" (dict "name" "auditService.archiveUrl" "value" .Values.auditService.archiveUrl "root" .) -}}
 {{- if not .Values.auditService.unlockedArchive -}}

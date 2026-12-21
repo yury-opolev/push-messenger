@@ -198,7 +198,7 @@ fn only_local_files_with_the_override_run_and_every_cloud_archive_is_refused() {
             "{message}"
         );
         assert!(
-            message.contains("S7c") && !message.contains("bucket"),
+            message.contains("S7d") && !message.contains("bucket"),
             "{message}"
         );
     }
