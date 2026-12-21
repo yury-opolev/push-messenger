@@ -58,11 +58,12 @@ pub fn check_retention(
     }
 }
 
-/// Checks that the only version of the object `name` is retained in compliance mode for
-/// `days` from its write time.
+/// Checks that `pinned`, the version that was read or written, is still the only version of
+/// the object `name`, and is retained in compliance mode for `days` from its write time.
 pub async fn check_locked(
     bucket: &dyn VersionedBucket,
     name: &str,
+    pinned: &str,
     days: i64,
 ) -> Result<(), SinkError> {
     let unlocked = |shortfall: Shortfall| SinkError::Unlocked {
@@ -71,6 +72,9 @@ pub async fn check_locked(
     };
     let versions = bucket.versions(name).await?;
     let version = bucket::sole(&versions, name)?.ok_or_else(|| unlocked(Shortfall::Missing))?;
+    if version.version != pinned {
+        return Err(SinkError::Shadowed(name.into()));
+    }
     let written = version.written.ok_or_else(|| unlocked(Shortfall::NoTime))?;
     let retention = bucket.retention(name, &version.version).await?;
     let needed = written + Duration::days(days) - CLOCK_SKEW;
@@ -118,22 +122,30 @@ mod tests {
         let (store, fake) = FakeVersionedBucket::store(Settings::default());
         store.create("days/a", b"one".to_vec()).await.unwrap();
 
-        assert!(check_locked(fake.as_ref(), "days/a", 365).await.is_ok());
-        let longer = check_locked(fake.as_ref(), "days/a", 366)
+        assert!(
+            check_locked(fake.as_ref(), "days/a", "1", 365)
+                .await
+                .is_ok()
+        );
+        let longer = check_locked(fake.as_ref(), "days/a", "1", 366)
             .await
             .unwrap_err();
-        let missing = check_locked(fake.as_ref(), "days/b", 365)
+        let missing = check_locked(fake.as_ref(), "days/b", "1", 365)
             .await
             .unwrap_err();
 
         assert!(longer.to_string().contains("retained until"), "{longer}");
         assert!(missing.to_string().contains("missing"), "{missing}");
+        let other = check_locked(fake.as_ref(), "days/a", "7", 365).await;
+        assert!(matches!(other, Err(SinkError::Shadowed(_))), "{other:?}");
         let (store, fake) = FakeVersionedBucket::store(Settings {
             retention: None,
             ..Settings::default()
         });
         store.create("days/a", b"one".to_vec()).await.unwrap();
-        let unretained = check_locked(fake.as_ref(), "days/a", 1).await.unwrap_err();
+        let unretained = check_locked(fake.as_ref(), "days/a", "1", 1)
+            .await
+            .unwrap_err();
         assert!(
             matches!(unretained, SinkError::Unlocked { .. }),
             "{unretained}"
@@ -143,7 +155,9 @@ mod tests {
             ..Settings::default()
         });
         store.create("days/a", b"one".to_vec()).await.unwrap();
-        let timeless = check_locked(fake.as_ref(), "days/a", 1).await.unwrap_err();
+        let timeless = check_locked(fake.as_ref(), "days/a", "1", 1)
+            .await
+            .unwrap_err();
         assert!(timeless.to_string().contains("no write time"), "{timeless}");
     }
 }

@@ -27,7 +27,8 @@ pub fn marker_name(shard: u32, day: Day) -> String {
 }
 
 /// Writes and syncs the marker of a day the ledger committed. A marker that exists already
-/// must say the same.
+/// must say the same. The marker is read back before its sync, so the sync checks the lock of
+/// the version that was read.
 pub async fn write(locked: &TrailStore, recorded: &FinalizedDay) -> Result<(), ArchiveError> {
     let name = marker_name(recorded.shard, recorded.day);
     let marker = Marker {
@@ -36,9 +37,11 @@ pub async fn write(locked: &TrailStore, recorded: &FinalizedDay) -> Result<(), A
     };
     let text = serde_json::to_vec(&marker).map_err(|error| invalid(&name, &error))?;
     match locked.create(&name, text).await {
-        Err(SinkError::Exists(_)) if read(locked, &name).await? == marker => {}
-        Err(SinkError::Exists(_)) => return Err(behind(&name)),
-        written => written?,
+        Ok(()) | Err(SinkError::Exists(_)) => {}
+        Err(error) => return Err(error.into()),
+    }
+    if read(locked, &name).await? != marker {
+        return Err(behind(&name));
     }
     Ok(locked.sync(&name).await?)
 }

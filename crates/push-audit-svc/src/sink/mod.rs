@@ -19,8 +19,9 @@ mod s3_bucket;
 mod s3_signing;
 mod s3_xml;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use futures_util::TryStreamExt;
@@ -58,6 +59,8 @@ pub enum SinkError {
          retention may have changed (docs/audit-trail.md#s3-object-lock)"
     )]
     Unlocked { name: String, reason: String },
+    #[error("object {0} was not read before its lock was checked")]
+    Unpinned(String),
 }
 
 /// One object store, addressed by object names such as `manifests/0/2026-12-20.json`.
@@ -70,6 +73,9 @@ pub struct TrailStore {
     bucket: Option<Arc<dyn VersionedBucket>>,
     /// The days that each object must stay locked, checked when it is synced.
     lock_days: Option<i64>,
+    /// The version of each object that was last written or read and not checked yet. A sync
+    /// checks the lock of exactly that version.
+    pinned: Arc<Mutex<HashMap<String, String>>>,
 }
 
 impl TrailStore {
@@ -79,6 +85,7 @@ impl TrailStore {
             durability: None,
             bucket: None,
             lock_days: None,
+            pinned: Arc::default(),
         }
     }
 
@@ -139,7 +146,13 @@ impl TrailStore {
             .put_opts(&Path::from(name), PutPayload::from(bytes), options)
             .await;
         match written {
-            Ok(result) => self.synced(name, true).await.map(|()| result.version),
+            Ok(result) => {
+                self.synced(name, true).await?;
+                if let Some(version) = &result.version {
+                    self.pin(name, version);
+                }
+                Ok(result.version)
+            }
             Err(object_store::Error::AlreadyExists { .. }) => Err(SinkError::Exists(name.into())),
             Err(error) => Err(error.into()),
         }
@@ -167,10 +180,33 @@ impl TrailStore {
             return self.read_at(name, GetOptions::default()).await;
         };
         let versions = bucket.versions(name).await?;
-        match bucket::sole_version(&versions, name)? {
-            Some(version) => self.read_version(name, &version).await,
-            None => Ok(None),
+        let Some(version) = bucket::sole_version(&versions, name)? else {
+            return Ok(None);
+        };
+        let read = self.read_version(name, &version).await?;
+        if read.is_some() {
+            self.pin(name, &version);
         }
+        Ok(read)
+    }
+
+    /// Remembers `version` as the one of `name` that a sync must check, in a store that keeps
+    /// versions.
+    fn pin(&self, name: &str, version: &str) {
+        if self.bucket.is_some() {
+            self.pins().insert(name.into(), version.into());
+        }
+    }
+
+    fn pins(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
+        self.pinned
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn pinned_version(&self, name: &str) -> Result<String, SinkError> {
+        let version = self.pins().get(name).cloned();
+        version.ok_or_else(|| SinkError::Unpinned(name.into()))
     }
 
     /// The bytes of one version of an object, or `None` when there is no such version.
@@ -224,12 +260,13 @@ impl TrailStore {
     /// failed, run wrote.
     pub async fn sync(&self, name: &str) -> Result<(), SinkError> {
         self.synced(name, true).await?;
-        match (&self.bucket, self.lock_days) {
-            (Some(bucket), Some(days)) => {
-                retention::check_locked(bucket.as_ref(), name, days).await
-            }
-            _ => Ok(()),
-        }
+        let (Some(bucket), Some(days)) = (&self.bucket, self.lock_days) else {
+            return Ok(());
+        };
+        let version = self.pinned_version(name)?;
+        retention::check_locked(bucket.as_ref(), name, &version, days).await?;
+        self.pins().remove(name);
+        Ok(())
     }
 
     async fn synced(&self, name: &str, created: bool) -> Result<(), SinkError> {
@@ -326,18 +363,33 @@ mod tests {
         store.create("days/a", b"one".to_vec()).await.unwrap();
 
         store.sync("days/a").await.unwrap();
-        store
-            .clone()
-            .requiring_lock(365)
-            .sync("days/a")
-            .await
-            .unwrap();
-        let refused = store.requiring_lock(400).sync("days/a").await.unwrap_err();
+        let required = store.clone().requiring_lock(365);
+        required.read("days/a").await.unwrap();
+        required.sync("days/a").await.unwrap();
+        let longer = store.requiring_lock(400);
+        longer.read("days/a").await.unwrap();
+        let refused = longer.sync("days/a").await.unwrap_err();
 
         assert!(matches!(refused, SinkError::Unlocked { .. }), "{refused}");
         let plain = TrailStore::new(Arc::new(InMemory::new())).requiring_lock(400);
         plain.create("days/a", Vec::new()).await.unwrap();
         plain.sync("days/a").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_lock_is_checked_on_the_version_that_was_read() {
+        let (store, fake) = fake_bucket::FakeVersionedBucket::store(Default::default());
+        let store = store.requiring_lock(365);
+        store.create("days/a", b"one".to_vec()).await.unwrap();
+        store.read("days/a").await.unwrap();
+
+        store.overwrite("days/a", b"two".to_vec()).await.unwrap();
+        let replaced = store.sync("days/a").await.unwrap_err();
+
+        assert!(matches!(replaced, SinkError::Shadowed(_)), "{replaced}");
+        let unread = TrailStore::versioned(fake.clone(), fake).requiring_lock(365);
+        let refused = unread.sync("days/a").await.unwrap_err();
+        assert!(matches!(refused, SinkError::Unpinned(_)), "{refused}");
     }
 
     #[tokio::test]
