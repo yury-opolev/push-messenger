@@ -2,13 +2,13 @@
 
 The audit trail keeps an append-only record of conversations and agent actions. It is for deployments that must investigate what AI agents did. It is off by default. Then nothing is recorded, and a delete still erases.
 
-This feature is being built in stages. So far it has the settings and their checks, and the record schema with its hash chain and verifier. message-svc queues records of messages, edits, deletes, system changes, calls and accounts in an outbox. The sink writer `push-audit` drains the outbox into a sealed daily archive. The chart does not deploy it yet.
+This feature is being built in stages. So far it has the settings and their checks, and the record schema with its hash chain and verifier. message-svc queues records of messages, edits, deletes, system changes, calls and accounts in an outbox. The sink writer `push-audit` drains the outbox into a sealed daily archive. The chart deploys it with `auditService.enabled`.
 
 ## Configuration
 
 The settings live under `audit:` in the chart values. They change only through a reviewed deploy. The services read the same tree as a JSON file named by `PUSH_AUDIT_CONFIG_FILE`. Without that variable, audit is off.
 
-The chart writes that file as `audit.json` in the ConfigMap `<release>-audit`. It does so when audit is on or a primary sink is set. Otherwise the chart renders exactly what it rendered before audit existed. No service mounts the ConfigMap yet.
+The chart writes that file as `audit.json` in the ConfigMap `<release>-audit`. It does so when audit is on or a primary sink is set. Otherwise the chart renders exactly what it rendered before audit existed. push-audit and message-svc mount the ConfigMap only with `auditService.enabled`.
 
 | Setting | Default | Values |
 |---|---|---|
@@ -112,7 +112,7 @@ The checks share one list of cases, `crates/push-audit/tests/fixtures/configs.js
 
 ## Recording in message-svc
 
-message-svc reads the settings file at start, checks it and logs it. Settings that the checks refuse stop the service. The error names the setting or the line and column, never the value. The chart does not mount the file into message-svc yet.
+message-svc reads the settings file at start, checks it and logs it. Settings that the checks refuse stop the service. The error names the setting or the line and column, never the value. The chart mounts the file into message-svc with `auditService.enabled`.
 
 ### Preview only
 
@@ -268,7 +268,7 @@ During a rolling update, replicas may disagree about audit.
 
 ## The sink writer
 
-`push-audit` is the only process that holds the trail key and the archive's credentials. It is built from the crate `push-audit-svc`. The chart does not deploy it yet, so run it by hand in staging. With audit off and no primary sink it exits at once, without reading anything else.
+`push-audit` is the only process that holds the trail key and the archive's credentials. It is built from the crate `push-audit-svc`, as the image target `audit` of `deploy/docker/Dockerfile`. The chart deploys it with `auditService.enabled`, as [the chart](#the-chart) explains. With audit off and no primary sink it exits at once, without reading anything else.
 
 ### Draining the outbox
 
@@ -371,6 +371,19 @@ At start, push-audit checks the lock. It writes a small probe object under `lock
 
 The probe was tested against stores that refuse changes and stores that allow them. It was not tested against a real locked container. S3 Object Lock keeps each version instead of refusing a write, so an S3 archive fails the probe for now. A probe that understands versions comes later.
 
+### The chart
+
+`auditService` in the chart values deploys push-audit. It is off by default, and a chart without it renders exactly as before. Turned on, the chart adds these objects:
+
+- A Deployment `<release>-audit` with one replica. A second pod during a rollout only waits for the advisory lock. push-audit serves nothing, so it has no Service and no probes.
+- Its own ServiceAccount, without a mounted token. With Entra ID it carries `azure.workloadIdentity.clientIds.audit`.
+- A NetworkPolicy that lets nothing in. With `networkPolicy.egress.enabled` it lets push-audit reach DNS, PostgreSQL and the HTTPS ranges.
+- The ConfigMap `<release>-audit` mounted into push-audit and message-svc, with `PUSH_AUDIT_PREVIEW=1`. A change of the settings rolls both.
+
+The chart refuses `auditService` without `audit.enabled` or a primary sink, and without `auditService.preview: true`. It needs an external PostgreSQL, because the bundled one has no drain role. With Entra ID it needs the migration Job and `postgres.external.users.audit`. The Job then grants that role with `PUSH_AUDIT_DRAIN_ROLE`. With passwords, the consumer Secret holds `audit-database-url`. Run `push-message-svc migrate` with `PUSH_AUDIT_DRAIN_ROLE` yourself to grant the role. The chart also refuses `attachments: bytes` with the `attachments` family, which message-svc cannot keep yet.
+
+`auditService.archiveUrl` and `auditService.stagingUrl` name the two stores. A local trail key is 32 raw bytes under `audit-trail-key` in the Secret `auditService.key.secretName`. Keep it apart from the application keys. A cloud key uses `auditService.key.provider` and `auditService.key.id`. Azure stores and keys need the workload identity of the Entra ID mode.
+
 ### Limits
 
 These limits stay until the next stage:
@@ -469,6 +482,7 @@ Agent action arguments and MCP destinations are checked before they are recorded
 
 - The owner route that opts an agent out: auth-svc and the SDK's owner calls. It waits for the agent owner changes in auth-svc. Then the tray's opt-out box can be turned on.
 - An operator command (stage S9) that rebuilds the ledger from the verified manifests of the archive.
-- The rest of the sink writer: its chart deployment, the startup check of the storage lock and the heartbeat. Then the bound of the outbox, `sink.outage` records and an `audit.config` record when the settings change.
+- A finalize that streams a day instead of holding it in memory, a quarantine for unreadable outbox rows, and S3 endpoint options with Object Lock checksums (stage S7c).
+- A lock probe that understands the versions of S3 Object Lock.
 
 - Retention (stages S10 and S11): reconcile account deletions from chat's tombstones in `messaging.deleted_user`. A deletion while audit was off has no `account.deleted` marker, but the tombstone keeps the deletion and its time. Apply `retention.deletedAccountDays` from that time.

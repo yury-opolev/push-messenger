@@ -92,6 +92,7 @@ Each workload receives only the keys it uses, as individual `secretKeyRef`s (nev
 | `turn-cloudflare-token` | auth-svc with `external` `cloudflare` | the Cloudflare TURN key's API token |
 | `turn-twilio-token` | auth-svc with `external` `twilio` | the Twilio account's auth token |
 | `attachment-link-key` | message-svc only, when `attachments.enabled` (the default) | the HMAC key of attachment download links: standard base64 of at least 32 bytes, e.g. `openssl rand -base64 32`; generated (32 random bytes) for a chart-managed Secret |
+| `audit-database-url` | push-audit, when `auditService.enabled` with `postgres.external.auth: password` | message-svc's database as push-audit's drain role (docs/audit-trail.md) |
 
 The three `turn-*` keys may be named otherwise in a consumer-managed Secret:
 `calls.turn.external.sharedSecret`, `.cloudflare.apiTokenSecret` and

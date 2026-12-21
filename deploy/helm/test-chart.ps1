@@ -50,8 +50,8 @@ docs = [d for d in yaml.safe_load_all(case["rendered"]) if d]
 release = case["release"]
 policies = {d["metadata"]["name"]: d for d in docs if d["kind"] == "NetworkPolicy"}
 components = ["message-svc", "postgres", "redis", "auth", "gateway", "worker"]
-assert sum(d["kind"] == "NetworkPolicy" for d in docs) == 6, "exactly six policy documents"
-assert set(policies) == {f"{release}-{c}" for c in components}, "exactly six application policies"
+assert sum(d["kind"] == "NetworkPolicy" for d in docs) == 6, "six policies; auditService adds a seventh"
+assert set(policies) == {f"{release}-{c}" for c in components}, "six application policies without push-audit"
 def selector(component):
     return {"app.kubernetes.io/name": component, "app.kubernetes.io/instance": release}
 def peer(component):

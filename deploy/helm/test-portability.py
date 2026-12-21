@@ -4,7 +4,7 @@ references, controller-neutral Ingress and immutable image references.
 Renders without a kubeconfig, parses complete resources and never prints rendered
 output (a chart-managed render contains credentials). Synthetic values only.
 
-    python deploy/helm/test-portability.py [--case secrets|mounted|email|ingress|images|storage|numbers|audit]
+    python deploy/helm/test-portability.py [--case secrets|mounted|email|ingress|images|storage|numbers|audit|audit-service]
 """
 
 import argparse
@@ -19,7 +19,7 @@ import yaml
 CHART = Path(__file__).resolve().parent / "push-messenger"
 parser = argparse.ArgumentParser()
 parser.add_argument("--case", choices=["secrets", "mounted", "email", "ingress", "images", "storage",
-                                       "numbers", "audit"])
+                                       "numbers", "audit", "audit-service"])
 args = parser.parse_args()
 
 
@@ -605,8 +605,13 @@ def audit():
     runpy.run_path(str(Path(__file__).with_name("test-audit.py")), run_name="__main__")
 
 
+def audit_service():
+    """push-audit's Deployment, policy and drain role (test-audit-service.py)."""
+    runpy.run_path(str(Path(__file__).with_name("test-audit-service.py")), run_name="__main__")
+
+
 tests = {"secrets": secrets, "mounted": mounted, "email": email, "ingress": ingress, "images": images,
-         "storage": storage, "numbers": numbers, "audit": audit}
+         "storage": storage, "numbers": numbers, "audit": audit, "audit-service": audit_service}
 for name, test in tests.items():
     if args.case is None or args.case == name:
         test()

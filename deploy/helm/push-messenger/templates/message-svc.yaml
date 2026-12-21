@@ -40,9 +40,15 @@ spec:
         {{- with include "push.identityLabels" (dict "root" . "key" "messageSvc") }}
         {{- . | trim | nindent 8 }}
         {{- end }}
-      {{- with .Values.buildId }}
+      {{- if or .Values.buildId (include "push.auditServiceEnabled" .) }}
       annotations:
+        {{- with .Values.buildId }}
         push-messenger/build-id: {{ . | quote }}
+        {{- end }}
+        {{- if include "push.auditServiceEnabled" . }}
+        # message-svc reads the audit settings at start.
+        push-messenger/audit-settings: {{ include "push.auditPayload" . | sha256sum | quote }}
+        {{- end }}
       {{- end }}
     spec:
       automountServiceAccountToken: false
@@ -136,6 +142,10 @@ spec:
             {{- include "push.applicationEnv" (dict "root" . "name" "PUSH_ATTACHMENT_LINK_KEY_SECONDARY" "key" "attachment-link-key-secondary") | nindent 12 }}
             {{- end }}
             {{- end }}
+            {{- if include "push.auditServiceEnabled" . }}
+            # The audit settings (docs/audit-trail.md); push-audit drains what they record.
+            {{- include "push.auditSettingsEnv" . | nindent 12 }}
+            {{- end }}
           ports:
             - name: messaging
               containerPort: 50051
@@ -158,11 +168,11 @@ spec:
             periodSeconds: 10
           resources:
             {{- toYaml .Values.messageSvc.resources | nindent 12 }}
-          {{- with (printf "%s%s%s" (include "push.identityMounts" (dict "root" . "key" "messageSvc" "postgres" true "redis" true)) (include "push.applicationMounts" (dict "root" . "component" "message-svc")) (include "push.attachmentStorageMounts" .)) }}
+          {{- with (printf "%s%s%s%s" (include "push.identityMounts" (dict "root" . "key" "messageSvc" "postgres" true "redis" true)) (include "push.applicationMounts" (dict "root" . "component" "message-svc")) (include "push.attachmentStorageMounts" .) (include "push.auditMessageSvcMounts" .)) }}
           volumeMounts:
             {{- . | trim | nindent 12 }}
           {{- end }}
-      {{- with (printf "%s%s%s" (include "push.identityVolumes" (dict "root" . "key" "messageSvc" "postgres" true "redis" true)) (include "push.applicationVolumes" (dict "root" . "component" "message-svc")) (include "push.attachmentStorageVolumes" .)) }}
+      {{- with (printf "%s%s%s%s" (include "push.identityVolumes" (dict "root" . "key" "messageSvc" "postgres" true "redis" true)) (include "push.applicationVolumes" (dict "root" . "component" "message-svc")) (include "push.attachmentStorageVolumes" .) (include "push.auditMessageSvcVolumes" .)) }}
       volumes:
         {{- . | trim | nindent 8 }}
       {{- end }}

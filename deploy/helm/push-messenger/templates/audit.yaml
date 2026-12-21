@@ -1,4 +1,4 @@
-{{- /* The audit settings for push-audit (docs/audit-trail.md). No service mounts them yet. */ -}}
+{{- /* The audit settings (docs/audit-trail.md). push-audit and message-svc mount them with auditService.enabled. */ -}}
 {{- if or .Values.audit.enabled (include "push.auditHasPrimary" .) }}
 apiVersion: v1
 kind: ConfigMap
