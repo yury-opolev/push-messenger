@@ -1,7 +1,10 @@
 //! The XML answers of S3 that push-audit reads: Object Lock settings, the retention of an
-//! object version, the list of versions and the code of an error.
+//! object version, the list of versions and the code of an error. Each answer must have its
+//! own root element. A list of versions must say whether it is truncated, and name each
+//! version.
 
 use chrono::{DateTime, Utc};
+use quick_xml::events::Event;
 use serde::Deserialize;
 
 use super::SinkError;
@@ -38,7 +41,6 @@ struct RetentionAnswer {
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct ListVersionsResult {
-    #[serde(default)]
     is_truncated: bool,
     next_key_marker: Option<String>,
     next_version_id_marker: Option<String>,
@@ -73,7 +75,7 @@ pub struct VersionsPage {
 
 /// The Object Lock settings of a bucket.
 pub fn lock_configuration(xml: &str) -> Result<LockConfiguration, SinkError> {
-    let answer: ObjectLockConfiguration = parse(xml)?;
+    let answer: ObjectLockConfiguration = parse(xml, "ObjectLockConfiguration")?;
     let retention = answer.rule.and_then(|rule| rule.default_retention);
     Ok(LockConfiguration {
         enabled: answer.object_lock_enabled.as_deref() == Some("Enabled"),
@@ -87,7 +89,7 @@ pub fn lock_configuration(xml: &str) -> Result<LockConfiguration, SinkError> {
 
 /// The retention of an object version.
 pub fn retention(xml: &str) -> Result<Retention, SinkError> {
-    let answer: RetentionAnswer = parse(xml)?;
+    let answer: RetentionAnswer = parse(xml, "Retention")?;
     Ok(Retention {
         mode: answer.mode,
         retain_until: answer.retain_until_date,
@@ -96,7 +98,11 @@ pub fn retention(xml: &str) -> Result<Retention, SinkError> {
 
 /// One page of a list of versions, with full keys.
 pub fn versions_page(xml: &str) -> Result<VersionsPage, SinkError> {
-    let answer: ListVersionsResult = parse(xml)?;
+    let answer: ListVersionsResult = parse(xml, "ListVersionsResult")?;
+    let mut entries = answer.version.iter().chain(&answer.delete_marker);
+    if entries.any(|entry| entry.version_id.is_empty()) {
+        return Err(unreadable());
+    }
     let entries = |entries: Vec<Entry>, delete_marker: bool| {
         entries.into_iter().map(move |entry| ObjectVersion {
             name: entry.key,
@@ -117,18 +123,39 @@ pub fn versions_page(xml: &str) -> Result<VersionsPage, SinkError> {
 
 /// The code of an S3 error answer, such as `AccessDenied`. `None` when it has none.
 pub fn error_code(xml: &str) -> Option<String> {
-    parse::<ErrorAnswer>(xml).ok().map(|answer| answer.code)
+    parse::<ErrorAnswer>(xml, "Error")
+        .ok()
+        .map(|answer| answer.code)
 }
 
 /// Whether an error answer says that the object is locked. MinIO answers a locked version
 /// with `InvalidRequest` and a message about WORM protection.
 pub fn says_locked(xml: &str) -> bool {
-    parse::<ErrorAnswer>(xml)
+    parse::<ErrorAnswer>(xml, "Error")
         .is_ok_and(|answer| answer.code == "InvalidRequest" && answer.message.contains("WORM"))
 }
 
-fn parse<T: for<'de> Deserialize<'de>>(xml: &str) -> Result<T, SinkError> {
+/// The answer `xml`, whose root element must be `root`.
+fn parse<T: for<'de> Deserialize<'de>>(xml: &str, root: &str) -> Result<T, SinkError> {
+    if root_of(xml).as_deref() != Some(root) {
+        return Err(unreadable());
+    }
     quick_xml::de::from_str(xml).map_err(|_| unreadable())
+}
+
+/// The local name of the first element of `xml`.
+fn root_of(xml: &str) -> Option<String> {
+    let mut reader = quick_xml::Reader::from_str(xml);
+    loop {
+        match reader.read_event().ok()? {
+            Event::Start(element) | Event::Empty(element) => {
+                let name = element.local_name();
+                return std::str::from_utf8(name.as_ref()).ok().map(str::to_string);
+            }
+            Event::Eof => return None,
+            _ => {}
+        }
+    }
 }
 
 fn unreadable() -> SinkError {

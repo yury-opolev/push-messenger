@@ -114,8 +114,21 @@ fn a_page_of_versions_keeps_delete_markers_and_the_next_markers() {
 #[test]
 fn an_unreadable_answer_or_a_truncated_page_without_markers_is_refused() {
     let truncated = "<ListVersionsResult><IsTruncated>true</IsTruncated></ListVersionsResult>";
+    let silent = "<ListVersionsResult><Version><Key>k</Key><VersionId>v</VersionId></Version>\
+                  </ListVersionsResult>";
+    let unnamed = "<ListVersionsResult><IsTruncated>false</IsTruncated>\
+                   <DeleteMarker><Key>k</Key><VersionId></VersionId></DeleteMarker>\
+                   </ListVersionsResult>";
+    let other_root = "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>";
+    let wrapped = "<Error><Mode>COMPLIANCE</Mode>\
+                   <RetainUntilDate>2027-12-21T05:00:00Z</RetainUntilDate></Error>";
     for refused in [
         versions_page(truncated).unwrap_err(),
+        versions_page(silent).unwrap_err(),
+        versions_page(unnamed).unwrap_err(),
+        versions_page(other_root).unwrap_err(),
+        retention(wrapped).unwrap_err(),
+        lock_configuration("").unwrap_err(),
         versions_page("not xml").unwrap_err(),
         retention("<Retention><Mode>COMPLIANCE</Mode></Retention>").unwrap_err(),
         lock_configuration("<<").unwrap_err(),
@@ -131,6 +144,7 @@ fn the_code_of_an_error_is_read() {
 
     assert_eq!(error_code(denied).as_deref(), Some("AccessDenied"));
     assert_eq!(error_code(""), None);
+    assert_eq!(error_code("<Other><Code>AccessDenied</Code></Other>"), None);
     let worm = "<Error><Code>InvalidRequest</Code>\
                 <Message>Object is WORM protected and cannot be overwritten</Message></Error>";
     assert!(says_locked(worm));
