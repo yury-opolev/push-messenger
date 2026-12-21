@@ -79,11 +79,7 @@ fn not_added_sentence(folder: &Path) -> String {
 /// The folder could not be added. When it is in the tray already (added by hand after an
 /// earlier try), the agent is there and the setup is done. Otherwise the person is told what
 /// to do.
-fn after_refused_add(
-    is_listed: bool,
-    folder: &Path,
-    thumbprint: String,
-) -> Result<Added, String> {
+fn after_refused_add(is_listed: bool, folder: &Path, thumbprint: String) -> Result<Added, String> {
     if is_listed {
         Ok(Added {
             id: instance_id(folder),
