@@ -23,8 +23,8 @@ use crate::archive::recover::Recovery;
 use crate::archive::{Archive, Stores};
 use crate::config::{ServiceConfig, Startup, UNLOCKED_ARCHIVE, from_lookup};
 use crate::drain::{Drain, DrainError};
-use crate::lock_probe;
-use crate::sink::{self, TrailStore};
+use crate::lock_probe::{self, Backend};
+use crate::sink;
 use crate::sink_state::{self, Beat};
 use crate::trail::Trail;
 
@@ -78,6 +78,7 @@ pub async fn serve(
     shutdown: CancellationToken,
 ) -> anyhow::Result<()> {
     push_credentials::install_crypto_provider();
+    let backend = check_lock(config.probe_lock, &config.archive_url)?;
     let stores = Stores {
         locked: sink::open(&config.archive_url)
             .await
@@ -85,32 +86,27 @@ pub async fn serve(
         staging: sink::open(&config.staging_url).await.context("staging")?,
         keys: config.key.build(lookup).await?,
     };
-    check_lock(config.probe_lock, &stores.locked).await?;
     let azure = config.azure.as_ref().map(AzureConfig::source).transpose()?;
     let tokens = tokens_for(&config.database, azure.as_ref(), shutdown.clone()).await?;
     let connector = Connector::for_target(&config.database, tokens.as_ref())?;
-    let trail = Trail::of(&config.audit);
+    let trail = Trail {
+        unverified: Some(backend.name()),
+        ..Trail::of(&config.audit)
+    };
     drain_until(&connector, &stores, &trail, settings, &shutdown).await;
     Ok(())
 }
 
-/// Proves the archive's lock, unless the development override skips the probe.
-async fn check_lock(probe_lock: bool, archive: &TrailStore) -> anyhow::Result<()> {
-    if !probe_lock {
-        tracing::warn!(
-            "{UNLOCKED_ARCHIVE}=1 skips the lock probe, so nothing proves that the archive \
-             refuses changes; use it for development only"
-        );
-        return Ok(());
-    }
-    let probe = lock_probe::probe(archive, Timestamp(Utc::now()))
-        .await
-        .context("the archive's lock")?;
-    tracing::info!(
-        probe,
-        "the archive refused to change or delete the lock probe"
+/// Refuses an archive whose lock this stage cannot verify. A store of local files passes
+/// only with the development override, unverified, and the trail then says so.
+fn check_lock(probe_lock: bool, archive_url: &str) -> anyhow::Result<Backend> {
+    let backend = lock_probe::check(archive_url, !probe_lock).context("the archive's lock")?;
+    tracing::warn!(
+        backend = backend.name(),
+        "{UNLOCKED_ARCHIVE}=1: NOTHING PROVES THAT THE ARCHIVE REFUSES CHANGES; each session \
+         records archive.unverified; use it for development only"
     );
-    Ok(())
+    Ok(backend)
 }
 
 /// Runs drain sessions until `shutdown`, with a pause after each failure.
@@ -161,6 +157,9 @@ async fn session(
         return Ok(());
     };
     sink_state::notice(&mut drain, generation).await?;
+    if sink_state::note_unverified(&mut drain, trail, generation).await? {
+        tracing::warn!("the archive is unverified; recorded archive.unverified");
+    }
     let mut archive = recover(&mut drain, stores, settings.shard, generation).await?;
     if sink_state::note_config(&mut drain, trail, generation, Utc::now()).await? {
         tracing::info!(version = %trail.version, "the audit settings changed; recording them");

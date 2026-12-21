@@ -14,7 +14,8 @@
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
-use push_audit::record::trail::{ConfigApplied, SinkOutage};
+use push_audit::Label;
+use push_audit::record::trail::{ArchiveUnverified, ConfigApplied, SinkOutage};
 use push_audit::record::{Payload, Timestamp};
 use sqlx::{Connection, PgConnection, Row};
 
@@ -188,6 +189,33 @@ async fn refusals(transaction: &mut PgConnection, take: bool) -> Result<Refusals
         .await
         .map_err(failed)?;
     Ok(Refusals { refused, first_at })
+}
+
+/// Queues an `archive.unverified` record when nothing proves the archive locked. Returns
+/// whether it queued one.
+pub async fn note_unverified(
+    drain: &mut Drain,
+    trail: &Trail,
+    generation: i64,
+) -> Result<bool, ArchiveError> {
+    let Some(backend) = trail.unverified else {
+        return Ok(false);
+    };
+    let label =
+        |text: &str| Label::parse(text).map_err(|_| ArchiveError::Invalid(format!("label {text}")));
+    let payload = Payload::ArchiveUnverified(ArchiveUnverified {
+        backend: label(backend)?,
+        reason: label("unlocked_override")?,
+    });
+    let mut transaction = drain.connection.begin().await.map_err(failed)?;
+    let decided = async {
+        leased(&mut transaction, generation).await?;
+        let state = locked(&mut transaction).await?;
+        queue(&mut transaction, &trail.record(state.now, payload)).await
+    }
+    .await;
+    settle(transaction, decided).await?;
+    Ok(true)
 }
 
 /// Makes the settings current and queues an `audit.config` record when they differ from the

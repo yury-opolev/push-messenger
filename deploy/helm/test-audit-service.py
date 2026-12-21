@@ -30,8 +30,10 @@ AUDIT = {
 SERVICE = {
     "enabled": True,
     "preview": True,
-    "archiveUrl": "https://account.blob.core.windows.net/audit-trail/push",
+    "archiveUrl": "file:///var/lib/push-audit/archive",
     "stagingUrl": "https://account.blob.core.windows.net/audit-staging/push",
+    "unlockedArchive": True,
+    "volume": {"persistentVolumeClaim": {"claimName": "audit-data"}},
     "key": {"secretName": "audit-trail-key"},
 }
 
@@ -104,9 +106,13 @@ def check_deployment(docs):
         "PUSH_AUDIT_STAGING_URL": SERVICE["stagingUrl"],
         "PUSH_AUDIT_KEY_PROVIDER": "local",
         "PUSH_AUDIT_KEY_FILE": "/etc/push/audit-key/audit-trail-key",
+        "PUSH_AUDIT_UNLOCKED_ARCHIVE": "1",
     }, env
+    mounts = {mount["name"]: mount["mountPath"] for mount in container["volumeMounts"]}
+    assert mounts["audit-data"] == "/var/lib/push-audit"
     volumes = {volume["name"]: volume for volume in pod["volumes"]}
     assert volumes["audit-settings"]["configMap"]["name"] == "trail-audit"
+    assert volumes["audit-data"]["persistentVolumeClaim"] == {"claimName": "audit-data"}
     assert volumes["audit-trail-key"]["secret"] == {
         "secretName": "audit-trail-key", "defaultMode": 0o440,
         "items": [{"key": "audit-trail-key", "path": "audit-trail-key"}]}
@@ -153,7 +159,6 @@ def check_variants():
     password["auditService"]["key"] = {"provider": "azure-key-vault",
                                        "id": "https://vault.example.test/keys/trail/1",
                                        "unwrapIds": "https://vault.example.test/keys/old/1"}
-    password["auditService"]["unlockedArchive"] = True
     docs = render(password)
     pod = find(docs, "Deployment", "trail-audit")["spec"]["template"]["spec"]
     env = env_of(pod["containers"][0])
@@ -180,6 +185,14 @@ def check_refusals():
     refused(lambda v: v["auditService"].update(enabled="true"), "auditService.enabled must be a boolean")
     refused(lambda v: v.update(audit={"enabled": False}), "push-audit has nothing to do")
     refused(lambda v: v["auditService"].update(archiveUrl=""), "auditService.archiveUrl is required")
+    for url, backend in [("s3://bucket/trail", "s3"), ("gs://bucket/trail", "gcs"),
+                         ("https://account.blob.core.windows.net/trail", "azure")]:
+        refused(lambda v, url=url: v["auditService"].update(archiveUrl=url),
+                f"WORM verification for {backend} is not yet supported (S7c)")
+    refused(lambda v: v["auditService"].update(unlockedArchive=False), "cannot be locked")
+    refused(lambda v: v["auditService"].update(volume={}), "set auditService.volume")
+    refused(lambda v: v["auditService"].update(archiveUrl="file:///etc/trail"),
+            "under file:///var/lib/push-audit/")
     refused(lambda v: v["auditService"].update(stagingUrl="s3://user:secret@bucket/x"),
             "auditService.stagingUrl must be an s3://")
     refused(lambda v: v["auditService"].update(stagingUrl=SERVICE["archiveUrl"] + "/"),

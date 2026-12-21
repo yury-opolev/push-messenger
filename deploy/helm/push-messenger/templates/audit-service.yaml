@@ -81,12 +81,18 @@ spec:
             {{- with include "push.auditKeyMount" . }}
             {{- . | trim | nindent 12 }}
             {{- end }}
+            {{- with include "push.auditDataMount" . }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
             {{- with include "push.identityMounts" (dict "root" . "key" "audit" "postgres" true "redis" false) }}
             {{- . | trim | nindent 12 }}
             {{- end }}
       volumes:
         {{- include "push.auditSettingsVolume" . | nindent 8 }}
         {{- with include "push.auditKeyVolume" . }}
+        {{- . | trim | nindent 8 }}
+        {{- end }}
+        {{- with include "push.auditDataVolume" . }}
         {{- . | trim | nindent 8 }}
         {{- end }}
         {{- with include "push.identityVolumes" (dict "root" . "key" "audit" "postgres" true "redis" false) }}

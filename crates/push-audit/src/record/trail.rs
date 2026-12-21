@@ -42,6 +42,15 @@ pub struct SinkOutage {
     pub refused: u64,
 }
 
+/// Nothing proves that the archive refuses changes: push-audit ran with the development
+/// override on an archive it cannot verify, such as a store of local files.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveUnverified {
+    /// The kind of store, such as `file`.
+    pub backend: Label,
+    pub reason: Label,
+}
+
 /// What an admin did with the trail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

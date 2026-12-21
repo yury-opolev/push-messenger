@@ -14,26 +14,29 @@ use object_store::{
 
 use super::*;
 
-/// What the fake store does with an overwrite.
-#[derive(Clone, Copy, Debug)]
-enum Overwrite {
+/// What the fake store does with a change of an existing object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Answer {
+    /// Refuses it, as a locked object does.
     Refuse,
     Allow,
-    /// Writes the object but reports a failure, as a broken store might.
-    WriteAndFail,
+    /// Fails for another reason, such as the network.
+    Fail,
+    /// Makes the change but reports a refusal, as a broken store might.
+    ChangeAndRefuse,
 }
 
-/// An object store in memory that creates objects, and that refuses overwrites and deletes
-/// as its settings say.
+/// An object store in memory that creates objects, and answers overwrites and deletes as its
+/// settings say.
 #[derive(Debug)]
 struct Fake {
     inner: InMemory,
-    overwrite: Overwrite,
-    delete: bool,
+    overwrite: Answer,
+    delete: Answer,
 }
 
 impl Fake {
-    fn store(overwrite: Overwrite, delete: bool) -> TrailStore {
+    fn store(overwrite: Answer, delete: Answer) -> TrailStore {
         let inner = InMemory::new();
         TrailStore::new(Arc::new(Fake {
             inner,
@@ -49,10 +52,17 @@ impl fmt::Display for Fake {
     }
 }
 
-fn refused() -> object_store::Error {
+fn locked(path: &Path) -> object_store::Error {
+    object_store::Error::Precondition {
+        path: path.to_string(),
+        source: "the retention policy refuses the change".into(),
+    }
+}
+
+fn unreachable_store() -> object_store::Error {
     object_store::Error::Generic {
         store: "Fake",
-        source: "the retention policy refuses the change".into(),
+        source: "connection reset".into(),
     }
 }
 
@@ -68,11 +78,12 @@ impl ObjectStore for Fake {
             return self.inner.put_opts(location, payload, options).await;
         }
         match self.overwrite {
-            Overwrite::Refuse => Err(refused()),
-            Overwrite::Allow => self.inner.put_opts(location, payload, options).await,
-            Overwrite::WriteAndFail => {
+            Answer::Refuse => Err(locked(location)),
+            Answer::Allow => self.inner.put_opts(location, payload, options).await,
+            Answer::Fail => Err(unreachable_store()),
+            Answer::ChangeAndRefuse => {
                 self.inner.put_opts(location, payload, options).await?;
-                Err(refused())
+                Err(locked(location))
             }
         }
     }
@@ -82,7 +93,7 @@ impl ObjectStore for Fake {
         _: &Path,
         _: PutMultipartOptions,
     ) -> Result<Box<dyn MultipartUpload>> {
-        Err(refused())
+        Err(unreachable_store())
     }
 
     async fn get_opts(&self, location: &Path, options: GetOptions) -> Result<GetResult> {
@@ -93,10 +104,11 @@ impl ObjectStore for Fake {
         &self,
         locations: BoxStream<'static, Result<Path>>,
     ) -> BoxStream<'static, Result<Path>> {
-        if self.delete {
-            return self.inner.delete_stream(locations);
+        match self.delete {
+            Answer::Allow => self.inner.delete_stream(locations),
+            Answer::Fail => stream::once(async { Err(unreachable_store()) }).boxed(),
+            _ => stream::once(async { Err(locked(&Path::from("probe"))) }).boxed(),
         }
-        stream::once(async { Err(refused()) }).boxed()
     }
 
     fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, Result<ObjectMeta>> {
@@ -108,8 +120,16 @@ impl ObjectStore for Fake {
     }
 
     async fn copy_opts(&self, _: &Path, _: &Path, _: CopyOptions) -> Result<()> {
-        Err(refused())
+        Err(unreachable_store())
     }
+}
+
+/// The refusal of the fake backend: a failed precondition.
+fn refusal(error: &SinkError) -> bool {
+    matches!(
+        error,
+        SinkError::Store(object_store::Error::Precondition { .. })
+    )
 }
 
 fn now() -> Timestamp {
@@ -117,10 +137,10 @@ fn now() -> Timestamp {
 }
 
 #[tokio::test]
-async fn a_store_that_refuses_overwrite_and_delete_passes_and_keeps_the_probe() {
-    let store = Fake::store(Overwrite::Refuse, false);
+async fn a_store_that_refuses_with_its_own_error_passes_and_keeps_the_probe() {
+    let store = Fake::store(Answer::Refuse, Answer::Refuse);
 
-    let name = probe(&store, now()).await.unwrap();
+    let name = probe(&store, refusal, now()).await.unwrap();
 
     assert!(
         name.starts_with("lock-probe/20261221T050000.000000Z-"),
@@ -133,36 +153,58 @@ async fn a_store_that_refuses_overwrite_and_delete_passes_and_keeps_the_probe() 
 }
 
 #[tokio::test]
-async fn a_store_that_allows_changes_is_refused() {
-    let memory = TrailStore::new(Arc::new(InMemory::new()));
-    let deletes = Fake::store(Overwrite::Refuse, true);
-    let changed = Fake::store(Overwrite::WriteAndFail, false);
-    let overwrites = Fake::store(Overwrite::Allow, false);
-
-    let refused = [
-        probe(&memory, now()).await.unwrap_err(),
-        probe(&deletes, now()).await.unwrap_err(),
-        probe(&changed, now()).await.unwrap_err(),
-        probe(&overwrites, now()).await.unwrap_err(),
+async fn a_store_that_allows_changes_or_fails_otherwise_proves_nothing() {
+    let cases = [
+        (Answer::Allow, Answer::Refuse),
+        (Answer::Refuse, Answer::Allow),
+        (Answer::Fail, Answer::Refuse),
+        (Answer::Refuse, Answer::Fail),
+        (Answer::ChangeAndRefuse, Answer::Refuse),
     ];
+    let mut refused = Vec::new();
+    for (overwrite, delete) in cases {
+        let store = Fake::store(overwrite, delete);
+        refused.push(probe(&store, refusal, now()).await.unwrap_err());
+    }
 
     assert!(matches!(refused[0], LockError::Unlocked("overwritten")));
     assert!(matches!(refused[1], LockError::Unlocked("deleted")));
-    assert!(matches!(refused[2], LockError::Changed));
-    assert!(matches!(refused[3], LockError::Unlocked("overwritten")));
+    assert!(matches!(refused[2], LockError::Inconclusive(_)));
+    assert!(matches!(refused[3], LockError::Inconclusive(_)));
+    assert!(matches!(refused[4], LockError::Changed));
     assert!(refused[1].to_string().contains("retention policy"));
+    let broken = TrailStore::files(Arc::new(InMemory::new()), "gone".into());
+    let unwritable = probe(&broken, refusal, now()).await.unwrap_err();
+    assert!(matches!(unwritable, LockError::Write(_)));
 }
 
-#[tokio::test]
-async fn a_store_of_local_files_is_refused_and_one_that_cannot_write_fails() {
-    let directory = tempfile::tempdir().unwrap();
-    let url = url::Url::from_directory_path(directory.path()).unwrap();
-    let files = crate::sink::open(url.as_str()).await.unwrap();
-    let broken = TrailStore::files(Arc::new(InMemory::new()), directory.path().join("gone"));
-
-    let unlocked = probe(&files, now()).await.unwrap_err();
-    let unwritable = probe(&broken, now()).await.unwrap_err();
-
-    assert!(matches!(unlocked, LockError::Unlocked("overwritten")));
-    assert!(matches!(unwritable, LockError::Write(_)));
+#[test]
+fn only_local_files_with_the_override_run_and_every_cloud_archive_is_refused() {
+    assert_eq!(check("file:///trail", true).unwrap(), Backend::Files);
+    assert!(matches!(
+        check("file:///trail", false),
+        Err(LockError::NotLockable)
+    ));
+    for (url, name) in [
+        ("s3://bucket/trail", "s3"),
+        ("https://account.blob.core.windows.net/trail", "azure"),
+        ("gs://bucket/trail", "gcs"),
+    ] {
+        let refused = check(url, true).unwrap_err();
+        assert!(matches!(refused, LockError::Unsupported(backend) if backend == name));
+        let message = refused.to_string();
+        assert!(
+            message.contains(&format!("WORM verification for {name}")),
+            "{message}"
+        );
+        assert!(
+            message.contains("S7c") && !message.contains("bucket"),
+            "{message}"
+        );
+    }
+    assert!(matches!(
+        check("ftp://host/trail", true),
+        Err(LockError::Unknown)
+    ));
+    assert!(matches!(check("not a url", true), Err(LockError::Unknown)));
 }

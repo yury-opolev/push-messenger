@@ -9,7 +9,7 @@ use push_audit::record::trail::SinkOutage;
 use push_audit::record::{AuditRecord, Body, Payload};
 use push_audit_svc::Trail;
 use push_audit_svc::drain::Drain;
-use push_audit_svc::sink_state::{Beat, beat, note_config, notice};
+use push_audit_svc::sink_state::{Beat, beat, note_config, note_unverified, notice};
 use push_domain::audit::AuditSettings;
 use push_domain::audit::AuditTx;
 use push_domain::{Messaging, NoopNotifier, Store, SystemClock, Tx};
@@ -302,5 +302,38 @@ async fn each_change_of_the_settings_is_recorded_once_whoever_starts_with_it() {
             (version(&b), Some(version(&a))),
             (version(&c), Some(version(&b))),
         ]
+    );
+}
+
+#[tokio::test]
+async fn an_unverified_archive_is_recorded_under_the_lease() {
+    let world = World::new().await;
+    let (mut drain, generation) = locked_drain(&world).await;
+    let unverified = Trail {
+        unverified: Some("file"),
+        ..trail()
+    };
+
+    assert!(
+        !note_unverified(&mut drain, &trail(), generation)
+            .await
+            .unwrap()
+    );
+    assert!(
+        note_unverified(&mut drain, &unverified, generation)
+            .await
+            .unwrap()
+    );
+    let fenced = note_unverified(&mut drain, &unverified, generation - 1).await;
+
+    assert!(fenced.is_err());
+    let records = drain.ready(10).await.unwrap();
+    assert_eq!(records.len(), 1);
+    let Body::Plain(Payload::ArchiveUnverified(recorded)) = &records[0].record.body else {
+        panic!("{:?}", records[0].record);
+    };
+    assert_eq!(
+        (recorded.backend.as_str(), recorded.reason.as_str()),
+        ("file", "unlocked_override")
     );
 }

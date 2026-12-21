@@ -49,7 +49,7 @@ fn audit_on_without_the_preview_acknowledgement_stops_the_binary() {
 }
 
 #[test]
-fn an_archive_that_allows_changes_stops_the_binary_before_it_connects() {
+fn an_archive_of_local_files_stops_the_binary_without_the_override() {
     let directory = tempfile::tempdir().unwrap();
     let settings = directory.path().join("audit.json");
     std::fs::write(&settings, ENABLED).unwrap();
@@ -77,7 +77,7 @@ fn an_archive_that_allows_changes_stops_the_binary_before_it_connects() {
 
     assert!(!output.status.success());
     let error = String::from_utf8_lossy(&output.stderr);
-    assert!(error.contains("lock probe be overwritten"), "{error}");
+    assert!(error.contains("cannot be locked"), "{error}");
 }
 
 #[tokio::test]

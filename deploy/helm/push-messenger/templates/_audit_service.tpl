@@ -8,11 +8,38 @@ here renders unless auditService.enabled is true.
 {{- if eq (toString .Values.auditService.enabled) "true" -}}true{{- end -}}
 {{- end -}}
 
-{{/* Fails unless a store URL is set, has a scheme and carries no credentials or query. */}}
+{{/*
+Fails unless a store URL is set and is a cloud store without credentials or query, or a
+folder of auditService.volume. Arguments: name, value, root.
+*/}}
 {{- define "push.checkAuditStore" -}}
 {{- if not (and (kindIs "string" .value) .value) -}}{{- fail (printf "%s is required with auditService.enabled" .name) -}}{{- end -}}
-{{- if not (regexMatch "^(s3|gs|https)://[^/@?#]+(/[^?#]*)?$" .value) -}}
-{{- fail (printf "%s must be an s3://, gs:// or https:// store URL without credentials, query or fragment" .name) -}}
+{{- if hasPrefix "file://" .value -}}
+{{- if not (regexMatch "^file:///var/lib/push-audit/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*/?$" .value) -}}
+{{- fail (printf "%s must be a folder under file:///var/lib/push-audit/, where auditService.volume is mounted" .name) -}}
+{{- end -}}
+{{- if not .root.Values.auditService.volume -}}
+{{- fail (printf "%s names local files: set auditService.volume" .name) -}}
+{{- end -}}
+{{- else if not (regexMatch "^(s3|gs|https)://[^/@?#]+(/[^?#]*)?$" .value) -}}
+{{- fail (printf "%s must be an s3://, gs:// or https:// store URL without credentials, query or fragment, or a file:/// folder" .name) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Fails for an archive whose lock push-audit cannot verify yet: every cloud store. A store of
+local files cannot be locked, so it needs the development override.
+*/}}
+{{- define "push.checkAuditArchive" -}}
+{{- $url := toString .Values.auditService.archiveUrl -}}
+{{- $scheme := regexReplaceAll "://.*$" $url "" -}}
+{{- $backends := dict "s3" "s3" "https" "azure" "gs" "gcs" -}}
+{{- if hasKey $backends $scheme -}}
+{{- fail (printf "auditService.archiveUrl: WORM verification for %s is not yet supported (S7c); push-audit refuses this archive" (get $backends $scheme)) -}}
+{{- end -}}
+{{- include "push.checkAuditStore" (dict "name" "auditService.archiveUrl" "value" .Values.auditService.archiveUrl "root" .) -}}
+{{- if not .Values.auditService.unlockedArchive -}}
+{{- fail "auditService.archiveUrl: a store of local files cannot be locked; set auditService.unlockedArchive true, for development only" -}}
 {{- end -}}
 {{- end -}}
 
@@ -34,8 +61,9 @@ here renders unless auditService.enabled is true.
 {{- if and (eq .Values.audit.attachments "bytes") (has "attachments" .Values.audit.include) -}}
 {{- fail "auditService.enabled: message-svc cannot keep attachment bytes yet; set audit.attachments to hash or metadata" -}}
 {{- end -}}
-{{- include "push.checkAuditStore" (dict "name" "auditService.archiveUrl" "value" $service.archiveUrl) -}}
-{{- include "push.checkAuditStore" (dict "name" "auditService.stagingUrl" "value" $service.stagingUrl) -}}
+{{- if not (kindIs "map" $service.volume) -}}{{- fail "auditService.volume must be a Kubernetes VolumeSource object" -}}{{- end -}}
+{{- include "push.checkAuditArchive" . -}}
+{{- include "push.checkAuditStore" (dict "name" "auditService.stagingUrl" "value" $service.stagingUrl "root" .) -}}
 {{- if eq (trimSuffix "/" $service.archiveUrl) (trimSuffix "/" $service.stagingUrl) -}}
 {{- fail "auditService.stagingUrl must differ from auditService.archiveUrl: staging is deleted, the archive is locked" -}}
 {{- end -}}
@@ -174,5 +202,20 @@ here renders unless auditService.enabled is true.
 {{- define "push.auditMessageSvcVolumes" -}}
 {{- if include "push.auditServiceEnabled" . }}
 {{ include "push.auditSettingsVolume" . }}
+{{- end }}
+{{- end -}}
+
+{{/* push-audit's folder of local stores (auditService.volume). */}}
+{{- define "push.auditDataMount" -}}
+{{- if .Values.auditService.volume }}
+- name: audit-data
+  mountPath: /var/lib/push-audit
+{{- end }}
+{{- end -}}
+
+{{- define "push.auditDataVolume" -}}
+{{- with .Values.auditService.volume }}
+- name: audit-data
+  {{- toYaml . | nindent 2 }}
 {{- end }}
 {{- end -}}

@@ -20,6 +20,8 @@ pub struct Trail {
     pub settings: Value,
     /// `buffer.maxRecords`: the bound of the outbox.
     pub bound: i64,
+    /// The backend of an archive that nothing proves locked, for `archive.unverified`.
+    pub unverified: Option<&'static str>,
 }
 
 impl Trail {
@@ -28,6 +30,7 @@ impl Trail {
             version: config.version().to_string(),
             settings: config.redacted_settings(),
             bound: config.buffer.max_records,
+            unverified: None,
         }
     }
 

@@ -343,7 +343,7 @@ The trail key uses the key providers of attachments under its own names. push-au
 | `PUSH_AUDIT_KEY_PROVIDER` | `local`, or a cloud provider such as `azure-key-vault`, `aws-kms` or `gcp-kms`. |
 | `PUSH_AUDIT_KEY_FILE`, `PUSH_AUDIT_KEY_FILE_SECONDARY` | With `local`: files of 32 key bytes. The secondary only unwraps, during a rotation. |
 | `PUSH_AUDIT_KEY_ID`, `PUSH_AUDIT_KEY_UNWRAP_IDS` | With a cloud provider: the key, and older keys that only unwrap. |
-| `PUSH_AUDIT_UNLOCKED_ARCHIVE` | `1` skips the check of the storage lock. For development only. |
+| `PUSH_AUDIT_UNLOCKED_ARCHIVE` | `1` runs with an archive of local files that nothing proves locked. For development only. |
 
 A store URL is `file:///path`, `s3://bucket/prefix`, `gs://bucket/prefix` or `https://account.blob.core.windows.net/container/prefix`. A store in memory is refused, because it loses the trail on restart. Local files are synced to disk after each write and delete. A file can become visible before its sync fails. So push-audit syncs a staged part again before it deletes the part's rows, and a finalized day's objects and manifest again before it deletes the day's parts.
 
@@ -369,11 +369,11 @@ Each change of the settings is in the trail once. `messaging.audit_config_versio
 
 The archive store must refuse to change or delete an object for the retention period. Set that policy on the container or bucket: a time-based retention policy on Azure, a default retention in compliance mode on S3, or a retention policy on GCS. push-audit itself only creates objects and never replaces one. Keep staging in a separate container or bucket without a lock.
 
-At start, push-audit checks the lock. It writes a small probe object under `lock-probe/` in the archive. Then it tries to overwrite the probe and to delete it. Both must fail, and the probe must read back unchanged. Otherwise push-audit stops with an error. The probe stays in the archive, as the lock demands, so each start leaves one small object.
+push-audit must prove the lock before it runs, and this stage proves it for no store yet. The stores answer differently. S3 Object Lock keeps each version and accepts a new one, and a delete only adds a delete marker. Azure and GCS refuse a change with their own errors. So push-audit refuses an S3, Azure or GCS archive at start: "WORM verification for s3 is not yet supported (S7c)". Stage S7c adds checks for each store. For S3 they cover the version id, compliance mode, the retain-until date, the original version and delete markers. For Azure they cover a locked retention policy.
 
-`PUSH_AUDIT_UNLOCKED_ARCHIVE=1` skips the probe. Use it for development only, with a store of local files. push-audit then warns at each start that nothing proves the lock.
+A store of local files cannot be locked. push-audit runs with it only with `PUSH_AUDIT_UNLOCKED_ARCHIVE=1`, for development. It then warns loudly at each start. At the start of each drain session it queues an `archive.unverified` record, so the trail itself says that nothing proved its archive.
 
-The probe was tested against stores that refuse changes and stores that allow them. It was not tested against a real locked container. S3 Object Lock keeps each version instead of refusing a write, so an S3 archive fails the probe for now. A probe that understands versions comes later.
+The probe that verified stores will run is ready. It writes a small object under `lock-probe/`, then tries to overwrite and delete it. Each attempt must fail with the store's own refusal, such as a failed precondition. Any other failure, such as a lost connection, proves nothing and stops push-audit. The probe must then read back unchanged.
 
 ### The chart
 
@@ -386,7 +386,7 @@ The probe was tested against stores that refuse changes and stores that allow th
 
 The chart refuses `auditService` without `audit.enabled` or a primary sink, and without `auditService.preview: true`. It needs an external PostgreSQL, because the bundled one has no drain role. With Entra ID it needs the migration Job and `postgres.external.users.audit`. The Job then grants that role with `PUSH_AUDIT_DRAIN_ROLE`. With passwords, the consumer Secret holds `audit-database-url`. Run `push-message-svc migrate` with `PUSH_AUDIT_DRAIN_ROLE` yourself to grant the role. The chart also refuses `attachments: bytes` with the `attachments` family, which message-svc cannot keep yet.
 
-`auditService.archiveUrl` and `auditService.stagingUrl` name the two stores. A local trail key is 32 raw bytes under `audit-trail-key` in the Secret `auditService.key.secretName`. Keep it apart from the application keys. A cloud key uses `auditService.key.provider` and `auditService.key.id`. Azure stores and keys need the workload identity of the Entra ID mode.
+`auditService.archiveUrl` and `auditService.stagingUrl` name the two stores. The chart refuses a cloud archive, as push-audit does. So the archive is a folder such as `file:///var/lib/push-audit/archive`, which needs `auditService.unlockedArchive: true` and `auditService.volume`. That volume is mounted at `/var/lib/push-audit`. Staging may be a cloud store or another folder there. A local trail key is 32 raw bytes under `audit-trail-key` in the Secret `auditService.key.secretName`. Keep it apart from the application keys. A cloud key uses `auditService.key.provider` and `auditService.key.id`. Azure stores and keys need the workload identity of the Entra ID mode.
 
 ### Limits
 
@@ -450,7 +450,7 @@ A reader refuses a line that repeats a key in any object, at any depth. It refus
 | `calls` | `call.ended` |
 | `system` | `conversation.created`, `conversation.renamed`, `membership.changed`, `conversation.hidden`, `contact.changed`, `invite.changed`, `policy.changed`, `agent.enrolled`, `account.deleted`, `held_action.decided` |
 | `agentActions` | `agent.turn`, `agent.action`, `mcp.call`, `permission.decided`, `agent.loop_paused` |
-| always recorded | `audit.config`, `recording.changed`, `opt_out.changed`, `sink.outage`, `audit.access`, `keys.destroyed` |
+| always recorded | `audit.config`, `recording.changed`, `opt_out.changed`, `sink.outage`, `audit.access`, `keys.destroyed`, `archive.unverified` |
 
 The family decides whether `include` in the settings records a kind. The trail's own kinds are always recorded. `crates/push-audit/tests/fixtures/records.jsonl` pins one line for each kind. It pins an attachment in each of the three modes too.
 
@@ -487,6 +487,6 @@ Agent action arguments and MCP destinations are checked before they are recorded
 - The owner route that opts an agent out: auth-svc and the SDK's owner calls. It waits for the agent owner changes in auth-svc. Then the tray's opt-out box can be turned on.
 - An operator command (stage S9) that rebuilds the ledger from the verified manifests of the archive.
 - A finalize that streams a day instead of holding it in memory, a quarantine for unreadable outbox rows, and S3 endpoint options with Object Lock checksums (stage S7c).
-- A lock probe that understands the versions of S3 Object Lock.
+- Checks of the storage lock for S3, Azure and GCS archives (stage S7c). Until then push-audit refuses them.
 
 - Retention (stages S10 and S11): reconcile account deletions from chat's tombstones in `messaging.deleted_user`. A deletion while audit was off has no `account.deleted` marker, but the tombstone keeps the deletion and its time. Apply `retention.deletedAccountDays` from that time.
