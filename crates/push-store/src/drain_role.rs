@@ -6,14 +6,16 @@ use sqlx::PgPool;
 use crate::connect::{is_principal_name, runtime_grants};
 
 /// Grants `role` what the sink writer needs in `push_messaging`: it reads and deletes the
-/// rows of `messaging.audit_outbox`, holds the drain lease, and records the chain start,
-/// acknowledged parts and finalized days. Nothing else. Run it as the
-/// owner after every migration. Idempotent.
+/// rows of `messaging.audit_outbox` and queues the trail's own records there, writes its
+/// heartbeat, holds the drain lease, and records the chain start, acknowledged parts and
+/// finalized days. Nothing else. Run it as the owner after every migration. Idempotent.
 pub async fn grant_audit_drain_access(pool: &PgPool, role: &str) -> Result<(), sqlx::Error> {
     check(role)?;
     let grants = format!(
         "GRANT USAGE ON SCHEMA messaging TO \"{role}\"; \
-         GRANT SELECT, DELETE ON messaging.audit_outbox TO \"{role}\"; \
+         GRANT SELECT, INSERT, DELETE ON messaging.audit_outbox TO \"{role}\"; \
+         GRANT USAGE, SELECT ON SEQUENCE messaging.audit_outbox_id_seq TO \"{role}\"; \
+         GRANT SELECT, INSERT, UPDATE ON messaging.audit_sink_state TO \"{role}\"; \
          GRANT SELECT, INSERT, UPDATE ON messaging.audit_drain_lease TO \"{role}\"; \
          GRANT SELECT, INSERT ON messaging.audit_finalized_day TO \"{role}\"; \
          GRANT SELECT, INSERT, DELETE ON messaging.audit_acked_part TO \"{role}\"; \
@@ -24,7 +26,8 @@ pub async fn grant_audit_drain_access(pool: &PgPool, role: &str) -> Result<(), s
 
 /// Grants message-svc's runtime `role` the use of the `messaging` schema, but leaves it only
 /// `INSERT` on the audit outbox and `USAGE` on its id sequence. It queues records but cannot
-/// read, change or delete them, or move the sequence. One transaction applies the grants and
+/// read, change or delete them, or move the sequence. Of the sink writer's state it may read
+/// all and change only the count of refused records. One transaction applies the grants and
 /// the limits, so the role never holds the wider rights alone. Idempotent.
 pub async fn grant_messaging_runtime_access(pool: &PgPool, role: &str) -> Result<(), sqlx::Error> {
     check(role)?;
@@ -35,7 +38,9 @@ pub async fn grant_messaging_runtime_access(pool: &PgPool, role: &str) -> Result
          REVOKE ALL ON messaging.audit_drain_lease FROM \"{role}\"; \
          REVOKE ALL ON messaging.audit_finalized_day FROM \"{role}\"; \
          REVOKE ALL ON messaging.audit_acked_part FROM \"{role}\"; \
-         REVOKE ALL ON messaging.audit_chain_start FROM \"{role}\"",
+         REVOKE ALL ON messaging.audit_chain_start FROM \"{role}\"; \
+         REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON messaging.audit_sink_state FROM \"{role}\"; \
+         GRANT UPDATE (refused, refused_since) ON messaging.audit_sink_state TO \"{role}\"",
         runtime_grants("messaging", role)?
     );
     let mut transaction = pool.begin().await?;

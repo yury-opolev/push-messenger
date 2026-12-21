@@ -62,7 +62,7 @@ pub(super) async fn queue_in<T: Tx>(
     if draft.members_at_time.is_none() {
         draft.members_at_time = take_snapshot(tx, recording, draft.at).await?;
     }
-    tx.queue_audit_record(&draft.build(settings)).await
+    super::enqueue(tx, settings, &draft.build(settings)).await
 }
 
 /// Queues the deletion of `user`'s account once, while audit is on. It is the marker
@@ -98,7 +98,7 @@ pub(crate) async fn account_deleted<T: Tx>(
         owner: owner.map(|owner| owner.0),
     });
     let record = Draft::new(Actor::service(), deleted_at, payload).build(settings);
-    tx.queue_audit_record(&record).await
+    super::enqueue(tx, settings, &record).await
 }
 
 /// Queues an agent's enrolment by its owner, when `enrolled` says it is new.
@@ -121,5 +121,5 @@ pub(crate) async fn agent_enrolled<T: Tx>(
         key_thumbprint: None,
     });
     let record = Draft::new(rule::actor(&states, owner), at.now, payload).build(settings);
-    tx.queue_audit_record(&record).await
+    super::enqueue(tx, settings, &record).await
 }

@@ -90,7 +90,7 @@ impl Ledger for Drain {
 
 /// Commits a decision, or rolls it back at once, so a refused decision never keeps the lease
 /// row locked.
-async fn settle(
+pub(crate) async fn settle(
     transaction: Transaction<'_, Postgres>,
     decided: Result<(), ArchiveError>,
 ) -> Result<(), ArchiveError> {
@@ -231,7 +231,10 @@ async fn recorded(
 }
 
 /// Locks the lease row until the transaction ends, and refuses a former generation.
-async fn leased(transaction: &mut PgConnection, generation: i64) -> Result<(), ArchiveError> {
+pub(crate) async fn leased(
+    transaction: &mut PgConnection,
+    generation: i64,
+) -> Result<(), ArchiveError> {
     let current: i64 =
         sqlx::query_scalar("SELECT generation FROM messaging.audit_drain_lease FOR UPDATE")
             .fetch_one(transaction)
@@ -311,6 +314,6 @@ fn shard_number(shard: u32) -> Result<i32, ArchiveError> {
     i32::try_from(shard).map_err(|_| ArchiveError::Ledger(format!("shard {shard} is too large")))
 }
 
-fn failed(error: sqlx::Error) -> ArchiveError {
+pub(crate) fn failed(error: sqlx::Error) -> ArchiveError {
     ArchiveError::Ledger(error.to_string())
 }

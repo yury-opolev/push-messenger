@@ -10,7 +10,7 @@ use push_audit_svc::archive::recover::Recovery;
 use push_audit_svc::archive::{Stores, staging};
 use push_audit_svc::drain::Drain;
 use push_audit_svc::sink::TrailStore;
-use push_audit_svc::{Settings, cycle, drain_until};
+use push_audit_svc::{Settings, Trail, cycle, drain_until};
 use push_store::Connector;
 use tokio_util::sync::CancellationToken;
 
@@ -29,6 +29,10 @@ async fn stage_without_removing(world: &World, stores: &Stores) {
     let mut archive = recovery.resume(&mut drain, now.day()).await.unwrap();
     let queued = drain.ready(10).await.unwrap();
     archive.append(queued, now).await.unwrap();
+}
+
+fn trail() -> Trail {
+    Trail::of(&push_audit::AuditConfig::default())
 }
 
 fn quick() -> Settings {
@@ -65,7 +69,9 @@ async fn the_run_loop_removes_rows_a_crash_left_chained_and_drains_the_rest() {
 
     let running = {
         let (stores, shutdown) = (memory.stores.clone(), shutdown.clone());
-        tokio::spawn(async move { drain_until(&connector, &stores, quick(), &shutdown).await })
+        tokio::spawn(
+            async move { drain_until(&connector, &stores, &trail(), quick(), &shutdown).await },
+        )
     };
     world.drained().await;
     shutdown.cancel();
@@ -79,7 +85,12 @@ async fn the_run_loop_removes_rows_a_crash_left_chained_and_drains_the_rest() {
     };
     let parts = staging::read(&memory.stores, segment).await.unwrap();
     let outbox: Vec<Vec<i64>> = parts.into_iter().map(|part| part.outbox).collect();
-    assert_eq!(outbox, [vec![1, 2, 3], vec![4]], "each record chained once");
+    // Row 5 is the audit.config record that the session queued at its start.
+    assert_eq!(
+        outbox,
+        [vec![1, 2, 3], vec![4, 5]],
+        "each record chained once"
+    );
 }
 
 #[tokio::test]
@@ -101,12 +112,14 @@ async fn an_unreadable_row_stalls_the_run_loop_and_stays_queued() {
         tokio::time::sleep(Duration::from_millis(300)).await;
         stopper.cancel();
     };
+    let trail = trail();
     tokio::join!(
-        drain_until(&connector, &memory.stores, quick(), &shutdown),
+        drain_until(&connector, &memory.stores, &trail, quick(), &shutdown),
         stopping
     );
 
-    assert_eq!(world.outbox().await.len(), 1);
+    // The unreadable row, and the audit.config record queued behind it.
+    assert_eq!(world.outbox().await.len(), 2);
     assert!(names(&memory.stores.staging, "staging").await.is_empty());
 }
 
@@ -428,6 +441,7 @@ async fn serve_opens_the_stores_and_key_and_drains_until_shutdown() {
     else {
         panic!("a retained archive runs");
     };
+    let config_version = config.audit.version().to_string();
     let mut owner = world.owner.acquire().await.unwrap();
     queue(&mut owner, 1).await;
     let shutdown = CancellationToken::new();
@@ -442,4 +456,11 @@ async fn serve_opens_the_stores_and_key_and_drains_until_shutdown() {
     served.unwrap();
     assert!(world.outbox().await.is_empty());
     assert_eq!(walk(&files.staging).len(), 1);
+    let state: (Option<chrono::DateTime<chrono::Utc>>, Option<String>) =
+        sqlx::query_as("SELECT healthy_until, config_version FROM messaging.audit_sink_state")
+            .fetch_one(&world.owner)
+            .await
+            .unwrap();
+    assert!(state.0.is_some_and(|until| until > chrono::Utc::now()));
+    assert_eq!(state.1, Some(config_version));
 }

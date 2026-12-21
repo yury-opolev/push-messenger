@@ -64,5 +64,5 @@ async fn queue_invite<T: Tx>(
     });
     let actor = rule::actor(&states, invite.user_id);
     let record = Draft::new(actor, at.now, payload).build(settings);
-    tx.queue_audit_record(&record).await
+    super::enqueue(tx, settings, &record).await
 }

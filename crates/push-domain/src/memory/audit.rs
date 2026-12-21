@@ -34,6 +34,22 @@ pub(super) struct AuditState {
     invites: HashMap<String, Uuid>,
     /// What the runs remember about audit.
     run: Option<AuditRun>,
+    /// The sink writer's heartbeat.
+    healthy_until: Option<DateTime<Utc>>,
+    /// The records refused while the outbox was full.
+    refused: u64,
+}
+
+impl InMemoryTx {
+    /// Sets the sink writer's heartbeat, as push-audit does.
+    pub fn set_audit_heartbeat(&mut self, healthy_until: Option<DateTime<Utc>>) {
+        self.work.audit.healthy_until = healthy_until;
+    }
+
+    /// The records refused while the outbox was full.
+    pub fn audit_refused(&self) -> u64 {
+        self.work.audit.refused
+    }
 }
 
 #[async_trait]
@@ -109,12 +125,24 @@ impl AuditTx for InMemoryTx {
             captured_seq: *captured_seq,
         }))
     }
-    async fn queue_audit_record(&mut self, record: &AuditRecord) -> DomainResult<()> {
+    async fn queue_audit_record(&mut self, record: &AuditRecord, bound: i64) -> DomainResult<bool> {
         let text = encode_record(record)?;
         let audit = &mut self.work.audit;
+        if i64::try_from(audit.outbox.len()).unwrap_or(i64::MAX) >= bound {
+            audit.refused += 1;
+            return Ok(false);
+        }
         audit.last_id += 1;
         audit.outbox.push((audit.last_id, text));
-        Ok(())
+        Ok(true)
+    }
+
+    async fn audit_sink_healthy(&mut self, now: DateTime<Utc>) -> DomainResult<bool> {
+        Ok(self
+            .work
+            .audit
+            .healthy_until
+            .is_some_and(|until| until > now))
     }
 
     async fn audit_outbox(&mut self, after: i64, limit: u32) -> DomainResult<Vec<OutboxRow>> {

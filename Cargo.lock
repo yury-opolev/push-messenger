@@ -4254,6 +4254,7 @@ dependencies = [
  "push-audit",
  "push-blob",
  "push-credentials",
+ "push-domain",
  "push-message-svc",
  "push-store",
  "rand 0.9.5",

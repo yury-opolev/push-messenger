@@ -101,6 +101,10 @@ pub enum DomainError {
     NotAvailable(&'static str),
     #[error("a concurrent change conflicted; retry the operation")]
     Conflict,
+    /// The audit trail cannot take the record of a send, and `onSinkFailure: failClosed`
+    /// refuses the send until the sink writer recovers (docs/audit-trail.md).
+    #[error("the audit trail is unavailable; retry later")]
+    AuditUnavailable,
     /// A revocation or password reset was stored, but its kick could not be delivered to
     /// the gateways: the caller (the worker's relay) retries, which kicks again.
     #[error("the kick could not be delivered; retry: {0}")]
@@ -111,12 +115,12 @@ pub enum DomainError {
 
 impl DomainError {
     /// Whether the same operation may succeed if the caller tries it again unchanged.
-    /// `Conflict`, `DeviceNotKnownYet` and `KickFailed` are retryable: every other error
-    /// repeats until something changes.
+    /// `Conflict`, `DeviceNotKnownYet`, `KickFailed` and `AuditUnavailable` are retryable:
+    /// every other error repeats until something changes.
     pub fn is_retryable(&self) -> bool {
         matches!(
             self,
-            Self::Conflict | Self::DeviceNotKnownYet | Self::KickFailed(_)
+            Self::Conflict | Self::DeviceNotKnownYet | Self::KickFailed(_) | Self::AuditUnavailable
         )
     }
 }
@@ -128,10 +132,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_conflict_a_device_not_known_yet_and_a_failed_kick_are_retryable() {
+    fn only_conflicts_unknown_devices_failed_kicks_and_audit_outages_are_retryable() {
         assert!(DomainError::Conflict.is_retryable());
         assert!(DomainError::DeviceNotKnownYet.is_retryable());
         assert!(DomainError::KickFailed("redis down".into()).is_retryable());
+        assert!(DomainError::AuditUnavailable.is_retryable());
         assert!(!DomainError::UnknownDevice.is_retryable());
         assert!(!DomainError::NotMember.is_retryable());
         assert!(!DomainError::Store("connection lost".into()).is_retryable());

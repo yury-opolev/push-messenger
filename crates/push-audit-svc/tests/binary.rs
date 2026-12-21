@@ -113,7 +113,8 @@ async fn an_unreachable_database_is_retried_until_shutdown() {
         stopper.cancel();
     });
 
-    push_audit_svc::drain_until(&connector, &stores, settings, &shutdown).await;
+    let trail = push_audit_svc::Trail::of(&push_audit::AuditConfig::default());
+    push_audit_svc::drain_until(&connector, &stores, &trail, settings, &shutdown).await;
 
     assert!(stores.staging.list("staging").await.unwrap().is_empty());
 }

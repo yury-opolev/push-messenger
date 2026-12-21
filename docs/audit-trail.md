@@ -38,7 +38,7 @@ The chart writes that file as `audit.json` in the ConfigMap `<release>-audit`. I
 
 The archive format is `jsonl` for now. Parquet needs a large new dependency, so it comes in a later stage.
 
-In `buffer` mode, records wait in an outbox while the sink is down. Over `buffer.maxRecords`, new records are counted and refused, and messages still flow.
+In `buffer` mode, records wait in an outbox while the sink is down. Over `buffer.maxRecords`, new records are counted and refused, and messages still flow. The sink writer then adds a `sink.outage` record that states the gap. In `failClosed` mode, a send in a recorded conversation fails instead while the sink is down. See [heartbeat and outages](#heartbeat-and-outages).
 
 A primary sink that stays after audit is turned off keeps its retention. The trail can then still be exported.
 
@@ -349,6 +349,20 @@ The trail key uses the key providers of attachments under its own names. push-au
 | `PUSH_AUDIT_UNLOCKED_ARCHIVE` | `1` skips the check of the storage lock. For development only. |
 
 A store URL is `file:///path`, `s3://bucket/prefix`, `gs://bucket/prefix` or `https://account.blob.core.windows.net/container/prefix`. A store in memory is refused, because it loses the trail on restart. Local files are synced to disk after each write and delete. A file can become visible before its sync fails. So push-audit syncs a staged part again before it deletes the part's rows, and a finalized day's objects and manifest again before it deletes the day's parts.
+
+### Heartbeat and outages
+
+push-audit writes a heartbeat into `messaging.audit_sink_state` every 10 seconds. Each one holds for 60 seconds. It writes one only while its drain works, after a batch reaches staging. A failure of the database, the stores or the key stops the heartbeat. A long finalize at the end of a day delays it too.
+
+The outbox has a bound, `buffer.maxRecords`. message-svc cannot read the outbox, so it estimates the rows waiting. It takes the new row's id and subtracts the floor that push-audit keeps: the lowest id that may still wait. It also subtracts the ids of refused records. Ids of rolled back changes count too, so the estimate can be a little high. Over the bound, message-svc does not queue the record. It counts it as refused, and the chat change still commits.
+
+push-audit notes an outage when it finds its last heartbeat expired. It notes the start, the time the heartbeat ran out, and the rows waiting then. Once the drain has caught up, it queues one `sink.outage` record. That record holds the start and end, the rows that waited, and the count of refused records. The count then starts again. For refusals alone, the rows that waited are the bound.
+
+With `onSinkFailure: failClosed`, message-svc refuses a send in a recorded conversation with `ERROR_CODE_AUDIT_UNAVAILABLE`. It does so before the first heartbeat, after the last one expired, and while the outbox is over its bound. The error is retryable. Nothing of the refused send is stored, so nothing is counted. Other changes, such as edits and system records, follow the bound as in `buffer` mode. Conversations that are not recorded send as usual.
+
+### The record of the settings
+
+At the start of each drain session, push-audit compares the configuration version with the one it last recorded. When they differ, it queues an `audit.config` record. The record holds the effective settings and the version before. It hides the same details as the startup log line. So each change of the settings is in the trail once, in the order of the other records. Records that message-svc queued under the new settings before push-audit started come before it.
 
 ### The storage lock
 

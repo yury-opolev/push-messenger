@@ -7,4 +7,5 @@ mod faulty;
 mod reconcile;
 mod recovery;
 mod run_loop;
+mod sink_state;
 mod world;

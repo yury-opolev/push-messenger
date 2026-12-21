@@ -147,7 +147,7 @@ async fn record_change<T: Tx>(
         opted_out,
     });
     let record = Draft::new(actor_of(tx, user).await?, at, payload).build(settings);
-    tx.queue_audit_record(&record).await
+    super::enqueue(tx, settings, &record).await
 }
 
 /// Recomputes the recording state of each conversation after `user`'s change at `at`.

@@ -116,9 +116,16 @@ pub(crate) fn domain_error(error: DomainError) -> Status {
         DomainError::OutgoingNotFound => (Code::NotFound, ErrorCode::TargetNotFound),
         DomainError::NotAvailable(_) => (Code::FailedPrecondition, ErrorCode::NotAvailable),
         DomainError::Conflict => (Code::Aborted, ErrorCode::Unavailable),
+        DomainError::AuditUnavailable => (Code::Unavailable, ErrorCode::AuditUnavailable),
         DomainError::KickFailed(_) => (Code::Unavailable, ErrorCode::Unavailable),
         DomainError::Store(_) => (Code::Unavailable, ErrorCode::Unavailable),
     };
+    wire_error(code, error_code, error)
+}
+
+/// The status of `error` with its client error code: its message, whether a retry may
+/// help, and the details some errors carry.
+fn wire_error(code: Code, error_code: ErrorCode, error: DomainError) -> Status {
     let message = match &error {
         DomainError::Store(_) => "a temporary storage problem; retry".to_owned(),
         DomainError::KickFailed(_) => "the change was saved but not delivered; retry".to_owned(),

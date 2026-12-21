@@ -1,7 +1,7 @@
 //! The audit tables of the `messaging` schema: the outbox, the recording state of each
 //! conversation and the opt-outs (migration 0016), and the marks of deleted accounts, held
-//! actions and invites (migration 0017), and what the runs remember about audit
-//! (migrations 0018 and 0019).
+//! actions and invites (migration 0017), what the runs remember about audit (migrations
+//! 0018 and 0019), and the bound of the outbox with the sink writer's heartbeat (0023).
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -16,6 +16,24 @@ use uuid::Uuid;
 
 use crate::error::store_error;
 use crate::store::PgTx;
+
+/// Queues a record unless about `$6` rows wait already, in one statement. The runtime role
+/// cannot read the outbox, so the rows waiting are estimated: the new id less the lowest id
+/// that may still wait, which push-audit keeps, less the ids that refused records used.
+/// Ids of rolled back rows count too, so the estimate errs high. A refused record is counted
+/// for the next `sink.outage` record. The result tells whether the record was queued.
+const QUEUE: &str = "\
+    WITH next AS (SELECT nextval('messaging.audit_outbox_id_seq') AS id), \
+    room AS (SELECT next.id, next.id - coalesce(s.outbox_floor, 1) + 1 \
+        - coalesce(s.refused, 0) <= $6 AS fits \
+        FROM next LEFT JOIN messaging.audit_sink_state s ON true), \
+    queued AS (INSERT INTO messaging.audit_outbox \
+        (id, occurred_at, kind, conversation_id, payload, config_version) \
+        SELECT id, $1, $2, $3, $4, $5 FROM room WHERE fits), \
+    counted AS (UPDATE messaging.audit_sink_state \
+        SET refused = refused + 1, refused_since = coalesce(refused_since, $1) \
+        WHERE NOT (SELECT fits FROM room)) \
+    SELECT fits FROM room";
 
 /// The run row's columns, null without a row, and whether any conversation is recorded.
 type StartRow = (Option<bool>, Option<i64>, Option<bool>, bool);
@@ -145,21 +163,27 @@ impl AuditTx for PgTx {
         .map_err(store_error)?;
         Ok(row.map(|captured_seq| RecordedMessage { captured_seq }))
     }
-    async fn queue_audit_record(&mut self, record: &AuditRecord) -> DomainResult<()> {
-        sqlx::query(
-            "INSERT INTO messaging.audit_outbox \
-             (occurred_at, kind, conversation_id, payload, config_version) \
-             VALUES ($1, $2, $3, $4, $5)",
+    async fn queue_audit_record(&mut self, record: &AuditRecord, bound: i64) -> DomainResult<bool> {
+        sqlx::query_scalar(QUEUE)
+            .bind(record.occurred_at.0)
+            .bind(record.body.kind().as_str())
+            .bind(record.conversation_id)
+            .bind(encode_record(record)?)
+            .bind(&record.config_version)
+            .bind(bound)
+            .fetch_one(self.conn())
+            .await
+            .map_err(store_error)
+    }
+
+    async fn audit_sink_healthy(&mut self, now: DateTime<Utc>) -> DomainResult<bool> {
+        sqlx::query_scalar(
+            "SELECT coalesce((SELECT healthy_until > $1 FROM messaging.audit_sink_state), false)",
         )
-        .bind(record.occurred_at.0)
-        .bind(record.body.kind().as_str())
-        .bind(record.conversation_id)
-        .bind(encode_record(record)?)
-        .bind(&record.config_version)
-        .execute(self.conn())
+        .bind(now)
+        .fetch_one(self.conn())
         .await
-        .map_err(store_error)?;
-        Ok(())
+        .map_err(store_error)
     }
 
     async fn audit_outbox(&mut self, after: i64, limit: u32) -> DomainResult<Vec<OutboxRow>> {
