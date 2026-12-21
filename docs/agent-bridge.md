@@ -354,7 +354,7 @@ paused (not_paused)", `exe_unavailable`, or `unavailable` while it signs in).
 | Exit code | Meaning |
 |---|---|
 | 0 | done (`run`: stopped by Ctrl-C or by a `shutdown` on the control channel, such as the tray's Stop) |
-| 1 | failed: a bad command line, an unreadable or invalid `config.json` or `state.json`, a wrong, expired or spent enrollment code (`enrollment_invalid`), another refused sign-in or enrollment (for example `identity_in_use`, `rate_limited`, the network), the account is not an owned agent, the device was removed, or the bridge's data was opened elsewhere |
+| 1 | failed: a bad command line, an unreadable or invalid `config.json` or `state.json`, a wrong, expired or spent enrollment code, or one whose owner is disabled (`enrollment_invalid`), another refused sign-in or enrollment (for example `identity_in_use`, `rate_limited`, the network), the account is not an owned agent, the device was removed, or the bridge's data was opened elsewhere |
 | 2 | not set up: no key (`run keygen first`), not enrolled (`run push-agent-bridge enroll --code <code>`), or the server does not accept the key (`token_invalid`: enroll again) |
 | 3 | the key provider failed: the message carries its code, such as `NTE_BAD_KEYSET (0x80090016)`, never key material |
 
@@ -668,7 +668,7 @@ The tray keeps `tray.json` outside the bridge folders
 | Exit 2, "This agent is not enrolled: run `push-agent-bridge enroll --code <code>`…" | `state.json` has no `enrolled_user_id`: enroll with a new code. A new `--dir` starts unenrolled |
 | Exit 2, "The server does not accept this agent's key (token_invalid)…" | No live agent is bound to this key: it was never enrolled, the agent was deleted, `key.name` names another key, or `audience` does not match `PUSH_AUTH_AGENT_KEY_AUDIENCE` (also check the clock: assertions live 120 s with 60 s of skew). Compare `thumbprint` with `GET /v1/agents`; enroll again with a new code |
 | Exit 2, "…: run `push-agent-bridge keygen` first." | No key named `key.name` (or no `agent-key.p8`). Create it; if the agent was enrolled with a key that is gone, delete the agent and enroll a new one (key rotation is not supported) |
-| Exit 1, "The enrollment code is wrong, expired or already used." | `enrollment_invalid`: codes work once, for ten minutes. Create a new one |
+| Exit 1, "The enrollment code is wrong, expired or already used." | `enrollment_invalid`: codes work once, for ten minutes, and not while the owner is disabled. Create a new one, or ask the operator to enable the owner |
 | Exit 1, "Sign-in failed: … identity_in_use" | The key is already bound to a live agent: it is enrolled, so just `run` (or install the task) |
 | Exit 3, "The key provider failed: NTE_…" | CNG refused; the code says why, for example `NTE_DEVICE_NOT_READY` or `NTE_PERM` (TPM busy, locked out by too many failures, or policy), `NTE_BAD_KEYSET`/`NTE_NOT_FOUND` (the key was deleted), `NTE_SILENT_CONTEXT` (the provider wanted a UI). Check `Get-Tpm`, wait for a TPM lockout to end, run as the user who created the key (keys are per user) |
 | `Key storage: Microsoft Software Key Storage Provider` | The TPM is missing, disabled or cannot create P-256 keys. The key still cannot be exported. To move to the TPM later, fix the TPM, delete the agent and the key (`uninstall.ps1 -DeleteKey`), and enroll again |

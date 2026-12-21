@@ -466,6 +466,10 @@ rendered); every other key is unchanged. With egress policies auth-svc then need
 `login.microsoftonline.com`: `networkPolicy.egress.entraSignInCidrs` (auth-svc only) or a
 proxy (`auth.signIn.entra.httpsProxy`).
 
+`auth.joinPolicy` renders `PUSH_AUTH_JOIN_POLICY`: `open` (default) or `invite`, which asks a
+new person for an invitation and is refused with the password provider
+([guide](invitations-and-admins.md#the-join-policy)).
+
 `auth.admin.enabled` serves auth-svc's admin API on port 8082 (sign a user out of every
 device; [guide](entra-sign-in.md#admin-api)). It is never routed by the chart's Ingresses;
 `networkPolicy.adminPeers` lists who may reach it (none by default: use
@@ -503,7 +507,7 @@ ingress:
     secretName: messenger-tls # existing kubernetes.io/tls Secret; required for https
   annotations: {}             # on every public Ingress
   gatewayAnnotations: {}      # /v1/socket
-  authAnnotations: {}         # /v1/auth, /v1/devices, /v1/users, /v1/agents, /v1/templates, /v1/calls
+  authAnnotations: {}         # /v1/auth, /v1/devices, /v1/users, /v1/agents, /v1/templates, /v1/calls, /v1/admin/invitations, /v1/admin/agents
   authLinkAnnotations: {}     # /v1/auth/verify, /v1/auth/password/reset (token-bearing)
   webhookAnnotations: {}      # /v1/webhooks/resend
   attachmentAnnotations: {}   # /v1/attachments (Prefix), with attachments.enabled
@@ -647,6 +651,10 @@ ingress:
 Consumer-supplied routes (`ingress.enabled: false`) need the same path, Prefix
 `/v1/attachments` to the gateway Service's `http` port, with the same allowance. The
 gateway itself refuses bodies over `maxBytes` with `413`.
+
+With `ingress.enabled: false`, route the prefixes `/v1/admin/invitations` and
+`/v1/admin/agents` to the auth service, never `/v1/admin`. The operator paths under it
+must stay unrouted ([guide](invitations-and-admins.md#ingress-paths)).
 
 **Database growth (default storage).** Images live in PostgreSQL, in the `push_messaging` database:
 `messaging.attachment_data` holds the stored bytes (`bytea`, one row per image),

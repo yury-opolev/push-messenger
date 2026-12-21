@@ -6,6 +6,18 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Invitations, admins, admin history and disabling a person.** New setting
+  `PUSH_AUTH_JOIN_POLICY` (chart `auth.joinPolicy`): `open` (default) or `invite`. With
+  `invite`, a new person sends a one-time code in `invitation_code` on the external
+  sign-in body. The errors are `invitation_required` and `invitation_invalid`, both 403.
+  Human accounts get an `is_admin` flag that only the operator sets. Admins make, list and
+  revoke invitations. They also read any agent's history, read-only and audited, under
+  `/v1/admin/invitations` and `/v1/admin/agents`. Everyone else gets 404. The operator can
+  disable and enable a person, which ends every session. `GET /v1/users/me` adds
+  `is_admin`. The chart's auth Ingress routes the two prefixes, never `/v1/admin`.
+  Additive auth migration `0013_invitations.sql`.
+  See [invitations and admins](docs/invitations-and-admins.md).
+
 - **Published server images.** `.github/workflows/server-images.yml` builds
   `push-auth`, `push-message-svc`, `push-gateway` and `push-worker` from
   `deploy/docker/Dockerfile` and pushes them to `ghcr.io/yury-opolev` for `linux/amd64`.

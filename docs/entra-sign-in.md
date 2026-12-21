@@ -152,7 +152,7 @@ Management is rate limited per IP (300/15 minutes) and user (120/15 minutes), fa
 | `PATCH /v1/agents/{user_id}` | `{handle?,display_name?}`, at least one | 204; same profile validation/handle uniqueness as human profiles |
 | `DELETE /v1/agents/{user_id}` | none | 204; removes a pending reservation, or permanently disables the active agent and releases its identity (app or key) |
 
-Bad/expired/spent codes return 400 `enrollment_invalid`; ambiguous/cross-tenant enrollment
+Bad/expired/spent codes, and codes of a disabled owner, return 400 `enrollment_invalid`; ambiguous/cross-tenant enrollment
 or agent ownership returns 403 `enrollment_not_permitted`. Deleted agents stay disabled
 forever: nothing revives the account, and old registration, access and refresh tokens are
 refused. Deletion atomically revokes every device and refresh token and frees the owner's
@@ -375,6 +375,29 @@ the count falls below the limit. A refusal is 409
 Neither the message nor the owner list discloses whether the limit is an override.
 `GET /v1/agents` returns `limit` so owners can show “n of N”, including pending slots.
 See [SDK bindings](sdk-bindings.md#owned-agents) for typed list methods.
+
+### People, admins and invitations
+
+The same listener serves the routes that set the admin flag, disable and enable a person,
+and make an invitation that no person made. The
+[full guide](invitations-and-admins.md) has the answers and examples.
+
+| Method/path | Body | Response |
+|---|---|---|
+| `POST /v1/admin/users/admin` | a selector and `is_admin` | `{user_id,handle,is_admin}` |
+| `GET /v1/admin/users/admin?user_id=<uuid>` or `?handle=erin` | none | the same object |
+| `POST /v1/admin/users/disable` | a selector | `{user_id,handle,disabled_at,devices_revoked}` |
+| `POST /v1/admin/users/enable` | a selector | `{user_id,handle,disabled_at:null}` |
+| `POST /v1/admin/operator-invitations` | `{note?,lifetime_hours?}` | 201 `{invitation_id,code,expires_at}` |
+
+### Joining with an invitation
+
+`POST /v1/auth/entra` and the other external sign-in routes take an optional
+`invitation_code` beside `handle` and `device_id`. With `PUSH_AUTH_JOIN_POLICY=invite`, a
+new person needs a waiting code. An existing account ignores it. Two errors, both 403 and
+not retryable, follow: `invitation_required` (no code) and `invitation_invalid` (the code
+is unknown, used, expired, revoked or too long). `invitation_code` with `enrollment_code`
+is 400 `invalid`. See [invitations and admins](invitations-and-admins.md).
 
 ### Template routes
 
