@@ -2,8 +2,9 @@
 //!
 //! One drainer runs at a time. It holds a session advisory lock on its own connection, and
 //! every read and delete runs on that connection. Taking the lock raises the generation of
-//! the drain lease. A drainer deletes rows only while the lease still has its generation, so
-//! a drainer that lost its lock, even with an upload in flight, can never acknowledge it.
+//! the drain lease. The drainer is also the ledger (`crate::ledger_pg`): it acknowledges
+//! parts and finalizes days only while the lease still has its generation. So a drainer that
+//! lost its lock, even with an upload in flight, can never acknowledge it or finalize a day.
 //!
 //! The order is snapshot-eligible, not id order. Ids are taken before commit, so a row with
 //! a lower id may commit after a higher one. The drain reads only rows whose transaction is
@@ -41,13 +42,11 @@ pub enum DrainError {
     Database(#[from] sqlx::Error),
     #[error("outbox row {id} does not hold a valid record: {reason}")]
     Unreadable { id: i64, reason: String },
-    #[error("drain generation {held} was replaced by {current}; this drainer stops")]
-    Fenced { held: i64, current: i64 },
 }
 
 /// The drainer's connection to the messaging database.
 pub struct Drain {
-    connection: PgConnection,
+    pub(crate) connection: PgConnection,
 }
 
 impl Drain {
@@ -91,31 +90,6 @@ impl Drain {
                 Ok(Queued { id, record })
             })
             .collect()
-    }
-
-    /// Deletes rows whose records are chained, if the lease still has `generation`. The
-    /// lease row is locked until the delete commits, so a new drainer's generation waits.
-    pub async fn remove(&mut self, ids: &[i64], generation: i64) -> Result<u64, DrainError> {
-        if ids.is_empty() {
-            return Ok(0);
-        }
-        let mut transaction = self.connection.begin().await?;
-        let current: i64 =
-            sqlx::query_scalar("SELECT generation FROM messaging.audit_drain_lease FOR SHARE")
-                .fetch_one(&mut *transaction)
-                .await?;
-        if current != generation {
-            return Err(DrainError::Fenced {
-                held: generation,
-                current,
-            });
-        }
-        let deleted = sqlx::query("DELETE FROM messaging.audit_outbox WHERE id = ANY($1)")
-            .bind(ids)
-            .execute(&mut *transaction)
-            .await?;
-        transaction.commit().await?;
-        Ok(deleted.rows_affected())
     }
 
     pub async fn close(self) -> Result<(), DrainError> {

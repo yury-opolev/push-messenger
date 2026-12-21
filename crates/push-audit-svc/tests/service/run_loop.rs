@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use push_audit::record::Timestamp;
+use push_audit_svc::archive::ledger::Ledger;
 use push_audit_svc::archive::recover::Recovery;
 use push_audit_svc::archive::{Stores, staging};
 use push_audit_svc::drain::Drain;
@@ -22,8 +23,10 @@ async fn stage_without_removing(world: &World, stores: &Stores) {
     let mut drain = world.drain().await;
     let generation = drain.try_lock().await.unwrap().unwrap();
     let now = Timestamp(chrono::Utc::now());
-    let recovery = Recovery::find(stores.clone(), 0, generation).await.unwrap();
-    let mut archive = recovery.resume(now.day()).await.unwrap();
+    let recovery = Recovery::find(stores.clone(), &mut drain, 0, generation)
+        .await
+        .unwrap();
+    let mut archive = recovery.resume(&mut drain, now.day()).await.unwrap();
     let queued = drain.ready(10).await.unwrap();
     archive.append(queued, now).await.unwrap();
 }
@@ -112,7 +115,7 @@ async fn a_cycle_rolls_the_day_before_it_drains_and_waits_for_a_clock_behind() {
     let world = World::new().await;
     let memory = memory();
     let (mut drain, generation) = next_holder(&world).await;
-    let mut archive = resume(&memory.stores, "2026-12-20", generation).await;
+    let mut archive = resume(&memory.stores, &mut drain, "2026-12-20", generation).await;
     let mut owner = world.owner.acquire().await.unwrap();
     queue(&mut owner, 1).await;
 
@@ -128,7 +131,11 @@ async fn a_cycle_rolls_the_day_before_it_drains_and_waits_for_a_clock_behind() {
 
     assert_eq!(world.outbox().await.len(), 1);
     assert_eq!(archive.day(), day("2026-12-21"));
-    assert!(manifest(&memory.stores, day("2026-12-20")).await.is_some());
+    assert!(
+        manifest(&memory.stores, &mut drain, day("2026-12-20"))
+            .await
+            .is_some()
+    );
 }
 
 #[tokio::test]
@@ -144,7 +151,7 @@ async fn a_writer_that_lost_its_lease_mid_upload_leaves_only_a_stale_part() {
     queue(&mut owner, 1).await;
     queue(&mut owner, 2).await;
     let (mut old_drain, old) = next_holder(&world).await;
-    let mut old_archive = resume(&held, "2026-12-20", old).await;
+    let mut old_archive = resume(&held, &mut old_drain, "2026-12-20", old).await;
     let gate = faulty.hold_uploads();
     let lost = tokio::spawn(async move {
         let now = at("2026-12-20T10:00:00Z");
@@ -154,9 +161,7 @@ async fn a_writer_that_lost_its_lease_mid_upload_leaves_only_a_stale_part() {
     world.terminate_drainers().await;
 
     let (mut drain, new) = next_holder(&world).await;
-    let recovery = Recovery::find(memory.stores.clone(), 0, new).await.unwrap();
-    drain.remove(&recovery.chained(), new).await.unwrap();
-    let mut archive = recovery.resume(day("2026-12-20")).await.unwrap();
+    let mut archive = resume(&memory.stores, &mut drain, "2026-12-20", new).await;
     let moved = cycle(&mut drain, &mut archive, 10, at("2026-12-20T10:00:05Z")).await;
     assert_eq!(moved.unwrap(), 2);
     cycle(&mut drain, &mut archive, 10, at("2026-12-21T00:00:01Z"))
@@ -170,15 +175,18 @@ async fn a_writer_that_lost_its_lease_mid_upload_leaves_only_a_stale_part() {
     let stale = names(&memory.stores.staging, "staging").await;
     assert_eq!(stale.len(), 1, "the old writer's upload landed late");
 
-    let recovery = Recovery::find(memory.stores.clone(), 0, new + 1)
+    let recovery = Recovery::find(memory.stores.clone(), &mut drain, 0, new)
         .await
         .unwrap();
     assert_eq!(recovery.stale(), stale);
     assert!(recovery.chained().is_empty());
-    recovery.resume(day("2026-12-21")).await.unwrap();
+    recovery
+        .resume(&mut drain, day("2026-12-21"))
+        .await
+        .unwrap();
     assert!(names(&memory.stores.staging, "staging").await.is_empty());
     assert_eq!(
-        manifest(&memory.stores, day("2026-12-20"))
+        manifest(&memory.stores, &mut drain, day("2026-12-20"))
             .await
             .unwrap()
             .records,
@@ -200,7 +208,7 @@ async fn an_upload_landing_after_recovery_is_reported_stale_and_never_archived()
     queue(&mut owner, 1).await;
     queue(&mut owner, 2).await;
     let (mut old_drain, old) = next_holder(&world).await;
-    let mut old_archive = resume(&held, "2026-12-20", old).await;
+    let mut old_archive = resume(&held, &mut old_drain, "2026-12-20", old).await;
     let gate = faulty.hold_uploads();
     let lost = tokio::spawn(async move {
         let now = at("2026-12-20T10:00:00Z");
@@ -210,9 +218,7 @@ async fn an_upload_landing_after_recovery_is_reported_stale_and_never_archived()
     world.terminate_drainers().await;
 
     let (mut drain, new) = next_holder(&world).await;
-    let recovery = Recovery::find(memory.stores.clone(), 0, new).await.unwrap();
-    drain.remove(&recovery.chained(), new).await.unwrap();
-    let mut archive = recovery.resume(day("2026-12-20")).await.unwrap();
+    let mut archive = resume(&memory.stores, &mut drain, "2026-12-20", new).await;
     gate.add_permits(1);
     assert!(lost.await.unwrap().is_err());
     assert_eq!(names(&memory.stores.staging, "staging").await.len(), 1);
@@ -221,7 +227,7 @@ async fn an_upload_landing_after_recovery_is_reported_stale_and_never_archived()
 
     assert_eq!(moved.unwrap(), 2, "the rows go into the next day, once");
     assert_eq!(
-        manifest(&memory.stores, day("2026-12-20"))
+        manifest(&memory.stores, &mut drain, day("2026-12-20"))
             .await
             .unwrap()
             .records,
@@ -230,6 +236,73 @@ async fn an_upload_landing_after_recovery_is_reported_stale_and_never_archived()
     let staged = names(&memory.stores.staging, "staging").await;
     assert_eq!(staged.len(), 1);
     assert!(staged[0].contains("/2026-12-21/"), "{staged:?}");
+    assert!(world.outbox().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_manifest_published_after_a_takeover_is_ignored_and_no_record_is_lost() {
+    let world = World::new().await;
+    let memory = memory();
+    let faulty = Arc::new(Faulty::over(memory.locked.clone()));
+    let held = Stores {
+        locked: TrailStore::new(faulty.clone()),
+        ..memory.stores.clone()
+    };
+    let mut owner = world.owner.acquire().await.unwrap();
+    queue(&mut owner, 1).await;
+    queue(&mut owner, 2).await;
+    let (mut former_drain, former) = next_holder(&world).await;
+    let mut former_archive = resume(&held, &mut former_drain, "2026-12-20", former).await;
+    let at_ten = at("2026-12-20T10:00:00Z");
+    let moved = cycle(&mut former_drain, &mut former_archive, 10, at_ten).await;
+    assert_eq!(moved.unwrap(), 2);
+    let gate = faulty.hold_uploads_under("manifests/");
+    let lost = tokio::spawn(async move {
+        let midnight = at("2026-12-21T00:00:01Z");
+        cycle(&mut former_drain, &mut former_archive, 10, midnight).await
+    });
+    faulty.waiting.notified().await;
+    world.terminate_drainers().await;
+
+    queue(&mut owner, 3).await;
+    let (mut drain, new) = next_holder(&world).await;
+    let mut archive = resume(&memory.stores, &mut drain, "2026-12-20", new).await;
+    let late = cycle(&mut drain, &mut archive, 10, at("2026-12-20T23:59:59Z")).await;
+    assert_eq!(
+        late.unwrap(),
+        1,
+        "the new drainer chains and acknowledges the late record"
+    );
+    gate.add_permits(1);
+    assert!(
+        lost.await.unwrap().is_err(),
+        "the former drainer cannot finalize"
+    );
+    cycle(&mut drain, &mut archive, 10, at("2026-12-21T00:00:02Z"))
+        .await
+        .unwrap();
+
+    let manifests = names(&memory.stores.locked, "manifests/0/2026-12-20").await;
+    assert_eq!(
+        manifests.len(),
+        2,
+        "both drainers published a manifest: {manifests:?}"
+    );
+    let recorded = drain
+        .finalized_day(0, day("2026-12-20"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(recorded.generation, new);
+    let counted = manifest(&memory.stores, &mut drain, day("2026-12-20"))
+        .await
+        .unwrap();
+    assert_eq!(counted.records, 3, "no record is lost");
+    let recovery = Recovery::find(memory.stores.clone(), &mut drain, 0, new)
+        .await
+        .unwrap();
+    assert!(recovery.chained().is_empty() && recovery.stale().is_empty());
+    assert!(names(&memory.stores.staging, "staging").await.is_empty());
     assert!(world.outbox().await.is_empty());
 }
 

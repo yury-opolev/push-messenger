@@ -275,7 +275,7 @@ During a rolling update, replicas may disagree about audit.
 
 ### Draining the outbox
 
-push-audit connects to message-svc's database as its own role. `push-message-svc migrate` grants the role named by `PUSH_AUDIT_DRAIN_ROLE` reading and deleting `messaging.audit_outbox`, and the drain lease. Nothing else. Create the role first, as you create the other roles. It must not be the runtime role. The step leaves the runtime role only `INSERT` on the outbox and `USAGE` on its id sequence, so message-svc queues records but cannot read, change or delete them. One transaction applies the runtime role's grants and these limits. A message-svc that runs as the database owner keeps every right.
+push-audit connects to message-svc's database as its own role. `push-message-svc migrate` grants the role named by `PUSH_AUDIT_DRAIN_ROLE` reading and deleting `messaging.audit_outbox`, the drain lease, and the ledger tables. Nothing else. Create the role first, as you create the other roles. It must not be the runtime role. The step leaves the runtime role only `INSERT` on the outbox and `USAGE` on its id sequence, so message-svc queues records but cannot read, change or delete them. One transaction applies the runtime role's grants and these limits. A message-svc that runs as the database owner keeps every right.
 
 One drainer runs at a time. It holds a PostgreSQL advisory lock on its own connection and does all its work on that connection. A second replica waits for the lock. Each drainer that takes the lock raises the generation in `messaging.audit_drain_lease`. A drainer deletes outbox rows only while the lease still holds its generation. So a drainer that lost its connection during an upload can never acknowledge it.
 
@@ -291,17 +291,25 @@ A drainer that lost its lease may still finish an upload, so a part can fork the
 
 After a day ends, push-audit finalizes it. It groups the parts into one object for each hour and writes them to the archive store. Then it writes the day's manifest, which links to the manifest of the day before. A day without records gets an empty manifest, so the days form one unbroken chain.
 
+### The ledger
+
+PostgreSQL decides which manifest of a day counts. Objects and manifests are named by the drain generation that wrote them, so a former drainer can still publish its own. But a day is finalized only when `messaging.audit_finalized_day` records it, with the manifest's hash and the parts it holds. push-audit inserts that row in one transaction that locks the lease row and checks its generation. It also refuses a manifest that leaves out a part whose rows were acknowledged. Only after the commit does it delete the day's parts.
+
+Acknowledging a part works the same way. One transaction locks the lease row, checks the generation and deletes the part's outbox rows. It records the part in `messaging.audit_acked_part` until the day is finalized. A part of a day that is finalized without it is refused, so its rows stay in the outbox and go into a later day.
+
+A restart trusts only the manifest whose hash the ledger records. It reports and ignores the manifests of former drainers.
+
 The day is verified before anything is written to the archive. After the writes, push-audit reads the day back from the archive and verifies it again. Only then does it delete the day's parts from staging. A day that does not verify stops the drain, and its records stay in staging and in the outbox.
 
 | Object | Name |
 | --- | --- |
 | Staging part | `staging/<shard>/<day>/<first seq>-<generation>.part` |
-| Archive object | `days/<shard>/<day>/<hour>-<first seq>.jsonl.zst` |
-| Manifest | `manifests/<shard>/<day>.json` |
+| Archive object | `days/<shard>/<day>/<generation>/<hour>-<first seq>.jsonl.zst` |
+| Manifest | `manifests/<shard>/<day>/<generation>.json` |
 
 ### Restarts
 
-A restart has two steps. First push-audit only reads. It finds the last manifest and the staged days, and walks the open days. A finished day that still has parts is read back from the archive and verified against its manifest. Its parts whose records are all in the archive count, and the rest are stale. Each part names its outbox rows. push-audit deletes the rows of every part that counts before it changes anything.
+A restart has two steps. First push-audit only reads. It finds the last day that the ledger records, and verifies and syncs that day's manifest and objects again, because its hash starts the next day. It finds the staged days and walks the open days. A finished day that still has parts is read back from the archive and verified against the recorded hash. Its parts that the ledger lists count, and the rest are stale. Each part names its outbox rows. push-audit deletes the rows of every part that counts before it changes anything.
 
 Only then does it delete the parts of finished days and finalize staged days that are over. Then it resumes the chain of the last one. A crash between the two steps leaves every part in staging, so the next start finds the same rows again. No record is chained twice. A finished day whose parts were only partly deleted is settled the same way.
 

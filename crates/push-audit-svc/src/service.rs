@@ -16,6 +16,7 @@ use push_store::{Connector, tokens_for};
 use sqlx::postgres::PgConnectOptions;
 use tokio_util::sync::CancellationToken;
 
+use crate::archive::ledger::Ledger;
 use crate::archive::recover::Recovery;
 use crate::archive::{Archive, Stores};
 use crate::config::{ServiceConfig, Startup, from_lookup};
@@ -124,12 +125,15 @@ async fn session(
     let Some(generation) = locked(&mut drain, settings.interval, shutdown).await? else {
         return Ok(());
     };
-    let recovery = Recovery::find(stores.clone(), settings.shard, generation).await?;
+    let recovery = Recovery::find(stores.clone(), &mut drain, settings.shard, generation).await?;
     for part in recovery.stale() {
         tracing::warn!(part, "a stale staging part is ignored");
     }
-    drain.remove(&recovery.chained(), generation).await?;
-    let mut archive = recovery.resume(Timestamp(Utc::now()).day()).await?;
+    for part in recovery.chained() {
+        drain.acknowledge(&part, generation).await?;
+    }
+    let today = Timestamp(Utc::now()).day();
+    let mut archive = recovery.resume(&mut drain, today).await?;
     tracing::info!(day = %archive.day(), generation, "draining the audit outbox");
     while !shutdown.is_cancelled() {
         let now = Timestamp(Utc::now());
@@ -166,8 +170,8 @@ async fn pause(interval: Duration, shutdown: &CancellationToken) -> bool {
     }
 }
 
-/// One step at `now`: rolls the archive to `now`'s day, then chains, stages and removes at
-/// most `batch` records. Returns how many it moved. A clock behind the open day moves
+/// One step at `now`: rolls the archive to `now`'s day, then chains, stages and acknowledges
+/// at most `batch` records. Returns how many it moved. A clock behind the open day moves
 /// nothing, so the next step tries again.
 pub async fn cycle(
     drain: &mut Drain,
@@ -179,13 +183,11 @@ pub async fn cycle(
         tracing::warn!(now = %now, open = %archive.day(), "the clock is behind the open day");
         return Ok(0);
     }
-    archive.roll(now.day()).await?;
+    archive.roll(drain, now.day()).await?;
     let queued = drain.ready(batch).await?;
-    if queued.is_empty() {
+    let Some(part) = archive.append(queued, now).await? else {
         return Ok(0);
-    }
-    let ids: Vec<i64> = queued.iter().map(|queued| queued.id).collect();
-    archive.append(queued, now).await?;
-    drain.remove(&ids, archive.generation()).await?;
-    Ok(ids.len())
+    };
+    drain.acknowledge(&part, archive.generation()).await?;
+    Ok(part.outbox.len())
 }

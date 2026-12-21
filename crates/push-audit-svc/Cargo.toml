@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 aes-gcm = { version = "0.10", features = ["zeroize"] }
 anyhow.workspace = true
+async-trait.workspace = true
 bytes.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
@@ -38,7 +39,6 @@ zeroize.workspace = true
 zstd = { version = "0.13", default-features = false }
 
 [dev-dependencies]
-async-trait.workspace = true
 push-message-svc.workspace = true
 tempfile.workspace = true
 testcontainers-modules.workspace = true

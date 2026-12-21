@@ -1,10 +1,12 @@
 //! The drain against PostgreSQL: the roles' privileges, snapshot-eligible order, the
 //! single drainer and its lease.
 
-use push_audit_svc::drain::DrainError;
+use push_audit::Hash;
+use push_audit_svc::archive::ArchiveError;
+use push_audit_svc::archive::ledger::{FinalizedDay, Ledger};
 use sqlx::{Connection, PgConnection};
 
-use crate::world::{World, queue, ready_ids};
+use crate::world::{World, ack, queue, ready_ids};
 
 async fn privilege(world: &World, role: &str, object: &str, privilege: &str) -> bool {
     let function = if object.ends_with("_seq") {
@@ -86,7 +88,7 @@ async fn rows_are_drained_in_snapshot_eligible_order_so_ids_may_go_down_along_th
         [second],
         "the older transaction's row is final first"
     );
-    drain.remove(&chain, generation).await.unwrap();
+    ack(&mut drain, &chain, generation).await.unwrap();
     let mut open = world.owner.begin().await.unwrap();
     let third = queue(&mut open, 3).await;
     late.commit().await.unwrap();
@@ -94,7 +96,7 @@ async fn rows_are_drained_in_snapshot_eligible_order_so_ids_may_go_down_along_th
     let fourth = queue(&mut after, 4).await;
     let ready = ready_ids(&mut drain).await;
     assert_eq!(ready, [first], "a row behind a running transaction waits");
-    drain.remove(&ready, generation).await.unwrap();
+    ack(&mut drain, &ready, generation).await.unwrap();
     chain.extend(ready);
     open.commit().await.unwrap();
     chain.extend(ready_ids(&mut drain).await);
@@ -131,13 +133,71 @@ async fn a_drainer_whose_generation_was_replaced_cannot_acknowledge() {
     let new = second.try_lock().await.unwrap().unwrap();
     let mut stale = world.drain().await;
 
-    let fenced = stale.remove(&[row], old).await;
+    let fenced = ack(&mut stale, &[row], old).await;
 
     assert!(
-        matches!(fenced, Err(DrainError::Fenced { held, current }) if (held, current) == (old, new))
+        matches!(fenced, Err(ArchiveError::Fenced { held, current }) if (held, current) == (old, new))
     );
     assert_eq!(world.outbox().await, [row]);
-    assert_eq!(second.remove(&[row], new).await.unwrap(), 1);
+    ack(&mut second, &[row], new).await.unwrap();
+    assert!(world.outbox().await.is_empty());
+}
+
+fn finalized(parts: &[&str], generation: i64, manifest: u8) -> FinalizedDay {
+    FinalizedDay {
+        shard: 0,
+        day: "2026-12-20".parse().unwrap(),
+        manifest: Hash([manifest; 32]),
+        generation,
+        parts: parts.iter().map(|part| part.to_string()).collect(),
+    }
+}
+
+#[tokio::test]
+async fn a_day_is_finalized_only_with_every_acknowledged_part_and_only_once() {
+    let world = World::new().await;
+    let mut owner = world.owner.acquire().await.unwrap();
+    let (one, two) = (queue(&mut owner, 1).await, queue(&mut owner, 2).await);
+    let mut drain = world.drain().await;
+    let generation = drain.try_lock().await.unwrap().unwrap();
+    ack(&mut drain, &[one], generation).await.unwrap();
+
+    let short = drain.finalize(&finalized(&[], generation, 1)).await;
+    assert!(matches!(short, Err(ArchiveError::Refused(_))), "{short:?}");
+    let whole = finalized(&["part-1"], generation, 1);
+    drain.finalize(&whole).await.unwrap();
+    drain.finalize(&whole).await.unwrap();
+    let other = drain.finalize(&finalized(&["part-1"], generation, 2)).await;
+    assert!(matches!(other, Err(ArchiveError::Differs(_))));
+
+    let late = ack(&mut drain, &[two], generation).await;
+    assert!(matches!(late, Err(ArchiveError::Refused(_))), "{late:?}");
+    assert_eq!(world.outbox().await, [two], "a refused part keeps its rows");
+    ack(&mut drain, &[one], generation).await.unwrap();
+    let day = "2026-12-20".parse().unwrap();
+    assert_eq!(drain.latest_day(0).await.unwrap(), Some(whole.clone()));
+    assert_eq!(drain.finalized_day(0, day).await.unwrap(), Some(whole));
+    assert_eq!(
+        drain.finalized_day(0, day.next().unwrap()).await.unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn a_former_drainer_cannot_finalize_a_day() {
+    let world = World::new().await;
+    let mut first = world.drain().await;
+    let old = first.try_lock().await.unwrap().unwrap();
+    first.close().await.unwrap();
+    let mut second = world.drain().await;
+    let new = second.try_lock().await.unwrap().unwrap();
+    let mut former = world.drain().await;
+
+    let fenced = former.finalize(&finalized(&[], old, 1)).await;
+
+    assert!(matches!(fenced, Err(ArchiveError::Fenced { .. })));
+    assert_eq!(second.latest_day(0).await.unwrap(), None);
+    second.finalize(&finalized(&[], new, 1)).await.unwrap();
 }
 
 #[tokio::test]

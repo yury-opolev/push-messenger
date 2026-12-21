@@ -19,8 +19,8 @@ use tokio::sync::{Notify, Semaphore};
 pub struct Faulty {
     inner: Arc<InMemory>,
     deletes_left: AtomicI64,
-    /// While set, each upload waits for a permit.
-    held: std::sync::Mutex<Option<Arc<Semaphore>>>,
+    /// While set, each upload under the prefix waits for a permit.
+    held: std::sync::Mutex<Option<(String, Arc<Semaphore>)>>,
     /// Told when an upload starts to wait.
     pub waiting: Notify,
 }
@@ -40,15 +40,25 @@ impl Faulty {
         self.deletes_left.store(count, Ordering::SeqCst);
     }
 
-    /// Holds every upload from now on until [`Faulty::release`].
+    /// Holds every upload from now on, until the returned gate has permits.
     pub fn hold_uploads(&self) -> Arc<Semaphore> {
+        self.hold_uploads_under("")
+    }
+
+    /// Holds every upload under `prefix` from now on, until the returned gate has permits.
+    pub fn hold_uploads_under(&self, prefix: &str) -> Arc<Semaphore> {
         let gate = Arc::new(Semaphore::new(0));
-        *self.held.lock().unwrap() = Some(gate.clone());
+        *self.held.lock().unwrap() = Some((prefix.to_string(), gate.clone()));
         gate
     }
 
-    fn gate(&self) -> Option<Arc<Semaphore>> {
-        self.held.lock().unwrap().clone()
+    fn gate(&self, location: &Path) -> Option<Arc<Semaphore>> {
+        let held = self.held.lock().unwrap();
+        let (prefix, gate) = held.as_ref()?;
+        location
+            .as_ref()
+            .starts_with(prefix.as_str())
+            .then(|| gate.clone())
     }
 }
 
@@ -73,7 +83,7 @@ impl ObjectStore for Faulty {
         payload: PutPayload,
         options: PutOptions,
     ) -> Result<PutResult> {
-        if let Some(gate) = self.gate() {
+        if let Some(gate) = self.gate(location) {
             self.waiting.notify_one();
             gate.acquire().await.map_err(|_| refused())?.forget();
         }

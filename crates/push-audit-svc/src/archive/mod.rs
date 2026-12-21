@@ -7,6 +7,7 @@
 
 pub mod finalize;
 pub mod format_jsonl;
+pub mod ledger;
 pub mod recover;
 pub mod sealed;
 pub mod staging;
@@ -18,6 +19,8 @@ use push_audit::{CanonicalError, ChainWriter, Hash, Segment, decode_line};
 use push_blob::keys::KeyWrapper;
 
 use crate::sink::{SinkError, TrailStore};
+use finalize::Closing;
+use ledger::{Ledger, PartAck};
 use staging::StagedPart;
 
 /// Why the archive cannot go on. The drain then stops and the outbox keeps the records.
@@ -39,6 +42,12 @@ pub enum ArchiveError {
     Unverified { day: Day, problems: String },
     #[error("the clock reads {now}, before the open day {open}; waiting for it")]
     ClockBehind { now: Day, open: Day },
+    #[error("drain generation {held} was replaced by {current}; this drainer stops")]
+    Fenced { held: i64, current: i64 },
+    #[error("the ledger refused: {0}")]
+    Refused(String),
+    #[error("the ledger failed: {0}")]
+    Ledger(String),
 }
 
 /// The locked archive, the staging area and the trail key.
@@ -68,13 +77,16 @@ pub struct Archive {
 
 impl Archive {
     /// Finalizes every day before `today`, empty days too, and opens the chain of `today`.
-    pub async fn roll(&mut self, today: Day) -> Result<(), ArchiveError> {
+    pub async fn roll(&mut self, ledger: &mut dyn Ledger, today: Day) -> Result<(), ArchiveError> {
         while self.writer.segment().day < today {
             let finished = self.writer.segment();
-            let (genesis, chained) = (self.genesis, &self.chained);
-            self.genesis =
-                finalize::finalize(&self.stores, finished, genesis, self.generation, chained)
-                    .await?;
+            let closing = Closing {
+                segment: finished,
+                genesis: self.genesis,
+                generation: self.generation,
+                chained: &self.chained,
+            };
+            self.genesis = finalize::finalize(&self.stores, ledger, closing).await?;
             let next = segment(next(finished.day), finished.shard);
             self.writer = ChainWriter::new(next, self.genesis);
             self.chained.clear();
@@ -82,9 +94,14 @@ impl Archive {
         Ok(())
     }
 
-    /// Chains a batch at `now` and stages it. On failure nothing is chained. A clock that
-    /// reads a day before the open one is refused: the record would land in the wrong day.
-    pub async fn append(&mut self, batch: Vec<Queued>, now: Timestamp) -> Result<(), ArchiveError> {
+    /// Chains a batch at `now` and stages it, and returns the part to acknowledge. On failure
+    /// nothing is chained. A clock that reads a day before the open one is refused: the
+    /// record would land in the wrong day.
+    pub async fn append(
+        &mut self,
+        batch: Vec<Queued>,
+        now: Timestamp,
+    ) -> Result<Option<PartAck>, ArchiveError> {
         if now.day() < self.day() {
             return Err(ArchiveError::ClockBehind {
                 now: now.day(),
@@ -99,10 +116,24 @@ impl Archive {
             lines.push(writer.append(queued.record, now)?);
         }
         let segment = writer.segment();
-        let written = staging::write(&self.stores, segment, self.generation, &lines, outbox);
-        self.chained.extend(written.await?);
+        let written = staging::write(
+            &self.stores,
+            segment,
+            self.generation,
+            &lines,
+            outbox.clone(),
+        );
+        let Some(name) = written.await? else {
+            return Ok(None);
+        };
+        self.chained.push(name.clone());
         self.writer = writer;
-        Ok(())
+        Ok(Some(PartAck {
+            shard: segment.shard,
+            day: segment.day,
+            name,
+            outbox,
+        }))
     }
 
     /// The day the chain is open for.

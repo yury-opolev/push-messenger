@@ -3,6 +3,8 @@
 use std::time::Duration;
 
 use push_audit::canonical_json;
+use push_audit_svc::archive::ArchiveError;
+use push_audit_svc::archive::ledger::{Ledger, PartAck};
 use push_audit_svc::drain::Drain;
 use sqlx::postgres::PgConnectOptions;
 use sqlx::{PgConnection, PgPool};
@@ -126,4 +128,15 @@ pub async fn queue(connection: &mut PgConnection, subject: u128) -> i64 {
 pub async fn ready_ids(drain: &mut Drain) -> Vec<i64> {
     let ready = drain.ready(100).await.unwrap();
     ready.iter().map(|queued| queued.id).collect()
+}
+
+/// Acknowledges `ids` as one part of 2026-12-20, named after its first row.
+pub async fn ack(drain: &mut Drain, ids: &[i64], generation: i64) -> Result<(), ArchiveError> {
+    let part = PartAck {
+        shard: 0,
+        day: "2026-12-20".parse().unwrap(),
+        name: format!("part-{}", ids.first().copied().unwrap_or_default()),
+        outbox: ids.to_vec(),
+    };
+    drain.acknowledge(&part, generation).await
 }
