@@ -164,7 +164,7 @@ provider (a released key gets 401 `token_invalid`; see
 `security` log line `auth.agent.identity_released` names the agent, owner, tenant, subject
 and client app. The released app is then unenrolled: without a code it gets 403
 `sign_in_not_permitted`; with a fresh code (of any owner) it enrolls a new agent. Only
-owner deletion disables an account; admin revoke-sessions is a sign-out and keeps the
+owner deletion disables an agent account; admin revoke-sessions is a sign-out and keeps the
 identity. Live sockets close **4003** after the durable revocation relay; no messages or
 account history are deleted. The disabled handle remains reserved, but disabled/pending
 accounts are absent from public lookups. In batch profiles (`GET /v1/users?ids=…`) a

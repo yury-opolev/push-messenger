@@ -211,8 +211,11 @@ What follows:
   the person brings the profile back.
 - The person's unused agent codes stop working. Redeeming one answers 400
   `enrollment_invalid` while the owner is disabled.
-- The person's running agents keep running. Delete them, or sign each one out with
-  `revoke-sessions`, if they should stop.
+- The person's running agents keep running. To stop them for good, the owner must delete
+  them before the person is disabled. Only the owner can, with their own session.
+- `revoke-sessions` only signs an agent out. It can sign in again with its key or its app.
+- If the person is already disabled, enable them, let them sign in and delete the agents,
+  then disable them again.
 
 `POST /v1/admin/users/enable` clears `disabled_at`. Devices stay revoked, so the person
 signs in again on a new device. The admin flag stays off. Set it again if you want it, and
@@ -310,7 +313,7 @@ The `auth.admin.*` events below carry `actor`, which is always `admin_token`.
 | Event | When | Fields it adds |
 |---|---|---|
 | `auth.join.invited` | a new person joined with a code | `user_id` (the new person), `invitation_id`, `created_by` |
-| `auth.join.refused` | sign-in answered `invitation_required` or `invitation_invalid` | `route` (names the provider), `code` (the reason), `status`, `ip` |
+| `auth.join.refused` | sign-in or sign-up answered `invitation_required` or `invitation_invalid` | `route` (names the provider, or `/v1/auth/signup` in a program that embeds the service), `code` (the reason), `status`, `ip` |
 | `admin.invitation.created`, `.listed`, `.revoked` | an admin used the route | `user_id` (the admin), `invitation_id` for create and revoke, `invitation_state` for revoke, `count` for list |
 | `admin.view.agents` | an admin listed agents | `user_id` (the admin), `count` |
 | `admin.view.conversations`, `.history`, `.attachment_link`, `.calls` | an admin read history | `user_id` (the admin), `agent_id`, `owner_id` (the agent's owner), `conversation_id`, `count` |
