@@ -24,8 +24,10 @@ pub const GRACE_DAYS: i64 = 7;
 /// policy runs once a day, and can take a day or two to reach every blob.
 const SLACK_DAYS: i64 = 3;
 
-/// The folders of the archive that the policy covers.
-const FOLDERS: [&str; 3] = ["days/", "manifests/", "attachments/"];
+const SETTLE: &str = "daysAfterLastTierChangeGreaterThan";
+
+/// How long a blob stays in its tier before it may move to the archive tier.
+const SETTLE_DAYS: i64 = 7;
 
 /// The ages that the policy applies, in days. A tier without an age is skipped.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -35,6 +37,8 @@ pub struct Rules {
     pub archive_after_days: Option<i64>,
     /// When the policy deletes an object: the lock's days and a week.
     pub delete_after_days: i64,
+    /// A legal hold is on: Azure keeps held blobs, so a late deletion is expected.
+    pub legal_hold: bool,
 }
 
 /// What the status can say about the policy from the objects it sees.
@@ -54,6 +58,7 @@ impl Rules {
             cold_after_days: tiering.cold_after_days,
             archive_after_days: tiering.archive_after_days,
             delete_after_days: lock_days(&audit.retention) + GRACE_DAYS,
+            legal_hold: audit.retention.legal_hold,
         }
     }
 
@@ -85,7 +90,7 @@ impl Rules {
                 continue;
             };
             let age = (now - written).num_days();
-            lag.expiry |= age >= self.delete_after_days + SLACK_DAYS;
+            lag.expiry |= !self.legal_hold && age >= self.delete_after_days + SLACK_DAYS;
             let needed = rank(self.expected(age - SLACK_DAYS)).min(rank(Tier::Cold));
             lag.tiering |= rank(tier) < needed;
         }
@@ -93,40 +98,52 @@ impl Rules {
     }
 
     /// The management policy as the Azure management API takes it. `container` and `prefix`
-    /// are where the archive lives in the account.
+    /// are where the archive lives in the account. Day objects and attachment copies may go to
+    /// the archive tier. Manifests stay online, at cool or cold at the coolest, because every
+    /// export reads them.
     pub fn policy(&self, container: &str, prefix: &str) -> Value {
-        let matches: Vec<String> = FOLDERS
-            .iter()
-            .map(|folder| format!("{container}/{prefix}{folder}"))
-            .collect();
+        let folder = |name: &str| format!("{container}/{prefix}{name}");
         json!({
-            "rules": [{
-                "enabled": true,
-                "name": "push-audit-archive",
-                "type": "Lifecycle",
-                "definition": {
-                    "filters": { "blobTypes": ["blockBlob"], "prefixMatch": matches },
-                    "actions": {
-                        "baseBlob": self.actions("daysAfterModificationGreaterThan"),
-                        "version": self.actions("daysAfterCreationGreaterThan"),
-                    }
-                }
-            }]
+            "rules": [
+                self.rule("push-audit-archive", vec![folder("days/"), folder("attachments/")], true),
+                self.rule("push-audit-manifests", vec![folder("manifests/")], false),
+            ]
         })
     }
 
-    /// The tier and delete actions, each counting its days from the event `since`.
-    fn actions(&self, since: &str) -> Value {
+    fn rule(&self, name: &str, matches: Vec<String>, archive: bool) -> Value {
+        json!({
+            "enabled": true,
+            "name": name,
+            "type": "Lifecycle",
+            "definition": {
+                "filters": { "blobTypes": ["blockBlob"], "prefixMatch": matches },
+                "actions": {
+                    "baseBlob": self.actions("daysAfterModificationGreaterThan", archive),
+                    "version": self.actions("daysAfterCreationGreaterThan", archive),
+                }
+            }
+        })
+    }
+
+    /// The tier and delete actions, each counting its days from the event `since`. A move to
+    /// the archive tier also waits until the blob has been in its tier for a week, so a blob
+    /// that was asked back is not archived again at once.
+    fn actions(&self, since: &str, archive: bool) -> Value {
         let mut actions = serde_json::Map::new();
+        let archive_after = self.archive_after_days.filter(|_| archive);
         for (name, age) in [
             ("tierToCool", self.cool_after_days),
             ("tierToCold", self.cold_after_days),
-            ("tierToArchive", self.archive_after_days),
+            ("tierToArchive", archive_after),
             ("delete", Some(self.delete_after_days)),
         ] {
-            if let Some(days) = age {
-                actions.insert(name.into(), json!({ since: days }));
+            let Some(days) = age else { continue };
+            let mut action = json!({ since: days });
+            if name == "tierToArchive" {
+                action[SETTLE] = json!(SETTLE_DAYS);
             }
+            actions.insert(name.into(), action);
         }
         Value::Object(actions)
     }

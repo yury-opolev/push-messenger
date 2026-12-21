@@ -350,12 +350,14 @@ def check_attachment_copies():
     hashed.update(copy.deepcopy(COPIES))
     env = env_of(find(render(hashed), "Deployment", "trail-audit")
                  ["spec"]["template"]["spec"]["containers"][0])
-    assert not any(name.startswith("PUSH_ATTACHMENT") for name in env), "hash mode copies nothing"
+    assert env["PUSH_ATTACHMENT_STORE_URL"], "queued copies are still made after a switch to hash"
     plain = entra()
-    plain["audit"]["attachments"] = "bytes"
     env = env_of(find(render(plain), "Deployment", "trail-audit")
                  ["spec"]["template"]["spec"]["containers"][0])
-    assert not any(name.startswith("PUSH_ATTACHMENT") for name in env), "no object store, no copy"
+    assert not any(name.startswith("PUSH_ATTACHMENT") for name in env), "no object store"
+    refused = entra()
+    refused["audit"]["attachments"] = "bytes"
+    render(refused, "audit.attachments bytes needs attachments.enabled")
 
 
 def metrics_values(**change):

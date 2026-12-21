@@ -11,7 +11,7 @@ use push_store::Connector;
 use sqlx::{Connection, PgConnection};
 
 use super::PgBridgeReport;
-use super::{BridgeStatus, Families, SinkHealth, Tiers};
+use super::{BridgeStatus, CopyQueue, Families, SinkHealth, Tiers};
 use crate::archive::ArchiveError;
 use crate::archive::family_size::{FamilySizes, stored_name};
 use crate::archive::ledger::Ledger;
@@ -22,6 +22,9 @@ use crate::lock_probe::Backend;
 use crate::sink::TrailStore;
 
 /// How long the size of the archive is reused. Listing a large archive costs requests.
+/// The folders of the archive that count against the quota.
+const ARCHIVE_FOLDERS: [&str; 3] = ["days", "manifests", "attachments"];
+
 const SIZE_CACHE: Duration = Duration::from_secs(600);
 
 const OUTBOX_DEPTH: &str = "SELECT coalesce(sum(c.queued - f.freed), 0)::bigint \
@@ -30,6 +33,9 @@ const OUTBOX_DEPTH: &str = "SELECT coalesce(sum(c.queued - f.freed), 0)::bigint 
 
 const DAY_FAMILIES: &str = "SELECT family, sum(bytes)::bigint, sum(records)::bigint \
     FROM messaging.audit_day_family GROUP BY family";
+
+const COPY_QUEUE: &str = "SELECT count(*), min(queued_at), coalesce(max(attempts), 0)::bigint \
+    FROM messaging.audit_attachment_copy";
 
 const SINK_HEALTH: &str =
     "SELECT healthy_until, outage_since FROM messaging.audit_sink_state LIMIT 1";
@@ -125,6 +131,11 @@ pub trait StatusSources: Send + Sync {
         Ok(Tiers::default())
     }
 
+    /// The copies of attachment bytes waiting in the queue. A source without one reports none.
+    async fn copy_queue(&self) -> Result<CopyQueue, StatusError> {
+        Ok(CopyQueue::default())
+    }
+
     /// The sizes of the event families. A source that does not know them reports none.
     async fn families(&self) -> Result<Families, StatusError> {
         Ok(Families::default())
@@ -177,6 +188,7 @@ impl<T: Clone> Slot<T> {
 pub struct SizeCache {
     bytes: Slot<u64>,
     tiers: Slot<Tiers>,
+    families: Slot<Families>,
 }
 
 fn failed(error: sqlx::Error) -> StatusError {
@@ -207,6 +219,17 @@ impl PgStatusSources {
             bridges: Arc::new(PgBridgeReport::new(connector.clone())),
             sizes: SizeCache::default(),
         }
+    }
+
+    /// What the archive takes against `quota.maxGb`: the days, their manifests and the copies
+    /// of attachment bytes.
+    async fn archive_total(&self) -> Result<u64, StatusError> {
+        let mut total = 0;
+        for folder in ARCHIVE_FOLDERS {
+            let size = self.archive.total_size(folder).await;
+            total += size.map_err(|error| StatusError::Read(error.to_string()))?;
+        }
+        Ok(total)
     }
 
     /// The sizes of the hot rows. A hot store that cannot report shows none.
@@ -284,8 +307,7 @@ impl StatusSources for PgStatusSources {
         if let Some(bytes) = self.sizes.bytes.fresh() {
             return Ok(bytes);
         }
-        let listed = self.archive.total_size("days").await;
-        let bytes = listed.map_err(|error| StatusError::Read(error.to_string()))?;
+        let bytes = self.archive_total().await?;
         self.sizes.bytes.store(bytes);
         Ok(bytes)
     }
@@ -309,7 +331,23 @@ impl StatusSources for PgStatusSources {
         Ok(tiers)
     }
 
+    async fn copy_queue(&self) -> Result<CopyQueue, StatusError> {
+        let mut connection = self.connected().await?;
+        let row: Result<(i64, Option<DateTime<Utc>>, i64), _> =
+            sqlx::query_as(COPY_QUEUE).fetch_one(&mut connection).await;
+        let _ = connection.close().await;
+        let (pending, oldest_queued_at, max_attempts) = row.map_err(failed)?;
+        Ok(CopyQueue {
+            pending,
+            oldest_queued_at,
+            max_attempts,
+        })
+    }
+
     async fn families(&self) -> Result<Families, StatusError> {
+        if let Some(families) = self.sizes.families.fresh() {
+            return Ok(families);
+        }
         let mut connection = self.connected().await?;
         let rows: Result<Vec<(String, i64, i64)>, _> = sqlx::query_as(DAY_FAMILIES)
             .fetch_all(&mut connection)
@@ -323,10 +361,12 @@ impl StatusSources for PgStatusSources {
                 u64::try_from(records).unwrap_or(0),
             );
         }
-        Ok(Families {
+        let families = Families {
             archive,
             hot: self.hot_families().await,
-        })
+        };
+        self.sizes.families.store(families.clone());
+        Ok(families)
     }
 }
 

@@ -204,7 +204,7 @@ async fn an_object_the_store_lost_is_recorded_as_a_failed_copy() {
 }
 
 #[tokio::test]
-async fn a_copy_that_fails_is_tried_again_and_at_last_given_up() {
+async fn a_row_that_can_never_be_copied_is_failed_at_once() {
     let mut world = world().await;
     world.row.envelope = "not json".into();
     let (archive, keys) = (memory_archive(), trail_keys(&world));
@@ -213,13 +213,65 @@ async fn a_copy_that_fails_is_tried_again_and_at_last_given_up() {
         ..Queue::default()
     };
 
-    let first = run(&world, &mut queue, &archive, &keys).await;
-    queue.rows[0].attempts = MAX_ATTEMPTS - 1;
-    let last = run(&world, &mut queue, &archive, &keys).await;
+    let report = run(&world, &mut queue, &archive, &keys).await;
 
-    assert_eq!(first.retried, 1);
-    assert_eq!(last.failed, 1);
-    assert_eq!(queue.failed[0].1, "gave_up");
+    assert_eq!(
+        report,
+        CopyReport {
+            copied: 0,
+            failed: 1,
+            retried: 0
+        }
+    );
+    assert_eq!(queue.failed[0].1, "invalid_row");
+}
+
+#[tokio::test]
+async fn a_different_object_of_that_name_is_failed_as_differing() {
+    let world = world().await;
+    let (archive, keys) = (memory_archive(), trail_keys(&world));
+    archive
+        .create(&world.row.object_name(), b"{}\nother".to_vec())
+        .await
+        .unwrap();
+    let mut queue = Queue {
+        rows: vec![world.row.clone()],
+        ..Queue::default()
+    };
+
+    run(&world, &mut queue, &archive, &keys).await;
+
+    assert_eq!(queue.failed[0].1, "object_differs");
+}
+
+#[tokio::test]
+async fn an_outage_is_retried_however_many_times_it_has_failed() {
+    let world = world().await;
+    let settings = Settings {
+        extend: DeleteAnswer::Refuse,
+        ..Settings::azure()
+    };
+    let (archive, _fake) = FakeVersionedBucket::store(settings);
+    let archive = archive.requiring_lock(400);
+    let keys = trail_keys(&world);
+    let mut row = world.row.clone();
+    row.attempts = 5_000;
+    let mut queue = Queue {
+        rows: vec![row],
+        ..Queue::default()
+    };
+
+    let report = run(&world, &mut queue, &archive, &keys).await;
+
+    assert_eq!(
+        report,
+        CopyReport {
+            copied: 0,
+            failed: 0,
+            retried: 1
+        }
+    );
+    assert!(queue.failed.is_empty());
 }
 
 #[tokio::test]

@@ -21,7 +21,7 @@ use super::objects::{
 };
 use super::staging;
 use super::{ArchiveError, Stores};
-use crate::sink::TrailStore;
+use crate::sink::{Availability, TrailStore};
 
 /// `manifests/<shard>/<day>/<generation>.json`.
 pub fn manifest_name(segment: Segment, generation: i64) -> String {
@@ -194,6 +194,9 @@ pub async fn recorded_manifest(
         shard: recorded.shard,
     };
     let name = manifest_name(segment, recorded.generation);
+    if stores.locked.availability(&name).await? != Availability::Readable {
+        return Err(ArchiveError::Rehydrating(name));
+    }
     let manifest = read_manifest(&stores.locked, &name)
         .await?
         .ok_or_else(|| ArchiveError::Missing(name.clone()))?;

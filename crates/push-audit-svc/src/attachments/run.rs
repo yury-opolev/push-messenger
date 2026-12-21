@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use push_audit::{AttachmentMode, AuditConfig, EventFamily};
 use push_store::Connector;
 use tokio_util::sync::CancellationToken;
 
@@ -19,6 +20,14 @@ pub const INTERVAL: Duration = Duration::from_secs(30);
 
 /// The most copies one pass makes.
 const BATCH: u32 = 20;
+
+/// Whether the settings keep the bytes of attachments, so that copies are queued and push-audit
+/// must be able to make them.
+pub fn wanted(audit: &AuditConfig) -> bool {
+    audit.enabled
+        && audit.attachments == AttachmentMode::Bytes
+        && audit.include.contains(&EventFamily::Attachments)
+}
 
 /// What the copy job works with.
 #[derive(Clone)]
@@ -91,5 +100,35 @@ impl CopyLoop {
     pub fn start(self, connector: Connector, shutdown: &CancellationToken) {
         let stop = shutdown.clone();
         tokio::spawn(async move { self.run(&connector, &stop).await });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_audit_that_keeps_attachment_bytes_needs_a_source() {
+        let on = AuditConfig {
+            enabled: true,
+            attachments: AttachmentMode::Bytes,
+            include: vec![EventFamily::Attachments],
+            ..AuditConfig::default()
+        };
+        let hash = AuditConfig {
+            attachments: AttachmentMode::Hash,
+            ..on.clone()
+        };
+        let no_family = AuditConfig {
+            include: vec![EventFamily::Messages],
+            ..on.clone()
+        };
+        let off = AuditConfig {
+            enabled: false,
+            ..on.clone()
+        };
+
+        assert!(wanted(&on));
+        assert!(![hash, no_family, off].iter().any(wanted));
     }
 }

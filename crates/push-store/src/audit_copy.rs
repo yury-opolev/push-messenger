@@ -17,8 +17,10 @@ const QUEUE: &str = "INSERT INTO messaging.audit_attachment_copy \
     WHERE r.id = $1 AND r.backend <> 'postgres' AND r.envelope IS NOT NULL \
     ON CONFLICT DO NOTHING";
 
-const QUEUED: &str =
-    "SELECT EXISTS(SELECT 1 FROM messaging.audit_attachment_copy WHERE attachment_id = $1)";
+/// Whether the attachment's object has a row. It reads only `object_id`, the one column that
+/// message-svc's role may select.
+const QUEUED: &str = "SELECT EXISTS(SELECT 1 FROM messaging.audit_attachment_copy c \
+    JOIN messaging.attachment_blob_records r ON r.object_id = c.object_id WHERE r.id = $1)";
 
 const FINISH: &str = "DELETE FROM messaging.audit_attachment_copy WHERE attachment_id = $1";
 

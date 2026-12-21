@@ -83,6 +83,7 @@ fn rules() -> Rules {
         cold_after_days: Some(90),
         archive_after_days: Some(365),
         delete_after_days: 737,
+        legal_hold: false,
     }
 }
 
@@ -135,6 +136,19 @@ fn an_object_that_outlived_its_deletion_is_an_expiry_lag() {
         ..old("a", 900, Tier::Hot)
     };
     assert_eq!(lag(&[unknown]), Lag::default());
+}
+
+#[test]
+fn a_legal_hold_explains_an_object_that_outlives_its_deletion() {
+    let held = Rules {
+        legal_hold: true,
+        ..rules()
+    };
+    let now = "2026-12-21T12:00:00Z".parse().unwrap();
+
+    let lag = held.lag(&[old("a", 900, Tier::Archive)], now);
+
+    assert_eq!(lag, Lag::default());
 }
 
 #[test]

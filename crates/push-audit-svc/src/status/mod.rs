@@ -111,6 +111,24 @@ impl Tiers {
     }
 }
 
+/// The copies of attachment bytes that push-audit has not made yet, as the queue says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CopyQueue {
+    pub pending: i64,
+    pub oldest_queued_at: Option<DateTime<Utc>>,
+    /// The most attempts any row has had.
+    pub max_attempts: i64,
+}
+
+/// What the status says of the copy queue. A queue that does not drain shows in `pending` and
+/// the age of its oldest row, and a copy that keeps failing in `max_attempts`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct CopyBacklog {
+    pub pending: i64,
+    pub oldest_age_seconds: i64,
+    pub max_attempts: i64,
+}
+
 /// Everything [`build`] needs, read once.
 #[derive(Clone, Debug)]
 pub struct StatusInputs {
@@ -133,6 +151,7 @@ pub struct StatusInputs {
     pub bridges: BridgeStatus,
     pub families: Families,
     pub tiers: Tiers,
+    pub copies: CopyQueue,
 }
 
 /// What the settings say, for the status.
@@ -188,6 +207,7 @@ pub async fn collect(
         bridges: sources.bridges().await?,
         families: sources.families().await?,
         tiers: sources.tiers(&settings.lifecycle).await?,
+        copies: sources.copy_queue().await?,
     };
     Ok(build(&inputs))
 }
@@ -243,6 +263,7 @@ pub struct Status {
     pub sink: SinkStatus,
     pub immutability: Immutability,
     pub bridges: BridgeStatus,
+    pub attachment_copies: CopyBacklog,
 }
 
 /// Puts the inputs together.
@@ -255,6 +276,19 @@ pub fn build(inputs: &StatusInputs) -> Status {
         sink: sink(inputs),
         immutability: immutability(inputs.lock.as_ref()),
         bridges: inputs.bridges.clone(),
+        attachment_copies: backlog(inputs),
+    }
+}
+
+fn backlog(inputs: &StatusInputs) -> CopyBacklog {
+    let queue = inputs.copies;
+    let age = queue
+        .oldest_queued_at
+        .map_or(0, |oldest| (inputs.now - oldest).num_seconds().max(0));
+    CopyBacklog {
+        pending: queue.pending,
+        oldest_age_seconds: age,
+        max_attempts: queue.max_attempts,
     }
 }
 

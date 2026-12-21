@@ -96,6 +96,7 @@ fn a_status() -> Status {
         bridges: BridgeStatus::not_tracked(),
         families: Families::default(),
         tiers: Tiers::default(),
+        copies: Default::default(),
     })
 }
 

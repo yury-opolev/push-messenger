@@ -60,6 +60,9 @@ cannot be locked, so it needs the development override.
 {{- if .Values.postgres.enabled -}}
 {{- fail "auditService.enabled needs an external PostgreSQL: the bundled one has no drain role" -}}
 {{- end -}}
+{{- if and .Values.audit.enabled (eq .Values.audit.attachments "bytes") (has "attachments" .Values.audit.include) (not (include "push.auditCopiesAttachments" .)) -}}
+{{- fail "audit.attachments bytes needs attachments.enabled with attachments.store.type objectStore, where push-audit can copy the bytes; set audit.attachments to hash or metadata" -}}
+{{- end -}}
 {{- if not (kindIs "map" $service.volume) -}}{{- fail "auditService.volume must be a Kubernetes VolumeSource object" -}}{{- end -}}
 {{- include "push.checkAuditArchive" . -}}
 {{- include "push.checkAuditStore" (dict "name" "auditService.stagingUrl" "value" $service.stagingUrl "root" .) -}}
@@ -252,13 +255,14 @@ checked with auditService.admin.enabled; the exports volume is always checked.
 {{- end -}}
 
 {{/*
-"true" when push-audit copies attachment bytes: audit keeps them (`attachments: bytes` with the
-`attachments` family) and message-svc stores them encrypted in an object store. push-audit then
-reads that store and unwraps with the attachment key, and nothing else.
+"true" when push-audit may copy attachment bytes: message-svc stores them encrypted in an object
+store. push-audit then reads that store and unwraps with the attachment key, and nothing else.
+It gets the settings whatever `audit.attachments` says, because copies queued while the setting
+was `bytes` stay in the queue until they are made.
 */}}
 {{- define "push.auditCopiesAttachments" -}}
 {{- $a := .Values.attachments -}}
-{{- if and (include "push.auditServiceEnabled" .) $a.enabled (eq $a.store.type "objectStore") (eq .Values.audit.attachments "bytes") (has "attachments" .Values.audit.include) -}}true{{- end -}}
+{{- if and (include "push.auditServiceEnabled" .) $a.enabled (eq $a.store.type "objectStore") -}}true{{- end -}}
 {{- end -}}
 
 {{/*

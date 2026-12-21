@@ -16,8 +16,9 @@ use super::RetentionError;
 use crate::sink::TrailStore;
 use crate::sink::bucket::ObjectVersion;
 
-/// The folders of the archive that hold days, each named `<folder>/<shard>/<day>...`.
-const FOLDERS: [&str; 3] = ["days", "manifests", "committed"];
+/// The folders of the archive that hold days. All but `attachments` are named
+/// `<folder>/<shard>/<day>...`; a copy of attachment bytes is `attachments/<day>/<id>`.
+const FOLDERS: [&str; 4] = ["days", "manifests", "committed", "attachments"];
 
 const STATE: &str = "SELECT held, swept_through FROM messaging.audit_hold_state";
 const START: &str = "INSERT INTO messaging.audit_hold_state (held, swept_through, updated_at) \
@@ -151,9 +152,16 @@ fn by_day(versions: Vec<ObjectVersion>, after: Option<Day>) -> Vec<(Day, Vec<Obj
     days.into_iter().collect()
 }
 
-/// The day an archive object belongs to, from `<folder>/<shard>/<day>[...]`.
+/// The day an archive object belongs to, from `<folder>/<shard>/<day>[...]` or
+/// `attachments/<day>/<id>`.
 fn day_of(name: &str) -> Option<Day> {
-    let part = name.split('/').nth(2)?;
+    let mut parts = name.split('/');
+    let index = if parts.next() == Some("attachments") {
+        0
+    } else {
+        1
+    };
+    let part = parts.nth(index)?;
     part.trim_end_matches(".json").parse().ok()
 }
 

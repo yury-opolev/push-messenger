@@ -29,9 +29,6 @@ pub use keys::CopyKeys;
 pub use queue::{CopyQueue, PgCopyQueue};
 pub use source::AttachmentSource;
 
-/// Rows that failed this many times are given up on.
-const MAX_ATTEMPTS: u32 = 20;
-
 /// Why a copy cannot be made now.
 #[derive(Debug, thiserror::Error)]
 pub enum CopyError {
@@ -49,6 +46,19 @@ pub enum CopyError {
     Differs(String),
     #[error("the record of a failed copy cannot be queued: {0}")]
     Record(#[from] crate::archive::ArchiveError),
+}
+
+impl CopyError {
+    /// The reason for a failure that no retry can mend: the row itself is not valid, or the
+    /// archive holds another object under the name. Every other failure is an outage that
+    /// ends by itself, so the row stays and is tried again.
+    fn permanent(&self) -> Option<&'static str> {
+        match self {
+            CopyError::Invalid(_) => Some("invalid_row"),
+            CopyError::Differs(_) => Some("object_differs"),
+            _ => None,
+        }
+    }
 }
 
 /// A queued copy.
@@ -105,9 +115,10 @@ pub async fn copy_due(
                 queue.failed(&row, "source_missing").await?;
                 report.failed += 1;
             }
-            Err(error) if row.attempts + 1 >= MAX_ATTEMPTS => {
-                tracing::error!(error = %error, attachment = %row.attachment_id, "a copy was given up");
-                queue.failed(&row, "gave_up").await?;
+            Err(error) if error.permanent().is_some() => {
+                let reason = error.permanent().unwrap_or("invalid_row");
+                tracing::error!(error = %error, attachment = %row.attachment_id, "a copy is given up");
+                queue.failed(&row, reason).await?;
                 report.failed += 1;
             }
             Err(error) => {

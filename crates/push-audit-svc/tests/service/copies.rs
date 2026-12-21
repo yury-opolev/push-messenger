@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use chrono::Utc;
 use push_audit::AuditConfig;
 use push_audit::record::Day;
 use push_audit_svc::Trail;
@@ -293,4 +294,110 @@ async fn the_copy_job_copies_a_queued_attachment_and_its_export_opens_it() {
         .await
         .unwrap();
     assert_eq!(found, Found::Bytes(PLAIN.to_vec()));
+}
+
+#[tokio::test]
+async fn the_runtime_role_queues_a_copy_inside_the_send_without_reading_the_row() {
+    use push_domain::attachments::{Attachment, BlobRecord, Quota};
+    use push_domain::audit::AuditTx;
+    use push_domain::{AttachmentId, AttachmentStore, Store, Tx, UserId};
+
+    let world = World::new().await;
+    let sender = Uuid::from_u128(11);
+    sqlx::query("INSERT INTO messaging.known_user (user_id) VALUES ($1)")
+        .bind(sender)
+        .execute(&world.owner)
+        .await
+        .unwrap();
+    let owner = push_store::PgStore::new(world.owner.clone());
+    let id = AttachmentId(Uuid::from_u128(12));
+    let attachment = Attachment {
+        id,
+        uploader: UserId(sender),
+        conversation: None,
+        message: None,
+        ordinal: 0,
+        media_type: "image/png".into(),
+        size: 3,
+        width: 1,
+        height: 1,
+        sha256: vec![7; 32],
+        thumbnail: Vec::new(),
+        created_at: Utc::now(),
+        claimed_at: None,
+    };
+    let record = BlobRecord {
+        backend: "object-store".into(),
+        object_id: id,
+        envelope: Some("{}".into()),
+    };
+    let quota = Quota {
+        uploads_per_hour: 100,
+        bytes_per_day: 1 << 30,
+    };
+    owner.reserve_blob(id).await.unwrap();
+    owner
+        .put(attachment, record, &quota, 3, Utc::now())
+        .await
+        .unwrap();
+    let pool = sqlx::PgPool::connect(&world.runtime_url).await.unwrap();
+    let runtime = push_store::PgStore::new(pool);
+
+    let mut tx = runtime.begin().await.unwrap();
+    let first = tx
+        .queue_attachment_copy(id, day("2026-12-20"), Utc::now())
+        .await;
+    let again = tx
+        .queue_attachment_copy(id, day("2026-12-20"), Utc::now())
+        .await;
+    tx.commit().await.unwrap();
+
+    assert!(
+        first.unwrap(),
+        "the send queues the copy under the runtime role"
+    );
+    assert!(again.unwrap());
+    assert_eq!(rows(&world).await, 1);
+}
+
+#[tokio::test]
+async fn the_status_shows_the_copy_queue_and_the_quota_counts_manifests_and_copies() {
+    let world = World::new().await;
+    queued(&world, 8).await;
+    sqlx::query("UPDATE messaging.audit_attachment_copy SET attempts = 6")
+        .execute(&world.owner)
+        .await
+        .unwrap();
+    let archive = TrailStore::new(Arc::new(object_store::memory::InMemory::new()));
+    archive.create("days/0/a", vec![0; 10]).await.unwrap();
+    archive
+        .create("manifests/0/a.json", vec![0; 20])
+        .await
+        .unwrap();
+    archive
+        .create("attachments/2026-12-20/x", vec![0; 40])
+        .await
+        .unwrap();
+    archive.create("lock-probe/p", vec![0; 1000]).await.unwrap();
+    let connector = Connector::from_options(world.drain_options());
+    let sources = PgStatusSources::live(&connector, &archive, None, Backend::Azure);
+
+    let queue = sources.copy_queue().await.unwrap();
+    let bytes = sources.archive_bytes().await.unwrap();
+
+    assert_eq!((queue.pending, queue.max_attempts), (1, 6));
+    assert!(queue.oldest_queued_at.is_some());
+    assert_eq!(bytes, 70);
+}
+
+#[tokio::test]
+async fn message_svc_cannot_read_the_sizes_of_the_families() {
+    let world = World::new().await;
+    let mut runtime = PgConnection::connect(&world.runtime_url).await.unwrap();
+
+    let read = sqlx::query("SELECT * FROM messaging.audit_day_family")
+        .fetch_all(&mut runtime)
+        .await;
+
+    assert!(read.is_err());
 }

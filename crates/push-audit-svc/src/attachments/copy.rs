@@ -66,7 +66,7 @@ async fn same_bytes(
         .read(name)
         .await?
         .ok_or_else(|| CopyError::Invalid(format!("{name} is missing after it exists")))?;
-    let (found, bytes) = decode(&existing)?;
+    let (found, bytes) = decode(&existing).map_err(|_| CopyError::Differs(name.to_string()))?;
     match found.attachment_id == header.attachment_id && bytes == ciphertext {
         true => Ok(()),
         false => Err(CopyError::Differs(name.to_string())),

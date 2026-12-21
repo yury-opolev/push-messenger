@@ -739,7 +739,7 @@ push-audit never deletes an archive object. At `lock_days` after the day, the lo
 
 - At start, the lock probe sets a hold on the probe blob and reads it back. A store that ignores the hold stops push-audit. The probe is then released, because it holds no record.
 - Each object that push-audit writes while the hold is on is held at once.
-- A sweep holds the objects that were there before. It goes day by day and keeps its progress in `messaging.audit_hold_state`, so a sweep that stops goes on from its last day. Turning the hold off clears every hold the same way.
+- A sweep holds the objects that were there before: the days, the manifests and the copies of attachment bytes. It goes day by day and keeps its progress in `messaging.audit_hold_state`, so a sweep that stops goes on from its last day. Turning the hold off clears every hold the same way.
 - Erasure and expiry are refused while the hold is on.
 
 push-audit needs the role Storage Blob Data Contributor on the archive container to set a hold. It holds the RBAC action `Microsoft.Storage/storageAccounts/blobServices/containers/write`. The tests use a stand-in server and cannot prove Azure's WORM storage. Rehearse a hold once against a real container before you rely on it.
@@ -749,7 +749,7 @@ push-audit needs the role Storage Blob Data Contributor on the archive container
 
 Finalizing a day stores its size in text, and its records, for each event family in `messaging.audit_day_family`. The kinds that the trail writes itself count as `trail`. The status splits the archive's size between the families by those shares. The hot store reports the size of its rows by family through the function `audit.family_sizes()`.
 
-`quota.maxGb` is the limit for the archive. The quota level is the share of it that is used:
+`quota.maxGb` is the limit for the archive. It counts the day objects, the manifests and the copies of attachment bytes. The quota level is the share of it that is used:
 
 | Level | From | `push_audit_quota_level` |
 | --- | --- | --- |
@@ -775,6 +775,7 @@ To size the quota, take the records a day, the average size of a line, and the r
 | `push_audit_tier_bytes{tier}` | The bytes of the day objects in each access tier. |
 | `push_audit_tiering_lagging`, `push_audit_expiry_lagging` | 1 while the lifecycle rule looks late. |
 | `push_audit_outbox_depth`, `push_audit_sink_healthy` | The records waiting, and the health of the sink writer. |
+| `push_audit_attachment_copies_pending`, `push_audit_attachment_copy_oldest_age_seconds`, `push_audit_attachment_copy_max_attempts` | The copies of attachment bytes that wait, the age of the oldest, and the most attempts of any. |
 
 There are no Prometheus objects in the chart. Here is a rule set to copy:
 
@@ -790,6 +791,8 @@ groups:
       - alert: AuditLifecycleLate
         expr: push_audit_tiering_lagging == 1 or push_audit_expiry_lagging == 1
         for: 3d
+      - alert: AuditAttachmentCopiesStuck
+        expr: push_audit_attachment_copy_oldest_age_seconds > 3600
       - alert: AuditSinkUnhealthy
         expr: push_audit_sink_healthy == 0
         for: 5m
@@ -797,10 +800,12 @@ groups:
 
 ### Tiers and the lifecycle rule
 
-No code of push-audit moves or deletes an object. The management policy of the storage account does. `push-audit lifecycle-policy` prints it from the settings. It reads `PUSH_AUDIT_CONFIG_FILE` and `PUSH_AUDIT_ARCHIVE_URL`, and works for an Azure archive only. For each folder `days/`, `manifests/` and `attachments/` of the archive it:
+No code of push-audit moves or deletes an object. The management policy of the storage account does. `push-audit lifecycle-policy` prints it from the settings. It reads `PUSH_AUDIT_CONFIG_FILE` and `PUSH_AUDIT_ARCHIVE_URL`, and works for an Azure archive only. It has two rules:
 
-- moves objects to cool, cold and archive at `tiering.coolAfterDays`, `coldAfterDays` and `archiveAfterDays`, and leaves out a tier with no age;
-- deletes objects `lock_days + 7` days after they were written, which is a week after the lock ends.
+- For `days/` and `attachments/`: objects move to cool, cold and archive at `tiering.coolAfterDays`, `coldAfterDays` and `archiveAfterDays`. A tier with no age is left out. A move to archive also waits until the blob has been a week in its tier, so a blob that was asked back is not archived again at once.
+- For `manifests/`: cool and cold only, never archive, because every export reads a manifest.
+
+Both rules delete objects `lock_days + 7` days after they were written, which is a week after the lock ends. A blob under a legal hold is not deleted, and `expiry_lagging` stays off while the hold is on.
 
 The rule applies to the current blobs and to their versions. Apply it with `az storage account management-policy create --policy @policy.json`. Azure charges an early deletion fee for an object that leaves a tier too soon: 30 days in cool, 90 in cold and 180 in archive. Choose the ages with that in mind.
 
@@ -818,11 +823,11 @@ With `attachments: bytes` and the family `attachments`, the trail keeps a copy o
 
 The data key is wrapped by the trail key. With `erasure: cryptoShred` it is wrapped by the data key of the account that sent the attachment. Destroying that key then makes the copied bytes unreadable too. A copy made after the destruction gets a key that is never stored.
 
-A copy that cannot be made is tried again with longer pauses. When the attachment store has lost the object, or after twenty failures, the row is removed and the trail records `attachment.copy_failed` with the reason. The record of the send still holds the hash. A hash mode (`attachments: hash`) queues nothing: the record keeps the SHA-256 and the metadata only. Bytes kept in the database's own byte store have no encrypted object to copy, so their record keeps the hash too.
+A copy that cannot be made because of an outage is tried again with longer pauses, up to one hour, for as long as it takes. The row waits, and so does the object in the attachment store. Three causes no retry can mend: the attachment store lost the object (`source_missing`), the row is not valid (`invalid_row`), or the archive holds another object under the name (`object_differs`). The row is then removed and the trail records `attachment.copy_failed` with the reason. The status and the metrics show how many copies wait, the age of the oldest, and the most attempts of any row. So a queue that does not drain is seen. The record of the send still holds the hash. A hash mode (`attachments: hash`) queues nothing: the record keeps the SHA-256 and the metadata only. Bytes kept in the database's own byte store have no encrypted object to copy, so their record keeps the hash too.
 
 An export adds `attachments/<attachment id>` to its package, decrypted and checked against the recorded SHA-256. The `copy` field of `attachments.jsonl` says `included`, `copy_pending` when push-audit has not made the copy yet, `rehydrating` for an archived copy, `unrecoverable` when the key was destroyed, or `unreadable`.
 
-push-audit needs the settings `PUSH_ATTACHMENT_STORE_*` and `PUSH_ATTACHMENT_KEY_*` of message-svc. It uses the key only to unwrap. On Azure, give its identity the role Storage Blob Data Reader on the attachment container. Give it the data action `Microsoft.KeyVault/vaults/keys/unwrap/action` on the key, in a custom role, and nothing else. This is a residual risk: push-audit can unwrap the data key of every attachment. Keep its identity apart from message-svc's. Local keys are 32-byte files, and the trail key must still differ from the attachment key.
+push-audit needs the settings `PUSH_ATTACHMENT_STORE_*` and `PUSH_ATTACHMENT_KEY_*` of message-svc. It refuses to start with `attachments: bytes` and the family `attachments` without them. The chart gives them whenever the attachments are in an object store, whatever `audit.attachments` says, so copies queued before a switch to `hash` are still made. The chart refuses `bytes` without an object store. It uses the key only to unwrap. On Azure, give its identity the role Storage Blob Data Reader on the attachment container. Give it the data action `Microsoft.KeyVault/vaults/keys/unwrap/action` on the key, in a custom role, and nothing else. This is a residual risk: push-audit can unwrap the data key of every attachment. Keep its identity apart from message-svc's. Local keys are 32-byte files, and the trail key must still differ from the attachment key.
 
 ## Admin access
 
@@ -914,7 +919,7 @@ Each status read, load, erasure and export queues an `audit.access` record befor
 
 ### The status
 
-The status holds the configuration version and the settings without secrets. It shows the archive's size against `quota.maxGb`, and its oldest and newest day. It shows the hot store's days, size and backlog. The backlog is the finalized days of the hot window that are not loaded, and `hot_behind` says there are some. It shows the sink's heartbeat and open outage, and the records waiting in the outbox. The archive's size is cached for ten minutes.
+The status holds the configuration version and the settings without secrets. It shows the archive's size against `quota.maxGb`, and its oldest and newest day. It shows the hot store's days, size and backlog. The backlog is the finalized days of the hot window that are not loaded, and `hot_behind` says there are some. It shows the sink's heartbeat and open outage, and the records waiting in the outbox. The archive's size, its tiers and the sizes of the families are cached for ten minutes. `attachment_copies` shows the copies that wait, the age of the oldest and the most attempts of any row.
 
 `archive` also holds `quota_level`, the bytes of each event family, the bytes in each tier, and the hints `tiering_lagging` and `expiry_lagging`. `hot` holds the bytes of each family. See "Capacity and tiers".
 

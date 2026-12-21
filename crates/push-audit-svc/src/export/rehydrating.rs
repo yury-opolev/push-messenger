@@ -71,6 +71,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_archived_manifest_is_asked_back_and_the_day_waits() {
+        use crate::archive::Stores;
+        use crate::archive::finalize::{manifest_name, recorded_manifest};
+        use crate::archive::ledger::FinalizedDay;
+        use crate::archive::objects::write_manifest;
+
+        let (locked, fake) = FakeVersionedBucket::store(Settings::azure());
+        let stores = Stores {
+            locked: locked.clone(),
+            staging: locked.clone(),
+            keys: std::sync::Arc::new(push_blob::keys::LocalKeyWrapper::from_keys([1; 32], None)),
+        };
+        let day = manifest(&[]);
+        let segment = push_audit::Segment {
+            day: day.day,
+            shard: 0,
+        };
+        let name = manifest_name(segment, 1);
+        write_manifest(&locked, &name, &day).await.unwrap();
+        let recorded = FinalizedDay {
+            shard: 0,
+            day: day.day,
+            manifest: day.hash(),
+            generation: 1,
+            parts: Vec::new(),
+        };
+        fake.set_tier(&name, Tier::Archive);
+
+        let waiting = recorded_manifest(&stores, &recorded).await;
+
+        assert!(
+            matches!(waiting, Err(ArchiveError::Rehydrating(_))),
+            "{waiting:?}"
+        );
+        assert_eq!(fake.rehydrations().len(), 1);
+    }
+
+    #[tokio::test]
     async fn a_day_whose_objects_are_online_reads() {
         let (store, fake) = FakeVersionedBucket::store(Settings::azure());
         store.create("days/0/a", b"x".to_vec()).await.unwrap();

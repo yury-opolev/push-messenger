@@ -10,7 +10,7 @@ use super::*;
 use crate::archive::family_size::FamilySizes;
 use crate::hot::HotDay;
 use crate::status::sources::LedgerSpan;
-use crate::status::{BridgeStatus, Families, LockSeen, SinkHealth};
+use crate::status::{BridgeStatus, CopyQueue, Families, LockSeen, SinkHealth};
 
 const GIB: u64 = 1 << 30;
 
@@ -56,6 +56,14 @@ impl StatusSources for Sized {
 
     async fn bridges(&self) -> Result<BridgeStatus, StatusError> {
         Ok(BridgeStatus::not_tracked())
+    }
+
+    async fn copy_queue(&self) -> Result<CopyQueue, StatusError> {
+        Ok(CopyQueue {
+            pending: 4,
+            oldest_queued_at: Some(Utc::now() - chrono::TimeDelta::seconds(90)),
+            max_attempts: 7,
+        })
     }
 
     async fn families(&self) -> Result<Families, StatusError> {
@@ -112,6 +120,11 @@ async fn the_page_has_the_sizes_and_the_family_gauges_of_each_store() {
     assert!(page.contains("push_audit_outbox_depth 3\n"));
     assert!(page.contains("push_audit_sink_healthy 0\n"));
     assert!(page.contains("push_audit_tiering_lagging 0\n"));
+    assert!(page.contains("push_audit_attachment_copies_pending 4\n"));
+    assert!(page.contains("push_audit_attachment_copy_max_attempts 7\n"));
+    let age = page.contains("copy_oldest_age_seconds 89\n")
+        || page.contains("copy_oldest_age_seconds 90\n");
+    assert!(age, "{page}");
     assert!(page.contains("push_audit_expiry_lagging 0\n"));
     assert!(page.contains("push_audit_family_bytes{store=\"hot\",family=\"messages\"} 500\n"));
     let share = (GIB * 80).div_ceil(100) * 300 / 400;

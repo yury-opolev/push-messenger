@@ -24,7 +24,8 @@ Notable changes for consumers of push-messenger. Newest first.
   longer refuse `attachments: bytes`. The new migrations are `0027_audit_day_family.sql` and
   `0028_audit_attachment_copy.sql` in the messaging database, and `0005_family_sizes.sql` in
   the hot database: run `push-message-svc migrate` and `push-audit migrate` after the upgrade.
-  Everything is Azure only. Nothing changes while audit is off.
+  The quota counts manifests and copies too. The status shows the copy queue. A legal
+  hold sweep reaches the copies. Everything is Azure only. Nothing changes while audit is off.
 
 - **Retention, expiry, crypto-shred erasure and legal hold (preview).** With
   `audit.erasure: cryptoShred`, push-audit seals the payload of each record of a person or an

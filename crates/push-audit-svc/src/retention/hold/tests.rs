@@ -44,6 +44,7 @@ async fn archive() -> (TrailStore, Arc<FakeVersionedBucket>) {
         "days/0/2026-12-19/part-0",
         "manifests/0/2026-12-19.json",
         "committed/0/2026-12-20.json",
+        "attachments/2026-12-20/0000-copy",
         "lock-probe/probe-1",
     ] {
         store.create(name, name.as_bytes().to_vec()).await.unwrap();
@@ -58,6 +59,10 @@ fn an_object_belongs_to_the_day_in_its_name() {
         day_of("manifests/0/2026-12-18.json"),
         Some(day("2026-12-18"))
     );
+    assert_eq!(
+        day_of("attachments/2026-12-18/0000-copy"),
+        Some(day("2026-12-18"))
+    );
     assert_eq!(day_of("lock-probe/probe-1"), None);
     assert_eq!(day_of("days/0"), None);
 }
@@ -69,11 +74,11 @@ async fn a_sweep_holds_every_version_of_every_day_and_leaves_the_probe() {
 
     let swept = sweep(&mut progress, &store, true, 1_000).await.unwrap();
 
-    assert_eq!(swept.versions, 6);
+    assert_eq!(swept.versions, 7);
     assert!(swept.complete);
     assert_eq!(swept.through, Some(day("2026-12-20")));
     let held = fake.held_versions();
-    assert_eq!(held.len(), 6);
+    assert_eq!(held.len(), 7);
     assert!(held.iter().all(|(name, _)| !name.starts_with("lock-probe")));
     assert_eq!(progress.state, Some((true, Some(day("2026-12-20")))));
 }
@@ -95,8 +100,8 @@ async fn a_sweep_that_stops_goes_on_from_the_last_day_it_finished() {
         (second.versions, second.through),
         (2, Some(day("2026-12-19")))
     );
-    assert_eq!((rest.versions, rest.complete), (1, true));
-    assert_eq!(fake.held_versions().len(), 6);
+    assert_eq!((rest.versions, rest.complete), (2, true));
+    assert_eq!(fake.held_versions().len(), 7);
 }
 
 #[tokio::test]
@@ -109,7 +114,7 @@ async fn turning_the_hold_off_clears_every_hold_and_never_held_archives_are_not_
     let mut never = Memory::default();
     let untouched = sweep(&mut never, &store, false, 1_000).await.unwrap();
 
-    assert_eq!(cleared.versions, 6);
+    assert_eq!(cleared.versions, 7);
     assert!(fake.held_versions().is_empty());
     assert_eq!(
         untouched,

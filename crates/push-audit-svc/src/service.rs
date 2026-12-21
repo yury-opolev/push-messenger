@@ -23,7 +23,7 @@ use crate::admin;
 use crate::archive::ledger::Ledger;
 use crate::archive::recover::Recovery;
 use crate::archive::{Archive, Stores};
-use crate::attachments::run::CopyLoop;
+use crate::attachments::{self, run::CopyLoop};
 use crate::config::{HotConfig, ServiceConfig, Startup, from_lookup};
 use crate::drain::Drain;
 use crate::erasure::request::Eraser;
@@ -204,8 +204,13 @@ async fn copy_attachments(
 ) -> anyhow::Result<()> {
     let keys = shared.keys.clone();
     let trail = shared.trail.clone();
-    if let Some(copying) = CopyLoop::open(lookup, shared.stores, keys, trail).await? {
-        copying.start(shared.connector.clone(), shutdown);
+    match CopyLoop::open(lookup, shared.stores, keys, trail).await? {
+        Some(copying) => copying.start(shared.connector.clone(), shutdown),
+        None if attachments::run::wanted(&shared.config.audit) => anyhow::bail!(
+            "audit.attachments bytes needs PUSH_ATTACHMENT_STORE_* and PUSH_ATTACHMENT_KEY_*: \
+             without them push-audit cannot copy the bytes that message-svc queues"
+        ),
+        None => {}
     }
     Ok(())
 }

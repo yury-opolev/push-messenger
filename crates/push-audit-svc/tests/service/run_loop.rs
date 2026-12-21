@@ -342,7 +342,7 @@ struct Files {
 fn files(directory: &std::path::Path, enabled: bool) -> Files {
     let settings = directory.join("audit.json");
     let text = format!(
-        r#"{{"enabled": {enabled}, "hot": {{"backend": "none"}}, "retention": {{"days": 365, "deletedAccountDays": 365}},
+        r#"{{"enabled": {enabled}, "attachments": "hash", "hot": {{"backend": "none"}}, "retention": {{"days": 365, "deletedAccountDays": 365}},
         "sink": {{"primary": {{"type": "immutableBlob", "provider": "s3", "container": "trail",
         "keyRef": "trail-key"}}}}}}"#
     );

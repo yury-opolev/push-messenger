@@ -84,81 +84,94 @@ fn labeled(page: &mut String, name: &str, help: &str, store: &str, sizes: &BTree
 /// The page of gauges for `status`.
 pub fn render(status: &Status) -> String {
     let mut page = String::new();
-    let archive = &status.archive;
-    gauge(
-        &mut page,
-        "push_audit_quota_level",
-        "0 below 80 percent of the quota, 1 from 80, 2 from 95, 3 from 100.",
-        archive.quota_level.gauge(),
-    );
-    gauge(
-        &mut page,
-        "push_audit_archive_bytes",
-        "Bytes the archive takes.",
-        archive.bytes,
-    );
-    gauge(
-        &mut page,
-        "push_audit_archive_quota_bytes",
-        "Bytes the quota allows.",
-        archive.quota_bytes,
-    );
-    gauge(
-        &mut page,
-        "push_audit_hot_bytes",
-        "Bytes the hot store takes.",
-        status.hot.bytes,
-    );
-    gauge(
-        &mut page,
-        "push_audit_outbox_depth",
-        "Records waiting in the outbox.",
-        status.sink.outbox_depth,
-    );
-    gauge(
-        &mut page,
-        "push_audit_sink_healthy",
-        "1 while the sink writer's heartbeat is fresh and no outage is open.",
-        u8::from(status.sink.healthy),
-    );
+    let gauges = plain_gauges(status).into_iter().chain(copy_gauges(status));
+    for (name, help, value) in gauges {
+        gauge(&mut page, name, help, value);
+    }
     let _ = writeln!(
         page,
         "# HELP push_audit_tier_bytes Bytes of the archive's day objects in an access tier.\n\
          # TYPE push_audit_tier_bytes gauge"
     );
-    for (tier, bytes) in &archive.tiers {
+    for (tier, bytes) in &status.archive.tiers {
         let _ = writeln!(page, "push_audit_tier_bytes{{tier=\"{tier}\"}} {bytes}");
     }
-    gauge(
-        &mut page,
-        "push_audit_tiering_lagging",
-        "1 while an object is in a warmer tier than the lifecycle policy says.",
-        u8::from(archive.tiering_lagging),
-    );
-    gauge(
-        &mut page,
-        "push_audit_expiry_lagging",
-        "1 while an object outlives the lifecycle policy's delete rule.",
-        u8::from(archive.expiry_lagging),
-    );
     let help = "Bytes an event family takes.";
-    labeled(
-        &mut page,
-        "push_audit_family_bytes",
-        help,
-        "archive",
-        &archive.families,
-    );
-    labeled(
-        &mut page,
-        "push_audit_family_bytes",
-        help,
-        "hot",
-        &status.hot.families,
-    );
+    let name = "push_audit_family_bytes";
+    labeled(&mut page, name, help, "archive", &status.archive.families);
+    labeled(&mut page, name, help, "hot", &status.hot.families);
     page
 }
 
+/// The gauges without labels: name, help and value.
+fn plain_gauges(status: &Status) -> Vec<(&'static str, &'static str, i64)> {
+    let archive = &status.archive;
+    let size = |bytes: u64| i64::try_from(bytes).unwrap_or(i64::MAX);
+    vec![
+        (
+            "push_audit_quota_level",
+            "0 below 80 percent of the quota, 1 from 80, 2 from 95, 3 from 100.",
+            i64::from(archive.quota_level.gauge()),
+        ),
+        (
+            "push_audit_archive_bytes",
+            "Bytes the archive takes.",
+            size(archive.bytes),
+        ),
+        (
+            "push_audit_archive_quota_bytes",
+            "Bytes the quota allows.",
+            size(archive.quota_bytes),
+        ),
+        (
+            "push_audit_hot_bytes",
+            "Bytes the hot store takes.",
+            size(status.hot.bytes),
+        ),
+        (
+            "push_audit_outbox_depth",
+            "Records waiting in the outbox.",
+            status.sink.outbox_depth,
+        ),
+        (
+            "push_audit_sink_healthy",
+            "1 while the sink writer's heartbeat is fresh and no outage is open.",
+            i64::from(status.sink.healthy),
+        ),
+        (
+            "push_audit_tiering_lagging",
+            "1 while an object is in a warmer tier than the lifecycle policy says.",
+            i64::from(archive.tiering_lagging),
+        ),
+        (
+            "push_audit_expiry_lagging",
+            "1 while an object outlives the lifecycle policy's delete rule.",
+            i64::from(archive.expiry_lagging),
+        ),
+    ]
+}
+
+/// The gauges of the queue of attachment copies.
+fn copy_gauges(status: &Status) -> Vec<(&'static str, &'static str, i64)> {
+    let copies = &status.attachment_copies;
+    vec![
+        (
+            "push_audit_attachment_copies_pending",
+            "Copies of attachment bytes that wait in the queue.",
+            copies.pending,
+        ),
+        (
+            "push_audit_attachment_copy_oldest_age_seconds",
+            "How long the oldest queued copy has waited.",
+            copies.oldest_age_seconds,
+        ),
+        (
+            "push_audit_attachment_copy_max_attempts",
+            "The most attempts any queued copy has had.",
+            copies.max_attempts,
+        ),
+    ]
+}
 async fn page(State(watcher): State<Arc<Watcher>>) -> Response {
     match watcher.check().await {
         Ok(checked) => (

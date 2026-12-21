@@ -52,6 +52,7 @@ fn inputs() -> StatusInputs {
         bridges: BridgeStatus::not_tracked(),
         families: Families::default(),
         tiers: Tiers::default(),
+        copies: Default::default(),
     }
 }
 
@@ -369,4 +370,29 @@ fn the_bytes_of_the_day_objects_are_counted_in_each_tier() {
     assert_eq!(status.archive.tiers["hot"], 15);
     assert_eq!(status.archive.tiers["archive"], 100);
     assert!(!status.archive.tiering_lagging && !status.archive.expiry_lagging);
+}
+
+#[test]
+fn the_copy_backlog_shows_how_many_wait_how_long_and_how_often_they_failed() {
+    let queue = CopyQueue {
+        pending: 3,
+        oldest_queued_at: Some(now() - TimeDelta::seconds(600)),
+        max_attempts: 9,
+    };
+
+    let status = build(&StatusInputs {
+        copies: queue,
+        ..inputs()
+    });
+    let idle = build(&inputs());
+
+    assert_eq!(
+        (
+            status.attachment_copies.pending,
+            status.attachment_copies.oldest_age_seconds,
+            status.attachment_copies.max_attempts
+        ),
+        (3, 600, 9)
+    );
+    assert_eq!(idle.attachment_copies.oldest_age_seconds, 0);
 }
