@@ -4,7 +4,7 @@ references, controller-neutral Ingress and immutable image references.
 Renders without a kubeconfig, parses complete resources and never prints rendered
 output (a chart-managed render contains credentials). Synthetic values only.
 
-    python deploy/helm/test-portability.py [--case secrets|mounted|email|ingress|images|storage|numbers|audit|audit-service]
+    python deploy/helm/test-portability.py [--case secrets|mounted|email|ingress|images|storage|numbers|audit|audit-service|audit-tables]
 """
 
 import argparse
@@ -19,7 +19,7 @@ import yaml
 CHART = Path(__file__).resolve().parent / "push-messenger"
 parser = argparse.ArgumentParser()
 parser.add_argument("--case", choices=["secrets", "mounted", "email", "ingress", "images", "storage",
-                                       "numbers", "audit", "audit-service"])
+                                       "numbers", "audit", "audit-service", "audit-tables"])
 args = parser.parse_args()
 
 
@@ -611,8 +611,14 @@ def audit_service():
     runpy.run_path(str(Path(__file__).with_name("test-audit-service.py")), run_name="__main__")
 
 
+def audit_tables():
+    """push-audit with its hot store in Azure Table Storage (test-audit-tables.py)."""
+    runpy.run_path(str(Path(__file__).with_name("test-audit-tables.py")), run_name="__main__")
+
+
 tests = {"secrets": secrets, "mounted": mounted, "email": email, "ingress": ingress, "images": images,
-         "storage": storage, "numbers": numbers, "audit": audit, "audit-service": audit_service}
+         "storage": storage, "numbers": numbers, "audit": audit, "audit-service": audit_service,
+         "audit-tables": audit_tables}
 for name, test in tests.items():
     if args.case is None or args.case == name:
         test()

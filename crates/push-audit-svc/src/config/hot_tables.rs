@@ -101,20 +101,27 @@ fn endpoint(lookup: &dyn Fn(&str) -> Option<String>, account: &str) -> Result<Ur
             .map_err(|_| invalid("no endpoint can be made from the account"));
     };
     let url = Url::parse(text.trim()).map_err(|_| invalid("expected a URL"))?;
-    let loopback = url.host().is_some_and(|host| match host {
-        url::Host::Domain(name) => name == "localhost",
-        url::Host::Ipv4(address) => address.is_loopback(),
-        url::Host::Ipv6(address) => address.is_loopback(),
-    });
-    let scheme_ok = url.scheme() == "https" || (url.scheme() == "http" && loopback);
-    let plain = url.username().is_empty()
-        && url.password().is_none()
-        && url.query().is_none()
-        && url.fragment().is_none();
-    if scheme_ok && plain {
+    if is_safe_endpoint(&url) {
         return Ok(url);
     }
     Err(invalid(
         "expected https, or http on this machine, without a user name, query or fragment",
     ))
+}
+
+fn is_safe_endpoint(url: &Url) -> bool {
+    let scheme_ok = url.scheme() == "https" || (url.scheme() == "http" && is_loopback(url));
+    let plain = url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none();
+    scheme_ok && plain
+}
+
+fn is_loopback(url: &Url) -> bool {
+    url.host().is_some_and(|host| match host {
+        url::Host::Domain(name) => name == "localhost",
+        url::Host::Ipv4(address) => address.is_loopback(),
+        url::Host::Ipv6(address) => address.is_loopback(),
+    })
 }
