@@ -371,6 +371,7 @@ async fn the_binary_drains_into_sealed_file_stores_until_it_is_stopped() {
         .env("PUSH_AUDIT_STAGING_URL", &files.staging_url)
         .env("PUSH_AUDIT_KEY_PROVIDER", "local")
         .env("PUSH_AUDIT_KEY_FILE", &files.key)
+        .env("PUSH_AUDIT_UNLOCKED_ARCHIVE", "1")
         .spawn()
         .unwrap();
     world.drained().await;
@@ -420,6 +421,7 @@ async fn serve_opens_the_stores_and_key_and_drains_until_shutdown() {
             "PUSH_AUDIT_KEY_FILE",
             files.key.to_str().unwrap().to_string(),
         ),
+        ("PUSH_AUDIT_UNLOCKED_ARCHIVE", "1".to_string()),
     ]);
     let lookup = |name: &str| variables.get(name).cloned();
     let Ok(push_audit_svc::Startup::Run(config)) = push_audit_svc::config::from_lookup(&lookup)

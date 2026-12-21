@@ -19,9 +19,10 @@ use tokio_util::sync::CancellationToken;
 use crate::archive::ledger::Ledger;
 use crate::archive::recover::Recovery;
 use crate::archive::{Archive, Stores};
-use crate::config::{ServiceConfig, Startup, from_lookup};
+use crate::config::{ServiceConfig, Startup, UNLOCKED_ARCHIVE, from_lookup};
 use crate::drain::{Drain, DrainError};
-use crate::sink;
+use crate::lock_probe;
+use crate::sink::{self, TrailStore};
 
 /// How the drain paces itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,10 +75,30 @@ pub async fn serve(
         staging: sink::open(&config.staging_url).await.context("staging")?,
         keys: config.key.build(lookup).await?,
     };
+    check_lock(config.probe_lock, &stores.locked).await?;
     let azure = config.azure.as_ref().map(AzureConfig::source).transpose()?;
     let tokens = tokens_for(&config.database, azure.as_ref(), shutdown.clone()).await?;
     let connector = Connector::for_target(&config.database, tokens.as_ref())?;
     drain_until(&connector, &stores, settings, &shutdown).await;
+    Ok(())
+}
+
+/// Proves the archive's lock, unless the development override skips the probe.
+async fn check_lock(probe_lock: bool, archive: &TrailStore) -> anyhow::Result<()> {
+    if !probe_lock {
+        tracing::warn!(
+            "{UNLOCKED_ARCHIVE}=1 skips the lock probe, so nothing proves that the archive \
+             refuses changes; use it for development only"
+        );
+        return Ok(());
+    }
+    let probe = lock_probe::probe(archive, Timestamp(Utc::now()))
+        .await
+        .context("the archive's lock")?;
+    tracing::info!(
+        probe,
+        "the archive refused to change or delete the lock probe"
+    );
     Ok(())
 }
 

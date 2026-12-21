@@ -116,7 +116,7 @@ message-svc reads the settings file at start, checks it and logs it. Settings th
 
 ### Preview only
 
-Audit is a preview. Use it in staging only. The preview now covers the outbox, the disclosure and the sink writer with its archive. The hot store, exports, retention and the startup check of the storage lock come in later stages. Turning audit on also needs `PUSH_AUDIT_PREVIEW=1`, or message-svc and push-audit refuse to start. message-svc also refuses settings that it cannot honour yet, rather than weaken them:
+Audit is a preview. Use it in staging only. The preview now covers the outbox, the disclosure and the sink writer with its archive. The hot store, exports and retention come in later stages. Turning audit on also needs `PUSH_AUDIT_PREVIEW=1`, or message-svc and push-audit refuse to start. message-svc also refuses settings that it cannot honour yet, rather than weaken them:
 
 - `onSinkFailure: failClosed`, which needs the sink writer's heartbeat. It is not written yet.
 - `attachments: bytes` while `include` has `attachments`, which needs the copy of the bytes. Use `hash` or `metadata`.
@@ -346,12 +346,19 @@ The trail key uses the key providers of attachments under its own names. push-au
 | `PUSH_AUDIT_KEY_PROVIDER` | `local`, or a cloud provider such as `azure-key-vault`, `aws-kms` or `gcp-kms`. |
 | `PUSH_AUDIT_KEY_FILE`, `PUSH_AUDIT_KEY_FILE_SECONDARY` | With `local`: files of 32 key bytes. The secondary only unwraps, during a rotation. |
 | `PUSH_AUDIT_KEY_ID`, `PUSH_AUDIT_KEY_UNWRAP_IDS` | With a cloud provider: the key, and older keys that only unwrap. |
+| `PUSH_AUDIT_UNLOCKED_ARCHIVE` | `1` skips the check of the storage lock. For development only. |
 
 A store URL is `file:///path`, `s3://bucket/prefix`, `gs://bucket/prefix` or `https://account.blob.core.windows.net/container/prefix`. A store in memory is refused, because it loses the trail on restart. Local files are synced to disk after each write and delete. A file can become visible before its sync fails. So push-audit syncs a staged part again before it deletes the part's rows, and a finalized day's objects and manifest again before it deletes the day's parts.
 
 ### The storage lock
 
-The archive store must refuse to change or delete an object for the retention period. Set that policy on the container or bucket: a time-based retention policy on Azure, a default retention in compliance mode on S3, or a retention policy on GCS. push-audit itself only creates objects and never replaces one. It does not yet check the lock at start. Until it does, nothing proves that the store refuses changes. Keep staging in a separate container or bucket without a lock.
+The archive store must refuse to change or delete an object for the retention period. Set that policy on the container or bucket: a time-based retention policy on Azure, a default retention in compliance mode on S3, or a retention policy on GCS. push-audit itself only creates objects and never replaces one. Keep staging in a separate container or bucket without a lock.
+
+At start, push-audit checks the lock. It writes a small probe object under `lock-probe/` in the archive. Then it tries to overwrite the probe and to delete it. Both must fail, and the probe must read back unchanged. Otherwise push-audit stops with an error. The probe stays in the archive, as the lock demands, so each start leaves one small object.
+
+`PUSH_AUDIT_UNLOCKED_ARCHIVE=1` skips the probe. Use it for development only, with a store of local files. push-audit then warns at each start that nothing proves the lock.
+
+The probe was tested against stores that refuse changes and stores that allow them. It was not tested against a real locked container. S3 Object Lock keeps each version instead of refusing a write, so an S3 archive fails the probe for now. A probe that understands versions comes later.
 
 ### Limits
 
