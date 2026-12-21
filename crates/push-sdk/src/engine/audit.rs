@@ -75,18 +75,26 @@ impl Shared {
         self.learn_audit_status(AuditSelf::from_wire(status));
     }
 
-    /// Records the user's own audit status, and tells the app when it changed.
-    pub fn learn_audit_status(&self, status: Option<AuditSelf>) {
+    /// Records the user's own audit status, and tells the app when it changed. True if it
+    /// changed.
+    pub fn learn_audit_status(&self, status: Option<AuditSelf>) -> bool {
         let stored = self.store().set_audit_status(status);
         match stored {
-            Ok(true) => self.emit(Event::AuditStatusChanged(status)),
-            Ok(false) => {}
-            Err(error) => tracing::warn!(code = error.code(), "could not store the audit status"),
+            Ok(changed) => {
+                if changed {
+                    self.emit(Event::AuditStatusChanged(status));
+                }
+                changed
+            }
+            Err(error) => {
+                tracing::warn!(code = error.code(), "could not store the audit status");
+                false
+            }
         }
     }
 
     /// A notice tells whether the user opted out: a change made on another device. True
-    /// when the status is known, so the notice set it.
+    /// when it changed the known status.
     fn learn_opt_out(&self, opted_out: bool) -> bool {
         let known = self.store().audit_status();
         let Ok(Some(status)) = known else {
@@ -95,8 +103,7 @@ impl Shared {
         self.learn_audit_status(Some(AuditSelf {
             opted_out,
             ..status
-        }));
-        true
+        }))
     }
 }
 
@@ -562,6 +569,38 @@ mod tests {
             !f.events()
                 .iter()
                 .any(|event| matches!(event, Event::AuditStatusChanged(_)))
+        );
+    }
+
+    #[test]
+    fn a_notice_that_changes_nothing_does_not_hold_back_an_opt_out_answer() {
+        let mut f = fixture();
+        let status = AuditSelf {
+            enabled: true,
+            opt_out_available: true,
+            opted_out: false,
+        };
+        f.shared.learn_audit_status(Some(status));
+        f.events();
+        let set = request::Body::SetAuditOptOut(v1::SetAuditOptOut {
+            opted_out: Some(true),
+        });
+        f.engine.on_request(5, &set);
+        f.frame(flags(f.conversation, Some(wire(true, false))));
+        let reply = response::Body::AuditOptOut(v1::AuditSelf {
+            enabled: true,
+            opt_out_available: true,
+            opted_out: true,
+        });
+        f.engine.on_answer(&answer(5, reply));
+        let opted_out = AuditSelf {
+            opted_out: true,
+            ..status
+        };
+        assert_eq!(f.shared.store().audit_status().unwrap(), Some(opted_out));
+        assert!(
+            f.events()
+                .contains(&Event::AuditStatusChanged(Some(opted_out)))
         );
     }
 }

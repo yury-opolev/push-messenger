@@ -98,7 +98,7 @@ impl Store {
             "INSERT INTO pending_conversation_flags (id, hidden, peer_deleted, audit)
              VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (id) DO UPDATE SET hidden = excluded.hidden,
-                 peer_deleted = MAX(peer_deleted, excluded.peer_deleted),
+                 peer_deleted = MAX(COALESCE(peer_deleted, 0), excluded.peer_deleted),
                  audit = COALESCE(excluded.audit, audit)",
             values,
         )?;
@@ -371,5 +371,24 @@ mod tests {
             matches!(kept, Flagged::Unchanged),
             "no notice keeps the stored one"
         );
+    }
+
+    #[test]
+    fn a_deleted_peer_waiting_after_a_direct_opened_notice_stays_deleted() {
+        let mut f = fixture();
+        let early = ConversationId::new();
+        assert_eq!(f.store.apply_audit(early, notice(true)).unwrap(), None);
+        let deleted = v1::ConversationFlags {
+            peer_deleted: true,
+            ..live_flags(early, false, None)
+        };
+        f.store.apply_live_flags(early, &deleted).unwrap();
+        let stored = f
+            .store
+            .apply_summary(&summary_of(&f, early), true)
+            .unwrap()
+            .unwrap();
+        assert!(stored.peer_deleted);
+        assert_eq!(stored.audit, Some(notice(true)));
     }
 }
