@@ -200,6 +200,7 @@ const AGENT_LIMIT_PATH: &str = "/v1/admin/users/agent-limit";
 const ADMIN_FLAG_PATH: &str = "/v1/admin/users/admin";
 const DISABLE_PATH: &str = "/v1/admin/users/disable";
 const ENABLE_PATH: &str = "/v1/admin/users/enable";
+const DELETE_AGENT_PATH: &str = "/v1/admin/users/delete-agent";
 const OPERATOR_INVITATIONS_PATH: &str = "/v1/admin/operator-invitations";
 const TEMPLATES_PATH: &str = "/v1/admin/templates";
 const TEMPLATE_PATH: &str = "/v1/admin/templates/{template}";
@@ -217,6 +218,7 @@ pub(crate) const OPERATOR_PATHS: &[&str] = &[
     ADMIN_FLAG_PATH,
     DISABLE_PATH,
     ENABLE_PATH,
+    DELETE_AGENT_PATH,
     OPERATOR_INVITATIONS_PATH,
     TEMPLATES_PATH,
     TEMPLATE_PATH,
@@ -236,6 +238,7 @@ pub fn admin_router(admin: AdminApi) -> Router {
         )
         .route(DISABLE_PATH, post(accounts::disable_person))
         .route(ENABLE_PATH, post(accounts::enable_person))
+        .route(DELETE_AGENT_PATH, post(accounts::delete_agent))
         .route(
             OPERATOR_INVITATIONS_PATH,
             post(accounts::operator_invitation),

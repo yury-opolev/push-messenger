@@ -164,8 +164,9 @@ provider (a released key gets 401 `token_invalid`; see
 `security` log line `auth.agent.identity_released` names the agent, owner, tenant, subject
 and client app. The released app is then unenrolled: without a code it gets 403
 `sign_in_not_permitted`; with a fresh code (of any owner) it enrolls a new agent. Only
-owner deletion disables an agent account; admin revoke-sessions is a sign-out and keeps the
-identity. Live sockets close **4003** after the durable revocation relay; no messages or
+deletion disables an agent account, and only the owner, an admin or the operator can delete
+([who may](invitations-and-admins.md#deleting-an-agent)); admin revoke-sessions is a
+sign-out and keeps the identity. Live sockets close **4003** after the durable revocation relay; no messages or
 account history are deleted. The disabled handle remains reserved, but disabled/pending
 accounts are absent from public lookups. In batch profiles (`GET /v1/users?ids=…`) a
 deleted agent that the caller could already see (a shared conversation or contact) is a
@@ -379,7 +380,7 @@ See [SDK bindings](sdk-bindings.md#owned-agents) for typed list methods.
 ### People, admins and invitations
 
 The same listener serves the routes that set the admin flag, disable and enable a person,
-and make an invitation that no person made. The
+delete an agent, and make an invitation that no person made. The
 [full guide](invitations-and-admins.md) has the answers and examples.
 
 | Method/path | Body | Response |
@@ -388,6 +389,7 @@ and make an invitation that no person made. The
 | `GET /v1/admin/users/admin?user_id=<uuid>` or `?handle=erin` | none | the same object |
 | `POST /v1/admin/users/disable` | a selector | `{user_id,handle,disabled_at,devices_revoked}` |
 | `POST /v1/admin/users/enable` | a selector | `{user_id,handle,disabled_at:null}` |
+| `POST /v1/admin/users/delete-agent` | a selector | `{user_id,owner_user_id}` |
 | `POST /v1/admin/operator-invitations` | `{note?,lifetime_hours?}` | 201 `{invitation_id,code,expires_at}` |
 
 ### Joining with an invitation

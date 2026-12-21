@@ -18,6 +18,15 @@ Notable changes for consumers of push-messenger. Newest first.
   Additive auth migration `0013_invitations.sql`.
   See [invitations and admins](docs/invitations-and-admins.md).
 
+- **An admin or the operator can delete any agent.** `DELETE /v1/admin/agents/{agent_id}`
+  on the public listener (204; anyone but an admin gets 404) and
+  `POST /v1/admin/users/delete-agent` on the admin listener (`{user_id, owner_user_id}`).
+  Both run the owner's own delete: the account is disabled, `user.deleted` is written,
+  devices are revoked and identities are freed. This works for an enrolled agent whose owner
+  is disabled too. It cannot be undone, and a waiting or deleted agent is 404. New security
+  events `admin.agent.deleted` and `auth.admin.agent_deleted`. An admin still cannot write
+  as an agent, answer for it or change it.
+
 - **Audit archive hardening (preview).** push-audit reaches S3-compatible stores, such as
   MinIO, with `PUSH_AUDIT_S3_ENDPOINT`, `_REGION`, `_PATH_STYLE`, `_ALLOW_HTTP` and key
   files. Each object written to S3 carries its SHA-256, as S3 Object Lock requires.

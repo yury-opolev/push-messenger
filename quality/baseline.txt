@@ -588,7 +588,6 @@ function-lines	apps/push-agent-tray refresher	129
 function-lines	apps/push-agent-tray switch_over	87
 function-lines	bindings/ffi call_event	72
 function-lines	bindings/ffi event	82
-function-lines	crates/push-auth-core Auth::change_agent	81
 function-lines	crates/push-auth-core Auth::enroll_agent	107
 function-lines	crates/push-auth-core Auth::refresh	110
 function-lines	crates/push-auth-core Auth::register_device	81

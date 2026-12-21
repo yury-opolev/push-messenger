@@ -133,9 +133,9 @@ pub(crate) async fn audit(State(api): State<Api>, request: Request, next: Next) 
     response
 }
 
-/// The view event of a route an admitted admin read, whatever the answer was: a failed
-/// view is logged as the route's own event (the line carries the status and the code), so
-/// probing by an admin shows. `admin.refused` stays for everyone else.
+/// The event of a route an admitted admin read or deleted by, whatever the answer was: a
+/// failed one is logged as the route's own event (the line carries the status and the
+/// code), so probing by an admin shows. `admin.refused` stays for everyone else.
 fn admitted_view_event(
     method: &Method,
     route: &str,
@@ -298,6 +298,7 @@ mod tests {
                 "admin.invitation.listed",
                 "admin.invitation.revoked",
                 "admin.view.agents",
+                "admin.agent.deleted",
                 "admin.view.conversations",
                 "admin.view.history",
                 "admin.view.attachment_link",

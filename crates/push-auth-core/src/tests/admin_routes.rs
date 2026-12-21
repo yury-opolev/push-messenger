@@ -25,6 +25,7 @@ use crate::{Auth, AuthError, Tokens};
 
 const INVITATIONS: &str = "/v1/admin/invitations";
 const AGENTS: &str = "/v1/admin/agents";
+const AGENT: &str = "/v1/admin/agents/{agent_id}";
 const REVOKE: &str = "/v1/admin/invitations/{invitation_id}/revoke";
 const CONVERSATIONS: &str = "/v1/admin/agents/{agent_id}/conversations";
 const MESSAGES: &str = "/v1/admin/agents/{agent_id}/conversations/{conversation_id}/messages";
@@ -145,7 +146,7 @@ pub(super) async fn raw(
 }
 
 /// The admin routes, with made-up ids in the paths.
-fn routes() -> [(&'static str, String); 8] {
+fn routes() -> [(&'static str, String); 9] {
     let made_up = |template: &str| {
         template
             .replace("{invitation_id}", &Uuid::now_v7().to_string())
@@ -159,6 +160,7 @@ fn routes() -> [(&'static str, String); 8] {
         ("GET", INVITATIONS.to_owned()),
         ("POST", made_up(REVOKE)),
         ("GET", AGENTS.to_owned()),
+        ("DELETE", made_up(AGENT)),
         ("GET", made_up(CONVERSATIONS)),
         ("GET", made_up(MESSAGES)),
         ("GET", made_up(ATTACHMENT)),
@@ -166,10 +168,11 @@ fn routes() -> [(&'static str, String); 8] {
     ]
 }
 
-const ALL_PATHS: [&str; 7] = [
+const ALL_PATHS: [&str; 8] = [
     INVITATIONS,
     REVOKE,
     AGENTS,
+    AGENT,
     CONVERSATIONS,
     MESSAGES,
     ATTACHMENT,

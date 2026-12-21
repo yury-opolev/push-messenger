@@ -10,8 +10,9 @@ use axum::Router;
 use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -28,6 +29,7 @@ use crate::rules::Invalid;
 const INVITATIONS_PATH: &str = "/v1/admin/invitations";
 const REVOKE_PATH: &str = "/v1/admin/invitations/{invitation_id}/revoke";
 const AGENTS_PATH: &str = "/v1/admin/agents";
+const AGENT_PATH: &str = "/v1/admin/agents/{agent_id}";
 const CONVERSATIONS_PATH: &str = "/v1/admin/agents/{agent_id}/conversations";
 const MESSAGES_PATH: &str = "/v1/admin/agents/{agent_id}/conversations/{conversation_id}/messages";
 const ATTACHMENT_LINK_PATH: &str = "/v1/admin/agents/{agent_id}/conversations/{conversation_id}/messages/{message_id}/attachments/{attachment_id}/link";
@@ -42,6 +44,7 @@ pub(crate) const PUBLIC_ADMIN_PATHS: &[&str] = &[
     INVITATIONS_PATH,
     REVOKE_PATH,
     AGENTS_PATH,
+    AGENT_PATH,
     CONVERSATIONS_PATH,
     MESSAGES_PATH,
     ATTACHMENT_LINK_PATH,
@@ -57,6 +60,7 @@ pub(crate) fn admin_routes() -> Router<Api> {
         )
         .route(REVOKE_PATH, post(invitation_routes::revoke))
         .route(AGENTS_PATH, get(list_agents))
+        .route(AGENT_PATH, delete(delete_agent))
         .route(CONVERSATIONS_PATH, get(conversations))
         .route(MESSAGES_PATH, get(messages))
         .route(ATTACHMENT_LINK_PATH, get(attachment_link))
@@ -123,6 +127,42 @@ pub(crate) async fn list_agents(
             answer["next"] = json!(last.user_id);
         }
         Ok(Json(answer).into_response())
+    }
+    .await;
+    finish(result, audit)
+}
+
+/// `DELETE /v1/admin/agents/{agent_id}`: 204 with no body, after what the owner's own delete
+/// does (see `Auth::delete_enrolled_agent`). A bad id, and an agent that is pending,
+/// deleted or unknown, or a person, are all the `NotFound` of a missing path, after the
+/// gate. The agent is in the audit line before the delete, and a failed delete of an
+/// admitted admin is logged as `admin.agent.deleted` too, with its status and code.
+pub(crate) async fn delete_agent(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    ClientIp(ip): ClientIp,
+    agent_id: Result<Path<String>, PathRejection>,
+) -> Response {
+    let mut audit = OwnerAudit::default();
+    let result = async {
+        admin_of(&api, &headers, ip, Action::AgentManagement, &mut audit).await?;
+        let Ok(Path(agent_id)) = agent_id else {
+            return Err(AuthError::NotFound);
+        };
+        let agent = path_user(&agent_id)?;
+        audit.agent = Some(agent);
+        let owner = api
+            .auth
+            .delete_enrolled_agent(agent)
+            .await
+            .map_err(|error| match error {
+                AuthError::UserNotFound | AuthError::AgentNotFound | AuthError::Invalid(_) => {
+                    AuthError::NotFound
+                }
+                other => other,
+            })?;
+        audit.agent_owner = Some(owner);
+        Ok(StatusCode::NO_CONTENT.into_response())
     }
     .await;
     finish(result, audit)

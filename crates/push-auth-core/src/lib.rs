@@ -7,6 +7,7 @@
 
 pub mod admin;
 mod admin_view;
+mod agent_deletion;
 pub mod agent_key;
 mod agent_view;
 mod agents;

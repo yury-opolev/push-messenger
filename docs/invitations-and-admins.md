@@ -4,8 +4,8 @@ This guide covers four linked features of auth-svc:
 
 - a join policy that can ask a new person for an invitation;
 - one-time invitation codes, made by admins or by the operator;
-- admins, who make invitations and read any agent's history, read-only;
-- disabling a person, which the operator does.
+- admins, who make invitations, read any agent's history and can delete any agent;
+- disabling a person, which the operator does. The operator can also delete any agent.
 
 The operator is the person who holds the admin token. The operator routes run on the admin
 listener ([admin API](entra-sign-in.md#admin-api)). An admin is a person with the admin
@@ -109,9 +109,9 @@ next request. No session is ended.
 
 `GET /v1/users/me` shows `is_admin` for the caller only. Public profiles never carry it.
 
-### The five operator routes
+### The six operator routes
 
-All five run on the admin listener only, with the admin bearer token. They share its rate
+All six run on the admin listener only, with the admin bearer token. They share its rate
 limits and `no-store` answers. A user selector is exactly one of `user_id`, `handle`,
 `entra` or `external`, as for `revoke-sessions`. An unknown user is 404 `user_not_found`.
 
@@ -122,6 +122,7 @@ limits and `no-store` answers. A user selector is exactly one of `user_id`, `han
 | `POST /v1/admin/operator-invitations` | `{note?, lifetime_hours?}`, or no body | 201 `{invitation_id, code, expires_at}` |
 | `POST /v1/admin/users/disable` | a selector | `{user_id, handle, disabled_at, devices_revoked}` |
 | `POST /v1/admin/users/enable` | a selector | `{user_id, handle, disabled_at: null}` |
+| `POST /v1/admin/users/delete-agent` | a selector | `{user_id, owner_user_id}` |
 
 Setting the flag on an agent or an app account is 400 `invalid`. So is setting it on a
 disabled person.
@@ -152,6 +153,11 @@ curl -sS -X POST http://127.0.0.1:8082/v1/admin/users/enable \
   -H "Authorization: Bearer $PUSH_AUTH_ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"handle":"erin"}'
+
+curl -sS -X POST http://127.0.0.1:8082/v1/admin/users/delete-agent \
+  -H "Authorization: Bearer $PUSH_AUTH_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"handle":"atlas"}'
 ```
 
 An invitation the operator makes has no creator. The list shows `created_by` as null.
@@ -211,11 +217,10 @@ What follows:
   the person brings the profile back.
 - The person's unused agent codes stop working. Redeeming one answers 400
   `enrollment_invalid` while the owner is disabled.
-- The person's running agents keep running. To stop them for good, the owner must delete
-  them before the person is disabled. Only the owner can, with their own session.
+- The person's running agents keep running. A disabled person's agents: an admin or the
+  operator can delete them, as [below](#deleting-an-agent). The owner cannot, since their
+  session is gone.
 - `revoke-sessions` only signs an agent out. It can sign in again with its key or its app.
-- If the person is already disabled, enable them, let them sign in and delete the agents,
-  then disable them again.
 
 `POST /v1/admin/users/enable` clears `disabled_at`. Devices stay revoked, so the person
 signs in again on a new device. The admin flag stays off. Set it again if you want it, and
@@ -225,6 +230,29 @@ Disabling the only admin leaves nobody to make invitations or read history. Keep
 admin. If there is none, the operator makes one with `POST /v1/admin/users/admin`.
 
 Remove their Entra assignment as well if they should never return.
+
+## Deleting an agent
+
+An admin or the operator can delete any enrolled agent, also one whose owner is disabled.
+The agent may be running. Use it to stop an agent for good.
+
+- An admin sends `DELETE /v1/admin/agents/{agent_id}` on the public listener. It answers 204
+  with no body.
+- The operator sends `POST /v1/admin/users/delete-agent` with a selector, as for disable. It
+  answers `{user_id, owner_user_id}`. The owner gets no email and no notice.
+
+Either one does what the owner's own delete does, by the same code. The account is disabled,
+`user.deleted` is written, the devices are revoked and the identities are freed. An open
+socket closes with 4003 once the worker relays the revocation. Peers see a deleted agent,
+and their chat with it is hidden. Old messages stay.
+
+- It cannot be undone.
+- A waiting, deleted or unknown agent is 404. An admin gets the same 404 for a person.
+- The operator gets 400 `invalid` for a person or an app account, and 404 `user_not_found`
+  for an id nobody has.
+- An owner who is not disabled can add the agent again with a new code. The old handle stays
+  reserved. To stop the return, disable the person too.
+- An admin still cannot write as an agent, answer for it or change it.
 
 ## The public admin routes
 
@@ -236,6 +264,7 @@ These routes run on the public listener with the caller's access token. They are
 | `GET /v1/admin/invitations` | `{invitations: [...]}`, newest first, at most 200 |
 | `POST /v1/admin/invitations/{invitation_id}/revoke` | the invitation, as listed |
 | `GET /v1/admin/agents?after=&limit=` | `{agents: [...], next?}` |
+| `DELETE /v1/admin/agents/{agent_id}` | 204, no body |
 | `GET /v1/admin/agents/{agent_id}/conversations` | as the owner route |
 | `GET /v1/admin/agents/{agent_id}/conversations/{conversation_id}/messages?before_seq=&limit=` | as the owner route |
 | `GET /v1/admin/agents/{agent_id}/conversations/{conversation_id}/messages/{message_id}/attachments/{attachment_id}/link` | as the owner route |
@@ -258,8 +287,8 @@ idempotent: a used, expired or revoked invitation comes back unchanged. An unkno
 still named. The order is by `user_id`. `limit` is 1 to 100, default 50. `next` is the last
 id when the page is full; pass it as `after`.
 
-**Limits.** The invitation routes use the agent management limit and the history routes use
-the agent owner limit. Both are keyed by the caller.
+**Limits.** The invitation routes and the delete use the agent management limit. The history
+routes use the agent owner limit. Both are keyed by the caller.
 
 ### Ingress paths
 
@@ -281,8 +310,8 @@ by its id. See [deleted accounts](deleted-accounts.md).
 
 An admin never sees a conversation with no agent in it. Every route starts from an agent.
 
-The routes are read-only. There is no admin form of any route that sends, answers, approves
-or changes anything.
+The history routes are read-only. There is no admin form of any route that sends, answers,
+approves or changes anything. The one change an admin can make to an agent is to delete it.
 
 How it works: auth-svc checks the admin flag, finds the agent's real owner, and calls
 message-svc as that owner. message-svc cannot tell an admin read from an owner read. It
@@ -298,7 +327,7 @@ A pending, deleted or unknown agent, and a bad id, are 404.
 - The owner is not told of a read. Neither is anyone else in the conversation.
 - A read is recorded only in auth-svc's security log. So are joins, changes of the admin flag
   and disabling a person. None of them is in the [audit trail](audit-trail.md).
-- The agents of a disabled owner can be read too.
+- The agents of a disabled owner can be read, and deleted, too.
 
 Tell the owners, and the people who talk to an agent, that admins can read the
 conversation.
@@ -317,16 +346,19 @@ The `auth.admin.*` events below carry `actor`, which is always `admin_token`.
 | `admin.invitation.created`, `.listed`, `.revoked` | an admin used the route | `user_id` (the admin), `invitation_id` for create and revoke, `invitation_state` for revoke, `count` for list |
 | `admin.view.agents` | an admin listed agents | `user_id` (the admin), `count` |
 | `admin.view.conversations`, `.history`, `.attachment_link`, `.calls` | an admin read history | `user_id` (the admin), `agent_id`, `owner_id` (the agent's owner), `conversation_id`, `count` |
+| `admin.agent.deleted` | an admin deleted an agent | `user_id` (the admin), `agent_id`, `owner_id` (the agent's owner) |
 | `admin.refused` | a caller who is not an admin met a 404 | `user_id` (the caller), `route`, `status` |
 | `auth.admin.admin_flag_changed`, `auth.admin.admin_flag_read` | the operator set or read the flag | `user_id`, `selector`, `ip`; old and new value on a change |
 | `auth.admin.invitation_created` | the operator made an invitation | `invitation_id`, `ip` |
 | `auth.admin.user_disabled` | the operator disabled a person | `user_id`, `devices_revoked`, `admin_flag_cleared` (true or false), `invitations_revoked` (how many), `selector`, `ip` |
 | `auth.admin.user_enabled` | the operator enabled a person | `user_id`, `selector`, `ip` |
+| `auth.admin.agent_deleted` | the operator deleted an agent | `user_id` (the agent), `owner_user_id`, `selector`, `ip` |
 
-Two rules about the view events:
+Two rules about the view and delete events:
 
-- A failed view by an admin is logged as the same `admin.view.*` event, with its `status`
-  and `code`. The line names the agent id that was tried, so probing shows.
+- A failed view or delete by an admin is logged as the same `admin.view.*` or
+  `admin.agent.deleted` event, with its `status` and `code`. The line names the agent id that
+  was tried, so probing shows.
 - `admin.refused` is only for callers who are not admins.
 
 Revoking a used or expired invitation changes nothing, and it is still logged as
