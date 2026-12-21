@@ -7,7 +7,6 @@ cognitive	bindings/c push_client_next_event	11
 cognitive	bindings/c push_client_set_event_callback	19
 cognitive	bindings/node ask	13
 cognitive	crates/push-auth-core Auth::refresh	11
-cognitive	crates/push-auth-core Config::from_lookup	23
 cognitive	crates/push-auth-core EntraSignIn::verified	16
 cognitive	crates/push-auth-core Tenants::parse	11
 cognitive	crates/push-auth-core TurnSettings::from_lookup	15
@@ -234,7 +233,6 @@ cyclomatic	crates/push-auth-core Action::limits	16
 cyclomatic	crates/push-auth-core Action::name	17
 cyclomatic	crates/push-auth-core Auth::refresh	12
 cyclomatic	crates/push-auth-core Auth::reserve_agent	11
-cyclomatic	crates/push-auth-core Config::from_lookup	17
 cyclomatic	crates/push-auth-core EntraSignIn::verified	15
 cyclomatic	crates/push-auth-core Providers::parse	13
 cyclomatic	crates/push-auth-core Reason::as_str	15
@@ -514,11 +512,9 @@ file-lines	bindings/c/src/client.rs	892
 file-lines	bindings/c/src/lib.rs	509
 file-lines	bindings/node/src/client.rs	653
 file-lines	crates/push-auth-core/src/api.rs	929
-file-lines	crates/push-auth-core/src/config.rs	512
 file-lines	crates/push-auth-core/src/devices.rs	534
 file-lines	crates/push-auth-core/src/entra/mod.rs (tests)	1073
 file-lines	crates/push-auth-core/src/owners.rs	1219
-file-lines	crates/push-auth-core/src/service.rs	532
 file-lines	crates/push-auth-core/src/tests/agents.rs (tests)	1593
 file-lines	crates/push-auth-core/src/tests/owners.rs (tests)	1101
 file-lines	crates/push-blob/src/config.rs	679
@@ -591,7 +587,7 @@ function-lines	crates/push-auth-core Auth::refresh	110
 function-lines	crates/push-auth-core Auth::register_device	81
 function-lines	crates/push-auth-core Auth::reserve_agent	73
 function-lines	crates/push-auth-core Auth::reset_password	71
-function-lines	crates/push-auth-core Config::from_lookup	188
+function-lines	crates/push-auth-core Config::from_lookup	158
 function-lines	crates/push-auth-core EntraSignIn::verified	84
 function-lines	crates/push-auth-core Secrets::watch	76
 function-lines	crates/push-auth-core TurnSettings::from_lookup	93
@@ -788,7 +784,7 @@ silenced	crates/push-voice-adapter-proto missing workspace.lints (test, file)	1
 statements	apps/push-agent-tray refresher	49
 statements	apps/push-agent-tray switch_over	47
 statements	crates/push-auth-core Auth::refresh	43
-statements	crates/push-auth-core Config::from_lookup	56
+statements	crates/push-auth-core Config::from_lookup	46
 statements	crates/push-auth-core serve_with	89
 statements	crates/push-blob EncryptedBlobStore::get_at	51
 statements	crates/push-bridge <CodaBackend as Backend>::command	60

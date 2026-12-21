@@ -15,7 +15,7 @@ use push_store::{DatabaseTarget, DatabaseVars, StoreOptions, postgres_auth};
 
 use crate::agent_key::AgentKeySettings;
 use crate::db::is_role_name;
-use crate::entra::{EntraAppSettings, EntraSettings, Providers};
+use crate::entra::{EntraAppSettings, EntraSettings, Providers, from_config};
 use crate::join_policy::JoinPolicy;
 use crate::turn::TurnSettings;
 
@@ -321,38 +321,7 @@ impl Config {
                 reason,
             }
         })?;
-        // The PUSH_ENTRA_* variables are read only with the provider.
-        let entra = if providers.entra || providers.entra_app {
-            Some(EntraSettings::from_lookup(&|name| {
-                if !providers.entra {
-                    match name {
-                        "PUSH_ENTRA_REQUIRED_SCOPE" => return Some("*".to_owned()),
-                        "PUSH_ENTRA_REQUIRED_ROLE"
-                        | "PUSH_ENTRA_ALLOWED_CLIENT_APPS"
-                        | "PUSH_ENTRA_MAX_SESSION_HOURS" => return None,
-                        _ => {}
-                    }
-                }
-                lookup_dyn(name)
-            })?)
-        } else {
-            None
-        };
-        let entra_app = if providers.entra_app {
-            if !matches!(
-                entra.as_ref().map(|settings| &settings.tenants),
-                Some(crate::entra::Tenants::Ids(_))
-            ) {
-                return Err(ConfigError::Invalid {
-                    name: "PUSH_ENTRA_ALLOWED_TENANTS",
-                    value: lookup("PUSH_ENTRA_ALLOWED_TENANTS").unwrap_or_default(),
-                    reason: "entra-app requires an explicit list of tenant GUIDs".to_owned(),
-                });
-            }
-            Some(EntraAppSettings::from_lookup(lookup_dyn)?)
-        } else {
-            None
-        };
+        let (entra, entra_app) = from_config::entra_settings(lookup_dyn, &providers)?;
         let agent_key = if providers.agent_key {
             Some(AgentKeySettings::from_lookup(lookup_dyn, &public_url)?)
         } else {
