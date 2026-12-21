@@ -35,10 +35,7 @@ async fn a_bucket_that_keeps_each_version_locked_passes_and_keeps_the_probe() {
         name.starts_with("lock-probe/20261221T050000.000000Z-"),
         "{name}"
     );
-    assert!(matches!(
-        store.read(&name).await,
-        Err(SinkError::Shadowed(_))
-    ));
+    assert!(matches!(store.read(&name).await, Err(SinkError::Hidden(_))));
     let listed = store.list("lock-probe").await.unwrap();
     assert_eq!(listed, [name]);
 }

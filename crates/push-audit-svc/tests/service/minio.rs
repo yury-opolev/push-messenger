@@ -252,7 +252,7 @@ async fn a_delete_marker_does_not_hide_an_archive_object_from_the_reader() {
     store.delete("days/0/a").await.unwrap();
 
     let hidden = store.read("days/0/a").await;
-    assert!(matches!(hidden, Err(SinkError::Shadowed(_))), "{hidden:?}");
+    assert!(matches!(hidden, Err(SinkError::Hidden(_))), "{hidden:?}");
     assert_eq!(
         store.read("days/0/b").await.unwrap().unwrap().as_ref(),
         b"also kept"

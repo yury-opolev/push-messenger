@@ -62,12 +62,20 @@ pub trait VersionedBucket: std::fmt::Debug + Send + Sync {
 }
 
 /// The version to read of the object `name`: `None` when it has no version at all. An object
-/// with more than one version, or a delete marker, is refused.
+/// with a delete marker is refused as hidden, and one with more than one version as shadowed.
+/// A lifecycle rule that expires current versions leaves only a delete marker, or one with
+/// the old version, so it is refused too.
 pub fn sole_version(versions: &[ObjectVersion], name: &str) -> Result<Option<String>, SinkError> {
-    let mut own = versions.iter().filter(|version| version.name == name);
-    match (own.next(), own.next()) {
-        (None, _) => Ok(None),
-        (Some(only), None) if !only.delete_marker => Ok(Some(only.version.clone())),
+    let own: Vec<&ObjectVersion> = versions
+        .iter()
+        .filter(|version| version.name == name)
+        .collect();
+    if own.iter().any(|version| version.delete_marker) {
+        return Err(SinkError::Hidden(name.into()));
+    }
+    match own.as_slice() {
+        [] => Ok(None),
+        [only] => Ok(Some(only.version.clone())),
         _ => Err(SinkError::Shadowed(name.into())),
     }
 }
@@ -105,13 +113,20 @@ mod tests {
 
         assert_eq!(sole_version(&versions, "days/a").unwrap().unwrap(), "1");
         assert_eq!(sole_version(&versions, "days/b").unwrap(), None);
-        for shadowed in ["days/ab", "days/c", "days/d"] {
-            let refused = sole_version(&versions, shadowed).unwrap_err();
+        let shadowed = sole_version(&versions, "days/ab").unwrap_err();
+        assert!(matches!(&shadowed, SinkError::Shadowed(name) if name == "days/ab"));
+        for hidden in ["days/c", "days/d"] {
+            let refused = sole_version(&versions, hidden).unwrap_err();
             assert!(
-                matches!(&refused, SinkError::Shadowed(name) if name == shadowed),
+                matches!(&refused, SinkError::Hidden(name) if name == hidden),
                 "{refused}"
             );
         }
+        let message = sole_version(&versions, "days/d").unwrap_err().to_string();
+        assert!(
+            message.contains("docs/audit-trail.md#s3-lifecycle"),
+            "{message}"
+        );
         assert_eq!(
             names(versions.to_vec()),
             ["days/a", "days/ab", "days/c", "days/d"]

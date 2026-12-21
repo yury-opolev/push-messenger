@@ -43,8 +43,13 @@ pub enum SinkError {
     Open(String),
     #[error("a local file cannot be synced to disk: {0}")]
     Sync(#[from] std::io::Error),
-    #[error("object {0} has another version or a delete marker; it is not read")]
+    #[error("object {0} has another version; it is not read")]
     Shadowed(String),
+    #[error(
+        "object {0} is hidden by a delete marker; it is not read. Do not let a lifecycle rule \
+         expire current versions in the archive (docs/audit-trail.md#s3-lifecycle)"
+    )]
+    Hidden(String),
     #[error("the bucket refused a request: {0}")]
     Request(String),
 }
@@ -263,13 +268,23 @@ mod tests {
             b"one"
         );
         assert!(store.read("days/d").await.unwrap().is_none());
-        for shadowed in ["days/b", "days/c"] {
-            let refused = store.read(shadowed).await.unwrap_err();
-            assert!(matches!(refused, SinkError::Shadowed(_)), "{refused}");
-        }
+        let overwritten = store.read("days/b").await.unwrap_err();
+        assert!(
+            matches!(overwritten, SinkError::Shadowed(_)),
+            "{overwritten}"
+        );
+        let deleted = store.read("days/c").await.unwrap_err();
+        assert!(matches!(deleted, SinkError::Hidden(_)), "{deleted}");
+        store.delete("days/e").await.unwrap();
+        let expired = store.read("days/e").await.unwrap_err().to_string();
+        assert!(expired.contains("lifecycle rule"), "{expired}");
+        assert!(
+            expired.contains("docs/audit-trail.md#s3-lifecycle"),
+            "{expired}"
+        );
         assert_eq!(
             store.list("days").await.unwrap(),
-            ["days/a", "days/b", "days/c"]
+            ["days/a", "days/b", "days/c", "days/e"]
         );
         assert!(store.bucket().is_some());
         assert!(

@@ -378,7 +378,7 @@ The archive store must refuse to change or delete an object for the retention pe
 
 push-audit must prove the lock before it runs. The stores answer differently. S3 Object Lock keeps each version and accepts a new one, and a delete only adds a delete marker. Azure and GCS refuse a change with their own errors. This stage proves the lock of an S3 archive. It still refuses an Azure or GCS archive at start: "WORM verification for azure is not yet supported (S7e)". Stage S7e will check that their retention policy is locked and lasts as long as the retention.
 
-The lock must last as long as the longer of `retention.days` and `retention.deletedAccountDays`, because one bucket policy keeps every record. A locked period can only be extended, never shortened. So choose it with care. A lifecycle rule may delete objects after their lock expires.
+The lock must last as long as the longer of `retention.days` and `retention.deletedAccountDays`, because one bucket policy keeps every record. A locked period can only be extended, never shortened. So choose it with care.
 
 #### S3 Object Lock
 
@@ -404,6 +404,10 @@ Any other failure, such as a lost connection, proves nothing and stops push-audi
 A delete marker or a new version hides the locked version from a plain read. So push-audit reads every archive object by its version id. It lists the versions of the object first. An object with exactly one version is read by that version. An object with a delete marker or a second version is refused, and so is its day. Listing the archive includes names that only a delete marker hides. So a deleted object is reported, never skipped.
 
 The identity of push-audit needs these rights on the archive bucket: `s3:PutObject`, `s3:GetObject`, `s3:GetObjectVersion`, `s3:ListBucket`, `s3:ListBucketVersions`, `s3:DeleteObject`, `s3:GetBucketObjectLockConfiguration` and `s3:GetObjectRetention`. The probe also tries `s3:DeleteObjectVersion`. Denying that right is fine, because the retention is the proof and the refused delete only confirms it.
+
+#### S3 lifecycle
+
+Do not enable expiration of current versions on the archive's prefixes. On a versioned bucket it adds a delete marker to each expired object. push-audit then refuses that object as hidden, and a restart or a finalize that needs it stops. Expiring old records needs handling that knows which deletions are allowed. A later retention stage adds it. Until then the archive keeps every record. A rule that expires only noncurrent versions or old delete markers is also unneeded: push-audit never replaces an archive object.
 
 The tests run the probe against MinIO with Object Lock in compliance mode. They also run it against a fake bucket in memory. Neither proves the WORM storage of a provider. They show only that push-audit checks the answers. Rehearse the probe once against the real bucket before you rely on it.
 

@@ -157,7 +157,7 @@ impl Canary<'_> {
         let hidden = self.archive.delete(&self.name).await;
         hidden.map_err(LockError::Inconclusive)?;
         match self.archive.read(&self.name).await {
-            Err(SinkError::Shadowed(_)) => Ok(()),
+            Err(SinkError::Hidden(_)) => Ok(()),
             _ => Err(LockError::Unpinned),
         }
     }
