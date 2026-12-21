@@ -9,7 +9,7 @@ use push_audit::record::trail::OptOutChanged;
 use push_audit::record::{Actor, AuditRecord, Body, Day, Payload, Timestamp};
 use push_audit::{ArchiveDay, Manifest};
 use push_audit_svc::archive::finalize::official;
-use push_audit_svc::archive::ledger::{FinalizedDay, Ledger, PartAck};
+use push_audit_svc::archive::ledger::{ChainStart, FinalizedDay, Ledger, PartAck};
 use push_audit_svc::archive::recover::Recovery;
 use push_audit_svc::archive::{Archive, ArchiveError, Queued, Stores};
 use push_audit_svc::sink::TrailStore;
@@ -48,12 +48,31 @@ pub struct MemoryLedger {
 
 #[derive(Debug, Default)]
 struct LedgerState {
+    starts: BTreeMap<u32, ChainStart>,
     days: BTreeMap<(u32, Day), FinalizedDay>,
     acknowledged: BTreeSet<(u32, Day, String)>,
 }
 
 #[async_trait]
 impl Ledger for MemoryLedger {
+    async fn chain_start(&mut self, shard: u32) -> Result<Option<ChainStart>, ArchiveError> {
+        Ok(self.state.lock().unwrap().starts.get(&shard).copied())
+    }
+
+    async fn start_chain(&mut self, start: ChainStart, _: i64) -> Result<ChainStart, ArchiveError> {
+        let mut state = self.state.lock().unwrap();
+        Ok(*state.starts.entry(start.shard).or_insert(start))
+    }
+
+    async fn acked_parts(&mut self, shard: u32, day: Day) -> Result<Vec<String>, ArchiveError> {
+        let state = self.state.lock().unwrap();
+        let of_day = state
+            .acknowledged
+            .iter()
+            .filter(|(acked_shard, acked_day, _)| (*acked_shard, *acked_day) == (shard, day));
+        Ok(of_day.map(|(_, _, part)| part.clone()).collect())
+    }
+
     async fn latest_day(&mut self, shard: u32) -> Result<Option<FinalizedDay>, ArchiveError> {
         let state = self.state.lock().unwrap();
         let mut days = state.days.values().filter(|day| day.shard == shard);

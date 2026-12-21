@@ -4,6 +4,7 @@ mod archive;
 mod common;
 mod drain;
 mod faulty;
+mod reconcile;
 mod recovery;
 mod run_loop;
 mod world;

@@ -8,10 +8,11 @@
 //! point leaves each part in staging until it is acknowledged, so the next start finds it.
 
 use push_audit::record::Day;
-use push_audit::{ChainWriter, Hash, Segment};
+use push_audit::{ChainWriter, Hash};
 
 use super::finalize::{self, Closing, official};
-use super::ledger::{FinalizedDay, Ledger, PartAck};
+use super::ledger::{ChainStart, FinalizedDay, Ledger, PartAck};
+use super::reconcile::{Known, archive_follows_ledger};
 use super::staging::{self, Walked};
 use super::{Archive, ArchiveError, Stores, next, resume, segment};
 
@@ -20,50 +21,46 @@ pub struct Recovery {
     stores: Stores,
     shard: u32,
     generation: i64,
+    start: Option<ChainStart>,
     latest: Option<FinalizedDay>,
     days: Vec<FoundDay>,
 }
 
-struct FoundDay {
-    day: Day,
-    finalized: bool,
-    parts: Walked,
+pub(super) struct FoundDay {
+    pub(super) day: Day,
+    /// Settled or orphaned: its parts are deleted, never chained.
+    pub(super) closed: bool,
+    pub(super) parts: Walked,
 }
 
 impl Recovery {
     /// Reads the ledger, the archive and staging of `shard` for drain `generation`. It
-    /// changes nothing but syncs again what it relies on.
+    /// changes nothing but syncs again what it relies on. It refuses an archive that the
+    /// ledger does not account for.
     pub async fn find(
         stores: Stores,
         ledger: &mut dyn Ledger,
         shard: u32,
         generation: i64,
     ) -> Result<Recovery, ArchiveError> {
+        let start = ledger.chain_start(shard).await?;
         let latest = ledger.latest_day(shard).await?;
+        archive_follows_ledger(&stores.locked, shard, start.as_ref(), latest.is_some()).await?;
         if let Some(recorded) = &latest {
             official(&stores, recorded).await?;
         }
-        let mut genesis = Some(latest.as_ref().map_or(Hash::ZERO, |day| day.manifest));
-        let mut days = Vec::new();
-        for day in staging::days(&stores.staging, shard).await? {
-            let finalized = latest.as_ref().is_some_and(|latest| day <= latest.day);
-            let parts = if finalized {
-                let recorded = ledger.finalized_day(shard, day).await?;
-                let recorded = recorded.ok_or_else(|| missing(segment(day, shard)))?;
-                settled(&stores, &recorded).await?
-            } else {
-                open_day(&stores, segment(day, shard), genesis.take()).await?
-            };
-            days.push(FoundDay {
-                day,
-                finalized,
-                parts,
-            });
-        }
+        let known = Known {
+            shard,
+            start,
+            tip: latest.as_ref().map(|day| day.day),
+            genesis: genesis(start.as_ref(), latest.as_ref()),
+        };
+        let days = known.days(&stores, ledger).await?;
         Ok(Recovery {
             stores,
             shard,
             generation,
+            start,
             latest,
             days,
         })
@@ -98,13 +95,22 @@ impl Recovery {
         ledger: &mut dyn Ledger,
         today: Day,
     ) -> Result<Archive, ArchiveError> {
-        let genesis = self.latest.as_ref().map_or(Hash::ZERO, |day| day.manifest);
+        let genesis = genesis(self.start.as_ref(), self.latest.as_ref());
+        let mut open_days = self.days.iter().filter(|day| !day.closed);
         let start = self.latest.as_ref().map(|day| next(day.day));
-        let mut open_days = self.days.iter().filter(|day| !day.finalized);
         let start = start
+            .or(self.start.map(|start| start.day))
             .or(open_days.clone().next().map(|day| day.day))
             .unwrap_or(today);
         let last_open = open_days.next_back().map(|day| day.day);
+        if self.start.is_none() {
+            let chain = ChainStart {
+                shard: self.shard,
+                day: start,
+                genesis,
+            };
+            ledger.start_chain(chain, self.generation).await?;
+        }
         let mut archive = Archive {
             writer: ChainWriter::new(segment(start, self.shard), genesis),
             genesis,
@@ -129,7 +135,7 @@ impl Archive {
     ) -> Result<(), ArchiveError> {
         let segment = segment(found.day, self.writer.segment().shard);
         let accepted = staging::names(&found.parts.accepted);
-        if found.finalized {
+        if found.closed {
             staging::delete(&self.stores.staging, &accepted, false).await?;
             let stale = staging::names(&found.parts.stale);
             return staging::delete(&self.stores.staging, &stale, true).await;
@@ -152,39 +158,11 @@ impl Archive {
     }
 }
 
-/// The parts of an open day that continue its chain, each synced again, and the stale rest.
-async fn open_day(
-    stores: &Stores,
-    segment: Segment,
-    genesis: Option<Hash>,
-) -> Result<Walked, ArchiveError> {
-    let read = staging::read(stores, segment).await?;
-    let walked = staging::walk(segment.day, read, genesis)?;
-    for part in &walked.accepted {
-        stores.staging.sync(&part.name).await?;
+/// The genesis of the first open day: the latest recorded manifest, or the chain start.
+fn genesis(start: Option<&ChainStart>, latest: Option<&FinalizedDay>) -> Hash {
+    match (latest, start) {
+        (Some(latest), _) => latest.manifest,
+        (None, Some(start)) => start.genesis,
+        (None, None) => Hash::ZERO,
     }
-    Ok(walked)
-}
-
-/// The parts of a finalized day: those its recorded manifest holds, and the stale rest. The
-/// recorded day is verified and synced again first.
-async fn settled(stores: &Stores, recorded: &FinalizedDay) -> Result<Walked, ArchiveError> {
-    official(stores, recorded).await?;
-    let mut walked = Walked::default();
-    let segment = segment(recorded.day, recorded.shard);
-    for part in staging::read(stores, segment).await? {
-        if recorded.parts.contains(&part.name) {
-            walked.accepted.push(part);
-        } else {
-            walked.stale.push(part);
-        }
-    }
-    Ok(walked)
-}
-
-fn missing(segment: Segment) -> ArchiveError {
-    ArchiveError::Missing(format!(
-        "the ledger's record of {} of shard {}",
-        segment.day, segment.shard
-    ))
 }

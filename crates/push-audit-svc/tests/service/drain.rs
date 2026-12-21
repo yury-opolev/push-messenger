@@ -3,7 +3,7 @@
 
 use push_audit::Hash;
 use push_audit_svc::archive::ArchiveError;
-use push_audit_svc::archive::ledger::{FinalizedDay, Ledger};
+use push_audit_svc::archive::ledger::{ChainStart, FinalizedDay, Ledger};
 use sqlx::{Connection, PgConnection};
 
 use crate::world::{World, ack, queue, ready_ids};
@@ -219,4 +219,51 @@ async fn an_unreadable_record_stops_the_drain_and_stays_queued() {
         "{refused}"
     );
     assert_eq!(world.outbox().await.len(), 1);
+}
+
+#[tokio::test]
+async fn the_chain_start_is_recorded_once_under_the_lease_and_acked_parts_are_listed() {
+    let world = World::new().await;
+    let mut owner = world.owner.acquire().await.unwrap();
+    let row = queue(&mut owner, 1).await;
+    let mut first = world.drain().await;
+    let old = first.try_lock().await.unwrap().unwrap();
+    first.close().await.unwrap();
+    let mut drain = world.drain().await;
+    let generation = drain.try_lock().await.unwrap().unwrap();
+    let start = |text: &str, genesis: u8| ChainStart {
+        shard: 0,
+        day: text.parse().unwrap(),
+        genesis: Hash([genesis; 32]),
+    };
+
+    assert_eq!(drain.chain_start(0).await.unwrap(), None);
+    let fenced = drain.start_chain(start("2026-12-20", 1), old).await;
+    assert!(matches!(fenced, Err(ArchiveError::Fenced { .. })));
+    let recorded = drain.start_chain(start("2026-12-20", 1), generation).await;
+    assert_eq!(recorded.unwrap(), start("2026-12-20", 1));
+    let again = drain.start_chain(start("2026-12-22", 2), generation).await;
+    assert_eq!(
+        again.unwrap(),
+        start("2026-12-20", 1),
+        "the first start counts"
+    );
+    assert_eq!(
+        drain.chain_start(0).await.unwrap(),
+        Some(start("2026-12-20", 1))
+    );
+
+    ack(&mut drain, &[row], generation).await.unwrap();
+    let day = "2026-12-20".parse().unwrap();
+    assert_eq!(
+        drain.acked_parts(0, day).await.unwrap(),
+        [format!("part-{row}")]
+    );
+    assert!(
+        drain
+            .acked_parts(0, day.next().unwrap())
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }

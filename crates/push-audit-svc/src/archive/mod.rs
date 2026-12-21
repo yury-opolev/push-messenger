@@ -8,6 +8,7 @@
 pub mod finalize;
 pub mod format_jsonl;
 pub mod ledger;
+mod reconcile;
 pub mod recover;
 pub mod sealed;
 pub mod staging;
@@ -48,6 +49,13 @@ pub enum ArchiveError {
     Refused(String),
     #[error("the ledger failed: {0}")]
     Ledger(String),
+    #[error("{0}")]
+    LedgerBehind(String),
+    #[error(
+        "staged part {part} of {day} was acknowledged, but the chain does not cover its day; \
+         its rows are no longer in the outbox, so it needs an operator"
+    )]
+    Unreconciled { day: Day, part: String },
 }
 
 /// The locked archive, the staging area and the trail key.

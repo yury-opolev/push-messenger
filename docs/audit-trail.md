@@ -299,6 +299,12 @@ Acknowledging a part works the same way. One transaction locks the lease row, ch
 
 A restart trusts only the manifest whose hash the ledger records. It reports and ignores the manifests of former drainers.
 
+The ledger also records where each shard's chain starts: its first day and the genesis that day links to. The first drainer records it in `messaging.audit_chain_start`, under the lease, before it chains any record. A later drainer starts on the same day, so every day from the start has a manifest. A staged part of a day that the chain does not cover is a late upload. Such a day comes before the start, or is finished but has no ledger record. Its parts are stale when none of them was acknowledged, and they are deleted, so their rows drain again. When one of them was acknowledged, push-audit stops with an error, because those rows are no longer in the outbox.
+
+### Restoring the ledger and the archive
+
+The ledger is the record of the chain, and the archive holds its contents. push-audit refuses to chain when the archive holds manifests or objects that the ledger does not account for. That happens when the ledger is empty while the archive is not, or when the archive holds days before the recorded start. Then the ledger is missing or behind. Restore the messaging database's ledger tables together with the archive, from the same point in time. A later stage adds an operator command that rebuilds the ledger from the verified manifests.
+
 The day is verified before anything is written to the archive. After the writes, push-audit reads the day back from the archive and verifies it again. Only then does it delete the day's parts from staging. A day that does not verify stops the drain, and its records stay in staging and in the outbox.
 
 | Object | Name |
@@ -437,6 +443,7 @@ Agent action arguments and MCP destinations are checked before they are recorded
 
 - The owner route that opts an agent out: auth-svc and the SDK's owner calls. It waits for the agent owner changes in auth-svc. Then the tray's opt-out box can be turned on.
 - `ERROR_CODE_AUDIT_UNAVAILABLE` is reserved for `onSinkFailure: failClosed`, which needs the sink writer's heartbeat.
+- An operator command (stage S9) that rebuilds the ledger from the verified manifests of the archive.
 - The rest of the sink writer: its chart deployment, the startup check of the storage lock and the heartbeat. Then the bound of the outbox, `sink.outage` records and an `audit.config` record when the settings change.
 
 - Retention (stages S10 and S11): reconcile account deletions from chat's tombstones in `messaging.deleted_user`. A deletion while audit was off has no `account.deleted` marker, but the tombstone keeps the deletion and its time. Apply `retention.deletedAccountDays` from that time.

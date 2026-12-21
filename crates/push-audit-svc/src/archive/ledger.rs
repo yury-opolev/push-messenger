@@ -29,8 +29,30 @@ pub struct FinalizedDay {
     pub parts: Vec<String>,
 }
 
+/// Where a shard's chain starts: its first day and the genesis that day links to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChainStart {
+    pub shard: u32,
+    pub day: Day,
+    pub genesis: Hash,
+}
+
 #[async_trait]
 pub trait Ledger: Send {
+    /// Where the chain of `shard` starts, if it started.
+    async fn chain_start(&mut self, shard: u32) -> Result<Option<ChainStart>, ArchiveError>;
+
+    /// Records where the chain of a shard starts, if the lease still has `generation` and no
+    /// start is recorded yet. Returns the start that counts.
+    async fn start_chain(
+        &mut self,
+        start: ChainStart,
+        generation: i64,
+    ) -> Result<ChainStart, ArchiveError>;
+
+    /// The acknowledged parts of a day that is not finalized.
+    async fn acked_parts(&mut self, shard: u32, day: Day) -> Result<Vec<String>, ArchiveError>;
+
     /// The latest finalized day of `shard`.
     async fn latest_day(&mut self, shard: u32) -> Result<Option<FinalizedDay>, ArchiveError>;
 

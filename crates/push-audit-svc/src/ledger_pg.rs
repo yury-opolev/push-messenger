@@ -11,7 +11,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{Connection, PgConnection, Postgres, Row, Transaction};
 
 use crate::archive::ArchiveError;
-use crate::archive::ledger::{FinalizedDay, Ledger, PartAck};
+use crate::archive::ledger::{ChainStart, FinalizedDay, Ledger, PartAck};
 use crate::drain::Drain;
 
 const DAY: &str = "SELECT day, manifest_hash, generation, parts \
@@ -19,6 +19,34 @@ const DAY: &str = "SELECT day, manifest_hash, generation, parts \
 
 #[async_trait]
 impl Ledger for Drain {
+    async fn chain_start(&mut self, shard: u32) -> Result<Option<ChainStart>, ArchiveError> {
+        recorded_start(&mut self.connection, shard).await
+    }
+
+    async fn start_chain(
+        &mut self,
+        start: ChainStart,
+        generation: i64,
+    ) -> Result<ChainStart, ArchiveError> {
+        let mut transaction = self.connection.begin().await.map_err(failed)?;
+        let decided = start_chain_in(&mut transaction, start, generation).await;
+        settle(transaction, decided).await?;
+        let recorded = recorded_start(&mut self.connection, start.shard).await?;
+        recorded.ok_or_else(|| ArchiveError::Ledger("the chain start was not recorded".into()))
+    }
+
+    async fn acked_parts(&mut self, shard: u32, day: Day) -> Result<Vec<String>, ArchiveError> {
+        sqlx::query_scalar(
+            "SELECT part FROM messaging.audit_acked_part WHERE shard = $1 AND day = $2 \
+             ORDER BY part",
+        )
+        .bind(shard_number(shard)?)
+        .bind(day.0)
+        .fetch_all(&mut self.connection)
+        .await
+        .map_err(failed)
+    }
+
     async fn latest_day(&mut self, shard: u32) -> Result<Option<FinalizedDay>, ArchiveError> {
         let query = format!("{DAY} ORDER BY day DESC LIMIT 1");
         let row = sqlx::query(&query)
@@ -72,6 +100,46 @@ async fn settle(
             Err(refused)
         }
     }
+}
+
+async fn start_chain_in(
+    transaction: &mut PgConnection,
+    start: ChainStart,
+    generation: i64,
+) -> Result<(), ArchiveError> {
+    leased(transaction, generation).await?;
+    sqlx::query(
+        "INSERT INTO messaging.audit_chain_start (shard, day, genesis, generation) \
+         VALUES ($1, $2, $3, $4) ON CONFLICT (shard) DO NOTHING",
+    )
+    .bind(shard_number(start.shard)?)
+    .bind(start.day.0)
+    .bind(start.genesis.to_string())
+    .bind(generation)
+    .execute(transaction)
+    .await
+    .map_err(failed)?;
+    Ok(())
+}
+
+async fn recorded_start(
+    connection: &mut PgConnection,
+    shard: u32,
+) -> Result<Option<ChainStart>, ArchiveError> {
+    let row = sqlx::query("SELECT day, genesis FROM messaging.audit_chain_start WHERE shard = $1")
+        .bind(shard_number(shard)?)
+        .fetch_optional(connection)
+        .await
+        .map_err(failed)?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let genesis: String = row.try_get("genesis").map_err(failed)?;
+    Ok(Some(ChainStart {
+        shard,
+        day: Day(row.try_get("day").map_err(failed)?),
+        genesis: parse_hash(&genesis)?,
+    }))
 }
 
 async fn acknowledge_in(
