@@ -5,10 +5,17 @@
 //! after the day is finalized and verified. A store of local files syncs each object it
 //! creates or deletes to disk before it reports success. A file can become visible before its
 //! sync fails, so anything found in such a store is synced again before it is relied on.
+//! An archive in a bucket that keeps versions reads each object by its only version
+//! ([`bucket`]).
 
+pub mod bucket;
 mod durable;
+#[cfg(test)]
+pub(crate) mod fake_bucket;
 mod object;
 pub mod s3;
+mod s3_bucket;
+mod s3_xml;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -16,11 +23,13 @@ use std::sync::Arc;
 use bytes::Bytes;
 use futures_util::TryStreamExt;
 use object_store::path::Path;
-use object_store::{ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload};
+use object_store::{GetOptions, ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload};
 
+pub use bucket::VersionedBucket;
 pub use durable::{Durability, Files};
-pub use object::open;
+pub use object::{open, open_archive};
 pub use s3::S3Options;
+pub use s3_bucket::S3Bucket;
 
 /// Why an object store refused or failed an operation.
 #[derive(Debug, thiserror::Error)]
@@ -33,6 +42,10 @@ pub enum SinkError {
     Open(String),
     #[error("a local file cannot be synced to disk: {0}")]
     Sync(#[from] std::io::Error),
+    #[error("object {0} has another version or a delete marker; it is not read")]
+    Shadowed(String),
+    #[error("the bucket refused a request: {0}")]
+    Request(String),
 }
 
 /// One object store, addressed by object names such as `manifests/0/2026-12-20.json`.
@@ -41,6 +54,8 @@ pub struct TrailStore {
     objects: Arc<dyn ObjectStore>,
     /// What makes a change durable, for stores that need a step after the write.
     durability: Option<Arc<dyn Durability>>,
+    /// The bucket's versions, for a store that reads each object by its only version.
+    bucket: Option<Arc<dyn VersionedBucket>>,
 }
 
 impl TrailStore {
@@ -48,7 +63,25 @@ impl TrailStore {
         TrailStore {
             objects,
             durability: None,
+            bucket: None,
         }
+    }
+
+    /// A store in a bucket that keeps versions. It reads each object by its only version and
+    /// refuses an object with another version or a delete marker.
+    pub fn versioned(
+        objects: Arc<dyn ObjectStore>,
+        bucket: Arc<dyn VersionedBucket>,
+    ) -> TrailStore {
+        TrailStore {
+            bucket: Some(bucket),
+            ..TrailStore::new(objects)
+        }
+    }
+
+    /// The bucket's versions, when the store keeps them.
+    pub fn bucket(&self) -> Option<&Arc<dyn VersionedBucket>> {
+        self.bucket.as_ref()
     }
 
     /// A store of the local files under `root`, synced to disk after each change.
@@ -59,45 +92,90 @@ impl TrailStore {
     /// A store whose changes `durability` makes durable after each write and delete.
     pub fn durable(objects: Arc<dyn ObjectStore>, durability: Arc<dyn Durability>) -> TrailStore {
         TrailStore {
-            objects,
             durability: Some(durability),
+            ..TrailStore::new(objects)
         }
     }
 
     /// Writes a new object. An object of that name is never replaced.
     pub async fn create(&self, name: &str, bytes: Vec<u8>) -> Result<(), SinkError> {
+        self.create_version(name, bytes).await.map(|_| ())
+    }
+
+    /// Writes a new object and returns its version id, when the store keeps versions.
+    pub(crate) async fn create_version(
+        &self,
+        name: &str,
+        bytes: Vec<u8>,
+    ) -> Result<Option<String>, SinkError> {
         let options = PutOptions::from(PutMode::Create);
         let written = self
             .objects
             .put_opts(&Path::from(name), PutPayload::from(bytes), options)
             .await;
         match written {
-            Ok(_) => self.synced(name, true).await,
+            Ok(result) => self.synced(name, true).await.map(|()| result.version),
             Err(object_store::Error::AlreadyExists { .. }) => Err(SinkError::Exists(name.into())),
             Err(error) => Err(error.into()),
         }
     }
 
-    /// Replaces an object. Only the lock probe calls it, and a locked archive must refuse it.
-    pub(crate) async fn overwrite(&self, name: &str, bytes: Vec<u8>) -> Result<(), SinkError> {
+    /// Replaces an object and returns the new version id, when the store keeps versions. Only
+    /// the lock probe calls it. A locked archive must refuse it or keep the old version.
+    pub(crate) async fn overwrite(
+        &self,
+        name: &str,
+        bytes: Vec<u8>,
+    ) -> Result<Option<String>, SinkError> {
         let options = PutOptions::from(PutMode::Overwrite);
-        self.objects
+        let written = self
+            .objects
             .put_opts(&Path::from(name), PutPayload::from(bytes), options)
             .await?;
-        self.synced(name, true).await
+        self.synced(name, true).await.map(|()| written.version)
     }
 
-    /// The bytes of an object, or `None` when there is no such object.
+    /// The bytes of an object, or `None` when there is no such object. A store that keeps
+    /// versions reads the object's only version.
     pub async fn read(&self, name: &str) -> Result<Option<Bytes>, SinkError> {
-        match self.objects.get(&Path::from(name)).await {
+        let Some(bucket) = &self.bucket else {
+            return self.read_at(name, GetOptions::default()).await;
+        };
+        let versions = bucket.versions(name).await?;
+        match bucket::sole_version(&versions, name)? {
+            Some(version) => self.read_version(name, &version).await,
+            None => Ok(None),
+        }
+    }
+
+    /// The bytes of one version of an object, or `None` when there is no such version.
+    pub(crate) async fn read_version(
+        &self,
+        name: &str,
+        version: &str,
+    ) -> Result<Option<Bytes>, SinkError> {
+        let options = GetOptions {
+            version: Some(version.into()),
+            ..GetOptions::default()
+        };
+        self.read_at(name, options).await
+    }
+
+    async fn read_at(&self, name: &str, options: GetOptions) -> Result<Option<Bytes>, SinkError> {
+        match self.objects.get_opts(&Path::from(name), options).await {
             Ok(found) => Ok(Some(found.bytes().await?)),
             Err(object_store::Error::NotFound { .. }) => Ok(None),
             Err(error) => Err(error.into()),
         }
     }
 
-    /// The names of the objects under `prefix`, sorted.
+    /// The names of the objects under `prefix`, sorted. A store that keeps versions also
+    /// lists the names that only a delete marker hides.
     pub async fn list(&self, prefix: &str) -> Result<Vec<String>, SinkError> {
+        if let Some(bucket) = &self.bucket {
+            let folder = format!("{}/", prefix.trim_end_matches('/'));
+            return Ok(bucket::names(bucket.versions(&folder).await?));
+        }
         let prefix = Path::from(prefix);
         let found: Vec<_> = self.objects.list(Some(&prefix)).try_collect().await?;
         let mut names: Vec<String> = found
@@ -164,6 +242,40 @@ mod tests {
         store.delete("staging/x").await.unwrap();
 
         assert!(store.read("staging/x").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_versioned_store_reads_only_objects_with_one_version() {
+        let (store, _) = fake_bucket::FakeVersionedBucket::store(Default::default());
+        store.create("days/a", b"one".to_vec()).await.unwrap();
+        store.create("days/b", b"two".to_vec()).await.unwrap();
+        store.create("days/c", b"three".to_vec()).await.unwrap();
+
+        store
+            .overwrite("days/b", b"changed".to_vec())
+            .await
+            .unwrap();
+        store.delete("days/c").await.unwrap();
+
+        assert_eq!(
+            store.read("days/a").await.unwrap().unwrap().as_ref(),
+            b"one"
+        );
+        assert!(store.read("days/d").await.unwrap().is_none());
+        for shadowed in ["days/b", "days/c"] {
+            let refused = store.read(shadowed).await.unwrap_err();
+            assert!(matches!(refused, SinkError::Shadowed(_)), "{refused}");
+        }
+        assert_eq!(
+            store.list("days").await.unwrap(),
+            ["days/a", "days/b", "days/c"]
+        );
+        assert!(store.bucket().is_some());
+        assert!(
+            TrailStore::new(Arc::new(InMemory::new()))
+                .bucket()
+                .is_none()
+        );
     }
 
     #[tokio::test]

@@ -1,0 +1,295 @@
+//! `FakeVersionedBucket`: a store in memory that keeps object versions and delete markers as
+//! S3 does, with settings for the lock answers. Tests use it to check what push-audit does
+//! with each answer. It proves nothing about any provider's WORM storage.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::{Arc, Mutex};
+
+use futures_util::StreamExt;
+use futures_util::stream::{self, BoxStream};
+use object_store::memory::InMemory;
+use object_store::path::Path;
+use object_store::{
+    CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore,
+    ObjectStoreExt, PutMode, PutMultipartOptions, PutOptions, PutPayload, PutResult, Result,
+};
+
+use super::bucket::{LockConfiguration, ObjectVersion, Retention, VersionDelete, VersionedBucket};
+use super::{SinkError, TrailStore};
+
+/// What the fake does with a request to delete a version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeleteAnswer {
+    Refuse,
+    Allow,
+    Fail,
+}
+
+/// The bucket's versioning, as S3 names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Versioning {
+    #[default]
+    Enabled,
+    /// Each write replaces the version `null`.
+    Suspended,
+    /// Each write replaces the object, and no version id is given.
+    Off,
+}
+
+/// How the fake answers.
+#[derive(Clone, Debug)]
+pub struct Settings {
+    pub versioning: Versioning,
+    pub lock: Option<LockConfiguration>,
+    /// The retention of every version.
+    pub retention: Option<Retention>,
+    pub delete_version: DeleteAnswer,
+    /// Leaves delete markers out of the list of versions, as a broken bucket might.
+    pub hide_markers: bool,
+    pub overwrite_fails: bool,
+}
+
+/// The versions of each name, oldest first, each with its id and whether it is a delete marker.
+type Versions = BTreeMap<String, Vec<(String, bool)>>;
+
+#[derive(Debug, Default)]
+struct State {
+    versions: Mutex<Versions>,
+    next: Mutex<u64>,
+    versioning: Versioning,
+}
+
+impl State {
+    /// Adds a version of `name`, or a delete marker, and returns its id.
+    fn add(&self, name: &str, delete_marker: bool) -> String {
+        let mut next = self.next.lock().unwrap();
+        *next += 1;
+        let id = match self.versioning {
+            Versioning::Enabled => next.to_string(),
+            _ => "null".into(),
+        };
+        let mut versions = self.versions.lock().unwrap();
+        let own = versions.entry(name.into()).or_default();
+        if self.versioning != Versioning::Enabled {
+            own.clear();
+        }
+        own.push((id.clone(), delete_marker));
+        id
+    }
+}
+
+#[derive(Debug)]
+pub struct FakeVersionedBucket {
+    inner: InMemory,
+    state: Arc<State>,
+    settings: Settings,
+}
+
+impl FakeVersionedBucket {
+    /// A store over a new fake bucket, and the bucket.
+    pub fn store(settings: Settings) -> (TrailStore, Arc<FakeVersionedBucket>) {
+        let fake = Arc::new(FakeVersionedBucket {
+            inner: InMemory::new(),
+            state: Arc::new(State {
+                versioning: settings.versioning,
+                ..State::default()
+            }),
+            settings,
+        });
+        (TrailStore::versioned(fake.clone(), fake.clone()), fake)
+    }
+
+    fn live(&self, name: &str) -> Option<String> {
+        let versions = self.state.versions.lock().unwrap();
+        match versions.get(name)?.last()? {
+            (id, false) => Some(id.clone()),
+            (_, true) => None,
+        }
+    }
+
+    fn has(&self, name: &str, version: &str) -> bool {
+        let versions = self.state.versions.lock().unwrap();
+        let own = versions.get(name).map(Vec::as_slice).unwrap_or_default();
+        own.iter().any(|(id, marker)| id == version && !marker)
+    }
+}
+
+impl Default for Settings {
+    /// A bucket with Object Lock in compliance mode for 365 days, which refuses deleting a
+    /// version.
+    fn default() -> Self {
+        Settings {
+            versioning: Versioning::Enabled,
+            lock: Some(LockConfiguration {
+                enabled: true,
+                mode: Some("COMPLIANCE".into()),
+                days: Some(365),
+                years: None,
+            }),
+            retention: Some(Retention {
+                mode: "COMPLIANCE".into(),
+                retain_until: "2027-12-21T06:00:00Z".parse().unwrap(),
+            }),
+            delete_version: DeleteAnswer::Refuse,
+            hide_markers: false,
+            overwrite_fails: false,
+        }
+    }
+}
+
+fn stored(name: &str, version: &str) -> Path {
+    Path::from(format!("{name}@{version}"))
+}
+
+fn failure(reason: &'static str) -> object_store::Error {
+    object_store::Error::Generic {
+        store: "FakeVersionedBucket",
+        source: reason.into(),
+    }
+}
+
+impl fmt::Display for FakeVersionedBucket {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("FakeVersionedBucket")
+    }
+}
+
+#[async_trait::async_trait]
+impl ObjectStore for FakeVersionedBucket {
+    async fn put_opts(
+        &self,
+        location: &Path,
+        payload: PutPayload,
+        options: PutOptions,
+    ) -> Result<PutResult> {
+        let name = location.to_string();
+        let create = matches!(options.mode, PutMode::Create);
+        if create && self.live(&name).is_some() {
+            return Err(object_store::Error::AlreadyExists {
+                path: name,
+                source: "exists".into(),
+            });
+        }
+        if !create && self.settings.overwrite_fails {
+            return Err(failure("connection reset"));
+        }
+        let id = self.state.add(&name, false);
+        let mut result = self.inner.put(&stored(&name, &id), payload).await?;
+        result.version = (self.settings.versioning != Versioning::Off).then_some(id);
+        Ok(result)
+    }
+
+    async fn put_multipart_opts(
+        &self,
+        _: &Path,
+        _: PutMultipartOptions,
+    ) -> Result<Box<dyn MultipartUpload>> {
+        Err(failure("no multipart uploads"))
+    }
+
+    async fn get_opts(&self, location: &Path, mut options: GetOptions) -> Result<GetResult> {
+        let name = location.to_string();
+        let version = match options.version.take() {
+            Some(version) if self.has(&name, &version) => Some(version),
+            Some(_) => None,
+            None => self.live(&name),
+        };
+        let Some(version) = version else {
+            return Err(object_store::Error::NotFound {
+                path: name,
+                source: "no such version".into(),
+            });
+        };
+        self.inner.get_opts(&stored(&name, &version), options).await
+    }
+
+    fn delete_stream(
+        &self,
+        locations: BoxStream<'static, Result<Path>>,
+    ) -> BoxStream<'static, Result<Path>> {
+        let state = self.state.clone();
+        locations
+            .map(move |path| {
+                let path = path?;
+                state.add(path.as_ref(), true);
+                Ok(path)
+            })
+            .boxed()
+    }
+
+    fn list(&self, _: Option<&Path>) -> BoxStream<'static, Result<ObjectMeta>> {
+        stream::once(async { Err(failure("list the versions instead")) }).boxed()
+    }
+
+    async fn list_with_delimiter(&self, _: Option<&Path>) -> Result<ListResult> {
+        Err(failure("list the versions instead"))
+    }
+
+    async fn copy_opts(&self, _: &Path, _: &Path, _: CopyOptions) -> Result<()> {
+        Err(failure("no copies"))
+    }
+}
+
+#[async_trait::async_trait]
+impl VersionedBucket for FakeVersionedBucket {
+    async fn versions(&self, prefix: &str) -> Result<Vec<ObjectVersion>, SinkError> {
+        let versions = self.state.versions.lock().unwrap();
+        let own = versions.iter().filter(|(name, _)| name.starts_with(prefix));
+        let all = own.flat_map(|(name, own)| {
+            own.iter().map(|(id, delete_marker)| ObjectVersion {
+                name: name.clone(),
+                version: id.clone(),
+                delete_marker: *delete_marker,
+            })
+        });
+        let hide = self.settings.hide_markers;
+        Ok(all
+            .filter(|version| !(hide && version.delete_marker))
+            .collect())
+    }
+
+    async fn lock_configuration(&self) -> Result<Option<LockConfiguration>, SinkError> {
+        Ok(self.settings.lock.clone())
+    }
+
+    async fn retention(&self, _: &str, _: &str) -> Result<Option<Retention>, SinkError> {
+        Ok(self.settings.retention.clone())
+    }
+
+    async fn delete_version(&self, name: &str, version: &str) -> Result<VersionDelete, SinkError> {
+        match self.settings.delete_version {
+            DeleteAnswer::Refuse => Ok(VersionDelete::Refused),
+            DeleteAnswer::Fail => Err(SinkError::Request("HTTP 503: SlowDown".into())),
+            DeleteAnswer::Allow => {
+                let mut versions = self.state.versions.lock().unwrap();
+                if let Some(own) = versions.get_mut(name) {
+                    own.retain(|(id, _)| id != version);
+                }
+                Ok(VersionDelete::Deleted)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures_util::TryStreamExt;
+    use object_store::ObjectStoreExt;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn the_fake_refuses_what_it_does_not_model() {
+        let (store, fake) = FakeVersionedBucket::store(Settings::default());
+        store.create("a", b"one".to_vec()).await.unwrap();
+        let path = Path::from("a");
+
+        assert!(fake.list(None).try_collect::<Vec<_>>().await.is_err());
+        assert!(fake.list_with_delimiter(None).await.is_err());
+        assert!(fake.copy(&path, &Path::from("b")).await.is_err());
+        assert!(fake.put_multipart(&path).await.is_err());
+        assert!(store.read_version("a", "unknown").await.unwrap().is_none());
+        assert_eq!(fake.to_string(), "FakeVersionedBucket");
+    }
+}

@@ -179,14 +179,14 @@ async fn a_store_that_allows_changes_or_fails_otherwise_proves_nothing() {
 }
 
 #[test]
-fn only_local_files_with_the_override_run_and_every_cloud_archive_is_refused() {
+fn s3_is_verified_local_files_need_the_override_and_azure_and_gcs_are_refused() {
+    assert_eq!(check("s3://bucket/trail", false).unwrap(), Backend::S3);
     assert_eq!(check("file:///trail", true).unwrap(), Backend::Files);
     assert!(matches!(
         check("file:///trail", false),
         Err(LockError::NotLockable)
     ));
     for (url, name) in [
-        ("s3://bucket/trail", "s3"),
         ("https://account.blob.core.windows.net/trail", "azure"),
         ("gs://bucket/trail", "gcs"),
     ] {
@@ -198,7 +198,7 @@ fn only_local_files_with_the_override_run_and_every_cloud_archive_is_refused() {
             "{message}"
         );
         assert!(
-            message.contains("S7d") && !message.contains("bucket"),
+            message.contains("S7e") && !message.contains("bucket"),
             "{message}"
         );
     }
@@ -207,4 +207,38 @@ fn only_local_files_with_the_override_run_and_every_cloud_archive_is_refused() {
         Err(LockError::Unknown)
     ));
     assert!(matches!(check("not a url", true), Err(LockError::Unknown)));
+}
+
+#[tokio::test]
+async fn only_an_s3_archive_is_probed() {
+    let demand = Demand {
+        unlocked_override: true,
+        days: 365,
+        now: now(),
+    };
+    let (versioned, _) = crate::sink::fake_bucket::FakeVersionedBucket::store(Default::default());
+    let (backend, probe) = verify(&versioned, "s3://bucket/trail", demand)
+        .await
+        .unwrap();
+    assert_eq!(backend, Backend::S3);
+    assert!(probe.unwrap().starts_with("lock-probe/"));
+
+    let files = Fake::store(Answer::Allow, Answer::Allow);
+    let unverified = verify(&files, "file:///trail", demand).await.unwrap();
+    assert_eq!(unverified, (Backend::Files, None));
+    let refused = verify(&files, "gs://bucket/trail", demand).await;
+    assert!(matches!(refused, Err(LockError::Unsupported("gcs"))));
+}
+
+#[test]
+fn the_lock_keeps_records_for_the_longer_retention() {
+    let retention = |days, deleted_account_days| push_audit::Retention {
+        days,
+        deleted_account_days,
+        legal_hold: false,
+    };
+
+    assert_eq!(lock_days(&retention(Some(365), Some(730))), 730);
+    assert_eq!(lock_days(&retention(Some(400), Some(30))), 400);
+    assert_eq!(lock_days(&retention(None, None)), 0);
 }
