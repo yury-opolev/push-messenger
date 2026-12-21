@@ -2600,8 +2600,8 @@ message-<nonce>>>>
 a text that imitates the header or the markers stays inside its own fence. While their
 chat is [recorded for audit](audit-trail.md#the-agent-bridge-and-the-tray), the line
 `[recorded: true — this conversation is recorded for audit, and every member is told]`
-follows the header; the owner's prompts start with it while the owner's chat is recorded.
-With audit off, nothing changes. Coda answers with `send_message`; the turn shows in the owner's
+follows the header. While the owner's chat is recorded, the bridge sets Coda's flag, and
+Coda's owner prompts and steers start with the line. With audit off, nothing changes. Coda answers with `send_message`; the turn shows in the owner's
 chat like every turn. Coda's turns, its session and its cards stay the owner's: the
 contact sees only what Coda sends them.
 
