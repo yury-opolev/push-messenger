@@ -231,7 +231,7 @@ impl Backend for EchoBackend {
                 });
                 match answer.await {
                     Ok(Answer::Question(answer)) => Some(format!("you chose: {answer}")),
-                    // Declined or closed: the core said why.
+                    // Declined or closed: the core said why, but not in a closed chat.
                     _ => None,
                 }
             }

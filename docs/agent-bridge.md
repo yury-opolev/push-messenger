@@ -523,6 +523,7 @@ bridge replies "No answer; skipped".
 open requests as declined and say so once, e.g. "Declined: the turn was stopped." If the server refuses a card (`SendFailed`, or a send that fails at once), the
 request is declined and the bridge replies "Could not show the card (<code>); the request
 was declined."
+There is no reply when a contact's card is refused with `not_contact`: the chat is closed.
 
 ## 8. Commands
 
