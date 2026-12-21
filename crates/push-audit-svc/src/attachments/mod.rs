@@ -27,7 +27,7 @@ use crate::sink::SinkError;
 pub use copy::{Copied, copy_one};
 pub use keys::CopyKeys;
 pub use queue::{CopyQueue, PgCopyQueue};
-pub use source::{AttachmentSource, SourceSettings};
+pub use source::{AttachmentSource, Live, SourceSettings};
 
 /// Why a copy cannot be made now.
 #[derive(Debug, thiserror::Error)]

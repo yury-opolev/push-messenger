@@ -53,13 +53,24 @@ impl CopyLoop {
         data: Option<Arc<dyn DataKeys>>,
         trail: Trail,
     ) -> Option<CopyLoop> {
-        Some(CopyLoop {
-            settings: SourceSettings::from_lookup(lookup)?,
+        let settings = SourceSettings::from_lookup(lookup)?;
+        Some(CopyLoop::with_settings(settings, stores, data, trail))
+    }
+
+    /// The job with `settings` for the attachment store.
+    pub fn with_settings(
+        settings: SourceSettings,
+        stores: &Stores,
+        data: Option<Arc<dyn DataKeys>>,
+        trail: Trail,
+    ) -> CopyLoop {
+        CopyLoop {
+            settings,
             source: Arc::default(),
             archive: stores.locked.clone(),
             keys: CopyKeys::new(stores.keys.clone(), data),
             trail,
-        })
+        }
     }
 
     /// The source, opened on first use. A source that cannot open is tried again next pass.

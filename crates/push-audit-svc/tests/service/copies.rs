@@ -9,6 +9,7 @@ use push_audit::record::Day;
 use push_audit_svc::Trail;
 use push_audit_svc::archive::family_size::FamilySizes;
 use push_audit_svc::archive::ledger::Ledger;
+use push_audit_svc::attachments::SourceSettings;
 use push_audit_svc::attachments::run::CopyLoop;
 use push_audit_svc::attachments::{CopyQueue, PgCopyQueue};
 use push_audit_svc::lock_probe::Backend;
@@ -267,8 +268,10 @@ async fn the_copy_job_copies_a_queued_attachment_and_its_export_opens_it() {
     .unwrap();
     let named = |name: &str| attachment.lookup.get(name).cloned();
     let trail = Trail::of(&AuditConfig::default());
-    let copying =
-        CopyLoop::open(&named, &memory.stores, None, trail).expect("an attachment store is set");
+    let values = attachment.lookup.clone();
+    let live: push_audit_svc::attachments::Live = Arc::new(move |name| values.get(name).cloned());
+    let settings = SourceSettings::with_live(&named, live).expect("an attachment store is set");
+    let copying = CopyLoop::with_settings(settings, &memory.stores, None, trail);
     let shutdown = tokio_util::sync::CancellationToken::new();
 
     copying.start(Connector::from_options(world.drain_options()), &shutdown);
@@ -415,7 +418,10 @@ async fn a_source_that_cannot_open_stops_nothing_until_a_copy_is_due() {
     let trail = Trail::of(&AuditConfig::default());
     let connector = Connector::from_options(world.drain_options());
 
-    let copying = CopyLoop::open(&named, &memory.stores, None, trail).expect("settings");
+    let values = lookup.clone();
+    let live: push_audit_svc::attachments::Live = Arc::new(move |name| values.get(name).cloned());
+    let settings = SourceSettings::with_live(&named, live).expect("settings");
+    let copying = CopyLoop::with_settings(settings, &memory.stores, None, trail);
     let idle = copying.once(&connector).await;
     queued(&world, 9).await;
     let blocked = copying.once(&connector).await;
