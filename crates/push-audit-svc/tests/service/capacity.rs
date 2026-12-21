@@ -186,3 +186,58 @@ async fn a_refusal_between_the_notice_and_the_ack_counts_the_rows_waiting_then()
     assert_eq!(reported.len(), 1);
     assert_eq!((reported[0].buffered, reported[0].refused), (1, 1));
 }
+
+/// The snapshot that the first refusal of shard 0 took: the records waiting then.
+async fn first_refusal_backlog(world: &World) -> Option<i64> {
+    sqlx::query_scalar("SELECT refused_backlog FROM messaging.audit_capacity WHERE shard = 0")
+        .fetch_one(&world.owner)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_refusal_that_waited_for_the_shard_counts_the_record_it_waited_for() {
+    let world = World::new().await;
+    let runtime = runtime(&world);
+    let mut holder = runtime.begin().await.unwrap();
+    assert!(
+        holder
+            .queue_audit_record(&record(1), Some(1))
+            .await
+            .unwrap()
+    );
+
+    let waiting = {
+        let runtime = runtime.clone();
+        tokio::spawn(async move { offer(&runtime, 1, true).await })
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    holder.commit().await.unwrap();
+
+    assert!(!waiting.await.unwrap(), "the one-record shard is full");
+    assert_eq!(first_refusal_backlog(&world).await, Some(1));
+}
+
+#[tokio::test]
+async fn a_refusal_open_across_a_report_is_reported_once_and_never_with_an_old_snapshot() {
+    let world = World::new().await;
+    let runtime = runtime(&world);
+    let (mut drain, generation) = locked_drain(&world).await;
+    beat(&mut drain, &trail(), pulse(generation)).await.unwrap();
+    assert!(offer(&runtime, 1, true).await);
+    assert!(!offer(&runtime, 1, true).await);
+    let mut open = runtime.begin().await.unwrap();
+    assert!(!open.queue_audit_record(&record(2), Some(1)).await.unwrap());
+
+    ack(&mut drain, &counted_rows(&world).await, generation)
+        .await
+        .unwrap();
+    beat(&mut drain, &trail(), pulse(generation)).await.unwrap();
+    open.commit().await.unwrap();
+    beat(&mut drain, &trail(), pulse(generation)).await.unwrap();
+    beat(&mut drain, &trail(), pulse(generation)).await.unwrap();
+
+    let reported = outages(&mut drain).await;
+    assert_eq!(reported.len(), 1, "one outage: {reported:?}");
+    assert_eq!((reported[0].buffered, reported[0].refused), (1, 2));
+}

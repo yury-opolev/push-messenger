@@ -81,7 +81,9 @@ pub(crate) struct Row<'record> {
     pub config_version: &'record str,
 }
 
-/// Queues `row`, counted against `bound` when there is one. Whether it was queued.
+/// Queues `row`, counted against `bound` when there is one: after the shard lock, so the
+/// decision and a refusal's snapshot see every record committed before. Whether it was
+/// queued.
 pub(crate) async fn queue(
     connection: &mut PgConnection,
     row: Row<'_>,
@@ -99,6 +101,7 @@ pub(crate) async fn queue(
             .map_err(store_error)?;
         return Ok(true);
     };
+    lock_shard(connection, bound).await?;
     sqlx::query_scalar(QUEUE)
         .bind(row.occurred_at)
         .bind(row.kind)
@@ -111,14 +114,21 @@ pub(crate) async fn queue(
         .map_err(store_error)
 }
 
+/// Takes the transaction's shard lock in a statement of its own. The next statement takes a
+/// fresh snapshot, so it sees what the producer it waited for committed.
+async fn lock_shard(connection: &mut PgConnection, bound: i64) -> DomainResult<()> {
+    sqlx::query(LOCK_SHARD)
+        .bind(bound)
+        .execute(connection)
+        .await
+        .map_err(store_error)?;
+    Ok(())
+}
+
 /// Whether the sink takes this transaction's records. It takes the shard lock first, so a
 /// wait behind another producer is over before the heartbeat is read.
 pub(crate) async fn admits(connection: &mut PgConnection, bound: i64) -> DomainResult<bool> {
-    sqlx::query(LOCK_SHARD)
-        .bind(bound)
-        .execute(&mut *connection)
-        .await
-        .map_err(store_error)?;
+    lock_shard(connection, bound).await?;
     sqlx::query_scalar(ADMITS)
         .bind(bound)
         .fetch_one(connection)

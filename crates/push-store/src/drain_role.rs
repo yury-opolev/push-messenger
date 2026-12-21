@@ -8,7 +8,8 @@ use crate::connect::{is_principal_name, runtime_grants};
 /// Grants `role` what the sink writer needs in `push_messaging`: it reads and deletes the
 /// rows of `messaging.audit_outbox` and queues the trail's own records there, writes its
 /// heartbeat, holds the drain lease, and records the chain start, acknowledged parts and
-/// finalized days. Nothing else. Run it as the owner after every migration. Idempotent.
+/// finalized days. It may lock the capacity rows, which needs `UPDATE` on a column: the
+/// shard key, which the freed counts reference, so it cannot change. Nothing else. Run it as the owner after every migration. Idempotent.
 pub async fn grant_audit_drain_access(pool: &PgPool, role: &str) -> Result<(), sqlx::Error> {
     check(role)?;
     let grants = format!(
@@ -17,6 +18,7 @@ pub async fn grant_audit_drain_access(pool: &PgPool, role: &str) -> Result<(), s
          GRANT USAGE ON SEQUENCE messaging.audit_outbox_id_seq TO \"{role}\"; \
          GRANT SELECT, INSERT, UPDATE ON messaging.audit_sink_state TO \"{role}\"; \
          GRANT SELECT ON messaging.audit_capacity TO \"{role}\"; \
+         GRANT UPDATE (shard) ON messaging.audit_capacity TO \"{role}\"; \
          GRANT SELECT, UPDATE ON messaging.audit_capacity_freed TO \"{role}\"; \
          GRANT SELECT, INSERT ON messaging.audit_unverified_run TO \"{role}\"; \
          GRANT SELECT, INSERT ON messaging.audit_config_version TO \"{role}\"; \

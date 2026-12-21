@@ -159,12 +159,13 @@ async fn beat_in(
     leased(transaction, beat.generation).await?;
     let mut state = locked(transaction).await?;
     let seen = open_due(transaction, &mut state).await?;
-    let pending = match state.outage {
+    let closed = match state.outage {
         Some(episode) if passed(transaction, episode.watermark).await? => {
             close(transaction, trail, &mut state, episode).await?
         }
-        _ => seen,
+        _ => None,
     };
+    let pending = closed.unwrap_or(seen);
     let healthy_for = TimeDelta::from_std(beat.healthy_for).unwrap_or(TimeDelta::MAX);
     let until = state.now.checked_add_signed(healthy_for);
     store(transaction, &state, pending, until).await
@@ -201,13 +202,17 @@ async fn passed(transaction: &mut PgConnection, watermark: i64) -> Result<bool, 
 }
 
 /// Takes every refusal and queues the record of `episode`, which ends now. The refusals
-/// left to report are none.
+/// left to report are none. `None` when a producer holds a shard row, so the outage stays
+/// open until a later heartbeat.
 async fn close(
     transaction: &mut PgConnection,
     trail: &Trail,
     state: &mut State,
     episode: Episode,
-) -> Result<Refusals, ArchiveError> {
+) -> Result<Option<Refusals>, ArchiveError> {
+    if !lock_shards(transaction).await? {
+        return Ok(None);
+    }
     let (refused, first_at): (i64, Option<DateTime<Utc>>) = sqlx::query_as(TAKE)
         .fetch_one(&mut *transaction)
         .await
@@ -225,7 +230,51 @@ async fn close(
     let record = trail.record(state.now, Payload::SinkOutage(outage));
     queue(transaction, &record).await?;
     state.outage = None;
-    Ok(Refusals::default())
+    Ok(Some(Refusals::default()))
+}
+
+/// Takes every shard row, the lock producers take, so a refusal lands wholly before the
+/// report or after it, with a fresh snapshot. A producer holds its row only for its chat
+/// transaction, which may wait on other chat transactions. So push-audit waits briefly and
+/// gives up first, rather than let a deadlock abort a chat change. `false` when it gave up.
+async fn lock_shards(transaction: &mut PgConnection) -> Result<bool, ArchiveError> {
+    let statements = [
+        "SAVEPOINT shards",
+        "SELECT set_config('lock_timeout', '200ms', true)",
+    ];
+    for statement in statements {
+        sqlx::query(statement)
+            .execute(&mut *transaction)
+            .await
+            .map_err(failed)?;
+    }
+    let locked = sqlx::query("SELECT 1 FROM messaging.audit_capacity ORDER BY shard FOR UPDATE")
+        .execute(&mut *transaction)
+        .await;
+    let ending = match &locked {
+        Ok(_) => "RELEASE SAVEPOINT shards",
+        Err(error) if lock_not_available(error) => "ROLLBACK TO SAVEPOINT shards",
+        Err(_) => return locked.map(|_| true).map_err(failed),
+    };
+    sqlx::query(ending)
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+    if locked.is_ok() {
+        sqlx::query("SELECT set_config('lock_timeout', '0', true)")
+            .execute(transaction)
+            .await
+            .map_err(failed)?;
+    }
+    Ok(locked.is_ok())
+}
+
+/// A lock that `lock_timeout` gave up on.
+fn lock_not_available(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(|error| error.code())
+        .is_some_and(|code| code == "55P03")
 }
 
 /// The refusals not yet reported, as committed now, with their snapshot.
