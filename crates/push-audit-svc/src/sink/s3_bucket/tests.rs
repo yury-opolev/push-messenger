@@ -207,6 +207,10 @@ async fn an_unreachable_bucket_fails_without_showing_its_url() {
         assert!(!failed.to_string().contains(hidden), "{failed}");
     }
     assert_eq!(format!("{bucket:?}"), "S3Bucket");
+    let base = Url::parse("http://127.0.0.1:9/trail").unwrap();
+    let credentials = Arc::new(StaticCredentialProvider::new(credential()));
+    let bad_prefix = S3Bucket::new(base, "a//b", "us-east-1".into(), credentials);
+    assert!(matches!(bad_prefix, Err(SinkError::Open(_))));
     assert_eq!(bucket.name_of("days/a").as_deref(), Some("days/a"));
 }
 
@@ -218,4 +222,80 @@ async fn a_redirect_is_never_followed_with_the_signature() {
 
     assert!(refused.to_string().contains("HTTP 307"), "{refused}");
     assert_eq!(seen(&server), ["GET /trail?object-lock="]);
+}
+
+/// Answers a PUT with version `v1` and any other request with a retention, and records the
+/// path of each request. A signed request whose signature does not hold is refused.
+async fn store_and_bucket(
+    State(seen): State<Arc<Mutex<Vec<String>>>>,
+    method: AxumMethod,
+    uri: Uri,
+    headers: HeaderMap,
+) -> (AxumStatus, HeaderMap, String) {
+    seen.lock()
+        .unwrap()
+        .push(format!("{method} {}", uri.path()));
+    let mut answer = HeaderMap::new();
+    if method == AxumMethod::PUT {
+        answer.insert(header::ETAG, "\"e\"".parse().unwrap());
+        answer.insert("x-amz-version-id", "v1".parse().unwrap());
+        return (AxumStatus::OK, answer, String::new());
+    }
+    let host = headers["host"].to_str().unwrap().to_string();
+    if !signature_holds(method.as_str(), &format!("http://{host}{uri}"), &headers) {
+        return (AxumStatus::FORBIDDEN, answer, String::new());
+    }
+    let retention = "<Retention><Mode>COMPLIANCE</Mode>\
+        <RetainUntilDate>2027-12-21T05:00:00Z</RetainUntilDate></Retention>";
+    (AxumStatus::OK, answer, retention.into())
+}
+
+#[tokio::test]
+async fn the_store_and_the_signed_requests_reach_the_same_key_under_an_escaped_prefix() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let app = Router::new()
+        .fallback(store_and_bucket)
+        .with_state(seen.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("access"), "access").unwrap();
+    std::fs::write(
+        folder.path().join("secret"),
+        crate::sink::s3_signing::tests::SECRET,
+    )
+    .unwrap();
+    let options = crate::sink::S3Options {
+        endpoint: Some(format!("http://{address}")),
+        credentials: Some((
+            folder.path().join("access"),
+            folder.path().join("secret"),
+            None,
+        )),
+        ..crate::sink::S3Options::default()
+    };
+    let store = crate::sink::open_archive("s3://trail/archive%20west", &options)
+        .await
+        .unwrap();
+
+    let version = store
+        .create_version("lock-probe/p", b"probe".to_vec())
+        .await;
+    let version = version.unwrap().unwrap();
+    let retention = store
+        .bucket()
+        .unwrap()
+        .retention("lock-probe/p", &version)
+        .await;
+
+    assert_eq!(retention.unwrap().unwrap().mode, "COMPLIANCE");
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        *seen,
+        [
+            "PUT /trail/archive%2520west/lock-probe/p",
+            "GET /trail/archive%2520west/lock-probe/p",
+        ]
+    );
 }

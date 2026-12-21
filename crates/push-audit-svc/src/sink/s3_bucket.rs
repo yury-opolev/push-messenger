@@ -43,13 +43,16 @@ struct Answer {
 }
 
 impl S3Bucket {
-    /// The bucket at `base`, for the store under `prefix`.
+    /// The bucket at `base`, for the store under `prefix`, the path of the store's URL. The
+    /// prefix is parsed as push-blob parses it, so its escapes stay part of the key.
     pub fn new(
         base: Url,
         prefix: &str,
         region: String,
         credentials: AwsCredentialProvider,
     ) -> Result<S3Bucket, SinkError> {
+        let prefix = Path::parse(prefix.trim_matches('/'))
+            .map_err(|_| SinkError::Open("the archive's prefix is not valid".into()))?;
         let client = reqwest::Client::builder()
             .timeout(TIMEOUT)
             .redirect(Policy::none())
@@ -57,16 +60,21 @@ impl S3Bucket {
             .map_err(failed)?;
         Ok(S3Bucket {
             base,
-            prefix: Path::from(prefix).to_string(),
+            prefix: prefix.to_string(),
             region,
             credentials,
             client,
         })
     }
 
-    /// The full key of `name`, as `object_store` writes it. A trailing `/` of a prefix stays.
+    /// The full key of `name`, as `object_store` writes it under the store's prefix: the
+    /// prefix as parsed, then the name as the store names it. A trailing `/` of a prefix stays.
     fn key(&self, name: &str) -> String {
-        let mut key = Path::from(format!("{}/{name}", self.prefix)).to_string();
+        let relative = Path::from(name);
+        let mut key = match self.prefix.is_empty() {
+            true => relative.to_string(),
+            false => format!("{}/{relative}", self.prefix),
+        };
         if name.ends_with('/') {
             key.push('/');
         }
