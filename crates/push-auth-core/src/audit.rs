@@ -17,7 +17,9 @@ use axum::response::Response;
 use uuid::Uuid;
 
 use crate::api::{Api, client_ip};
-use crate::audit_rules::{EVENT_RULES, When, admin_event, find_event, join_event, owner_event};
+use crate::audit_rules::{
+    EVENT_RULES, When, admin_event, admin_view_event, find_event, join_event, owner_event,
+};
 use crate::identity::AGENT_KEY_ROUTE;
 
 /// The error code of a refused request ([`crate::AuthError::code`]), attached to its
@@ -112,7 +114,8 @@ pub(crate) async fn audit(State(api): State<Api>, request: Request, next: Next) 
         event(&method, &route, status, code)
     };
     let owner = response.extensions().get::<OwnerAudit>().copied();
-    let event = event.filter(|event| !is_refusal_of_an_admin(event, owner));
+    let event = admitted_view_event(&method, &route, owner)
+        .or_else(|| event.filter(|event| !is_refusal_of_an_admin(event, owner)));
     if let Some(event) = event {
         let mut subject = response
             .extensions()
@@ -125,6 +128,20 @@ pub(crate) async fn audit(State(api): State<Api>, request: Request, next: Next) 
         log(event, &route, status, code, ip, subject, owner);
     }
     response
+}
+
+/// The view event of a route an admitted admin read, whatever the answer was: a failed
+/// view is logged as the route's own event (the line carries the status and the code), so
+/// probing by an admin shows. `admin.refused` stays for everyone else.
+fn admitted_view_event(
+    method: &Method,
+    route: &str,
+    owner: Option<OwnerAudit>,
+) -> Option<&'static str> {
+    owner
+        .is_some_and(|owner| owner.admitted)
+        .then(|| admin_view_event(method, route))
+        .flatten()
 }
 
 /// An `admin.refused` for a caller the gate admitted: spec 7.8 keeps that event for others.

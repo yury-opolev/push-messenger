@@ -26,9 +26,13 @@ use crate::{Auth, AuthError, Tokens};
 const INVITATIONS: &str = "/v1/admin/invitations";
 const AGENTS: &str = "/v1/admin/agents";
 const REVOKE: &str = "/v1/admin/invitations/{invitation_id}/revoke";
+const CONVERSATIONS: &str = "/v1/admin/agents/{agent_id}/conversations";
+const MESSAGES: &str = "/v1/admin/agents/{agent_id}/conversations/{conversation_id}/messages";
+const ATTACHMENT: &str = "/v1/admin/agents/{agent_id}/conversations/{conversation_id}/messages/{message_id}/attachments/{attachment_id}/link";
+const CALLS: &str = "/v1/admin/agents/{agent_id}/calls";
 
 /// An enabled, verified admin with a device.
-async fn admin(auth: &Auth) -> Tokens {
+pub(super) async fn admin(auth: &Auth) -> Tokens {
     let person = entra_user(auth, Uuid::now_v7()).await;
     auth.set_admin_flag(person.user_id, true).await.unwrap();
     person
@@ -63,7 +67,7 @@ async fn agent_token(auth: &Auth, owner: &Tokens) -> Tokens {
 }
 
 /// An agent of `owner` made by SQL: enrolled (verified) or pending, enabled or deleted.
-async fn insert_agent(
+pub(super) async fn insert_agent(
     pool: &PgPool,
     owner: Uuid,
     handle: &str,
@@ -129,7 +133,7 @@ async fn show(router: &Router, method: &str, path: &str, token: &str, body: &str
 }
 
 /// The status and the exact bytes of an answer.
-async fn raw(
+pub(super) async fn raw(
     router: &Router,
     method: &str,
     path: &str,
@@ -140,20 +144,41 @@ async fn raw(
     (shown.status, shown.body)
 }
 
-/// The four routes this task serves, with a made-up invitation id in the path.
-fn routes() -> [(&'static str, String); 4] {
-    let revoke = REVOKE.replace("{invitation_id}", &Uuid::now_v7().to_string());
+/// The admin routes, with made-up ids in the paths.
+fn routes() -> [(&'static str, String); 8] {
+    let made_up = |template: &str| {
+        template
+            .replace("{invitation_id}", &Uuid::now_v7().to_string())
+            .replace("{agent_id}", &Uuid::now_v7().to_string())
+            .replace("{conversation_id}", &Uuid::now_v7().to_string())
+            .replace("{message_id}", &Uuid::now_v7().to_string())
+            .replace("{attachment_id}", &Uuid::now_v7().to_string())
+    };
     [
         ("POST", INVITATIONS.to_owned()),
         ("GET", INVITATIONS.to_owned()),
-        ("POST", revoke),
+        ("POST", made_up(REVOKE)),
         ("GET", AGENTS.to_owned()),
+        ("GET", made_up(CONVERSATIONS)),
+        ("GET", made_up(MESSAGES)),
+        ("GET", made_up(ATTACHMENT)),
+        ("GET", made_up(CALLS)),
     ]
 }
 
+const ALL_PATHS: [&str; 7] = [
+    INVITATIONS,
+    REVOKE,
+    AGENTS,
+    CONVERSATIONS,
+    MESSAGES,
+    ATTACHMENT,
+    CALLS,
+];
+
 #[test]
 fn the_routes_cover_exactly_the_public_admin_paths() {
-    let mut served: Vec<&str> = [INVITATIONS, REVOKE, AGENTS].to_vec();
+    let mut served: Vec<&str> = ALL_PATHS.to_vec();
     served.sort_unstable();
     let mut listed = PUBLIC_ADMIN_PATHS.to_vec();
     listed.sort_unstable();
@@ -202,7 +227,9 @@ async fn a_non_admin_gets_404_on_every_admin_route() {
             .collect();
         seen.sort_unstable();
         seen.dedup();
-        assert_eq!(seen, [AGENTS, INVITATIONS, REVOKE], "{own:?}");
+        let mut expected = ALL_PATHS.to_vec();
+        expected.sort_unstable();
+        assert_eq!(seen, expected, "{own:?}");
         assert!(own.iter().all(|event| event["status"] == 404));
     }
 }
@@ -476,6 +503,7 @@ async fn the_agent_list_pages_by_id() {
 
 #[tokio::test]
 async fn bad_agent_list_queries_are_invalid() {
+    capture_logs();
     let (_world, auth, router, _) = setup().await;
     let person = admin(&auth).await;
     for query in [
@@ -490,6 +518,12 @@ async fn bad_agent_list_queries_are_invalid() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {error}");
         assert_eq!(error["error"]["code"], "invalid", "{query}");
     }
+    let logged = security_events()
+        .into_iter()
+        .filter(|event| event["event"] == "admin.view.agents" && event["status"] == 400)
+        .filter(|event| event["user_id"] == person.user_id.to_string())
+        .count();
+    assert_eq!(logged, 5, "a failed list of an admin is logged as the list");
 }
 
 #[tokio::test]
@@ -546,4 +580,26 @@ async fn head_is_audited_like_get_and_a_wrong_method_stays_405() {
     };
     assert_eq!(seen("admin.view.agents", person.user_id), 1);
     assert_eq!(seen("admin.refused", owner.user_id), 1);
+}
+
+#[tokio::test]
+async fn an_undecodable_agent_id_is_gated_like_any_other() {
+    capture_logs();
+    let (_world, auth, router, owner) = setup().await;
+    let person = admin(&auth).await;
+    let path = "/v1/admin/agents/%FF/conversations";
+    let (status, _) = raw(&router, "GET", path, "", "").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let ordinary = show(&router, "GET", path, &owner.access_token, "").await;
+    let missing = show(&router, "GET", "/v1/nothing", &owner.access_token, "").await;
+    assert_eq!(ordinary, missing);
+    let (status, _) = raw(&router, "GET", path, &person.access_token, "").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let refused: Vec<Value> = security_events()
+        .into_iter()
+        .filter(|event| event["event"] == "admin.refused")
+        .filter(|event| event["user_id"] == owner.user_id.to_string())
+        .collect();
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(refused[0]["route"], CONVERSATIONS);
 }

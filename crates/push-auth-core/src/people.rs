@@ -135,6 +135,20 @@ impl Auth {
             .collect())
     }
 
+    /// The owner of `agent`, if it is an enrolled, enabled agent; none for a pending or
+    /// deleted agent, a person or an unknown id. The admin history routes name this owner
+    /// to message-svc, which then finds the agent owned.
+    pub(crate) async fn owner_of_agent(&self, agent: Uuid) -> Result<Option<Uuid>, AuthError> {
+        let owner = sqlx::query_scalar(
+            "SELECT owner_user_id FROM auth.user_account WHERE user_id = $1 AND kind = 'agent' \
+             AND disabled_at IS NULL AND email_verified_at IS NOT NULL",
+        )
+        .bind(agent)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(owner.flatten())
+    }
+
     /// The flag of `user_id`; `UserNotFound` if there is no such account.
     pub async fn admin_flag(&self, user_id: Uuid) -> Result<AdminFlag, AuthError> {
         let row =

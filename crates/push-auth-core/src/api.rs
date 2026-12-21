@@ -1249,6 +1249,18 @@ mod tests {
             ("DELETE", agent.clone()),
             ("PATCH", agent.clone()),
             ("POST", format!("/v1/admin/invitations/{OTHER}/revoke")),
+            ("GET", format!("/v1/admin/agents/{AGENT}/conversations")),
+            (
+                "GET",
+                format!("/v1/admin/agents/{AGENT}/conversations/{OTHER}/messages"),
+            ),
+            (
+                "GET",
+                format!(
+                    "/v1/admin/agents/{AGENT}/conversations/{OTHER}/messages/{OTHER}/attachments/{OTHER}/link"
+                ),
+            ),
+            ("GET", format!("/v1/admin/agents/{AGENT}/calls")),
         ]);
         for (method, tail) in [
             ("GET", "policy"),

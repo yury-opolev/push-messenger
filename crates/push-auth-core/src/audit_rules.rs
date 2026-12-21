@@ -367,6 +367,16 @@ pub(crate) fn owner_event(method: &Method, route: &str, ok: bool) -> Option<&'st
     Some(if ok { action } else { "agent.owner.refused" })
 }
 
+/// The view event of an admin route (`admin.view.*`), whatever the answer was: what an
+/// admitted admin tried to read. None for any other route, the invitation routes included.
+pub(crate) fn admin_view_event(method: &Method, route: &str) -> Option<&'static str> {
+    ADMIN_EVENTS
+        .iter()
+        .find(|(wanted, admin_route, _)| *wanted == routed_method(method) && *admin_route == route)
+        .map(|(_, _, action)| *action)
+        .filter(|action| action.starts_with("admin.view."))
+}
+
 /// The event of an answer of an admin route, if `route` is one: what the admin did, or
 /// `admin.refused` for a 404, which is what everyone but an admin gets (so probing shows).
 /// Other failures (a bad query) are no event.
