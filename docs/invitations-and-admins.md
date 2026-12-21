@@ -13,7 +13,8 @@ flag, who uses the public listener with a normal access token.
 
 ## The join policy
 
-The feature adds one migration, `0013_invitations.sql`. It adds the `is_admin` column and the invitation table, and lets a person have `disabled_at`.
+The feature adds one migration, `0013_invitations.sql`. It adds the `is_admin` column and
+the invitation table, and lets a person have `disabled_at`.
 
 `PUSH_AUTH_JOIN_POLICY` (chart value `auth.joinPolicy`) takes two values:
 
@@ -74,7 +75,7 @@ The field goes with `POST /v1/auth/{provider}`. The rules:
 - `invitation_code` with `enrollment_code` is 400 `invalid`.
 - `invitation_code` with `device_id` is allowed. A new person with a stale `device_id`
   gets the account, and the answer is `device_not_found`. The client then retries without
-  a device and the same code.
+  a device. The account exists now, so a code sent with the retry is ignored.
 - A code longer than 64 characters is `invitation_invalid` with no lookup. This applies
   only when an account is being made.
 - The claim happens in the same transaction that makes the account. If anything fails, the
@@ -83,7 +84,8 @@ The field goes with `POST /v1/auth/{provider}`. The rules:
 - Two people with one code: one wins, the other is refused.
 
 Two errors can follow. Both are status 403, not retryable, with no `WWW-Authenticate`
-header. Each has one message for every cause, so a guesser learns nothing.
+header. `invitation_invalid` has the same message for every cause, so a guesser does not
+learn why a code failed.
 
 | Code | When |
 |---|---|
@@ -155,16 +157,21 @@ An invitation the operator makes has no creator. The list shows `created_by` as 
 
 ## Bootstrap of a fresh install
 
-With `invite`, nobody can make the first account. The operator breaks the tie:
+With `invite`, nobody can join until the operator makes the first invitation. The operator
+routes need the admin listener, and the chart leaves it off by default. So start there:
 
-1. Make an operator invitation with `POST /v1/admin/operator-invitations`.
-2. Give the code to the first person. They sign in with it and get an account.
-3. Make that person an admin with `POST /v1/admin/users/admin`.
-4. They make further invitations through the admin routes.
+1. Turn on the [admin API](entra-sign-in.md#admin-api): set `PUSH_AUTH_ADMIN_TOKEN`, or
+   `auth.admin.enabled: true` in the chart.
+2. Check that a call works before you switch to `invite`. For example, ask for the flag of a
+   handle nobody has. 404 `user_not_found` means that the listener and the token work.
+3. Set the policy to `invite` and deploy.
+4. Make an operator invitation with `POST /v1/admin/operator-invitations`.
+5. Give the code to the first person. They sign in with it and get an account.
+6. Make that person an admin with `POST /v1/admin/users/admin`.
+7. They make further invitations through the admin routes.
 
-On an install that already has accounts, skip step 1 and 2 and make an existing person
-an admin. The other way is to set the policy to `open` for a while and deploy again. Prefer
-invitations.
+On an install that already has accounts, skip steps 4 and 5. Make an existing person an
+admin.
 
 ## Disabling a person
 
@@ -180,11 +187,16 @@ invitations.
 What follows:
 
 - Sign-in answers 403 `sign_in_not_permitted`.
-- An access token already issued answers 401 at once. Open sockets close with 4003.
+- auth-svc answers 401 at once to an access token already issued.
+- The gateway and message-svc learn of it when the worker relays `device.revoked`, usually
+  within seconds. Until then an open socket still works. Then it closes with 4003, and a
+  new connection is refused. If the relay is down, the socket ends soon after its access
+  token expires. A token lasts 30 minutes.
 - The person's conversations and messages stay, for them and for their peers. message-svc
   is not told that the person is deleted.
-- Peers see the person as a deleted account in `GET /v1/users`. This comes from the
-  existing profile code.
+- `GET /v1/users?ids=` shows the person to their peers as `Deleted account`, with
+  `deleted: true` and no handle. `GET /v1/users/lookup` answers `user_not_found`. Enabling
+  the person brings the profile back.
 - The person's unused agent codes stop working. Redeeming one answers 400
   `enrollment_invalid` while the owner is disabled.
 - The person's running agents keep running. Delete them, or sign each one out with
@@ -193,6 +205,9 @@ What follows:
 `POST /v1/admin/users/enable` clears `disabled_at`. Devices stay revoked, so the person
 signs in again on a new device. The admin flag stays off. Set it again if you want it, and
 send revoked invitations again.
+
+Disabling the only admin leaves nobody to make invitations or read history. Keep a second
+admin. If there is none, the operator makes one with `POST /v1/admin/users/admin`.
 
 Remove their Entra assignment as well if they should never return.
 
@@ -235,7 +250,7 @@ the agent owner limit. Both are keyed by the caller.
 
 The chart's auth Ingress lists two prefixes: `/v1/admin/invitations` and
 `/v1/admin/agents`. It never lists `/v1/admin` itself. The operator paths are
-`/v1/admin/users/...`, `/v1/admin/templates/...` and `/v1/admin/operator-invitations`.
+`/v1/admin/users/...`, `/v1/admin/templates` and `/v1/admin/operator-invitations`.
 They are never routed. Routes you supply yourself must follow the same rule.
 
 ## Admin history and the trust note
@@ -256,7 +271,16 @@ check. That is the same trust in the same internal token. The audit lives in aut
 
 A pending, deleted or unknown agent, and a bad id, are 404.
 
-Tell the people who talk to an agent that admins can read the conversation.
+### What people should know
+
+- An agent's conversations include the owner's own chat with that agent. An admin can read
+  that too.
+- The owner is not told of a read. Neither is anyone else in the conversation.
+- A read is recorded only in auth-svc's security log.
+- The agents of a disabled owner can be read too.
+
+Tell the owners, and the people who talk to an agent, that admins can read the
+conversation.
 
 ## Audit events
 
