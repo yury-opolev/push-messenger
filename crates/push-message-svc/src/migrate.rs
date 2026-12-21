@@ -5,7 +5,7 @@ use anyhow::Context;
 use push_credentials::{AzureConfig, azure_for};
 use push_store::{
     Connector, DatabaseTarget, DatabaseVars, grant_audit_drain_access, grant_runtime_access,
-    is_principal_name, postgres_auth, tokens_for,
+    is_principal_name, postgres_auth, restrict_audit_outbox, tokens_for,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -42,11 +42,23 @@ impl MigrateConfig {
         )
         .map_err(problem)?;
         let azure = azure_for(lookup_dyn, &[database.mode()]).map_err(problem)?;
+        let runtime_role = role(&lookup, "PUSH_DATABASE_RUNTIME_ROLE")?;
+        let audit_drain_role = role(&lookup, AUDIT_DRAIN_ROLE)?;
+        if let Some(drain) = audit_drain_role
+            .as_ref()
+            .filter(|drain| runtime_role.as_ref() == Some(*drain))
+        {
+            return Err(ConfigError::Invalid {
+                name: AUDIT_DRAIN_ROLE,
+                value: drain.clone(),
+                reason: "must differ from PUSH_DATABASE_RUNTIME_ROLE: message-svc only queues audit records".to_owned(),
+            });
+        }
         Ok(Self {
             database,
             azure,
-            runtime_role: role(&lookup, "PUSH_DATABASE_RUNTIME_ROLE")?,
-            audit_drain_role: role(&lookup, AUDIT_DRAIN_ROLE)?,
+            runtime_role,
+            audit_drain_role,
         })
     }
 }
@@ -68,7 +80,8 @@ fn role(
 }
 
 /// `push-message-svc migrate`: applies the migrations of `push_messaging`. With
-/// `PUSH_DATABASE_RUNTIME_ROLE` it grants that role the use of the `messaging` schema, and
+/// `PUSH_DATABASE_RUNTIME_ROLE` it grants that role the use of the `messaging` schema, but
+/// only `INSERT` on the audit outbox, and
 /// with `PUSH_AUDIT_DRAIN_ROLE` it grants that role the audit outbox. Then it returns. For a
 /// migration job whose identity owns the database while the service runs as another
 /// (`PUSH_RUN_MIGRATIONS=false`).
@@ -91,6 +104,7 @@ pub async fn migrate(config: MigrateConfig) -> anyhow::Result<()> {
         let granted = async {
             if let Some(role) = &config.runtime_role {
                 grant_runtime_access(&pool, "messaging", role).await?;
+                restrict_audit_outbox(&pool, role).await?;
             }
             if let Some(role) = &config.audit_drain_role {
                 grant_audit_drain_access(&pool, role).await?;
@@ -146,5 +160,17 @@ mod tests {
             .unwrap_err();
 
         assert!(refused.to_string().contains(AUDIT_DRAIN_ROLE), "{refused}");
+    }
+
+    #[test]
+    fn the_drain_role_must_not_be_the_runtime_role() {
+        let refused = MigrateConfig::from_lookup(lookup(&[
+            URL,
+            ("PUSH_DATABASE_RUNTIME_ROLE", "push_runtime"),
+            (AUDIT_DRAIN_ROLE, "push_runtime"),
+        ]))
+        .unwrap_err();
+
+        assert!(refused.to_string().contains("must differ"), "{refused}");
     }
 }
