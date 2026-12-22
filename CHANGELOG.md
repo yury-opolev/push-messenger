@@ -16,122 +16,43 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
-- **Files for agents (stage F12 of file attachments).** The agent bridge opts in to files. The
-  owner's files are saved in an inbox inside the agent's roots, `.push-inbox` in the default
-  folder by default, in a folder for each day. The backend reads them as lines of text with
-  their paths, never as images. Each file is checked against its SHA-256. A file the server still
-  scans is waited for, and a quarantined one is never downloaded. The oldest files go when the
-  inbox passes `files.inbox_max_bytes` (1 GiB). An inbox outside the roots is refused at start.
-  Refusals are told to the sender in plain words. A new owner setting, the files policy
-  (`GET|PUT /v1/agents/{agent_id}/files-policy`, `owner_only`, `owner_agents` or `contacts`,
-  `owner_only` by default), decides whose files, besides the owner's, reach the backend.
-  `AgentSettings` carries it as field 6, and the SDK and the bindings expose it as `files`. A new
-  action and Coda tool, `send_file` (`path`, optional `caption`, optional `to`: the owner, a
-  handle or a group), sends a file from inside the roots. It goes through the same gates as
-  `send_message`. The server's file rules apply, and a refusal is told to the owner. Audit
-  records a changed files policy as `policy.changed` with `policy` `files`. Migration `0035`
-  adds `agent_settings.files`, `NOT NULL DEFAULT 1`. message-svc gains the `SetFiles` call:
-  upgrade message-svc before auth-svc. See [Agent bridge](docs/agent-bridge.md#26-receiving-and-sending-files).
-- **Files in the SDK and its C and Node bindings (stage F11 of file attachments).** Set `files: true`
-  in the config to send and receive files. `send_files` (`sendFiles`, `push_client_send_files`)
-  uploads each file with its SHA-256, in resumable chunks above 8 MiB, and carries on from the
-  server's offset after a dropped connection. Downloads are checked against the message's SHA-256
-  and the response digest: a mismatch fails with the new `integrity_error`. `save_attachment`
-  writes a file under a cleaned name. `attachment_max_file_bytes` and `attachment_quota_remaining`
-  read what `Ready` says. Attachments gain `kind`, `fileName` and `scanState`, and a scan verdict
-  (the same entry again, with the same `seq`) updates the stored message instead of being dropped.
-  The local database moves to schema 8; an older SDK refuses it.
-- **Content scans and live scan states (stage F10 of file attachments).** With
-  `PUSH_ATTACHMENT_SCAN_MODE=hook`, every new file is stored pending and cannot be downloaded:
-  `GET` and `HEAD` answer `409` `scan_pending`. A worker in message-svc posts the bytes to a
-  webhook you run. `clean` opens the file. `infected`, an error or a timeout after the retries
-  quarantines it: `403` `blocked_content`, and its bytes are deleted at once, or after
-  `PUSH_ATTACHMENT_SCAN_QUARANTINE_RETENTION_DAYS`. Any other answer than `clean` is not clean.
-  Images are scanned too with `PUSH_ATTACHMENT_SCAN_IMAGES`. Each verdict delivers the entry of the
-  message again to the sender and every member who may see it, with the same `seq` and the new `scan_state`.
-  Clients without files read `[file blocked: name]`. The trail records `attachment.scanned`. New
-  settings: `PUSH_ATTACHMENT_SCAN_MODE`, `_URL`, `_TOKEN`, `_ALLOW_HTTP`, `_TIMEOUT_SECONDS`,
-  `_RETRIES`, `_CONCURRENCY`, `_QUARANTINE_RETENTION_DAYS` and `_IMAGES`, in the chart as
-  `attachments.scan`. Migration `0034` adds three nullable columns and two partial indexes.
-  message-svc publishes a new internal notification, `entry_updated`: upgrade the gateway before
-  message-svc, or older gateways ignore the updates until they are replaced.- **Resumable uploads (stage F9 of file attachments).** `POST /v1/attachments/uploads` opens a
-  session for a file of a known size and SHA-256. `PUT /v1/attachments/uploads/{id}?offset=N`
-  takes the chunks in order. `HEAD` tells the offset after a break. `POST …/complete` checks and
-  stores the file as a streamed upload does. It reads the chunks in order and never holds the
-  file. A chunk with a wrong digest is `400`, and a chunk that is not the next is `409` with the
-  current offset; both store nothing. A file that is refused at `complete` stores nothing and
-  its chunks are deleted. Open sessions count against the storage quota. New settings:
-  `PUSH_ATTACHMENT_UPLOAD_CHUNK_BYTES`, `PUSH_ATTACHMENT_UPLOAD_MAX_OPEN_SESSIONS` and
-  `PUSH_ATTACHMENT_UPLOAD_SESSION_TTL_SECONDS`, in the chart as `attachments.files.uploadSessions`.
-  Migration `0033` adds two tables and changes no data. message-svc serves a new internal gRPC
-  service, `UploadSessions`: upgrade message-svc before the gateway.
-- **Streaming audit copies and exports (stage F8b of file attachments).** push-audit streams the
-  copy of an attachment from the attachment store to the archive, and the export of a copy from
-  the archive into the package, in parts. A file of 250 MiB takes a few parts of memory. The
-  streamed copy is held and pinned to its version as before. Its plain bytes are checked against
-  the recorded SHA-256 before the object is made visible, and a copy that fails leaves nothing.
-  The F8a limit is gone: `PUSH_ATTACHMENT_MAX_FILE_BYTES` and `attachments.files.maxBytes` go up
-  to 250 MiB while `audit.attachments` is `bytes`.
-- **Streaming uploads and Range downloads (stage F8a of file attachments).** A file that sends
-  its `Content-Length` streams from the gateway to the byte store. Its SHA-256 and type are taken
-  on the way. A refusal after the last byte deletes the object. `PUSH_ATTACHMENT_MAX_FILE_BYTES`
-  now goes up to 250 MiB with an object store. A file download answers one `Range` with `206`,
-  `Content-Range` and the `Repr-Digest` of the whole file, and `416` past the end. The chart
-  memory check counts at most 100 MiB per file upload. Images stay buffered.
-- **Audit trail integration (stage F7 of file attachments).** An attachment in a record has its
-  cleaned `name`, a `kind` of `file` and the `scan_state` of a file. Images keep their old lines.
-  Files follow the `attachments` mode: `metadata` drops the hash, `hash` keeps it, `bytes`
-  queues a copy. The new kind `attachment.scanned` is defined, and nothing writes it yet.
-  `attachments.jsonl` of an export adds `kind`. A copy is built in one buffer, not three.
-- **Safe downloads and at-rest verification (stage F6 of file attachments).** A file downloads
-  as an attachment under its cleaned name (RFC 8187), with `nosniff`, a sandbox policy and
-  `Cache-Control: private, no-store`. Images stay inline. Both carry `Content-Digest` and
-  `Repr-Digest`. message-svc hashes the stored bytes while it streams them and, on a mismatch,
-  holds back the last part and ends the stream with an error, counted in
-  `push_attachment_integrity_failures_total`. A hash added to the blocklist after the upload
-  blocks the download with `403` `blocked_content`. A download records `attachment.accessed`
-  when audit includes attachments. `DownloadHead` carries the kind, name and SHA-256.
-- **Buffered file uploads end to end (stage F5 of file attachments).** `POST /v1/attachments`
-  takes a file when the request has a `Content-Disposition` header, up to the largest file
-  (100 MiB at most), with its SHA-256 in `Content-Digest`. message-svc checks the digest, the
-  detected type against the policy, the hash blocklist and the storage quota. It stores the
-  bytes as sent and refuses with `digest_mismatch`, `digest_required`, `type_not_allowed`,
-  `blocked_content` or `quota_exceeded` (with the bytes left), storing nothing. A message
-  carries up to `PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE` files (default 10) besides at most 4
-  images. A send that claims a file needs `CAPABILITY_FILE_ATTACHMENTS` on its connection, and
-  a quarantined file is refused with `ERROR_CODE_ATTACHMENT_BLOCKED`. `Deliver` and history
-  carry the kind, name and scan state. A client without the capability reads each file as a
-  `[file: name, size]` label. The hash blocklist is read at start-up and again at its interval.
-  Images now count against the storage quota too, and an image upload can carry a digest.
-  `Error.remaining_bytes` (9) says how many bytes still fit. The `files` fallback label drops
-  invisible and bidirectional characters of a name.
-- **Configuration and `Ready` limits for files (message-svc, gateway and chart, stage F4 of file
-  attachments).** message-svc reads the file policy, the largest file and the per-user storage
-  quota. It also reads the daily file bytes, the upload digest switch, the hash blocklist and the
-  file upload concurrency (`PUSH_ATTACHMENT_FILES_*`, `PUSH_ATTACHMENT_MAX_FILE_BYTES`,
-  `PUSH_ATTACHMENT_STORAGE_PER_USER_BYTES`, `PUSH_ATTACHMENT_HASH_BLOCKLIST_FILE`). It refuses a bad
-  value at start-up by name. Files stay off by default. `Identify` and `Ready` carry
-  `CAPABILITY_FILE_ATTACHMENTS`, the file size limit and the storage the user has left when files
-  are on. The blocklist file is read again while the service runs. The chart has the same
-  settings (`attachments.files`, `attachments.quota`, `attachments.hashBlocklist`). It refuses
-  what the service refuses, and a memory limit that cannot hold the buffered files. No upload of
-  files is accepted yet.
-- **File type detection, policy and name cleaning (push-media, stage F1 of file attachments).**
-  `push_media::files` names a file's type from its bytes, never from its name. It reads Office,
-  OpenDocument, JAR and APK containers by entry name without inflating anything. A file policy
-  (allowlist, denylist or any) refuses executables, scripts and installers unless an exact type
-  is allowed on purpose. Text with an extension that a desktop would run (.hta, .wsf, .reg,
-  .url, .py...) is a script, and text keeps only safe extensions. UTF-16 text is text, not
-  audio. File names are cleaned of paths, control and bidi characters. `download_file_name`
-  gives the name for Content-Disposition: it always ends in the extension of the detected type.
-  Nothing uses it yet.
-- **File attachments on the wire (push-proto, stage F2 of file attachments).** `CAPABILITY_FILE_ATTACHMENTS`
-  (5), `Attachment.kind`, `file_name` and `scan_state` (8–10), `Ready.attachment_max_file_bytes` and
-  `attachment_quota_remaining` (7–8), `ERROR_CODE_ATTACHMENT_BLOCKED` (38), `AgentSettings.files` (6)
-  and the file fields of the internal `UploadStart` are new and additive. An attachment of kind
-  `UNSPECIFIED`, as old servers send it, is an image. `attachments_fallback_text` gives the text for
-  clients without the capability: `[image]` or `[n images]`, then `[file: name, size]` for each file
-  (sizes in decimal B, KB and MB), then the caption. Nothing sends or reads them yet.
+- **File attachments (docs/attachments.md).** A message carries up to 10 files besides up to 4
+  images. Files are on by default (`attachments.files.enabled`, `PUSH_ATTACHMENT_FILES_ENABLED`);
+  set it to `false` while a client without files is deployed, which reads `[file: name, size]`.
+  - *Upload and download.* `POST /v1/attachments` with a `Content-Disposition` header stores a
+    file as sent, up to 25 MiB by default and 250 MiB with an object store. A file with a
+    `Content-Length` streams; its SHA-256 goes in `Content-Digest` and a mismatch is
+    `digest_mismatch`. Resumable uploads (`POST /v1/attachments/uploads`, `PUT …?offset=N`,
+    `HEAD`, `POST …/complete`) take the chunks in order and survive a dropped connection.
+    A file downloads as an attachment under its cleaned name with `nosniff`, `Content-Digest`
+    and `Repr-Digest`, and answers one `Range` with `206`. A HEAD answers `404` when the stored
+    bytes are gone, as the GET does. message-svc hashes the stored bytes while it streams them
+    and ends the stream on a mismatch.
+  - *Type, policy and quota.* The type comes from the bytes, never the name. A policy
+    (allowlist, denylist or any) always refuses executables, scripts and installers unless an
+    exact type is allowed on purpose. Names are cleaned of paths, control and bidi characters.
+    The hash blocklist refuses known files. Storage counts images and files together per user
+    (`attachments.quota.perUserBytes`); a refusal says the bytes left (`Error.remaining_bytes`).
+  - *Content scans.* With `PUSH_ATTACHMENT_SCAN_MODE=hook` each new file waits `pending`
+    (`409` `scan_pending`) until a webhook you run answers `clean`. `infected`, an error or a
+    timeout quarantines it (`403` `blocked_content`). Each verdict is delivered again with the
+    same `seq`. The trail records `attachment.scanned`.
+  - *Protocol and clients.* `CAPABILITY_FILE_ATTACHMENTS`, the largest file and the storage
+    left are in `Ready`. The SDK and its C and Node bindings send files (`files: true`,
+    `send_files`) in resumable chunks, check each download against its digest
+    (`integrity_error`) and save under a cleaned name. The local database moves to schema 8.
+  - *Agents and audit.* The agent bridge saves the owner's files in an inbox, checked against
+    their SHA-256, and sends files with the `send_file` action. A files policy
+    (`GET|PUT /v1/agents/{agent_id}/files-policy`) decides whose files reach the backend.
+    The audit trail records the file name, kind and scan state, streams copies of 250 MiB in
+    parts, and exports them the same way.
+  - *Chart.* `attachments.files`, `attachments.quota`, `attachments.hashBlocklist` and
+    `attachments.scan` refuse what the service refuses, including a memory limit too small to
+    buffer the uploads. Set `ingress.attachmentAnnotations` to raise the body size and turn
+    request buffering off. `push-smoke` gains a files scenario.
+  - *Upgrade.* Migrations `0033` to `0035` add the upload session tables, the scan columns
+    and `agent_settings.files`. Upgrade message-svc before auth-svc and the gateway, and the
+    gateway before message-svc for scan updates.
 - **Audit trail with the bundled PostgreSQL (preview).** `auditService.enabled` no longer needs an
   external PostgreSQL. On a new volume the init script creates `push_audit` (the drain and hot
   login), `push_audit_owner` (owner of the hot database `push_audit`) and the four group roles.
@@ -665,15 +586,6 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
-- **Files in the SDK and its C and Node bindings (stage F11 of file attachments).** Set `files: true`
-  in the config to send and receive files. `send_files` (`sendFiles`, `push_client_send_files`)
-  uploads each file with its SHA-256, in resumable chunks above 8 MiB, and carries on from the
-  server's offset after a dropped connection. Downloads are checked against the message's SHA-256
-  and the response digest: a mismatch fails with the new `integrity_error`. `save_attachment`
-  writes a file under a cleaned name. `attachment_max_file_bytes` and `attachment_quota_remaining`
-  read what `Ready` says. Attachments gain `kind`, `fileName` and `scanState`, and a scan verdict
-  (the same entry again, with the same `seq`) updates the stored message instead of being dropped.
-  The local database moves to schema 8; an older SDK refuses it.
 - **Forwarding sinks (preview).** `audit.sink.export` now works. push-audit sends each archived
   record line, byte for byte, to an OTLP/HTTP JSON endpoint, a webhook or a syslog server. The
   copy never slows the drain. Each sink queues up to 10 000 lines and drops the rest. Metrics

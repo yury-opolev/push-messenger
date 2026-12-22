@@ -203,7 +203,8 @@ def mounted():
     smoke = document(docs, "Pod", "smoke")["spec"]
     assert smoke["containers"][0]["env"] == [
         {"name": "PUSH_SMOKE_SIGNING_KEY_FILE", "value": "/consumer/keys/signing-seed"},
-        {"name": "PUSH_SMOKE_ATTACHMENTS", "value": "true"}]
+        {"name": "PUSH_SMOKE_ATTACHMENTS", "value": "true"},
+        {"name": "PUSH_SMOKE_FILES", "value": "true"}]
     assert [m for m in smoke["containers"][0]["volumeMounts"]
             if m["name"] == "application-keys"] == [
         {"name": "application-keys", "mountPath": "/consumer/keys/signing-seed",

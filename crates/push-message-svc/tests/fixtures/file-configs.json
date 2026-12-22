@@ -5,7 +5,7 @@
       "name": "the defaults",
       "values": {},
       "env": {
-        "PUSH_ATTACHMENT_FILES_ENABLED": "false",
+        "PUSH_ATTACHMENT_FILES_ENABLED": "true",
         "PUSH_ATTACHMENT_FILES_POLICY": "allowlist",
         "PUSH_ATTACHMENT_FILES_ALWAYS_DENY": "executables,scripts,installers",
         "PUSH_ATTACHMENT_FILES_OVERRIDE_ALWAYS_DENY": "false",

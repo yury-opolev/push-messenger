@@ -354,6 +354,7 @@ impl Stack {
             data_dir,
             // The images scenario runs only where a test enabled attachments on the stack.
             attachments: false,
+            files: false,
         }
     }
 

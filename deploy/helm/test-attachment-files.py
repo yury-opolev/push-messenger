@@ -122,7 +122,7 @@ def memory():
     refused(limit("600Mi"), f"messageSvc.resources.limits.memory is below {needed} bytes")
     render(limit("700Mi"))
     render(limit("2Gi"))
-    render({"messageSvc": {"resources": {"limits": {"memory": "64Mi"}}}})
+    render({"attachments": {"files": {"enabled": False}}, "messageSvc": {"resources": {"limits": {"memory": "64Mi"}}}})
     refused(limit("lots"), "is not a memory quantity")
     bigger = merge(on, {"attachments": {"files": {"maxConcurrentUploads": 64}}})
     refused(bigger, "messageSvc.resources.limits.memory is below")
@@ -159,6 +159,37 @@ def scan():
     refused({"attachments": {"scan": {"images": "yes"}}}, "attachments.scan.images must be true or false")
 
 
+def smoke():
+    """The smoke test runs its files scenario only with files and attachments on, and has room for the files."""
+    minikube = yaml.safe_load((CHART / "values-minikube.yaml").read_text(encoding="utf-8"))
+
+    def pod(values):
+        docs = render(merge(minikube, values))
+        pod = next(d for d in docs if d["kind"] == "Pod" and d["metadata"]["name"].endswith("smoke"))
+        return pod, {e["name"]: e.get("value") for e in pod["spec"]["containers"][0]["env"]}
+
+    spec, env = pod({})
+    assert (env["PUSH_SMOKE_ATTACHMENTS"], env["PUSH_SMOKE_FILES"]) == ("true", "true")
+    assert spec["spec"]["containers"][0]["resources"]["limits"]["memory"] == "384Mi"
+    assert next(v for v in spec["spec"]["volumes"] if v["name"] == "data")["emptyDir"]["sizeLimit"] == "128Mi"
+    _, env = pod({"attachments": {"files": {"enabled": False}}})
+    assert (env["PUSH_SMOKE_ATTACHMENTS"], env["PUSH_SMOKE_FILES"]) == ("true", "false")
+    _, env = pod({"attachments": {"enabled": False}})
+    assert (env["PUSH_SMOKE_ATTACHMENTS"], env["PUSH_SMOKE_FILES"]) == ("false", "false")
+
+
+def upload_ingress():
+    """The upload route takes bodies of the largest file, unbuffered, and no other route does."""
+    minikube = yaml.safe_load((CHART / "values-minikube.yaml").read_text(encoding="utf-8"))
+    ingresses = {d["metadata"]["name"]: d for d in render(minikube) if d["kind"] == "Ingress"}
+    annotations = ingresses["files-attachments"]["metadata"]["annotations"]
+    assert annotations["nginx.ingress.kubernetes.io/proxy-body-size"] == "27m"
+    assert annotations["nginx.ingress.kubernetes.io/proxy-request-buffering"] == "off"
+    for name, ingress in ingresses.items():
+        if name != "files-attachments":
+            assert "proxy-request-buffering" not in str(ingress["metadata"].get("annotations")), name
+
+
 fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
 groups_match(fixture)
 with ThreadPoolExecutor(max_workers=4) as pool:
@@ -170,4 +201,6 @@ blocklist()
 scan()
 memory()
 streaming()
+smoke()
+upload_ingress()
 print("ok   attachment files")

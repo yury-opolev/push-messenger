@@ -2264,7 +2264,7 @@ Check 'attachments: every value reaches its service' {
     $arguments = @('--set', 'attachments.maxBytes=104857600', '--set', 'attachments.maxPixels=1000000',
         '--set', 'attachments.uploadsPerHour=5', '--set', 'attachments.bytesPerDay=1024',
         '--set', 'attachments.linkTtlSeconds=30', '--set', 'attachments.maxConcurrentDecodes=64',
-        '--set', 'attachments.maxConcurrentUploads=256', '--set', 'attachments.maxConcurrentRequests=4096')
+        '--set', 'attachments.maxConcurrentUploads=256', '--set', 'attachments.maxConcurrentRequests=4096', '--set', 'messageSvc.resources.limits.memory=64Gi')
     $message = WorkloadView $arguments 'push-message-svc'
     $gateway = WorkloadView $arguments 'push-gateway'
     $null -ne $message -and $null -ne $gateway -and
@@ -2345,9 +2345,9 @@ Check 'attachments: the ingress routes /v1/attachments (Prefix) to the gateway, 
         # The socket route keeps its own Exact path and annotations.
         (Doc $default 'Ingress' 'push-gateway') -match 'path: /v1/socket\s+pathType: Exact'
 }
-Check 'minikube: ingress-nginx takes attachment bodies up to 12m on that route only; the smoke test expects images' {
+Check 'minikube: ingress-nginx takes attachment bodies up to 27m, unbuffered, on that route only; the smoke test expects images' {
     $smoke = Doc $dev 'Pod' 'push-smoke'
-    (Doc $dev 'Ingress' 'push-attachments') -match 'nginx.ingress.kubernetes.io/proxy-body-size: "?12m"?\s' -and
+    (Doc $dev 'Ingress' 'push-attachments') -match 'proxy-body-size: "?27m"?\s+nginx.ingress.kubernetes.io/proxy-request-buffering: "?off"?\s' -and
         (Doc $dev 'Ingress' 'push-auth') -match 'nginx.ingress.kubernetes.io/proxy-body-size: "?16k"?\s' -and
         (Doc $dev 'Ingress' 'push-gateway') -notmatch 'proxy-body-size' -and
         $smoke -match 'name: PUSH_SMOKE_ATTACHMENTS\s+value: "true"'

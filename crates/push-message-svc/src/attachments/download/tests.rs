@@ -351,6 +351,23 @@ async fn a_head_request_records_no_access_and_the_get_after_it_records_one() {
 }
 
 #[tokio::test]
+async fn a_head_request_for_a_file_whose_bytes_are_gone_is_not_found_like_the_get() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = world(&directory.path().join("blocked"), false).await;
+    let id = world.shared_file("a.pdf", PDF).await;
+    world.store.delete(id).await.unwrap();
+    let request = DownloadRequest {
+        head_only: true,
+        ..world.link(id)
+    };
+
+    let head = world.attachments.download(Request::new(request)).await;
+
+    assert_eq!(head.err().map(|status| status.code()), Some(Code::NotFound));
+    assert_eq!(world.download(id).await.unwrap_err().code(), Code::NotFound);
+}
+
+#[tokio::test]
 async fn a_download_without_audit_records_nothing_and_still_serves() {
     let directory = tempfile::tempdir().unwrap();
     let world = world(&directory.path().join("blocked"), false).await;

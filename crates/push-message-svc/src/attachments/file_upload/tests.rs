@@ -295,7 +295,11 @@ async fn a_file_over_the_largest_size_is_too_large_and_files_off_are_not_availab
     assert_eq!(status.code(), Code::OutOfRange);
     world.assert_nothing_stored().await;
 
-    let world = self::world(FilesConfig::default(), None).await;
+    let off = FilesConfig {
+        enabled: false,
+        ..FilesConfig::default()
+    };
+    let world = self::world(off, None).await;
     let status = world.upload(sent("a.pdf", PDF)).await.unwrap_err();
     assert_eq!(status.code(), Code::FailedPrecondition);
 }

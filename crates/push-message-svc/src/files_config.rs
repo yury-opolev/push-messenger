@@ -2,7 +2,7 @@
 //!
 //! | Variable | Meaning | Default |
 //! |---|---|---|
-//! | `PUSH_ATTACHMENT_FILES_ENABLED` | `true` or `false`: accept files besides images; needs attachments | `false` |
+//! | `PUSH_ATTACHMENT_FILES_ENABLED` | `true` or `false`: accept files besides images; needs attachments | `true` |
 //! | `PUSH_ATTACHMENT_FILES_POLICY` | `allowlist`, `denylist` or `any` | `allowlist` |
 //! | `PUSH_ATTACHMENT_FILES_ALLOW` | comma-separated groups and media types an allowlist accepts | the common document, archive, audio and video groups |
 //! | `PUSH_ATTACHMENT_FILES_DENY` | comma-separated groups and media types a denylist refuses | none |
@@ -88,7 +88,7 @@ impl FilesConfig {
             max_bytes..=u64::MAX,
         )?;
         Ok(Self {
-            enabled: flag(lookup, "PUSH_ATTACHMENT_FILES_ENABLED", false)?,
+            enabled: flag(lookup, "PUSH_ATTACHMENT_FILES_ENABLED", true)?,
             policy: policy(lookup)?,
             max_bytes,
             storage: StorageQuota {

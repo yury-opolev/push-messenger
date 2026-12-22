@@ -40,7 +40,7 @@ const OBJECT_STORE: [(&str, &str); 3] = [
 fn the_defaults_are_the_documented_ones() {
     let files = config(&[]).unwrap();
     assert_eq!(files, FilesConfig::default());
-    assert!(!files.enabled && files.require_upload_digest);
+    assert!(files.enabled && files.require_upload_digest);
     assert_eq!(files.max_bytes, 25 * MIB);
     assert_eq!(files.storage.bytes_per_user, 2048 * MIB);
     assert_eq!(files.storage.file_bytes_per_day, 100 * MIB);

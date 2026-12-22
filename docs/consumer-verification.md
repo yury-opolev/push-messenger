@@ -276,21 +276,29 @@ cargo run -p push-smoke --bin push-dev-accounts -- --auth http://127.0.0.1:18080
 18081). Then prepare and run against `http://push.local:18080` with
 `--connect-to 127.0.0.1`.
 
-## DEV smoke test: images
+## DEV smoke test: images and files
 
 The DEV password smoke test ends with an images scenario: two push-sdk apps opted in to
 attachments exchange a generated 640×480 PNG with a caption, check its metadata and
 WebP thumbnail, download it (SHA-256 as announced), and fetch it through its signed link
 (200, `image/png`, `nosniff`; 403 once the signature is tampered with). It expects the
 deployment to serve attachments ([docs/attachments.md](attachments.md) §8) and fails,
-saying so, when it does not:
+saying so, when it does not.
+
+A files scenario follows. Two more apps opted in to files exchange a generated 20 MB PDF in
+resumable chunks. The receiver checks its name, type, size and SHA-256, downloads it, and
+fetches it through its signed link (200, `application/pdf`, `nosniff`; 403 once the signature
+is tampered with). A 30 MB file is refused. The scenario expects the default largest file of
+25 MiB. It needs room for the files: the chart gives the smoke pod 384 Mi of memory and 128 Mi
+of scratch space.
 
 | Setting | Values | Default |
 |---|---|---|
 | `--attachments` / `PUSH_SMOKE_ATTACHMENTS` | `true`: run the images scenario; `false`: skip it (a deployment without attachments) | `true` |
+| `--files` / `PUSH_SMOKE_FILES` | `true`: run the files scenario; `false`: skip it (a deployment without files) | `true` |
 
-The chart's smoke hook sets `PUSH_SMOKE_ATTACHMENTS=false` until the chart can enable
-attachments. The operator Entra smoke test does not run the images scenario.
+The chart's smoke hook sets both from `attachments.enabled` and `attachments.files.enabled`.
+The operator Entra smoke test runs neither scenario.
 
 ## Operator Entra smoke test
 

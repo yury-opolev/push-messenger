@@ -160,7 +160,12 @@ where
             _ => Slice::Whole,
         };
         let head = head(&target, request.expires_at, &slice);
-        if request.head_only || slice == Slice::Unsatisfiable {
+        if slice == Slice::Unsatisfiable {
+            return Ok(parts(head, None));
+        }
+        if request.head_only {
+            // Opens the first byte only, so a HEAD answers 404 exactly when the GET would.
+            self.open(target.id, Some(0..1)).await?;
             return Ok(parts(head, None));
         }
         let read = self.open(target.id, slice.part()).await?;

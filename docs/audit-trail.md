@@ -158,7 +158,7 @@ An edit record holds the body before and after the edit. Chat keeps only the lat
 
 A record holds the body that is replaced or erased only if that body was written while audit was on with `content: full`. `audit_message` keeps the seq of that revision. Each send and edit updates it, whichever families `include` selects. So `include: [deletes]` still keeps the erased body. A body written while audit was off, or while `content` was `metadata`, never enters the trail later. Then the edit or delete record leaves the old body out.
 
-A record lists attachments only when `include` has `attachments`. It holds their id, type, size and SHA-256. With `attachments: metadata` it leaves out the hash. With `attachments: bytes` it also names the archive object that will hold a copy of the bytes. See "Attachment copies". Chat attachments have no file name, so `name` is empty.
+A record lists attachments only when `include` has `attachments`. It holds their id, type, size and SHA-256. With `attachments: metadata` it leaves out the hash. With `attachments: bytes` it also names the archive object that will hold a copy of the bytes. See "Attachment copies". A file has its cleaned name in `name`; an image has none, so `name` is empty.
 
 ### Bodies are kept as sent
 
@@ -1174,7 +1174,7 @@ A reader refuses a line that repeats a key in any object, at any depth. It refus
 ### Payload rules
 
 - An attachment has `sha256` only with `attachments: hash` or `bytes`. With `bytes` it also has `object`, the archive copy. With `metadata` it has neither. This holds for files as for images.
-- An attachment has a `name`, the cleaned file name, which is empty for an image. A file has `kind: file`, and `scan_state` when it was scanned: `pending`, `clean` or `quarantined`. An image has neither field, so lines from before files read the same.
+- An attachment has a `name`, the cleaned file name, which is empty for an image. The name is kept under every `content` and `attachments` setting, including `content: metadata`. A file has `kind: file`, and `scan_state` when it was scanned: `pending`, `clean` or `quarantined`. An image has neither field, so lines from before files read the same.
 - `attachment.scanned` records the verdict of a content scan: its `attachment_id` and `scan_state`, `clean` or `quarantined`. The server is the actor. It is recorded for a file of a message that the trail recorded, and only while the family `attachments` is included. A file that was never scanned has no such record. A quarantined file keeps the copy that `attachments: bytes` made of it.
 - A card answer in `message.sent` has `answer`, with `card_message_id` and the chosen `option_ids` in their order.
 - `attachment.accessed` records who read an attachment. The actor is the reader.

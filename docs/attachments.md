@@ -1,9 +1,10 @@
-# Image attachments
+# Attachments: images and files
 
-Messages can carry up to four images. A client uploads each image over HTTPS, then sends
-a text message (the caption, which may be empty) that references the uploads. Every
-recipient gets a small inline thumbnail with the message and loads the full image on
-demand through a short-lived signed link. Design:
+Messages can carry up to four images and up to ten files. A client uploads each one over
+HTTPS, then sends a text message (the caption, which may be empty) that references the
+uploads. Every recipient gets the metadata of each with the message. An image also has a
+small inline thumbnail. The full image or file loads on demand through a short-lived signed
+link. Design:
 [spec 2026-12-09](superpowers/specs/2026-12-09-image-attachments-design.md). Where this
 guide and the spec differ, this guide describes what the code does.
 
@@ -26,10 +27,28 @@ guide and the spec differ, this guide describes what the code does.
 | Protocol (`Send.attachments`, `Deliver.attachments`, `CAPABILITY_ATTACHMENTS`, `AttachmentLink`), the gateway's HTTP routes, message-svc's validation, storage, quotas and garbage collection | available in this release, **off by default** in both services ([§8](#8-configuration)) |
 | push-sdk, the C and Node bindings | SDK support: see [docs/sdk-bindings.md](sdk-bindings.md). Opt in with `attachments: true` in the client config (Rust: `Config::attachments`) once your UI renders attachments; without it you receive the `[image]` text fallback |
 | The agent bridge | the owner's images reach the backend (Coda as images), and the backend sends images with `send_image`: [docs/agent-bridge.md §25](agent-bridge.md#25-images) |
-| The Helm chart | available, **on by default** (`attachments.enabled: true`): the `attachments.*` values, the `attachment-link-key` secret (message-svc only), the `/v1/attachments` Ingress and the smoke test's images scenario; see [docs/deployment-configuration.md](deployment-configuration.md#image-attachments) |
+| The Helm chart | available, **on by default** (`attachments.enabled: true`, `attachments.files.enabled: true`): the `attachments.*` values, the `attachment-link-key` secret (message-svc only), the `/v1/attachments` Ingress and the smoke test's images and files scenarios; see [docs/deployment-configuration.md](deployment-configuration.md#image-attachments) |
 
-Only images ship (PNG, JPEG, WebP and GIF). Nothing in the protocol or the storage is
-specific to images, so documents, audio and video can follow without a protocol break.
+Images are PNG, JPEG, WebP and GIF. They are re-encoded, and each has a thumbnail. Files
+are everything else a policy allows. They are stored as sent.
+
+### 1.1 Files at a glance
+
+- **Files.** A request with a `Content-Disposition` header uploads a file
+  ([§3.1](#31-post-v1attachments)). The type comes from the bytes, never from the name. A
+  policy decides which types are accepted, and executables, scripts and installers are
+  always refused ([§8.3](#83-file-settings-message-svc-only)). The name is cleaned of paths
+  and control characters. The default size limit is 25 MiB.
+- **Digests.** A file upload carries its SHA-256 in `Content-Digest` (RFC 9530). The server
+  refuses bytes that do not match. A download carries `Content-Digest` and `Repr-Digest`,
+  and the message carries the SHA-256 too, so a client can prove it got the bytes that were
+  sent ([§3.2](#32-get-v1attachmentsid)).
+- **Resumable uploads.** A session takes a big file in chunks, in order, and goes on after a
+  break ([§3.1, Resumable uploads](#resumable-uploads)).
+- **Scanning.** A scan hook you run can hold each file until it answers clean
+  ([§8.4](#84-content-scans-message-svc-only)).
+- **Browser.** A page uploads and downloads files with `fetch` and `crypto.subtle`
+  ([§9.2](#92-browser-files)).
 
 ## 2. Flow
 
@@ -895,14 +914,15 @@ same 10-second drain as WebSockets.
 
 ### 8.3 File settings (message-svc only)
 
-File attachments are in progress. Files up to 250 MiB upload as a stream, and `Ready` carries
+Files are on by default. Files up to 250 MiB upload as a stream, and `Ready` carries
 the limits. Files download with safe headers, as ranges too, and are checked against their
-digest. Files can wait for a content scan ([§8.4](#84-content-scans-message-svc-only)). The clients arrive
-in a later stage. Leave `files.enabled` off until then.
+digest. Files can wait for a content scan ([§8.4](#84-content-scans-message-svc-only)).
+Clients of an older version see the text `[file: name, size]`. Set `files.enabled` to `false`
+until every client is new.
 
 | Variable | Meaning | Default |
 |---|---|---|
-| `PUSH_ATTACHMENT_FILES_ENABLED` | `true` or `false`: accept files besides images; needs attachments. Clients see `CAPABILITY_FILE_ATTACHMENTS` in `Ready` | `false` |
+| `PUSH_ATTACHMENT_FILES_ENABLED` | `true` or `false`: accept files besides images; needs attachments. Clients see `CAPABILITY_FILE_ATTACHMENTS` in `Ready` | `true` |
 | `PUSH_ATTACHMENT_FILES_POLICY` | `allowlist` (only the allow list), `denylist` (all but the deny list) or `any` (also unknown content) | `allowlist` |
 | `PUSH_ATTACHMENT_FILES_ALLOW` | comma-separated groups and exact media types an allowlist accepts | `pdf,text,markdown,csv,json,xml,log,office,opendocument,zip,gzip,tar,7z,audio,video` |
 | `PUSH_ATTACHMENT_FILES_DENY` | groups and types a denylist refuses | none |
@@ -1165,6 +1185,96 @@ Optionally compare the SHA-256 of the blob
 The link URL can also be used directly as an `<img src>` on a page of the same site, but
 then a `403` shows only as an `error` event, so renew the link on `error` before giving
 up.
+
+### 9.2 Browser: files
+
+A file goes through the same route as an image with a `Content-Disposition` header and the
+SHA-256 of its bytes in `Content-Digest` ([§3.1](#31-post-v1attachments)). The server checks
+the digest, so a file that breaks in transit is refused with `digest_mismatch` and stores
+nothing. Read the largest file from `Ready.attachment_max_file_bytes` first.
+
+```js
+async function digestHeader(blob) {
+  const hash = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
+  return `sha-256=:${base64(new Uint8Array(hash))}:`;
+}
+
+async function uploadFile(file) {
+  const name = encodeURIComponent(file.name);
+  const response = await fetch(`${apiBase}/v1/attachments`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Digest": await digestHeader(file),
+      "Content-Disposition": `attachment; filename*=UTF-8''${name}`,
+    },
+    body: file, // fetch sends its Content-Length, so the server streams it
+  });
+  if (response.status === 201) return response.json(); // { attachment_id, expires_at }
+  const body = await response.json().catch(() => ({}));
+  throw Object.assign(new UploadError(body.message ?? "upload failed"), {
+    status: response.status,
+    code: body.error, // "type_not_allowed", "quota_exceeded", "digest_mismatch", ...
+  });
+}
+```
+
+Send the message as for images, with the ids of the uploads in `attachments`, up to ten
+files and four images together. A file above 8 MiB, or on a bad network, uses a resumable
+session ([§3.1, Resumable uploads](#resumable-uploads)). Every chunk carries its own digest:
+
+```js
+async function uploadInChunks(file) {
+  const headers = { Authorization: `Bearer ${accessToken}` };
+  const open = await fetch(`${apiBase}/v1/attachments/uploads`, {
+    method: "POST",
+    headers: {
+      ...headers,
+      "Upload-Length": String(file.size),
+      "Content-Digest": await digestHeader(file),
+      "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+    },
+  });
+  const { upload_id: id, chunk_size: size } = await open.json();
+  const url = `${apiBase}/v1/attachments/uploads/${id}`;
+  for (;;) {
+    // After a break, ask where the server stands.
+    const head = await fetch(url, { method: "HEAD", headers });
+    const offset = Number(head.headers.get("Upload-Offset"));
+    if (offset >= file.size) break;
+    const chunk = file.slice(offset, offset + size);
+    const put = await fetch(`${url}?offset=${offset}`, {
+      method: "PUT",
+      headers: { ...headers, "Content-Digest": await digestHeader(chunk) },
+      body: chunk,
+    });
+    if (!put.ok && put.status !== 409) throw new UploadError(`chunk failed (${put.status})`);
+  }
+  const done = await fetch(`${url}/complete`, { method: "POST", headers });
+  return done.json(); // { attachment_id, expires_at }
+}
+```
+
+A file with a scan pending shows as waiting: its link answers `409` `scan_pending`, and the
+`Deliver` that follows the verdict has the new `scan_state`. A `quarantined` file is never
+downloadable (`403` `blocked_content`).
+
+Download with the link of [§9.1](#91-browser) and check the digest the server sends. The
+response has `Content-Digest` of its bytes. Compare it with the SHA-256 the message carries,
+which the server cannot change after the fact:
+
+```js
+async function downloadFile(messageId, attachment) {
+  const blob = await fetchFull(messageId, attachment);
+  const hash = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
+  const same = new Uint8Array(hash).every((byte, i) => byte === attachment.sha256[i]);
+  if (!same) throw new Error("the file does not match its SHA-256: do not open it");
+  return blob;
+}
+```
+
+A file downloads with `Content-Disposition: attachment` and `nosniff`. Save it under the
+name in `attachment.file_name`, which the server has cleaned, and never open it as a page.
 
 ## 10. Migration, rotation and recovery
 

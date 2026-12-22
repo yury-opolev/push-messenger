@@ -364,11 +364,11 @@ attachments:
   # left, and a deleted message gives its bytes back. The upload rates above do not.
   quota:
     perUserBytes: 2147483648
-  # Files besides images (docs/attachments.md). Off until a release that accepts uploads
-  # of files is deployed everywhere; then clients see "[file: name, size]" text from older
-  # versions. Needs attachments.enabled. The service refuses what the chart refuses.
+  # Files besides images (docs/attachments.md). On by default; clients of an older version
+  # see "[file: name, size]" text, so set false while one is still deployed. Needs
+  # attachments.enabled. The service refuses what the chart refuses.
   files:
-    enabled: false
+    enabled: true
     # allowlist: only allow; denylist: all but deny; any: everything, unknown content too.
     policy: allowlist
     # Groups or exact media types (type/subtype), see the groups in docs/attachments.md.
@@ -972,9 +972,13 @@ ingress:
   # public Ingress; a per-route key overrides a common one. authLinkAnnotations applies
   # only to the token-bearing email link routes (e.g. to keep tokens out of access logs).
   # attachmentAnnotations applies to /v1/attachments (attachments.enabled): controllers often
-  # limit request bodies (ingress-nginx to 1m by default), so raise the limit there to
-  # attachments.maxBytes plus headroom, e.g.
-  # nginx.ingress.kubernetes.io/proxy-body-size: "12m" for the 10 MiB default.
+  # limit request bodies (ingress-nginx to 1m by default), so raise the limit there to the
+  # larger of attachments.maxBytes and attachments.files.maxBytes plus headroom, e.g.
+  # nginx.ingress.kubernetes.io/proxy-body-size: "27m" for the 25 MiB default file limit.
+  # A resumable upload sends one chunk per request, so with only resumable uploads the
+  # limit is attachments.files.uploadSessions.chunkBytes plus headroom. Also turn request
+  # buffering off for this route, so the controller streams a file to the gateway instead
+  # of spooling it to disk: nginx.ingress.kubernetes.io/proxy-request-buffering: "off".
   annotations: {}
   gatewayAnnotations: {}
   authAnnotations: {}

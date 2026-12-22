@@ -62,6 +62,9 @@ spec:
         # The images scenario runs when the chart enables image attachments.
         - name: PUSH_SMOKE_ATTACHMENTS
           value: {{ ternary "true" "false" (eq (include "push.attachmentsEnabled" .) "true") | quote }}
+        # The files scenario runs when the chart also enables files.
+        - name: PUSH_SMOKE_FILES
+          value: {{ ternary "true" "false" (and (eq (include "push.attachmentsEnabled" .) "true") .Values.attachments.files.enabled) | quote }}
         {{- end }}
       resources:
         requests:
@@ -69,11 +72,12 @@ spec:
           memory: 32Mi
         limits:
           cpu: 200m
-          memory: 128Mi
+          # The files scenario holds a 20 MB PDF three times and a 30 MB refused file.
+          memory: 384Mi
   volumes:
     - name: data
       emptyDir:
-        sizeLimit: 64Mi
+        sizeLimit: 128Mi
     {{- if not .Values.smoke.entraAccountsSecret }}
     {{- include "push.applicationVolumes" (dict "root" . "component" "smoke") | nindent 4 }}
     {{- end }}
