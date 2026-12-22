@@ -854,16 +854,20 @@ Client SDKs: push-sdk's `Calls::ice_servers()` ([§18](#18-push-sdk)).
   counts on its own.
   The caps count bytes, not packets or new connections.
 - **One session can take two ports.** A client can ask for a pair of ports (EVEN-PORT, RFC
-  8656). coturn has no setting against it and counts one session. With the defaults, one
-  person can hold 24 of the 41 relay ports, and two people can take them all. New calls
-  then get no relay (508). Choose `quotas.user` and `relayPortRange` together:
-  - Two times `quotas.user` is the most ports one person can hold. Keep it well below the
-    number of ports. With `quotas.user: 6` and 41 ports, one person holds at most 12.
+  8656). coturn has no setting against it and counts one session. The second port stays taken
+  for up to 300 seconds after the session ends, and no quota counts it. By opening and
+  closing pairs, one person can hold about half of the ports, and `quotas.user` more. That
+  is about 32 of the 41 ports with the defaults, and about 26 with `quotas.user: 6`. These
+  numbers are calculated, not measured. Two people can take every port. New calls then get
+  no relay (508). Choose `quotas.user` and `relayPortRange` together:
+  - Keep `quotas.user` well below half the number of ports. No value of it keeps one person
+    below about half of the ports.
   - Do not set `quotas.user` too low. A call takes two or three sessions for each browser
     of that person, and their agents share the quota.
   - `relayPortRange` can have up to 500 ports. Each one is a port of the Service.
 - **The node's own public address is not denied by default.** The chart does not know it. A
-  signed-in person may then reach UDP services of the node from port 1024 through the relay.
+  signed-in person may then reach UDP services of the node through the relay: from port 1024, or every port
+  where the network does not enforce the NetworkPolicy.
   An example is the tunnel of the pod network (UDP 8472 with flannel's VXLAN).
   - **When:** the node holds its public address on its own network interface, such as one
     server with a public IP. The packets then stay inside the machine, and the cloud's
@@ -871,9 +875,10 @@ Client SDKs: push-sdk's `Calls::ice_servers()` ([§18](#18-push-sdk)).
     its firewall probably still applies.
   - **How to deny it:** add every public address of the nodes to `deniedPeerCidrs`, IPv4 as
     `/32` and IPv6 as `/128`. coturn and the NetworkPolicy then both refuse it.
-  - **What it costs:** if that address is also the relay's `externalIp`, a call fails when
-    both sides use the relay, because each side is then the other's peer at that address.
-    This includes every call where both sides allow only the relay. If the relay has an
+  - **What it costs:** if that address is also the relay's `externalIp`, a call can fail
+    when both sides use the relay, because each side is then the other's peer at that
+    address. This includes every call where both sides allow only the relay. On a single
+    server such calls may fail already. Try one before you choose. If the relay has an
     address of its own (a load balancer), denying the nodes' addresses costs no call.
   - **Without that cost:** on the node itself, drop UDP from the coturn pod to the node's own
     addresses, except to the relay ports.
@@ -883,7 +888,10 @@ Client SDKs: push-sdk's `Calls::ice_servers()` ([§18](#18-push-sdk)).
   a person's address can use up their 50 answers. That person then gets no new relay over
   UDP, but still over TCP or TLS. If your own route hides the clients' addresses, all clients
   share the 50, and one stranger can stop new UDP relays for everybody. The chart's
-  LoadBalancer Service keeps the addresses (`externalTrafficPolicy: Local`).
+  LoadBalancer Service asks to keep the addresses (`externalTrafficPolicy: Local`), but the
+  load balancer decides. To check, ask coturn's `stun:` URL from outside: the server
+  reflexive candidate (`srflx`) must show your public address. coturn's log does not show
+  clients' addresses.
 - RFC 5780 NAT discovery is off (`no-rfc5780`). DTLS listeners, the CLI, the web admin and
   mobility are off (coturn's defaults). TLS 1.0 and 1.1 are refused.
 - **Trade-off of a local relay**: because private ranges are denied, coturn cannot relay
@@ -904,7 +912,7 @@ field. Values under `calls.turn`:
 | `internal.publicHost` | `""` | required: the DNS name or IP clients reach coturn at, over UDP too ("calls.turn.internal.publicHost must be the DNS name or IP address clients reach coturn at") |
 | `internal.realm` | `""` | empty: `publicHost` |
 | `internal.ports` | `{udp: 3478, tcp: 3478, tls: 5349}` | the public Service ports, 1–65535 (coturn listens on 3478 and 5349; e.g. `tls: 443` for firewalls that only pass 443) |
-| `internal.relayPortRange` | `"49160-49200"` | `"<min>-<max>"`, 1024 ≤ min ≤ max ≤ 65535, at most 500 ports; each port is a UDP Service port, so keep it small, but well above two times `quotas.user` ([§13.2](#132-security)) |
+| `internal.relayPortRange` | `"49160-49200"` | `"<min>-<max>"`, 1024 ≤ min ≤ max ≤ 65535, at most 500 ports; each port is a UDP Service port, so keep it small, but well above two times `quotas.user`, which does not count every port a person can hold ([§13.2](#132-security)) |
 | `internal.tlsSecret` | `""` | a `kubernetes.io/tls` Secret: adds `turns:` on `ports.tls` |
 | `internal.service` | `{type: LoadBalancer, annotations: {}, loadBalancerIP: ""}` | `LoadBalancer` or `ClusterIP` (not `NodePort`: node ports cannot carry the relay ports at their numbers); string annotations; an IP; the public ports lie outside the relay range, and `ports.tls` differs from `ports.tcp` (with `tlsSecret`) |
 | `internal.resources` | `{}` | container resources |
@@ -1244,7 +1252,7 @@ change) or when the Dockerfile moves. To move to a new coturn release:
 
 | Symptom | Check |
 |---|---|
-| `GET /v1/calls/ice-servers` answers 503 `turn_unavailable` | `calls.enabled` and `calls.turn` are set (auth-svc logs its TURN mode at start); for providers, auth-svc's warning "the TURN provider issued no usable credentials" shows the HTTP status (401/403: wrong token or key id) and `push_turn_provider_requests_total{outcome="error"}` grows |
+| `GET /v1/calls/ice-servers` answers 503 `turn_unavailable` | `calls.enabled` and `calls.turn` are set (auth-svc logs its TURN mode at start); for providers, auth-svc's warning "the TURN provider issued no usable credentials" shows the HTTP status (401/403: wrong token or key id) and `push_turn_provider_requests_total{outcome="error"}` grows; when only an agent gets it, its owner may be disabled |
 | Calls connect only on the same network | no relay candidate: open the NSG/firewall ports above for UDP; check `externalIp` is the public IP (`external-ip` in the ConfigMap) and `publicHost` resolves to it |
 | Relay candidates appear but no audio | the relay port range is not reachable over UDP, or the peer is on a denied range (expected for private peers) |
 | Allocation fails with 401 | clock skew between auth-svc and coturn larger than the remaining lifetime, or the coturn pod reads another `turn-shared-secret` than auth-svc (restart coturn after rotating it) |

@@ -415,9 +415,10 @@ calls:
       deniedPeerCidrs: []
       quotas:
         # Relayed sessions per person with their agents (1 to 1000) and in total (1 to 100000).
-        # A session can take two relay ports: keep 2 x user well below the number of ports in
-        # relayPortRange. With the defaults one person can hold 24 of the 41 ports
-        # (docs/calls.md, 13.2).
+        # A session can take two relay ports. The second stays taken for up to 300 seconds after
+        # the session ends, and no quota counts it. So one person can hold about half of the
+        # ports in relayPortRange, and user more: about 32 of 41 with the defaults (calculated).
+        # Keep user well below half the number of ports (docs/calls.md, 13.2).
         user: 12
         total: 1200
         # Bytes per second per session: 8000 to 1000000000.

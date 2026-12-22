@@ -503,8 +503,8 @@ async fn coturn_relays_udp_between_two_sessions_over_tcp() {
     assert_eq!(bob.receive().await, (alice.relay, b"hello bob".to_vec()));
 }
 
-/// coturn reserves max-bps of bps-capacity for every session: a cap of two sessions'
-/// traffic refuses the third one, whoever asks.
+/// coturn reserves max-bps of bps-capacity for a session that asks for no bandwidth of its
+/// own: a cap of two such sessions' traffic refuses the third one, whoever asks.
 #[tokio::test]
 async fn coturn_refuses_a_session_over_the_total_traffic_cap() {
     let (_container, port) = coturn("bps-capacity=1024000\n").await;
