@@ -4,7 +4,8 @@
 use futures_util::{StreamExt, stream};
 use push_domain::attachments::BlobRecord;
 use push_domain::{
-    Attachment, AttachmentId, AttachmentKind, BlobRead, Clock, DomainError, Notifier, Store, UserId,
+    Attachment, AttachmentId, AttachmentKind, BlobRead, ByteStream, Clock, DomainError, Notifier,
+    Store, UserId,
 };
 use push_media::files::{download_file_name, stored_extension};
 use push_proto::id;
@@ -95,23 +96,25 @@ fn download_name(target: &Attachment) -> String {
     download_file_name(name, &stored_extension(&target.media_type, name))
 }
 
-/// The head, then the chunks of `read`; a failure of `read` ends the stream.
-fn parts(head: DownloadHead, read: BlobRead) -> DownloadStream {
+/// The head, then the chunks of `body` if any; a failure of `body` ends the stream.
+fn parts(head: DownloadHead, body: Option<ByteStream>) -> DownloadStream {
     let first = DownloadPart {
         part: Some(download_part::Part::Head(head)),
     };
-    let rest = read.body.flat_map(|part| {
-        stream::iter(match part {
-            Ok(part) => chunks(part)
-                .map(|chunk| {
-                    Ok(DownloadPart {
-                        part: Some(download_part::Part::Chunk(chunk)),
+    let rest = body
+        .unwrap_or_else(|| Box::pin(stream::empty()))
+        .flat_map(|part| {
+            stream::iter(match part {
+                Ok(part) => chunks(part)
+                    .map(|chunk| {
+                        Ok(DownloadPart {
+                            part: Some(download_part::Part::Chunk(chunk)),
+                        })
                     })
-                })
-                .collect::<Vec<_>>(),
-            Err(error) => vec![Err(domain_error(error))],
-        })
-    });
+                    .collect::<Vec<_>>(),
+                Err(error) => vec![Err(domain_error(error))],
+            })
+        });
     Box::pin(stream::once(async { Ok(first) }).chain(rest))
 }
 
@@ -137,13 +140,16 @@ where
         if !servable(settings, &target) {
             return Err(blocked());
         }
-        let mut read = self.open(target.id).await?;
+        let head = head(&target, target.size, request.expires_at);
+        if request.head_only {
+            return Ok(parts(head, None));
+        }
+        let read = self.open(target.id).await?;
         self.messaging
             .record_attachment_access(link.reader(), &target)
             .await
             .map_err(domain_error)?;
-        read.body = verified(read.body, &target.sha256);
-        Ok(parts(head(&target, read.size, request.expires_at), read))
+        Ok(parts(head, Some(verified(read.body, &target.sha256))))
     }
 
     /// The attachment the link may read: for an owner link, one the owner may read through

@@ -21,7 +21,7 @@ pub(super) fn download_headers(
     media_type: HeaderValue,
     max_age: i64,
 ) -> HeaderMap {
-    let file = head.kind() == AttachmentKind::File;
+    let file = head.kind() != AttachmentKind::Image;
     let (disposition, policy, cache) = if file {
         (
             content_disposition(&head.file_name),

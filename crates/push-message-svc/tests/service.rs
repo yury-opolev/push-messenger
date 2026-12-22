@@ -1177,13 +1177,13 @@ async fn attachments_are_uploaded_linked_and_downloaded_with_the_gateways_token(
     let Some(response::Body::AttachmentLink(link)) = linked.body else {
         panic!("not a link");
     };
-    let signature = link.url.rsplit_once("&sig=").unwrap().1.to_owned();
     let mut downloaded = attachments
         .download(DownloadRequest {
             attachment_id: uploaded.attachment_id,
             expires_at: link.expires_at,
             user_id: id_bytes(bob.0),
-            signature,
+            signature: link.url.rsplit_once("&sig=").unwrap().1.to_owned(),
+            ..DownloadRequest::default()
         })
         .await
         .unwrap()

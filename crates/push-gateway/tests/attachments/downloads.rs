@@ -75,6 +75,24 @@ async fn download_of_a_file_is_an_attachment_with_its_digest_and_no_caching() {
 }
 
 #[tokio::test]
+async fn download_by_head_answers_with_the_headers_and_no_body() {
+    let stack = stack(true, 60).await;
+    let bytes = pdf(3);
+    let (url, _) = file_link(&stack, &bytes).await;
+
+    let fetched = reqwest::Client::new()
+        .head(stack.url(&url))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(fetched.status(), 200);
+    assert_eq!(fetched.headers()["content-digest"], digest_header(&bytes));
+    assert!(fetched.bytes().await.unwrap().is_empty());
+    stack.stop().await;
+}
+
+#[tokio::test]
 async fn download_of_an_image_stays_inline_and_carries_its_digest() {
     let stack = stack(true, 60).await;
     let (alice, device) = person(&stack).await;

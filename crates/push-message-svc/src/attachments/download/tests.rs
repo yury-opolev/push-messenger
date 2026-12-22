@@ -157,6 +157,7 @@ impl World {
             expires_at: expires,
             user_id: id_bytes(self.bob.0),
             signature: keys.sign(attachment.0, expires, self.bob.0),
+            ..DownloadRequest::default()
         }
     }
 
@@ -284,6 +285,40 @@ async fn a_download_records_the_reader_when_audit_is_on() {
         panic!("not an attachment.accessed");
     };
     assert_eq!(accessed.attachment_id, id.0);
+}
+
+#[tokio::test]
+async fn a_head_request_records_no_access_and_the_get_after_it_records_one() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = world(&directory.path().join("blocked"), true).await;
+    let id = world.shared_file("a.pdf", PDF).await;
+    let request = DownloadRequest {
+        head_only: true,
+        ..world.link(id)
+    };
+    let mut stream = world
+        .attachments
+        .download(Request::new(request))
+        .await
+        .unwrap()
+        .into_inner();
+    let Some(Ok(first)) = stream.next().await else {
+        panic!("no head");
+    };
+    let Some(download_part::Part::Head(head)) = first.part else {
+        panic!("the head is not first");
+    };
+    assert_eq!((head.size, head.sha256), (PDF.len() as u64, digest_of(PDF)));
+    assert!(stream.next().await.is_none(), "a head request has no body");
+    assert!(
+        world
+            .queued(RecordKind::AttachmentAccessed)
+            .await
+            .is_empty()
+    );
+
+    world.download(id).await.unwrap();
+    assert_eq!(world.queued(RecordKind::AttachmentAccessed).await.len(), 1);
 }
 
 #[tokio::test]

@@ -135,6 +135,8 @@ message DownloadRequest {
   bytes user_id = 3;
   // `sig`, base64url as in the link.
   string signature = 4;
+  // A HEAD request: answer with the head only, open no bytes and record no access.
+  bool head_only = 5;
 }
 
 message DownloadHead {
@@ -144,7 +146,7 @@ message DownloadHead {
   uint64 size = 2;
   // The link's expiry, microseconds, for Cache-Control.
   int64 link_expires_at = 3;
-  // What the attachment is; UNSPECIFIED means image.
+  // What the attachment is; anything but IMAGE is served as a file.
   push.v1.AttachmentKind kind = 4;
   // For files, the name to download under: cleaned, ending in an extension that fits the type.
   string file_name = 5;

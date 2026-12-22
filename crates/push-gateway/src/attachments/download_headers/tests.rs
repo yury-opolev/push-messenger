@@ -50,6 +50,24 @@ fn a_file_is_an_attachment_in_a_sandbox_that_no_one_caches() {
 }
 
 #[test]
+fn an_unknown_kind_is_treated_as_a_file() {
+    let headers = download_headers(
+        &DownloadHead {
+            kind: 0,
+            ..head(AttachmentKind::File, "a.pdf")
+        },
+        HeaderValue::from_static("application/pdf"),
+        300,
+    );
+    assert!(value(&headers, "content-disposition").starts_with("attachment;"));
+    assert_eq!(
+        value(&headers, "content-security-policy"),
+        "sandbox; default-src 'none'"
+    );
+    assert_eq!(value(&headers, "cache-control"), "private, no-store");
+}
+
+#[test]
 fn an_image_is_inline_and_cached_until_its_link_expires() {
     let headers = download_headers(
         &head(AttachmentKind::Image, ""),

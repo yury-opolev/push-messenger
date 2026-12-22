@@ -24,7 +24,7 @@ use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -437,6 +437,7 @@ fn link_parts(query: &HashMap<String, String>) -> Option<(i64, Uuid, String)> {
 
 async fn download(
     State(attachments): State<Attachments>,
+    method: Method,
     Path(attachment): Path<String>,
     query: Result<Query<HashMap<String, String>>, QueryRejection>,
 ) -> Response {
@@ -453,6 +454,7 @@ async fn download(
         expires_at,
         user_id: id_bytes(user),
         signature,
+        head_only: method == Method::HEAD,
     };
     let mut parts = match attachments.api.clone().download(request).await {
         Ok(parts) => parts.into_inner(),
