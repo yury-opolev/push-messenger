@@ -291,6 +291,10 @@ async fn unrecorded_messages_stay_out(live_first: bool) {
     plain.contact_accept(bob.user, alice.user).await.unwrap();
     let chat = plain.open_direct(alice.user, bob.user).await.unwrap();
     say(&plain, &alice, chat, "history").await;
+    if !live_first {
+        // The last message before a first decision that is not a send is left out too.
+        say(&plain, &alice, chat, "last before").await;
+    }
     let mut config = backfilling();
     config.opt_out.people = push_audit::OptOutRule::Allowed;
     let service = service(&pool, Some(config));

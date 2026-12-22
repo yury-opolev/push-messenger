@@ -51,9 +51,9 @@ pub(super) struct AuditState {
     agent_clients: HashMap<UserId, (AgentVersions, DateTime<Utc>)>,
     /// The queued copies of attachment bytes: the attachment of each object.
     copies: HashMap<AttachmentId, AttachmentId>,
-    /// The time the rule first decided on the conversation: what was stored before it was never
-    /// decided by the rule.
-    first_at: HashMap<ConversationId, DateTime<Utc>>,
+    /// The conversation's `last_seq` when the rule first decided on it: the entries below it
+    /// came before the trail, and seq is ordered under the conversation lock.
+    first_seq: HashMap<ConversationId, i64>,
     /// The one-time backfill's row.
     pub(super) backfill: Option<BackfillState>,
 }
@@ -65,9 +65,9 @@ impl AuditState {
     }
 
     /// The seq below which the conversation's messages came before the trail covered it.
-    pub(super) fn pre_trail(&self, conversation: ConversationId, stored: DateTime<Utc>) -> bool {
-        let first = self.first_at.get(&conversation);
-        first.is_some_and(|first| stored < *first)
+    pub(super) fn pre_trail(&self, conversation: ConversationId, seq: i64) -> bool {
+        let first = self.first_seq.get(&conversation);
+        first.is_some_and(|first| seq < *first)
     }
 
     /// Since when the conversation is stored as recorded; `None` if it is not.
@@ -129,11 +129,12 @@ impl AuditTx for InMemoryTx {
         state: RecordingState,
         at: DateTime<Utc>,
     ) -> DomainResult<()> {
-        if !self.work.conversations.contains_key(&conversation) {
+        let Some(stored) = self.work.conversations.get(&conversation) else {
             return Err(missing("conversation"));
-        }
+        };
+        let last_seq = stored.last_seq;
         let audit = &mut self.work.audit;
-        audit.first_at.entry(conversation).or_insert(at);
+        audit.first_seq.entry(conversation).or_insert(last_seq);
         let states = &mut audit.conversations;
         let since = match states.get(&conversation) {
             Some((previous, since)) if previous.recorded == state.recorded => *since,

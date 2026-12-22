@@ -497,6 +497,8 @@ async fn a_conversation_unrecorded_from_the_start_keeps_its_unrecorded_messages_
     let (alice, bob) = (person(&svc).await, person(&svc).await);
     let chat = chat(&svc, &alice, &bob).await;
     say(&svc, &alice, chat, "history").await;
+    // The last message before a first decision that is not a send is left out too.
+    say(&svc, &alice, chat, "last before").await;
     let mut config = backfilling();
     config.opt_out.people = OptOutRule::Allowed;
     let svc = audited(svc, config).await;

@@ -22,7 +22,7 @@ impl InMemoryTx {
             .filter(|entry| entry.kind == EntryKind::Message && entry.deleted_at.is_none())
             .filter(|entry| {
                 let audit = &self.work.audit;
-                audit.pre_trail(entry.conversation_id, entry.server_ts)
+                audit.pre_trail(entry.conversation_id, entry.seq)
             })
     }
 }

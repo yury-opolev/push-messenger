@@ -100,8 +100,8 @@ impl AuditTx for PgTx {
     ) -> DomainResult<()> {
         let stored = sqlx::query(
             "INSERT INTO messaging.audit_conversation_state \
-             (conversation_id, recorded, snapshot_due, since, first_at) \
-             SELECT $1, $2, $3, $4, $4 FROM messaging.conversation \
+             (conversation_id, recorded, snapshot_due, since, first_seq) \
+             SELECT $1, $2, $3, $4, last_seq FROM messaging.conversation \
              WHERE conversation_id = $1 \
              ON CONFLICT (conversation_id) DO UPDATE SET recorded = EXCLUDED.recorded, \
              snapshot_due = EXCLUDED.snapshot_due, \

@@ -100,8 +100,9 @@ pub(crate) async fn hidden<T: Tx>(
 }
 
 /// Whether the conversation's next record is due to list the members: it is flagged, or
-/// the conversation was never recorded. Reads only.
+/// the conversation is stored as not recorded, or has no state. Reads only. A conversation that
+/// the first evaluation stored as unrecorded was never listed.
 async fn list_due<T: Tx>(tx: &mut T, conversation: ConversationId) -> DomainResult<bool> {
     let state = tx.audit_recording(conversation).await?;
-    Ok(state.is_none_or(|state| state.snapshot_due))
+    Ok(state.is_none_or(|state| state.snapshot_due || !state.recorded))
 }
