@@ -19,9 +19,13 @@ use tokio::sync::{Notify, mpsc, oneshot};
 
 pub use crate::rich_body::{param, template};
 pub use call::Call;
+pub use history::Range;
 
 mod audit;
 mod call;
+mod history;
+mod kinds;
+mod script;
 
 /// Events waiting for the core, as the SDK's own queue.
 pub const EVENT_QUEUE: usize = 10_000;
@@ -93,13 +97,15 @@ pub trait Messenger: Send + Sync + 'static {
         Err(not_available("conversations"))
     }
     /// Whether `conversation` is the direct conversation with `peer`; never opens one.
+    /// `None`: not even the server says what kind of conversation it is.
     async fn is_direct(
         &self,
         conversation: ConversationId,
         peer: UserId,
-    ) -> Result<bool, SdkError> {
-        Ok(self.existing_direct(peer).await? == Some(conversation))
-    }
+    ) -> Result<Option<bool>, SdkError>;
+    /// The texts in the conversation `id` from the first to the last `seq`, as the server
+    /// has them.
+    async fn texts_in(&self, id: ConversationId, at: Range) -> Result<Vec<Message>, SdkError>;
     /// Whether the agent is a member of the group `group` (`false` when unknown).
     async fn is_group_member(&self, _group: ConversationId) -> Result<bool, SdkError> {
         Err(not_available("conversations"))
@@ -192,6 +198,7 @@ pub struct SdkMessenger {
     client: Client,
     me: UserId,
     reconnect: Option<Reconnect>,
+    listing: kinds::Listing,
 }
 
 impl SdkMessenger {
@@ -202,6 +209,7 @@ impl SdkMessenger {
             client,
             me,
             reconnect: None,
+            listing: kinds::Listing::default(),
         })
     }
 
@@ -360,17 +368,13 @@ impl Messenger for SdkMessenger {
         &self,
         conversation: ConversationId,
         peer: UserId,
-    ) -> Result<bool, SdkError> {
-        let with_peer = |conversation: &push_sdk::Conversation| {
-            conversation.kind == ConversationKind::Direct && conversation.peer == Some(peer)
-        };
-        if let Some(known) = self.client.conversation(conversation)? {
-            return Ok(with_peer(&known));
-        }
-        let listed = self.client.list_conversations().await?;
-        Ok(listed
-            .iter()
-            .any(|known| known.id == conversation && with_peer(known)))
+    ) -> Result<Option<bool>, SdkError> {
+        let client = &self.client;
+        self.listing.is_direct(client, conversation, peer).await
+    }
+
+    async fn texts_in(&self, id: ConversationId, at: Range) -> Result<Vec<Message>, SdkError> {
+        history::texts_in(&self.client, id, at).await
     }
 
     async fn create_group(
@@ -451,6 +455,7 @@ struct Recorded {
     attachments: HashMap<AttachmentId, Vec<u8>>,
     /// The next downloads wait for these before they return.
     download_holds: VecDeque<oneshot::Receiver<()>>,
+    script: script::Script,
     /// The audit state the SDK stored (see [`audit`]).
     audit: audit::Stored,
 }
@@ -911,8 +916,12 @@ impl Messenger for TestMessenger {
         &self,
         conversation: ConversationId,
         peer: UserId,
-    ) -> Result<bool, SdkError> {
-        Ok(self.lock().conversations.get(&peer) == Some(&conversation))
+    ) -> Result<Option<bool>, SdkError> {
+        self.scripted_kind(conversation, peer).await
+    }
+
+    async fn texts_in(&self, id: ConversationId, at: Range) -> Result<Vec<Message>, SdkError> {
+        self.scripted_history(id, at).await
     }
 
     fn send_rich(&self, conversation: ConversationId, body: &str) -> Result<ClientMsgId, SdkError> {
@@ -985,12 +994,7 @@ impl Messenger for TestMessenger {
     }
 
     async fn contact_state(&self, user: UserId) -> Result<ContactState, SdkError> {
-        Ok(self
-            .lock()
-            .contacts
-            .get(&user)
-            .copied()
-            .unwrap_or(ContactState::None))
+        self.scripted_relationship(user).await
     }
 
     async fn lookup(&self, handle: &str) -> Result<Peer, SdkError> {
@@ -1011,13 +1015,7 @@ impl Messenger for TestMessenger {
         self.record(Call::Peers {
             users: users.clone(),
         });
-        let recorded = self.lock();
-        Ok(recorded
-            .users
-            .values()
-            .filter(|peer| users.contains(&peer.user_id))
-            .cloned()
-            .collect())
+        self.scripted_profiles(&users).await
     }
 
     async fn request_contact(&self, user: UserId) -> Result<ContactState, SdkError> {

@@ -121,12 +121,9 @@ impl<M: Messenger> Core<M> {
 
     /// A message by `sender` (not the agent) in `conversation`: a person's starts a chat
     /// with an agent's count again.
-    pub(super) async fn loop_message(&mut self, conversation: ConversationId, sender: UserId) {
-        if !self.loops.chats.contains_key(&conversation) {
-            return;
-        }
+    pub(super) fn loop_message(&mut self, conversation: ConversationId, sender: UserId) {
         let person =
-            sender == self.owner || self.peer(sender).await.is_some_and(|peer| !peer.agent);
+            sender == self.owner || self.known_peer(sender).is_some_and(|peer| !peer.agent);
         if !person {
             return;
         }

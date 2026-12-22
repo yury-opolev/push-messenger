@@ -45,7 +45,7 @@ impl<M: Messenger> Core<M> {
             Event::ContactChanged(contact) => self.contact_changed(contact.user_id, contact.state),
             Event::OutgoingActionChanged(action) => self.outgoing_changed(action).await,
             Event::AgentSettingsChanged(settings) => self.settings_changed(settings),
-            other => self.on_audit(other),
+            other => self.on_other(other),
         }
         Ok(())
     }
@@ -74,7 +74,7 @@ impl<M: Messenger> Core<M> {
         }
     }
 
-    async fn on_message(&mut self, message: Message) {
+    pub(super) async fn on_message(&mut self, message: Message) {
         if self.ignored(&message) {
             return;
         }
@@ -83,8 +83,7 @@ impl<M: Messenger> Core<M> {
         {
             return;
         }
-        self.loop_message(message.conversation_id, message.sender_id)
-            .await;
+        self.loop_message(message.conversation_id, message.sender_id);
         match message.kind {
             MessageKind::Answer => self.on_answer(&message).await,
             // Another bridge's refusal never gets one back.
@@ -98,10 +97,12 @@ impl<M: Messenger> Core<M> {
             {
                 self.contact_message(message).await;
             }
+            // Another agent's bridge that is a contact talks in cards and replies, which
+            // never prompt the backend, so two agents cannot loop.
             MessageKind::Rich
-                if message.sender_id != self.owner && self.backend.accepts_contacts() =>
+                if self.backend.accepts_contacts() && self.may_be_contact(message.sender_id) =>
             {
-                self.contact_rich(message).await;
+                tracing::debug!(event = "contact_reply_ignored");
             }
             MessageKind::Text | MessageKind::Rich if message.sender_id != self.owner => {
                 self.stranger(message.sender_id, message.conversation_id);

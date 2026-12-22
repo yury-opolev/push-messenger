@@ -1,0 +1,103 @@
+//! What a [`TestMessenger`] answers when the core asks about a contact.
+
+use std::collections::VecDeque;
+use std::time::Duration;
+
+use push_sdk::{ContactState, ConversationId, Message, SdkError, UserId};
+
+use super::{Peer, Range, TestMessenger};
+
+/// The next answers, in order; without one, what the test set up is the answer.
+#[derive(Default)]
+pub(super) struct Script {
+    kinds: VecDeque<Result<Option<bool>, SdkError>>,
+    relationships: VecDeque<Result<ContactState, SdkError>>,
+    profiles: VecDeque<SdkError>,
+    /// What the server has.
+    history: Vec<Message>,
+    /// How long each answer takes.
+    delay: Duration,
+}
+
+impl TestMessenger {
+    /// The next question for a conversation's kind gets `answer`.
+    pub fn next_kind(&self, answer: Result<Option<bool>, SdkError>) {
+        self.lock().script.kinds.push_back(answer);
+    }
+
+    /// The next question for a relationship gets `answer`.
+    pub fn next_relationship(&self, answer: Result<ContactState, SdkError>) {
+        self.lock().script.relationships.push_back(answer);
+    }
+
+    /// The next question for profiles fails with `error`.
+    pub fn fail_next_profile(&self, error: SdkError) {
+        self.lock().script.profiles.push_back(error);
+    }
+
+    /// From now on each answer about a contact takes `delay`.
+    pub fn delay_answers(&self, delay: Duration) {
+        self.lock().script.delay = delay;
+    }
+
+    /// The server has `message`; no event tells of it.
+    pub fn keep_in_history(&self, message: Message) {
+        self.lock().script.history.push(message);
+    }
+
+    async fn think(&self) {
+        let delay = self.lock().script.delay;
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+    }
+
+    pub(super) async fn scripted_kind(
+        &self,
+        conversation: ConversationId,
+        peer: UserId,
+    ) -> Result<Option<bool>, SdkError> {
+        self.think().await;
+        let mut recorded = self.lock();
+        let known = recorded.conversations.get(&peer) == Some(&conversation);
+        recorded.script.kinds.pop_front().unwrap_or(Ok(Some(known)))
+    }
+
+    pub(super) async fn scripted_relationship(
+        &self,
+        user: UserId,
+    ) -> Result<ContactState, SdkError> {
+        self.think().await;
+        let mut recorded = self.lock();
+        let known = recorded.contacts.get(&user).copied();
+        let next = recorded.script.relationships.pop_front();
+        next.unwrap_or(Ok(known.unwrap_or(ContactState::None)))
+    }
+
+    pub(super) async fn scripted_profiles(&self, users: &[UserId]) -> Result<Vec<Peer>, SdkError> {
+        self.think().await;
+        let mut recorded = self.lock();
+        if let Some(error) = recorded.script.profiles.pop_front() {
+            return Err(error);
+        }
+        let known = recorded.users.values();
+        Ok(known
+            .filter(|peer| users.contains(&peer.user_id))
+            .cloned()
+            .collect())
+    }
+
+    pub(super) async fn scripted_history(
+        &self,
+        conversation: ConversationId,
+        (first, last): Range,
+    ) -> Result<Vec<Message>, SdkError> {
+        self.think().await;
+        let mut messages = self.lock().script.history.clone();
+        messages.retain(|message| {
+            message.conversation_id == conversation
+                && message.seq.is_some_and(|seq| (first..=last).contains(&seq))
+        });
+        Ok(messages)
+    }
+}

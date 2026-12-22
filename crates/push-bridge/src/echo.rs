@@ -31,7 +31,7 @@ use crate::actions::{self, Action, ActionRequest};
 use crate::backend::{
     ActivityLabels, Answer, Backend, BackendCommand, BackendError, BackendEvent, BackendRequest,
     BackendStatus, Capability, CommandReply, ContactId, ContactInfo, ErrorKind, PendingMessages,
-    RequestKind, Responder, StartOptions, Started, SteerOutcome, TextFormat, TurnSource,
+    RequestKind, Responder, StartOptions, Started, SteerOutcome, Taken, TextFormat, TurnSource,
     unsupported,
 };
 use crate::config::EchoConfig;
@@ -212,6 +212,7 @@ impl Backend for EchoBackend {
         contact: ContactId,
         _info: ContactInfo,
         text: &str,
+        taken: Taken,
     ) -> Result<(), BackendError> {
         let command = text.trim();
         let question = if command.eq_ignore_ascii_case("ask") {
@@ -229,6 +230,8 @@ impl Backend for EchoBackend {
                     contact: contact.clone(),
                     request: question_request(question, options, multi_select, responder),
                 });
+                // The next text answers the question.
+                drop(taken);
                 match answer.await {
                     Ok(Answer::Question(answer)) => Some(format!("you chose: {answer}")),
                     // Declined or closed: the core said why, but not in a closed chat.

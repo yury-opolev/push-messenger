@@ -11,7 +11,7 @@ use axum::Json;
 use axum::Router;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use axum::routing::{delete, patch, post};
+use axum::routing::{delete, post};
 use futures_util::{SinkExt, StreamExt};
 use push_domain::{ConversationId, DeviceId, MAX_PRESENCE_BATCH, UserId};
 use push_proto::v1::frame::Body;
@@ -31,8 +31,11 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::{WebSocketStream, accept_async};
 use uuid::Uuid;
 
+mod agent_server;
 mod audit;
+mod profiles;
 
+pub use agent_server::AgentServer;
 pub use audit::AUDIT_RETENTION_DAYS;
 
 pub type Server = WebSocketStream<TcpStream>;
@@ -389,27 +392,7 @@ impl FakeAuth {
             )
             .route("/v1/auth/verify/resend", post(|| async { StatusCode::ACCEPTED }))
             .route("/v1/auth/password/forgot", post(|| async { StatusCode::ACCEPTED }));
-        let current_user = identity.clone();
-        let router = router.route(
-            "/v1/users/me",
-            patch(move |Json(body): Json<Value>| {
-                let current_user = current_user.clone();
-                async move {
-                    if body["handle"] == TAKEN_HANDLE {
-                        let error = json!({"error": {"code": "handle_taken", "message": "this handle is taken", "retryable": false}});
-                        return (StatusCode::CONFLICT, Json(error)).into_response();
-                    }
-                    let (user, _) = *current_user.lock().unwrap();
-                    Json(json!({
-                        "user_id": user,
-                        "handle": body["handle"].as_str().unwrap_or("alice"),
-                        "display_name": body["display_name"].as_str().unwrap_or("Alice"),
-                        "email": null,
-                    }))
-                    .into_response()
-                }
-            }),
-        );
+        let router = router.merge(profiles::routes(identity.clone()));
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         Self {
             url,

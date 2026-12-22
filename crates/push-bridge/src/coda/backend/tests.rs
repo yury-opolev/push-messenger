@@ -1456,7 +1456,7 @@ async fn a_contact_s_text_is_a_prompt_and_a_steer_while_busy() {
                 recorded: false,
             };
             backend
-                .contact_prompt(ContactId("u-1".into()), info, "hi")
+                .contact_prompt(ContactId("u-1".into()), info, "hi", oneshot::channel().0)
                 .await
         })
     };
@@ -1511,7 +1511,7 @@ async fn the_owner_s_recorded_flag_heads_owner_prompts_and_steers_only() {
     let info = ContactInfo::default();
     let contact = tokio::spawn(async move {
         backend
-            .contact_prompt(ContactId("u-1".into()), info, "hi")
+            .contact_prompt(ContactId("u-1".into()), info, "hi", oneshot::channel().0)
             .await
     });
     let (id, params) = within(fake.expect("session/prompt")).await;

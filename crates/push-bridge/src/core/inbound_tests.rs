@@ -611,6 +611,9 @@ async fn a_person_s_message_in_the_chat_resets_the_count() {
     let peer = foreign_agent(&h, "peer");
     let carol = person(&h, "carol");
     let with_peer = h.messenger.conversation_with(peer);
+    // The agent knows her: she wrote before.
+    h.messenger.says(carol, "hello");
+    settle().await;
     turn(&h, peer, "one", 1).await;
     h.messenger.inject(Event::MessageAdded(h.messenger.message(
         with_peer,

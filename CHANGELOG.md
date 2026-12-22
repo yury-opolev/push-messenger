@@ -215,6 +215,17 @@ Notable changes for consumers of push-messenger. Newest first.
   MSRV job, to support patched AWS SDK dependencies for attachment object storage.
   Optional `calls-media`/`voice` features additionally require CMake.
 
+### Fixed
+
+- **The agent bridge answers a contact's first text in a new chat.** The bridge dropped it
+  without a word when the text came before the kind of the chat was known. The bridge now
+  keeps a contact's texts until the server says that the sender is an accepted contact and
+  that the chat is direct. They wait in their order, also while the server is away. An
+  accepted contact no longer hears "This agent is private." when the bridge could not ask.
+  A group is still never answered. Few texts may wait, and the owner is told how many were
+  lost. After a restart, waiting texts of the last 10 minutes are answered. See
+  [texts that wait](docs/agent-bridge.md#22-inbound-policy-and-agent-turns).
+
 ### Security
 
 - **Dependency and base-image security updates** (patch level; no configuration or API

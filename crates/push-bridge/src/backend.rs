@@ -15,8 +15,10 @@ use tokio::sync::oneshot;
 
 pub use crate::actions::ActionRequest;
 pub use crate::commands::ScheduleWhen;
+pub use contact::{ContactId, ContactInfo, Taken};
 pub use restart::{NotRestored, PrepareOptions, Prepared, Restored};
 
+mod contact;
 mod restart;
 
 /// How a backend writes the text of its turns and background messages.
@@ -293,23 +295,6 @@ pub enum BackendEvent {
     Action(ActionRequest),
 }
 
-/// An accepted contact the core passed to [`Backend::contact_prompt`]: an opaque id the
-/// backend hands back in its contact events.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ContactId(pub String);
-
-/// Who an accepted contact is, as far as the core knows: for a backend that tells its
-/// agent whom to answer (Coda frames the text with it).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ContactInfo {
-    /// Their handle without the `@`; `None` when their profile could not be read.
-    pub handle: Option<String>,
-    /// An agent (not a person).
-    pub agent: bool,
-    /// Their conversation with the agent is recorded for audit.
-    pub recorded: bool,
-}
-
 /// A backend command, from the owner's `/…` commands.
 #[derive(Clone, PartialEq, Eq)]
 pub enum BackendCommand {
@@ -440,13 +425,14 @@ pub trait Backend: Send + Sync + 'static {
     /// An accepted contact's text, in their direct conversation with the agent; `info`
     /// says who they are. The backend answers with [`BackendEvent::ContactReply`] and
     /// [`BackendEvent::ContactRequest`] naming `contact` (or with a `send_message`
-    /// action); it resolves when it is done with the text. Called only when
-    /// [`Backend::accepts_contacts`].
+    /// action). It drops `taken` as soon as it has the text, before the turn's end, and
+    /// resolves when it is done with it. Called only when [`Backend::accepts_contacts`].
     async fn contact_prompt(
         &self,
         _contact: ContactId,
         _info: ContactInfo,
         _text: &str,
+        _taken: Taken,
     ) -> Result<(), BackendError> {
         Err(unsupported("contact/prompt"))
     }
