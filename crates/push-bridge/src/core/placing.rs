@@ -13,13 +13,14 @@ mod lost;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-use push_sdk::{ContactState, ConversationId, Event, Message, MessageKind, UserId};
+use push_sdk::{ContactState, ConversationId, Event, Message, UserId};
+use tokio::sync::oneshot;
 use tokio::time::Instant;
 
-use super::Core;
 use super::contacts::{CONTACT_FRESH, ContactChat};
-use crate::backend::{BackendError, BackendRequest, ContactId};
-use crate::messenger::Messenger;
+use super::{Core, Internal};
+use crate::backend::{BackendError, Taken};
+use crate::messenger::{Messenger, Range};
 use asking::{Facts, Question};
 use lost::Lost;
 
@@ -65,24 +66,20 @@ fn size(message: &Message) -> usize {
 #[derive(Default)]
 pub(super) struct Waiting {
     chats: HashMap<Key, Chat>,
-    /// The contacts whose text the backend is working on.
-    busy: HashSet<UserId>,
+    /// The contacts whose last text the backend has not taken yet.
+    untaken: HashSet<UserId>,
     /// The chats whose texts of an earlier run are not read yet (see [`left`]).
-    left: HashMap<ConversationId, i64>,
-    /// What `state.json` says about the texts that wait.
-    marked: BTreeMap<String, i64>,
+    left: HashMap<ConversationId, Range>,
+    /// The texts lost since `state.json` was written, by sender.
+    lost: BTreeMap<UserId, usize>,
 }
 
 #[derive(Default)]
 struct Chat {
     /// Oldest first.
     texts: VecDeque<Message>,
-    /// The texts that found no room.
-    over: usize,
     /// A question about the chat is on its way.
-    asking: bool,
-    /// The server said that it is not the sender's direct chat.
-    elsewhere: bool,
+    is_asked: bool,
 }
 
 impl Waiting {
@@ -93,78 +90,44 @@ impl Waiting {
         CONTACT_ROOM.holds(&own, message) && WHOLE_ROOM.holds(&all, message)
     }
 
-    /// Puts `message` last in its chat, or counts it there. `false`: there is no room, and
-    /// nothing of the chat waits.
-    fn keep(&mut self, key: Key, message: Message) -> bool {
-        let has_room = self.has_room(key.0, &message);
-        if !has_room && !self.chats.contains_key(&key) {
-            return false;
+    /// `count` texts of `user` will not reach the backend.
+    pub(super) fn lose(&mut self, user: UserId, count: usize) {
+        if count > 0 {
+            *self.lost.entry(user).or_default() += count;
         }
-        let chat = self.chats.entry(key).or_default();
-        if has_room {
-            chat.texts.push_back(message);
-        } else {
-            chat.over += usize::from(is_wanted(&message));
-        }
-        true
     }
 
-    /// The first text that waits in each chat.
-    fn marks(&self) -> BTreeMap<String, i64> {
+    /// Where texts wait, as `state.json` notes it.
+    fn ranges(&self) -> BTreeMap<String, Range> {
         let here = self.chats.iter().filter_map(|((_, conversation), chat)| {
-            let first = chat.texts.front()?;
-            Some((*conversation, first.seq?))
+            let (first, last) = (chat.texts.front()?.seq?, chat.texts.back()?.seq?);
+            Some((conversation, (first, last)))
         });
-        let left = self
-            .left
-            .iter()
-            .map(|(conversation, seq)| (*conversation, *seq));
-        let mut marks = BTreeMap::new();
-        for (conversation, seq) in here.chain(left) {
-            let earliest = marks.entry(conversation.to_string()).or_insert(seq);
-            *earliest = seq.min(*earliest);
+        let mut ranges = BTreeMap::new();
+        for (conversation, (first, last)) in here.chain(self.left.iter().map(|(id, at)| (id, *at)))
+        {
+            let range = ranges
+                .entry(conversation.to_string())
+                .or_insert((first, last));
+            *range = (first.min(range.0), last.max(range.1));
         }
-        marks
+        ranges
     }
-
-    /// Takes the texts of a chat out.
-    fn take_texts(&mut self, conversation: ConversationId) -> Vec<Message> {
-        let chats = self.chats.iter_mut();
-        let there = chats.filter(|((_, id), _)| *id == conversation);
-        there.flat_map(|(_, chat)| chat.texts.drain(..)).collect()
-    }
-
-    fn chats_in(&self, conversation: ConversationId) -> Vec<Key> {
-        let keys = self.chats.keys().filter(|(_, id)| *id == conversation);
-        keys.copied().collect()
-    }
-
-    fn chats_of(&self, user: UserId) -> Vec<Key> {
-        let keys = self.chats.keys().filter(|(sender, _)| *sender == user);
-        keys.copied().collect()
-    }
-}
-
-/// The message carries a text that the backend may get (see [`Core::lighten`]).
-fn is_wanted(message: &Message) -> bool {
-    message.kind == MessageKind::Text && message.body.is_some()
 }
 
 /// What was done for a contact in the background.
 pub(super) enum ContactDone {
-    /// The backend is done with a contact's text, one of `writer`'s own.
+    /// The backend has taken a contact's text.
+    Taken(UserId),
+    /// The backend is done with a contact's text.
     Prompted {
-        writer: Option<UserId>,
         chat: ContactChat,
         result: Result<(), BackendError>,
     },
     /// What the server said about a chat's texts; `None`: it does not say.
     Asked { key: Key, facts: Option<Facts> },
-    /// What an earlier run left in a chat; `None`: the server does not give it.
-    Left {
-        conversation: ConversationId,
-        texts: Option<Vec<Message>>,
-    },
+    /// What an earlier run left in a chat.
+    Left(ConversationId, Vec<Message>),
     /// Who wrote the texts that were lost.
     Named(Lost),
 }
@@ -172,72 +135,75 @@ pub(super) enum ContactDone {
 impl<M: Messenger> Core<M> {
     pub(super) async fn contact_done(&mut self, done: ContactDone) {
         match done {
-            ContactDone::Prompted {
-                writer,
-                chat,
-                result,
-            } => {
-                self.contact_prompted(chat, result).await;
-                if let Some(user) = writer {
-                    self.contacts.waiting.busy.remove(&user);
-                    self.go_on(user).await;
-                }
+            ContactDone::Taken(user) => {
+                self.contacts.waiting.untaken.remove(&user);
+                self.go_on(|(writer, _)| writer == user).await;
             }
+            ContactDone::Prompted { chat, result } => self.contact_prompted(chat, result).await,
             ContactDone::Asked { key, facts } => self.asked(key, facts).await,
-            ContactDone::Left {
-                conversation,
-                texts,
-            } => self.left_read(conversation, texts).await,
-            ContactDone::Named(lost) => self.lost_named(&lost),
+            ContactDone::Left(conversation, texts) => self.left_read(conversation, texts).await,
+            ContactDone::Named(lost) => self.lost_named(lost),
         }
-        self.mark_waiting();
     }
 
-    /// A message from someone other than the owner, with a backend that takes contacts: an
+    /// A text from someone other than the owner, with a backend that takes contacts: an
     /// accepted contact's text in their direct conversation reaches the backend when the
     /// inbound policy lets them; anyone else is a stranger.
     pub(super) async fn contact_message(&mut self, message: Message) {
         let key = (message.sender_id, message.conversation_id);
-        let waits = self.contacts.waiting.chats.contains_key(&key) || self.is_held(key);
-        if !waits && let Some(direct) = self.placed(key, &message) {
-            return self.decide(message, direct).await;
-        }
         self.keep(message);
         self.drain(key).await;
-        self.mark_waiting();
     }
 
-    /// Lets `message` wait; it is lost when there is no room.
+    /// Lets `message` wait in its place; it is lost when there is no room.
     fn keep(&mut self, message: Message) {
         let key = (message.sender_id, message.conversation_id);
         let message = self.lighten(message);
-        let wanted = is_wanted(&message);
-        if !self.contacts.waiting.keep(key, message) {
+        let waiting = &mut self.contacts.waiting;
+        if !waiting.has_room(key.0, &message) {
             tracing::warn!(event = "contact_text_no_room");
-            self.save(|state| state.unhandled.lose(None, usize::from(wanted)));
+            return waiting.lose(key.0, usize::from(message.body.is_some()));
+        }
+        let texts = &mut waiting.chats.entry(key).or_default().texts;
+        let place = texts.partition_point(|kept| kept.seq <= message.seq);
+        texts.insert(place, message);
+    }
+
+    /// Writes down where texts wait, for the next run if this one ends too soon, and the
+    /// lost ones. What cannot be written now is written later.
+    pub(super) fn note_unhandled(&mut self) {
+        let waiting = &mut self.contacts.waiting;
+        let (ranges, lost) = (waiting.ranges(), &waiting.lost);
+        let written = self.state.update(|state| {
+            state.unhandled.waiting = ranges;
+            for (user, count) in lost {
+                *state.unhandled.lost.entry(user.to_string()).or_default() += count;
+            }
+        });
+        match written {
+            Ok(()) => waiting.lost.clear(),
+            Err(_) => tracing::warn!(event = "state_save_failed"),
         }
     }
 
-    /// Notes where texts wait, for the next run if this one ends too soon.
-    fn mark_waiting(&mut self) {
-        let marks = self.contacts.waiting.marks();
-        if marks != self.contacts.waiting.marked {
-            self.save(|state| state.unhandled.waiting.clone_from(&marks));
-            self.contacts.waiting.marked = marks;
+    /// Texts that waited are handled. A next run must not take them up again; most waited
+    /// too short to be noted, and need no write.
+    fn note_handled(&mut self) {
+        if !self.state.get().unhandled.waiting.is_empty() {
+            self.note_unhandled();
         }
     }
 
-    /// The backend works on a contact's text from now on.
-    pub(super) fn contact_busy(&mut self, user: UserId) {
-        self.contacts.waiting.busy.insert(user);
-    }
-
-    /// The backend asks a contact; a text that waits behind the one it works on answers.
-    pub(super) async fn contact_request(&mut self, contact: &ContactId, request: BackendRequest) {
-        self.open_contact_request(contact, request).await;
-        for user in self.contacts.asked_users() {
-            self.go_on(user).await;
-        }
+    /// The next text of `user` waits until the backend drops the result.
+    pub(super) fn next_waits_until_taken(&mut self, user: UserId) -> Taken {
+        self.contacts.waiting.untaken.insert(user);
+        let (taken, dropped) = oneshot::channel();
+        let internal = self.internal.clone();
+        tokio::spawn(async move {
+            let _ = dropped.await;
+            let _ = internal.send(Internal::Contact(ContactDone::Taken(user)));
+        });
+        taken
     }
 
     /// An edit or a delete reaches a text that waits. Any other event goes on.
@@ -250,25 +216,16 @@ impl<M: Messenger> Core<M> {
 
     fn changed(&mut self, message: Message) {
         let key = (message.sender_id, message.conversation_id);
-        let message = self.lighten(message);
-        let waiting = &mut self.contacts.waiting;
-        let Some(chat) = waiting.chats.get_mut(&key) else {
+        let Some(chat) = self.contacts.waiting.chats.get_mut(&key) else {
             return;
         };
-        let id = message.client_msg_id;
-        let Some(index) = chat.texts.iter().position(|kept| kept.client_msg_id == id) else {
+        let is_kept = |kept: &Message| kept.client_msg_id == message.client_msg_id;
+        let Some(index) = chat.texts.iter().position(is_kept) else {
             return;
         };
         chat.texts.remove(index);
-        if message.deleted {
-            return;
-        }
-        let has_room = waiting.has_room(key.0, &message);
-        let chat = waiting.chats.entry(key).or_default();
-        if has_room {
-            chat.texts.insert(index, message);
-        } else {
-            chat.over += usize::from(is_wanted(&message));
+        if !message.deleted {
+            self.keep(message);
         }
     }
 
@@ -277,7 +234,7 @@ impl<M: Messenger> Core<M> {
     fn lighten(&self, mut message: Message) -> Message {
         let sender = self.known_peer(message.sender_id);
         let unsure = self.inbound == push_sdk::InboundPolicy::OwnerAgents && sender.is_none();
-        if message.kind != MessageKind::Text || !(unsure || self.inbound_allows(sender)) {
+        if !unsure && !self.inbound_allows(sender) {
             message.body = None;
             message.attachments.clear();
         }
@@ -288,76 +245,52 @@ impl<M: Messenger> Core<M> {
     }
 
     /// Something goes before the texts of a chat: older ones that are not read yet, or one
-    /// the backend works on without having asked the sender anything.
+    /// the backend has not taken yet.
     fn is_held(&self, (user, conversation): Key) -> bool {
         let waiting = &self.contacts.waiting;
-        waiting.left.contains_key(&conversation)
-            || (waiting.busy.contains(&user)
-                && !self.contacts.asked_users().any(|asked| asked == user))
+        waiting.left.contains_key(&conversation) || waiting.untaken.contains(&user)
     }
 
-    /// Whether `message` is in its sender's direct chat, once enough is known to decide on
-    /// it; `None` until then. (`false` too when the sender or the message rules it out.)
-    fn placed(&self, key: Key, message: &Message) -> Option<bool> {
-        let (user, conversation) = key;
-        let state = self.contacts.fresh_state(user)?.0;
-        if state != ContactState::Accepted || message.kind != MessageKind::Text {
+    /// Whether a text is in its sender's direct chat, once enough is known to decide on
+    /// it; `None` until then. (`false` too when the sender is no contact.)
+    fn placed(&self, (user, conversation): Key) -> Option<bool> {
+        if self.contacts.fresh_state(user)?.0 != ContactState::Accepted {
             return Some(false);
         }
-        let chat = self.contacts.waiting.chats.get(&key);
-        if chat.is_some_and(|chat| chat.elsewhere) {
-            return Some(false);
-        }
-        let direct = *self.contacts.conversations.get(&user)? == conversation;
-        if direct {
+        let is_direct = *self.contacts.conversations.get(&user)? == conversation;
+        if is_direct {
             self.fresh_peer(user)?;
         }
-        Some(direct)
+        Some(is_direct)
     }
 
-    async fn go_on(&mut self, user: UserId) {
-        for key in self.contacts.waiting.chats_of(user) {
+    async fn go_on(&mut self, is_meant: impl Fn(Key) -> bool) {
+        let keys = self.contacts.waiting.chats.keys().copied();
+        let keys: Vec<Key> = keys.filter(|key| is_meant(*key)).collect();
+        for key in keys {
             self.drain(key).await;
         }
     }
 
     /// Hands on the texts of a chat, oldest first, as far as that is possible now.
     async fn drain(&mut self, key: Key) {
-        while let Some((message, direct)) = self.next_text(key) {
-            // Before it goes on: no text is taken up twice.
-            self.mark_waiting();
-            self.decide(message, direct).await;
-        }
-        let held = self.is_held(key);
-        let Some(chat) = self.contacts.waiting.chats.get(&key) else {
-            return;
-        };
-        if chat.texts.is_empty() && !chat.asking {
-            self.drained(key);
-        } else if !chat.asking && !held {
-            self.ask_about(key);
-        }
-    }
-
-    fn next_text(&mut self, key: Key) -> Option<(Message, bool)> {
-        if self.is_held(key) {
-            return None;
-        }
-        let first = self.contacts.waiting.chats.get(&key)?.texts.front()?;
-        let direct = self.placed(key, first)?;
-        let chat = self.contacts.waiting.chats.get_mut(&key)?;
-        Some((chat.texts.pop_front()?, direct))
-    }
-
-    /// Nothing of a chat waits any more: the texts that found no room are lost, if they
-    /// could have reached the backend.
-    fn drained(&mut self, (user, conversation): Key) {
-        let chat = self.contacts.waiting.chats.remove(&(user, conversation));
-        let over = chat.map_or(0, |chat| chat.over);
-        let state = self.contacts.fresh_state(user).map(|(state, _)| state);
-        let direct = self.contacts.conversations.get(&user) == Some(&conversation);
-        if over > 0 && direct && state == Some(ContactState::Accepted) {
-            self.save(|state| state.unhandled.lose(Some(user), over));
+        while !self.is_held(key) {
+            let is_direct = self.placed(key);
+            let Some(chat) = self.contacts.waiting.chats.get_mut(&key) else {
+                return;
+            };
+            let text = is_direct.and_then(|direct| Some((chat.texts.pop_front()?, direct)));
+            if let Some((text, is_direct)) = text {
+                // Before it goes on: no text is taken up twice.
+                self.note_handled();
+                self.decide(text, is_direct).await;
+            } else if chat.is_asked {
+                return;
+            } else if chat.texts.is_empty() {
+                self.contacts.waiting.chats.remove(&key);
+            } else {
+                return self.ask_about(key);
+            }
         }
     }
 
@@ -373,10 +306,9 @@ impl<M: Messenger> Core<M> {
         let Some(chat) = self.contacts.waiting.chats.get_mut(&key) else {
             return;
         };
-        chat.asking = true;
+        chat.is_asked = true;
         let question = Question {
             key,
-            has_text: chat.texts.iter().any(|kept| kept.kind == MessageKind::Text),
             needs_profile: self.inbound == push_sdk::InboundPolicy::OwnerAgents,
             fallback,
         };
@@ -387,12 +319,16 @@ impl<M: Messenger> Core<M> {
         let Some(chat) = self.contacts.waiting.chats.get_mut(&key) else {
             return;
         };
-        chat.asking = false;
+        chat.is_asked = false;
         let Some(facts) = facts else {
             return self.give_up(key);
         };
-        chat.elsewhere = facts.direct == Some(false);
         let (user, conversation) = key;
+        if facts.direct == Some(false) {
+            tracing::debug!(event = "contact_message_ignored", count = chat.texts.len());
+            chat.texts.clear();
+            self.note_handled();
+        }
         if facts.direct == Some(true) {
             self.contacts.conversations.insert(user, conversation);
         }
@@ -410,10 +346,10 @@ impl<M: Messenger> Core<M> {
         let Some(chat) = self.contacts.waiting.chats.remove(&key) else {
             return;
         };
-        let wanted = chat.texts.iter().filter(|message| is_wanted(message));
-        let count = wanted.count() + chat.over;
+        let count = chat.texts.iter().filter(|text| text.body.is_some()).count();
         tracing::warn!(event = "contact_text_unplaced", count);
-        self.save(|state| state.unhandled.lose(Some(key.0), count));
+        self.contacts.waiting.lose(key.0, count);
+        self.note_handled();
     }
 
     /// The user's profile as read lately (`None` inside: hidden).

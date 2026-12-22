@@ -1,27 +1,28 @@
-//! The texts others wrote in a conversation, read again from the server.
+//! The texts of a conversation, read again from the server.
 
-use push_sdk::{Client, ConversationId, Message, MessageKind, SdkError, UserId};
+use push_sdk::{Client, ConversationId, Message, MessageKind, SdkError};
 
-/// The newest messages of a conversation that are looked at: the largest history page.
-const READ: u32 = 100;
+/// The first and the last `seq` of a part of a conversation.
+pub type Range = (i64, i64);
 
-/// [`super::Messenger::texts_since`]: those not written by `me`.
-pub(super) async fn texts_since(
+/// The largest history page.
+const PAGE: i64 = 100;
+
+/// [`super::Messenger::texts_in`]: from the newest page of the range.
+pub(super) async fn texts_in(
     client: &Client,
-    me: UserId,
     conversation: ConversationId,
-    seq: i64,
+    (first, last): Range,
 ) -> Result<Vec<Message>, SdkError> {
-    let mut messages = client.fetch_history(conversation, None, READ).await?;
-    let oldest = messages.iter().filter_map(|message| message.seq).min();
-    if messages.len() >= READ as usize && oldest.is_some_and(|oldest| oldest > seq) {
-        tracing::warn!(event = "left_texts_cut", read = READ);
+    let count = last.saturating_sub(first).saturating_add(1);
+    if count > PAGE {
+        tracing::warn!(event = "left_texts_cut", count);
     }
+    let limit = u32::try_from(count.clamp(1, PAGE)).unwrap_or(1);
+    let before = Some(last.saturating_add(1));
+    let mut messages = client.fetch_history(conversation, before, limit).await?;
     messages.retain(|message| {
-        message.sender_id != me
-            && message.kind == MessageKind::Text
-            && !message.deleted
-            && message.seq.is_some_and(|stored| stored >= seq)
+        message.kind == MessageKind::Text && message.seq.is_some_and(|seq| seq >= first)
     });
     Ok(messages)
 }

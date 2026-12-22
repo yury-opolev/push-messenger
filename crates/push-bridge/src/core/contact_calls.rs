@@ -245,7 +245,9 @@ impl<M: Messenger> Core<M> {
             call.unmute();
         }
         tracing::info!(event = "contact_prompt", call = true);
-        self.prompt_contact(None, peer, chat, text).await;
+        // What is said on a call does not wait.
+        let taken = tokio::sync::oneshot::channel().0;
+        self.prompt_contact(peer, chat, text, taken).await;
     }
 
     /// The bridge stops: a call to a contact still undecided fails.

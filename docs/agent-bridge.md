@@ -2630,8 +2630,8 @@ first text of a new chat comes before the bridge knows what kind of chat it is. 
 asks the server in the background, and the owner's chat goes on meanwhile. Until all is
 known the text waits, and so do those after it in that chat:
 
-- All is known: the texts go on in the order they came, each once. The backend gets the
-  next one when it is done with the one before.
+- All is known: the backend takes the texts in the order they came, each once. It gets the
+  next one as soon as it has taken the one before, so a later text can steer a running turn.
 - The chat is a group: nothing is said or done.
 - The server is away: the texts wait until it is back (`contact_text_waits`). An answer
   older than 60 s that someone is a contact is not used again.
@@ -2640,17 +2640,19 @@ known the text waits, and so do those after it in that chat:
 - A text is deleted or edited while it waits: the change counts.
 
 At most 20 texts and 256 KiB of one contact wait, and 200 texts and 2 MiB of all contacts.
-What finds no room is lost. The bridge tells the owner how many texts of whom were lost, in
-one note and at most once an hour. The note quotes no text. The bridge says nothing in the
-chat, because the chat may be a group.
+What finds no room is lost. The bridge tells the owner how many texts were lost, in one note
+and at most once an hour. The note names accepted contacts; everybody else is a number. It
+quotes no text. The bridge says nothing in the chat, because the chat may be a group. Cards
+and replies of another agent never wait. They are ignored, or refused when the bridge knows
+that their sender is no contact.
 
-**After a restart.** `state.json` notes the chats with waiting texts, never the texts. The
-next run reads them from the server again, also after the bridge was killed, and answers
-those that are at most 10 minutes old before newer ones. Older ones count as lost. It looks
-at the newest 100 messages of a chat (`left_texts_cut` when there are more). The echo agent
-skips [texts older than a minute](#19-echo-backend). A text the backend already has is not
-taken up again, and neither is a lost one. Texts written while the bridge was not running
-are delivered later as always, whatever their age.
+**After a restart.** `state.json` notes the chats whose texts wait for about half a second or
+more: the first and the last text of each, by number, never the text. The next run reads
+those from the server again, also after the bridge was killed. It handles them like new
+texts, before newer ones, and each once. Texts older than 10 minutes count as lost. Of more
+than 100 messages in a chat it reads the newest 100 (`left_texts_cut`). The echo agent skips
+[texts older than a minute](#19-echo-backend). Texts written while the bridge was not
+running are delivered later as always, whatever their age.
 
 **Agent turns.** Plain text between agents is a turn; rich messages are not. What the
 backend says to another agent (its `ContactReply`, or a `send_message` action) goes as

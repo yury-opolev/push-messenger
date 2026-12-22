@@ -14,7 +14,9 @@ use tokio::time::{Duration, Instant};
 
 use super::placing::ContactDone;
 use super::{Core, Internal};
-use crate::backend::{Answer, BackendError, BackendRequest, ContactId, RequestKind, Responder};
+use crate::backend::{
+    Answer, BackendError, BackendRequest, ContactId, RequestKind, Responder, Taken,
+};
 use crate::cards::{self, CardKind, TypedOutcome};
 use crate::commands::{self, Command};
 use crate::messenger::{Messenger, Peer};
@@ -138,18 +140,11 @@ impl Contacts {
             *known = (state, at);
         }
     }
-
-    /// The contacts with an open question.
-    pub(super) fn asked_users(&self) -> impl Iterator<Item = UserId> + use<> {
-        let users: Vec<UserId> = self.open.iter().map(|request| request.user).collect();
-        users.into_iter()
-    }
 }
 
 impl<M: Messenger> Core<M> {
     /// Handles a message once what must be known about it is ([`super::placing`]); `direct`:
-    /// it is in its sender's direct chat. A card or reply never prompts the backend, so
-    /// two agents cannot loop.
+    /// it is in its sender's direct chat.
     pub(super) async fn decide(&mut self, message: Message, direct: bool) {
         let (user, conversation) = (message.sender_id, message.conversation_id);
         let state = self.contacts.states.get(&user).map(|(state, _)| *state);
@@ -194,10 +189,16 @@ impl<M: Messenger> Core<M> {
                 count => crate::images::with_note(&text, &crate::images::marker(count)),
             };
             self.contact_text(user, conversation, text, agent).await;
-        } else {
-            // It waited while the policy still kept its sender out.
-            self.save(|state| state.unhandled.lose(Some(user), 1));
+        } else if message.attachments.is_empty() {
+            // It waited too long, or while the policy still kept its sender out.
+            self.contacts.waiting.lose(user, 1);
         }
+    }
+
+    /// The user is an accepted contact as far as the bridge knows, or it does not know.
+    pub(super) fn may_be_contact(&self, user: UserId) -> bool {
+        let known = self.contacts.states.get(&user);
+        known.is_none_or(|(state, _)| *state == ContactState::Accepted)
     }
 
     /// A relationship changed: what the server said is the latest word.
@@ -273,19 +274,19 @@ impl<M: Messenger> Core<M> {
             return;
         }
         tracing::info!(event = "contact_prompt");
-        self.contact_busy(user);
-        self.prompt_contact(Some(user), user, ContactChat::Direct(conversation), text)
+        let taken = self.next_waits_until_taken(user);
+        self.prompt_contact(user, ContactChat::Direct(conversation), text, taken)
             .await;
     }
 
     /// Gives a contact's `text` to the backend as their message, showing the agent at
-    /// work in their chat meanwhile. `writer`: they wrote it, and their next text waits.
+    /// work in their chat meanwhile.
     pub(super) async fn prompt_contact(
         &mut self,
-        writer: Option<UserId>,
         user: UserId,
         chat: ContactChat,
         text: String,
+        taken: Taken,
     ) {
         if let Some(conversation) = chat.direct() {
             let working = self.labels.working.clone();
@@ -297,13 +298,9 @@ impl<M: Messenger> Core<M> {
         let internal = self.internal.clone();
         tokio::spawn(async move {
             let result = backend
-                .contact_prompt(ContactId(user.to_string()), info, &text)
+                .contact_prompt(ContactId(user.to_string()), info, &text, taken)
                 .await;
-            let _ = internal.send(Internal::Contact(ContactDone::Prompted {
-                writer,
-                chat,
-                result,
-            }));
+            let _ = internal.send(Internal::Contact(ContactDone::Prompted { chat, result }));
         });
     }
 
@@ -561,6 +558,7 @@ impl<M: Messenger> Core<M> {
     /// The bridge stops: the contacts' questions are declined, said once per
     /// conversation, and their activity goes idle.
     pub(super) async fn close_contact_requests(&mut self) {
+        self.note_unhandled();
         let open = std::mem::take(&mut self.contacts.open);
         let mut told: Vec<ConversationId> = Vec::new();
         for request in open {

@@ -19,6 +19,7 @@ use tokio::sync::{Notify, mpsc, oneshot};
 
 pub use crate::rich_body::{param, template};
 pub use call::Call;
+pub use history::Range;
 
 mod audit;
 mod call;
@@ -102,12 +103,9 @@ pub trait Messenger: Send + Sync + 'static {
         conversation: ConversationId,
         peer: UserId,
     ) -> Result<Option<bool>, SdkError>;
-    /// The texts others wrote in `conversation` from `seq` on, as the server has them.
-    async fn texts_since(
-        &self,
-        conversation: ConversationId,
-        seq: i64,
-    ) -> Result<Vec<Message>, SdkError>;
+    /// The texts in the conversation `id` from the first to the last `seq`, as the server
+    /// has them.
+    async fn texts_in(&self, id: ConversationId, at: Range) -> Result<Vec<Message>, SdkError>;
     /// Whether the agent is a member of the group `group` (`false` when unknown).
     async fn is_group_member(&self, _group: ConversationId) -> Result<bool, SdkError> {
         Err(not_available("conversations"))
@@ -375,8 +373,8 @@ impl Messenger for SdkMessenger {
         self.listing.is_direct(client, conversation, peer).await
     }
 
-    async fn texts_since(&self, id: ConversationId, seq: i64) -> Result<Vec<Message>, SdkError> {
-        history::texts_since(&self.client, self.me, id, seq).await
+    async fn texts_in(&self, id: ConversationId, at: Range) -> Result<Vec<Message>, SdkError> {
+        history::texts_in(&self.client, id, at).await
     }
 
     async fn create_group(
@@ -922,8 +920,8 @@ impl Messenger for TestMessenger {
         self.scripted_kind(conversation, peer).await
     }
 
-    async fn texts_since(&self, id: ConversationId, seq: i64) -> Result<Vec<Message>, SdkError> {
-        self.scripted_history(id, seq).await
+    async fn texts_in(&self, id: ConversationId, at: Range) -> Result<Vec<Message>, SdkError> {
+        self.scripted_history(id, at).await
     }
 
     fn send_rich(&self, conversation: ConversationId, body: &str) -> Result<ClientMsgId, SdkError> {

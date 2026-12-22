@@ -133,13 +133,29 @@ async fn someone_blocked_while_their_text_waits_does_not_reach_the_agent() {
     assert_eq!(said(&h, chat), [PRIVATE]);
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_slow_backend_gets_a_contacts_texts_one_after_the_other() {
-    let mut h = Harness::named("Test");
+/// The scripted backend, not started, open to its contacts and one of them.
+fn scripted() -> (Harness, UserId) {
+    let h = Harness::named("Test");
     h.backend.set_accepts_contacts(true);
     h.messenger.set_inbound(InboundPolicy::Contacts);
     let alice = h.messenger.add_user("alice", false);
     h.messenger.set_contact(alice, ContactState::Accepted);
+    (h, alice)
+}
+
+/// The contacts' texts the scripted backend got, in order.
+fn taken(h: &Harness) -> Vec<String> {
+    let calls = h.backend.calls().into_iter();
+    let texts = calls.filter_map(|call| {
+        let (_, text) = call.strip_prefix("contact ")?.split_once(' ')?;
+        Some(text.to_owned())
+    });
+    texts.collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_backend_takes_a_contacts_texts_one_after_the_other() {
+    let (mut h, alice) = scripted();
     let first = h.backend.hold_next_contact();
     h.start();
     settle().await;
@@ -147,18 +163,61 @@ async fn a_slow_backend_gets_a_contacts_texts_one_after_the_other() {
     settle().await;
     h.messenger.says(alice, "two");
     settle().await;
-    assert_eq!(h.count("contact"), 0);
+    assert!(taken(&h).is_empty());
     drop(first);
-    h.backend.wait_for("contact", 2).await;
-    let calls = h.backend.calls();
-    let taken: Vec<&String> = calls
-        .iter()
-        .filter(|call| call.starts_with("contact"))
-        .collect();
-    assert!(
-        taken[0].ends_with(" one") && taken[1].ends_with(" two"),
-        "{taken:?}"
-    );
+    settle().await;
+    assert_eq!(taken(&h), ["one", "two"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_text_reaches_the_backend_while_it_works_on_the_one_before() {
+    let (mut h, alice) = scripted();
+    let _turn = h.backend.hold_next_contact_turn();
+    h.start();
+    settle().await;
+    h.messenger.says(alice, "one");
+    h.messenger.says(alice, "stop, the other file");
+    settle().await;
+    assert_eq!(taken(&h), ["one", "stop, the other file"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_owner_hears_at_once_of_texts_behind_one_the_backend_never_takes() {
+    let (mut h, alice) = scripted();
+    let _never = h.backend.hold_next_contact();
+    h.start();
+    settle().await;
+    h.messenger.says(alice, "never taken");
+    settle().await;
+    for number in 0..23 {
+        h.messenger.says(alice, &format!("{number}"));
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let told = said(&h, h.messenger.conversation());
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains(": 3 from @alice."), "{told:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn cards_and_replies_take_no_place_of_the_texts() {
+    let (mut h, alice) = scripted();
+    let first = h.backend.hold_next_contact();
+    h.start();
+    settle().await;
+    h.messenger.says(alice, "one");
+    settle().await;
+    let chat = h.messenger.conversation_with(alice);
+    for _ in 0..25 {
+        let card = h
+            .messenger
+            .message(chat, alice, MessageKind::Rich, "a card");
+        h.messenger.inject(Event::MessageAdded(card));
+    }
+    h.messenger.says(alice, "two");
+    settle().await;
+    drop(first);
+    settle().await;
+    assert_eq!(taken(&h), ["one", "two"]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -302,7 +361,7 @@ async fn all_contacts_together_have_room_for_few_texts_too() {
     assert_eq!(answered, 200);
     let told = said(&h, h.messenger.conversation());
     assert_eq!(told.len(), 1, "{told:?}");
-    assert!(told[0].contains(": 20 from others."), "{told:?}");
+    assert!(told[0].contains(": 20 from @user-10."), "{told:?}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -379,18 +438,54 @@ async fn only_what_still_waits_is_noted_for_the_next_run() {
     }
     h.messenger.says(alice, "one");
     settle().await;
-    let noted = h.state.get().unhandled.waiting;
-    assert!(noted.contains_key(&chat.to_string()), "also for a kill");
+    assert!(noted(&h).is_empty(), "no write for a short wait");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(noted(&h).contains(&chat.to_string()), "also for a kill");
     // Given up: nobody asks about it again.
     tokio::time::sleep(GIVEN_UP).await;
     away(&h, 1_000);
     let first = h.messenger.says(bob, "two");
-    h.messenger.says(bob, "three");
+    let last = h.messenger.says(bob, "three");
     settle().await;
     h.stop().await.unwrap();
     let with_bob = h.messenger.conversation_with(bob);
-    let waiting = [(with_bob.to_string(), first.seq.unwrap())];
-    assert_eq!(h.state.get().unhandled.waiting, waiting.into());
+    assert_eq!(noted(&h), [with_bob.to_string()]);
+    let mark = h.state.get().unhandled.waiting[&with_bob.to_string()];
+    assert_eq!(mark, range(&first, &last));
+}
+
+/// The chats noted for the next run.
+fn noted(h: &Harness) -> Vec<String> {
+    h.state.get().unhandled.waiting.into_keys().collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_note_that_could_not_be_written_is_written_later() {
+    let (h, alice, chat) = started().await;
+    let file = h.root.parent().unwrap().join("state.json");
+    let _ = std::fs::remove_file(&file);
+    std::fs::create_dir(&file).unwrap();
+    away(&h, 1_000);
+    h.messenger.says(alice, "one");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(noted(&h).is_empty());
+    std::fs::remove_dir(&file).unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(noted(&h), [chat.to_string()]);
+}
+
+/// What `state.json` notes for the texts from `first` to `last`.
+fn range(first: &push_sdk::Message, last: &push_sdk::Message) -> (i64, i64) {
+    (first.seq.unwrap(), last.seq.unwrap())
+}
+
+/// An earlier run ended while the texts from `first` to `last` waited.
+fn note(h: &Harness, first: &push_sdk::Message, last: &push_sdk::Message) {
+    let chat = first.conversation_id.to_string();
+    let range = range(first, last);
+    h.state
+        .update(|state| state.unhandled.waiting.insert(chat, range))
+        .unwrap();
 }
 
 /// A text of `sender` that an earlier run left, stored `minutes` ago.
@@ -402,35 +497,91 @@ fn left(h: &Harness, sender: UserId, text: &str, minutes: i64) -> push_sdk::Mess
     message
 }
 
-#[tokio::test(start_paused = true)]
-async fn the_next_run_answers_young_texts_before_newer_ones() {
-    let mut h = Harness::named("Test");
-    h.backend.set_accepts_contacts(true);
-    h.messenger.set_inbound(InboundPolicy::Contacts);
-    let alice = h.messenger.add_user("alice", false);
-    h.messenger.set_contact(alice, ContactState::Accepted);
+/// Texts from before, during and after the time the bridge is down. The server delivers
+/// all but the first again, and has them all in its history.
+async fn restarted(history_first: bool) {
+    let (mut h, alice) = scripted();
     left(&h, alice, "handled", 3);
-    let first = left(&h, alice, "too old", 11);
-    left(&h, alice, "young", 9);
-    let chat = h.messenger.conversation_with(alice).to_string();
-    let seq = first.seq.unwrap();
-    h.state
-        .update(|state| state.unhandled.waiting = [(chat, seq)].into())
-        .unwrap();
-    h.messenger.delay_answers(Duration::from_secs(1));
+    let old = left(&h, alice, "too old", 11);
+    let before = left(&h, alice, "before", 9);
+    let last = left(&h, alice, "last before", 8);
+    note(&h, &old, &last);
+    let during = left(&h, alice, "during", 12);
+    let start = h.backend.hold_next_start();
+    if !history_first {
+        h.messenger.delay_answers(Duration::from_secs(5));
+    }
     h.start();
+    for text in [before, last, during] {
+        h.messenger.inject(Event::MessageAdded(text));
+    }
     settle().await;
-    // The server delivers this one, and has it in the history too.
-    let new = left(&h, alice, "new", 0);
-    h.messenger.inject(Event::MessageAdded(new));
-    let late = left(&h, alice, "late", 12);
-    h.messenger.inject(Event::MessageAdded(late));
+    drop(start);
+    settle().await;
+    let after = left(&h, alice, "after", 0);
+    h.messenger.inject(Event::MessageAdded(after));
     tokio::time::sleep(GIVEN_UP).await;
-    let calls = h.backend.calls();
-    let prompts = calls.iter().filter(|call| call.starts_with("contact"));
-    let texts: Vec<&str> = prompts.filter_map(|call| call.split(' ').nth(2)).collect();
-    assert_eq!(texts, ["young", "new", "late"]);
-    assert!(h.state.get().unhandled.waiting.is_empty());
+    assert_eq!(taken(&h), ["before", "last before", "during", "after"]);
+    assert!(noted(&h).is_empty());
     let told = said(&h, h.messenger.conversation());
+    assert_eq!(told.len(), 1, "{told:?}");
     assert!(told[0].contains(": 1 from @alice."), "{told:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_a_restart_each_text_is_answered_once_when_the_history_is_first() {
+    restarted(true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_a_restart_each_text_is_answered_once_when_the_delivery_is_first() {
+    restarted(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_the_next_run_reads_passes_the_filters_of_new_texts() {
+    let (mut h, alice) = scripted();
+    let refusal = left(&h, alice, PRIVATE, 1);
+    left(&h, alice, PRIVATE, 20);
+    let chat = refusal.conversation_id;
+    let mut nobody = h
+        .messenger
+        .message(chat, alice, MessageKind::Text, "a notice");
+    nobody.sender_id = UserId(uuid::Uuid::nil());
+    h.messenger.keep_in_history(nobody);
+    let last = left(&h, alice, "one", 1);
+    note(&h, &refusal, &last);
+    h.start();
+    tokio::time::sleep(GIVEN_UP).await;
+    assert_eq!(taken(&h), ["one"]);
+    assert!(said(&h, chat).is_empty());
+    assert!(said(&h, h.messenger.conversation()).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_owner_does_not_hear_the_names_of_strangers_or_of_a_group() {
+    let (mut h, alice) = scripted();
+    let mallory = h.messenger.add_user("mallory", false);
+    let old = left(&h, mallory, "too old", 11);
+    note(&h, &old, &old);
+    let group = h.messenger.add_group();
+    let mut there = left(&h, alice, "too old", 11);
+    there.conversation_id = group;
+    h.messenger.keep_in_history(there.clone());
+    note(&h, &there, &there);
+    h.start();
+    tokio::time::sleep(GIVEN_UP).await;
+    assert!(said(&h, h.messenger.conversation()).is_empty());
+    // Nobody can say yet who writes, and there is no room for all.
+    for _ in 0..3 {
+        h.messenger.next_relationship(Err(SdkError::Offline));
+    }
+    tokio::time::sleep(GIVEN_UP).await;
+    for _ in 0..22 {
+        h.messenger.says(mallory, "hi");
+    }
+    tokio::time::sleep(GIVEN_UP).await;
+    let told = said(&h, h.messenger.conversation());
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains(": 2 from others."), "{told:?}");
 }

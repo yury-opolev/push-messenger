@@ -208,10 +208,13 @@ impl World {
         })
     }
 
-    /// The newest entries of a chat, as many as asked for.
+    /// The newest entries of a chat before a `seq`, as many as asked for.
     fn page(&self, fetch: &v1::FetchHistory) -> response::Body {
         let mut entries = self.history.clone();
-        entries.retain(|entry| entry.conversation_id == fetch.conversation_id);
+        entries.retain(|entry| {
+            entry.conversation_id == fetch.conversation_id
+                && fetch.before_seq.is_none_or(|before| entry.seq < before)
+        });
         let limit = usize::try_from(fetch.limit).unwrap_or(usize::MAX);
         let entries = entries.split_off(entries.len().saturating_sub(limit));
         response::Body::History(v1::HistoryPage {

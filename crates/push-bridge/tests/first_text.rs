@@ -213,6 +213,8 @@ async fn the_first_text_is_answered_by_the_next_run_when_the_bridge_ends_too_soo
     let alice = world.contact().await;
     let chat = world.server.new_direct(alice);
     first_text(&world, chat, alice).await;
+    let is_noted = || !world.state().get().unhandled.waiting.is_empty();
+    until("the note for the next run", is_noted).await;
     process.stop().await;
     world.server.delay_listings(Duration::ZERO);
 

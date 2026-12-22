@@ -31,8 +31,6 @@ impl Facts {
 
 pub(super) struct Question {
     pub(super) key: Key,
-    /// One of the messages is a text: the chat and the profile matter.
-    pub(super) has_text: bool,
     /// The inbound policy cannot be applied without the profile.
     pub(super) needs_profile: bool,
     /// The profile to use when it cannot be read and is not needed.
@@ -84,7 +82,7 @@ impl Question {
     /// looked at last too, so that it is never out of date.
     async fn look<M: Messenger>(&self, facts: &mut Facts, messenger: &M) -> Result<bool, SdkError> {
         let (user, conversation) = self.key;
-        if !self.is_contact(facts, messenger).await? || !self.has_text {
+        if !self.is_contact(facts, messenger).await? {
             return Ok(true);
         }
         if facts.direct.is_none() {

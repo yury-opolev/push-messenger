@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use push_sdk::{ContactState, ConversationId, Message, SdkError, UserId};
 
-use super::{Peer, TestMessenger};
+use super::{Peer, Range, TestMessenger};
 
 /// The next answers, in order; without one, what the test set up is the answer.
 #[derive(Default)]
@@ -90,12 +90,13 @@ impl TestMessenger {
     pub(super) async fn scripted_history(
         &self,
         conversation: ConversationId,
-        seq: i64,
+        (first, last): Range,
     ) -> Result<Vec<Message>, SdkError> {
         self.think().await;
         let mut messages = self.lock().script.history.clone();
         messages.retain(|message| {
-            message.conversation_id == conversation && message.seq.is_some_and(|at| at >= seq)
+            message.conversation_id == conversation
+                && message.seq.is_some_and(|seq| (first..=last).contains(&seq))
         });
         Ok(messages)
     }

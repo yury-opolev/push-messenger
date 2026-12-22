@@ -91,7 +91,7 @@ impl<M: Messenger> Core<M> {
                 self.contact_backend_reply(&contact, &text);
             }
             BackendEvent::ContactRequest { contact, request } => {
-                self.contact_request(&contact, request).await;
+                self.open_contact_request(&contact, request).await;
             }
             BackendEvent::Action(request) => self.start_action(request).await,
         }
