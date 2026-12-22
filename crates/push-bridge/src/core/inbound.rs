@@ -18,6 +18,7 @@ impl<M: Messenger> Core<M> {
         self.load_audit();
         let result = self.messenger.agent_settings().await;
         self.settings_read(result);
+        self.load_reads();
         self.take_up_left();
     }
 

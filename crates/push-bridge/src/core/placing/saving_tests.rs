@@ -31,7 +31,7 @@ async fn waiting_text(away: usize) -> (Harness, PathBuf) {
     (h, blocker)
 }
 
-fn count(captured: &CapturedLogs, event: &str) -> usize {
+pub(in crate::core) fn count(captured: &CapturedLogs, event: &str) -> usize {
     let logs = captured.text();
     let wanted = format!("\"{event}\"");
     logs.lines().filter(|line| line.contains(&wanted)).count()

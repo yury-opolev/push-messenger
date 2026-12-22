@@ -260,6 +260,18 @@ impl SecretStore for BridgeSecretStore {
 
 #[cfg(test)]
 mod tests {
+    /// A file of an older bridge has none of the newer fields; an older bridge ignores
+    /// fields it does not know, as this one does with a newer one's.
+    #[test]
+    fn older_and_newer_files_load() {
+        let older = r#"{"unhandled": {"waiting": {}, "lost": {}, "told_at_ms": 1}}"#;
+        let state: State = serde_json::from_str(older).unwrap();
+        assert_eq!(state.unhandled.owner, None);
+        assert!(state.unhandled.held.is_empty());
+        let newer = r#"{"later": 1, "unhandled": {"later": {"a": 2}}}"#;
+        assert!(serde_json::from_str::<State>(newer).is_ok());
+    }
+
     use super::*;
     use crate::test_dir::TestDir;
 

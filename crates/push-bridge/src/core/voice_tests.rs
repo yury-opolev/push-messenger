@@ -1538,7 +1538,6 @@ async fn calls_are_advertised_while_the_adapter_listens_and_never_withdrawn_duri
     assert!(!*a.flag.borrow());
 }
 
-/// The log lines of a test, for this and `placing::saving_tests`.
 #[tokio::test(start_paused = true)]
 async fn an_adapter_that_cannot_speak_never_calls_the_owner() {
     let captured = CapturedLogs::start("info");

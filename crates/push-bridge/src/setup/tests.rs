@@ -624,7 +624,6 @@ fn the_answer_is_one_line_of_json() {
     }
 }
 
-/// Where the log goes in a test.
 #[test]
 fn no_answer_log_line_or_file_holds_the_code() {
     let log = CapturedLogs::start("trace");
@@ -784,6 +783,8 @@ fn a_lost_answer_is_made_good_with_a_real_key() {
         .unwrap();
     let user = uuid::Uuid::new_v4();
     let fixture = Fixture::new();
+    // The run itself logs nothing: this line shows that the log was on.
+    tracing::info!(event = "the log works");
     let (first, second) = runtime.block_on(async {
         let server = losing_the_first_answer(user).await;
         let request = fixture.with("server", server).to_string();
@@ -806,7 +807,9 @@ fn a_lost_answer_is_made_good_with_a_real_key() {
     assert_eq!(first, Err(SetupProblem::Unreachable));
     assert_eq!(second.unwrap().user_id, user.to_string());
     assert_eq!(fixture.enrolled_user(), Some(user.to_string()));
-    assert!(!log.text().contains(CODE));
+    let log = log.text();
+    assert!(log.contains("the log works"));
+    assert!(!log.contains(CODE));
 }
 
 /// Each problem that is named, once. A new one that is not named here does not compile.

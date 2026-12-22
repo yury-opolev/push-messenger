@@ -1,5 +1,5 @@
-//! What the bridge remembers across restarts about contacts' texts that did not reach the
-//! backend. It holds ids and counts, never a text.
+//! What the bridge remembers across restarts about texts that did not reach the backend.
+//! It holds ids, counts and positions, never a text.
 
 use std::collections::BTreeMap;
 
@@ -17,4 +17,19 @@ pub struct Unhandled {
     pub lost: BTreeMap<String, usize>,
     /// When the owner was told last (Unix ms).
     pub told_at_ms: Option<i64>,
+    /// The chats with a text that nobody will handle, each with the `seq` of the first:
+    /// no read position passes it.
+    pub held: BTreeMap<String, i64>,
+    /// The chats with a text the backend was given and has not taken, each with its `seq`.
+    pub handed: BTreeMap<String, i64>,
+    /// The owner's texts that wait: the next run says so if this one stops first.
+    pub owner: Option<OwnerTexts>,
+}
+
+/// The owner's texts that wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnerTexts {
+    pub first: i64,
+    pub last: i64,
+    pub count: usize,
 }

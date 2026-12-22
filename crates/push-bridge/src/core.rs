@@ -5,6 +5,7 @@
 mod acting;
 mod calling;
 mod clock;
+mod contact_book;
 mod contact_calls;
 mod contact_detail;
 mod contacts;
@@ -12,11 +13,14 @@ mod control;
 mod conversation;
 mod images;
 mod inbound;
+mod internal;
 mod loop_guard;
 mod placing;
+mod reading;
 mod recording;
 mod report;
 mod requests;
+mod seen;
 mod trail_hooks;
 mod turns;
 mod upgrade;
@@ -33,6 +37,8 @@ mod images_tests;
 #[cfg(test)]
 mod inbound_tests;
 #[cfg(test)]
+mod reading_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod voice_tests;
@@ -47,25 +53,28 @@ use push_bridge_control::{
     AgentInfo, BridgeState, CallDirection, CallInfo, CallPhase, CardState, PeekKind,
 };
 use push_sdk::{
-    ActivityState, AgentSettings, CallEvent, CallId, CardBook, ClientMsgId, ConnectionState,
-    ConversationId, Event, InboundPolicy, OutgoingAction, SdkError, UserId,
+    ActivityState, CallEvent, CallId, CardBook, ClientMsgId, ConnectionState, ConversationId,
+    Event, InboundPolicy, SdkError, UserId,
 };
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, MissedTickBehavior};
 
-use crate::actions::ActionResult;
 use crate::backend::{
-    ActivityLabels, Backend, BackendCommand, BackendError, BackendEvent, Capability, CommandReply,
-    PermissionMode, Prepared, PromptImage, Responder, TextFormat,
+    ActivityLabels, Backend, BackendEvent, Capability, PermissionMode, PromptImage, Responder,
+    TextFormat,
 };
+#[cfg(test)]
+use crate::backend::{BackendError, CommandReply};
 use crate::backoff::Backoff;
 use crate::cards::CardKind;
 use crate::control::{Calls, ControlCall, ControlHandle};
 use crate::messenger::Messenger;
 use crate::render::{TurnRenderer, reply_bodies};
-use crate::state::{PendingKind, State, StateFile};
-use crate::voice::{VoiceSetup, phone::Line, policy::Verdict, session::SessionEvent};
+use crate::state::{State, StateFile};
+use crate::voice::{VoiceSetup, policy::Verdict};
 use clock::Clock;
+use images::Arriving;
+use internal::Internal;
 
 /// How often the core polls the reply, the cards' deadlines and the activity.
 const TICK: Duration = Duration::from_millis(500);
@@ -75,8 +84,6 @@ const ACTIVITY_REFRESH: Duration = Duration::from_secs(15);
 const STRANGER_QUIET: Duration = Duration::from_secs(3_600);
 /// The fixed reply to anyone but the owner.
 pub const PRIVATE: &str = "This agent is private.";
-/// Delivered messages remembered to handle a re-delivery once.
-const SEEN: usize = 10_000;
 /// A prompt that meets a busy agent with no turn to wait for is sent again after a pause:
 /// the first, doubling up to the longest, while all the pauses add up to the budget.
 const RETRY_FIRST: Duration = Duration::from_millis(500);
@@ -304,6 +311,8 @@ enum Flow {
 struct Input {
     text: String,
     images: Vec<PromptImage>,
+    /// The `seq` of each of the owner's messages in it: read once the agent takes it.
+    seqs: Vec<i64>,
 }
 
 impl From<String> for Input {
@@ -311,77 +320,9 @@ impl From<String> for Input {
         Self {
             text,
             images: Vec::new(),
+            seqs: Vec::new(),
         }
     }
-}
-
-/// An owner's message on its way to the agent ([`Core::arriving`]).
-enum Arriving {
-    /// Its images are downloading (download `id`, at most `images` of them).
-    Downloading {
-        id: u64,
-        images: usize,
-    },
-    Ready(Input),
-}
-
-/// Results of backend calls the core does not wait for.
-enum Internal {
-    Prompted {
-        input: Input,
-        attempt: u32,
-        result: Result<(), BackendError>,
-    },
-    /// The pause before prompting `input` again is over.
-    Retry { input: Input, attempt: u32 },
-    /// The owner's images were downloaded (or not): `input` goes to the backend in its
-    /// turn (download `id`).
-    Downloaded { id: u64, input: Input },
-    Commanded {
-        command: BackendCommand,
-        /// The folder and session the command ran in.
-        folder: PathBuf,
-        session: Option<String>,
-        result: Result<CommandReply, BackendError>,
-    },
-    /// `prepare_restart` answered for the pause with this id.
-    Prepared {
-        pause: u64,
-        result: Result<Prepared, BackendError>,
-    },
-    /// The phone answered (or failed to answer) the owner's call.
-    Answered {
-        call_id: CallId,
-        result: Result<Line, SdkError>,
-    },
-    /// The pipeline of call `call_id` reported `event`.
-    Voice {
-        call_id: CallId,
-        event: SessionEvent,
-    },
-    /// The phone placed (or failed to place) the call to the owner.
-    Dialed { result: Result<Line, SdkError> },
-    /// What was done for a contact in the background.
-    Contact(placing::ContactDone),
-    /// The server answered the backend's action `kind`; the core finishes it.
-    Acted {
-        note: crate::trail::ActionNote,
-        reply: oneshot::Sender<ActionResult>,
-        acted: acting::Acted,
-    },
-    /// The chat of an approved waiting message was opened (or not).
-    ApprovedChat {
-        kind: PendingKind,
-        result: Result<ConversationId, SdkError>,
-    },
-    /// The agent's actions, listed to settle those decided while the bridge was away.
-    Reconciled {
-        result: Result<Vec<OutgoingAction>, SdkError>,
-    },
-    /// The agent's settings, read again after a reconnect.
-    Settings {
-        result: Result<AgentSettings, SdkError>,
-    },
 }
 
 /// The running turn's reply.
@@ -464,8 +405,8 @@ struct Core<M: Messenger> {
     activity_sent: Option<Instant>,
 
     strangers: HashMap<UserId, Instant>,
-    seen: HashSet<(ConversationId, i64)>,
-    seen_order: VecDeque<(ConversationId, i64)>,
+    seen: seen::Seen,
+    reads: reading::ReadMarks,
     connection: Option<ConnectionState>,
 
     /// The control channel: the status snapshot and the events.
@@ -580,8 +521,8 @@ impl<M: Messenger> Core<M> {
             activity: (ActivityState::Idle, None),
             activity_sent: None,
             strangers: HashMap::new(),
-            seen: HashSet::new(),
-            seen_order: VecDeque::new(),
+            seen: Default::default(),
+            reads: Default::default(),
             connection: None,
             control: ControlHandle::detached(),
             reported: None,
@@ -748,6 +689,7 @@ impl<M: Messenger> Core<M> {
         self.expire_requests().await;
         self.expire_contact_requests();
         self.note_unhandled();
+        self.read_started();
         self.tell_lost();
         self.refresh_contact_activity(false).await;
         self.expire_asking();

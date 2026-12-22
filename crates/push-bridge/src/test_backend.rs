@@ -61,6 +61,7 @@ struct Script {
     /// Who each contact prompt was from, in order.
     contact_infos: Vec<ContactInfo>,
     /// The next contact prompts wait for these before they are taken.
+    prompt_holds: VecDeque<oneshot::Receiver<()>>,
     contact_holds: VecDeque<oneshot::Receiver<()>>,
     /// The next contact prompts, once taken, end only after these.
     contact_turns: VecDeque<oneshot::Receiver<()>>,
@@ -108,6 +109,7 @@ impl TestBackend {
                 accepts_contacts: false,
                 starts_with_goal: false,
                 contact_infos: Vec::new(),
+                prompt_holds: VecDeque::new(),
                 contact_holds: VecDeque::new(),
                 contact_turns: VecDeque::new(),
                 accepts_images: false,
@@ -271,6 +273,14 @@ impl TestBackend {
             .iter()
             .map(|(_, call)| call.clone())
             .collect()
+    }
+
+    /// The next prompt returns only once the sender is used or dropped, as one that
+    /// returns when its turn ends.
+    pub fn hold_next_prompt(&self) -> oneshot::Sender<()> {
+        let (end, turn) = oneshot::channel();
+        self.lock().prompt_holds.push_back(turn);
+        end
     }
 
     /// The next contact prompt is taken only once the sender is used or dropped.
@@ -443,6 +453,10 @@ impl Backend for TestBackend {
 
     async fn prompt(&self, text: &str) -> Result<(), BackendError> {
         self.record(format!("prompt {text}"));
+        let hold = self.lock().prompt_holds.pop_front();
+        if let Some(hold) = hold {
+            let _ = hold.await;
+        }
         self.lock().prompts.pop_front().unwrap_or(Ok(()))
     }
 

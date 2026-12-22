@@ -293,7 +293,7 @@ pub(super) fn permission() -> RequestKind {
     }
 }
 
-fn exited() -> BackendEvent {
+pub(super) fn exited() -> BackendEvent {
     BackendEvent::Exited {
         reason: "gone".into(),
     }
