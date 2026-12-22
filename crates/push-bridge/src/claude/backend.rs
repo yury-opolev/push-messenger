@@ -9,12 +9,15 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 
+use super::gate::Guest;
 use super::{Channel, FromClaude, NAME, PermissionQuestion};
 use crate::backend::{
     ActivityLabels, Answer, Backend, BackendCommand, BackendError, BackendEvent, BackendRequest,
-    BackendStatus, Capability, CommandReply, ErrorKind, PendingMessages, RequestKind, Responder,
-    StartOptions, Started, SteerOutcome, TextFormat, TurnSource, unsupported,
+    BackendStatus, Capability, CommandReply, ContactId, ContactInfo, ErrorKind, PendingMessages,
+    RequestKind, Responder, StartOptions, Started, SteerOutcome, Taken, TextFormat, TurnSource,
+    unsupported,
 };
+use crate::coda::frame::marked_frame;
 
 /// How long a card waits. The question is open in the terminal too, so there is no hurry.
 pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(60 * 60);
@@ -30,6 +33,8 @@ const SESSION: &str = "claude";
 /// The running turn.
 struct Turn {
     has_text: bool,
+    /// The next text follows another one in the same message.
+    needs_gap: bool,
     /// Dropped when the turn ends: `prompt` waits for that.
     _running: oneshot::Sender<()>,
 }
@@ -49,11 +54,21 @@ pub struct ClaudeBackend {
     running: watch::Sender<bool>,
     /// Texts go to Claude one at a time, in their order.
     order: tokio::sync::Mutex<()>,
+    /// Claude writes to others and hears them.
+    has_contacts: bool,
 }
 
 impl ClaudeBackend {
-    /// The session behind `channel`, reporting through `events`.
-    pub fn new(channel: Channel, events: mpsc::UnboundedSender<BackendEvent>) -> Self {
+    /// The session behind `channel`, reporting through `events`. With `has_contacts`, Claude
+    /// writes to others, and hears them when its tools are gated.
+    pub fn new(
+        channel: Channel,
+        events: mpsc::UnboundedSender<BackendEvent>,
+        has_contacts: bool,
+    ) -> Self {
+        if has_contacts {
+            channel.actions().attach(events.clone());
+        }
         let mut incoming = channel.listen();
         let shared = Arc::new(Shared {
             channel,
@@ -72,7 +87,27 @@ impl ClaudeBackend {
             recorded: AtomicBool::new(false),
             running: watch::Sender::new(false),
             order: tokio::sync::Mutex::default(),
+            has_contacts,
         }
+    }
+
+    /// Runs the turn that `begin` starts, once Claude is idle; `Err` when the bridge stops.
+    async fn take_turn(
+        &self,
+        begin: impl FnOnce(&Shared) -> oneshot::Receiver<()>,
+    ) -> Result<(), BackendError> {
+        let next = async {
+            let order = self.order.lock().await;
+            self.shared.channel.idle().await;
+            order
+        };
+        let _order = tokio::select! {
+            biased;
+            () = self.stopped() => return Err(not_running()),
+            order = next => order,
+        };
+        let _ = begin(&self.shared).await;
+        Ok(())
     }
 
     /// Resolves when the bridge stops the backend.
@@ -114,15 +149,33 @@ impl Shared {
 
     /// Starts the turn of the owner's text; the receiver ends with it.
     fn begin(&self, text: &str, recorded: bool) -> oneshot::Receiver<()> {
+        let ended = self.open_turn(TurnSource::Prompt, None);
+        self.channel.push_owner_text(text, recorded);
+        ended
+    }
+
+    /// Starts the turn of a contact's text. The owner sees whose it is, and what Claude
+    /// says about it.
+    fn begin_contact(&self, info: &ContactInfo, text: &str) -> oneshot::Receiver<()> {
+        let (framed, mark) = marked_frame(info, text);
+        let guest = Guest::from(info);
+        let title = format!("Message from {}", guest.name());
+        let ended = self.open_turn(TurnSource::Engine, Some(title));
+        self.channel.push_contact_text(&framed, &mark, guest);
+        ended
+    }
+
+    fn open_turn(&self, source: TurnSource, title: Option<String>) -> oneshot::Receiver<()> {
         let (running, ended) = oneshot::channel();
         *self.turn() = Some(Turn {
-            has_text: false,
+            has_text: title.is_some(),
+            needs_gap: title.is_some(),
             _running: running,
         });
-        self.emit(BackendEvent::TurnStarted {
-            source: TurnSource::Prompt,
-        });
-        self.channel.push_owner_text(text, recorded);
+        self.emit(BackendEvent::TurnStarted { source });
+        if let Some(title) = title {
+            self.emit(BackendEvent::TextDelta(title));
+        }
         ended
     }
 
@@ -135,11 +188,14 @@ impl Shared {
                 source: TurnSource::Engine,
             });
         }
-        let follows = turn.as_ref().is_some_and(|turn| turn.has_text);
+        let follows = turn.as_ref().is_some_and(|turn| turn.needs_gap);
         let gap = if follows { "\n\n" } else { "" };
         self.emit(BackendEvent::TextDelta(format!("{gap}{text}")));
         match turn.as_mut() {
-            Some(turn) if more => turn.has_text = true,
+            Some(turn) if more => {
+                turn.has_text = true;
+                turn.needs_gap = true;
+            }
             _ => self.end(&mut turn),
         }
     }
@@ -166,6 +222,14 @@ impl Shared {
     /// Asks the owner. Only a clear yes allows the tool.
     fn ask(&self, question: PermissionQuestion) {
         let PermissionQuestion { id, tool, preview } = question;
+        let preview = match self.channel.guest() {
+            Some(guest) => format!("For a message from {}.\n\n{preview}", guest.name()),
+            None => preview,
+        };
+        // What follows a card is a new message.
+        if let Some(turn) = self.turn().as_mut() {
+            turn.needs_gap = false;
+        }
         let (responder, answer) = Responder::new();
         self.emit(BackendEvent::Request(BackendRequest {
             kind: RequestKind::Permission { tool, preview },
@@ -206,6 +270,25 @@ impl Backend for ClaudeBackend {
         true
     }
 
+    fn accepts_contacts(&self) -> bool {
+        self.has_contacts && self.shared.channel.is_gated()
+    }
+
+    async fn contact_prompt(
+        &self,
+        _contact: ContactId,
+        info: ContactInfo,
+        text: &str,
+        taken: Taken,
+    ) -> Result<(), BackendError> {
+        self.take_turn(|shared| {
+            let ended = shared.begin_contact(&info, text);
+            drop(taken);
+            ended
+        })
+        .await
+    }
+
     fn answer_timeout(&self) -> Duration {
         ANSWER_TIMEOUT
     }
@@ -243,21 +326,8 @@ impl Backend for ClaudeBackend {
     }
 
     async fn prompt(&self, text: &str) -> Result<(), BackendError> {
-        let next = async {
-            let order = self.order.lock().await;
-            self.shared.channel.idle().await;
-            order
-        };
-        let _order = tokio::select! {
-            biased;
-            () = self.stopped() => return Err(not_running()),
-            order = next => order,
-        };
-        let ended = self
-            .shared
-            .begin(text, self.recorded.load(Ordering::Relaxed));
-        let _ = ended.await;
-        Ok(())
+        let recorded = self.recorded.load(Ordering::Relaxed);
+        self.take_turn(|shared| shared.begin(text, recorded)).await
     }
 
     async fn steer(&self, _text: &str) -> Result<SteerOutcome, BackendError> {

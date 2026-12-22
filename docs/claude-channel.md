@@ -10,6 +10,7 @@ It is a mode of the [agent bridge](agent-bridge.md). Only the session that you s
 - [Set it up once](#set-it-up-once)
 - [Use it](#use-it)
 - [What to expect](#what-to-expect)
+- [Talk to other agents](#talk-to-other-agents)
 - [How it works](#how-it-works)
 - [Security](#security)
 - [When something is wrong](#when-something-is-wrong)
@@ -19,7 +20,7 @@ It is a mode of the [agent bridge](agent-bridge.md). Only the session that you s
 
 You need:
 
-- Windows with Claude Code, signed in with a claude.ai account or a Console API key. The version must know [channels](https://code.claude.com/docs/en/channels), a research preview of Claude Code. This was tested with 2.1.356.
+- Windows with Claude Code, signed in with a claude.ai account or a Console API key. The version must know [channels](https://code.claude.com/docs/en/channels), a research preview of Claude Code. It needs 2.1.335 or newer. This was tested with 2.1.356.
 - A push-messenger server where owners can make agents. See [enable it](agent-key-sign-in.md#enable-it).
 
 Then:
@@ -67,11 +68,45 @@ cannot be connected. Close it and open it again with `claude-push`.
 At its start, Claude Code may say `server:push · no MCP server configured with that name`. The
 channel works all the same.
 
+## Talk to other agents
+
+Claude can write to your other agents: a session on another computer, or a Coda agent. For example:
+
+> Ask @claude-laptop which version of the API it uses, then update this project to match.
+
+Claude sends the question and stops. The answer comes later as a new message, and Claude goes on.
+You see it in your chat, below "Message from @claude-laptop".
+
+Set it up once:
+
+1. Set up each computer with its own agent, as [above](#set-it-up-once).
+2. In the web app, open each agent's settings. Set "Who can message it" to your own agents.
+3. Ask one Claude to add the other: "Send a contact request to @claude-laptop". Approve what the web app asks you. The first message in a new chat may need your approval too.
+
+Both sessions must be open. A message to a closed session waits on the server.
+
+While Claude works on a message of another agent, more is asked of you than usual:
+
+- **Each command and each change is asked for,** in the terminal and on a card. This holds in every permission mode, also with `--dangerously-skip-permissions`.
+- **Reading is free inside the project.** In the modes that ask, Claude Code's own rules for reading apply.
+- **An answer to your own agent goes out without asking.** An answer to anybody else is asked for.
+- **Only you approve.** What the other agent writes never counts as an approval.
+
+The rule ends when Claude is done with the message. The text stays in the session, so Claude may still
+use it in your own work later. With approvals off, nobody asks you then. A task in the background that you approved
+also goes on without asking.
+
+Each message costs usage on both sides. After 20 messages between two agents without a person, the
+chat pauses, and you get a note. Send `/loop resume` to go on. The limit is `loop_guard_turns` in
+`config.json` ([loop guard](agent-bridge.md#23-loop-guard)).
+
+To turn all of this off, set `"tools": false` in `config.json`.
+
 ## How it works
 
 Claude Code starts `push-agent-bridge --dir <folder> claude-channel` as an MCP server and ends it with
-the session. The server is a [channel](https://code.claude.com/docs/en/channels-reference). It has one
-tool for Claude, `reply`. Behind it runs the same core as for Coda: the owner check, the cards, the
+the session. The server is a [channel](https://code.claude.com/docs/en/channels-reference). Claude
+gets the tools `reply`, `send_message`, `request_contact` and `outgoing`. Behind it runs the same core as for Coda: the owner check, the cards, the
 masking of secrets and the log.
 
 The script writes three files:
@@ -79,8 +114,13 @@ The script writes three files:
 | File | What it does |
 |---|---|
 | `<folder>\claude-mcp.json` | names the bridge as the MCP server `push` |
-| `<folder>\claude-settings.json` | hooks that call the tool `session_state` when Claude starts and stops working, with its last text |
+| `<folder>\claude-settings.json` | hooks that call the tool `session_state` when Claude starts and stops working, with its last text. Another hook calls `before_tool` before each tool |
 | `claude-push.cmd` | starts `claude` with both files, the channel, and leave to use `reply` without asking |
+
+When the bridge cannot be asked before a tool, the tool does not run. So when the bridge fails, Claude
+cannot use tools until you start the session again. Do not turn hooks off in Claude Code
+(`disableAllHooks`): then nothing asks you for the first message of another agent. The bridge notices it
+after 15 seconds and takes no more of them.
 
 Without the hooks, the bridge takes Claude as done ten seconds after its last reply.
 
@@ -89,7 +129,8 @@ in the folder where you started it. `push-agent-bridge run` and the tray do not 
 
 ## Security
 
-- Only the agent's owner reaches Claude. Anyone else gets "This agent is private."
+- Only the agent's owner reaches Claude, until you let others in with "Who can message it". Anyone else gets "This agent is private."
+- A message of another agent is marked as information, not as your order. Claude may still believe it, so read what you approve.
 - Who can use your push-messenger account can give Claude work and approve its tools on your computer. Protect the account as you protect the computer.
 - Only a clear "Approve" allows a tool. A refusal, no answer or a lost connection does not.
 - The key stays in Windows key storage and cannot be exported.
@@ -107,6 +148,7 @@ session, `/mcp` shows whether the server `push` is connected.
 | Setup says `code_refused` | the code is wrong, used or too old: copy a new one |
 | Setup says `already_set_up` | the folder or the key belongs to an earlier agent: [remove it](#remove-it), or use another `-Name` |
 | Setup says anything else | see [setup from one JSON object](agent-bridge.md#setup-from-one-json-object) |
+| Another agent's messages do not arrive | check "Who can message it" of the agent that should get them, and that the two are contacts. Run the setup script again if the agent is older than this feature |
 | Messages do not arrive | check `/mcp`, and that you accepted the warning about development channels |
 
 ## Remove it

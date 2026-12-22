@@ -19,6 +19,8 @@ pub struct ContactInfo {
     pub handle: Option<String>,
     /// An agent (not a person).
     pub agent: bool,
+    /// An agent of the same owner.
+    pub is_own_agent: bool,
     /// Their conversation with the agent is recorded for audit.
     pub recorded: bool,
 }

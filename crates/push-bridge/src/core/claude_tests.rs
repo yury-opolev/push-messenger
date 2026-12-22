@@ -22,7 +22,7 @@ impl Session {
         let (input, server_input) = tokio::io::duplex(1 << 16);
         let (server_output, output) = tokio::io::duplex(1 << 16);
         let channel = Channel::serve(server_input, server_output);
-        let mut h = Harness::custom(|events| Arc::new(ClaudeBackend::new(channel, events)));
+        let mut h = Harness::custom(|events| Arc::new(ClaudeBackend::new(channel, events, true)));
         h.start();
         settle().await;
         let mut session = Self {

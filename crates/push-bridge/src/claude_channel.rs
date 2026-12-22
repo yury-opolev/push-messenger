@@ -25,10 +25,19 @@ const LOCK_RETRY: Duration = Duration::from_millis(250);
 /// The folder of the session, as Claude Code tells its MCP servers.
 const PROJECT_DIR: &str = "CLAUDE_PROJECT_DIR";
 
+/// Set where the session's hooks ask the bridge before each tool; the setup script writes
+/// both.
+const GATED: &str = "PUSH_BRIDGE_CLAUDE_GATED";
+
 /// Serves the session until it ends. When the bridge cannot run, the session hears why and
 /// keeps its server.
 pub async fn serve(dir: &Path) -> Result<(), Failure> {
     let channel = Channel::stdio();
+    if std::env::var(GATED).is_ok_and(|value| value == "1")
+        && let Some(project) = session_folder()
+    {
+        channel.set_gated(project);
+    }
     let result = connect(dir, channel.clone()).await;
     let reason = match &result {
         Ok(()) => "the bridge was stopped",
@@ -84,9 +93,12 @@ pub fn folders(config: &Config, dir: &Path, in_session: bool) -> Option<(Vec<Pat
     if !in_session {
         return config.folders(dir);
     }
+    config.folders(&session_folder()?)
+}
+
+fn session_folder() -> Option<PathBuf> {
     let project = std::env::var_os(PROJECT_DIR).map(PathBuf::from);
-    let folder = project.or_else(|| std::env::current_dir().ok())?;
-    config.folders(&folder)
+    project.or_else(|| std::env::current_dir().ok())
 }
 
 /// Sends `true` on Ctrl-C, or when the session ends.
@@ -113,11 +125,12 @@ pub async fn stop_when_asked(claude: Option<Channel>, stop: watch::Sender<bool>)
 /// The backend when it is not Coda.
 pub fn other_backend(
     claude: Option<Channel>,
+    has_contacts: bool,
     echo: EchoConfig,
     events: mpsc::UnboundedSender<BackendEvent>,
 ) -> Arc<dyn Backend> {
     match claude {
-        Some(channel) => Arc::new(ClaudeBackend::new(channel, events)),
+        Some(channel) => Arc::new(ClaudeBackend::new(channel, events, has_contacts)),
         None => Arc::new(EchoBackend::new(echo, events)),
     }
 }

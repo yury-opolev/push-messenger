@@ -212,6 +212,7 @@ async fn a_claude_agent_needs_no_folder_and_no_program() {
     config.validate().unwrap();
     assert_eq!(config.backend, BackendKind::Claude);
     assert_eq!(config.coda_program(), None);
+    assert_eq!(config.loop_guard_turns, Some(20));
     assert!(config.roots.is_empty() && config.uses_bridge_folder());
     assert_eq!(config.key.name, "push-messenger-agent-claude");
 }
