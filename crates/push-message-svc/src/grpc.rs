@@ -148,10 +148,8 @@ where
             .sync(device, limit)
             .await
             .map_err(domain_error)?;
-        let (entries, cut) = oldest_within(
-            delivers(&self.messaging, self.attachments.as_ref(), batch.entries).await?,
-            SYNC_BUDGET,
-        );
+        let delivered = delivers(&self.messaging, self.attachments.as_ref(), batch.entries);
+        let (entries, cut) = oldest_within(delivered.await?, SYNC_BUDGET);
         Ok(Response::new(SyncResponse {
             entries,
             more: batch.more || cut,
