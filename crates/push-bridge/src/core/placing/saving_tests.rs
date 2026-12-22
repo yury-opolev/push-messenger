@@ -35,20 +35,26 @@ fn count(captured: &Captured, event: &str) -> usize {
     logs.lines().filter(|line| line.contains(&wanted)).count()
 }
 
+/// Takes this thread's log lines into `captured` while the result lives.
+///
+/// With only one subscriber alive, tracing asks the thread that meets a log line first
+/// whether anybody wants it. Another test's thread has none, and its "never" would be
+/// kept for all threads. The second subscriber makes tracing ask every one of them.
+fn capture(captured: &Captured) -> (tracing::Dispatch, tracing::subscriber::DefaultGuard) {
+    let info = || tracing_subscriber::EnvFilter::new("info");
+    let second = tracing::Dispatch::new(crate::logging::subscriber(std::io::sink, info()));
+    let captured = captured.clone();
+    let guard = tracing::subscriber::set_default(crate::logging::subscriber(
+        move || captured.clone(),
+        info(),
+    ));
+    (second, guard)
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_state_file_that_cannot_be_written_is_logged_once_and_its_return_once() {
     let captured = Captured::default();
-    let make = {
-        let captured = captured.clone();
-        move || captured.clone()
-    };
-    let _guard = tracing::subscriber::set_default(crate::logging::subscriber(
-        make,
-        tracing_subscriber::EnvFilter::new("info"),
-    ));
-    // A callsite another test thread was registering meanwhile may have cached `never`.
-    std::thread::sleep(Duration::from_millis(50));
-    tracing::callsite::rebuild_interest_cache();
+    let _capture = capture(&captured);
     let (_h, blocker) = waiting_text_with_a_blocked_state_file().await;
     tokio::time::sleep(10 * TICK).await;
     assert_eq!(count(&captured, "state_save_failed"), 1);
