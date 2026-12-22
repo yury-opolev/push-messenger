@@ -699,19 +699,6 @@ fn chunks(data: Bytes) -> impl Iterator<Item = Bytes> + Send + 'static {
         .map(move |start| data.slice(start..data.len().min(start + CHUNK)))
 }
 
-/// An attachment as clients receive it on `Deliver`.
-fn wire(attachment: Attachment) -> v1::Attachment {
-    v1::Attachment {
-        attachment_id: id_bytes(attachment.id.0),
-        media_type: attachment.media_type,
-        size: attachment.size,
-        width: attachment.width,
-        height: attachment.height,
-        thumbnail: attachment.thumbnail,
-        sha256: attachment.sha256,
-    }
-}
-
 /// `entries` as clients receive them, read in one batch: each message with its
 /// attachments, and each edit with those of the message it changes. Deleted entries
 /// carry none.
@@ -733,7 +720,7 @@ where
         .map(|entry| {
             let found = attachments.remove(&entry.message_id).unwrap_or_default();
             let mut delivered = deliver(entry);
-            delivered.attachments = found.into_iter().map(wire).collect();
+            delivered.attachments = found.into_iter().map(wire::attachment).collect();
             delivered
         })
         .collect())
@@ -784,6 +771,8 @@ pub async fn run_garbage_collection<S, C, N>(
         wait = GC_EVERY;
     }
 }
+
+mod wire;
 
 #[cfg(test)]
 mod tests;

@@ -1571,6 +1571,7 @@ pub(crate) mod tests {
             height: 480,
             thumbnail: vec![marker; 8],
             sha256: vec![marker; 32],
+            ..Default::default()
         }
     }
 

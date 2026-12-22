@@ -541,7 +541,7 @@ file-lines	crates/push-gateway/tests/gateway.rs (tests)	1536
 file-lines	crates/push-load/src/calls.rs (tests)	1241
 file-lines	crates/push-mcp-connections/src/runtime.rs	817
 file-lines	crates/push-mcp-connections/src/runtime/tests.rs (tests)	1935
-file-lines	crates/push-message-svc/src/attachments.rs	657
+file-lines	crates/push-message-svc/src/attachments.rs	647
 file-lines	crates/push-message-svc/src/attachments/tests.rs (tests)	1412
 file-lines	crates/push-message-svc/src/calls/mod.rs	678
 file-lines	crates/push-message-svc/src/config.rs	585
@@ -558,7 +558,7 @@ file-lines	crates/push-sdk/src/engine.rs (tests)	1399
 file-lines	crates/push-sdk/src/media/driver.rs	700
 file-lines	crates/push-sdk/src/owners.rs	632
 file-lines	crates/push-sdk/src/store.rs	951
-file-lines	crates/push-sdk/src/testing.rs	937
+file-lines	crates/push-sdk/src/testing.rs	934
 file-lines	crates/push-store/src/attachments.rs	533
 file-lines	crates/push-store/src/store.rs	2144
 file-lines	crates/push-testkit/src/scenarios/outgoing.rs (tests)	1035

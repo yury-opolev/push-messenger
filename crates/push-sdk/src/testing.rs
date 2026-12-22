@@ -34,6 +34,7 @@ use uuid::Uuid;
 mod agent_server;
 mod audit;
 mod profiles;
+mod stored_wire;
 
 pub use agent_server::AgentServer;
 pub use audit::AUDIT_RETENTION_DAYS;
@@ -481,19 +482,13 @@ struct Upload {
 
 impl FakeAttachments {
     fn attachment(&self, id: Uuid) -> Option<push_proto::v1::Attachment> {
-        use sha2::Digest;
-
         let stored = self.stored.lock().unwrap();
         let upload = stored.get(&id)?;
-        Some(push_proto::v1::Attachment {
-            attachment_id: id_bytes(id),
-            media_type: upload.media_type.clone(),
-            size: upload.bytes.len() as u64,
-            width: 1,
-            height: 1,
-            thumbnail: FAKE_THUMBNAIL.to_vec(),
-            sha256: sha2::Sha256::digest(&upload.bytes).to_vec(),
-        })
+        Some(stored_wire::attachment(
+            id,
+            &upload.media_type,
+            &upload.bytes,
+        ))
     }
 
     /// Claims the uploads for `message`: `Err` names why one cannot be.
@@ -893,6 +888,7 @@ async fn serve(
                     capabilities: audit::ready_capabilities(on.then_some(wanted), &identify, log),
                     attachment_max_bytes: if on { 10 * 1024 * 1024 } else { 0 },
                     audit: audit::status(log),
+                    ..Ready::default()
                 })]
             }
             Body::Ping(_) => vec![Body::Pong(Pong {})],

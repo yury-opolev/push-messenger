@@ -249,6 +249,7 @@ impl World {
                     chats: v1::OutgoingPolicy::Ask.into(),
                     groups: v1::OutgoingPolicy::Off.into(),
                     calls: v1::OutgoingPolicy::Off.into(),
+                    ..Default::default()
                 })
             }
             Some(request::Body::ListOutgoingActions(_)) => {

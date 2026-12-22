@@ -21,6 +21,7 @@ pub mod internal {
 
 mod codec;
 mod fallback;
+mod file_fallback;
 mod requests;
 
 pub use codec::{
@@ -29,6 +30,7 @@ pub use codec::{
     notify_channel, presence_conns_key, presence_state_key,
 };
 pub use fallback::fallback_text;
+pub use file_fallback::attachments_fallback_text;
 
 /// WebSocket close codes (spec §7.4). Codes from 4000 are the protocol's own; the others
 /// are RFC 6455's. A client signs out only on 4001; it never reconnects by itself after

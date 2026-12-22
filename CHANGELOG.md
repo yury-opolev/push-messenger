@@ -22,8 +22,16 @@ Notable changes for consumers of push-messenger. Newest first.
   (allowlist, denylist or any) refuses executables, scripts and installers unless an exact type
   is allowed on purpose. Text with an extension that a desktop would run (.hta, .wsf, .reg,
   .url, .py...) is a script, and text keeps only safe extensions. UTF-16 text is text, not
-  audio. File names are cleaned of paths, control and bidi characters. download_file_name$nl  gives the name for Content-Disposition: it always ends in the extension of the detected type.
+  audio. File names are cleaned of paths, control and bidi characters. `download_file_name`
+  gives the name for Content-Disposition: it always ends in the extension of the detected type.
   Nothing uses it yet.
+- **File attachments on the wire (push-proto, stage F2 of file attachments).** `CAPABILITY_FILE_ATTACHMENTS`
+  (5), `Attachment.kind`, `file_name` and `scan_state` (8–10), `Ready.attachment_max_file_bytes` and
+  `attachment_quota_remaining` (7–8), `ERROR_CODE_ATTACHMENT_BLOCKED` (38), `AgentSettings.files` (6)
+  and the file fields of the internal `UploadStart` are new and additive. An attachment of kind
+  `UNSPECIFIED`, as old servers send it, is an image. `attachments_fallback_text` gives the text for
+  clients without the capability: `[image]` or `[n images]`, then `[file: name, size]` for each file
+  (sizes in decimal B, KB and MB), then the caption. Nothing sends or reads them yet.
 - **Audit trail with the bundled PostgreSQL (preview).** `auditService.enabled` no longer needs an
   external PostgreSQL. On a new volume the init script creates `push_audit` (the drain and hot
   login), `push_audit_owner` (owner of the hot database `push_audit`) and the four group roles.

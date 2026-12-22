@@ -32,40 +32,70 @@ pub(super) fn is_mp3(head: &[u8]) -> bool {
         .is_none_or(|next| frame_length(next).is_some())
 }
 
+/// The fields of a valid frame header.
+struct Header {
+    version: u8,
+    layer: u8,
+    bitrate_index: usize,
+    rate_index: usize,
+    padding: u32,
+}
+
+impl Header {
+    /// The fields of a header, or `None` when it is not a valid one. A second byte of `FE` or
+    /// `FF` (UTF-16 byte order marks start with `FF FE`) is refused.
+    fn parse(header: &[u8]) -> Option<Self> {
+        let &[first, second, third, _] = header.get(..HEADER_BYTES)? else {
+            return None;
+        };
+        if first != 0xFF || second & 0xE0 != 0xE0 || second >= 0xFE {
+            return None;
+        }
+        let parsed = Self {
+            version: (second >> 3) & 3,
+            layer: (second >> 1) & 3,
+            bitrate_index: usize::from(third >> 4),
+            rate_index: usize::from((third >> 2) & 3),
+            padding: u32::from((third >> 1) & 1),
+        };
+        parsed.is_allowed().then_some(parsed)
+    }
+
+    fn is_allowed(&self) -> bool {
+        self.version != 1
+            && self.layer != 0
+            && (1..=14).contains(&self.bitrate_index)
+            && self.rate_index != 3
+    }
+
+    fn bitrate(&self) -> u32 {
+        let table = match (self.version, self.layer) {
+            (3, 2) => 0,
+            (3, _) => 1,
+            (_, 3) => 2,
+            _ => 3,
+        };
+        BITRATES[table][self.bitrate_index - 1] * 1000
+    }
+
+    fn sample_rate(&self) -> u32 {
+        let shift = match self.version {
+            3 => 0,
+            2 => 1,
+            _ => 2,
+        };
+        MPEG1_SAMPLE_RATES[self.rate_index] >> shift
+    }
+}
+
 /// The length of the frame that a header starts, or `None` when it is not a valid header.
-/// A second byte of `FE` or `FF` (UTF-16 byte order marks start with `FF FE`) is refused.
 fn frame_length(header: &[u8]) -> Option<usize> {
-    let &[first, second, third, _] = header.get(..HEADER_BYTES)? else {
-        return None;
-    };
-    if first != 0xFF || second & 0xE0 != 0xE0 || second >= 0xFE {
-        return None;
-    }
-    let version = (second >> 3) & 3;
-    let layer = (second >> 1) & 3;
-    let bitrate_index = usize::from(third >> 4);
-    let rate_index = usize::from((third >> 2) & 3);
-    if version == 1 || layer == 0 || !(1..=14).contains(&bitrate_index) || rate_index == 3 {
-        return None;
-    }
-    let table = match (version, layer) {
-        (3, 2) => 0,
-        (3, _) => 1,
-        (_, 3) => 2,
-        _ => 3,
-    };
-    let bitrate = BITRATES[table][bitrate_index - 1] * 1000;
-    let shift = match version {
-        3 => 0,
-        2 => 1,
-        _ => 2,
-    };
-    let sample_rate = MPEG1_SAMPLE_RATES[rate_index] >> shift;
-    let padding = u32::from((third >> 1) & 1);
-    let length = match (layer, version) {
-        (3, _) => (12 * bitrate / sample_rate + padding) * 4,
-        (2, _) | (1, 3) => 144 * bitrate / sample_rate + padding,
-        _ => 72 * bitrate / sample_rate + padding,
+    let header = Header::parse(header)?;
+    let (bitrate, sample_rate) = (header.bitrate(), header.sample_rate());
+    let length = match (header.layer, header.version) {
+        (3, _) => (12 * bitrate / sample_rate + header.padding) * 4,
+        (2, _) | (1, 3) => 144 * bitrate / sample_rate + header.padding,
+        _ => 72 * bitrate / sample_rate + header.padding,
     };
     usize::try_from(length).ok()
 }

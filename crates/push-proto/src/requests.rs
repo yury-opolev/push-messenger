@@ -3,7 +3,29 @@
 use prost::Message;
 
 use crate::codec::MAX_AGENT_BATCH_BYTES;
+use crate::internal::v1::UploadStart;
 use crate::v1::{RecordAgentActions, RedeemInvite};
+
+impl UploadStart {
+    /// The start of an image upload by a device, as the gateway verified it from the bearer
+    /// token issued at `issued_at`.
+    pub fn image(
+        user_id: Vec<u8>,
+        device_id: Vec<u8>,
+        issued_at: i64,
+        declared_type: impl Into<String>,
+        content_length: Option<u64>,
+    ) -> Self {
+        Self {
+            user_id,
+            device_id,
+            issued_at,
+            declared_type: declared_type.into(),
+            content_length,
+            ..Self::default()
+        }
+    }
+}
 
 impl RedeemInvite {
     /// A redeem of `code` that confirms no audit notice, as clients from before the notice
@@ -66,5 +88,14 @@ mod tests {
             (redeem.code.as_str(), redeem.confirmed_recorded),
             ("ABCDEFGHJK", None)
         );
+    }
+
+    #[test]
+    fn an_image_upload_starts_without_a_file_kind_or_digest() {
+        let start = UploadStart::image(vec![1; 16], vec![2; 16], 9, "image/png", Some(5));
+        assert_eq!(start.declared_type, "image/png");
+        assert_eq!((start.content_length, start.issued_at), (Some(5), 9));
+        assert_eq!(start.kind(), crate::v1::AttachmentKind::Unspecified);
+        assert!(start.content_sha256.is_empty() && start.file_name.is_empty());
     }
 }

@@ -78,6 +78,7 @@ mod tests {
             height: 4096,
             thumbnail: vec![0xAB; THUMBNAIL_MAX_BYTES],
             sha256: vec![1; 32],
+            ..Default::default()
         };
         Deliver {
             conversation_id: vec![3; 16],

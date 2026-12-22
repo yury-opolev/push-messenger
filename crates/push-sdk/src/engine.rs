@@ -1645,15 +1645,15 @@ pub(crate) mod tests {
     #[test]
     fn agent_settings_and_outgoing_actions_become_events() {
         let mut f = fixture();
-        let wire = v1::AgentSettings {
-            inbound: v1::InboundPolicy::Contacts.into(),
-            requests: v1::OutgoingPolicy::Ask.into(),
-            chats: v1::OutgoingPolicy::Allowed.into(),
-            groups: v1::OutgoingPolicy::Off.into(),
-            calls: v1::OutgoingPolicy::Ask.into(),
-        };
         let (back, out) = f.frame(Body::AgentSettingsEvent(v1::AgentSettingsEvent {
-            settings: Some(wire),
+            settings: Some(v1::AgentSettings {
+                inbound: v1::InboundPolicy::Contacts.into(),
+                requests: v1::OutgoingPolicy::Ask.into(),
+                chats: v1::OutgoingPolicy::Allowed.into(),
+                groups: v1::OutgoingPolicy::Off.into(),
+                calls: v1::OutgoingPolicy::Ask.into(),
+                ..Default::default()
+            }),
         }));
         assert_eq!((back, out), (None, Vec::new()));
         assert_eq!(

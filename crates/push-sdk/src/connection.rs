@@ -965,8 +965,7 @@ mod tests {
                 device_id: id_bytes(client.session.device_id.0),
                 heartbeat_ms,
                 capabilities: Vec::new(),
-                attachment_max_bytes: 0,
-                audit: None,
+                ..Ready::default()
             }),
         )
         .await;

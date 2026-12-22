@@ -1109,13 +1109,13 @@ async fn attachments_are_uploaded_linked_and_downloaded_with_the_gateways_token(
     let image = png(40);
     let parts = |image: &[u8]| {
         let start = UploadPart {
-            part: Some(upload_part::Part::Start(UploadStart {
-                user_id: id_bytes(alice.0),
-                device_id: id_bytes(alice.1),
-                issued_at: chrono::Utc::now().timestamp(),
-                declared_type: "image/png".to_owned(),
-                content_length: Some(image.len() as u64),
-            })),
+            part: Some(upload_part::Part::Start(UploadStart::image(
+                id_bytes(alice.0),
+                id_bytes(alice.1),
+                chrono::Utc::now().timestamp(),
+                "image/png",
+                Some(image.len() as u64),
+            ))),
         };
         let chunk = UploadPart {
             part: Some(upload_part::Part::Chunk(image.to_vec())),

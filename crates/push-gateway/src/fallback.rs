@@ -116,6 +116,7 @@ mod tests {
             height: 1,
             thumbnail: vec![2; 4],
             sha256: vec![3; 32],
+            ..Default::default()
         }
     }
 

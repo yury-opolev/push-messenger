@@ -95,6 +95,14 @@ message UploadStart {
   string declared_type = 4;
   // The request's Content-Length, when it declared one.
   optional uint64 content_length = 5;
+  // What the upload is; UNSPECIFIED means image.
+  push.v1.AttachmentKind kind = 6;
+  // The file's name as sent, for files.
+  string file_name = 7;
+  // The SHA-256 the client declared for the body, 32 bytes, or empty when it sent none.
+  bytes content_sha256 = 8;
+  // The size the client declared for the whole file; zero when it declared none.
+  uint64 declared_size = 9;
 }
 
 message UploadPart {

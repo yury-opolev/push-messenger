@@ -129,13 +129,13 @@ impl World {
 
     fn start(&self, person: &Person, content_length: Option<u64>) -> UploadPart {
         UploadPart {
-            part: Some(upload_part::Part::Start(UploadStart {
-                user_id: id_bytes(person.user.0),
-                device_id: id_bytes(person.device.0),
-                issued_at: self.clock.now().timestamp(),
-                declared_type: "image/png".into(),
+            part: Some(upload_part::Part::Start(UploadStart::image(
+                id_bytes(person.user.0),
+                id_bytes(person.device.0),
+                self.clock.now().timestamp(),
+                "image/png",
                 content_length,
-            })),
+            ))),
         }
     }
 

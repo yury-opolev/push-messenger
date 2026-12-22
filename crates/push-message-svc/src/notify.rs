@@ -414,6 +414,7 @@ mod tests {
                         chats: v1::OutgoingPolicy::Ask.into(),
                         groups: v1::OutgoingPolicy::Off.into(),
                         calls: v1::OutgoingPolicy::Allowed.into(),
+                        ..Default::default()
                     }),
                 })
             )]

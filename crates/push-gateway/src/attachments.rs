@@ -305,13 +305,13 @@ async fn upload(
         .unwrap_or_default()
         .to_owned();
     let start = UploadPart {
-        part: Some(upload_part::Part::Start(UploadStart {
-            user_id: id_bytes(claims.user),
-            device_id: id_bytes(claims.device),
-            issued_at: claims.issued_at,
+        part: Some(upload_part::Part::Start(UploadStart::image(
+            id_bytes(claims.user),
+            id_bytes(claims.device),
+            claims.issued_at,
             declared_type,
             content_length,
-        })),
+        ))),
     };
     let (parts, receiver) = mpsc::channel(4);
     // The channel is empty: the first part always fits.
