@@ -9,7 +9,7 @@ use push_domain::{
 };
 
 use super::attachment_files::{put_with, report};
-use super::attachments::{roomy, upload};
+use super::attachments::{claim, roomy, upload};
 use super::{add_users, start};
 use crate::{Backend, Case, case_list};
 
@@ -168,7 +168,7 @@ async fn a_verdict_in_a_transaction_commits_or_rolls_back_with_it<B: Backend>(ba
     let moved = tx
         .set_scan_state(file.id, ScanState::Pending, ScanState::Quarantined, start())
         .await;
-    assert_eq!(moved, Ok(true));
+    assert_eq!(moved.map(|found| found.is_some()), Ok(true));
     tx.rollback().await.unwrap();
     assert_eq!(
         state().await,
@@ -178,11 +178,45 @@ async fn a_verdict_in_a_transaction_commits_or_rolls_back_with_it<B: Backend>(ba
 
     let mut tx = store.begin().await.unwrap();
     let first = tx.set_scan_state(file.id, ScanState::Pending, ScanState::Clean, start());
-    assert_eq!(first.await, Ok(true));
+    assert_eq!(first.await.map(|found| found.is_some()), Ok(true));
     let second = tx.set_scan_state(file.id, ScanState::Pending, ScanState::Quarantined, start());
-    assert_eq!(second.await, Ok(false));
+    assert_eq!(second.await, Ok(None));
     tx.commit().await.unwrap();
     assert_eq!(state().await, ScanState::Clean);
+}
+async fn a_verdict_returns_the_row_as_it_is_when_it_commits<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let alice = UserId::new();
+    add_users(&store, &[alice]).await;
+    let file = pending(&store, alice).await;
+    assert_eq!(file.message, None);
+    // A send claims the file after it was read and before the verdict commits.
+    let (conversation, message, _) = claim(&store, &[file.id], alice).await;
+
+    let mut tx = store.begin().await.unwrap();
+    let found = tx
+        .set_scan_state(file.id, ScanState::Pending, ScanState::Clean, start())
+        .await;
+    tx.commit().await.unwrap();
+
+    let found = found.unwrap().expect("the verdict moved the file");
+    assert_eq!(
+        (found.conversation, found.message),
+        (Some(conversation), Some(message))
+    );
+    assert_eq!(found.file.scan_state, ScanState::Clean);
+    let gone = store
+        .begin()
+        .await
+        .unwrap()
+        .set_scan_state(
+            AttachmentId::new(),
+            ScanState::Pending,
+            ScanState::Clean,
+            start(),
+        )
+        .await;
+    assert_eq!(gone, Ok(None));
 }
 pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
     case_list![
@@ -190,6 +224,7 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
         a_claim_takes_the_limit_and_leaves_the_rest,
         a_verdict_ends_the_scan_claim,
         a_verdict_in_a_transaction_commits_or_rolls_back_with_it,
+        a_verdict_returns_the_row_as_it_is_when_it_commits,
         quarantined_bytes_are_released_once_their_retention_is_over,
         released_object_store_bytes_wait_in_the_deletion_queue,
     ]

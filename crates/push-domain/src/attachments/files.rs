@@ -226,13 +226,15 @@ impl StorageQuota {
 pub trait ScanTx: Send {
     /// Like [`AttachmentFileStore::set_scan_state`], in this transaction: nothing is decided
     /// until it commits, and a rollback leaves the file pending, so the verdict can be given again.
+    /// Gives the row as it is after the verdict, read under the lock the change takes, so it
+    /// shows a send that claimed the file just before. `None` when nothing moved.
     async fn set_scan_state(
         &mut self,
         id: AttachmentId,
         from: ScanState,
         to: ScanState,
         at: DateTime<Utc>,
-    ) -> DomainResult<bool>;
+    ) -> DomainResult<Option<Attachment>>;
 }
 
 /// File metadata and storage accounting. Every [`Store`](crate::Store) is one.

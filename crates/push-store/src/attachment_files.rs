@@ -174,7 +174,8 @@ impl AttachmentFileStore for PgStore {
         to: ScanState,
         at: DateTime<Utc>,
     ) -> DomainResult<bool> {
-        scans::set_state(self.pool(), id, (from, to), at).await
+        let moved = scans::set_state(self.pool(), id, (from, to), at).await?;
+        Ok(moved.is_some())
     }
 
     async fn claim_pending_scans(

@@ -31,18 +31,16 @@ where
         verdict: ScanState,
     ) -> DomainResult<bool> {
         let now = self.clock.now();
-        let Some(mut attachment) = self.store.get(id).await? else {
-            return Ok(false);
-        };
         let mut tx = self.store.begin().await?;
-        if !tx
+        // The row is read by the change itself, under its lock: a send that claimed the file
+        // just before is seen, so the record and the update are never decided on a stale read.
+        let moved = tx
             .set_scan_state(id, ScanState::Pending, verdict, now)
-            .await?
-        {
+            .await?;
+        let Some(attachment) = moved else {
             tx.rollback().await?;
             return Ok(false);
-        }
-        attachment.file.scan_state = verdict;
+        };
         let update = match (attachment.conversation, attachment.message) {
             (Some(conversation), Some(message)) => {
                 crate::audit::attachment_scanned(&mut tx, self.moment_at(now), &attachment).await?;

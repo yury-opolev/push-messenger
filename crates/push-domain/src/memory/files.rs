@@ -147,7 +147,7 @@ impl AttachmentFileStore for InMemoryStore {
         to: ScanState,
         at: DateTime<Utc>,
     ) -> DomainResult<bool> {
-        Ok(self.state.lock().await.set_scan(id, from, to, at))
+        Ok(self.state.lock().await.set_scan(id, from, to, at).is_some())
     }
 
     async fn claim_pending_scans(
@@ -208,7 +208,7 @@ impl ScanTx for InMemoryTx {
         from: ScanState,
         to: ScanState,
         at: DateTime<Utc>,
-    ) -> DomainResult<bool> {
+    ) -> DomainResult<Option<Attachment>> {
         Ok(self.work.set_scan(id, from, to, at))
     }
 }
@@ -249,16 +249,14 @@ impl State {
         from: ScanState,
         to: ScanState,
         at: DateTime<Utc>,
-    ) -> bool {
-        let Some(attachment) = self.attachments.get_mut(&id) else {
-            return false;
-        };
+    ) -> Option<Attachment> {
+        let attachment = self.attachments.get_mut(&id)?;
         if attachment.file.scan_state != from || !from.may_become(to) {
-            return false;
+            return None;
         }
         attachment.file.scan_state = to;
         self.scans.verdicts.insert(id, at);
-        true
+        Some(attachment.clone())
     }
 
     /// Forgets the bytes of `id`: the stored object, and the record that points at it, which
