@@ -4,7 +4,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use push_media::files::{MAX_FILE_NAME_BYTES, MAX_HEAD_BYTES, detect, reconcile, sanitize_file_name};
+use push_media::files::{MAX_FILE_NAME_BYTES, MAX_HEAD_BYTES, detect, download_file_name, reconcile, sanitize_file_name};
 
 fuzz_target!(|data: &[u8]| {
     let detected = detect(data);
@@ -17,4 +17,7 @@ fuzz_target!(|data: &[u8]| {
     assert!(!name.is_empty() && name.len() <= MAX_FILE_NAME_BYTES);
     assert!(!name.chars().any(|c| c.is_control() || "/\\".contains(c)));
     assert_eq!(sanitize_file_name(&name), name);
+    let download = download_file_name(&text, &extension);
+    assert!(download.len() <= MAX_FILE_NAME_BYTES);
+    assert_eq!(sanitize_file_name(&download), download);
 });

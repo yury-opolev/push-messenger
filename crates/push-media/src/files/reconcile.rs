@@ -7,6 +7,26 @@ use super::{Detected, FileFamily};
 const MAX_EXTENSION_BYTES: usize = 16;
 /// Text types that bytes cannot tell from plain text; a declaration may refine to these.
 const REFINED_TEXT: [&str; 3] = ["text/markdown", "text/csv", "text/x-log"];
+/// Extensions outside the type table that plain text may keep: data and settings files that
+/// nothing runs or renders. Any other unknown extension is replaced, because a desktop may
+/// open it with a script host or a browser.
+const SAFE_TEXT_EXTENSIONS: [&str; 15] = [
+    "txt",
+    "text",
+    "yaml",
+    "yml",
+    "ini",
+    "toml",
+    "conf",
+    "cfg",
+    "tsv",
+    "properties",
+    "srt",
+    "vtt",
+    "diff",
+    "patch",
+    "rst",
+];
 
 /// The media type and extension to store: the detected type wins. A declared type or an
 /// extension changes the result only for plain text, which may be refined to Markdown, CSV or
@@ -60,7 +80,7 @@ fn kept_extension(media_type: &str, extension: String) -> String {
     let is_text = current.is_some_and(|info| info.family == FileFamily::Text);
     let fits = match groups::for_extension(&extension) {
         Some(info) => info.media_type == media_type || (is_text && info.family == FileFamily::Text),
-        None => is_text && !extension.is_empty(),
+        None => is_text && SAFE_TEXT_EXTENSIONS.contains(&extension.as_str()),
     };
     if fits {
         extension

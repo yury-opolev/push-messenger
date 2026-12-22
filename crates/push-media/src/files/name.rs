@@ -9,6 +9,7 @@ const FALLBACK: &str = "file";
 const RESERVED: &str = "<>:\"|?*";
 /// The longest extension kept when a long name is cut.
 const MAX_KEPT_EXTENSION_BYTES: usize = 32;
+const MAX_DOWNLOAD_EXTENSION_BYTES: usize = 16;
 
 /// Cleans a file name. The result is never empty, is at most [`MAX_FILE_NAME_BYTES`] bytes,
 /// is NFC, and is one path component: the last of a path with `/` or `\` separators. It has
@@ -87,4 +88,24 @@ fn cut_to_limit(name: &str) -> String {
         .find(|&at| stem.is_char_boundary(at))
         .unwrap_or(0);
     format!("{}{extension}", &stem[..end])
+}
+
+/// The name to send in `Content-Disposition` for a download: the cleaned name, ending in
+/// `extension` (the one [`reconcile`](super::reconcile) returned) so that the stored type, not
+/// the name the sender chose, decides what a desktop does with the file. `invoice.pdf.hta` with
+/// `txt` becomes `invoice.pdf.hta.txt`. An empty or unusable extension becomes `bin`.
+pub fn download_file_name(raw: &str, extension: &str) -> String {
+    let usable = !extension.is_empty()
+        && extension.len() <= MAX_DOWNLOAD_EXTENSION_BYTES
+        && extension.bytes().all(|byte| byte.is_ascii_alphanumeric());
+    let suffix = format!(
+        ".{}",
+        if usable { extension } else { "bin" }.to_ascii_lowercase()
+    );
+    let name = sanitize_file_name(raw);
+    if name.len() > suffix.len() && name.to_ascii_lowercase().ends_with(&suffix) {
+        name
+    } else {
+        sanitize_file_name(&format!("{name}{suffix}"))
+    }
 }

@@ -1,6 +1,6 @@
 //! Magic numbers of binary file types. The input is untrusted and may be cut anywhere.
 
-use super::zip_names;
+use super::{mp3, zip_names};
 
 struct Magic {
     offset: usize,
@@ -84,7 +84,7 @@ fn special(head: &[u8]) -> Option<&'static str> {
         Some(ebml(head))
     } else if is_pe(head) {
         Some("application/vnd.microsoft.portable-executable")
-    } else if is_mp3(head) {
+    } else if mp3::is_mp3(head) {
         Some("audio/mpeg")
     } else {
         None
@@ -130,21 +130,5 @@ fn is_pe(head: &[u8]) -> bool {
     match head.get(offset..offset.saturating_add(4)) {
         Some(signature) => signature == b"PE\0\0",
         None => offset != 0 && offset < 1 << 24,
-    }
-}
-
-fn is_mp3(head: &[u8]) -> bool {
-    if head.starts_with(b"ID3") {
-        return head.len() >= 10
-            && (2..=4).contains(&head[3])
-            && head[6..10].iter().all(|byte| byte & 0x80 == 0);
-    }
-    match head {
-        [0xFF, second, third, ..] => {
-            let layer = (second >> 1) & 3;
-            let version = (second >> 3) & 3;
-            second & 0xE0 == 0xE0 && layer != 0 && version != 1 && third >> 4 != 0xF
-        }
-        _ => false,
     }
 }

@@ -20,8 +20,10 @@ Notable changes for consumers of push-messenger. Newest first.
   `push_media::files` names a file's type from its bytes, never from its name. It reads Office,
   OpenDocument, JAR and APK containers by entry name without inflating anything. A file policy
   (allowlist, denylist or any) refuses executables, scripts and installers unless an exact type
-  is allowed on purpose. File names are cleaned of paths, control and bidi characters. Nothing
-  uses it yet.
+  is allowed on purpose. Text with an extension that a desktop would run (.hta, .wsf, .reg,
+  .url, .py...) is a script, and text keeps only safe extensions. UTF-16 text is text, not
+  audio. File names are cleaned of paths, control and bidi characters. download_file_name$nl  gives the name for Content-Disposition: it always ends in the extension of the detected type.
+  Nothing uses it yet.
 - **Audit trail with the bundled PostgreSQL (preview).** `auditService.enabled` no longer needs an
   external PostgreSQL. On a new volume the init script creates `push_audit` (the drain and hot
   login), `push_audit_owner` (owner of the hot database `push_audit`) and the four group roles.

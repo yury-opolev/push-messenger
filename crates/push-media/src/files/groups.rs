@@ -35,7 +35,12 @@ pub(super) const TYPES: &[TypeInfo] = &[
     info!("image/heic", Image, &["heic"], &["image"]),
     info!("image/avif", Image, &["avif"], &["image"]),
     info!("image/svg+xml", Markup, &["svg"], &["svg"]),
-    info!("text/html", Markup, &["html", "htm"], &["html"]),
+    info!(
+        "text/html",
+        Markup,
+        &["html", "htm", "xhtml", "xht", "shtml", "mht", "mhtml"],
+        &["html"]
+    ),
     info!("text/plain", Text, &["txt"], &["text"]),
     info!("text/markdown", Text, &["md", "markdown"], &["markdown"]),
     info!("text/csv", Text, &["csv"], &["csv"]),
@@ -146,9 +151,32 @@ pub(super) const TYPES: &[TypeInfo] = &[
     ),
     info!("text/x-shellscript", Script, &["sh"], &["scripts"]),
     info!("application/x-bat", Script, &["bat", "cmd"], &["scripts"]),
-    info!("text/x-powershell", Script, &["ps1"], &["scripts"]),
+    info!(
+        "text/x-powershell",
+        Script,
+        &["ps1", "psm1", "psd1", "ps1xml"],
+        &["scripts"]
+    ),
     info!("text/vbscript", Script, &["vbs"], &["scripts"]),
     info!("text/javascript", Script, &["js"], &["scripts"]),
+    info!("application/hta", Script, &["hta"], &["scripts"]),
+    info!(
+        "application/x-ms-script",
+        Script,
+        &["wsf", "wsh", "wsc", "sct", "jse", "vbe"],
+        &["scripts"]
+    ),
+    info!("application/x-registry", Script, &["reg"], &["scripts"]),
+    info!("text/x-python", Script, &["py", "pyw"], &["scripts"]),
+    // Files that a desktop opens as a launcher, a shortcut or a setup description.
+    info!(
+        "application/x-launcher",
+        Script,
+        &[
+            "url", "scf", "inf", "desktop", "command", "lnk", "webloc", "pif", "msc"
+        ],
+        &["scripts"]
+    ),
     // Legacy Office files share this container with MSI installers; bytes cannot tell them
     // apart, so the type is refused with the installers.
     info!(

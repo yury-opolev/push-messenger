@@ -6,6 +6,7 @@
 
 mod groups;
 mod magic;
+mod mp3;
 mod name;
 mod policy;
 mod reconcile;
@@ -18,8 +19,10 @@ mod tests_detect;
 mod tests_name;
 #[cfg(test)]
 mod tests_policy;
+#[cfg(test)]
+mod tests_safety;
 
-pub use name::{MAX_FILE_NAME_BYTES, sanitize_file_name};
+pub use name::{MAX_FILE_NAME_BYTES, download_file_name, sanitize_file_name};
 pub use policy::{Decision, DenyReason, FilePolicy, PolicyError, PolicyMode};
 pub use reconcile::reconcile;
 
