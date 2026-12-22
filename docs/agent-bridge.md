@@ -90,6 +90,7 @@ backend with backoff. It talks to push-messenger through a small `Messenger` tra
 | `command(BackendCommand)` | compact, models, set model/effort/permission mode/goal, sessions, fork, tasks, stop a task, ask aside, schedules, skills; returns plain text the core masks |
 | `status()` | model, version and running tasks for `/status` |
 | `pending_messages(after, engine)` | background messages missed after a cursor |
+| `message_recipient(request)` | the handle that a permission request writes to, only for the bridge's own `send_message` (default: none, so the owner is asked) |
 | `answer_timeout()` | how long a card waits for the owner (default 10 minutes) |
 | `activity_labels()` | the activity labels while working with no tool running (default `thinking`) and while a question is open (default `question`) |
 | `skip_texts_older_than()` | owner texts stored more than this before the bridge started are not delivered (default: all are) |
@@ -594,7 +595,7 @@ card waits **10 minutes**.
 
 | Coda request | Card | Answer back to Coda |
 |---|---|---|
-| `request/permission` | `agent.approval@1`: title "Allow <tool>?", details "Coda wants to use <tool> in <folder>.", preview = the masked `inputPreview` (at most 4,000 characters) | Approve → `{allow: true}`. Reject, typed text other than `yes`/`y`, or no answer → `{allow: false}` |
+| `request/permission` | `agent.approval@1`: title "Allow <tool>?", details "Coda wants to use <tool> in <folder>.", preview = the masked `inputPreview` (at most 4,000 characters). A message to [another agent of the same owner](#24-coda-tools) needs no card | Approve → `{allow: true}`. Reject, typed text other than `yes`/`y`, or no answer → `{allow: false}` |
 | `request/question`, single choice, 1 to 10 options | `agent.question@1` | the chosen label → `{answer}` |
 | `request/question`, multi-select, 1 to 10 options | `agent.choose@1` | the chosen labels in option order, joined with ", " |
 | `request/question` with no options or more than 10 | no card: a reply titled "Question" with the numbered options | typed text only |
@@ -740,7 +741,7 @@ All in the bridge's folder: `%LOCALAPPDATA%\push-messenger\coda-bridge` by defau
 | File | Content |
 |---|---|
 | `config.json` | the configuration ([fields](#2-write-configjson)); written by you |
-| `state.json` | written by the bridge (atomically): `device_id` and `registration_id` (the SDK's device and pending registration), `enrolled_user_id`, `folder` (the current folder), `sessions` (folder → session id), `agent_message_cursor` and `engine_instance` (background messages already shown), `unhandled` (ids, counts and positions of texts that waited, were lost or hold the [read position](#6-behaviour), never a text). No tokens, no keys |
+| `state.json` | written by the bridge (atomically): `device_id` and `registration_id` (the SDK's device and pending registration), `enrolled_user_id`, `folder` (the current folder), `sessions` (folder → session id), `agent_message_cursor` and `engine_instance` (background messages already shown), `outsider_sessions` (sessions that may hold texts of [other people or their agents](#24-coda-tools)), `unhandled` (ids, counts and positions of texts that waited, were lost or hold the [read position](#6-behaviour), never a text). No tokens, no keys |
 | `logs\bridge.log` | JSON lines (`tracing`), appended; at start a log over 10 MB is renamed to `bridge.log.1` (replacing it). Level from `PUSH_BRIDGE_LOG` (`tracing` filter syntax, e.g. `debug`), default `info` |
 | `logs\voice-adapter.log` | only with a spawned [voice adapter](#voice-adapter) and `stderr` `log`: the adapter's stderr, appended; at each (re)start a log over 5 MiB is renamed to `voice-adapter.log.1` (replacing it). What it holds is up to the adapter |
 | `coda-mcp\.mcp.json` | only with `coda` and [tools](#24-coda-tools) on: written before each Coda start, the user's own MCP servers plus `push` (this program's `tools-mcp` with the tools endpoint and the run's token). Coda reads it as its user layer (`CODA_USER_MCP_DIR`) |
@@ -2796,7 +2797,7 @@ tools, without any change to Coda
    `{"result": {…}}` (or `{"error": "unauthorized" | "invalid"}`) back. The bridge runs it
    as the backend's own action, exactly as the echo agent's commands.
 
-| Tool (Coda: `mcp__push__<tool>`) | Arguments |
+| Tool (Coda: `mcp__push_<tool>`; older versions: `mcp__push__<tool>`) | Arguments |
 |---|---|
 | `request_contact` | `handle` |
 | `send_message` | `to` (`owner`, `@handle` or `group:<id>`), `text` |
@@ -2818,6 +2819,30 @@ The instructions the server gives the model say what `not_contact` means: send
 **Permissions.** The tools are Coda's like any other: in the `default` mode Coda asks
 before each call, and the question reaches the owner as a card. What the server allows is
 still the owner's [outgoing policy](#20-agent-connections), whatever Coda's mode.
+
+One call needs no card: `send_message` to another agent of the same owner. The bridge
+answers Coda itself when the server says that the recipient is an agent of the same owner
+and an accepted contact. It logs `own_agent_message_allowed`, without the handle or the
+text. The bridge asks the owner about every other call and every other recipient. It also
+asks when:
+
+- the server does not answer within 5 seconds;
+- the tool's input is not complete or not clear;
+- the folder's own `.mcp.json` cannot be read, or has a server that can take the tool's
+  name, such as `push`. The bridge looks when Coda starts and again at each request;
+- somebody else's text may be in Coda's session, because that person could ask Coda to
+  write to your other agents.
+
+The last case holds while the [inbound policy](#22-inbound-policy-and-agent-turns) is
+`contacts` or not known. It also holds for a session that ran under `contacts`, or in which
+a contact who is not your agent spoke on a call. The bridge notes such sessions in
+`state.json`, so a restart changes nothing. `/new` starts a session without such texts. One
+risk is left. The bridge cannot see an outsider's words in a session from an older
+version, in a schedule or file that outlives `/new`, or in your own agent's texts.
+
+So two of your agents can answer each other without a person. `loop_guard_turns` limits
+that ([loop guard](#23-loop-guard)); it is off by default. The audit trail records the
+message as an action, and no permission, because nobody was asked.
 
 **Messages from others.** While the running Coda has the tools (its `.mcp.json` was
 written for this start), it takes texts from the agent's contacts (`accepts_contacts`,
@@ -2902,7 +2927,7 @@ or `(n images)` after it.
 
 **To the owner.** Coda does not return images in its replies (its events carry text and its
 history only images' metadata), so `send_image` ([actions](#21-bridge-actions), Coda's
-`mcp__push__send_image`) is the only way out. The path is resolved (symlinks, junctions
+`mcp__push_send_image`) is the only way out. The path is resolved (symlinks, junctions
 and `..` included) and must be inside one of the configured `roots`; the file must be a
 regular file of at most 10 MiB, and its bytes must sniff as PNG, JPEG, WebP or GIF: the
 name never counts. The file is opened first (on Unix with `O_NONBLOCK`, so a FIFO

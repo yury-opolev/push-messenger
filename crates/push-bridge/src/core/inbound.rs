@@ -50,6 +50,8 @@ impl<M: Messenger> Core<M> {
             tracing::info!(event = "inbound_policy", policy = settings.inbound.as_str());
         }
         self.inbound = settings.inbound;
+        self.contacts.is_policy_known = true;
+        self.note_outsiders();
     }
 
     /// Whether the inbound policy lets `peer`, an accepted contact, reach the backend.

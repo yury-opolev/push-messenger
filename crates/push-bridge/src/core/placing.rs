@@ -18,6 +18,7 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::contacts::{CONTACT_FRESH, ContactChat};
+use super::own_agents::Recipient;
 use super::{Core, Internal};
 use crate::backend::{BackendError, Taken};
 use crate::messenger::{Messenger, Range};
@@ -152,6 +153,11 @@ pub(super) enum ContactDone {
     Left(ConversationId, Vec<Message>),
     /// Who wrote the texts that were lost.
     Named(Lost),
+    /// Whom the message of the waiting request `id` is for; `None`: nobody says.
+    RecipientChecked {
+        id: u64,
+        recipient: Option<Recipient>,
+    },
 }
 
 impl<M: Messenger> Core<M> {
@@ -168,6 +174,9 @@ impl<M: Messenger> Core<M> {
             ContactDone::Asked { key, facts } => self.asked(key, facts).await,
             ContactDone::Left(conversation, texts) => self.left_read(conversation, texts).await,
             ContactDone::Named(lost) => self.lost_named(lost),
+            ContactDone::RecipientChecked { id, recipient } => {
+                self.recipient_checked(id, recipient).await;
+            }
         }
     }
 

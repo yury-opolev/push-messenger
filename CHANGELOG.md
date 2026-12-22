@@ -25,6 +25,10 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Changed
 
+- **Coda writes to your other agents without asking.** The bridge shows no card for a message to
+  an accepted contact that is also your agent. Your agents can then answer each other without a
+  person. Set `loop_guard_turns` to limit that. You are still asked while other contacts may
+  write to Coda, and in a session that may hold their texts. See docs/agent-bridge.md, §24.
 - **Recreate preview databases that a pre-merge branch build migrated.** The audit migrations
   were renumbered from 0025–0030 to 0026–0031. A database that a branch build migrated holds the
   old numbers and cannot be upgraded in place. Recreate it. Audit is a preview, for staging only.
@@ -450,6 +454,8 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Fixed
 
+- **The first message to a new contact is sent once the owner approves the chat.** The bridge
+  said "the message was not sent". It did not know the chat that the server had just opened.
 - The SDK connects over `wss://` when the build has two rustls providers. A workspace build of
   `push-agent-bridge` panicked, stayed offline and exited. A default provider that the app
   installed is still used, else ring.

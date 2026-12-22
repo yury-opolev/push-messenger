@@ -534,6 +534,7 @@ impl<M: Messenger> Core<M> {
         });
         self.folder = folder;
         self.session = Some(started.session_id);
+        self.note_outsiders();
         self.engine_instance = started.engine_instance;
         self.version = started.version;
         self.trail_backend();
