@@ -2632,7 +2632,8 @@ known the text waits, and so do those after it in that chat:
 
 - All is known: the backend takes the texts in the order they came, each once. It gets the
   next one as soon as it has taken the one before, so a later text can steer a running turn.
-- The chat is a group: nothing is said or done.
+- The chat is a group: a contact gets no answer there. Somebody who is no contact hears
+  "This agent is private.", as in a direct chat.
 - The server is away: the texts wait until it is back (`contact_text_waits`). An answer
   older than 60 s that someone is a contact is not used again.
 - The server answers, but does not say what must be known for about 24 s: the texts are
@@ -2640,7 +2641,8 @@ known the text waits, and so do those after it in that chat:
 - A text is deleted or edited while it waits: the change counts.
 
 At most 20 texts and 256 KiB of one contact wait, and 200 texts and 2 MiB of all contacts.
-What finds no room is lost. The bridge tells the owner how many texts were lost, in one note
+What finds no room is lost. After a restart the bridge can still answer such a text, if it
+lies between two that waited. The bridge tells the owner how many texts were lost, in one note
 and at most once an hour. The note names accepted contacts; everybody else is a number. It
 quotes no text. The bridge says nothing in the chat, because the chat may be a group. Cards
 and replies of another agent never wait. They are ignored, or refused when the bridge knows
