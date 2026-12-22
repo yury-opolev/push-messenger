@@ -89,6 +89,23 @@ typedef void (*PushEventCallback)(void *context, const char *event_json);
 // this is called after that callback returns.
 typedef void (*PushReleaseCallback)(void *context);
 
+// What `push_client_send_files` sends: the conversation's id, the files as JSON
+// `[{"name", "path"?, "data"?}]` (each file has a `path`, read when it is uploaded, or
+// its bytes as base64 `data`) and a caption that may be NULL or empty.
+typedef struct {
+  const char *conversation_id;
+  const char *files_json;
+  const char *caption;
+} PushSendFiles;
+
+// What `push_client_save_attachment` saves: an attachment's message and id, and the folder
+// to save it in.
+typedef struct {
+  const char *message_id;
+  const char *attachment_id;
+  const char *directory;
+} PushSaveAttachment;
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -124,15 +141,14 @@ void push_bytes_free(uint8_t *data, size_t data_len);
 // checked, the schema migrated): call it off the UI thread.
 //
 // `config_json`: `{"authUrl", "socketUrl", "databasePath", "host"?, "requestTimeoutMs"?,
-// "allowInsecureTransport"?, "attachments"?}`; http:// and ws:// URLs beyond this machine
-// are `invalid` unless `allowInsecureTransport` is true (development clusters only).
-// `attachments`: true once the app shows image attachments (false: `[image]` text
-// instead, and `push_client_send_images` fails with `not_available`).
+// "allowInsecureTransport"?, "attachments"?, "files"?}`; http:// and ws:// URLs beyond this
+// machine are `invalid` unless `allowInsecureTransport` is true (development clusters only).
+// `attachments`, `files`: true once the app shows images, files; else text stands in.
 // `database_key`: NULL for a plain database, or `PUSH_DATABASE_KEY_LEN` bytes that
 // encrypt the whole file (`wrong_key` if they do not open it); copied, never stored or
-// logged. A non-zero `database_key_len` with a NULL key is `invalid`. `store`: the app's secret store, owned by the client from now on (released
-// even when this fails); `invalid` if it has `load` but no `free_value`. `*client` gets
-// the client.
+// logged. A non-zero `database_key_len` with a NULL key is `invalid`. `store`: the app's
+// secret store, owned by the client from now on (released even when this fails); `invalid`
+// if it has `load` but no `free_value`. `*client` gets the client.
 int32_t push_client_open(const char *config_json,
                          const uint8_t *database_key,
                          size_t database_key_len,
@@ -556,6 +572,37 @@ int32_t push_client_set_presence_sharing(const PushClient *client,
 
 // Whether the user shares their presence (on unless switched off), in `*sharing`.
 int32_t push_client_presence_sharing(const PushClient *client, bool *sharing, PushError **error);
+
+// Maximum bytes per file on the current connection; zero if unknown or offline.
+int32_t push_client_attachment_max_file_bytes(const PushClient *client,
+                                              uint64_t *max_bytes,
+                                              PushError **error);
+
+// The bytes of file storage the user has left. `*limited` is false when the server sets
+// no quota (or is unknown): `*remaining` is then zero and means nothing.
+int32_t push_client_attachment_quota_remaining(const PushClient *client,
+                                               uint64_t *remaining,
+                                               bool *limited,
+                                               PushError **error);
+
+// Queues a text message with files (see `PushSendFiles`). All are checked first
+// (`invalid`). `*message_json` gets the local echo, as with `push_client_send`; the files
+// are uploaded (with their SHA-256, in resumable chunks above 8 MiB), then the message
+// sent, once connected. Without `"files": true` in the config it fails with
+// `not_available`.
+int32_t push_client_send_files(const PushClient *client,
+                               const PushSendFiles *request,
+                               char **message_json,
+                               PushError **error);
+
+// Saves an attachment in an existing folder under its cleaned name (a taken name gets a
+// number; nothing is overwritten), checked against its SHA-256 and the response's
+// digest: a mismatch is `integrity_error` and leaves nothing in the folder. `*path` gets
+// the file's path; free it with `push_string_free`.
+int32_t push_client_save_attachment(const PushClient *client,
+                                    const PushSaveAttachment *request,
+                                    char **path,
+                                    PushError **error);
 
 #ifdef __cplusplus
 }  // extern "C"

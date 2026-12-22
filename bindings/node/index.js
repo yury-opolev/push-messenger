@@ -146,6 +146,19 @@ function toImages(images) {
   });
 }
 
+/** Files as the native side takes them: data as a Buffer, path as it is. */
+function toFiles(files) {
+  if (!Array.isArray(files)) return files;
+  return files.map((file) => {
+    const data = file && file.data;
+    return {
+      name: file && file.name,
+      path: file && file.path,
+      data: data instanceof Uint8Array ? Buffer.from(data.buffer, data.byteOffset, data.byteLength) : data,
+    };
+  });
+}
+
 function checkStore(store) {
   for (const name of ['load', 'save', 'delete']) {
     if (!store || typeof store[name] !== 'function') {
@@ -253,6 +266,16 @@ class Client {
     return now(() => this.#native.attachmentMaxBytes()) ?? null;
   }
 
+  /** Maximum bytes per file advertised on this connection, or null if unknown. */
+  attachmentMaxFileBytes() {
+    return now(() => this.#native.attachmentMaxFileBytes()) ?? null;
+  }
+
+  /** Bytes of file storage the user has left, or null when unknown or unlimited. */
+  attachmentQuotaRemaining() {
+    return now(() => this.#native.attachmentQuotaRemaining()) ?? null;
+  }
+
   disconnect() {
     now(() => this.#native.disconnect());
   }
@@ -321,6 +344,23 @@ class Client {
    */
   sendImages(conversationId, images, caption) {
     return settled(() => this.#native.sendImages(conversationId, toImages(images), caption ?? null)).then(withBytes);
+  }
+
+  /**
+   * Queues a text message with files (`{name, path}` read when uploaded, or `{name, data}`); the
+   * caption may be empty. Resolves to the local echo. Needs `files: true` in the config.
+   */
+  sendFiles(conversationId, files, caption) {
+    return settled(() => this.#native.sendFiles(conversationId, toFiles(files), caption ?? null)).then(withBytes);
+  }
+
+  /**
+   * Saves an attachment in an existing folder under its cleaned name (a taken name gets a number),
+   * checked against its SHA-256; a mismatch rejects with `integrity_error` and leaves nothing.
+   * Resolves to the path.
+   */
+  saveAttachment(messageId, attachmentId, directory) {
+    return settled(() => this.#native.saveAttachment(messageId, attachmentId, directory));
   }
 
   /** A short-lived link to the full image: `{url, expiresAt}`. Anyone holding it can fetch the image: never log it. */

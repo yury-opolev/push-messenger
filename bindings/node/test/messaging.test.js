@@ -261,6 +261,66 @@ test('images: without opting in to attachments, sendImages fails with not_availa
   await client.close();
 });
 
+test('files: sendFiles with bytes and a path, file attachments, the limits and saveAttachment', async (t) => {
+  const { client, events } = await connected(t, { attachments: true, files: true });
+  const conversation = await client.openDirect(PEER);
+  assert.equal(client.attachmentQuotaRemaining(), null, 'no quota is unlimited');
+  assert.equal(client.attachmentMaxFileBytes(), 25 * 1024 * 1024);
+  const folder = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'push-node-'));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  const onDisk = path.join(folder, 'log.txt');
+  fs.writeFileSync(onDisk, 'from disk');
+
+  const echo = await client.sendFiles(
+    conversation.id,
+    [
+      { name: '../report é.pdf', data: new Uint8Array(Buffer.from('%PDF-1.4 bytes')) },
+      { name: 'log.txt', path: onDisk },
+    ],
+    'two files',
+  );
+  assert.equal(echo.body, 'two files');
+  const sent = await events.next((event) => event.type === 'messageSent' && event.message.clientMsgId === echo.clientMsgId);
+  let own = null;
+  for (let i = 0; i < 250 && !own; i++) {
+    own = (await client.messages(conversation.id, null, 10)).find(
+      (message) => message.messageId === sent.message.messageId && message.attachments.length === 2,
+    );
+    if (!own) await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.ok(own, 'the own message has its files');
+  const [report, log] = own.attachments;
+  assert.equal(report.kind, 'file');
+  assert.equal(report.fileName, 'report é.pdf');
+  assert.equal(report.scanState, 'none');
+  assert.deepEqual(report.sha256, crypto.createHash('sha256').update('%PDF-1.4 bytes').digest());
+  assert.equal(log.size, 'from disk'.length);
+
+  const saved = await client.saveAttachment(own.messageId, report.id, folder);
+  assert.equal(path.basename(saved), 'report é.pdf');
+  assert.equal(fs.readFileSync(saved, 'utf8'), '%PDF-1.4 bytes');
+  const again = await client.saveAttachment(own.messageId, report.id, folder);
+  assert.equal(path.basename(again), 'report é (1).pdf');
+  assert.deepEqual(await client.downloadAttachment(own.messageId, log.id), Buffer.from('from disk'));
+
+  await assert.rejects(client.sendFiles(conversation.id, [], 'none'), code('invalid'));
+  await assert.rejects(client.sendFiles(conversation.id, 'not files'), code('invalid'));
+  await assert.rejects(client.sendFiles(conversation.id, [{ name: 'x' }]), code('invalid'));
+  await assert.rejects(client.sendFiles(conversation.id, [{ name: 'x', path: onDisk, data: new Uint8Array(1) }]), code('invalid'));
+  await assert.rejects(client.sendFiles(conversation.id, [{ name: 'x', path: path.join(folder, 'missing') }]), code('invalid'));
+  await assert.rejects(client.saveAttachment(own.messageId, report.id, path.join(folder, 'missing')), code('storage'));
+  await assert.rejects(client.saveAttachment('not an id', report.id, folder), code('invalid'));
+  await client.close();
+});
+
+test('files: without opting in, sendFiles fails with not_available and no limit is known', async (t) => {
+  const { client } = await connected(t, { attachments: true });
+  const conversation = await client.openDirect(PEER);
+  assert.equal(client.attachmentMaxFileBytes(), null);
+  await assert.rejects(client.sendFiles(conversation.id, [{ name: 'a.txt', data: new Uint8Array([1]) }]), code('not_available'));
+  assert.deepEqual(await client.messages(conversation.id, null, 10), []);
+  await client.close();
+});
 test('the typings declare every call of the client, and only those', () => {
   const declared = fs.readFileSync(path.join(__dirname, '..', 'index.d.ts'), 'utf8');
   const body = declared.slice(declared.indexOf('export class Client {'));

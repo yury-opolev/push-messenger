@@ -16,6 +16,15 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Files in the SDK and its C and Node bindings (stage F11 of file attachments).** Set `files: true`
+  in the config to send and receive files. `send_files` (`sendFiles`, `push_client_send_files`)
+  uploads each file with its SHA-256, in resumable chunks above 8 MiB, and carries on from the
+  server's offset after a dropped connection. Downloads are checked against the message's SHA-256
+  and the response digest: a mismatch fails with the new `integrity_error`. `save_attachment`
+  writes a file under a cleaned name. `attachment_max_file_bytes` and `attachment_quota_remaining`
+  read what `Ready` says. Attachments gain `kind`, `fileName` and `scanState`, and a scan verdict
+  (the same entry again, with the same `seq`) updates the stored message instead of being dropped.
+  The local database moves to schema 8; an older SDK refuses it.
 - **Content scans and live scan states (stage F10 of file attachments).** With
   `PUSH_ATTACHMENT_SCAN_MODE=hook`, every new file is stored pending and cannot be downloaded:
   `GET` and `HEAD` answer `409` `scan_pending`. A worker in message-svc posts the bytes to a
@@ -640,6 +649,15 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Files in the SDK and its C and Node bindings (stage F11 of file attachments).** Set `files: true`
+  in the config to send and receive files. `send_files` (`sendFiles`, `push_client_send_files`)
+  uploads each file with its SHA-256, in resumable chunks above 8 MiB, and carries on from the
+  server's offset after a dropped connection. Downloads are checked against the message's SHA-256
+  and the response digest: a mismatch fails with the new `integrity_error`. `save_attachment`
+  writes a file under a cleaned name. `attachment_max_file_bytes` and `attachment_quota_remaining`
+  read what `Ready` says. Attachments gain `kind`, `fileName` and `scanState`, and a scan verdict
+  (the same entry again, with the same `seq`) updates the stored message instead of being dropped.
+  The local database moves to schema 8; an older SDK refuses it.
 - **Forwarding sinks (preview).** `audit.sink.export` now works. push-audit sends each archived
   record line, byte for byte, to an OTLP/HTTP JSON endpoint, a webhook or a syslog server. The
   copy never slows the drain. Each sink queues up to 10 000 lines and drops the rest. Metrics

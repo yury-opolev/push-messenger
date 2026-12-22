@@ -41,6 +41,7 @@ later (`retryable`). A refusal by a server keeps the server's own code (`not_con
 | `unexpected_answer` | no | The server answered something this client does not understand. |
 | `connection_busy` | yes | A sign-in or sign-out could not stop the connection in time; nothing was changed. |
 | `network` | yes | A server could not be reached. |
+| `integrity_error` | no | A downloaded file does not match its SHA-256 or its `Content-Digest`. The bytes were never handed over. |
 | `storage` | no | The local database failed. |
 | `wrong_key` | no | The database key is wrong or missing; nothing was changed. |
 | `encryption_unavailable` | no | A key was given, but the linked SQLite cannot encrypt. Do not retry. |
@@ -103,10 +104,13 @@ padded base64 in the JSON (C); Node hands them over as Buffers.
   `answerSeq` (cards) is the `seq` of the answer that closed the card, once answered;
   `cardSeq` (answers) is the `seq` of the card answered. Both are `null` otherwise.
   `attachments` lists the message's images (empty for none; [below](#image-attachments)).
-- **Attachment:** `{id, mediaType, size, width, height, thumbnail, sha256}`; `mediaType` is
-  `image/png`, `image/jpeg`, `image/webp` or `image/gif`, `size` the full image's bytes,
-  `width` and `height` its upright pixels, `thumbnail` a WebP image (longest side at most
-  160 px) and `sha256` the full image's 32-byte SHA-256, both bytes.
+- **Attachment:** `{id, mediaType, size, width, height, thumbnail, sha256, kind, fileName,
+  scanState}`; for an image `mediaType` is `image/png`, `image/jpeg`, `image/webp` or
+  `image/gif`, `size` the full image's bytes, `width` and `height` its upright pixels,
+  `thumbnail` a WebP image (longest side at most 160 px) and `sha256` the full image's
+  32-byte SHA-256, both bytes. `kind` is `image` or `file`. A file has the cleaned
+  `fileName` and no thumbnail. `scanState` is `none`, `pending`, `clean` or
+  `quarantined` ([below](#file-attachments)).
 - **Attachment link:** `{url, expiresAt}`; an absolute URL that needs no token until
   `expiresAt`: never log or share it.
 - **Conversation:** `{id, kind, peer, title, lastSeq, readSeq, unread, peerDeliveredSeq,
@@ -343,6 +347,44 @@ text fallback in the body instead of attachments, and `send_images` fails at onc
   freed with `push_bytes_free`) fetches the image through a new link,
   renewing it once on a 403, and checks it against the stored size and SHA-256.
 
+### File attachments
+
+The protocol, the limits and the HTTP routes: [attachments.md](attachments.md).
+
+Files are opt-in, apart from images: set `files: true` in the config (Rust: `Config::files`;
+Node and C: the `files` field of the config, default `false`). Only then does the client list
+`CAPABILITY_FILE_ATTACHMENTS` in `Identify`. Without it the server sends `[file: name, size]`
+text in place of the files, and `send_files` fails at once with `not_available`.
+
+- `attachment_max_file_bytes()` (`attachmentMaxFileBytes()`,
+  `push_client_attachment_max_file_bytes`) and `attachment_quota_remaining()`
+  (`attachmentQuotaRemaining()`, `push_client_attachment_quota_remaining`) read what the
+  connected server said in `Ready`. Rust returns `Option<u64>` and Node a number or `null`.
+  C writes the limit with zero for unknown. For the quota C writes a `limited` flag, which is
+  false when the server sets no quota. Both are unknown while disconnected or when the server
+  does not offer files.
+- `send_files(conversation, files, caption)` (`sendFiles`, `push_client_send_files`) queues a
+  text message with files. A file has a name and either a path or its bytes: `OutgoingFile
+  {name, source}` in Rust, `{name, path}` or `{name, data}` in Node, and C JSON
+  `[{"name", "path"}]` or `[{"name", "data"}]` with `data` base64. C passes its three
+  arguments in a `PushSendFiles` struct. A path is read again when the file is uploaded, so
+  the outbox never holds a large file. Names are cleaned as the server cleans them.
+- Every upload carries the SHA-256 in `Content-Digest`. A file above 8 MiB goes up in
+  resumable chunks, each with its own digest. After a dropped connection the SDK asks the
+  server for its offset and carries on from there. A refused file (`quota_exceeded`,
+  `type_not_allowed`, `blocked_content`, `digest_mismatch`) fails the message with
+  `sendFailed`.
+- `download_attachment` checks every download against the attachment's SHA-256 and the
+  response's `Content-Digest`. A mismatch fails with `integrity_error`, and the app never
+  sees the bytes. A file still being scanned answers `scan_pending`, and a blocked one
+  `blocked_content`.
+- `save_attachment(message_id, attachment_id, directory)` (`saveAttachment`,
+  `push_client_save_attachment` with a `PushSaveAttachment` struct) writes the file in an
+  existing folder under its cleaned name, with a number when the name is taken. It checks the
+  bytes first, so a failed download leaves nothing in the folder. It returns the path.
+- A scan verdict reaches the client as the same entry again, with the same `seq` and a new
+  `scanState`. The SDK applies it to the stored message and reports `messageEdited`.
+  A verdict is never undone by a late `pending`.
 ### Calls
 
 push-sdk carries the signalling of 1:1 audio calls (the protocol: [calls.md](calls.md)).

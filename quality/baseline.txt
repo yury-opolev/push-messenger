@@ -494,7 +494,7 @@ file-lines	apps/push-agent-tray/dist/app.js	538
 file-lines	apps/push-agent-tray/src/app.rs	874
 file-lines	apps/push-agent-tray/src/commands.rs	528
 file-lines	bindings/c/src/client.rs	892
-file-lines	bindings/c/src/lib.rs	509
+file-lines	bindings/c/src/lib.rs	504
 file-lines	bindings/node/src/client.rs	653
 file-lines	crates/push-auth-core/src/api.rs	929
 file-lines	crates/push-auth-core/src/devices.rs	534

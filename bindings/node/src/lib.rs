@@ -12,6 +12,7 @@
 //!   schema.
 
 mod client;
+mod files;
 mod ledger;
 mod pending;
 mod promise;

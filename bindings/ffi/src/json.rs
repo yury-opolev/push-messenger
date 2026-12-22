@@ -19,11 +19,11 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use push_sdk::{
-    Account, Activity, ActivityState, AgentSettings, AttachmentInfo, AttachmentLink, ClientMsgId,
-    ConnectionState, Contact, ContactState, Conversation, ConversationId, ConversationKind,
-    DatabaseKey, Device, Event, ImageUpload, InboundPolicy, Invite, Message, MessageKind,
-    MessageStatus, OutboxKind, OutgoingAction, OutgoingKind, OutgoingPolicy, OutgoingState,
-    Platform, Presence, PresenceState, Profile, SdkError,
+    Account, Activity, ActivityState, AgentSettings, AttachmentLink, ClientMsgId, ConnectionState,
+    Contact, ContactState, Conversation, ConversationId, ConversationKind, DatabaseKey, Device,
+    Event, ImageUpload, InboundPolicy, Invite, Message, MessageKind, MessageStatus, OutboxKind,
+    OutgoingAction, OutgoingKind, OutgoingPolicy, OutgoingState, Platform, Presence, PresenceState,
+    Profile, SdkError,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -559,8 +559,8 @@ pub fn id<T: FromStr>(text: &str, what: &str) -> Result<T, SdkError> {
 #[cfg(test)]
 mod tests {
     use push_sdk::{
-        CallDirection, CallEvent, CallState, CallStatus, ClientMsgId, ConversationId, DeviceId,
-        IceCandidate, SdpKind, UserId,
+        AttachmentInfo, CallDirection, CallEvent, CallState, CallStatus, ClientMsgId,
+        ConversationId, DeviceId, IceCandidate, SdpKind, UserId,
     };
 
     use super::*;
@@ -1051,6 +1051,7 @@ mod tests {
             SdkError::UnexpectedAnswer(text()),
             SdkError::ConnectionBusy,
             SdkError::Network(text()),
+            SdkError::Integrity(text()),
             SdkError::Storage(text()),
             SdkError::WrongKey,
             SdkError::EncryptionUnavailable,
