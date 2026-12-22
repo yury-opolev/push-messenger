@@ -566,7 +566,7 @@ The image workflow publishes the `audit` image as `ghcr.io/yury-opolev/push-audi
 
 The bundled PostgreSQL (`postgres.enabled`) is meant for local use and small trials. With `auditService.enabled` the chart adds what push-audit needs, on a new volume:
 
-- The init script `30-push-audit.sh` creates the login `push_audit`, the owner `push_audit_owner` and the four group roles of the hot store. It creates the database `push_audit` for the owner. None of them is a superuser. The login is `NOINHERIT` and can connect only to `push_messaging` and `push_audit`.
+- The init script `30-push-audit.sh` creates the login `push_audit`, the owner `push_audit_owner` and the four group roles of the hot store. It creates the database `push_audit` for the owner. None of them is a superuser. The login is `NOINHERIT` and can connect only to `push_messaging` and `push_audit`. Its SQL is the file `deploy/helm/push-messenger/files/postgres/audit-roles.sql`. A test runs that file on a new server, checks that no role is privileged, and checks that the writer may only insert and the export role may only select.
 - The Secret gets `audit-db-password` and `audit-owner-db-password`, 32 random letters and digits that stay the same on upgrades. It gets `audit-database-url`, `audit-hot-database-url` and `audit-hot-owner-url` from them.
 - An init container of message-svc runs `push-message-svc migrate` with `PUSH_AUDIT_DRAIN_ROLE=push_audit`. It uses message-svc's own owner login, so push-audit never gets more than the outbox rights.
 

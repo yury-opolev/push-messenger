@@ -39,20 +39,11 @@ impl HotWorld {
         let admin = PgPool::connect(&format!("postgres://postgres:postgres@{server}/postgres"))
             .await
             .unwrap();
-        for statement in [
-            "CREATE ROLE push_audit_owner LOGIN PASSWORD 'owner-secret'",
-            "CREATE ROLE push_audit_writer NOLOGIN",
-            "CREATE ROLE push_audit_export NOLOGIN",
-            "CREATE ROLE push_audit_maintenance NOLOGIN",
-            "CREATE ROLE push_audit_keys NOLOGIN",
-            "CREATE ROLE push_audit LOGIN NOINHERIT PASSWORD 'audit-secret'",
-            "GRANT push_audit_writer, push_audit_export, push_audit_maintenance, push_audit_keys TO push_audit",
-            "CREATE ROLE chat LOGIN PASSWORD 'chat-secret'",
-            "CREATE DATABASE push_audit OWNER push_audit_owner",
-            "REVOKE ALL ON DATABASE push_audit FROM PUBLIC",
-            "GRANT CONNECT ON DATABASE push_audit TO push_audit",
-        ] {
-            sqlx::query(statement).execute(&admin).await.unwrap();
+        let mut statements = vec!["CREATE DATABASE push_messaging".to_owned()];
+        statements.extend(role_statements("audit-secret", "owner-secret"));
+        statements.push("CREATE ROLE chat LOGIN PASSWORD 'chat-secret'".to_owned());
+        for statement in statements {
+            sqlx::query(&statement).execute(&admin).await.unwrap();
         }
         admin.close().await;
         let owner_url = format!("postgres://push_audit_owner:owner-secret@{server}/push_audit");
@@ -111,6 +102,27 @@ impl HotWorld {
             .await
             .unwrap()
     }
+}
+
+/// The statements of the chart's `audit-roles.sql`, which its init script runs with psql, with
+/// the two password variables filled in. Each runs alone, as `CREATE DATABASE` needs.
+pub fn role_statements(login_password: &str, owner_password: &str) -> Vec<String> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../deploy/helm/push-messenger/files/postgres/audit-roles.sql");
+    let script = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("the roles SQL must exist at {path:?}: {error}"));
+    let code: String = script
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("--"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace(":'login_password'", &format!("'{login_password}'"))
+        .replace(":'owner_password'", &format!("'{owner_password}'"));
+    code.split(';')
+        .map(str::trim)
+        .filter(|statement| !statement.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The SQLSTATE of a refused statement.

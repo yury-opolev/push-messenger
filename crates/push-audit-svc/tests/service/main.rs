@@ -9,6 +9,7 @@ mod agent_chain;
 mod archive;
 mod backfill;
 mod bridges;
+mod bundled_roles;
 mod capacity;
 mod common;
 mod copies;
