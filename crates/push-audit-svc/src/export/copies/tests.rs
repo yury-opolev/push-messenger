@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use object_store::memory::InMemory;
 use push_audit::Hash;
+use push_audit::record::chat::AttachmentKind;
 
 use super::*;
 use crate::attachments::copy_one;
@@ -13,6 +14,7 @@ fn entry(world: &World) -> AttachmentEntry {
         record_id: Uuid::from_u128(1),
         attachment_id: world.row.attachment_id,
         name: "plan.pdf".into(),
+        kind: AttachmentKind::File,
         content_type: "application/pdf".into(),
         size: 47,
         sha256: Some(world.row.sha256),

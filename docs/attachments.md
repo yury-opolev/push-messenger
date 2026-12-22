@@ -522,6 +522,10 @@ object UUID equals the attachment UUID.
   reference or publication fence. Do not share a prefix between independent databases.
 - **Upload GC:** still starts after 30 seconds, then runs every ten minutes under a
   PostgreSQL advisory lock, expiring 24-hour unclaimed uploads and quota records.
+- **Audit trail:** with audit on and the family `attachments`, a record names each attachment
+  with its cleaned `name`, its `kind` and, for a file, its `scan_state`. With
+  `attachments: bytes`, a copy row blocks the byte garbage collector until push-audit has
+  copied the object. See `docs/audit-trail.md`.
 
 ### 7.1 Encryption and deletion threat model
 

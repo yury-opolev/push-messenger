@@ -912,6 +912,7 @@ archive ≈ days × (messages × 0.6 KB + actions × 0.25 KB) × 0.25
 | Archive of lines | About 0.5 GB. Set `quota.maxGb` to 1 or more, for manifests and slack. |
 | Attachment bytes with `attachments: bytes` | 100 attachments of 500 KB a day is 50 MB a day, about 36 GB. They do not compress. |
 | Attachment hashes with `attachments: hash` | Under 0.1 GB at the same rate. |
+| Files with `attachments: bytes` | A file is copied whole, as stored. Ten files of 50 MB a day is 500 MB a day, about 365 GB over two years. They rarely compress. Copying one takes about its size in memory in push-audit. |
 | Hot store, 90 days in PostgreSQL | 2 to 5 GB with indexes. Plain lines take about 0.2 GB, and rows and indexes take several times that. |
 
 Long bodies and `content: full` raise the first line of the table. `content: metadata` lowers it. Pick `quota.maxGb` for the whole archive, and `hot.maxGb` for the hot store, with at least a third of slack.
@@ -1069,7 +1070,7 @@ An export writes the folder `<target>/<export id>/`:
 | File | Content |
 | --- | --- |
 | `records.jsonl` | The selected record lines, byte for byte as the archive holds them, in chain order. |
-| `attachments.jsonl` | The metadata of the attachments that the records name. An attachment with a copy also has a `copy` state. |
+| `attachments.jsonl` | The metadata of the attachments that the records name, with `name` and `kind` (`image` or `file`). An attachment with a copy also has a `copy` state. |
 | `attachments/<attachment id>` | The plain bytes of an attachment whose copy is in the archive, checked against the recorded SHA-256. |
 | `opened.jsonl` | With `erasure: cryptoShred`: the opened payload of each sealed record, or why it cannot be opened. |
 | `manifests/<shard>/<day>.json` | The official manifest of each finalized day. |
@@ -1165,7 +1166,9 @@ A reader refuses a line that repeats a key in any object, at any depth. It refus
 
 ### Payload rules
 
-- An attachment has `sha256` only with `attachments: hash` or `bytes`. With `bytes` it also has `object`, the archive copy. With `metadata` it has neither.
+- An attachment has `sha256` only with `attachments: hash` or `bytes`. With `bytes` it also has `object`, the archive copy. With `metadata` it has neither. This holds for files as for images.
+- An attachment has a `name`, the cleaned file name, which is empty for an image. A file has `kind: file`, and `scan_state` when it was scanned: `pending`, `clean` or `quarantined`. An image has neither field, so lines from before files read the same.
+- `attachment.scanned` records the verdict of a content scan on a file: its `attachment_id` and `scan_state`.
 - A card answer in `message.sent` has `answer`, with `card_message_id` and the chosen `option_ids` in their order.
 - `attachment.accessed` records who read an attachment. The actor is the reader.
 - `agent.action` has an `action_id`. When the action was held, `held_action.decided` carries the same `action_id`.
@@ -1182,7 +1185,7 @@ A reader refuses a line that repeats a key in any object, at any depth. It refus
 | `messages` | `message.sent`, `message.backfilled` |
 | `edits` | `message.edited` |
 | `deletes` | `message.deleted` |
-| `attachments` | `attachment.stored`, `attachment.accessed` |
+| `attachments` | `attachment.stored`, `attachment.accessed`, `attachment.scanned` |
 | `calls` | `call.ended` |
 | `system` | `conversation.created`, `conversation.renamed`, `membership.changed`, `conversation.hidden`, `contact.changed`, `invite.changed`, `policy.changed`, `agent.enrolled`, `account.deleted`, `held_action.decided`, `conversation.backfilled` |
 | `agentActions` | `agent.turn`, `agent.action`, `mcp.call`, `permission.decided`, `agent.loop_paused`, `agent.actions_dropped` |

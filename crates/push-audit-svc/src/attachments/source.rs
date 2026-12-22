@@ -8,7 +8,7 @@ use std::sync::Arc;
 use futures_util::TryStreamExt;
 use push_blob::config::BlobConfig;
 use push_blob::keys::{Dek, KeyWrapper, LocalKeyWrapper, WrappedKey};
-use push_domain::{AttachmentId, BlobStore};
+use push_domain::{AttachmentId, BlobRead, BlobStore};
 use uuid::Uuid;
 
 use super::CopyError;
@@ -56,6 +56,17 @@ impl SourceSettings {
         Ok(AttachmentSource::new(Arc::new(blobs), keys))
     }
 }
+/// Appends the bytes of `read` to `out`, which holds what comes before them. The result is the only
+/// copy of the bytes in memory, however large the object is.
+pub async fn append_body(read: BlobRead, mut out: Vec<u8>) -> Result<Vec<u8>, CopyError> {
+    out.reserve(usize::try_from(read.size).unwrap_or(0));
+    let mut body = read.body;
+    while let Some(part) = body.try_next().await? {
+        out.extend_from_slice(&part);
+    }
+    Ok(out)
+}
+
 /// The attachment store and the key that opens its objects' envelopes.
 #[derive(Clone)]
 pub struct AttachmentSource {
@@ -72,13 +83,9 @@ impl AttachmentSource {
         }
     }
 
-    /// The encrypted bytes of the object, or `None` when the store does not have it.
-    pub async fn read(&self, object: Uuid) -> Result<Option<Vec<u8>>, CopyError> {
-        let Some(read) = self.blobs.get(AttachmentId(object), None).await? else {
-            return Ok(None);
-        };
-        let parts: Vec<bytes::Bytes> = read.body.try_collect().await?;
-        Ok(Some(parts.concat()))
+    /// The encrypted bytes of the object as a stream, or `None` when the store does not have it.
+    pub async fn open(&self, object: Uuid) -> Result<Option<BlobRead>, CopyError> {
+        Ok(self.blobs.get(AttachmentId(object), None).await?)
     }
 
     /// The data key of an object, from the key its envelope holds.

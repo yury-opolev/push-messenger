@@ -16,6 +16,11 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Audit trail integration (stage F7 of file attachments).** An attachment in a record has its
+  cleaned `name`, a `kind` of `file` and the `scan_state` of a file. Images keep their old lines.
+  Files follow the `attachments` mode: `metadata` drops the hash, `hash` keeps it, `bytes`
+  queues a copy. The new kind `attachment.scanned` is defined, and nothing writes it yet.
+  `attachments.jsonl` of an export adds `kind`. A copy is built in one buffer, not three.
 - **Safe downloads and at-rest verification (stage F6 of file attachments).** A file downloads
   as an attachment under its cleaned name (RFC 8187), with `nosniff`, a sandbox policy and
   `Cache-Control: private, no-store`. Images stay inline. Both carry `Content-Digest` and

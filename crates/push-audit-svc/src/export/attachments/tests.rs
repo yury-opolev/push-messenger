@@ -1,4 +1,6 @@
-use push_audit::record::chat::{AttachmentStored, ContentType, MessageSent};
+use push_audit::record::chat::{
+    AttachmentKind, AttachmentStored, ContentType, MessageSent, ScanState,
+};
 use push_audit::record::{Actor, AuditRecord, Timestamp};
 use push_audit::{ChainWriter, Segment};
 
@@ -11,6 +13,8 @@ fn attachment(number: u128, proof: AttachmentProof) -> Attachment {
         content_type: "application/pdf".into(),
         size: 10 * u64::try_from(number).unwrap(),
         proof,
+        kind: AttachmentKind::File,
+        scan_state: ScanState::None,
     }
 }
 
@@ -79,6 +83,21 @@ fn a_message_lists_each_attachment_with_what_the_trail_keeps() {
     );
     assert_eq!(found[2].object.as_deref(), Some("days/0/2026-12-20/blob"));
     assert_eq!(found[2].name, "file-3.pdf");
+    assert!(found.iter().all(|entry| entry.kind == AttachmentKind::File));
+}
+
+#[test]
+fn an_entry_says_an_image_is_one_and_leaves_the_kind_in_the_json() {
+    let image = Attachment {
+        kind: AttachmentKind::Image,
+        ..attachment(7, AttachmentProof::Metadata)
+    };
+    let found = entries(&line(sent(vec![image])).1);
+
+    assert_eq!(found[0].kind, AttachmentKind::Image);
+    let json = serde_json::to_value(&found[0]).unwrap();
+    assert_eq!(json["kind"], "image");
+    assert_eq!(json["name"], "file-7.pdf");
 }
 
 #[test]

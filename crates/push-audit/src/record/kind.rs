@@ -9,7 +9,8 @@ use super::backfill::{
     BackfillFinished, BackfillStarted, ConversationBackfilled, MessageBackfilled,
 };
 use super::chat::{
-    AttachmentAccessed, AttachmentStored, CallEnded, MessageDeleted, MessageEdited, MessageSent,
+    AttachmentAccessed, AttachmentScanned, AttachmentStored, CallEnded, MessageDeleted,
+    MessageEdited, MessageSent,
 };
 use super::system::{
     AccountDeleted, AgentEnrolled, ContactChanged, ConversationCreated, ConversationHidden,
@@ -78,6 +79,7 @@ kinds! {
     MessageDeleted = "message.deleted", Some(Deletes);
     AttachmentStored = "attachment.stored", Some(Attachments);
     AttachmentAccessed = "attachment.accessed", Some(Attachments);
+    AttachmentScanned = "attachment.scanned", Some(Attachments);
     CallEnded = "call.ended", Some(Calls);
     ConversationCreated = "conversation.created", Some(System);
     ConversationRenamed = "conversation.renamed", Some(System);

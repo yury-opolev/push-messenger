@@ -34,11 +34,11 @@ impl CopyHeader {
     }
 }
 
-/// The header line, a newline and the encrypted bytes.
-pub fn encode(header: &CopyHeader, ciphertext: &[u8]) -> Result<Vec<u8>, CopyError> {
+/// The header line and its newline. The encrypted bytes follow it in the object, appended by the
+/// caller, so they are never held twice.
+pub fn header_line(header: &CopyHeader) -> Result<Vec<u8>, CopyError> {
     let mut bytes = serde_json::to_vec(header).map_err(invalid)?;
     bytes.push(b'\n');
-    bytes.extend_from_slice(ciphertext);
     Ok(bytes)
 }
 
@@ -81,9 +81,15 @@ mod tests {
         CopyHeader::new(Uuid::nil(), Hash([7; 32]), envelope)
     }
 
+    fn encode(ciphertext: &[u8]) -> Vec<u8> {
+        let mut encoded = header_line(&header()).unwrap();
+        encoded.extend_from_slice(ciphertext);
+        encoded
+    }
+
     #[test]
     fn a_copy_is_its_header_line_then_the_bytes_verbatim() {
-        let encoded = encode(&header(), b"cipher\ntext").unwrap();
+        let encoded = encode(b"cipher\ntext");
 
         let (read, bytes) = decode(&encoded).unwrap();
 
@@ -93,7 +99,7 @@ mod tests {
 
     #[test]
     fn a_copy_without_a_header_or_of_another_version_is_refused() {
-        let encoded = encode(&header(), b"x").unwrap();
+        let encoded = encode(b"x");
         let other = String::from_utf8(encoded.clone())
             .unwrap()
             .replace("\"v\":1", "\"v\":2");

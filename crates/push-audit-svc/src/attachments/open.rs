@@ -4,8 +4,7 @@
 
 use std::sync::Arc;
 
-use bytes::Bytes;
-use futures_util::{TryStreamExt, stream};
+use futures_util::stream;
 use push_audit::Hash;
 use push_blob::encryption::{DEFAULT_SEGMENT_BYTES, EncryptedBlobStore};
 use push_blob::memory::MemoryBlobStore;
@@ -15,6 +14,7 @@ use sha2::{Digest, Sha256};
 use super::CopyError;
 use super::header::decode;
 use super::keys::{CopyKeys, FixedKey, Unwrapped};
+use super::source::append_body;
 use crate::sink::{Availability, TrailStore};
 
 /// What an export finds of a copy.
@@ -56,7 +56,7 @@ pub async fn open_copy(
     };
     let id = AttachmentId(header.attachment_id);
     let inner = Arc::new(MemoryBlobStore::default());
-    let owned = Bytes::copy_from_slice(ciphertext);
+    let owned = stored.slice_ref(ciphertext);
     let body = Box::pin(stream::once(async move { Ok(owned) }));
     inner.put(id, body, ciphertext.len() as u64).await?;
     let plain = EncryptedBlobStore::new(inner, Arc::new(FixedKey(dek)), DEFAULT_SEGMENT_BYTES)?;
@@ -64,8 +64,7 @@ pub async fn open_copy(
         .get(id, &header.envelope, None)
         .await?
         .ok_or_else(|| CopyError::Invalid(format!("{object} cannot be read")))?;
-    let parts: Vec<Bytes> = read.body.try_collect().await?;
-    let bytes = parts.concat();
+    let bytes = append_body(read, Vec::new()).await?;
     match Hash(Sha256::digest(&bytes).into()) == recorded {
         true => Ok(Found::Bytes(bytes)),
         false => Err(CopyError::Invalid(format!(

@@ -10,6 +10,7 @@ use push_audit_svc::Trail;
 use push_audit_svc::archive::family_size::FamilySizes;
 use push_audit_svc::archive::ledger::Ledger;
 use push_audit_svc::attachments::SourceSettings;
+use push_audit_svc::attachments::open::Found;
 use push_audit_svc::attachments::run::CopyLoop;
 use push_audit_svc::attachments::{CopyQueue, PgCopyQueue};
 use push_audit_svc::lock_probe::Backend;
@@ -242,18 +243,18 @@ async fn stored(plain: &'static [u8]) -> Stored {
     }
 }
 
-#[tokio::test]
-async fn the_copy_job_copies_a_queued_attachment_and_its_export_opens_it() {
+/// Queues the copy of plain, runs the copy job until the row is gone, and opens the copy as an
+/// export does.
+async fn copied_and_opened(plain: &'static [u8]) -> push_audit_svc::attachments::open::Found {
     use push_audit::Hash;
     use push_audit_svc::attachments::keys::CopyKeys;
-    use push_audit_svc::attachments::open::{Found, open_copy};
+    use push_audit_svc::attachments::open::open_copy;
     use sha2::{Digest, Sha256};
 
-    const PLAIN: &[u8] = b"an attachment that is longer than one segment";
     let world = World::new().await;
     let memory = crate::common::memory();
-    let attachment = stored(PLAIN).await;
-    let sha256 = Sha256::digest(PLAIN).to_vec();
+    let attachment = stored(plain).await;
+    let sha256 = Sha256::digest(plain).to_vec();
     sqlx::query(
         "INSERT INTO messaging.audit_attachment_copy \
          (object_id, attachment_id, subject, day, envelope, sha256, queued_at, next_attempt) \
@@ -291,10 +292,35 @@ async fn the_copy_job_copies_a_queued_attachment_and_its_export_opens_it() {
     let name = format!("attachments/2026-12-20/{}", attachment.object);
     let keys = CopyKeys::new(memory.stores.keys.clone(), None);
     let digest: [u8; 32] = sha256.as_slice().try_into().unwrap();
-    let found = open_copy(&memory.stores.locked, &keys, &name, Hash(digest))
+    open_copy(&memory.stores.locked, &keys, &name, Hash(digest))
         .await
-        .unwrap();
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_copy_job_copies_a_queued_attachment_and_its_export_opens_it() {
+    const PLAIN: &[u8] = b"an attachment that is longer than one segment";
+
+    let found = copied_and_opened(PLAIN).await;
+
     assert_eq!(found, Found::Bytes(PLAIN.to_vec()));
+}
+
+#[tokio::test]
+async fn the_export_opens_the_copy_of_a_file_whose_bytes_are_not_text() {
+    static FILE: [u8; 600] = {
+        let mut bytes = [0u8; 600];
+        let mut index = 0;
+        while index < bytes.len() {
+            bytes[index] = (index % 251) as u8;
+            index += 1;
+        }
+        bytes
+    };
+
+    let found = copied_and_opened(&FILE).await;
+
+    assert_eq!(found, Found::Bytes(FILE.to_vec()));
 }
 
 #[tokio::test]

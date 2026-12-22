@@ -4,7 +4,9 @@ use std::collections::BTreeSet;
 
 use push_audit::record::Body;
 use push_audit::record::agent::{ActionTaken, PermissionDecided};
-use push_audit::record::chat::{Attachment, AttachmentProof, ContentType, MessageSent};
+use push_audit::record::chat::{
+    Attachment, AttachmentKind, AttachmentProof, ContentType, MessageSent, ScanState,
+};
 use push_audit::record::system::HeldActionDecided;
 use push_audit::record::trail::ConfigApplied;
 use push_audit::record::{Day, Payload, RecordKind, Timestamp};
@@ -100,6 +102,10 @@ fn each_kind_belongs_to_its_family() {
         (RecordKind::MessageEdited, Some(EventFamily::Edits)),
         (RecordKind::MessageDeleted, Some(EventFamily::Deletes)),
         (RecordKind::AttachmentStored, Some(EventFamily::Attachments)),
+        (
+            RecordKind::AttachmentScanned,
+            Some(EventFamily::Attachments),
+        ),
         (RecordKind::CallEnded, Some(EventFamily::Calls)),
         (RecordKind::MessageBackfilled, Some(EventFamily::Messages)),
         (
@@ -178,7 +184,10 @@ fn a_line_with_an_unknown_or_extra_field_is_refused() {
 
 #[test]
 fn a_line_must_have_either_a_payload_or_a_sealed_payload() {
-    let sealed = PINNED.lines().last().unwrap();
+    let sealed = PINNED
+        .lines()
+        .find(|line| line.contains("\"sealed\":"))
+        .unwrap();
     let neither = sealed.replace("\"sealed\":", "\"other\":");
     let both = pinned("message.sent").replacen(
         "\"payload\":",
@@ -256,6 +265,38 @@ fn an_attachment_keeps_its_hash_only_with_hash_or_bytes() {
         }
     );
     assert!(with(json!({ "object": "attachments/40" })).is_err());
+}
+
+#[test]
+fn an_image_line_from_before_files_reads_back_with_the_defaults() {
+    let line = PINNED.lines().next().unwrap();
+
+    let Body::Plain(Payload::MessageSent(sent)) = decode_line(line).unwrap().record.body else {
+        panic!("not a message.sent");
+    };
+
+    assert!(!line.contains("\"scan_state\"") && !line.contains("\"kind\":\"image\""));
+    assert_eq!(sent.attachments[0].kind, AttachmentKind::Image);
+    assert_eq!(sent.attachments[0].scan_state, ScanState::None);
+}
+
+#[test]
+fn a_file_line_carries_its_kind_and_name_and_hash_as_the_mode_allows() {
+    let lines: Vec<_> = PINNED
+        .lines()
+        .filter(|line| line.contains("report.tar.gz"))
+        .collect();
+
+    assert_eq!(lines.len(), 3);
+    assert!(lines.iter().all(|line| line.contains("\"kind\":\"file\"")));
+    let [metadata, hash, bytes] = [lines[0], lines[1], lines[2]];
+    assert!(!metadata.contains("\"sha256\"") && !metadata.contains("\"scan_state\""));
+    assert!(hash.contains("\"sha256\"") && hash.contains("\"scan_state\":\"pending\""));
+    assert!(!hash.contains("\"object\""));
+    assert!(bytes.contains("\"object\":\"attachments/2026-12-20/41\""));
+    for line in lines {
+        assert!(decode_line(line).is_ok(), "{line}");
+    }
 }
 
 #[test]

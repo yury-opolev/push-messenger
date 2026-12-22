@@ -63,7 +63,8 @@ pub struct MessageDeleted {
     pub erased_attachments: Vec<Attachment>,
 }
 
-/// An attachment of a message.
+/// An attachment of a message. `kind` and `scan_state` are left out of the line for an image
+/// that was never scanned, so a line written before files existed reads and writes the same.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "AttachmentFields", into = "AttachmentFields")]
 pub struct Attachment {
@@ -72,6 +73,41 @@ pub struct Attachment {
     pub content_type: String,
     pub size: u64,
     pub proof: AttachmentProof,
+    pub kind: AttachmentKind,
+    pub scan_state: ScanState,
+}
+
+/// What an attachment holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttachmentKind {
+    #[default]
+    Image,
+    File,
+}
+
+impl AttachmentKind {
+    fn is_image(&self) -> bool {
+        *self == Self::Image
+    }
+}
+
+/// Where a file was in the server's content scan.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanState {
+    /// Not scanned: scanning is off, or the attachment is an image.
+    #[default]
+    None,
+    Pending,
+    Clean,
+    Quarantined,
+}
+
+impl ScanState {
+    fn is_none(&self) -> bool {
+        *self == Self::None
+    }
 }
 
 /// What the trail keeps of an attachment's bytes, as `attachments` in the settings says.
@@ -96,6 +132,10 @@ struct AttachmentFields {
     sha256: Option<Hash>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     object: Option<String>,
+    #[serde(default, skip_serializing_if = "AttachmentKind::is_image")]
+    kind: AttachmentKind,
+    #[serde(default, skip_serializing_if = "ScanState::is_none")]
+    scan_state: ScanState,
 }
 
 impl TryFrom<AttachmentFields> for Attachment {
@@ -114,6 +154,8 @@ impl TryFrom<AttachmentFields> for Attachment {
             content_type: fields.content_type,
             size: fields.size,
             proof,
+            kind: fields.kind,
+            scan_state: fields.scan_state,
         })
     }
 }
@@ -132,6 +174,8 @@ impl From<Attachment> for AttachmentFields {
             size: attachment.size,
             sha256,
             object,
+            kind: attachment.kind,
+            scan_state: attachment.scan_state,
         }
     }
 }
@@ -148,6 +192,13 @@ pub struct AttachmentStored {
 pub struct AttachmentAccessed {
     pub message_id: Uuid,
     pub attachment_id: Uuid,
+}
+
+/// A content scan gave its verdict on a file. A file that was never scanned has no such record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentScanned {
+    pub attachment_id: Uuid,
+    pub scan_state: ScanState,
 }
 
 /// Which way a call went, seen from the actor.

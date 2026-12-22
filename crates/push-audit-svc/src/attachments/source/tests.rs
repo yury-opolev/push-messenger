@@ -58,7 +58,7 @@ async fn a_store_and_a_local_key_open_a_source_that_misses_unknown_objects() {
 
     let source = settings.open().await.unwrap();
 
-    assert_eq!(source.read(Uuid::from_u128(9)).await.unwrap(), None);
+    assert!(source.open(Uuid::from_u128(9)).await.unwrap().is_none());
 }
 
 #[tokio::test]
