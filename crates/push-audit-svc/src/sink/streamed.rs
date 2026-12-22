@@ -10,7 +10,8 @@ use super::{SinkError, TrailStore};
 /// The most parts of an object that are uploading at once.
 const MAX_QUEUED_PARTS: usize = 4;
 
-/// An object being written. It is visible only after [`StreamedObject::finish`].
+/// An object being written. It is visible only after [`StreamedObject::finish`], which pins
+/// and holds its version as [`TrailStore::create`] does.
 pub struct StreamedObject {
     store: TrailStore,
     name: String,
@@ -54,8 +55,8 @@ impl StreamedObject {
             let _ = upload.abort().await;
             return store.create(&name, Vec::new()).await;
         }
-        upload.finish().await?;
-        store.synced(&name, true).await
+        let result = upload.finish().await?;
+        store.settle(&name, result.version.as_deref()).await
     }
 
     /// Gives up the object. Nothing of it stays visible.

@@ -10,6 +10,7 @@
 //! the attachment store lost the object or the job gave up, is recorded as
 //! `attachment.copy_failed` and its row is removed.
 
+mod archived;
 mod copy;
 pub mod header;
 pub mod keys;
@@ -17,6 +18,7 @@ pub mod open;
 pub mod queue;
 pub mod run;
 mod source;
+mod stream;
 
 use push_audit::Hash;
 use push_audit::record::{Day, Timestamp};

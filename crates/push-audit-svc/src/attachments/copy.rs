@@ -1,16 +1,19 @@
 //! Copying one attachment: the encrypted bytes go into the locked archive exactly as they are
-//! stored, under a header that holds their data key wrapped for the trail. The lock of the
+//! stored, under a header that holds their data key wrapped for the trail. They are streamed
+//! from the attachment store, so a large file takes a few parts of memory. The lock of the
 //! object is checked before the caller removes the copy row, so the byte garbage collector
 //! never frees an object whose copy is not locked in.
 
 use push_blob::keys::Envelope;
-use sha2::{Digest, Sha256};
+use push_domain::ByteStream;
 
-use super::header::{CopyHeader, decode, header_line};
+use super::archived::Archived;
+use super::header::{CopyHeader, header_line};
 use super::keys::CopyKeys;
-use super::source::{AttachmentSource, append_body};
+use super::source::AttachmentSource;
+use super::stream::{Check, digest, write_new};
 use super::{CopyError, CopyRow};
-use crate::sink::{SinkError, TrailStore};
+use crate::sink::TrailStore;
 
 /// What copying one row came to.
 #[derive(Debug, PartialEq, Eq)]
@@ -20,9 +23,8 @@ pub enum Copied {
     SourceMissing,
 }
 
-/// Copies the object of `row`. A copy that exists already must hold the same bytes. The
-/// encrypted bytes are read into the one buffer that is written, so a large file takes about its
-/// own size in memory.
+/// Copies the object of `row`. A copy that exists already must hold the same bytes. A new copy
+/// is made visible only when its plain bytes hash as the row says.
 pub async fn copy_one(
     source: &AttachmentSource,
     archive: &TrailStore,
@@ -36,50 +38,50 @@ pub async fn copy_one(
     };
     let dek = source.unwrap(&envelope.key).await?;
     let key = keys.wrap(&dek, row).await?;
-    let envelope = Envelope { key, ..envelope };
-    let header = CopyHeader::new(row.attachment_id, row.sha256, envelope);
-    let line = header_line(&header)?;
-    let offset = line.len();
-    let object = append_body(read, line).await?;
-    let digest = Sha256::digest(&object[offset..]);
-    write(archive, &row.object_name(), &header, object, digest.into()).await?;
+    let wrapped = Envelope {
+        key,
+        ..envelope.clone()
+    };
+    let header = CopyHeader::new(row.attachment_id, row.sha256, wrapped);
+    let name = row.object_name();
+    let attempt = archive.attempt();
+    if attempt.exists(&name).await? {
+        same_bytes(&attempt, &name, &header, read.body).await?;
+    } else {
+        let check = Check {
+            source,
+            row,
+            envelope: &envelope,
+            dek,
+        };
+        write_new(&attempt, &name, &header_line(&header)?, read.body, check).await?;
+    }
+    attempt.sync(&name).await?;
     Ok(Copied::Done)
 }
 
-/// Writes the copy and checks its lock. An object of that name must hold the same bytes, which
-/// `digest` is the SHA-256 of.
-async fn write(
-    archive: &TrailStore,
-    name: &str,
-    header: &CopyHeader,
-    object: Vec<u8>,
-    digest: [u8; 32],
-) -> Result<(), CopyError> {
-    let attempt = archive.attempt();
-    match attempt.create(name, object).await {
-        Ok(()) => {}
-        Err(SinkError::Exists(_)) => same_bytes(&attempt, name, header, digest).await?,
-        Err(error) => return Err(error.into()),
-    }
-    Ok(attempt.sync(name).await?)
-}
-
-/// A copy that a crashed run wrote: its bytes and its attachment must be the ones to copy.
+/// A copy that a crashed run wrote: its attachment and its encrypted bytes, which `source` is
+/// the stream of, must be the ones to copy.
 async fn same_bytes(
     attempt: &TrailStore,
     name: &str,
     header: &CopyHeader,
-    digest: [u8; 32],
+    source: ByteStream,
 ) -> Result<(), CopyError> {
-    let existing = attempt
-        .read(name)
-        .await?
-        .ok_or_else(|| CopyError::Invalid(format!("{name} is missing after it exists")))?;
-    let (found, bytes) = decode(&existing).map_err(|_| CopyError::Differs(name.to_string()))?;
-    let same = found.attachment_id == header.attachment_id
-        && <[u8; 32]>::from(Sha256::digest(bytes)) == digest;
-    match same {
+    let differs = || CopyError::Differs(name.to_string());
+    let existing = Archived::open(attempt, name)
+        .await
+        .map_err(|error| match error {
+            CopyError::Invalid(_) => differs(),
+            other => other,
+        })?;
+    let stored = match &existing {
+        Some(copy) if copy.header.attachment_id == header.attachment_id => copy,
+        _ => return Err(differs()),
+    };
+    let bytes = stored.ciphertext(None).await?.ok_or_else(differs)?;
+    match digest(bytes.body).await? == digest(source).await? {
         true => Ok(()),
-        false => Err(CopyError::Differs(name.to_string())),
+        false => Err(differs()),
     }
 }

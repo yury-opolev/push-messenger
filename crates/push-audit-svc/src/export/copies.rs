@@ -9,9 +9,10 @@ use std::collections::HashSet;
 use uuid::Uuid;
 
 use super::attachments::AttachmentEntry;
+use super::package::{PackageWriter, Streamed};
 use crate::attachments::CopyKeys;
-use crate::attachments::open::{Found, open_copy};
-use crate::sink::TrailStore;
+use crate::attachments::open::{Found, Plain, open_copy};
+use crate::sink::{SinkError, TrailStore};
 
 /// Opens the copies of the attachments that an export lists.
 pub struct Copies {
@@ -29,32 +30,55 @@ impl Copies {
         }
     }
 
-    /// The entry with the state of its copy, and the file to add to the package, if there is
-    /// one. An attachment is added once, however many records name it.
+    /// The entry with the state of its copy. The plain bytes of a copy that opens are streamed
+    /// into the package as `attachments/<attachment id>`. An attachment is added once, however
+    /// many records name it.
     pub async fn attach(
         &mut self,
         mut entry: AttachmentEntry,
-    ) -> (AttachmentEntry, Option<(String, Vec<u8>)>) {
+        writer: &mut PackageWriter<'_>,
+    ) -> Result<AttachmentEntry, SinkError> {
         let (Some(object), Some(sha256)) = (entry.object.as_deref(), entry.sha256) else {
-            return (entry, None);
+            return Ok(entry);
         };
         let found = open_copy(&self.archive, &self.keys, object, sha256).await;
-        let (state, bytes) = match found {
-            Ok(Found::Bytes(bytes)) => ("included", Some(bytes)),
-            Ok(Found::Pending) => ("copy_pending", None),
-            Ok(Found::Rehydrating) => ("rehydrating", None),
-            Ok(Found::Unrecoverable(_)) => ("unrecoverable", None),
+        let state = match found {
+            Ok(Found::Plain(plain)) => self.include(&entry, plain, writer).await?,
+            Ok(Found::Pending) => "copy_pending",
+            Ok(Found::Rehydrating) => "rehydrating",
+            Ok(Found::Unrecoverable(_)) => "unrecoverable",
             Err(error) => {
                 tracing::warn!(error = %error, "the copy of an attachment cannot be read");
-                ("unreadable", None)
+                "unreadable"
             }
         };
         entry.copy = Some(state);
-        let file = bytes.filter(|_| self.included.insert(entry.attachment_id));
+        Ok(entry)
+    }
+
+    /// Streams the bytes of a copy that opens into the package, unless they are there already.
+    /// Bytes that fail on the way are not kept, and the copy is reported unreadable.
+    async fn include(
+        &mut self,
+        entry: &AttachmentEntry,
+        plain: Plain,
+        writer: &mut PackageWriter<'_>,
+    ) -> Result<&'static str, SinkError> {
+        if self.included.contains(&entry.attachment_id) {
+            return Ok("included");
+        }
         let name = format!("attachments/{}", entry.attachment_id);
-        (entry, file.map(|bytes| (name, bytes)))
+        match writer.put_stream(&name, plain.body).await? {
+            Streamed::Written => {
+                self.included.insert(entry.attachment_id);
+                Ok("included")
+            }
+            Streamed::Unreadable(reason) => {
+                tracing::warn!(reason = %reason, "the bytes of an attachment failed on the way");
+                Ok("unreadable")
+            }
+        }
     }
 }
-
 #[cfg(test)]
 mod tests;

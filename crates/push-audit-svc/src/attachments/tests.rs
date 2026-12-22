@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use futures_util::stream;
+use futures_util::{TryStreamExt, stream};
 use object_store::memory::InMemory;
 use push_audit::Hash;
 use push_audit::record::{Day, Timestamp};
@@ -91,6 +91,16 @@ pub(crate) async fn world() -> World {
 use push_domain::AttachmentId;
 use uuid::Uuid;
 
+pub(crate) mod streaming;
+
+pub(crate) async fn collect(found: Found) -> Vec<u8> {
+    let Found::Plain(plain) = found else {
+        panic!("the copy has no plain bytes");
+    };
+    let parts: Vec<Bytes> = plain.body.try_collect().await.unwrap();
+    parts.concat()
+}
+
 fn memory_archive() -> TrailStore {
     TrailStore::new(Arc::new(InMemory::new()))
 }
@@ -138,7 +148,7 @@ async fn a_copy_opens_to_the_original_bytes_and_their_hash() {
     let found = open_copy(&archive, &keys, &name, world.row.sha256)
         .await
         .unwrap();
-    assert_eq!(found, Found::Bytes(PLAIN.to_vec()));
+    assert_eq!(collect(found).await, PLAIN);
     let stored = archive.read(&name).await.unwrap().unwrap();
     assert!(!stored.windows(PLAIN.len()).any(|window| window == PLAIN));
 }
@@ -328,8 +338,8 @@ async fn shredding_the_senders_key_makes_the_copied_bytes_unrecoverable() {
         .await
         .unwrap();
 
-    assert_eq!(before, Found::Bytes(PLAIN.to_vec()));
-    assert_eq!(after, Found::Unrecoverable("erasure_request".into()));
+    assert_eq!(collect(before).await, PLAIN);
+    assert!(matches!(&after, Found::Unrecoverable(reason) if reason == "erasure_request"));
 }
 
 #[tokio::test]
@@ -356,7 +366,7 @@ async fn bytes_copied_after_the_key_was_shredded_are_unrecoverable_at_once() {
         .await
         .unwrap();
 
-    assert!(matches!(found, Found::Unrecoverable(_)), "{found:?}");
+    assert!(matches!(found, Found::Unrecoverable(_)));
 }
 
 #[tokio::test]
@@ -374,7 +384,7 @@ async fn a_copy_in_the_archive_tier_is_asked_back_and_not_read() {
         .await
         .unwrap();
 
-    assert_eq!(found, Found::Rehydrating);
+    assert!(matches!(found, Found::Rehydrating));
     assert_eq!(fake.rehydrations().len(), 1);
 }
 
@@ -392,7 +402,7 @@ async fn a_copy_that_is_not_there_yet_is_pending_and_a_wrong_hash_is_refused() {
 
     let wrong = open_copy(&archive, &keys, &name, Hash([1; 32])).await;
 
-    assert_eq!(pending, Found::Pending);
+    assert!(matches!(pending, Found::Pending));
     assert!(matches!(wrong, Err(CopyError::Invalid(_))));
 }
 

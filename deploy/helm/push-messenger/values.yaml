@@ -378,8 +378,7 @@ attachments:
     alwaysDeny: [executables, scripts, installers]
     overrideAlwaysDeny: false
     # The largest file in bytes, 1 to 262144000; 26214400 at most with attachments.store.type
-    # postgres. Above 104857600 audit must not copy attachment bytes (audit.attachments hash or
-    # metadata) until push-audit streams its copies. Both services enforce it.
+    # postgres. push-audit streams its copies, so audit.attachments bytes does not lower it.
     maxBytes: 26214400
     # File bytes received per user per rolling 24 hours, at least maxBytes. 0: four times
     # maxBytes.

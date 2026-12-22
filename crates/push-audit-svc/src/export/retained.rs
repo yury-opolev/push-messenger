@@ -16,8 +16,10 @@ use uuid::Uuid;
 use super::ExportError;
 use super::attachments::{AttachmentEntry, entries_of};
 use super::copies::Copies;
+use super::package::PackageWriter;
 use crate::erasure::{DataKeys, Opened, open, subject_of};
 use crate::retention::subjects::Deleted;
+use crate::sink::SinkError;
 
 /// Why a withheld stub stands for a line.
 pub const WITHHELD: &str = "retention_expired";
@@ -117,14 +119,15 @@ impl<'job> Retained<'job> {
         }
     }
 
-    /// The entry with the state of its copy, and the file of its bytes for the package.
+    /// The entry with the state of its copy, and the bytes of the copy streamed into the package.
     pub async fn attach(
         &mut self,
         entry: AttachmentEntry,
-    ) -> (AttachmentEntry, Option<(String, Vec<u8>)>) {
+        writer: &mut PackageWriter<'_>,
+    ) -> Result<AttachmentEntry, SinkError> {
         match self.copies.as_mut() {
-            Some(copies) => copies.attach(entry).await,
-            None => (entry, None),
+            Some(copies) => copies.attach(entry, writer).await,
+            None => Ok(entry),
         }
     }
 

@@ -9,9 +9,11 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Days, Utc};
+use futures_util::TryStreamExt;
 use push_audit::Exports;
 use push_audit::record::Timestamp;
 use push_audit::record::trail::AccessFilter;
+use push_domain::ByteStream;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -170,6 +172,32 @@ impl<'target> PackageWriter<'target> {
         Ok(())
     }
 
+    /// Writes a file from `body`, part by part. A body that fails leaves nothing of the file:
+    /// the file is aborted and the failure is returned, because the store itself is fine.
+    pub async fn put_stream(
+        &mut self,
+        name: &str,
+        mut body: ByteStream,
+    ) -> Result<Streamed, SinkError> {
+        let mut object = self.target.create_streamed(name).await?;
+        let mut hasher = Sha256::new();
+        let failure = match pump(&mut object, &mut body, &mut hasher).await {
+            Ok(failure) => failure,
+            Err(error) => {
+                object.abort().await;
+                return Err(error);
+            }
+        };
+        if let Some(reason) = failure {
+            object.abort().await;
+            return Ok(Streamed::Unreadable(reason));
+        }
+        object.finish().await?;
+        self.created.push(name.to_string());
+        self.files.insert(name.to_string(), hex(&hasher.finalize()));
+        Ok(Streamed::Written)
+    }
+
     /// Starts a file of lines.
     pub async fn open_lines(&mut self, name: &str) -> Result<StreamId, SinkError> {
         let object = self.target.create_streamed(name).await?;
@@ -224,6 +252,33 @@ impl<'target> PackageWriter<'target> {
             if let Err(error) = self.target.delete(name).await {
                 tracing::warn!(file = %name, error = %error, "an export file was not deleted");
             }
+        }
+    }
+}
+
+/// How a file that is written from a stream ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Streamed {
+    Written,
+    /// The stream failed, and nothing of the file was kept.
+    Unreadable(String),
+}
+
+/// Writes the parts of `body` to `object` and hashes them. The failure of the body is returned
+/// as its reason, and the failure of the store as an error.
+async fn pump(
+    object: &mut StreamedObject,
+    body: &mut ByteStream,
+    hasher: &mut Sha256,
+) -> Result<Option<String>, SinkError> {
+    loop {
+        match body.try_next().await {
+            Ok(Some(part)) => {
+                hasher.update(&part);
+                object.write(&part).await?;
+            }
+            Ok(None) => return Ok(None),
+            Err(error) => return Ok(Some(error.to_string())),
         }
     }
 }

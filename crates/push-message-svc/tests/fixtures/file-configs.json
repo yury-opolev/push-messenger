@@ -71,6 +71,28 @@
       }
     },
     {
+      "name": "250 MiB files in an object store while audit copies the bytes",
+      "values": {
+        "attachments": {
+          "store": {"type": "objectStore", "objectStore": {"url": "file:///var/lib/push/blobs"}},
+          "encryption": {"allowUnencrypted": true},
+          "files": {"enabled": true, "maxBytes": 262144000}
+        },
+        "audit": {
+          "enabled": true,
+          "attachments": "bytes",
+          "retention": {"days": 365, "deletedAccountDays": 365},
+          "sink": {"primary": {"type": "immutableBlob", "provider": "azure", "container": "audit-trail", "keyRef": "audit-trail-key"}}
+        }
+      },
+      "env": {
+        "PUSH_ATTACHMENT_STORE": "object-store",
+        "PUSH_ATTACHMENT_STORE_URL": "file:///var/lib/push/blobs",
+        "PUSH_ATTACHMENT_ALLOW_UNENCRYPTED": "true",
+        "PUSH_ATTACHMENT_MAX_FILE_BYTES": "262144000"
+      }
+    },
+    {
       "name": "250 MiB files in an object store",
       "values": {
         "attachments": {

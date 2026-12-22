@@ -844,7 +844,7 @@ digest. Scanning and the clients arrive in later stages. Leave `files.enabled` o
 | `PUSH_ATTACHMENT_FILES_DENY` | groups and types a denylist refuses | none |
 | `PUSH_ATTACHMENT_FILES_ALWAYS_DENY` | groups and types refused under every policy | `executables,scripts,installers` |
 | `PUSH_ATTACHMENT_FILES_OVERRIDE_ALWAYS_DENY` | `true` or `false`: an exact type in the allow list is accepted although it is always denied; a group never is | `false` |
-| `PUSH_ATTACHMENT_MAX_FILE_BYTES` | the largest file in bytes, 1 to 262144000. At most 26214400 with the PostgreSQL byte store, and at most 104857600 while `audit.attachments` is `bytes`, because push-audit still buffers whole objects when it copies them | `26214400` (25 MiB) |
+| `PUSH_ATTACHMENT_MAX_FILE_BYTES` | the largest file in bytes, 1 to 262144000. At most 26214400 with the PostgreSQL byte store. push-audit streams its copies, so `audit.attachments: bytes` does not lower it | `26214400` (25 MiB) |
 | `PUSH_ATTACHMENT_STORAGE_PER_USER_BYTES` | bytes of images and files one user stores; 0 is unlimited. A refused upload is `413` `quota_exceeded` with the bytes left | `2147483648` (2 GiB) |
 | `PUSH_ATTACHMENT_FILE_BYTES_PER_DAY` | file bytes received per user per rolling 24 hours, at least `PUSH_ATTACHMENT_MAX_FILE_BYTES` | four times the largest file |
 | `PUSH_ATTACHMENT_REQUIRE_UPLOAD_DIGEST` | `true` or `false`: a file upload must carry its SHA-256 | `true` |

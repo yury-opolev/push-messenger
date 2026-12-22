@@ -52,9 +52,6 @@ holds the cases both sides read.
 {{- $postgres := eq $a.store.type "postgres" -}}
 {{- $maxBytes := ternary 26214400 262144000 $postgres -}}
 {{- include "push.checkInteger" (dict "name" "attachments.files.maxBytes" "value" $files.maxBytes "min" 1 "max" $maxBytes) -}}
-{{- if and (gt (int64 $files.maxBytes) 104857600) .Values.audit.enabled (eq .Values.audit.attachments "bytes") (has "attachments" .Values.audit.include) -}}
-{{- fail "attachments.files.maxBytes above 104857600 needs audit.attachments hash or metadata: push-audit still buffers whole objects when it copies them" -}}
-{{- end -}}
 {{- include "push.checkInteger" (dict "name" "attachments.quota.perUserBytes" "value" $a.quota.perUserBytes "min" 0 "max" 1125899906842624) -}}
 {{- if ne (int64 $files.bytesPerDay) 0 -}}
 {{- include "push.checkInteger" (dict "name" "attachments.files.bytesPerDay" "value" $files.bytesPerDay "min" $files.maxBytes "max" 1125899906842624) -}}

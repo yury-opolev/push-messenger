@@ -72,7 +72,7 @@ fn the_largest_file_stays_within_one_byte_and_two_hundred_fifty_mebibytes() {
 }
 
 #[test]
-fn more_than_one_hundred_mebibytes_waits_for_audit_to_stream_its_copies() {
+fn files_of_two_hundred_fifty_mebibytes_are_allowed_whatever_audit_copies() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("audit.json");
     let configured = |attachments: &str| {
@@ -83,15 +83,9 @@ fn more_than_one_hundred_mebibytes_waits_for_audit_to_stream_its_copies() {
         variables.push((push_audit::CONFIG_FILE_VARIABLE, path.to_str().unwrap()));
         config(&variables)
     };
-    assert!(configured("hash").is_ok());
-    assert!(configured("metadata").is_ok());
-    assert!(matches!(
-        configured("bytes"),
-        Err(ConfigError::Invalid {
-            name: "PUSH_ATTACHMENT_MAX_FILE_BYTES",
-            ..
-        })
-    ));
+    for mode in ["hash", "metadata", "bytes"] {
+        assert_eq!(configured(mode).unwrap().max_bytes, 250 * MIB, "{mode}");
+    }
 }
 
 #[test]

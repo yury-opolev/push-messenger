@@ -129,7 +129,7 @@ def memory():
 
 
 def streaming():
-    """Files above 100 MiB stream: memory counts 100 MiB per upload, and audit bytes wait."""
+    """Files above 100 MiB stream: memory counts 100 MiB per upload, and audit copies them in parts."""
     store = {"store": {"type": "objectStore", "objectStore": {"url": "file:///var/lib/push/blobs"}}, "encryption": {"allowUnencrypted": True}}
     big = {"attachments": {**store, "files": {"enabled": True, "maxBytes": 262_144_000}}}
     limit = lambda text: merge(big, {"messageSvc": {"resources": {"limits": {"memory": text}}}})
@@ -138,9 +138,8 @@ def streaming():
     render(limit("900Mi"))
     sink = {"primary": {"type": "immutableBlob", "provider": "azure", "container": "audit-trail", "keyRef": "audit-trail-key"}}
     audit = lambda mode: merge(big, {"audit": {"enabled": True, "attachments": mode, "retention": {"days": 365, "deletedAccountDays": 365}, "sink": sink}})
-    for mode in ("hash", "metadata"):
+    for mode in ("hash", "metadata", "bytes"):
         render(audit(mode))
-    refused(audit("bytes"), "attachments.files.maxBytes above 104857600 needs audit.attachments hash or metadata")
 
 
 fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))

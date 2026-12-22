@@ -16,8 +16,13 @@ pub mod bucket;
 mod durable;
 #[cfg(test)]
 pub(crate) mod fake_bucket;
+#[cfg(test)]
+mod fake_upload;
 mod keys;
 mod object;
+#[cfg(test)]
+pub(crate) mod probe;
+mod reading;
 pub(crate) mod rest;
 pub mod retention;
 pub mod s3;
@@ -43,6 +48,7 @@ pub use azure_tier::{Availability, Rehydrate};
 pub use bucket::VersionedBucket;
 pub use durable::{Durability, Files};
 pub use object::{open, open_archive};
+pub use reading::ObjectRead;
 pub use s3::S3Options;
 pub use s3_bucket::S3Bucket;
 pub use streamed::StreamedObject;
@@ -217,16 +223,23 @@ impl TrailStore {
             .await;
         match written {
             Ok(result) => {
-                self.synced(name, true).await?;
-                if let Some(version) = &result.version {
-                    self.pin(name, version);
-                    self.hold(name, version).await?;
-                }
+                self.settle(name, result.version.as_deref()).await?;
                 Ok(result.version)
             }
             Err(object_store::Error::AlreadyExists { .. }) => Err(SinkError::Exists(name.into())),
             Err(error) => Err(error.into()),
         }
+    }
+
+    /// Makes an object that was just written durable, remembers its version for the lock check
+    /// and holds it, while a legal hold is on.
+    async fn settle(&self, name: &str, version: Option<&str>) -> Result<(), SinkError> {
+        self.synced(name, true).await?;
+        if let Some(version) = version {
+            self.pin(name, version);
+            self.hold(name, version).await?;
+        }
+        Ok(())
     }
 
     /// Holds a version that was just written, while a legal hold is on.

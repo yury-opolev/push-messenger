@@ -245,7 +245,8 @@ async fn stored(plain: &'static [u8]) -> Stored {
 
 /// Queues the copy of plain, runs the copy job until the row is gone, and opens the copy as an
 /// export does.
-async fn copied_and_opened(plain: &'static [u8]) -> push_audit_svc::attachments::open::Found {
+async fn copied_and_opened(plain: &'static [u8]) -> Vec<u8> {
+    use futures_util::TryStreamExt;
     use push_audit::Hash;
     use push_audit_svc::attachments::keys::CopyKeys;
     use push_audit_svc::attachments::open::open_copy;
@@ -292,9 +293,14 @@ async fn copied_and_opened(plain: &'static [u8]) -> push_audit_svc::attachments:
     let name = format!("attachments/2026-12-20/{}", attachment.object);
     let keys = CopyKeys::new(memory.stores.keys.clone(), None);
     let digest: [u8; 32] = sha256.as_slice().try_into().unwrap();
-    open_copy(&memory.stores.locked, &keys, &name, Hash(digest))
+    let found = open_copy(&memory.stores.locked, &keys, &name, Hash(digest))
         .await
-        .unwrap()
+        .unwrap();
+    let Found::Plain(opened) = found else {
+        panic!("the copy has plain bytes");
+    };
+    let parts: Vec<bytes::Bytes> = opened.body.try_collect().await.unwrap();
+    parts.concat()
 }
 
 #[tokio::test]
@@ -303,7 +309,7 @@ async fn the_copy_job_copies_a_queued_attachment_and_its_export_opens_it() {
 
     let found = copied_and_opened(PLAIN).await;
 
-    assert_eq!(found, Found::Bytes(PLAIN.to_vec()));
+    assert_eq!(found, PLAIN);
 }
 
 #[tokio::test]
@@ -320,7 +326,7 @@ async fn the_export_opens_the_copy_of_a_file_whose_bytes_are_not_text() {
 
     let found = copied_and_opened(&FILE).await;
 
-    assert_eq!(found, Found::Bytes(FILE.to_vec()));
+    assert_eq!(found, FILE);
 }
 
 #[tokio::test]

@@ -16,13 +16,19 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Streaming audit copies and exports (stage F8b of file attachments).** push-audit streams the
+  copy of an attachment from the attachment store to the archive, and the export of a copy from
+  the archive into the package, in parts. A file of 250 MiB takes a few parts of memory. The
+  streamed copy is held and pinned to its version as before. Its plain bytes are checked against
+  the recorded SHA-256 before the object is made visible, and a copy that fails leaves nothing.
+  The F8a limit is gone: `PUSH_ATTACHMENT_MAX_FILE_BYTES` and `attachments.files.maxBytes` go up
+  to 250 MiB while `audit.attachments` is `bytes`.
 - **Streaming uploads and Range downloads (stage F8a of file attachments).** A file that sends
   its `Content-Length` streams from the gateway to the byte store. Its SHA-256 and type are taken
   on the way. A refusal after the last byte deletes the object. `PUSH_ATTACHMENT_MAX_FILE_BYTES`
-  now goes up to 250 MiB with an object store, and to 100 MiB while `audit.attachments` is
-  `bytes`. A file download answers one `Range` with `206`, `Content-Range` and the `Repr-Digest`
-  of the whole file, and `416` past the end. The chart memory check counts at most 100 MiB per
-  file upload. Images stay buffered.
+  now goes up to 250 MiB with an object store. A file download answers one `Range` with `206`,
+  `Content-Range` and the `Repr-Digest` of the whole file, and `416` past the end. The chart
+  memory check counts at most 100 MiB per file upload. Images stay buffered.
 - **Audit trail integration (stage F7 of file attachments).** An attachment in a record has its
   cleaned `name`, a `kind` of `file` and the `scan_state` of a file. Images keep their old lines.
   Files follow the `attachments` mode: `metadata` drops the hash, `hash` keeps it, `bytes`
