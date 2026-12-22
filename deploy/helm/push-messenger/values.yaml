@@ -540,9 +540,11 @@ audit:
 
 # The audit sink writer push-audit (docs/audit-trail.md, "The chart"). Off by default.
 # true deploys one push-audit replica and mounts the audit settings into message-svc. It
-# needs audit.enabled or audit.sink.primary, and an external PostgreSQL. With azure-entra
+# needs audit.enabled or audit.sink.primary. With the bundled PostgreSQL (postgres.enabled)
+# the chart makes push-audit's roles and passwords on a new volume: see "Bundled PostgreSQL"
+# in docs/audit-trail.md for an existing volume. With an external PostgreSQL and azure-entra
 # it needs migrations.job.enabled, postgres.external.users.audit and
-# azure.workloadIdentity.clientIds.audit. With password, secrets.existingSecret holds
+# azure.workloadIdentity.clientIds.audit. With external password, secrets.existingSecret holds
 # audit-database-url, message-svc's database as the drain role. Unless audit.hot.backend is
 # none, push-audit also needs its hot database, audit.hot.postgres.database: with Entra ID
 # the migration Job migrates it and the audit principal signs in to it. With password,

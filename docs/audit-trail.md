@@ -2,7 +2,7 @@
 
 The audit trail keeps an append-only record of conversations and agent actions. It is for deployments that must investigate what AI agents did. It is off by default. Then nothing is recorded, and a delete still erases.
 
-This feature is being built in stages. So far it has the settings and their checks, and the record schema with its hash chain and verifier. message-svc queues records of messages, edits, deletes, system changes, calls and accounts in an outbox. The sink writer `push-audit` drains the outbox into a sealed daily archive. The chart deploys it with `auditService.enabled`.
+message-svc queues records of messages, edits, deletes, system changes, calls and accounts in an outbox. The sink writer `push-audit` drains the outbox into a sealed daily archive. It keeps a hot store for fast export, forwards copies to a SIEM, and makes exports and the retention of deleted accounts. The chart deploys it with `auditService.enabled`. Audit is a preview. [Residual risks](#residual-risks) and [What is not built](#what-is-not-built) say what it does not do.
 
 ## Configuration
 
@@ -36,7 +36,7 @@ The chart writes that file as `audit.json` in the ConfigMap `<release>-audit`. I
 | `exports` | `[/var/push-audit-exports]`, `30`, `Confidential` | `allowedTargets`, `expiryDays`, `label` |
 | `backfill` | `false` | `true` records the live messages of recorded conversations once ever. See [backfill](#backfill). |
 
-The archive format is `jsonl` for now. Parquet needs a large new dependency, so it comes in a later stage.
+The archive format is `jsonl`. Parquet is planned, and the settings refuse it. It needs a large new dependency and has not been approved.
 
 In `buffer` mode, records wait in an outbox while the sink is down. Over `buffer.maxRecords`, new records are counted and refused, and messages still flow. The sink writer then adds a `sink.outage` record that states the gap. In `failClosed` mode, a send in a recorded conversation fails instead while the sink is down. See [heartbeat and outages](#heartbeat-and-outages).
 
@@ -79,7 +79,7 @@ A locked period can only be extended, never shortened. Choose it with care.
 
 ### Configuration version
 
-The version is the SHA-256 of the effective settings as JSON. That JSON has sorted keys, no spaces and every default. The same settings always give the same version. Each record will refer to it.
+The version is the SHA-256 of the effective settings as JSON. That JSON has sorted keys, no spaces and every default. The same settings always give the same version. Each `audit.config` record refers to it.
 
 At start, a service logs the effective settings and the version on one line. The line hides `keyRef` and keeps only the scheme, host and port of each export endpoint. It hides an endpoint whose host it cannot verify. Export target URLs lose their user name, query and fragment. A PostgreSQL host that is not a bare host name is hidden. Debug output hides the same details.
 
@@ -113,6 +113,16 @@ audit:
   enabled: false
 ```
 
+### Profiles
+
+The three examples above are the usual profiles. This table says what each turns on.
+
+| Profile | Records | Keeps | Notes |
+| --- | --- | --- | --- |
+| Strict | Every conversation, full bodies, attachments by hash. People and agents cannot opt out. | Two years, in the locked archive and a 90-day hot store on Azure tables. | `onSinkFailure: failClosed` stops a send in a recorded conversation while the sink is down. |
+| Agents only | Conversations with an agent member, metadata only. People may opt out. | One year, and a 30-day hot store in PostgreSQL. | `erasure: cryptoShred` makes a deleted account's payloads unreadable. |
+| Privacy first | Nothing. | Nothing. | A delete still erases. A primary sink that stays keeps its retention. |
+
 The checks share one list of cases, `crates/push-audit/tests/fixtures/configs.json`. Run them with `cargo test -p push-audit` and `python deploy/helm/test-audit.py`.
 
 ## Recording in message-svc
@@ -121,7 +131,7 @@ message-svc reads the settings file at start, checks it and logs it. Settings th
 
 ### Preview only
 
-Audit is a preview. Use it in staging only. The preview now covers the outbox, the disclosure, the sink writer with its archive, and the hot store. Exports and retention come in later stages. Turning audit on also needs `PUSH_AUDIT_PREVIEW=1`, or message-svc and push-audit refuse to start.
+Audit is a preview. Use it in staging only. Turning audit on also needs `PUSH_AUDIT_PREVIEW=1`, or message-svc and push-audit refuse to start.
 
 ### The outbox
 
@@ -536,7 +546,7 @@ A store of local files cannot be locked. push-audit runs with it only with `PUSH
 
 With `auditService.admin.enabled` the chart also sets `PUSH_AUDIT_ADMIN_*` and opens the port `auditService.admin.port`, by default 8090. It adds the ClusterIP Service `<release>-audit-admin`, which no Ingress routes. The NetworkPolicy then lets only pods labelled `push.io/audit-admin-client: "true"` reach that port. `auditService.admin.tokenSecretKey` names the key of the consumer Secret that holds the operator token. `auditService.admin.entra` sets Entra ID sign-in and its role, `Audit.Admin` by default. `auditService.admin.requireEntra` refuses the token. The chart refuses an admin listener that nobody can sign in to.
 
-The chart refuses `auditService` without `audit.enabled` or a primary sink, and without `auditService.preview: true`. It needs an external PostgreSQL, because the bundled one has no drain role and no hot database yet. With Entra ID it needs the migration Job, `postgres.external.users.audit` and `azure.workloadIdentity.clientIds.audit`. Both must be push-audit's own: the chart refuses a role or identity that message-svc, auth-svc, the gateway, the worker or the migration Job uses. The Job then grants that role with `PUSH_AUDIT_DRAIN_ROLE`. With passwords, the consumer Secret holds `audit-database-url`. Run `push-message-svc migrate` with `PUSH_AUDIT_DRAIN_ROLE` yourself to grant the role.
+The chart refuses `auditService` without `audit.enabled` or a primary sink, and without `auditService.preview: true`. It runs with the bundled PostgreSQL too: see [Bundled PostgreSQL](#bundled-postgresql). With an external PostgreSQL and Entra ID it needs the migration Job, `postgres.external.users.audit` and `azure.workloadIdentity.clientIds.audit`. Both must be push-audit's own: the chart refuses a role or identity that message-svc, auth-svc, the gateway, the worker or the migration Job uses. The Job then grants that role with `PUSH_AUDIT_DRAIN_ROLE`. With an external PostgreSQL and passwords, the consumer Secret holds `audit-database-url`. Run `push-message-svc migrate` with `PUSH_AUDIT_DRAIN_ROLE` yourself to grant the role.
 
 Unless `audit.hot.backend` is `none`, push-audit also gets the hot database (see "The hot store"). With Entra ID the Job gets a step `audit-hot` that runs `push-audit migrate` on `audit.hot.postgres.database`, and push-audit signs in to it as `postgres.external.users.audit`. With passwords, the Secret holds `audit-hot-database-url`, the service's login, and `audit-hot-owner-url`, the owner's URL. An init container then runs `push-audit migrate` before each start. The chart refuses a hot database named like message-svc's, and `audit.hot.postgres.host`, which it does not support yet. With `audit.hot.backend: tables` there is no hot database: no `audit-hot-*` Secret key, no init container and no `audit-hot` step. See [Azure Table Storage](#azure-table-storage).
 
@@ -547,6 +557,25 @@ With `auditService.metrics.enabled` the chart sets `PUSH_AUDIT_METRICS_ADDR` and
 With forwarding sinks, the chart sets `PUSH_AUDIT_FORWARD_SECRET_<i>` from the key `secretKey` of sink *i* in the consumer Secret. A missing key stops the pod at start. `auditService.forward.caConfigMap` names a ConfigMap whose key `ca.crt` holds extra authorities. The chart mounts it and sets `PUSH_AUDIT_FORWARD_CA_FILE`. With `networkPolicy.egress.enabled`, `auditService.forward.egress` lists the ranges and ports the sinks may reach, as `[{ cidr, port }]`. It is empty by default, so no sink is reachable until you open it.
 
 The image workflow publishes the `audit` image as `ghcr.io/yury-opolev/push-audit`, scanned as the other server images. It is a preview. Pin it by digest in `images.audit`, as the other images. You may also build it from the target `audit` of `deploy/docker/Dockerfile`.
+
+### Bundled PostgreSQL
+
+The bundled PostgreSQL (`postgres.enabled`) is meant for local use and small trials. With `auditService.enabled` the chart adds what push-audit needs, on a new volume:
+
+- The init script `30-push-audit.sh` creates the login `push_audit`, the owner `push_audit_owner` and the four group roles of the hot store. It creates the database `push_audit` for the owner. None of them is a superuser. The login is `NOINHERIT` and can connect only to `push_messaging` and `push_audit`.
+- The Secret gets `audit-db-password` and `audit-owner-db-password`, 32 random letters and digits that stay the same on upgrades. It gets `audit-database-url`, `audit-hot-database-url` and `audit-hot-owner-url` from them.
+- An init container of message-svc runs `push-message-svc migrate` with `PUSH_AUDIT_DRAIN_ROLE=push_audit`. It uses message-svc's own owner login, so push-audit never gets more than the outbox rights.
+
+PostgreSQL runs init scripts only on an empty volume. An existing installation keeps its volume, so it has no such roles. push-audit then fails to connect, and its log says so. Run this once, with the superuser, before you turn the audit service on. The passwords come from the Secret that the upgrade has made or that you provide:
+
+```sh
+kubectl exec -i <release>-postgres-0 -- psql -U push -d postgres \
+  --set=login_password="$(kubectl get secret <release>-secrets -o jsonpath='{.data.audit-db-password}' | base64 -d)" \
+  --set=owner_password="$(kubectl get secret <release>-secrets -o jsonpath='{.data.audit-owner-db-password}' | base64 -d)" \
+  < 30-push-audit.sh-body.sql
+```
+
+The file is the SQL between the `<<'SQL'` lines of the key `30-push-audit.sh` in the ConfigMap `<release>-postgres-init`. Print it with `kubectl get configmap <release>-postgres-init -o jsonpath='{.data.30-push-audit\.sh}'`. Never give push-audit the superuser as a shortcut. The bundled server has one superuser, `push`, which can read everything, including the outbox. For production use an external PostgreSQL.
 
 ### Limits
 
@@ -563,7 +592,7 @@ An outbox row that holds no valid record cannot be chained. Its JSON may be brok
 
 So the trail states each gap, and no row is dropped in silence. push-audit also logs the row with the state `quarantined`. Inspect the rows in `messaging.audit_quarantine` as the database owner. Keep them as long as the trail. The drain role can add rows there but never read their payloads, change or delete them.
 
-`messaging.audit_remove_unreadable` from an earlier stage still works, but it is no longer needed. Do not delete outbox rows by hand, and never with `TRUNCATE`, which frees nothing.
+`messaging.audit_remove_unreadable` from an earlier version still works, but it is no longer needed. Do not delete outbox rows by hand, and never with `TRUNCATE`, which frees nothing.
 
 ## Forwarding sinks
 
@@ -645,7 +674,7 @@ The drain feeds it in two ways:
 
 The hot store never stops the drain. Its pools open on first use and again after a failure, with a pause between attempts. A hot database that is down at start only leaves the hot store behind, and push-audit logs `hot_behind`. The keeper asks for fresh connection options on each pass, so an Entra token never grows stale.
 
-So gaps from the live feed heal when a day is finalized. A rebuild is the same step: after a `DROP` there is no marker, so the day loads again. The open day is only as complete as the live feed. A day is complete exactly when it has a marker, and export (stage S9) relies on that.
+So gaps from the live feed heal when a day is finalized. A rebuild is the same step: after a `DROP` there is no marker, so the day loads again. The open day is only as complete as the live feed. A day is complete exactly when it has a marker, and export relies on that.
 
 ### The keeper
 
@@ -842,6 +871,26 @@ push-audit logs a warning each time the level rises, once. It checks every ten m
 
 To size the quota, take the records a day, the average size of a line, and the retention in days. The text is their product. The archive holds it compressed, so measure the ratio of your own data: the status shows the stored bytes next to the families. A trail of 50,000 records a day, with lines of 1.2 KB, is 60 MB of text a day and about 44 GB over two years, before compression.
 
+### Sizing
+
+Use this formula for a first estimate. The constants are estimates from the size of a record line and the ratio of zstd on such text. Measure your own data with the status after a week.
+
+```text
+archive ≈ days × (messages × 0.6 KB + actions × 0.25 KB) × 0.25
+```
+
+`messages` and `actions` are the records for each day. A message line with a short body is about 0.6 KB, an agent action line about 0.25 KB, and zstd keeps about a quarter of the text. Take 2,000 messages and 5,000 agent actions a day, kept for 730 days:
+
+| Part | Estimate |
+| --- | --- |
+| Text before compression | `730 × (2,000 × 0.6 + 5,000 × 0.25) KB`, about 1.8 GB |
+| Archive of lines | About 0.5 GB. Set `quota.maxGb` to 1 or more, for manifests and slack. |
+| Attachment bytes with `attachments: bytes` | 100 attachments of 500 KB a day is 50 MB a day, about 36 GB. They do not compress. |
+| Attachment hashes with `attachments: hash` | Under 0.1 GB at the same rate. |
+| Hot store, 90 days in PostgreSQL | 2 to 5 GB with indexes. Plain lines take about 0.2 GB, and rows and indexes take several times that. |
+
+Long bodies and `content: full` raise the first line of the table. `content: metadata` lowers it. Pick `quota.maxGb` for the whole archive, and `hot.maxGb` for the hot store, with at least a third of slack.
+
 ### The metrics listener
 
 `PUSH_AUDIT_METRICS_ADDR` binds a listener with `/metrics`. It needs no token and shows only sizes. In the chart, set `auditService.metrics.enabled`. These gauges exist:
@@ -891,7 +940,7 @@ The rule applies to the current blobs and to their versions. Apply it with `az s
 
 The data plane cannot read the policy. So the status lists the bytes in each tier, and sets `tiering_lagging` when an object is in a warmer tier than its age says. It sets `expiry_lagging` when an object outlives its deletion by more than three days. Both are hints, because the rule runs once a day.
 
-An object in the archive tier is offline. An export that needs it asks for it to be copied back to the cold tier, once, with standard priority. That takes up to fifteen hours. The day is reported as `rehydrating`. Run the export again later. Setting the tier of a version needs the role Storage Blob Data Contributor on the archive container, which push-audit already needs for the legal hold. The tests use a stand-in server. Rehearse a rehydration once against a real container.
+An object in the archive tier is offline. An export that needs it asks for it to be copied back to the cold tier, once, with standard priority. That takes up to fifteen hours. With high priority a blob under 10 GB can be back in under an hour, but push-audit does not ask for it. Do that by hand for an urgent case, and run the export again after. The cool and cold tiers are online and need no wait. The day is reported as `rehydrating`. Run the export again later. Setting the tier of a version needs the role Storage Blob Data Contributor on the archive container, which push-audit already needs for the legal hold. The tests use a stand-in server. Rehearse a rehydration once against a real container.
 
 ## Attachment copies
 
@@ -1142,10 +1191,26 @@ Links alone cannot show that the last days were dropped and rebuilt. So the veri
 
 Agent action arguments and MCP destinations are checked before they are recorded. A URL with a query string or credentials is refused. So are bearer and basic credentials, web tokens, well-known service tokens, private keys, and assignments to secret names. Values under secret key names are replaced with `[redacted]`. An entry whose key looks like a secret is dropped. Each URL in a text is checked on its own, from its scheme to the next URL. So a bracketed IPv6 host or a list of URLs does not hide a query string or credentials. Floats in arguments are recorded as text. An MCP destination keeps only its host and port. Message bodies are not redacted, because the trail must keep what was sent.
 
-## Work still to come
+## Residual risks
 
+These risks remain by design. Read them before you rely on the trail as evidence.
+
+- **The outbox is visible to the chat database's administrators.** A record waits there for seconds, or for the length of an outage. Anyone who can change `messaging.audit_outbox` as the owner can change or drop a record before it is chained. The trail starts at the chain.
+- **Whoever holds the locked container's rights can still destroy it.** The lock stops a change of an object. It does not stop the deletion of the storage account, a subscription, or the key. Keep the rights to do so apart from operators of the application.
+- **A time-based lock can only be extended.** A locked policy that is too short for a new `retention.days` cannot be shortened or repaired. A wrong, long value cannot be undone either.
+- **Forwarded copies are not immutable.** A SIEM holds plain lines, and neither retention nor `cryptoShred` reaches them. A sink may lose lines when it is slow or down, and the trail does not record that.
+- **Expiry is logical with `erasure: none`.** The lock keeps every record for the longer period. A shorter `deletedAccountDays` only limits exports and the hot store.
+- **The bundled PostgreSQL has one superuser.** It can read everything, and can change the outbox. Use an external server for production.
+- **Clock skew.** Day boundaries, the lock probe and the sink queues use the clock of each pod. Five minutes of skew are allowed for the lock. More can refuse a start or make a record land on the neighbouring day.
+- **Backfill claims little.** A backfilled message has no earlier witness. Its `stored_sent_at` is what the chat database says, and a message that was edited or deleted before shows only its last state.
+- **The agent bridge reports what it reports.** The server cannot check it. See "Agent actions".
+- **push-audit holds every key it needs.** It can unwrap the data key of each attachment, and with `cryptoShred` the key of each account. A compromised pod can read what it can reach.
+- **Azure is the only checked cloud.** The stand-in server of the tests cannot prove Azure's WORM storage. Rehearse the lock once against a real container with `deploy/minikube/audit-rehearsal.ps1`.
+
+## What is not built
+
+- Parquet as an archive format. It is planned, and the settings refuse it. It needs a large new dependency and an owner decision.
 - A seed of member lists from days before a query's range.
-- The bundled PostgreSQL still has no drain role and no hot database. The chart keeps refusing it with `auditService` (stage S8b).
 - The owner route that opts an agent out: auth-svc and the SDK's owner calls. It waits for the agent owner changes in auth-svc. Then the tray's opt-out box can be turned on.
 - The admin listener shares its token check with auth-svc's admin API once `push_credentials::TokenDigests` replaces the copy there.
 - A GCS archive sink, deferred because only Azure is used for now. It would check that the bucket's retention policy is locked and long enough. It would also check each object generation's retention and read by generation. Until then push-audit refuses a GCS archive at start.

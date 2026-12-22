@@ -476,7 +476,6 @@ doc-average	crates/push-voice-adapter-testkit/fixtures/README.md	21
 doc-average	docs/agent-bridge.md	20
 doc-average	docs/consumer-verification.md	19
 doc-average	docs/deployment-azure-entra.md	20
-doc-average	docs/deployment-configuration.md	19
 doc-average	docs/entra-sign-in.md	19
 doc-average	docs/sdk-secure-storage.md	20
 doc-sentence	CHANGELOG.md	119

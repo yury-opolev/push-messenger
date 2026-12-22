@@ -320,7 +320,6 @@ def check_refusals():
             "audit.hot.postgres.database must differ")
     refused(lambda v: v["audit"].update(hot={"postgres": {"host": "other.example.test"}}),
             "audit.hot.postgres.host is not supported")
-    refused(lambda v: v.update(postgres={"enabled": True}), "needs an external PostgreSQL")
 
 
 COPIES = {

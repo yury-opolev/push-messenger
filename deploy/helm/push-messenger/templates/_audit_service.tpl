@@ -57,9 +57,6 @@ cannot be locked, so it needs the development override.
 {{- if not $service.preview -}}
 {{- fail "audit is a preview: set auditService.preview true to deploy push-audit, in staging only" -}}
 {{- end -}}
-{{- if .Values.postgres.enabled -}}
-{{- fail "auditService.enabled needs an external PostgreSQL: the bundled one has no drain role" -}}
-{{- end -}}
 {{- if and .Values.audit.enabled (eq .Values.audit.attachments "bytes") (has "attachments" .Values.audit.include) (not (include "push.auditCopiesAttachments" .)) -}}
 {{- fail "audit.attachments bytes needs attachments.enabled with attachments.store.type objectStore in a cloud store, not a volume, where push-audit can copy the bytes; set audit.attachments to hash or metadata" -}}
 {{- end -}}
@@ -146,6 +143,43 @@ cannot be locked, so it needs the development override.
       name: {{ include "push.secretName" . }}
       key: audit-database-url
 {{- end }}
+{{- end -}}
+
+{{/*
+"true" when push-audit runs against the bundled PostgreSQL. Its roles come from the init script
+(postgres-init.yaml), which runs on an empty volume only, and the Secret holds their passwords.
+*/}}
+{{- define "push.auditBundled" -}}
+{{- if and (include "push.auditServiceEnabled" .) .Values.postgres.enabled -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+With the bundled PostgreSQL message-svc owns push_messaging, so an init container of its pod
+grants push-audit's login the drain role there. push-audit never owns or alters anything.
+*/}}
+{{- define "push.auditDrainGrantInit" -}}
+{{- if include "push.auditBundled" . -}}
+- name: grant-audit-drain
+  image: {{ include "push.image" .Values.images.messageSvc }}
+  imagePullPolicy: {{ .Values.images.pullPolicy }}
+  args: ["migrate"]
+  {{- include "push.containerSecurity" . | nindent 2 }}
+  env:
+    - name: PUSH_DATABASE_URL
+      valueFrom:
+        secretKeyRef:
+          name: {{ include "push.secretName" . }}
+          key: database-url
+    - name: PUSH_AUDIT_DRAIN_ROLE
+      value: push_audit
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+{{- end -}}
 {{- end -}}
 
 {{/* "true" when push-audit keeps a hot store in PostgreSQL. */}}

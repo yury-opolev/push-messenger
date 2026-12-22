@@ -6,6 +6,17 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Audit trail with the bundled PostgreSQL (preview).** `auditService.enabled` no longer needs an
+  external PostgreSQL. On a new volume the init script creates `push_audit` (the drain and hot
+  login), `push_audit_owner` (owner of the hot database `push_audit`) and the four group roles.
+  None is a superuser. The chart generates `audit-db-password` and `audit-owner-db-password`.
+  It builds `audit-database-url`, `audit-hot-database-url` and `audit-hot-owner-url` from them.
+  An init container of message-svc grants the drain role. PostgreSQL does not rerun init scripts.
+  An existing volume needs a one-time command: see "Bundled PostgreSQL" in docs/audit-trail.md.
+  `deploy/minikube/audit-rehearsal.ps1` rehearses the trail on a local profile, with the webhook
+  sink, and prints an Azure checklist. The audit docs now have profiles, a sizing formula and a
+  list of residual risks. Parquet stays planned and refused.
+
 - **One-time backfill (preview).** `audit.backfill: true` now works. message-svc records the live
   messages of the conversations that were already recorded when it first ran, once ever. It queues
   `backfill.started`, `conversation.backfilled`, `message.backfilled` and `backfill.finished`

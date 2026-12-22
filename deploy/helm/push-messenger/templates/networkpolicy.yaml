@@ -38,7 +38,7 @@
 -}}
 {{- if .Values.postgres.enabled -}}
 {{- $policies = append $policies (dict "component" "postgres" "rules" (list
-    (dict "port" 5432 "callers" (list "message-svc" "auth" "worker")))) -}}
+    (dict "port" 5432 "callers" (concat (list "message-svc" "auth" "worker") (ternary (list "audit") (list) (eq (include "push.auditServiceEnabled" .) "true")))))) -}}
 {{- end -}}
 {{- if .Values.redis.enabled -}}
 {{- $policies = append $policies (dict "component" "redis" "rules" (list
