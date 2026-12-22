@@ -20,6 +20,7 @@ mod identity_api;
 mod identity_server;
 mod invitations;
 mod join;
+mod oidc_api;
 mod operator_accounts;
 mod operator_people_audit;
 mod owners;
