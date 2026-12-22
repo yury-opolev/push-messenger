@@ -302,6 +302,26 @@ async fn a_file_the_policy_refuses_closes_the_session_at_completion() {
 }
 
 #[tokio::test]
+async fn a_file_over_the_daily_bytes_closes_the_session_at_completion() {
+    let limits = [
+        ("PUSH_ATTACHMENT_MAX_FILE_BYTES", "40"),
+        ("PUSH_ATTACHMENT_FILE_BYTES_PER_DAY", "40"),
+    ];
+    let world = small_chunks(&limits).await;
+    let (first, second) = (world.session(PDF).await, world.session(PDF).await);
+    world.put_all(&first, PDF).await;
+    world.put_all(&second, PDF).await;
+    world.complete(&first).await.unwrap();
+
+    let status = world.complete(&second).await.unwrap_err();
+
+    assert_eq!(status.code(), Code::ResourceExhausted);
+    let gone = world.status(&second).await.unwrap_err();
+    assert_eq!(gone.code(), Code::NotFound);
+    assert_eq!(world.store.storage_used(world.user).await, Ok(36));
+}
+
+#[tokio::test]
 async fn a_session_that_is_not_complete_is_not_completed() {
     let world = small_chunks(&[]).await;
     let session = world.session(PDF).await;

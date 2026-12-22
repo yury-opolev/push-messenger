@@ -37,7 +37,8 @@ are everything else a policy allows. They are stored as sent.
 - **Files.** A request with a `Content-Disposition` header uploads a file
   ([§3.1](#31-post-v1attachments)). The type comes from the bytes, never from the name. A
   policy decides which types are accepted, and executables, scripts and installers are
-  always refused ([§8.3](#83-file-settings-message-svc-only)). The name is cleaned of paths
+  always refused ([§8.3](#83-file-settings-message-svc-only)). The policy decides on the type
+  after the name refined it: plain text named `run.bat` is a script. The name is cleaned of paths
   and control characters. The default size limit is 25 MiB.
 - **Digests.** A file upload carries its SHA-256 in `Content-Digest` (RFC 9530). The server
   refuses bytes that do not match. A download carries `Content-Digest` and `Repr-Digest`,
@@ -209,7 +210,8 @@ the next one stores nothing and is answered `409` with the current offset in `of
 are never held whole: they stream into the final object. The SHA-256 of the whole file must
 match the digest of the session. The detected type must pass the policy. The hash must not be
 on the blocklist. The file must fit the storage quota. A file that is refused closes the
-session and deletes its chunks, so nothing is stored. A failure of the byte store leaves the
+session and deletes its chunks, so nothing is stored. This holds for a refusal of the type, the
+hash, the digest and the quota. A failure of the byte store leaves the
 session open, and `complete` can be sent again.
 
 An open session counts its whole declared size against the storage quota of its user until it
@@ -270,7 +272,7 @@ Success is `200 OK`, the bytes streamed with these headers:
 
 The bytes hash to `Attachment.sha256`. A file downloads under its cleaned name, ending in the
 extension that fits its stored type: `invoice.pdf.hta` stored as text downloads as
-`invoice.pdf.hta.txt`. The server checks the SHA-256 while it streams. If the stored bytes do not
+`invoice.pdf.hta.txt`. The SDK saves a file under the same name. The server checks the SHA-256 while it streams. If the stored bytes do not
 match, it holds back the last part and ends the response with an error, so the client sees a
 broken transfer. It counts the failure in `push_attachment_integrity_failures_total`. An image
 stored without a digest is not checked.
@@ -471,7 +473,8 @@ separate expired and unknown messages above.
   to `CLEAN` or `QUARANTINED`. The entry goes to every current member who may see the message, on every
   connection. Replace the entry you hold with the same `seq`. A device that was offline gets the
   current state on its next sync or history page. A quarantined attachment carries no thumbnail.
-  A pending one carries none until it is clean.
+  A pending one carries none until it is clean. An image whose digest is on the hash blocklist
+  carries none in a sync or a history page.
 - **Edits** change the caption only; attachments never change. A message with attachments
   may be edited to an empty caption (an empty edit of any other message is still
   refused). An edit entry carries, in `Deliver.attachments`, the attachments of the

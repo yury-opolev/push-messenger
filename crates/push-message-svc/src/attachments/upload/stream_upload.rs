@@ -178,6 +178,10 @@ where
                 // An unclear failure may have committed the row: its bytes stay.
                 if certain(&error) {
                     self.bytes.discard(&blob).await;
+                    if let Some(session) = session {
+                        // The refusal rolled back the row and the session's close with it.
+                        let _ = store.close_session(session).await;
+                    }
                 }
                 Err(domain_error(error))
             }
