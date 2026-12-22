@@ -11,6 +11,7 @@ use push_sdk::{
 use tokio::sync::oneshot;
 
 use super::super::acting::{Acted, find};
+use super::super::inbound::Early;
 use super::super::{Core, Internal};
 use crate::actions::{ActionCode, ActionResult, Target, group_name};
 use crate::files::load::{self, FileError, Staging};
@@ -84,7 +85,7 @@ impl<M: Messenger> Core<M> {
 
     /// The loop guard has its say on a staged file; then it is queued in a task.
     pub(in crate::core) fn file_ready(
-        &self,
+        &mut self,
         note: ActionNote,
         reply: oneshot::Sender<ActionResult>,
         ready: Ready,
@@ -96,6 +97,10 @@ impl<M: Messenger> Core<M> {
             let acted = Acted::Finished(refused);
             let _ = internal.send(Internal::Acted { note, reply, acted });
             return;
+        }
+        // Counted now, so that sends racing each other cannot overshoot the guard.
+        if let Some(handle) = &to.agent {
+            self.agent_turn(to.conversation, handle);
         }
         let messenger = self.messenger.clone();
         tokio::spawn(async move {
@@ -126,14 +131,22 @@ impl<M: Messenger> Core<M> {
             to,
             staged,
         } = sent;
-        self.intake.sent_files.insert(id, staged);
+        match self.intake.take_early(id) {
+            // The outcome came before this note did.
+            Some(early) => {
+                discard(&staged);
+                if let Early::Failed(code) = early {
+                    self.file_refused_by_server(&code);
+                }
+            }
+            None => {
+                self.intake.sent_files.insert(id, staged);
+            }
+        }
         if to.conversation == self.conversation {
             let time = self.clock.now_ms();
             self.control
                 .record(|ring| ring.agent_text(time, Some(id), &text::peek_text(1, &caption)));
-        }
-        if let Some(handle) = &to.agent {
-            self.agent_turn(to.conversation, handle);
         }
         ActionResult::done(format!("the file was sent to {}", to.label))
             .with_conversation(to.conversation.to_string())
@@ -143,18 +156,27 @@ impl<M: Messenger> Core<M> {
     /// is told, in plain words. Whether it did.
     pub(in crate::core) fn file_failed(&mut self, id: ClientMsgId, code: &str) -> bool {
         let Some(staged) = self.intake.sent_files.remove(&id) else {
+            self.intake
+                .early(id, Early::Failed(code.to_owned()), self.clock.now_ms());
             return false;
         };
         discard(&staged);
+        self.file_refused_by_server(code);
+        true
+    }
+
+    /// The owner is told that the server refused a file the agent sent.
+    fn file_refused_by_server(&self, code: &str) {
         tracing::warn!(event = "file_send_refused", code);
         self.reply(&text::not_sent(code));
-        true
     }
 
     /// A message of the agent was stored: the copy of a file in it is not needed any more.
     pub(in crate::core) fn message_sent(&mut self, message: &Message) {
-        if let Some(staged) = self.intake.sent_files.remove(&message.client_msg_id) {
-            discard(&staged);
+        let id = message.client_msg_id;
+        match self.intake.sent_files.remove(&id) {
+            Some(staged) => discard(&staged),
+            None => self.intake.early(id, Early::Stored, self.clock.now_ms()),
         }
         self.cards.sent(message);
     }

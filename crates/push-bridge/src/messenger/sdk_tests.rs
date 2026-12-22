@@ -121,7 +121,7 @@ async fn reconnecting_asks_the_function_it_was_given() {
 async fn attachments_and_files_reach_the_client() {
     let f = fixture().await;
     let m = &f.messenger;
-    let conversation = f.server.new_direct(UserId::new());
+    let conversation = m.direct(UserId::new()).await.unwrap();
     let (message, attachment) = (MessageId::new(), push_sdk::AttachmentId::new());
     assert!(m.download_attachment(message, attachment).await.is_err());
     assert!(

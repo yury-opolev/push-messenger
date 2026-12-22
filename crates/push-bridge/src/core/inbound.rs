@@ -22,6 +22,38 @@ pub(super) struct Intake {
     pub(super) files: InboundPolicy,
     /// The messages with files the agent sent, whose refusal by the server is told.
     pub(super) sent_files: HashMap<ClientMsgId, PathBuf>,
+    /// What came of agent messages not (yet) known to carry a file, for a short while: the
+    /// outcome of a queued file can arrive before the action that queued it is finished.
+    early: HashMap<ClientMsgId, (Early, i64)>,
+}
+
+/// How an agent message ended before it was known to carry a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Early {
+    Stored,
+    /// Refused by the server with this code.
+    Failed(String),
+}
+
+/// How long an early outcome is kept, and how many.
+const EARLY_KEPT_MS: i64 = 30_000;
+const EARLY_MAX: usize = 64;
+
+impl Intake {
+    /// Keeps the outcome of message `id`, as of `now_ms`.
+    pub(super) fn early(&mut self, id: ClientMsgId, what: Early, now_ms: i64) {
+        self.early
+            .retain(|_, (_, at)| now_ms.saturating_sub(*at) < EARLY_KEPT_MS);
+        if self.early.len() >= EARLY_MAX {
+            self.early.clear();
+        }
+        self.early.insert(id, (what, now_ms));
+    }
+
+    /// The outcome kept for message `id`, once.
+    pub(super) fn take_early(&mut self, id: ClientMsgId) -> Option<Early> {
+        self.early.remove(&id).map(|(what, _)| what)
+    }
 }
 
 impl Default for Intake {
@@ -30,6 +62,7 @@ impl Default for Intake {
             messages: InboundPolicy::OwnerOnly,
             files: InboundPolicy::OwnerOnly,
             sent_files: HashMap::new(),
+            early: HashMap::new(),
         }
     }
 }
@@ -131,5 +164,31 @@ impl<M: Messenger> Core<M> {
     /// `user` is an agent, as last read.
     pub(super) fn is_agent(&self, user: UserId) -> bool {
         self.known_peer(user).is_some_and(|peer| peer.agent)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_early_outcome_is_kept_once_for_a_while_and_in_small_number() {
+        let mut intake = Intake::default();
+        let (a, b) = (ClientMsgId::new(), ClientMsgId::new());
+        intake.early(a, Early::Failed("type_not_allowed".into()), 0);
+        intake.early(b, Early::Stored, 10_000);
+        assert_eq!(
+            intake.take_early(a),
+            Some(Early::Failed("type_not_allowed".into()))
+        );
+        assert_eq!(intake.take_early(a), None, "once");
+        intake.early(a, Early::Stored, 20_000);
+        intake.early(ClientMsgId::new(), Early::Stored, 45_000);
+        assert_eq!(intake.take_early(b), None, "too old");
+        for _ in 0..EARLY_MAX {
+            intake.early(ClientMsgId::new(), Early::Stored, 45_000);
+        }
+        assert_eq!(intake.take_early(a), None, "the cap clears it");
+        assert!(intake.early.len() <= EARLY_MAX);
     }
 }

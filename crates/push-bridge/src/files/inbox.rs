@@ -37,6 +37,13 @@ struct Kept {
 }
 
 impl Inbox {
+    fn remove(&self, dir: &Path, file: &Path) -> std::io::Result<()> {
+        if is_link(&self.dir) {
+            return Err(std::io::Error::other("the inbox is a link"));
+        }
+        remove(dir, file)
+    }
+
     pub fn new(dir: PathBuf, max_bytes: u64) -> Self {
         Self { dir, max_bytes }
     }
@@ -91,7 +98,7 @@ impl Inbox {
             if total.saturating_add(incoming) <= self.max_bytes {
                 break;
             }
-            if std::fs::remove_file(&file.path).is_ok() {
+            if self.remove(&dir, &file.path).is_ok() {
                 total = total.saturating_sub(file.size);
                 removed += 1;
                 // Only succeeds when the day folder is empty now.
@@ -126,6 +133,25 @@ pub fn check_dedicated(
     } else {
         Err("files.inbox holds more than day folders; use an empty folder".to_owned())
     }
+}
+
+/// Deletes `file`, a file of a day folder of the inbox `dir` (its real path), after checking,
+/// right before, that the inbox is still no link, the day folder is no link and still lies
+/// directly in it, and the file is a plain file. No dependency here deletes relative to an
+/// open folder handle, so a swap of the day folder between the last check and the delete
+/// remains possible; it takes write access to the inbox, which is inside the roots.
+fn remove(inbox: &Path, file: &Path) -> std::io::Result<()> {
+    let refused = || std::io::Error::other("the inbox changed");
+    let day = file.parent().ok_or_else(refused)?;
+    let plain = |path: &Path, folder: bool| {
+        std::fs::symlink_metadata(path)
+            .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_dir() == folder)
+    };
+    let under = std::fs::canonicalize(day).is_ok_and(|real| real.parent() == Some(inbox));
+    if !(plain(inbox, true) && plain(day, true) && plain(file, false) && under) {
+        return Err(refused());
+    }
+    std::fs::remove_file(file)
 }
 
 /// Whether `name` is a day folder's, `2026-12-22`.
@@ -438,5 +464,19 @@ mod tests {
         assert!(inbox.day_dir("2026-12-22", roots).is_err());
         assert!(file.exists());
         let _ = std::fs::remove_dir(&link);
+    }
+
+    #[test]
+    fn a_file_is_only_deleted_when_its_folder_still_lies_directly_in_the_inbox() {
+        let f = fixture();
+        let inbox = f.root.join("in");
+        let real = std::fs::canonicalize(f.dir.mkdir("root/in")).unwrap();
+        let ok = put(&inbox, "2026-12-20", "a.bin", 5, 0);
+        let deep = put(&inbox.join("2026-12-20"), "sub", "b.bin", 5, 0);
+        let elsewhere = put(&f.root, "other", "c.bin", 5, 0);
+        assert!(remove(&real, &deep).is_err() && deep.exists());
+        assert!(remove(&real, &elsewhere).is_err() && elsewhere.exists());
+        assert!(remove(&real, &inbox.join("2026-12-20")).is_err());
+        assert!(remove(&real, &ok).is_ok() && !ok.exists());
     }
 }
