@@ -202,7 +202,7 @@ where
             )
         };
         check_digest(start, &sha256, size, settings.files.require_upload_digest)?;
-        let detected = check_content(&settings.files, &settings.blocklist, &head, &sha256)?;
+        let detected = check_content(&settings.files, &settings.blocklist, start, &head, &sha256)?;
         let checked = Checked {
             detected,
             sha256,

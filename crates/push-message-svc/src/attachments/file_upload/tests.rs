@@ -252,6 +252,26 @@ async fn an_executable_is_refused_even_under_a_pdf_name_unless_explicitly_allowe
 }
 
 #[tokio::test]
+async fn plain_text_under_a_script_extension_is_refused_unless_scripts_are_allowed_on_purpose() {
+    let world = world(files(&[]), None).await;
+    for name in ["invoice.hta", "x.bat", "run.ps1"] {
+        let status = world.upload(sent(name, b"echo hello\n")).await.unwrap_err();
+        assert_eq!(refusal(&status).2, "type not allowed", "{name}");
+    }
+    world.assert_nothing_stored().await;
+    let plain = world.upload(sent("notes.txt", b"echo hello\n")).await;
+    assert_eq!(plain.unwrap().media_type, "text/plain");
+
+    let allowed = files(&[
+        ("PUSH_ATTACHMENT_FILES_ALLOW", "application/x-bat"),
+        ("PUSH_ATTACHMENT_FILES_OVERRIDE_ALWAYS_DENY", "true"),
+    ]);
+    let world = self::world(allowed, None).await;
+    let reply = world.upload(sent("x.bat", b"echo hello\n")).await.unwrap();
+    assert_eq!(reply.media_type, "application/x-bat");
+}
+
+#[tokio::test]
 async fn a_blocklisted_digest_is_refused_and_stores_nothing() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("blocked");

@@ -3,7 +3,7 @@
 
 use push_domain::{Attachment, AttachmentId, DomainError, FileMeta, StorageLimit};
 use push_media::files::{
-    Decision, Detected, MAX_HEAD_BYTES, detect, reconcile, sanitize_file_name,
+    Decision, Detected, MAX_HEAD_BYTES, detect, reconciled, sanitize_file_name,
 };
 use push_proto::internal::v1::{UploadReply, UploadStart};
 use sha2::{Digest, Sha256};
@@ -53,15 +53,22 @@ pub(super) fn check_digest(
     }
 }
 
-/// The type of the file when the policy and the blocklist take it. `head` is its first
-/// bytes; the detector reads at most [`MAX_HEAD_BYTES`] of them.
+/// The type that is stored for the file, when the policy and the blocklist take it. The policy
+/// decides on the type after the declared type and the name refined it, so plain text named
+/// like a script is a script. `head` is the first bytes; the detector reads at most
+/// [`MAX_HEAD_BYTES`] of them.
 pub(super) fn check_content(
     files: &crate::FilesConfig,
     blocklist: &crate::HashBlocklist,
+    start: &UploadStart,
     head: &[u8],
     sha256: &[u8],
 ) -> Result<Detected, Refusal> {
     let detected = detect(&head[..head.len().min(MAX_HEAD_BYTES)]);
+    let name = sanitize_file_name(&start.file_name);
+    let declared = Some(start.declared_type.as_str()).filter(|declared| !declared.is_empty());
+    let extension = name.rsplit_once('.').map(|(_, extension)| extension);
+    let detected = reconciled(detected, declared, extension);
     if files.policy.decide(&detected) != Decision::Allow {
         return Err(Refusal::TypeNotAllowed);
     }
@@ -81,7 +88,7 @@ async fn hashed(body: Vec<u8>) -> Result<(Vec<u8>, Vec<u8>), Status> {
     .map_err(|_| Status::internal("the file could not be processed"))
 }
 
-/// What a checked file's type and row are made of.
+/// What a checked file's type and row are made of; `detected` is the reconciled type.
 pub(super) struct Checked<'a> {
     pub(super) detected: Detected,
     pub(super) sha256: Vec<u8>,
@@ -90,8 +97,7 @@ pub(super) struct Checked<'a> {
 }
 
 impl Checked<'_> {
-    /// The row and the file side of the file, under its cleaned name; the stored type is the
-    /// detected one, reconciled with the declared type and the extension.
+    /// The row and the file side of the file, under its cleaned name.
     pub(super) fn rows(
         self,
         id: AttachmentId,
@@ -99,17 +105,13 @@ impl Checked<'_> {
         created_at: chrono::DateTime<chrono::Utc>,
     ) -> (Attachment, FileMeta) {
         let name = sanitize_file_name(&self.start.file_name);
-        let declared =
-            Some(self.start.declared_type.as_str()).filter(|declared| !declared.is_empty());
-        let extension = name.rsplit_once('.').map(|(_, extension)| extension);
-        let (media_type, _) = reconcile(self.detected, declared, extension);
         let attachment = Attachment {
             id,
             uploader,
             conversation: None,
             message: None,
             ordinal: 0,
-            media_type: media_type.to_owned(),
+            media_type: self.detected.media_type.to_owned(),
             size: self.size,
             width: 0,
             height: 0,
@@ -148,7 +150,7 @@ where
         let (body, sha256) = hashed(body).await?;
         let size = body.len() as u64;
         check_digest(start, &sha256, size, settings.files.require_upload_digest)?;
-        let detected = check_content(&settings.files, &settings.blocklist, &body, &sha256)?;
+        let detected = check_content(&settings.files, &settings.blocklist, start, &body, &sha256)?;
         self.check_room(admitted.user, size).await?;
         let checked = Checked {
             detected,

@@ -46,6 +46,16 @@ pub fn reconcile(
     (media_type, extension)
 }
 
+/// The type [`reconcile`] stores, as a [`Detected`], for the policy to decide on.
+pub fn reconciled(
+    detected: Detected,
+    declared_type: Option<&str>,
+    extension: Option<&str>,
+) -> Detected {
+    let (media_type, _) = reconcile(detected, declared_type, extension);
+    Detected::of(media_type)
+}
+
 /// The extension to download a stored file under: the one in its name when it fits
 /// `media_type`, else the type's usual one (empty when it has none). The same rule as
 /// [`reconcile`], for a file whose type was decided at upload.
