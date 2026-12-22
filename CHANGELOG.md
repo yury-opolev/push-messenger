@@ -11,6 +11,9 @@ Notable changes for consumers of push-messenger. Newest first.
   offers the relay ports over UDP only. The NetworkPolicy lets the relay send UDP only, to ports
   from 1024. Clients still reach coturn itself over TCP and TLS. Close the relay range over TCP in
   your own firewall.
+- `calls.turn.internal.quotas.capacityBps` caps the relay's total traffic (coturn's
+  `bps-capacity`). coturn reserves `maxBps` of it for every session, so it limits the number of
+  sessions. The default refuses nobody. See docs/calls.md, §13.2.
 - coturn answers at most 50 requests a second without a login for each source address (UDP).
   It also refuses peers in the IPv4-translated range `::ffff:0:0:0/96`.
 

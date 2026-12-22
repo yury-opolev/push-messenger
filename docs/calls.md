@@ -561,7 +561,7 @@ The chart refuses an invalid value naming it, for example `"calls.historyDays mu
 | `calls.turn.internal.service.*` | `calls.turn.internal.service.type must be LoadBalancer or ClusterIP`; `calls.turn.internal.service.annotations must be a string-valued annotation map`; `calls.turn.internal.service.loadBalancerIP must be empty or an IP address` |
 | `calls.turn.internal.resources` | `calls.turn.internal.resources must be a map of Kubernetes container resources` |
 | `calls.turn.internal.deniedPeerCidrs` | empty: `calls.turn.internal.deniedPeerCidrs must list the cluster's pod and service CIDRs`; a bad entry: `calls.turn.internal.deniedPeerCidrs must list the cluster's pod and service CIDRs (network addresses such as 10.244.0.0/16 or fd00:10:244::/56; at least /8 for IPv4, /16 for IPv6, not starting at ::), not <value>`; a malformed range: `files/coturn/denied-peers.txt or calls.turn.internal.deniedPeerCidrs holds "<value>", which is not a CIDR`; an IPv4-mapped entry: `calls.turn.internal.deniedPeerCidrs must not hold IPv4-mapped IPv6 CIDRs (within ::ffff:0:0/96; Kubernetes refuses them in NetworkPolicy ipBlock): list the IPv4 CIDR instead, not <value>` |
-| `calls.turn.internal.quotas.*` | `calls.turn.internal.quotas.<user\|total\|maxBps> must be an integer from <min> to <max>` |
+| `calls.turn.internal.quotas.*` | `calls.turn.internal.quotas.<user\|total\|maxBps\|capacityBps> must be an integer from <min> to <max>`; `calls.turn.internal.quotas.capacityBps must be 0 or a multiple of calls.turn.internal.quotas.maxBps` |
 | `calls.turn.internal.image` | `calls.turn.internal.image must be <repository>:<tag>@sha256:<64 hex digits>` |
 | `calls.turn.internal.metricsPeers` | `calls.turn.internal.metricsPeers requires namespaceSelector and podSelector as non-empty label maps on every peer` |
 | `calls.turn.external.provider` | `calls.turn.external.provider must be generic, cloudflare or twilio` |
@@ -828,12 +828,22 @@ Client SDKs: push-sdk's `Calls::ice_servers()` ([§18](#18-push-sdk)).
 - **No UDP to ports below 1024.** The NetworkPolicy keeps the relay away from DNS, NTP and
   other servers. A peer behind a rare router that uses such a port needs its own relay
   candidate. This holds only where the CNI enforces policies.
-- **Bandwidth and allocation abuse** is bounded by three settings. Raise them only with a
+- **Bandwidth and allocation abuse** is bounded by four settings. Raise them only with a
   reason.
   - `user-quota`: 12 concurrent allocations per user id, counted across credentials.
   - `total-quota`: 1200 allocations in all.
   - `max-bps`: 512000 bytes per second per session, each way. Opus audio needs about
     10 kB/s.
+  - `bps-capacity` (`quotas.capacityBps`): the total cap. It is **not a shared meter**.
+    coturn reserves `max-bps` of it for every session, used or not. When nothing is left it
+    refuses a new session with 486. So it limits the number of sessions to
+    `capacityBps / maxBps`. The default is what the relay ports allow anyway: 41 ports
+    × 512000 = 20992000. It refuses nobody and limits nothing more.
+- **To lower the most traffic the relay can carry**, lower `maxBps`, and set `capacityBps`
+  to `maxBps` times the sessions you want. For example `maxBps: 32000` with
+  `capacityBps: 640000` allows 20 sessions, enough for 10 calls where both sides use the
+  relay. The server can send out twice `capacityBps`, because each way counts on its own.
+  The caps count bytes, not packets or new connections.
 - **Requests without a login** get at most 50 answers a second for each source address over
   UDP (`unauthorized-ratelimit`). A forged sender gains little: an answer is 2 to 3 times
   the request. The limit does not cover plain STUN binding requests. If your own route
@@ -864,7 +874,8 @@ field. Values under `calls.turn`:
 | `internal.resources` | `{}` | container resources |
 | `internal.externalIp` | `""` | the public IP coturn advertises as its relay address; empty: `service.loadBalancerIP`, else `publicHost` when it is an IP. One of them is required ("calls.turn.internal.externalIp must be set …") |
 | `internal.deniedPeerCidrs` | `[]` | required: the cluster's pod and service CIDRs (IPv4 and IPv6 network addresses, at least /8 and /16) ("calls.turn.internal.deniedPeerCidrs must list the cluster's pod and service CIDRs") |
-| `internal.quotas` | `{user: 12, total: 1200, maxBps: 512000}` | integers 1–1000, 1–100000, 8000–1000000000 |
+| `internal.quotas` | `{user: 12, total: 1200, maxBps: 512000, capacityBps: 0}` | integers 1–1000, 1–100000, 8000–1000000000, 0–4294967295 |
+| `internal.quotas.capacityBps` | `0` | the total cap in bytes per second ([§13.2](#132-security)): a multiple of `maxBps`. `0`: the relay ports or `quotas.total`, whichever is less, times `maxBps`; no cap when that is over 4294967295 |
 | `internal.image` | `ghcr.io/yury-opolev/push-coturn:4.18.0-alpine-r5@sha256:aff8d7d0…`: quick starts only; production builds [`deploy/docker/coturn.Dockerfile`](../deploy/docker/coturn.Dockerfile) into its own registry ([§13.7](#137-building-and-upgrading-coturn)) | `<repository>:<tag>@sha256:<digest>` |
 | `internal.copyBinary` | `true` | `true`: an init container copies `/usr/bin/turnserver` without its file capabilities (any coturn image). `false`: no init step, coturn runs the image's `/opt/coturn/bin/turnserver` (images built from `coturn.Dockerfile`) |
 | `internal.secretSource` | `config` | `config` or `database` (see "Secrets in coturn's database" in [§13.4](#134-coturn-in-the-chart)); `database` needs `mode: internal` with `internal.enabled` ("calls.turn.internal.secretSource database requires calls.turn.mode internal with calls.turn.internal.enabled") |
@@ -1200,7 +1211,7 @@ change) or when the Dockerfile moves. To move to a new coturn release:
 | Calls connect only on the same network | no relay candidate: open the NSG/firewall ports above for UDP; check `externalIp` is the public IP (`external-ip` in the ConfigMap) and `publicHost` resolves to it |
 | Relay candidates appear but no audio | the relay port range is not reachable over UDP, or the peer is on a denied range (expected for private peers) |
 | Allocation fails with 401 | clock skew between auth-svc and coturn larger than the remaining lifetime, or the coturn pod reads another `turn-shared-secret` than auth-svc (restart coturn after rotating it) |
-| Allocation fails with 486 | the user reached `quotas.user` concurrent allocations (stale tabs or devices) |
+| Allocation fails with 486 | the user reached `quotas.user` concurrent allocations (stale tabs or devices), or the relay reached `quotas.total` or `quotas.capacityBps` |
 | Corporate networks block UDP | use `turns:` on 443 (`ports.tls: 443` with `tlsSecret`) or a provider that offers TCP/TLS on 443 |
 
 Rotate `turn-shared-secret` by changing it in the Secret and restarting auth-svc and

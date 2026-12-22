@@ -345,6 +345,7 @@ function CoturnMatrix([string] $rendered, [hashtable] $case) {
         rendered = $rendered; tls = $false; cidrs = @('10.244.0.0/14', 'fd12:3456:789a::/52')
         conf = (Join-Path $chart 'files/coturn/turnserver.conf'); denied = (Join-Path $chart 'files/coturn/denied-peers.txt')
         realm = 'turn.example.com'; externalIp = '203.0.113.10'; min = 49160; max = 49200
+        total = 1200; maxBps = 512000; capacity = 20992000
         ports = @{ udp = 3478; tcp = 3478; tls = 5349 }; serviceType = 'LoadBalancer'; loadBalancerIP = $null
         annotations = $null; resources = @{}; metricsPeers = @(); volume = $null
         secretFile = '/etc/coturn/secret/turn-shared-secret'; secretName = 'push-secrets'
@@ -432,6 +433,21 @@ Check 'turn: copyBinary false runs the image''s own capability-free copy, withou
         --set calls.turn.internal.image=$own | Out-String
     $LASTEXITCODE -eq 0 -and (CoturnMatrix $rendered @{ copyBinary = $false; image = $own })
 }
+foreach ($capacity in @(
+    @{ why = 'a set value'; args = @('--set', 'calls.turn.internal.quotas.maxBps=64000', '--set', 'calls.turn.internal.quotas.capacityBps=1280000')
+        expected = @{ maxBps = 64000; capacity = 1280000 } },
+    @{ why = 'by default at most quotas.total sessions'; args = @('--set', 'calls.turn.internal.quotas.total=10')
+        expected = @{ total = 10; capacity = 5120000 } },
+    @{ why = 'values of an older release without the key'; args = @('--set', 'calls.turn.internal.quotas.capacityBps=null')
+        expected = @{} },
+    @{ why = 'no cap when the default does not fit in 32 bits'; args = @('--set', 'calls.turn.internal.quotas.maxBps=1000000000')
+        expected = @{ maxBps = 1000000000; capacity = 0 } }
+)) {
+    Check "turn: the total traffic cap: $($capacity.why)" {
+        $rendered = helm template push $chart @turnArgs @($capacity.args) | Out-String
+        $LASTEXITCODE -eq 0 -and (CoturnMatrix $rendered $capacity.expected)
+    }
+}
 $coturnPeers = '[{"namespaceSelector":{"kubernetes.io/metadata.name":"monitoring"},"podSelector":{"app":"prometheus"}}]'
 $turnTls = helm template push $chart @turnArgs --set calls.turn.internal.externalIp= `
     --set calls.turn.internal.tlsSecret=turn-tls --set calls.turn.internal.ports.udp=3479 `
@@ -449,7 +465,7 @@ Check 'turn: internal with TLS, custom ports, realm, Service settings and metric
         PUSH_TURN_URLS = 'turn:turn.example.com:3479?transport=udp,turn:turn.example.com:443?transport=tcp,turns:turn.example.com:5350?transport=tcp'
         PUSH_TURN_SHARED_SECRET = 'secret:push-secrets/turn-shared-secret'
     }) -and (CoturnMatrix $turnTls @{
-        tls = $true; realm = 'example.com'; externalIp = '198.51.100.7'; min = 50000; max = 50002
+        tls = $true; realm = 'example.com'; externalIp = '198.51.100.7'; min = 50000; max = 50002; capacity = 1536000
         ports = @{ udp = 3479; tcp = 443; tls = 5350 }; loadBalancerIP = '198.51.100.7'
         annotations = @{ 'example.com/pool' = 'turn' }; resources = @{ limits = @{ memory = '256Mi' } }
         metricsPeers = @(ConvertFrom-Json $coturnPeers)
@@ -612,6 +628,10 @@ foreach ($invalid in @(
     @{ args = $turnArgs + @('--set', 'calls.turn.internal.quotas.user=0'); message = 'calls.turn.internal.quotas.user must be an integer from 1 to 1000' },
     @{ args = $turnArgs + @('--set', 'calls.turn.internal.quotas.total=100001'); message = 'calls.turn.internal.quotas.total must be an integer from 1 to 100000' },
     @{ args = $turnArgs + @('--set', 'calls.turn.internal.quotas.maxBps=7999'); message = 'calls.turn.internal.quotas.maxBps must be an integer from 8000 to 1000000000' },
+    @{ args = $turnArgs + @('--set', 'calls.turn.internal.quotas.capacityBps=-1'); message = 'calls.turn.internal.quotas.capacityBps must be an integer from 0 to 4294967295' },
+    @{ args = $turnArgs + @('--set', 'calls.turn.internal.quotas.capacityBps=4294967296'); message = 'calls.turn.internal.quotas.capacityBps must be an integer from 0 to 4294967295' },
+    @{ args = $turnArgs + @('--set-string', 'calls.turn.internal.quotas.capacityBps=512000'); message = 'calls.turn.internal.quotas.capacityBps must be an integer from 0 to 4294967295' },
+    @{ args = $turnArgs + @('--set', 'calls.turn.internal.quotas.capacityBps=600000'); message = 'calls.turn.internal.quotas.capacityBps must be 0 or a multiple of calls.turn.internal.quotas.maxBps' },
     @{ args = $turnArgs + @('--set', 'calls.turn.internal.image=coturn/coturn:4.18.0-alpine'); message = 'calls.turn.internal.image must be <repository>:<tag>@sha256:<64 hex digits>' },
     @{ args = $turnArgs + @('--set-string', 'calls.turn.internal.copyBinary=false'); message = 'calls.turn.internal.copyBinary must be true or false' },
     @{ args = $turnArgs + @('--set-json', 'calls.turn.internal.metricsPeers=[{"podSelector":{"app":"prometheus"}}]'); message = 'calls.turn.internal.metricsPeers requires namespaceSelector and podSelector as non-empty label maps on every peer' },

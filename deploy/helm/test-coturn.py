@@ -27,7 +27,8 @@ assert config.startswith(static), "the static options come first, unchanged"
 added = config[len(static):].splitlines()
 expected = ["# Set by the chart from calls.turn.internal.", "realm=" + case["realm"],
             "external-ip=" + case["externalIp"], f"min-port={case['min']}", f"max-port={case['max']}",
-            "user-quota=12", "total-quota=1200", "max-bps=512000"]
+            "user-quota=12", f"total-quota={case['total']}", f"max-bps={case['maxBps']}",
+            f"bps-capacity={case['capacity']}"]
 expected += (["tls-listening-port=5349", "cert=/etc/coturn/tls/tls.crt", "pkey=/etc/coturn/tls/tls.key"]
              if tls else ["no-tls"])
 denied = added[len(expected):]

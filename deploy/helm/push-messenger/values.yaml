@@ -419,6 +419,11 @@ calls:
         total: 1200
         # Bytes per second per session: 8000 to 1000000000.
         maxBps: 512000
+        # The total cap (coturn's bps-capacity), each way: a multiple of maxBps, at most
+        # 4294967295. Not a shared meter: every session reserves maxBps of it, used or not, so
+        # it limits the number of sessions to capacityBps / maxBps. 0: what the relay ports
+        # and total allow anyway (20992000 with the defaults), so it refuses nobody.
+        capacityBps: 0
       # coturn's image, <repository>:<tag>@sha256:<digest>. Production: build
       # deploy/docker/coturn.Dockerfile into your own registry like the other images, rebuild
       # it when Alpine ships fixes, and set this to its digest (docs/calls.md §13.7). The
