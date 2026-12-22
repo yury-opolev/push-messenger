@@ -15,6 +15,7 @@
 
 pub mod endpoint;
 pub mod mcp;
+pub mod schema;
 
 use std::io;
 use std::path::PathBuf;

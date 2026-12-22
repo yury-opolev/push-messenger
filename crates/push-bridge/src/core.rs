@@ -10,6 +10,7 @@ mod contact_detail;
 mod contacts;
 mod control;
 mod conversation;
+mod files;
 mod images;
 mod inbound;
 mod loop_guard;
@@ -28,6 +29,8 @@ mod actions_tests;
 mod audit_tests;
 #[cfg(test)]
 mod echo_tests;
+#[cfg(test)]
+mod files_tests;
 #[cfg(test)]
 mod images_tests;
 #[cfg(test)]
@@ -48,7 +51,7 @@ use push_bridge_control::{
 };
 use push_sdk::{
     ActivityState, AgentSettings, CallEvent, CallId, CardBook, ClientMsgId, ConnectionState,
-    ConversationId, Event, InboundPolicy, OutgoingAction, SdkError, UserId,
+    ConversationId, Event, OutgoingAction, SdkError, UserId,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, MissedTickBehavior};
@@ -56,7 +59,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 use crate::actions::ActionResult;
 use crate::backend::{
     ActivityLabels, Backend, BackendCommand, BackendError, BackendEvent, Capability, CommandReply,
-    PermissionMode, Prepared, PromptImage, Responder, TextFormat,
+    PermissionMode, Prepared, Responder, TextFormat,
 };
 use crate::backoff::Backoff;
 use crate::cards::CardKind;
@@ -66,6 +69,7 @@ use crate::render::{TurnRenderer, reply_bodies};
 use crate::state::{PendingKind, State, StateFile};
 use crate::voice::{VoiceSetup, phone::Line, policy::Verdict, session::SessionEvent};
 use clock::Clock;
+use images::Input;
 
 /// How often the core polls the reply, the cards' deadlines and the activity.
 const TICK: Duration = Duration::from_millis(500);
@@ -95,7 +99,7 @@ fn retry_delay(retry: u32) -> Option<Duration> {
 }
 
 /// Where the agent may work and how it starts.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BridgeOptions {
     /// `/cd` accepts only folders inside these.
     pub roots: Vec<PathBuf>,
@@ -105,6 +109,8 @@ pub struct BridgeOptions {
     /// Agent turns without a person after which a chat with another agent is paused
     /// (the loop guard; at least 2); `None`: never.
     pub loop_guard_turns: Option<u32>,
+    /// Where the owner's files are saved; None: .push-inbox in the default folder.
+    pub files: Option<crate::files::config::FilesSetup>,
 }
 
 /// Why the bridge stopped.
@@ -298,23 +304,6 @@ enum Flow {
     Stop,
 }
 
-/// What goes to the backend for the owner: a text and, for a backend that takes them,
-/// images (checked by their content).
-#[derive(Clone, Default)]
-struct Input {
-    text: String,
-    images: Vec<PromptImage>,
-}
-
-impl From<String> for Input {
-    fn from(text: String) -> Self {
-        Self {
-            text,
-            images: Vec::new(),
-        }
-    }
-}
-
 /// An owner's message on its way to the agent ([`Core::arriving`]).
 enum Arriving {
     /// Its images are downloading (download `id`, at most `images` of them).
@@ -422,8 +411,8 @@ struct Core<M: Messenger> {
     answer_timeout: Duration,
     /// The owner's texts stored before this (server time, µs) are not delivered.
     skip_before_us: Option<i64>,
-    /// Which accepted contacts reach the backend (the owner's setting).
-    inbound: InboundPolicy,
+    /// What reaches the backend besides the owner's texts (the owner's settings).
+    intake: inbound::Intake,
     /// Chats with other agents and their turns (see [`loop_guard`]).
     loops: loop_guard::LoopGuard,
     /// The accepted contacts' conversations and questions.
@@ -554,7 +543,7 @@ impl<M: Messenger> Core<M> {
             labels,
             answer_timeout,
             skip_before_us,
-            inbound: InboundPolicy::OwnerOnly,
+            intake: inbound::Intake::default(),
             loops: loop_guard::LoopGuard::new(options.loop_guard_turns),
             contacts: contacts::Contacts::default(),
             state,

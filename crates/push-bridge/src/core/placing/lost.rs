@@ -34,7 +34,7 @@ impl<M: Messenger> Core<M> {
             return;
         }
         // The policy keeps every contact out: none of their texts was meant to arrive.
-        let is_told = self.inbound != InboundPolicy::OwnerOnly;
+        let is_told = self.intake.messages != InboundPolicy::OwnerOnly;
         // Told only once it is marked: else each tick would tell it again.
         if !self.mark_lost_as_told(is_told.then_some(now)) || !is_told {
             return;

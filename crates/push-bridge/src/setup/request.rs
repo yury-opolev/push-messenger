@@ -92,6 +92,7 @@ impl SetupRequest {
             peek: true,
             calls: None,
             loop_guard_turns: None,
+            files: Default::default(),
             tools: true,
             connections: push_mcp_connections::Selection::default(),
         };

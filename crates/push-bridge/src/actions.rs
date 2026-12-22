@@ -72,6 +72,11 @@ impl fmt::Display for Target {
     }
 }
 
+/// The owner: what a `send_file` without `to` goes to.
+fn owner() -> Target {
+    Target::Owner
+}
+
 /// A handle without its `@`; `None` when empty or not one word.
 pub fn handle(text: &str) -> Option<String> {
     let handle = text.trim().trim_start_matches('@');
@@ -119,6 +124,16 @@ pub enum Action {
         #[serde(default)]
         caption: Option<String>,
     },
+    /// Sends the file at `path` (inside the allowed roots) to `to`, the owner by default,
+    /// with `caption`. The server's file policy applies; what it refuses is told to the
+    /// owner.
+    SendFile {
+        path: String,
+        #[serde(default)]
+        caption: Option<String>,
+        #[serde(default = "owner")]
+        to: Target,
+    },
 }
 
 impl Action {
@@ -133,6 +148,7 @@ impl Action {
             Self::Call { .. } => "call",
             Self::Outgoing => "outgoing",
             Self::SendImage { .. } => "send_image",
+            Self::SendFile { .. } => "send_file",
         }
     }
 }

@@ -1,7 +1,10 @@
 //! What [`super::TestMessenger`] recorded: the calls the core made.
 
+use std::path::PathBuf;
+
 use push_sdk::{
-    ActivityState, AttachmentId, ClientMsgId, ConversationId, ImageUpload, MessageId, UserId,
+    ActivityState, AttachmentId, ClientMsgId, ConversationId, ImageUpload, MessageId, OutgoingFile,
+    UserId,
 };
 
 /// One call the core made on a [`super::TestMessenger`].
@@ -60,6 +63,18 @@ pub enum Call {
     SendImages {
         conversation: ConversationId,
         images: Vec<ImageUpload>,
+        caption: String,
+    },
+    /// A file was saved in directory.
+    SaveAttachment {
+        message: MessageId,
+        attachment: AttachmentId,
+        directory: PathBuf,
+    },
+    SendFiles {
+        id: ClientMsgId,
+        conversation: ConversationId,
+        files: Vec<OutgoingFile>,
         caption: String,
     },
 }

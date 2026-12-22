@@ -131,6 +131,14 @@ pub fn peek_text(count: usize, caption: &str) -> String {
     }
 }
 
+/// `text` and the marker of its `count` images, as a contact's message reads to the backend.
+pub fn with_marker(text: String, count: usize) -> String {
+    match count {
+        0 => text,
+        count => with_note(&text, &marker(count)),
+    }
+}
+
 /// `text` followed by `note` on its own line; just `note` when `text` is blank.
 pub fn with_note(text: &str, note: &str) -> String {
     if text.trim().is_empty() {
@@ -230,7 +238,7 @@ pub fn load(
 /// Opens `path` for reading. On Unix without blocking: opening a FIFO would wait for a
 /// writer (the handle is then refused as no regular file; reads of a regular file never
 /// block anyway).
-fn open(path: &Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn open(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -244,7 +252,7 @@ fn open(path: &Path) -> std::io::Result<std::fs::File> {
 /// Whether the file at `path` is still the `file` opened from it: the same size and
 /// times (and, on Unix, the same device and inode). A file replaced after it was opened
 /// (renamed over, or the path pointed elsewhere) differs.
-fn still_at(path: &Path, file: &std::fs::File) -> bool {
+pub(crate) fn still_at(path: &Path, file: &std::fs::File) -> bool {
     let (Ok(at_path), Ok(opened)) = (std::fs::metadata(path), file.metadata()) else {
         return false;
     };

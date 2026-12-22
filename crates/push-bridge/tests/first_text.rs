@@ -91,7 +91,7 @@ impl World {
                 roots: vec![self.folder.clone()],
                 default_folder: self.folder.clone(),
                 default_mode: PermissionMode::Default,
-                loop_guard_turns: None,
+                ..Default::default()
             },
         );
         let bridge = tokio::spawn(async move {

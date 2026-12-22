@@ -3,12 +3,35 @@
 //! by `AgentSettingsEvent`, and the profiles of those who write (an agent, and whose),
 //! kept as the relationships are.
 
-use push_sdk::{AgentSettings, InboundPolicy, SdkError, UserId};
+use std::collections::HashSet;
+
+use push_sdk::{AgentSettings, ClientMsgId, InboundPolicy, SdkError, UserId};
 use tokio::time::Instant;
 
 use super::contacts::CONTACT_FRESH;
 use super::{Core, Internal};
 use crate::messenger::{Messenger, Peer};
+
+/// What the owner's settings let reach the backend besides the owner's own texts.
+#[derive(Debug, Clone)]
+pub(super) struct Intake {
+    /// Which accepted contacts reach the backend.
+    pub(super) messages: InboundPolicy,
+    /// Which accepted contacts' files reach it (as far as `messages` lets them in).
+    pub(super) files: InboundPolicy,
+    /// The messages with files the agent sent, whose refusal by the server is told.
+    pub(super) sent_files: HashSet<ClientMsgId>,
+}
+
+impl Default for Intake {
+    fn default() -> Self {
+        Self {
+            messages: InboundPolicy::OwnerOnly,
+            files: InboundPolicy::OwnerOnly,
+            sent_files: HashSet::new(),
+        }
+    }
+}
 
 impl<M: Messenger> Core<M> {
     /// Reads the agent's settings and its own audit status at start-up; without the
@@ -38,22 +61,36 @@ impl<M: Messenger> Core<M> {
             Err(error) => tracing::warn!(
                 event = "agent_settings_failed",
                 code = error.code(),
-                inbound = self.inbound.as_str()
+                inbound = self.intake.messages.as_str()
             ),
         }
     }
 
     /// The owner's settings, read or reported: the inbound policy applies at once.
     pub(super) fn settings_changed(&mut self, settings: AgentSettings) {
-        if settings.inbound != self.inbound {
+        if settings.inbound != self.intake.messages {
             tracing::info!(event = "inbound_policy", policy = settings.inbound.as_str());
         }
-        self.inbound = settings.inbound;
+        if settings.files != self.intake.files {
+            tracing::info!(event = "files_policy", policy = settings.files.as_str());
+        }
+        self.intake.messages = settings.inbound;
+        self.intake.files = settings.files;
     }
 
     /// Whether the inbound policy lets `peer`, an accepted contact, reach the backend.
     pub(super) fn inbound_allows(&self, peer: Option<&Peer>) -> bool {
-        match self.inbound {
+        self.allows(self.intake.messages, peer)
+    }
+
+    /// Whether the files policy lets peer, an accepted contact the inbound policy lets in,
+    /// send files to the backend.
+    pub(super) fn files_allow(&self, peer: Option<&Peer>) -> bool {
+        self.allows(self.intake.files, peer)
+    }
+
+    fn allows(&self, policy: InboundPolicy, peer: Option<&Peer>) -> bool {
+        match policy {
             InboundPolicy::OwnerOnly => false,
             InboundPolicy::OwnerAgents => {
                 peer.is_some_and(|peer| peer.agent && peer.owner == Some(self.owner))

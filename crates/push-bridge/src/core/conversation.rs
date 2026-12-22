@@ -31,7 +31,7 @@ impl<M: Messenger> Core<M> {
     pub(super) async fn on_messenger(&mut self, event: Event) -> Result<(), BridgeError> {
         match event {
             Event::MessageAdded(message) => self.on_message(message).await,
-            Event::MessageSent(message) => self.cards.sent(&message),
+            Event::MessageSent(message) => self.message_sent(&message),
             Event::SendFailed {
                 client_msg_id,
                 error,
@@ -115,7 +115,7 @@ impl<M: Messenger> Core<M> {
                     return;
                 }
                 if !message.attachments.is_empty() {
-                    return self.owner_images(message).await;
+                    return self.owner_attachments(message).await;
                 }
                 if let Some(text) = message.body {
                     let time = self.clock.now_ms();
@@ -405,6 +405,9 @@ impl<M: Messenger> Core<M> {
     /// The server refused a card: its request is declined.
     async fn send_failed(&mut self, id: ClientMsgId, error: &SdkError) {
         tracing::warn!(event = "send_refused", code = error.code());
+        if self.intake.sent_files.remove(&id) {
+            return self.file_not_sent(error.code());
+        }
         let Some(index) = self
             .open
             .iter()

@@ -31,7 +31,7 @@ async fn waiting_text(away: usize) -> (Harness, PathBuf) {
     (h, blocker)
 }
 
-fn count(captured: &Captured, event: &str) -> usize {
+pub(in crate::core) fn count(captured: &Captured, event: &str) -> usize {
     let logs = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
     let wanted = format!("\"{event}\"");
     logs.lines().filter(|line| line.contains(&wanted)).count()
@@ -42,7 +42,9 @@ fn count(captured: &Captured, event: &str) -> usize {
 /// With only one subscriber alive, tracing asks the thread that meets a log line first
 /// whether anybody wants it. Another test's thread has none, and its "never" would be
 /// kept for all threads. The second subscriber makes tracing ask every one of them.
-fn capture(captured: &Captured) -> (tracing::Dispatch, tracing::subscriber::DefaultGuard) {
+pub(in crate::core) fn capture(
+    captured: &Captured,
+) -> (tracing::Dispatch, tracing::subscriber::DefaultGuard) {
     let info = || tracing_subscriber::EnvFilter::new("info");
     let second = tracing::Dispatch::new(crate::logging::subscriber(std::io::sink, info()));
     let captured = captured.clone();

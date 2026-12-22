@@ -81,32 +81,10 @@ impl<M: Messenger> Core<M> {
                 "a group cannot be called",
             )),
             Action::SendImage { path, caption } => {
-                let (folder, roots) = (self.folder.clone(), self.options.roots.clone());
-                let messenger = self.messenger.clone();
-                let internal = self.internal.clone();
-                let conversation = self.conversation;
-                tokio::spawn(async move {
-                    let caption = caption.unwrap_or_default();
-                    let loaded = tokio::task::spawn_blocking(move || {
-                        crate::images::load(&path, &folder, &roots)
-                    })
-                    .await;
-                    let acted = match loaded {
-                        Ok(Ok((_, image))) => {
-                            match messenger
-                                .send_images(conversation, vec![image], &caption)
-                                .await
-                            {
-                                Ok(id) => Acted::ImageSent { id, caption },
-                                Err(error) => Acted::Finished(ActionResult::from_sdk(&error)),
-                            }
-                        }
-                        Ok(Err(error)) => Acted::Finished(super::images::image_refused(&error)),
-                        Err(_) => Acted::Finished(ActionResult::failed("the file cannot be read")),
-                    };
-                    let _ = internal.send(Internal::Acted { note, reply, acted });
-                });
-                return;
+                return self.send_image(path, caption, (note, reply));
+            }
+            Action::SendFile { path, caption, to } => {
+                Acted::Finished(self.send_file(path, caption, to).await)
             }
             action => {
                 let messenger = self.messenger.clone();
@@ -203,7 +181,7 @@ impl<M: Messenger> Core<M> {
 
     /// Whether the backend may send into `conversation` now; `Some` refuses it: the loop
     /// guard answers `paused` for a chat it paused.
-    fn guard_delivery(&self, conversation: ConversationId) -> Option<ActionResult> {
+    pub(super) fn guard_delivery(&self, conversation: ConversationId) -> Option<ActionResult> {
         self.loop_refusal(conversation)
     }
 
@@ -600,14 +578,17 @@ async fn run_checked<M: Messenger + ?Sized>(
         Action::NotifyOwner { .. } => {
             Acted::Finished(ActionResult::failed("notify_owner runs in the core"))
         }
-        Action::SendImage { .. } => {
-            Acted::Finished(ActionResult::failed("send_image runs in the core"))
+        Action::SendImage { .. } | Action::SendFile { .. } => {
+            Acted::Finished(ActionResult::failed("this action runs in the core"))
         }
     })
 }
 
 /// The user with `handle`; `not_found` when there is none.
-async fn find<M: Messenger + ?Sized>(messenger: &M, text: &str) -> Result<Peer, ActionResult> {
+pub(super) async fn find<M: Messenger + ?Sized>(
+    messenger: &M,
+    text: &str,
+) -> Result<Peer, ActionResult> {
     let Some(handle) = handle(text) else {
         return Err(ActionResult::new(
             ActionCode::NotFound,

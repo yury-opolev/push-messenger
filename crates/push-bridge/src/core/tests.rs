@@ -125,6 +125,7 @@ impl Harness {
                 default_folder: self.work.clone(),
                 default_mode: PermissionMode::Default,
                 loop_guard_turns: self.loop_guard_turns,
+                ..Default::default()
             },
         )
         .with_control(self.hub.handle(), self.hub.calls());
@@ -136,9 +137,8 @@ impl Harness {
         }
         let (stop, stopped) = oneshot::channel::<()>();
         self.stop = Some(stop);
-        self.run = Some(tokio::spawn(bridge.run(async {
-            let _ = stopped.await;
-        })));
+        let shutdown = async { stopped.await.unwrap_or_default() };
+        self.run = Some(tokio::spawn(bridge.run(shutdown)));
     }
 
     pub(super) async fn started() -> Self {

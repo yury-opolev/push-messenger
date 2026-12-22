@@ -16,6 +16,7 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
+use super::schema::tools;
 use super::{ENDPOINT_ENV, Line, Refusal, Reply, TOKEN_ENV, next_line, parse_endpoint};
 use crate::actions::{Action, ActionCode, ActionResult};
 
@@ -195,116 +196,6 @@ fn initialize(params: &Value) -> Value {
         "serverInfo": { "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") },
         "instructions": INSTRUCTIONS,
     })
-}
-
-/// A JSON Schema string property.
-fn text_property(description: &str) -> Value {
-    json!({ "type": "string", "description": description })
-}
-
-fn object_schema(properties: Value, required: &[&str]) -> Value {
-    json!({
-        "type": "object",
-        "properties": properties,
-        "required": required,
-        "additionalProperties": false,
-    })
-}
-
-/// The tools, as `tools/list` gives them.
-pub fn tools() -> Vec<Value> {
-    let handle = "A push-messenger handle, like \"@alice\".";
-    vec![
-        json!({
-            "name": "request_contact",
-            "description": "Ask a push-messenger user to become your contact. You need an \
-                accepted contact before you can message, group or call them.",
-            "inputSchema": object_schema(json!({ "handle": text_property(handle) }), &["handle"]),
-        }),
-        json!({
-            "name": "send_message",
-            "description": "Send a text message: to your owner (\"owner\"), to a contact \
-                (\"@handle\"; opens a direct chat with them if needed) or into a group you \
-                are in (\"group:<id>\"). Use it to answer a message someone sent you.",
-            "inputSchema": object_schema(
-                json!({
-                    "to": text_property("\"owner\", \"@handle\" or \"group:<id>\"."),
-                    "text": text_property("The message."),
-                }),
-                &["to", "text"],
-            ),
-        }),
-        json!({
-            "name": "notify_owner",
-            "description": "Post a short note to your owner in their chat with you, for \
-                news they should see even though they did not ask.",
-            "inputSchema": object_schema(
-                json!({ "text": text_property("The note.") }),
-                &["text"],
-            ),
-        }),
-        json!({
-            "name": "create_group",
-            "description": "Create a group chat with accepted contacts. The result's \
-                \"conversation\" is the group (\"group:<id>\") for send_message and invite.",
-            "inputSchema": object_schema(
-                json!({
-                    "name": text_property("The group's name."),
-                    "members": {
-                        "type": "array",
-                        "items": text_property(handle),
-                        "minItems": 1,
-                        "description": "The accepted contacts to add, by handle.",
-                    },
-                }),
-                &["name", "members"],
-            ),
-        }),
-        json!({
-            "name": "invite",
-            "description": "Add an accepted contact to a group you are in.",
-            "inputSchema": object_schema(
-                json!({
-                    "group": text_property("The group, \"group:<id>\"."),
-                    "member": text_property(handle),
-                }),
-                &["group", "member"],
-            ),
-        }),
-        json!({
-            "name": "call",
-            "description": "Place a voice call to your owner (\"owner\") or an accepted \
-                contact (\"@handle\"); the reason is said when they pick up.",
-            "inputSchema": object_schema(
-                json!({
-                    "to": text_property("\"owner\" or \"@handle\"."),
-                    "reason": text_property("Why you call, said when they pick up."),
-                }),
-                &["to"],
-            ),
-        }),
-        json!({
-            "name": "outgoing",
-            "description": "List your actions waiting for your owner's approval and those \
-                resolved lately.",
-            "inputSchema": object_schema(json!({}), &[]),
-            "annotations": { "readOnlyHint": true },
-        }),
-        json!({
-            "name": "send_image",
-            "description": "Send an image file to your owner, in their direct chat with \
-                you. Only PNG, JPEG, WebP or GIF images (recognised by their content, not \
-                their name) of at most 10 MiB, inside the allowed roots (your working \
-                folders); a relative path is relative to your working folder.",
-            "inputSchema": object_schema(
-                json!({
-                    "path": text_property("The image file's path."),
-                    "caption": text_property("A caption shown with the image."),
-                }),
-                &["path"],
-            ),
-        }),
-    ]
 }
 
 /// The action a `tools/call` asks for: `Err` for a protocol error (no such tool),
@@ -524,7 +415,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tools_list_has_the_eight_actions_with_schemas() {
+    async fn tools_list_has_the_nine_actions_with_schemas() {
         let mut client = Client::start(endpoint(&[]));
         let response = client.request("tools/list", Value::Null).await;
         let tools = response["result"]["tools"].as_array().unwrap().clone();
@@ -539,7 +430,8 @@ mod tests {
                 "invite",
                 "call",
                 "outgoing",
-                "send_image"
+                "send_image",
+                "send_file"
             ]
         );
         for tool in &tools {
@@ -552,6 +444,13 @@ mod tests {
             "array"
         );
         assert_eq!(tools[5]["inputSchema"]["required"], json!(["to"]));
+        let file = &tools[8];
+        assert_eq!(file["inputSchema"]["required"], json!(["path"]));
+        let properties = file["inputSchema"]["properties"].as_object().unwrap();
+        assert_eq!(
+            properties.keys().collect::<Vec<_>>(),
+            ["caption", "path", "to"]
+        );
         let image = &tools[7];
         assert_eq!(image["inputSchema"]["required"], json!(["path"]));
         assert_eq!(image["inputSchema"]["properties"]["path"]["type"], "string");
@@ -592,6 +491,36 @@ mod tests {
                 path: "out/chart.png".into(),
                 caption: Some("the chart".into())
             }
+        );
+    }
+
+    #[tokio::test]
+    async fn send_file_forwards_its_path_caption_and_addressee_and_defaults_to_the_owner() {
+        let done = json!({"result": {"code": "done", "detail": "sent"}});
+        let fake = endpoint(&[done.clone(), done]);
+        let mut client = Client::start(Arc::clone(&fake));
+        let args = json!({"path": "out/log.txt", "caption": "logs", "to": "@bob"});
+        let response = client.call("send_file", args).await;
+        assert_eq!(response["result"]["isError"], false, "{response}");
+        client.call("send_file", json!({"path": "a.zip"})).await;
+        let seen = fake.seen.lock().unwrap().clone();
+        let actions: Vec<Action> = (seen.iter())
+            .map(|line| serde_json::from_value(line["action"].clone()).unwrap())
+            .collect();
+        assert_eq!(
+            actions,
+            [
+                Action::SendFile {
+                    path: "out/log.txt".into(),
+                    caption: Some("logs".into()),
+                    to: Target::Handle("bob".into()),
+                },
+                Action::SendFile {
+                    path: "a.zip".into(),
+                    caption: None,
+                    to: Target::Owner,
+                },
+            ]
         );
     }
 

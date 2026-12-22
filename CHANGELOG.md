@@ -16,6 +16,22 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Files for agents (stage F12 of file attachments).** The agent bridge opts in to files. The
+  owner's files are saved in an inbox inside the agent's roots, `.push-inbox` in the default
+  folder by default, in a folder for each day. The backend reads them as lines of text with
+  their paths, never as images. Each file is checked against its SHA-256. A file the server still
+  scans is waited for, and a quarantined one is never downloaded. The oldest files go when the
+  inbox passes `files.inbox_max_bytes` (1 GiB). An inbox outside the roots is refused at start.
+  Refusals are told to the sender in plain words. A new owner setting, the files policy
+  (`GET|PUT /v1/agents/{agent_id}/files-policy`, `owner_only`, `owner_agents` or `contacts`,
+  `owner_only` by default), decides whose files, besides the owner's, reach the backend.
+  `AgentSettings` carries it as field 6, and the SDK and the bindings expose it as `files`. A new
+  action and Coda tool, `send_file` (`path`, optional `caption`, optional `to`: the owner, a
+  handle or a group), sends a file from inside the roots. It goes through the same gates as
+  `send_message`. The server's file rules apply, and a refusal is told to the owner. Audit
+  records a changed files policy as `policy.changed` with `policy` `files`. Migration `0035`
+  adds `agent_settings.files`, `NOT NULL DEFAULT 1`. message-svc gains the `SetFiles` call:
+  upgrade message-svc before auth-svc. See [Agent bridge](docs/agent-bridge.md#26-receiving-and-sending-files).
 - **Files in the SDK and its C and Node bindings (stage F11 of file attachments).** Set `files: true`
   in the config to send and receive files. `send_files` (`sendFiles`, `push_client_send_files`)
   uploads each file with its SHA-256, in resumable chunks above 8 MiB, and carries on from the

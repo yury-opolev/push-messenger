@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -11,7 +12,7 @@ use push_sdk::{
     ActivityState, AgentSettings, AttachmentId, AttachmentInfo, AuditDisclosure, AuditSelf, Client,
     ClientMsgId, ContactState, ConversationId, ConversationKind, Event, Events, ImageUpload,
     InboundPolicy, Message, MessageId, MessageKind, MessageStatus, OutboxKind, OutgoingAction,
-    OutgoingPolicy, Profile, SdkError, UserId,
+    OutgoingFile, OutgoingPolicy, Profile, ScanState, SdkError, UserId,
 };
 use serde_json::json;
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -160,6 +161,37 @@ pub trait Messenger: TrailLink + Send + Sync + 'static {
         &self,
         _conversation: ConversationId,
         _images: Vec<ImageUpload>,
+        _caption: &str,
+    ) -> Result<ClientMsgId, SdkError> {
+        Err(not_available("attachments"))
+    }
+    /// Saves the file ttachment of message in directory under its cleaned name, never
+    /// over another file, once its size and SHA-256 check out; the path. A file still being
+    /// scanned fails with scan_pending, a blocked one with locked_content, one that does
+    /// not match its checksum with integrity_error.
+    async fn save_attachment(
+        &self,
+        _message: MessageId,
+        _attachment: AttachmentId,
+        _directory: &Path,
+    ) -> Result<PathBuf, SdkError> {
+        Err(not_available("attachments"))
+    }
+    /// Where the scan of ttachment stands on the stored message seq of conversation;
+    /// None when that is not stored.
+    async fn scan_state(
+        &self,
+        _conversation: ConversationId,
+        _seq: i64,
+        _attachment: AttachmentId,
+    ) -> Option<ScanState> {
+        None
+    }
+    /// Queues a message of iles (read when uploaded) with caption in conversation.
+    async fn send_files(
+        &self,
+        _conversation: ConversationId,
+        _files: Vec<OutgoingFile>,
         _caption: &str,
     ) -> Result<ClientMsgId, SdkError> {
         Err(not_available("attachments"))
@@ -431,6 +463,44 @@ impl Messenger for SdkMessenger {
             .send_images(conversation, images, caption)
             .await
             .map(|message| message.client_msg_id)
+    }
+
+    async fn save_attachment(
+        &self,
+        message: MessageId,
+        attachment: AttachmentId,
+        directory: &Path,
+    ) -> Result<PathBuf, SdkError> {
+        self.client
+            .save_attachment(message, attachment, directory)
+            .await
+    }
+
+    async fn scan_state(
+        &self,
+        conversation: ConversationId,
+        seq: i64,
+        attachment: AttachmentId,
+    ) -> Option<ScanState> {
+        let stored = self
+            .client
+            .messages(conversation, Some(seq.saturating_add(1)), 1)
+            .ok()?;
+        let message = stored
+            .into_iter()
+            .find(|message| message.seq == Some(seq))?;
+        let found = message.attachments.iter().find(|a| a.id == attachment);
+        found.map(|attachment| attachment.scan_state)
+    }
+
+    async fn send_files(
+        &self,
+        conversation: ConversationId,
+        files: Vec<OutgoingFile>,
+        caption: &str,
+    ) -> Result<ClientMsgId, SdkError> {
+        let queued = self.client.send_files(conversation, files, caption).await;
+        queued.map(|message| message.client_msg_id)
     }
 }
 

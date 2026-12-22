@@ -206,8 +206,7 @@ impl Messenger for TestMessenger {
         if let Some(error) = self.failure("agent_settings") {
             return Err(error);
         }
-        let inbound = self.lock().inbound.unwrap_or(InboundPolicy::OwnerOnly);
-        Ok(settings(inbound))
+        Ok(self.settings_now())
     }
 
     async fn download_attachment(
@@ -249,6 +248,57 @@ impl Messenger for TestMessenger {
         }
         let id = ClientMsgId::new();
         self.stored(conversation, id, MessageKind::Text, caption, None);
+        Ok(id)
+    }
+
+    async fn save_attachment(
+        &self,
+        message: MessageId,
+        attachment: AttachmentId,
+        directory: &Path,
+    ) -> Result<PathBuf, SdkError> {
+        self.record(Call::SaveAttachment {
+            message,
+            attachment,
+            directory: directory.to_owned(),
+        });
+        let hold = self.lock().download_holds.pop_front();
+        if let Some(hold) = hold {
+            let _ = hold.await;
+        }
+        match self.failure("save_attachment") {
+            Some(error) => Err(error),
+            None => self.save(attachment, directory),
+        }
+    }
+
+    async fn scan_state(
+        &self,
+        _conversation: ConversationId,
+        _seq: i64,
+        attachment: AttachmentId,
+    ) -> Option<ScanState> {
+        self.lock().files.get(&attachment).map(|file| file.scan)
+    }
+
+    async fn send_files(
+        &self,
+        conversation: ConversationId,
+        files: Vec<OutgoingFile>,
+        caption: &str,
+    ) -> Result<ClientMsgId, SdkError> {
+        let id = ClientMsgId::new();
+        self.record(Call::SendFiles {
+            id,
+            conversation,
+            files,
+            caption: caption.to_owned(),
+        });
+        if let Some(error) = self.failure("send_files") {
+            return Err(error);
+        }
+        let refusal = self.failure("upload");
+        self.stored(conversation, id, MessageKind::Text, caption, refusal);
         Ok(id)
     }
 

@@ -16,7 +16,7 @@ use crate::images::{MAX_IMAGE_BYTES, refused};
 use crate::messenger::Call;
 
 /// The backend asks for `action`; its result.
-async fn act(h: &Harness, action: Action) -> ActionResult {
+pub(super) async fn act(h: &Harness, action: Action) -> ActionResult {
     let (request, result) = ActionRequest::new(action);
     h.backend.emit(BackendEvent::Action(request));
     tokio::time::timeout(Duration::from_secs(60), result)
@@ -41,7 +41,7 @@ fn downloads(h: &Harness) -> usize {
 }
 
 /// The last `prompt …` or `steer …` call.
-fn last_prompt(h: &Harness) -> String {
+pub(super) fn last_prompt(h: &Harness) -> String {
     h.backend
         .calls()
         .into_iter()

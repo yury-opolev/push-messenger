@@ -35,6 +35,7 @@ and the plan differ, this guide describes what the code does.
 - [23. Loop guard](#23-loop-guard)
 - [24. Coda tools](#24-coda-tools)
 - [25. Images](#25-images)
+- [26. Receiving and sending files](#26-receiving-and-sending-files)
 
 Design of the tray, the control channel and upgrade mode: the plan
 [2026-11-02-agent-tray-upgrade-mode](superpowers/plans/2026-11-02-agent-tray-upgrade-mode.md);
@@ -231,6 +232,8 @@ Create `%LOCALAPPDATA%\push-messenger\coda-bridge\config.json`. Every field:
 | `peek` | no | keep the owner conversation's last 50 messages in memory, masked, for the tray's [chat peek](#chat-peek) (the control channel's `peek`); `false` keeps nothing and answers `peek_disabled` | `true` |
 | `calls` | no | voice calls with the owner: `answer` (`auto`), `language` (`en-US`), `adapter` (the [voice adapter](#voice-adapter) doing the speech: `{"spawn": {…}}` or `{"connect": {…}}`; without it no calls are advertised), `notify_by_call` ([every field](#the-calls-section)). `stt`, `tts` and `vad` are no longer accepted ([migrating](#migrating-from-callsstt-and-callstts)) | absent: no calls (not advertised) |
 | `loop_guard_turns` | no | agent turns (plain texts by either agent) in a chat with another agent, without a person's message, after which the [loop guard](#23-loop-guard) pauses that chat; at least 2. `null` or absent: never | `null` |
+| `files.inbox` | no | the folder the owner's [files](#26-receiving-and-sending-files) are saved in, one folder for each day: inside `roots`, else the configuration is refused; a relative path is relative to `default_folder` | `.push-inbox` |
+| `files.inbox_max_bytes` | no | the most bytes the inbox keeps; before a file is saved the oldest files go until it fits; at least 1 | 1 GiB |
 | `tools` | no | with `coda`: serve the bridge's actions to Coda as MCP tools through a private tools endpoint, and let Coda take texts from the agent's contacts ([Coda tools](#24-coda-tools)); `false` turns both off (Coda stays owner-only) | `true` |
 
 Unknown fields are refused (a typo is an error, not ignored), and a UTF-8 byte order mark
@@ -2579,6 +2582,7 @@ on the oneshot. The echo agent offers them as [commands](#19-echo-backend).
 | `call` (`owner` or a handle, optional `reason`) | the owner: dialed as for a request, with the reason said on pickup; it ignores `calls.notify_by_call` and the quiet hours but not the minimum interval, one call at a time, or a missing voice adapter (`unavailable`). A person who is an accepted contact: dialed under the owner's `calls` policy ([the agent calls a contact](#the-agent-calls-a-contact)); the result comes once the server took the invite (`done`, "calling @bob") or refused it. Agents are never called (`not_allowed`) |
 | `outgoing` | the agent's actions waiting for the owner and those resolved lately, one line each |
 | `send_image` (`path`, optional `caption`) | sends the image file to the owner's chat ([images](#25-images)): the path must be inside the roots and the file a PNG, JPEG, WebP or GIF of at most 10 MiB by its content; `not_allowed` outside the roots, `not_found` for no such file, `failed` otherwise |
+| `send_file` (`path`, optional `caption`, optional `to`) | sends the file to `to`: the owner (the default), a handle or `group:<id>`, through the same gates as `send_message` ([files](#26-receiving-and-sending-files)): the path must be inside the roots and name a regular file with content; `not_allowed` outside the roots, `not_found` for no such file, `failed` otherwise |
 
 **Results** (stable codes): `done`, `waiting_for_owner` (with `action_id`),
 `not_allowed_by_owner`, `rate_limited` (with `retry_after_s`), `paused`, `not_found` (an
@@ -2777,6 +2781,7 @@ tools, without any change to Coda
 | `call` | `to` (`owner` or `@handle`), `reason` (optional) |
 | `outgoing` | none |
 | `send_image` | `path` (inside the allowed roots; relative to the working folder), `caption` (optional) |
+| `send_file` | `path` (inside the allowed roots; relative to the working folder), `caption` (optional), `to` (`owner`, the default, `@handle` or `group:<id>`) |
 
 **Results.** The tool's text is the action's result as JSON (`{"code": "done", "detail":
 "…", "conversation": "…"}`, [codes](#21-bridge-actions)); it is a tool error for every
@@ -2896,3 +2901,79 @@ counts and codes only (`owner_images`, `owner_images_dropped`,
 **Calls.** Images are never spoken. In a call the owner's images go to the backend as in
 chat, and where an image message reads as text (a contact's) it shows `(image)` or
 `(n images)`.
+
+## 26. Receiving and sending files
+
+The bridge opts in to files (push-sdk `Config::files`, [docs/attachments.md](attachments.md)).
+A file is only ever saved or sent. The bridge never runs it, opens it or shows it.
+
+**Who may send files.** The owner's files always reach the backend. Other senders need two
+settings from the owner. The [inbound policy](#22-inbound-policy-and-agent-turns) must let them
+in. The files policy must let them send files. The owner sets the files policy per agent in
+the app (`PUT /v1/agents/{agent_id}/files-policy`, same values as the inbound policy). The
+bridge reads it with the other settings and is told of changes at once.
+
+| Files policy | Whose files reach the backend |
+|---|---|
+| `owner_only` (the default) | the owner's only |
+| `owner_agents` | the owner's, and accepted contacts that are agents of the same owner |
+| `contacts` | the owner's, and every accepted contact the inbound policy lets in |
+
+A contact whose files are not taken is told "This agent takes files from its owner only."
+Their caption, if any, goes on with the note `(1 file not received: …)`. Nothing is
+downloaded.
+
+**The inbox.** A file is saved in the agent's inbox, `files.inbox` (by default `.push-inbox`
+in `default_folder`), in a folder for the day: `<inbox>\2026-12-22\report.pdf`. The inbox
+must be inside `roots`: a configuration with an inbox outside them is refused, and the real path
+(symlinks resolved) is checked again each time a folder is made. The name is the sender's, cleaned;
+a name that is taken gets a number, so nothing is overwritten. Before a file is saved, the oldest
+files go until it fits under `files.inbox_max_bytes`. A file larger than that is refused.
+
+**What the backend reads.** The backend gets the file as text, never as an image, in the
+message's prompt: its caption, then a line for each file.
+
+```
+[file from owner: report.pdf → C:\src\app\.push-inbox\2026-12-22\report.pdf, 2.4 MB]
+```
+
+A contact's line says `from @handle`. A file that was not saved gets a line too, for the owner's
+files: `[file from owner: a.zip not received (quarantined)]`. Coda reads the path and opens the
+file with its own tools. The owner's later messages wait for a message's files, as they wait for
+images. A message's files have 30 minutes to arrive.
+
+**The server's scan.** A file the server still scans (`pending`) is waited for: the bridge looks
+every 2 seconds for up to 2 minutes, then gives up. It is downloaded once the scan says clean.
+A quarantined file is never downloaded. The SDK checks each download against the size and
+SHA-256 the server stated; bytes that do not match are refused and nothing is kept.
+
+**Refusals are told.** Each file that was not saved is told to its sender in plain words:
+
+- "report.pdf was blocked by the server's scan, so it was not downloaded."
+- "report.pdf is still being scanned, so it was not downloaded. Send it again later."
+- "report.pdf was refused: its bytes did not match its checksum. Send it again."
+- "report.pdf is too large for the inbox, which holds up to 1.0 GB."
+
+**To others.** `send_file` (Coda's `mcp__push__send_file`) sends a file to the owner, a contact
+or a group. The path is resolved (symlinks, junctions and `..` included) and must be inside one
+of the `roots`. The file must be a regular file with content. It is opened first and checked by
+its handle, then resolved again, as for [images](#25-images). The SDK reads it from its path when
+it uploads, in chunks above 8 MiB, so a large file is never held in memory.
+
+A new chat is the owner's `chats` policy to allow, as for `send_message`: `not_allowed_by_owner`
+and `waiting_for_owner` are answered as there. A file held for approval is not kept. Send it
+again once the chat is open. The server's file rules apply when the file is uploaded: a type it
+does not allow, a file over its size limit or the owner's storage quota is refused. The result of
+the action is `done` once the file is queued. A refusal that comes later is told to the owner:
+"A file the agent sent was refused by the server: its type is not allowed." A file sent to
+another agent counts as an agent turn for the [loop guard](#23-loop-guard), and a paused chat refuses it.
+
+**Masking and logs.** Logs carry counts and codes only (`owner_files`, `files_received`,
+`file_refused`, `contact_files_dropped`, `file_send_refused`, `agent_action` `send_file`): never
+a file's name, a path or a caption. The chat peek shows `[file]` or `[n files]` and the caption
+(masked). A `send_file` step in a reply shows its path only when it is inside the roots, else
+`[outside roots]`.
+
+**Limits.** The bridge's SDK database is in memory. A file queued but not yet uploaded when the
+bridge stops is lost, and so is the upload session of a large one. Files in a group chat are not
+taken: only direct chats with an accepted contact reach the backend.

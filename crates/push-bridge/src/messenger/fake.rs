@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod files;
 mod trait_impl;
 
 #[derive(Default)]
@@ -26,11 +27,15 @@ pub(super) struct Recorded {
     pub(super) failures: HashMap<&'static str, VecDeque<SdkError>>,
     /// The inbound policy `agent_settings` answers (`None`: the default, owner only).
     pub(super) inbound: Option<InboundPolicy>,
+    /// The files policy gent_settings answers (`None`: the default, owner only).
+    pub(super) files_policy: Option<InboundPolicy>,
     /// The owner's `chats` policy is not `allowed`: opening a direct chat that does not
     /// exist yet (with anyone but the owner) fails with this error.
     pub(super) chats_gate: Option<SdkError>,
     /// The full images of the attachments delivered, by id.
     pub(super) attachments: HashMap<AttachmentId, Vec<u8>>,
+    /// The files delivered, by id: their names, bytes and where their scan stands.
+    pub(super) files: HashMap<AttachmentId, files::Delivered>,
     /// The next downloads wait for these before they return.
     pub(super) download_holds: VecDeque<oneshot::Receiver<()>>,
     pub(super) script: script::Script,
@@ -40,15 +45,16 @@ pub(super) struct Recorded {
     pub(super) stamps: Vec<Option<push_sdk::SendCorrelation>>,
 }
 
-/// The agent's settings with `inbound`, the outgoing policies at the server's defaults.
-pub fn settings(inbound: InboundPolicy) -> AgentSettings {
+/// The agent's settings with `inbound` and `files`, the outgoing policies at the server's
+/// defaults.
+pub fn settings(inbound: InboundPolicy, files: InboundPolicy) -> AgentSettings {
     AgentSettings {
         inbound,
         requests: OutgoingPolicy::Ask,
         chats: OutgoingPolicy::Ask,
         groups: OutgoingPolicy::Off,
         calls: OutgoingPolicy::Off,
-        files: InboundPolicy::OwnerOnly,
+        files,
     }
 }
 
@@ -129,7 +135,28 @@ impl TestMessenger {
     /// The owner changes the inbound policy: stored, and reported to the core.
     pub fn change_inbound(&self, inbound: InboundPolicy) {
         self.set_inbound(inbound);
-        self.inject(Event::AgentSettingsChanged(settings(inbound)));
+        self.inject(Event::AgentSettingsChanged(self.settings_now()));
+    }
+
+    /// What `agent_settings` answers from now on: the files policy `files`.
+    pub fn set_files_policy(&self, files: InboundPolicy) {
+        self.lock().files_policy = Some(files);
+    }
+
+    /// The owner changes the files policy: stored, and reported to the core.
+    pub fn change_files_policy(&self, files: InboundPolicy) {
+        self.set_files_policy(files);
+        self.inject(Event::AgentSettingsChanged(self.settings_now()));
+    }
+
+    /// The settings as stored now.
+    pub(super) fn settings_now(&self) -> AgentSettings {
+        let recorded = self.lock();
+        let inbound = recorded.inbound.unwrap_or(InboundPolicy::OwnerOnly);
+        settings(
+            inbound,
+            recorded.files_policy.unwrap_or(InboundPolicy::OwnerOnly),
+        )
     }
 
     /// A group the agent is a member of.
@@ -267,22 +294,7 @@ impl TestMessenger {
         caption: &str,
         images: &[(&str, Vec<u8>)],
     ) -> Message {
-        let conversation = self.conversation_with(sender);
-        let mut message = self.message(conversation, sender, MessageKind::Text, caption);
-        for (media_type, bytes) in images {
-            let id = AttachmentId::new();
-            self.lock().attachments.insert(id, bytes.clone());
-            message.attachments.push(AttachmentInfo {
-                id,
-                media_type: (*media_type).to_owned(),
-                size: bytes.len() as u64,
-                width: 1,
-                height: 1,
-                ..AttachmentInfo::default()
-            });
-        }
-        self.inject(Event::MessageAdded(message.clone()));
-        message
+        self.sends_mixed(sender, caption, images, &[])
     }
 
     /// The next download (recorded at once) returns only once the sender is used or

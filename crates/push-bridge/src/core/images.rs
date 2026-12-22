@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use push_sdk::{AttachmentInfo, ClientMsgId, MessageId};
 
-use super::{Arriving, Core, Input, Internal};
+use super::acting::Acted;
+use super::{Arriving, Core, Internal};
 use crate::actions::{ActionCode, ActionResult};
 use crate::backend::PromptImage;
 use crate::images::{self, ImageError, MAX_IMAGE_BYTES, MAX_INBOUND_IMAGES, MAX_QUEUED_IMAGES};
@@ -15,6 +16,23 @@ use crate::messenger::Messenger;
 /// The longest the owner's images of one message may take to download: the owner's
 /// later messages wait for them.
 const DOWNLOAD_DEADLINE: Duration = Duration::from_secs(90);
+
+/// What goes to the backend for the owner: a text and, for a backend that takes them,
+/// images (checked by their content).
+#[derive(Clone, Default)]
+pub(super) struct Input {
+    pub(super) text: String,
+    pub(super) images: Vec<PromptImage>,
+}
+
+impl From<String> for Input {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            images: Vec::new(),
+        }
+    }
+}
 
 impl Arriving {
     /// The images it holds or may hold.
@@ -91,6 +109,42 @@ impl<M: Messenger> Core<M> {
                 }
             };
             let _ = internal.send(Internal::Downloaded { id, input });
+        });
+    }
+
+    /// `send_image`: the image at `path` is loaded and queued in the owner's chat in a
+    /// task; `noted` is the action's note and the way its result goes back.
+    pub(super) fn send_image(
+        &self,
+        path: String,
+        caption: Option<String>,
+        (note, reply): (
+            crate::trail::ActionNote,
+            tokio::sync::oneshot::Sender<ActionResult>,
+        ),
+    ) {
+        let (folder, roots) = (self.folder.clone(), self.options.roots.clone());
+        let messenger = self.messenger.clone();
+        let internal = self.internal.clone();
+        let conversation = self.conversation;
+        tokio::spawn(async move {
+            let caption = caption.unwrap_or_default();
+            let loaded =
+                tokio::task::spawn_blocking(move || images::load(&path, &folder, &roots)).await;
+            let acted = match loaded {
+                Ok(Ok((_, image))) => {
+                    match messenger
+                        .send_images(conversation, vec![image], &caption)
+                        .await
+                    {
+                        Ok(id) => Acted::ImageSent { id, caption },
+                        Err(error) => Acted::Finished(ActionResult::from_sdk(&error)),
+                    }
+                }
+                Ok(Err(error)) => Acted::Finished(image_refused(&error)),
+                Err(_) => Acted::Finished(ActionResult::failed("the file cannot be read")),
+            };
+            let _ = internal.send(Internal::Acted { note, reply, acted });
         });
     }
 

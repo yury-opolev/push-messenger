@@ -12,11 +12,12 @@ use std::time::Duration;
 
 use push_bridge::agent_client::{SignInError, open_client, sign_in_once};
 use push_bridge::backend::Backend;
+use push_bridge::bridge_options::bridge_options;
 use push_bridge::coda::mcp_config::{MCP_DIR, current_user_mcp_file};
 use push_bridge::coda::{CodaBackend, ToolsLink};
 use push_bridge::config::{self, BackendKind, Config};
 use push_bridge::control::{Action, Calls, ControlCall, ControlHandle, ControlHub, error};
-use push_bridge::core::{Bridge, BridgeError, BridgeOptions, CallFlag};
+use push_bridge::core::{Bridge, BridgeError, CallFlag};
 use push_bridge::echo::EchoBackend;
 use push_bridge::enroll_code::read_process_code;
 use push_bridge::forward::forward;
@@ -483,14 +484,8 @@ async fn run(dir: &Path) -> Result<(), Failure> {
         }
         (None, _) => None,
     };
-    let (roots, default_folder) =
-        folders_of(&config, dir).ok_or_else(|| Failure::general("default_folder is not usable"))?;
-    let options = BridgeOptions {
-        roots,
-        default_folder,
-        default_mode: config.default_permission_mode,
-        loop_guard_turns: config.loop_guard_turns,
-    };
+    let options = bridge_options(&config, dir)
+        .ok_or_else(|| Failure::general("default_folder is not usable"))?;
     let (client, events) = open_client(&config, &state).map_err(Failure::client)?;
     let voice = voice_setup(&config, &client, dir);
     let adapter = voice.as_ref().map(|voice| voice.adapter.clone());

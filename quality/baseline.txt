@@ -506,15 +506,15 @@ file-lines	crates/push-bridge/src/backend.rs	509
 file-lines	crates/push-bridge/src/coda/backend.rs	1391
 file-lines	crates/push-bridge/src/coda/backend/tests.rs (tests)	1572
 file-lines	crates/push-bridge/src/config.rs	532
-file-lines	crates/push-bridge/src/core.rs	624
-file-lines	crates/push-bridge/src/core/acting.rs	606
+file-lines	crates/push-bridge/src/core.rs	614
+file-lines	crates/push-bridge/src/core/acting.rs	587
 file-lines	crates/push-bridge/src/core/calling.rs	539
 file-lines	crates/push-bridge/src/core/contacts.rs	550
 file-lines	crates/push-bridge/src/core/tests.rs (tests)	2249
 file-lines	crates/push-bridge/src/core/upgrade.rs	652
 file-lines	crates/push-bridge/src/core/voice.rs	524
 file-lines	crates/push-bridge/src/core/voice_tests.rs (tests)	1930
-file-lines	crates/push-bridge/src/main.rs	709
+file-lines	crates/push-bridge/src/main.rs	704
 file-lines	crates/push-bridge/src/render.rs	694
 file-lines	crates/push-bridge/src/voice/adapter/link.rs	736
 file-lines	crates/push-bridge/src/voice/adapter/router.rs	911
@@ -591,7 +591,6 @@ function-lines	crates/push-bridge Core::new	83
 function-lines	crates/push-bridge Core::on_backend	71
 function-lines	crates/push-bridge Core::open_contact_request	70
 function-lines	crates/push-bridge Core::post_card	63
-function-lines	crates/push-bridge Core::start_action	61
 function-lines	crates/push-bridge Link::open	83
 function-lines	crates/push-bridge Router::pump	80
 function-lines	crates/push-bridge Session::on_notification	126
@@ -602,10 +601,9 @@ function-lines	crates/push-bridge derive	70
 function-lines	crates/push-bridge parse	111,70
 function-lines	crates/push-bridge question_card	61
 function-lines	crates/push-bridge route	88
-function-lines	crates/push-bridge run	204
+function-lines	crates/push-bridge run	198
 function-lines	crates/push-bridge run_checked	130
 function-lines	crates/push-bridge serve	85
-function-lines	crates/push-bridge tools	94
 function-lines	crates/push-bridge validate_adapter	66
 function-lines	crates/push-credentials SecretReloader::watch	75
 function-lines	crates/push-domain Definition::check_layout	115
@@ -759,7 +757,7 @@ statements	crates/push-bridge <CodaBackend as Backend>::command	52
 statements	crates/push-bridge Router::on_audio	42
 statements	crates/push-bridge Session::on_notification	53
 statements	crates/push-bridge parse	44
-statements	crates/push-bridge run	99
+statements	crates/push-bridge run	98
 statements	crates/push-domain Messaging::list_conversations_with	42
 statements	crates/push-domain on_frame	60
 statements	crates/push-domain parse_block	55

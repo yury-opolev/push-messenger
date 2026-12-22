@@ -177,17 +177,17 @@ impl<M: Messenger> Core<M> {
         if !self.inbound_allows(peer.as_ref()) {
             tracing::info!(
                 event = "contact_not_allowed",
-                policy = self.inbound.as_str()
+                policy = self.intake.messages.as_str()
             );
             return self.stranger(user, conversation);
         }
         let agent = peer.is_some_and(|peer| peer.agent);
+        if message.attachments.iter().any(crate::files::is_file) {
+            return self.contact_files(message, agent).await;
+        }
         if let Some(text) = message.body {
             // A contact's images never reach the backend: it reads them as a marker.
-            let text = match message.attachments.len() {
-                0 => text,
-                count => crate::images::with_note(&text, &crate::images::marker(count)),
-            };
+            let text = crate::images::with_marker(text, message.attachments.len());
             self.contact_text(user, conversation, text, agent).await;
         } else if message.attachments.is_empty() {
             // It waited too long, or while the policy still kept its sender out.
@@ -234,7 +234,7 @@ impl<M: Messenger> Core<M> {
     /// A contact's text: `/help` and `/status` run, other commands are the owner's; with
     /// a question open the text answers it; else it goes to the backend. People (not
     /// `agent`s) are told once that the owner reads along.
-    async fn contact_text(
+    pub(super) async fn contact_text(
         &mut self,
         user: UserId,
         conversation: ConversationId,

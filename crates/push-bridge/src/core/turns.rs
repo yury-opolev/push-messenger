@@ -177,12 +177,15 @@ impl<M: Messenger> Core<M> {
         self.release_when_idle().await;
     }
 
-    /// What a step shows of a tool's target: send_image's path only when it is inside
+    /// What a step shows of a tool's target: send_image's or send_file's path only when it is inside
     /// the roots, else `[outside roots]`.
     fn tool_target(&self, tool: &str, target: String) -> String {
-        let send_image =
-            tool == "send_image" || tool.ends_with("__send_image") || tool.ends_with(".send_image");
-        if !send_image
+        let sends = |name: &str| {
+            tool == name
+                || tool.ends_with(&format!("__{name}"))
+                || tool.ends_with(&format!(".{name}"))
+        };
+        if !(sends("send_image") || sends("send_file"))
             || target.is_empty()
             || crate::images::inside_roots(&target, &self.folder, &self.options.roots).is_some()
         {

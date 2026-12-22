@@ -131,7 +131,9 @@ impl<M: Messenger> Core<M> {
     /// The backend's action starts. An image's path is recorded only inside the roots.
     pub(super) fn trail_note(&self, action: &Action) -> ActionNote {
         let image = match action {
-            Action::SendImage { path, .. } => Some(self.image_path_shown(path)),
+            Action::SendImage { path, .. } | Action::SendFile { path, .. } => {
+                Some(self.image_path_shown(path))
+            }
             _ => None,
         };
         ActionNote::of(action, image)
