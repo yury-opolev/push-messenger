@@ -1,6 +1,8 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
+use tokio::time::timeout;
+
 use super::*;
 
 /// A transport that answers from a script, then with `Sent`, and keeps what it was given.
@@ -63,7 +65,7 @@ fn lines(range: std::ops::Range<usize>) -> Vec<Arc<str>> {
 
 #[tokio::test(start_paused = true)]
 async fn a_full_queue_drops_the_newest_lines_and_counts_them_without_waiting() {
-    let lane = Lane::start("test-0", Arc::new(Silent), CancellationToken::new());
+    let (lane, _task) = Lane::start("test-0", Arc::new(Silent), CancellationToken::new());
 
     lane.offer(&lines(0..QUEUE_LINES + 1));
 
@@ -74,7 +76,7 @@ async fn a_full_queue_drops_the_newest_lines_and_counts_them_without_waiting() {
 #[tokio::test(start_paused = true)]
 async fn a_batch_that_must_be_retried_waits_and_then_arrives_in_order() {
     let transport = Scripted::new(&[Delivery::Retry, Delivery::Retry]);
-    let lane = Lane::start("test-0", transport.clone(), CancellationToken::new());
+    let (lane, _task) = Lane::start("test-0", transport.clone(), CancellationToken::new());
 
     lane.offer(&lines(0..3));
     lane.offer(&lines(3..5));
@@ -89,7 +91,7 @@ async fn a_batch_that_must_be_retried_waits_and_then_arrives_in_order() {
 #[tokio::test(start_paused = true)]
 async fn a_batch_that_is_refused_for_good_is_dropped_and_counted() {
     let transport = Scripted::new(&[Delivery::Rejected]);
-    let lane = Lane::start("test-0", transport.clone(), CancellationToken::new());
+    let (lane, _task) = Lane::start("test-0", transport.clone(), CancellationToken::new());
 
     lane.offer(&lines(0..2));
     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -105,7 +107,7 @@ async fn a_batch_that_is_refused_for_good_is_dropped_and_counted() {
 async fn the_shutdown_sends_what_is_queued() {
     let transport = Scripted::new(&[]);
     let shutdown = CancellationToken::new();
-    let lane = Lane::start("test-0", transport.clone(), shutdown.clone());
+    let (lane, _task) = Lane::start("test-0", transport.clone(), shutdown.clone());
     lane.offer(&lines(0..3));
     shutdown.cancel();
 
@@ -126,18 +128,19 @@ async fn a_sink_that_never_answers_cannot_hold_the_shutdown_for_more_than_five_s
 
     let ended = timeout(
         Duration::from_secs(6),
-        run(receiver, Arc::new(Silent), stats, shutdown),
+        run(receiver, Arc::new(Silent), stats.clone(), shutdown),
     )
     .await;
 
     assert!(ended.is_ok());
+    assert_eq!(stats.dropped(), 2);
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_shutdown_during_a_retry_gives_the_batch_up_and_counts_it() {
     let transport = Scripted::new(&[Delivery::Retry, Delivery::Retry, Delivery::Retry]);
     let shutdown = CancellationToken::new();
-    let lane = Lane::start("test-0", transport, shutdown.clone());
+    let (lane, _task) = Lane::start("test-0", transport, shutdown.clone());
     lane.offer(&lines(0..2));
     tokio::time::sleep(Duration::from_millis(2_500)).await;
 
@@ -171,4 +174,39 @@ async fn a_batch_ends_at_five_hundred_lines() {
         .unwrap();
 
     assert_eq!(batch.len(), 500);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_while_a_batch_is_being_collected_sends_it_at_once() {
+    let transport = Scripted::new(&[]);
+    let stop = CancellationToken::new();
+    let (lane, task) = Lane::start("test-0", transport.clone(), stop.clone());
+    lane.offer(&lines(0..3));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    stop.cancel();
+    timeout(Duration::from_millis(500), task)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(transport.lines().len(), 3);
+    assert_eq!(lane.stats().sent(), 3);
+    assert_eq!(lane.stats().dropped(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_during_a_pause_before_a_new_attempt_hands_the_batch_to_the_flush() {
+    let transport = Scripted::new(&[Delivery::Retry]);
+    let stop = CancellationToken::new();
+    let (lane, task) = Lane::start("test-0", transport.clone(), stop.clone());
+    lane.offer(&lines(0..2));
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+
+    stop.cancel();
+    task.await.unwrap();
+
+    assert_eq!(transport.lines(), ["line 0", "line 1"]);
+    assert_eq!(lane.stats().sent(), 2);
+    assert_eq!(lane.stats().dropped(), 0);
 }

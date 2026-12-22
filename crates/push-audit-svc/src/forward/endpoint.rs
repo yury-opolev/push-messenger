@@ -21,27 +21,13 @@ impl Endpoint {
         let refused = || ForwardError::Endpoint(sink.kind.as_str());
         let text = sink.endpoint.as_deref().ok_or_else(refused)?;
         let url = Url::parse(text).map_err(|_| refused())?;
-        let scheme = match sink.kind {
-            ExportSinkType::Syslog => "tls",
-            ExportSinkType::Otlp | ExportSinkType::Webhook => "https",
-        };
-        let plain = url.scheme() != scheme
-            || url.query().is_some()
-            || url.fragment().is_some()
-            || !url.username().is_empty()
-            || url.password().is_some();
-        let host = url.host_str().filter(|host| !host.is_empty());
-        let host = match host {
-            Some(host) if !plain => host.trim_matches(['[', ']']).to_string(),
+        let host = match url.host_str() {
+            Some(host) if !host.is_empty() && is_tls(sink.kind, &url) => host,
             _ => return Err(refused()),
         };
-        let syslog_shape = url.port().is_some() && matches!(url.path(), "" | "/");
-        if sink.kind == ExportSinkType::Syslog && !syslog_shape {
-            return Err(refused());
-        }
+        let host = host.trim_matches(['[', ']']).to_string();
         Ok(Endpoint { url, host })
     }
-
     /// The `host:port` that syslog connects to.
     pub fn address(&self) -> String {
         let port = self.url.port_or_known_default().unwrap_or(443);
@@ -49,6 +35,24 @@ impl Endpoint {
     }
 }
 
+/// Whether `url` is the TLS address of a sink of `kind`, with nothing that could carry a
+/// credential: no query, fragment or user name.
+fn is_tls(kind: ExportSinkType, url: &Url) -> bool {
+    let plain = url.query().is_some()
+        || url.fragment().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some();
+    let shaped = match kind {
+        ExportSinkType::Syslog => url.scheme() == "tls" && is_syslog_address(url),
+        ExportSinkType::Otlp | ExportSinkType::Webhook => url.scheme() == "https",
+    };
+    shaped && !plain
+}
+
+/// A syslog address is a host and a port, with no path.
+fn is_syslog_address(url: &Url) -> bool {
+    url.port().is_some() && matches!(url.path(), "" | "/")
+}
 #[cfg(test)]
 mod tests {
     use super::*;

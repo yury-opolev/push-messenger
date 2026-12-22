@@ -19,6 +19,7 @@ pub struct LaneStats {
     sent: AtomicU64,
     dropped: AtomicU64,
     rejected: AtomicU64,
+    in_flight: AtomicU64,
     last_warning: Mutex<Option<Instant>>,
 }
 
@@ -33,6 +34,15 @@ impl LaneStats {
 
     pub fn rejected(&self) -> u64 {
         self.rejected.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn set_in_flight(&self, lines: u64) {
+        self.in_flight.store(lines, Ordering::Relaxed);
+    }
+
+    /// The lines of the batch in flight, which are no longer in flight after this.
+    pub(super) fn take_in_flight(&self) -> u64 {
+        self.in_flight.swap(0, Ordering::Relaxed)
     }
 
     pub(super) fn add_sent(&self, lines: u64) {

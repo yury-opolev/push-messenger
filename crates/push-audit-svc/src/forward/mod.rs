@@ -14,9 +14,11 @@
 //! | `PUSH_AUDIT_FORWARD_SECRET_<i>` | The credential of sink *i*, from the key named by its `secretKey`. |
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use push_audit::{ExportSink, ExportSinkType};
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
@@ -37,7 +39,7 @@ mod testing;
 mod tls;
 mod webhook;
 
-pub use queue::{Delivery, Lane, QUEUE_LINES, Transport};
+pub use queue::{Delivery, FLUSH_LIMIT, Lane, QUEUE_LINES, Transport};
 
 pub const CA_FILE_VARIABLE: &str = "PUSH_AUDIT_FORWARD_CA_FILE";
 const SECRET_PREFIX: &str = "PUSH_AUDIT_FORWARD_SECRET_";
@@ -92,6 +94,14 @@ impl std::fmt::Debug for ForwardEnv {
 #[derive(Clone, Default)]
 pub struct Forwarders {
     lanes: Vec<Lane>,
+    stop: Arc<Stop>,
+}
+
+/// What ends the sinks: the token, and the tasks to wait for.
+#[derive(Default)]
+struct Stop {
+    token: CancellationToken,
+    tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl Forwarders {
@@ -101,15 +111,27 @@ impl Forwarders {
     }
 
     /// Sinks that send through the given transports, named as `name-index` in the metrics.
-    pub fn of(
-        transports: Vec<(String, Arc<dyn Transport>)>,
-        shutdown: &CancellationToken,
-    ) -> Forwarders {
-        let lanes = transports
-            .into_iter()
-            .map(|(name, transport)| Lane::start(&name, transport, shutdown.clone()))
-            .collect();
-        Forwarders { lanes }
+    pub fn of(transports: Vec<(String, Arc<dyn Transport>)>) -> Forwarders {
+        let stop = Arc::new(Stop::default());
+        let mut lanes = Vec::with_capacity(transports.len());
+        for (name, transport) in transports {
+            let (lane, task) = Lane::start(&name, transport, stop.token.clone());
+            stop.tasks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(task);
+            lanes.push(lane);
+        }
+        Forwarders { lanes, stop }
+    }
+
+    /// Ends the sinks once the drain has stopped: each sends what is queued, for at most
+    /// [FLUSH_LIMIT], and gives up on the rest. Call it after the last offer.
+    pub async fn finish(&self) {
+        self.stop.token.cancel();
+        let tasks = std::mem::take(&mut *self.stop.tasks.lock().unwrap_or_else(|e| e.into_inner()));
+        let ended = futures_util::future::join_all(tasks);
+        let _ = tokio::time::timeout(FLUSH_LIMIT + Duration::from_secs(1), ended).await;
     }
 
     pub fn is_empty(&self) -> bool {
@@ -140,13 +162,9 @@ impl Forwarders {
     }
 }
 
-/// Starts a task for each sink of `sinks`, which sends until `shutdown`. Without sinks it
+/// Starts a task for each sink of `sinks`, which sends until [`Forwarders::finish`]. Without sinks it
 /// starts nothing and loads no certificates.
-pub fn start(
-    sinks: &[ExportSink],
-    env: &ForwardEnv,
-    shutdown: &CancellationToken,
-) -> Result<Forwarders, ForwardError> {
+pub fn start(sinks: &[ExportSink], env: &ForwardEnv) -> Result<Forwarders, ForwardError> {
     if sinks.is_empty() {
         return Ok(Forwarders::none());
     }
@@ -172,20 +190,15 @@ pub fn start(
         };
         transports.push((format!("{}-{index}", sink.kind.as_str()), transport));
     }
-    Ok(Forwarders::of(transports, shutdown))
+    Ok(Forwarders::of(transports))
 }
 
 /// Reads the settings and starts the sinks of `sinks`.
 pub fn open(
     sinks: &[ExportSink],
     lookup: &dyn Fn(&str) -> Option<String>,
-    shutdown: &CancellationToken,
 ) -> Result<Forwarders, ForwardError> {
-    start(
-        sinks,
-        &ForwardEnv::from_lookup(lookup, sinks.len()),
-        shutdown,
-    )
+    start(sinks, &ForwardEnv::from_lookup(lookup, sinks.len()))
 }
 
 /// The credential of sink `index`: none when the sink names no key, an error when it names

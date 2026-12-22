@@ -128,7 +128,7 @@ pub async fn serve(
         }),
         ..Trail::of(&config.audit)
     };
-    let forwarders = forward::open(&config.audit.sink.export, lookup, &shutdown)?;
+    let forwarders = forward::open(&config.audit.sink.export, lookup)?;
     let shared = Shared {
         forwarders: &forwarders,
         config: &config,
@@ -157,6 +157,7 @@ pub async fn serve(
         forwarders: Some(&forwarders),
     };
     drain_with(&connector, &stores, pipeline, settings, &shutdown).await;
+    forwarders.finish().await;
     Ok(())
 }
 

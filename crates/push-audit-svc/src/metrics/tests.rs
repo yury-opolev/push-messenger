@@ -192,7 +192,7 @@ impl crate::forward::Transport for Silent {
 async fn the_page_counts_the_lines_a_forwarding_sink_dropped() {
     let transports: Vec<(String, Arc<dyn crate::forward::Transport>)> =
         vec![("webhook-0".into(), Arc::new(Silent))];
-    let forwarders = Forwarders::of(transports, &CancellationToken::new());
+    let forwarders = Forwarders::of(transports);
     let lines: Vec<Arc<str>> = (0..crate::forward::QUEUE_LINES + 2)
         .map(|_| Arc::from("line"))
         .collect();

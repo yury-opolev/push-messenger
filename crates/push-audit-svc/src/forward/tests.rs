@@ -25,7 +25,7 @@ fn lookup(variables: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
 
 #[tokio::test]
 async fn without_sinks_nothing_starts_and_an_offer_does_nothing() {
-    let forwarders = open(&[], &lookup(&[]), &CancellationToken::new()).unwrap();
+    let forwarders = open(&[], &lookup(&[])).unwrap();
 
     forwarders.offer(&[ChainedLine {
         seq: 1,
@@ -45,20 +45,11 @@ async fn a_secret_key_needs_its_variable() {
         Some("siem"),
     )];
 
-    let missing = start(
-        &sinks,
-        &ForwardEnv::from_lookup(&lookup(&[]), 1),
-        &CancellationToken::new(),
-    );
-    let empty = open(
-        &sinks,
-        &lookup(&[("PUSH_AUDIT_FORWARD_SECRET_0", "")]),
-        &CancellationToken::new(),
-    );
+    let missing = start(&sinks, &ForwardEnv::from_lookup(&lookup(&[]), 1));
+    let empty = open(&sinks, &lookup(&[("PUSH_AUDIT_FORWARD_SECRET_0", "")]));
     let set = open(
         &sinks,
         &lookup(&[("PUSH_AUDIT_FORWARD_SECRET_0", "secret")]),
-        &CancellationToken::new(),
     );
 
     assert!(matches!(
@@ -83,7 +74,6 @@ async fn a_webhook_without_a_secret_key_does_not_start() {
     let started = open(
         &sinks,
         &lookup(&[("PUSH_AUDIT_FORWARD_SECRET_0", "secret")]),
-        &CancellationToken::new(),
     );
 
     assert!(matches!(
@@ -100,7 +90,7 @@ async fn a_plain_endpoint_does_not_start() {
         None,
     )];
 
-    let started = open(&sinks, &lookup(&[]), &CancellationToken::new());
+    let started = open(&sinks, &lookup(&[]));
 
     assert!(matches!(started, Err(ForwardError::Endpoint("otlp"))));
 }
@@ -125,7 +115,7 @@ async fn all_three_kinds_start_with_names_for_the_metrics() {
         ("PUSH_AUDIT_FORWARD_SECRET_2", "secret"),
     ];
 
-    let forwarders = open(&sinks, &lookup(&variables), &CancellationToken::new()).unwrap();
+    let forwarders = open(&sinks, &lookup(&variables)).unwrap();
 
     let page = forwarders.render();
     for name in ["syslog-0", "otlp-1", "webhook-2"] {
@@ -171,7 +161,7 @@ async fn every_sink_gets_each_line_as_it_was_offered() {
         ("a-0".into(), first.clone()),
         ("b-1".into(), second.clone()),
     ];
-    let forwarders = Forwarders::of(transports, &CancellationToken::new());
+    let forwarders = Forwarders::of(transports);
     let lines: Vec<ChainedLine> = crate::forward::testing::chained_lines(3)
         .into_iter()
         .zip(1..)

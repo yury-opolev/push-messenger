@@ -11,7 +11,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use rand::Rng;
 use tokio::sync::mpsc::{self, Receiver, Sender};
-use tokio::time::{Instant, sleep, timeout, timeout_at};
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, sleep, timeout_at};
 use tokio_util::sync::CancellationToken;
 
 use super::metrics::LaneStats;
@@ -25,7 +26,7 @@ const BATCH_BYTES: usize = 1 << 20;
 /// How long a batch waits for more lines.
 const BATCH_WAIT: Duration = Duration::from_secs(2);
 /// How long the lines left at shutdown get to be sent.
-const FLUSH_LIMIT: Duration = Duration::from_secs(5);
+pub const FLUSH_LIMIT: Duration = Duration::from_secs(5);
 const BACKOFF_FIRST_MS: u64 = 1_000;
 const BACKOFF_LAST_MS: u64 = 60_000;
 
@@ -54,18 +55,23 @@ pub struct Lane {
 }
 
 impl Lane {
-    /// Starts the task that sends to `transport` until `shutdown`, then flushes.
-    pub fn start(name: &str, transport: Arc<dyn Transport>, shutdown: CancellationToken) -> Lane {
+    /// Starts the task that sends to `transport` until `stop`, then flushes. The task ends at
+    /// most [`FLUSH_LIMIT`] after `stop`.
+    pub fn start(
+        name: &str,
+        transport: Arc<dyn Transport>,
+        stop: CancellationToken,
+    ) -> (Lane, JoinHandle<()>) {
         let (sender, receiver) = mpsc::channel(QUEUE_LINES);
         let stats = Arc::new(LaneStats::default());
-        tokio::spawn(run(receiver, transport, stats.clone(), shutdown));
-        Lane {
+        let task = tokio::spawn(run(receiver, transport, stats.clone(), stop));
+        let lane = Lane {
             name: name.into(),
             sender,
             stats,
-        }
+        };
+        (lane, task)
     }
-
     /// Queues the lines without waiting. A line that does not fit is dropped and counted.
     pub fn offer(&self, lines: &[Arc<str>]) {
         let dropped = lines
@@ -96,22 +102,27 @@ pub fn backoff(attempt: u32) -> Duration {
     Duration::from_millis(rand::rng().random_range(BACKOFF_FIRST_MS..=ceiling))
 }
 
-/// Takes the next batch: the first line, then more until a limit or the wait is over. `None`
-/// when `shutdown` came or the queue is closed.
+/// Takes the next batch: the first line, then more until a limit, the wait or `stop`. `None`
+/// when `stop` came or the queue is closed.
 pub async fn next_batch(
     receiver: &mut Receiver<Arc<str>>,
-    shutdown: &CancellationToken,
+    stop: &CancellationToken,
 ) -> Option<Vec<Arc<str>>> {
     let first = tokio::select! {
         biased;
-        () = shutdown.cancelled() => return None,
+        () = stop.cancelled() => return None,
         line = receiver.recv() => line?,
     };
     let mut bytes = first.len();
     let mut batch = vec![first];
     let deadline = Instant::now() + BATCH_WAIT;
     while batch.len() < BATCH_LINES && bytes < BATCH_BYTES {
-        let Ok(Some(line)) = timeout_at(deadline, receiver.recv()).await else {
+        let more = tokio::select! {
+            biased;
+            () = stop.cancelled() => break,
+            more = timeout_at(deadline, receiver.recv()) => more,
+        };
+        let Ok(Some(line)) = more else {
             break;
         };
         bytes += line.len();
@@ -120,68 +131,113 @@ pub async fn next_batch(
     Some(batch)
 }
 
+/// Sends until `stop`, then flushes, and gives up on what is left [`FLUSH_LIMIT`] after `stop`.
 async fn run(
     mut receiver: Receiver<Arc<str>>,
     transport: Arc<dyn Transport>,
     stats: Arc<LaneStats>,
-    shutdown: CancellationToken,
+    stop: CancellationToken,
 ) {
-    while let Some(batch) = next_batch(&mut receiver, &shutdown).await {
-        deliver(transport.as_ref(), &batch, &stats, &shutdown).await;
+    let finished = {
+        let working = work(&mut receiver, transport.as_ref(), &stats, &stop);
+        let deadline = async {
+            stop.cancelled().await;
+            sleep(FLUSH_LIMIT).await;
+        };
+        tokio::select! {
+            () = working => true,
+            () = deadline => false,
+        }
+    };
+    if !finished {
+        stats.add_dropped(stats.take_in_flight());
     }
-    flush(&mut receiver, transport.as_ref(), &stats).await;
+    receiver.close();
+    while receiver.try_recv().is_ok() {
+        stats.add_dropped(1);
+    }
 }
 
-/// Sends a batch until the sink takes it or refuses it, or `shutdown` comes.
+async fn work(
+    receiver: &mut Receiver<Arc<str>>,
+    transport: &dyn Transport,
+    stats: &LaneStats,
+    stop: &CancellationToken,
+) {
+    let mut left = None;
+    while let Some(batch) = next_batch(receiver, stop).await {
+        left = deliver(transport, batch, stats, stop).await;
+        if left.is_some() {
+            break;
+        }
+    }
+    flush(receiver, left, transport, stats).await;
+}
+
+/// Sends a batch until the sink takes it or refuses it. When `stop` comes during a pause, the
+/// batch is handed back for the flush.
 async fn deliver(
     transport: &dyn Transport,
-    batch: &[Arc<str>],
+    batch: Vec<Arc<str>>,
     stats: &LaneStats,
-    shutdown: &CancellationToken,
-) {
-    let count = batch.len() as u64;
+    stop: &CancellationToken,
+) -> Option<Vec<Arc<str>>> {
     let mut attempt = 0;
     loop {
-        let answer = tokio::select! {
-            biased;
-            answer = transport.deliver(batch) => answer,
-            () = shutdown.cancelled() => return stats.add_dropped(count),
-        };
-        match answer {
-            Delivery::Sent => return stats.add_sent(count),
-            Delivery::Rejected => return stats.add_rejected(count),
+        match send(transport, &batch, stats).await {
             Delivery::Retry => {}
+            _ => return None,
         }
         tokio::select! {
-            () = shutdown.cancelled() => return stats.add_dropped(count),
+            () = stop.cancelled() => return Some(batch),
             () = sleep(backoff(attempt)) => attempt += 1,
         }
     }
 }
 
-/// Sends what is left once, for at most [`FLUSH_LIMIT`], and counts what stays behind.
-async fn flush(receiver: &mut Receiver<Arc<str>>, transport: &dyn Transport, stats: &LaneStats) {
-    let sending = async {
-        while let Ok(first) = receiver.try_recv() {
-            let mut batch = vec![first];
-            while batch.len() < BATCH_LINES
-                && let Ok(line) = receiver.try_recv()
-            {
-                batch.push(line);
-            }
-            let count = batch.len() as u64;
-            match transport.deliver(&batch).await {
-                Delivery::Sent => stats.add_sent(count),
-                Delivery::Rejected => stats.add_rejected(count),
-                Delivery::Retry => stats.add_dropped(count),
-            }
-        }
-    };
-    let _ = timeout(FLUSH_LIMIT, sending).await;
-    receiver.close();
-    while receiver.try_recv().is_ok() {
-        stats.add_dropped(1);
+/// One attempt to send `batch`, counted as it ends. A batch that is in flight is known to
+/// the stats, so a sink that never answers still has its lines counted.
+async fn send(transport: &dyn Transport, batch: &[Arc<str>], stats: &LaneStats) -> Delivery {
+    let count = batch.len() as u64;
+    stats.set_in_flight(count);
+    let answer = transport.deliver(batch).await;
+    stats.take_in_flight();
+    match answer {
+        Delivery::Sent => stats.add_sent(count),
+        Delivery::Rejected => stats.add_rejected(count),
+        Delivery::Retry => {}
     }
+    answer
+}
+
+/// Sends what is left once: the batch handed back, then the queue. A batch that is not taken
+/// is counted as dropped.
+async fn flush(
+    receiver: &mut Receiver<Arc<str>>,
+    left: Option<Vec<Arc<str>>>,
+    transport: &dyn Transport,
+    stats: &LaneStats,
+) {
+    let mut batches: Vec<Vec<Arc<str>>> = left.into_iter().collect();
+    while !batches.is_empty() || !receiver.is_empty() {
+        let batch = match batches.pop() {
+            Some(batch) => batch,
+            None => take_queued(receiver),
+        };
+        if send(transport, &batch, stats).await == Delivery::Retry {
+            stats.add_dropped(batch.len() as u64);
+        }
+    }
+}
+
+fn take_queued(receiver: &mut Receiver<Arc<str>>) -> Vec<Arc<str>> {
+    let mut batch = Vec::new();
+    while batch.len() < BATCH_LINES
+        && let Ok(line) = receiver.try_recv()
+    {
+        batch.push(line);
+    }
+    batch
 }
 
 #[cfg(test)]
