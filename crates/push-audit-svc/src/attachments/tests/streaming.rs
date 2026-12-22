@@ -277,3 +277,48 @@ async fn a_second_version_after_the_write_fails_the_copy_loudly() {
         "{copied:?}"
     );
 }
+
+#[tokio::test]
+async fn rows_that_a_failing_queue_leaves_unsettled_are_released() {
+    let world = world().await;
+    let (archive, keys) = (memory_archive(), trail_keys(&world));
+    let mut queue = Queue {
+        fail_done: true,
+        ..Queue::default()
+    };
+    let rows = vec![world.row.clone()];
+
+    let failed = copy_rows(&mut queue, rows, &world.source, &archive, &keys).await;
+
+    assert!(failed.is_err());
+    assert_eq!(queue.released, [world.row.object_id]);
+}
+
+#[tokio::test]
+async fn a_shadowed_copy_keeps_its_row_and_is_counted_as_an_alert() {
+    let world = world().await;
+    let (archive, fake) = FakeVersionedBucket::store(Settings::azure());
+    let keys = trail_keys(&world);
+    copy_one(&world.source, &archive, &keys, &world.row)
+        .await
+        .unwrap();
+    fake.replace(&world.row.object_name(), b"other".to_vec())
+        .await
+        .unwrap();
+    let before = shadowed_total();
+    let mut queue = Queue::default();
+
+    let report = copy_rows(
+        &mut queue,
+        vec![world.row.clone()],
+        &world.source,
+        &archive,
+        &keys,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!((report.copied, report.retried), (0, 1));
+    assert_eq!(queue.retried, [world.row.object_id]);
+    assert!(shadowed_total() > before);
+}

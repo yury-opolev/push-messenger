@@ -498,4 +498,14 @@ async fn a_source_that_cannot_open_stops_nothing_until_a_copy_is_due() {
     assert!(idle.is_ok(), "no copy is due, so the source is not opened");
     assert!(blocked.is_err(), "the copy waits for a source that opens");
     assert_eq!(rows(&world).await, 1, "the row stays queued");
+    let due: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM messaging.audit_attachment_copy WHERE next_attempt <= now()",
+    )
+    .fetch_one(&world.owner)
+    .await
+    .unwrap();
+    assert_eq!(
+        due, 1,
+        "the row is due again at the next pass, not after the lease"
+    );
 }

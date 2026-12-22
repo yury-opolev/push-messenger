@@ -127,6 +127,8 @@ async fn the_page_has_the_sizes_and_the_family_gauges_of_each_store() {
         || page.contains("copy_oldest_age_seconds 90\n");
     assert!(age, "{page}");
     assert!(page.contains("push_audit_expiry_lagging 0\n"));
+    assert!(page.contains("# TYPE push_audit_attachment_copy_shadowed_total counter\n"));
+    assert!(page.contains("\npush_audit_attachment_copy_shadowed_total "));
     assert!(page.contains("push_audit_family_bytes{store=\"hot\",family=\"messages\"} 500\n"));
     let share = (GIB * 80).div_ceil(100) * 300 / 400;
     let line =

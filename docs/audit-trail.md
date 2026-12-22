@@ -931,6 +931,7 @@ Long bodies and `content: full` raise the first line of the table. `content: met
 | `push_audit_tiering_lagging`, `push_audit_expiry_lagging` | 1 while the lifecycle rule looks late. |
 | `push_audit_outbox_depth`, `push_audit_sink_healthy` | The records waiting, and the health of the sink writer. |
 | `push_audit_attachment_copies_pending`, `push_audit_attachment_copy_oldest_age_seconds`, `push_audit_attachment_copy_max_attempts` | The copies of attachment bytes that wait, the age of the oldest, and the most attempts of any. |
+| `push_audit_attachment_copy_shadowed_total` | A counter of the copies that have a second version in the archive. A retry never mends it. The row stays, and the log says so at error level. Remove the extra version with the cloud provider's tools. |
 
 There are no Prometheus objects in the chart. Here is a rule set to copy:
 
@@ -948,6 +949,8 @@ groups:
         for: 3d
       - alert: AuditAttachmentCopiesStuck
         expr: push_audit_attachment_copy_oldest_age_seconds > 3600
+      - alert: AuditAttachmentCopyShadowed
+        expr: increase(push_audit_attachment_copy_shadowed_total[1h]) > 0
       - alert: AuditSinkUnhealthy
         expr: push_audit_sink_healthy == 0
         for: 5m
@@ -978,7 +981,7 @@ With `attachments: bytes` and the family `attachments`, the trail keeps a copy o
 
 The bytes are streamed from the attachment store to the archive in parts. A file of 250 MiB takes a few parts of memory, not its size. Before the object is made visible, push-audit reads it from the attachment store a second time and decrypts it. The encrypted bytes of that read must hash as the bytes that were uploaded. The plain bytes must hash as the record says. So the recorded SHA-256 vouches for exactly the bytes in the copy. A copy that fails a check is aborted and leaves nothing in the archive. A changed object is tried again. A plain hash that differs removes the row with `invalid_row`. The object is held and pinned to its version as any other object of the archive is. A copy that exists after a crash must hold the same bytes, which are compared as streams.
 
-Each copier takes its rows with a lease of two hours, so a second pod never copies the same row at the same time. The lease ends early only when the copier settles the row. A row of a copier that crashed is due again after the lease. After the write, push-audit checks that the object has one version only. A second version fails the copy, and the row stays.
+Each copier takes its rows with a lease of two hours, so a second pod never copies the same row at the same time. The lease ends early only when the copier settles the row. A row of a copier that crashed is due again after the lease. A copier that fails to open the source, or loses the queue, gives its rows back at once. After the write, push-audit checks that the object has one version only. A second version fails the copy, and the row stays.
 
 The data key is wrapped by the trail key. With `erasure: cryptoShred` it is wrapped by the data key of the account that sent the attachment. Destroying that key then makes the copied bytes unreadable too. A copy made after the destruction gets a key that is never stored.
 

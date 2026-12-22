@@ -28,6 +28,9 @@ struct Queue {
     done: Vec<Uuid>,
     failed: Vec<(Uuid, String)>,
     retried: Vec<Uuid>,
+    released: Vec<Uuid>,
+    /// Fails done, as a lost connection would.
+    fail_done: bool,
 }
 
 #[async_trait]
@@ -37,6 +40,9 @@ impl CopyQueue for Queue {
     }
 
     async fn done(&mut self, row: &CopyRow) -> Result<(), CopyError> {
+        if self.fail_done {
+            return Err(CopyError::Invalid("the queue is gone".into()));
+        }
         self.done.push(row.object_id);
         Ok(())
     }
@@ -48,6 +54,11 @@ impl CopyQueue for Queue {
 
     async fn retry(&mut self, row: &CopyRow) -> Result<(), CopyError> {
         self.retried.push(row.object_id);
+        Ok(())
+    }
+
+    async fn release(&mut self, rows: &[CopyRow]) -> Result<(), CopyError> {
+        self.released.extend(rows.iter().map(|row| row.object_id));
         Ok(())
     }
 }

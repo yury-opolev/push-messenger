@@ -28,6 +28,10 @@ const DUE: &str = "UPDATE messaging.audit_attachment_copy SET next_attempt = now
 
 const DONE: &str = "DELETE FROM messaging.audit_attachment_copy WHERE object_id = $1";
 
+/// Gives rows back to the queue at once.
+const RELEASE: &str = "UPDATE messaging.audit_attachment_copy SET next_attempt = now() \
+    WHERE object_id = ANY($1)";
+
 const RETRY: &str = "UPDATE messaging.audit_attachment_copy SET attempts = attempts + 1, \
     next_attempt = now() + make_interval(secs => least(power(2, least(attempts, 20)), $2)) \
     WHERE object_id = $1";
@@ -58,6 +62,9 @@ pub trait CopyQueue: Send {
 
     /// Puts the row off, for longer after each attempt.
     async fn retry(&mut self, row: &CopyRow) -> Result<(), CopyError>;
+
+    /// Gives back rows that were taken and not settled, so the next pass takes them again.
+    async fn release(&mut self, rows: &[CopyRow]) -> Result<(), CopyError>;
 }
 
 /// The queue in the messaging database, on the drainer's own connection.
@@ -108,6 +115,15 @@ impl CopyQueue for PgCopyQueue<'_> {
         sqlx::query(RETRY)
             .bind(row.object_id)
             .bind(LONGEST_WAIT)
+            .execute(&mut *self.connection)
+            .await?;
+        Ok(())
+    }
+
+    async fn release(&mut self, rows: &[CopyRow]) -> Result<(), CopyError> {
+        let ids: Vec<Uuid> = rows.iter().map(|row| row.object_id).collect();
+        sqlx::query(RELEASE)
+            .bind(ids)
             .execute(&mut *self.connection)
             .await?;
         Ok(())
