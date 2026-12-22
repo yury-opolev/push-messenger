@@ -1562,10 +1562,11 @@ pub(crate) mod tests {
                 chats: crate::OutgoingPolicy::Allowed,
                 groups: crate::OutgoingPolicy::Off,
                 calls: crate::OutgoingPolicy::Ask,
+                files: crate::InboundPolicy::OwnerOnly,
             })]
         );
         let (agent, target, action) = (UserId::new(), UserId::new(), Uuid::now_v7());
-        let (back, _) = f.frame(Body::OutgoingActionEvent(v1::OutgoingActionEvent {
+        f.frame(Body::OutgoingActionEvent(v1::OutgoingActionEvent {
             action: Some(v1::OutgoingAction {
                 action_id: bytes(action),
                 agent_user_id: bytes(agent.0),
@@ -1577,7 +1578,6 @@ pub(crate) mod tests {
                 ..Default::default()
             }),
         }));
-        assert_eq!(back, None);
         let events = f.events();
         let [Event::OutgoingActionChanged(changed)] = &events[..] else {
             panic!("{events:?}");

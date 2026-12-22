@@ -24,6 +24,7 @@ mod join;
 mod oidc_api;
 mod operator_accounts;
 mod operator_people_audit;
+mod owner_policies;
 mod owners;
 mod stops;
 mod switch;

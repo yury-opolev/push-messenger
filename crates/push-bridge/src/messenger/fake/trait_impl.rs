@@ -1,0 +1,262 @@
+//! The [`Messenger`] calls of the test messenger.
+
+use super::*;
+
+#[async_trait::async_trait]
+impl Messenger for TestMessenger {
+    fn audit(&self, conversation: ConversationId) -> Option<Option<AuditDisclosure>> {
+        self.lock().audit.conversations.get(&conversation).copied()
+    }
+
+    fn audit_status(&self) -> Option<AuditSelf> {
+        self.lock().audit.status
+    }
+
+    fn me(&self) -> UserId {
+        self.me
+    }
+
+    async fn owner(&self) -> Result<UserId, SdkError> {
+        Ok(self.owner)
+    }
+
+    async fn direct(&self, peer: UserId) -> Result<ConversationId, SdkError> {
+        // The same OpenDirect as the agent's actions: only the owner is never gated.
+        if peer == self.owner {
+            return Ok(self.conversation_with(peer));
+        }
+        self.open_direct(peer).await
+    }
+
+    async fn existing_direct(&self, peer: UserId) -> Result<Option<ConversationId>, SdkError> {
+        Ok(self.lock().conversations.get(&peer).copied())
+    }
+
+    async fn is_direct(
+        &self,
+        conversation: ConversationId,
+        peer: UserId,
+    ) -> Result<Option<bool>, SdkError> {
+        self.scripted_kind(conversation, peer).await
+    }
+
+    async fn texts_in(&self, id: ConversationId, at: Range) -> Result<Vec<Message>, SdkError> {
+        self.scripted_history(id, at).await
+    }
+
+    fn send_rich(&self, conversation: ConversationId, body: &str) -> Result<ClientMsgId, SdkError> {
+        check_rich(body)?;
+        if let Some(error) = self.failure("send_rich") {
+            return Err(error);
+        }
+        let id = ClientMsgId::new();
+        self.record(Call::SendRich {
+            conversation,
+            id,
+            body: body.to_owned(),
+        });
+        let stamp = self.trail.correlation();
+        self.lock().stamps.push(stamp);
+        let refusal = {
+            let mut recorded = self.lock();
+            (!recorded.refusals.is_empty()).then(|| recorded.refusals.remove(0))
+        };
+        self.stored(conversation, id, MessageKind::Rich, body, refusal);
+        Ok(id)
+    }
+
+    fn edit_rich(
+        &self,
+        conversation: ConversationId,
+        id: ClientMsgId,
+        body: &str,
+    ) -> Result<(), SdkError> {
+        check_rich(body)?;
+        self.record(Call::EditRich {
+            conversation,
+            id,
+            body: body.to_owned(),
+        });
+        Ok(())
+    }
+
+    fn send_text(&self, conversation: ConversationId, text: &str) -> Result<ClientMsgId, SdkError> {
+        let id = ClientMsgId::new();
+        self.record(Call::SendText {
+            conversation,
+            id,
+            text: text.to_owned(),
+        });
+        self.stored(conversation, id, MessageKind::Text, text, None);
+        Ok(id)
+    }
+
+    async fn activity(
+        &self,
+        conversation: ConversationId,
+        state: ActivityState,
+        label: Option<&str>,
+    ) -> Result<(), SdkError> {
+        self.record(Call::Activity {
+            conversation,
+            state,
+            label: label.map(str::to_owned),
+        });
+        Ok(())
+    }
+
+    async fn profile(&self) -> Option<(String, String)> {
+        Some(("Coda on Devbox".into(), "coda-devbox".into()))
+    }
+
+    async fn owner_name(&self) -> Option<(String, String)> {
+        Some(("Test Owner".into(), "test-owner".into()))
+    }
+
+    async fn reconnect(&self) -> Result<(), SdkError> {
+        self.record(Call::Reconnect);
+        Ok(())
+    }
+
+    async fn contact_state(&self, user: UserId) -> Result<ContactState, SdkError> {
+        self.scripted_relationship(user).await
+    }
+
+    async fn lookup(&self, handle: &str) -> Result<Peer, SdkError> {
+        self.record(Call::Lookup {
+            handle: handle.to_owned(),
+        });
+        if let Some(error) = self.failure("lookup") {
+            return Err(error);
+        }
+        self.lock()
+            .users
+            .get(handle)
+            .cloned()
+            .ok_or_else(|| server_error("not_found"))
+    }
+
+    async fn peers(&self, users: Vec<UserId>) -> Result<Vec<Peer>, SdkError> {
+        self.record(Call::Peers {
+            users: users.clone(),
+        });
+        self.scripted_profiles(&users).await
+    }
+
+    async fn request_contact(&self, user: UserId) -> Result<ContactState, SdkError> {
+        self.record(Call::RequestContact { user });
+        if let Some(error) = self.failure("request_contact") {
+            return Err(error);
+        }
+        let mut recorded = self.lock();
+        let state = recorded
+            .contacts
+            .entry(user)
+            .or_insert(ContactState::RequestedOut);
+        Ok(*state)
+    }
+
+    async fn open_direct(&self, peer: UserId) -> Result<ConversationId, SdkError> {
+        self.record(Call::OpenDirect { peer });
+        if let Some(error) = self.failure("open_direct") {
+            return Err(error);
+        }
+        {
+            let recorded = self.lock();
+            if let Some(error) = recorded
+                .chats_gate
+                .as_ref()
+                .filter(|_| !recorded.conversations.contains_key(&peer))
+            {
+                return Err(error.clone());
+            }
+        }
+        Ok(self.conversation_with(peer))
+    }
+
+    async fn is_group_member(&self, group: ConversationId) -> Result<bool, SdkError> {
+        Ok(self.lock().groups.contains(&group))
+    }
+
+    async fn create_group(
+        &self,
+        title: &str,
+        members: Vec<UserId>,
+    ) -> Result<ConversationId, SdkError> {
+        self.record(Call::CreateGroup {
+            title: title.to_owned(),
+            members,
+        });
+        if let Some(error) = self.failure("create_group") {
+            return Err(error);
+        }
+        Ok(self.add_group())
+    }
+
+    async fn add_members(&self, group: ConversationId, users: Vec<UserId>) -> Result<(), SdkError> {
+        self.record(Call::AddMembers { group, users });
+        match self.failure("add_members") {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    async fn agent_settings(&self) -> Result<AgentSettings, SdkError> {
+        self.record(Call::AgentSettings);
+        if let Some(error) = self.failure("agent_settings") {
+            return Err(error);
+        }
+        let inbound = self.lock().inbound.unwrap_or(InboundPolicy::OwnerOnly);
+        Ok(settings(inbound))
+    }
+
+    async fn download_attachment(
+        &self,
+        message: MessageId,
+        attachment: AttachmentId,
+    ) -> Result<Vec<u8>, SdkError> {
+        self.record(Call::DownloadAttachment {
+            message,
+            attachment,
+        });
+        let hold = self.lock().download_holds.pop_front();
+        if let Some(hold) = hold {
+            let _ = hold.await;
+        }
+        if let Some(error) = self.failure("download_attachment") {
+            return Err(error);
+        }
+        self.lock()
+            .attachments
+            .get(&attachment)
+            .cloned()
+            .ok_or_else(|| server_error("not_found"))
+    }
+
+    async fn send_images(
+        &self,
+        conversation: ConversationId,
+        images: Vec<ImageUpload>,
+        caption: &str,
+    ) -> Result<ClientMsgId, SdkError> {
+        self.record(Call::SendImages {
+            conversation,
+            images,
+            caption: caption.to_owned(),
+        });
+        if let Some(error) = self.failure("send_images") {
+            return Err(error);
+        }
+        let id = ClientMsgId::new();
+        self.stored(conversation, id, MessageKind::Text, caption, None);
+        Ok(id)
+    }
+
+    async fn outgoing_actions(&self) -> Result<Vec<OutgoingAction>, SdkError> {
+        self.record(Call::OutgoingActions);
+        if let Some(error) = self.failure("outgoing_actions") {
+            return Err(error);
+        }
+        Ok(self.lock().outgoing.clone())
+    }
+}

@@ -394,7 +394,7 @@ pub(crate) fn agent_settings(settings: &AgentSettings) -> v1::AgentSettings {
         chats: outgoing_policy(settings.chats).into(),
         groups: outgoing_policy(settings.groups).into(),
         calls: outgoing_policy(settings.calls).into(),
-        files: 0,
+        files: inbound_policy(settings.files).into(),
     }
 }
 

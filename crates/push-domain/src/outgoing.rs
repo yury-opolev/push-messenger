@@ -348,6 +348,18 @@ where
         .await
     }
 
+    /// Sets who reaches the agent's backend with files, for its owner, and tells the agent.
+    /// Returns the settings now stored.
+    pub async fn set_files_policy(
+        &self,
+        owner: UserId,
+        agent: UserId,
+        files: InboundPolicy,
+    ) -> DomainResult<AgentSettings> {
+        self.change_settings(owner, agent, |settings| AgentSettings { files, ..settings })
+            .await
+    }
+
     async fn change_settings(
         &self,
         owner: UserId,

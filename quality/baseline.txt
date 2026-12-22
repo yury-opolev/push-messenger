@@ -499,9 +499,8 @@ file-lines	bindings/node/src/client.rs	653
 file-lines	crates/push-auth-core/src/api.rs	929
 file-lines	crates/push-auth-core/src/devices.rs	534
 file-lines	crates/push-auth-core/src/entra/mod.rs (tests)	1073
-file-lines	crates/push-auth-core/src/owners.rs	1219
+file-lines	crates/push-auth-core/src/owners.rs	1154
 file-lines	crates/push-auth-core/src/tests/agents.rs (tests)	1593
-file-lines	crates/push-auth-core/src/tests/owners.rs (tests)	1101
 file-lines	crates/push-blob/src/config.rs	669
 file-lines	crates/push-bridge/src/backend.rs	509
 file-lines	crates/push-bridge/src/coda/backend.rs	1391
@@ -516,14 +515,13 @@ file-lines	crates/push-bridge/src/core/upgrade.rs	652
 file-lines	crates/push-bridge/src/core/voice.rs	524
 file-lines	crates/push-bridge/src/core/voice_tests.rs (tests)	1930
 file-lines	crates/push-bridge/src/main.rs	709
-file-lines	crates/push-bridge/src/messenger.rs	953
 file-lines	crates/push-bridge/src/render.rs	694
 file-lines	crates/push-bridge/src/voice/adapter/link.rs	736
 file-lines	crates/push-bridge/src/voice/adapter/router.rs	911
 file-lines	crates/push-domain/src/calls/machine.rs	679
 file-lines	crates/push-domain/src/calls/tests/machine.rs (tests)	1545
 file-lines	crates/push-domain/src/memory.rs	2002
-file-lines	crates/push-domain/src/model.rs	596
+file-lines	crates/push-domain/src/model.rs	570
 file-lines	crates/push-domain/src/templates/definition.rs	820
 file-lines	crates/push-gateway/src/hub.rs	543
 file-lines	crates/push-gateway/src/server.rs	1339
@@ -548,7 +546,7 @@ file-lines	crates/push-sdk/src/media/driver.rs	700
 file-lines	crates/push-sdk/src/owners.rs	632
 file-lines	crates/push-sdk/src/store.rs	859
 file-lines	crates/push-sdk/src/testing.rs	899
-file-lines	crates/push-store/src/store.rs	2144
+file-lines	crates/push-store/src/store.rs	2105
 file-lines	crates/push-testkit/src/scenarios/outgoing.rs (tests)	1035
 file-lines	crates/push-tray-core/src/glyph.rs	683
 file-lines	crates/push-tray-core/src/supervisor.rs	1206

@@ -16,11 +16,10 @@ use push_proto::internal::v1::agent_owners_client::AgentOwnersClient;
 use push_proto::internal::v1::{
     self as internal, AgentCallHistoryRequest, AgentHistoryRequest, AgentPeerRequest, AgentRef,
     ResolveAction, ResolveOutgoingRequest, ResolveRequest, SetAgentPolicyRequest,
-    SetInboundRequest, SetOutgoingRequest,
+    SetOutgoingRequest,
 };
 use push_proto::v1::{
-    self as v1, ContactState, ErrorCode, HistoryPage, InboundPolicy, OutgoingKind, OutgoingPolicy,
-    OutgoingState,
+    self as v1, ContactState, ErrorCode, HistoryPage, OutgoingKind, OutgoingPolicy, OutgoingState,
 };
 use push_proto::{error_from_status, id, id_bytes};
 use serde::Deserialize;
@@ -34,10 +33,13 @@ use crate::calls::{CallCursor, CallEntry};
 use crate::directory::{MessageSvc, message_svc};
 use crate::error::AuthError;
 use crate::limits::Action;
+use crate::owner_inbound::{self, files_name, inbound_name};
 use crate::profiles::PublicProfile;
 use crate::rules::Invalid;
 use crate::service::Auth;
 use crate::templates::rfc3339;
+
+pub use crate::owner_inbound::Inbound;
 
 /// The policy names of the API, in the order of their codes.
 pub const POLICIES: [&str; 5] = [
@@ -71,6 +73,8 @@ pub const INBOUND_POLICIES: [&str; 3] = ["owner_only", "owner_agents", "contacts
 pub struct AgentSettings {
     /// One of [`INBOUND_POLICIES`].
     pub inbound: &'static str,
+    /// One of [`INBOUND_POLICIES`]: who reaches the backend with files.
+    pub files: &'static str,
     /// One of [`OUTGOING_POLICIES`] per kind of [`OUTGOING_KINDS`].
     pub outgoing: [&'static str; 4],
 }
@@ -80,6 +84,7 @@ impl Default for AgentSettings {
     fn default() -> Self {
         Self {
             inbound: "owner_only",
+            files: "owner_only",
             outgoing: ["ask", "ask", "off", "off"],
         }
     }
@@ -190,11 +195,13 @@ pub trait AgentOwnerApi: crate::stops::AgentStopApi + std::fmt::Debug {
         agent: Uuid,
         change: [Option<&'static str>; 4],
     ) -> Result<AgentSettings, AuthError>;
-    /// Sets the inbound policy (one of [`INBOUND_POLICIES`]); the settings now.
+    /// Sets the inbound policy, or the one for files (one of [`INBOUND_POLICIES`]); the
+    /// settings now.
     async fn set_inbound(
         &self,
         owner: Uuid,
         agent: Uuid,
+        which: Inbound,
         policy: &'static str,
     ) -> Result<AgentSettings, AuthError>;
     /// The agent's waiting actions, oldest first.
@@ -339,30 +346,13 @@ fn outgoing_code(name: &str) -> Option<OutgoingPolicy> {
     })
 }
 
-fn inbound_name(policy: InboundPolicy) -> Result<&'static str, AuthError> {
-    Ok(match policy {
-        InboundPolicy::OwnerOnly => "owner_only",
-        InboundPolicy::OwnerAgents => "owner_agents",
-        InboundPolicy::Contacts => "contacts",
-        InboundPolicy::Unspecified => return Err(malformed("an inbound policy")),
-    })
-}
-
-fn inbound_code(name: &str) -> Option<InboundPolicy> {
-    Some(match name {
-        "owner_only" => InboundPolicy::OwnerOnly,
-        "owner_agents" => InboundPolicy::OwnerAgents,
-        "contacts" => InboundPolicy::Contacts,
-        _ => return None,
-    })
-}
-
-fn settings_of(reply: internal::AgentSettingsReply) -> Result<AgentSettings, AuthError> {
+pub(crate) fn settings_of(reply: internal::AgentSettingsReply) -> Result<AgentSettings, AuthError> {
     let settings = reply
         .settings
         .ok_or_else(|| malformed("missing settings"))?;
     Ok(AgentSettings {
         inbound: inbound_name(settings.inbound())?,
+        files: files_name(settings.files())?,
         outgoing: [
             outgoing_name(settings.requests())?,
             outgoing_name(settings.chats())?,
@@ -665,22 +655,10 @@ impl AgentOwnerApi for GrpcAgentOwners {
         &self,
         owner: Uuid,
         agent: Uuid,
+        which: Inbound,
         policy: &'static str,
     ) -> Result<AgentSettings, AuthError> {
-        let code = inbound_code(policy).ok_or(AuthError::Invalid(Invalid {
-            field: "policy",
-            reason: "expected owner_only, owner_agents or contacts",
-        }))?;
-        let reply = self
-            .client
-            .clone()
-            .set_inbound(SetInboundRequest {
-                agent: Some(of(owner, agent)),
-                policy: code.into(),
-            })
-            .await
-            .map_err(|status| refused("SetInbound", &status))?;
-        settings_of(reply.into_inner())
+        owner_inbound::set(&self.client, (owner, agent), which, policy).await
     }
 
     async fn outgoing(&self, owner: Uuid, agent: Uuid) -> Result<Vec<OutgoingAction>, AuthError> {
@@ -793,6 +771,7 @@ impl AgentOwnerApi for NoAgentOwners {
         &self,
         _: Uuid,
         _: Uuid,
+        _: Inbound,
         _: &'static str,
     ) -> Result<AgentSettings, AuthError> {
         Err(AuthError::Unavailable)
@@ -1160,7 +1139,7 @@ pub(crate) async fn calls(
 }
 
 /// `name` if it is one of `known`.
-fn known(known: &[&'static str], name: &str) -> Option<&'static str> {
+pub(crate) fn known(known: &[&'static str], name: &str) -> Option<&'static str> {
     known.iter().copied().find(|known| *known == name)
 }
 
@@ -1229,54 +1208,6 @@ pub(crate) async fn put_outgoing_policy(
         let settings = api.agent_owners.set_outgoing(owner, agent, change).await?;
         audit.outgoing = Some(settings.outgoing);
         Ok(Json(outgoing_json(settings)).into_response())
-    }
-    .await;
-    finish(result, audit)
-}
-
-/// `GET /v1/agents/{agent_id}/inbound-policy`: `{"policy": "owner_only"}`.
-pub(crate) async fn get_inbound_policy(
-    State(api): State<Api>,
-    headers: HeaderMap,
-    ClientIp(ip): ClientIp,
-    Path(agent_id): Path<String>,
-) -> Response {
-    let mut audit = OwnerAudit::default();
-    let result = async {
-        let (owner, agent) = owner_of(&api, &headers, ip, &agent_id, &mut audit).await?;
-        let settings = api.agent_owners.settings(owner, agent).await?;
-        audit.policy = Some(settings.inbound);
-        Ok(Json(json!({ "policy": settings.inbound })).into_response())
-    }
-    .await;
-    finish(result, audit)
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct InboundBody {
-    policy: String,
-}
-
-/// `PUT /v1/agents/{agent_id}/inbound-policy {"policy"}`: the policy now.
-pub(crate) async fn put_inbound_policy(
-    State(api): State<Api>,
-    headers: HeaderMap,
-    ClientIp(ip): ClientIp,
-    Path(agent_id): Path<String>,
-    body: Result<JsonBody<InboundBody>, AuthError>,
-) -> Response {
-    let mut audit = OwnerAudit::default();
-    let result = async {
-        let (owner, agent) = owner_of(&api, &headers, ip, &agent_id, &mut audit).await?;
-        let JsonBody(body) = body?;
-        let policy = known(&INBOUND_POLICIES, &body.policy).ok_or(AuthError::Invalid(Invalid {
-            field: "policy",
-            reason: "expected owner_only, owner_agents or contacts",
-        }))?;
-        let settings = api.agent_owners.set_inbound(owner, agent, policy).await?;
-        audit.policy = Some(settings.inbound);
-        Ok(Json(json!({ "policy": settings.inbound })).into_response())
     }
     .await;
     finish(result, audit)

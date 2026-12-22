@@ -264,6 +264,8 @@ export type OutgoingPolicy = 'allowed' | 'ask' | 'off';
 /** An agent's settings, set by its owner (proactive agents). */
 export interface AgentSettings {
   inbound: 'ownerOnly' | 'ownerAgents' | 'contacts';
+  /** Who reaches the backend with files. */
+  files: 'ownerOnly' | 'ownerAgents' | 'contacts';
   requests: OutgoingPolicy;
   chats: OutgoingPolicy;
   groups: OutgoingPolicy;

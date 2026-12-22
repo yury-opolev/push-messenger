@@ -132,6 +132,7 @@ pub enum PolicyName {
     Inbound,
     Outgoing,
     Calls,
+    Files,
 }
 
 /// A new policy value for an account.

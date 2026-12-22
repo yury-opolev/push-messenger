@@ -50,7 +50,12 @@ pub(crate) async fn policies<T: Tx>(
     let Some(settings) = at.recording(RecordKind::PolicyChanged) else {
         return Ok(());
     };
-    for policy in [PolicyName::Inbound, PolicyName::Outgoing, PolicyName::Calls] {
+    for policy in [
+        PolicyName::Inbound,
+        PolicyName::Outgoing,
+        PolicyName::Calls,
+        PolicyName::Files,
+    ] {
         let value = settings_value(&after, policy);
         if settings_value(&before, policy) == value {
             continue;
@@ -168,6 +173,7 @@ fn settings_value(settings: &AgentSettings, policy: PolicyName) -> String {
     match policy {
         PolicyName::Inbound => settings.inbound.as_str().to_string(),
         PolicyName::Calls => settings.calls.as_str().to_string(),
+        PolicyName::Files => settings.files.as_str().to_string(),
         PolicyName::Outgoing | PolicyName::Connection => format!(
             "requests:{}/chats:{}/groups:{}",
             settings.requests.as_str(),
@@ -193,5 +199,6 @@ fn policy_name(policy: PolicyName) -> &'static str {
         PolicyName::Inbound => "inbound",
         PolicyName::Outgoing => "outgoing",
         PolicyName::Calls => "calls",
+        PolicyName::Files => "files",
     }
 }

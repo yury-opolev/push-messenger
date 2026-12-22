@@ -394,6 +394,21 @@ where
         Ok(settings_reply(&settings))
     }
 
+    async fn set_files(
+        &self,
+        request: Request<SetInboundRequest>,
+    ) -> Result<Response<AgentSettingsReply>, Status> {
+        let request = request.into_inner();
+        let (owner, agent) = agent_ref(request.agent.as_ref())?;
+        let files = inbound_policy_from_wire(request.policy)?;
+        let settings = self
+            .messaging
+            .set_files_policy(owner, agent, files)
+            .await
+            .map_err(domain_error)?;
+        Ok(settings_reply(&settings))
+    }
+
     async fn list_outgoing(
         &self,
         request: Request<AgentRef>,

@@ -383,6 +383,8 @@ service AgentOwners {
   rpc SetOutgoing(SetOutgoingRequest) returns (AgentSettingsReply);
   // Sets who reaches the agent's backend; the agent is told (AgentSettingsEvent).
   rpc SetInbound(SetInboundRequest) returns (AgentSettingsReply);
+  // Sets who reaches the agent's backend with files; the agent is told (AgentSettingsEvent).
+  rpc SetFiles(SetInboundRequest) returns (AgentSettingsReply);
   // The agent's actions waiting for the owner, oldest first.
   rpc ListOutgoing(AgentRef) returns (OutgoingActions);
   // Approves (carries out as the agent) or declines a waiting action. One that is not
@@ -491,6 +493,7 @@ message SetOutgoingRequest {
   optional push.v1.OutgoingPolicy calls = 5;
 }
 
+// Also what SetFiles takes: the policy for files, with the same values.
 message SetInboundRequest {
   AgentRef agent = 1;
   push.v1.InboundPolicy policy = 2;

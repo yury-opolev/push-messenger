@@ -435,16 +435,20 @@ fn outgoing_policy(policy: OutgoingPolicy) -> &'static str {
     }
 }
 
-/// `{"inbound": "ownerOnly" | "ownerAgents" | "contacts", "requests", "chats", "groups",
-/// "calls"}`, each of the last four `"allowed"`, `"ask"` or `"off"`.
-pub fn agent_settings(settings: &AgentSettings) -> Value {
-    let inbound = match settings.inbound {
+fn inbound_name(policy: InboundPolicy) -> &'static str {
+    match policy {
         InboundPolicy::OwnerOnly => "ownerOnly",
         InboundPolicy::OwnerAgents => "ownerAgents",
         InboundPolicy::Contacts => "contacts",
-    };
+    }
+}
+
+/// `{"inbound": "ownerOnly" | "ownerAgents" | "contacts", "files" (as inbound), "requests", "chats", "groups",
+/// "calls"}`, each of the last four `"allowed"`, `"ask"` or `"off"`.
+pub fn agent_settings(settings: &AgentSettings) -> Value {
     json!({
-        "inbound": inbound,
+        "inbound": inbound_name(settings.inbound),
+        "files": inbound_name(settings.files),
         "requests": outgoing_policy(settings.requests),
         "chats": outgoing_policy(settings.chats),
         "groups": outgoing_policy(settings.groups),
@@ -962,6 +966,7 @@ mod tests {
             chats: OutgoingPolicy::Allowed,
             groups: OutgoingPolicy::Off,
             calls: OutgoingPolicy::Ask,
+            files: InboundPolicy::Contacts,
         }
     }
 
@@ -986,7 +991,7 @@ mod tests {
         let agent = UserId::new();
         assert_eq!(
             event(&Event::AgentSettingsChanged(settings())),
-            json!({"type": "agentSettingsChanged", "settings": {"inbound": "ownerAgents",
+            json!({"type": "agentSettingsChanged", "settings": {"inbound": "ownerAgents", "files": "contacts",
                    "requests": "ask", "chats": "allowed", "groups": "off", "calls": "ask"}})
         );
         assert_eq!(

@@ -1383,7 +1383,7 @@ async fn an_agent_reads_its_own_settings_and_actions_and_people_may_not() {
             chats: v1::OutgoingPolicy::Ask.into(),
             groups: v1::OutgoingPolicy::Off.into(),
             calls: v1::OutgoingPolicy::Off.into(),
-            ..Default::default()
+            files: v1::InboundPolicy::OwnerOnly.into(),
         })
     );
     for (person, body) in [(&owner, &settings), (&peer, &actions)] {

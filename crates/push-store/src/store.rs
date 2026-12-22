@@ -7,14 +7,15 @@ use push_domain::templates::TemplateRef;
 use push_domain::{
     AgentPolicy, AgentSettings, Attachment, AttachmentId, ClientMsgId, ContactState, Conversation,
     ConversationFlags, ConversationId, ConversationOverview, DeviceId, DeviceState, DomainError,
-    DomainResult, Entry, EntryKind, GroupPositions, InboundPolicy, InsertOutcome, InviteRecord,
-    Member, MessageId, OutgoingAction, OutgoingError, OutgoingKind, OutgoingPolicy, OutgoingState,
-    PublisherOwner, Store, StoredTemplate, TemplateEvent, TemplateStatus, Tx, UserId,
+    DomainResult, Entry, EntryKind, GroupPositions, InsertOutcome, InviteRecord, Member, MessageId,
+    OutgoingAction, OutgoingError, OutgoingKind, OutgoingState, PublisherOwner, Store,
+    StoredTemplate, TemplateEvent, TemplateStatus, Tx, UserId,
 };
 use sqlx::postgres::{PgPool, PgRow};
 use sqlx::{PgConnection, Postgres, Row, Transaction};
 use uuid::Uuid;
 
+use crate::agent_settings;
 use crate::attachments;
 use crate::codes::{Code, decode, encode};
 use crate::error::store_error;
@@ -1507,29 +1508,7 @@ impl Tx for PgTx {
     }
 
     async fn agent_settings(&mut self, agent: UserId) -> DomainResult<AgentSettings> {
-        let row: Option<(i16, i16, i16, i16, i16)> = sqlx::query_as(
-            "SELECT inbound, requests, chats, groups, calls FROM messaging.agent_settings \
-             WHERE agent_user_id = $1",
-        )
-        .bind(agent.0)
-        .fetch_optional(self.conn())
-        .await
-        .map_err(store_error)?;
-        let Some((inbound, requests, chats, groups, calls)) = row else {
-            return Ok(AgentSettings::default());
-        };
-        let outgoing = |code: i16| {
-            OutgoingPolicy::from_code(code)
-                .ok_or_else(|| DomainError::Store(format!("unknown outgoing policy {code}")))
-        };
-        Ok(AgentSettings {
-            inbound: InboundPolicy::from_code(inbound)
-                .ok_or_else(|| DomainError::Store(format!("unknown inbound policy {inbound}")))?,
-            requests: outgoing(requests)?,
-            chats: outgoing(chats)?,
-            groups: outgoing(groups)?,
-            calls: outgoing(calls)?,
-        })
+        agent_settings::read(self.conn(), agent).await
     }
 
     async fn set_agent_settings(
@@ -1538,27 +1517,8 @@ impl Tx for PgTx {
         settings: &AgentSettings,
         at: DateTime<Utc>,
     ) -> DomainResult<()> {
-        sqlx::query(
-            "INSERT INTO messaging.agent_settings \
-             (agent_user_id, inbound, requests, chats, groups, calls, changed_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (agent_user_id) \
-             DO UPDATE SET inbound = excluded.inbound, requests = excluded.requests, \
-                chats = excluded.chats, groups = excluded.groups, calls = excluded.calls, \
-                changed_at = excluded.changed_at",
-        )
-        .bind(agent.0)
-        .bind(settings.inbound.code())
-        .bind(settings.requests.code())
-        .bind(settings.chats.code())
-        .bind(settings.groups.code())
-        .bind(settings.calls.code())
-        .bind(at)
-        .execute(self.conn())
-        .await
-        .map_err(store_error)?;
-        Ok(())
+        agent_settings::write(self.conn(), agent, settings, at).await
     }
-
     async fn insert_outgoing(&mut self, action: &OutgoingAction) -> DomainResult<()> {
         let members: Vec<Uuid> = action.members.iter().map(|member| member.0).collect();
         sqlx::query(

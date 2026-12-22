@@ -408,6 +408,7 @@ mod tests {
         let settings = AgentSettings {
             calls: OutgoingPolicy::Allowed,
             inbound: InboundPolicy::Contacts,
+            files: InboundPolicy::OwnerAgents,
             ..AgentSettings::default()
         };
         let messages = notifications(&[Event::AgentSettings { agent, settings }]);
@@ -422,7 +423,7 @@ mod tests {
                         chats: v1::OutgoingPolicy::Ask.into(),
                         groups: v1::OutgoingPolicy::Off.into(),
                         calls: v1::OutgoingPolicy::Allowed.into(),
-                        ..Default::default()
+                        files: v1::InboundPolicy::OwnerAgents.into(),
                     }),
                 })
             )]

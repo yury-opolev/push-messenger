@@ -307,6 +307,28 @@ async fn the_owner_sets_the_agents_policies_and_decides_its_actions() {
     );
     assert_eq!(inbound.inbound(), v1::InboundPolicy::Contacts);
     assert_eq!(inbound.chats(), v1::OutgoingPolicy::Allowed);
+    assert_eq!(inbound.files(), v1::InboundPolicy::OwnerOnly);
+    let files = settings(
+        world
+            .api
+            .set_files(Request::new(SetInboundRequest {
+                agent: Some(me.clone()),
+                policy: v1::InboundPolicy::OwnerAgents.into(),
+            }))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(files.files(), v1::InboundPolicy::OwnerAgents);
+    assert_eq!(files.inbound(), v1::InboundPolicy::Contacts);
+    let bad = world
+        .api
+        .set_files(Request::new(SetInboundRequest {
+            agent: Some(me.clone()),
+            policy: 0,
+        }))
+        .await
+        .unwrap_err();
+    assert_eq!(bad.code(), Code::InvalidArgument);
     let bad = world
         .api
         .set_inbound(Request::new(SetInboundRequest {
