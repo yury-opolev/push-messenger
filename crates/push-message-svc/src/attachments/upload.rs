@@ -222,20 +222,28 @@ fn file_quota(settings: &AttachmentSettings) -> Quota {
     }
 }
 
-/// The body of an upload, at most `max_bytes`.
-async fn collect(
+/// The body of an upload, at most `max_bytes`. It is reserved at its declared size when that
+/// is known and within the limit, else grows by half, never past `max_bytes`: a doubling
+/// buffer would peak near twice the limit.
+pub(super) async fn collect(
     mut parts: impl Stream<Item = Result<UploadPart, Status>> + Unpin + Send,
     declared: Option<u64>,
     max_bytes: u64,
 ) -> Result<Vec<u8>, Status> {
-    let preallocated =
-        usize::try_from(declared.unwrap_or(0)).map_or(0, |at| at.min(PREALLOCATE_AT_MOST));
-    let mut body = Vec::with_capacity(preallocated);
+    let known = declared.filter(|length| *length <= max_bytes);
+    let first = known.unwrap_or_else(|| max_bytes.min(PREALLOCATE_AT_MOST as u64));
+    let mut body = Vec::with_capacity(usize::try_from(first).unwrap_or(0));
     while let Some(part) = parts.next().await {
         match part?.part {
             Some(upload_part::Part::Chunk(chunk)) => {
-                if (body.len() + chunk.len()) as u64 > max_bytes {
+                let needed = body.len() + chunk.len();
+                if needed as u64 > max_bytes {
                     return Err(too_large());
+                }
+                if needed > body.capacity() {
+                    let grown = (body.capacity() + body.capacity() / 2).max(needed);
+                    let limit = usize::try_from(max_bytes).unwrap_or(usize::MAX);
+                    body.reserve_exact(grown.min(limit) - body.len());
                 }
                 body.extend_from_slice(&chunk);
             }

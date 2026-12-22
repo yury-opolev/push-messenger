@@ -17,6 +17,7 @@ use push_proto::{error_from_status, id_bytes};
 use sha2::{Digest, Sha256};
 use tonic::{Code, Status};
 
+use super::super::upload::collect;
 use super::*;
 use crate::blocklist::HashBlocklist;
 use crate::files_config::FilesConfig;
@@ -369,4 +370,22 @@ async fn an_image_counts_against_the_storage_quota() {
     assert_eq!(status.code(), Code::ResourceExhausted);
     assert_eq!(push_proto::remaining_bytes(&status), Some(1));
     world.assert_nothing_stored().await;
+}
+
+#[tokio::test]
+async fn the_body_is_reserved_once_at_its_declared_size_and_never_doubled() {
+    let chunks = |count: usize| {
+        futures_util::stream::iter((0..count).map(|_| {
+            Ok(UploadPart {
+                part: Some(upload_part::Part::Chunk(vec![1; 1000])),
+            })
+        }))
+    };
+    let known = collect(chunks(3), Some(3000), 4000).await;
+    assert_eq!(known.unwrap().capacity(), 3000);
+    let unknown = collect(chunks(3), None, 3500).await;
+    let unknown = unknown.unwrap();
+    assert!(unknown.capacity() <= 3500, "{}", unknown.capacity());
+    let over = collect(chunks(5), Some(3000), 4000).await;
+    assert_eq!(over.unwrap_err().code(), Code::OutOfRange);
 }

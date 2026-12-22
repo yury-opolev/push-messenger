@@ -1005,6 +1005,24 @@ async fn a_file_over_the_storage_quota_is_413_with_the_bytes_that_remain() {
 }
 
 #[tokio::test]
+async fn a_file_over_the_daily_file_bytes_is_429_with_a_retry_after() {
+    let stack = stack_with(true, 60, |settings| {
+        settings.files.max_bytes = 60;
+        settings.files.storage.file_bytes_per_day = 60;
+    })
+    .await;
+    let who = person(&stack).await;
+    let body = vec![b'a'; 60];
+    let first = upload_file(&stack, who, Some(digest_header(&body)), &body).await;
+    assert_eq!(first.status(), 201);
+    let again = upload_file(&stack, who, Some(digest_header(&body)), &body).await;
+    assert_eq!(again.status(), 429);
+    assert_eq!(again.headers()["retry-after"], "3600");
+    assert_eq!(error_of(again).await, "rate_limited");
+    stack.stop().await;
+}
+
+#[tokio::test]
 async fn a_file_needs_the_capability_on_the_connection_that_sends_it() {
     let stack = stack(true, 60).await;
     let (alice, device) = person(&stack).await;

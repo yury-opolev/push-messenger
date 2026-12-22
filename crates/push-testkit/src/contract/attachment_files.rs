@@ -198,6 +198,26 @@ async fn deleting_files_does_not_reset_the_daily_file_bytes<B: Backend>(backend:
         .unwrap();
 }
 
+async fn a_file_upload_does_not_use_the_daily_image_bytes<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let alice = UserId::new();
+    add_users(&store, &[alice]).await;
+    put_with(&store, alice, 70, FileMeta::default(), unlimited())
+        .await
+        .unwrap();
+    put_with(&store, alice, 90, report(ScanState::None), unlimited())
+        .await
+        .unwrap();
+
+    let usage = store.quota_usage(alice, start()).await.unwrap();
+    assert_eq!(usage.uploads_last_hour, 2, "files count as uploads");
+    assert_eq!(usage.bytes_last_day, 70, "only images count as bytes");
+    assert_eq!(
+        usage.day_log.iter().map(|(_, bytes)| bytes).sum::<u64>(),
+        70
+    );
+}
+
 async fn an_upload_is_an_unscanned_image_unless_stored_as_a_file<B: Backend>(backend: &B) {
     let store = backend.store().await;
     let alice = UserId::new();
@@ -292,6 +312,7 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
         an_upload_over_the_storage_limit_is_refused_with_the_remaining_bytes,
         concurrent_uploads_cannot_exceed_the_storage_limit,
         deleting_files_does_not_reset_the_daily_file_bytes,
+        a_file_upload_does_not_use_the_daily_image_bytes,
         an_upload_is_an_unscanned_image_unless_stored_as_a_file,
         the_file_side_survives_a_claim,
         a_pending_file_takes_one_verdict,

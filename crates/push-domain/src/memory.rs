@@ -115,7 +115,7 @@ impl State {
             .attachment_uploads
             .iter()
             .filter(|(uploader, at, ..)| *uploader == user && *at > now - QUOTA_DAY)
-            .map(|(_, at, bytes, _)| (*at, *bytes))
+            .map(|(_, at, bytes, kind)| (*at, files::daily_bytes(*kind, *bytes)))
             .collect();
         day_log.sort_by_key(|(at, _)| *at);
         let hour: Vec<DateTime<Utc>> = day_log

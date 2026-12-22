@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use push_proto::internal::v1::{UploadPart, UploadReply, UploadStart, upload_part};
-use push_proto::v1::{AttachmentKind, Error};
+use push_proto::v1::{AttachmentKind, Error, ErrorCode};
 use push_proto::{id, id_bytes, remaining_bytes};
 use tonic::Status;
 
@@ -266,7 +266,8 @@ pub(super) fn refused(message: &str) -> Response {
 /// A refusal for limits: `413 quota_exceeded` with the bytes that still fit when message-svc
 /// says how many, else `429` for the rate limits, with when to retry.
 pub(super) fn exhausted(status: &Status, error: &Error) -> Response {
-    let Some(remaining) = remaining_bytes(status) else {
+    let remaining = remaining_bytes(status).filter(|_| error.code() != ErrorCode::RateLimited);
+    let Some(remaining) = remaining else {
         return retry_later(
             StatusCode::TOO_MANY_REQUESTS,
             "rate_limited",

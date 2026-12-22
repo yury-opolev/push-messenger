@@ -56,7 +56,8 @@ mod attachment_errors {
                 limit: StorageLimit::FileDay,
                 remaining: 5,
             })),
-            Some(5)
+            None,
+            "a rate limit names a wait, not the bytes that fit"
         );
         assert_eq!(
             push_proto::remaining_bytes(&domain_error(DomainError::Conflict)),
@@ -229,7 +230,10 @@ fn wire_error(code: Code, error_code: ErrorCode, error: DomainError) -> Status {
         },
     );
     match error {
-        DomainError::StorageExceeded { remaining, .. } => with_remaining_bytes(status, remaining),
+        DomainError::StorageExceeded {
+            limit: StorageLimit::Total,
+            remaining,
+        } => with_remaining_bytes(status, remaining),
         _ => status,
     }
 }

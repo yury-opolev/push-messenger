@@ -85,7 +85,8 @@ pub struct QuotaUsage {
     pub uploads_last_hour: u32,
     /// The oldest of those.
     pub oldest_upload_in_hour: Option<DateTime<Utc>>,
-    /// Bytes received after `now - 24 h`.
+    /// Image bytes received after `now - 24 h`. Files count as uploads but not as bytes: they
+    /// have their own daily limit.
     pub bytes_last_day: u64,
     /// Those uploads, `(at, bytes)`, oldest first.
     pub day_log: Vec<(DateTime<Utc>, u64)>,

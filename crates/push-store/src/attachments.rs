@@ -101,7 +101,7 @@ pub(crate) async fn quota_usage(
     now: DateTime<Utc>,
 ) -> DomainResult<QuotaUsage> {
     let rows: Vec<(DateTime<Utc>, i64)> = sqlx::query_as(
-        "SELECT at, bytes FROM messaging.attachment_uploads \
+        "SELECT at, CASE WHEN kind = 1 THEN bytes ELSE 0 END FROM messaging.attachment_uploads \
          WHERE user_id = $1 AND at > $2 ORDER BY at",
     )
     .bind(user.0)

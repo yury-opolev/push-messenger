@@ -15,6 +15,15 @@ use crate::store::{Store, Tx};
 /// The upload log of the quotas: `(user, at, received bytes, kind)`.
 pub(super) type UploadLog = Vec<(UserId, DateTime<Utc>, u64, AttachmentKind)>;
 
+/// What an upload adds to the daily image bytes: its bytes when it is an image, else none.
+pub(super) fn daily_bytes(kind: AttachmentKind, bytes: u64) -> u64 {
+    if kind == AttachmentKind::Image {
+        bytes
+    } else {
+        0
+    }
+}
+
 impl State {
     fn storage_used(&self, user: UserId) -> u64 {
         self.attachments
