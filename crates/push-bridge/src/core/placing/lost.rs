@@ -88,9 +88,11 @@ impl<M: Messenger> Core<M> {
         }
         self.reply(&format!(
             "Texts that did not reach {}: {}. The agent could not find out in time who wrote \
-             or in what kind of chat, or too many texts waited. Ask them to write again.",
+             or in what kind of chat, too many texts waited, or {} worked without your \
+             approval. Ask them to write again.",
             self.name,
-            parts.join(", ")
+            parts.join(", "),
+            self.name
         ));
     }
 }

@@ -19,6 +19,8 @@ use crate::control::{Action, ControlCall, Reply, error};
 use crate::folders;
 use crate::messenger::Messenger;
 
+pub(super) mod approvals;
+
 const WAIT: &str = "Wait until the turn ends.";
 
 /// Commands that keep the agent busy without a turn: a prompt meanwhile meets a busy
@@ -47,6 +49,15 @@ fn needs(command: &Command) -> Option<Capability> {
         Command::Skills => Capability::Skills,
         _ => return None,
     })
+}
+
+/// What the owner reads after a command: the backend's words, or "Done.".
+fn text_or_done(text: &str) -> &str {
+    if text.trim().is_empty() {
+        "Done."
+    } else {
+        text
+    }
 }
 
 /// Sends an action's result to its caller (who may have gone).
@@ -168,7 +179,7 @@ impl<M: Messenger> Core<M> {
                 self.reply(&format!("{help}\n\n{}", commands::OWNER_NOTE));
             }
             Command::Mode(mode) if mode == "bypass" => {
-                if self.mode == PermissionMode::BypassPermissions {
+                if self.approvals.mode == PermissionMode::BypassPermissions {
                     self.reply("Approvals are already off.");
                 } else {
                     self.post_card(cards::bypass_card(&self.name), None).await;
@@ -189,8 +200,7 @@ impl<M: Messenger> Core<M> {
                 self.command_in_background(BackendCommand::SetEffort(effort))
             }
             Command::Goal(goal) => {
-                let goal = Some(goal).filter(|goal| !goal.trim().is_empty());
-                self.command_in_background(BackendCommand::SetGoal(goal));
+                self.set_goal(goal);
             }
             Command::Sessions => self.command_in_background(BackendCommand::ListSessions),
             Command::Fork => self.command_in_background(BackendCommand::Fork),
@@ -218,6 +228,7 @@ impl<M: Messenger> Core<M> {
         if holds_slot(&command) {
             self.slot_commands += 1;
         }
+        self.approvals.sent(&command);
         let backend = self.backend.clone();
         let internal = self.internal.clone();
         let folder = self.folder.clone();
@@ -245,6 +256,7 @@ impl<M: Messenger> Core<M> {
             self.slot_commands = self.slot_commands.saturating_sub(1);
         }
         let outdated = folder != self.folder || session != self.session.as_deref();
+        self.approvals_answered(&command, result.is_ok(), outdated);
         let reply = match result {
             Ok(reply) => reply,
             Err(error) => return self.backend_failed(&error),
@@ -254,17 +266,19 @@ impl<M: Messenger> Core<M> {
                 tracing::info!(event = "permission_mode_outdated");
                 // The change may have reached the new session's process: set the
                 // current mode again.
-                if mode != self.mode {
-                    self.command_in_background(BackendCommand::SetPermissionMode(self.mode));
+                if mode != self.approvals.mode {
+                    self.command_in_background(BackendCommand::SetPermissionMode(
+                        self.approvals.mode,
+                    ));
                 }
                 return self.reply(&format!(
                     "The change to {mode} finished after the session changed, so it was \
                      dropped; the permission mode stays {}.",
-                    self.mode
+                    self.approvals.mode
                 ));
             }
             BackendCommand::SetPermissionMode(mode) => {
-                self.mode = mode;
+                self.approvals.mode = mode;
                 if mode == PermissionMode::BypassPermissions {
                     return self.reply("Approvals are off until /new.");
                 }
@@ -289,11 +303,7 @@ impl<M: Messenger> Core<M> {
             }
             _ => {}
         }
-        if reply.text.trim().is_empty() {
-            self.reply("Done.");
-        } else {
-            self.reply(&reply.text);
-        }
+        self.reply(text_or_done(&reply.text));
     }
 
     async fn interrupt(&mut self) {
@@ -311,7 +321,7 @@ impl<M: Messenger> Core<M> {
             .await
         {
             Ok(started) => {
-                self.mode = mode;
+                self.approvals.mode = mode;
                 let id = started.session_id.clone();
                 self.adopt(self.folder.clone(), started).await;
                 self.close_backend_requests("Declined: a new session started.");
@@ -341,7 +351,7 @@ impl<M: Messenger> Core<M> {
         };
         let stored = self.stored_session(&folder);
         // Approvals turned off stay with the session they were turned off in.
-        let mode = match self.mode {
+        let mode = match self.approvals.mode {
             PermissionMode::BypassPermissions => self.options.default_mode,
             mode => mode,
         };
@@ -350,7 +360,7 @@ impl<M: Messenger> Core<M> {
             .await
         {
             Ok(started) => {
-                self.mode = mode;
+                self.approvals.mode = mode;
                 let resumed = stored.as_deref() == Some(started.session_id.as_str());
                 let id = started.session_id.clone();
                 self.adopt(folder, started).await;
@@ -371,7 +381,7 @@ impl<M: Messenger> Core<M> {
             .start_session(
                 self.folder.clone(),
                 Some(id.to_owned()),
-                self.mode,
+                self.approvals.mode,
                 false,
                 false,
             )
@@ -407,12 +417,6 @@ impl<M: Messenger> Core<M> {
             }
         };
         let unknown = || "unknown".to_owned();
-        let mode = match self.mode {
-            PermissionMode::BypassPermissions => {
-                "bypassPermissions (approvals are OFF until /new)".to_owned()
-            }
-            mode => mode.as_str().to_owned(),
-        };
         let lines = [
             format!(
                 "Session: {}",
@@ -420,7 +424,7 @@ impl<M: Messenger> Core<M> {
             ),
             format!("Folder: {}", self.folder.display()),
             format!("Model: {}", status.model.unwrap_or_else(unknown)),
-            format!("Permission mode: {mode}"),
+            self.approvals_status(),
             format!(
                 "State: {}",
                 if self.turn.is_some() { "busy" } else { "idle" }
@@ -443,3 +447,6 @@ impl<M: Messenger> Core<M> {
         self.reply(&lines.join("\n"));
     }
 }
+
+#[cfg(test)]
+mod tests;

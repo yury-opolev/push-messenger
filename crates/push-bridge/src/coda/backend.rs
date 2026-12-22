@@ -19,6 +19,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 pub use super::frame::contact_frame;
 use super::mcp_config::{ToolsLink, USER_MCP_DIR_ENV, write_backend_mcp_config};
 use super::rpc::{Incoming, RpcError, RpcPeer};
+use super::start_goal;
 use crate::backend::{
     Answer, Backend, BackendCommand, BackendError, BackendEvent, BackendRequest, BackendStatus,
     Capability, CommandReply, ContactId, ContactInfo, ErrorKind, NotRestored, PendingMessages,
@@ -989,13 +990,20 @@ pub struct CodaBackend {
     /// The owner's chat is recorded for audit: Coda's serve protocol has no system context
     /// to add to, so each owner prompt and steer starts with the recorded line.
     recorded: AtomicBool,
+    /// Each Coda process has a goal from its start.
+    starts_with_goal: bool,
 }
 
 impl CodaBackend {
     /// Runs `coda serve` as configured.
     pub fn new(config: CodaConfig, events: mpsc::UnboundedSender<BackendEvent>) -> Self {
         let exe = config.exe.clone();
-        Self::with_launcher(Arc::new(ProcessLauncher::new(config)), events).with_executable(exe)
+        let inherited = std::env::var_os(start_goal::GOAL_ENV);
+        let starts_with_goal = start_goal::starts_with_goal(&config.args, inherited.as_deref());
+        let launcher = Arc::new(ProcessLauncher::new(config));
+        let mut backend = Self::with_launcher(launcher, events).with_executable(exe);
+        backend.starts_with_goal = starts_with_goal;
+        backend
     }
 
     /// Reports `path` as the program file ([`Backend::executable`]).
@@ -1071,6 +1079,7 @@ impl CodaBackend {
             connections: None,
             tools_written: AtomicBool::new(false),
             recorded: AtomicBool::new(false),
+            starts_with_goal: false,
         }
     }
 
@@ -1195,6 +1204,10 @@ impl Backend for CodaBackend {
     /// `send_message`.
     fn accepts_contacts(&self) -> bool {
         self.tools_written.load(Ordering::SeqCst)
+    }
+
+    fn starts_with_goal(&self) -> bool {
+        self.starts_with_goal
     }
 
     /// The framed text ([`contact_frame`]) as a prompt; while a turn runs, as a steer.

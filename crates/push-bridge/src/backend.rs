@@ -422,6 +422,11 @@ pub trait Backend: Send + Sync + 'static {
     fn accepts_contacts(&self) -> bool {
         false
     }
+    /// A process it starts has a goal from its start arguments: until the goal is cleared,
+    /// the agent uses its tools without asking the owner.
+    fn starts_with_goal(&self) -> bool {
+        false
+    }
     /// An accepted contact's text, in their direct conversation with the agent; `info`
     /// says who they are. The backend answers with [`BackendEvent::ContactReply`] and
     /// [`BackendEvent::ContactRequest`] naming `contact` (or with a `send_message`

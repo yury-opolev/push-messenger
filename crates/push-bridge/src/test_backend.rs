@@ -56,6 +56,8 @@ struct Script {
     text_format: TextFormat,
     /// Takes the agent's contacts' texts too.
     accepts_contacts: bool,
+    /// Each process has a goal from its start.
+    starts_with_goal: bool,
     /// Who each contact prompt was from, in order.
     contact_infos: Vec<ContactInfo>,
     /// The next contact prompts wait for these before they are taken.
@@ -104,6 +106,7 @@ impl TestBackend {
                 sessions: 0,
                 text_format: TextFormat::Plain,
                 accepts_contacts: false,
+                starts_with_goal: false,
                 contact_infos: Vec::new(),
                 contact_holds: VecDeque::new(),
                 contact_turns: VecDeque::new(),
@@ -135,6 +138,11 @@ impl TestBackend {
     /// once, at its start.
     pub fn set_accepts_contacts(&self, accepts: bool) {
         self.lock().accepts_contacts = accepts;
+    }
+
+    /// Each process it starts has a goal from the start.
+    pub fn set_starts_with_goal(&self, starts: bool) {
+        self.lock().starts_with_goal = starts;
     }
 
     /// Takes images: a prompt or steer with images is recorded as
@@ -400,6 +408,10 @@ impl Backend for TestBackend {
 
     fn accepts_contacts(&self) -> bool {
         self.lock().accepts_contacts
+    }
+
+    fn starts_with_goal(&self) -> bool {
+        self.lock().starts_with_goal
     }
 
     async fn contact_prompt(
