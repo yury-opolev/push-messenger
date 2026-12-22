@@ -5,16 +5,28 @@ use std::fs::OpenOptions;
 use std::io;
 use std::path::Path;
 
-/// Makes `folder`, and those above it that are missing. A folder that is there already is
-/// closed to other accounts if this account may do so.
+/// The files the bridge writes, below its folder.
+#[cfg(unix)]
+const OWN_FILES: [&str; 9] = [
+    "config.json",
+    "config.json.tmp",
+    "state.json",
+    "state.json.tmp",
+    "agent-key.p8",
+    "logs/bridge.log",
+    "logs/bridge.log.1",
+    "logs/voice-adapter.log",
+    "logs/voice-adapter.log.1",
+];
+
+/// Makes `folder`, and those above it that are missing. A folder that is there already
+/// keeps its rights: it may have other uses.
 pub(crate) fn make_folder(folder: &Path) -> io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(folder)?;
-    let _ = narrow(folder);
-    Ok(())
+    builder.create(folder)
 }
 
 /// How to open a file: one that is made is for the user alone.
@@ -26,35 +38,65 @@ pub(crate) fn file_options() -> OpenOptions {
     options
 }
 
-/// Takes the rights of other accounts away from `folder` and from the files in it, not from
-/// what a link leads to and not from the folders in it. It goes on after an error and
-/// returns the first one.
-pub(crate) fn close_folder(folder: &Path) -> io::Result<()> {
-    let mut result = narrow(folder);
-    for entry in std::fs::read_dir(folder)? {
-        let entry = entry?;
-        if entry.file_type()?.is_file() {
-            result = result.and(narrow(&entry.path()));
+/// Takes the rights of other accounts away from the bridge's own files in `folder`, not
+/// from what a link leads to. The folder and its `logs` are closed too when they are in
+/// `home`, where only the bridge and the tray make folders. Any other folder may have other
+/// uses: it stays, and an error says that it is open. It goes on after an error and returns
+/// the first one.
+#[cfg(unix)]
+pub(crate) fn close(folder: &Path, home: &Path) -> io::Result<()> {
+    let mut result = Ok(());
+    for path in OWN_FILES.map(|name| folder.join(name)) {
+        if std::fs::symlink_metadata(&path).is_ok_and(|found| found.is_file()) {
+            result = result.and(narrow(&path));
+        }
+    }
+    let is_own = is_inside(folder, home);
+    for path in [folder.to_owned(), folder.join("logs")] {
+        if is_own {
+            result = result.and(narrow(&path));
+        } else if is_open(&path) {
+            result = result.and(Err(io::Error::other("other accounts can open the folder")));
         }
     }
     result
 }
 
-/// Takes the rights of other accounts away from `path`; the user's own rights stay.
+#[cfg(not(unix))]
+pub(crate) fn close(_folder: &Path, _home: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn is_inside(folder: &Path, home: &Path) -> bool {
+    let goes_up = folder
+        .components()
+        .any(|part| part == std::path::Component::ParentDir);
+    home.is_absolute() && !goes_up && folder != home && folder.starts_with(home)
+}
+
+#[cfg(unix)]
+fn is_open(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::fs::metadata(path).is_ok_and(|found| found.permissions().mode() & 0o077 != 0)
+}
+
+/// Takes the rights of other accounts away from `path`; every other bit stays.
 #[cfg(unix)]
 fn narrow(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
-    let mode = std::fs::metadata(path)?.permissions().mode();
+    let mode = match std::fs::metadata(path) {
+        Ok(found) => found.permissions().mode(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
     if mode & 0o077 == 0 {
         return Ok(());
     }
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode & 0o700))
-}
-
-#[cfg(not(unix))]
-fn narrow(_path: &Path) -> io::Result<()> {
-    Ok(())
+    let closed = std::fs::Permissions::from_mode(mode & 0o7700);
+    std::fs::set_permissions(path, closed)
 }
 
 #[cfg(all(test, unix))]

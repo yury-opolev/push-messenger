@@ -1,4 +1,4 @@
-//! A start closes what an older bridge left open to other accounts.
+//! A start closes the files that an older bridge left open to other accounts.
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
@@ -15,7 +15,7 @@ fn set_mode(path: &Path, mode: u32) {
 }
 
 #[test]
-fn a_start_closes_the_folder_and_its_files() {
+fn a_start_closes_its_files_in_a_folder_of_another_use() {
     let folder = std::env::temp_dir().join(format!("push-bridge-{}", uuid::Uuid::new_v4()));
     let logs = folder.join("logs");
     std::fs::create_dir_all(&logs).unwrap();
@@ -35,5 +35,5 @@ fn a_start_closes_the_folder_and_its_files() {
     let folders = [mode(&folder), mode(&logs)];
     let files = files.map(|file| mode(&file));
     std::fs::remove_dir_all(&folder).unwrap();
-    assert_eq!((folders, files), ([0o700; 2], [0o600; 4]));
+    assert_eq!((folders, files), ([0o755, 0o775], [0o600; 4]));
 }

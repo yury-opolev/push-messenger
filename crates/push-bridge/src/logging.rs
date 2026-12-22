@@ -53,10 +53,10 @@ pub fn init(dir: &Path) -> io::Result<PathBuf> {
     tracing::subscriber::set_global_default(subscriber(Mutex::new(file), filter()))
         .map_err(io::Error::other)?;
     // Older bridges left them open to other accounts.
-    for folder in [dir, &dir.join("logs")] {
-        if let Err(error) = private::close_folder(folder) {
-            tracing::warn!(event = "folder_not_private", kind = ?error.kind());
-        }
+    let default = crate::config::default_dir();
+    let home = default.parent().unwrap_or(&default);
+    if let Err(error) = private::close(dir, home) {
+        tracing::warn!(event = "folder_not_private", reason = %error);
     }
     Ok(path)
 }
