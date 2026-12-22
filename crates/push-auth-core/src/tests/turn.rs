@@ -11,6 +11,8 @@ use http_body_util::BodyExt;
 use serde_json::Value;
 use tower::ServiceExt;
 
+use super::admin_routes::agent_token;
+use super::agents::setup;
 use super::{Offer, World, capture_logs, captured_logs, password_user, world};
 use crate::api::{Api, router};
 use crate::directory::NoDirectory;
@@ -99,6 +101,38 @@ async fn a_signed_in_user_gets_ice_servers_for_themselves() {
     let logs = captured_logs();
     assert!(!logs.contains(credential), "the credential is logged");
     assert!(!logs.contains(SECRET), "the secret is logged");
+}
+
+/// The user id in the relay username, which coturn's user quota counts.
+fn counted_user(body: &Value) -> &str {
+    let username = body["ice_servers"][1]["username"].as_str().unwrap();
+    username.split_once(':').unwrap().1
+}
+
+#[tokio::test]
+async fn an_agents_relay_login_counts_against_its_owner() {
+    let (world, auth, _, owner) = setup().await;
+    let agent = agent_token(&auth, &owner).await;
+    assert_ne!(agent.user_id, owner.user_id);
+
+    let router = public(&world, internal());
+    let (status, _, body) = ice_servers(&router, Some(&agent.access_token)).await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(counted_user(&body), owner.user_id.to_string());
+}
+
+#[tokio::test]
+async fn an_agent_of_a_disabled_owner_gets_no_relay_login() {
+    let (world, auth, _, owner) = setup().await;
+    let agent = agent_token(&auth, &owner).await;
+    world.disable_by_sql(owner.user_id).await;
+
+    let router = public(&world, internal());
+    let (status, _, body) = ice_servers(&router, Some(&agent.access_token)).await;
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["error"]["code"], "turn_unavailable");
 }
 
 #[tokio::test]

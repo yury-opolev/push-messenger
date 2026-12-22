@@ -797,6 +797,9 @@ Client SDKs: push-sdk's `Calls::ice_servers()` ([§18](#18-push-sdk)).
   logged: auth-svc's logs, audit lines and metrics carry no credential, username, secret
   or provider token (`Debug` output is redacted; tests check the logs). A leaked
   credential works until it expires, for at most `quotas.user` allocations.
+- **An agent counts against its owner.** The user id in an agent's credentials is its
+  owner's, so a person and all their agents share one `quotas.user`. An agent whose owner is
+  disabled gets no credentials (`turn_unavailable`).
 - **An open relay outlives its credentials.** coturn checks the expiry only when a relay is
   allocated. A client that keeps refreshing keeps the relay, also after its person was
   disabled. To end it, disable the person, wait `ttlSeconds`, then restart coturn. An
@@ -830,7 +833,7 @@ Client SDKs: push-sdk's `Calls::ice_servers()` ([§18](#18-push-sdk)).
   candidate. This holds only where the CNI enforces policies.
 - **Bandwidth and allocation abuse** is bounded by four settings. Raise them only with a
   reason.
-  - `user-quota`: 12 concurrent allocations per user id, counted across credentials.
+  - `user-quota`: 12 concurrent allocations per person, counted across credentials.
   - `total-quota`: 1200 allocations in all.
   - `max-bps`: 512000 bytes per second per session, each way. Opus audio needs about
     10 kB/s.
@@ -1211,7 +1214,7 @@ change) or when the Dockerfile moves. To move to a new coturn release:
 | Calls connect only on the same network | no relay candidate: open the NSG/firewall ports above for UDP; check `externalIp` is the public IP (`external-ip` in the ConfigMap) and `publicHost` resolves to it |
 | Relay candidates appear but no audio | the relay port range is not reachable over UDP, or the peer is on a denied range (expected for private peers) |
 | Allocation fails with 401 | clock skew between auth-svc and coturn larger than the remaining lifetime, or the coturn pod reads another `turn-shared-secret` than auth-svc (restart coturn after rotating it) |
-| Allocation fails with 486 | the user reached `quotas.user` concurrent allocations (stale tabs or devices), or the relay reached `quotas.total` or `quotas.capacityBps` |
+| Allocation fails with 486 | the person and their agents reached `quotas.user` concurrent allocations (stale tabs or devices), or the relay reached `quotas.total` or `quotas.capacityBps` |
 | Corporate networks block UDP | use `turns:` on 443 (`ports.tls: 443` with `tlsSecret`) or a provider that offers TCP/TLS on 443 |
 
 Rotate `turn-shared-secret` by changing it in the Secret and restarting auth-svc and
@@ -1463,7 +1466,9 @@ keeps messaging working:
    ([§13.7](#137-building-and-upgrading-coturn)).
 2. Close the relay range over TCP in your own firewall. Only UDP is used now. Keep 3478/TCP
    and the TLS port open.
-3. coturn restarts once. Relayed calls recover with an ICE restart.
+3. An agent now shares `quotas.user` with its owner. Raise it if one person runs many calls
+   at once through agents.
+4. coturn restarts once. Relayed calls recover with an ICE restart.
 
 **Rolling back:** set `calls.enabled: false` first (calls in progress end as their state
 expires within two minutes; clients hide call UI on their next `Ready`), then roll back

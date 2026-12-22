@@ -17,6 +17,8 @@ Notable changes for consumers of push-messenger. Newest first.
 - `calls.turn.internal.quotas.capacityBps` caps the relay's total traffic (coturn's
   `bps-capacity`). coturn reserves `maxBps` of it for every session, so it limits the number of
   sessions. The default refuses nobody. See docs/calls.md, §13.2.
+- An agent's relay credentials count against its owner's quota. An agent of a disabled owner gets
+  none.
 - coturn answers at most 50 requests a second without a login for each source address (UDP).
   It also refuses peers in the IPv4-translated range `::ffff:0:0:0/96`.
 

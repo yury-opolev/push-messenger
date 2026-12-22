@@ -414,7 +414,7 @@ calls:
       # files/coturn/denied-peers.txt.
       deniedPeerCidrs: []
       quotas:
-        # Relayed sessions per user (1 to 1000) and in total (1 to 100000).
+        # Relayed sessions per person with their agents (1 to 1000) and in total (1 to 100000).
         user: 12
         total: 1200
         # Bytes per second per session: 8000 to 1000000000.

@@ -1,6 +1,6 @@
 //! TURN credentials for voice calls (spec 2026-11-03 voice calls §8, T5, T6, T12):
 //! `GET /v1/calls/ice-servers` hands a signed-in user the browser-ready ICE servers and
-//! when they expire.
+//! when they expire. The user id here is the account the relay counts: an agent's owner.
 //!
 //! - `internal` (the chart's coturn) and `external` `generic` use the TURN REST scheme:
 //!   username `"<expiry unix seconds>:<user id>"`, credential
