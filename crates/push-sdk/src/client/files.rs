@@ -13,20 +13,22 @@ use crate::attachments::AttachmentInfo;
 use crate::connection::unix_ms;
 use crate::download::{Destination, Fetch, Known, fetch_file};
 use crate::engine::attachments_not_available;
-use crate::file_name::disk_name;
+use crate::file_name::{disk_name, download_file_name};
+use crate::file_types::stored_extension;
 use crate::files::{MAX_FILE_BYTES, OutgoingFile, check_files};
 use crate::model::{Event, Message};
 use crate::resumable::{Session, abort_stored};
 use crate::store::Store;
 
-/// The name a received attachment is saved under: its cleaned name, or `image.<type>`.
+/// The name a received attachment is saved under: its cleaned name (`image` for an image),
+/// ending in the extension of the type the server stored, as its own download name does.
 fn save_name(info: &AttachmentInfo) -> String {
-    if info.file_name.is_empty() {
-        let kind = info.media_type.rsplit('/').next().unwrap_or("bin");
-        disk_name(&format!("image.{kind}"))
+    let name = if info.file_name.is_empty() {
+        "image"
     } else {
-        disk_name(&info.file_name)
-    }
+        &info.file_name
+    };
+    download_file_name(name, &stored_extension(&info.media_type, name))
 }
 
 impl Client {
@@ -448,6 +450,26 @@ mod tests {
         std::fs::remove_dir_all(&directory).unwrap();
     }
 
+    #[test]
+    fn a_saved_name_ends_in_the_extension_of_the_stored_type_not_the_senders() {
+        let saved = |media_type: &str, name: &str| {
+            save_name(&AttachmentInfo {
+                media_type: media_type.to_owned(),
+                file_name: name.to_owned(),
+                ..AttachmentInfo::default()
+            })
+        };
+        assert_eq!(saved("application/zip", "report.docm"), "report.docm.zip");
+        assert_eq!(saved("application/xml", "run.jnlp"), "run.jnlp.xml");
+        assert_eq!(saved("text/plain", "invoice.hta"), "invoice.hta.txt");
+        assert_eq!(saved("application/pdf", "a.pdf"), "a.pdf");
+        assert_eq!(saved("image/png", ""), "image.png");
+        assert_eq!(
+            saved("application/octet-stream", "blob.exe"),
+            "blob.exe.bin"
+        );
+    }
+
     #[tokio::test]
     async fn a_saved_file_has_a_safe_name_and_never_overwrites_another() {
         let mut f = Auto::start().await;
@@ -471,8 +493,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(first.parent(), Some(directory.as_path()));
-        assert_eq!(first.file_name().unwrap(), "evil.pdf");
-        assert_eq!(second.file_name().unwrap(), "evil (1).pdf");
+        assert_eq!(first.file_name().unwrap(), "evil.pdf.bin");
+        assert_eq!(second.file_name().unwrap(), "evil.pdf (1).bin");
         assert_eq!(std::fs::read(&first).unwrap(), content);
         assert_eq!(std::fs::read(&second).unwrap(), content);
         assert_eq!(

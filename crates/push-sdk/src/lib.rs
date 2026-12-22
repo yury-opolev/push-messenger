@@ -33,6 +33,7 @@ mod download;
 mod engine;
 mod error;
 mod file_name;
+mod file_types;
 mod file_upload;
 mod files;
 mod integrity;
