@@ -18,18 +18,22 @@ async fn allowed(pool: &PgPool, role: &str, privilege: &str) -> bool {
 async fn the_init_sql_creates_no_superuser_and_a_login_that_does_not_inherit() {
     let world = HotWorld::bare().await;
 
-    let roles: Vec<(String, bool, bool, bool, bool, bool, bool, bool)> = sqlx::query_as(
-        "SELECT rolname::text, rolsuper, rolcreatedb, rolcreaterole, rolreplication, \
-         rolbypassrls, rolinherit, rolcanlogin FROM pg_roles \
-         WHERE rolname LIKE 'push\\_audit%' ORDER BY rolname",
-    )
-    .fetch_all(&world.owner)
-    .await
-    .unwrap();
+    let roles = |condition: &'static str| {
+        let pool = world.owner.clone();
+        async move {
+            let query = format!(
+                "SELECT rolname::text FROM pg_roles \
+                 WHERE rolname LIKE 'push\\_audit%' AND ({condition}) ORDER BY rolname"
+            );
+            sqlx::query_scalar::<_, String>(&query)
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+        }
+    };
 
-    let names: Vec<&str> = roles.iter().map(|role| role.0.as_str()).collect();
     assert_eq!(
-        names,
+        roles("true").await,
         [
             "push_audit",
             "push_audit_export",
@@ -39,18 +43,13 @@ async fn the_init_sql_creates_no_superuser_and_a_login_that_does_not_inherit() {
             "push_audit_writer",
         ]
     );
-    for (name, superuser, createdb, createrole, replication, bypass, inherit, login) in roles {
-        assert!(
-            !(superuser || createdb || createrole || replication || bypass),
-            "{name} has a privileged attribute"
-        );
-        assert_eq!(inherit, name != "push_audit", "{name} inherit");
-        assert_eq!(
-            login,
-            name == "push_audit" || name == "push_audit_owner",
-            "{name} login"
-        );
-    }
+    let privileged = "rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls";
+    assert!(roles(privileged).await.is_empty());
+    assert_eq!(roles("NOT rolinherit").await, ["push_audit"]);
+    assert_eq!(
+        roles("rolcanlogin").await,
+        ["push_audit", "push_audit_owner"]
+    );
 }
 
 #[tokio::test]

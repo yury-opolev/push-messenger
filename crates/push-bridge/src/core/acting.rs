@@ -16,10 +16,7 @@ use push_sdk::{ClientMsgId, ConversationId, OutgoingAction, OutgoingState, SdkEr
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
-use super::calling::Purpose;
-use super::contact_calls::Caller;
-use super::contact_detail::requested;
-use super::{Core, Internal};
+use super::{Core, Internal, calling::Purpose, contact_calls::Caller, contact_detail::requested};
 use crate::actions::{
     Action, ActionCode, ActionRequest, ActionResult, Target, group_name, handle, parse_group,
 };
