@@ -24,11 +24,11 @@ const BEGIN: &str = "INSERT INTO messaging.audit_backfill \
 
 /// The live messages are the ones of `message_live`: a message that was not deleted. Only
 /// conversations stored as recorded by `$4` count: their members were told by then. Only the
-/// messages before the conversation's `first_seq` count: the live rule decided on the rest.
+/// messages stored before the conversation's `first_at` count: the live rule decided on the rest.
 const NEXT: &str = "SELECT m.conversation_id FROM messaging.message m \
     JOIN messaging.audit_conversation_state s \
     ON s.conversation_id = m.conversation_id AND s.recorded AND s.since <= $4 \
-    AND m.seq < s.first_seq \
+    AND m.server_ts < s.first_at \
     WHERE (m.conversation_id, m.seq) > ($1, $2) AND m.kind = $3 AND m.deleted_at IS NULL \
     ORDER BY m.conversation_id, m.seq LIMIT 1";
 
@@ -110,7 +110,7 @@ impl AuditBackfillTx for PgTx {
             entry_columns!(),
             " FROM messaging.message e WHERE e.conversation_id = $1 AND e.seq > $2 \
              AND e.kind = $3 AND e.deleted_at IS NULL \
-             AND e.seq < (SELECT first_seq FROM messaging.audit_conversation_state \
+             AND e.server_ts < (SELECT first_at FROM messaging.audit_conversation_state \
                           WHERE conversation_id = e.conversation_id) \
              ORDER BY e.seq LIMIT $4"
         ))

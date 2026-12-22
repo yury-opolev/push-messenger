@@ -182,7 +182,8 @@ async fn recorded_among<T: Tx>(
 /// Applies the rule to the current members of `conversation` and keeps its recording
 /// state. Becoming recorded makes the members list due on the next record queued. The
 /// stored state only manages that list: whether a change is recorded comes from the
-/// members and opt-outs, never from the stored state.
+/// members and opt-outs, never from the stored state. The first evaluation always stores a
+/// state, recorded or not: it stamps where the conversation's history ends (the backfill).
 async fn evaluate<'members, T: Tx>(
     tx: &mut T,
     settings: &AuditSettings,
@@ -195,7 +196,7 @@ async fn evaluate<'members, T: Tx>(
     let recorded = rule::is_recorded(&settings.config, &states);
     let previous = tx.audit_recording(conversation).await?;
     let changed = recorded != previous.is_some_and(|state| state.recorded);
-    if changed {
+    if changed || previous.is_none() {
         let snapshot_due = recorded || previous.is_some_and(|state| state.snapshot_due);
         let state = RecordingState {
             recorded,

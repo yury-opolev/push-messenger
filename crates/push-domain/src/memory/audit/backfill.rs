@@ -20,7 +20,10 @@ impl InMemoryTx {
             .range((start, Bound::Unbounded))
             .map(|(_, entry)| entry)
             .filter(|entry| entry.kind == EntryKind::Message && entry.deleted_at.is_none())
-            .filter(|entry| entry.seq < self.work.audit.pre_trail(entry.conversation_id))
+            .filter(|entry| {
+                let audit = &self.work.audit;
+                audit.pre_trail(entry.conversation_id, entry.server_ts)
+            })
     }
 }
 

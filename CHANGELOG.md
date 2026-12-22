@@ -15,7 +15,7 @@ Notable changes for consumers of push-messenger. Newest first.
   skipped, and `content`, opt-outs and `cryptoShred` apply as for a send. The backfill waits
   while the sink is down or the outbox is over half of `buffer.maxRecords`, so it never makes a
   record refused or a send fail. A crash resumes at the cursor. A second replica takes turns.
-  Only history from before a conversation was first covered is recorded. The new migrations are `0029_audit_backfill.sql` and `0030_audit_first_seq.sql` in the messaging database: run
+  Only history from before a conversation was first covered is recorded. The new migrations are `0029_audit_backfill.sql` and `0030_audit_first_at.sql` in the messaging database: run
   `push-message-svc migrate` before turning it on. Settings that turn `backfill` on while audit is
   off now warn. Switching it off and on again does not repeat it.
 

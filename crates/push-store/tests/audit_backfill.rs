@@ -281,8 +281,9 @@ async fn a_big_conversation_is_backfilled_in_small_batches_without_refusing_live
     assert_eq!(refused, 0, "no live record was refused");
 }
 
-#[tokio::test]
-async fn a_message_sent_while_the_conversation_was_not_recorded_is_not_backfilled() {
+/// Messages sent while the conversation was not recorded stay out of the backfill, whether
+/// the conversation was recorded first (live_first) or unrecorded from the start.
+async fn unrecorded_messages_stay_out(live_first: bool) {
     let (_container, pool) = database().await;
     let plain = service(&pool, None);
     let (alice, bob) = (person(&plain).await, person(&plain).await);
@@ -293,7 +294,9 @@ async fn a_message_sent_while_the_conversation_was_not_recorded_is_not_backfille
     let mut config = backfilling();
     config.opt_out.people = push_audit::OptOutRule::Allowed;
     let service = service(&pool, Some(config));
-    say(&service, &alice, chat, "live").await;
+    if live_first {
+        say(&service, &alice, chat, "live").await;
+    }
     for who in [&alice, &bob] {
         service
             .set_audit_opt_out(who.user, Some(true))
@@ -317,4 +320,14 @@ async fn a_message_sent_while_the_conversation_was_not_recorded_is_not_backfille
     .await
     .unwrap();
     assert_eq!(bodies, ["history"]);
+}
+
+#[tokio::test]
+async fn a_message_sent_while_the_conversation_was_not_recorded_is_not_backfilled() {
+    unrecorded_messages_stay_out(true).await;
+}
+
+#[tokio::test]
+async fn a_conversation_unrecorded_from_the_start_keeps_its_unrecorded_messages_out() {
+    unrecorded_messages_stay_out(false).await;
 }

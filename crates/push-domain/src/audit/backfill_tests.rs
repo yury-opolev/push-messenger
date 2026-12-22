@@ -490,3 +490,26 @@ async fn a_message_sent_while_the_conversation_was_not_recorded_is_not_backfille
     let bodies: Vec<_> = backfilled(&svc).await.into_iter().map(|(b, _)| b).collect();
     assert_eq!(bodies, [Some("history".to_string())]);
 }
+
+#[tokio::test]
+async fn a_conversation_unrecorded_from_the_start_keeps_its_unrecorded_messages_out() {
+    let (svc, _) = service();
+    let (alice, bob) = (person(&svc).await, person(&svc).await);
+    let chat = chat(&svc, &alice, &bob).await;
+    say(&svc, &alice, chat, "history").await;
+    let mut config = backfilling();
+    config.opt_out.people = OptOutRule::Allowed;
+    let svc = audited(svc, config).await;
+    for who in [&alice, &bob] {
+        svc.set_audit_opt_out(who.user, Some(true)).await.unwrap();
+    }
+    say(&svc, &alice, chat, "unrecorded").await;
+    svc.set_audit_opt_out(alice.user, Some(false))
+        .await
+        .unwrap();
+
+    run(&svc, 200).await;
+
+    let bodies: Vec<_> = backfilled(&svc).await.into_iter().map(|(b, _)| b).collect();
+    assert_eq!(bodies, [Some("history".to_string())]);
+}

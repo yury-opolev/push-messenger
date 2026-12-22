@@ -51,9 +51,9 @@ pub(super) struct AuditState {
     agent_clients: HashMap<UserId, (AgentVersions, DateTime<Utc>)>,
     /// The queued copies of attachment bytes: the attachment of each object.
     copies: HashMap<AttachmentId, AttachmentId>,
-    /// The conversation's `last_seq` when its state was first stored: what came before it was
-    /// never decided by the rule.
-    first_seq: HashMap<ConversationId, i64>,
+    /// The time the rule first decided on the conversation: what was stored before it was never
+    /// decided by the rule.
+    first_at: HashMap<ConversationId, DateTime<Utc>>,
     /// The one-time backfill's row.
     pub(super) backfill: Option<BackfillState>,
 }
@@ -65,8 +65,9 @@ impl AuditState {
     }
 
     /// The seq below which the conversation's messages came before the trail covered it.
-    pub(super) fn pre_trail(&self, conversation: ConversationId) -> i64 {
-        self.first_seq.get(&conversation).copied().unwrap_or(0)
+    pub(super) fn pre_trail(&self, conversation: ConversationId, stored: DateTime<Utc>) -> bool {
+        let first = self.first_at.get(&conversation);
+        first.is_some_and(|first| stored < *first)
     }
 
     /// Since when the conversation is stored as recorded; `None` if it is not.
@@ -128,12 +129,11 @@ impl AuditTx for InMemoryTx {
         state: RecordingState,
         at: DateTime<Utc>,
     ) -> DomainResult<()> {
-        let Some(stored) = self.work.conversations.get(&conversation) else {
+        if !self.work.conversations.contains_key(&conversation) {
             return Err(missing("conversation"));
-        };
-        let last_seq = stored.last_seq;
+        }
         let audit = &mut self.work.audit;
-        audit.first_seq.entry(conversation).or_insert(last_seq);
+        audit.first_at.entry(conversation).or_insert(at);
         let states = &mut audit.conversations;
         let since = match states.get(&conversation) {
             Some((previous, since)) if previous.recorded == state.recorded => *since,
