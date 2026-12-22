@@ -28,6 +28,7 @@ use crate::config::AnswerMode;
 use crate::control::Action;
 use crate::messenger::{Messenger, param, template};
 use crate::state::PendingKind;
+use crate::test_logs::CapturedLogs;
 use crate::voice::VoiceSetup;
 use crate::voice::adapter::advertise::advertise;
 use crate::voice::adapter::router::AdapterSetup;
@@ -1538,34 +1539,9 @@ async fn calls_are_advertised_while_the_adapter_listens_and_never_withdrawn_duri
 }
 
 /// The log lines of a test, for this and `placing::saving_tests`.
-#[derive(Clone, Default)]
-pub(super) struct Captured(pub(super) Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for Captured {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 #[tokio::test(start_paused = true)]
 async fn an_adapter_that_cannot_speak_never_calls_the_owner() {
-    let captured = Captured::default();
-    let make = {
-        let captured = captured.clone();
-        move || captured.clone()
-    };
-    let _guard = tracing::subscriber::set_default(crate::logging::subscriber(
-        make,
-        tracing_subscriber::EnvFilter::new("info"),
-    ));
-    // A callsite another test thread was registering meanwhile may have cached `never`.
-    std::thread::sleep(Duration::from_millis(50));
-    tracing::callsite::rebuild_interest_cache();
+    let captured = CapturedLogs::start("info");
     let mut script = adapter_script();
     script.capabilities.tts = false;
     let a =
@@ -1576,7 +1552,7 @@ async fn an_adapter_that_cannot_speak_never_calls_the_owner() {
     let _card = a.v.card("agent.approval@1").await;
     tokio::time::sleep(Duration::from_secs(300)).await;
     assert!(a.v.phone.dialed().is_empty(), "a silent call");
-    let logs = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    let logs = captured.text();
     let held: Vec<_> = logs
         .lines()
         .filter(|line| line.contains("call_held") && line.contains("no_tts"))
