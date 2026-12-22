@@ -23,3 +23,6 @@ pub(super) async fn find<M: Messenger + ?Sized>(
         result
     })
 }
+
+#[cfg(test)]
+mod tests;

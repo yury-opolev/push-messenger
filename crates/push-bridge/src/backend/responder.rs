@@ -39,3 +39,6 @@ impl fmt::Debug for Responder {
         formatter.write_str("Responder")
     }
 }
+
+#[cfg(test)]
+mod tests;
