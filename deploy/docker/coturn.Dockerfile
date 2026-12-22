@@ -18,7 +18,7 @@
 # (calls.turn.internal.copyBinary: false).
 
 # The upstream multi-arch index, pinned by digest.
-ARG COTURN_BASE=coturn/coturn:4.18.0-alpine@sha256:c29135c08565810d37053f384584392b7c24b69570fc81a721b878d6fe63e04e
+ARG COTURN_BASE=coturn/coturn:4.19.2-alpine@sha256:974824bdefa8759b7aa4508daf5066fdd9f5411e925055b6132fb2904aecca01
 
 FROM ${COTURN_BASE} AS patched
 USER root
@@ -51,8 +51,8 @@ COPY --from=verify /verified /opt/coturn/verified
 USER nobody:nogroup
 
 LABEL org.opencontainers.image.source="https://github.com/yury-opolev/push-messenger" \
-      org.opencontainers.image.description="coturn 4.18.0 (Alpine) with Alpine security updates and a capability-free turnserver, for the push-messenger chart" \
+      org.opencontainers.image.description="coturn 4.19.2 (Alpine) with Alpine security updates and a capability-free turnserver, for the push-messenger chart" \
       org.opencontainers.image.licenses="BSD-3-Clause" \
-      org.opencontainers.image.version="4.18.0" \
-      org.opencontainers.image.base.name="docker.io/coturn/coturn:4.18.0-alpine" \
-      org.opencontainers.image.base.digest="sha256:c29135c08565810d37053f384584392b7c24b69570fc81a721b878d6fe63e04e"
+      org.opencontainers.image.version="4.19.2" \
+      org.opencontainers.image.base.name="docker.io/coturn/coturn:4.19.2-alpine" \
+      org.opencontainers.image.base.digest="sha256:974824bdefa8759b7aa4508daf5066fdd9f5411e925055b6132fb2904aecca01"

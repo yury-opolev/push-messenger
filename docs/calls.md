@@ -1007,7 +1007,8 @@ change by itself. With `database`, coturn runs with `use-auth-secret`, `realm` a
   would refuse: a secret must be at least 16 visible ASCII characters (0x21 to 0x7E), so
   an embedded newline or space, a short or a non-ASCII value is refused with a message
   naming the key only, and the database is kept. It uses `turnadmin`,
-  with flags verified for coturn 4.18.0: `turnadmin -s <secret> -r <realm> -b <db>` adds,
+  with flags verified for coturn 4.18.0 and 4.19.2: `turnadmin -s <secret> -r <realm> -b <db>`
+  adds,
   `turnadmin -S -r <realm> -b <db>` lists (`<secret>[<realm>]` lines), `turnadmin -X
   <secret> -r <realm> -b <db>` deletes. It never prints a secret (turnadmin's output is
   discarded; logs carry counts and exit codes). turnadmin has no other input for a
@@ -1143,8 +1144,7 @@ A minikube walk-through with the reference page:
 `coturn/coturn:<version>-alpine` (`COTURN_BASE`, pinned by its multi-arch index digest)
 plus `apk upgrade` (every Alpine security update available at build time) and the
 capability-free copy `/opt/coturn/bin/turnserver`. The build fails if brotli-libs is older
-than 1.2.1-r0 (CVE-2026-111497, which upstream's `4.18.0-alpine`, `sha256:c29135c0…`,
-still carries) or if the copy has file capabilities. It copies nothing from the
+than 1.2.1-r0 (CVE-2026-111497) or if the copy has file capabilities. It copies nothing from the
 repository, so any directory works as the context; `deploy/docker` keeps it small.
 
 Build it into your registry:
@@ -1455,12 +1455,15 @@ keeps messaging working:
 5. Optionally verify capacity with `push-load calls` ([§15.3](#153-load)) and alert on
    `push_calls_ended_total{reason="failed"}` and `push_turn_credentials_failures_total`.
 
-**From a release with TCP relay ports** (only with
+**From a release with coturn 4.18 or with TCP relay ports** (only with
 `calls.turn.mode: internal`):
 
-1. Close the relay range over TCP in your own firewall. Only UDP is used now. Keep 3478/TCP
+1. Build `deploy/docker/coturn.Dockerfile` again and pin the new digest. coturn 4.19.1 fixes
+   a hole that lets a stranger keep a relay thread busy over TCP
+   ([§13.7](#137-building-and-upgrading-coturn)).
+2. Close the relay range over TCP in your own firewall. Only UDP is used now. Keep 3478/TCP
    and the TLS port open.
-2. coturn restarts once. Relayed calls recover with an ICE restart.
+3. coturn restarts once. Relayed calls recover with an ICE restart.
 
 **Rolling back:** set `calls.enabled: false` first (calls in progress end as their state
 expires within two minutes; clients hide call UI on their next `Ready`), then roll back

@@ -11,6 +11,9 @@ Notable changes for consumers of push-messenger. Newest first.
   offers the relay ports over UDP only. The NetworkPolicy lets the relay send UDP only, to ports
   from 1024. Clients still reach coturn itself over TCP and TLS. Close the relay range over TCP in
   your own firewall.
+- **coturn moves to 4.19.2** in `deploy/docker/coturn.Dockerfile`. 4.19.1 fixes a hole that lets a
+  stranger keep a relay thread busy over TCP. Build the image again and pin its digest. The
+  quick-start default image is still 4.18.0 until the new one is published.
 - `calls.turn.internal.quotas.capacityBps` caps the relay's total traffic (coturn's
   `bps-capacity`). coturn reserves `maxBps` of it for every session, so it limits the number of
   sessions. The default refuses nobody. See docs/calls.md, §13.2.
