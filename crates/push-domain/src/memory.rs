@@ -33,6 +33,7 @@ use crate::validation::ValidationError;
 mod audit;
 mod call_history;
 mod constraints;
+mod files;
 pub(crate) mod stops;
 mod views;
 
@@ -88,6 +89,7 @@ struct State {
     /// Agents' actions: `(agent, kind, count, at)`.
     agent_actions: Vec<(UserId, OutgoingKind, u32, DateTime<Utc>)>,
     attachments: BTreeMap<AttachmentId, Attachment>,
+    files: files::FileState,
     attachment_data: HashMap<AttachmentId, Vec<u8>>,
     attachment_data_created: BTreeMap<AttachmentId, DateTime<Utc>>,
     attachment_blobs: HashMap<AttachmentId, BlobRecord>,
@@ -100,6 +102,13 @@ struct State {
 }
 
 impl State {
+    /// Whether an upload holds an unexpired reservation of the object.
+    fn reservation_live(&self, id: AttachmentId) -> bool {
+        self.blob_intents
+            .get(&id)
+            .is_some_and(|(uploading, until)| *uploading && *until > Utc::now())
+    }
+
     /// See [`AttachmentStore::quota_usage`].
     fn quota_usage(&self, user: UserId, now: DateTime<Utc>) -> QuotaUsage {
         let mut day_log: Vec<(DateTime<Utc>, u64)> = self
@@ -1990,10 +1999,7 @@ impl AttachmentStore for InMemoryStore {
         let mut state = self.state.lock().await;
         if state.blob_referenced(object_id)
             || state.audit.copying(object_id)
-            || state
-                .blob_intents
-                .get(&object_id)
-                .is_some_and(|(uploading, until)| *uploading && *until > Utc::now())
+            || state.reservation_live(object_id)
         {
             return Ok(false);
         }
@@ -2055,11 +2061,7 @@ impl AttachmentStore for InMemoryStore {
     ) -> DomainResult<()> {
         let mut tx = self.begin().await?;
         let state = &mut tx.work;
-        if !state
-            .blob_intents
-            .get(&blob.object_id)
-            .is_some_and(|(uploading, until)| *uploading && *until > Utc::now())
-        {
+        if !state.reservation_live(blob.object_id) {
             return Err(missing("unexpired blob reservation"));
         }
         if !state.users.contains(&attachment.uploader) {
@@ -2116,10 +2118,7 @@ impl AttachmentStore for InMemoryStore {
             return Ok(false);
         }
         if (expected.object_id != replacement.object_id || expected.backend != replacement.backend)
-            && !state
-                .blob_intents
-                .get(&replacement.object_id)
-                .is_some_and(|(uploading, until)| *uploading && *until > Utc::now())
+            && !state.reservation_live(replacement.object_id)
         {
             return Err(missing("unexpired blob reservation"));
         }

@@ -13,7 +13,7 @@ use super::{add_users, start};
 use crate::{Backend, Case, case_list};
 
 /// A generous quota, for tests that are not about quotas.
-fn roomy() -> Quota {
+pub(super) fn roomy() -> Quota {
     Quota {
         uploads_per_hour: 1_000,
         bytes_per_day: 1 << 40,
@@ -21,7 +21,7 @@ fn roomy() -> Quota {
 }
 
 /// An unclaimed upload of `uploader` created at `created_at`.
-fn upload(uploader: UserId, created_at: DateTime<Utc>) -> Attachment {
+pub(super) fn upload(uploader: UserId, created_at: DateTime<Utc>) -> Attachment {
     Attachment {
         id: AttachmentId::new(),
         uploader,
@@ -39,7 +39,7 @@ fn upload(uploader: UserId, created_at: DateTime<Utc>) -> Attachment {
     }
 }
 
-async fn publish<S: Store>(
+pub(super) async fn publish<S: Store>(
     store: &S,
     attachment: Attachment,
     quota: &Quota,
@@ -72,7 +72,7 @@ fn invalid(message: &'static str) -> DomainError {
 }
 
 /// Claims `ids` for a new message of a new conversation at [`start`], and commits.
-async fn claim<S: Store>(
+pub(super) async fn claim<S: Store>(
     store: &S,
     ids: &[AttachmentId],
     uploader: UserId,

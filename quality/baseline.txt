@@ -79,7 +79,6 @@ cognitive	crates/push-bridge write_loop	16
 cognitive	crates/push-credentials <Pair as Watched>::poll	16
 cognitive	crates/push-credentials refresh	18
 cognitive	crates/push-credentials secret_reload	12
-cognitive	crates/push-domain <InMemoryStore as AttachmentStore>::replace_blob	11
 cognitive	crates/push-domain <StrictValue as Display>::fmt	11
 cognitive	crates/push-domain AnswerBody::check	12
 cognitive	crates/push-domain Definition::check_layout	29
@@ -530,7 +529,7 @@ file-lines	crates/push-bridge/src/voice/adapter/link.rs	736
 file-lines	crates/push-bridge/src/voice/adapter/router.rs	911
 file-lines	crates/push-domain/src/calls/machine.rs	679
 file-lines	crates/push-domain/src/calls/tests/machine.rs (tests)	1545
-file-lines	crates/push-domain/src/memory.rs	2052
+file-lines	crates/push-domain/src/memory.rs	2049
 file-lines	crates/push-domain/src/model.rs	596
 file-lines	crates/push-domain/src/templates/definition.rs	820
 file-lines	crates/push-gateway/src/attachments.rs	526
@@ -574,7 +573,7 @@ function-lines	apps/push-agent-tray refresher	129
 function-lines	apps/push-agent-tray switch_over	87
 function-lines	bindings/ffi call_event	72
 function-lines	bindings/ffi event	74
-function-lines	crates/push-auth-core Auth::enroll_agent	107
+function-lines	crates/push-auth-core Auth::enroll_agent	105
 function-lines	crates/push-auth-core Auth::refresh	110
 function-lines	crates/push-auth-core Auth::register_device	81
 function-lines	crates/push-auth-core Auth::reserve_agent	73

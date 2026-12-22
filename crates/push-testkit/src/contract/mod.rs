@@ -12,6 +12,7 @@ use push_domain::{
 use crate::{Backend, Case};
 
 mod agents;
+mod attachment_files;
 mod attachments;
 mod audit;
 mod audit_marks;
@@ -42,6 +43,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         ("contract::agents", agents::cases()),
         ("contract::stops", stops::cases()),
         ("contract::attachments", attachments::cases()),
+        ("contract::attachment_files", attachment_files::cases()),
         ("contract::audit", audit::cases()),
         ("contract::audit_marks", audit_marks::cases()),
     ];

@@ -11,6 +11,8 @@ use std::collections::{HashMap, HashSet};
 use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
 
+pub mod files;
+
 use crate::clock::Clock;
 use crate::conversations::{require_conversation, require_member};
 use crate::error::{DomainError, DomainResult};

@@ -45,6 +45,10 @@ pub use agents::{
     AGENT_PENDING_OUT_MAX, AGENT_REQUESTS_PER_DAY, AGENT_REQUESTS_PER_HOUR, AGENT_WAITING_IN_MAX,
     AGENT_WAITING_OUT_MAX, AgentConversation, OwnerAction, RefusalDelay,
 };
+pub use attachments::files::{
+    AttachmentFileStore, AttachmentKind, FileMeta, ScanState, StorageQuota, check_file_day_bytes,
+    check_storage,
+};
 pub use attachments::{
     Attachment, AttachmentStore, GcReport, MAX_ATTACHMENTS_PER_MESSAGE, Quota, QuotaUsage,
     UPLOAD_TTL, check_quota,
