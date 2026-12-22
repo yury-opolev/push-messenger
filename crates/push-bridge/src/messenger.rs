@@ -165,10 +165,10 @@ pub trait Messenger: TrailLink + Send + Sync + 'static {
     ) -> Result<ClientMsgId, SdkError> {
         Err(not_available("attachments"))
     }
-    /// Saves the file ttachment of message in directory under its cleaned name, never
+    /// Saves the file `attachment` of `message` in `directory` under its cleaned name, never
     /// over another file, once its size and SHA-256 check out; the path. A file still being
-    /// scanned fails with scan_pending, a blocked one with locked_content, one that does
-    /// not match its checksum with integrity_error.
+    /// scanned fails with `scan_pending`, a blocked one with `blocked_content`, one that does
+    /// not match its checksum with `integrity_error`.
     async fn save_attachment(
         &self,
         _message: MessageId,
@@ -177,8 +177,8 @@ pub trait Messenger: TrailLink + Send + Sync + 'static {
     ) -> Result<PathBuf, SdkError> {
         Err(not_available("attachments"))
     }
-    /// Where the scan of ttachment stands on the stored message seq of conversation;
-    /// None when that is not stored.
+    /// Where the scan of `attachment` stands on the stored message `seq` of `conversation`;
+    /// `None` when that is not stored.
     async fn scan_state(
         &self,
         _conversation: ConversationId,
@@ -187,7 +187,11 @@ pub trait Messenger: TrailLink + Send + Sync + 'static {
     ) -> Option<ScanState> {
         None
     }
-    /// Queues a message of iles (read when uploaded) with caption in conversation.
+    /// The largest file the server takes, when it says.
+    fn max_file_bytes(&self) -> Option<u64> {
+        None
+    }
+    /// Queues a message of `files` (read when uploaded) with `caption` in `conversation`.
     async fn send_files(
         &self,
         _conversation: ConversationId,
@@ -493,6 +497,10 @@ impl Messenger for SdkMessenger {
         found.map(|attachment| attachment.scan_state)
     }
 
+    fn max_file_bytes(&self) -> Option<u64> {
+        self.client.attachment_max_file_bytes()
+    }
+
     async fn send_files(
         &self,
         conversation: ConversationId,
@@ -507,6 +515,9 @@ impl Messenger for SdkMessenger {
 mod fake;
 pub(crate) use fake::wait;
 pub use fake::{TestMessenger, server_error, settings};
+
+#[cfg(test)]
+mod sdk_tests;
 
 #[cfg(test)]
 mod tests {

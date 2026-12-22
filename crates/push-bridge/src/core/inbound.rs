@@ -3,7 +3,8 @@
 //! by `AgentSettingsEvent`, and the profiles of those who write (an agent, and whose),
 //! kept as the relationships are.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
+use std::path::PathBuf;
 
 use push_sdk::{AgentSettings, ClientMsgId, InboundPolicy, SdkError, UserId};
 use tokio::time::Instant;
@@ -20,7 +21,7 @@ pub(super) struct Intake {
     /// Which accepted contacts' files reach it (as far as `messages` lets them in).
     pub(super) files: InboundPolicy,
     /// The messages with files the agent sent, whose refusal by the server is told.
-    pub(super) sent_files: HashSet<ClientMsgId>,
+    pub(super) sent_files: HashMap<ClientMsgId, PathBuf>,
 }
 
 impl Default for Intake {
@@ -28,7 +29,7 @@ impl Default for Intake {
         Self {
             messages: InboundPolicy::OwnerOnly,
             files: InboundPolicy::OwnerOnly,
-            sent_files: HashSet::new(),
+            sent_files: HashMap::new(),
         }
     }
 }
@@ -39,6 +40,7 @@ impl<M: Messenger> Core<M> {
     /// Then reads the texts an earlier run left.
     pub(super) async fn load_settings(&mut self) {
         self.load_audit();
+        self.sweep_staging();
         let result = self.messenger.agent_settings().await;
         self.settings_read(result);
         self.take_up_left();

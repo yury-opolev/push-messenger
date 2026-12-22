@@ -2,7 +2,7 @@
 //! [`BackendEvent::Action`](crate::backend::BackendEvent::Action) runs here, inside or
 //! outside a turn. Whatever needs the server runs in a task and comes back as
 //! [`Internal::Acted`]; the core then sends (the loop guard's place, see
-//! [`Core::guard_delivery`]), places a call or keeps what an approval still needs.
+//! [`Core::loop_refusal`]), places a call or keeps what an approval still needs.
 //!
 //! Actions waiting for the owner are kept in `state.json` (`pending_actions`) by their id
 //! and finished when the server reports the owner's decision
@@ -56,12 +56,15 @@ pub(super) enum Acted {
     CallContact { peer: Peer, reason: Option<String> },
     /// The backend's image was queued as message `id` in the owner's chat.
     ImageSent { id: ClientMsgId, caption: String },
+    /// A file to send is staged and its addressee found: the loop guard decides.
+    FileReady(Box<super::files::Ready>),
+    /// The file was queued in the addressee's conversation.
+    FileSent(super::files::Sent),
 }
 
 impl<M: Messenger> Core<M> {
     /// Runs a backend's action; its result goes back on the request's oneshot.
-    pub(super) async fn start_action(&mut self, request: ActionRequest) {
-        let ActionRequest { action, reply } = request;
+    pub(super) async fn start_action(&mut self, ActionRequest { action, reply }: ActionRequest) {
         let note = self.trail_note(&action);
         let acted = match action {
             Action::NotifyOwner { text } => Acted::Finished(self.notify_owner(&text)),
@@ -84,7 +87,7 @@ impl<M: Messenger> Core<M> {
                 return self.send_image(path, caption, (note, reply));
             }
             Action::SendFile { path, caption, to } => {
-                Acted::Finished(self.send_file(path, caption, to).await)
+                return self.send_file(path, caption, to, (note, reply));
             }
             action => {
                 let messenger = self.messenger.clone();
@@ -123,6 +126,8 @@ impl<M: Messenger> Core<M> {
             } => self.deliver_text(conversation, &to, agent, &text),
             Acted::ToOwner { text } => self.send_to_owner(&text),
             Acted::ImageSent { id, caption } => self.image_sent(id, &caption),
+            Acted::FileReady(ready) => return self.file_ready(note, reply, *ready),
+            Acted::FileSent(sent) => self.file_sent(sent),
             Acted::CallOwner { reason } => self.call_owner_for_agent(reason).await,
             Acted::CallContact { peer, reason } => {
                 // Answered once the server took or refused the invite.
@@ -148,7 +153,7 @@ impl<M: Messenger> Core<M> {
         agent: bool,
         text: &str,
     ) -> ActionResult {
-        if let Some(refused) = self.guard_delivery(conversation) {
+        if let Some(refused) = self.loop_refusal(conversation) {
             return refused;
         }
         let sent = if agent {
@@ -177,12 +182,6 @@ impl<M: Messenger> Core<M> {
             }
             Err(code) => ActionResult::failed(format!("the message could not be sent ({code})")),
         }
-    }
-
-    /// Whether the backend may send into `conversation` now; `Some` refuses it: the loop
-    /// guard answers `paused` for a chat it paused.
-    pub(super) fn guard_delivery(&self, conversation: ConversationId) -> Option<ActionResult> {
-        self.loop_refusal(conversation)
     }
 
     /// `call` to the owner: dialed as for a request (one call at a time, voice ready, the

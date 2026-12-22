@@ -183,7 +183,7 @@ async fn make_room(target: &Destination<'_>, size: u64) -> Result<PathBuf, Refus
         target.day.to_owned(),
     );
     let made = tokio::task::spawn_blocking(move || {
-        inbox.make_room(size)?;
+        inbox.make_room(size, &roots)?;
         inbox.day_dir(&day, &roots)
     })
     .await;

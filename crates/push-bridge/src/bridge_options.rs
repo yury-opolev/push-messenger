@@ -10,7 +10,11 @@ use crate::core::BridgeOptions;
 pub fn bridge_options(config: &Config, dir: &Path) -> Option<BridgeOptions> {
     let (roots, default_folder) = config.folders(dir)?;
     Some(BridgeOptions {
-        files: Some(config.files.setup(&default_folder)),
+        files: Some(
+            config
+                .files
+                .setup(&default_folder, &dir.join("send-staging")),
+        ),
         roots,
         default_folder,
         default_mode: config.default_permission_mode,

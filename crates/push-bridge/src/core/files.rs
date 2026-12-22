@@ -5,20 +5,21 @@
 //! A file is never executed or rendered. Logs carry counts and codes only: never a name, a
 //! path or a caption.
 
+use std::path::Path;
 use std::time::Duration;
 
-use push_sdk::{ClientMsgId, ConversationId, Message, UserId};
+use push_sdk::{ConversationId, Message, UserId};
 
-use super::acting::find;
 use super::placing::ContactDone;
 use super::{Arriving, Core, Internal};
-use crate::actions::{ActionCode, ActionResult, Target, group_name};
-use crate::files::config::FilesConfig;
+use crate::files::config::{FilesConfig, FilesSetup};
 use crate::files::inbox::Inbox;
-use crate::files::load::{self, FileError};
 use crate::files::receive::{Destination, Incoming, Received, Refused, Timing, receive};
 use crate::files::{self, text};
 use crate::messenger::Messenger;
+
+mod send;
+pub(super) use send::{Ready, Sent};
 
 /// The longest the files of one message may take to arrive: the owner's later messages for
 /// the backend wait for them.
@@ -41,14 +42,6 @@ pub(super) struct Arrived {
     whom: Whom,
     text: String,
     told: Vec<String>,
-}
-
-/// Where a `send_file` goes: its conversation, how the result names it, and the handle of
-/// an agent it is.
-struct Addressee {
-    conversation: ConversationId,
-    label: String,
-    agent: Option<String>,
 }
 
 impl<M: Messenger> Core<M> {
@@ -168,9 +161,18 @@ impl<M: Messenger> Core<M> {
 
     /// The inbox: where `files.inbox` says, else `.push-inbox` in the default folder.
     fn inbox(&self) -> Inbox {
-        let default = || FilesConfig::default().setup(&self.options.default_folder);
-        let setup = self.options.files.clone().unwrap_or_else(default);
+        let setup = self.files_setup();
         Inbox::new(setup.inbox, setup.max_bytes)
+    }
+
+    /// The files settings: the configured ones, else the defaults, staging next to the state
+    /// file (outside the roots).
+    pub(super) fn files_setup(&self) -> FilesSetup {
+        let configured = self.options.files.clone();
+        configured.unwrap_or_else(|| {
+            let beside = self.state.path().parent().unwrap_or(Path::new("."));
+            FilesConfig::default().setup(&self.options.default_folder, &beside.join("send-staging"))
+        })
     }
 
     /// Today's date, `2026-12-22`, UTC: the inbox's folder for the day.
@@ -179,101 +181,6 @@ impl<M: Messenger> Core<M> {
             || "undated".to_owned(),
             |time| time.format("%Y-%m-%d").to_string(),
         )
-    }
-
-    /// `send_file`: the file at `path`, inside the roots, to `to` with `caption`. It is
-    /// queued here and uploaded in the background; the server's refusal of it is told to
-    /// the owner when it comes.
-    pub(super) async fn send_file(
-        &mut self,
-        path: String,
-        caption: Option<String>,
-        to: Target,
-    ) -> ActionResult {
-        let (folder, roots) = (self.folder.clone(), self.options.roots.clone());
-        let loaded = tokio::task::spawn_blocking(move || load::load(&path, &folder, &roots)).await;
-        let file = match loaded {
-            Ok(Ok(file)) => file,
-            Ok(Err(error)) => return file_refused(&error),
-            Err(_) => return ActionResult::failed("the file cannot be read"),
-        };
-        let to = match self.addressee(&to).await {
-            Ok(to) => to,
-            Err(result) => return result,
-        };
-        if let Some(refused) = self.guard_delivery(to.conversation) {
-            return refused;
-        }
-        let caption = caption.unwrap_or_default();
-        match self
-            .messenger
-            .send_files(to.conversation, vec![file], &caption)
-            .await
-        {
-            Ok(id) => self.file_sent(id, &caption, to),
-            Err(error) => ActionResult::from_sdk(&error),
-        }
-    }
-
-    /// The conversation a `send_file` to `to` uses; opening a direct chat is the owner's
-    /// `chats` policy's to allow, as for `send_message`.
-    async fn addressee(&self, to: &Target) -> Result<Addressee, ActionResult> {
-        let here = |conversation: ConversationId, label: &str| Addressee {
-            conversation,
-            label: label.to_owned(),
-            agent: None,
-        };
-        match to {
-            Target::Owner => Ok(here(self.conversation, "the owner")),
-            Target::Group(group) => match self.messenger.is_group_member(*group).await {
-                Ok(true) => Ok(here(*group, &group_name(*group))),
-                Ok(false) => Err(ActionResult::new(
-                    ActionCode::NotFound,
-                    format!("not a member of {}", group_name(*group)),
-                )),
-                Err(error) => Err(ActionResult::from_sdk(&error)),
-            },
-            Target::Handle(handle) => {
-                let peer = find(self.messenger.as_ref(), handle).await?;
-                if peer.user_id == self.owner {
-                    return Ok(here(self.conversation, "the owner"));
-                }
-                let opened = self.messenger.open_direct(peer.user_id).await;
-                let conversation =
-                    opened.map_err(|error| waiting_note(ActionResult::from_sdk(&error)))?;
-                let mut found = here(conversation, &format!("@{}", peer.handle));
-                found.agent = peer.agent.then_some(peer.handle);
-                Ok(found)
-            }
-        }
-    }
-
-    /// The file was queued as message `id`: it is told about if the server refuses it, it
-    /// shows in the peek when it is the owner's chat, and an agent's chat counts a turn.
-    fn file_sent(&mut self, id: ClientMsgId, caption: &str, to: Addressee) -> ActionResult {
-        self.intake.sent_files.insert(id);
-        if to.conversation == self.conversation {
-            let time = self.clock.now_ms();
-            self.control
-                .record(|ring| ring.agent_text(time, Some(id), &text::peek_text(1, caption)));
-        }
-        if let Some(handle) = &to.agent {
-            self.agent_turn(to.conversation, handle);
-        }
-        ActionResult::done(format!("the file was sent to {}", to.label))
-            .with_conversation(to.conversation.to_string())
-    }
-
-    /// The server refused a file the agent sent: the owner is told, in plain words.
-    pub(super) fn file_not_sent(&self, code: &str) {
-        tracing::warn!(event = "file_send_refused", code);
-        self.reply(&text::not_sent(code));
-    }
-
-    /// A message of the agent was stored: a file in it is not told about any more.
-    pub(super) fn message_sent(&mut self, message: &Message) {
-        self.intake.sent_files.remove(&message.client_msg_id);
-        self.cards.sent(message);
     }
 }
 
@@ -284,25 +191,4 @@ fn incoming_of(message: &Message, files: Vec<push_sdk::AttachmentInfo>) -> Incom
         seq: message.seq,
         files,
     }
-}
-
-/// `send_file`'s refusal of a file.
-fn file_refused(error: &FileError) -> ActionResult {
-    let code = match error {
-        FileError::OutsideRoots => ActionCode::NotAllowed,
-        FileError::NotFound => ActionCode::NotFound,
-        _ => ActionCode::Failed,
-    };
-    ActionResult::new(code, error.to_string())
-}
-
-/// A chat that waits for the owner's approval does not carry the file along: it is sent
-/// again once the chat is open.
-fn waiting_note(mut result: ActionResult) -> ActionResult {
-    if result.code == ActionCode::WaitingForOwner {
-        result.detail =
-            "waiting for the owner to approve the chat; send the file again once it is approved"
-                .to_owned();
-    }
-    result
 }

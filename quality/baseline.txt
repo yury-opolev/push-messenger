@@ -458,7 +458,6 @@ depth	crates/push-worker run_jobs	4
 doc-average	README.md	21
 doc-average	apps/push-agent-tray/README.md	19
 doc-average	crates/push-voice-adapter-testkit/fixtures/README.md	21
-doc-average	docs/agent-bridge.md	19
 doc-average	docs/consumer-verification.md	19
 doc-average	docs/deployment-azure-entra.md	20
 doc-average	docs/entra-sign-in.md	19
@@ -468,7 +467,7 @@ doc-sentence	README.md	21
 doc-sentence	apps/push-agent-tray/README.md	4
 doc-sentence	crates/push-voice-adapter-testkit/fixtures/README.md	2
 doc-sentence	docs/activity-presence.md	18
-doc-sentence	docs/agent-bridge.md	183
+doc-sentence	docs/agent-bridge.md	178
 doc-sentence	docs/agent-key-sign-in.md	6
 doc-sentence	docs/attachments.md	24
 doc-sentence	docs/calls.md	74

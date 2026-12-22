@@ -393,7 +393,11 @@ async fn send_file_sends_an_inside_file_to_the_owner_by_default() {
         (h.messenger.conversation(), "for you")
     );
     assert_eq!(files[0].name, "out.log");
-    assert!(matches!(&files[0].source, FileSource::Path(path) if path.ends_with("out.log")));
+    let FileSource::Path(copy) = &files[0].source else {
+        panic!("a path");
+    };
+    assert!(!copy.starts_with(&h.root), "the copy is outside the roots");
+    assert_eq!(h.messenger.sent_file_bytes(), [b"log lines".to_vec()]);
     let last = super::tests::peeked(&h).pop().unwrap();
     assert_eq!(last.text, "[file] for you");
 }
@@ -547,4 +551,112 @@ async fn logs_carry_counts_and_codes_only() {
         assert!(!logs.contains(secret), "{secret} in the logs:\n{logs}");
     }
     assert!(logs.contains("\"code\":\"quarantined\""), "{logs}");
+}
+
+/// The staged copies of files to send.
+fn staged(h: &Harness) -> Vec<PathBuf> {
+    let dir = h.dir().join("send-staging");
+    let left = std::fs::read_dir(dir).map(|dir| dir.flatten().map(|e| e.path()).collect());
+    left.unwrap_or_default()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_swap_after_the_tool_returned_still_uploads_the_checked_bytes() {
+    let h = Harness::started().await;
+    let secret = h.dir().join("secret.txt");
+    std::fs::write(&secret, b"secret").unwrap();
+    std::fs::write(h.work.join("out.log"), b"log lines").unwrap();
+    let result = act(&h, send_file("out.log", Target::Owner)).await;
+    assert_eq!(result.code, ActionCode::Done, "{result:?}");
+    std::fs::remove_file(h.work.join("out.log")).unwrap();
+    let linked = std::fs::hard_link(&secret, h.work.join("out.log"));
+    if linked.is_err() {
+        std::fs::write(h.work.join("out.log"), b"secret").unwrap();
+    }
+    let sent = h.messenger.sent_files();
+    assert!(matches!(&sent[0].2[0].source, FileSource::Path(p) if !p.starts_with(&h.root)));
+    assert_eq!(h.messenger.sent_file_bytes(), [b"log lines".to_vec()]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_file_over_the_servers_limit_is_refused_and_leaves_no_copy() {
+    let h = Harness::started().await;
+    h.messenger.set_max_file_bytes(4);
+    std::fs::write(h.work.join("big.bin"), b"12345").unwrap();
+    let result = act(&h, send_file("big.bin", Target::Owner)).await;
+    assert_eq!(result.code, ActionCode::Failed, "{result:?}");
+    assert!(h.messenger.sent_files().is_empty());
+    assert!(staged(&h).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_copy_goes_when_the_message_is_stored_refused_or_never_queued() {
+    let h = Harness::started().await;
+    std::fs::write(h.work.join("out.log"), b"log lines").unwrap();
+    assert_eq!(
+        act(&h, send_file("out.log", Target::Owner)).await.code,
+        ActionCode::Done
+    );
+    settle().await;
+    assert!(staged(&h).is_empty(), "stored: {:?}", staged(&h));
+    h.messenger
+        .fail_next("upload", server_error("type_not_allowed"));
+    assert_eq!(
+        act(&h, send_file("out.log", Target::Owner)).await.code,
+        ActionCode::Done
+    );
+    h.reply_containing("refused by the server").await;
+    assert!(staged(&h).is_empty());
+    h.messenger
+        .fail_next("send_files", SdkError::Invalid("no".into()));
+    assert_eq!(
+        act(&h, send_file("out.log", Target::Owner)).await.code,
+        ActionCode::Failed
+    );
+    let nobody = act(&h, send_file("out.log", Target::Handle("nobody".into()))).await;
+    assert_eq!(nobody.code, ActionCode::NotFound);
+    assert!(staged(&h).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn copies_an_earlier_run_left_are_swept_at_start() {
+    let mut h = Harness::named("Test");
+    std::fs::create_dir_all(h.dir().join("send-staging")).unwrap();
+    std::fs::write(h.dir().join("send-staging").join("old"), b"left").unwrap();
+    h.start();
+    settle().await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(staged(&h).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_lookup_does_not_hold_the_core() {
+    let h = Harness::started().await;
+    std::fs::write(h.work.join("out.log"), b"log lines").unwrap();
+    h.messenger.add_user("alice", false);
+    let release = h.messenger.hold_next("lookup");
+    let slow = act(&h, send_file("out.log", Target::Handle("alice".into())));
+    tokio::pin!(slow);
+    let meanwhile = async {
+        h.messenger.owner_says("hello");
+        h.backend.wait_for("prompt", 1).await;
+    };
+    tokio::select! {
+        biased;
+        _ = &mut slow => panic!("the file was sent while the lookup was held"),
+        () = meanwhile => {}
+    }
+    drop(release);
+    assert_eq!(slow.await.code, ActionCode::Done);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_loop_guard_still_decides_before_a_file_is_queued() {
+    let h = Harness::started().await;
+    std::fs::write(h.work.join("out.log"), b"log lines").unwrap();
+    let agent = h.messenger.add_user("robot", true);
+    h.messenger.set_contact(agent, ContactState::Accepted);
+    let first = act(&h, send_file("out.log", Target::Handle("robot".into()))).await;
+    assert_eq!(first.code, ActionCode::Done, "{first:?}");
+    assert_eq!(h.messenger.sent_files().len(), 1);
 }

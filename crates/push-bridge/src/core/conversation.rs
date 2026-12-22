@@ -405,8 +405,8 @@ impl<M: Messenger> Core<M> {
     /// The server refused a card: its request is declined.
     async fn send_failed(&mut self, id: ClientMsgId, error: &SdkError) {
         tracing::warn!(event = "send_refused", code = error.code());
-        if self.intake.sent_files.remove(&id) {
-            return self.file_not_sent(error.code());
+        if self.file_failed(id, error.code()) {
+            return;
         }
         let Some(index) = self
             .open

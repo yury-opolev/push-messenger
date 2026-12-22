@@ -27,7 +27,7 @@ pub(super) struct Recorded {
     pub(super) failures: HashMap<&'static str, VecDeque<SdkError>>,
     /// The inbound policy `agent_settings` answers (`None`: the default, owner only).
     pub(super) inbound: Option<InboundPolicy>,
-    /// The files policy gent_settings answers (`None`: the default, owner only).
+    /// The files policy `agent_settings` answers (`None`: the default, owner only).
     pub(super) files_policy: Option<InboundPolicy>,
     /// The owner's `chats` policy is not `allowed`: opening a direct chat that does not
     /// exist yet (with anyone but the owner) fails with this error.
@@ -38,6 +38,12 @@ pub(super) struct Recorded {
     pub(super) files: HashMap<AttachmentId, files::Delivered>,
     /// The next downloads wait for these before they return.
     pub(super) download_holds: VecDeque<oneshot::Receiver<()>>,
+    /// The next calls of a method (by its name) wait for these before they go on.
+    pub(super) holds: HashMap<&'static str, VecDeque<oneshot::Receiver<()>>>,
+    /// The bytes of each path a send of files named, read when it was asked.
+    pub(super) sent_bytes: Vec<Vec<u8>>,
+    /// What `max_file_bytes` answers.
+    pub(super) max_file_bytes: Option<u64>,
     pub(super) script: script::Script,
     /// The audit state the SDK stored (see [`audit`]).
     pub(super) audit: audit::Stored,
@@ -295,6 +301,30 @@ impl TestMessenger {
         images: &[(&str, Vec<u8>)],
     ) -> Message {
         self.sends_mixed(sender, caption, images, &[])
+    }
+
+    /// The next call of `method` (`lookup`) waits until the sender is used or dropped.
+    pub fn hold_next(&self, method: &'static str) -> oneshot::Sender<()> {
+        let (release, hold) = oneshot::channel();
+        self.lock().holds.entry(method).or_default().push_back(hold);
+        release
+    }
+
+    /// What `max_file_bytes` answers from now on.
+    pub fn set_max_file_bytes(&self, bytes: u64) {
+        self.lock().max_file_bytes = Some(bytes);
+    }
+
+    /// Waits for the hold on the next call of `method`, if a test put one.
+    pub(super) async fn held(&self, method: &'static str) {
+        let hold = self
+            .lock()
+            .holds
+            .get_mut(method)
+            .and_then(VecDeque::pop_front);
+        if let Some(hold) = hold {
+            let _ = hold.await;
+        }
     }
 
     /// The next download (recorded at once) returns only once the sender is used or

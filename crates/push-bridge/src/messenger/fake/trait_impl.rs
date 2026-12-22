@@ -1,5 +1,7 @@
 //! The [`Messenger`] calls of the test messenger.
 
+use push_sdk::FileSource;
+
 use super::*;
 
 #[async_trait::async_trait]
@@ -123,6 +125,7 @@ impl Messenger for TestMessenger {
     }
 
     async fn lookup(&self, handle: &str) -> Result<Peer, SdkError> {
+        self.held("lookup").await;
         self.record(Call::Lookup {
             handle: handle.to_owned(),
         });
@@ -281,6 +284,10 @@ impl Messenger for TestMessenger {
         self.lock().files.get(&attachment).map(|file| file.scan)
     }
 
+    fn max_file_bytes(&self) -> Option<u64> {
+        self.lock().max_file_bytes
+    }
+
     async fn send_files(
         &self,
         conversation: ConversationId,
@@ -288,6 +295,11 @@ impl Messenger for TestMessenger {
         caption: &str,
     ) -> Result<ClientMsgId, SdkError> {
         let id = ClientMsgId::new();
+        let read = |file: &OutgoingFile| match &file.source {
+            FileSource::Path(path) => std::fs::read(path).unwrap_or_default(),
+            FileSource::Bytes(bytes) => bytes.clone(),
+        };
+        self.lock().sent_bytes.extend(files.iter().map(read));
         self.record(Call::SendFiles {
             id,
             conversation,

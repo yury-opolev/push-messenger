@@ -93,6 +93,11 @@ impl TestMessenger {
             .collect()
     }
 
+    /// The bytes of the files sent, read as each send was asked: what an upload would take.
+    pub fn sent_file_bytes(&self) -> Vec<Vec<u8>> {
+        self.lock().sent_bytes.clone()
+    }
+
     /// How many saves were asked for.
     pub fn saves(&self) -> usize {
         let calls = self.calls();

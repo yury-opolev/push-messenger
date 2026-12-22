@@ -32,15 +32,19 @@ pub struct FilesConfig {
 pub struct FilesSetup {
     pub inbox: PathBuf,
     pub max_bytes: u64,
+    /// The bridge's own folder for the copies of files to send, outside the roots.
+    pub staging: PathBuf,
 }
 
 impl FilesConfig {
-    /// The setup for a bridge whose default folder is `default_folder`.
-    pub fn setup(&self, default_folder: &Path) -> FilesSetup {
+    /// The setup for a bridge whose default folder is `default_folder`, staging copies in
+    /// `staging`.
+    pub fn setup(&self, default_folder: &Path, staging: &Path) -> FilesSetup {
         let inbox = self.inbox.as_deref().unwrap_or(Path::new(DEFAULT_INBOX));
         FilesSetup {
             inbox: default_folder.join(inbox),
             max_bytes: self.inbox_max_bytes.unwrap_or(DEFAULT_INBOX_BYTES),
+            staging: staging.to_owned(),
         }
     }
 
@@ -59,9 +63,9 @@ impl FilesConfig {
         if self.inbox_max_bytes == Some(0) {
             return Err("files.inbox_max_bytes must be at least 1".to_owned());
         }
-        let setup = self.setup(default_folder);
+        let setup = self.setup(default_folder, Path::new("staging"));
         match inbox::resolved_inside(&setup.inbox, roots) {
-            Ok(_) => Ok(()),
+            Ok(real) => inbox::check_dedicated(&real, roots, default_folder),
             Err(InboxError::OutsideRoots) => Err("files.inbox is outside the roots".to_owned()),
             Err(_) => Err("files.inbox is not a usable folder".to_owned()),
         }
@@ -83,15 +87,15 @@ mod tests {
     #[test]
     fn the_inbox_is_inside_the_default_folder_unless_said_otherwise() {
         let work = Path::new("/roots/work");
-        let setup = config(None).setup(work);
+        let setup = config(None).setup(work, Path::new("s"));
         assert_eq!(setup.inbox, work.join(DEFAULT_INBOX));
         assert_eq!(setup.max_bytes, DEFAULT_INBOX_BYTES);
         let custom = FilesConfig {
             inbox: Some("in".into()),
             inbox_max_bytes: Some(7),
         };
-        assert_eq!(custom.setup(work).inbox, work.join("in"));
-        assert_eq!(custom.setup(work).max_bytes, 7);
+        assert_eq!(custom.setup(work, Path::new("s")).inbox, work.join("in"));
+        assert_eq!(custom.setup(work, Path::new("s")).max_bytes, 7);
     }
 
     #[test]
@@ -114,6 +118,27 @@ mod tests {
             ..config(None)
         };
         assert!(empty.validate(&roots, &root).is_err());
+    }
+
+    #[test]
+    fn an_inbox_that_is_a_root_the_default_folder_or_not_its_own_is_refused() {
+        let dir = TestDir::new();
+        let root = dir.mkdir("root");
+        let work = dir.mkdir("root/work");
+        std::fs::write(work.join("code.rs"), b"fn main() {}").unwrap();
+        let roots = vec![root.clone()];
+        for inbox in [".", "..", "", "../work"] {
+            let said = config(Some(inbox));
+            let refused = said.validate(&roots, &work);
+            assert!(refused.is_err(), "{inbox:?}: {refused:?}");
+        }
+        assert!(config(Some("../..")).validate(&roots, &work).is_err());
+        let own = dir.mkdir("root/work/inbox/2026-12-22");
+        std::fs::write(own.join("a.txt"), b"a").unwrap();
+        assert_eq!(config(Some("inbox")).validate(&roots, &work), Ok(()));
+        std::fs::write(work.join("inbox").join("stray.txt"), b"x").unwrap();
+        let mixed = config(Some("inbox")).validate(&roots, &work);
+        assert!(mixed.unwrap_err().contains("more than day folders"));
     }
 
     #[test]
