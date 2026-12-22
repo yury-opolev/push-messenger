@@ -398,7 +398,7 @@ cyclomatic	crates/push-sdk Engine::on_send_ack	11
 cyclomatic	crates/push-sdk Engine::pump	14
 cyclomatic	crates/push-sdk FakeAuth::start	16
 cyclomatic	crates/push-sdk Store::apply_deliver	12
-cyclomatic	crates/push-sdk answer	21
+cyclomatic	crates/push-sdk answer	20
 cyclomatic	crates/push-sdk mapped_address	11
 cyclomatic	crates/push-sdk on_send	11
 cyclomatic	crates/push-sdk serve	14
@@ -502,7 +502,7 @@ doc-word	docs/deployment-configuration.md	2
 doc-word	docs/research/2026-10-11-prior-art.md	3
 doc-word	docs/sdk-bindings.md	1
 file-lines	apps/push-agent-tray/dist/app.js	538
-file-lines	apps/push-agent-tray/src/app.rs	901
+file-lines	apps/push-agent-tray/src/app.rs	874
 file-lines	apps/push-agent-tray/src/commands.rs	528
 file-lines	bindings/c/src/client.rs	892
 file-lines	bindings/c/src/lib.rs	509
@@ -518,7 +518,7 @@ file-lines	crates/push-bridge/src/backend.rs	506
 file-lines	crates/push-bridge/src/coda/backend.rs	1405
 file-lines	crates/push-bridge/src/coda/backend/tests.rs (tests)	1574
 file-lines	crates/push-bridge/src/config.rs	532
-file-lines	crates/push-bridge/src/core.rs	629
+file-lines	crates/push-bridge/src/core.rs	624
 file-lines	crates/push-bridge/src/core/acting.rs	608
 file-lines	crates/push-bridge/src/core/calling.rs	539
 file-lines	crates/push-bridge/src/core/contacts.rs	549
@@ -527,7 +527,7 @@ file-lines	crates/push-bridge/src/core/upgrade.rs	653
 file-lines	crates/push-bridge/src/core/voice.rs	524
 file-lines	crates/push-bridge/src/core/voice_tests.rs (tests)	1930
 file-lines	crates/push-bridge/src/main.rs	709
-file-lines	crates/push-bridge/src/messenger.rs	982
+file-lines	crates/push-bridge/src/messenger.rs	954
 file-lines	crates/push-bridge/src/render.rs	694
 file-lines	crates/push-bridge/src/voice/adapter/link.rs	736
 file-lines	crates/push-bridge/src/voice/adapter/router.rs	911
@@ -540,28 +540,28 @@ file-lines	crates/push-gateway/src/attachments.rs	526
 file-lines	crates/push-gateway/src/hub.rs	566
 file-lines	crates/push-gateway/src/server.rs	1346
 file-lines	crates/push-gateway/tests/calls.rs (tests)	1249
-file-lines	crates/push-gateway/tests/gateway.rs (tests)	1542
+file-lines	crates/push-gateway/tests/gateway.rs (tests)	1536
 file-lines	crates/push-load/src/calls.rs (tests)	1241
-file-lines	crates/push-mcp-connections/src/runtime.rs	864
-file-lines	crates/push-mcp-connections/src/runtime/tests.rs (tests)	1937
+file-lines	crates/push-mcp-connections/src/runtime.rs	817
+file-lines	crates/push-mcp-connections/src/runtime/tests.rs (tests)	1935
 file-lines	crates/push-message-svc/src/attachments.rs	657
 file-lines	crates/push-message-svc/src/attachments/tests.rs (tests)	1412
 file-lines	crates/push-message-svc/src/calls/mod.rs	678
 file-lines	crates/push-message-svc/src/config.rs	585
-file-lines	crates/push-message-svc/src/grpc.rs	520
-file-lines	crates/push-message-svc/src/requests/tests.rs (tests)	1478
+file-lines	crates/push-message-svc/src/grpc.rs	512
+file-lines	crates/push-message-svc/src/requests/tests.rs (tests)	1476
 file-lines	crates/push-message-svc/src/server.rs	564
 file-lines	crates/push-message-svc/tests/calls_service.rs (tests)	1270
 file-lines	crates/push-message-svc/tests/service.rs (tests)	1115
 file-lines	crates/push-sdk/src/auth.rs	621
 file-lines	crates/push-sdk/src/client.rs	659
 file-lines	crates/push-sdk/src/connection.rs	697
-file-lines	crates/push-sdk/src/engine.rs	931
+file-lines	crates/push-sdk/src/engine.rs	914
 file-lines	crates/push-sdk/src/engine.rs (tests)	1399
 file-lines	crates/push-sdk/src/media/driver.rs	700
 file-lines	crates/push-sdk/src/owners.rs	632
-file-lines	crates/push-sdk/src/store.rs	969
-file-lines	crates/push-sdk/src/testing.rs	944
+file-lines	crates/push-sdk/src/store.rs	951
+file-lines	crates/push-sdk/src/testing.rs	937
 file-lines	crates/push-store/src/attachments.rs	533
 file-lines	crates/push-store/src/store.rs	2144
 file-lines	crates/push-testkit/src/scenarios/outgoing.rs (tests)	1035
@@ -663,7 +663,7 @@ function-lines	crates/push-message-svc CallService::commit	75
 function-lines	crates/push-message-svc CallService::invite	105
 function-lines	crates/push-message-svc Config::from_lookup	107
 function-lines	crates/push-message-svc Metrics::render	66
-function-lines	crates/push-message-svc answer	180
+function-lines	crates/push-message-svc answer	175
 function-lines	crates/push-message-svc attachment_operation	66
 function-lines	crates/push-message-svc frame_event	73
 function-lines	crates/push-message-svc get_presence	68
@@ -681,7 +681,7 @@ function-lines	crates/push-sdk Engine::pump	72
 function-lines	crates/push-sdk FakeAuth::start	232
 function-lines	crates/push-sdk Relay::allocate	70
 function-lines	crates/push-sdk Store::store_entry	78
-function-lines	crates/push-sdk answer	118
+function-lines	crates/push-sdk answer	111
 function-lines	crates/push-sdk attachment_routes	77
 function-lines	crates/push-sdk on_send	109
 function-lines	crates/push-sdk start	65
@@ -793,7 +793,7 @@ statements	crates/push-gateway serve	49
 statements	crates/push-mcp-connections Manager::sign_in	48
 statements	crates/push-mcp-connections consume	41
 statements	crates/push-mcp-connections validate	43
-statements	crates/push-message-svc answer	45
+statements	crates/push-message-svc answer	43
 statements	crates/push-message-svc serve	121
 statements	crates/push-sdk Connection::run	55
 statements	crates/push-sdk FakeAuth::start	107
