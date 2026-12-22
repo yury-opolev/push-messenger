@@ -117,6 +117,35 @@ async fn the_next_text_waits_until_claude_is_idle() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn claude_s_last_text_is_the_reply_when_it_sent_none() {
+    let mut fixture = Fixture::new().await;
+    let idle = json!({ "state": "idle", "text": "Hello!" });
+    let prompt = fixture.prompt("hello");
+    fixture.hears().await;
+    fixture.calls("session_state", idle.clone()).await;
+    prompt.await.unwrap().unwrap();
+
+    // After a final reply, and for work the owner began in the terminal, it stays there.
+    let prompt = fixture.prompt("again");
+    fixture.hears().await;
+    fixture.calls("reply", json!({ "text": "Hi" })).await;
+    fixture.calls("session_state", idle.clone()).await;
+    fixture.calls("session_state", idle).await;
+    prompt.await.unwrap().unwrap();
+    for expected in [
+        "Prompt",
+        "Hello!",
+        "ended false",
+        "Prompt",
+        "Hi",
+        "ended false",
+    ] {
+        assert_eq!(fixture.event().await, expected);
+    }
+    assert!(fixture.events.try_recv().is_err());
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_turn_without_a_reply_says_so() {
     let mut fixture = Fixture::new().await;
     let prompt = fixture.prompt("one");

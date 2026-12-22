@@ -83,7 +83,12 @@ Write-Utf8 $mcpPath ($mcp | ConvertTo-Json -Depth 5)
 $hooks = [ordered]@{}
 $states = [ordered]@{ UserPromptSubmit = 'busy'; Stop = 'idle'; StopFailure = 'idle'; Interrupt = 'idle' }
 foreach ($event in $states.Keys) {
-    $call = @{ type = 'mcp_tool'; server = 'push'; tool = 'session_state'; input = @{ state = $states[$event] } }
+    $said = @{ state = $states[$event] }
+    if ($event -in 'Stop', 'StopFailure') {
+        # The bridge sends it to the chat when Claude did not use the reply tool.
+        $said.text = '${last_assistant_message}'
+    }
+    $call = @{ type = 'mcp_tool'; server = 'push'; tool = 'session_state'; input = $said }
     $hooks[$event] = @(@{ hooks = @($call) })
 }
 $settingsPath = Join-Path $dir 'claude-settings.json'

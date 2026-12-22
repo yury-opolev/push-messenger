@@ -20,11 +20,12 @@ const PERMISSION_ANSWER: &str = "notifications/claude/channel/permission";
 
 const INSTRUCTIONS: &str = "\
 This channel connects the session to its owner's push-messenger chat. A message from it has \
-sender=\"owner\": the bridge delivers texts of the agent's owner only. The owner reads the chat, \
-not this terminal, so answer with the reply tool; nothing else you write reaches them. Send one \
-reply when you are done. For news in the middle of long work, call reply with more=true. A \
-message with sender=\"bridge\" is a note about the connection and needs no reply. With \
-recorded=\"true\" the chat is recorded for audit.";
+sender=\"owner\": the bridge delivers texts of the agent's owner only. The owner is on their phone \
+and does not see this terminal. ALWAYS answer such a message by calling the reply tool, also a \
+greeting or a short question; do not write the answer as plain text. Send one reply when you are \
+done. For news in the middle of long work, call reply with more=true. A message with \
+sender=\"bridge\" is a note about the connection and needs no reply. With recorded=\"true\" the chat \
+is recorded for audit.";
 
 /// Who a pushed message is from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,7 +69,10 @@ pub fn tools() -> Value {
         "name": STATE_TOOL,
         "description": "For the hooks of this session only. Do not call it.",
         "inputSchema": object_schema(
-            json!({ "state": { "type": "string", "enum": ["busy", "idle"] } }),
+            json!({
+                "state": { "type": "string", "enum": ["busy", "idle"] },
+                "text": text_property("With idle: Claude's last text."),
+            }),
             &["state"],
         ),
     }] })
@@ -81,6 +85,9 @@ pub fn message(text: &str, sender: Sender, recorded: bool) -> Value {
         Sender::Bridge => "bridge",
     };
     let mut meta = json!({ "sender": sender });
+    if sender == "owner" {
+        meta["answer_with"] = json!(format!("mcp__{SERVER_NAME}__{REPLY_TOOL}"));
+    }
     if recorded {
         meta["recorded"] = json!("true");
     }
@@ -119,14 +126,25 @@ pub enum SessionState {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StateArguments {
-    state: SessionState,
+pub struct StateArguments {
+    pub state: SessionState,
+    #[serde(default)]
+    text: String,
+}
+
+impl StateArguments {
+    /// Claude's last text; `None` when the hook had none and left its placeholder.
+    pub fn last_text(&self) -> Option<String> {
+        let text = self.text.trim();
+        let is_text = !text.is_empty() && text != "${last_assistant_message}";
+        is_text.then(|| text.to_owned())
+    }
 }
 
 /// What a `tools/call` asks for.
 pub enum ToolCall {
     Reply(ReplyArguments),
-    State(SessionState),
+    State(StateArguments),
 }
 
 /// The tool call in `params`, or what is wrong with it.
@@ -141,8 +159,8 @@ pub fn tool_call(params: &Value) -> Result<ToolCall, String> {
             }
             Ok(ToolCall::Reply(reply))
         }
-        Some(STATE_TOOL) => serde_json::from_value::<StateArguments>(arguments)
-            .map(|arguments| ToolCall::State(arguments.state))
+        Some(STATE_TOOL) => serde_json::from_value(arguments)
+            .map(ToolCall::State)
             .map_err(invalid),
         _ => Err("unknown tool".to_owned()),
     }
@@ -190,7 +208,10 @@ mod tests {
         assert_eq!(plain["method"], "notifications/claude/channel");
         assert_eq!(
             plain["params"],
-            json!({ "content": "hi", "meta": { "sender": "owner" } })
+            json!({ "content": "hi", "meta": {
+                "sender": "owner",
+                "answer_with": "mcp__push__reply",
+            } })
         );
         let recorded = message("hi", Sender::Bridge, true);
         assert_eq!(
@@ -233,7 +254,20 @@ mod tests {
     fn a_hook_says_busy_or_idle() {
         for (word, state) in [("busy", SessionState::Busy), ("idle", SessionState::Idle)] {
             let call = json!({ "name": "session_state", "arguments": { "state": word } });
-            assert!(matches!(tool_call(&call), Ok(ToolCall::State(said)) if said == state));
+            assert!(matches!(tool_call(&call), Ok(ToolCall::State(said)) if said.state == state));
+        }
+    }
+
+    #[test]
+    fn the_last_text_is_none_when_the_hook_had_none() {
+        let last_text = |text: &str| {
+            let said = json!({ "state": "idle", "text": text });
+            let said: StateArguments = serde_json::from_value(said).unwrap();
+            said.last_text()
+        };
+        assert_eq!(last_text(" hi\n").as_deref(), Some("hi"));
+        for none in ["", " ", "${last_assistant_message}"] {
+            assert_eq!(last_text(none), None, "{none}");
         }
     }
 

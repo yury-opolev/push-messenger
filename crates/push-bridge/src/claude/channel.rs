@@ -10,7 +10,9 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, watch};
 
-use super::messages::{self, PermissionParams, ReplyArguments, Sender, SessionState, ToolCall};
+use super::messages::{
+    self, PermissionParams, ReplyArguments, Sender, SessionState, StateArguments, ToolCall,
+};
 use crate::tools::mcp::{INVALID_PARAMS, MAX_INPUT, METHOD_NOT_FOUND, error, result, tool_text};
 use crate::tools::{Line, next_line};
 
@@ -28,8 +30,8 @@ pub enum FromClaude {
     Reply { text: String, more: bool },
     /// May a tool run?
     Permission(PermissionQuestion),
-    /// Claude finished what it was doing.
-    Idle,
+    /// Claude finished what it was doing; `text` is the last it wrote in the terminal.
+    Idle { text: Option<String> },
 }
 
 /// A tool that waits for an answer, by [`Channel::answer_permission`].
@@ -163,12 +165,13 @@ impl Channel {
     }
 
     /// A hook of the session says what Claude does.
-    fn on_hook(&self, state: SessionState) {
+    fn on_hook(&self, said: &StateArguments) {
         self.state().has_hooks = true;
-        match state {
+        match said.state {
             SessionState::Busy => self.set_busy(),
             SessionState::Idle => {
-                if !self.forward(FromClaude::Idle) {
+                let text = said.last_text();
+                if !self.forward(FromClaude::Idle { text }) {
                     self.set_idle();
                 }
             }
@@ -256,8 +259,8 @@ impl Channel {
             "tools/list" => result(id, messages::tools()),
             "tools/call" => match messages::tool_call(params) {
                 Ok(ToolCall::Reply(reply)) => result(id, self.reply(reply)),
-                Ok(ToolCall::State(state)) => {
-                    self.on_hook(state);
+                Ok(ToolCall::State(said)) => {
+                    self.on_hook(&said);
                     // No text: Claude Code may show a hook's text to Claude.
                     result(id, json!({ "content": [] }))
                 }

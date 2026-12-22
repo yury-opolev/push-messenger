@@ -57,7 +57,7 @@ cannot be connected. Close it and open it again with `claude-push`.
 
 - **The session must be open.** When it is closed, the agent is offline. The server keeps your messages, and Claude gets them when you start `claude-push` again.
 - **One message at a time.** What you send while Claude works waits until Claude is done. Claude Code treats a message in the middle of its work as untrusted, so Claude would not act on it.
-- **You read what Claude sends with its reply tool.** The rest stays in the terminal. When Claude finishes without a reply, the chat says so.
+- **You read Claude's reply, not its whole terminal.** Claude is told to answer with its reply tool. When it forgets, you get the last text that it wrote for your message. What you start in the terminal stays there.
 - **Approvals are in both places.** The first answer counts, in the terminal or on the card. A card without an answer is a "no" after an hour. When you answer in the terminal, the card closes once Claude replies or finishes.
 - **You can type the answer to a card.** `yes` approves and `no` rejects. Any other text waits for Claude to be done, as always.
 - **`/stop` does not stop Claude.** Press Esc in the terminal. `/status` and `/help` work. The commands for sessions, folders, models and modes are not supported.
@@ -79,7 +79,7 @@ The script writes three files:
 | File | What it does |
 |---|---|
 | `<folder>\claude-mcp.json` | names the bridge as the MCP server `push` |
-| `<folder>\claude-settings.json` | hooks that call the tool `session_state` when Claude starts and stops working |
+| `<folder>\claude-settings.json` | hooks that call the tool `session_state` when Claude starts and stops working, with its last text |
 | `claude-push.cmd` | starts `claude` with both files, the channel, and leave to use `reply` without asking |
 
 Without the hooks, the bridge takes Claude as done ten seconds after its last reply.

@@ -18,7 +18,7 @@ use crate::backend::{
 
 /// How long a card waits. The question is open in the terminal too, so there is no hurry.
 pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(60 * 60);
-/// What the owner reads when Claude finished and did not use the reply tool.
+/// What the owner reads when Claude finished and wrote nothing at all.
 pub const NO_REPLY: &str = "(Claude finished without a reply here. Its terminal shows more.)";
 /// Claude's lines in the owner's `/help`.
 pub const HELP: &str = "This agent is a Claude Code session in a terminal. What you send while \
@@ -105,8 +105,8 @@ impl Shared {
         match message {
             FromClaude::Reply { text, more } => self.on_reply(text, more),
             FromClaude::Permission(question) => self.ask(question),
-            FromClaude::Idle => {
-                self.finish_unanswered();
+            FromClaude::Idle { text } => {
+                self.finish_unanswered(text);
                 self.channel.set_idle();
             }
         }
@@ -144,16 +144,18 @@ impl Shared {
         }
     }
 
-    /// Claude is done: a turn still open ends, and says so when it had no reply.
-    fn finish_unanswered(&self) {
-        let mut turn = self.turn();
-        let Some(open) = turn.as_ref() else {
-            return;
+    /// Claude is done. A turn still open had no final reply: Claude's last `text` in the
+    /// terminal takes its place.
+    fn finish_unanswered(&self, text: Option<String>) {
+        let has_text = match self.turn().as_ref() {
+            Some(open) => open.has_text,
+            None => return,
         };
-        if !open.has_text {
-            self.emit(BackendEvent::TextDelta(NO_REPLY.to_owned()));
+        match text {
+            Some(text) => self.on_reply(text, false),
+            None if has_text => self.end(&mut self.turn()),
+            None => self.on_reply(NO_REPLY.to_owned(), false),
         }
-        self.end(&mut turn);
     }
 
     fn end(&self, turn: &mut Option<Turn>) {

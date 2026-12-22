@@ -165,7 +165,7 @@ async fn an_idle_hook_goes_to_the_listener_or_counts_at_once() {
     let mut listener = session.channel.listen();
     session.hook("busy").await;
     session.hook("idle").await;
-    assert_eq!(listener.recv().await, Some(FromClaude::Idle));
+    assert_eq!(listener.recv().await, Some(FromClaude::Idle { text: None }));
     let idle = session.channel.idle();
     assert!(
         tokio::time::timeout(Duration::from_secs(60), idle)
