@@ -108,7 +108,7 @@ fn read(path: &Path) -> Result<HashSet<Digest>, BlocklistError> {
 }
 
 fn parse(hex: &str) -> Option<Digest> {
-    if hex.len() != 64 || !hex.is_ascii() {
+    if hex.len() != 64 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
     let mut digest = [0; 32];

@@ -57,6 +57,20 @@ fn a_bad_edit_or_a_missing_file_keeps_the_previous_list() {
 }
 
 #[test]
+fn a_sign_in_a_digest_is_not_hex() {
+    let signed = format!("+f{}", "+f".repeat(31));
+    assert_eq!(signed.len(), 64);
+    assert_eq!(parse(&signed), None);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("blocked");
+    write(&path, &format!("{FIRST}\n{signed}\n"));
+    assert!(matches!(
+        HashBlocklist::load(&path),
+        Err(BlocklistError::Digest { line: 2 })
+    ));
+}
+
+#[test]
 fn only_exact_hex_digests_parse() {
     assert!(parse(FIRST).is_some());
     for bad in [
