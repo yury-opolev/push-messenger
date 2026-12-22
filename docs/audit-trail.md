@@ -544,7 +544,7 @@ A store of local files cannot be locked. push-audit runs with it only with `PUSH
 
 `auditService` in the chart values deploys push-audit. It is off by default, and a chart without it renders exactly as before. Turned on, the chart adds these objects:
 
-- A Deployment `<release>-audit` with one replica. A second pod during a rollout only waits for the advisory lock. Unless the admin listener is on, push-audit serves nothing, so it has no probes.
+- A Deployment `<release>-audit` with one replica. A second pod during a rollout only waits for the advisory lock. Its copy job does not wait: it takes only rows that no other copier holds. Unless the admin listener is on, push-audit serves nothing, so it has no probes.
 - Its own ServiceAccount, without a mounted token. With Entra ID it carries `azure.workloadIdentity.clientIds.audit`.
 - A NetworkPolicy that lets nothing in. With `networkPolicy.egress.enabled` it lets push-audit reach DNS, PostgreSQL and the HTTPS ranges.
 - The ConfigMap `<release>-audit` mounted into push-audit and message-svc, with `PUSH_AUDIT_PREVIEW=1`. A change of the settings rolls both.
@@ -976,7 +976,9 @@ With `attachments: bytes` and the family `attachments`, the trail keeps a copy o
 2. push-audit reads the row, reads the encrypted object from the attachment store, and unwraps its data key with the attachment key. It wraps the key again, and writes the object into the locked archive. The object is one JSON header line, then the encrypted bytes. It checks the lock of the object. Only then does it delete the row.
 3. The byte garbage collector of message-svc leaves an object alone while its row exists. So deleting the message cannot free the bytes before the copy is made.
 
-The bytes are streamed from the attachment store to the archive in parts. A file of 250 MiB takes a few parts of memory, not its size. Before the object is made visible, push-audit reads the plain bytes once more and checks their SHA-256 against the record. A copy that fails the check is aborted and leaves nothing in the archive. The row is then removed with `invalid_row`. The object is held and pinned to its version as any other object of the archive is. A copy that exists after a crash must hold the same bytes, which are compared as streams.
+The bytes are streamed from the attachment store to the archive in parts. A file of 250 MiB takes a few parts of memory, not its size. Before the object is made visible, push-audit reads it from the attachment store a second time and decrypts it. The encrypted bytes of that read must hash as the bytes that were uploaded. The plain bytes must hash as the record says. So the recorded SHA-256 vouches for exactly the bytes in the copy. A copy that fails a check is aborted and leaves nothing in the archive. A changed object is tried again. A plain hash that differs removes the row with `invalid_row`. The object is held and pinned to its version as any other object of the archive is. A copy that exists after a crash must hold the same bytes, which are compared as streams.
+
+Each copier takes its rows with a lease of two hours, so a second pod never copies the same row at the same time. The lease ends early only when the copier settles the row. A row of a copier that crashed is due again after the lease. After the write, push-audit checks that the object has one version only. A second version fails the copy, and the row stays.
 
 The data key is wrapped by the trail key. With `erasure: cryptoShred` it is wrapped by the data key of the account that sent the attachment. Destroying that key then makes the copied bytes unreadable too. A copy made after the destruction gets a key that is never stored.
 

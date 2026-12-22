@@ -16,9 +16,15 @@ use crate::trail::{Trail, queue};
 /// How long a row waits at most before it is tried again, in seconds.
 const LONGEST_WAIT: f64 = 3600.0;
 
-const DUE: &str = "SELECT object_id, attachment_id, subject, day, envelope, sha256, queued_at, \
-    attempts FROM messaging.audit_attachment_copy WHERE next_attempt <= now() \
-    ORDER BY next_attempt LIMIT $1";
+/// How long a copier owns the rows it took, in seconds. It is longer than the slowest copy of a
+/// batch, and a row of a copier that crashed is due again after it.
+const LEASE: f64 = 7200.0;
+
+/// Takes the due rows for one copier: no other copier sees them until the lease ends.
+const DUE: &str = "UPDATE messaging.audit_attachment_copy SET next_attempt = now() + make_interval(secs => $2) \
+    WHERE object_id IN (SELECT object_id FROM messaging.audit_attachment_copy \
+    WHERE next_attempt <= now() ORDER BY next_attempt LIMIT $1 FOR UPDATE SKIP LOCKED) \
+    RETURNING object_id, attachment_id, subject, day, envelope, sha256, queued_at, attempts";
 
 const DONE: &str = "DELETE FROM messaging.audit_attachment_copy WHERE object_id = $1";
 
@@ -41,7 +47,7 @@ type Row = (
 /// What the copy job needs of the queue of copies.
 #[async_trait]
 pub trait CopyQueue: Send {
-    /// At most `limit` rows that are due now.
+    /// At most `limit` rows that are due now. The rows belong to this copier for a lease.
     async fn due(&mut self, limit: u32) -> Result<Vec<CopyRow>, CopyError>;
 
     /// Removes a row whose copy is made and locked in.
@@ -65,6 +71,7 @@ impl CopyQueue for PgCopyQueue<'_> {
     async fn due(&mut self, limit: u32) -> Result<Vec<CopyRow>, CopyError> {
         let rows: Vec<Row> = sqlx::query_as(DUE)
             .bind(i64::from(limit))
+            .bind(LEASE)
             .fetch_all(&mut *self.connection)
             .await?;
         rows.into_iter().map(row).collect()

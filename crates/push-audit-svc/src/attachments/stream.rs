@@ -1,7 +1,8 @@
 //! Streaming the bytes of a copy into the archive. The encrypted bytes go from the attachment
 //! store to the object in parts, so a large file takes a few parts of memory. Before the object
-//! is made visible, the plain bytes are read once more, decrypted, and their SHA-256 must be the
-//! recorded one. A copy that fails the check is aborted and leaves nothing in the archive.
+//! is made visible, the object is read once more, decrypted. Its encrypted bytes must hash as the
+//! bytes that were uploaded, and its plain bytes as the recorded SHA-256. A copy that fails a check
+//! is aborted and leaves nothing in the archive.
 
 use bytes::Bytes;
 use futures_util::{Stream, TryStreamExt};
@@ -62,26 +63,38 @@ async fn fill(
     check: Check<'_>,
 ) -> Result<(), CopyError> {
     object.write(line).await?;
+    let mut uploaded = Sha256::new();
     while let Some(part) = body.try_next().await? {
+        uploaded.update(&part);
         object.write(&part).await?;
     }
-    check.verify().await
+    check.verify(uploaded.finalize().into()).await
 }
 
 impl Check<'_> {
-    /// Reads the plain bytes of the object and compares their SHA-256 with the recorded one.
-    async fn verify(self) -> Result<(), CopyError> {
+    /// Reads the object again, decrypted. The encrypted bytes of that read must be the ones
+    /// that were uploaded, `uploaded` being their SHA-256, and the plain bytes must hash as the
+    /// row says. So the recorded hash vouches for exactly the bytes in the copy.
+    async fn verify(self, uploaded: [u8; 32]) -> Result<(), CopyError> {
         let Check {
             source,
             row,
             envelope,
             dek,
         } = self;
-        let plain = source
+        let (tapped, tap) = source.tapped();
+        let plain = tapped
             .open_plain(row, envelope, dek)
             .await?
             .ok_or_else(vanished)?;
-        match Hash(digest(plain.body).await?) == row.sha256 {
+        let plain_digest = digest(plain.body).await?;
+        let reread = tap.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if <[u8; 32]>::from(reread.clone().finalize()) != uploaded {
+            return Err(CopyError::Source(DomainError::Store(
+                "the object changed while it was copied".into(),
+            )));
+        }
+        match Hash(plain_digest) == row.sha256 {
             true => Ok(()),
             false => Err(CopyError::Invalid(format!(
                 "{} does not hash as recorded",
@@ -90,7 +103,6 @@ impl Check<'_> {
         }
     }
 }
-
 fn vanished() -> CopyError {
     CopyError::Source(DomainError::Store(
         "the object left the attachment store".into(),

@@ -24,7 +24,8 @@ pub enum Copied {
 }
 
 /// Copies the object of `row`. A copy that exists already must hold the same bytes. A new copy
-/// is made visible only when its plain bytes hash as the row says.
+/// is made visible only when the bytes that were uploaded decrypt to bytes that hash as the row
+/// says. The check reads the object a second time and compares what it reads with the upload.
 pub async fn copy_one(
     source: &AttachmentSource,
     archive: &TrailStore,
@@ -57,6 +58,8 @@ pub async fn copy_one(
         write_new(&attempt, &name, &header_line(&header)?, read.body, check).await?;
     }
     attempt.sync(&name).await?;
+    // A rival write leaves a second version, which makes the copy unreadable: keep the row.
+    attempt.exists(&name).await?;
     Ok(Copied::Done)
 }
 

@@ -3,8 +3,10 @@
 
 use std::sync::{Arc, Mutex};
 
+use crate::sink::{SinkError, VersionedBucket};
+use async_trait::async_trait;
 use bytes::Bytes;
-use futures_util::{StreamExt, stream};
+use futures_util::{StreamExt, TryStreamExt, stream};
 use object_store::local::LocalFileSystem;
 use push_blob::encryption::{DEFAULT_SEGMENT_BYTES, EncryptedBlobStore};
 use push_blob::keys::LocalKeyWrapper;
@@ -171,4 +173,107 @@ async fn the_copy_of_another_attachment_under_the_name_is_refused_as_differing()
     let refused = copy_one(&world.source, &archive, &keys, &other).await;
 
     assert!(matches!(refused, Err(CopyError::Differs(_))), "{refused:?}");
+}
+
+type Hook = Arc<dyn Fn() -> futures_util::future::BoxFuture<'static, ()> + Send + Sync>;
+
+/// A source that changes what a whole read of the object hands out: it flips a bit of each
+/// part, or runs `hook` after the last part. Reads of a range are left as they are.
+struct Hooked {
+    inner: Arc<dyn push_domain::BlobStore>,
+    flip: bool,
+    hook: Option<Hook>,
+}
+
+#[async_trait]
+impl push_domain::BlobStore for Hooked {
+    async fn put(
+        &self,
+        id: AttachmentId,
+        body: push_domain::ByteStream,
+        max: u64,
+    ) -> push_domain::DomainResult<u64> {
+        self.inner.put(id, body, max).await
+    }
+
+    async fn get(
+        &self,
+        id: AttachmentId,
+        range: Option<std::ops::Range<u64>>,
+    ) -> push_domain::DomainResult<Option<push_domain::BlobRead>> {
+        let whole = range.is_none();
+        let Some(read) = self.inner.get(id, range).await? else {
+            return Ok(None);
+        };
+        let (flip, hook) = (self.flip && whole, self.hook.clone().filter(|_| whole));
+        let body = read.body.map_ok(move |part| match flip {
+            true => Bytes::from(part.iter().map(|byte| byte ^ 1).collect::<Vec<u8>>()),
+            false => part,
+        });
+        let after = stream::iter(hook)
+            .then(|hook| hook())
+            .filter_map(|()| async { None });
+        Ok(Some(push_domain::BlobRead {
+            body: Box::pin(body.chain(after)),
+            ..read
+        }))
+    }
+
+    async fn delete(&self, id: AttachmentId) -> push_domain::DomainResult<()> {
+        self.inner.delete(id).await
+    }
+
+    async fn list(
+        &self,
+        before: chrono::DateTime<chrono::Utc>,
+        page: Option<String>,
+    ) -> push_domain::DomainResult<push_domain::BlobPage> {
+        self.inner.list(before, page).await
+    }
+}
+
+fn hooked(world: &World, flip: bool, hook: Option<Hook>) -> AttachmentSource {
+    let inner = world.blobs.clone();
+    AttachmentSource::new(Arc::new(Hooked { inner, flip, hook }), attachment_keys())
+}
+
+#[tokio::test]
+async fn bytes_that_change_between_the_two_reads_leave_no_copy() {
+    let world = world().await;
+    let (archive, fake) = FakeVersionedBucket::store(Settings::azure());
+    let source = hooked(&world, true, None);
+
+    let refused = copy_one(&source, &archive, &trail_keys(&world), &world.row).await;
+
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(
+        archive
+            .read(&world.row.object_name())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(fake.held_versions().is_empty());
+}
+
+#[tokio::test]
+async fn a_second_version_after_the_write_fails_the_copy_loudly() {
+    let world = world().await;
+    let (archive, fake) = FakeVersionedBucket::store(Settings::azure());
+    let name = world.row.object_name();
+    let racing = fake.clone();
+    let hook: Hook = Arc::new(move || {
+        let (racing, name) = (racing.clone(), name.clone());
+        Box::pin(async move {
+            racing.replace(&name, b"other".to_vec()).await.unwrap();
+        })
+    });
+    let source = hooked(&world, false, Some(hook));
+
+    let copied = copy_one(&source, &archive, &trail_keys(&world), &world.row).await;
+
+    assert!(
+        matches!(copied, Err(CopyError::Archive(SinkError::Shadowed(_)))),
+        "{copied:?}"
+    );
 }

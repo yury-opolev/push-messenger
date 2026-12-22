@@ -19,6 +19,7 @@ pub mod queue;
 pub mod run;
 mod source;
 mod stream;
+mod tap;
 
 use push_audit::Hash;
 use push_audit::record::{Day, Timestamp};

@@ -73,6 +73,42 @@ async fn a_due_row_is_read_whole_and_removed_when_its_copy_is_done() {
 }
 
 #[tokio::test]
+async fn a_claimed_row_is_due_for_no_other_copier_until_its_lease_ends() {
+    let world = World::new().await;
+    let id = queued(&world, 8).await;
+    let trail = Trail::of(&AuditConfig::default());
+    let mut first = PgConnection::connect_with(&world.drain_options())
+        .await
+        .unwrap();
+    let mut second = PgConnection::connect_with(&world.drain_options())
+        .await
+        .unwrap();
+    let mut one = PgCopyQueue {
+        connection: &mut first,
+        trail: &trail,
+    };
+    let mut other = PgCopyQueue {
+        connection: &mut second,
+        trail: &trail,
+    };
+
+    let claimed = one.due(10).await.unwrap();
+    let rival = other.due(10).await.unwrap();
+    sqlx::query(
+        "UPDATE messaging.audit_attachment_copy SET next_attempt = now() - interval '1 second' \
+         WHERE object_id = $1",
+    )
+    .bind(id)
+    .execute(&world.owner)
+    .await
+    .unwrap();
+    let after_the_lease = other.due(10).await.unwrap();
+
+    assert_eq!(claimed.len(), 1);
+    assert!(rival.is_empty(), "a claimed row is not due again");
+    assert_eq!(after_the_lease.len(), 1);
+}
+#[tokio::test]
 async fn a_failed_copy_removes_its_row_and_queues_its_record_in_one_step() {
     let world = World::new().await;
     queued(&world, 2).await;

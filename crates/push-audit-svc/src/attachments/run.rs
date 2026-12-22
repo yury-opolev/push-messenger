@@ -22,7 +22,7 @@ use crate::trail::Trail;
 pub const INTERVAL: Duration = Duration::from_secs(30);
 
 /// The most copies one pass makes.
-const BATCH: u32 = 20;
+const BATCH: u32 = 5;
 
 /// Whether the settings keep the bytes of attachments, so that copies are queued and push-audit
 /// must be able to make them.

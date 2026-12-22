@@ -12,6 +12,7 @@ use push_domain::{AttachmentId, BlobRead, BlobStore};
 use uuid::Uuid;
 
 use super::keys::{FixedKey, UnwrapOnly};
+use super::tap::{Tap, Tapped};
 use super::{CopyError, CopyRow};
 
 const STORE_URL: &str = "PUSH_ATTACHMENT_STORE_URL";
@@ -89,6 +90,14 @@ impl AttachmentSource {
         let plain = EncryptedBlobStore::new(self.blobs.clone(), keys, DEFAULT_SEGMENT_BYTES)?;
         let (id, object) = (AttachmentId(row.attachment_id), AttachmentId(row.object_id));
         Ok(plain.get_at(id, object, envelope, None).await?)
+    }
+
+    /// The same source with a hash of every ranged read it serves from now on.
+    pub fn tapped(&self) -> (AttachmentSource, Tap) {
+        let tap = Tap::default();
+        let blobs = Arc::new(Tapped::new(self.blobs.clone(), tap.clone()));
+        let keys = self.keys.clone();
+        (AttachmentSource { blobs, keys }, tap)
     }
 
     /// The data key of an object, from the key its envelope holds.

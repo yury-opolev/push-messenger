@@ -55,11 +55,12 @@ impl CopyQueue for Queue {
 /// An attachment store that holds one encrypted attachment, and the row that queues its copy.
 pub(crate) struct World {
     pub source: AttachmentSource,
+    pub blobs: Arc<MemoryBlobStore>,
     pub row: CopyRow,
     pub trail: Arc<LocalKeyWrapper>,
 }
 
-fn attachment_keys() -> Arc<LocalKeyWrapper> {
+pub(crate) fn attachment_keys() -> Arc<LocalKeyWrapper> {
     Arc::new(LocalKeyWrapper::from_keys([9; 32], None))
 }
 
@@ -70,7 +71,7 @@ pub(crate) async fn world() -> World {
     let body = Box::pin(stream::once(async { Ok(Bytes::from_static(PLAIN)) }));
     let size = PLAIN.len() as u64;
     let envelope = encrypted.put(id, body, size, size).await.unwrap();
-    let source = AttachmentSource::new(blobs, attachment_keys());
+    let source = AttachmentSource::new(blobs.clone(), attachment_keys());
     let row = CopyRow {
         object_id: id.0,
         attachment_id: id.0,
@@ -83,6 +84,7 @@ pub(crate) async fn world() -> World {
     };
     World {
         source,
+        blobs,
         row,
         trail: Arc::new(LocalKeyWrapper::from_keys([2; 32], None)),
     }
