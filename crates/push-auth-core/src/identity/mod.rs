@@ -57,7 +57,8 @@ pub struct Principal {
     /// The user's address; informational, shown to its owner only, never used to find an
     /// account.
     pub email: Option<String>,
-    /// Every verified claim of the token, for an [`Admission`] to decide on.
+    /// Every verified claim of the token, for an [`Admission`] to decide on. A configured
+    /// OpenID provider's `email` is left out when that provider did not verify it.
     pub claims: Map<String, Value>,
 }
 

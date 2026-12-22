@@ -370,6 +370,7 @@ at start-up.
 | `PUSH_ENTRA_APP_REQUIRED_ROLE` | optional app-only role; no delegated-user scope or role policy applies | none |
 | `PUSH_ENTRA_APP_ALLOWED_CLIENT_APPS` | app-only allowed client application ids (`azp`), comma-separated | any valid client id |
 | `PUSH_ENTRA_APP_MAX_SESSION_HOURS` | app-only device maximum session age, 1 to 720 hours | `24` |
+| `PUSH_OIDC_PROVIDERS` | a JSON list of at most five OpenID providers, such as Google or Apple, each served at `POST /v1/auth/{id}` ([guide](docs/openid-sign-in.md)) | none |
 | `PUSH_AUTH_AGENT_KEY_AUDIENCE` | with `agent-key`: the `aud` every key assertion must carry, 1 to 256 visible ASCII characters | `PUSH_AUTH_PUBLIC_URL` without a trailing `/` |
 | `PUSH_AUTH_AGENT_KEY_MAX_SESSION_HOURS` | with `agent-key`: maximum session age of a key-backed device, 1 to 720 hours | `24` |
 | `PUSH_AGENTS_PER_USER` | maximum active + unexpired pending agents per human owner, 0 to 100 (0 disables reservation and redemption); [self-service API](docs/entra-sign-in.md#enroll-and-operate-an-agent) | `2` |

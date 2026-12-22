@@ -505,6 +505,7 @@ The admin listener is a boolean; its peers carry both label maps.
 */}}
 {{- define "push.checkSignIn" -}}
 {{- $signIn := .Values.auth.signIn -}}
+{{- include "push.checkOidc" . -}}
 {{- $providerError := printf "auth.signIn.providers must list password, entra, entra-app, agent-key, each at most once, not %q" (toString $signIn.providers) -}}
 {{- if not (kindIs "string" $signIn.providers) -}}
 {{- fail $providerError -}}

@@ -5,6 +5,7 @@
 
 mod app;
 mod claims;
+pub(crate) mod from_config;
 mod keys;
 mod settings;
 #[cfg(any(test, feature = "testing"))]

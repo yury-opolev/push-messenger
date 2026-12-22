@@ -18,12 +18,14 @@ use crate::error::AuthError;
 use crate::identity::{Admission, Authenticator};
 use crate::join_policy::JoinPolicy;
 use crate::links::{LinkClaims, LinkError, LinkSigner, Purpose, password_stamp};
+use crate::oidc::OidcSignIn;
 use crate::outbox::{self, Email, Event, LINK_MINUTES};
 use crate::password::{Checked, HashGate, Passwords};
 use crate::rules;
 use crate::tokens::AccessTokens;
 
 mod account_exists;
+mod offered;
 mod types;
 
 use account_exists::account_exists;
@@ -55,6 +57,8 @@ pub struct Auth {
     public_url: String,
     sign_in: SignIn,
     identity: Identity,
+    /// The configured OpenID providers ([`Auth::with_oidc`]).
+    pub(crate) oidc: Vec<Arc<OidcSignIn>>,
     pub(crate) agents_per_user: u32,
     join_policy: JoinPolicy,
 }
@@ -92,6 +96,7 @@ impl Auth {
             public_url: settings.public_url.trim_end_matches('/').to_owned(),
             sign_in: SignIn::default(),
             identity: Identity::default(),
+            oidc: Vec::new(),
             agents_per_user: 2,
             join_policy: JoinPolicy::default(),
         }
@@ -194,63 +199,9 @@ impl Auth {
         self
     }
 
-    /// Every authenticator offered, in this order: Entra ID, `entra-app`, `agent-key`, then
-    /// the external one.
-    pub fn authenticators(&self) -> Vec<Arc<dyn Authenticator>> {
-        let mut offered: Vec<Arc<dyn Authenticator>> = Vec::new();
-        if let Some(entra) = &self.sign_in.entra {
-            offered.push(Arc::new(entra.clone()));
-        }
-        if let Some(app) = &self.identity.entra_app {
-            offered.push(Arc::new(app.clone()));
-        }
-        if let Some(key) = &self.identity.agent_key {
-            offered.push(Arc::new(key.clone()));
-        }
-        if let Some(external) = &self.identity.external {
-            offered.push(external.clone());
-        }
-        offered
-    }
-
-    /// The authenticator of `provider`, if it is offered.
-    pub fn authenticator(&self, provider: &str) -> Option<Arc<dyn Authenticator>> {
-        self.authenticators()
-            .into_iter()
-            .find(|authenticator| authenticator.provider() == provider)
-    }
-
-    /// Whether `route` is the external authenticator's sign-in route, unless its provider
-    /// id is `entra` (whose route keeps Entra ID's events).
-    pub(crate) fn is_external_route(&self, route: &str) -> bool {
-        (self.identity.entra_app.is_some() && route == "/v1/auth/entra-app")
-            || self.identity.external.as_ref().is_some_and(|external| {
-                external.provider() != crate::identity::ENTRA_PROVIDER
-                    && route.strip_prefix("/v1/auth/") == Some(external.provider())
-            })
-    }
-
     /// The public base URL, without a trailing `/`.
     pub(crate) fn public_url(&self) -> &str {
         &self.public_url
-    }
-
-    /// Whether an external token validator checks the tokens of `provider`: only the
-    /// built-in `entra` and `entra-app` can use one, never an external authenticator.
-    pub(crate) fn external_validation(&self, provider: &str) -> bool {
-        match provider {
-            crate::identity::ENTRA_PROVIDER => self
-                .sign_in
-                .entra
-                .as_ref()
-                .is_some_and(EntraSignIn::uses_validator),
-            crate::identity::ENTRA_APP_PROVIDER => self
-                .identity
-                .entra_app
-                .as_ref()
-                .is_some_and(crate::entra::EntraAppSignIn::uses_validator),
-            _ => false,
-        }
     }
 
     /// The admission every sign-in by token passes, if any.

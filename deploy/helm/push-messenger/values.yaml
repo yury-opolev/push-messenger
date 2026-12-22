@@ -186,6 +186,17 @@ auth:
       audience: ""
       # A key-backed device signs in with its key again after this many hours (1-720).
       maxSessionHours: 24
+    # Further sign-in by the ID token of an OpenID provider (docs/openid-sign-in.md), beside
+    # providers above. Accounts are never joined across providers. Set joinPolicy: invite,
+    # else anybody with an account at a provider can join.
+    oidc:
+      # At most five, each with all five fields; empty: none, and nothing is rendered.
+      # - id: example          the route /v1/auth/<id>; part of each account
+      #   issuer: https://id.example.com      the iss of its tokens, letter by letter
+      #   jwksUrl: https://id.example.com/keys
+      #   clientIds: [<client id>]            a client id used for this app alone
+      #   maxSessionHours: 720                1-720
+      providers: []
   # Default active + unexpired pending agents per human owner, 0-100; admin overrides per user.
   # Global 0 disables reservation/redemption even with an override.
   agentsPerUser: 2
@@ -786,6 +797,9 @@ networkPolicy:
     # (auth.signIn.providers with entra): the AzureActiveDirectory service tag ranges. A
     # proxy (auth.signIn.entra.httpsProxy) needs a rule of its own in extra instead.
     entraSignInCidrs: []
+    # CIDRs auth-svc alone may reach on 443 to fetch the keys of the OpenID providers
+    # (auth.signIn.oidc.providers): the ranges of each jwksUrl's host.
+    oidcCidrs: []
     # Raw NetworkPolicyEgressRule objects added to every application policy.
     # Use httpsCidrs for attachment storage, KMS/Key Vault and identity endpoints on 443;
     # use extra for non-443 endpoints (e.g. development MinIO or IMDS).

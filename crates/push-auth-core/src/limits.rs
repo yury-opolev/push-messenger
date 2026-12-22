@@ -38,8 +38,9 @@ pub enum Action {
     /// Opening a verification or reset link.
     OpenLink,
     HandleLookup,
-    /// `POST /v1/auth/{provider}` (Entra ID or the external provider), counted per IP
-    /// before the token is checked; every provider shares the count.
+    /// `POST /v1/auth/{provider}` (Entra ID, an OpenID provider, an agent's key or the
+    /// external provider), counted per IP before the token is checked; every provider
+    /// shares the count.
     EntraSignIn,
     /// `POST /v1/auth/{provider}`, counted per identity `(provider, issuer, subject)` once
     /// the token is accepted and admitted.
