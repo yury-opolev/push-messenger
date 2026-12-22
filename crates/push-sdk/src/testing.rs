@@ -965,16 +965,9 @@ fn answer(request: Request, log: &Mutex<Log>, attachments: &FakeAttachments) -> 
         Some(request::Body::HideConversation(_) | request::Body::UnhideConversation(_)) => {
             response::Body::Done(push_proto::v1::Done {})
         }
-        Some(request::Body::CreateInvite(create)) => {
-            response::Body::Invite(push_proto::v1::Invite {
-                code: "ABCDEFGHJK".to_owned(),
-                expires_at: now_us() + i64::from(create.expires_in_s) * 1_000_000,
-                max_uses: create.max_uses,
-                uses: 0,
-            })
-        }
         Some(
             body @ (request::Body::RedeemInvite(_)
+            | request::Body::CreateInvite(_)
             | request::Body::PreviewInvite(_)
             | request::Body::SetAuditOptOut(_)
             | request::Body::RecordAgentActions(_)),

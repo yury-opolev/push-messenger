@@ -4,20 +4,20 @@
 
 use push_domain::audit::{AuditDisclosure, AuditReason, AuditSelf};
 use push_domain::{
-    Clock, ContactState, ConversationId, ConversationSummary, Event, Messaging, Notifier, Redeem,
-    Store, UserId,
+    Clock, ContactState, ConversationId, Event, Messaging, Notifier, Redeem, Store, UserId,
 };
 use push_proto::internal::v1::IdentifyResponse;
 use push_proto::internal::v1::notification::Kind;
 use push_proto::v1::{
     self, Capability, Contact, ContactList, ConversationList, DirectOpened, ErrorCode,
-    InvitePreview, InviteRedeemed, RedeemInvite, SetAuditOptOut, request, response,
+    InvitePreview, InviteRedeemed, ListConversations, RedeemInvite, SetAuditOptOut, request,
+    response,
 };
 use push_proto::{error_status, id_bytes};
 use tonic::{Code, Status};
 
 use crate::agent_actions;
-use crate::convert::{contact_state, domain_error, invalid, parse_id};
+use crate::convert::{contact_state, domain_error, from_micros, invalid, parse_id};
 use crate::notify::message;
 use crate::requests::summary;
 
@@ -77,8 +77,13 @@ pub(crate) async fn identified<S: Store, C: Clock, N: Notifier>(
 pub(crate) async fn conversations<S: Store, C: Clock, N: Notifier>(
     messaging: &Messaging<S, C, N>,
     user: UserId,
-    summaries: Vec<ConversationSummary>,
+    list: ListConversations,
 ) -> Result<response::Body, Status> {
+    let since = list.changed_since.map(from_micros).transpose()?;
+    let summaries = messaging
+        .list_conversations_with(user, since, list.include_hidden)
+        .await
+        .map_err(domain_error)?;
     let ids: Vec<_> = summaries.iter().map(|one| one.conversation_id).collect();
     let disclosed = messaging
         .audit_disclosures(user, &ids)

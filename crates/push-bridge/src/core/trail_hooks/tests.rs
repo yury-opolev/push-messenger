@@ -9,7 +9,7 @@ use push_sdk::agent_actions::{AgentAction, AgentOutcome, AgentPermissionDecision
 use push_sdk::{ConnectionState, ContactState, Event as MessengerEvent, InboundPolicy, SdkError};
 use uuid::Uuid;
 
-use super::tests::{Harness, permission, settle};
+use super::super::tests::{Harness, permission, settle};
 use crate::actions::{Action, ActionRequest, ActionResult};
 use crate::backend::{BackendEvent, TurnSource};
 use crate::messenger::server_error;

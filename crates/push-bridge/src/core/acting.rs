@@ -28,6 +28,7 @@ use crate::render::formatted_bodies;
 use crate::state::{PendingAction, PendingKind};
 use crate::trail::ActionNote;
 
+mod owner;
 /// Kept waiting actions older than this are dropped (spec §7.3).
 const PENDING_KEPT_MS: i64 = 48 * 3_600 * 1_000;
 /// An approved call may ring that person once within this long after the approval.

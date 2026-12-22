@@ -7,7 +7,6 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use push_domain::templates::{RichBody, builtins};
 use push_sdk::{
     ActivityState, AgentSettings, AttachmentId, AttachmentInfo, AuditDisclosure, AuditSelf, Client,
     ClientMsgId, ContactState, ConversationId, ConversationKind, Event, Events, ImageUpload,
@@ -21,13 +20,16 @@ use crate::trail::{Trail, TrailLink};
 
 pub use crate::rich_body::{param, template};
 pub use call::Call;
+use fixtures::{check_rich, now_us};
 pub use history::Range;
 
 mod audit;
 mod call;
+mod fixtures;
 mod history;
 mod kinds;
 mod script;
+mod trail_link;
 
 /// Events waiting for the core, as the SDK's own queue.
 pub const EVENT_QUEUE: usize = 10_000;
@@ -240,12 +242,6 @@ impl SdkMessenger {
             }
         });
         receiver
-    }
-}
-
-impl TrailLink for SdkMessenger {
-    fn trail(&self) -> &Trail {
-        &self.trail
     }
 }
 
@@ -637,11 +633,6 @@ impl TestMessenger {
         self.lock().refusals.push(error);
     }
 
-    /// The ids the sends carried, in order: the running turn's, or none.
-    pub fn stamps(&self) -> Vec<Option<push_sdk::SendCorrelation>> {
-        self.lock().stamps.clone()
-    }
-
     /// Delivers `event` to the core.
     pub fn inject(&self, event: Event) {
         self.events
@@ -900,12 +891,6 @@ impl TestMessenger {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Recorded> {
         self.recorded.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
-impl TrailLink for TestMessenger {
-    fn trail(&self) -> &Trail {
-        &self.trail
     }
 }
 
@@ -1177,27 +1162,6 @@ pub fn server_error(code: &str) -> SdkError {
         retry_after_s: None,
         action_id: None,
     }
-}
-
-/// As the server does: a RICH body must fit its (built-in) template.
-fn check_rich(body: &str) -> Result<(), SdkError> {
-    let invalid = |error: String| SdkError::Invalid(error);
-    let parsed = RichBody::parse(body.as_bytes()).map_err(|error| invalid(error.to_string()))?;
-    let definition = builtins()
-        .into_iter()
-        .find(|definition| definition.template_ref() == parsed.template)
-        .ok_or_else(|| invalid("not a built-in template".to_owned()))?;
-    parsed
-        .check(&definition)
-        .map_err(|error| invalid(error.to_string()))
-}
-
-/// Now, in Unix microseconds (the server's `server_ts`).
-fn now_us() -> i64 {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    i64::try_from(now.as_micros()).unwrap_or(i64::MAX)
 }
 
 /// Waits until `done()` holds, rechecking whenever `changed` is notified; panics after 60 s.

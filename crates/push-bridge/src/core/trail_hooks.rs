@@ -13,6 +13,9 @@ use crate::control::ControlHandle;
 use crate::messenger::Messenger;
 use crate::trail::{ActionNote, Decision, End, Trail, TurnKey};
 
+#[cfg(test)]
+mod tests;
+
 /// What a person's answer decided.
 pub(super) fn decision_of(answer: &Answer) -> Decision {
     match answer {

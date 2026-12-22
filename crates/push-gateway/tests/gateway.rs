@@ -457,8 +457,6 @@ async fn a_message_reaches_the_other_device_and_the_sender_gets_its_ack() {
             conversation_id: conversation.clone(),
             content_type: ContentType::Text.into(),
             body: b"hello Bob".to_vec(),
-            client_ts: None,
-            attachments: Vec::new(),
             ..Default::default()
         }),
     )
@@ -729,8 +727,6 @@ async fn a_revoked_device_whose_kick_was_lost_is_closed_on_its_next_call() {
             conversation_id: conversation,
             content_type: ContentType::Text.into(),
             body: b"still here?".to_vec(),
-            client_ts: None,
-            attachments: Vec::new(),
             ..Default::default()
         }),
     )
@@ -1252,8 +1248,6 @@ async fn chat_with_backlog(stack: &Stack, count: u32) -> ((Uuid, Uuid), (Uuid, U
                     conversation_id: conversation.clone(),
                     content_type: ContentType::Text.into(),
                     body: format!("message {n}").into_bytes(),
-                    client_ts: None,
-                    attachments: Vec::new(),
                     ..Default::default()
                 }),
             })

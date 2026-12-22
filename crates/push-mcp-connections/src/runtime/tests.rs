@@ -1586,9 +1586,7 @@ async fn real_pipe_unknown_connection_and_partial_input_survives_other_reply() {
     adapter::write_message(&mut w, &initialize(1))
         .await
         .unwrap();
-    w.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,")
-        .await
-        .unwrap();
+    w.write_all(br#"{"jsonrpc":"2.0","id":2,"#).await.unwrap();
     receive(&mut r, 1).await;
     w.write_all(b"\"method\":\"ping\"}\n").await.unwrap();
     assert!(receive(&mut r, 2).await.get("result").is_some());

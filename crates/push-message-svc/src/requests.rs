@@ -155,12 +155,7 @@ async fn answer<S: Store, C: Clock, N: Notifier>(
 ) -> Result<response::Body, Status> {
     Ok(match body {
         request::Body::ListConversations(list) => {
-            let since = list.changed_since.map(from_micros).transpose()?;
-            let summaries = messaging
-                .list_conversations_with(user, since, list.include_hidden)
-                .await
-                .map_err(domain_error)?;
-            disclosure::conversations(messaging, user, summaries).await?
+            disclosure::conversations(messaging, user, list).await?
         }
         request::Body::HideConversation(hide) => {
             let conversation = parse_id(&hide.conversation_id, "conversation_id", ConversationId)?;

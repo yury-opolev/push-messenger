@@ -3,7 +3,6 @@
 //! to push-messenger through a [`Messenger`].
 
 mod acting;
-mod acting_owner;
 mod calling;
 mod clock;
 mod contact_calls;
@@ -36,8 +35,6 @@ mod inbound_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-mod trail_tests;
-#[cfg(test)]
 mod voice_tests;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -67,11 +64,7 @@ use crate::control::{Calls, ControlCall, ControlHandle};
 use crate::messenger::Messenger;
 use crate::render::{TurnRenderer, reply_bodies};
 use crate::state::{PendingKind, State, StateFile};
-use crate::trail::Decision;
-use crate::voice::VoiceSetup;
-use crate::voice::phone::Line;
-use crate::voice::policy::Verdict;
-use crate::voice::session::SessionEvent;
+use crate::voice::{VoiceSetup, phone::Line, policy::Verdict, session::SessionEvent};
 use clock::Clock;
 
 /// How often the core polls the reply, the cards' deadlines and the activity.
@@ -786,7 +779,7 @@ impl<M: Messenger> Core<M> {
                 self.cards.close(card);
             }
             self.peek_card(request.card, CardState::Declined);
-            self.request_closed(request, "declined", Decision::Denied);
+            self.request_closed(request, "declined", crate::trail::Decision::Denied);
         }
         if !open.is_empty() {
             drop(open);

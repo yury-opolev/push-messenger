@@ -13,7 +13,7 @@ use push_proto::v1::{
 };
 use uuid::Uuid;
 
-use super::{AutoGateway, Log, UNKNOWN_INVITE, id_bytes};
+use super::{AutoGateway, Log, UNKNOWN_INVITE, id_bytes, now_us};
 
 /// How long the fake says that records are kept.
 pub const AUDIT_RETENTION_DAYS: u32 = 365;
@@ -124,6 +124,12 @@ fn reply(body: request::Body, log: &Mutex<Log>) -> Result<response::Body, v1::Er
         })),
         request::Body::RedeemInvite(redeem) => redeem_invite(&redeem, log),
         request::Body::RecordAgentActions(batch) => record_agent_actions(batch, log),
+        request::Body::CreateInvite(create) => Ok(response::Body::Invite(v1::Invite {
+            code: "ABCDEFGHJK".to_owned(),
+            expires_at: now_us() + i64::from(create.expires_in_s) * 1_000_000,
+            max_uses: create.max_uses,
+            uses: 0,
+        })),
         _ => Err(refusal(ErrorCode::Rejected, "not an audit request")),
     }
 }

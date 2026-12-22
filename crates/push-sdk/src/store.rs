@@ -17,7 +17,7 @@ use push_domain::{
     AttachmentId, ClientMsgId, ConversationId, MAX_UNREAD, MessageId, SendCorrelation, UserId,
 };
 use push_proto::v1::{self, ContentType, Deliver, EntryKind};
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -30,11 +30,13 @@ use crate::model::{Conversation, ConversationKind, Message, MessageKind, Message
 mod audit;
 mod contacts;
 mod correlation;
+mod migrate;
 pub(crate) mod outbox;
 
 pub(crate) use audit::Flagged;
 use audit::SCHEMA_V6;
 use correlation::SCHEMA_V7;
+use migrate::migrate;
 
 /// The schema steps: `SCHEMA_STEPS[n]` brings a database from version `n` to `n + 1`.
 /// Each runs in one transaction with the version bump, so a crash leaves the old version.
@@ -165,30 +167,6 @@ fn require_encryption() -> Result<(), SdkError> {
 
 fn check_encryption(probe: rusqlite::Result<String>) -> Result<(), SdkError> {
     probe.map(drop).map_err(|_| SdkError::EncryptionUnavailable)
-}
-
-/// Brings the database to the last version, one step at a time. Each step and its
-/// version bump are one transaction: a failed or interrupted step changes nothing.
-fn migrate(conn: &mut Connection, steps: &[&str]) -> Result<(), SdkError> {
-    loop {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // Read under the write lock: another opener may have migrated meanwhile.
-        let version: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        let step = usize::try_from(version).ok().filter(|v| *v <= steps.len());
-        match step {
-            Some(done) if done == steps.len() => return Ok(()),
-            Some(done) => {
-                tx.execute_batch(steps[done])?;
-                tx.pragma_update(None, "user_version", version + 1)?;
-                tx.commit()?;
-            }
-            None => {
-                return Err(SdkError::Storage(format!(
-                    "the database is from a newer SDK (schema {version})"
-                )));
-            }
-        }
-    }
 }
 
 /// What a delivered entry changed.
