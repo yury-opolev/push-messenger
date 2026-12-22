@@ -24,6 +24,7 @@ impl<M: Messenger> Core<M> {
             };
             let conversation = ConversationId(id);
             self.contacts.waiting.left.insert(conversation, range);
+            self.reads.block_left(conversation, range.0);
             let (messenger, internal) = (self.messenger.clone(), self.internal.clone());
             tokio::spawn(async move {
                 let texts = tokio::select! {
@@ -41,6 +42,10 @@ impl<M: Messenger> Core<M> {
     /// and is counted if the backend would have got it.
     pub(super) async fn left_read(&mut self, conversation: ConversationId, texts: Vec<Message>) {
         tracing::info!(event = "left_texts_read", count = texts.len());
+        let range = self.contacts.waiting.left.get(&conversation);
+        let first = range.map(|range| range.0);
+        // A read that failed, or was cut, lacks it: it holds then.
+        let is_found = texts.iter().any(|text| text.seq == first);
         let oldest = self.clock.ago_us(ANSWERED_WITHIN);
         for mut text in texts {
             let is_old = text.server_ts.is_some_and(|stored| stored < oldest);
@@ -51,6 +56,7 @@ impl<M: Messenger> Core<M> {
             self.on_message(text).await;
         }
         self.contacts.waiting.left.remove(&conversation);
+        self.reads.left_is_read(conversation, is_found);
         self.go_on(|(_, chat)| chat == conversation).await;
     }
 }

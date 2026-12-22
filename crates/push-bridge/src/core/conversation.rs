@@ -8,12 +8,12 @@ use push_sdk::{
 };
 use tokio::time::Instant;
 
-use super::{BridgeError, Core, Input, Internal, PRIVATE, SEEN, STRANGER_QUIET, retry_delay};
+use super::{BridgeError, Core, Input, Internal, PRIVATE, STRANGER_QUIET, retry_delay};
 use crate::backend::{
     Answer, BackendError, Capability, ErrorKind, STEERING_IMAGES_UNSUPPORTED, SteerOutcome,
 };
 use crate::cards::{self, TypedOutcome};
-use crate::commands;
+use crate::commands::{self, Command};
 use crate::images::{self, MAX_QUEUED_IMAGES};
 use crate::mask::cap;
 use crate::messenger::Messenger;
@@ -31,7 +31,10 @@ impl<M: Messenger> Core<M> {
     pub(super) async fn on_messenger(&mut self, event: Event) -> Result<(), BridgeError> {
         match event {
             Event::MessageAdded(message) => self.on_message(message).await,
-            Event::MessageSent(message) => self.cards.sent(&message),
+            Event::MessageSent(message) => {
+                self.cards.sent(&message);
+                self.left_told(&message);
+            }
             Event::SendFailed {
                 client_msg_id,
                 error,
@@ -80,7 +83,7 @@ impl<M: Messenger> Core<M> {
             return;
         }
         if let Some(seq) = message.seq
-            && !self.first_delivery(message.conversation_id, seq)
+            && !self.seen.first_delivery(message.conversation_id, seq)
         {
             return;
         }
@@ -107,23 +110,31 @@ impl<M: Messenger> Core<M> {
                 tracing::debug!(event = "contact_reply_ignored");
             }
             MessageKind::Text | MessageKind::Rich if message.sender_id != self.owner => {
-                self.stranger(message.sender_id, message.conversation_id);
+                self.refuse(&message);
             }
             MessageKind::Text if message.conversation_id == self.conversation => {
-                if self.before_start(&message) {
-                    tracing::info!(event = "old_text_skipped");
-                    return;
-                }
-                if !message.attachments.is_empty() {
-                    return self.owner_images(message).await;
-                }
-                if let Some(text) = message.body {
-                    let time = self.clock.now_ms();
-                    self.control.record(|ring| ring.owner_text(time, &text));
-                    self.owner_text(text).await;
-                }
+                self.owner_message(message).await;
             }
             _ => tracing::debug!(event = "message_ignored"),
+        }
+    }
+
+    /// The owner's text to the agent, in their chat with it.
+    async fn owner_message(&mut self, message: Message) {
+        // A skipped text does not wait and does not hold: the bridge decided on it.
+        if self.before_start(&message) {
+            return tracing::info!(event = "old_text_skipped");
+        }
+        self.reads.waits(&message);
+        if !message.attachments.is_empty() {
+            return self.owner_images(message).await;
+        }
+        let seqs = message.seq.into_iter().collect();
+        if let Some(text) = message.body {
+            let time = self.clock.now_ms();
+            self.control.record(|ring| ring.owner_text(time, &text));
+            let images = Vec::new();
+            self.owner_text(Input { text, images, seqs }).await;
         }
     }
 
@@ -143,59 +154,45 @@ impl<M: Messenger> Core<M> {
         )
     }
 
-    /// Remembers a delivered message; `false` when it was handled already.
-    fn first_delivery(&mut self, conversation: ConversationId, seq: i64) -> bool {
-        if !self.seen.insert((conversation, seq)) {
-            return false;
+    /// Refuses a stranger's message; a refused one is read.
+    pub(super) fn refuse(&mut self, message: &Message) {
+        if self.stranger(message.sender_id, message.conversation_id) {
+            let seqs: Vec<i64> = message.seq.into_iter().collect();
+            self.read(message.conversation_id, &seqs);
+        } else {
+            self.hold_text(message.conversation_id, message.seq);
         }
-        self.seen_order.push_back((conversation, seq));
-        if self.seen_order.len() > SEEN
-            && let Some(oldest) = self.seen_order.pop_front()
-        {
-            self.seen.remove(&oldest);
-        }
-        true
     }
 
     /// Anyone but the owner hears [`PRIVATE`], at most once an hour; nothing reaches the
-    /// backend.
-    pub(super) fn stranger(&mut self, sender: UserId, conversation: ConversationId) {
+    /// backend. Whether they heard it now.
+    fn stranger(&mut self, sender: UserId, conversation: ConversationId) -> bool {
         let now = Instant::now();
         let quiet = |at: &Instant| now.saturating_duration_since(*at) < STRANGER_QUIET;
         if self.strangers.get(&sender).is_some_and(quiet) {
-            return;
+            return false;
         }
         self.strangers.retain(|_, at| quiet(at));
         self.strangers.insert(sender, now);
         tracing::info!(event = "stranger_refused");
-        if let Err(error) = self.messenger.send_text(conversation, PRIVATE) {
+        let sent = self.messenger.send_text(conversation, PRIVATE);
+        if let Err(error) = &sent {
             tracing::warn!(event = "send_failed", code = error.code());
         }
+        sent.is_ok()
     }
 
     async fn on_answer(&mut self, message: &Message) {
         match self.cards.check(message, self.clock.now_ms()) {
             CardCheck::Accepted { card, values } => {
-                if self.ask_answered(card.client_msg_id, &values) {
-                    return;
+                self.card_answered(card.client_msg_id, values).await;
+                // A contact's answer is held back while approvals are off.
+                if message.sender_id == self.owner || !self.approvals.may_be_off() {
+                    let seqs: Vec<i64> = message.seq.into_iter().collect();
+                    self.read(message.conversation_id, &seqs);
+                } else {
+                    self.hold_text(message.conversation_id, message.seq);
                 }
-                let Some(index) = self
-                    .open
-                    .iter()
-                    .position(|request| request.card == Some(card.client_msg_id))
-                else {
-                    self.contact_card_answered(card.client_msg_id, &values)
-                        .await;
-                    return;
-                };
-                let request = self.open.remove(index);
-                let answer = cards::answer_from_values(&request.kind, &values);
-                tracing::info!(event = "card_answered", values = values.len());
-                let time = self.clock.now_ms();
-                let id = card.client_msg_id;
-                self.control
-                    .record(|ring| ring.owner_answer(time, id, &values));
-                self.settle(request, answer).await;
             }
             CardCheck::Refused(refusal) => {
                 tracing::info!(event = "answer_refused", reason = ?refusal);
@@ -203,16 +200,38 @@ impl<M: Messenger> Core<M> {
         }
     }
 
-    /// A command runs; else the text answers the oldest open request; else it goes to
-    /// the agent.
-    pub(super) async fn owner_text(&mut self, text: String) {
-        if let Some(command) = commands::parse(&text) {
-            tracing::info!(event = "command", name = command.name());
-            self.command(command).await;
+    /// An accepted answer goes to whoever asked: the owner's call, a request of the
+    /// backend or a contact's question.
+    async fn card_answered(&mut self, id: ClientMsgId, values: Vec<String>) {
+        if self.ask_answered(id, &values) {
             return;
         }
+        let Some(index) = self
+            .open
+            .iter()
+            .position(|request| request.card == Some(id))
+        else {
+            self.contact_card_answered(id, &values).await;
+            return;
+        };
+        let request = self.open.remove(index);
+        let answer = cards::answer_from_values(&request.kind, &values);
+        tracing::info!(event = "card_answered", values = values.len());
+        let time = self.clock.now_ms();
+        self.control
+            .record(|ring| ring.owner_answer(time, id, &values));
+        self.settle(request, answer).await;
+    }
+
+    /// A command runs; else the text answers the oldest open request; else it goes to
+    /// the agent.
+    pub(super) async fn owner_text(&mut self, input: Input) {
+        if let Some(command) = commands::parse(&input.text) {
+            tracing::info!(event = "command", name = command.name());
+            return self.owner_command(command, input).await;
+        }
         if let Some(request) = self.open.first() {
-            match cards::answer_from_text(&request.kind, &text) {
+            match cards::answer_from_text(&request.kind, &input.text) {
                 TypedOutcome::Answer(answer) => {
                     let request = self.open.remove(0);
                     tracing::info!(event = "card_answered_by_text");
@@ -220,9 +239,23 @@ impl<M: Messenger> Core<M> {
                 }
                 TypedOutcome::Retry(reply) => self.reply(reply),
             }
-            return;
+            return self.owner_read(&input.seqs);
         }
-        self.send_to_agent(text).await;
+        self.send_input(input).await;
+    }
+
+    /// The bridge answers a command, so its text is read. What it passes on to the agent
+    /// is read when the agent takes it.
+    async fn owner_command(&mut self, command: Command, input: Input) {
+        match command {
+            Command::Passthrough(text) if self.pause.is_none() => {
+                self.send_input(Input { text, ..input }).await;
+            }
+            command => {
+                self.command(command).await;
+                self.owner_read(&input.seqs);
+            }
+        }
     }
 
     /// Steers the running turn (or waits for it to end without steering); waits for a
@@ -261,15 +294,16 @@ impl<M: Messenger> Core<M> {
             input.images = Vec::new();
             self.reply(&images::too_many_waiting(count, &self.name));
             if input.text.trim().is_empty() {
-                return;
+                return self.owner_read(&input.seqs);
             }
             input.text = images::with_note(&input.text, &images::dropped(count));
         }
         self.queued.push(input);
     }
 
-    pub(super) fn prompt(&self, input: Input, attempt: u32) {
+    pub(super) fn prompt(&mut self, input: Input, attempt: u32) {
         tracing::info!(event = "prompt", attempt, images = input.images.len());
+        self.prompt_sent(&input.seqs);
         let backend = self.backend.clone();
         let internal = self.internal.clone();
         tokio::spawn(async move {
@@ -292,8 +326,9 @@ impl<M: Messenger> Core<M> {
         attempt: u32,
         result: Result<(), BackendError>,
     ) {
+        self.prompt_answered(&input.seqs);
         match result {
-            Ok(()) => {}
+            Ok(()) => self.owner_read(&input.seqs),
             Err(error) if error.kind == ErrorKind::Busy => {
                 if self.has(Capability::Steer) {
                     self.steer(input, attempt).await;
@@ -304,7 +339,10 @@ impl<M: Messenger> Core<M> {
             Err(error) if error.kind == ErrorKind::RestartPending && self.pause.is_some() => {
                 self.hold(input);
             }
-            Err(error) => self.backend_failed(&error),
+            Err(error) => {
+                self.backend_failed(&error);
+                self.owner_read(&input.seqs);
+            }
         }
     }
 
@@ -325,7 +363,7 @@ impl<M: Messenger> Core<M> {
                 .await
         };
         match outcome {
-            Ok(SteerOutcome::Accepted) => {}
+            Ok(SteerOutcome::Accepted) => self.owner_read(&input.seqs),
             Ok(SteerOutcome::TurnEnding | SteerOutcome::NoActiveTurn) => {
                 self.wait_or_retry(input, attempt);
             }
@@ -342,15 +380,22 @@ impl<M: Messenger> Core<M> {
                         tracing::info!(event = "steer_images_refused", reason = reason.as_str());
                         let why = images::refusal(&reason, input.images.len());
                         self.reply(&format!("{} {why}", self.name));
+                        self.owner_read(&input.seqs);
                     }
-                    _ => self.reply(&format!("{} did not take it: {reason}", self.name)),
+                    _ => self.steer_refused(&reason, &input.seqs),
                 }
             }
-            Ok(SteerOutcome::Rejected(reason)) => {
-                self.reply(&format!("{} did not take it: {reason}", self.name));
+            Ok(SteerOutcome::Rejected(reason)) => self.steer_refused(&reason, &input.seqs),
+            Err(error) => {
+                self.backend_failed(&error);
+                self.owner_read(&input.seqs);
             }
-            Err(error) => self.backend_failed(&error),
         }
+    }
+
+    fn steer_refused(&mut self, reason: &str, seqs: &[i64]) {
+        self.reply(&format!("{} did not take it: {reason}", self.name));
+        self.owner_read(seqs);
     }
 
     /// The agent is busy: the text waits for the running turn (or slot-holding command)
@@ -370,10 +415,11 @@ impl<M: Messenger> Core<M> {
                 0 => shown,
                 count => crate::images::peek_text(count, &shown),
             };
-            return self.reply(&format!(
+            self.reply(&format!(
                 "{} stayed busy; this was not delivered, send it again:\n{shown}",
                 self.name,
             ));
+            return self.owner_read(&input.seqs);
         };
         tracing::info!(
             event = "prompt_retry_scheduled",

@@ -87,6 +87,11 @@ struct Chat {
 }
 
 impl Waiting {
+    /// The backend has taken every contact's text given to it.
+    pub(super) fn has_nothing_untaken(&self) -> bool {
+        self.untaken.is_empty()
+    }
+
     fn has_room(&self, user: UserId, message: &Message) -> bool {
         let own = self.chats.iter().filter(|((sender, _), _)| *sender == user);
         let own = Room::taken(own.flat_map(|(_, chat)| &chat.texts));
@@ -135,7 +140,7 @@ impl Waiting {
 /// What was done for a contact in the background.
 pub(super) enum ContactDone {
     /// The backend has taken a contact's text.
-    Taken(UserId),
+    Taken(UserId, Option<(ConversationId, i64)>),
     /// The backend is done with a contact's text.
     Prompted {
         chat: ContactChat,
@@ -152,7 +157,10 @@ pub(super) enum ContactDone {
 impl<M: Messenger> Core<M> {
     pub(super) async fn contact_done(&mut self, done: ContactDone) {
         match done {
-            ContactDone::Taken(user) => {
+            ContactDone::Taken(user, mark) => {
+                if let Some(mark) = mark {
+                    self.contact_text_taken(mark);
+                }
                 self.contacts.waiting.untaken.remove(&user);
                 self.go_on(|(writer, _)| writer == user).await;
             }
@@ -179,8 +187,11 @@ impl<M: Messenger> Core<M> {
         let waiting = &mut self.contacts.waiting;
         if !waiting.has_room(key.0, &message) {
             tracing::warn!(event = "contact_text_no_room");
-            return waiting.lose(key.0, usize::from(message.body.is_some()));
+            waiting.lose(key.0, usize::from(message.body.is_some()));
+            return self.hold_text(key.1, message.seq);
         }
+        self.reads.waits(&message);
+        let waiting = &mut self.contacts.waiting;
         let texts = &mut waiting.chats.entry(key).or_default().texts;
         let place = texts.partition_point(|kept| kept.seq <= message.seq);
         texts.insert(place, message);
@@ -189,6 +200,7 @@ impl<M: Messenger> Core<M> {
     /// Writes down where texts wait, for the next run if this one ends too soon, and the
     /// lost ones. What cannot be written now is written later.
     pub(super) fn note_unhandled(&mut self) {
+        let (reads, owner) = (&self.reads, self.conversation);
         let waiting = &mut self.contacts.waiting;
         let (ranges, lost) = (waiting.ranges(), &waiting.lost);
         let written = self.state.update(|state| {
@@ -197,6 +209,7 @@ impl<M: Messenger> Core<M> {
             for (user, count) in lost {
                 *state.unhandled.lost.entry(user.to_string()).or_default() += count;
             }
+            reads.note(&mut state.unhandled, owner);
             // Only a change is written to the file.
             state.unhandled != before
         });
@@ -223,13 +236,17 @@ impl<M: Messenger> Core<M> {
     }
 
     /// The next text of `user` waits until the backend drops the result.
-    pub(super) fn next_waits_until_taken(&mut self, user: UserId) -> Taken {
+    pub(super) fn next_waits_until_taken(
+        &mut self,
+        user: UserId,
+        mark: Option<(ConversationId, i64)>,
+    ) -> Taken {
         self.contacts.waiting.untaken.insert(user);
         let (taken, dropped) = oneshot::channel();
         let internal = self.internal.clone();
         tokio::spawn(async move {
             let _ = dropped.await;
-            let _ = internal.send(Internal::Contact(ContactDone::Taken(user)));
+            let _ = internal.send(Internal::Contact(ContactDone::Taken(user, mark)));
         });
         taken
     }
@@ -243,6 +260,10 @@ impl<M: Messenger> Core<M> {
     }
 
     fn changed(&mut self, message: Message) {
+        // A deleted text holds no longer, also when it was dropped before.
+        if message.deleted {
+            self.forget_text(message.conversation_id, message.seq);
+        }
         let key = (message.sender_id, message.conversation_id);
         let Some(chat) = self.contacts.waiting.chats.get_mut(&key) else {
             return;
@@ -311,7 +332,9 @@ impl<M: Messenger> Core<M> {
             if let Some((text, is_direct)) = text {
                 // Before it goes on: no text is taken up twice.
                 self.note_handled();
+                let seq = text.seq;
                 self.decide(text, is_direct).await;
+                self.hold_unless_handed(key.1, seq);
             } else if chat.is_asked {
                 return;
             } else if chat.texts.is_empty() {
@@ -354,8 +377,11 @@ impl<M: Messenger> Core<M> {
         let (user, conversation) = key;
         if facts.direct == Some(false) {
             tracing::debug!(event = "contact_message_ignored", count = chat.texts.len());
-            chat.texts.clear();
+            let dropped: Vec<Option<i64>> = chat.texts.drain(..).map(|text| text.seq).collect();
             self.note_handled();
+            for seq in dropped {
+                self.forget_text(conversation, seq);
+            }
         }
         if facts.direct == Some(true) {
             self.contacts.conversations.insert(user, conversation);
@@ -378,6 +404,9 @@ impl<M: Messenger> Core<M> {
         tracing::warn!(event = "contact_text_unplaced", count);
         self.contacts.waiting.lose(key.0, count);
         self.note_handled();
+        for text in chat.texts {
+            self.hold_text(key.1, text.seq);
+        }
     }
 
     /// The user's profile as read lately (`None` inside: hidden).
@@ -388,6 +417,6 @@ impl<M: Messenger> Core<M> {
 }
 
 #[cfg(test)]
-mod saving_tests;
+pub(super) mod saving_tests;
 #[cfg(test)]
 mod tests;
