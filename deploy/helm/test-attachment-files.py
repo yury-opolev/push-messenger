@@ -128,6 +128,21 @@ def memory():
     refused(bigger, "messageSvc.resources.limits.memory is below")
 
 
+def streaming():
+    """Files above 100 MiB stream: memory counts 100 MiB per upload, and audit bytes wait."""
+    store = {"store": {"type": "objectStore", "objectStore": {"url": "file:///var/lib/push/blobs"}}, "encryption": {"allowUnencrypted": True}}
+    big = {"attachments": {**store, "files": {"enabled": True, "maxBytes": 262_144_000}}}
+    limit = lambda text: merge(big, {"messageSvc": {"resources": {"limits": {"memory": text}}}})
+    needed = 1 * 12 * 40_000_000 + 8 * 10_485_760 + 2 * 104_857_600 + 104_857_600
+    refused(limit("800Mi"), f"messageSvc.resources.limits.memory is below {needed} bytes")
+    render(limit("900Mi"))
+    sink = {"primary": {"type": "immutableBlob", "provider": "azure", "container": "audit-trail", "keyRef": "audit-trail-key"}}
+    audit = lambda mode: merge(big, {"audit": {"enabled": True, "attachments": mode, "retention": {"days": 365, "deletedAccountDays": 365}, "sink": sink}})
+    for mode in ("hash", "metadata"):
+        render(audit(mode))
+    refused(audit("bytes"), "attachments.files.maxBytes above 104857600 needs audit.attachments hash or metadata")
+
+
 fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
 groups_match(fixture)
 with ThreadPoolExecutor(max_workers=4) as pool:
@@ -137,4 +152,5 @@ with ThreadPoolExecutor(max_workers=4) as pool:
         job.result()
 blocklist()
 memory()
+streaming()
 print("ok   attachment files")

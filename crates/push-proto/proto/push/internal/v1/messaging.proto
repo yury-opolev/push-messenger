@@ -137,6 +137,9 @@ message DownloadRequest {
   string signature = 4;
   // A HEAD request: answer with the head only, open no bytes and record no access.
   bool head_only = 5;
+  // The `Range` header of a file download, as sent (`bytes=0-99`); empty when it sent none. A
+  // range that is not a single valid byte range, or that covers the whole file, is ignored.
+  string range = 6;
 }
 
 message DownloadHead {
@@ -152,6 +155,13 @@ message DownloadHead {
   string file_name = 5;
   // The SHA-256 of the bytes that follow, 32 bytes, or empty when none was stored.
   bytes sha256 = 6;
+  // The size of the whole file; `size` is the bytes to follow, which are fewer for a range.
+  uint64 total_size = 7;
+  // The bytes that follow are the range that starts at `range_start`: answer 206.
+  bool partial = 8;
+  uint64 range_start = 9;
+  // The range starts past the end of the file: answer 416 with `total_size`; no bytes follow.
+  bool range_unsatisfiable = 10;
 }
 
 message DownloadPart {

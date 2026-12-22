@@ -32,7 +32,7 @@ use futures_util::{Stream, stream};
 use http_body_util::BodyExt as _;
 use push_proto::internal::v1::attachments_client::AttachmentsClient;
 use push_proto::internal::v1::{
-    DownloadPart, DownloadRequest, UploadPart, download_part, upload_part,
+    DownloadHead, DownloadPart, DownloadRequest, UploadPart, download_part, upload_part,
 };
 use push_proto::v1::ErrorCode;
 use push_proto::{error_from_status, id_bytes};
@@ -49,7 +49,7 @@ mod upload_file;
 
 use crate::server::{BearerToken, verify};
 use crate::tokens::{Claims, TokenError, Verifier};
-use download_headers::download_headers;
+use download_headers::{download_headers, download_status, requested_range, unsatisfiable};
 use upload_file::UploadRequest;
 
 /// message-svc's `Attachments` API, every call carrying the gateway's internal token.
@@ -438,6 +438,7 @@ fn link_parts(query: &HashMap<String, String>) -> Option<(i64, Uuid, String)> {
 async fn download(
     State(attachments): State<Attachments>,
     method: Method,
+    headers: HeaderMap,
     Path(attachment): Path<String>,
     query: Result<Query<HashMap<String, String>>, QueryRejection>,
 ) -> Response {
@@ -455,28 +456,52 @@ async fn download(
         user_id: id_bytes(user),
         signature,
         head_only: method == Method::HEAD,
+        range: requested_range(&headers),
     };
-    let mut parts = match attachments.api.clone().download(request).await {
-        Ok(parts) => parts.into_inner(),
-        Err(status) => return download_refused(&status),
+    let (head, parts) = match opened(&attachments, request).await {
+        Ok(opened) => opened,
+        Err(response) => return *response,
     };
-    let head = match parts.message().await {
-        Ok(Some(DownloadPart {
-            part: Some(download_part::Part::Head(head)),
-        })) => head,
-        Ok(_) => {
-            tracing::warn!("message-svc began a download without its head");
-            return unavailable();
-        }
-        Err(status) => return download_refused(&status),
-    };
-    let Ok(media_type) = HeaderValue::from_str(&head.media_type) else {
-        tracing::warn!("message-svc named a media type unfit for a header");
-        return unavailable();
-    };
+    if head.range_unsatisfiable {
+        return unsatisfiable(head.total_size);
+    }
     // Counted once message-svc has verified the link, so a forged `u` takes no one's place.
     let Some(place) = attachments.downloads.try_hold(user) else {
         return too_many_downloads();
+    };
+    sent(head, parts, place)
+}
+
+/// The head of the download `request` asks message-svc for, and the stream of its bytes.
+async fn opened(
+    attachments: &Attachments,
+    request: DownloadRequest,
+) -> Result<(DownloadHead, tonic::Streaming<DownloadPart>), Box<Response>> {
+    let mut parts = match attachments.api.clone().download(request).await {
+        Ok(parts) => parts.into_inner(),
+        Err(status) => return Err(Box::new(download_refused(&status))),
+    };
+    match parts.message().await {
+        Ok(Some(DownloadPart {
+            part: Some(download_part::Part::Head(head)),
+        })) => Ok((head, parts)),
+        Ok(_) => {
+            tracing::warn!("message-svc began a download without its head");
+            Err(Box::new(unavailable()))
+        }
+        Err(status) => Err(Box::new(download_refused(&status))),
+    }
+}
+
+/// The response that streams `parts` under `head`, holding `place` until it is sent.
+fn sent(
+    head: DownloadHead,
+    parts: tonic::Streaming<DownloadPart>,
+    place: DownloadPlace,
+) -> Response {
+    let Ok(media_type) = HeaderValue::from_str(&head.media_type) else {
+        tracing::warn!("message-svc named a media type unfit for a header");
+        return unavailable();
     };
     let chunks = parts.map(move |part| {
         let _held = &place;
@@ -493,7 +518,7 @@ async fn download(
     let chunks = within(chunks, body_deadline(head.link_expires_at, now));
     let max_age = cache_seconds(head.link_expires_at, now);
     let headers = download_headers(&head, media_type, max_age);
-    (StatusCode::OK, headers, Body::from_stream(chunks)).into_response()
+    (download_status(&head), headers, Body::from_stream(chunks)).into_response()
 }
 
 /// The HTTP answer to a download message-svc refused.

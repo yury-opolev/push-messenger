@@ -92,3 +92,25 @@ fn only_a_request_with_a_disposition_is_a_file_and_it_may_be_larger() {
         StatusCode::PAYLOAD_TOO_LARGE
     );
 }
+
+#[test]
+fn a_file_may_be_up_to_two_hundred_fifty_mebibytes() {
+    let claims = Claims {
+        user: uuid::Uuid::nil(),
+        device: uuid::Uuid::nil(),
+        issued_at: 1,
+        expires_at: 2,
+    };
+    let file = |length: &str| {
+        let pairs = [
+            ("content-disposition", "attachment; filename=a.pdf"),
+            ("content-length", length),
+        ];
+        UploadRequest::read(&headers(&pairs), &claims, 10)
+    };
+    assert!(file("262144000").is_ok());
+    assert_eq!(
+        file("262144001").err().unwrap().status(),
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+}

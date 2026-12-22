@@ -279,7 +279,7 @@ messageSvc:
     # Room for image attachments: memory is about
     #   attachments.maxConcurrentDecodes x 12 x attachments.maxPixels
     #   + attachments.maxConcurrentUploads x attachments.maxBytes + ~100 MiB baseline,
-    # plus attachments.files.maxConcurrentUploads x attachments.files.maxBytes with files on
+    # plus attachments.files.maxConcurrentUploads x min(attachments.files.maxBytes, 100 MiB) with files on
     # (the chart refuses a limit below the sum), and active storage streams x segment/provider buffers.
     # Storage/download streaming does not remove bounded image-processing buffers.
     # 1 x 480 MB + 8 x 10 MiB + 100 MiB = about 660 MB with the defaults.
@@ -377,15 +377,17 @@ attachments:
     # Refused under every policy; an exact type in allow lifts it only with overrideAlwaysDeny.
     alwaysDeny: [executables, scripts, installers]
     overrideAlwaysDeny: false
-    # The largest file in bytes, 1 to 104857600 (buffered uploads); 26214400 at most with
-    # attachments.store.type postgres. Both services enforce it.
+    # The largest file in bytes, 1 to 262144000; 26214400 at most with attachments.store.type
+    # postgres. Above 104857600 audit must not copy attachment bytes (audit.attachments hash or
+    # metadata) until push-audit streams its copies. Both services enforce it.
     maxBytes: 26214400
     # File bytes received per user per rolling 24 hours, at least maxBytes. 0: four times
     # maxBytes.
     bytesPerDay: 0
-    # File uploads each message-svc replica buffers at once, 1 to 64, each up to maxBytes:
-    # keep messageSvc.resources.limits.memory above the sum in its comment, plus
-    # maxConcurrentUploads x maxBytes of files.
+    # File uploads each message-svc replica takes at once, 1 to 64. A file of declared length
+    # streams through bounded buffers; one without is buffered up to 100 MiB. Keep
+    # messageSvc.resources.limits.memory above the sum in its comment, plus
+    # maxConcurrentUploads x the smaller of maxBytes and 100 MiB.
     maxConcurrentUploads: 2
     # Files one message carries, 1 to 20. A message always carries at most 4 images.
     maxPerMessage: 10

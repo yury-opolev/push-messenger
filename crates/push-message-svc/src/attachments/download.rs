@@ -1,6 +1,8 @@
 //! Downloads (docs/attachments.md): the link's signature, the attachment it names for the
 //! user it was issued to, and the stored bytes, checked against their digest as they stream.
 
+use std::ops::Range;
+
 use futures_util::{StreamExt, stream};
 use push_domain::attachments::BlobRecord;
 use push_domain::{
@@ -18,6 +20,9 @@ use super::{
 };
 use crate::convert::{domain_error, micros};
 use crate::verify_stream::verified;
+use range::Slice;
+
+mod range;
 
 /// The principals of a link whose signature holds.
 struct Link {
@@ -73,12 +78,21 @@ fn blocked() -> Status {
     domain_error(DomainError::AttachmentBlocked)
 }
 
-/// What the download says of the attachment before its bytes.
-fn head(target: &Attachment, size: u64, link_expires_at: i64) -> DownloadHead {
+/// What the download says of the attachment before its bytes: those of `slice`.
+fn head(target: &Attachment, link_expires_at: i64, slice: &Slice) -> DownloadHead {
     let file = target.file.kind == AttachmentKind::File;
+    let (size, start) = match slice {
+        Slice::Part(range) => (range.end - range.start, range.start),
+        Slice::Whole => (target.size, 0),
+        Slice::Unsatisfiable => (0, 0),
+    };
     DownloadHead {
         media_type: target.media_type.clone(),
         size,
+        total_size: target.size,
+        partial: matches!(slice, Slice::Part(_)),
+        range_start: start,
+        range_unsatisfiable: *slice == Slice::Unsatisfiable,
         link_expires_at,
         kind: wire::kind(target.file.kind).into(),
         file_name: if file {
@@ -140,16 +154,25 @@ where
         if !servable(settings, &target) {
             return Err(blocked());
         }
-        let head = head(&target, target.size, request.expires_at);
-        if request.head_only {
+        let slice = match target.file.kind {
+            AttachmentKind::File => Slice::of(&request.range, target.size),
+            _ => Slice::Whole,
+        };
+        let head = head(&target, request.expires_at, &slice);
+        if request.head_only || slice == Slice::Unsatisfiable {
             return Ok(parts(head, None));
         }
-        let read = self.open(target.id).await?;
+        let read = self.open(target.id, slice.part()).await?;
         self.messaging
             .record_attachment_access(link.reader(), &target)
             .await
             .map_err(domain_error)?;
-        Ok(parts(head, Some(verified(read.body, &target.sha256))))
+        // A range cannot be hashed whole; the encryption authenticates the segments it reads.
+        let body = match slice {
+            Slice::Part(_) => read.body,
+            _ => verified(read.body, &target.sha256),
+        };
+        Ok(parts(head, Some(body)))
     }
 
     /// The attachment the link may read: for an owner link, one the owner may read through
@@ -170,10 +193,11 @@ where
         found.map_err(domain_error)?.ok_or_else(not_found)
     }
 
-    /// The stored bytes of `id`.
-    async fn open(&self, id: AttachmentId) -> Result<BlobRead, Status> {
+    /// The stored bytes of `id`, or of `range` of them.
+    async fn open(&self, id: AttachmentId, range: Option<Range<u64>>) -> Result<BlobRead, Status> {
         let record = self.blob_record(id).await?;
-        if let Some(read) = self.bytes.read(id, &record).await.map_err(domain_error)? {
+        let read = self.bytes.read_range(id, &record, range.clone());
+        if let Some(read) = read.await.map_err(domain_error)? {
             return Ok(read);
         }
         // A verified online migration may have switched and retired the old generation
@@ -182,8 +206,8 @@ where
         if current == record {
             return Err(not_found());
         }
-        let read = self.bytes.read(id, &current).await.map_err(domain_error)?;
-        read.ok_or_else(not_found)
+        let read = self.bytes.read_range(id, &current, range).await;
+        read.map_err(domain_error)?.ok_or_else(not_found)
     }
 
     async fn blob_record(&self, id: AttachmentId) -> Result<BlobRecord, Status> {

@@ -54,8 +54,8 @@ fn the_defaults_are_the_documented_ones() {
 }
 
 #[test]
-fn the_largest_file_stays_within_one_byte_and_one_hundred_mebibytes() {
-    for value in ["0", "104857601", "big"] {
+fn the_largest_file_stays_within_one_byte_and_two_hundred_fifty_mebibytes() {
+    for value in ["0", "262144001", "big"] {
         assert_eq!(
             refused(&[("PUSH_ATTACHMENT_MAX_FILE_BYTES", value)]),
             "PUSH_ATTACHMENT_MAX_FILE_BYTES"
@@ -66,8 +66,32 @@ fn the_largest_file_stays_within_one_byte_and_one_hundred_mebibytes() {
         variables.push(("PUSH_ATTACHMENT_MAX_FILE_BYTES", value));
         config(&variables).unwrap().max_bytes
     };
-    assert_eq!(with("104857600"), 100 * MIB);
+    assert_eq!(with("262144000"), 250 * MIB);
+    assert_eq!(with("104857601"), 100 * MIB + 1);
     assert_eq!(with("1"), 1);
+}
+
+#[test]
+fn more_than_one_hundred_mebibytes_waits_for_audit_to_stream_its_copies() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("audit.json");
+    let configured = |attachments: &str| {
+        let text = format!(r#"{{"enabled":true,"attachments":"{attachments}"}}"#);
+        std::fs::write(&path, text).unwrap();
+        let mut variables = OBJECT_STORE.to_vec();
+        variables.push(("PUSH_ATTACHMENT_MAX_FILE_BYTES", "262144000"));
+        variables.push((push_audit::CONFIG_FILE_VARIABLE, path.to_str().unwrap()));
+        config(&variables)
+    };
+    assert!(configured("hash").is_ok());
+    assert!(configured("metadata").is_ok());
+    assert!(matches!(
+        configured("bytes"),
+        Err(ConfigError::Invalid {
+            name: "PUSH_ATTACHMENT_MAX_FILE_BYTES",
+            ..
+        })
+    ));
 }
 
 #[test]

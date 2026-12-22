@@ -135,8 +135,14 @@ A `404` means the gateway does not serve attachments at all (its
 
 A request with a `Content-Disposition` header uploads a file, not an image. The body is stored
 byte for byte, up to `PUSH_ATTACHMENT_MAX_FILE_BYTES`. Files need `PUSH_ATTACHMENT_FILES_ENABLED`
-on message-svc ([§8.3](#83-file-settings-message-svc-only)). The gateway passes on at most 100
-MiB of a file and message-svc refuses what is over the file limit with `413` `too_large`.
+on message-svc ([§8.3](#83-file-settings-message-svc-only)). The gateway passes on at most 250
+MiB of a file. message-svc refuses what is over the file limit with `413` `too_large`.
+
+A file that sends its `Content-Length` streams. The gateway sends 64 KiB chunks and message-svc
+writes them to the byte store as they come. It hashes the bytes and keeps the first 64 KiB to
+detect the type, and nothing else is held. A refusal after the last byte deletes the object, so
+a refused file leaves nothing. A file without a length is buffered, and at most 100 MiB of it
+is taken. Images are always buffered.
 
 | Header | Value |
 |---|---|
@@ -192,6 +198,7 @@ Success is `200 OK`, the bytes streamed with these headers:
 | `Content-Security-Policy` | `default-src 'none'; img-src 'self'` | `sandbox; default-src 'none'` |
 | `Cache-Control` | `private, max-age=<seconds left of the link>` | `private, no-store` |
 | `Content-Digest`, `Repr-Digest` | `sha-256=:<base64>:` | the same |
+| `Accept-Ranges` | none | `bytes` |
 | `Cross-Origin-Resource-Policy` | `same-site` | `same-site` |
 
 The bytes hash to `Attachment.sha256`. A file downloads under its cleaned name, ending in the
@@ -200,6 +207,15 @@ extension that fits its stored type: `invoice.pdf.hta` stored as text downloads 
 match, it holds back the last part and ends the response with an error, so the client sees a
 broken transfer. It counts the failure in `push_attachment_integrity_failures_total`. An image
 stored without a digest is not checked.
+
+A file also answers one `Range: bytes=<first>-<last>`, `bytes=<first>-` or `bytes=-<length>`.
+The answer is `206 Partial Content` with `Content-Range`, and `Content-Length` is the part. It
+has `Repr-Digest` of the whole file and no `Content-Digest`, because the part is not hashed.
+The server cannot check the SHA-256 of a part. The encryption of the store still authenticates
+each segment it reads. A range that starts past the end is `416` with `Content-Range: bytes */<size>`.
+A range that covers the whole file is answered `200` and checked like any download. The server
+ignores a `Range` it cannot read, several ranges, `If-Range`, and any `Range` on an image. A
+`HEAD` with a range gets the headers of the `206`. Each ranged `GET` records `attachment.accessed`.
 
 The body must be sent within what is left of the
 link's lifetime, at least 60 seconds and at most 10 minutes; a body still streaming then
@@ -484,8 +500,8 @@ kept in a separate log: deleting messages does not give quota back.
 The default is unchanged: PostgreSQL plaintext bytes, no key provider and no new chart
 environment variables. Opt in independently to envelope encryption and a private
 `object_store` backend: Azure Blob, S3/S3-compatible, GCS or a local directory.
-The byte interface is media-independent and streamed, with authenticated byte ranges;
-the public HTTP route still serves whole images, not HTTP Range responses.
+The byte interface is media-independent and streamed, with authenticated byte ranges.
+The public HTTP route serves whole images and, for files, HTTP Range responses.
 Clients never receive a bucket URL, SAS or presigned object URL.
 
 Metadata authorization, claims, quotas, thumbnails and plaintext SHA-256 remain in
@@ -816,8 +832,8 @@ same 10-second drain as WebSockets.
 
 ### 8.3 File settings (message-svc only)
 
-File attachments are in progress. Uploads of files up to 100 MiB work, buffered in memory, and
-`Ready` carries the limits. Files download with safe headers and are checked against their
+File attachments are in progress. Files up to 250 MiB upload as a stream, and `Ready` carries
+the limits. Files download with safe headers, as ranges too, and are checked against their
 digest. Scanning and the clients arrive in later stages. Leave `files.enabled` off until then.
 
 | Variable | Meaning | Default |
@@ -828,13 +844,13 @@ digest. Scanning and the clients arrive in later stages. Leave `files.enabled` o
 | `PUSH_ATTACHMENT_FILES_DENY` | groups and types a denylist refuses | none |
 | `PUSH_ATTACHMENT_FILES_ALWAYS_DENY` | groups and types refused under every policy | `executables,scripts,installers` |
 | `PUSH_ATTACHMENT_FILES_OVERRIDE_ALWAYS_DENY` | `true` or `false`: an exact type in the allow list is accepted although it is always denied; a group never is | `false` |
-| `PUSH_ATTACHMENT_MAX_FILE_BYTES` | the largest file in bytes, 1 to 104857600; at most 26214400 with the PostgreSQL byte store | `26214400` (25 MiB) |
+| `PUSH_ATTACHMENT_MAX_FILE_BYTES` | the largest file in bytes, 1 to 262144000. At most 26214400 with the PostgreSQL byte store, and at most 104857600 while `audit.attachments` is `bytes`, because push-audit still buffers whole objects when it copies them | `26214400` (25 MiB) |
 | `PUSH_ATTACHMENT_STORAGE_PER_USER_BYTES` | bytes of images and files one user stores; 0 is unlimited. A refused upload is `413` `quota_exceeded` with the bytes left | `2147483648` (2 GiB) |
 | `PUSH_ATTACHMENT_FILE_BYTES_PER_DAY` | file bytes received per user per rolling 24 hours, at least `PUSH_ATTACHMENT_MAX_FILE_BYTES` | four times the largest file |
 | `PUSH_ATTACHMENT_REQUIRE_UPLOAD_DIGEST` | `true` or `false`: a file upload must carry its SHA-256 | `true` |
 | `PUSH_ATTACHMENT_HASH_BLOCKLIST_FILE` | a file of SHA-256 digests in hex, one per line, `#` starts a comment; a listed file is refused and not served | none |
 | `PUSH_ATTACHMENT_HASH_BLOCKLIST_RELOAD_SECONDS` | how often the blocklist file is read again, 1 to 3600; a bad edit keeps the previous list | `30` |
-| `PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS` | file uploads buffered at once by this process, 1 to 64, each up to the largest file | `2` |
+| `PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS` | file uploads taken at once by this process, 1 to 64. Each streams in bounded buffers, or is buffered up to 100 MiB when it has no length | `2` |
 | `PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE` | files one message carries, 1 to 20. A message always carries at most 4 images | `10` |
 
 The groups are `7z`, `archive`, `audio`, `csv`, `executables`, `gzip`, `html`, `image`, `installers`,
@@ -842,8 +858,8 @@ The groups are `7z`, `archive`, `audio`, `csv`, `executables`, `gzip`, `html`, `
 and `zip`. A name that is neither a group nor a media type refuses the start-up. A typo
 cannot widen the policy. The chart refuses the same values. Its `attachments.files`,
 `attachments.quota` and `attachments.hashBlocklist` settings map to the variables above. It
-also refuses a memory limit under the decodes, the buffered uploads, the buffered files and
-100 MiB together.
+also refuses a memory limit under the decodes, the buffered uploads, the file uploads at the
+smaller of the largest file and 100 MiB each, and 100 MiB together.
 
 `Ready` carries `attachment_max_file_bytes` and the user's `attachment_quota_remaining` when
 both `CAPABILITY_ATTACHMENTS` and `CAPABILITY_FILE_ATTACHMENTS` are offered. The remaining

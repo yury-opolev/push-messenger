@@ -53,14 +53,15 @@ pub(super) fn check_digest(
     }
 }
 
-/// The type of the file when the policy and the blocklist take it.
-fn check_content(
+/// The type of the file when the policy and the blocklist take it. `head` is its first
+/// bytes; the detector reads at most [`MAX_HEAD_BYTES`] of them.
+pub(super) fn check_content(
     files: &crate::FilesConfig,
     blocklist: &crate::HashBlocklist,
-    body: &[u8],
+    head: &[u8],
     sha256: &[u8],
 ) -> Result<Detected, Refusal> {
-    let detected = detect(&body[..body.len().min(MAX_HEAD_BYTES)]);
+    let detected = detect(&head[..head.len().min(MAX_HEAD_BYTES)]);
     if files.policy.decide(&detected) != Decision::Allow {
         return Err(Refusal::TypeNotAllowed);
     }
@@ -78,6 +79,54 @@ async fn hashed(body: Vec<u8>) -> Result<(Vec<u8>, Vec<u8>), Status> {
     })
     .await
     .map_err(|_| Status::internal("the file could not be processed"))
+}
+
+/// What a checked file's type and row are made of.
+pub(super) struct Checked<'a> {
+    pub(super) detected: Detected,
+    pub(super) sha256: Vec<u8>,
+    pub(super) size: u64,
+    pub(super) start: &'a UploadStart,
+}
+
+impl Checked<'_> {
+    /// The row and the file side of the file, under its cleaned name; the stored type is the
+    /// detected one, reconciled with the declared type and the extension.
+    pub(super) fn rows(
+        self,
+        id: AttachmentId,
+        uploader: UserId,
+        created_at: chrono::DateTime<chrono::Utc>,
+    ) -> (Attachment, FileMeta) {
+        let name = sanitize_file_name(&self.start.file_name);
+        let declared =
+            Some(self.start.declared_type.as_str()).filter(|declared| !declared.is_empty());
+        let extension = name.rsplit_once('.').map(|(_, extension)| extension);
+        let (media_type, _) = reconcile(self.detected, declared, extension);
+        let attachment = Attachment {
+            id,
+            uploader,
+            conversation: None,
+            message: None,
+            ordinal: 0,
+            media_type: media_type.to_owned(),
+            size: self.size,
+            width: 0,
+            height: 0,
+            sha256: self.sha256.clone(),
+            thumbnail: Vec::new(),
+            created_at,
+            claimed_at: None,
+            file: FileMeta::default(),
+        };
+        let meta = FileMeta {
+            kind: push_domain::AttachmentKind::File,
+            file_name: name,
+            upload_sha256: Some(self.sha256),
+            ..FileMeta::default()
+        };
+        (attachment, meta)
+    }
 }
 
 impl<S, C, N> AttachmentsApi<S, C, N>
@@ -101,46 +150,29 @@ where
         check_digest(start, &sha256, size, settings.files.require_upload_digest)?;
         let detected = check_content(&settings.files, &settings.blocklist, &body, &sha256)?;
         self.check_room(admitted.user, size).await?;
-        let name = sanitize_file_name(&start.file_name);
-        let declared = Some(start.declared_type.as_str()).filter(|declared| !declared.is_empty());
-        let extension = name.rsplit_once('.').map(|(_, extension)| extension);
-        let (media_type, _) = reconcile(detected, declared, extension);
-        let attachment = Attachment {
-            id: AttachmentId(uuid::Uuid::new_v4()),
-            uploader: admitted.user,
-            conversation: None,
-            message: None,
-            ordinal: 0,
-            media_type: media_type.to_owned(),
+        let checked = Checked {
+            detected,
+            sha256,
             size,
-            width: 0,
-            height: 0,
-            sha256: sha256.clone(),
-            thumbnail: Vec::new(),
-            created_at: self.messaging.now(),
-            claimed_at: None,
-            file: FileMeta::default(),
+            start,
         };
-        let meta = FileMeta {
-            kind: push_domain::AttachmentKind::File,
-            file_name: name,
-            upload_sha256: Some(sha256),
-            ..FileMeta::default()
-        };
-        let body = prost::bytes::Bytes::from(body);
-        let received = size;
+        let (attachment, meta) = checked.rows(
+            AttachmentId(uuid::Uuid::new_v4()),
+            admitted.user,
+            self.messaging.now(),
+        );
         let stored = Stored {
             attachment,
             meta,
-            body,
-            received,
+            body: prost::bytes::Bytes::from(body),
+            received: size,
         };
         self.store_upload(admitted, stored).await
     }
 
     /// Refuses a file that cannot fit the user's storage before its bytes are written; the
     /// store checks again, under the user's lock, when it adds the row.
-    async fn check_room(&self, user: UserId, size: u64) -> Result<(), Status> {
+    pub(super) async fn check_room(&self, user: UserId, size: u64) -> Result<(), Status> {
         let storage = self.settings()?.files.storage;
         let used = (self.messaging.attachment_store())
             .storage_used(user)

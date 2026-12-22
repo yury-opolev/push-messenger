@@ -8,7 +8,7 @@
 //! | `PUSH_ATTACHMENT_FILES_DENY` | comma-separated groups and media types a denylist refuses | none |
 //! | `PUSH_ATTACHMENT_FILES_ALWAYS_DENY` | groups and types refused under every policy | `executables,scripts,installers` |
 //! | `PUSH_ATTACHMENT_FILES_OVERRIDE_ALWAYS_DENY` | `true` or `false`: accept an exact type listed in the allow list although it is always denied | `false` |
-//! | `PUSH_ATTACHMENT_MAX_FILE_BYTES` | the largest file in bytes, 1 to 104857600; 26214400 at most with the PostgreSQL byte store | `26214400` |
+//! | `PUSH_ATTACHMENT_MAX_FILE_BYTES` | the largest file in bytes, 1 to 262144000; 26214400 at most with the PostgreSQL byte store; 104857600 at most while audit copies attachment bytes | `26214400` |
 //! | `PUSH_ATTACHMENT_STORAGE_PER_USER_BYTES` | stored bytes of images and files per user; 0 is unlimited | `2147483648` |
 //! | `PUSH_ATTACHMENT_FILE_BYTES_PER_DAY` | file bytes received per user per rolling 24 hours, at least the largest file | 4 times the largest file |
 //! | `PUSH_ATTACHMENT_REQUIRE_UPLOAD_DIGEST` | `true` or `false`: a file upload must carry its SHA-256 | `true` |
@@ -20,14 +20,17 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use push_audit::{AttachmentMode, AuditConfig, EventFamily};
 use push_domain::{MAX_FILES_PER_MESSAGE, StorageQuota};
 use push_media::files::{FilePolicy, PolicyError, PolicyMode};
 
 use crate::config::{ConfigError, flag, number_in, parsed};
 
 const MIB: u64 = 1024 * 1024;
-/// The largest file while uploads are buffered.
+/// The largest file a buffered upload holds, and the most while audit copies bytes.
 const MAX_BUFFERED_FILE_BYTES: u64 = 100 * MIB;
+/// The largest file: an upload streams to the object store, never held whole.
+const MAX_STREAMED_FILE_BYTES: u64 = 250 * MIB;
 /// The most the PostgreSQL byte store holds in one object.
 const MAX_POSTGRES_FILE_BYTES: u64 = 25 * MIB;
 const DEFAULT_ALLOW: &str =
@@ -119,20 +122,38 @@ impl FilesConfig {
     }
 }
 
-/// `PUSH_ATTACHMENT_MAX_FILE_BYTES`, within what the byte store can hold.
+/// `PUSH_ATTACHMENT_MAX_FILE_BYTES`, within what the byte store can hold. Past
+/// [`MAX_BUFFERED_FILE_BYTES`] it also needs audit not to copy attachment bytes: the copy
+/// and the export of push-audit-svc still buffer whole objects.
 fn max_file_bytes(lookup: &impl Fn(&str) -> Option<String>) -> Result<u64, ConfigError> {
     const NAME: &str = "PUSH_ATTACHMENT_MAX_FILE_BYTES";
-    let max = number_in(lookup, NAME, 25 * MIB, 1..=MAX_BUFFERED_FILE_BYTES)?;
+    let max = number_in(lookup, NAME, 25 * MIB, 1..=MAX_STREAMED_FILE_BYTES)?;
+    let invalid = |reason: &str| ConfigError::Invalid {
+        name: NAME,
+        value: max.to_string(),
+        reason: reason.to_owned(),
+    };
     let postgres = crate::ByteConfig::from_lookup(lookup).is_ok_and(|bytes| bytes.is_postgres());
     if postgres && max > MAX_POSTGRES_FILE_BYTES {
-        return Err(ConfigError::Invalid {
-            name: NAME,
-            value: max.to_string(),
-            reason: "the PostgreSQL byte store holds at most 26214400 bytes; use an object store"
-                .to_owned(),
-        });
+        return Err(invalid(
+            "the PostgreSQL byte store holds at most 26214400 bytes; use an object store",
+        ));
+    }
+    if max > MAX_BUFFERED_FILE_BYTES && audit_copies_bytes(lookup) {
+        return Err(invalid(
+            "audit copies attachment bytes; set audit.attachments to hash or metadata to allow more than 104857600 bytes",
+        ));
     }
     Ok(max)
+}
+
+/// Whether audit is on and keeps a copy of the bytes of attachments.
+fn audit_copies_bytes(lookup: &impl Fn(&str) -> Option<String>) -> bool {
+    AuditConfig::from_lookup(lookup).is_ok_and(|audit| {
+        audit.enabled
+            && audit.attachments == AttachmentMode::Bytes
+            && audit.include.contains(&EventFamily::Attachments)
+    })
 }
 
 fn policy(lookup: &impl Fn(&str) -> Option<String>) -> Result<FilePolicy, ConfigError> {

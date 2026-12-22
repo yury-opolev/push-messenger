@@ -3,6 +3,7 @@
 
 use futures_util::{Stream, StreamExt, stream};
 use prost::bytes::Bytes;
+use push_domain::attachments::BlobRecord;
 use push_domain::{
     Attachment, AttachmentId, DeviceId, DomainError, FileMeta, FileUpload, Quota, Store,
     UPLOAD_TTL, UserId, check_quota,
@@ -36,6 +37,14 @@ pub(super) struct Stored {
     pub(super) received: u64,
 }
 
+/// An upload whose bytes are written, ready for its row.
+pub(super) struct Written {
+    pub(super) attachment: Attachment,
+    pub(super) blob: BlobRecord,
+    pub(super) meta: FileMeta,
+    pub(super) received: u64,
+}
+
 impl<S, C, N> AttachmentsApi<S, C, N>
 where
     S: Store + 'static,
@@ -45,18 +54,18 @@ where
     /// `Upload` over any stream of parts.
     pub(crate) async fn upload_parts(
         &self,
-        mut parts: impl Stream<Item = Result<UploadPart, Status>> + Unpin + Send,
+        mut parts: impl Stream<Item = Result<UploadPart, Status>> + Unpin + Send + 'static,
     ) -> Result<UploadReply, Status> {
         let first = parts.next().await.transpose()?.and_then(|part| part.part);
         let Some(upload_part::Part::Start(start)) = first else {
             return Err(invalid("the first part must be start"));
         };
         let admitted = self.admit(&start).await?;
-        let body = collect(parts, start.content_length, admitted.max_bytes).await?;
-        match start.kind() {
-            AttachmentKind::File => self.accept_file(&start, &admitted, body).await,
-            _ => self.accept_image(&start, &admitted, body).await,
+        if start.kind() == AttachmentKind::File {
+            return self.upload_file(&start, &admitted, parts).await;
         }
+        let body = collect(parts, start.content_length, admitted.max_bytes).await?;
+        self.accept_image(&start, &admitted, body).await
     }
 
     /// Checks who sends the upload and holds its slots: one per user, and one of the
@@ -173,21 +182,14 @@ where
         admitted: &Admitted,
         stored: Stored,
     ) -> Result<UploadReply, Status> {
-        let files = &self.settings()?.files;
         let Stored {
             attachment,
             meta,
             body,
             received,
         } = stored;
-        let reply = UploadReply {
-            attachment_id: id_bytes(attachment.id.0),
-            expires_at: micros(attachment.created_at + UPLOAD_TTL),
-            media_type: attachment.media_type.clone(),
-            size: attachment.size,
-        };
-        let store = self.messaging.attachment_store();
-        store
+        self.messaging
+            .attachment_store()
             .reserve_blob(attachment.id)
             .await
             .map_err(domain_error)?;
@@ -197,6 +199,35 @@ where
             .put(&attachment, body)
             .await
             .map_err(domain_error)?;
+        let written = Written {
+            attachment,
+            blob,
+            meta,
+            received,
+        };
+        self.commit_upload(admitted, written).await
+    }
+
+    /// Adds the row of bytes that are written: the quotas and storage limits are checked
+    /// under the uploader's lock.
+    pub(super) async fn commit_upload(
+        &self,
+        admitted: &Admitted,
+        written: Written,
+    ) -> Result<UploadReply, Status> {
+        let files = &self.settings()?.files;
+        let Written {
+            attachment,
+            blob,
+            meta,
+            received,
+        } = written;
+        let reply = UploadReply {
+            attachment_id: id_bytes(attachment.id.0),
+            expires_at: micros(attachment.created_at + UPLOAD_TTL),
+            media_type: attachment.media_type.clone(),
+            size: attachment.size,
+        };
         let now = attachment.created_at;
         let upload = FileUpload {
             attachment,
@@ -205,7 +236,8 @@ where
             storage: files.storage,
             max_file_bytes: files.max_bytes,
         };
-        store
+        self.messaging
+            .attachment_store()
             .put_file(upload, &admitted.quota, received, now)
             .await
             .map_err(domain_error)?;
@@ -253,3 +285,5 @@ pub(super) async fn collect(
     }
     Ok(body)
 }
+
+mod stream_upload;

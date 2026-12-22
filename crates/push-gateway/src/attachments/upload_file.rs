@@ -15,9 +15,9 @@ use tonic::Status;
 use super::{json_error, refusal, retry_later, too_large, unavailable};
 use crate::tokens::Claims;
 
-/// The most body bytes the gateway passes on for a file. message-svc refuses what is over the
-/// admin's own, smaller or equal, limit.
-const FILE_BODY_LIMIT: u64 = 100 * 1024 * 1024;
+/// The most body bytes the gateway passes on for a file, streamed to message-svc as they
+/// arrive. message-svc refuses what is over the admin's own, smaller or equal, limit.
+const FILE_BODY_LIMIT: u64 = 250 * 1024 * 1024;
 
 /// An upload request read from its headers: the first part for message-svc and the most body
 /// bytes to pass on.

@@ -4,11 +4,14 @@
 
 use std::fmt::Write as _;
 
-use axum::http::{HeaderMap, HeaderName, HeaderValue, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+use axum::response::Response;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use push_proto::internal::v1::DownloadHead;
 use push_proto::v1::AttachmentKind;
+
+use super::refusal;
 
 const IMAGE_POLICY: &str = "default-src 'none'; img-src 'self'";
 const FILE_POLICY: &str = "sandbox; default-src 'none'";
@@ -38,6 +41,14 @@ pub(super) fn download_headers(
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, media_type);
     headers.insert(header::CONTENT_LENGTH, HeaderValue::from(head.size));
+    if file {
+        headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    }
+    if head.partial {
+        let last = head.range_start + head.size - 1;
+        let range = format!("bytes {}-{last}/{}", head.range_start, head.total_size);
+        headers.insert(header::CONTENT_RANGE, text(&range, ""));
+    }
     headers.insert(
         header::CONTENT_DISPOSITION,
         text(&disposition, "attachment"),
@@ -55,18 +66,55 @@ pub(super) fn download_headers(
         HeaderName::from_static("cross-origin-resource-policy"),
         HeaderValue::from_static("same-site"),
     );
-    add_digests(&mut headers, &head.sha256);
+    add_digests(&mut headers, head);
     headers
 }
 
-/// `Content-Digest` and `Repr-Digest` (RFC 9530): the same, as the whole body is sent.
-fn add_digests(headers: &mut HeaderMap, sha256: &[u8]) {
-    if sha256.len() != SHA256_BYTES {
+/// The `Range` of a request as message-svc reads it; none when there is none, or when an
+/// `If-Range` asks for it only if a validator holds, which a file has none for.
+pub(super) fn requested_range(headers: &HeaderMap) -> String {
+    if headers.contains_key(header::IF_RANGE) {
+        return String::new();
+    }
+    let range = headers
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok());
+    range.unwrap_or_default().to_owned()
+}
+
+/// `206` for a range, else `200`.
+pub(super) fn download_status(head: &DownloadHead) -> StatusCode {
+    if head.partial {
+        StatusCode::PARTIAL_CONTENT
+    } else {
+        StatusCode::OK
+    }
+}
+
+/// The `416` for a range that starts past the end of a file of `total` bytes.
+pub(super) fn unsatisfiable(total: u64) -> Response {
+    let mut response = refusal(
+        StatusCode::RANGE_NOT_SATISFIABLE,
+        "range_not_satisfiable",
+        "the range starts past the end of the file",
+    );
+    let range = format!("bytes */{total}");
+    response
+        .headers_mut()
+        .insert(header::CONTENT_RANGE, text(&range, ""));
+    response
+}
+
+/// `Repr-Digest` (RFC 9530) of the whole file, and `Content-Digest` of the bytes sent when
+/// they are the whole file. A range carries no `Content-Digest`: its bytes are not hashed.
+fn add_digests(headers: &mut HeaderMap, head: &DownloadHead) {
+    if head.sha256.len() != SHA256_BYTES {
         return;
     }
-    let digest = format!("sha-256=:{}:", STANDARD.encode(sha256));
-    for name in ["content-digest", "repr-digest"] {
-        headers.insert(HeaderName::from_static(name), text(&digest, ""));
+    let digest = format!("sha-256=:{}:", STANDARD.encode(&head.sha256));
+    headers.insert(HeaderName::from_static("repr-digest"), text(&digest, ""));
+    if !head.partial {
+        headers.insert(HeaderName::from_static("content-digest"), text(&digest, ""));
     }
 }
 

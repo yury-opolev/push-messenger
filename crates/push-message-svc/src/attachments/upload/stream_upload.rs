@@ -1,0 +1,170 @@
+//! Streamed file uploads (docs/attachments.md): a file whose length is known goes from the
+//! gateway's parts into the byte store as they arrive. Its SHA-256 and the head its type is
+//! detected from are taken on the way, so nothing but the stream itself is held. A refusal
+//! after the last byte deletes the object, so a refused file leaves nothing.
+//!
+//! A file without a declared length is buffered, up to [`BUFFERED_LIMIT`].
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use futures_util::{Stream, StreamExt};
+use prost::bytes::Bytes;
+use push_domain::attachments::BlobRecord;
+use push_domain::{AttachmentId, ByteStream, Clock, DomainError, DomainResult, Notifier, Store};
+use push_media::files::MAX_HEAD_BYTES;
+use push_proto::internal::v1::{UploadPart, UploadReply, UploadStart, upload_part};
+use sha2::{Digest, Sha256};
+use tonic::Status;
+
+use super::super::file_upload::{Checked, Refusal, check_content, check_digest};
+use super::super::*;
+use super::{Admitted, Written, collect};
+
+/// The largest file buffered when its length is not declared.
+const BUFFERED_LIMIT: u64 = 100 * 1024 * 1024;
+
+/// What is taken from the body on its way to the store.
+#[derive(Default)]
+struct Tee {
+    hasher: Sha256,
+    head: Vec<u8>,
+    received: u64,
+    failure: Option<Status>,
+}
+
+impl Tee {
+    /// Passes a part on as bytes, taking its digest and head; any other part ends the body.
+    fn take(&mut self, part: Result<UploadPart, Status>) -> DomainResult<Bytes> {
+        match part.map(|part| part.part) {
+            Ok(Some(upload_part::Part::Chunk(chunk))) => {
+                self.hasher.update(&chunk);
+                self.received += chunk.len() as u64;
+                let room = MAX_HEAD_BYTES.saturating_sub(self.head.len());
+                self.head.extend_from_slice(&chunk[..chunk.len().min(room)]);
+                Ok(Bytes::from(chunk))
+            }
+            Ok(_) => Err(self.fail(invalid("a part after start must be a chunk"))),
+            Err(status) => Err(self.fail(status)),
+        }
+    }
+
+    fn fail(&mut self, status: Status) -> DomainError {
+        self.failure = Some(status);
+        DomainError::Store("the upload body failed".into())
+    }
+}
+
+fn locked(tee: &Mutex<Tee>) -> MutexGuard<'_, Tee> {
+    tee.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `parts` as the bytes of the store, through `tee`.
+fn teed(
+    parts: impl Stream<Item = Result<UploadPart, Status>> + Send + 'static,
+    tee: &Arc<Mutex<Tee>>,
+) -> ByteStream {
+    let tee = Arc::clone(tee);
+    Box::pin(parts.map(move |part| locked(&tee).take(part)))
+}
+
+impl<S, C, N> AttachmentsApi<S, C, N>
+where
+    S: Store + 'static,
+    C: Clock + 'static,
+    N: Notifier + 'static,
+{
+    /// Stores a file, streamed when its length is declared and else buffered.
+    pub(super) async fn upload_file(
+        &self,
+        start: &UploadStart,
+        admitted: &Admitted,
+        parts: impl Stream<Item = Result<UploadPart, Status>> + Unpin + Send + 'static,
+    ) -> Result<UploadReply, Status> {
+        let Some(size) = start.content_length else {
+            let limit = admitted.max_bytes.min(BUFFERED_LIMIT);
+            let body = collect(parts, None, limit).await?;
+            return self.accept_file(start, admitted, body).await;
+        };
+        let required = self.settings()?.files.require_upload_digest;
+        if required && start.content_sha256.is_empty() {
+            return Err(Refusal::DigestRequired.into());
+        }
+        self.check_room(admitted.user, size).await?;
+        self.stream_file(start, admitted, parts, size).await
+    }
+
+    /// Writes the body of `size` bytes, then checks what was taken from it: the digest, the
+    /// type and the room. The object is deleted when any of them refuses.
+    async fn stream_file(
+        &self,
+        start: &UploadStart,
+        admitted: &Admitted,
+        parts: impl Stream<Item = Result<UploadPart, Status>> + Send + 'static,
+        size: u64,
+    ) -> Result<UploadReply, Status> {
+        let tee = Arc::new(Mutex::new(Tee::default()));
+        let id = AttachmentId(uuid::Uuid::new_v4());
+        let store = self.messaging.attachment_store();
+        store.reserve_blob(id).await.map_err(domain_error)?;
+        let put = self.bytes.put_sized(id, size, teed(parts, &tee)).await;
+        let blob = put.map_err(|error| write_failed(&tee, size, error))?;
+        let reply = match self.row(start, admitted, &tee, (id, size), &blob) {
+            Ok(written) => self.commit_upload(admitted, written).await,
+            Err(status) => Err(status),
+        };
+        if reply.is_err() {
+            self.bytes.discard(&blob).await;
+        }
+        reply
+    }
+
+    /// The row of the written bytes, when what was taken from them is accepted.
+    fn row(
+        &self,
+        start: &UploadStart,
+        admitted: &Admitted,
+        tee: &Mutex<Tee>,
+        (id, size): (AttachmentId, u64),
+        blob: &BlobRecord,
+    ) -> Result<Written, Status> {
+        let settings = self.settings()?;
+        let (sha256, head) = {
+            let mut tee = locked(tee);
+            (
+                tee.hasher.clone().finalize().to_vec(),
+                std::mem::take(&mut tee.head),
+            )
+        };
+        check_digest(start, &sha256, size, settings.files.require_upload_digest)?;
+        let detected = check_content(&settings.files, &settings.blocklist, &head, &sha256)?;
+        let checked = Checked {
+            detected,
+            sha256,
+            size,
+            start,
+        };
+        let (attachment, meta) = checked.rows(id, admitted.user, self.messaging.now());
+        Ok(Written {
+            attachment,
+            blob: blob.clone(),
+            meta,
+            received: size,
+        })
+    }
+}
+
+/// Why a write failed: the body's own failure, a body that is not its declared length, or
+/// the store's.
+fn write_failed(tee: &Mutex<Tee>, size: u64, error: DomainError) -> Status {
+    let mut tee = locked(tee);
+    if let Some(status) = tee.failure.take() {
+        return status;
+    }
+    if tee.received != size {
+        return Refusal::DigestMismatch.into();
+    }
+    domain_error(error)
+}
+
+#[cfg(test)]
+mod tests;

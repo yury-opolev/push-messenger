@@ -50,8 +50,11 @@ holds the cases both sides read.
 {{- include "push.checkFileTypes" (dict "root" $ "name" $name "value" (index $files $name)) -}}
 {{- end -}}
 {{- $postgres := eq $a.store.type "postgres" -}}
-{{- $maxBytes := ternary 26214400 104857600 $postgres -}}
+{{- $maxBytes := ternary 26214400 262144000 $postgres -}}
 {{- include "push.checkInteger" (dict "name" "attachments.files.maxBytes" "value" $files.maxBytes "min" 1 "max" $maxBytes) -}}
+{{- if and (gt (int64 $files.maxBytes) 104857600) .Values.audit.enabled (eq .Values.audit.attachments "bytes") (has "attachments" .Values.audit.include) -}}
+{{- fail "attachments.files.maxBytes above 104857600 needs audit.attachments hash or metadata: push-audit still buffers whole objects when it copies them" -}}
+{{- end -}}
 {{- include "push.checkInteger" (dict "name" "attachments.quota.perUserBytes" "value" $a.quota.perUserBytes "min" 0 "max" 1125899906842624) -}}
 {{- if ne (int64 $files.bytesPerDay) 0 -}}
 {{- include "push.checkInteger" (dict "name" "attachments.files.bytesPerDay" "value" $files.bytesPerDay "min" $files.maxBytes "max" 1125899906842624) -}}
@@ -80,17 +83,18 @@ holds the cases both sides read.
 {{- end -}}
 
 {{/*
-With files on, message-svc's memory limit must hold the image budget and the buffered
-files: decodes x 12 x maxPixels + uploads x maxBytes + file uploads x files.maxBytes +
-100 MiB. No limit set: nothing to check.
+With files on, message-svc's memory limit must hold the image budget and the files in
+flight: decodes x 12 x maxPixels + uploads x maxBytes + file uploads x min(files.maxBytes,
+100 MiB) + 100 MiB. A file of declared length streams through bounded buffers; one without is
+buffered up to 100 MiB. No limit set: nothing to check.
 */}}
 {{- define "push.checkFileMemory" -}}
 {{- $a := .Values.attachments -}}
 {{- $limit := .Values.messageSvc.resources.limits.memory -}}
 {{- if and $a.enabled $a.files.enabled $limit -}}
-{{- $needed := add (mul (int64 $a.maxConcurrentDecodes) 12 (int64 $a.maxPixels)) (mul (int64 $a.maxConcurrentUploads) (int64 $a.maxBytes)) (mul (int64 $a.files.maxConcurrentUploads) (int64 $a.files.maxBytes)) 104857600 -}}
+{{- $needed := add (mul (int64 $a.maxConcurrentDecodes) 12 (int64 $a.maxPixels)) (mul (int64 $a.maxConcurrentUploads) (int64 $a.maxBytes)) (mul (int64 $a.files.maxConcurrentUploads) (min (int64 $a.files.maxBytes) 104857600)) 104857600 -}}
 {{- if lt (int64 (include "push.quantityBytes" $limit)) $needed -}}
-{{- fail (printf "messageSvc.resources.limits.memory is below %d bytes: maxConcurrentDecodes x 12 x maxPixels + maxConcurrentUploads x maxBytes + files.maxConcurrentUploads x files.maxBytes + 100 MiB" $needed) -}}
+{{- fail (printf "messageSvc.resources.limits.memory is below %d bytes: maxConcurrentDecodes x 12 x maxPixels + maxConcurrentUploads x maxBytes + files.maxConcurrentUploads x min(files.maxBytes, 100 MiB) + 100 MiB" $needed) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

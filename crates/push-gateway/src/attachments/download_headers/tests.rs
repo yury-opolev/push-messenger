@@ -8,6 +8,8 @@ fn head(kind: AttachmentKind, file_name: &str) -> DownloadHead {
         kind: kind.into(),
         file_name: file_name.to_owned(),
         sha256: vec![1; 32],
+        total_size: 7,
+        ..DownloadHead::default()
     }
 }
 

@@ -166,3 +166,141 @@ async fn download_of_a_hash_blocklisted_after_the_upload_is_forbidden() {
     assert_eq!((status, error.as_str()), (403, "blocked_content"));
     stack.stop().await;
 }
+
+async fn ranged(url: &str, range: &str) -> reqwest::Response {
+    reqwest::Client::new()
+        .get(url)
+        .header("range", range)
+        .send()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn range_of_a_file_is_206_with_its_bytes_and_the_digest_of_the_whole_file() {
+    let stack = stack(true, 60).await;
+    let bytes = pdf(40);
+    let (url, _) = file_link(&stack, &bytes).await;
+    let total = bytes.len();
+
+    for (range, wanted, content_range) in [
+        ("bytes=0-99", 0..100, format!("bytes 0-99/{total}")),
+        (
+            "bytes=-20",
+            total - 20..total,
+            format!("bytes {}-{}/{total}", total - 20, total - 1),
+        ),
+        (
+            "bytes=30-",
+            30..total,
+            format!("bytes 30-{}/{total}", total - 1),
+        ),
+    ] {
+        let fetched = ranged(&stack.url(&url), range).await;
+        assert_eq!(fetched.status(), 206, "{range}");
+        let headers = fetched.headers().clone();
+        let header = |name: &str| headers[name].to_str().unwrap().to_owned();
+        assert_eq!(header("content-range"), content_range, "{range}");
+        assert_eq!(
+            header("content-length"),
+            wanted.len().to_string(),
+            "{range}"
+        );
+        assert_eq!(header("repr-digest"), digest_header(&bytes), "{range}");
+        assert_eq!(header("accept-ranges"), "bytes", "{range}");
+        assert!(!headers.contains_key("content-digest"), "{range}");
+        assert!(
+            header("content-disposition").starts_with("attachment;"),
+            "{range}"
+        );
+        assert_eq!(fetched.bytes().await.unwrap(), bytes[wanted], "{range}");
+    }
+    let whole = reqwest::get(stack.url(&url)).await.unwrap();
+    assert_eq!(whole.status(), 200);
+    assert_eq!(whole.headers()["accept-ranges"], "bytes");
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn range_by_head_answers_206_with_the_headers_and_no_body() {
+    let stack = stack(true, 60).await;
+    let bytes = pdf(40);
+    let (url, _) = file_link(&stack, &bytes).await;
+
+    let fetched = reqwest::Client::new()
+        .head(stack.url(&url))
+        .header("range", "bytes=0-9")
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(fetched.status(), 206);
+    assert_eq!(
+        fetched.headers()["content-range"],
+        format!("bytes 0-9/{}", bytes.len())
+    );
+    assert!(fetched.bytes().await.unwrap().is_empty());
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn range_past_the_end_is_416_with_the_size_of_the_file() {
+    let stack = stack(true, 60).await;
+    let bytes = pdf(3);
+    let (url, _) = file_link(&stack, &bytes).await;
+
+    let fetched = ranged(&stack.url(&url), "bytes=99999-").await;
+
+    assert_eq!(fetched.status(), 416);
+    assert_eq!(
+        fetched.headers()["content-range"],
+        format!("bytes */{}", bytes.len())
+    );
+    let (_, error, _) = refusal_of(fetched).await;
+    assert_eq!(error, "range_not_satisfiable");
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn range_is_ignored_for_other_syntax_and_for_if_range() {
+    let stack = stack(true, 60).await;
+    let bytes = pdf(3);
+    let (url, _) = file_link(&stack, &bytes).await;
+    let url = stack.url(&url);
+
+    for range in ["bytes=0-1,5-6", "items=0-5", "bytes=9-1"] {
+        let fetched = ranged(&url, range).await;
+        assert_eq!(fetched.status(), 200, "{range}");
+        assert_eq!(fetched.bytes().await.unwrap(), bytes, "{range}");
+    }
+    let conditional = reqwest::Client::new()
+        .get(&url)
+        .header("range", "bytes=0-9")
+        .header("if-range", "\"anything\"")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(conditional.status(), 200);
+    assert_eq!(conditional.bytes().await.unwrap(), bytes);
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn range_of_an_image_is_ignored() {
+    let stack = stack(true, 60).await;
+    let (alice, device) = person(&stack).await;
+    let (bob, bob_device) = person(&stack).await;
+    let conversation = direct_chat(&stack, alice, bob).await;
+    let mut alice_socket = ready(&stack, alice, device, &[Capability::Attachments]).await;
+    let mut bob_socket = ready(&stack, bob, bob_device, &[Capability::Attachments]).await;
+    let image = uploaded(&stack, alice, device, png(16)).await;
+    send(&mut alice_socket, message(&conversation, "look", &[image])).await;
+    let message_id = acked(&mut alice_socket).await;
+    let url = link_to(&mut bob_socket, message_id, image).await;
+
+    let fetched = ranged(&stack.url(&url), "bytes=0-9").await;
+
+    assert_eq!(fetched.status(), 200);
+    assert!(!fetched.headers().contains_key("accept-ranges"));
+    stack.stop().await;
+}

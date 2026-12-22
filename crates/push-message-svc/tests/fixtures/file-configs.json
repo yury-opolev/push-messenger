@@ -69,6 +69,22 @@
         "PUSH_ATTACHMENT_ALLOW_UNENCRYPTED": "true",
         "PUSH_ATTACHMENT_MAX_FILE_BYTES": "104857600"
       }
+    },
+    {
+      "name": "250 MiB files in an object store",
+      "values": {
+        "attachments": {
+          "store": {"type": "objectStore", "objectStore": {"url": "file:///var/lib/push/blobs"}},
+          "encryption": {"allowUnencrypted": true},
+          "files": {"enabled": true, "maxBytes": 262144000}
+        }
+      },
+      "env": {
+        "PUSH_ATTACHMENT_STORE": "object-store",
+        "PUSH_ATTACHMENT_STORE_URL": "file:///var/lib/push/blobs",
+        "PUSH_ATTACHMENT_ALLOW_UNENCRYPTED": "true",
+        "PUSH_ATTACHMENT_MAX_FILE_BYTES": "262144000"
+      }
     }
   ],
   "invalid": [
@@ -87,20 +103,20 @@
       "variable": "PUSH_ATTACHMENT_MAX_FILE_BYTES"
     },
     {
-      "name": "over 100 MiB in an object store",
+      "name": "over 250 MiB in an object store",
       "values": {
         "attachments": {
           "store": {"type": "objectStore", "objectStore": {"url": "file:///var/lib/push/blobs"}},
           "encryption": {"allowUnencrypted": true},
-          "files": {"maxBytes": 104857601}
+          "files": {"maxBytes": 262144001}
         }
       },
-      "chart": "attachments.files.maxBytes must be an integer from 1 to 104857600",
+      "chart": "attachments.files.maxBytes must be an integer from 1 to 262144000",
       "env": {
         "PUSH_ATTACHMENT_STORE": "object-store",
         "PUSH_ATTACHMENT_STORE_URL": "file:///var/lib/push/blobs",
         "PUSH_ATTACHMENT_ALLOW_UNENCRYPTED": "true",
-        "PUSH_ATTACHMENT_MAX_FILE_BYTES": "104857601"
+        "PUSH_ATTACHMENT_MAX_FILE_BYTES": "262144001"
       },
       "variable": "PUSH_ATTACHMENT_MAX_FILE_BYTES"
     },

@@ -12,6 +12,7 @@ use push_domain::{
     DomainResult,
 };
 use sha2::{Digest, Sha256};
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -111,34 +112,36 @@ impl AttachmentBytes {
     }
 
     pub async fn put(&self, attachment: &Attachment, body: ByteStream) -> DomainResult<BlobRecord> {
-        observe(
-            attachment.id,
-            self.put_at(attachment, attachment.id, body).await,
-        )
+        self.put_sized(attachment.id, attachment.size, body).await
+    }
+
+    /// Writes `size` bytes of `body` as the object of `id`; a body of another length fails.
+    pub async fn put_sized(
+        &self,
+        id: AttachmentId,
+        size: u64,
+        body: ByteStream,
+    ) -> DomainResult<BlobRecord> {
+        observe(id, self.put_at(id, size, id, body).await)
     }
 
     async fn put_at(
         &self,
-        attachment: &Attachment,
+        id: AttachmentId,
+        size: u64,
         object_id: AttachmentId,
         body: ByteStream,
     ) -> DomainResult<BlobRecord> {
         let raw = self.raw(&self.backend)?;
         let envelope = if let Some(keys) = &self.keys {
             let encrypted = EncryptedBlobStore::new(raw, keys.clone(), self.segment)?;
-            let envelope = encrypted
-                .put_at(
-                    attachment.id,
-                    object_id,
-                    body,
-                    attachment.size,
-                    attachment.size,
-                )
-                .await?;
+            let envelope = encrypted.put_at(id, object_id, body, size, size).await?;
             Some(serde_json::to_string(&envelope).map_err(|_| unavailable())?)
         } else {
-            let size = raw.put(object_id, body, attachment.size).await?;
-            if size != attachment.size {
+            let written = raw.put(object_id, body, size).await?;
+            if written != size {
+                // The store published a body of another length: leave nothing readable.
+                let _ = raw.delete(object_id).await;
                 return Err(unavailable());
             }
             None
@@ -150,15 +153,38 @@ impl AttachmentBytes {
         })
     }
 
+    /// Removes the object of a write whose row will not be added. A failure leaves it to the
+    /// orphan sweep, which collects it once it is old enough.
+    pub async fn discard(&self, record: &BlobRecord) {
+        let removed = match self.raw(&record.backend) {
+            Ok(raw) => raw.delete(record.object_id).await.is_ok(),
+            Err(_) => false,
+        };
+        if !removed {
+            DELETE_FAILURES.fetch_add(1, Ordering::Relaxed);
+            tracing::warn!(attachment_id = %record.object_id.0, "a refused upload's bytes stay for the orphan sweep");
+        }
+    }
+
     pub async fn read(
         &self,
         id: AttachmentId,
         record: &BlobRecord,
     ) -> DomainResult<Option<BlobRead>> {
+        self.read_range(id, record, None).await
+    }
+
+    /// The bytes of `range` (half-open, of the plaintext), or all of them.
+    pub async fn read_range(
+        &self,
+        id: AttachmentId,
+        record: &BlobRecord,
+        range: Option<Range<u64>>,
+    ) -> DomainResult<Option<BlobRead>> {
         if record.backend == "postgres" && self.backend != "postgres" && !self.fallback {
             return Err(unavailable());
         }
-        let result = observe(id, self.read_record(id, record, self.legacy).await)?;
+        let result = observe(id, self.read_record(id, record, self.legacy, range).await)?;
         Ok(result.map(|mut read| {
             read.body = Box::pin(read.body.map(move |part| observe(id, part)));
             read
@@ -170,16 +196,17 @@ impl AttachmentBytes {
         id: AttachmentId,
         record: &BlobRecord,
         allow_legacy: bool,
+        range: Option<Range<u64>>,
     ) -> DomainResult<Option<BlobRead>> {
         let raw = self.raw(&record.backend)?;
         if let Some(envelope) = &record.envelope {
             let envelope: Envelope = serde_json::from_str(envelope).map_err(|_| unavailable())?;
             let keys = self.keys.clone().ok_or_else(unavailable)?;
             EncryptedBlobStore::new(raw, keys, self.segment)?
-                .get_at(id, record.object_id, &envelope, None)
+                .get_at(id, record.object_id, &envelope, range)
                 .await
         } else if self.keys.is_none() || allow_legacy {
-            raw.get(record.object_id, None).await
+            raw.get(record.object_id, range).await
         } else {
             Err(unavailable())
         }
@@ -260,19 +287,21 @@ impl AttachmentBytes {
             return Ok(false);
         }
         let source = self
-            .read_record(attachment.id, &old, true)
+            .read_record(attachment.id, &old, true, None)
             .await?
             .ok_or_else(unavailable)?;
         let new_id = AttachmentId::new();
         metadata.reserve_blob(new_id).await?;
-        let new = self.put_at(attachment, new_id, source.body).await?;
+        let new = self
+            .put_at(attachment.id, attachment.size, new_id, source.body)
+            .await?;
         self.verify(attachment, &new).await?;
         metadata.replace_blob(attachment.id, old, new).await
     }
 
     async fn verify(&self, attachment: &Attachment, record: &BlobRecord) -> DomainResult<()> {
         let mut read = self
-            .read_record(attachment.id, record, true)
+            .read_record(attachment.id, record, true, None)
             .await?
             .ok_or_else(unavailable)?;
         if read.size != attachment.size {

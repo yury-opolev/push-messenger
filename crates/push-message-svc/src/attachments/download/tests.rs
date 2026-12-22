@@ -166,8 +166,31 @@ impl World {
         &self,
         attachment: AttachmentId,
     ) -> Result<(DownloadHead, Vec<u8>, Option<Status>), Status> {
-        let request = Request::new(self.link(attachment));
-        let mut stream = self.attachments.download(request).await?.into_inner();
+        self.fetch(self.link(attachment)).await
+    }
+
+    async fn download_range(
+        &self,
+        attachment: AttachmentId,
+        range: &str,
+    ) -> Result<(DownloadHead, Vec<u8>, Option<Status>), Status> {
+        let range = range.to_owned();
+        self.fetch(DownloadRequest {
+            range,
+            ..self.link(attachment)
+        })
+        .await
+    }
+
+    async fn fetch(
+        &self,
+        request: DownloadRequest,
+    ) -> Result<(DownloadHead, Vec<u8>, Option<Status>), Status> {
+        let mut stream = self
+            .attachments
+            .download(Request::new(request))
+            .await?
+            .into_inner();
         let Some(Ok(first)) = stream.next().await else {
             panic!("no head");
         };
@@ -332,5 +355,108 @@ async fn a_download_without_audit_records_nothing_and_still_serves() {
             .queued(RecordKind::AttachmentAccessed)
             .await
             .is_empty()
+    );
+}
+
+/// A file of a thousand bytes that is a PDF at its start.
+fn thousand() -> Vec<u8> {
+    let mut bytes: Vec<u8> = (0..1000).map(|index| (index % 251) as u8).collect();
+    bytes[..PDF.len()].copy_from_slice(PDF);
+    bytes
+}
+
+#[tokio::test]
+async fn a_range_is_answered_with_its_bytes_and_the_digest_of_the_whole_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = world(&directory.path().join("blocked"), false).await;
+    let file = thousand();
+    let id = world.shared_file("a.pdf", &file).await;
+    let cases = [
+        ("bytes=0-99", 0..100),
+        ("bytes=990-", 990..1000),
+        ("bytes=-10", 990..1000),
+        ("bytes=500-5000", 500..1000),
+        ("bytes=-5000", 0..1000),
+        ("bytes=10-10", 10..11),
+    ];
+    for (range, expected) in cases {
+        let (head, bytes, ended) = world.download_range(id, range).await.unwrap();
+        let whole = expected == (0..1000);
+        assert_eq!(head.partial, !whole, "{range}");
+        assert_eq!(
+            bytes,
+            file[expected.start as usize..expected.end as usize],
+            "{range}"
+        );
+        assert_eq!(head.size, expected.end - expected.start, "{range}");
+        assert_eq!(
+            (head.total_size, head.range_start),
+            (1000, expected.start),
+            "{range}"
+        );
+        assert_eq!(head.sha256, digest_of(&file), "{range}");
+        assert!(ended.is_none() && !head.range_unsatisfiable, "{range}");
+    }
+}
+
+#[tokio::test]
+async fn a_range_that_is_not_one_valid_byte_range_is_ignored() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = world(&directory.path().join("blocked"), false).await;
+    let file = thousand();
+    let id = world.shared_file("a.pdf", &file).await;
+    for range in [
+        "bytes=0-1,5-6",
+        "bytes=5-1",
+        "bytes=a-b",
+        "items=0-9",
+        "bytes=",
+        "0-9",
+        "bytes=0-",
+    ] {
+        let (head, bytes, ended) = world.download_range(id, range).await.unwrap();
+        assert!(!head.partial && !head.range_unsatisfiable, "{range}");
+        assert_eq!((head.size, head.total_size), (1000, 1000), "{range}");
+        assert_eq!(bytes, file, "{range}");
+        assert!(ended.is_none(), "{range}");
+    }
+}
+
+#[tokio::test]
+async fn a_range_past_the_end_is_unsatisfiable_and_sends_no_bytes() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = world(&directory.path().join("blocked"), true).await;
+    let id = world.shared_file("a.pdf", &thousand()).await;
+    for range in ["bytes=1000-", "bytes=2000-3000", "bytes=-0"] {
+        let (head, bytes, ended) = world.download_range(id, range).await.unwrap();
+        assert!(head.range_unsatisfiable && !head.partial, "{range}");
+        assert_eq!((head.size, head.total_size), (0, 1000), "{range}");
+        assert!(bytes.is_empty() && ended.is_none(), "{range}");
+    }
+    assert!(
+        world
+            .queued(RecordKind::AttachmentAccessed)
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_range_download_still_refuses_blocked_content_and_records_the_access() {
+    let directory = tempfile::tempdir().unwrap();
+    let list = directory.path().join("blocked");
+    let world = world(&list, true).await;
+    let file = thousand();
+    let id = world.shared_file("a.pdf", &file).await;
+    world.download_range(id, "bytes=0-9").await.unwrap();
+    assert_eq!(world.queued(RecordKind::AttachmentAccessed).await.len(), 1);
+
+    std::fs::write(&list, hex(&digest_of(&file))).unwrap();
+    world.blocklist.reload().unwrap();
+
+    let refused = world.download_range(id, "bytes=0-9").await.unwrap_err();
+    assert_eq!(
+        error_from_status(&refused).code(),
+        ErrorCode::AttachmentBlocked
     );
 }
