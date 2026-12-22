@@ -451,9 +451,10 @@ fn chunks(data: Bytes) -> impl Iterator<Item = Bytes> + Send + 'static {
 
 /// `entries` as clients receive them, read in one batch: each message with its
 /// attachments, and each edit with those of the message it changes. Deleted entries
-/// carry none.
+/// carry none. A preview of an image on the blocklist of `settings` is left out.
 pub(crate) async fn delivers<S, C, N>(
     messaging: &Messaging<S, C, N>,
+    settings: Option<&AttachmentSettings>,
     entries: Vec<Entry>,
 ) -> Result<Vec<Deliver>, Status>
 where
@@ -461,6 +462,7 @@ where
     C: Clock,
     N: Notifier,
 {
+    let blocklist = settings.map(|settings| &*settings.blocklist);
     let mut attachments: HashMap<_, Vec<Attachment>> = messaging
         .attachments_for_entries(&entries)
         .await
@@ -470,7 +472,10 @@ where
         .map(|entry| {
             let found = attachments.remove(&entry.message_id).unwrap_or_default();
             let mut delivered = deliver(entry);
-            delivered.attachments = found.into_iter().map(wire::attachment).collect();
+            delivered.attachments = found
+                .into_iter()
+                .map(|attachment| wire::attachment(attachment, blocklist))
+                .collect();
             delivered
         })
         .collect())

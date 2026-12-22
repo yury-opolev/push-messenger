@@ -20,7 +20,7 @@ pub(crate) fn notifications(event: &Event) -> Vec<(String, Vec<u8>)> {
     };
     let mut shown = deliver((**entry).clone());
     shown.attachments = (attachments.iter().cloned())
-        .map(wire::attachment)
+        .map(|attachment| wire::attachment(attachment, None))
         .collect();
     to.iter()
         .map(|user| message(user.0, Kind::EntryUpdated(shown.clone())))

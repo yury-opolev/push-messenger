@@ -4,10 +4,18 @@ use push_domain::{Attachment, AttachmentKind, ScanState};
 use push_proto::id_bytes;
 use push_proto::v1;
 
-/// An attachment as clients receive it on `Deliver`.
-pub(crate) fn attachment(attachment: Attachment) -> v1::Attachment {
-    // A preview of a file that no scan cleared is as blocked as its bytes.
-    let thumbnail = if attachment.file.scan_state.downloadable() {
+use crate::blocklist::HashBlocklist;
+
+/// An attachment as clients receive it on `Deliver`. `blocklist` is the refused digests, when
+/// the service has them.
+pub(crate) fn attachment(
+    attachment: Attachment,
+    blocklist: Option<&HashBlocklist>,
+) -> v1::Attachment {
+    // A preview of a file that no scan cleared, or of one the blocklist refuses, is as
+    // blocked as its bytes.
+    let refused = blocklist.is_some_and(|list| is_listed(list, &attachment));
+    let thumbnail = if attachment.file.scan_state.downloadable() && !refused {
         attachment.thumbnail
     } else {
         Vec::new()
@@ -24,6 +32,12 @@ pub(crate) fn attachment(attachment: Attachment) -> v1::Attachment {
         file_name: attachment.file.file_name,
         scan_state: scan_state(attachment.file.scan_state).into(),
     }
+}
+
+/// Whether the digest of the stored bytes or of the upload is on the blocklist.
+fn is_listed(blocklist: &HashBlocklist, attachment: &Attachment) -> bool {
+    let uploaded = attachment.file.upload_sha256.as_deref();
+    blocklist.contains(&attachment.sha256) || uploaded.is_some_and(|sha| blocklist.contains(sha))
 }
 
 pub(super) fn kind(kind: AttachmentKind) -> v1::AttachmentKind {
@@ -76,7 +90,7 @@ mod tests {
             scan_state: ScanState::Pending,
             upload_sha256: None,
         };
-        let wire = attachment(stored(file));
+        let wire = attachment(stored(file), None);
         assert_eq!(wire.kind(), v1::AttachmentKind::File);
         assert_eq!(wire.file_name, "report.pdf");
         assert_eq!(wire.scan_state(), v1::ScanState::Pending);
@@ -95,13 +109,47 @@ mod tests {
                 ..FileMeta::default()
             });
             image.thumbnail = b"preview".to_vec();
-            assert_eq!(!attachment(image).thumbnail.is_empty(), shown, "{state:?}");
+            assert_eq!(
+                !attachment(image, None).thumbnail.is_empty(),
+                shown,
+                "{state:?}"
+            );
         }
     }
 
     #[test]
+    fn the_preview_of_a_blocklisted_image_is_never_delivered() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("blocked");
+        let (stored_sha, upload_sha) = (vec![1; 32], vec![2; 32]);
+        let line = |sha: &[u8]| {
+            sha.iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        };
+        std::fs::write(
+            &path,
+            format!("{}\n{}\n", line(&stored_sha), line(&upload_sha)),
+        )
+        .unwrap();
+        let list = HashBlocklist::load(&path).unwrap();
+        let with = |sha: Vec<u8>, upload: Option<Vec<u8>>| {
+            let mut image = stored(FileMeta {
+                upload_sha256: upload,
+                ..FileMeta::default()
+            });
+            image.sha256 = sha;
+            image.thumbnail = b"preview".to_vec();
+            attachment(image, Some(&list)).thumbnail
+        };
+        assert!(with(stored_sha, None).is_empty());
+        assert!(with(vec![3; 32], Some(upload_sha)).is_empty());
+        assert_eq!(with(vec![3; 32], Some(vec![4; 32])), b"preview");
+    }
+
+    #[test]
     fn an_image_and_an_unscanned_file_are_clean() {
-        let wire = attachment(stored(FileMeta::default()));
+        let wire = attachment(stored(FileMeta::default()), None);
         assert_eq!(wire.kind(), v1::AttachmentKind::Image);
         assert_eq!(wire.scan_state(), v1::ScanState::Clean);
         for (state, expected) in [

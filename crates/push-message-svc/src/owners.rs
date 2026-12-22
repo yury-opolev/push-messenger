@@ -290,7 +290,7 @@ where
             .await
             .map_err(domain_error)?;
         let (entries, cut) = newest_within(
-            delivers(&self.messaging, page.entries).await?,
+            delivers(&self.messaging, self.attachments.as_ref(), page.entries).await?,
             HISTORY_BUDGET,
         );
         Ok(Response::new(HistoryPage {

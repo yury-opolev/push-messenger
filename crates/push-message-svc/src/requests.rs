@@ -176,8 +176,10 @@ async fn answer<S: Store, C: Clock, N: Notifier>(
                 .history(user, conversation, fetch.before_seq, limit)
                 .await
                 .map_err(domain_error)?;
-            let (entries, cut) =
-                newest_within(delivers(messaging, page.entries).await?, HISTORY_BUDGET);
+            let (entries, cut) = newest_within(
+                delivers(messaging, attachments, page.entries).await?,
+                HISTORY_BUDGET,
+            );
             response::Body::History(HistoryPage {
                 entries,
                 has_more: page.has_more || cut,
