@@ -41,7 +41,6 @@ cognitive	crates/push-bridge Core::commanded	13
 cognitive	crates/push-bridge Core::dialed	12
 cognitive	crates/push-bridge Core::greet_owner_called	12
 cognitive	crates/push-bridge Core::on_call	14
-cognitive	crates/push-bridge Core::on_message	13
 cognitive	crates/push-bridge Core::on_voice	12
 cognitive	crates/push-bridge Core::post_card	11
 cognitive	crates/push-bridge Core::watch_pause	13
@@ -277,7 +276,7 @@ cyclomatic	crates/push-bridge Core::greet_owner_called	11
 cyclomatic	crates/push-bridge Core::on_backend	18
 cyclomatic	crates/push-bridge Core::on_call	13
 cyclomatic	crates/push-bridge Core::on_internal	13
-cyclomatic	crates/push-bridge Core::on_message	21
+cyclomatic	crates/push-bridge Core::on_message	18
 cyclomatic	crates/push-bridge Core::on_messenger	13
 cyclomatic	crates/push-bridge Core::on_voice	15
 cyclomatic	crates/push-bridge Core::steer	11
@@ -515,16 +514,16 @@ file-lines	crates/push-bridge/src/backend.rs	509
 file-lines	crates/push-bridge/src/coda/backend.rs	1391
 file-lines	crates/push-bridge/src/coda/backend/tests.rs (tests)	1572
 file-lines	crates/push-bridge/src/config.rs	532
-file-lines	crates/push-bridge/src/core.rs	624
+file-lines	crates/push-bridge/src/core.rs	585
 file-lines	crates/push-bridge/src/core/acting.rs	606
 file-lines	crates/push-bridge/src/core/calling.rs	539
-file-lines	crates/push-bridge/src/core/contacts.rs	550
+file-lines	crates/push-bridge/src/core/contacts.rs	542
 file-lines	crates/push-bridge/src/core/tests.rs (tests)	2249
 file-lines	crates/push-bridge/src/core/upgrade.rs	652
 file-lines	crates/push-bridge/src/core/voice.rs	524
 file-lines	crates/push-bridge/src/core/voice_tests.rs (tests)	1930
 file-lines	crates/push-bridge/src/main.rs	709
-file-lines	crates/push-bridge/src/messenger.rs	954
+file-lines	crates/push-bridge/src/messenger.rs	948
 file-lines	crates/push-bridge/src/render.rs	694
 file-lines	crates/push-bridge/src/voice/adapter/link.rs	736
 file-lines	crates/push-bridge/src/voice/adapter/router.rs	911
@@ -552,7 +551,7 @@ file-lines	crates/push-message-svc/tests/calls_service.rs (tests)	1270
 file-lines	crates/push-message-svc/tests/service.rs (tests)	1115
 file-lines	crates/push-sdk/src/auth.rs	621
 file-lines	crates/push-sdk/src/client.rs	659
-file-lines	crates/push-sdk/src/connection.rs	697
+file-lines	crates/push-sdk/src/connection.rs	687
 file-lines	crates/push-sdk/src/engine.rs	914
 file-lines	crates/push-sdk/src/engine.rs (tests)	1399
 file-lines	crates/push-sdk/src/media/driver.rs	700

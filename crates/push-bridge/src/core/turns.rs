@@ -110,6 +110,9 @@ impl<M: Messenger> Core<M> {
             self.apply(&mut turn.pages, updates);
         }
         self.report_turn_started(source);
+        if source == TurnSource::Prompt {
+            self.prompted_turn_started();
+        }
         self.turn();
         self.poll_turn();
         self.update_activity(false).await;

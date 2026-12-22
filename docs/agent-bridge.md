@@ -457,6 +457,17 @@ replies when its text passes 4,000 characters or a [card](#7-cards) opens in it:
 | `steps` | at most 50 tool calls; when full, the oldest finished step makes room. Each is labelled `<tool> <target>` (the path, command, query, pattern, URL or description from the call's input), masked, one line, at most 80 characters; a subagent's tool is `<task>: <tool> <target>`. Status `running`, then `done` or `failed`, with the duration as the detail; `pending` in a reply a card ended while the step ran |
 | `text` | the assistant's text. Past 4,000 characters the reply is final and the text continues in a new reply (running steps move on with it) |
 
+**Seen.** A person sees a text as seen when the agent takes it up: when its turn starts, or
+when it is steered into the running turn. A text that the bridge answers itself is seen at
+once: a command, an answer to a card, a refusal, a notice that it was not delivered. The
+position covers everything before it, so it never passes a text that still waits (for the
+running turn, for an image to download, during an upgrade). The same holds for a contact's
+texts, which count only when they reach the agent. A text that never reaches it is not marked
+by itself: a later text that does moves the position past it. So are texts that waited in
+memory when the bridge stopped. If two prompts are out at once, or a contact's text is being
+taken, the mark may come only when the turn ends. A mark that fails is logged
+(`mark_read_failed`) and sent with the next one; it delays no turn.
+
 **Cards end a reply.** When a request opens a card (a permission, a question, a plan
 approval, or the `/mode bypass` or `/yolo` confirmation), the reply in progress gets a
 final edit and is not edited again; a step still running then (usually the one waiting for
@@ -2685,7 +2696,8 @@ What happens to contacts meanwhile:
 - **A text** is held back and counted (`contact_held_back`). It does not run later, also not
   when approvals are on again. What counts is the moment the text would go to the backend. The owner hears how many texts did not reach the backend, in
   the note about lost texts (at most once an hour). The bridge says nothing about it in the
-  contact's chat. `/help` and `/status` of a contact still work.
+  contact's chat, and does not mark it as [seen](#6-behaviour) (a later text that reaches
+  the agent moves the position past it). `/help` and `/status` of a contact still work.
 - **An answer to an open question** of the backend is held back too; the question is declined.
 - **A call** to a contact is not placed (`unavailable`).
 

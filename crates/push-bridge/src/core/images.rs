@@ -34,12 +34,13 @@ pub(super) fn merged(inputs: Vec<Input>) -> Input {
         .map(|input| input.text.as_str())
         .collect::<Vec<_>>()
         .join("\n\n");
+    let seqs = inputs.iter().flat_map(|input| input.seqs.clone()).collect();
     let images = inputs
         .into_iter()
         .flat_map(|input| input.images)
         .take(MAX_QUEUED_IMAGES)
         .collect();
-    Input { text, images }
+    Input { text, images, seqs }
 }
 
 impl<M: Messenger> Core<M> {
@@ -50,6 +51,7 @@ impl<M: Messenger> Core<M> {
     /// a message's images are dropped), then as any text: a prompt, a steer or queued. Any other backend
     /// gets the caption and a note, and nothing is downloaded.
     pub(super) async fn owner_images(&mut self, message: push_sdk::Message) {
+        let seqs: Vec<i64> = message.seq.into_iter().collect();
         let caption = message.body.unwrap_or_default();
         let count = message.attachments.len();
         let time = self.clock.now_ms();
@@ -58,17 +60,19 @@ impl<M: Messenger> Core<M> {
         tracing::info!(event = "owner_images", count);
         if !self.backend.accepts_images() {
             let text = images::with_note(&caption, &images::not_shown(count));
-            return self.send_input(text.into()).await;
+            let images = Vec::new();
+            return self.send_input(Input { text, images, seqs }).await;
         }
         let waiting: usize = self.arriving.iter().map(Arriving::images).sum();
         if waiting + count.min(MAX_INBOUND_IMAGES) > MAX_QUEUED_IMAGES {
             tracing::info!(event = "arriving_images_dropped", count);
             self.reply(&images::too_many_waiting(count, &self.name));
             if caption.trim().is_empty() {
-                return;
+                return self.owner_read(&seqs);
             }
             let text = images::with_note(&caption, &images::dropped(count));
-            return self.send_input(text.into()).await;
+            let images = Vec::new();
+            return self.send_input(Input { text, images, seqs }).await;
         }
         let messenger = self.messenger.clone();
         let internal = self.internal.clone();
@@ -90,6 +94,7 @@ impl<M: Messenger> Core<M> {
                     fallback.into()
                 }
             };
+            let input = Input { seqs, ..input };
             let _ = internal.send(Internal::Downloaded { id, input });
         });
     }
@@ -185,7 +190,10 @@ async fn download<M: Messenger + ?Sized>(
     if refused > 0 {
         text = images::with_note(&text, &images::refused(refused, max_bytes));
     }
-    Input { text, images }
+    Input {
+        images,
+        ..text.into()
+    }
 }
 
 /// `send_image`'s refusal of a file.
