@@ -226,6 +226,23 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Fixed
 
+- **Contacts wait while approvals are off.** Coda asks for no approval after `/mode bypass`
+  or `/yolo`, or while a goal is set. So the bridge now holds back the texts, answers and
+  calls of contacts in that time. The owner hears how many. Approvals stay on while a
+  contact's text is still at work.
+
+- **`/new` begins a really new conversation**, in a new Coda process. The model and the
+  effort stay. The goal, the tasks and schedules in memory end.
+
+- **The bridge's files are private on Linux and macOS**, and so are the folders it makes.
+  Files of an earlier version are corrected at the start.
+
+- **A held credential file is tried again on Windows.** Another program, such as a virus
+  scanner, can hold it for a moment. The bridge logs a state file that it cannot write once,
+  and once more when it works again.
+
+- **Clearer words in Add agent…** for an address with a path and for too many tries.
+
 - **The agent bridge answers a contact's first text in a new chat.** The bridge dropped it
   without a word when the text came before the kind of the chat was known. The bridge now
   keeps a contact's texts until the server says that the sender is an accepted contact and
