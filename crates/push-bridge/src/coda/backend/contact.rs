@@ -21,7 +21,12 @@ impl CodaBackend {
     ) -> Result<(), BackendError> {
         let mut taken = Some(taken);
         let framed = json!({ "text": text });
+        let session = self.session("session/prompt")?;
         for _ in 0..CONTACT_ATTEMPTS {
+            // The next process is another conversation, maybe one without approvals.
+            if !session.is_running() {
+                return Err(gone());
+            }
             match self.prompt_until_taken(framed.clone(), &mut taken).await {
                 Err(error) if error.kind == ErrorKind::Busy => {}
                 other => return other,
@@ -58,6 +63,15 @@ impl CodaBackend {
             _ = turns.changed() => drop(taken.take()),
         }
         prompt.await
+    }
+}
+
+fn gone() -> BackendError {
+    BackendError {
+        method: "session/prompt".to_owned(),
+        code: "exited".to_owned(),
+        message: "Coda was started again meanwhile".to_owned(),
+        kind: ErrorKind::NotRunning,
     }
 }
 

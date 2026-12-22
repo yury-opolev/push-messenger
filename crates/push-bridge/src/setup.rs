@@ -41,6 +41,8 @@ pub enum SetupProblem {
     /// The server knows the key already. It stays inside the bridge: [`answer`] writes it
     /// as `already_set_up`.
     KeyInUse,
+    /// The server has had too many tries. Trying again at once makes it worse.
+    RateLimited,
     Unreachable,
     Failed,
 }

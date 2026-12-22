@@ -71,7 +71,6 @@ fn cause_of(code: &str) -> &'static str {
             "the server did not accept the key's signature: check this computer's clock and the server's address"
         }
         "enrollment_not_permitted" => "agents are switched off on this server",
-        "rate_limited" => "the server had too many requests: wait a few minutes",
         _ => "the server refused, for a reason that setup does not know",
     }
 }
@@ -91,6 +90,7 @@ fn refusal(code: &str) -> SetupProblem {
     match code {
         "enrollment_invalid" => SetupProblem::CodeRefused,
         "identity_in_use" => SetupProblem::KeyInUse,
+        "rate_limited" | "http_429" => SetupProblem::RateLimited,
         "not_found" | "unavailable" => SetupProblem::Unreachable,
         // The SDK's `http_<status>`: an error without auth-svc's JSON.
         _ if code.starts_with("http_") => {
@@ -211,7 +211,6 @@ mod tests {
         for (code, words) in [
             ("token_invalid", "clock"),
             ("enrollment_not_permitted", "switched off"),
-            ("rate_limited", "too many"),
             ("SECRET-CODE", "refused"),
         ] {
             assert!(cause_of(code).contains(words), "{code}");
@@ -247,7 +246,9 @@ mod tests {
             (refused("http_502"), SetupProblem::Unreachable),
             (refused("not_found"), SetupProblem::Unreachable),
             (refused("unavailable"), SetupProblem::Unreachable),
-            (refused("rate_limited"), SetupProblem::Failed),
+            (refused("rate_limited"), SetupProblem::RateLimited),
+            // A proxy in front of the server answers without auth-svc's JSON.
+            (refused("http_429"), SetupProblem::RateLimited),
             (refused("token_invalid"), SetupProblem::Failed),
             (
                 SignInError::Server(SdkError::Network("x".to_owned())),

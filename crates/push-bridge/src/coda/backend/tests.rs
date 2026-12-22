@@ -590,11 +590,9 @@ async fn a_different_mode_in_the_same_folder_is_set_on_the_running_process() {
     let mut h = harness();
     let mut fake = h.running().await;
     let backend = Arc::clone(&h.backend);
-    let start = tokio::spawn(async move {
-        backend
-            .start(options("/work/a", None, PermissionMode::BypassPermissions))
-            .await
-    });
+    let bypass = PermissionMode::BypassPermissions;
+    let resumed = options("/work/a", Some("s-3"), bypass);
+    let start = tokio::spawn(async move { backend.start(resumed).await });
     within(fake.handshake("s-3")).await;
     let (id, params) = within(fake.expect("session/setPermissionMode")).await;
     assert_eq!(params, json!({"mode": "bypassPermissions"}));
@@ -615,7 +613,7 @@ async fn a_permission_mode_change_never_overlaps_a_start() {
     let backend = Arc::clone(&h.backend);
     let start = tokio::spawn(async move {
         backend
-            .start(options("/work/a", None, PermissionMode::Default))
+            .start(options("/work/a", Some("s-1"), PermissionMode::Default))
             .await
     });
     let early = tokio::time::timeout(Duration::from_millis(100), fake.request()).await;
@@ -644,7 +642,7 @@ async fn after_a_failed_mode_change_the_next_start_sets_the_mode_again() {
     let backend = Arc::clone(&h.backend);
     let start = tokio::spawn(async move {
         backend
-            .start(options("/work/a", None, PermissionMode::Default))
+            .start(options("/work/a", Some("s-1"), PermissionMode::Default))
             .await
     });
     within(fake.handshake("s-2")).await;

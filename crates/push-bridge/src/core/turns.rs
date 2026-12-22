@@ -64,7 +64,7 @@ impl<M: Messenger> Core<M> {
             }
             BackendEvent::TaskStarted { id, background, .. } => {
                 tracing::debug!(event = "task_started", background);
-                self.running_tasks.insert(id);
+                self.task_started(id);
             }
             BackendEvent::TaskCompleted {
                 id,
@@ -73,7 +73,7 @@ impl<M: Messenger> Core<M> {
                 background,
                 report,
             } => {
-                self.running_tasks.remove(&id);
+                self.task_ended(&id);
                 if background {
                     self.task_completed(&description, status, report.as_deref());
                 }
@@ -164,6 +164,7 @@ impl<M: Messenger> Core<M> {
     async fn end_turn(&mut self, interrupted: bool) {
         tracing::info!(event = "turn_ended", interrupted);
         self.report_turn_ended(interrupted);
+        self.approvals.turn_ended();
         if let Some(mut turn) = self.turn.take() {
             let updates = turn.renderer.finish(interrupted);
             self.apply(&mut turn.pages, updates);
@@ -313,7 +314,7 @@ impl<M: Messenger> Core<M> {
         let folder = self.folder.clone();
         let restore = self.restore_next;
         match self
-            .start_session(folder.clone(), stored, self.mode, true, restore)
+            .start_session(folder.clone(), stored, self.approvals.mode, true, restore)
             .await
         {
             Ok(started) => {
@@ -457,13 +458,14 @@ impl<M: Messenger> Core<M> {
     pub(super) fn backend_requests_gone(&mut self, declined: &str) {
         self.close_backend_requests(declined);
         self.running_tasks.clear();
+        self.approvals.process_gone();
         if std::mem::take(&mut self.new_after_turn) {
             // The `/new` that waited for the turn: the restart starts the new session.
             let key = folder_key(&self.folder);
             self.save(|state| {
                 state.sessions.remove(&key);
             });
-            self.mode = self.options.default_mode;
+            self.approvals.mode = self.options.default_mode;
         }
     }
 
@@ -512,6 +514,7 @@ impl<M: Messenger> Core<M> {
     /// A pending restart and the carry of a failed resume are dropped.
     pub(super) async fn adopt(&mut self, folder: PathBuf, started: Started) {
         tracing::info!(event = "session_started");
+        self.approvals_after_start(&started);
         let previous = self.state.get().engine_instance;
         let same_engine = started.engine_instance.is_some() && previous == started.engine_instance;
         let key = folder_key(&folder);

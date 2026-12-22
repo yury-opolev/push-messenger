@@ -6,9 +6,7 @@ use push_sdk::OpenCard;
 use tokio::time::Instant;
 
 use super::{Core, OpenRequest};
-use crate::backend::{
-    Answer, BackendCommand, BackendRequest, PermissionMode, RequestKind, Responder,
-};
+use crate::backend::{Answer, BackendRequest, RequestKind, Responder};
 use crate::cards::{self, CardKind, CardPlan};
 use crate::messenger::Messenger;
 
@@ -110,9 +108,7 @@ impl<M: Messenger> Core<M> {
         match request.responder {
             Some(responder) => responder.answer(answer),
             None if answer == Answer::Permission(true) => {
-                self.command_in_background(BackendCommand::SetPermissionMode(
-                    PermissionMode::BypassPermissions,
-                ));
+                self.turn_approvals_off();
             }
             None => self.reply("Approvals stay on."),
         }

@@ -1,0 +1,12 @@
+already_set_up
+bad_name
+bad_request
+bad_server
+busy
+code_refused
+failed
+key_failed
+no_coda
+no_folder
+rate_limited
+unreachable

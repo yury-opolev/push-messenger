@@ -139,6 +139,15 @@ impl StubIssuer {
         self.state.failing.store(failing, Ordering::SeqCst);
     }
 
+    /// Changes the lifetime of the tokens issued from now on (whole seconds, at least 1).
+    /// Returns how many tokens were issued before: those have an earlier lifetime.
+    pub fn set_lifetime(&self, lifetime: Duration) -> usize {
+        let issued = self.state.issued.lock().unwrap();
+        let seconds = lifetime.as_secs().max(1);
+        self.state.lifetime_s.store(seconds, Ordering::SeqCst);
+        issued.len()
+    }
+
     /// Every token issued so far, in order.
     pub fn issued(&self) -> Vec<Issued> {
         self.state.issued.lock().unwrap().clone()
@@ -213,8 +222,12 @@ async fn issue(stub: &Stub, client_id: &str, scope: &str, lifetime_as_text: bool
     if let Some(hook) = &stub.hook {
         hook(issued.clone()).await;
     }
-    stub.issued.lock().unwrap().push(issued);
-    let lifetime = stub.lifetime_s.load(Ordering::SeqCst);
+    // Read while the list is locked, so that `set_lifetime` counts this token right.
+    let lifetime = {
+        let mut earlier = stub.issued.lock().unwrap();
+        earlier.push(issued);
+        stub.lifetime_s.load(Ordering::SeqCst)
+    };
     let expires_in = if lifetime_as_text {
         json!(lifetime.to_string())
     } else {
@@ -320,4 +333,35 @@ pub async fn try_set_redis_password(
         .arg("+@all")
         .exec_async(admin)
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::azure::ManagedIdentity;
+    use crate::token::TokenSource;
+
+    /// The lifetime of a token that `source` gets now.
+    async fn fetched_lifetime(source: &ManagedIdentity) -> Duration {
+        let token = source.fetch("https://example.test/.default").await.unwrap();
+        token.expires_at() - token.issued_at()
+    }
+
+    #[tokio::test]
+    async fn a_changed_lifetime_holds_from_the_next_token_on() {
+        crate::install_crypto_provider();
+        let principal = StubPrincipal {
+            client_id: "client".to_owned(),
+            object_id: "object".to_owned(),
+        };
+        let lifetime = Duration::from_secs(6);
+        let stub = StubIssuer::start("tenant", "assertion", vec![principal], lifetime, None).await;
+        let source =
+            ManagedIdentity::new(reqwest::Client::new(), &stub.imds_endpoint(), None).unwrap();
+        assert_eq!(fetched_lifetime(&source).await, lifetime);
+
+        let longer = Duration::from_secs(3600);
+        assert_eq!(stub.set_lifetime(longer), 1, "one token had the old one");
+        assert_eq!(fetched_lifetime(&source).await, longer);
+    }
 }
