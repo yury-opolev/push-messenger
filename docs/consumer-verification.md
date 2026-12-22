@@ -288,9 +288,10 @@ saying so, when it does not.
 A files scenario follows. Two more apps opted in to files exchange a generated 20 MB PDF in
 resumable chunks. The receiver checks its name, type, size and SHA-256, downloads it, and
 fetches it through its signed link (200, `application/pdf`, `nosniff`; 403 once the signature
-is tampered with). A 30 MB file is refused. The scenario expects the default largest file of
-25 MiB. It needs room for the files: the chart gives the smoke pod 384 Mi of memory and 128 Mi
-of scratch space.
+is tampered with). A 30 MB file is refused. The scenario skips itself, with a note, when the
+largest file is under 20 MB or the file policy refuses PDFs. It also skips the 30 MB check when
+the largest file is 30 MB or more. It needs room for the files: the chart gives the smoke pod
+384 Mi of memory and 128 Mi of scratch space.
 
 | Setting | Values | Default |
 |---|---|---|

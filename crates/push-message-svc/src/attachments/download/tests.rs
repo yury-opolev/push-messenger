@@ -368,6 +368,23 @@ async fn a_head_request_for_a_file_whose_bytes_are_gone_is_not_found_like_the_ge
 }
 
 #[tokio::test]
+async fn a_head_request_for_an_empty_file_answers_like_the_get() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = world(&directory.path().join("blocked"), false).await;
+    let id = world.shared_file("empty.txt", b"").await;
+    let request = DownloadRequest {
+        head_only: true,
+        ..world.link(id)
+    };
+
+    let head = world.attachments.download(Request::new(request)).await;
+
+    assert!(head.is_ok(), "{:?}", head.err());
+    let (head, bytes, ended) = world.download(id).await.unwrap();
+    assert_eq!((head.size, bytes.len(), ended.is_none()), (0, 0, true));
+}
+
+#[tokio::test]
 async fn a_download_without_audit_records_nothing_and_still_serves() {
     let directory = tempfile::tempdir().unwrap();
     let world = world(&directory.path().join("blocked"), false).await;

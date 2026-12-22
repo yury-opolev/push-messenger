@@ -51,8 +51,13 @@ Notable changes for consumers of push-messenger. Newest first.
     buffer the uploads. Set `ingress.attachmentAnnotations` to raise the body size and turn
     request buffering off. `push-smoke` gains a files scenario.
   - *Upgrade.* Migrations `0033` to `0035` add the upload session tables, the scan columns
-    and `agent_settings.files`. Upgrade message-svc before auth-svc and the gateway, and the
-    gateway before message-svc for scan updates.
+    and `agent_settings.files`; they run first. Files are on by default now, so the chart checks
+    the message-svc memory limit for them (see "Files on by default" in
+    docs/deployment-upgrade.md). Upgrade in this order: message-svc, then the gateway, then
+    auth-svc. message-svc must come first: the gateway calls its new `UploadSessions` service,
+    and auth-svc calls its new `SetFiles` call. Until the gateway is upgraded, a gateway of the
+    old version does not offer resumable uploads and ignores message-svc's live scan-state
+    notifications (`entry_updated`), so clients miss those updates.
 - **Audit trail with the bundled PostgreSQL (preview).** `auditService.enabled` no longer needs an
   external PostgreSQL. On a new volume the init script creates `push_audit` (the drain and hot
   login), `push_audit_owner` (owner of the hot database `push_audit`) and the four group roles.

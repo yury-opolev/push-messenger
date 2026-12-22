@@ -35,11 +35,19 @@ pub(crate) async fn files(target: &Target, auth: &Auth<'_>) -> anyhow::Result<()
     let chat = become_contacts(&mut hank, &mut ida).await?;
 
     let started = Instant::now();
+    let limit = hank.client.attachment_max_file_bytes();
+    if limit.is_some_and(|limit| limit < PDF_BYTES as u64) {
+        sdk_step("the largest file is under 20 MB: the files scenario is skipped");
+        return Ok(());
+    }
     let pdf = generated_pdf(PDF_BYTES);
     let path = write_file(target, &pdf)?;
     let sent = send_pdf(&mut hank, chat, &path).await;
     let _ = std::fs::remove_file(&path);
-    let received = receive(&mut ida, sent?).await?;
+    let Some(sent) = sent? else {
+        return Ok(());
+    };
+    let received = receive(&mut ida, sent).await?;
     let info = check_received(&received, &pdf)?;
     sdk_step(&format!(
         "hank sent a {} byte PDF and ida's app received it as {:?} after {} ms",
@@ -82,26 +90,35 @@ async fn stored(hank: &mut App, id: ClientMsgId, what: &str) -> anyhow::Result<E
     .await
 }
 
-/// Sends the file at `path` and waits until its message is stored.
+/// Sends the file at `path` and waits until its message is stored. `None`: the policy
+/// refuses PDFs, so the scenario has nothing to check.
 async fn send_pdf(
     hank: &mut App,
     chat: ConversationId,
     path: &Path,
-) -> anyhow::Result<ClientMsgId> {
+) -> anyhow::Result<Option<ClientMsgId>> {
     let file = OutgoingFile {
         name: PDF_NAME.to_owned(),
         source: FileSource::Path(path.to_owned()),
     };
-    let echo = hank
-        .client
-        .send_files(chat, vec![file], CAPTION)
-        .await
-        .map_err(|error| files_refused(&error))?;
+    let echo = match hank.client.send_files(chat, vec![file], CAPTION).await {
+        Ok(echo) => echo,
+        Err(error) => return type_refused(&error),
+    };
     let id = echo.client_msg_id;
     if let Event::SendFailed { error, .. } = stored(hank, id, "hank's file to be stored").await? {
-        return Err(files_refused(&error));
+        return type_refused(&error);
     }
-    Ok(id)
+    Ok(Some(id))
+}
+
+/// A refusal by the file policy skips the scenario; any other refusal fails it.
+fn type_refused(error: &push_sdk::SdkError) -> anyhow::Result<Option<ClientMsgId>> {
+    if error.code() == "type_not_allowed" {
+        sdk_step("the file policy refuses PDFs: the files scenario is skipped");
+        return Ok(None);
+    }
+    Err(files_refused(error))
 }
 
 /// What a refused send of files means: `not_available` is a deployment without files,

@@ -165,7 +165,8 @@ where
         }
         if request.head_only {
             // Opens the first byte only, so a HEAD answers 404 exactly when the GET would.
-            self.open(target.id, Some(0..1)).await?;
+            self.open(target.id, (target.size > 0).then_some(0..1))
+                .await?;
             return Ok(parts(head, None));
         }
         let read = self.open(target.id, slice.part()).await?;
