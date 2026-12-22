@@ -2,10 +2,10 @@
 //! `(provider, issuer, subject)`, whatever the name or the address; registration tokens
 //! that only a still offered provider honours; principals that break the rules refused.
 
-use serde_json::Map;
+use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use super::{FakeIdentity, Offer, world};
+use super::{FakeIdentity, Offer, capture_logs, captured_logs, world, world_with};
 use crate::error::AuthError;
 use crate::identity::Principal;
 
@@ -191,4 +191,64 @@ async fn a_principal_that_breaks_the_rules_is_refused() {
     );
     assert_eq!(email, None);
     assert_eq!(world.accounts().await, 1);
+}
+
+/// Signs in through `provider` on a database where the insert into `table` never stores a
+/// row, and returns the captured lines of the provider.
+async fn sign_in_that_gives_up(provider: &str, table: &str) -> Vec<Value> {
+    capture_logs();
+    let fake = FakeIdentity::new(provider);
+    let world = world_with(Offer::Password, Some(fake), None).await;
+    sqlx::query(
+        "CREATE FUNCTION auth.lose_insert() RETURNS trigger LANGUAGE plpgsql \
+         AS 'BEGIN RETURN NULL; END'",
+    )
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    sqlx::query(&format!(
+        "CREATE TRIGGER lose_insert BEFORE INSERT ON {table} \
+         FOR EACH ROW EXECUTE FUNCTION auth.lose_insert()"
+    ))
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    let principal = Principal {
+        provider: provider.to_owned(),
+        issuer: "https://issuer.example".to_owned(),
+        subject: "subject-never-logged".to_owned(),
+        name: Some("Name Never Logged".to_owned()),
+        email: Some("never-logged@example.com".to_owned()),
+        claims: Map::new(),
+    };
+    let refused = world.auth.sign_in_external(&principal, None).await;
+    assert_eq!(refused.err(), Some(AuthError::Unavailable));
+    captured_logs()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| line["fields"]["provider"] == provider)
+        .collect()
+}
+
+fn assert_one_warning(lines: &[Value], provider: &str, reason: &str) {
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["level"], "WARN");
+    assert_eq!(lines[0]["target"], "security");
+    assert_eq!(lines[0]["fields"]["event"], "auth.external.gave_up");
+    assert_eq!(lines[0]["fields"]["provider"], provider);
+    assert_eq!(lines[0]["fields"]["reason"], reason);
+    let text = lines[0].to_string().to_lowercase();
+    assert!(!text.contains("never"), "{text}");
+}
+
+#[tokio::test]
+async fn a_sign_in_that_loses_the_race_twice_says_so_once() {
+    let lines = sign_in_that_gives_up("lost-race", "auth.external_identity").await;
+    assert_one_warning(&lines, "lost-race", "identity_conflict");
+}
+
+#[tokio::test]
+async fn a_sign_in_without_a_free_handle_says_so_once() {
+    let lines = sign_in_that_gives_up("no-handle", "auth.user_account").await;
+    assert_one_warning(&lines, "no-handle", "no_free_handle");
 }
