@@ -8,7 +8,10 @@ An empty list renders nothing at all.
 {{- end -}}
 {{- end -}}
 
-{{/* PUSH_OIDC_PROVIDERS, under the names auth-svc reads; as env list entries. */}}
+{{/*
+PUSH_OIDC_PROVIDERS, under the names auth-svc reads; as env list entries. Kubernetes
+expands $(NAME) and $$ in a value, so each $ is written as $$.
+*/}}
 {{- define "push.oidcEnv" -}}
 {{- if include "push.oidcEnabled" . -}}
 {{- $providers := list -}}
@@ -16,7 +19,7 @@ An empty list renders nothing at all.
 {{- $providers = append $providers (dict "id" .id "issuer" .issuer "jwks_url" .jwksUrl "client_ids" .clientIds "max_session_hours" (int64 .maxSessionHours)) -}}
 {{- end -}}
 - name: PUSH_OIDC_PROVIDERS
-  value: {{ toJson $providers | quote }}
+  value: {{ toJson $providers | replace "$" "$$" | quote }}
 {{- end -}}
 {{- end -}}
 

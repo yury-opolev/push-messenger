@@ -19,6 +19,9 @@ The body of the request is `{"token": "<ID token>"}`. It may also hold `handle`,
   ([how](#ask-for-an-invitation)).
 - **Use a client id for this app alone.** auth-svc accepts every token the provider made
   for that client id. A second app with the same id could sign its users in here.
+- **Do not name Entra ID here. Use `entra`.** As an OpenID provider it passes by the
+  required role, the scope and the allowed client apps that [`entra`](entra-sign-in.md)
+  checks. Each person also gets a second account.
 - **Accounts are not joined.** One person who uses two providers gets two accounts. The
   same mail address does not join them. A password or Entra ID account stays apart too.
 - **Choose ids and issuers once.** An account is found by provider id, issuer and subject.
@@ -62,8 +65,8 @@ An id may not be `entra`, `entra-app`, `agent-key`, `signup`, `verify`, `login`,
 `password`, `refresh` or `jwks`. No id is used twice. An authenticator of your own build
 may not have the id of a provider.
 
-A bad list stops auth-svc at start, and the message names the field. The chart refuses it
-earlier, when it renders.
+A bad list stops auth-svc at start, and the message names the field. The chart refuses
+most mistakes earlier, when it renders.
 
 ## Ask for an invitation
 
@@ -113,8 +116,31 @@ The name in the token is only a proposal for a new account. The mail address is 
 when `email_verified` is true. It is never used to find an account. No claim makes a
 person an admin.
 
-A refused token answers 401 `token_invalid`. The log has the provider's id and a reason,
-never the token. When the keys cannot be had, the answer is 503 `identity_unavailable`.
+A refused token answers 401 `token_invalid`. When the keys cannot be had, the answer is
+503 `identity_unavailable`.
+
+auth-svc logs a refused token as `auth.external.rejected`, with the provider's id and a
+reason, never the token:
+
+| Reason | What it means |
+|---|---|
+| `malformed` | Not a token auth-svc can read: over 8 KiB, no key id, no `exp` or `iat`, a claim of the wrong type or a claim twice. |
+| `algorithm` | It is not signed with RS256. |
+| `critical_header` | Its header has `crit`. |
+| `unknown_key` | `jwksUrl` has no key with the token's key id. |
+| `signature` | The key does not match the signature. |
+| `issuer` | `iss` is not the `issuer`. |
+| `audience` | `aud` is not one value in `clientIds`. |
+| `client_app` | `azp` is not in `clientIds`. |
+| `expired` | `exp` is past. |
+| `too_old` | `iat` is more than ten minutes old. Get a new token. |
+| `issued_in_future` | `iat` is in the future. Check the clocks. |
+| `not_yet_valid` | `nbf` is in the future. Check the clocks. |
+| `subject` | `sub` is missing, too long or has a control character. |
+
+A provider may write `iss` in another form than its address, for example without
+`https://`. Such a token is refused with `issuer`. No setting accepts it, because `issuer`
+must be an `https` address.
 
 Keys are kept and fetched again as Entra ID's keys are. auth-svc fetches them at start and
 once a day. It also fetches when a token names an unknown key, at most every five

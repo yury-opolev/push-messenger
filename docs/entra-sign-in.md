@@ -1055,8 +1055,9 @@ Rules the service enforces at start-up: `external` needs an authenticator and an
 authenticator needs `external`; its id is 1 to 32 lower-case letters, digits or `-`, not a
 route of auth-svc (`signup`, `verify`, `login`, `password`, `refresh`, `jwks`), not the
 built-in `entra-app` or `agent-key`, and not `entra` beside `PUSH_AUTH_PROVIDERS=entra`;
-its maximum session is 1 s to 720 h; an admission needs a sign-in by token (`entra`,
-`entra-app`, `agent-key` or `external`). Anything else stops start-up with a message that
+its maximum session is 1 s to 720 h. An admission needs a sign-in by token (`entra`,
+`entra-app`, `agent-key`, `external` or an
+[OpenID provider](openid-sign-in.md)). Anything else stops start-up with a message that
 says what to change.
 
 **Building an image.** Copy the example into a binary crate of your own that depends on

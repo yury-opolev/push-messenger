@@ -101,6 +101,14 @@ try {
             $one.client_ids.Count -eq 1 -and $one.client_ids[0] -ceq 'web-app.example.com' -and
             $one.max_session_hours -is [long] -and $one.max_session_hours -eq 720
     }
+    # In a variable's value Kubernetes replaces $(NAME) by an earlier variable, and $$ by $.
+    Check 'a dollar sign reaches auth-svc as written: Kubernetes expands nothing' {
+        $clientId = '$(PUSH_AUTH_SIGNING_KEY)'
+        $keys = 'https://keys.example.com/certs?a=$(PUSH_REDIS_URL)&b=$$&c=$'
+        $one = (Setting (Render @((Provider @{ clientIds = @($clientId); jwksUrl = $keys }))))[0]
+        $one.client_ids[0] -ceq $clientId.Replace('$', '$$') -and
+            $one.jwks_url -ceq $keys.Replace('$', '$$')
+    }
     Check 'five providers keep their order' {
         $ids = @('one', 'two', 'three', 'four', 'five')
         $list = Setting (Render @($ids | ForEach-Object { Provider @{ id = $_ } }))
