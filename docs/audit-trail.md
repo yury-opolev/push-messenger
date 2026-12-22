@@ -1076,6 +1076,8 @@ An export writes the folder `<target>/<export id>/`:
 
 `label` is `audit.exports.label`. `expires_at` is `audit.exports.expiryDays` after `created_at`. push-audit sweeps the local allowed targets every hour. It deletes a package folder when its `package.json` names the folder's own export id and `expires_at` has passed. It follows no link, and it leaves a folder without a readable `package.json` alone. It does not touch blob targets. On Azure Blob, set a lifecycle rule on the prefix. A package without `package.json` is not complete and may be deleted.
 
+push-audit does not set the label or the expiry as blob metadata or blob index tags on an Azure Blob package. Only `package.json` holds them. Tags need the extra Azure right to write blob tags, which the role Storage Blob Data Contributor does not give. The expiry is known only when `package.json` is written, after the data files. So a lifecycle rule on a blob target filters by prefix or by age (`daysAfterCreationGreaterThan`) and not by tag. Set that age to at least `audit.exports.expiryDays`.
+
 The records of a range go through one matcher, so the member lists of one day count on the next day. A person filter sees the members only from member lists inside the range. The report says `member_seed: none`.
 
 ### Verification and gaps

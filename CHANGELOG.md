@@ -146,7 +146,8 @@ Notable changes for consumers of push-messenger. Newest first.
   unless one of them is set. An export is written by push-audit into an allowed target. A
   target is a local directory or `blob://<account>/<container>/<prefix>`. The package holds
   the record lines, the attachment metadata, the official manifests, a report and
-  `package.json` with the label and the expiry. Each day is read from the hot store or the
+  `package.json` with the label and the expiry. A blob package carries them in
+  `package.json` only, not as blob tags. Each day is read from the hot store or the
   archive and checked against the ledger's manifest. A day that cannot be had is a gap in
   the report. Each
   status read and export is recorded as an `audit.access` record before it is answered. The
