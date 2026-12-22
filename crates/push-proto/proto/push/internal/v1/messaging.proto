@@ -144,6 +144,12 @@ message DownloadHead {
   uint64 size = 2;
   // The link's expiry, microseconds, for Cache-Control.
   int64 link_expires_at = 3;
+  // What the attachment is; UNSPECIFIED means image.
+  push.v1.AttachmentKind kind = 4;
+  // For files, the name to download under: cleaned, ending in an extension that fits the type.
+  string file_name = 5;
+  // The SHA-256 of the bytes that follow, 32 bytes, or empty when none was stored.
+  bytes sha256 = 6;
 }
 
 message DownloadPart {

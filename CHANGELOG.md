@@ -16,6 +16,14 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Safe downloads and at-rest verification (stage F6 of file attachments).** A file downloads
+  as an attachment under its cleaned name (RFC 8187), with `nosniff`, a sandbox policy and
+  `Cache-Control: private, no-store`. Images stay inline. Both carry `Content-Digest` and
+  `Repr-Digest`. message-svc hashes the stored bytes while it streams them and, on a mismatch,
+  holds back the last part and ends the stream with an error, counted in
+  `push_attachment_integrity_failures_total`. A hash added to the blocklist after the upload
+  blocks the download with `403` `blocked_content`. A download records `attachment.accessed`
+  when audit includes attachments. `DownloadHead` carries the kind, name and SHA-256.
 - **Buffered file uploads end to end (stage F5 of file attachments).** `POST /v1/attachments`
   takes a file when the request has a `Content-Disposition` header, up to the largest file
   (100 MiB at most), with its SHA-256 in `Content-Digest`. message-svc checks the digest, the

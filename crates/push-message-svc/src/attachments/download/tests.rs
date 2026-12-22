@@ -1,0 +1,301 @@
+//! Downloads over the `Attachments` API on the in-memory store: what the head says, what is
+//! refused and what the stream does when the stored bytes are not the ones that were sent.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use chrono::{TimeDelta, TimeZone, Utc};
+use futures_util::StreamExt;
+use push_audit::record::{AuditRecord, Body, Payload, RecordKind};
+use push_audit::{AttachmentMode, AuditConfig, EventFamily};
+use push_credentials::ReloadableSecret;
+use push_domain::audit::{AuditSettings, AuditTx};
+use push_domain::{
+    AttachmentId, BlobStore, ClientMsgId, Clock, ContentType, ConversationId, DeviceId,
+    InMemoryStore, ManualClock, Messaging, RecordingNotifier, SendMessage, Store, Tx, UserId,
+};
+use push_proto::internal::v1::attachments_server::Attachments as _;
+use push_proto::internal::v1::{
+    DownloadHead, DownloadRequest, UploadPart, UploadStart, download_part, upload_part,
+};
+use push_proto::v1::{AttachmentKind as WireKind, ErrorCode};
+use push_proto::{error_from_status, id_bytes};
+use sha2::{Digest, Sha256};
+use tonic::{Code, Request, Status};
+
+use crate::attachments::{AttachmentSettings, AttachmentsApi, LinkKeys};
+use crate::blocklist::HashBlocklist;
+use crate::files_config::FilesConfig;
+
+type Clocked = Arc<ManualClock>;
+
+const PDF: &[u8] = b"%PDF-1.7\n1 0 obj << >> endobj\n%%EOF\n";
+const KEY: &str = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
+
+struct World {
+    attachments: AttachmentsApi<InMemoryStore, Clocked, Arc<RecordingNotifier>>,
+    svc: Arc<Messaging<InMemoryStore, Clocked, Arc<RecordingNotifier>>>,
+    store: InMemoryStore,
+    clock: Clocked,
+    blocklist: Arc<HashBlocklist>,
+    alice: (UserId, DeviceId),
+    bob: UserId,
+    chat: ConversationId,
+}
+
+fn audit_settings() -> AuditSettings {
+    AuditSettings::new(AuditConfig {
+        enabled: true,
+        include: vec![EventFamily::Messages, EventFamily::Attachments],
+        attachments: AttachmentMode::Hash,
+        ..AuditConfig::default()
+    })
+}
+
+/// Alice and bob in a chat, with a blocklist file at `list` that is read at start.
+async fn world(list: &Path, audit: bool) -> World {
+    let clock = Arc::new(ManualClock::new(
+        Utc.with_ymd_and_hms(2026, 12, 22, 12, 0, 0).unwrap(),
+    ));
+    let store = InMemoryStore::default();
+    let files = FilesConfig::from_lookup(&|name| {
+        (name == "PUSH_ATTACHMENT_FILES_ENABLED").then(|| "true".to_owned())
+    })
+    .unwrap();
+    let mut messaging = Messaging::new(
+        store.clone(),
+        Arc::clone(&clock),
+        Arc::new(RecordingNotifier::default()),
+    )
+    .with_attachments(true)
+    .with_max_files_per_message(files.max_per_message);
+    if audit {
+        messaging = messaging.with_audit(audit_settings());
+    }
+    let svc = Arc::new(messaging);
+    let mut settings =
+        AttachmentSettings::new(ReloadableSecret::fixed(LinkKeys::build(KEY, None).unwrap()));
+    settings.files = files;
+    std::fs::write(list, "").unwrap();
+    let blocklist = Arc::new(HashBlocklist::load(list).unwrap());
+    settings.blocklist = Arc::clone(&blocklist);
+    let (alice, bob) = (UserId::new(), UserId::new());
+    let device = DeviceId::new();
+    svc.device_registered(device, alice).await.unwrap();
+    svc.device_registered(DeviceId::new(), bob).await.unwrap();
+    svc.contact_request(alice, bob).await.unwrap();
+    svc.contact_accept(bob, alice).await.unwrap();
+    let chat = svc.open_direct(alice, bob).await.unwrap();
+    World {
+        attachments: AttachmentsApi::new(Arc::clone(&svc), Some(settings)),
+        svc,
+        store,
+        clock,
+        blocklist,
+        alice: (alice, device),
+        bob,
+        chat,
+    }
+}
+
+impl World {
+    /// Alice uploads `bytes` as a file named `name` and sends it to bob.
+    async fn shared_file(&self, name: &str, bytes: &[u8]) -> AttachmentId {
+        let (alice, device) = self.alice;
+        let start = UploadStart {
+            kind: WireKind::File.into(),
+            file_name: name.to_owned(),
+            content_sha256: Sha256::digest(bytes).to_vec(),
+            ..UploadStart::image(
+                id_bytes(alice.0),
+                id_bytes(device.0),
+                self.clock.now().timestamp(),
+                "application/octet-stream",
+                Some(bytes.len() as u64),
+            )
+        };
+        let parts = [
+            upload_part::Part::Start(start),
+            upload_part::Part::Chunk(bytes.to_vec()),
+        ];
+        let parts = parts
+            .into_iter()
+            .map(|part| Ok(UploadPart { part: Some(part) }));
+        let reply = self
+            .attachments
+            .upload_parts(futures_util::stream::iter(parts))
+            .await
+            .unwrap();
+        let id = AttachmentId(push_proto::id(&reply.attachment_id).unwrap());
+        self.send(id).await;
+        id
+    }
+
+    async fn send(&self, attachment: AttachmentId) {
+        let (sender, device) = self.alice;
+        let message = SendMessage {
+            sender,
+            device,
+            conversation: self.chat,
+            client_msg_id: ClientMsgId::new(),
+            content_type: ContentType::Text,
+            body: b"see".to_vec(),
+            client_ts: None,
+            attachments: vec![attachment],
+            files_allowed: true,
+            correlation: None,
+        };
+        self.svc.send_message(message).await.unwrap();
+    }
+
+    /// Bob's download through a link signed for him.
+    fn link(&self, attachment: AttachmentId) -> DownloadRequest {
+        let expires = (self.clock.now() + TimeDelta::hours(1)).timestamp_micros();
+        let keys = LinkKeys::build(KEY, None).unwrap();
+        DownloadRequest {
+            attachment_id: id_bytes(attachment.0),
+            expires_at: expires,
+            user_id: id_bytes(self.bob.0),
+            signature: keys.sign(attachment.0, expires, self.bob.0),
+        }
+    }
+
+    /// The head, the bytes that arrived and how the stream ended.
+    async fn download(
+        &self,
+        attachment: AttachmentId,
+    ) -> Result<(DownloadHead, Vec<u8>, Option<Status>), Status> {
+        let request = Request::new(self.link(attachment));
+        let mut stream = self.attachments.download(request).await?.into_inner();
+        let Some(Ok(first)) = stream.next().await else {
+            panic!("no head");
+        };
+        let Some(download_part::Part::Head(head)) = first.part else {
+            panic!("the head is not first");
+        };
+        let mut bytes = Vec::new();
+        while let Some(part) = stream.next().await {
+            match part.map(|part| part.part) {
+                Ok(Some(download_part::Part::Chunk(chunk))) => bytes.extend(chunk),
+                Ok(_) => panic!("a second head"),
+                Err(status) => return Ok((head, bytes, Some(status))),
+            }
+        }
+        Ok((head, bytes, None))
+    }
+
+    async fn queued(&self, kind: RecordKind) -> Vec<AuditRecord> {
+        let mut tx = self.store.begin().await.unwrap();
+        let rows = tx.audit_outbox(0, 100).await.unwrap();
+        tx.rollback().await.unwrap();
+        let wanted = |record: &AuditRecord| record.body.kind() == kind;
+        rows.into_iter()
+            .map(|row| row.record)
+            .filter(wanted)
+            .collect()
+    }
+}
+
+fn digest_of(bytes: &[u8]) -> Vec<u8> {
+    Sha256::digest(bytes).to_vec()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[tokio::test]
+async fn a_file_head_names_its_kind_download_name_and_digest() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = world(&directory.path().join("blocked"), false).await;
+    let id = world.shared_file("C:\\docs\\Q3 report.pdf.hta", PDF).await;
+
+    let (head, bytes, ended) = world.download(id).await.unwrap();
+
+    assert_eq!(head.kind(), WireKind::File);
+    assert_eq!(head.file_name, "Q3 report.pdf.hta.pdf");
+    assert_eq!(head.media_type, "application/pdf");
+    assert_eq!(head.sha256, digest_of(PDF));
+    assert_eq!(bytes, PDF);
+    assert!(ended.is_none());
+}
+
+#[tokio::test]
+async fn a_tampered_stored_object_aborts_the_stream_and_counts_a_failure() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = world(&directory.path().join("blocked"), false).await;
+    let id = world.shared_file("a.pdf", PDF).await;
+    let mut forged = PDF.to_vec();
+    forged[10] ^= 0xFF;
+    world.store.delete(id).await.unwrap();
+    let body = Box::pin(futures_util::stream::iter([Ok(forged.clone().into())]));
+    world
+        .store
+        .put(id, body, forged.len() as u64)
+        .await
+        .unwrap();
+    let before = crate::verify_stream::render_metrics();
+
+    let (_, bytes, ended) = world.download(id).await.unwrap();
+
+    assert!(bytes.is_empty(), "no tampered byte is handed out");
+    assert_eq!(ended.map(|status| status.code()), Some(Code::Unavailable));
+    assert_ne!(crate::verify_stream::render_metrics(), before);
+}
+
+#[tokio::test]
+async fn a_hash_blocklisted_after_the_upload_blocks_the_download() {
+    let directory = tempfile::tempdir().unwrap();
+    let list = directory.path().join("blocked");
+    let world = world(&list, false).await;
+    let id = world.shared_file("a.pdf", PDF).await;
+    assert!(world.download(id).await.is_ok());
+
+    std::fs::write(&list, hex(&digest_of(PDF))).unwrap();
+    world.blocklist.reload().unwrap();
+
+    let refused = world.download(id).await.unwrap_err();
+    let error = error_from_status(&refused);
+    assert_eq!(error.code(), ErrorCode::AttachmentBlocked);
+    assert_eq!(refused.code(), Code::FailedPrecondition);
+}
+
+#[tokio::test]
+async fn a_download_records_the_reader_when_audit_is_on() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = world(&directory.path().join("blocked"), true).await;
+    let id = world.shared_file("a.pdf", PDF).await;
+    assert!(
+        world
+            .queued(RecordKind::AttachmentAccessed)
+            .await
+            .is_empty()
+    );
+
+    world.download(id).await.unwrap();
+
+    let [record] = world
+        .queued(RecordKind::AttachmentAccessed)
+        .await
+        .try_into()
+        .unwrap();
+    assert_eq!(record.actor.id, world.bob.0);
+    let Body::Plain(Payload::AttachmentAccessed(accessed)) = record.body else {
+        panic!("not an attachment.accessed");
+    };
+    assert_eq!(accessed.attachment_id, id.0);
+}
+
+#[tokio::test]
+async fn a_download_without_audit_records_nothing_and_still_serves() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = world(&directory.path().join("blocked"), false).await;
+    let id = world.shared_file("a.pdf", PDF).await;
+    world.download(id).await.unwrap();
+    assert!(
+        world
+            .queued(RecordKind::AttachmentAccessed)
+            .await
+            .is_empty()
+    );
+}

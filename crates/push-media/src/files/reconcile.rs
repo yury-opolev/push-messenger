@@ -46,6 +46,14 @@ pub fn reconcile(
     (media_type, extension)
 }
 
+/// The extension to download a stored file under: the one in its name when it fits
+/// `media_type`, else the type's usual one (empty when it has none). The same rule as
+/// [`reconcile`], for a file whose type was decided at upload.
+pub fn stored_extension(media_type: &str, name: &str) -> String {
+    let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
+    kept_extension(media_type, clean_extension(extension))
+}
+
 fn clean_extension(raw: &str) -> String {
     let extension = raw.trim().trim_start_matches('.').to_ascii_lowercase();
     let valid = extension.len() <= MAX_EXTENSION_BYTES

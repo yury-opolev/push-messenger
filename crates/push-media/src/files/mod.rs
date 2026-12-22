@@ -24,7 +24,7 @@ mod tests_safety;
 
 pub use name::{MAX_FILE_NAME_BYTES, download_file_name, sanitize_file_name};
 pub use policy::{Decision, DenyReason, FilePolicy, PolicyError, PolicyMode};
-pub use reconcile::reconcile;
+pub use reconcile::{reconcile, stored_extension};
 
 /// The most bytes of a file that [`detect`] reads.
 pub const MAX_HEAD_BYTES: usize = 64 * 1024;

@@ -1053,3 +1053,6 @@ async fn a_file_needs_the_capability_on_the_connection_that_sends_it() {
     wait_for(&mut with, |frame| matches!(frame, Body::SendAck(_))).await;
     stack.stop().await;
 }
+
+#[path = "attachments/downloads.rs"]
+mod downloads;

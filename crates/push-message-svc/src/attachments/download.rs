@@ -1,0 +1,199 @@
+//! Downloads (docs/attachments.md): the link's signature, the attachment it names for the
+//! user it was issued to, and the stored bytes, checked against their digest as they stream.
+
+use futures_util::{StreamExt, stream};
+use push_domain::attachments::BlobRecord;
+use push_domain::{
+    Attachment, AttachmentId, AttachmentKind, BlobRead, Clock, DomainError, Notifier, Store, UserId,
+};
+use push_media::files::{download_file_name, stored_extension};
+use push_proto::id;
+use push_proto::internal::v1::{DownloadHead, DownloadPart, DownloadRequest, download_part};
+use tonic::Status;
+use uuid::Uuid;
+
+use super::{
+    AttachmentSettings, AttachmentsApi, DownloadStream, chunks, link_refused, not_found, wire,
+};
+use crate::convert::{domain_error, micros};
+use crate::verify_stream::verified;
+
+/// The principals of a link whose signature holds.
+struct Link {
+    attachment: AttachmentId,
+    user: UserId,
+    /// The owner of an agent that an owner link was issued for.
+    owner: Option<UserId>,
+}
+
+impl Link {
+    /// Who reads: the owner of an owner link, else the user the link was issued to.
+    fn reader(&self) -> UserId {
+        self.owner.unwrap_or(self.user)
+    }
+}
+
+/// An owner link's signature is `owner.<owner uuid>.<mac>`; any other is a member's.
+fn split_signature(signature: &str) -> Result<(Option<UserId>, &str), Status> {
+    let Some(owner_link) = signature.strip_prefix("owner.") else {
+        return Ok((None, signature));
+    };
+    let (owner, mac) = owner_link.split_once('.').ok_or_else(link_refused)?;
+    let owner = Uuid::parse_str(owner).map_err(|_| link_refused())?;
+    Ok((Some(UserId(owner)), mac))
+}
+
+/// The link of `request`, when its signature holds under the keys of `settings`.
+fn signed_link(settings: &AttachmentSettings, request: &DownloadRequest) -> Result<Link, Status> {
+    let (Ok(attachment), Ok(user)) = (id(&request.attachment_id), id(&request.user_id)) else {
+        return Err(link_refused());
+    };
+    // The gateway treats the signature as opaque. Owner links authenticate both
+    // principals, so stripping or replacing this prefix cannot turn one into a
+    // normal member link.
+    let (owner, mac) = split_signature(&request.signature)?;
+    let keys = settings.keys.current();
+    let signed = match owner {
+        Some(owner) => keys.verify_owner(attachment, request.expires_at, user, owner.0, mac),
+        None => keys.verify(attachment, request.expires_at, user, mac),
+    };
+    if !signed {
+        return Err(link_refused());
+    }
+    Ok(Link {
+        attachment: AttachmentId(attachment),
+        user: UserId(user),
+        owner,
+    })
+}
+
+/// A refusal of content that is blocked, or that a scan has not cleared.
+fn blocked() -> Status {
+    domain_error(DomainError::AttachmentBlocked)
+}
+
+/// What the download says of the attachment before its bytes.
+fn head(target: &Attachment, size: u64, link_expires_at: i64) -> DownloadHead {
+    let file = target.file.kind == AttachmentKind::File;
+    DownloadHead {
+        media_type: target.media_type.clone(),
+        size,
+        link_expires_at,
+        kind: wire::kind(target.file.kind).into(),
+        file_name: if file {
+            download_name(target)
+        } else {
+            String::new()
+        },
+        sha256: target.sha256.clone(),
+    }
+}
+
+/// The name a file downloads under: its own, ending in an extension that fits its type.
+fn download_name(target: &Attachment) -> String {
+    let name = &target.file.file_name;
+    download_file_name(name, &stored_extension(&target.media_type, name))
+}
+
+/// The head, then the chunks of `read`; a failure of `read` ends the stream.
+fn parts(head: DownloadHead, read: BlobRead) -> DownloadStream {
+    let first = DownloadPart {
+        part: Some(download_part::Part::Head(head)),
+    };
+    let rest = read.body.flat_map(|part| {
+        stream::iter(match part {
+            Ok(part) => chunks(part)
+                .map(|chunk| {
+                    Ok(DownloadPart {
+                        part: Some(download_part::Part::Chunk(chunk)),
+                    })
+                })
+                .collect::<Vec<_>>(),
+            Err(error) => vec![Err(domain_error(error))],
+        })
+    });
+    Box::pin(stream::once(async { Ok(first) }).chain(rest))
+}
+
+impl<S, C, N> AttachmentsApi<S, C, N>
+where
+    S: Store + 'static,
+    C: Clock + 'static,
+    N: Notifier + 'static,
+{
+    /// The download `request` asks for, when its link holds, its attachment is the user's to
+    /// read and the content is not blocked. The bytes are hashed as they stream, so stored
+    /// bytes that are not the ones that were checked in end the stream with an error.
+    pub(super) async fn download_parts(
+        &self,
+        request: DownloadRequest,
+    ) -> Result<DownloadStream, Status> {
+        let settings = self.settings()?;
+        let link = signed_link(settings, &request)?;
+        if request.expires_at <= micros(self.messaging.now()) {
+            return Err(link_refused());
+        }
+        let target = self.target(&link).await?;
+        if !servable(settings, &target) {
+            return Err(blocked());
+        }
+        let mut read = self.open(target.id).await?;
+        self.messaging
+            .record_attachment_access(link.reader(), &target)
+            .await
+            .map_err(domain_error)?;
+        read.body = verified(read.body, &target.sha256);
+        Ok(parts(head(&target, read.size, request.expires_at), read))
+    }
+
+    /// The attachment the link may read: for an owner link, one the owner may read through
+    /// the agent.
+    async fn target(&self, link: &Link) -> Result<Attachment, Status> {
+        let found = match link.owner {
+            Some(owner) => {
+                self.messaging
+                    .owner_download_target(owner, link.user, link.attachment)
+                    .await
+            }
+            None => {
+                self.messaging
+                    .download_target(link.attachment, link.user)
+                    .await
+            }
+        };
+        found.map_err(domain_error)?.ok_or_else(not_found)
+    }
+
+    /// The stored bytes of `id`.
+    async fn open(&self, id: AttachmentId) -> Result<BlobRead, Status> {
+        let record = self.blob_record(id).await?;
+        if let Some(read) = self.bytes.read(id, &record).await.map_err(domain_error)? {
+            return Ok(read);
+        }
+        // A verified online migration may have switched and retired the old generation
+        // between the metadata lookup and opening the byte stream.
+        let current = self.blob_record(id).await?;
+        if current == record {
+            return Err(not_found());
+        }
+        let read = self.bytes.read(id, &current).await.map_err(domain_error)?;
+        read.ok_or_else(not_found)
+    }
+
+    async fn blob_record(&self, id: AttachmentId) -> Result<BlobRecord, Status> {
+        let record = self.messaging.attachment_store().blob_record(id).await;
+        record.map_err(domain_error)?.ok_or_else(not_found)
+    }
+}
+
+/// Whether the content may be handed out: it is cleared by any scan, and neither the SHA-256
+/// of the stored bytes nor that of the upload is on the blocklist.
+fn servable(settings: &AttachmentSettings, target: &Attachment) -> bool {
+    let uploaded = target.file.upload_sha256.as_deref().unwrap_or_default();
+    target.file.scan_state.downloadable()
+        && !settings.blocklist.contains(&target.sha256)
+        && !settings.blocklist.contains(uploaded)
+}
+
+#[cfg(test)]
+mod tests;

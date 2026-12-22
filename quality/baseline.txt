@@ -150,7 +150,6 @@ cognitive	crates/push-mcp-connections validate	20
 cognitive	crates/push-media gif_image_offsets (tests)	11
 cognitive	crates/push-media jpeg	12
 cognitive	crates/push-media strip	20
-cognitive	crates/push-message-svc <AttachmentsApi as Attachments>::download	17
 cognitive	crates/push-message-svc AttachmentBytes::repair	13
 cognitive	crates/push-message-svc ByteConfig::from_lookup	12
 cognitive	crates/push-message-svc CallService::invite	18
@@ -365,7 +364,6 @@ cyclomatic	crates/push-mcp-connections server (tests)	11
 cyclomatic	crates/push-mcp-connections validate	20
 cyclomatic	crates/push-mcp-connections write_tree	15
 cyclomatic	crates/push-media strip	13
-cyclomatic	crates/push-message-svc <AttachmentsApi as Attachments>::download	12
 cyclomatic	crates/push-message-svc ByteConfig::from_lookup	11
 cyclomatic	crates/push-message-svc CallService::invite	14
 cyclomatic	crates/push-message-svc RedisCalls::apply	11
@@ -537,12 +535,11 @@ file-lines	crates/push-gateway/tests/gateway.rs (tests)	1536
 file-lines	crates/push-load/src/calls.rs (tests)	1241
 file-lines	crates/push-mcp-connections/src/runtime.rs	817
 file-lines	crates/push-mcp-connections/src/runtime/tests.rs (tests)	1935
-file-lines	crates/push-message-svc/src/attachments.rs	510
 file-lines	crates/push-message-svc/src/attachments/tests.rs (tests)	1412
 file-lines	crates/push-message-svc/src/calls/mod.rs	678
 file-lines	crates/push-message-svc/src/grpc.rs	512
 file-lines	crates/push-message-svc/src/requests/tests.rs (tests)	1476
-file-lines	crates/push-message-svc/src/server.rs	536
+file-lines	crates/push-message-svc/src/server.rs	534
 file-lines	crates/push-message-svc/tests/calls_service.rs (tests)	1270
 file-lines	crates/push-message-svc/tests/service.rs (tests)	1115
 file-lines	crates/push-sdk/src/auth.rs	621
@@ -628,7 +625,6 @@ function-lines	crates/push-gateway Config::from_lookup	112
 function-lines	crates/push-gateway Connected::run	129
 function-lines	crates/push-gateway Session::on_binary	62
 function-lines	crates/push-gateway converse	111
-function-lines	crates/push-gateway download	81
 function-lines	crates/push-gateway identify	135
 function-lines	crates/push-gateway serve	142
 function-lines	crates/push-gateway subscribe	149
@@ -645,7 +641,6 @@ function-lines	crates/push-mcp-connections parse_callback	70
 function-lines	crates/push-mcp-connections private_redirect	81
 function-lines	crates/push-mcp-connections store_worker	68
 function-lines	crates/push-mcp-connections validate	65
-function-lines	crates/push-message-svc <AttachmentsApi as Attachments>::download	94
 function-lines	crates/push-message-svc CallService::commit	75
 function-lines	crates/push-message-svc CallService::invite	105
 function-lines	crates/push-message-svc Config::from_lookup	107
@@ -655,7 +650,7 @@ function-lines	crates/push-message-svc attachment_operation	66
 function-lines	crates/push-message-svc frame_event	73
 function-lines	crates/push-message-svc get_presence	68
 function-lines	crates/push-message-svc notifications	146
-function-lines	crates/push-message-svc serve	325
+function-lines	crates/push-message-svc serve	324
 function-lines	crates/push-message-svc signal	84
 function-lines	crates/push-sdk <CallEvent as Debug>::fmt	70
 function-lines	crates/push-sdk AuthApi::agent_history	66

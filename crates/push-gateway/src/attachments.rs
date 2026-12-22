@@ -24,7 +24,7 @@ use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -44,10 +44,12 @@ use tonic::service::interceptor::InterceptedService;
 use tonic::transport::Channel;
 use uuid::Uuid;
 
+mod download_headers;
 mod upload_file;
 
 use crate::server::{BearerToken, verify};
 use crate::tokens::{Claims, TokenError, Verifier};
+use download_headers::download_headers;
 use upload_file::UploadRequest;
 
 /// message-svc's `Attachments` API, every call carrying the gateway's internal token.
@@ -55,8 +57,6 @@ pub(crate) type AttachmentsApi = AttachmentsClient<InterceptedService<Channel, B
 
 /// The bytes of one chunk sent to message-svc.
 const CHUNK: usize = 64 * 1024;
-
-const SECURITY_POLICY: &str = "default-src 'none'; img-src 'self'";
 
 /// The least time a download's body gets, however soon its link expires.
 const MIN_BODY_TIME: Duration = Duration::from_secs(60);
@@ -490,31 +490,7 @@ async fn download(
     let now = unix_micros();
     let chunks = within(chunks, body_deadline(head.link_expires_at, now));
     let max_age = cache_seconds(head.link_expires_at, now);
-    let headers = [
-        (header::CONTENT_TYPE, media_type),
-        (header::CONTENT_LENGTH, HeaderValue::from(head.size)),
-        (
-            header::CONTENT_DISPOSITION,
-            HeaderValue::from_static("inline"),
-        ),
-        (
-            header::X_CONTENT_TYPE_OPTIONS,
-            HeaderValue::from_static("nosniff"),
-        ),
-        (
-            header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static(SECURITY_POLICY),
-        ),
-        (
-            header::CACHE_CONTROL,
-            HeaderValue::from_str(&format!("private, max-age={max_age}"))
-                .expect("a valid header value"),
-        ),
-        (
-            HeaderName::from_static("cross-origin-resource-policy"),
-            HeaderValue::from_static("same-site"),
-        ),
-    ];
+    let headers = download_headers(&head, media_type, max_age);
     (StatusCode::OK, headers, Body::from_stream(chunks)).into_response()
 }
 
@@ -523,6 +499,15 @@ fn download_refused(status: &tonic::Status) -> Response {
     match status.code() {
         Code::PermissionDenied => forbidden(),
         Code::NotFound => not_found(),
+        Code::FailedPrecondition
+            if error_from_status(status).code() == ErrorCode::AttachmentBlocked =>
+        {
+            refusal(
+                StatusCode::FORBIDDEN,
+                "blocked_content",
+                "this content is blocked",
+            )
+        }
         other => {
             tracing::warn!(code = ?other, "a download failed");
             unavailable()

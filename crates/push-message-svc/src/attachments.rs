@@ -17,21 +17,19 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use chrono::DateTime;
-use futures_util::{Stream, StreamExt, stream};
+use futures_util::Stream;
 use hmac::{Hmac, Mac};
 use prost::bytes::Bytes;
 use push_credentials::Rejected;
 use push_domain::{
-    Attachment, AttachmentId, Clock, DomainResult, Entry, GcReport, Messaging, Notifier, Store,
-    UserId,
+    Attachment, Clock, DomainResult, Entry, GcReport, Messaging, Notifier, Store, UserId,
 };
 use push_media::MediaError;
+use push_proto::error_status;
 use push_proto::internal::v1::{
-    DownloadHead, DownloadPart, DownloadRequest, UploadPart, UploadReply, attachments_server,
-    download_part,
+    DownloadPart, DownloadRequest, UploadPart, UploadReply, attachments_server,
 };
 use push_proto::v1::{self, Deliver, ErrorCode};
-use push_proto::{error_status, id};
 use sha2::Sha256;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
@@ -436,100 +434,9 @@ where
         &self,
         request: Request<DownloadRequest>,
     ) -> Result<Response<Self::DownloadStream>, Status> {
-        let settings = self.settings()?;
-        let request = request.into_inner();
-        let (Ok(attachment), Ok(user)) = (id(&request.attachment_id), id(&request.user_id)) else {
-            return Err(link_refused());
-        };
-        // The gateway treats the signature as opaque. Owner links authenticate both
-        // principals, so stripping or replacing this prefix cannot turn one into a
-        // normal member link.
-        let (owner, signature) = match request.signature.strip_prefix("owner.") {
-            Some(parts) => {
-                let Some((owner, signature)) = parts.split_once('.') else {
-                    return Err(link_refused());
-                };
-                let Ok(owner) = Uuid::parse_str(owner) else {
-                    return Err(link_refused());
-                };
-                (Some(UserId(owner)), signature)
-            }
-            None => (None, request.signature.as_str()),
-        };
-        let keys = settings.keys.current();
-        let signed = match owner {
-            Some(owner) => {
-                keys.verify_owner(attachment, request.expires_at, user, owner.0, signature)
-            }
-            None => keys.verify(attachment, request.expires_at, user, signature),
-        };
-        if !signed || request.expires_at <= micros(self.messaging.now()) {
-            return Err(link_refused());
-        }
-        let target = match owner {
-            Some(owner) => {
-                self.messaging
-                    .owner_download_target(owner, UserId(user), AttachmentId(attachment))
-                    .await
-            }
-            None => {
-                self.messaging
-                    .download_target(AttachmentId(attachment), UserId(user))
-                    .await
-            }
-        }
-        .map_err(domain_error)?
-        .ok_or_else(not_found)?;
-        let metadata = self.messaging.attachment_store();
-        let bytes = &self.bytes;
-        let read = {
-            let record = metadata
-                .blob_record(target.id)
-                .await
-                .map_err(domain_error)?
-                .ok_or_else(not_found)?;
-            let read = bytes.read(target.id, &record).await.map_err(domain_error)?;
-            if read.is_none() {
-                // A verified online migration may have switched and retired the old generation
-                // between the metadata lookup and opening the byte stream.
-                let current = metadata
-                    .blob_record(target.id)
-                    .await
-                    .map_err(domain_error)?
-                    .ok_or_else(not_found)?;
-                if current != record {
-                    bytes
-                        .read(target.id, &current)
-                        .await
-                        .map_err(domain_error)?
-                } else {
-                    None
-                }
-            } else {
-                read
-            }
-        }
-        .ok_or_else(not_found)?;
-        let head = DownloadPart {
-            part: Some(download_part::Part::Head(DownloadHead {
-                media_type: target.media_type,
-                size: read.size,
-                link_expires_at: request.expires_at,
-            })),
-        };
-        let parts = stream::once(async { Ok(head) }).chain(read.body.flat_map(|part| {
-            stream::iter(match part {
-                Ok(part) => chunks(part)
-                    .map(|chunk| {
-                        Ok(DownloadPart {
-                            part: Some(download_part::Part::Chunk(chunk)),
-                        })
-                    })
-                    .collect::<Vec<_>>(),
-                Err(error) => vec![Err(domain_error(error))],
-            })
-        }));
-        Ok(Response::new(Box::pin(parts)))
+        self.download_parts(request.into_inner())
+            .await
+            .map(Response::new)
     }
 }
 
@@ -614,6 +521,7 @@ pub async fn run_garbage_collection<S, C, N>(
     }
 }
 
+mod download;
 mod file_upload;
 mod upload;
 mod wire;

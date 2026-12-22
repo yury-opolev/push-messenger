@@ -181,19 +181,27 @@ image until it expires, so do not log or share links. Owner-view links
 identities and downloads re-check current ownership and the agent's message visibility.
 Do not parse or construct either form of signature in clients.
 
-Success is `200 OK`, the image streamed with these headers:
+Success is `200 OK`, the bytes streamed with these headers:
 
-| Header | Value |
-|---|---|
-| `Content-Type` | the stored type (`image/png`, `image/jpeg`, `image/webp` or `image/gif`) |
-| `Content-Length` | the stored size, equal to `Attachment.size` |
-| `Content-Disposition` | `inline` |
-| `X-Content-Type-Options` | `nosniff` |
-| `Content-Security-Policy` | `default-src 'none'; img-src 'self'` |
-| `Cache-Control` | `private, max-age=<seconds left of the link>` |
-| `Cross-Origin-Resource-Policy` | `same-site` |
+| Header | Image | File |
+|---|---|---|
+| `Content-Type` | the stored type (`image/png`, `image/jpeg`, `image/webp` or `image/gif`) | the stored type |
+| `Content-Length` | the stored size, equal to `Attachment.size` | the same |
+| `Content-Disposition` | `inline` | `attachment; filename="<ASCII name>"; filename*=UTF-8''<RFC 8187 name>` |
+| `X-Content-Type-Options` | `nosniff` | `nosniff` |
+| `Content-Security-Policy` | `default-src 'none'; img-src 'self'` | `sandbox; default-src 'none'` |
+| `Cache-Control` | `private, max-age=<seconds left of the link>` | `private, no-store` |
+| `Content-Digest`, `Repr-Digest` | `sha-256=:<base64>:` | the same |
+| `Cross-Origin-Resource-Policy` | `same-site` | `same-site` |
 
-The bytes hash to `Attachment.sha256`. The body must be sent within what is left of the
+The bytes hash to `Attachment.sha256`. A file downloads under its cleaned name, ending in the
+extension that fits its stored type: `invoice.pdf.hta` stored as text downloads as
+`invoice.pdf.hta.txt`. The server checks the SHA-256 while it streams. If the stored bytes do not
+match, it holds back the last part and ends the response with an error, so the client sees a
+broken transfer. It counts the failure in `push_attachment_integrity_failures_total`. An image
+stored without a digest is not checked.
+
+The body must be sent within what is left of the
 link's lifetime, at least 60 seconds and at most 10 minutes; a body still streaming then
 is cut off (the response ends with an error rather than short).
 
@@ -202,6 +210,7 @@ Errors:
 | Status | `error` | When |
 |---|---|---|
 | `403` | `forbidden` | the signature is wrong, the link has expired, or a query parameter is missing or malformed: ask for a new link |
+| `403` | `blocked_content` | the SHA-256 is on the hash blocklist, or the file is not cleared by a scan. A hash added after the upload blocks the download |
 | `404` | `not_found` | the path is not a UUID, the attachment does not exist or was deleted, its message was deleted, or the link's user can no longer see the message |
 | `429` | `rate_limited` | the link's user already has 4 downloads streaming from this gateway; `Retry-After: 1` |
 | `503` | `unavailable` | too many attachment requests at once, or message-svc is unreachable; `Retry-After: 1` |
@@ -804,8 +813,8 @@ same 10-second drain as WebSockets.
 ### 8.3 File settings (message-svc only)
 
 File attachments are in progress. Uploads of files up to 100 MiB work, buffered in memory, and
-`Ready` carries the limits. The download of files with safe headers, scanning and the clients
-arrive in later stages. Leave `files.enabled` off until then.
+`Ready` carries the limits. Files download with safe headers and are checked against their
+digest. Scanning and the clients arrive in later stages. Leave `files.enabled` off until then.
 
 | Variable | Meaning | Default |
 |---|---|---|

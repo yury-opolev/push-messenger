@@ -20,7 +20,7 @@ pub(super) fn attachment(attachment: Attachment) -> v1::Attachment {
     }
 }
 
-fn kind(kind: AttachmentKind) -> v1::AttachmentKind {
+pub(super) fn kind(kind: AttachmentKind) -> v1::AttachmentKind {
     match kind {
         AttachmentKind::Image => v1::AttachmentKind::Image,
         AttachmentKind::File => v1::AttachmentKind::File,

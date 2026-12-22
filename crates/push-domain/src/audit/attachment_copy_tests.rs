@@ -151,3 +151,46 @@ async fn bytes_mode_falls_back_to_the_hash_for_bytes_kept_in_the_database() {
     assert_eq!(proof(&record), AttachmentProof::Hash(Hash(SHA256)));
     assert!(!copy_queued(&svc, id).await);
 }
+
+async fn accessed_records(svc: &TestService) -> Vec<AuditRecord> {
+    let mut tx = svc.store.begin().await.unwrap();
+    let rows = tx.audit_outbox(0, 100).await.unwrap();
+    tx.rollback().await.unwrap();
+    let accessed = |record: &AuditRecord| record.body.kind() == RecordKind::AttachmentAccessed;
+    rows.into_iter()
+        .map(|row| row.record)
+        .filter(accessed)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_download_queues_who_read_which_attachment_of_which_message() {
+    let (svc, id, _) = sent(AttachmentMode::Hash, encrypted).await;
+    let attachment = svc.store.get(id).await.unwrap().unwrap();
+
+    svc.record_attachment_access(attachment.uploader, &attachment)
+        .await
+        .unwrap();
+
+    let [record] = accessed_records(&svc).await.try_into().unwrap();
+    assert_eq!(record.actor.id, attachment.uploader.0);
+    assert_eq!(record.conversation_id, attachment.conversation.map(|c| c.0));
+    let Body::Plain(Payload::AttachmentAccessed(accessed)) = record.body else {
+        panic!("not a plain attachment.accessed");
+    };
+    assert_eq!(accessed.attachment_id, id.0);
+    assert_eq!(Some(accessed.message_id), attachment.message.map(|m| m.0));
+}
+
+#[tokio::test]
+async fn an_unclaimed_attachment_is_not_a_message_and_records_nothing() {
+    let (svc, id, _) = sent(AttachmentMode::Hash, encrypted).await;
+    let mut attachment = svc.store.get(id).await.unwrap().unwrap();
+    attachment.message = None;
+
+    svc.record_attachment_access(attachment.uploader, &attachment)
+        .await
+        .unwrap();
+
+    assert!(accessed_records(&svc).await.is_empty());
+}

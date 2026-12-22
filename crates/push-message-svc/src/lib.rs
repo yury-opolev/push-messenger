@@ -41,6 +41,7 @@ mod requests;
 mod server;
 mod sizes;
 mod templates;
+mod verify_stream;
 
 pub use attachments::{
     AttachmentSettings, AttachmentsApi, LinkKeys, collect_garbage, link_path,

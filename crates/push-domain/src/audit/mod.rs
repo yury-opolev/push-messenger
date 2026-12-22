@@ -4,6 +4,7 @@
 //! conversation does so only when the conversation rule says the conversation is recorded.
 //! With audit off, nothing here runs and nothing is stored.
 
+mod accessed;
 mod agent_actions;
 #[cfg(test)]
 mod agent_actions_tests;

@@ -1,6 +1,6 @@
 use super::{
     Decision, DenyReason, Detected, FileFamily, FilePolicy, PolicyMode, detect, download_file_name,
-    reconcile,
+    reconcile, stored_extension,
 };
 
 fn media(head: &[u8]) -> &'static str {
@@ -221,6 +221,20 @@ fn a_long_download_name_keeps_the_extension_within_the_limit() {
     let name = download_file_name(&"é".repeat(300), "pdf");
     assert!(name.len() <= 255 && name.ends_with(".pdf"));
     assert_eq!(download_file_name(&name, "pdf"), name);
+}
+
+#[test]
+fn a_stored_file_downloads_under_the_extension_that_fits_its_type() {
+    assert_eq!(stored_extension("application/pdf", "report.PDF"), "pdf");
+    assert_eq!(
+        stored_extension("application/pdf", "invoice.pdf.hta"),
+        "pdf"
+    );
+    assert_eq!(stored_extension("application/pdf", "report"), "pdf");
+    assert_eq!(stored_extension("text/plain", "notes.toml"), "toml");
+    assert_eq!(stored_extension("application/x-unknown", "a.hta"), "");
+    let name = download_file_name("invoice.pdf.hta", &stored_extension("text/plain", "x.hta"));
+    assert_eq!(name, "invoice.pdf.hta.txt");
 }
 
 mod properties {
