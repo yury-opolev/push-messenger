@@ -7,8 +7,8 @@ use crate::entra::EntraSignIn;
 use crate::identity::Authenticator;
 
 impl Auth {
-    /// Every authenticator offered, in this order: Entra ID, `entra-app`, `agent-key`, then
-    /// the external one.
+    /// Every authenticator offered, in this order: Entra ID, `entra-app`, `agent-key`, the
+    /// external one, then the OpenID providers.
     pub fn authenticators(&self) -> Vec<Arc<dyn Authenticator>> {
         let mut offered: Vec<Arc<dyn Authenticator>> = Vec::new();
         if let Some(entra) = &self.sign_in.entra {
@@ -23,6 +23,9 @@ impl Auth {
         if let Some(external) = &self.identity.external {
             offered.push(external.clone());
         }
+        for provider in &self.oidc {
+            offered.push(provider.clone());
+        }
         offered
     }
 
@@ -33,14 +36,19 @@ impl Auth {
             .find(|authenticator| authenticator.provider() == provider)
     }
 
-    /// Whether `route` is the external authenticator's sign-in route, unless its provider
-    /// id is `entra` (whose route keeps Entra ID's events).
+    /// Whether `route` is the sign-in route of `entra-app`, of an OpenID provider or of the
+    /// external authenticator, unless its provider id is `entra` (whose route keeps Entra
+    /// ID's events).
     pub(crate) fn is_external_route(&self, route: &str) -> bool {
         (self.identity.entra_app.is_some() && route == "/v1/auth/entra-app")
             || self.identity.external.as_ref().is_some_and(|external| {
                 external.provider() != crate::identity::ENTRA_PROVIDER
                     && route.strip_prefix("/v1/auth/") == Some(external.provider())
             })
+            || self
+                .oidc
+                .iter()
+                .any(|oidc| route.strip_prefix("/v1/auth/") == Some(oidc.provider()))
     }
 
     /// Whether an external token validator checks the tokens of `provider`: only the

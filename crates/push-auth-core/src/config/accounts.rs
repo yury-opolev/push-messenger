@@ -1,11 +1,23 @@
-//! Account settings read from the environment: the agent quota per owner and the header
-//! that carries the client address.
+//! Account settings read from the environment: the OpenID providers that may sign in, the
+//! agent quota per owner, who may join and the header that carries the client address.
 
 use axum::http::HeaderName;
 
-use super::ConfigError;
+use super::{ConfigError, redacted};
 use crate::entra::Providers;
 use crate::join_policy::JoinPolicy;
+use crate::oidc::OidcSettings;
+
+/// `PUSH_OIDC_PROVIDERS`: the OpenID providers that may sign in; unset or empty is none. The
+/// error never shows the value.
+pub(crate) fn oidc_providers(
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<Vec<OidcSettings>, ConfigError> {
+    let Some(value) = lookup("PUSH_OIDC_PROVIDERS").filter(|value| !value.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    OidcSettings::parse_list(&value).map_err(|reason| redacted("PUSH_OIDC_PROVIDERS", reason))
+}
 
 /// `PUSH_AGENTS_PER_USER`: active and unexpired pending agents per human owner, 0 to 100
 /// (default 2).

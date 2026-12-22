@@ -11,6 +11,10 @@ use push_store::{Connector, grant_runtime_access, is_permanent_startup, tokens_f
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
+mod overrides;
+
+use overrides::check_overrides;
+
 use crate::admin::{AdminApi, admin_router};
 use crate::agent_key::AgentKeySignIn;
 use crate::api::{Api, router};
@@ -18,13 +22,11 @@ use crate::calls::{CallLog, GrpcCalls, NoCalls};
 use crate::config::{Config, MigrateConfig};
 use crate::db::{MIGRATOR, grant_worker_access_on};
 use crate::directory::{Directory, GrpcDirectory, NoDirectory, message_svc_with_bearer};
-use crate::entra::{EntraSignIn, Providers};
-use crate::identity::{
-    AGENT_PROVIDERS, Admission, Authenticator, ENTRA_PROVIDER, MAX_SESSION_LIMIT,
-    RESERVED_PROVIDER_IDS, is_provider_id,
-};
+use crate::entra::{EntraAppSignIn, EntraSignIn};
+use crate::identity::{Admission, Authenticator};
 use crate::limits::{Limits, RedisCounter};
 use crate::links::LinkSigner;
+use crate::oidc::OidcSignIn;
 use crate::owners::{AgentOwnerApi, GrpcAgentOwners, NoAgentOwners};
 use crate::password::Passwords;
 use crate::secrets::Secrets;
@@ -84,7 +86,7 @@ pub async fn serve_with(
     shutdown: CancellationToken,
     overrides: Overrides,
 ) -> anyhow::Result<()> {
-    check_overrides(&config.providers, &overrides).map_err(anyhow::Error::msg)?;
+    check_overrides(&config.providers, &config.oidc, &overrides).map_err(anyhow::Error::msg)?;
     // Every secret is read through its handle when used, so a reloaded file takes effect
     // at once; with reload off the handles never change.
     let reloader = SecretReloader::new(config.reload.clone());
@@ -152,22 +154,12 @@ pub async fn serve_with(
     );
 
     push_credentials::install_crypto_provider();
-    // Built before the datastores, so a bad Entra ID setting stops start-up at once.
-    let entra = match &config.entra {
-        Some(settings) => Some(EntraSignIn::new(settings.clone()).map_err(anyhow::Error::msg)?),
-        None => None,
-    };
-    let entra_app = match (&entra, &config.entra_app) {
-        (Some(verifier), Some(settings)) => {
-            Some(verifier.app(settings.clone()).map_err(anyhow::Error::msg)?)
-        }
-        _ => None,
-    };
-    let entra = entra.filter(|_| config.providers.entra);
-    // The agent-key authenticator needs the pool, but its settings are checked now too.
-    if let Some(settings) = &config.agent_key {
-        crate::agent_key::check(settings).map_err(anyhow::Error::msg)?;
-    }
+    // Built before the datastores, so a bad sign-in setting stops start-up at once.
+    let TokenSignIns {
+        entra,
+        entra_app,
+        oidc,
+    } = token_sign_ins(&config).map_err(anyhow::Error::msg)?;
     let azure = config
         .azure
         .as_ref()
@@ -220,7 +212,7 @@ pub async fn serve_with(
         return finish(health_server).await;
     };
 
-    log_sign_in_mode(&config.providers);
+    log_sign_in_mode(&config.providers, !config.oidc.is_empty());
     let auth = Auth::new(
         pool.clone(),
         Settings {
@@ -240,7 +232,8 @@ pub async fn serve_with(
     .with_sign_in(SignIn {
         password: config.providers.password,
         entra,
-    });
+    })
+    .with_oidc(oidc);
     let auth = match entra_app {
         Some(app) => auth.with_entra_app(app),
         None => auth,
@@ -351,79 +344,31 @@ pub async fn serve_with(
     finish(health_server).await
 }
 
-/// Whether `overrides` agree with `providers` (spec D7): `external` exactly with an
-/// authenticator, whose id is a provider id, no route of its own, not `entra` beside the
-/// built-in Entra ID check, with a maximum session of 1 s to 720 h; an admission only with
-/// a sign-in by token to ask it. The error says what to change.
-pub(crate) fn check_overrides(providers: &Providers, overrides: &Overrides) -> Result<(), String> {
-    match (&overrides.authenticator, providers.external) {
-        (None, true) => {
-            return Err(
-                "PUSH_AUTH_PROVIDERS names external, but no authenticator was \
-                        supplied: external needs a push-auth of one's own that passes \
-                        Overrides.authenticator to serve_with"
-                    .to_owned(),
-            );
-        }
-        (Some(_), false) => {
-            return Err(
-                "an authenticator was supplied in Overrides, but PUSH_AUTH_PROVIDERS \
-                        does not name external: add external to it, or supply none"
-                    .to_owned(),
-            );
-        }
-        (Some(authenticator), true) => {
-            let id = authenticator.provider();
-            if !is_provider_id(id) {
-                return Err(format!(
-                    "the provider id {id:?} of the authenticator in Overrides is not a \
-                     provider id: 1 to 32 lower-case letters, digits or -, starting with a \
-                     letter (PUSH_AUTH_PROVIDERS names external)"
-                ));
-            }
-            if RESERVED_PROVIDER_IDS.contains(&id) {
-                return Err(format!(
-                    "the provider id {id:?} of the authenticator in Overrides is a route of \
-                     push-auth (/v1/auth/{id}): choose another (PUSH_AUTH_PROVIDERS names \
-                     external)"
-                ));
-            }
-            if AGENT_PROVIDERS.contains(&id) {
-                return Err(format!(
-                    "{id} is a built-in provider: explicitly enable it in \
-                     PUSH_AUTH_PROVIDERS, not an Overrides authenticator"
-                ));
-            }
-            if providers.entra && id == ENTRA_PROVIDER {
-                return Err("PUSH_AUTH_PROVIDERS names entra and external, but the \
-                            authenticator in Overrides has the id entra too: drop entra \
-                            from PUSH_AUTH_PROVIDERS or give it another id"
-                    .to_owned());
-            }
-            let session = authenticator.max_session();
-            if session < Duration::from_secs(1) || session > MAX_SESSION_LIMIT {
-                return Err(format!(
-                    "the maximum session of the authenticator {id:?} in Overrides must be \
-                     1 s to 720 h (PUSH_AUTH_PROVIDERS names external)"
-                ));
-            }
-        }
-        (None, false) => {}
+/// The sign-ins by token that are built from the configuration alone.
+struct TokenSignIns {
+    /// Only when `entra` is offered.
+    entra: Option<EntraSignIn>,
+    entra_app: Option<EntraAppSignIn>,
+    oidc: Vec<OidcSignIn>,
+}
+
+/// Builds [`TokenSignIns`], and checks the settings of `agent-key`, whose authenticator
+/// needs the database.
+fn token_sign_ins(config: &Config) -> Result<TokenSignIns, String> {
+    let entra = config.entra.clone().map(EntraSignIn::new).transpose()?;
+    let entra_app = match (&entra, &config.entra_app) {
+        (Some(verifier), Some(settings)) => Some(verifier.app(settings.clone())?),
+        _ => None,
+    };
+    if let Some(settings) = &config.agent_key {
+        crate::agent_key::check(settings)?;
     }
-    if overrides.admission.is_some()
-        && !providers.entra
-        && !providers.entra_app
-        && !providers.agent_key
-        && !providers.external
-    {
-        return Err(
-            "an admission was supplied in Overrides, but PUSH_AUTH_PROVIDERS names \
-                    no sign-in by token (entra, entra-app, agent-key or external): no sign-in \
-                    would ask it"
-                .to_owned(),
-        );
-    }
-    Ok(())
+    let oidc = config.oidc.iter().cloned().map(OidcSignIn::new);
+    Ok(TokenSignIns {
+        entra: entra.filter(|_| config.providers.entra),
+        entra_app,
+        oidc: oidc.collect::<Result<_, _>>()?,
+    })
 }
 
 /// `push-auth migrate`: applies the `auth` migrations (checking that `citext` is
@@ -531,149 +476,4 @@ pub(crate) fn password_sweeper(
             }
         }
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use super::*;
-    use crate::tests::RequireGroup;
-
-    /// An authenticator of `provider` whose sessions last `session`.
-    #[derive(Debug)]
-    struct Fixed(&'static str, Duration);
-
-    #[async_trait::async_trait]
-    impl Authenticator for Fixed {
-        fn provider(&self) -> &str {
-            self.0
-        }
-
-        fn max_session(&self) -> Duration {
-            self.1
-        }
-
-        async fn authenticate(
-            &self,
-            _token: &str,
-        ) -> Result<crate::Principal, crate::AuthenticationError> {
-            Err(crate::AuthenticationError::Rejected("fixed"))
-        }
-    }
-
-    fn providers(names: &str) -> Providers {
-        Providers::parse(Some(names)).unwrap()
-    }
-
-    fn with(provider: &'static str, session: Duration) -> Overrides {
-        Overrides {
-            authenticator: Some(Arc::new(Fixed(provider, session))),
-            admission: None,
-        }
-    }
-
-    #[test]
-    fn overrides_and_providers_must_agree() {
-        let hour = Duration::from_secs(3600);
-        for (names, overrides) in [
-            ("password", Overrides::default()),
-            ("password,entra", Overrides::default()),
-            ("external", with("acme", hour)),
-            ("entra,external", with("acme-id", hour)),
-            ("entra-app,external", with("acme-id", hour)),
-            ("external", with("entra", Duration::from_secs(720 * 3600))),
-            ("password,external", with("a", Duration::from_secs(1))),
-            (
-                "entra",
-                Overrides {
-                    authenticator: None,
-                    admission: Some(RequireGroup::new("staff")),
-                },
-            ),
-            (
-                "entra-app",
-                Overrides {
-                    authenticator: None,
-                    admission: Some(RequireGroup::new("agents")),
-                },
-            ),
-            (
-                "agent-key",
-                Overrides {
-                    authenticator: None,
-                    admission: Some(RequireGroup::new("agents")),
-                },
-            ),
-        ] {
-            assert_eq!(
-                check_overrides(&providers(names), &overrides),
-                Ok(()),
-                "{names}"
-            );
-        }
-        let refused = [
-            ("external", Overrides::default(), "Overrides.authenticator"),
-            (
-                "password,entra",
-                with("acme", hour),
-                "does not name external",
-            ),
-            ("external", with("Acme", hour), "is not a provider id"),
-            ("external", with("a b", hour), "is not a provider id"),
-            (
-                "external",
-                with("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", hour),
-                "is not a provider id",
-            ),
-            ("entra,external", with("entra", hour), "entra too"),
-            ("external", with("entra-app", hour), "built-in provider"),
-            ("external", with("agent-key", hour), "built-in provider"),
-            (
-                "agent-key,external",
-                with("agent-key", hour),
-                "built-in provider",
-            ),
-            (
-                "entra-app,external",
-                with("entra-app", hour),
-                "built-in provider",
-            ),
-            ("external", with("acme", Duration::ZERO), "1 s to 720 h"),
-            (
-                "external",
-                with("acme", Duration::from_secs(720 * 3600 + 1)),
-                "1 s to 720 h",
-            ),
-            (
-                "password",
-                Overrides {
-                    authenticator: None,
-                    admission: Some(RequireGroup::new("staff")),
-                },
-                "no sign-in by token",
-            ),
-        ];
-        for (names, overrides, expected) in refused {
-            let message = check_overrides(&providers(names), &overrides).unwrap_err();
-            assert!(message.contains(expected), "{names}: {message}");
-            if expected == "no sign-in by token" {
-                assert!(
-                    message.contains("agent-key") && message.contains("entra-app"),
-                    "{message}"
-                );
-            }
-            assert!(
-                message.contains("PUSH_AUTH_PROVIDERS") || message.contains("Overrides"),
-                "{message}"
-            );
-        }
-        for route in ["signup", "verify", "login", "password", "refresh", "jwks"] {
-            let message = check_overrides(&providers("external"), &with(route, hour)).unwrap_err();
-            assert!(
-                message.contains("is a route of push-auth"),
-                "{route}: {message}"
-            );
-        }
-    }
 }

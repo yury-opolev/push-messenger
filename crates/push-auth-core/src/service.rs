@@ -18,6 +18,7 @@ use crate::error::AuthError;
 use crate::identity::{Admission, Authenticator};
 use crate::join_policy::JoinPolicy;
 use crate::links::{LinkClaims, LinkError, LinkSigner, Purpose, password_stamp};
+use crate::oidc::OidcSignIn;
 use crate::outbox::{self, Email, Event, LINK_MINUTES};
 use crate::password::{Checked, HashGate, Passwords};
 use crate::rules;
@@ -56,6 +57,8 @@ pub struct Auth {
     public_url: String,
     sign_in: SignIn,
     identity: Identity,
+    /// The configured OpenID providers ([`Auth::with_oidc`]).
+    pub(crate) oidc: Vec<Arc<OidcSignIn>>,
     pub(crate) agents_per_user: u32,
     join_policy: JoinPolicy,
 }
@@ -93,6 +96,7 @@ impl Auth {
             public_url: settings.public_url.trim_end_matches('/').to_owned(),
             sign_in: SignIn::default(),
             identity: Identity::default(),
+            oidc: Vec::new(),
             agents_per_user: 2,
             join_policy: JoinPolicy::default(),
         }

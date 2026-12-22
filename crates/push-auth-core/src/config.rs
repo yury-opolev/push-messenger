@@ -17,6 +17,7 @@ use crate::agent_key::AgentKeySettings;
 use crate::db::is_role_name;
 use crate::entra::{EntraAppSettings, EntraSettings, Providers, from_config};
 use crate::join_policy::JoinPolicy;
+use crate::oidc::OidcSettings;
 use crate::turn::TurnSettings;
 
 mod accounts;
@@ -67,6 +68,7 @@ mod accounts;
 /// | `PUSH_ENTRA_APP_MAX_SESSION_HOURS` | app-only maximum session age, 1 to 720 | `24` |
 /// | `PUSH_AUTH_AGENT_KEY_AUDIENCE` | with `agent-key`: the `aud` every key assertion must carry, 1 to 256 visible ASCII characters | `PUSH_AUTH_PUBLIC_URL` without a trailing `/` |
 /// | `PUSH_AUTH_AGENT_KEY_MAX_SESSION_HOURS` | with `agent-key`: maximum session age of a key-backed device, 1 to 720 | `24` |
+/// | `PUSH_OIDC_PROVIDERS` | further sign-in by ID token: a JSON list of at most 5 OpenID providers, each `{"id", "issuer", "jwks_url", "client_ids", "max_session_hours"}`, served at `/v1/auth/{id}`; see [`crate::oidc::OidcSettings::parse_list`] | none |
 /// | `PUSH_AGENTS_PER_USER` | active + unexpired pending agents per human owner, 0 to 100; 0 disables reservation/redemption | `2` |
 /// | `PUSH_AUTH_JOIN_POLICY` | `open` (anyone who can sign in gets an account) or `invite` (a new person needs an invitation); `invite` is refused with the `password` provider | `open` |
 /// | `PUSH_AUTH_ADMIN_TOKEN` | the admin API's bearer token, 32 to 256 visible ASCII characters; unset: no admin listener (spec 2026-10-19 D15) | none |
@@ -122,6 +124,8 @@ pub struct Config {
     pub entra_app: Option<EntraAppSettings>,
     /// Key sign-in policy, read only with explicit `agent-key` opt-in.
     pub agent_key: Option<AgentKeySettings>,
+    /// The OpenID providers that may sign in, from `PUSH_OIDC_PROVIDERS`.
+    pub oidc: Vec<OidcSettings>,
     /// Maximum active + unexpired pending agents per human owner (0 disables enrollment).
     pub agents_per_user: u32,
     /// Who may join: anyone who can sign in, or only a person with an invitation.
@@ -186,6 +190,7 @@ impl std::fmt::Debug for Config {
             .field("entra", &self.entra)
             .field("entra_app", &self.entra_app)
             .field("agent_key", &self.agent_key)
+            .field("oidc", &self.oidc)
             .field("agents_per_user", &self.agents_per_user)
             .field("join_policy", &self.join_policy)
             .field(
@@ -322,11 +327,10 @@ impl Config {
             }
         })?;
         let (entra, entra_app) = from_config::entra_settings(lookup_dyn, &providers)?;
-        let agent_key = if providers.agent_key {
-            Some(AgentKeySettings::from_lookup(lookup_dyn, &public_url)?)
-        } else {
-            None
-        };
+        let agent_key = providers
+            .agent_key
+            .then(|| AgentKeySettings::from_lookup(lookup_dyn, &public_url))
+            .transpose()?;
         let admin_token = push_credentials::application_secret(&lookup, "PUSH_AUTH_ADMIN_TOKEN")
             .map_err(problem)?;
         if let Some(token) = &admin_token {
@@ -371,6 +375,7 @@ impl Config {
             entra,
             entra_app,
             agent_key,
+            oidc: accounts::oidc_providers(lookup_dyn)?,
             agents_per_user: accounts::agents_per_user(lookup_dyn)?,
             join_policy: accounts::join_policy(lookup_dyn, &providers)?,
             admin_token,

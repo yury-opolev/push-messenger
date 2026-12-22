@@ -10,6 +10,7 @@ pub(crate) mod testing;
 
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -22,7 +23,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 
 use crate::identity::{AuthenticationError, Authenticator, Principal};
-use crate::service::unix_now;
+use crate::service::{Auth, unix_now};
 use crate::signing_keys::{KeyCache, KeyTiming, http_client, json_document, rsa_keys};
 use claims::IdTokenClaims;
 pub use settings::OidcSettings;
@@ -96,6 +97,16 @@ impl OidcSignIn {
 
     async fn fetch_keys(&self) -> Result<HashMap<String, DecodingKey>, String> {
         rsa_keys(json_document(&self.http, &self.settings.jwks_url).await?)
+    }
+}
+
+impl Auth {
+    /// The service also offering each of `providers` at `/v1/auth/{its id}`. No id may be
+    /// that of another sign-in: two equal routes make the router panic. The ids of one list
+    /// of [`OidcSettings::parse_list`] differ from each other and from the built-in ones.
+    pub fn with_oidc(mut self, providers: Vec<OidcSignIn>) -> Self {
+        self.oidc = providers.into_iter().map(Arc::new).collect();
+        self
     }
 }
 
