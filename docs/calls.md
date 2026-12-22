@@ -605,7 +605,7 @@ health port (8081; empty without TURN settings), labelled by `mode` (`internal`,
 | Metric | Type | Labels |
 |---|---|---|
 | `push_turn_credentials_issued_total` | counter | `mode` (ICE server lists handed out) |
-| `push_turn_credentials_failures_total` | counter | `mode` (requests answered `turn_unavailable`) |
+| `push_turn_credentials_failures_total` | counter | `mode` (requests answered `turn_unavailable`, also to agents of a disabled owner; one such agent that keeps asking adds up to 60 an hour) |
 | `push_turn_provider_requests_total` | counter | `provider`, `outcome`: `ok`, `error` (cloudflare and twilio: calls to the provider; the rest were served from memory) |
 
 coturn's own allocations and relayed traffic: [§13.4](#134-coturn-in-the-chart).
@@ -785,7 +785,7 @@ Errors use the API's format (`{"error": {"code", "message", "retryable"}}`):
 |---|---|---|
 | 401 | `unauthorized`, `token_expired` | no or a bad access token |
 | 429 | `rate_limited` (`Retry-After`) | more than 60 requests per user per hour (600 per IP) |
-| 503 | `turn_unavailable` (`Retry-After: 30`, retryable) | no TURN configured (`calls.enabled` false), or the provider failed or answered with nothing usable. The API never returns servers that could not work |
+| 503 | `turn_unavailable` (`Retry-After: 30`, retryable) | no TURN configured (`calls.enabled` false), the provider failed or answered with nothing usable, or the caller is an agent whose owner is disabled. The answer does not say which. The API never returns servers that could not work |
 
 Client SDKs: push-sdk's `Calls::ice_servers()` ([§18](#18-push-sdk)).
 

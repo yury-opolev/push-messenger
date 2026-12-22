@@ -28,7 +28,9 @@ pub(crate) async fn ice_servers(
     api.limits
         .check(Action::TurnCredentials, ip, Some(&user))
         .await?;
-    let account = api.auth.relay_account(caller.user_id).await?;
+    let Some(account) = api.auth.relay_account(caller.user_id).await? else {
+        return Err(api.turn.refuse());
+    };
     let servers = api.turn.ice_servers(account).await?;
     Ok(Json(json!({
         "ice_servers": servers.servers,
@@ -41,10 +43,10 @@ pub(crate) async fn ice_servers(
 impl Auth {
     /// The account that the relay logins of `user_id` count against: the owner of an agent,
     /// else the person. coturn's quota counts this id, so a person gets no more of the relay
-    /// through agents. `TurnUnavailable` for the agent of a disabled owner: the agent keeps
+    /// through agents. `None` for the agent of a disabled owner: the agent keeps
     /// its sign-in, and must not keep a relay for a person who was shut out.
-    pub(crate) async fn relay_account(&self, user_id: Uuid) -> Result<Uuid, AuthError> {
-        let account: Option<Uuid> = sqlx::query_scalar(
+    pub(crate) async fn relay_account(&self, user_id: Uuid) -> Result<Option<Uuid>, AuthError> {
+        let account = sqlx::query_scalar(
             "SELECT payer.user_id FROM auth.user_account AS account \
              JOIN auth.user_account AS payer \
              ON payer.user_id = coalesce(account.owner_user_id, account.user_id) \
@@ -53,6 +55,6 @@ impl Auth {
         .bind(user_id)
         .fetch_optional(&self.pool)
         .await?;
-        account.ok_or(AuthError::TurnUnavailable)
+        Ok(account)
     }
 }

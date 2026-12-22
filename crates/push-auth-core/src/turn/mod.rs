@@ -452,6 +452,12 @@ impl Turn {
         result
     }
 
+    /// Counts a request that gets no ICE servers whatever the settings, and its answer.
+    pub(crate) fn refuse(&self) -> AuthError {
+        self.metrics.failures.fetch_add(1, Ordering::Relaxed);
+        AuthError::TurnUnavailable
+    }
+
     async fn mint(&self, settings: &TurnSettings, user: Uuid) -> Result<IceServers, AuthError> {
         let now = (self.clock)();
         let mut servers = Vec::new();

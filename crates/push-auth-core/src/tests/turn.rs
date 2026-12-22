@@ -22,7 +22,7 @@ use crate::turn::{Secret, Source, Turn, TurnSettings, rest_credential};
 
 const SECRET: &str = "a-shared-secret-of-the-test-coturn";
 
-fn public(world: &World, turn: Turn) -> Router {
+fn public(world: &World, turn: impl Into<Arc<Turn>>) -> Router {
     router(Api {
         auth: world.auth.clone(),
         limits: Limits::new(Arc::new(MemoryCounter::default())),
@@ -31,7 +31,7 @@ fn public(world: &World, turn: Turn) -> Router {
         templates: Arc::new(NoTemplates),
         call_history: Arc::new(crate::calls::NoCalls),
         agent_owners: Arc::new(crate::owners::NoAgentOwners),
-        turn: Arc::new(turn),
+        turn: turn.into(),
     })
 }
 
@@ -128,11 +128,15 @@ async fn an_agent_of_a_disabled_owner_gets_no_relay_login() {
     let agent = agent_token(&auth, &owner).await;
     world.disable_by_sql(owner.user_id).await;
 
-    let router = public(&world, internal());
+    let turn = Arc::new(internal());
+    let router = public(&world, Arc::clone(&turn));
     let (status, _, body) = ice_servers(&router, Some(&agent.access_token)).await;
 
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert_eq!(body["error"]["code"], "turn_unavailable");
+    let metrics = turn.render_metrics();
+    let counted = "push_turn_credentials_failures_total{mode=\"internal\"} 1";
+    assert!(metrics.contains(counted), "{metrics}");
 }
 
 #[tokio::test]
