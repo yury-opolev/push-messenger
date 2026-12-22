@@ -21,7 +21,7 @@ chrono.workspace = true
 futures-util.workspace = true
 hkdf = "0.12"
 # Last official authentication release declaring Rust 1.85 support.
-google-cloud-auth = { version = "=1.7.0", default-features = false }
+google-cloud-auth = { version = "=1.19.0", default-features = false }
 google-cloud-token = "0.1.2"
 object_store = { version = "0.14.2", default-features = false, features = ["fs", "aws", "azure", "gcp"] }
 push-domain.workspace = true
