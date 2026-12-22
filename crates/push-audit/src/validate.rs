@@ -3,7 +3,10 @@
 //! The chart refuses the same configurations with the same words (`templates/_audit.tpl`).
 
 use crate::choices::{ArchiveFormat, AttachmentMode, Content, Erasure, HotBackend, SinkFailure};
-use crate::config::{AuditConfig, ConfigError, ExportSink, PrimarySink};
+use crate::config::{AuditConfig, ConfigError, PrimarySink};
+
+mod export;
+use export::check_export;
 
 impl AuditConfig {
     /// Checks the settings. Returns the warnings, or every problem at once.
@@ -12,6 +15,8 @@ impl AuditConfig {
         check_requirements(self, &mut problems);
         check_whole_numbers(self, &mut problems);
         check_combinations(self, &mut problems);
+        check_erasure(self, &mut problems);
+        check_hot_rows(self, &mut problems);
         check_sinks(self, &mut problems);
         check_stores(self, &mut problems);
         if problems.is_empty() {
@@ -111,6 +116,31 @@ fn check_combinations(config: &AuditConfig, problems: &mut Vec<String>) {
     }
 }
 
+fn check_erasure(config: &AuditConfig, problems: &mut Vec<String>) {
+    if config.erasure == Erasure::CryptoShred && config.hot.backend != HotBackend::Postgres {
+        problems.push(
+            "audit.erasure cryptoShred requires audit.hot.backend postgres, which keeps the data keys"
+                .to_string(),
+        );
+    }
+}
+
+/// Without crypto-shredding the hot rows of a deleted account are deleted, and that day no
+/// longer verifies from the hot store. So the hot window must end before the retention does.
+fn check_hot_rows(config: &AuditConfig, problems: &mut Vec<String>) {
+    let hot_on = config.hot.backend != HotBackend::None;
+    let shorter = config
+        .retention
+        .deleted_account_days
+        .is_some_and(|days| config.hot.days > days);
+    if hot_on && shorter && config.erasure == Erasure::None {
+        problems.push(
+            "audit.hot.days must not exceed audit.retention.deletedAccountDays unless audit.erasure is cryptoShred"
+                .to_string(),
+        );
+    }
+}
+
 fn check_sinks(config: &AuditConfig, problems: &mut Vec<String>) {
     match &config.sink.primary {
         Some(primary) => check_primary(primary, problems),
@@ -143,20 +173,6 @@ fn check_primary(primary: &PrimarySink, problems: &mut Vec<String>) {
         "audit.sink.primary.keyRef",
         problems,
     );
-}
-
-fn check_export(export: &ExportSink, problems: &mut Vec<String>) {
-    match export.endpoint.as_deref() {
-        Some(endpoint) if !endpoint.is_empty() => {
-            if carries_secrets(endpoint) {
-                problems.push(
-                    "audit.sink.export.endpoint must not carry a query string, fragment or credentials"
-                        .to_string(),
-                );
-            }
-        }
-        _ => require(false, "audit.sink.export.endpoint", problems),
-    }
 }
 
 fn check_stores(config: &AuditConfig, problems: &mut Vec<String>) {
@@ -192,15 +208,23 @@ fn warnings(config: &AuditConfig) -> Vec<String> {
         (retention.days, retention.deleted_account_days),
         (Some(days), Some(deleted)) if days != deleted
     );
+    let mut warnings = Vec::new();
     if differs && config.erasure == Erasure::None {
-        return vec![
+        warnings.push(
             "audit.retention.deletedAccountDays differs from audit.retention.days while audit.erasure is none. \
              The storage lock keeps every record for the longer period. The shorter one applies only to \
              exports and the hot store."
                 .to_string(),
-        ];
+        );
     }
-    Vec::new()
+    if config.backfill && !config.enabled {
+        warnings.push(
+            "audit.backfill does nothing while audit.enabled is false. The backfill runs once, \
+             in the run that first has audit on with it."
+                .to_string(),
+        );
+    }
+    warnings
 }
 
 fn require(present: bool, path: &str, problems: &mut Vec<String>) {

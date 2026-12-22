@@ -52,12 +52,16 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       {{- /* One database after the other: message-svc (which grants push-audit's drain role
-      with auditService.enabled), auth-svc (which grants the worker its access to push_auth),
-      the worker. */}}
+      with auditService.enabled), push-audit's hot database (which grants its roles), auth-svc
+      (which grants the worker its access to push_auth), the worker. */}}
       {{- $steps := list
-        (dict "name" "message-svc" "image" .Values.images.messageSvc "database" $pg.databases.messaging "runtime" $pg.users.messageSvc "drain" (ternary $pg.users.audit "" (eq (include "push.auditServiceEnabled" .) "true")))
+        (dict "name" "message-svc" "image" .Values.images.messageSvc "database" $pg.databases.messaging "runtime" $pg.users.messageSvc "drain" (ternary $pg.users.audit "" (eq (include "push.auditServiceEnabled" .) "true"))) }}
+      {{- if include "push.auditHotEnabled" . }}
+      {{- $steps = append $steps (dict "name" "audit-hot" "image" .Values.images.audit "database" .Values.audit.hot.postgres.database "runtime" "") }}
+      {{- end }}
+      {{- $steps = concat $steps (list
         (dict "name" "auth" "image" .Values.images.auth "database" $pg.databases.auth "runtime" $pg.users.auth "worker" $pg.users.worker)
-        (dict "name" "worker" "image" .Values.images.worker "database" $pg.databases.worker "runtime" $pg.users.worker) }}
+        (dict "name" "worker" "image" .Values.images.worker "database" $pg.databases.worker "runtime" $pg.users.worker)) }}
       initContainers:
         {{- range $step := initial $steps }}
         {{- include "push.migrateStep" (dict "root" $ "step" $step) | nindent 8 }}

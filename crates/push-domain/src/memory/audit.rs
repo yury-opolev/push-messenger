@@ -4,16 +4,19 @@ use std::collections::HashMap;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use push_audit::record::AuditRecord;
+use push_audit::record::{AuditRecord, Day};
 use uuid::Uuid;
 
 use super::{InMemoryTx, missing, views};
+use crate::attachments::BlobRecord;
+
+mod backfill;
 use crate::audit::{
-    AuditMember, AuditRun, AuditStart, AuditTx, MemberView, OptOutChange, OutboxRow,
-    RecordedMessage, RecordingState, decode_record, encode_record,
+    AgentVersions, AuditMember, AuditRun, AuditStart, AuditTx, BackfillState, MemberView,
+    OptOutChange, OutboxRow, RecordedMessage, RecordingState, decode_record, encode_record,
 };
 use crate::error::{DomainError, DomainResult};
-use crate::ids::{ConversationId, MessageId, UserId};
+use crate::ids::{AttachmentId, ConversationId, MessageId, UserId};
 
 /// `audit_outbox`, `audit_conversation_state`, `audit_message` and `audit_opt_out`.
 #[derive(Debug, Clone, Default)]
@@ -42,6 +45,36 @@ pub(super) struct AuditState {
     pending: i64,
     /// The current audit settings.
     config_version: Option<String>,
+    /// The agent actions batches claimed, with the time of the claim.
+    agent_batches: HashMap<(UserId, Uuid), DateTime<Utc>>,
+    /// What each agent's bridge reported.
+    agent_clients: HashMap<UserId, (AgentVersions, DateTime<Utc>)>,
+    /// The queued copies of attachment bytes: the attachment of each object.
+    copies: HashMap<AttachmentId, AttachmentId>,
+    /// The conversation's `last_seq` when the rule first decided on it: the entries below it
+    /// came before the trail, and seq is ordered under the conversation lock.
+    first_seq: HashMap<ConversationId, i64>,
+    /// The one-time backfill's row.
+    pub(super) backfill: Option<BackfillState>,
+}
+
+impl AuditState {
+    /// Whether the copy of the object's bytes is still queued.
+    pub(super) fn copying(&self, object: AttachmentId) -> bool {
+        self.copies.contains_key(&object)
+    }
+
+    /// The seq below which the conversation's messages came before the trail covered it.
+    pub(super) fn pre_trail(&self, conversation: ConversationId, seq: i64) -> bool {
+        let first = self.first_seq.get(&conversation);
+        first.is_some_and(|first| seq < *first)
+    }
+
+    /// Since when the conversation is stored as recorded; `None` if it is not.
+    pub(super) fn recorded_since(&self, conversation: ConversationId) -> Option<DateTime<Utc>> {
+        let (state, since) = self.conversations.get(&conversation)?;
+        state.recorded.then_some(*since)
+    }
 }
 
 impl InMemoryTx {
@@ -96,10 +129,13 @@ impl AuditTx for InMemoryTx {
         state: RecordingState,
         at: DateTime<Utc>,
     ) -> DomainResult<()> {
-        if !self.work.conversations.contains_key(&conversation) {
+        let Some(stored) = self.work.conversations.get(&conversation) else {
             return Err(missing("conversation"));
-        }
-        let states = &mut self.work.audit.conversations;
+        };
+        let last_seq = stored.last_seq;
+        let audit = &mut self.work.audit;
+        audit.first_seq.entry(conversation).or_insert(last_seq);
+        let states = &mut audit.conversations;
         let since = match states.get(&conversation) {
             Some((previous, since)) if previous.recorded == state.recorded => *since,
             _ => at,
@@ -152,6 +188,12 @@ impl AuditTx for InMemoryTx {
         let audit = &self.work.audit;
         let healthy = audit.healthy_until.is_some_and(|until| until > Utc::now());
         Ok(healthy && audit.pending < bound)
+    }
+
+    async fn audit_sink_has_room(&mut self, bound: i64, records: i64) -> DomainResult<bool> {
+        let audit = &self.work.audit;
+        let healthy = audit.healthy_until.is_some_and(|until| until > Utc::now());
+        Ok(healthy && audit.pending + records <= bound / 2)
     }
 
     async fn register_audit_config(
@@ -328,5 +370,59 @@ impl AuditTx for InMemoryTx {
         recorded.sort();
         recorded.truncate(limit as usize);
         Ok(recorded)
+    }
+
+    async fn claim_agent_batch(
+        &mut self,
+        batch: Uuid,
+        agent: UserId,
+        at: DateTime<Utc>,
+    ) -> DomainResult<bool> {
+        let batches = &mut self.work.audit.agent_batches;
+        let keep_after = at - chrono::TimeDelta::days(1);
+        batches.retain(|_, claimed| *claimed >= keep_after);
+        Ok(batches.insert((agent, batch), at).is_none())
+    }
+
+    async fn report_agent_client(
+        &mut self,
+        agent: UserId,
+        versions: &AgentVersions,
+        at: DateTime<Utc>,
+    ) -> DomainResult<()> {
+        if !self.work.agent_owners.contains_key(&agent) {
+            return Err(missing("agent"));
+        }
+        let clients = &mut self.work.audit.agent_clients;
+        clients.insert(agent, (versions.clone(), at));
+        Ok(())
+    }
+
+    async fn queue_attachment_copy(
+        &mut self,
+        attachment: AttachmentId,
+        _day: Day,
+        _at: DateTime<Utc>,
+    ) -> DomainResult<bool> {
+        let encrypted =
+            |record: &&BlobRecord| record.backend != "postgres" && record.envelope.is_some();
+        let Some(record) = self
+            .work
+            .attachment_blobs
+            .get(&attachment)
+            .filter(encrypted)
+        else {
+            return Ok(false);
+        };
+        let object = record.object_id;
+        self.work.audit.copies.entry(object).or_insert(attachment);
+        Ok(true)
+    }
+
+    async fn finish_attachment_copy(&mut self, attachment: AttachmentId) -> DomainResult<bool> {
+        let copies = &mut self.work.audit.copies;
+        let before = copies.len();
+        copies.retain(|_, queued| *queued != attachment);
+        Ok(copies.len() < before)
     }
 }

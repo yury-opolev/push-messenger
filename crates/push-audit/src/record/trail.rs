@@ -68,6 +68,12 @@ pub enum AccessAction {
     Export,
     Load,
     Query,
+    /// The admin read the status of the trail.
+    Status,
+    /// The admin rebuilt the ledger from the archive.
+    RebuildLedger,
+    /// The admin destroyed the data keys of an account. The target names it.
+    Erase,
 }
 
 /// How a person or agent filter matches records.
@@ -99,15 +105,30 @@ pub struct AccessFilter {
     pub to_day: Day,
 }
 
-/// An export, load or query of the trail by an admin.
+/// An export, load, query, status read or ledger rebuild of the trail by an admin.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrailAccessed {
     pub action: AccessAction,
-    pub filter: AccessFilter,
+    /// The filters, or `None` for an action that has none, such as a status read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<AccessFilter>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub records: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// The export that this record is about, on the intent and the completing record of an
+    /// export. It is the name of the package's folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export_id: Option<Uuid>,
+}
+
+/// The copy of an attachment's bytes could not be made, so the archive holds its hash only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentCopyFailed {
+    pub attachment_id: Uuid,
+    /// The archive object that the record of the send named for the copy.
+    pub object: String,
+    pub reason: Label,
 }
 
 /// The data keys of an account were destroyed, so its sealed payloads can no longer be read.

@@ -4,10 +4,22 @@
 //! conversation does so only when the conversation rule says the conversation is recorded.
 //! With audit off, nothing here runs and nothing is stored.
 
+mod agent_actions;
+#[cfg(test)]
+mod agent_actions_tests;
 mod allowed;
+mod attachment_copy;
+#[cfg(test)]
+mod attachment_copy_tests;
+mod backfill;
+#[cfg(test)]
+mod backfill_tests;
+mod backfill_tx;
 mod calls;
 mod contacts;
 mod conversations;
+#[cfg(test)]
+mod correlation_tests;
 mod disclosure;
 #[cfg(test)]
 mod disclosure_tests;
@@ -31,11 +43,15 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use push_audit::AuditConfig;
 use push_audit::record::{
-    Actor, AuditRecord, Body, Member as RecordMember, Payload, RecordKind, Timestamp,
+    Actor, AuditRecord, Body, Correlation, Member as RecordMember, Payload, RecordKind, Timestamp,
 };
 use uuid::Uuid;
 
+pub use agent_actions::{AgentActionBatch, AgentEvent};
 pub(crate) use allowed::{action_held, connection_policy, held_action, policies};
+pub use attachment_copy::object_name as attachment_object_name;
+pub use backfill::{BACKFILL_MIN_BOUND, BackfillStep};
+pub use backfill_tx::{AuditBackfillTx, BackfillCursor, BackfillProgress, BackfillState};
 pub(crate) use calls::call_ended;
 pub(crate) use contacts::{
     ContactStep, Request, contact_changed, contact_removed, contact_requested,
@@ -48,7 +64,7 @@ pub use run::{AuditSweep, OffCheck, Stopped, Swept};
 pub(crate) use status::notice_changed;
 pub(crate) use system::{Moment, account_deleted, agent_enrolled, lock_conversation};
 pub use tx::{
-    AuditMember, AuditRun, AuditStart, AuditTx, MemberView, OptOutChange, OutboxRow,
+    AgentVersions, AuditMember, AuditRun, AuditStart, AuditTx, MemberView, OptOutChange, OutboxRow,
     RecordedMessage, RecordingState, decode_record, encode_record,
 };
 pub(crate) use views::{ViewChange, hidden};
@@ -99,6 +115,13 @@ impl<S, C, N> Messaging<S, C, N> {
     /// Whether the service records for the audit trail.
     pub fn audit_enabled(&self) -> bool {
         self.audit.is_some()
+    }
+
+    /// Whether audit is on with `backfill: true`, so the backfill may run.
+    pub fn backfill_enabled(&self) -> bool {
+        self.audit
+            .as_deref()
+            .is_some_and(|settings| settings.config().backfill)
     }
 
     /// The time now, with the audit settings that a change records under.
@@ -159,7 +182,8 @@ async fn recorded_among<T: Tx>(
 /// Applies the rule to the current members of `conversation` and keeps its recording
 /// state. Becoming recorded makes the members list due on the next record queued. The
 /// stored state only manages that list: whether a change is recorded comes from the
-/// members and opt-outs, never from the stored state.
+/// members and opt-outs, never from the stored state. The first evaluation always stores a
+/// state, recorded or not: it stamps where the conversation's history ends (the backfill).
 async fn evaluate<'members, T: Tx>(
     tx: &mut T,
     settings: &AuditSettings,
@@ -172,7 +196,7 @@ async fn evaluate<'members, T: Tx>(
     let recorded = rule::is_recorded(&settings.config, &states);
     let previous = tx.audit_recording(conversation).await?;
     let changed = recorded != previous.is_some_and(|state| state.recorded);
-    if changed {
+    if changed || previous.is_none() {
         let snapshot_due = recorded || previous.is_some_and(|state| state.snapshot_due);
         let state = RecordingState {
             recorded,
@@ -268,8 +292,12 @@ async fn queue<T: Tx>(
     settings: &AuditSettings,
     recording: &Recording<'_>,
     entry: &Entry,
-    payload: Payload,
+    queued: impl Into<Queued>,
 ) -> DomainResult<bool> {
+    let Queued {
+        payload,
+        correlation,
+    } = queued.into();
     let members_at_time = take_snapshot(tx, recording, entry.server_ts).await?;
     let mut actor = rule::actor(&recording.states, entry.sender_id);
     actor.device_id = entry.sender_device_id.map(|device| device.0);
@@ -282,7 +310,23 @@ async fn queue<T: Tx>(
     };
     let mut record = draft.build(settings);
     record.client_ts = entry.client_ts.map(Timestamp);
+    record.correlation = correlation;
     offer(tx, settings, &record).await
+}
+
+/// The payload of a record and the correlation ids it carries.
+struct Queued {
+    payload: Payload,
+    correlation: Option<Correlation>,
+}
+
+impl From<Payload> for Queued {
+    fn from(payload: Payload) -> Self {
+        Queued {
+            payload,
+            correlation: None,
+        }
+    }
 }
 
 /// A record before its id and settings are added.

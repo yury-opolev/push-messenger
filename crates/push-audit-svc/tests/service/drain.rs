@@ -23,6 +23,16 @@ async fn privilege(world: &World, role: &str, object: &str, privilege: &str) -> 
         .unwrap()
 }
 
+async fn column_privilege(world: &World, table: &str, column: &str) -> bool {
+    sqlx::query_scalar("SELECT has_column_privilege($1, $2, $3, 'SELECT')")
+        .bind("push_audit_drain")
+        .bind(format!("messaging.{table}"))
+        .bind(column)
+        .fetch_one(&world.owner)
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn after_two_migrations_the_runtime_role_only_queues_and_the_drain_role_only_drains() {
     let world = World::new().await;
@@ -49,10 +59,21 @@ async fn after_two_migrations_the_runtime_role_only_queues_and_the_drain_role_on
         (lease, "UPDATE"),
         ("messaging.conversation", "SELECT"),
         ("messaging.audit_sink_state", "SELECT"),
+        ("messaging.audit_agent_client", "SELECT"),
+        ("messaging.audit_agent_client", "INSERT"),
+        ("messaging.audit_agent_batch", "SELECT"),
     ] {
         drain.push(privilege(&world, "push_audit_drain", object, wanted).await);
     }
-    assert_eq!(drain, [true, true, true, false, true, false, true]);
+    assert_eq!(
+        drain,
+        [
+            true, true, true, false, true, false, true, true, false, false
+        ]
+    );
+    let owners = "agent_owner";
+    assert!(column_privilege(&world, owners, "agent_user_id").await);
+    assert!(!column_privilege(&world, owners, "owner_user_id").await);
     let mut runtime = PgConnection::connect(&world.runtime_url).await.unwrap();
     sqlx::query(
         "INSERT INTO messaging.audit_outbox (occurred_at, kind, payload, config_version) \
@@ -65,6 +86,26 @@ async fn after_two_migrations_the_runtime_role_only_queues_and_the_drain_role_on
         .execute(&mut runtime)
         .await;
     assert!(read.unwrap_err().to_string().contains("permission denied"));
+}
+
+#[tokio::test]
+async fn the_drain_role_keeps_the_retention_state_and_reads_the_deletions() {
+    let world = World::new().await;
+    let mut wanted = vec![];
+    for (object, right) in [
+        ("messaging.deleted_user", "SELECT"),
+        ("messaging.deleted_user", "INSERT"),
+        ("messaging.audit_deleted_account", "SELECT"),
+        ("messaging.audit_deleted_account", "DELETE"),
+        ("messaging.audit_deleted_subject", "UPDATE"),
+        ("messaging.audit_expired_day", "INSERT"),
+        ("messaging.audit_expired_day", "DELETE"),
+        ("messaging.audit_hold_state", "UPDATE"),
+    ] {
+        wanted.push(privilege(&world, "push_audit_drain", object, right).await);
+    }
+
+    assert_eq!(wanted, [true, false, true, false, true, true, false, true]);
 }
 
 #[tokio::test]

@@ -17,8 +17,11 @@
 
 mod attachments;
 mod audit;
+mod audit_agents;
+mod audit_backfill;
 mod audit_capacity;
 mod audit_config;
+mod audit_copy;
 mod codes;
 mod connect;
 mod conversation_views;
@@ -36,7 +39,10 @@ pub use connect::{
     grant_runtime_access, is_permanent, is_permanent_startup, is_principal_name, postgres_auth,
     tokens_for,
 };
-pub use drain_role::{grant_audit_drain_access, grant_messaging_runtime_access};
+pub use drain_role::{
+    audit_role_exists, grant_audit_drain_access, grant_audit_drain_access_if,
+    grant_messaging_runtime_access,
+};
 pub use options::StoreOptions;
 pub use store::{PgStore, PgTx};
 

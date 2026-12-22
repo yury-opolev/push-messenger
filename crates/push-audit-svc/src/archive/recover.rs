@@ -8,6 +8,8 @@
 //! point leaves each part in staging until it is acknowledged, so the next start finds it.
 
 use push_audit::record::Day;
+use std::sync::Arc;
+
 use push_audit::{ChainWriter, Hash};
 
 use super::finalize::{self, Closing, official};
@@ -16,6 +18,8 @@ use super::marker;
 use super::reconcile::{Known, archive_follows_ledger};
 use super::staging::{self, Walked};
 use super::{Archive, ArchiveError, Stores, next, resume, segment};
+use crate::forward::Forwarders;
+use crate::hot::NoHot;
 
 /// What a restart found, before it changes anything.
 pub struct Recovery {
@@ -119,6 +123,9 @@ impl Recovery {
             generation: self.generation,
             stores: self.stores,
             chained: Vec::new(),
+            hot: Arc::new(NoHot),
+            forwarders: Forwarders::none(),
+            sealer: None,
         };
         for found in self.days {
             archive.catch_up(ledger, found, last_open).await?;

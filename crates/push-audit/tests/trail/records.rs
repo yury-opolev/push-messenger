@@ -2,7 +2,8 @@
 
 use std::collections::BTreeSet;
 
-use push_audit::record::agent::ActionTaken;
+use push_audit::record::Body;
+use push_audit::record::agent::{ActionTaken, PermissionDecided};
 use push_audit::record::chat::{Attachment, AttachmentProof, ContentType, MessageSent};
 use push_audit::record::system::HeldActionDecided;
 use push_audit::record::trail::ConfigApplied;
@@ -100,6 +101,13 @@ fn each_kind_belongs_to_its_family() {
         (RecordKind::MessageDeleted, Some(EventFamily::Deletes)),
         (RecordKind::AttachmentStored, Some(EventFamily::Attachments)),
         (RecordKind::CallEnded, Some(EventFamily::Calls)),
+        (RecordKind::MessageBackfilled, Some(EventFamily::Messages)),
+        (
+            RecordKind::ConversationBackfilled,
+            Some(EventFamily::System),
+        ),
+        (RecordKind::BackfillStarted, None),
+        (RecordKind::BackfillFinished, None),
         (RecordKind::MembershipChanged, Some(EventFamily::System)),
         (RecordKind::McpCall, Some(EventFamily::AgentActions)),
         (RecordKind::SinkOutage, None),
@@ -271,4 +279,45 @@ fn metadata_leaves_bodies_out_of_the_line() {
         line.contains(r#""payload":{"content_type":"rich","message_id":"#),
         "{line}"
     );
+}
+
+#[test]
+fn a_permission_decision_keeps_the_time_its_prompt_opened() {
+    let pinned_line = decode_line(pinned("permission.decided")).unwrap();
+    let Body::Plain(Payload::PermissionDecided(mut decided)) = pinned_line.record.body else {
+        panic!("not a permission record");
+    };
+    assert_eq!(decided.opened_at, None);
+
+    decided.opened_at = Some(at("2026-12-20T09:29:00.000000Z"));
+    let text = serde_json::to_string(&decided).unwrap();
+
+    assert!(
+        text.contains("\"opened_at\":\"2026-12-20T09:29:00.000000Z\""),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<PermissionDecided>(&text).unwrap(),
+        decided
+    );
+}
+
+#[test]
+fn refused_arguments_are_a_flag_of_their_own_that_older_lines_lack() {
+    let line = decode_line(pinned("agent.action")).unwrap();
+    let Body::Plain(Payload::ActionTaken(mut action)) = line.record.body else {
+        panic!("not an action record");
+    };
+    assert!(!action.arguments_refused);
+    assert!(
+        !serde_json::to_string(&action)
+            .unwrap()
+            .contains("arguments_refused")
+    );
+
+    action.arguments_refused = true;
+    let text = serde_json::to_string(&action).unwrap();
+
+    assert!(text.contains("\"arguments_refused\":true"), "{text}");
+    assert_eq!(serde_json::from_str::<ActionTaken>(&text).unwrap(), action);
 }

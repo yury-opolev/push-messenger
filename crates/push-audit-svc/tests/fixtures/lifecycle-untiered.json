@@ -1,0 +1,59 @@
+{
+  "rules": [
+    {
+      "enabled": true,
+      "name": "push-audit-archive",
+      "type": "Lifecycle",
+      "definition": {
+        "filters": {
+          "blobTypes": [
+            "blockBlob"
+          ],
+          "prefixMatch": [
+            "trail/days/",
+            "trail/attachments/"
+          ]
+        },
+        "actions": {
+          "baseBlob": {
+            "delete": {
+              "daysAfterModificationGreaterThan": 372
+            }
+          },
+          "version": {
+            "delete": {
+              "daysAfterCreationGreaterThan": 372
+            }
+          }
+        }
+      }
+    },
+    {
+      "enabled": true,
+      "name": "push-audit-manifests",
+      "type": "Lifecycle",
+      "definition": {
+        "filters": {
+          "blobTypes": [
+            "blockBlob"
+          ],
+          "prefixMatch": [
+            "trail/manifests/"
+          ]
+        },
+        "actions": {
+          "baseBlob": {
+            "delete": {
+              "daysAfterModificationGreaterThan": 372
+            }
+          },
+          "version": {
+            "delete": {
+              "daysAfterCreationGreaterThan": 372
+            }
+          }
+        }
+      }
+    }
+  ]
+}

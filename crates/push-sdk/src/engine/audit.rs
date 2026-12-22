@@ -405,6 +405,7 @@ mod tests {
             enabled: true,
             opt_out_available: true,
             opted_out: false,
+            agent_arguments: false,
         });
         f.engine.on_answer(&answer(5, stale.clone()));
         let opted_out = AuditSelf {
@@ -520,6 +521,7 @@ mod tests {
             enabled: true,
             opt_out_available: true,
             opted_out: false,
+            agent_arguments: false,
         };
         f.shared.take_audit_status(Some(&status));
         let own = AuditSelf::from_wire(Some(&status));
@@ -591,6 +593,7 @@ mod tests {
             enabled: true,
             opt_out_available: true,
             opted_out: true,
+            agent_arguments: false,
         });
         f.engine.on_answer(&answer(5, reply));
         let opted_out = AuditSelf {

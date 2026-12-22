@@ -17,7 +17,7 @@ use push_proto::internal::v1::{
     ReadUpToResponse, RequestCall, SendRequest, SyncRequest, SyncResponse, VisibleUsersRequest,
     VisibleUsersResponse, accounts_server, directory_server, messaging_server,
 };
-use push_proto::v1::{CallSync, ContentType, ErrorCode, SendAck};
+use push_proto::v1::{CallSync, ErrorCode, SendAck};
 use tonic::service::Interceptor;
 use tonic::{Request, Response, Status};
 
@@ -25,11 +25,12 @@ use crate::attachments::{AttachmentSettings, delivers};
 use crate::calls::CallsApi;
 use crate::convert::{
     activity_state_from_wire, domain_error, from_micros, invalid, parse_id, send_ack,
+    sendable_content_type,
 };
-use crate::disclosure;
 use crate::presence::{self, OfflinePresence, PresenceStates};
 use crate::requests;
 use crate::sizes::{SYNC_BUDGET, oldest_within};
+use crate::{correlation, disclosure};
 
 mod accounts;
 pub use accounts::AccountsApi;
@@ -112,21 +113,14 @@ where
         let sender = parse_id(&request.user_id, "user_id", UserId)?;
         let device = parse_id(&request.device_id, "device_id", DeviceId)?;
         let send = request.send.ok_or_else(|| invalid("send is required"))?;
-        let content_type = match send.content_type() {
-            ContentType::Text => push_domain::ContentType::Text,
-            ContentType::Rich => push_domain::ContentType::Rich,
-            ContentType::Answer => push_domain::ContentType::Answer,
-            ContentType::Unspecified | ContentType::SystemEvent => {
-                return Err(invalid("this content type cannot be sent"));
-            }
-        };
         let command = SendMessage {
             sender,
             device,
             conversation: parse_id(&send.conversation_id, "conversation_id", ConversationId)?,
             client_msg_id: parse_id(&send.client_msg_id, "client_msg_id", ClientMsgId)?,
-            content_type,
+            content_type: sendable_content_type(send.content_type())?,
             client_ts: send.client_ts.map(from_micros).transpose()?,
+            correlation: correlation::from_send(&send)?,
             body: send.body,
             attachments: send
                 .attachments
@@ -630,6 +624,7 @@ mod tests {
     use tonic::Code;
 
     use super::*;
+    use push_proto::v1::ContentType;
 
     type Api = MessagingApi<InMemoryStore, SystemClock, Arc<RecordingNotifier>>;
     type Accounts = AccountsApi<InMemoryStore, SystemClock, Arc<RecordingNotifier>>;
@@ -719,8 +714,7 @@ mod tests {
                 conversation_id: id_bytes(conversation.0),
                 content_type: ContentType::Text.into(),
                 body: body.as_bytes().to_vec(),
-                client_ts: None,
-                attachments: Vec::new(),
+                ..Default::default()
             }),
         }
     }

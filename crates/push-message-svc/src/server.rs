@@ -200,7 +200,7 @@ pub async fn serve(
     })
     .await;
     match seeded {
-        Ok(Some(_)) => {}
+        Ok(Some(_)) => crate::audit_backfill::start(&messaging, &shutdown),
         Ok(None) => {
             store.close().await;
             return finish(health_server).await;
@@ -578,7 +578,7 @@ async fn metrics(State(health): State<Health>) -> impl IntoResponse {
         body.push_str(&health.metrics.render(live));
     }
     body.push_str(&health.reloader.render_metrics());
-    body.push_str(&crate::attachment_bytes::render_metrics());
+    body.push_str(&crate::metrics::render_process_wide());
     ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], body)
 }
 

@@ -3,12 +3,12 @@
 //! The settings come from the mounted JSON file that `PUSH_AUDIT_CONFIG_FILE` names. They are
 //! checked and logged once at startup. Without the variable, audit is off.
 //!
-//! Audit is a preview: turning it on also needs `PUSH_AUDIT_PREVIEW=1`, and settings that
-//! need the copy of attachment bytes are refused.
+//! Audit is a preview: turning it on also needs `PUSH_AUDIT_PREVIEW=1`. With `attachments:
+//! bytes`, a send queues the copy of the attachment's encrypted bytes, which push-audit makes.
 //! With `onSinkFailure: failClosed`, a send in a recorded conversation fails while the sink
 //! writer's heartbeat is stale or the outbox is full.
 
-use push_audit::{AttachmentMode, AuditConfig, ConfigError, EventFamily};
+use push_audit::{AuditConfig, ConfigError};
 use push_domain::audit::AuditSettings;
 use push_domain::{Messaging, Notifier, Store, SystemClock};
 
@@ -31,8 +31,6 @@ pub(crate) enum AuditStartupError {
          on, in staging only"
     )]
     Preview,
-    #[error("message-svc cannot honour these audit settings yet: {}", .0.join("; "))]
-    Unsupported(Vec<String>),
 }
 
 /// The messaging core with the agents' refusal delay, attachments when `attachments`, and the
@@ -67,7 +65,7 @@ pub(crate) fn load(
     let config = AuditConfig::from_lookup(&lookup).map_err(without_values)?;
     let warnings = config.validate().map_err(without_values)?;
     if config.enabled {
-        check_preview(&config, &lookup)?;
+        check_preview(&lookup)?;
     }
     tracing::info!(enabled = config.enabled, "{}", config.redacted());
     for warning in warnings {
@@ -76,29 +74,11 @@ pub(crate) fn load(
     Ok(AuditSettings::new(config))
 }
 
-/// Refuses audit turned on without the preview acknowledgement, and settings that need the
-/// copy of attachment bytes, which does not exist yet.
-fn check_preview(
-    config: &AuditConfig,
-    lookup: impl Fn(&str) -> Option<String>,
-) -> Result<(), AuditStartupError> {
-    if lookup(PREVIEW_VARIABLE).as_deref() != Some("1") {
-        return Err(AuditStartupError::Preview);
-    }
-    let mut unsupported = Vec::new();
-    if config.attachments == AttachmentMode::Bytes
-        && config.include.contains(&EventFamily::Attachments)
-    {
-        unsupported.push(
-            "audit.attachments bytes needs the copy of attachment bytes; use hash or metadata",
-        );
-    }
-    if unsupported.is_empty() {
-        Ok(())
-    } else {
-        Err(AuditStartupError::Unsupported(
-            unsupported.into_iter().map(String::from).collect(),
-        ))
+/// Refuses audit turned on without the preview acknowledgement.
+fn check_preview(lookup: impl Fn(&str) -> Option<String>) -> Result<(), AuditStartupError> {
+    match lookup(PREVIEW_VARIABLE).as_deref() {
+        Some("1") => Ok(()),
+        _ => Err(AuditStartupError::Preview),
     }
 }
 

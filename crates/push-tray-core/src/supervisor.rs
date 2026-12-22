@@ -16,7 +16,6 @@ use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -108,53 +107,8 @@ impl Connector for EndpointConnector {
     }
 }
 
-/// Starts `<bridge_exe> --dir <dir> run` with no window (`CREATE_NO_WINDOW` on Windows)
-/// and stdin, stdout and stderr null (the bridge logs to its folder). The process is not
-/// killed when the tray drops it or exits.
-#[derive(Debug, Clone)]
-pub struct ProcessSpawner {
-    pub bridge_exe: PathBuf,
-}
-
-impl Spawner for ProcessSpawner {
-    fn spawn(&self, dir: &Path) -> io::Result<Box<dyn Child>> {
-        let child = self.command(dir).spawn()?;
-        Ok(Box::new(ProcessChild(child)))
-    }
-}
-
-impl ProcessSpawner {
-    pub fn command(&self, dir: &Path) -> std::process::Command {
-        let mut command = crate::hidden_command(&self.bridge_exe);
-        command
-            .arg("--dir")
-            .arg(dir)
-            .arg("run")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .env_remove(push_mcp_connections::LINK_ENV);
-        command
-    }
-}
-
-struct ProcessChild(std::process::Child);
-
-impl Child for ProcessChild {
-    fn id(&self) -> Option<u32> {
-        Some(self.0.id())
-    }
-
-    fn try_wait(&mut self) -> io::Result<Option<Exit>> {
-        Ok(self.0.try_wait()?.map(|status| Exit {
-            code: status.code(),
-        }))
-    }
-
-    fn kill(&mut self) -> io::Result<()> {
-        self.0.kill()
-    }
-}
+mod process;
+pub use process::{ProcessSpawner, TRAY_VERSION_ENV};
 
 /// `push-agent-bridge(.exe)` in the tray's folder.
 pub fn bridge_exe_next_to(tray_exe: &Path) -> PathBuf {

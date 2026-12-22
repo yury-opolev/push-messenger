@@ -4,7 +4,7 @@ references, controller-neutral Ingress and immutable image references.
 Renders without a kubeconfig, parses complete resources and never prints rendered
 output (a chart-managed render contains credentials). Synthetic values only.
 
-    python deploy/helm/test-portability.py [--case secrets|mounted|email|ingress|images|storage|numbers|audit|audit-service]
+    python deploy/helm/test-portability.py [--case secrets|mounted|email|ingress|images|storage|numbers|audit|audit-service|audit-tables|audit-forward|audit-bundled]
 """
 
 import argparse
@@ -19,7 +19,7 @@ import yaml
 CHART = Path(__file__).resolve().parent / "push-messenger"
 parser = argparse.ArgumentParser()
 parser.add_argument("--case", choices=["secrets", "mounted", "email", "ingress", "images", "storage",
-                                       "numbers", "audit", "audit-service"])
+                                       "numbers", "audit", "audit-service", "audit-tables", "audit-forward", "audit-bundled"])
 args = parser.parse_args()
 
 
@@ -429,6 +429,9 @@ def storage():
     from copy import deepcopy
 
     defaults = render({})
+    database = next(d for d in defaults if d["kind"] == "StatefulSet" and d["metadata"]["name"].endswith("postgres"))
+    claim = database["spec"]["volumeClaimTemplates"][0]["spec"]["resources"]["requests"]["storage"]
+    assert claim, "the bundled database needs a storage size"
     assert not any(d["kind"] == "ServiceAccount" for d in defaults)
     for _, container in containers(defaults):
         assert not any(e["name"].startswith(("PUSH_ATTACHMENT_STORE", "PUSH_ATTACHMENT_KEY",
@@ -611,8 +614,24 @@ def audit_service():
     runpy.run_path(str(Path(__file__).with_name("test-audit-service.py")), run_name="__main__")
 
 
+def audit_tables():
+    """push-audit with its hot store in Azure Table Storage (test-audit-tables.py)."""
+    runpy.run_path(str(Path(__file__).with_name("test-audit-tables.py")), run_name="__main__")
+
+
+def audit_forward():
+    """Forwarding sinks: credentials, authorities, egress and refusals (test-audit-forward.py)."""
+    runpy.run_path(str(Path(__file__).with_name("test-audit-forward.py")), run_name="__main__")
+
+
+def audit_bundled():
+    """The audit trail with the bundled PostgreSQL (test-audit-bundled.py)."""
+    runpy.run_path(str(Path(__file__).with_name("test-audit-bundled.py")), run_name="__main__")
+
+
 tests = {"secrets": secrets, "mounted": mounted, "email": email, "ingress": ingress, "images": images,
-         "storage": storage, "numbers": numbers, "audit": audit, "audit-service": audit_service}
+         "storage": storage, "numbers": numbers, "audit": audit, "audit-service": audit_service,
+         "audit-tables": audit_tables, "audit-forward": audit_forward, "audit-bundled": audit_bundled}
 for name, test in tests.items():
     if args.case is None or args.case == name:
         test()

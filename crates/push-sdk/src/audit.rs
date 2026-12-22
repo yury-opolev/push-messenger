@@ -195,6 +195,7 @@ mod tests {
             enabled: true,
             opt_out_available: false,
             opted_out: true,
+            agent_arguments: false,
         };
         let status = AuditSelf::from_wire(Some(&status)).unwrap();
         assert!(status.enabled && !status.opt_out_available && status.opted_out);

@@ -7,7 +7,6 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use push_domain::templates::{RichBody, builtins};
 use push_sdk::{
     ActivityState, AgentSettings, AttachmentId, AttachmentInfo, AuditDisclosure, AuditSelf, Client,
     ClientMsgId, ContactState, ConversationId, ConversationKind, Event, Events, ImageUpload,
@@ -17,22 +16,27 @@ use push_sdk::{
 use serde_json::json;
 use tokio::sync::{Notify, mpsc, oneshot};
 
+use crate::trail::{Trail, TrailLink};
+
 pub use crate::rich_body::{param, template};
 pub use call::Call;
+use fixtures::{check_rich, now_us};
 pub use history::Range;
 
 mod audit;
 mod call;
+mod fixtures;
 mod history;
 mod kinds;
 mod script;
+mod trail_link;
 
 /// Events waiting for the core, as the SDK's own queue.
 pub const EVENT_QUEUE: usize = 10_000;
 
 /// What the core needs from push-messenger.
 #[async_trait::async_trait]
-pub trait Messenger: Send + Sync + 'static {
+pub trait Messenger: TrailLink + Send + Sync + 'static {
     /// The agent's own user id.
     fn me(&self) -> UserId;
     /// The agent's owner, from its own profile (`owner_user_id`).
@@ -198,6 +202,7 @@ pub struct SdkMessenger {
     client: Client,
     me: UserId,
     reconnect: Option<Reconnect>,
+    trail: Trail,
     listing: kinds::Listing,
 }
 
@@ -205,10 +210,13 @@ impl SdkMessenger {
     /// `NotSignedIn` when the client has no signed-in account.
     pub fn new(client: Client) -> Result<Self, SdkError> {
         let me = client.account()?.ok_or(SdkError::NotSignedIn)?.user_id;
+        let trail = Trail::new();
+        trail.attach(Arc::new(client.clone()));
         Ok(Self {
             client,
             me,
             reconnect: None,
+            trail,
             listing: kinds::Listing::default(),
         })
     }
@@ -458,6 +466,8 @@ struct Recorded {
     script: script::Script,
     /// The audit state the SDK stored (see [`audit`]).
     audit: audit::Stored,
+    /// The ids the client would stamp on each send, in order.
+    stamps: Vec<Option<push_sdk::SendCorrelation>>,
 }
 
 /// The agent's settings with `inbound`, the outgoing policies at the server's defaults.
@@ -480,6 +490,7 @@ pub struct TestMessenger {
     events: mpsc::Sender<Event>,
     recorded: Mutex<Recorded>,
     changed: Notify,
+    trail: Trail,
 }
 
 impl TestMessenger {
@@ -503,6 +514,7 @@ impl TestMessenger {
             events,
             recorded: Mutex::new(recorded),
             changed: Notify::new(),
+            trail: Trail::new(),
         };
         (Arc::new(messenger), receiver)
     }
@@ -556,7 +568,7 @@ impl TestMessenger {
         group
     }
 
-    /// The next call of `method` (`lookup`, `request_contact`, `open_direct`,
+    /// The next call of `method` (`lookup`, `request_contact`, `open_direct`, `send_rich`,
     /// `create_group`, `add_members`, `outgoing_actions`, `agent_settings`) fails with
     /// `error`.
     pub fn fail_next(&self, method: &'static str, error: SdkError) {
@@ -926,12 +938,17 @@ impl Messenger for TestMessenger {
 
     fn send_rich(&self, conversation: ConversationId, body: &str) -> Result<ClientMsgId, SdkError> {
         check_rich(body)?;
+        if let Some(error) = self.failure("send_rich") {
+            return Err(error);
+        }
         let id = ClientMsgId::new();
         self.record(Call::SendRich {
             conversation,
             id,
             body: body.to_owned(),
         });
+        let stamp = self.trail.correlation();
+        self.lock().stamps.push(stamp);
         let refusal = {
             let mut recorded = self.lock();
             (!recorded.refusals.is_empty()).then(|| recorded.refusals.remove(0))
@@ -1145,27 +1162,6 @@ pub fn server_error(code: &str) -> SdkError {
         retry_after_s: None,
         action_id: None,
     }
-}
-
-/// As the server does: a RICH body must fit its (built-in) template.
-fn check_rich(body: &str) -> Result<(), SdkError> {
-    let invalid = |error: String| SdkError::Invalid(error);
-    let parsed = RichBody::parse(body.as_bytes()).map_err(|error| invalid(error.to_string()))?;
-    let definition = builtins()
-        .into_iter()
-        .find(|definition| definition.template_ref() == parsed.template)
-        .ok_or_else(|| invalid("not a built-in template".to_owned()))?;
-    parsed
-        .check(&definition)
-        .map_err(|error| invalid(error.to_string()))
-}
-
-/// Now, in Unix microseconds (the server's `server_ts`).
-fn now_us() -> i64 {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    i64::try_from(now.as_micros()).unwrap_or(i64::MAX)
 }
 
 /// Waits until `done()` holds, rechecking whenever `changed` is notified; panics after 60 s.

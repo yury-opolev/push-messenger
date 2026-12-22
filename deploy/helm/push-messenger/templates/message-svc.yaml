@@ -62,6 +62,10 @@ spec:
       # Set explicitly (the Kubernetes default is also 30 s) so a graceful stop is a
       # deliberate budget, not an accident.
       terminationGracePeriodSeconds: {{ .Values.messageSvc.terminationGracePeriodSeconds }}
+      {{- with include "push.auditDrainGrantInit" . }}
+      initContainers:
+        {{- . | nindent 8 }}
+      {{- end }}
       containers:
         - name: message-svc
           image: {{ include "push.image" .Values.images.messageSvc }}

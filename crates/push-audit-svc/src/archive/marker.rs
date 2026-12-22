@@ -6,6 +6,8 @@
 //! restored to an earlier point. A marker that the ledger does not match means the ledger is
 //! behind the archive, and push-audit refuses to chain.
 
+use std::collections::BTreeMap;
+
 use push_audit::Hash;
 use push_audit::record::Day;
 use serde::{Deserialize, Serialize};
@@ -14,11 +16,13 @@ use super::ArchiveError;
 use super::ledger::{FinalizedDay, Ledger};
 use crate::sink::{SinkError, TrailStore};
 
+/// What a commit marker says: the manifest the ledger committed for the day, and the drain
+/// generation that wrote it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Marker {
-    manifest: Hash,
-    generation: i64,
+pub struct Committed {
+    pub manifest: Hash,
+    pub generation: i64,
 }
 
 /// `committed/<shard>/<day>.json`.
@@ -32,7 +36,7 @@ pub fn marker_name(shard: u32, day: Day) -> String {
 pub async fn write(locked: &TrailStore, recorded: &FinalizedDay) -> Result<(), ArchiveError> {
     let locked = &locked.attempt();
     let name = marker_name(recorded.shard, recorded.day);
-    let marker = Marker {
+    let marker = Committed {
         manifest: recorded.manifest,
         generation: recorded.generation,
     };
@@ -47,6 +51,26 @@ pub async fn write(locked: &TrailStore, recorded: &FinalizedDay) -> Result<(), A
     Ok(locked.sync(&name).await?)
 }
 
+/// The commit markers of `shard` by day.
+pub async fn committed(
+    locked: &TrailStore,
+    shard: u32,
+) -> Result<BTreeMap<Day, Committed>, ArchiveError> {
+    let mut found = BTreeMap::new();
+    for name in locked.list(&format!("committed/{shard}")).await? {
+        found.insert(marker_day(&name)?, read(locked, &name).await?);
+    }
+    Ok(found)
+}
+
+fn marker_day(name: &str) -> Result<Day, ArchiveError> {
+    name.rsplit('/')
+        .next()
+        .and_then(|file| file.strip_suffix(".json"))
+        .and_then(|day| day.parse::<Day>().ok())
+        .ok_or_else(|| invalid(name, &"is not a commit marker"))
+}
+
 /// Refuses markers that the ledger does not match: of a day after the ledger's latest, or
 /// with another manifest or generation. Then writes the marker of the latest recorded day, in
 /// case a crash came between the commit and the marker.
@@ -57,12 +81,7 @@ pub async fn reconcile(
     latest: Option<&FinalizedDay>,
 ) -> Result<(), ArchiveError> {
     for name in locked.list(&format!("committed/{shard}")).await? {
-        let day = name
-            .rsplit('/')
-            .next()
-            .and_then(|file| file.strip_suffix(".json"))
-            .and_then(|day| day.parse::<Day>().ok())
-            .ok_or_else(|| invalid(&name, &"is not a commit marker"))?;
+        let day = marker_day(&name)?;
         let recorded = match latest {
             Some(latest) if day <= latest.day => ledger.finalized_day(shard, day).await?,
             _ => None,
@@ -81,7 +100,7 @@ pub async fn reconcile(
     }
 }
 
-async fn read(locked: &TrailStore, name: &str) -> Result<Marker, ArchiveError> {
+async fn read(locked: &TrailStore, name: &str) -> Result<Committed, ArchiveError> {
     let bytes = locked
         .read(name)
         .await?

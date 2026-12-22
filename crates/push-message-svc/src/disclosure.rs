@@ -4,19 +4,20 @@
 
 use push_domain::audit::{AuditDisclosure, AuditReason, AuditSelf};
 use push_domain::{
-    Clock, ContactState, ConversationId, ConversationSummary, Event, Messaging, Notifier, Redeem,
-    Store, UserId,
+    Clock, ContactState, ConversationId, Event, Messaging, Notifier, Redeem, Store, UserId,
 };
 use push_proto::internal::v1::IdentifyResponse;
 use push_proto::internal::v1::notification::Kind;
 use push_proto::v1::{
     self, Capability, Contact, ContactList, ConversationList, DirectOpened, ErrorCode,
-    InvitePreview, InviteRedeemed, RedeemInvite, SetAuditOptOut, response,
+    InvitePreview, InviteRedeemed, ListConversations, RedeemInvite, SetAuditOptOut, request,
+    response,
 };
 use push_proto::{error_status, id_bytes};
 use tonic::{Code, Status};
 
-use crate::convert::{contact_state, domain_error, parse_id};
+use crate::agent_actions;
+use crate::convert::{contact_state, domain_error, from_micros, invalid, parse_id};
 use crate::notify::message;
 use crate::requests::summary;
 
@@ -41,6 +42,7 @@ fn wire_self(status: AuditSelf) -> v1::AuditSelf {
         enabled: true,
         opt_out_available: status.opt_out_available,
         opted_out: status.opted_out,
+        agent_arguments: status.agent_arguments,
     }
 }
 
@@ -62,6 +64,9 @@ pub(crate) async fn identified<S: Store, C: Clock, N: Notifier>(
     if audit.is_some() {
         capabilities.push(Capability::AuditDisclosure.into());
     }
+    if audit.is_some_and(|status| status.agent_actions) {
+        capabilities.push(Capability::AgentActions.into());
+    }
     Ok(IdentifyResponse {
         capabilities,
         audit: audit.map(wire_self),
@@ -72,8 +77,13 @@ pub(crate) async fn identified<S: Store, C: Clock, N: Notifier>(
 pub(crate) async fn conversations<S: Store, C: Clock, N: Notifier>(
     messaging: &Messaging<S, C, N>,
     user: UserId,
-    summaries: Vec<ConversationSummary>,
+    list: ListConversations,
 ) -> Result<response::Body, Status> {
+    let since = list.changed_since.map(from_micros).transpose()?;
+    let summaries = messaging
+        .list_conversations_with(user, since, list.include_hidden)
+        .await
+        .map_err(domain_error)?;
     let ids: Vec<_> = summaries.iter().map(|one| one.conversation_id).collect();
     let disclosed = messaging
         .audit_disclosures(user, &ids)
@@ -214,6 +224,25 @@ fn notice_changed(now: &AuditDisclosure) -> Status {
         ..v1::Error::default()
     };
     error_status(Code::FailedPrecondition, error)
+}
+
+/// The requests about audit: the opt-out, the preview of an invite's notice, and an agent's
+/// action records.
+pub(crate) async fn audit_request<S: Store, C: Clock, N: Notifier>(
+    messaging: &Messaging<S, C, N>,
+    user: UserId,
+    body: request::Body,
+) -> Result<response::Body, Status> {
+    match body {
+        request::Body::SetAuditOptOut(set) => opt_out(messaging, user, set).await,
+        request::Body::PreviewInvite(preview) => {
+            preview_invite(messaging, user, &preview.code).await
+        }
+        request::Body::RecordAgentActions(record) => {
+            agent_actions::record(messaging, user, record).await
+        }
+        _ => Err(invalid("not an audit request")),
+    }
 }
 
 /// `SetAuditOptOut`: the caller's status after the change.

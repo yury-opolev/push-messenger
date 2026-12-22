@@ -1,17 +1,16 @@
-//! The retention of each archive object. A bucket's default retention can be changed or
-//! removed later, so an archive object is not trusted because the bucket was locked at start.
-//! Before push-audit relies on an object, it checks the retention of the object's only
-//! version: compliance mode, until at least its write time plus the retention. A version in
-//! compliance mode whose retention is too short, such as one written while the default was
-//! shortened, gets its retention extended in place. A retention in compliance mode can be
-//! extended, never shortened.
+//! The retention of each archive object. A bucket's default lock can be changed later, so an
+//! archive object is not trusted because the bucket was locked at start. Before push-audit
+//! relies on an object, it checks the retention of the object's only version: the provider's
+//! locked mode, until at least its write time plus the retention. A locked version whose
+//! retention is too short, such as one written while the default was shorter, gets its
+//! retention extended in place. A locked retention can be extended, never shortened.
 
 use chrono::{DateTime, Duration, Utc};
 
 use super::SinkError;
-use super::bucket::{self, Extension, Retention, VersionedBucket};
+use super::bucket::{self, Extension, Provider, Retention, VersionedBucket};
 
-/// The only retention mode that nobody, not even the account's root user, can shorten.
+/// The only S3 retention mode that nobody, not even the account's root user, can shorten.
 pub const COMPLIANCE: &str = "COMPLIANCE";
 
 /// How far the bucket's clock may differ from push-audit's, or round the times it reports.
@@ -28,10 +27,12 @@ pub enum Shortfall {
     Mode(String),
     #[error("the default retention keeps objects {kept} days, less than {needed}")]
     Short { kept: i64, needed: i64 },
+    #[error("the container does not support version-level immutability")]
+    NotVersionLevel,
     #[error("the object has no retention")]
     NoRetention,
-    #[error("the object is retained in {0} mode, not COMPLIANCE")]
-    ObjectMode(String),
+    #[error("the object is retained in {mode} mode, not {locked}")]
+    ObjectMode { mode: String, locked: &'static str },
     #[error("the object is retained until {until}, before {needed}")]
     Expires {
         until: DateTime<Utc>,
@@ -41,21 +42,21 @@ pub enum Shortfall {
     NoTime,
     #[error("the object is missing")]
     Missing,
-    #[error(
-        "its retention is too short and the bucket refused to extend it; grant push-audit \
-         s3:PutObjectRetention on the archive"
-    )]
-    NotExtended,
+    #[error("its retention is too short and the bucket refused to extend it; {0}")]
+    NotExtended(&'static str),
 }
 
-/// Checks the retention of one version: compliance mode until `needed` at least.
+/// Checks the retention of one version: the `provider`'s locked mode until `needed` at least.
 pub fn check_retention(
     retention: Option<&Retention>,
     needed: DateTime<Utc>,
+    provider: Provider,
 ) -> Result<(), Shortfall> {
     let retention = retention.ok_or(Shortfall::NoRetention)?;
-    if retention.mode != COMPLIANCE {
-        return Err(Shortfall::ObjectMode(retention.mode.clone()));
+    let locked = provider.locked_mode();
+    if retention.mode != locked {
+        let mode = retention.mode.clone();
+        return Err(Shortfall::ObjectMode { mode, locked });
     }
     match retention.retain_until < needed {
         true => Err(Shortfall::Expires {
@@ -67,7 +68,7 @@ pub fn check_retention(
 }
 
 /// Checks that `pinned`, the version that was read or written, is still the only version of
-/// the object `name`, and is retained in compliance mode for `days` from its write time.
+/// the object `name`, and is locked for `days` from its write time.
 pub async fn check_locked(
     bucket: &dyn VersionedBucket,
     name: &str,
@@ -83,24 +84,26 @@ pub async fn check_locked(
     let written = version.written.ok_or_else(|| unlocked(Shortfall::NoTime))?;
     let retention = bucket.retention(name, pinned).await?;
     let until = written + Duration::days(days);
-    match check_retention(retention.as_ref(), until - CLOCK_SKEW) {
+    match check_retention(retention.as_ref(), until - CLOCK_SKEW, bucket.provider()) {
         Err(Shortfall::Expires { .. }) => extend(bucket, name, pinned, until).await,
         checked => checked.map_err(unlocked),
     }
 }
 
-/// Extends the retention of `version` in compliance mode to `until`, then checks it again.
+/// Extends the locked retention of `version` to `until`, then checks it again.
 async fn extend(
     bucket: &dyn VersionedBucket,
     name: &str,
     version: &str,
     until: DateTime<Utc>,
 ) -> Result<(), SinkError> {
+    let provider = bucket.provider();
     if bucket.extend_retention(name, version, until).await? == Extension::Refused {
-        return Err(unlocked(name, Shortfall::NotExtended));
+        let right = provider.extension_right();
+        return Err(unlocked(name, Shortfall::NotExtended(right)));
     }
     let retention = bucket.retention(name, version).await?;
-    check_retention(retention.as_ref(), until - CLOCK_SKEW)
+    check_retention(retention.as_ref(), until - CLOCK_SKEW, provider)
         .map_err(|short| unlocked(name, short))?;
     tracing::warn!(object = name, %until, "extended the short retention of an archive object");
     Ok(())
@@ -133,7 +136,10 @@ mod tests {
             (None, Err(Shortfall::NoRetention)),
             (
                 Some(retention("GOVERNANCE", "2030-01-01T00:00:00Z")),
-                Err(Shortfall::ObjectMode("GOVERNANCE".into())),
+                Err(Shortfall::ObjectMode {
+                    mode: "GOVERNANCE".into(),
+                    locked: COMPLIANCE,
+                }),
             ),
             (
                 Some(early.clone()),
@@ -145,7 +151,8 @@ mod tests {
             (Some(retention(COMPLIANCE, "2027-12-21T04:55:00Z")), Ok(())),
         ];
         for (kept, expected) in cases {
-            assert_eq!(check_retention(kept.as_ref(), needed), expected, "{kept:?}");
+            let checked = check_retention(kept.as_ref(), needed, Provider::S3);
+            assert_eq!(checked, expected, "{kept:?}");
         }
     }
 

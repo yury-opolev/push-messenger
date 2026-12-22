@@ -33,6 +33,7 @@ pub mod state;
 pub mod status_lines;
 pub mod test_backend;
 pub mod tools;
+pub mod trail;
 pub mod unhandled;
 pub mod voice;
 pub mod whole_file;

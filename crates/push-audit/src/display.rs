@@ -135,6 +135,7 @@ impl fmt::Debug for ExportSink {
             .debug_struct("ExportSink")
             .field("kind", &self.kind)
             .field("endpoint", &endpoint)
+            .field("credential_key", &self.secret_key)
             .finish()
     }
 }

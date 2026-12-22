@@ -457,8 +457,7 @@ async fn a_message_reaches_the_other_device_and_the_sender_gets_its_ack() {
             conversation_id: conversation.clone(),
             content_type: ContentType::Text.into(),
             body: b"hello Bob".to_vec(),
-            client_ts: None,
-            attachments: Vec::new(),
+            ..Default::default()
         }),
     )
     .await;
@@ -728,8 +727,7 @@ async fn a_revoked_device_whose_kick_was_lost_is_closed_on_its_next_call() {
             conversation_id: conversation,
             content_type: ContentType::Text.into(),
             body: b"still here?".to_vec(),
-            client_ts: None,
-            attachments: Vec::new(),
+            ..Default::default()
         }),
     )
     .await;
@@ -801,6 +799,7 @@ async fn contact_events_receipts_and_read_positions_reach_the_sockets() {
             body: b"hello".to_vec(),
             client_ts: None,
             attachments: Vec::new(),
+            ..Default::default()
         }),
     )
     .await;
@@ -1002,6 +1001,7 @@ async fn requests_edits_deletes_and_reads_go_through_and_group_requests_are_refu
             body: b"hello".to_vec(),
             client_ts: None,
             attachments: Vec::new(),
+            ..Default::default()
         }),
     )
     .await;
@@ -1142,6 +1142,7 @@ async fn writes_past_the_users_quota_are_refused_for_their_client_msg_id() {
             body: b"hello".to_vec(),
             client_ts: None,
             attachments: Vec::new(),
+            ..Default::default()
         })
     };
     // Paced under the frame budget (100 at once, then 20 a second).
@@ -1247,8 +1248,7 @@ async fn chat_with_backlog(stack: &Stack, count: u32) -> ((Uuid, Uuid), (Uuid, U
                     conversation_id: conversation.clone(),
                     content_type: ContentType::Text.into(),
                     body: format!("message {n}").into_bytes(),
-                    client_ts: None,
-                    attachments: Vec::new(),
+                    ..Default::default()
                 }),
             })
             .await

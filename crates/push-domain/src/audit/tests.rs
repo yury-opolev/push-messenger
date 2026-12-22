@@ -6,7 +6,7 @@ use push_audit::record::{AuditRecord, Body, Payload, RecordKind};
 use push_audit::{AuditConfig, Content, EventFamily, OptOutRule};
 
 use super::allowed::{connection_version, policy_version};
-use super::{AuditSettings, AuditTx, OptOutChange};
+use super::{AuditSettings, AuditTx, OptOutChange, ViewChange};
 use crate::error::DomainError;
 use crate::ids::UserId;
 use crate::model::{AgentPolicy, OutgoingPolicy, OutgoingPolicyChange, Role};
@@ -285,4 +285,36 @@ async fn a_start_records_its_settings_only_when_they_changed() {
         records[0].config_version,
         AuditSettings::new(system_only()).version()
     );
+}
+
+#[tokio::test]
+async fn an_unlocked_view_change_lists_the_members_of_a_conversation_never_recorded() {
+    let mut config = system_only();
+    config.opt_out.people = OptOutRule::Allowed;
+    let svc = audited(config);
+    let (alice, bob) = (user(&svc).await, user(&svc).await);
+    opt_out(&svc, alice).await;
+    opt_out(&svc, bob).await;
+    befriend(&svc, alice, bob).await;
+    let chat = svc.open_direct(alice, bob).await.unwrap();
+    let mut tx = svc.store.begin().await.unwrap();
+    let back_in = OptOutChange {
+        user: alice,
+        opted_out: false,
+        changed_by: alice,
+        at: svc.now(),
+    };
+    tx.set_audit_opt_out(back_in).await.unwrap();
+    // Not recorded when stored, recorded by the rule now: the list is due.
+    let change = ViewChange::automatic(alice, chat, true);
+    super::hidden(&mut tx, svc.moment(), change).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let records = records(&svc).await;
+    let hidden: Vec<_> = records
+        .iter()
+        .filter(|record| record.body.kind() == RecordKind::ConversationHidden)
+        .collect();
+    assert_eq!(hidden.len(), 1);
+    assert_eq!(hidden[0].members_at_time.as_ref().map(Vec::len), Some(2));
 }

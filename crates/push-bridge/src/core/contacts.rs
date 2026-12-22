@@ -297,6 +297,7 @@ impl<M: Messenger> Core<M> {
                 .await;
         }
         let info = self.contact_info(user, &chat).await;
+        self.trail_contact_started(&chat);
         let backend = self.backend.clone();
         let internal = self.internal.clone();
         tokio::spawn(async move {
@@ -310,14 +311,10 @@ impl<M: Messenger> Core<M> {
     /// `/status` for a contact: the backend's name and version, nothing about the
     /// owner's session or folders.
     async fn contact_status(&self) -> String {
-        let version = match self.backend.status().await {
-            Ok(status) => status.version,
-            Err(_) => None,
-        };
-        let version = version
-            .or_else(|| self.version.clone())
-            .unwrap_or_else(|| "unknown".to_owned());
-        format!("{}: {version}", self.name)
+        let status = self.backend.status().await;
+        let version = status.ok().and_then(|status| status.version);
+        let version = version.or_else(|| self.version.clone());
+        format!("{}: {}", self.name, version.as_deref().unwrap_or("unknown"))
     }
 
     /// The backend is done with a contact's text.
@@ -326,6 +323,7 @@ impl<M: Messenger> Core<M> {
         chat: ContactChat,
         result: Result<(), BackendError>,
     ) {
+        self.trail_contact_ended(&chat, result.as_ref().err());
         self.approvals.contact_prompted(self.turn.is_some());
         if let Err(error) = result {
             tracing::warn!(

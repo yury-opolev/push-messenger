@@ -46,6 +46,12 @@ pub(crate) fn offer(
     let calls_active = active(calls_enabled, Capability::Calls);
     let attachments_active = active(attachments_enabled, Capability::Attachments);
     active(true, Capability::AuditDisclosure);
+    // Only agents send actions, so Ready lists the feature for a client that advertised it.
+    if served(true, Capability::AgentActions)
+        && advertised.contains(&i32::from(Capability::AgentActions))
+    {
+        capabilities.push(Capability::AgentActions);
+    }
     Offer {
         capabilities,
         calls_active,
@@ -131,11 +137,30 @@ mod tests {
     }
 
     #[test]
+    fn agent_actions_are_offered_only_when_served_and_advertised() {
+        let actions = i32::from(Capability::AgentActions);
+        let serving = IdentifyResponse {
+            capabilities: vec![actions],
+            audit: None,
+        };
+        let offered = |response: &IdentifyResponse, advertised: &[i32]| {
+            offer(false, false, response, advertised).capabilities
+        };
+        assert_eq!(
+            offered(&serving, &[actions]),
+            vec![Capability::AgentActions]
+        );
+        assert!(offered(&serving, &[]).is_empty());
+        assert!(offered(&IdentifyResponse::default(), &[actions]).is_empty());
+    }
+
+    #[test]
     fn audit_is_offered_while_message_svc_records_and_shown_when_advertised() {
         let audit = AuditSelf {
             enabled: true,
             opt_out_available: true,
             opted_out: false,
+            agent_arguments: false,
         };
         let recording = IdentifyResponse {
             capabilities: vec![i32::from(Capability::AuditDisclosure)],

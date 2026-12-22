@@ -1,4 +1,4 @@
-cognitive	apps/push-agent-tray begin	19
+cognitive	apps/push-agent-tray begin	14
 cognitive	apps/push-agent-tray connection_action	12
 cognitive	apps/push-agent-tray menu_peek	18
 cognitive	apps/push-agent-tray refresher	35
@@ -37,7 +37,7 @@ cognitive	crates/push-bridge CallsConfig::validate	14
 cognitive	crates/push-bridge Config::validate	19
 cognitive	crates/push-bridge Core::approved	13
 cognitive	crates/push-bridge Core::command	11
-cognitive	crates/push-bridge Core::commanded	15
+cognitive	crates/push-bridge Core::commanded	13
 cognitive	crates/push-bridge Core::dialed	12
 cognitive	crates/push-bridge Core::greet_owner_called	12
 cognitive	crates/push-bridge Core::on_call	14
@@ -76,7 +76,6 @@ cognitive	crates/push-bridge split	11
 cognitive	crates/push-bridge the_control_channel_serves_status_and_shutdown (tests)	13
 cognitive	crates/push-bridge validate_adapter	23
 cognitive	crates/push-bridge write_loop	16
-cognitive	crates/push-bridge-control request_from_value	13
 cognitive	crates/push-credentials <Pair as Watched>::poll	16
 cognitive	crates/push-credentials refresh	18
 cognitive	crates/push-credentials secret_reload	12
@@ -90,7 +89,7 @@ cognitive	crates/push-domain Messaging::contact_request	13
 cognitive	crates/push-domain Messaging::enroll_agent	13
 cognitive	crates/push-domain Messaging::list_conversations_with	27
 cognitive	crates/push-domain Messaging::request_on	11
-cognitive	crates/push-domain Messaging::send_message	12
+cognitive	crates/push-domain Messaging::send_message	11
 cognitive	crates/push-domain RichBody::check	12
 cognitive	crates/push-domain attach	13
 cognitive	crates/push-domain block_line	12
@@ -132,7 +131,7 @@ cognitive	crates/push-mcp-connections Envelope::clear	14
 cognitive	crates/push-mcp-connections Manager::action	19
 cognitive	crates/push-mcp-connections Manager::route_callback	23
 cognitive	crates/push-mcp-connections Manager::serve_endpoint	11
-cognitive	crates/push-mcp-connections Manager::serve_stream	19
+cognitive	crates/push-mcp-connections Manager::serve_stream	16
 cognitive	crates/push-mcp-connections Manager::sign_in	16
 cognitive	crates/push-mcp-connections Manager::stream_events	22
 cognitive	crates/push-mcp-connections apply	15
@@ -166,19 +165,19 @@ cognitive	crates/push-sdk Client::download_attachment	11
 cognitive	crates/push-sdk Client::sign_in_with	11
 cognitive	crates/push-sdk Connection::handshake	12
 cognitive	crates/push-sdk Connection::run	30
-cognitive	crates/push-sdk Connection::serve	43
+cognitive	crates/push-sdk Connection::serve	40
 cognitive	crates/push-sdk Driver::on_call_event	17
 cognitive	crates/push-sdk Driver::run	14
 cognitive	crates/push-sdk Engine::on_send_ack	14
 cognitive	crates/push-sdk Engine::pump	23
-cognitive	crates/push-sdk FakeAuth::start	33
+cognitive	crates/push-sdk FakeAuth::start	31
 cognitive	crates/push-sdk Store::apply_deliver	12
 cognitive	crates/push-sdk Store::store_entry	14
 cognitive	crates/push-sdk answer	18
 cognitive	crates/push-sdk attachment_routes	11
 cognitive	crates/push-sdk mapped_address	17
 cognitive	crates/push-sdk on_send	14
-cognitive	crates/push-sdk serve	21
+cognitive	crates/push-sdk serve	17
 cognitive	crates/push-sdk usable	19
 cognitive	crates/push-smoke agents_act_under_their_owners_policies (tests)	29
 cognitive	crates/push-smoke agents_connect_under_their_owners_policy_and_the_owner_reads_their_chats (tests)	23
@@ -268,15 +267,14 @@ cyclomatic	crates/push-bridge Bridge::run	14
 cyclomatic	crates/push-bridge CallsConfig::validate	11
 cyclomatic	crates/push-bridge Command::name	24
 cyclomatic	crates/push-bridge Config::validate	19
-cyclomatic	crates/push-bridge ControlHub::request	11
 cyclomatic	crates/push-bridge Core::approved	12
 cyclomatic	crates/push-bridge Core::call_owner_if_due	11
 cyclomatic	crates/push-bridge Core::call_unanswered	19
 cyclomatic	crates/push-bridge Core::command	39
-cyclomatic	crates/push-bridge Core::commanded	13
+cyclomatic	crates/push-bridge Core::commanded	12
 cyclomatic	crates/push-bridge Core::dialed	12
 cyclomatic	crates/push-bridge Core::greet_owner_called	11
-cyclomatic	crates/push-bridge Core::on_backend	19
+cyclomatic	crates/push-bridge Core::on_backend	18
 cyclomatic	crates/push-bridge Core::on_call	13
 cyclomatic	crates/push-bridge Core::on_internal	13
 cyclomatic	crates/push-bridge Core::on_message	21
@@ -309,14 +307,13 @@ cyclomatic	crates/push-bridge serve	17
 cyclomatic	crates/push-bridge subagent_tools_carry_their_task_and_background_events_map (tests)	11
 cyclomatic	crates/push-bridge validate_adapter	17
 cyclomatic	crates/push-bridge write_loop	15
-cyclomatic	crates/push-bridge-control request_from_value	21
+cyclomatic	crates/push-bridge-control request_from_value	17
 cyclomatic	crates/push-credentials <Pair as Watched>::poll	13
 cyclomatic	crates/push-credentials refresh	12
 cyclomatic	crates/push-domain Definition::check_layout	27
 cyclomatic	crates/push-domain Messaging::block	12
 cyclomatic	crates/push-domain Messaging::list_conversations_with	14
 cyclomatic	crates/push-domain Messaging::request_on	14
-cyclomatic	crates/push-domain Messaging::send_message	12
 cyclomatic	crates/push-domain OutgoingError::as_str	11
 cyclomatic	crates/push-domain OutgoingError::code	11
 cyclomatic	crates/push-domain RichBody::check	13
@@ -357,7 +354,7 @@ cyclomatic	crates/push-mcp-connections ConnectionConfig::validate_redirect	11
 cyclomatic	crates/push-mcp-connections Envelope::cleanup_for	15
 cyclomatic	crates/push-mcp-connections Manager::action	14
 cyclomatic	crates/push-mcp-connections Manager::route_callback	17
-cyclomatic	crates/push-mcp-connections Manager::serve_stream	16
+cyclomatic	crates/push-mcp-connections Manager::serve_stream	15
 cyclomatic	crates/push-mcp-connections Manager::stream_events	11
 cyclomatic	crates/push-mcp-connections apply	12
 cyclomatic	crates/push-mcp-connections consume	21
@@ -375,7 +372,7 @@ cyclomatic	crates/push-message-svc <AttachmentsApi as Attachments>::download	12
 cyclomatic	crates/push-message-svc ByteConfig::from_lookup	11
 cyclomatic	crates/push-message-svc CallService::invite	14
 cyclomatic	crates/push-message-svc RedisCalls::apply	11
-cyclomatic	crates/push-message-svc answer	30
+cyclomatic	crates/push-message-svc answer	29
 cyclomatic	crates/push-message-svc domain_error	39
 cyclomatic	crates/push-message-svc frame_event	13
 cyclomatic	crates/push-message-svc notifications	22
@@ -387,7 +384,7 @@ cyclomatic	crates/push-sdk Client::sign_in_with	11
 cyclomatic	crates/push-sdk Connection::handshake	19
 cyclomatic	crates/push-sdk Connection::on_own_frame	11
 cyclomatic	crates/push-sdk Connection::run	28
-cyclomatic	crates/push-sdk Connection::serve	39
+cyclomatic	crates/push-sdk Connection::serve	37
 cyclomatic	crates/push-sdk Driver::on_call_event	21
 cyclomatic	crates/push-sdk Driver::on_rtc_event	12
 cyclomatic	crates/push-sdk Driver::run	14
@@ -397,12 +394,12 @@ cyclomatic	crates/push-sdk Engine::on_deliver	12
 cyclomatic	crates/push-sdk Engine::on_frame	20
 cyclomatic	crates/push-sdk Engine::on_send_ack	11
 cyclomatic	crates/push-sdk Engine::pump	14
-cyclomatic	crates/push-sdk FakeAuth::start	17
+cyclomatic	crates/push-sdk FakeAuth::start	16
 cyclomatic	crates/push-sdk Store::apply_deliver	12
-cyclomatic	crates/push-sdk answer	21
+cyclomatic	crates/push-sdk answer	20
 cyclomatic	crates/push-sdk mapped_address	11
 cyclomatic	crates/push-sdk on_send	11
-cyclomatic	crates/push-sdk serve	15
+cyclomatic	crates/push-sdk serve	14
 cyclomatic	crates/push-sdk usable	12
 cyclomatic	crates/push-smoke Target::parse_mode (tests)	12
 cyclomatic	crates/push-smoke agents_act_under_their_owners_policies (tests)	25
@@ -466,7 +463,6 @@ depth	crates/push-tray-core Supervisor::connected	4
 depth	crates/push-tray-core Supervisor::internal	4
 depth	crates/push-tray-core the_tray_icon_shows_the_glyph_and_the_badge (tests)	4
 depth	crates/push-worker run_jobs	4
-doc-average	CHANGELOG.md	20
 doc-average	README.md	21
 doc-average	apps/push-agent-tray/README.md	19
 doc-average	crates/push-voice-adapter-testkit/fixtures/README.md	21
@@ -503,7 +499,7 @@ doc-word	docs/deployment-configuration.md	2
 doc-word	docs/research/2026-10-11-prior-art.md	3
 doc-word	docs/sdk-bindings.md	1
 file-lines	apps/push-agent-tray/dist/app.js	538
-file-lines	apps/push-agent-tray/src/app.rs	892
+file-lines	apps/push-agent-tray/src/app.rs	874
 file-lines	apps/push-agent-tray/src/commands.rs	528
 file-lines	bindings/c/src/client.rs	892
 file-lines	bindings/c/src/lib.rs	509
@@ -514,27 +510,27 @@ file-lines	crates/push-auth-core/src/entra/mod.rs (tests)	1073
 file-lines	crates/push-auth-core/src/owners.rs	1219
 file-lines	crates/push-auth-core/src/tests/agents.rs (tests)	1593
 file-lines	crates/push-auth-core/src/tests/owners.rs (tests)	1101
-file-lines	crates/push-blob/src/config.rs	679
-file-lines	crates/push-bridge/src/backend.rs	511
-file-lines	crates/push-bridge/src/coda/backend.rs	1421
-file-lines	crates/push-bridge/src/coda/backend/tests.rs (tests)	1574
+file-lines	crates/push-blob/src/config.rs	669
+file-lines	crates/push-bridge/src/backend.rs	509
+file-lines	crates/push-bridge/src/coda/backend.rs	1391
+file-lines	crates/push-bridge/src/coda/backend/tests.rs (tests)	1572
 file-lines	crates/push-bridge/src/config.rs	532
-file-lines	crates/push-bridge/src/core.rs	625
-file-lines	crates/push-bridge/src/core/acting.rs	618
+file-lines	crates/push-bridge/src/core.rs	624
+file-lines	crates/push-bridge/src/core/acting.rs	606
 file-lines	crates/push-bridge/src/core/calling.rs	539
-file-lines	crates/push-bridge/src/core/contacts.rs	552
+file-lines	crates/push-bridge/src/core/contacts.rs	550
 file-lines	crates/push-bridge/src/core/tests.rs (tests)	2249
-file-lines	crates/push-bridge/src/core/upgrade.rs	653
+file-lines	crates/push-bridge/src/core/upgrade.rs	652
 file-lines	crates/push-bridge/src/core/voice.rs	524
 file-lines	crates/push-bridge/src/core/voice_tests.rs (tests)	1930
 file-lines	crates/push-bridge/src/main.rs	709
-file-lines	crates/push-bridge/src/messenger.rs	963
+file-lines	crates/push-bridge/src/messenger.rs	954
 file-lines	crates/push-bridge/src/render.rs	694
 file-lines	crates/push-bridge/src/voice/adapter/link.rs	736
 file-lines	crates/push-bridge/src/voice/adapter/router.rs	911
 file-lines	crates/push-domain/src/calls/machine.rs	679
 file-lines	crates/push-domain/src/calls/tests/machine.rs (tests)	1545
-file-lines	crates/push-domain/src/memory.rs	2063
+file-lines	crates/push-domain/src/memory.rs	2052
 file-lines	crates/push-domain/src/model.rs	596
 file-lines	crates/push-domain/src/templates/definition.rs	820
 file-lines	crates/push-gateway/src/attachments.rs	526
@@ -543,35 +539,34 @@ file-lines	crates/push-gateway/src/server.rs	1346
 file-lines	crates/push-gateway/tests/calls.rs (tests)	1249
 file-lines	crates/push-gateway/tests/gateway.rs (tests)	1536
 file-lines	crates/push-load/src/calls.rs (tests)	1241
-file-lines	crates/push-mcp-connections/src/runtime.rs	843
-file-lines	crates/push-mcp-connections/src/runtime/tests.rs (tests)	1936
+file-lines	crates/push-mcp-connections/src/runtime.rs	817
+file-lines	crates/push-mcp-connections/src/runtime/tests.rs (tests)	1935
 file-lines	crates/push-message-svc/src/attachments.rs	657
 file-lines	crates/push-message-svc/src/attachments/tests.rs (tests)	1412
 file-lines	crates/push-message-svc/src/calls/mod.rs	678
 file-lines	crates/push-message-svc/src/config.rs	585
-file-lines	crates/push-message-svc/src/grpc.rs	518
-file-lines	crates/push-message-svc/src/requests/tests.rs (tests)	1477
+file-lines	crates/push-message-svc/src/grpc.rs	512
+file-lines	crates/push-message-svc/src/requests/tests.rs (tests)	1476
 file-lines	crates/push-message-svc/src/server.rs	564
 file-lines	crates/push-message-svc/tests/calls_service.rs (tests)	1270
-file-lines	crates/push-message-svc/tests/service.rs (tests)	1117
+file-lines	crates/push-message-svc/tests/service.rs (tests)	1115
 file-lines	crates/push-sdk/src/auth.rs	621
-file-lines	crates/push-sdk/src/client.rs	663
-file-lines	crates/push-sdk/src/connection.rs	706
-file-lines	crates/push-sdk/src/engine.rs	928
+file-lines	crates/push-sdk/src/client.rs	659
+file-lines	crates/push-sdk/src/connection.rs	697
+file-lines	crates/push-sdk/src/engine.rs	914
 file-lines	crates/push-sdk/src/engine.rs (tests)	1399
 file-lines	crates/push-sdk/src/media/driver.rs	700
 file-lines	crates/push-sdk/src/owners.rs	632
-file-lines	crates/push-sdk/src/store.rs	961
-file-lines	crates/push-sdk/src/testing.rs	960
+file-lines	crates/push-sdk/src/store.rs	951
+file-lines	crates/push-sdk/src/testing.rs	937
 file-lines	crates/push-store/src/attachments.rs	533
 file-lines	crates/push-store/src/store.rs	2144
 file-lines	crates/push-testkit/src/scenarios/outgoing.rs (tests)	1035
 file-lines	crates/push-tray-core/src/glyph.rs	683
-file-lines	crates/push-tray-core/src/supervisor.rs	1243
+file-lines	crates/push-tray-core/src/supervisor.rs	1206
 file-lines	crates/push-tray-core/src/supervisor/tests.rs (tests)	1084
 file-lines	crates/push-voice-adapter-proto/src/message.rs	675
 file-lines	deploy/helm/test-chart.ps1 (tests)	2340
-function-lines	apps/push-agent-tray begin	70
 function-lines	apps/push-agent-tray connection_action	81
 function-lines	apps/push-agent-tray menu_peek	66
 function-lines	apps/push-agent-tray peek	67
@@ -602,12 +597,12 @@ function-lines	crates/push-blob EncryptedBlobStore::get_at	112
 function-lines	crates/push-blob EncryptedBlobStore::put_at	75
 function-lines	crates/push-blob ObjectBlobStore::page_objects	84
 function-lines	crates/push-blob build	65
-function-lines	crates/push-bridge <CodaBackend as Backend>::command	127
+function-lines	crates/push-bridge <CodaBackend as Backend>::command	117
 function-lines	crates/push-bridge Bridge::run	86
 function-lines	crates/push-bridge Core::approved	69
-function-lines	crates/push-bridge Core::command	77
+function-lines	crates/push-bridge Core::command	76
 function-lines	crates/push-bridge Core::new	83
-function-lines	crates/push-bridge Core::on_backend	74
+function-lines	crates/push-bridge Core::on_backend	71
 function-lines	crates/push-bridge Core::open_contact_request	70
 function-lines	crates/push-bridge Core::post_card	63
 function-lines	crates/push-bridge Core::start_action	61
@@ -626,13 +621,12 @@ function-lines	crates/push-bridge run_checked	130
 function-lines	crates/push-bridge serve	85
 function-lines	crates/push-bridge tools	94
 function-lines	crates/push-bridge validate_adapter	66
-function-lines	crates/push-bridge-control request_from_value	74
 function-lines	crates/push-credentials SecretReloader::watch	75
 function-lines	crates/push-domain Definition::check_layout	115
 function-lines	crates/push-domain Messaging::carry_out	67
 function-lines	crates/push-domain Messaging::change_message	83
 function-lines	crates/push-domain Messaging::list_conversations_with	110
-function-lines	crates/push-domain Messaging::send_message	125
+function-lines	crates/push-domain Messaging::send_message	119
 function-lines	crates/push-domain check_markdown	83
 function-lines	crates/push-domain on_frame	143
 function-lines	crates/push-domain parse_block	116
@@ -648,9 +642,8 @@ function-lines	crates/push-gateway upload	118
 function-lines	crates/push-mcp-connections Manager::action	74
 function-lines	crates/push-mcp-connections Manager::discover_oauth	86
 function-lines	crates/push-mcp-connections Manager::route_callback	64
-function-lines	crates/push-mcp-connections Manager::serve_stream	87
+function-lines	crates/push-mcp-connections Manager::serve_stream	79
 function-lines	crates/push-mcp-connections Manager::sign_in	108
-function-lines	crates/push-mcp-connections Manager::start	81
 function-lines	crates/push-mcp-connections Manager::stream_events	69
 function-lines	crates/push-mcp-connections Registrations::ensure	61
 function-lines	crates/push-mcp-connections consume	80
@@ -666,7 +659,7 @@ function-lines	crates/push-message-svc CallService::commit	75
 function-lines	crates/push-message-svc CallService::invite	105
 function-lines	crates/push-message-svc Config::from_lookup	107
 function-lines	crates/push-message-svc Metrics::render	66
-function-lines	crates/push-message-svc answer	179
+function-lines	crates/push-message-svc answer	175
 function-lines	crates/push-message-svc attachment_operation	66
 function-lines	crates/push-message-svc frame_event	73
 function-lines	crates/push-message-svc get_presence	68
@@ -678,13 +671,13 @@ function-lines	crates/push-sdk AuthApi::agent_history	66
 function-lines	crates/push-sdk Client::sign_in_with	68
 function-lines	crates/push-sdk Connection::handshake	85
 function-lines	crates/push-sdk Connection::run	133
-function-lines	crates/push-sdk Connection::serve	179
+function-lines	crates/push-sdk Connection::serve	171
 function-lines	crates/push-sdk Engine::on_call_frame	78
 function-lines	crates/push-sdk Engine::pump	72
-function-lines	crates/push-sdk FakeAuth::start	252
+function-lines	crates/push-sdk FakeAuth::start	232
 function-lines	crates/push-sdk Relay::allocate	70
 function-lines	crates/push-sdk Store::store_entry	78
-function-lines	crates/push-sdk answer	117
+function-lines	crates/push-sdk answer	111
 function-lines	crates/push-sdk attachment_routes	77
 function-lines	crates/push-sdk on_send	109
 function-lines	crates/push-sdk start	65
@@ -783,7 +776,7 @@ statements	crates/push-auth-core Auth::refresh	43
 statements	crates/push-auth-core Config::from_lookup	44
 statements	crates/push-auth-core serve_with	84
 statements	crates/push-blob EncryptedBlobStore::get_at	51
-statements	crates/push-bridge <CodaBackend as Backend>::command	60
+statements	crates/push-bridge <CodaBackend as Backend>::command	52
 statements	crates/push-bridge Router::on_audio	42
 statements	crates/push-bridge Session::on_notification	53
 statements	crates/push-bridge parse	44
@@ -796,10 +789,10 @@ statements	crates/push-gateway serve	49
 statements	crates/push-mcp-connections Manager::sign_in	48
 statements	crates/push-mcp-connections consume	41
 statements	crates/push-mcp-connections validate	43
-statements	crates/push-message-svc answer	45
+statements	crates/push-message-svc answer	43
 statements	crates/push-message-svc serve	121
 statements	crates/push-sdk Connection::run	55
-statements	crates/push-sdk FakeAuth::start	115
+statements	crates/push-sdk FakeAuth::start	107
 statements	crates/push-tray-core PathParser::run	49
 statements	crates/push-tray-core Supervisor::internal	46
 statements	crates/push-worker Config::from_lookup	45

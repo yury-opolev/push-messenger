@@ -1,6 +1,8 @@
 //! 1:1 audio calls: the signalling frames (docs/calls.md; spec §10.1 in
 //! docs/superpowers/specs/2026-11-03-voice-calls-design.md).
 
+use std::sync::atomic::Ordering;
+
 use push_domain::calls::{CandidateInput, check_candidate, check_sdp};
 use push_domain::{CallId, UserId};
 use push_proto::v1::{self, frame::Body};
@@ -35,6 +37,29 @@ impl Client {
     pub fn calls(&self) -> Calls {
         Calls {
             client: self.clone(),
+        }
+    }
+
+    /// Whether this client advertises calls in `Identify` ([`Config::calls`], or the
+    /// last [`Client::set_calls_advertised`]).
+    pub fn calls_advertised(&self) -> bool {
+        self.inner.calls_advertised.load(Ordering::SeqCst)
+    }
+
+    /// Starts or stops advertising calls (an agent whose speech service came up or went
+    /// away). A change while connected (or connecting) closes the connection and
+    /// identifies again at once, without backoff; offline, the next connection uses it.
+    /// No change, no reconnect. Only connections that advertise calls ring and may use
+    /// [`Client::calls`].
+    ///
+    /// The reconnect is cheap, and `CallSync` (voice spec D7) restores the state of the
+    /// user's calls after it, but callers must never change this during a call: the call
+    /// would lose its signalling for the reconnect, and without calls advertised the
+    /// server no longer routes it here.
+    pub fn set_calls_advertised(&self, on: bool) {
+        if self.inner.calls_advertised.swap(on, Ordering::SeqCst) != on {
+            // A closed client has no connection to change.
+            let _ = self.command(Command::CapabilitiesChanged);
         }
     }
 }

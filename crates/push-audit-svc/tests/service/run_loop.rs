@@ -122,6 +122,34 @@ async fn a_cycle_rolls_the_day_before_it_drains_and_waits_for_a_clock_behind() {
 }
 
 #[tokio::test]
+async fn finalizing_a_day_records_the_bytes_and_records_of_its_families() {
+    let world = World::new().await;
+    let memory = memory();
+    let (mut drain, generation) = next_holder(&world).await;
+    let mut archive = resume(&memory.stores, &mut drain, "2026-12-20", generation).await;
+    let mut owner = world.owner.acquire().await.unwrap();
+    queue(&mut owner, 1).await;
+    queue(&mut owner, 2).await;
+
+    cycle(&mut drain, &mut archive, 10, at("2026-12-20T10:00:00Z"))
+        .await
+        .unwrap();
+    cycle(&mut drain, &mut archive, 10, at("2026-12-21T00:00:01Z"))
+        .await
+        .unwrap();
+
+    let sizes: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT family, bytes, records FROM messaging.audit_day_family WHERE day = '2026-12-20'",
+    )
+    .fetch_all(&world.owner)
+    .await
+    .unwrap();
+    assert_eq!(sizes.len(), 1);
+    assert_eq!((sizes[0].0.as_str(), sizes[0].2), ("trail", 2));
+    assert!(sizes[0].1 > 0);
+}
+
+#[tokio::test]
 async fn a_writer_that_lost_its_lease_mid_upload_leaves_only_a_stale_part() {
     let world = World::new().await;
     let memory = memory();
@@ -314,7 +342,7 @@ struct Files {
 fn files(directory: &std::path::Path, enabled: bool) -> Files {
     let settings = directory.join("audit.json");
     let text = format!(
-        r#"{{"enabled": {enabled}, "retention": {{"days": 365, "deletedAccountDays": 365}},
+        r#"{{"enabled": {enabled}, "attachments": "hash", "hot": {{"backend": "none"}}, "retention": {{"days": 365, "deletedAccountDays": 365}},
         "sink": {{"primary": {{"type": "immutableBlob", "provider": "s3", "container": "trail",
         "keyRef": "trail-key"}}}}}}"#
     );

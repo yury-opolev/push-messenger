@@ -24,6 +24,7 @@ mod contract;
 mod scenarios;
 mod world;
 
+pub use scenarios::audit_agent_chain::{AgentChain, SECRETS, agent_chain};
 pub use world::{
     Person, Svc, World, bodies, delete, edit, entries_for, message, seqs, system_events, text,
 };

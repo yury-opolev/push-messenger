@@ -4,6 +4,7 @@ use crate::attachments::MAX_ATTACHMENTS_PER_MESSAGE;
 use crate::audit::{self, Moment, ViewChange};
 use crate::clock::Clock;
 use crate::conversations::require_conversation;
+use crate::correlation::SendCorrelation;
 use crate::error::{DomainError, DomainResult};
 use crate::hiding::peer_deleted;
 use crate::ids::{AttachmentId, ClientMsgId, ConversationId, DeviceId, MessageId, UserId};
@@ -35,6 +36,8 @@ pub struct SendMessage {
     /// [`MAX_ATTACHMENTS_PER_MESSAGE`], distinct, and only on a `Text` message, whose body
     /// (the caption) may then be empty.
     pub attachments: Vec<AttachmentId>,
+    /// The agent turn behind the message, for the audit trail only.
+    pub correlation: Option<SendCorrelation>,
 }
 
 /// A text message to append. `sender` and `device` come from the verified token.
@@ -49,6 +52,23 @@ pub struct SendText {
     pub client_ts: Option<DateTime<Utc>>,
 }
 
+/// The card that an `Answer` answers, after the content passed its checks; `None` for other
+/// content.
+async fn checked_card<T: Tx>(
+    tx: &mut T,
+    content: &Content,
+    sender: UserId,
+    member: &Member,
+) -> DomainResult<Option<Entry>> {
+    Ok(match content {
+        Content::Text => None,
+        Content::Rich(body) => {
+            check_rich(tx, sender, body).await?;
+            None
+        }
+        Content::Answer(body) => Some(check_answer(tx, member, body).await?),
+    })
+}
 /// An open transaction holding the conversation lock, allowed to append one entry at `seq`.
 pub(crate) struct Append<T> {
     pub(crate) tx: T,
@@ -95,6 +115,7 @@ where
             body: command.body,
             client_ts: command.client_ts,
             attachments: Vec::new(),
+            correlation: None,
         })
         .await
     }
@@ -155,14 +176,7 @@ where
                 "attachments are not available on this server",
             ));
         }
-        let card = match &content {
-            Content::Text => None,
-            Content::Rich(body) => {
-                check_rich(&mut tx, command.sender, body).await?;
-                None
-            }
-            Content::Answer(body) => Some(check_answer(&mut tx, &member, body).await?),
-        };
+        let card = checked_card(&mut tx, &content, command.sender, &member).await?;
 
         let entry = Entry {
             conversation_id: conversation.id,
@@ -229,7 +243,8 @@ where
         .await?;
         let group = group_receipt(&mut tx, &conversation, seq, group_before).await?;
         let mut shown = show_again(&mut tx, &conversation, self.moment_at(now)).await?;
-        shown.extend(audit::sent(&mut tx, self.audit.as_deref(), &members, &receipt).await?);
+        let (audit, correlation) = (self.audit.as_deref(), command.correlation);
+        shown.extend(audit::sent(&mut tx, audit, &members, &receipt, correlation).await?);
         tx.commit().await?;
 
         let mut events = vec![Event::EntriesAvailable {

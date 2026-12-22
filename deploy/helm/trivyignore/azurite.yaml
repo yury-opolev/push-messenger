@@ -1,0 +1,60 @@
+# Accepted findings of the Trivy scan of the Azurite image that the table tests start
+# (tests/service/tables_world.rs; the test-images job in .github/workflows/ci.yml). The image
+# is a test double: CI and developers run it on a loopback port for the length of a test, with
+# an in-memory table service and a key made at random. It is never deployed, holds no data
+# that matters and is not reachable from outside the test's machine.
+#
+# The newest Azurite (3.38.0, the `latest` tag, 2026-12-21) has no fixed build on Alpine 3.23.8
+# or with tedious 20.4.1. Prefer moving to a digest that fixes them; each entry is limited to
+# the affected package version (purls: a newer digest no longer matches) and expires, so it is
+# reviewed again (docs/calls.md, "Security updates of the chart's images").
+#
+# busybox, busybox-binsh and ssl_client (CVE-2026-140044, CVE-2026-38754, CVE-2026-124747):
+# BusyBox httpd under OpenRC, shell word splitting, and wget FTP resume. The container runs
+# `azurite-table` with fixed arguments and no input from outside. Nothing runs httpd or wget.
+#
+# libcrypto3 and libssl3 (CVE-2026-107494, CVE-2026-124709): OpenSSL's QUIC stack. The tests
+# talk plain HTTP to the container; Node does not serve QUIC here.
+#
+# tedious (CVE-2026-150442): a SQL Server client that Azurite loads only for its SQL-based
+# blob metadata. The tests run the table service with in-memory persistence and never open a
+# SQL connection.
+vulnerabilities:
+  - id: CVE-2026-140044
+    purls:
+      - "pkg:apk/alpine/busybox@1.37.0-r30"
+      - "pkg:apk/alpine/busybox-binsh@1.37.0-r30"
+      - "pkg:apk/alpine/ssl_client@1.37.0-r30"
+    statement: BusyBox httpd launched by OpenRC; the test container runs azurite-table only
+    expired_at: 2027-01-15
+  - id: CVE-2026-38754
+    purls:
+      - "pkg:apk/alpine/busybox@1.37.0-r30"
+      - "pkg:apk/alpine/busybox-binsh@1.37.0-r30"
+      - "pkg:apk/alpine/ssl_client@1.37.0-r30"
+    statement: BusyBox shell word splitting; the test container runs fixed arguments, with no outside input
+    expired_at: 2027-01-15
+  - id: CVE-2026-124747
+    purls:
+      - "pkg:apk/alpine/busybox@1.37.0-r30"
+      - "pkg:apk/alpine/busybox-binsh@1.37.0-r30"
+      - "pkg:apk/alpine/ssl_client@1.37.0-r30"
+    statement: BusyBox wget FTP resume; nothing in the test container runs wget
+    expired_at: 2027-01-15
+  - id: CVE-2026-107494
+    purls:
+      - "pkg:apk/alpine/libcrypto3@3.5.9-r0"
+      - "pkg:apk/alpine/libssl3@3.5.9-r0"
+    statement: OpenSSL QUIC stack; the test container serves plain HTTP on a loopback port
+    expired_at: 2027-01-15
+  - id: CVE-2026-124709
+    purls:
+      - "pkg:apk/alpine/libcrypto3@3.5.9-r0"
+      - "pkg:apk/alpine/libssl3@3.5.9-r0"
+    statement: OpenSSL QUIC stack; the test container serves plain HTTP on a loopback port
+    expired_at: 2027-01-15
+  - id: CVE-2026-150442
+    purls:
+      - "pkg:npm/tedious@20.3.8"
+    statement: SQL Server client used only by Azurite's SQL blob metadata; the tests use the in-memory table service
+    expired_at: 2027-01-15

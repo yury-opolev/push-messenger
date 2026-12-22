@@ -155,12 +155,7 @@ async fn answer<S: Store, C: Clock, N: Notifier>(
 ) -> Result<response::Body, Status> {
     Ok(match body {
         request::Body::ListConversations(list) => {
-            let since = list.changed_since.map(from_micros).transpose()?;
-            let summaries = messaging
-                .list_conversations_with(user, since, list.include_hidden)
-                .await
-                .map_err(domain_error)?;
-            disclosure::conversations(messaging, user, summaries).await?
+            disclosure::conversations(messaging, user, list).await?
         }
         request::Body::HideConversation(hide) => {
             let conversation = parse_id(&hide.conversation_id, "conversation_id", ConversationId)?;
@@ -319,9 +314,10 @@ async fn answer<S: Store, C: Clock, N: Notifier>(
                 .map_err(domain_error)?;
             response::Body::AttachmentLink(settings.link(target.id, user, messaging.now()))
         }
-        request::Body::SetAuditOptOut(set) => disclosure::opt_out(messaging, user, set).await?,
-        request::Body::PreviewInvite(preview) => {
-            disclosure::preview_invite(messaging, user, &preview.code).await?
+        audit @ (request::Body::SetAuditOptOut(_)
+        | request::Body::PreviewInvite(_)
+        | request::Body::RecordAgentActions(_)) => {
+            disclosure::audit_request(messaging, user, audit).await?
         }
     })
 }

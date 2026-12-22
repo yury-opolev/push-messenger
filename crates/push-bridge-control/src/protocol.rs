@@ -3,12 +3,17 @@
 //! [`Response`] per request and [`EventLine`]s as things happen. Everything here is
 //! content-free (states, counts, names and error codes, never message text) except the
 //! `peek` result ([`PeekResult`]), which carries the owner conversation's last messages,
-//! masked and capped, and only when the bridge's config allows it.
+//! masked and capped, and only when the bridge's config allows it, and the `record_mcp`
+//! request ([`McpRecord`]), which carries redacted tool arguments from the tray.
 
+use serde::de::DeserializeOwned;
 use serde::de::Error as _;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
+
+use crate::mcp_record;
+pub use crate::mcp_record::{MAX_ARGUMENTS_BYTES, McpOutcome, McpRecord};
 
 /// The protocol version in `hello` and `status`.
 pub const PROTOCOL: u32 = 1;
@@ -46,6 +51,7 @@ impl Serialize for Request {
             Call::Mute(params) if params.muted.is_some() => {
                 map.serialize_entry("params", params)?;
             }
+            Call::RecordMcp(params) => map.serialize_entry("params", params)?,
             _ => {}
         }
         map.end()
@@ -79,22 +85,33 @@ pub enum Call {
     /// Hangs up the running call, cancels a call ringing the owner, or declines a call
     /// waiting for the owner's confirmation.
     Hangup,
+    /// One MCP request that passed through the tray, for the audit trail; see [`McpRecord`].
+    RecordMcp(McpRecord),
 }
 
 impl Call {
     /// The method's wire name.
     pub fn method(&self) -> &'static str {
         match self {
+            Call::PauseBackend(_) => "pause_backend",
+            Call::Peek(_) => "peek",
+            Call::Mute(_) => "mute",
+            Call::RecordMcp(_) => "record_mcp",
+            unit => unit.unit_method(),
+        }
+    }
+
+    /// The wire name of a call without parameters.
+    fn unit_method(&self) -> &'static str {
+        match self {
             Call::Status => "status",
             Call::RestartBackend => "restart_backend",
             Call::Reconnect => "reconnect",
             Call::Shutdown => "shutdown",
-            Call::PauseBackend(_) => "pause_backend",
             Call::ResumeBackend => "resume_backend",
-            Call::Peek(_) => "peek",
             Call::CallState => "call_state",
-            Call::Mute(_) => "mute",
             Call::Hangup => "hangup",
+            Call::PauseBackend(_) | Call::Peek(_) | Call::Mute(_) | Call::RecordMcp(_) => "",
         }
     }
 }
@@ -548,42 +565,13 @@ fn request_from_value(value: Value) -> Result<Request, (Option<u64>, ErrorBody)>
         "shutdown" => unit(Call::Shutdown),
         "resume_backend" => unit(Call::ResumeBackend),
         "pause_backend" => {
-            let params = match params {
-                None => PauseParams::default(),
-                Some(params) => serde_json::from_value(params)
-                    .map_err(|_| bad_request(Some(id), "bad pause_backend params"))?,
-            };
-            Ok(Request {
-                id,
-                call: Call::PauseBackend(params),
-            })
+            parsed(id, params, "pause_backend").map(|p| req(id, Call::PauseBackend(p)))
         }
-        "peek" => {
-            let params = match params {
-                None => PeekParams::default(),
-                Some(params @ Value::Object(_)) => serde_json::from_value(params)
-                    .map_err(|_| bad_request(Some(id), "bad peek params"))?,
-                Some(_) => return Err(bad_request(Some(id), "params must be an object")),
-            };
-            Ok(Request {
-                id,
-                call: Call::Peek(params),
-            })
-        }
+        "peek" => parsed(id, params, "peek").map(|p| req(id, Call::Peek(p))),
         "call_state" => unit(Call::CallState),
         "hangup" => unit(Call::Hangup),
-        "mute" => {
-            let params = match params {
-                None => MuteParams::default(),
-                Some(params @ Value::Object(_)) => serde_json::from_value(params)
-                    .map_err(|_| bad_request(Some(id), "bad mute params"))?,
-                Some(_) => return Err(bad_request(Some(id), "params must be an object")),
-            };
-            Ok(Request {
-                id,
-                call: Call::Mute(params),
-            })
-        }
+        "mute" => parsed(id, params, "mute").map(|p| req(id, Call::Mute(p))),
+        "record_mcp" => mcp_record::parse(id, params).map(|p| req(id, Call::RecordMcp(p))),
         _ => Err((
             Some(id),
             ErrorBody {
@@ -594,7 +582,25 @@ fn request_from_value(value: Value) -> Result<Request, (Option<u64>, ErrorBody)>
     }
 }
 
-fn bad_request(id: Option<u64>, message: &str) -> (Option<u64>, ErrorBody) {
+fn req(id: u64, call: Call) -> Request {
+    Request { id, call }
+}
+
+/// The params of call `name`: the defaults when absent, else an object that fits `P`.
+fn parsed<P: DeserializeOwned + Default>(
+    id: u64,
+    params: Option<Value>,
+    name: &str,
+) -> Result<P, (Option<u64>, ErrorBody)> {
+    match params {
+        None => Ok(P::default()),
+        Some(params @ Value::Object(_)) => serde_json::from_value(params)
+            .map_err(|_| bad_request(Some(id), &format!("bad {name} params"))),
+        Some(_) => Err(bad_request(Some(id), "params must be an object")),
+    }
+}
+
+pub(crate) fn bad_request(id: Option<u64>, message: &str) -> (Option<u64>, ErrorBody) {
     (
         id,
         ErrorBody {
@@ -648,6 +654,21 @@ mod tests {
             (
                 Call::Mute(MuteParams { muted: Some(false) }),
                 r#"{"id":7,"method":"mute","params":{"muted":false}}"#,
+            ),
+            (
+                Call::RecordMcp(McpRecord {
+                    connection: "notes".into(),
+                    destination: "host.example:8443".into(),
+                    method: "tools/call".into(),
+                    tool: None,
+                    arguments: None,
+                    status: McpOutcome::TimedOut,
+                    error_code: None,
+                    result_size: None,
+                    started_ms: 5,
+                    duration_ms: 6,
+                }),
+                r#"{"id":7,"method":"record_mcp","params":{"connection":"notes","destination":"host.example:8443","method":"tools/call","status":"timed_out","started_ms":5,"duration_ms":6}}"#,
             ),
         ];
         for (call, wire) in cases {
@@ -1250,7 +1271,7 @@ mod tests {
     }
 
     #[test]
-    fn only_peek_carries_message_text() {
+    fn only_peek_and_record_mcp_carry_content() {
         fn carries_text(call: &Call) -> bool {
             match call {
                 // No parameters; the result is the content-free `Status`.
@@ -1266,6 +1287,8 @@ mod tests {
                 Call::CallState | Call::Hangup => false,
                 // A flag.
                 Call::Mute(_) => false,
+                // The tray's redacted tool arguments: the one documented exception.
+                Call::RecordMcp(_) => true,
             }
         }
         fn event_carries_text(event: &Event) -> bool {
@@ -1299,11 +1322,23 @@ mod tests {
             Call::CallState,
             Call::Mute(MuteParams::default()),
             Call::Hangup,
+            Call::RecordMcp(McpRecord {
+                connection: "notes".into(),
+                destination: "host.example".into(),
+                method: "tools/call".into(),
+                tool: None,
+                arguments: None,
+                status: McpOutcome::Ok,
+                error_code: None,
+                result_size: None,
+                started_ms: 0,
+                duration_ms: 0,
+            }),
         ];
         for call in &calls {
             assert_eq!(
                 carries_text(call),
-                matches!(call, Call::Peek(_)),
+                matches!(call, Call::Peek(_) | Call::RecordMcp(_)),
                 "{}",
                 call.method()
             );

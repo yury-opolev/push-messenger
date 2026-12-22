@@ -167,6 +167,8 @@ async fn opting_out_is_recorded_and_everyone_opted_out_stops_recording<B: Backen
     let opted = AuditSelf {
         opt_out_available: true,
         opted_out: true,
+        agent_actions: false,
+        agent_arguments: false,
     };
     assert_eq!(status.unwrap(), opted);
     let only_alice = [(alice.user, recorded(true))];

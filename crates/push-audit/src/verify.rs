@@ -56,6 +56,8 @@ pub enum Problem {
     BrokenLink { seq: u64 },
     #[error("record {seq} was changed after it was chained")]
     Modified { seq: u64 },
+    #[error("record {seq} is a withheld stub, which an archive never holds")]
+    WithheldNotAllowed { seq: u64 },
     #[error("the manifest lists {listed} records, but {found} were found")]
     RecordCount { listed: u64, found: u64 },
     #[error("the first record differs from the manifest")]
@@ -98,9 +100,18 @@ impl Assurance {
     }
 }
 
+/// A record of an export that a stub stands for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WithheldLine {
+    pub seq: u64,
+    pub reason: String,
+}
+
 /// The outcome of a verification.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verification {
+    /// The stubs that an export verification took as links. Empty for an archive.
+    pub withheld: Vec<WithheldLine>,
     pub records: u64,
     pub problems: Vec<Problem>,
     /// The hash of the last manifest: the genesis that the next day must link to.
@@ -133,6 +144,7 @@ pub fn verify_days(range: &ExpectedRange, days: &[ArchiveDay]) -> Verification {
             problems,
             next_genesis: range.genesis,
             assurance: Assurance::Failed,
+            withheld: Vec::new(),
         };
     }
     let mut walk = RangeWalk::new(range);
@@ -160,6 +172,7 @@ impl RangeWalk<'_> {
                 problems: Vec::new(),
                 next_genesis: range.genesis,
                 assurance: Assurance::Failed,
+                withheld: Vec::new(),
             },
         }
     }
@@ -214,8 +227,24 @@ impl RangeWalk<'_> {
 ///
 /// This proves only that the day is consistent. Use [`verify_days`] to prove a range complete.
 pub fn verify_day(genesis: Hash, day: &ArchiveDay) -> Verification {
+    verify_day_with(genesis, day, Walk::new)
+}
+
+/// Verifies one day of an export, which may hold withheld stubs in place of expired records.
+/// The stubs are linked and listed, but their content is not proven.
+pub fn verify_export_day(genesis: Hash, day: &ArchiveDay) -> Verification {
+    verify_day_with(genesis, day, |day, shard, previous| {
+        Walk::new(day, shard, previous).allowing_withheld()
+    })
+}
+
+fn verify_day_with(
+    genesis: Hash,
+    day: &ArchiveDay,
+    start: impl FnOnce(Day, u32, Hash) -> Walk,
+) -> Verification {
     let manifest = &day.manifest;
-    let mut walk = Walk::new(manifest.day, manifest.shard, manifest.previous);
+    let mut walk = start(manifest.day, manifest.shard, manifest.previous);
     if manifest.previous != genesis {
         walk.problems.push(Problem::ManifestLink {
             day: manifest.day,
@@ -228,6 +257,29 @@ pub fn verify_day(genesis: Hash, day: &ArchiveDay) -> Verification {
             walk.read_object(object);
         }
     }
+    walk.finish(manifest)
+}
+
+/// Verifies the lines of one day as read from another store, such as the hot store, against the
+/// manifest of that day. The chain starts at the manifest's own `previous` hash, so this proves
+/// the lines are the day the manifest describes, not that the manifest is the archive's.
+pub fn verify_lines<L: AsRef<str>>(
+    manifest: &Manifest,
+    lines: impl IntoIterator<Item = L>,
+) -> Verification {
+    let mut walk = Walk::new(manifest.day, manifest.shard, manifest.previous);
+    walk.read_lines("lines", lines);
+    walk.finish(manifest)
+}
+
+/// Verifies the lines of a day of an export, which may hold withheld stubs. The stubs are
+/// linked and listed in [`Verification::withheld`].
+pub fn verify_export_lines<L: AsRef<str>>(
+    manifest: &Manifest,
+    lines: impl IntoIterator<Item = L>,
+) -> Verification {
+    let mut walk = Walk::new(manifest.day, manifest.shard, manifest.previous).allowing_withheld();
+    walk.read_lines("lines", lines);
     walk.finish(manifest)
 }
 

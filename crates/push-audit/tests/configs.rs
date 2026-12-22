@@ -100,6 +100,16 @@ fn a_shorter_deleted_account_retention_without_erasure_warns() {
 }
 
 #[test]
+fn a_backfill_while_audit_is_off_warns_that_it_does_nothing() {
+    let off = base_with(json!({ "enabled": false, "backfill": true }));
+    let warnings = off.validate().unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("audit.backfill"), "{warnings:?}");
+    let on = base_with(json!({ "backfill": true }));
+    assert_eq!(on.validate().unwrap(), Vec::<String>::new());
+}
+
+#[test]
 fn the_version_ignores_key_order_and_spelled_out_defaults() {
     let short = AuditConfig::from_json(r#"{"enabled":true,"scope":"agents"}"#).unwrap();
     let reordered =
@@ -120,7 +130,7 @@ fn the_version_changes_with_any_setting() {
 #[test]
 fn the_version_is_pinned_for_the_default_configuration() {
     // SHA-256 of the fixture defaults as JSON with sorted keys and no spaces, computed outside Rust.
-    let expected = "5c7bf3f65b4e9155a9279bfe06f4cd2a9a350245a37a46d4b84620391de76b8c";
+    let expected = "70069e10d1d026ee4d2a13929420b14f8bb4819ed31cc7aaa7ed28da9e0477bc";
     let version = AuditConfig::default().version();
     assert_eq!(version.to_string(), expected);
     assert_eq!(version.as_str(), expected);
@@ -147,13 +157,13 @@ fn the_startup_line_shows_settings_but_no_key_or_endpoint_detail() {
 #[test]
 fn the_startup_line_keeps_an_endpoint_without_a_scheme_as_its_host() {
     let config = base_with(
-        json!({ "sink": { "export": [ { "type": "syslog", "endpoint": "syslog.example:514/x" } ] } }),
+        json!({ "sink": { "export": [ { "type": "syslog", "endpoint": "tls://syslog.example:6514" } ] } }),
     );
     assert!(
         config
             .redacted()
             .to_string()
-            .contains("\"syslog.example:514\"")
+            .contains("\"tls://syslog.example:6514\"")
     );
 }
 

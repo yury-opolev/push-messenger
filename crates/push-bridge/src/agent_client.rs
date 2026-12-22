@@ -35,6 +35,8 @@ pub fn open_client(config: &Config, state: &Arc<StateFile>) -> Result<(Client, E
     sdk.allow_insecure_transport = config.allow_insecure_transport;
     // The owner's images reach the backend (docs/agent-bridge.md, "Images").
     sdk.attachments = true;
+    // The bridge records the agent's turns and actions for the audit trail.
+    sdk.agent_actions = true;
     // Calls are advertised later, while the voice adapter can listen; until then the
     // owner's app shows the agent as unreachable.
     sdk.calls = false;

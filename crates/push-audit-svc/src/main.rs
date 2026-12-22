@@ -1,6 +1,6 @@
 use tokio_util::sync::CancellationToken;
 
-/// Runs push-audit until Ctrl-C or SIGTERM. With audit off it exits at once.
+/// Runs push-audit as its command line asks: see [`push_audit_svc::cli::execute`].
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
@@ -9,29 +9,8 @@ async fn main() -> anyhow::Result<()> {
         .json()
         .with_env_filter(filter)
         .init();
-    let shutdown = CancellationToken::new();
-    let signal = shutdown.clone();
-    tokio::spawn(async move {
-        terminated().await;
-        tracing::info!("shutting down");
-        signal.cancel();
-    });
-    push_audit_svc::run(&|name| std::env::var(name).ok(), shutdown).await
-}
-
-/// Resolves on Ctrl-C, or on SIGTERM where there is one.
-async fn terminated() {
-    #[cfg(unix)]
-    if let Ok(mut terminate) =
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-    {
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = terminate.recv() => {}
-        }
-        return;
-    }
-    if tokio::signal::ctrl_c().await.is_err() {
-        std::future::pending::<()>().await;
-    }
+    let lookup = |name: &str| std::env::var(name).ok();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut out = std::io::stdout();
+    push_audit_svc::cli::execute(&args, &lookup, &mut out, CancellationToken::new()).await
 }

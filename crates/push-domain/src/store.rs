@@ -96,7 +96,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::attachments::{Attachment, AttachmentStore};
-use crate::audit::AuditTx;
+use crate::audit::{AuditBackfillTx, AuditTx};
 use crate::calls::{CallHistoryRow, CallKeys, HistoryCursor};
 use crate::error::DomainResult;
 use crate::ids::{AttachmentId, ClientMsgId, ConversationId, DeviceId, MessageId, UserId};
@@ -125,7 +125,7 @@ pub trait Store: AttachmentStore + Send + Sync {
 }
 
 #[async_trait]
-pub trait Tx: AuditTx + StopTx + Send {
+pub trait Tx: AuditTx + AuditBackfillTx + StopTx + Send {
     async fn commit(self) -> DomainResult<()>;
     async fn rollback(self) -> DomainResult<()>;
     /// Marks a point that [`Tx::rollback_to_savepoint`] goes back to; it goes back to the

@@ -1,0 +1,91 @@
+{
+  "rules": [
+    {
+      "enabled": true,
+      "name": "push-audit-archive",
+      "type": "Lifecycle",
+      "definition": {
+        "filters": {
+          "blobTypes": [
+            "blockBlob"
+          ],
+          "prefixMatch": [
+            "audit-trail/push/days/",
+            "audit-trail/push/attachments/"
+          ]
+        },
+        "actions": {
+          "baseBlob": {
+            "tierToCool": {
+              "daysAfterModificationGreaterThan": 30
+            },
+            "tierToCold": {
+              "daysAfterModificationGreaterThan": 90
+            },
+            "tierToArchive": {
+              "daysAfterModificationGreaterThan": 365,
+              "daysAfterLastTierChangeGreaterThan": 7
+            },
+            "delete": {
+              "daysAfterModificationGreaterThan": 737
+            }
+          },
+          "version": {
+            "tierToCool": {
+              "daysAfterCreationGreaterThan": 30
+            },
+            "tierToCold": {
+              "daysAfterCreationGreaterThan": 90
+            },
+            "tierToArchive": {
+              "daysAfterCreationGreaterThan": 365,
+              "daysAfterLastTierChangeGreaterThan": 7
+            },
+            "delete": {
+              "daysAfterCreationGreaterThan": 737
+            }
+          }
+        }
+      }
+    },
+    {
+      "enabled": true,
+      "name": "push-audit-manifests",
+      "type": "Lifecycle",
+      "definition": {
+        "filters": {
+          "blobTypes": [
+            "blockBlob"
+          ],
+          "prefixMatch": [
+            "audit-trail/push/manifests/"
+          ]
+        },
+        "actions": {
+          "baseBlob": {
+            "tierToCool": {
+              "daysAfterModificationGreaterThan": 30
+            },
+            "tierToCold": {
+              "daysAfterModificationGreaterThan": 90
+            },
+            "delete": {
+              "daysAfterModificationGreaterThan": 737
+            }
+          },
+          "version": {
+            "tierToCool": {
+              "daysAfterCreationGreaterThan": 30
+            },
+            "tierToCold": {
+              "daysAfterCreationGreaterThan": 90
+            },
+            "delete": {
+              "daysAfterCreationGreaterThan": 737
+            }
+          }
+        }
+      }
+    }
+  ]
+}

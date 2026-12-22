@@ -253,6 +253,13 @@ impl Connector {
         }
     }
 
+    /// The same connector, with every new connection acting as `role` (`SET ROLE`). The
+    /// login must be a member of the role.
+    pub fn with_role(mut self, role: &str) -> Self {
+        self.base = self.base.options([("role", role)]);
+        self
+    }
+
     pub fn is_entra(&self) -> bool {
         self.tokens.is_some()
     }

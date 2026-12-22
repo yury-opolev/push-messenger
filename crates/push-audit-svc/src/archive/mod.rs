@@ -5,11 +5,13 @@
 //! genesis of the next day. A day without records gets a manifest too, so the days stay one
 //! unbroken chain. A restart goes through [`recover::Recovery`].
 
+pub mod family_size;
 pub mod finalize;
 pub mod format_jsonl;
 pub mod ledger;
 pub mod marker;
 pub mod objects;
+pub mod read_ledger;
 mod reconcile;
 pub mod recover;
 pub mod sealed;
@@ -18,9 +20,12 @@ pub mod staging;
 use std::sync::Arc;
 
 use push_audit::record::{AuditRecord, Day, Timestamp};
-use push_audit::{CanonicalError, ChainEnd, ChainWriter, Hash, Segment};
+use push_audit::{CanonicalError, ChainEnd, ChainWriter, ChainedLine, Hash, Segment};
 use push_blob::keys::KeyWrapper;
 
+use crate::erasure::{KeyError, Sealer};
+use crate::forward::Forwarders;
+use crate::hot::{HotError, HotLine, HotWriter};
 use crate::sink::{SinkError, TrailStore};
 use finalize::Closing;
 use ledger::{Ledger, PartAck};
@@ -33,6 +38,8 @@ pub enum ArchiveError {
     Sink(#[from] SinkError),
     #[error("the trail key cannot wrap or unwrap a data key")]
     Key,
+    #[error("a data key cannot be had: {0}")]
+    DataKey(#[from] KeyError),
     #[error("an archive object is not valid: {0}")]
     Invalid(String),
     #[error("a record has no canonical form: {0}")]
@@ -41,6 +48,8 @@ pub enum ArchiveError {
     Differs(String),
     #[error("{0} is missing")]
     Missing(String),
+    #[error("{0} is archived and was asked back; it is read when it is online")]
+    Rehydrating(String),
     #[error("the finalized day {day} does not verify: {problems}")]
     Unverified { day: Day, problems: String },
     #[error("the clock reads {now}, before the open day {open}; waiting for it")]
@@ -98,9 +107,54 @@ pub struct Archive {
     generation: i64,
     /// The parts of the open day's chain, as this drainer recovered or wrote them.
     chained: Vec<String>,
+    /// Where each chained line also goes. It is a copy: the staged part is the record.
+    hot: Arc<dyn HotWriter>,
+    /// Where each staged line also goes, for a SIEM. Offering never waits.
+    forwarders: Forwarders,
+    /// Seals the payloads of records before they are chained, with `erasure: cryptoShred`.
+    sealer: Option<Sealer>,
 }
 
 impl Archive {
+    /// The archive that also feeds the hot store with each batch it chains.
+    pub fn with_hot(self, hot: Arc<dyn HotWriter>) -> Archive {
+        Archive { hot, ..self }
+    }
+
+    /// The archive that also offers each staged batch to the forwarding sinks.
+    pub fn with_forwarders(self, forwarders: Forwarders) -> Archive {
+        Archive { forwarders, ..self }
+    }
+
+    /// The archive that seals the payload of each record before it chains it.
+    pub fn with_sealer(self, sealer: Sealer) -> Archive {
+        Archive {
+            sealer: Some(sealer),
+            ..self
+        }
+    }
+
+    /// The record as it is chained: sealed, when a sealer is set and the record calls for it.
+    async fn sealed(&self, record: AuditRecord) -> Result<AuditRecord, ArchiveError> {
+        match &self.sealer {
+            Some(sealer) => sealer.seal(record).await.map_err(ArchiveError::from),
+            None => Ok(record),
+        }
+    }
+
+    /// Hands staged lines to the hot store. It is best effort: when it fails, the sealed day
+    /// is loaded from the archive when it is finalized, so the drain goes on.
+    async fn feed_hot(&self, lines: &[ChainedLine]) {
+        let parsed: Result<Vec<HotLine>, HotError> = lines.iter().map(HotLine::try_from).collect();
+        let fed = match parsed {
+            Ok(parsed) => self.hot.insert(&parsed).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = fed {
+            tracing::warn!(hot_behind = true, error = %error, "the hot store missed a batch");
+        }
+    }
+
     /// Finalizes every day before `today`, empty days too, and opens the chain of `today`.
     pub async fn roll(&mut self, ledger: &mut dyn Ledger, today: Day) -> Result<(), ArchiveError> {
         while self.writer.segment().day < today {
@@ -138,7 +192,8 @@ impl Archive {
         let mut outbox = Vec::with_capacity(batch.len());
         for queued in batch {
             outbox.push(queued.id);
-            lines.push(writer.append(queued.record, now)?);
+            let record = self.sealed(queued.record).await?;
+            lines.push(writer.append(record, now)?);
         }
         let segment = writer.segment();
         let written = staging::write(
@@ -153,6 +208,8 @@ impl Archive {
         };
         self.chained.push(name.clone());
         self.writer = writer;
+        self.feed_hot(&lines).await;
+        self.forwarders.offer(&lines);
         Ok(Some(PartAck {
             shard: segment.shard,
             day: segment.day,

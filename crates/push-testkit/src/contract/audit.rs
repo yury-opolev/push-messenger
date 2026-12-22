@@ -4,7 +4,7 @@ use chrono::TimeDelta;
 use push_audit::record::chat::{ContentType, MessageSent};
 use push_audit::record::{Actor, AuditRecord, Body, Payload, Timestamp};
 use push_domain::audit::{
-    AuditMember, AuditRun, AuditTx, OptOutChange, RecordedMessage, RecordingState,
+    AgentVersions, AuditMember, AuditRun, AuditTx, OptOutChange, RecordedMessage, RecordingState,
 };
 use push_domain::{ConversationId, MessageId, Store, Tx, UserId};
 use uuid::Uuid;
@@ -297,6 +297,59 @@ async fn the_last_run_and_the_recorded_conversations_are_kept<B: Backend>(backen
     tx.rollback().await.unwrap();
 }
 
+fn versions(bridge: &str) -> AgentVersions {
+    AgentVersions {
+        bridge: bridge.to_string(),
+        tray: "2.0.0".to_string(),
+        backend_name: "coda".to_string(),
+        backend_version: "3.1".to_string(),
+    }
+}
+
+async fn an_agent_batch_is_claimed_once_and_old_claims_are_pruned<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let (owner, agent, other) = (UserId::new(), UserId::new(), UserId::new());
+    add_users(&store, &[owner, agent, other]).await;
+    let (first, second) = (Uuid::now_v7(), Uuid::now_v7());
+    let mut tx = store.begin().await.unwrap();
+
+    assert!(tx.claim_agent_batch(first, agent, start()).await.unwrap());
+    assert!(!tx.claim_agent_batch(first, agent, start()).await.unwrap());
+    assert!(
+        tx.claim_agent_batch(first, other, start()).await.unwrap(),
+        "another agent's batch id is its own"
+    );
+    let later = start() + TimeDelta::days(2);
+    assert!(tx.claim_agent_batch(second, agent, later).await.unwrap());
+    assert!(
+        tx.claim_agent_batch(first, agent, later).await.unwrap(),
+        "a claim older than a day is forgotten"
+    );
+    tx.rollback().await.unwrap();
+}
+
+async fn an_agent_client_may_report_again_and_only_an_agent_reports<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let (owner, agent) = (UserId::new(), UserId::new());
+    add_users(&store, &[owner, agent]).await;
+    let mut tx = store.begin().await.unwrap();
+    tx.record_agent_owner(agent, owner).await.unwrap();
+
+    tx.report_agent_client(agent, &versions("1.0.0"), start())
+        .await
+        .unwrap();
+    tx.report_agent_client(agent, &versions("1.1.0"), start())
+        .await
+        .unwrap();
+    let unknown = versions("1");
+    let refused = tx
+        .report_agent_client(UserId::new(), &unknown, start())
+        .await;
+
+    assert!(refused.is_err(), "only an agent reports");
+    tx.rollback().await.unwrap();
+}
+
 pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
     case_list![
         queued_records_are_read_back_in_order,
@@ -308,5 +361,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         the_recording_state_is_kept_per_conversation,
         recorded_messages_keep_their_latest_captured_revision,
         the_last_run_and_the_recorded_conversations_are_kept,
+        an_agent_batch_is_claimed_once_and_old_claims_are_pruned,
+        an_agent_client_may_report_again_and_only_an_agent_reports,
     ]
 }

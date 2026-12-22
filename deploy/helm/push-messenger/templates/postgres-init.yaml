@@ -55,4 +55,13 @@ data:
     REVOKE ALL ON DATABASE push_worker FROM PUBLIC;
     GRANT CONNECT ON DATABASE push_auth TO push_worker;
     SQL
+  {{- if include "push.auditBundled" . }}
+  30-push-audit.sh: |
+    # push-audit's roles, never a superuser: files/postgres/audit-roles.sql, which says more.
+    psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname postgres \
+      --set=login_password="$PUSH_AUDIT_DB_PASSWORD" \
+      --set=owner_password="$PUSH_AUDIT_OWNER_DB_PASSWORD" <<'SQL'
+    {{- .Files.Get "files/postgres/audit-roles.sql" | trim | nindent 4 }}
+    SQL
+  {{- end }}
 {{- end }}

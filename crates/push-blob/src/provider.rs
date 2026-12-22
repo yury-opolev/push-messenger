@@ -5,6 +5,7 @@ use bytes::BytesMut;
 use chrono::{DateTime, Utc};
 use futures_util::{StreamExt, stream, stream::BoxStream};
 use object_store::aws::{AmazonS3, AwsCredentialProvider};
+use object_store::azure::{AzureCredentialProvider, MicrosoftAzure};
 use object_store::{
     Attribute, Attributes, GetOptions, GetRange, MultipartUpload, ObjectMeta, ObjectStore,
     ObjectStoreExt, PutMode, PutMultipartOptions, PutOptions,
@@ -33,7 +34,14 @@ pub struct ObjectBlobStore {
     scope: String,
     scans: Arc<Mutex<HashMap<&'static str, Scan>>>,
     staging_cursor: Arc<Mutex<Option<String>>>,
-    s3_credentials: Option<AwsCredentialProvider>,
+    credentials: Option<CloudCredentials>,
+}
+
+/// The credentials of a cloud store, kept for the requests that `object_store` cannot send.
+#[derive(Clone)]
+enum CloudCredentials {
+    S3(AwsCredentialProvider),
+    Azure(AzureCredentialProvider),
 }
 
 struct Scan {
@@ -62,7 +70,7 @@ impl ObjectBlobStore {
             scope: String::new(),
             scans: Arc::default(),
             staging_cursor: Arc::default(),
-            s3_credentials: None,
+            credentials: None,
         }
     }
 
@@ -76,15 +84,36 @@ impl ObjectBlobStore {
     /// An S3 store that keeps its credentials, for the requests that `object_store` cannot
     /// send, such as reading a bucket's Object Lock settings.
     pub(crate) fn s3(backend: AmazonS3) -> Self {
-        let credentials = Arc::clone(backend.credentials());
-        let mut store = Self::cloud(backend);
-        store.s3_credentials = Some(credentials);
-        store
+        let credentials = CloudCredentials::S3(Arc::clone(backend.credentials()));
+        Self::cloud(backend).with_credentials(credentials)
+    }
+
+    /// An Azure store that keeps its credentials, such as for reading a blob's immutability
+    /// policy.
+    pub(crate) fn azure(backend: MicrosoftAzure) -> Self {
+        let credentials = CloudCredentials::Azure(Arc::clone(backend.credentials()));
+        Self::cloud(backend).with_credentials(credentials)
+    }
+
+    fn with_credentials(mut self, credentials: CloudCredentials) -> Self {
+        self.credentials = Some(credentials);
+        self
     }
 
     /// The credentials of an S3 store. `None` for any other store.
     pub fn s3_credentials(&self) -> Option<AwsCredentialProvider> {
-        self.s3_credentials.clone()
+        match &self.credentials {
+            Some(CloudCredentials::S3(credentials)) => Some(credentials.clone()),
+            _ => None,
+        }
+    }
+
+    /// The credentials of an Azure store. `None` for any other store.
+    pub fn azure_credentials(&self) -> Option<AzureCredentialProvider> {
+        match &self.credentials {
+            Some(CloudCredentials::Azure(credentials)) => Some(credentials.clone()),
+            _ => None,
+        }
     }
 
     pub(crate) fn prefixed(mut self, prefix: Path) -> Self {

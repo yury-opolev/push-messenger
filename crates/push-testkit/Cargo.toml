@@ -14,6 +14,7 @@ chrono.workspace = true
 libtest-mimic.workspace = true
 push-audit.workspace = true
 push-domain.workspace = true
+serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 uuid.workspace = true
 

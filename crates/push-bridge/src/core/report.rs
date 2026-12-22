@@ -5,13 +5,14 @@
 use push_bridge_control::{AdapterStatus, BackendInfo, BridgeState, Event, LastError};
 use push_sdk::ConnectionState;
 
-use super::Core;
+use super::{Core, OpenRequest};
 use crate::backend::{BackendError, TurnSource};
 use crate::cards::CardKind;
 use crate::messenger::Messenger;
+use crate::trail::Decision;
 
 /// A request's kind on the wire.
-fn kind_name(kind: &CardKind) -> &'static str {
+pub(super) fn kind_name(kind: &CardKind) -> &'static str {
     match kind {
         CardKind::Permission => "permission",
         CardKind::Question { .. } => "question",
@@ -139,6 +140,7 @@ impl<M: Messenger> Core<M> {
     }
 
     pub(super) fn report_turn_started(&self, source: TurnSource) {
+        self.trail_turn_started(source);
         let source = match source {
             TurnSource::Prompt => "prompt",
             TurnSource::Engine => "engine",
@@ -149,6 +151,7 @@ impl<M: Messenger> Core<M> {
     }
 
     pub(super) fn report_turn_ended(&self, interrupted: bool) {
+        self.trail_turn_ended(interrupted);
         self.control.emit(Event::TurnEnded { interrupted });
     }
 
@@ -162,9 +165,10 @@ impl<M: Messenger> Core<M> {
 
     /// A request was closed (and is no longer in `open`): "answered", "declined" or
     /// "expired".
-    pub(super) fn request_closed(&self, kind: &CardKind, outcome: &str) {
+    pub(super) fn request_closed(&self, request: &OpenRequest, outcome: &str, decision: Decision) {
+        self.trail_request_closed(request, outcome, decision);
         self.control.emit(Event::RequestClosed {
-            kind: kind_name(kind).to_owned(),
+            kind: kind_name(&request.kind).to_owned(),
             outcome: outcome.to_owned(),
             open: self.open.len(),
         });

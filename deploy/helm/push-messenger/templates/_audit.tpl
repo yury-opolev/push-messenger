@@ -60,7 +60,7 @@ floats; the bounds of push-audit (MAX_DAYS_OR_GB, MAX_RECORDS) keep them exact.
 {{- end -}}
 {{- if not (kindIs "slice" $a.sink.export) -}}{{- fail "audit.sink.export must be a list" -}}{{- end -}}
 {{- range $a.sink.export -}}
-{{- include "push.auditKeys" (dict "map" . "path" "audit.sink.export" "keys" (list "type" "endpoint")) -}}
+{{- include "push.auditKeys" (dict "map" . "path" "audit.sink.export" "keys" (list "type" "endpoint" "secretKey")) -}}
 {{- end -}}
 {{- include "push.auditKeys" (dict "map" $a.hot "path" "audit.hot" "keys" (list "backend" "postgres" "tables" "days" "maxGb" "rehydrateMaxGb" "rehydrateTtlDays")) -}}
 {{- include "push.auditKeys" (dict "map" $a.hot.postgres "path" "audit.hot.postgres" "keys" (list "host" "database" "auth")) -}}
@@ -120,6 +120,7 @@ null value must therefore stay present; the chart defaults supply them.
 {{- end -}}
 {{- range $a.sink.export -}}
 {{- $types = append $types (list "audit.sink.export.endpoint" .endpoint "string") -}}
+{{- $types = append $types (list "audit.sink.export.secretKey" .secretKey "string") -}}
 {{- end -}}
 {{- if not (kindIs "slice" $a.exports.allowedTargets) -}}{{- fail "audit.exports.allowedTargets must be a list" -}}{{- end -}}
 {{- range $a.exports.allowedTargets -}}
@@ -200,11 +201,40 @@ null value must therefore stay present; the chart defaults supply them.
 {{- if and (not (kindIs "invalid" $a.retention.days)) (gt (float64 $a.hot.days) (float64 $a.retention.days)) -}}
 {{- fail "audit.hot.days must not exceed audit.retention.days" -}}
 {{- end -}}
+{{- if and (eq $a.erasure "none") (ne $a.hot.backend "none") (not (kindIs "invalid" $a.retention.deletedAccountDays)) (gt (float64 $a.hot.days) (float64 $a.retention.deletedAccountDays)) -}}
+{{- fail "audit.hot.days must not exceed audit.retention.deletedAccountDays unless audit.erasure is cryptoShred" -}}
+{{- end -}}
 {{- $previous := 0.0 -}}
 {{- range $age := list $a.tiering.coolAfterDays $a.tiering.coldAfterDays $a.tiering.archiveAfterDays -}}
 {{- if not (kindIs "invalid" $age) -}}
 {{- if le (float64 $age) $previous -}}{{- fail "audit.tiering ages must increase: coolAfterDays, coldAfterDays, then archiveAfterDays" -}}{{- end -}}
 {{- $previous = float64 $age -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* A forwarding sink: TLS only, and a credential named by key, never given. */}}
+{{- define "push.checkAuditExport" -}}
+{{- include "push.auditRequired" (dict "path" "audit.sink.export.endpoint" "value" .endpoint) -}}
+{{- if or (contains "?" .endpoint) (contains "#" .endpoint) (regexMatch "^([^/]*://)?[^/]*@" .endpoint) -}}
+{{- fail "audit.sink.export.endpoint must not carry a query string, fragment or credentials" -}}
+{{- end -}}
+{{- if eq .type "syslog" -}}
+{{- if not (regexMatch "^tls://([A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\]):[0-9]+$" .endpoint) -}}
+{{- fail "audit.sink.export.endpoint for syslog must be tls://host:port" -}}
+{{- end -}}
+{{- if hasKey . "secretKey" -}}{{- fail "audit.sink.export.secretKey is not allowed for syslog" -}}{{- end -}}
+{{- else -}}
+{{- if not (regexMatch "^https://[^/:]" .endpoint) -}}
+{{- fail "audit.sink.export.endpoint for webhook and otlp must start with https://" -}}
+{{- end -}}
+{{- if and (eq .type "webhook") (not (hasKey . "secretKey")) -}}
+{{- fail "audit.sink.export.secretKey is required for webhook" -}}
+{{- end -}}
+{{- end -}}
+{{- if hasKey . "secretKey" -}}
+{{- if not (regexMatch "^[a-z0-9-]{1,63}$" (toString .secretKey)) -}}
+{{- fail "audit.sink.export.secretKey must be a key name of lowercase letters, digits and dashes, up to 63 characters" -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -221,16 +251,16 @@ null value must therefore stay present; the chart defaults supply them.
 {{- end -}}
 {{- if eq $a.sink.format "parquet" -}}{{- fail "audit.sink.format parquet is not supported yet; use jsonl" -}}{{- end -}}
 {{- range $a.sink.export -}}
-{{- include "push.auditRequired" (dict "path" "audit.sink.export.endpoint" "value" .endpoint) -}}
-{{- if or (contains "?" .endpoint) (contains "#" .endpoint) (regexMatch "^([^/]*://)?[^/]*@" .endpoint) -}}
-{{- fail "audit.sink.export.endpoint must not carry a query string, fragment or credentials" -}}
-{{- end -}}
+{{- include "push.checkAuditExport" . -}}
 {{- end -}}
 {{- $host := $a.hot.postgres.host -}}
 {{- if not (kindIs "invalid" $host) -}}
 {{- if not (regexMatch "^([A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(:[0-9]+)?$" $host) -}}
 {{- fail "audit.hot.postgres.host must be a host name with an optional port" -}}
 {{- end -}}
+{{- end -}}
+{{- if and (eq $a.erasure "cryptoShred") (ne $a.hot.backend "postgres") -}}
+{{- fail "audit.erasure cryptoShred requires audit.hot.backend postgres, which keeps the data keys" -}}
 {{- end -}}
 {{- if and (eq $a.hot.backend "tables") (empty $a.hot.tables.account) -}}
 {{- fail "audit.hot.tables.account is required when audit.hot.backend is tables" -}}

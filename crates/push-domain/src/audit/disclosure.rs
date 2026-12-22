@@ -1,7 +1,7 @@
 //! What members are told about recording (A6): whether a conversation is recorded and why,
 //! and a user's own audit status. Every member gets the same answer, opted out or not.
 
-use push_audit::{AuditConfig, OptOutRule};
+use push_audit::{AuditConfig, Content, EventFamily, OptOutRule};
 use serde::{Deserialize, Serialize};
 
 use super::rule;
@@ -51,6 +51,10 @@ pub struct AuditSelf {
     pub opt_out_available: bool,
     /// The user's opt-out counts.
     pub opted_out: bool,
+    /// The user is an agent and the settings record agent actions.
+    pub agent_actions: bool,
+    /// The server also keeps the arguments of those actions (content: full).
+    pub agent_arguments: bool,
 }
 
 /// The disclosure of a conversation of these current members, as `viewer` sees it.
@@ -88,9 +92,13 @@ pub(crate) fn retention_days(config: &AuditConfig) -> u32 {
 
 /// The own status of a user whose audit state is `member`.
 pub(crate) fn self_status(config: &AuditConfig, member: &AuditMember) -> AuditSelf {
+    let agent_actions =
+        member.owner.is_some() && config.include.contains(&EventFamily::AgentActions);
     AuditSelf {
         opt_out_available: may_opt_out(config, member),
         opted_out: rule::counts_opt_out(config, member),
+        agent_actions,
+        agent_arguments: agent_actions && config.content == Content::Full,
     }
 }
 
@@ -167,12 +175,42 @@ mod tests {
             AuditSelf {
                 opt_out_available: false,
                 opted_out: false,
+                agent_actions: false,
+                agent_arguments: false,
             }
         );
         let allowed = config(Scope::All, OptOutRule::Allowed);
         assert!(self_status(&allowed, &person).opted_out);
         let agent = member(Some(UserId::new()), false);
         assert!(!self_status(&allowed, &agent).opt_out_available);
+    }
+
+    #[test]
+    fn only_an_agent_is_told_that_its_actions_and_arguments_are_recorded() {
+        let agent = member(Some(UserId::new()), false);
+        let person = member(None, false);
+        let metadata = AuditConfig {
+            content: Content::Metadata,
+            ..config(Scope::All, OptOutRule::Allowed)
+        };
+        let full = AuditConfig {
+            content: Content::Full,
+            ..metadata.clone()
+        };
+        let without = AuditConfig {
+            include: vec![EventFamily::Messages],
+            ..full.clone()
+        };
+
+        let status = |config, member| {
+            let status = self_status(config, member);
+            (status.agent_actions, status.agent_arguments)
+        };
+
+        assert_eq!(status(&full, &agent), (true, true));
+        assert_eq!(status(&metadata, &agent), (true, false));
+        assert_eq!(status(&without, &agent), (false, false));
+        assert_eq!(status(&full, &person), (false, false));
     }
 
     #[test]

@@ -124,6 +124,9 @@ message AuditSelf {
   bool opt_out_available = 2;
   // The user opted out. It counts only while opting out is available.
   bool opted_out = 3;
+  // The server keeps tool arguments of agent actions (content full). Send arguments only
+  // then.
+  bool agent_arguments = 4;
 }
 
 // Whether a conversation is recorded for the audit trail. Every member sees it, opted out
@@ -165,6 +168,9 @@ enum Capability {
   // audit_recording system entries. In Ready: the server records for the audit trail.
   // Unless the client lists it, each audit_recording system entry reaches it as a text.
   CAPABILITY_AUDIT_DISCLOSURE = 3;
+  // Agent action records (docs/audit-trail.md). In Identify: the client sends
+  // RecordAgentActions. In Ready: the server accepts it for this agent.
+  CAPABILITY_AGENT_ACTIONS = 4;
 }
 
 // A fresh access token for an identified connection (spec §7.3), sent after
@@ -329,6 +335,14 @@ message Send {
   // attachments disabled. A retry with the same client_msg_id returns the original
   // SendAck; the uploads are claimed once.
   repeated AttachmentRef attachments = 18;
+  // Ties this message to an agent turn for the audit trail (docs/audit-trail.md). Each id
+  // is 16 bytes or empty. turn_id and trigger_message_id need correlation_id. The server
+  // records them with the message.sent record only. It never stores them on the entry, so
+  // no recipient sees them. A wrong length is ERROR_CODE_INVALID.
+  bytes correlation_id = 19;
+  bytes turn_id = 20;
+  // The message that prompted the turn.
+  bytes trigger_message_id = 21;
 }
 
 // An upload to attach to a message.
@@ -473,6 +487,8 @@ message Request {
     // Who an invite would make a contact, and whether their chat would be recorded, before
     // redeeming it. Answered with invite_preview.
     PreviewInvite preview_invite = 28;
+    // An agent's turns, tool calls and MCP calls for the audit trail. Answered with done.
+    RecordAgentActions record_agent_actions = 29;
   }
 }
 
@@ -515,6 +531,154 @@ message SetAuditOptOut {
 }
 
 message Done {}
+
+// A batch of agent actions for the audit trail (docs/audit-trail.md). Only agents may send
+// it, and only when Ready listed CAPABILITY_AGENT_ACTIONS. Errors:
+// NOT_ALLOWED for a person. NOT_AVAILABLE while audit is off or does not record agent
+// actions. INVALID for a batch over 100 actions, a bad id or label, or arguments_json over
+// 4 KiB. The whole message is at most 127 KiB encoded, so a full batch of large arguments
+// does not fit: split it. A bigger frame closes the connection. The server does not record an action of a conversation it does not record.
+// Sending the same batch_id again answers Done and records nothing.
+message RecordAgentActions {
+  // 16 bytes chosen by the client. Reuse it when a batch is sent again.
+  bytes batch_id = 1;
+  repeated AgentAction actions = 2;
+  // The software of the sender. Set it at least once so the server knows the agent reports.
+  ClientVersions versions = 3;
+  // Actions the client dropped since its last batch because its buffer was full.
+  uint32 dropped = 4;
+}
+
+// The software that sends agent actions.
+message ClientVersions {
+  string bridge = 1;
+  string tray = 2;
+  string backend_name = 3;
+  string backend_version = 4;
+}
+
+// One thing an agent did. Actions carry no actor: the server takes it from the session.
+message AgentAction {
+  // 16 bytes, or empty.
+  bytes event_id = 1;
+  // Microseconds since the Unix epoch on the client's clock.
+  int64 client_ts = 2;
+  // 16 bytes or empty. The same ids as Send.correlation_id, turn_id and trigger_message_id.
+  bytes correlation_id = 3;
+  bytes turn_id = 4;
+  bytes trigger_message_id = 5;
+  // The conversation the action belongs to, or empty. The server records the action only
+  // while it records that conversation.
+  bytes conversation_id = 6;
+  oneof event {
+    AgentTurn turn = 10;
+    AgentToolCall tool_call = 11;
+    AgentMcpCall mcp_call = 12;
+    AgentPermission permission = 13;
+    AgentLoopPaused loop_paused = 14;
+  }
+}
+
+enum AgentTurnPhase {
+  AGENT_TURN_PHASE_UNSPECIFIED = 0;
+  AGENT_TURN_PHASE_STARTED = 1;
+  AGENT_TURN_PHASE_FINISHED = 2;
+  AGENT_TURN_PHASE_FAILED = 3;
+  AGENT_TURN_PHASE_INTERRUPTED = 4;
+  AGENT_TURN_PHASE_CANCELLED = 5;
+  AGENT_TURN_PHASE_TIMED_OUT = 6;
+}
+
+// An agent turn started or ended.
+message AgentTurn {
+  AgentTurnPhase phase = 1;
+  AgentProvenance provenance = 2;
+  // An error code such as backend_exited, never an error message.
+  string error = 3;
+}
+
+// The software that produced a turn. Empty strings mean unknown.
+message AgentProvenance {
+  string backend_name = 1;
+  string backend_version = 2;
+  string model = 3;
+  string bridge_version = 4;
+  string tray_version = 5;
+}
+
+enum AgentOutcome {
+  AGENT_OUTCOME_UNSPECIFIED = 0;
+  AGENT_OUTCOME_ALLOWED = 1;
+  AGENT_OUTCOME_HELD = 2;
+  AGENT_OUTCOME_REFUSED = 3;
+  AGENT_OUTCOME_BLOCKED = 4;
+}
+
+// A tool call of an agent and what the policy did with it.
+message AgentToolCall {
+  string action = 1;
+  // 16 bytes or empty. The id of the held action when there is one.
+  bytes action_id = 2;
+  // 16 bytes or empty.
+  bytes target = 3;
+  // A JSON object. The server keeps it only with content full, and drops it when it holds
+  // a secret. Empty means none.
+  string arguments_json = 4;
+  AgentOutcome outcome = 5;
+  // A reason code of the policy, such as not_allowed_by_owner.
+  string reason = 6;
+  string result_status = 7;
+  optional uint64 result_size = 8;
+  optional uint64 duration_ms = 9;
+}
+
+enum AgentMcpStatus {
+  AGENT_MCP_STATUS_UNSPECIFIED = 0;
+  AGENT_MCP_STATUS_OK = 1;
+  AGENT_MCP_STATUS_ERROR = 2;
+  AGENT_MCP_STATUS_TIMED_OUT = 3;
+  AGENT_MCP_STATUS_CANCELLED = 4;
+}
+
+// One MCP request of an agent through the tray. Never a token or a result.
+message AgentMcpCall {
+  string connection = 1;
+  // Host and optional port only.
+  string destination = 2;
+  string method = 3;
+  string tool = 4;
+  // As AgentToolCall.arguments_json.
+  string arguments_json = 5;
+  AgentMcpStatus status = 6;
+  optional int64 error_code = 7;
+  optional uint64 result_size = 8;
+  uint64 duration_ms = 9;
+  // Turns overlapped, so the call cannot name one turn. The candidates list them.
+  bool ambiguous = 10;
+  repeated bytes candidate_turns = 11;
+}
+
+enum AgentPermissionDecision {
+  AGENT_PERMISSION_DECISION_UNSPECIFIED = 0;
+  AGENT_PERMISSION_DECISION_ALLOWED = 1;
+  AGENT_PERMISSION_DECISION_DENIED = 2;
+  AGENT_PERMISSION_DECISION_EXPIRED = 3;
+}
+
+// A person answered a permission prompt of the backend, or it expired.
+message AgentPermission {
+  string request = 1;
+  AgentPermissionDecision decision = 2;
+  // 16 bytes or empty.
+  bytes approver = 3;
+  // When the prompt opened, in microseconds since the Unix epoch.
+  optional int64 opened_ts = 4;
+}
+
+// The loop guard paused an agent.
+message AgentLoopPaused {
+  string reason = 1;
+}
 
 // Asks for a link to the full image of an attachment on a message the caller can read.
 // Errors: TARGET_NOT_FOUND (no such message or attachment on it, or the message is

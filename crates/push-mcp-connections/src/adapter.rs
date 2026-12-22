@@ -2,6 +2,10 @@
 use std::{io, time::Duration};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
+/// The environment variable that names the bridge an adapter was started by. The adapter
+/// says it when it connects, so the tray can tell that bridge about the requests.
+pub const INSTANCE_ENV: &str = "PUSH_BRIDGE_INSTANCE";
+
 pub async fn read_message<R: AsyncBufRead + Unpin>(
     reader: &mut R,
     limit: usize,
@@ -57,6 +61,14 @@ pub async fn write_message<W: AsyncWrite + Unpin>(
     writer.flush().await
 }
 
+/// The first line an adapter sends: the connection it wants and, when it knows it, the bridge.
+fn connect_line(name: &str, instance: Option<String>) -> serde_json::Value {
+    match instance.filter(|id| !id.is_empty() && id.len() <= 64) {
+        Some(instance) => serde_json::json!({ "connect": name, "instance": instance }),
+        None => serde_json::json!({ "connect": name }),
+    }
+}
+
 pub async fn run_stdio(name: &str) -> io::Result<()> {
     relay(name, tokio::io::stdin(), tokio::io::stdout()).await
 }
@@ -103,7 +115,8 @@ where
             return Ok(());
         }
     };
-    write_message(&mut stream, &serde_json::json!({"connect":name})).await?;
+    let first_line = connect_line(name, std::env::var(INSTANCE_ENV).ok());
+    write_message(&mut stream, &first_line).await?;
     stream.write_all(&first).await?;
     let (read, mut write) = tokio::io::split(stream);
     let mut read = BufReader::new(read);
@@ -132,6 +145,22 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_connect_line_names_the_bridge_only_when_it_is_known() {
+        assert_eq!(
+            connect_line("notes", None),
+            serde_json::json!({"connect":"notes"})
+        );
+        assert_eq!(
+            connect_line("notes", Some("0011223344556677".into())),
+            serde_json::json!({"connect":"notes","instance":"0011223344556677"})
+        );
+        assert_eq!(
+            connect_line("notes", Some("x".repeat(65))),
+            serde_json::json!({"connect":"notes"})
+        );
+    }
     #[tokio::test]
     async fn missing_tray_answers_initialize_and_exits_without_waiting_for_stdin_eof() {
         let (mut input, adapter_input) = tokio::io::duplex(8192);

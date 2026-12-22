@@ -99,8 +99,7 @@ impl World {
                 conversation_id: id_bytes(conversation.0),
                 content_type: ContentType::Text.into(),
                 body: body.as_bytes().to_vec(),
-                client_ts: None,
-                attachments: Vec::new(),
+                ..Default::default()
             }),
         };
         self.api

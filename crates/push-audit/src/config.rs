@@ -94,6 +94,9 @@ pub struct ExportSink {
     pub kind: ExportSinkType,
     #[serde(default)]
     pub endpoint: Option<String>,
+    /// The name of a key in the consumer Secret that holds the sink's credential, never the value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_key: Option<String>,
 }
 
 /// The hot store: a cache of the archive for fast export of recent records.

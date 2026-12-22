@@ -13,9 +13,9 @@ use std::time::Duration;
 
 use push_bridge_control::transport::Listener;
 use push_bridge_control::{
-    BridgeState, Call, CallStateResult, ErrorBody, Event, EventLine, MAX_LINE, PEEK_DISABLED,
-    PROTOCOL, PauseParams, PeekEntry, PeekResult, Response, Status, encode, now_ms, parse_request,
-    peek_limit,
+    BridgeState, Call, CallStateResult, ErrorBody, Event, EventLine, MAX_LINE, McpRecord,
+    PEEK_DISABLED, PROTOCOL, PauseParams, PeekEntry, PeekParams, PeekResult, Response, Status,
+    encode, now_ms, parse_request, peek_limit,
 };
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -23,6 +23,7 @@ use tokio::sync::{Mutex, broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::peek::PeekRing;
+use crate::trail::{McpRefused, Trail};
 
 /// Connections served at once; more are closed at once.
 pub const MAX_CONNECTIONS: usize = 8;
@@ -99,6 +100,8 @@ pub struct ControlHandle {
     status: Arc<watch::Sender<Status>>,
     events: broadcast::Sender<EventLine>,
     peek: Arc<PeekShared>,
+    /// The trail of the bridge that runs, where the tray's MCP records go.
+    trail: Arc<StdMutex<Option<Trail>>>,
 }
 
 impl ControlHandle {
@@ -111,6 +114,31 @@ impl ControlHandle {
                 enabled: peek,
                 ring: StdMutex::new(PeekRing::new()),
             }),
+            trail: Arc::new(StdMutex::new(None)),
+        }
+    }
+
+    /// Takes the MCP records of the tray into `trail`, until another trail is attached.
+    pub fn attach(self, trail: &Trail) -> Self {
+        *self
+            .trail
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(trail.clone());
+        self
+    }
+
+    /// Notes an MCP request that passed through the tray (record_mcp).
+    pub fn record_mcp(&self, record: McpRecord) -> Reply {
+        let trail = self
+            .trail
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .ok_or_else(|| error("not_ready", "the bridge has not started"))?;
+        match trail.mcp(record, now_ms()) {
+            Ok(()) => Ok(Value::Object(serde_json::Map::new())),
+            Err(McpRefused::TooFast) => Err(error("too_fast", "more than 60 records in a second")),
+            Err(McpRefused::Destination) => Err(error("bad_request", "bad destination")),
         }
     }
 
@@ -353,6 +381,36 @@ impl ControlHub {
         tracing::debug!(event = "control_disconnected");
     }
 
+    /// The answer to a call that the hub answers itself: from the snapshot, the peek or the trail.
+    fn at_once(&self, call: Call) -> Reply {
+        match call {
+            Call::Status => self.status_reply(),
+            Call::Peek(params) => self.peek_reply(&params),
+            Call::CallState => self.call_state_reply(),
+            Call::RecordMcp(record) => self.handle.record_mcp(record),
+            _ => Err(error("internal", "the call is not answered at once")),
+        }
+    }
+
+    /// The answers a connection gets at once, from the snapshot.
+    fn status_reply(&self) -> Reply {
+        serde_json::to_value(self.handle.status())
+            .map_err(|_| error("internal", "the status could not be encoded"))
+    }
+
+    fn peek_reply(&self, params: &PeekParams) -> Reply {
+        let entries = self.handle.peek(peek_limit(params))?;
+        serde_json::to_value(PeekResult { entries })
+            .map_err(|_| error("internal", "the peek could not be encoded"))
+    }
+
+    fn call_state_reply(&self) -> Reply {
+        serde_json::to_value(CallStateResult {
+            call: self.handle.status().call,
+        })
+        .map_err(|_| error("internal", "the call state could not be encoded"))
+    }
+
     /// Answers `status` (and bad lines) at once; hands an action to the bridge and
     /// answers through `replies` when it is done.
     fn request(&self, line: &str, replies: &mpsc::UnboundedSender<Response>) -> Option<Response> {
@@ -362,11 +420,6 @@ impl ControlHub {
         };
         let id = request.id;
         let (action, limit) = match request.call {
-            Call::Status => {
-                let status = serde_json::to_value(self.handle.status())
-                    .map_err(|_| error("internal", "the status could not be encoded"));
-                return Some(response(id, status));
-            }
             Call::RestartBackend => (Action::RestartBackend, ACTION_TIMEOUT),
             Call::Reconnect => (Action::Reconnect, ACTION_TIMEOUT),
             Call::Shutdown => (Action::Shutdown, ACTION_TIMEOUT),
@@ -375,22 +428,9 @@ impl ControlHub {
                 (Action::Pause(params), limit)
             }
             Call::ResumeBackend => (Action::Resume, ACTION_TIMEOUT),
-            Call::Peek(params) => {
-                let entries = self.handle.peek(peek_limit(&params)).and_then(|entries| {
-                    serde_json::to_value(PeekResult { entries })
-                        .map_err(|_| error("internal", "the peek could not be encoded"))
-                });
-                return Some(response(id, entries));
-            }
-            Call::CallState => {
-                let call = serde_json::to_value(CallStateResult {
-                    call: self.handle.status().call,
-                })
-                .map_err(|_| error("internal", "the call state could not be encoded"));
-                return Some(response(id, call));
-            }
             Call::Mute(params) => (Action::Mute(params.muted.unwrap_or(true)), ACTION_TIMEOUT),
             Call::Hangup => (Action::Hangup, ACTION_TIMEOUT),
+            answered_at_once => return Some(response(id, self.at_once(answered_at_once))),
         };
         tracing::info!(event = "control_request", method = action.name());
         let hub = self.clone();
@@ -677,6 +717,57 @@ mod tests {
         assert_eq!(handle.status().state, Some(BridgeState::Working));
     }
 
+    #[tokio::test]
+    async fn a_record_mcp_request_reaches_the_trail_of_the_bridge() {
+        let hub = hub();
+        let trail = Trail::new();
+        let _attached = hub.handle().attach(&trail);
+        let mut client = Client::greeted(&hub).await;
+        let line = json!({"id":3,"method":"record_mcp","params":{
+            "connection":"notes","destination":"api.example.com:8443","method":"tools/call",
+            "status":"ok","started_ms":1,"duration_ms":2
+        }});
+
+        client.send(&line.to_string()).await;
+        let response = client.response().await;
+
+        assert_eq!((response.id, response.ok), (3, true));
+        assert_eq!(trail.buffered().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn record_mcp_before_the_bridge_runs_is_refused_with_a_code() {
+        let hub = hub();
+        let mut client = Client::greeted(&hub).await;
+        let line = json!({"id":3,"method":"record_mcp","params":{
+            "connection":"notes","destination":"api.example.com","method":"tools/call",
+            "status":"ok","started_ms":1,"duration_ms":2
+        }})
+        .to_string();
+
+        client.send(&line).await;
+        let early = client.response().await;
+
+        assert_eq!(early.error.unwrap().code, "not_ready");
+    }
+
+    #[tokio::test]
+    async fn a_record_mcp_with_a_query_in_its_destination_is_a_bad_request() {
+        let hub = hub();
+        let trail = Trail::new();
+        let _attached = hub.handle().attach(&trail);
+        let mut client = Client::greeted(&hub).await;
+        let line = json!({"id":3,"method":"record_mcp","params":{
+            "connection":"notes","destination":"api.example.com/p?code=secret","method":"tools/call",
+            "status":"ok","started_ms":1,"duration_ms":2
+        }});
+
+        client.send(&line.to_string()).await;
+        let response = client.response().await;
+
+        assert_eq!(response.error.unwrap().code, "bad_request");
+        assert!(trail.buffered().is_empty());
+    }
     #[tokio::test]
     async fn status_is_answered_from_the_snapshot() {
         let hub = hub();

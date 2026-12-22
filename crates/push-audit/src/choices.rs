@@ -81,10 +81,10 @@ choice! {
 choice! {
     /// What the trail keeps of an attachment.
     AttachmentMode at "audit.attachments" {
-        /// A copy of the encrypted object.
-        #[default]
+        /// A copy of the encrypted object. It needs an object store for attachments.
         Bytes = "bytes",
         /// The SHA-256 and the metadata.
+        #[default]
         Hash = "hash",
         Metadata = "metadata",
     }

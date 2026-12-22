@@ -3,11 +3,11 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use push_audit::canonical_json;
-use push_audit::record::AuditRecord;
+use push_audit::record::{AuditRecord, Day};
 use uuid::Uuid;
 
 use crate::error::{DomainError, DomainResult};
-use crate::ids::{ConversationId, MessageId, UserId};
+use crate::ids::{AttachmentId, ConversationId, MessageId, UserId};
 
 /// What decides whether a member keeps a conversation recorded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +73,15 @@ pub struct MemberView {
     pub peer_deleted: bool,
 }
 
+/// The software an agent's bridge reports with its actions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentVersions {
+    pub bridge: String,
+    pub tray: String,
+    pub backend_name: String,
+    pub backend_version: String,
+}
+
 /// A queued record and its place in the outbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutboxRow {
@@ -126,6 +135,11 @@ pub trait AuditTx: Send {
     /// Whether the sink takes this transaction's records now: the sink writer's heartbeat
     /// holds by the database clock, and the transaction's share of `bound` has room.
     async fn audit_sink_admits(&mut self, bound: i64) -> DomainResult<bool>;
+    /// Whether the sink takes `records` more of this transaction's records within the first
+    /// half of its share: the heartbeat holds by the database clock, and the share of `bound`
+    /// that the transaction counts in has room for them with its waiting records. The backfill
+    /// asks, so that live records keep the other half.
+    async fn audit_sink_has_room(&mut self, bound: i64, records: i64) -> DomainResult<bool>;
     /// Makes `version` the current audit settings, and remembers it with its redacted
     /// `settings`. `None` when it was current already; otherwise the version before, if any.
     /// The caller then queues an `audit.config` record in the same transaction.
@@ -177,6 +191,37 @@ pub trait AuditTx: Send {
     async fn finish_audit_off(&mut self, generation: i64, at: DateTime<Utc>) -> DomainResult<bool>;
     /// At most `limit` conversations whose stored state is recorded, by id.
     async fn recorded_conversations(&mut self, limit: u32) -> DomainResult<Vec<ConversationId>>;
+    /// Claims a batch of agent actions. `false` when the agent claimed `batch` before, so
+    /// the batch is a replay. Forgets claims more than a day older than `at`, a hundred at a
+    /// time.
+    async fn claim_agent_batch(
+        &mut self,
+        batch: Uuid,
+        agent: UserId,
+        at: DateTime<Utc>,
+    ) -> DomainResult<bool>;
+    /// Remembers the software the agent's bridge reported, replacing its earlier report.
+    /// The agent must exist.
+    async fn report_agent_client(
+        &mut self,
+        agent: UserId,
+        versions: &AgentVersions,
+        at: DateTime<Utc>,
+    ) -> DomainResult<()>;
+    /// Queues the copy of an attachment's encrypted bytes for the sink writer. The row keeps
+    /// what the copy needs (the object, its wrapped key and its SHA-256), so it works after
+    /// the attachment is deleted, and the byte garbage collector leaves the object alone
+    /// until the row is gone. `false`, and nothing queued, when the attachment has no
+    /// encrypted object to copy. Queuing the same attachment again keeps the first row.
+    async fn queue_attachment_copy(
+        &mut self,
+        attachment: AttachmentId,
+        day: Day,
+        at: DateTime<Utc>,
+    ) -> DomainResult<bool>;
+    /// Removes the copy row of an attachment, as the sink writer does when the copy is made
+    /// or cannot be. Message-svc never calls it. `false` when there was no such row.
+    async fn finish_attachment_copy(&mut self, attachment: AttachmentId) -> DomainResult<bool>;
 }
 
 /// A record as the outbox stores it: canonical JSON text. It keeps every character of a

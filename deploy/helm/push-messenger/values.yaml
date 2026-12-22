@@ -472,7 +472,7 @@ audit:
   content: full
   include: [messages, edits, deletes, system, attachments, calls, agentActions]
   # bytes | hash | metadata. metadata content cannot keep bytes.
-  attachments: bytes
+  attachments: hash
   optOut:
     # disallowed | allowed: whether each person may opt out.
     people: disallowed
@@ -493,8 +493,12 @@ audit:
     primary: null
     # jsonl (zstd). parquet is planned and refused for now.
     format: jsonl
-    # Copies for SIEM pipelines: [{ type: otlp | syslog | webhook, endpoint: "..." }].
-    # An endpoint must not carry a query string or credentials.
+    # Forwarding sinks: copies of the archived lines for a SIEM, over TLS only.
+    # [{ type: otlp | syslog | webhook, endpoint: "...", secretKey: "..." }]
+    # otlp and webhook endpoints are https://...; a syslog endpoint is tls://host:port.
+    # An endpoint must not carry a query string or credentials. secretKey names a key in the
+    # Secret of secrets.existingSecret: the webhook signing secret (required) or the OTLP
+    # bearer token (optional). Syslog takes none. Never put the value here.
     export: []
   hot:
     # postgres | tables | none
@@ -505,11 +509,16 @@ audit:
       database: push_audit
       # password | entra
       auth: password
+    # Azure Table Storage, for recent records without a hot database (docs/audit-trail.md,
+    # "Azure Table Storage"). push-audit needs the Storage Table Data Contributor role on the
+    # account. cryptoShred still needs backend postgres, which keeps the data keys.
     tables:
       provider: azure
-      # Required with backend tables.
+      # Required with backend tables: the storage account name, 3 to 24 lowercase letters
+      # and digits.
       account: null
-      # workloadIdentity | key
+      # workloadIdentity signs in as azure.workloadIdentity.clientIds.audit. key reads the
+      # account key from audit-hot-tables-key in secrets.existingSecret, as a mounted file.
       auth: workloadIdentity
     # The hot window, at most retention.days.
     days: 90
@@ -535,27 +544,43 @@ audit:
     allowedTargets: [/var/push-audit-exports]
     expiryDays: 30
     label: Confidential
+  # true records the live messages of the conversations that were already recorded when it
+  # first ran, once ever (docs/audit-trail.md, "Backfill"). message-svc runs it after migration 0031.
+  # Switching it off and on again never repeats it.
   backfill: false
 
 # The audit sink writer push-audit (docs/audit-trail.md, "The chart"). Off by default.
 # true deploys one push-audit replica and mounts the audit settings into message-svc. It
-# needs audit.enabled or audit.sink.primary, and an external PostgreSQL. With azure-entra
+# needs audit.enabled or audit.sink.primary. With the bundled PostgreSQL (postgres.enabled)
+# the chart makes push-audit's roles and passwords on a new volume: see "Bundled PostgreSQL"
+# in docs/audit-trail.md for an existing volume. With an external PostgreSQL and azure-entra
 # it needs migrations.job.enabled, postgres.external.users.audit and
-# azure.workloadIdentity.clientIds.audit. With password, secrets.existingSecret holds
-# audit-database-url, message-svc's database as the drain role.
+# azure.workloadIdentity.clientIds.audit. With external password, secrets.existingSecret holds
+# audit-database-url, message-svc's database as the drain role. Unless audit.hot.backend is
+# none, push-audit also needs its hot database, audit.hot.postgres.database: with Entra ID
+# the migration Job migrates it and the audit principal signs in to it. With password,
+# secrets.existingSecret also holds audit-hot-database-url (the service's login) and
+# audit-hot-owner-url (the owner, for an init container that runs `push-audit migrate`).
+# With audit.hot.backend tables there is no hot database: see audit.hot.tables.
 auditService:
   enabled: false
   # Audit is a preview: true acknowledges it (PUSH_AUDIT_PREVIEW=1), for staging only.
   preview: false
   # The archive and the staging store, which must differ. The archive is s3://bucket/prefix
-  # in a bucket with S3 Object Lock in compliance mode, which push-audit verifies at start
+  # in a bucket with S3 Object Lock in compliance mode, or
+  # https://account.blob.core.windows.net/container/prefix in a container with version-level
+  # immutability and a locked default policy. push-audit verifies it at start
   # (docs/audit-trail.md). For development it may be a folder of local files,
-  # file:///var/lib/push-audit/archive, with unlockedArchive and volume. push-audit cannot
-  # verify an Azure or GCS archive yet (S7e). Staging may be s3://bucket/prefix,
+  # file:///var/lib/push-audit/archive, with unlockedArchive and volume. A GCS archive is
+  # refused: the GCS sink is not implemented yet. Staging may be s3://bucket/prefix,
   # gs://bucket/prefix, https://account.blob.core.windows.net/container/prefix or a folder.
   # No credentials in the URL.
   archiveUrl: ""
   stagingUrl: ""
+  hotTables:
+    # audit.hot.backend tables only. Empty uses https://<account>.table.core.windows.net. Set
+    # it for a sovereign cloud: an https:// URL without credentials, query or fragment.
+    endpoint: ""
   key:
     # local: 32 raw key bytes under audit-trail-key in the Secret key.secretName, never
     # the attachment key. Or azure-key-vault, aws-kms or gcp-kms with a full key id.
@@ -572,6 +597,49 @@ auditService:
   # A Kubernetes VolumeSource mounted at /var/lib/push-audit for local stores, such as
   # { persistentVolumeClaim: { claimName: push-audit } }.
   volume: {}
+  # The admin listener of push-audit: `push-admin audit status|export` and, for a script, the
+  # routes under /v1/audit (docs/audit-trail.md, "Admin access"). Off by default. It is its own
+  # port and Service, never in an Ingress, and only pods labelled push.io/audit-admin-client
+  # "true" reach it (or a kubectl port-forward). Either an operator token or Entra ID signs
+  # in; one of them is required with enabled.
+  admin:
+    enabled: false
+    port: 8090
+    # The key in the Secret of secrets.existingSecret that holds the operator token, 32 to 256
+    # visible ASCII characters. Empty: no token, Entra ID only.
+    tokenSecretKey: ""
+    # Entra ID sign-in. The caller needs the app role requiredRole on the API app.
+    entra:
+      clientId: ""
+      # One tenant id, or several separated by commas.
+      tenants: ""
+      requiredRole: Audit.Admin
+    # true refuses the operator token even when it is set: Entra ID is the only way in.
+    requireEntra: false
+  # The metrics listener of push-audit (docs/audit-trail.md, "Capacity"): the sizes of the
+  # archive and the hot store, the quota level and the sink's health as gauges at /metrics.
+  # Off by default. Only pods labelled push.io/audit-metrics-scraper "true" reach the port.
+  metrics:
+    enabled: false
+    port: 9090
+  # Forwarding sinks (audit.sink.export, docs/audit-trail.md, "Forwarding sinks"). A sink's
+  # credential is the key audit.sink.export[].secretKey in the Secret of secrets.existingSecret.
+  forward:
+    # A ConfigMap with a PEM bundle of authorities under ca.crt, trusted besides the system roots.
+    caConfigMap: ""
+    # Egress to the sinks, with networkPolicy.egress.enabled: [{ cidr: 10.3.0.0/24, port: 6514 }].
+    egress: []
+  attachments:
+    # true gives push-audit the attachment store and key settings, to make copies that were
+    # queued while audit.attachments was bytes. audit.attachments bytes gives them already.
+    # The key needs keys/read and keys/unwrap/action. Cloud object stores only.
+    drainLeftoverCopies: false
+  exports:
+    # A Kubernetes VolumeSource mounted at /var/push-audit-exports, the default of
+    # audit.exports.allowedTargets. An empty object is an emptyDir, whose packages are lost
+    # when the pod restarts: real exports go to an Azure Blob target, such as
+    # blob://<account>/<container>/<prefix>, once audit.exports.allowedTargets lists it.
+    volume: {}
   resources:
     requests:
       cpu: 50m
@@ -597,6 +665,12 @@ postgres:
   authPassword: ""
   # The password of the worker's own role, push_worker; the same rules.
   workerPassword: ""
+  # The passwords of push-audit's login, push_audit, and of the owner of its hot database,
+  # push_audit_owner; the same rules. The chart keeps them in the Secret even while audit is
+  # off, so that the one-time SQL for an existing volume (docs/audit-trail.md) can read them.
+  auditPassword: ""
+  auditOwnerPassword: ""
+  # Size of the volume.
   storage: 1Gi
   # Empty: the cluster's default storage class.
   storageClassName: ""

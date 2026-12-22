@@ -8,16 +8,24 @@
 //! An archive in a bucket that keeps versions reads each object by its only version
 //! ([`bucket`]).
 
+mod azure_container;
+mod azure_hold;
+mod azure_tier;
+mod azure_xml;
 pub mod bucket;
 mod durable;
 #[cfg(test)]
 pub(crate) mod fake_bucket;
+mod keys;
 mod object;
+pub(crate) mod rest;
 pub mod retention;
 pub mod s3;
 mod s3_bucket;
 mod s3_signing;
 mod s3_xml;
+mod streamed;
+mod usage;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -28,11 +36,16 @@ use futures_util::TryStreamExt;
 use object_store::path::Path;
 use object_store::{GetOptions, ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload};
 
+pub use azure_container::AzureContainer;
+pub(crate) use azure_container::http_date;
+pub use azure_hold::LegalHold;
+pub use azure_tier::{Availability, Rehydrate};
 pub use bucket::VersionedBucket;
 pub use durable::{Durability, Files};
 pub use object::{open, open_archive};
 pub use s3::S3Options;
 pub use s3_bucket::S3Bucket;
+pub use streamed::StreamedObject;
 
 /// Why an object store refused or failed an operation.
 #[derive(Debug, thiserror::Error)]
@@ -55,8 +68,8 @@ pub enum SinkError {
     #[error("the bucket refused a request: {0}")]
     Request(String),
     #[error(
-        "object {name} is not locked for the retention: {reason}; the bucket's default \
-         retention may have changed (docs/audit-trail.md#s3-object-lock)"
+        "object {name} is not locked for the retention: {reason}; the archive's default \
+         lock may have changed (docs/audit-trail.md#the-storage-lock)"
     )]
     Unlocked { name: String, reason: String },
     #[error("object {0} was not read before its lock was checked")]
@@ -77,6 +90,12 @@ pub struct TrailStore {
     /// sync checks the lock of exactly that version. Only an attempt ([`TrailStore::attempt`])
     /// pins versions, and its pins go with it, so a failed attempt leaves nothing behind.
     pinned: Option<Arc<Mutex<HashMap<String, String>>>>,
+    /// What holds a version of an object, for a store that has legal holds: Azure only.
+    holder: Option<Arc<dyn LegalHold>>,
+    /// Every object written to the store is held at once, while a legal hold is on.
+    hold_new: bool,
+    /// What brings an archived version back, for a store that tiers its blobs: Azure only.
+    rehydrator: Option<Arc<dyn Rehydrate>>,
 }
 
 impl TrailStore {
@@ -87,6 +106,9 @@ impl TrailStore {
             bucket: None,
             lock_days: None,
             pinned: None,
+            holder: None,
+            hold_new: false,
+            rehydrator: None,
         }
     }
 
@@ -120,6 +142,43 @@ impl TrailStore {
             bucket: Some(bucket),
             ..TrailStore::new(objects)
         }
+    }
+
+    /// The same store with the means to hold versions.
+    pub fn with_holder(self, holder: Arc<dyn LegalHold>) -> TrailStore {
+        TrailStore {
+            holder: Some(holder),
+            ..self
+        }
+    }
+
+    /// The same store with the means to bring archived versions back.
+    pub fn with_rehydrator(self, rehydrator: Arc<dyn Rehydrate>) -> TrailStore {
+        TrailStore {
+            rehydrator: Some(rehydrator),
+            ..self
+        }
+    }
+
+    /// The same store, which holds each object it writes from now on, if it can hold at all.
+    pub fn holding_new(self) -> TrailStore {
+        TrailStore {
+            hold_new: self.holder.is_some(),
+            ..self
+        }
+    }
+
+    /// The same store, which holds each object it writes when `on` and it can hold at all.
+    pub fn holding(self, on: bool) -> TrailStore {
+        match on {
+            true => self.holding_new(),
+            false => self,
+        }
+    }
+
+    /// What holds versions of the store's objects, when it has legal holds.
+    pub fn holder(&self) -> Option<&Arc<dyn LegalHold>> {
+        self.holder.as_ref()
     }
 
     /// The bucket's versions, when the store keeps them.
@@ -161,6 +220,7 @@ impl TrailStore {
                 self.synced(name, true).await?;
                 if let Some(version) = &result.version {
                     self.pin(name, version);
+                    self.hold(name, version).await?;
                 }
                 Ok(result.version)
             }
@@ -169,19 +229,12 @@ impl TrailStore {
         }
     }
 
-    /// Replaces an object and returns the new version id, when the store keeps versions. Only
-    /// the lock probe calls it. A locked archive must refuse it or keep the old version.
-    pub(crate) async fn overwrite(
-        &self,
-        name: &str,
-        bytes: Vec<u8>,
-    ) -> Result<Option<String>, SinkError> {
-        let options = PutOptions::from(PutMode::Overwrite);
-        let written = self
-            .objects
-            .put_opts(&Path::from(name), PutPayload::from(bytes), options)
-            .await?;
-        self.synced(name, true).await.map(|()| written.version)
+    /// Holds a version that was just written, while a legal hold is on.
+    async fn hold(&self, name: &str, version: &str) -> Result<(), SinkError> {
+        match (&self.holder, self.hold_new) {
+            (Some(holder), true) => holder.set_hold(name, version, true).await,
+            _ => Ok(()),
+        }
     }
 
     /// The bytes of an object, or `None` when there is no such object. A store that keeps
@@ -334,15 +387,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_versioned_store_reads_only_objects_with_one_version() {
-        let (store, _) = fake_bucket::FakeVersionedBucket::store(Default::default());
+        let (store, fake) = fake_bucket::FakeVersionedBucket::store(Default::default());
         store.create("days/a", b"one".to_vec()).await.unwrap();
         store.create("days/b", b"two".to_vec()).await.unwrap();
         store.create("days/c", b"three".to_vec()).await.unwrap();
 
-        store
-            .overwrite("days/b", b"changed".to_vec())
-            .await
-            .unwrap();
+        fake.replace("days/b", b"changed".to_vec()).await.unwrap();
         store.delete("days/c").await.unwrap();
 
         assert_eq!(
@@ -405,7 +455,7 @@ mod tests {
         store.create("days/a", b"one".to_vec()).await.unwrap();
         store.read("days/a").await.unwrap();
 
-        store.overwrite("days/a", b"two".to_vec()).await.unwrap();
+        fake.replace("days/a", b"two".to_vec()).await.unwrap();
         let replaced = store.sync("days/a").await.unwrap_err();
 
         assert!(matches!(replaced, SinkError::Shadowed(_)), "{replaced}");

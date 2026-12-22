@@ -38,7 +38,7 @@
 -}}
 {{- if .Values.postgres.enabled -}}
 {{- $policies = append $policies (dict "component" "postgres" "rules" (list
-    (dict "port" 5432 "callers" (list "message-svc" "auth" "worker")))) -}}
+    (dict "port" 5432 "callers" (concat (list "message-svc" "auth" "worker") (ternary (list "audit") (list) (eq (include "push.auditServiceEnabled" .) "true")))))) -}}
 {{- end -}}
 {{- if .Values.redis.enabled -}}
 {{- $policies = append $policies (dict "component" "redis" "rules" (list
@@ -53,9 +53,17 @@
   (dict "component" "auth" "rules" $authRules)
   (dict "component" "gateway" "rules" $gatewayRules)
   (dict "component" "worker" "rules" $workerRules)) -}}
-{{- /* push-audit serves nothing (auditService.enabled). */ -}}
+{{- /* push-audit serves nothing, or with auditService.admin.enabled its admin port to the
+pods labelled push.io/audit-admin-client "true" only (auditService.enabled). */ -}}
 {{- if include "push.auditServiceEnabled" . -}}
-{{- $policies = append $policies (dict "component" "audit" "rules" (list)) -}}
+{{- $auditRules := list -}}
+{{- if include "push.auditAdminEnabled" . -}}
+{{- $auditRules = list (dict "port" (int .Values.auditService.admin.port) "labelled" (list (dict "push.io/audit-admin-client" "true"))) -}}
+{{- end -}}
+{{- if include "push.auditMetricsEnabled" . -}}
+{{- $auditRules = append $auditRules (dict "port" (int .Values.auditService.metrics.port) "labelled" (list (dict "push.io/audit-metrics-scraper" "true"))) -}}
+{{- end -}}
+{{- $policies = append $policies (dict "component" "audit" "rules" $auditRules) -}}
 {{- end -}}
 
 {{- /* Opt-in egress (networkPolicy.egress.enabled): DNS, the release's own peers, the
@@ -96,6 +104,7 @@ datastores (bundled: their pods; external: their CIDRs), HTTPS and extra rules. 
 {{- $signIn = append $signIn (dict "cidr" . "port" 443) -}}
 {{- end -}}
 {{- end -}}
+{{- $forward := include "push.auditForwardEgress" . | fromJsonArray -}}
 {{- /* Further OpenID providers: auth-svc alone fetches their keys. */ -}}
 {{- if include "push.oidcEnabled" . -}}
 {{- range $egress.oidcCidrs -}}
@@ -108,7 +117,7 @@ datastores (bundled: their pods; external: their CIDRs), HTTPS and extra rules. 
   "gateway" (concat (list (dict "peer" "auth" "port" 8080) (dict "peer" "message-svc" "port" 50051)) $redisTo $https)
   "worker" (concat (list (dict "peer" "message-svc" "port" 50052)) $postgresTo $https)
   "migrate" (concat $postgresTo $https)
-  "audit" (concat $postgresTo $https) -}}
+  "audit" (concat $postgresTo $https $forward) -}}
 {{- end -}}
 {{- range $policies -}}
 {{- $context := dict "root" $ "component" .component -}}
@@ -149,6 +158,11 @@ spec:
             matchLabels:
               app.kubernetes.io/instance: {{ $.Release.Name }}
               push-messenger/network-peer: {{ . }}
+        {{- end }}
+        {{- range .labelled }}
+        - podSelector:
+            matchLabels:
+              {{- toYaml . | nindent 14 }}
         {{- end }}
         {{- range .controllers }}
         - namespaceSelector:

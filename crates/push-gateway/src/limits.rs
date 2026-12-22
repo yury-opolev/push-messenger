@@ -46,6 +46,9 @@ pub enum Action {
     /// `CallInvite`, per user, refused or not: ringing people over and over. The limit is
     /// configured (`PUSH_CALLS_ATTEMPTS_PER_HOUR`, [`Limits::with_call_attempts`]).
     CallInvite,
+    /// RecordAgentActions, per user: a bridge batches every two seconds, so this is far above
+    /// normal and below a flood of records.
+    AgentActions,
 }
 
 /// Whom a limit counts.
@@ -87,6 +90,7 @@ impl Action {
             request::Body::ContactRequest(_) => Some(Self::ContactRequest),
             request::Body::CreateInvite(_) => Some(Self::CreateInvite),
             request::Body::GetPresence(_) => Some(Self::Presence),
+            request::Body::RecordAgentActions(_) => Some(Self::AgentActions),
             _ => None,
         }
     }
@@ -100,6 +104,7 @@ impl Action {
             Self::Write => "write",
             Self::Presence => "presence",
             Self::CallInvite => "call",
+            Self::AgentActions => "agent_actions",
         }
     }
 
@@ -125,6 +130,7 @@ impl Action {
         // Two batch reads a second: a client reads its contact list on start and on
         // reconnects, then hears changes pushed.
         const PRESENCE: &[(Scope, Limit)] = &[(Scope::User, per(120, MINUTE))];
+        const AGENT_ACTIONS: &[(Scope, Limit)] = &[(Scope::User, per(120, MINUTE))];
         const CALL: &[(Scope, Limit)] = &[(Scope::User, per(DEFAULT_CALL_ATTEMPTS, HOUR))];
         match self {
             Self::RedeemInvite => REDEEM,
@@ -134,6 +140,7 @@ impl Action {
             Self::Write => WRITE,
             Self::Presence => PRESENCE,
             Self::CallInvite => CALL,
+            Self::AgentActions => AGENT_ACTIONS,
         }
     }
 }
@@ -386,7 +393,8 @@ mod tests {
     use std::collections::HashMap;
 
     use push_proto::v1::{
-        ContactRequest, CreateInvite, GetPresence, ListContacts, PreviewInvite, RedeemInvite,
+        ContactRequest, CreateInvite, GetPresence, ListContacts, PreviewInvite, RecordAgentActions,
+        RedeemInvite,
     };
 
     use super::*;
@@ -456,6 +464,30 @@ mod tests {
         assert_eq!(Action::of(&invite), Some(Action::CreateInvite));
         assert_eq!(Action::of(&presence), Some(Action::Presence));
         assert_eq!(Action::of(&list), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn agent_action_batches_are_counted_per_user_by_the_minute() {
+        let batch = request::Body::RecordAgentActions(RecordAgentActions::default());
+        assert_eq!(Action::of(&batch), Some(Action::AgentActions));
+        let limits = memory();
+        let agent = Subject {
+            ip: None,
+            user: Some(Uuid::now_v7()),
+            device: None,
+        };
+        for _ in 0..120 {
+            limits.check(Action::AgentActions, agent).await.unwrap();
+        }
+        assert!(matches!(
+            limits.check(Action::AgentActions, agent).await,
+            Err(Refused::Limited { .. })
+        ));
+        let other = Subject {
+            user: Some(Uuid::now_v7()),
+            ..agent
+        };
+        limits.check(Action::AgentActions, other).await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]

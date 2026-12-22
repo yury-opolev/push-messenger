@@ -5,7 +5,7 @@
     "scope": "all",
     "content": "full",
     "include": ["messages", "edits", "deletes", "system", "attachments", "calls", "agentActions"],
-    "attachments": "bytes",
+    "attachments": "hash",
     "optOut": { "people": "disallowed", "agents": "disallowed" },
     "retention": { "days": null, "deletedAccountDays": null, "legalHold": false },
     "erasure": "none",
@@ -58,7 +58,7 @@
       "name": "two-year archive with exports and tiers",
       "patch": {
         "retention": { "days": 730, "deletedAccountDays": 730, "legalHold": true },
-        "sink": { "export": [ { "type": "otlp", "endpoint": "https://collector.example:4318/v1/logs" }, { "type": "syslog", "endpoint": "syslog.example:514" } ] },
+        "sink": { "export": [ { "type": "otlp", "endpoint": "https://collector.example:4318/v1/logs" }, { "type": "syslog", "endpoint": "tls://syslog.example:6514" }, { "type": "webhook", "endpoint": "https://siem.example:8443/ingest", "secretKey": "audit-forward-siem" } ] },
         "hot": { "backend": "none", "maxGb": 20 },
         "tiering": { "coolAfterDays": 30, "coldAfterDays": 180, "archiveAfterDays": 365 },
         "exports": { "allowedTargets": ["/var/push-audit-exports"], "expiryDays": 14, "label": "Internal" }
@@ -79,7 +79,8 @@
     { "name": "URL export target", "patch": { "exports": { "allowedTargets": ["/var/push-audit-exports", "https://audit.blob.example/exports"] } } },
     { "name": "postgres IPv6 host", "patch": { "hot": { "postgres": { "host": "[2001:db8::5]:5432" } } } },
     { "name": "postgres host and port", "patch": { "hot": { "postgres": { "host": "db.example:5432", "auth": "entra" } } } },
-    { "name": "no tiering", "patch": { "tiering": { "coolAfterDays": null, "coldAfterDays": null } } }
+    { "name": "no tiering", "patch": { "tiering": { "coolAfterDays": null, "coldAfterDays": null } } },
+    { "name": "one-time backfill with attachment bytes", "patch": { "backfill": true, "attachments": "bytes" } }
   ],
   "invalid": [
     { "name": "enabled without primary sink", "patch": { "sink": { "primary": null } }, "error": "audit.enabled requires audit.sink.primary" },
@@ -96,6 +97,8 @@
     { "name": "zero export expiry", "patch": { "exports": { "expiryDays": 0 } }, "error": "audit.exports.expiryDays must be a positive whole number" },
     { "name": "metadata with attachment bytes", "patch": { "content": "metadata", "attachments": "bytes" }, "error": "audit.content metadata cannot keep attachment bytes" },
     { "name": "hot window over retention", "patch": { "hot": { "days": 400 } }, "error": "audit.hot.days must not exceed audit.retention.days" },
+    { "name": "crypto shred without postgres hot store", "patch": { "erasure": "cryptoShred", "hot": { "backend": "none" } }, "error": "audit.erasure cryptoShred requires audit.hot.backend postgres" },
+    { "name": "hot window over deleted-account retention", "patch": { "retention": { "deletedAccountDays": 30 }, "erasure": "none" }, "error": "audit.hot.days must not exceed audit.retention.deletedAccountDays" },
     { "name": "equal tiering ages", "patch": { "tiering": { "coolAfterDays": 180, "coldAfterDays": 180 } }, "error": "audit.tiering ages must increase" },
     { "name": "archive tier before cold", "patch": { "tiering": { "archiveAfterDays": 90 } }, "error": "audit.tiering ages must increase" },
     { "name": "unknown event family", "patch": { "include": ["messages", "screenshots"] }, "error": "audit.include: unknown value \"screenshots\"" },
@@ -120,7 +123,7 @@
     { "name": "tables without account", "patch": { "hot": { "backend": "tables" } }, "error": "audit.hot.tables.account is required" },
     { "name": "unknown export sink", "patch": { "sink": { "export": [ { "type": "kafka", "endpoint": "kafka.example:9092" } ] } }, "error": "audit.sink.export.type: unknown value \"kafka\"" },
     { "name": "export without endpoint", "patch": { "sink": { "export": [ { "type": "webhook" } ] } }, "error": "audit.sink.export.endpoint is required" },
-    { "name": "export endpoint with query", "patch": { "sink": { "export": [ { "type": "webhook", "endpoint": "https://siem.example/in?token=synthetic" } ] } }, "error": "audit.sink.export.endpoint must not carry a query string, fragment or credentials" },
+    { "name": "export endpoint with query", "patch": { "sink": { "export": [ { "type": "webhook", "endpoint": "https://siem.example/in?token=synthetic", "secretKey": "siem" } ] } }, "error": "audit.sink.export.endpoint must not carry a query string, fragment or credentials" },
     { "name": "export endpoint with credentials", "patch": { "sink": { "export": [ { "type": "otlp", "endpoint": "https://user:synthetic@collector.example/v1/logs" } ] } }, "error": "audit.sink.export.endpoint must not carry a query string, fragment or credentials" },
     { "name": "empty export target", "patch": { "exports": { "allowedTargets": [""] } }, "error": "audit.exports.allowedTargets must contain nonempty targets" },
     { "name": "unknown top-level key", "patch": { "retentionDays": 30 }, "error": "unknown field `retentionDays`" },
@@ -150,6 +153,15 @@
     { "name": "postgres host as a connection URL", "patch": { "hot": { "postgres": { "host": "postgres://audit:secret@db.example:5432/push_audit" } } }, "error": "audit.hot.postgres.host must be a host name with an optional port" },
     { "name": "empty postgres host", "patch": { "hot": { "postgres": { "host": "" } } }, "error": "audit.hot.postgres.host must be a host name with an optional port" },
     { "name": "postgres host with a path", "patch": { "hot": { "postgres": { "host": "db.example/push_audit" } } }, "error": "audit.hot.postgres.host must be a host name with an optional port" },
-    { "name": "export endpoint with a fragment", "patch": { "sink": { "export": [{ "type": "webhook", "endpoint": "https://siem.example/ingest#secret" }] } }, "error": "audit.sink.export.endpoint must not carry a query string, fragment or credentials" }
+    { "name": "export endpoint with a fragment", "patch": { "sink": { "export": [{ "type": "webhook", "endpoint": "https://siem.example/ingest#secret", "secretKey": "siem" }] } }, "error": "audit.sink.export.endpoint must not carry a query string, fragment or credentials" },
+    { "name": "plain http webhook", "patch": { "sink": { "export": [{ "type": "webhook", "endpoint": "http://siem.example/ingest", "secretKey": "siem" }] } }, "error": "audit.sink.export.endpoint for webhook and otlp must start with https://" },
+    { "name": "plain http otlp", "patch": { "sink": { "export": [{ "type": "otlp", "endpoint": "http://collector.example:4318/v1/logs" }] } }, "error": "audit.sink.export.endpoint for webhook and otlp must start with https://" },
+    { "name": "syslog without tls", "patch": { "sink": { "export": [{ "type": "syslog", "endpoint": "syslog.example:514" }] } }, "error": "audit.sink.export.endpoint for syslog must be tls://host:port" },
+    { "name": "syslog over udp", "patch": { "sink": { "export": [{ "type": "syslog", "endpoint": "udp://syslog.example:514" }] } }, "error": "audit.sink.export.endpoint for syslog must be tls://host:port" },
+    { "name": "syslog with a path", "patch": { "sink": { "export": [{ "type": "syslog", "endpoint": "tls://syslog.example:6514/x" }] } }, "error": "audit.sink.export.endpoint for syslog must be tls://host:port" },
+    { "name": "syslog without a port", "patch": { "sink": { "export": [{ "type": "syslog", "endpoint": "tls://syslog.example" }] } }, "error": "audit.sink.export.endpoint for syslog must be tls://host:port" },
+    { "name": "webhook without a secret key", "patch": { "sink": { "export": [{ "type": "webhook", "endpoint": "https://siem.example/ingest" }] } }, "error": "audit.sink.export.secretKey is required for webhook" },
+    { "name": "syslog with a secret key", "patch": { "sink": { "export": [{ "type": "syslog", "endpoint": "tls://syslog.example:6514", "secretKey": "siem" }] } }, "error": "audit.sink.export.secretKey is not allowed for syslog" },
+    { "name": "secret key that is a value", "patch": { "sink": { "export": [{ "type": "otlp", "endpoint": "https://collector.example/v1/logs", "secretKey": "Bearer abc.def" }] } }, "error": "audit.sink.export.secretKey must be a key name" }
   ]
 }

@@ -81,6 +81,18 @@ spec:
                 secretKeyRef:
                   name: {{ include "push.secretName" . }}
                   key: worker-db-password
+            {{- if include "push.auditBundled" . }}
+            - name: PUSH_AUDIT_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "push.secretName" . }}
+                  key: audit-db-password
+            - name: PUSH_AUDIT_OWNER_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "push.secretName" . }}
+                  key: audit-owner-db-password
+            {{- end }}
           readinessProbe:
             exec:
               command: ["pg_isready", "-U", "push", "-d", "push_messaging", "-h", "127.0.0.1"]

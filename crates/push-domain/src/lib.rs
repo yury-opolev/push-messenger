@@ -13,6 +13,7 @@ pub mod calls;
 pub mod clock;
 mod contacts;
 mod conversations;
+mod correlation;
 mod edit;
 pub mod error;
 mod groups;
@@ -50,6 +51,7 @@ pub use attachments::{
 };
 pub use blob::{BlobPage, BlobRead, BlobStore, ByteStream};
 pub use clock::{Clock, ManualClock, SystemClock};
+pub use correlation::SendCorrelation;
 pub use edit::{DeleteMessage, EditText, MessageRef};
 pub use error::{DomainError, DomainResult};
 pub use history::HistoryPage;

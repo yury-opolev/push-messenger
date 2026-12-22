@@ -275,6 +275,24 @@ in again.
 An agent's owner opts the agent out through auth-svc. The SDK does not offer that route
 yet.
 
+### Agent action records (Rust only)
+
+An agent's bridge sends its turns, tool calls and MCP calls to the audit trail. Only the
+Rust SDK has this: Node and C do not expose it. Set `Config::agent_actions` to list
+`CAPABILITY_AGENT_ACTIONS` in `Identify`. After `Ready`, `Client::agent_actions()` says
+whether the server records them, and whether it keeps tool arguments.
+`Client::record_agent_actions(batch)` sends one batch of at most 100 actions and at most 127 KiB encoded. A bigger batch fails with `invalid` before it is sent: split it. The SDK keeps
+no outbox for it: send the same `batch_id` again until the call succeeds. The server
+records a batch once.
+
+`Client::set_correlation(ids)` makes the messages queued from then on carry a correlation
+id, a turn id and the id of the message that prompted the turn. The ids stay with the
+queued message across a restart. Edits and deletes carry none. The server records the ids
+with the message and never shows them to other members.
+
+The local data moves to schema 7 with this release. An older SDK refuses to open it, as
+before.
+
 ### Image attachments
 
 The protocol and the HTTP routes: [attachments.md](attachments.md).

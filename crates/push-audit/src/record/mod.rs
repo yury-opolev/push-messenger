@@ -5,6 +5,7 @@
 
 mod actor;
 pub mod agent;
+pub mod backfill;
 pub mod chat;
 mod kind;
 pub mod system;

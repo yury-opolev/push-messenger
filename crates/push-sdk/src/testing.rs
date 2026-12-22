@@ -890,7 +890,7 @@ async fn serve(
                     user_id: id_bytes(user.0),
                     device_id: id_bytes(device.0),
                     heartbeat_ms: 30_000,
-                    capabilities: if on { vec![wanted] } else { Vec::new() },
+                    capabilities: audit::ready_capabilities(on.then_some(wanted), &identify, log),
                     attachment_max_bytes: if on { 10 * 1024 * 1024 } else { 0 },
                     audit: audit::status(log),
                 })]
@@ -965,18 +965,12 @@ fn answer(request: Request, log: &Mutex<Log>, attachments: &FakeAttachments) -> 
         Some(request::Body::HideConversation(_) | request::Body::UnhideConversation(_)) => {
             response::Body::Done(push_proto::v1::Done {})
         }
-        Some(request::Body::CreateInvite(create)) => {
-            response::Body::Invite(push_proto::v1::Invite {
-                code: "ABCDEFGHJK".to_owned(),
-                expires_at: now_us() + i64::from(create.expires_in_s) * 1_000_000,
-                max_uses: create.max_uses,
-                uses: 0,
-            })
-        }
         Some(
             body @ (request::Body::RedeemInvite(_)
+            | request::Body::CreateInvite(_)
             | request::Body::PreviewInvite(_)
-            | request::Body::SetAuditOptOut(_)),
+            | request::Body::SetAuditOptOut(_)
+            | request::Body::RecordAgentActions(_)),
         ) => return audit::answer(request_id, body, log),
         Some(request::Body::GetPresence(get))
             if get.user_ids.is_empty() || get.user_ids.len() > MAX_PRESENCE_BATCH =>

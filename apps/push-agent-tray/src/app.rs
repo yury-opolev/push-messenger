@@ -20,10 +20,7 @@ use std::time::Duration;
 use push_bridge_control::instance_id;
 use push_tray_core::autostart::Autostart;
 use push_tray_core::connections::push_mcp_connections::protocol::{Registration, Registrations};
-use push_tray_core::connections::{
-    self,
-    push_mcp_connections::runtime::{Manager as ConnectionManager, SecureStore},
-};
+use push_tray_core::connections::{self, push_mcp_connections::runtime::Manager as ConnectionManager};
 use push_tray_core::icon::{self, Frame, Theme};
 use push_tray_core::menu::{self, Item, MenuCommand};
 use push_tray_core::schedtask::{self, Offer, PowerShellScheduler, TaskFor};
@@ -44,6 +41,7 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 use crate::{commands, theme, window};
 mod config;
+mod connect;
 
 const TRAY_ID: &str = "push-agent-tray";
 pub const TITLE: &str = "push-agent-tray";
@@ -351,24 +349,7 @@ async fn begin(app: AppHandle) {
         .await;
     }
     if !configs.is_empty() {
-        match ConnectionManager::start(
-            configs,
-            Arc::new(SecureStore),
-            Arc::new(connections::DesktopBrowser),
-        )
-        .await
-        {
-            Ok(manager) => {
-                if let Err(error) = manager.serve_discovery().await {
-                    app.state::<Shell>().state().config_error = Some(error);
-                }
-
-                let _ = app.state::<Shell>().connections.set(manager);
-            }
-            Err(error) => {
-                app.state::<Shell>().state().config_error = Some(format!("Connections: {error}"))
-            }
-        }
+        connect::start_connections(&app, configs).await;
     }
     rescan(&app).await;
     let worker = app.clone();

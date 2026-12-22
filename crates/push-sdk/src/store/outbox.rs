@@ -1,11 +1,12 @@
 //! The outbox (spec §8.4): sends, edits and deletes waiting for their `SendAck`, sent in
 //! order per conversation, one at a time, with the same `client_msg_id` on every attempt.
 
-use push_domain::{AttachmentId, ClientMsgId, ConversationId, MessageId, UserId};
+use push_domain::{AttachmentId, ClientMsgId, ConversationId, MessageId, SendCorrelation, UserId};
 use push_proto::v1;
 use rusqlite::{OptionalExtension, Row, params};
 use uuid::Uuid;
 
+use super::correlation;
 use super::{Store, bytes, id_of, uuid_at};
 use crate::SdkError;
 use crate::attachments::ImageUpload;
@@ -26,6 +27,8 @@ pub(crate) struct OutboxRow {
     pub enqueued_at: i64,
     pub attempts: u32,
     pub parent_id: Option<ClientMsgId>,
+    /// The agent turn behind a send, when its client named one.
+    pub correlation: Option<SendCorrelation>,
 }
 
 impl std::fmt::Debug for OutboxRow {
@@ -43,6 +46,7 @@ impl std::fmt::Debug for OutboxRow {
             .field("enqueued_at", &self.enqueued_at)
             .field("attempts", &self.attempts)
             .field("parent_id", &self.parent_id)
+            .field("correlation", &self.correlation)
             .finish()
     }
 }
@@ -72,6 +76,7 @@ impl OutboxRow {
                         attachment_id: bytes(id.0),
                     })
                     .collect(),
+                ..correlation::wire(self.correlation.as_ref())
             }),
             OutboxKind::Edit => v1::frame::Body::Edit(v1::Edit {
                 client_msg_id,
@@ -124,6 +129,7 @@ impl Store {
         let me = self.me()?;
         let tx = self.conn.transaction()?;
         insert_send(&tx, me, id, client_msg_id, kind, body, card_seq, now_us)?;
+        correlation::stamp(&tx, client_msg_id, self.correlation.as_ref())?;
         tx.commit()?;
         Ok(self.message(id, client_msg_id)?.expect("just queued"))
     }
@@ -150,6 +156,7 @@ impl Store {
             None,
             now_us,
         )?;
+        correlation::stamp(&tx, client_msg_id, self.correlation.as_ref())?;
         for (ordinal, image) in images.iter().enumerate() {
             tx.execute(
                 "INSERT INTO outbox_attachments (client_msg_id, ordinal, media_type, bytes)
@@ -288,7 +295,7 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                &format!("{OUTBOX_COLUMNS} WHERE client_msg_id = ?1"),
+                &format!("{OUTBOX_COLUMNS} WHERE outbox.client_msg_id = ?1"),
                 params![bytes(client_msg_id.0)],
                 outbox_row,
             )
@@ -299,7 +306,7 @@ impl Store {
     pub fn outbox(&self) -> Result<Vec<OutboxRow>, SdkError> {
         let mut statement = self
             .conn
-            .prepare(&format!("{OUTBOX_COLUMNS} ORDER BY rowid"))?;
+            .prepare(&format!("{OUTBOX_COLUMNS} ORDER BY outbox.rowid"))?;
         let rows = statement.query_map([], outbox_row)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -353,8 +360,8 @@ impl Store {
     /// The rows to send now: per conversation the first row, if it is queued and due.
     pub fn due(&self, now_ms: i64) -> Result<Vec<OutboxRow>, SdkError> {
         let mut statement = self.conn.prepare(&format!(
-            "{OUTBOX_COLUMNS} WHERE rowid IN (SELECT MIN(rowid) FROM outbox GROUP BY conversation_id)
-                 AND state = 0 AND next_attempt_at <= ?1 ORDER BY rowid"
+            "{OUTBOX_COLUMNS} WHERE outbox.rowid IN (SELECT MIN(rowid) FROM outbox GROUP BY conversation_id)
+                 AND outbox.state = 0 AND outbox.next_attempt_at <= ?1 ORDER BY outbox.rowid"
         ))?;
         let rows = statement.query_map(params![now_ms], outbox_row)?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -468,8 +475,12 @@ impl Store {
     }
 }
 
-const OUTBOX_COLUMNS: &str = "SELECT client_msg_id, conversation_id, kind, target_message_id,
-    target_client_msg_id, body, state, enqueued_at, attempts, parent_id, content_type FROM outbox";
+/// The columns of a row, with the ids of its agent turn: the side table joins in `c`.
+const OUTBOX_COLUMNS: &str = "SELECT outbox.client_msg_id, outbox.conversation_id, outbox.kind,
+    outbox.target_message_id, outbox.target_client_msg_id, outbox.body, outbox.state,
+    outbox.enqueued_at, outbox.attempts, outbox.parent_id, outbox.content_type,
+    c.correlation_id, c.turn_id, c.trigger_message_id
+    FROM outbox LEFT JOIN outbox_correlation c ON c.client_msg_id = outbox.client_msg_id";
 
 /// An image of a queued message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -539,6 +550,7 @@ fn outbox_row(row: &Row<'_>) -> rusqlite::Result<OutboxRow> {
         enqueued_at: row.get(7)?,
         attempts: u32::try_from(attempts).unwrap_or(u32::MAX),
         parent_id: optional_id(9)?.map(ClientMsgId),
+        correlation: correlation::read(row, 11)?,
     })
 }
 

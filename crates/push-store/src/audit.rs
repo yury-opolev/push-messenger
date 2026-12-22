@@ -5,18 +5,18 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use push_audit::record::AuditRecord;
+use push_audit::record::{AuditRecord, Day};
 use push_domain::audit::{
-    AuditMember, AuditRun, AuditStart, AuditTx, MemberView, OptOutChange, OutboxRow,
+    AgentVersions, AuditMember, AuditRun, AuditStart, AuditTx, MemberView, OptOutChange, OutboxRow,
     RecordedMessage, RecordingState, decode_record, encode_record,
 };
-use push_domain::{ConversationId, DomainError, DomainResult, MessageId, UserId};
+use push_domain::{AttachmentId, ConversationId, DomainError, DomainResult, MessageId, UserId};
 use sqlx::Row;
 use uuid::Uuid;
 
-use crate::audit_capacity;
 use crate::error::store_error;
 use crate::store::PgTx;
+use crate::{audit_agents, audit_capacity};
 
 /// The run row's columns, null without a row, and whether any conversation is recorded.
 type StartRow = (Option<bool>, Option<i64>, Option<bool>, bool);
@@ -98,9 +98,11 @@ impl AuditTx for PgTx {
         state: RecordingState,
         at: DateTime<Utc>,
     ) -> DomainResult<()> {
-        sqlx::query(
+        let stored = sqlx::query(
             "INSERT INTO messaging.audit_conversation_state \
-             (conversation_id, recorded, snapshot_due, since) VALUES ($1, $2, $3, $4) \
+             (conversation_id, recorded, snapshot_due, since, first_seq) \
+             SELECT $1, $2, $3, $4, last_seq FROM messaging.conversation \
+             WHERE conversation_id = $1 \
              ON CONFLICT (conversation_id) DO UPDATE SET recorded = EXCLUDED.recorded, \
              snapshot_due = EXCLUDED.snapshot_due, \
              since = CASE WHEN audit_conversation_state.recorded = EXCLUDED.recorded \
@@ -113,7 +115,11 @@ impl AuditTx for PgTx {
         .execute(self.conn())
         .await
         .map_err(store_error)?;
-        Ok(())
+        // No row: the conversation does not exist.
+        match stored.rows_affected() {
+            0 => Err(DomainError::ConversationNotFound),
+            _ => Ok(()),
+        }
     }
 
     async fn mark_audit_message(
@@ -163,6 +169,10 @@ impl AuditTx for PgTx {
 
     async fn audit_sink_admits(&mut self, bound: i64) -> DomainResult<bool> {
         audit_capacity::admits(self.conn(), bound).await
+    }
+
+    async fn audit_sink_has_room(&mut self, bound: i64, records: i64) -> DomainResult<bool> {
+        audit_capacity::has_room(self.conn(), bound, records).await
     }
 
     async fn register_audit_config(
@@ -396,5 +406,40 @@ impl AuditTx for PgTx {
         .await
         .map_err(store_error)?;
         Ok(ids.into_iter().map(ConversationId).collect())
+    }
+
+    async fn claim_agent_batch(
+        &mut self,
+        batch: Uuid,
+        agent: UserId,
+        at: DateTime<Utc>,
+    ) -> DomainResult<bool> {
+        audit_agents::claim_agent_batch(self.conn(), batch, agent.0, at)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn report_agent_client(
+        &mut self,
+        agent: UserId,
+        versions: &AgentVersions,
+        at: DateTime<Utc>,
+    ) -> DomainResult<()> {
+        audit_agents::report_agent_client(self.conn(), agent.0, versions, at)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn queue_attachment_copy(
+        &mut self,
+        attachment: AttachmentId,
+        day: Day,
+        at: DateTime<Utc>,
+    ) -> DomainResult<bool> {
+        self.queue_copy(attachment, day, at).await
+    }
+
+    async fn finish_attachment_copy(&mut self, attachment: AttachmentId) -> DomainResult<bool> {
+        self.finish_copy(attachment).await
     }
 }

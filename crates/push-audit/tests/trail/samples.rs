@@ -1,8 +1,11 @@
 //! One sample record for each kind, with fixed ids and times.
 
 use push_audit::record::agent::{
-    ActionOutcome, ActionTaken, CorrelationQuality, LoopPaused, McpCall, McpStatus,
+    ActionOutcome, ActionTaken, ActionsDropped, CorrelationQuality, LoopPaused, McpCall, McpStatus,
     PermissionDecided, PermissionDecision, Provenance, TurnChanged, TurnPhase,
+};
+use push_audit::record::backfill::{
+    BackfillFinished, BackfillStarted, ConversationBackfilled, MessageBackfilled,
 };
 use push_audit::record::chat::{
     Attachment, AttachmentAccessed, AttachmentProof, AttachmentStored, CallDirection, CallEnded,
@@ -15,8 +18,9 @@ use push_audit::record::system::{
     PolicyChanged, PolicyName,
 };
 use push_audit::record::trail::{
-    AccessAction, AccessFilter, ActorFilter, ArchiveUnverified, ConfigApplied, FilterMode,
-    KeysDestroyed, OptOutChanged, OutboxQuarantined, RecordingChanged, SinkOutage, TrailAccessed,
+    AccessAction, AccessFilter, ActorFilter, ArchiveUnverified, AttachmentCopyFailed,
+    ConfigApplied, FilterMode, KeysDestroyed, OptOutChanged, OutboxQuarantined, RecordingChanged,
+    SinkOutage, TrailAccessed,
 };
 use push_audit::record::{
     Actor, ActorKind, AuditRecord, Body, Correlation, Member, Payload, RecordKind, Sealed,
@@ -166,6 +170,24 @@ fn chat_samples() -> Vec<AuditRecord> {
             outcome: label("completed"),
             started_by_agent: false,
         })),
+        record(Payload::MessageBackfilled(MessageBackfilled {
+            message_id: id(34),
+            content_type: ContentType::Text,
+            body: Some("older".to_string()),
+            answer: None,
+            attachments: vec![attachment(AttachmentProof::Hash(Hash([7; 32])))],
+            stored_sent_at: Some(at("2026-01-05T08:00:00.000000Z")),
+            edited: true,
+        })),
+        record(Payload::MessageBackfilled(MessageBackfilled {
+            message_id: id(35),
+            content_type: ContentType::Rich,
+            body: None,
+            answer: None,
+            attachments: Vec::new(),
+            stored_sent_at: None,
+            edited: false,
+        })),
     ]
 }
 
@@ -228,6 +250,11 @@ fn system_samples() -> Vec<AuditRecord> {
             decision: Decision::Approved,
             approver: id(1),
         })),
+        record(Payload::ConversationBackfilled(ConversationBackfilled {
+            conversation_kind: ConversationKind::Group,
+            title: Some("Team".to_string()),
+            stored_created_at: Some(at("2026-01-04T08:00:00.000000Z")),
+        })),
     ]
 }
 
@@ -254,6 +281,7 @@ fn agent_samples() -> Vec<AuditRecord> {
             action: label("send_message"),
             target: Some(id(11)),
             arguments: Some(Arguments::redacted(json!({ "text": "hi", "weight": 0.5 }))),
+            arguments_refused: false,
             outcome: ActionOutcome::Held,
             reason: Some(label("needs_owner_approval")),
             result_status: None,
@@ -266,6 +294,7 @@ fn agent_samples() -> Vec<AuditRecord> {
             method: label("tools/call"),
             tool: Some(label("read_file")),
             arguments: Some(Arguments::redacted(json!({ "path": "notes.txt" }))),
+            arguments_refused: false,
             status: McpStatus::Ok,
             error_code: None,
             result_size: Some(512),
@@ -277,9 +306,14 @@ fn agent_samples() -> Vec<AuditRecord> {
             request: label("run_command"),
             decision: PermissionDecision::Denied,
             approver: Some(id(1)),
+            opened_at: None,
         })),
         agent_record(Payload::LoopPaused(LoopPaused {
             reason: label("agent_turns"),
+        })),
+        agent_record(Payload::ActionsDropped(ActionsDropped {
+            buffer_full: 3,
+            not_member: 1,
         })),
     ]
 }
@@ -313,7 +347,7 @@ fn trail_samples() -> Vec<AuditRecord> {
             conversation_id: None,
             ..record(Payload::TrailAccessed(TrailAccessed {
                 action: AccessAction::Export,
-                filter: AccessFilter {
+                filter: Some(AccessFilter {
                     conversation_id: Some(id(10)),
                     actor: Some(ActorFilter {
                         id: id(2),
@@ -321,9 +355,10 @@ fn trail_samples() -> Vec<AuditRecord> {
                     }),
                     from_day: "2026-12-01".parse().unwrap(),
                     to_day: "2026-12-19".parse().unwrap(),
-                },
+                }),
                 records: Some(42),
                 target: Some("/var/push-audit-exports/case-1".to_string()),
+                export_id: None,
             }))
         },
         trail_record(Payload::KeysDestroyed(KeysDestroyed {
@@ -339,7 +374,40 @@ fn trail_samples() -> Vec<AuditRecord> {
             outbox_id: 4711,
             reason: label("invalid_json"),
         })),
+        admin_record(AccessAction::Status),
+        admin_record(AccessAction::RebuildLedger),
+        trail_record(Payload::AttachmentCopyFailed(AttachmentCopyFailed {
+            attachment_id: id(40),
+            object: "attachments/2026-12-20/00000000-0000-0000-0000-000000000028".to_string(),
+            reason: label("source_missing"),
+        })),
+        trail_record(Payload::BackfillStarted(BackfillStarted {
+            cutoff: at("2026-12-20T09:30:00.123456Z"),
+        })),
+        trail_record(Payload::BackfillFinished(BackfillFinished {
+            cutoff: at("2026-12-20T09:30:00.123456Z"),
+            conversations: 3,
+            messages: 120,
+        })),
     ]
+}
+
+/// An admin who signed in with the operator token and used an action that has no filter.
+fn admin_record(action: AccessAction) -> AuditRecord {
+    AuditRecord {
+        actor: Actor {
+            client_ip: Some("192.0.2.9".to_string()),
+            ..Actor::admin(Uuid::nil(), "operator-token")
+        },
+        conversation_id: None,
+        ..record(Payload::TrailAccessed(TrailAccessed {
+            action,
+            filter: None,
+            records: None,
+            target: None,
+            export_id: None,
+        }))
+    }
 }
 
 /// An owner stopped their agent's chat with a person, and allowed it again.

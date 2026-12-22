@@ -269,7 +269,7 @@ impl AttachmentStore for PgStore {
         let mut tx = self.pool().begin().await.map_err(store_error)?;
         lock_blob(&mut tx, object_id).await?;
         // A fresh snapshot AFTER the shared publication lock sees the winner's commit.
-        let protected: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM messaging.attachments WHERE id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_records WHERE object_id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_deletions WHERE id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_intents WHERE id=$1 AND state='uploading' AND expires_at>clock_timestamp())")
+        let protected: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM messaging.attachments WHERE id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_records WHERE object_id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_deletions WHERE id=$1) OR EXISTS(SELECT 1 FROM messaging.audit_attachment_copy WHERE object_id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_intents WHERE id=$1 AND state='uploading' AND expires_at>clock_timestamp())")
             .bind(object_id.0).fetch_one(&mut *tx).await.map_err(store_error)?;
         if protected {
             return Ok(false);
@@ -430,7 +430,7 @@ impl AttachmentStore for PgStore {
     ) -> DomainResult<Vec<BlobDeletion>> {
         let lease = Uuid::new_v4();
         let rows: Vec<(Uuid,String,i32)> = sqlx::query_as(
-            "WITH due AS (SELECT id FROM messaging.attachment_blob_deletions WHERE next_attempt<=$1 ORDER BY next_attempt LIMIT $2 FOR UPDATE SKIP LOCKED) \
+            "WITH due AS (SELECT id FROM messaging.attachment_blob_deletions WHERE next_attempt<=$1 AND NOT EXISTS(SELECT 1 FROM messaging.audit_attachment_copy c WHERE c.object_id=id) ORDER BY next_attempt LIMIT $2 FOR UPDATE SKIP LOCKED) \
              UPDATE messaging.attachment_blob_deletions d SET lease=$3,attempts=least(d.attempts+1,1000000),next_attempt=$1+interval '5 minutes' FROM due WHERE d.id=due.id RETURNING d.id,d.backend,d.attempts")
             .bind(now).bind(i64::from(limit.min(1000))).bind(lease).fetch_all(self.pool()).await.map_err(store_error)?;
         Ok(rows

@@ -9,6 +9,7 @@
 //! ends the session. The records then wait in the outbox, and a new session starts
 //! after a pause.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
@@ -16,18 +17,31 @@ use chrono::Utc;
 use push_audit::record::Timestamp;
 use push_credentials::AzureConfig;
 use push_store::{Connector, tokens_for};
-use sqlx::postgres::PgConnectOptions;
 use tokio_util::sync::CancellationToken;
 
+use crate::admin;
 use crate::archive::ledger::Ledger;
 use crate::archive::recover::Recovery;
 use crate::archive::{Archive, Stores};
+use crate::attachments::{self, run::CopyLoop};
 use crate::config::{ServiceConfig, Startup, from_lookup};
 use crate::drain::Drain;
+use crate::erasure::request::Eraser;
+use crate::erasure::setup::open_keys;
+use crate::erasure::{DataKeys, Sealer};
+use crate::export;
+use crate::forward::{self, Forwarders};
+use crate::hot::Hot;
+use crate::hot::keeper::{Keeper, Keeping};
+use crate::hot::open::open_keeper;
 use crate::lock_probe::{self, Backend, Demand, lock_days};
+use crate::metrics::{self, Watcher};
 use crate::quarantine::{self, Unreadable};
+use crate::retention::{self, RetentionLoop};
 use crate::sink::{self, TrailStore};
 use crate::sink_state::{self, Beat};
+use crate::status::StatusSettings;
+use crate::status::sources::PgStatusSources;
 use crate::trail::{Trail, Unverified};
 use crate::trail_notes;
 
@@ -44,6 +58,8 @@ pub struct Settings {
     pub heartbeat: Duration,
     /// How long one heartbeat holds. message-svc's failClosed refuses sends after it.
     pub healthy_for: Duration,
+    /// How often the keeper of the hot store runs, besides each day roll.
+    pub hot_interval: Duration,
 }
 
 impl Default for Settings {
@@ -54,8 +70,21 @@ impl Default for Settings {
             shard: 0,
             heartbeat: Duration::from_secs(10),
             healthy_for: Duration::from_secs(60),
+            hot_interval: Duration::from_secs(600),
         }
     }
+}
+
+/// What a drain session feeds besides the archive.
+#[derive(Clone, Copy)]
+pub struct Pipeline<'run> {
+    pub trail: &'run Trail,
+    /// The keeper of the hot store, if there is one.
+    pub keeper: Option<&'run Keeper>,
+    /// Seals the payloads of records, with `erasure: cryptoShred`.
+    pub sealer: Option<&'run Sealer>,
+    /// The forwarding sinks that also get each staged line.
+    pub forwarders: Option<&'run Forwarders>,
 }
 
 /// Reads the settings through `lookup` and drains until `shutdown`. With audit off and no
@@ -85,16 +114,13 @@ pub async fn serve(
         .await
         .context("the archive")?;
     let backend = verify_lock(&config, &locked).await?;
-    let stores = Stores {
-        locked: locked.requiring_lock(lock_days(&config.audit.retention)),
-        staging: sink::open(&config.staging_url, &config.s3)
-            .await
-            .context("staging")?,
-        keys: config.key.build(lookup).await?,
-    };
+    let stores = open_stores(&config, lookup, locked).await?;
     let azure = config.azure.as_ref().map(AzureConfig::source).transpose()?;
     let tokens = tokens_for(&config.database, azure.as_ref(), shutdown.clone()).await?;
     let connector = Connector::for_target(&config.database, tokens.as_ref())?;
+    let keeper = open_keeper(&config.hot, azure.as_ref(), &stores, settings, &shutdown).await;
+    let keys = open_keys(&config, stores.keys.clone(), azure.as_ref(), &shutdown).await?;
+    let sealer = keys.clone().map(Sealer::new);
     let trail = Trail {
         unverified: (backend == Backend::Files).then(|| Unverified {
             backend: backend.name(),
@@ -102,8 +128,119 @@ pub async fn serve(
         }),
         ..Trail::of(&config.audit)
     };
-    drain_until(&connector, &stores, &trail, settings, &shutdown).await;
+    let forwarders = forward::open(&config.audit.sink.export, lookup)?;
+    let shared = Shared {
+        forwarders: &forwarders,
+        config: &config,
+        connector: &connector,
+        stores: &stores,
+        hot: keeper.as_ref().map(|keeper| keeper.hot().clone()),
+        backend,
+        keys: keys.clone(),
+        trail: &trail,
+    };
+    listen(&shared, &shutdown).await?;
+    export::sweep::start(&config.audit.exports.allowed_targets, &shutdown);
+    copy_attachments(&shared, lookup, &shutdown).await?;
+    let hot = keeper.as_ref().map(|keeper| keeper.hot().maintenance());
+    let retention = RetentionLoop::of(
+        &config,
+        &stores,
+        hot,
+        keys.map(|keys| Eraser::new(keys, trail.clone())),
+    );
+    retention::start(retention, connector.clone(), &shutdown);
+    let pipeline = Pipeline {
+        trail: &trail,
+        keeper: keeper.as_ref(),
+        sealer: sealer.as_ref(),
+        forwarders: Some(&forwarders),
+    };
+    drain_with(&connector, &stores, pipeline, settings, &shutdown).await;
+    forwarders.finish().await;
     Ok(())
+}
+
+/// What the listeners and the jobs of a run share.
+struct Shared<'run> {
+    config: &'run ServiceConfig,
+    connector: &'run Connector,
+    stores: &'run Stores,
+    hot: Option<Hot>,
+    backend: Backend,
+    keys: Option<Arc<dyn DataKeys>>,
+    trail: &'run Trail,
+    forwarders: &'run Forwarders,
+}
+
+/// Starts the admin listener and the metrics listener, which read the status from the same
+/// sources.
+async fn listen(shared: &Shared<'_>, shutdown: &CancellationToken) -> anyhow::Result<()> {
+    let Shared {
+        config,
+        connector,
+        stores,
+        hot,
+        backend,
+        keys,
+        trail,
+        forwarders,
+    } = shared;
+    let sources = Arc::new(PgStatusSources::live(
+        connector,
+        &stores.locked,
+        hot.clone(),
+        *backend,
+    ));
+    let runtime = admin::Runtime {
+        connector: (*connector).clone(),
+        stores: (*stores).clone(),
+        hot: hot.clone(),
+        backend: *backend,
+        keys: keys.clone(),
+        sources: sources.clone(),
+    };
+    admin::start(config, runtime, shutdown).await?;
+    let settings = StatusSettings::of(&config.audit, trail);
+    let watcher = Watcher::new(sources, settings).with_forwarders((*forwarders).clone());
+    metrics::start(config.metrics, Arc::new(watcher), shutdown).await
+}
+
+/// Starts the job that copies attachment bytes into the archive, when an attachment store is
+/// set. Without one, message-svc has no encrypted objects to copy.
+async fn copy_attachments(
+    shared: &Shared<'_>,
+    lookup: &(dyn Fn(&str) -> Option<String> + Sync),
+    shutdown: &CancellationToken,
+) -> anyhow::Result<()> {
+    let keys = shared.keys.clone();
+    let trail = shared.trail.clone();
+    match CopyLoop::open(lookup, shared.stores, keys, trail) {
+        Some(copying) => copying.start(shared.connector.clone(), shutdown),
+        None if attachments::run::wanted(&shared.config.audit) => anyhow::bail!(
+            "audit.attachments bytes needs PUSH_ATTACHMENT_STORE_* and PUSH_ATTACHMENT_KEY_*: \
+             without them push-audit cannot copy the bytes that message-svc queues"
+        ),
+        None => {}
+    }
+    Ok(())
+}
+
+/// The stores of a run: the locked archive that was opened, staging, and the trail key.
+pub(crate) async fn open_stores(
+    config: &ServiceConfig,
+    lookup: &(dyn Fn(&str) -> Option<String> + Sync),
+    locked: TrailStore,
+) -> anyhow::Result<Stores> {
+    Ok(Stores {
+        locked: locked
+            .requiring_lock(lock_days(&config.audit.retention))
+            .holding(config.audit.retention.legal_hold),
+        staging: sink::open(&config.staging_url, &config.s3)
+            .await
+            .context("staging")?,
+        keys: config.key.build(lookup).await?,
+    })
 }
 
 /// Proves the archive's lock, or refuses an archive whose lock this stage cannot verify. A
@@ -114,13 +251,15 @@ async fn verify_lock(config: &ServiceConfig, archive: &TrailStore) -> anyhow::Re
         unlocked_override: !config.probe_lock,
         days: lock_days(&config.audit.retention),
         now: Timestamp(Utc::now()),
+        legal_hold: config.audit.retention.legal_hold,
     };
     let verified = lock_probe::verify(archive, &config.archive_url, demand).await;
     let (backend, _) = verified.context("the archive's lock")?;
     Ok(backend)
 }
 
-/// Runs drain sessions until `shutdown`, with a pause after each failure.
+/// Runs drain sessions until `shutdown`, with a pause after each failure. It keeps no hot
+/// store.
 pub async fn drain_until(
     connector: &Connector,
     stores: &Stores,
@@ -128,9 +267,25 @@ pub async fn drain_until(
     settings: Settings,
     shutdown: &CancellationToken,
 ) {
+    let pipeline = Pipeline {
+        trail,
+        keeper: None,
+        sealer: None,
+        forwarders: None,
+    };
+    drain_with(connector, stores, pipeline, settings, shutdown).await;
+}
+
+/// Runs drain sessions that feed `pipeline` until `shutdown`, with a pause after each failure.
+pub async fn drain_with(
+    connector: &Connector,
+    stores: &Stores,
+    pipeline: Pipeline<'_>,
+    settings: Settings,
+    shutdown: &CancellationToken,
+) {
     while !shutdown.is_cancelled() {
-        let options = connector.options();
-        if let Err(error) = session(&options, stores, trail, settings, shutdown).await {
+        if let Err(error) = session(connector, stores, pipeline, settings, shutdown).await {
             report(&error);
             pause(settings.interval, shutdown).await;
         }
@@ -147,13 +302,14 @@ fn report(error: &anyhow::Error) {
 }
 
 async fn session(
-    options: &PgConnectOptions,
+    connector: &Connector,
     stores: &Stores,
-    trail: &Trail,
+    pipeline: Pipeline<'_>,
     settings: Settings,
     shutdown: &CancellationToken,
 ) -> anyhow::Result<()> {
-    let mut drain = Drain::connect(options).await?;
+    let trail = pipeline.trail;
+    let mut drain = Drain::connect(&connector.options()).await?;
     let Some(generation) = locked(&mut drain, settings.interval, shutdown).await? else {
         return Ok(());
     };
@@ -161,7 +317,8 @@ async fn session(
     if trail_notes::note_unverified(&mut drain, trail, generation).await? {
         tracing::warn!("the archive is unverified; recorded archive.unverified");
     }
-    let mut archive = recover(&mut drain, stores, settings.shard, generation).await?;
+    let recovered = recover(&mut drain, stores, settings.shard, generation).await?;
+    let (mut archive, keeping) = feeding(pipeline, recovered, connector, stores).await;
     if trail_notes::note_config(&mut drain, trail, generation, Utc::now()).await? {
         tracing::info!(version = %trail.version, "the audit settings changed; recording them");
     }
@@ -176,7 +333,11 @@ async fn session(
         sink_state::notice(&mut drain, generation).await?;
         let now = Timestamp(Utc::now());
         let behind = now.day() < archive.day();
+        let open = archive.day();
         let moved = cycle(&mut drain, &mut archive, settings.batch, now).await;
+        if archive.day() != open {
+            keeping.as_ref().inspect(|keeping| keeping.wake());
+        }
         let moved = quarantined(&mut drain, trail, generation, moved).await?;
         if !behind {
             pulse.tick(&mut drain).await?;
@@ -187,6 +348,29 @@ async fn session(
     }
     drain.close().await?;
     Ok(())
+}
+
+/// The archive that also feeds the hot store, and the keeper that tends it. Without a keeper,
+/// the archive stays as it is.
+async fn feeding(
+    pipeline: Pipeline<'_>,
+    archive: Archive,
+    connector: &Connector,
+    stores: &Stores,
+) -> (Archive, Option<Keeping>) {
+    let archive = match pipeline.sealer {
+        Some(sealer) => archive.with_sealer(sealer.clone()),
+        None => archive,
+    };
+    let archive = match pipeline.forwarders {
+        Some(forwarders) => archive.with_forwarders(forwarders.clone()),
+        None => archive,
+    };
+    let Some(keeper) = pipeline.keeper else {
+        return (archive, None);
+    };
+    let keeping = keeper.start(connector.clone(), stores.clone()).await;
+    (archive.with_hot(keeper.hot().writer()), Some(keeping))
 }
 
 /// The outcome of a cycle. A cycle that an unreadable row stopped chained nothing. The row is

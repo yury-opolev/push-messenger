@@ -204,6 +204,18 @@ fn content_type(content_type: ContentType) -> v1::ContentType {
     }
 }
 
+/// The content type of a sent message; only these three may be sent.
+pub(crate) fn sendable_content_type(wire: v1::ContentType) -> Result<ContentType, Status> {
+    match wire {
+        v1::ContentType::Text => Ok(ContentType::Text),
+        v1::ContentType::Rich => Ok(ContentType::Rich),
+        v1::ContentType::Answer => Ok(ContentType::Answer),
+        v1::ContentType::Unspecified | v1::ContentType::SystemEvent => {
+            Err(invalid("this content type cannot be sent"))
+        }
+    }
+}
+
 /// A user's view of a relationship; `None` is no relationship.
 pub(crate) fn contact_state(state: Option<ContactState>) -> v1::ContactState {
     match state {

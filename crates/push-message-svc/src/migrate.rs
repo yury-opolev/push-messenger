@@ -4,7 +4,7 @@
 use anyhow::Context;
 use push_credentials::{AzureConfig, azure_for};
 use push_store::{
-    Connector, DatabaseTarget, DatabaseVars, grant_audit_drain_access,
+    Connector, DatabaseTarget, DatabaseVars, grant_audit_drain_access_if,
     grant_messaging_runtime_access, is_principal_name, postgres_auth, tokens_for,
 };
 use tokio_util::sync::CancellationToken;
@@ -13,6 +13,9 @@ use crate::config::{ConfigError, problem};
 
 /// The variable naming the role of the audit trail's sink writer.
 const AUDIT_DRAIN_ROLE: &str = "PUSH_AUDIT_DRAIN_ROLE";
+/// `1` skips the grant, with a warning, when the drain role does not exist yet. The bundled
+/// PostgreSQL's init scripts do not rerun on an existing volume, and message-svc must still start.
+const AUDIT_DRAIN_ROLE_OPTIONAL: &str = "PUSH_AUDIT_DRAIN_ROLE_OPTIONAL";
 
 /// What `push-message-svc migrate` reads: the database variables, the identity,
 /// `PUSH_DATABASE_RUNTIME_ROLE`, a role granted the use of the `messaging` schema when the
@@ -24,6 +27,7 @@ pub struct MigrateConfig {
     pub azure: Option<AzureConfig>,
     pub runtime_role: Option<String>,
     pub audit_drain_role: Option<String>,
+    pub audit_drain_optional: bool,
 }
 
 impl MigrateConfig {
@@ -59,6 +63,10 @@ impl MigrateConfig {
             azure,
             runtime_role,
             audit_drain_role,
+            audit_drain_optional: matches!(
+                lookup(AUDIT_DRAIN_ROLE_OPTIONAL).as_deref().map(str::trim),
+                Some("1" | "true")
+            ),
         })
     }
 }
@@ -106,7 +114,15 @@ pub async fn migrate(config: MigrateConfig) -> anyhow::Result<()> {
                 grant_messaging_runtime_access(&pool, role).await?;
             }
             if let Some(role) = &config.audit_drain_role {
-                grant_audit_drain_access(&pool, role).await?;
+                let granted =
+                    grant_audit_drain_access_if(&pool, role, config.audit_drain_optional).await?;
+                if !granted {
+                    tracing::warn!(
+                        role = %role,
+                        "the audit drain role does not exist, so it is not granted: create it \
+                         (docs/audit-trail.md, Bundled PostgreSQL) and restart"
+                    );
+                }
             }
             anyhow::Ok(())
         }
@@ -159,6 +175,24 @@ mod tests {
             .unwrap_err();
 
         assert!(refused.to_string().contains(AUDIT_DRAIN_ROLE), "{refused}");
+    }
+
+    #[test]
+    fn a_missing_drain_role_is_skipped_only_when_asked() {
+        let strict =
+            MigrateConfig::from_lookup(lookup(&[URL, (AUDIT_DRAIN_ROLE, "push_audit")])).unwrap();
+        let soft = MigrateConfig::from_lookup(lookup(&[
+            URL,
+            (AUDIT_DRAIN_ROLE, "push_audit"),
+            (AUDIT_DRAIN_ROLE_OPTIONAL, "1"),
+        ]))
+        .unwrap();
+        let off =
+            MigrateConfig::from_lookup(lookup(&[URL, (AUDIT_DRAIN_ROLE_OPTIONAL, "0")])).unwrap();
+
+        assert!(!strict.audit_drain_optional);
+        assert!(soft.audit_drain_optional);
+        assert!(!off.audit_drain_optional);
     }
 
     #[test]

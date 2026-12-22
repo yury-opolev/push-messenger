@@ -4,12 +4,14 @@ use push_audit::record::chat::{
     Attachment as RecordAttachment, AttachmentProof, CardAnswer, ContentType as RecordContentType,
     MessageDeleted, MessageEdited, MessageSent,
 };
-use push_audit::record::{Payload, RecordKind};
-use push_audit::{AttachmentMode, Content, EventFamily, Hash, SinkFailure};
+use push_audit::record::{Payload, RecordKind, Timestamp};
+use push_audit::{Content, EventFamily, SinkFailure};
 
+use super::attachment_copy::{Copying, proof};
 use super::transition::announce;
-use super::{AuditSettings, Recording, current, evaluate, queue};
+use super::{AuditSettings, Queued, Recording, current, evaluate, queue};
 use crate::attachments::Attachment;
+use crate::correlation::SendCorrelation;
 use crate::error::{DomainError, DomainResult};
 use crate::ids::{ConversationId, MessageId};
 use crate::model::{ContentType, Entry, EntryKind, Member, SendReceipt};
@@ -28,6 +30,7 @@ pub(crate) async fn sent<T: Tx>(
     settings: Option<&AuditSettings>,
     members: &[Member],
     receipt: &SendReceipt,
+    correlation: Option<SendCorrelation>,
 ) -> DomainResult<Vec<Event>> {
     let Some(settings) = settings else {
         return Ok(Vec::new());
@@ -39,7 +42,7 @@ pub(crate) async fn sent<T: Tx>(
     let evaluation = evaluate(tx, settings, conversation, members, at).await?;
     if evaluation.recorded {
         check_sink(tx, settings).await?;
-        record_sent(tx, settings, &evaluation.recording, receipt).await?;
+        record_sent(tx, settings, &evaluation.recording, receipt, correlation).await?;
     }
     announce(tx, settings, &evaluation, None, at).await
 }
@@ -50,6 +53,7 @@ async fn record_sent<T: Tx>(
     settings: &AuditSettings,
     recording: &Recording<'_>,
     receipt: &SendReceipt,
+    correlation: Option<SendCorrelation>,
 ) -> DomainResult<()> {
     // The body is eligible for the trail in full whether or not `messages` is included.
     let content = settings.config().content;
@@ -60,7 +64,11 @@ async fn record_sent<T: Tx>(
         return Ok(());
     }
     let entry = appended(tx, recording.conversation, receipt).await?;
-    let attachments = attachments(tx, settings, entry.message_id).await?;
+    let copying = Copying {
+        day: Timestamp(receipt.server_ts).day(),
+        at: receipt.server_ts,
+    };
+    let attachments = attachments(tx, settings, entry.message_id, Some(copying)).await?;
     let payload = Payload::MessageSent(MessageSent {
         message_id: entry.message_id.0,
         client_msg_id: Some(entry.client_msg_id.0),
@@ -69,7 +77,11 @@ async fn record_sent<T: Tx>(
         answer: card_answer(&entry),
         attachments,
     });
-    let queued = queue(tx, settings, recording, &entry, payload).await?;
+    let queued = Queued {
+        payload,
+        correlation: correlation.map(Into::into),
+    };
+    let queued = queue(tx, settings, recording, &entry, queued).await?;
     match queued || !fail_closed(settings) {
         true => Ok(()),
         false => Err(DomainError::AuditUnavailable),
@@ -140,7 +152,7 @@ pub(crate) async fn changed<T: Tx>(
         Payload::MessageDeleted(MessageDeleted {
             message_id: target.message_id.0,
             erased_body: text(content, replaced),
-            erased_attachments: attachments(tx, settings, target.message_id).await?,
+            erased_attachments: attachments(tx, settings, target.message_id, None).await?,
         })
     };
     let recording = Recording {
@@ -164,14 +176,14 @@ async fn appended<T: Tx>(
         .ok_or_else(|| DomainError::Store("the appended entry is missing".into()))
 }
 /// A body as the record keeps it: not at all with `content: metadata`.
-fn text(content: Content, body: Option<&[u8]>) -> Option<String> {
+pub(super) fn text(content: Content, body: Option<&[u8]>) -> Option<String> {
     match content {
         Content::Full => body.map(|body| String::from_utf8_lossy(body).into_owned()),
         Content::Metadata => None,
     }
 }
 
-fn content_type(content_type: ContentType) -> RecordContentType {
+pub(super) fn content_type(content_type: ContentType) -> RecordContentType {
     match content_type {
         ContentType::Rich => RecordContentType::Rich,
         ContentType::Answer => RecordContentType::Answer,
@@ -181,7 +193,7 @@ fn content_type(content_type: ContentType) -> RecordContentType {
 }
 
 /// The card and the options an answer chose. They are metadata, so every setting keeps them.
-fn card_answer(entry: &Entry) -> Option<CardAnswer> {
+pub(super) fn card_answer(entry: &Entry) -> Option<CardAnswer> {
     if entry.content_type != ContentType::Answer {
         return None;
     }
@@ -192,33 +204,29 @@ fn card_answer(entry: &Entry) -> Option<CardAnswer> {
     })
 }
 
-/// The attachments of `message` as the record lists them, when `include` selects them.
-async fn attachments<T: Tx>(
+/// The attachments of `message` as the record lists them, when `include` selects them. The
+/// record of a send passes `copying`, which queues the copy of the bytes under `attachments:
+/// bytes`. Any other record only names the proof.
+pub(super) async fn attachments<T: Tx>(
     tx: &mut T,
     settings: &AuditSettings,
     message: MessageId,
+    copying: Option<Copying>,
 ) -> DomainResult<Vec<RecordAttachment>> {
     let config = settings.config();
     if !config.include.contains(&EventFamily::Attachments) {
         return Ok(Vec::new());
     }
-    let stored = tx.attachments_of(&[message]).await?;
-    Ok(stored
-        .iter()
-        .map(|attachment| record_attachment(config.attachments, attachment))
-        .collect())
+    let mut listed = Vec::new();
+    for attachment in tx.attachments_of(&[message]).await? {
+        let proof = proof(tx, config.attachments, &attachment, copying).await?;
+        listed.push(record_attachment(&attachment, proof));
+    }
+    Ok(listed)
 }
 
-/// An attachment's metadata and, unless the settings keep only metadata, its SHA-256.
-///
-/// The copy of the bytes that `attachments: bytes` asks for is made later, by the sink
-/// writer, so the record holds the hash until then.
-fn record_attachment(mode: AttachmentMode, attachment: &Attachment) -> RecordAttachment {
-    let digest = <[u8; 32]>::try_from(attachment.sha256.as_slice()).ok();
-    let proof = match (mode, digest) {
-        (AttachmentMode::Metadata, _) | (_, None) => AttachmentProof::Metadata,
-        (_, Some(digest)) => AttachmentProof::Hash(Hash(digest)),
-    };
+/// An attachment's metadata with the proof of its bytes.
+fn record_attachment(attachment: &Attachment, proof: AttachmentProof) -> RecordAttachment {
     RecordAttachment {
         attachment_id: attachment.id.0,
         name: String::new(),

@@ -267,6 +267,7 @@ async fn converse(sender: &mut Socket, recipient: &mut Socket, conversation: &[u
             body: text.as_bytes().to_vec(),
             client_ts: None,
             attachments: Vec::new(),
+            ..Default::default()
         }),
     )
     .await;
@@ -298,6 +299,9 @@ async fn refused_send(socket: &mut Socket, conversation: &[u8]) -> ErrorCode {
             body: b"into a stopped chat".to_vec(),
             client_ts: None,
             attachments: Vec::new(),
+            correlation_id: Vec::new(),
+            trigger_message_id: Vec::new(),
+            turn_id: Vec::new(),
         }),
     )
     .await;

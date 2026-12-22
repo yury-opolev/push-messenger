@@ -4,7 +4,206 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+### Changed
+
+- **Recreate preview databases that a pre-merge branch build migrated.** The audit migrations
+  were renumbered from 0025–0030 to 0026–0031. A database that a branch build migrated holds the
+  old numbers and cannot be upgraded in place. Recreate it. Audit is a preview, for staging only.
+- The server names the agent's owner as the approver of a `permission.decided` record. It refuses
+  and counts a record whose approver is someone else.
+- The chart refuses `audit.retention.legalHold: true` when `auditService.archiveUrl` is not an
+  Azure blob URL.
+
 ### Added
+
+- **Audit trail with the bundled PostgreSQL (preview).** `auditService.enabled` no longer needs an
+  external PostgreSQL. On a new volume the init script creates `push_audit` (the drain and hot
+  login), `push_audit_owner` (owner of the hot database `push_audit`) and the four group roles.
+  None is a superuser. The chart generates `audit-db-password` and `audit-owner-db-password`.
+  It builds `audit-database-url`, `audit-hot-database-url` and `audit-hot-owner-url` from them.
+  An init container of message-svc grants the drain role, and skips it with a warning while the role is
+  missing (`PUSH_AUDIT_DRAIN_ROLE_OPTIONAL=1`). PostgreSQL does not rerun init scripts. The chart
+  keeps both passwords in the Secret even while audit is off (`postgres.auditPassword` and
+  `postgres.auditOwnerPassword` set your own). An existing volume needs a one-time SQL step in a set
+  order: see "Bundled PostgreSQL" in docs/audit-trail.md. The hot database must be `push_audit`.
+  `deploy/minikube/audit-rehearsal.ps1` rehearses the trail on a local profile, with the webhook
+  sink, and prints an Azure checklist. The audit docs now have profiles, a sizing formula and a
+  list of residual risks. Parquet stays planned and refused.
+
+- **One-time backfill (preview).** `audit.backfill: true` now works. message-svc records the live
+  messages of the conversations that were already recorded when it first ran, once ever. It queues
+  `backfill.started`, `conversation.backfilled`, `message.backfilled` and `backfill.finished`
+  through the normal outbox, so they join the same chain at the time they are written. Each
+  record says when the message was sent as the chat database stores it (`stored_sent_at`), and
+  never claims that as the time it occurred. Deleted messages and messages recorded live are
+  skipped, and `content`, opt-outs and `cryptoShred` apply as for a send. The backfill waits
+  while the sink is down or the outbox is over half of `buffer.maxRecords`, so it never makes a
+  record refused or a send fail. A crash resumes at the cursor. A second replica takes turns.
+  Only history from before a conversation was first covered is recorded. The new migrations are `0030_audit_backfill.sql` and `0031_audit_first_seq.sql` in the messaging database: run
+  `push-message-svc migrate` before turning it on. Settings that turn `backfill` on while audit is
+  off now warn. Switching it off and on again does not repeat it.
+
+- **Forwarding sinks (preview).** `audit.sink.export` now works. push-audit sends each archived
+  record line, byte for byte, to an OTLP/HTTP JSON endpoint, a webhook or a syslog server. The
+  copy never slows the drain. Each sink queues up to 10 000 lines and drops the rest. Metrics
+  count them: `push_audit_forward_{sent,dropped,rejected}_total` and `push_audit_forward_queue`.
+  A failed batch is tried again after a growing pause. Only TLS is used: `https://` for webhook and OTLP,
+  `tls://host:port` for syslog, with no redirects. The settings now refuse `http://`, `udp://` and
+  `tcp://` endpoints, so change an existing `syslog.example:514` to `tls://syslog.example:6514`.
+  A webhook needs `secretKey` and is signed with HMAC-SHA256 in `X-Push-Audit-Signature`; an OTLP
+  sink may have a bearer token. `secretKey` names a key of the consumer Secret, which the chart
+  passes as `PUSH_AUDIT_FORWARD_SECRET_<i>`. `PUSH_AUDIT_FORWARD_CA_FILE` (chart
+  `auditService.forward.caConfigMap`) adds authorities, and `auditService.forward.egress` opens the
+  network policy. Parquet stays refused.
+- **Hot store on Azure Table Storage (preview).** `audit.hot.backend: tables` keeps the hot store
+  in an Azure storage account instead of a PostgreSQL database. Lines go into month tables, and a
+  day entity holds the day's generation, lease and loan. A line over 64 KiB is kept as a
+  reference into the archive. push-audit signs in with its workload identity, or with an account
+  key from the file `PUSH_AUDIT_HOT_TABLES_KEY_FILE`. The chart (`audit.hot.tables`,
+  `auditService.hotTables.endpoint`) needs no hot database for it, and mounts the key
+  `audit-hot-tables-key` of the consumer Secret as a file. `erasure: cryptoShred` still needs
+  PostgreSQL. CI scans the Azurite test image. Nothing changes for a deployment that keeps
+  `hot.backend: postgres`.
+- **Quota, metrics, tiering and attachment copies (preview).** The audit status now shows
+  `quota_level` (`ok`, `warn_80`, `critical_95`, `over`), the bytes of each event family and
+  the bytes of the archive in each access tier. push-audit logs a warning each time the level
+  rises. A new optional listener, `PUSH_AUDIT_METRICS_ADDR` (chart `auditService.metrics`),
+  serves `/metrics` gauges for sizes, quota level, tiers and the health of the sink.
+  `push-audit lifecycle-policy` prints the Azure management policy that tiers and deletes the
+  archive: objects are deleted `lock_days + 7` days after they were written. No code moves
+  objects. An export asks an object in the archive tier back once, and reports the day as
+  `rehydrating`. With `audit.attachments: bytes`, message-svc now queues a copy of each
+  attachment's encrypted bytes when the message is sent, and push-audit copies them into the
+  locked archive. Its key is wrapped again for the trail, or for the sender's data key with
+  `cryptoShred`. The byte garbage collector leaves an object alone until its copy is made.
+  An export adds `attachments/<id>`, checked against the recorded SHA-256. A copy that cannot
+  be made is recorded as `attachment.copy_failed`. push-audit needs the attachment store and
+  key settings of message-svc, and uses the key to unwrap only. message-svc and the chart no
+  longer refuse `attachments: bytes`. The new migrations are `0028_audit_day_family.sql` and
+  `0029_audit_attachment_copy.sql` in the messaging database, and `0005_family_sizes.sql` in
+  the hot database: run `push-message-svc migrate` and `push-audit migrate` after the upgrade.
+  `audit.attachments` now defaults to `hash` in push-audit and the chart: `bytes` is an opt-in
+  that needs a cloud object store. push-audit opens the attachment store when the first copy
+  is due, and the chart gives it the settings only for `bytes` or with
+  `auditService.attachments.drainLeftoverCopies`. The quota counts manifests and copies too. The status shows the copy queue. A legal
+  hold sweep reaches the copies. Everything is Azure only. Nothing changes while audit is off.
+
+- **Retention, expiry, crypto-shred erasure and legal hold (preview).** With
+  `audit.erasure: cryptoShred`, push-audit seals the payload of each record of a person or an
+  agent with a data key of that account and month. The keys live in the hot database, which
+  must be PostgreSQL. Migration `0004_erasure.sql` adds them, and a new group role
+  `push_audit_keys` holds them. The role needs to exist only with `cryptoShred`. Destroying a
+  key makes the payload unreadable, and every day still verifies. A retention loop runs each
+  hour. It reads deleted accounts from the trail's marks and from chat's tombstones, so a
+  deletion while audit was off counts from its tombstone. It destroys the keys of expired
+  months and writes a `keys.destroyed` record. An export of a trail with `cryptoShred` adds
+  `opened.jsonl`. It shows each payload, or `unrecoverable: erased <date>`. A plain record
+  that has expired becomes a withheld stub, and the verifier links the stub into the chain.
+  An export reports the day of an object that the archive may have deleted as `expired`.
+  The admin listener has `POST /v1/audit/erasures`, and `push-admin audit erase` calls it.
+  The new access action is `erase`, and the answers `409 erasure_off` and `409 legal_hold`
+  are new. `retention.legalHold: true` sets a legal hold on every archive object. That works
+  on Azure only, and push-audit refuses another archive at start. The drain role needs the
+  new migration `0027_audit_retention.sql` and its grants: run `push-message-svc migrate`
+  after the upgrade. `audit.erasure: cryptoShred` is now refused without
+  `audit.hot.backend: postgres`. Nothing changes while `erasure` is `none` and no legal hold
+  is on, except that expired days are marked and the hot rows of deleted accounts expire.
+
+- **Agent actions from the bridge and the tray (preview).** push-bridge now sends the turns,
+  tool calls, permission decisions and loop pauses of its agent to the audit trail. It also
+  puts the ids of a turn on the messages that turn sends. The tray tells the bridge about the
+  MCP requests that pass through it. The trail can then follow a request from the owner's
+  message through one agent to the next agent's turn. The bridge keeps up to 2000 events in
+  memory and sends a batch every two seconds. It reports the events that it had to drop. The
+  control channel has a new request, `record_mcp`. It is the one request that carries content:
+  the tray's redacted tool arguments. A tray sets `PUSH_TRAY_VERSION` when it starts a bridge.
+  A bridge sets `PUSH_BRIDGE_INSTANCE` for the MCP adapters of its backend. The audit status
+  shows `bridges` with the agents that did not report in seven days. Nothing changes while
+  audit is off or leaves `agentActions` out of `include`.
+
+- **Agent action records and correlation ids (preview).** An agent's bridge can send its
+  turns, tool calls, MCP calls and permission decisions to the audit trail. The new request
+  `RecordAgentActions` (`Request` field 29) carries a batch of at most 100 actions and is
+  answered `Done`. The new capability `CAPABILITY_AGENT_ACTIONS` (4) tells a client that the
+  server records them, and `AuditSelf.agent_arguments` tells it whether the server keeps
+  tool arguments (`content: full`). A batch is accepted only from an agent, and only while
+  `audit.include` has `agentActions`. A batch sent again with the same id is recorded once.
+  `Send` has three new optional fields, `correlation_id`, `turn_id` and
+  `trigger_message_id`. The server records them with the `message.sent` record only. It does
+  not store them on the entry, so no recipient sees them. The database has a new migration,
+  `0026_audit_agent_actions.sql`. The SDK has `Config::agent_actions`,
+  `Client::record_agent_actions` and `Client::set_correlation`. Its local database has a new
+  schema version. A batch is at most 127 KiB encoded. Events that a bridge dropped, or that
+  the server refused, are counted in an `agent.actions_dropped` record. Refused arguments
+  are a flag, `arguments_refused`, of the action or MCP call. message-svc counts the dropped
+  events in `push_agent_actions_dropped_total{by="bridge"|"server"}` on `/metrics`.
+
+- **Audit load, ledger rebuild and export expiry (preview).** `POST /v1/audit/loads` and
+  `push-admin audit load` bring finalized days back from the archive into the hot store
+  for `audit.hot.rehydrateTtlDays`, up to `audit.hot.rehydrateMaxGb`, and the keeper drops
+  them afterwards. The hot database has a new migration, `0003_rehydrated.sql`: run
+  `push-audit migrate` after the upgrade. `push-audit ledger rebuild [--apply]` adds the
+  finalized days that the archive holds and the ledger lost. It is a dry run unless
+  `--apply` is given, and it never deletes a ledger row. Each load and each rebuild is
+  recorded as an `audit.access` record. push-audit also deletes expired export packages
+  from local export targets every hour.
+
+- **Audit export, status and admin CLI (preview).** push-audit has an admin listener,
+  `PUSH_AUDIT_ADMIN_ADDR` (default `0.0.0.0:8090`), for `GET /v1/audit/status` and
+  `POST /v1/audit/exports`. Sign in with an operator token (`PUSH_AUDIT_ADMIN_TOKEN`) or
+  with a Microsoft Entra ID token that holds the app role `Audit.Admin`.
+  `PUSH_AUDIT_ADMIN_TOKEN_DISABLED=true` makes Entra ID mandatory. The listener is off
+  unless one of them is set. An export is written by push-audit into an allowed target. A
+  target is a local directory or `blob://<account>/<container>/<prefix>`. The package holds
+  the record lines, the attachment metadata, the official manifests, a report and
+  `package.json` with the label and the expiry. A blob package carries them in
+  `package.json` only, not as blob tags. Each day is read from the hot store or the
+  archive and checked against the ledger's manifest. A day that cannot be had is a gap in
+  the report. Each
+  status read and export is recorded as an `audit.access` record before it is answered. The
+  new `push-admin` command line (`push-admin audit export|status`) is a client of the
+  listener, and the `audit` image carries it. The chart adds `auditService.admin` and
+  `auditService.exports.volume`. See [Admin access](docs/audit-trail.md#admin-access).
+
+  **Record schema change (preview):** the actor kind `admin`, the `audit.access` actions
+  `status` and `rebuild_ledger`, an optional `filter` and an optional `export_id` are new
+  under `"v":1`. An export's intent and completing records carry the same `export_id`, so
+  they can be linked. A reader
+  outside this repository must accept them. The pinned lines of the other kinds are unchanged.
+  `push-audit` also gains `verify_lines`, which checks the lines of a day that another store
+  holds against its manifest, and `push-credentials` gains `TokenDigests`.
+
+- **Hot store (preview).** push-audit keeps recent records in a PostgreSQL database of its
+  own, `audit.hot.postgres.database` (default `push_audit`), for fast export. The archive
+  stays the record. The drain hands each batch to the hot store. A keeper loads every
+  finalized day from the verified archive, makes partitions, and prunes days past
+  `audit.hot.days` or `audit.hot.maxGb`. Rebuilding after a loss is the same load. Three
+  group roles split the work: a writer that only inserts, an export role that only reads,
+  and a maintenance role that only runs the partition functions. `push-audit migrate`
+  migrates the database and grants the roles. `audit.hot.backend: none` turns it off, and
+  `tables` is refused until it exists. The chart adds the hot database to push-audit. With
+  Entra ID the migration Job has a step for it. With passwords an init container migrates it.
+  The bundled PostgreSQL is still refused with `auditService`. See
+  [The hot store](docs/audit-trail.md#the-hot-store).
+
+  **Breaking for preview installs:** the default `audit.hot.backend` is `postgres`. So
+  push-audit now needs the hot database and its variables. Create the roles and the login,
+  run `push-audit migrate`, or set `audit.hot.backend: none`.
+
+- **Verified Azure archive lock (preview).** push-audit now runs with an Azure archive,
+  `https://<account>.blob.core.windows.net/<container>/<prefix>`. The container needs blob
+  versioning and version-level immutability. Its default time-based retention policy must be
+  locked and last at least as long as the retention. At each start the probe object's
+  version must get a locked policy that lasts long enough. On Azure a plain delete must be
+  refused (`BlobImmutableDueToPolicy`): a container that accepts it fails the probe as
+  unlocked. S3 still passes when a delete only hides the object. An
+  overwrite must keep the first version. push-audit reads each archive object by its only
+  version. Before the ledger records a day, each object's policy is checked again. A short
+  locked policy is extended in place, if push-audit may set policies. The probe now changes
+  S3 objects with its own signed requests too. A GCS archive fails closed at start: the GCS
+  sink is not implemented yet. The chart accepts an Azure archive without the development
+  override. Tests use a stand-in server, so rehearse against a real container once. See
+  [Azure version-level immutability](docs/audit-trail.md#azure-version-level-immutability).
 
 - **Sign in through OpenID providers.** auth-svc accepts the ID token of at most five
   configured providers, such as Google or Apple, at `POST /v1/auth/{id}`. Set
@@ -47,8 +246,7 @@ Notable changes for consumers of push-messenger. Newest first.
   retained in compliance mode for the retention, because the bucket default can change. A
   short retention in compliance mode is extended in place, which needs `s3:PutObjectRetention`.
   Do not expire current versions in the archive. The chart accepts an `s3://` archive
-  without the development override. Azure and GCS archives are still refused until stage
-  S7e. MinIO tests do not prove a provider's WORM storage. See [S3 Object Lock](docs/audit-trail.md#s3-object-lock).
+  without the development override. MinIO tests do not prove a provider's WORM storage. See [S3 Object Lock](docs/audit-trail.md#s3-object-lock).
 
 - **Invitations, admins, admin history and disabling a person.** New setting
   `PUSH_AUTH_JOIN_POLICY` (chart `auth.joinPolicy`): `open` (default) or `invite`. With
@@ -350,6 +548,28 @@ Notable changes for consumers of push-messenger. Newest first.
   [calls.md, "Security updates of the chart's images"](docs/calls.md#134-coturn-in-the-chart).
 
 ### Added
+
+- **Forwarding sinks (preview).** `audit.sink.export` now works. push-audit sends each archived
+  record line, byte for byte, to an OTLP/HTTP JSON endpoint, a webhook or a syslog server. The
+  copy never slows the drain. Each sink queues up to 10 000 lines and drops the rest. Metrics
+  count them: `push_audit_forward_{sent,dropped,rejected}_total` and `push_audit_forward_queue`.
+  A failed batch is tried again after a growing pause. Only TLS is used: `https://` for webhook and OTLP,
+  `tls://host:port` for syslog, with no redirects. The settings now refuse `http://`, `udp://` and
+  `tcp://` endpoints, so change an existing `syslog.example:514` to `tls://syslog.example:6514`.
+  A webhook needs `secretKey` and is signed with HMAC-SHA256 in `X-Push-Audit-Signature`; an OTLP
+  sink may have a bearer token. `secretKey` names a key of the consumer Secret, which the chart
+  passes as `PUSH_AUDIT_FORWARD_SECRET_<i>`. `PUSH_AUDIT_FORWARD_CA_FILE` (chart
+  `auditService.forward.caConfigMap`) adds authorities, and `auditService.forward.egress` opens the
+  network policy. Parquet stays refused.
+- **Audit load, ledger rebuild and export expiry (preview).** `POST /v1/audit/loads` and
+  `push-admin audit load` bring finalized days back from the archive into the hot store
+  for `audit.hot.rehydrateTtlDays`, up to `audit.hot.rehydrateMaxGb`, and the keeper drops
+  them afterwards. The hot database has a new migration, `0003_rehydrated.sql`: run
+  `push-audit migrate` after the upgrade. `push-audit ledger rebuild [--apply]` adds the
+  finalized days that the archive holds and the ledger lost. It is a dry run unless
+  `--apply` is given, and it never deletes a ledger row. Each load and each rebuild is
+  recorded as an `audit.access` record. push-audit also deletes expired export packages
+  from local export targets every hour.
 
 - **Image attachment follow-ups** ([guide](docs/attachments.md)): agent owners can
   inspect inline image metadata and thumbnails and request a download link scoped to

@@ -4214,6 +4214,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "push-admin"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "push-credentials",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "push-agent-key"
 version = "0.1.0"
 dependencies = [
@@ -4254,18 +4269,24 @@ dependencies = [
  "bytes",
  "chrono",
  "futures-util",
+ "hmac 0.12.1",
+ "http-body-util",
  "md-5 0.10.6",
  "object_store",
  "push-audit",
+ "push-auth-core",
  "push-blob",
  "push-credentials",
  "push-domain",
  "push-message-svc",
  "push-proto",
  "push-store",
+ "push-testkit",
  "quick-xml",
  "rand 0.9.5",
  "reqwest 0.12.28",
+ "rustls",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4274,8 +4295,10 @@ dependencies = [
  "testcontainers-modules",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
  "tonic",
+ "tower",
  "tracing",
  "tracing-subscriber",
  "url",
@@ -4377,10 +4400,12 @@ dependencies = [
  "chrono",
  "libc",
  "push-agent-key",
+ "push-audit",
  "push-bridge-control",
  "push-domain",
  "push-mcp-connections",
  "push-media",
+ "push-proto",
  "push-sdk",
  "push-voice-adapter-proto",
  "push-voice-adapter-testkit",
@@ -4426,6 +4451,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sqlx",
  "testcontainers-modules",
  "thiserror 2.0.21",
@@ -4547,6 +4573,7 @@ dependencies = [
  "objc2-app-kit",
  "objc2-foundation",
  "openidconnect",
+ "push-audit",
  "push-bridge",
  "push-bridge-control",
  "reqwest 0.12.28",
@@ -4767,6 +4794,7 @@ dependencies = [
  "libtest-mimic",
  "push-audit",
  "push-domain",
+ "serde_json",
  "tokio",
  "uuid",
 ]

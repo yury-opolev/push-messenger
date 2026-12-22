@@ -66,7 +66,7 @@ fn audit_turned_on_needs_the_preview_acknowledgement() {
 }
 
 #[test]
-fn settings_that_message_svc_cannot_honour_yet_are_refused() {
+fn fail_closed_and_attachment_bytes_are_accepted() {
     let fail_closed = accepted_with("onSinkFailure", r#""failClosed""#);
     assert!(
         load_json(&fail_closed, Some("1")).is_ok(),
@@ -76,13 +76,11 @@ fn settings_that_message_svc_cannot_honour_yet_are_refused() {
     let bytes = ACCEPTED
         .replace(r#""content": "metadata""#, r#""content": "full""#)
         .replace(r#""attachments": "hash""#, r#""attachments": "bytes""#);
-    let error = message(load_json(&bytes, Some("1")));
-    assert!(error.contains("audit.attachments bytes"), "{error}");
-
-    let without_attachments = accepted_with("include", r#"["messages"]"#)
-        .replace(r#""content": "metadata""#, r#""content": "full""#)
-        .replace(r#""attachments": "hash""#, r#""attachments": "bytes""#);
-    assert!(load_json(&without_attachments, Some("1")).is_ok());
+    let accepted = load_json(&bytes, Some("1")).unwrap();
+    assert_eq!(
+        accepted.config().attachments,
+        push_audit::AttachmentMode::Bytes
+    );
 }
 
 #[test]

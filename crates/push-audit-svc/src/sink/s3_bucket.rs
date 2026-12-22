@@ -1,37 +1,34 @@
 //! Signed S3 requests that `object_store` cannot send: the bucket's Object Lock settings, the
-//! retention of a version and its extension, deleting a version, and the list of versions and
-//! delete markers.
+//! retention of a version and its extension, the probe's changes, deleting a version, and the
+//! list of versions and delete markers.
 //! They are signed with the store's own credentials, never follow a redirect, and never show
 //! a URL or a credential in an error. Keys are named as `object_store` names them.
 
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use base64::Engine;
 use chrono::{DateTime, SecondsFormat, Utc};
 use md5::{Digest, Md5};
 
 use object_store::aws::AwsCredentialProvider;
-use object_store::path::Path;
-use reqwest::redirect::Policy;
 use reqwest::{Method, StatusCode};
 use url::Url;
 
 use super::SinkError;
 use super::bucket::{
-    Extension, LockConfiguration, ObjectVersion, Retention, VersionDelete, VersionedBucket,
+    Change, Extension, LockSettings, ObjectVersion, Provider, Retention, VersionDelete,
+    VersionedBucket,
 };
+use super::keys::Prefix;
+use super::rest::{self, Answer};
 use super::s3_signing::{Unsigned, signed_headers, wire_url};
 use super::s3_xml::{self, VersionsPage};
-
-/// How long one request may take.
-const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// An S3 bucket, reached with signed requests.
 pub struct S3Bucket {
     /// The bucket's URL: `https://s3.region.amazonaws.com/bucket` or a virtual host.
     base: Url,
-    /// The store's prefix in the bucket, without slashes at its ends.
-    prefix: String,
+    prefix: Prefix,
     region: String,
     credentials: AwsCredentialProvider,
     client: reqwest::Client,
@@ -43,12 +40,6 @@ impl std::fmt::Debug for S3Bucket {
     }
 }
 
-/// The status and text of an answer.
-struct Answer {
-    status: StatusCode,
-    body: String,
-}
-
 impl S3Bucket {
     /// The bucket at `base`, for the store under `prefix`, the path of the store's URL. The
     /// prefix is parsed as push-blob parses it, so its escapes stay part of the key.
@@ -58,49 +49,19 @@ impl S3Bucket {
         region: String,
         credentials: AwsCredentialProvider,
     ) -> Result<S3Bucket, SinkError> {
-        let prefix = Path::parse(prefix.trim_matches('/'))
-            .map_err(|_| SinkError::Open("the archive's prefix is not valid".into()))?;
-        let client = reqwest::Client::builder()
-            .timeout(TIMEOUT)
-            .redirect(Policy::none())
-            .build()
-            .map_err(failed)?;
+        let prefix = Prefix::parse(prefix)?;
+        let client = rest::client()?;
         Ok(S3Bucket {
             base,
-            prefix: prefix.to_string(),
+            prefix,
             region,
             credentials,
             client,
         })
     }
 
-    /// The full key of `name`, as `object_store` writes it under the store's prefix: the
-    /// prefix as parsed, then the name as the store names it. A trailing `/` of a prefix stays.
-    fn key(&self, name: &str) -> String {
-        let relative = Path::from(name);
-        let mut key = match self.prefix.is_empty() {
-            true => relative.to_string(),
-            false => format!("{}/{relative}", self.prefix),
-        };
-        if name.ends_with('/') {
-            key.push('/');
-        }
-        key
-    }
-
-    /// The name in the store of a full key. `None` for a key outside the store's prefix.
-    fn name_of(&self, key: &str) -> Option<String> {
-        match self.prefix.is_empty() {
-            true => Some(key.to_string()),
-            false => key
-                .strip_prefix(&self.prefix)
-                .and_then(|rest| rest.strip_prefix('/'))
-                .map(str::to_string),
-        }
-    }
-
     fn url(&self, name: Option<&str>, query: &[(&str, &str)]) -> String {
-        let key = name.map(|name| self.key(name));
+        let key = name.map(|name| self.prefix.key(name));
         wire_url(&self.base, key.as_deref(), query)
     }
 
@@ -114,11 +75,20 @@ impl S3Bucket {
         let headers = signed_headers(&unsigned, &credential, &self.region, now)?;
         let method = Method::from_bytes(unsigned.method.as_bytes()).map_err(|_| bad_method())?;
         let request = self.client.request(method, unsigned.url).headers(headers);
-        let request = request.body(unsigned.body.to_vec());
-        let response = request.send().await.map_err(failed)?;
-        let status = response.status();
-        let body = response.text().await.map_err(failed)?;
-        Ok(Answer { status, body })
+        rest::send(request.body(unsigned.body.to_vec())).await
+    }
+
+    /// Sends a signed request with `body` and its Content-MD5, as S3 Object Lock requires.
+    async fn send_body(&self, method: &str, url: &str, body: &[u8]) -> Result<Answer, SinkError> {
+        let md5 = base64::engine::general_purpose::STANDARD.encode(Md5::digest(body));
+        let headers = [("content-md5", md5)];
+        let unsigned = Unsigned {
+            method,
+            url,
+            headers: &headers,
+            body,
+        };
+        self.send_with(unsigned).await
     }
 
     async fn page(
@@ -141,14 +111,18 @@ impl S3Bucket {
 
 #[async_trait::async_trait]
 impl VersionedBucket for S3Bucket {
+    fn provider(&self) -> Provider {
+        Provider::S3
+    }
+
     async fn versions(&self, prefix: &str) -> Result<Vec<ObjectVersion>, SinkError> {
-        let prefix = self.key(prefix);
+        let prefix = self.prefix.key(prefix);
         let mut found = Vec::new();
         let mut after: Option<(String, String)> = None;
         loop {
             let page = self.page(&prefix, after.as_ref()).await?;
             found.extend(page.versions.into_iter().filter_map(|version| {
-                let name = self.name_of(&version.name)?;
+                let name = self.prefix.name_of(&version.name)?;
                 Some(ObjectVersion { name, ..version })
             }));
             match page.next {
@@ -159,15 +133,16 @@ impl VersionedBucket for S3Bucket {
         }
     }
 
-    async fn lock_configuration(&self) -> Result<Option<LockConfiguration>, SinkError> {
+    async fn lock_settings(&self) -> Result<LockSettings, SinkError> {
         let answer = self
             .send(Method::GET, self.url(None, &[("object-lock", "")]))
             .await?;
-        match (answer.status, code(&answer).as_deref()) {
-            (StatusCode::OK, _) => s3_xml::lock_configuration(&answer.body).map(Some),
-            (StatusCode::NOT_FOUND, Some("ObjectLockConfigurationNotFoundError")) => Ok(None),
-            _ => Err(unexpected(&answer)),
-        }
+        let configuration = match (answer.status, code(&answer).as_deref()) {
+            (StatusCode::OK, _) => Some(s3_xml::lock_configuration(&answer.body)?),
+            (StatusCode::NOT_FOUND, Some("ObjectLockConfigurationNotFoundError")) => None,
+            _ => return Err(unexpected(&answer)),
+        };
+        Ok(LockSettings::ObjectLock(configuration))
     }
 
     async fn retention(&self, name: &str, version: &str) -> Result<Option<Retention>, SinkError> {
@@ -179,6 +154,27 @@ impl VersionedBucket for S3Bucket {
                 StatusCode::NOT_FOUND,
                 Some("NoSuchObjectLockConfiguration" | "ObjectLockConfigurationNotFoundError"),
             ) => Ok(None),
+            _ => Err(unexpected(&answer)),
+        }
+    }
+
+    /// A delete without a version id only adds a delete marker; S3 never refuses it.
+    async fn delete_current(&self, name: &str) -> Result<Change, SinkError> {
+        let answer = self.send(Method::DELETE, self.url(Some(name), &[])).await?;
+        match answer.status {
+            StatusCode::OK | StatusCode::NO_CONTENT => Ok(Change::Done(None)),
+            _ => Err(unexpected(&answer)),
+        }
+    }
+
+    /// A write adds a new version; S3 never refuses it for a lock.
+    async fn replace(&self, name: &str, bytes: Vec<u8>) -> Result<Change, SinkError> {
+        let url = self.url(Some(name), &[]);
+        let answer = self.send_body("PUT", &url, &bytes).await?;
+        match answer.status {
+            StatusCode::OK => Ok(Change::Done(
+                answer.header("x-amz-version-id").map(str::to_string),
+            )),
             _ => Err(unexpected(&answer)),
         }
     }
@@ -204,15 +200,7 @@ impl VersionedBucket for S3Bucket {
     ) -> Result<Extension, SinkError> {
         let url = self.url(Some(name), &[("retention", ""), ("versionId", version)]);
         let body = retention_body(until);
-        let md5 = base64::engine::general_purpose::STANDARD.encode(Md5::digest(&body));
-        let headers = [("content-md5", md5)];
-        let unsigned = Unsigned {
-            method: "PUT",
-            url: &url,
-            headers: &headers,
-            body: body.as_bytes(),
-        };
-        let answer = self.send_with(unsigned).await?;
+        let answer = self.send_body("PUT", &url, body.as_bytes()).await?;
         match answer.status {
             StatusCode::OK | StatusCode::NO_CONTENT => Ok(Extension::Extended),
             StatusCode::FORBIDDEN => Ok(Extension::Refused),
@@ -227,8 +215,7 @@ fn code(answer: &Answer) -> Option<String> {
 }
 
 fn unexpected(answer: &Answer) -> SinkError {
-    let code = code(answer).unwrap_or_else(|| "no error code".into());
-    SinkError::Request(format!("HTTP {}: {code}", answer.status.as_u16()))
+    rest::unexpected(answer, code(answer))
 }
 
 fn bad_method() -> SinkError {
@@ -246,10 +233,6 @@ fn retention_body(until: DateTime<Utc>) -> String {
 
 fn unexpected_page() -> SinkError {
     SinkError::Request("the list of versions repeats a page".into())
-}
-
-fn failed(error: reqwest::Error) -> SinkError {
-    SinkError::Request(error.without_url().to_string())
 }
 
 #[cfg(test)]

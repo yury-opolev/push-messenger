@@ -1,7 +1,8 @@
 {{- /*
 push-audit, the audit sink writer (auditService.enabled, docs/audit-trail.md). One replica:
-it holds a PostgreSQL advisory lock, so a second one during a rollout only waits. It serves
-nothing, so it has no Service and no probes.
+it holds a PostgreSQL advisory lock, so a second one during a rollout only waits. Unless
+auditService.admin.enabled, it serves nothing, so it has no probes. The admin listener has its
+own Service (audit-admin-service.yaml), which no Ingress routes.
 */ -}}
 {{- if include "push.auditServiceEnabled" . -}}
 {{- $context := dict "root" . "component" "audit" -}}
@@ -53,6 +54,10 @@ spec:
         fsGroup: 65532
       # On SIGTERM push-audit ends its session; the outbox keeps every record not staged.
       terminationGracePeriodSeconds: 30
+      {{- with include "push.auditHotMigrateInit" . }}
+      initContainers:
+        {{- . | nindent 8 }}
+      {{- end }}
       containers:
         - name: audit
           image: {{ include "push.image" .Values.images.audit }}
@@ -64,6 +69,12 @@ spec:
             {{- end }}
             {{- include "push.auditSettingsEnv" . | nindent 12 }}
             {{- include "push.auditDatabaseEnv" . | trim | nindent 12 }}
+            {{- if include "push.auditHotEnabled" . }}
+            {{- include "push.auditHotDatabaseEnv" . | trim | nindent 12 }}
+            {{- end }}
+            {{- with include "push.auditTablesEnv" . }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
             - name: PUSH_AUDIT_ARCHIVE_URL
               value: {{ .Values.auditService.archiveUrl | quote }}
             - name: PUSH_AUDIT_STAGING_URL
@@ -74,26 +85,70 @@ spec:
             - name: PUSH_AUDIT_UNLOCKED_ARCHIVE
               value: "1"
             {{- end }}
+            {{- if include "push.auditAdminEnabled" . }}
+            {{- include "push.auditAdminEnv" . | nindent 12 }}
+            {{- end }}
+            {{- if include "push.auditCopiesAttachments" . }}
+            {{- include "push.attachmentStorageEnv" . | nindent 12 }}
+            {{- end }}
+            {{- with include "push.auditForwardEnv" . }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
+            {{- if include "push.auditMetricsEnabled" . }}
+            - name: PUSH_AUDIT_METRICS_ADDR
+              value: {{ printf "0.0.0.0:%d" (int .Values.auditService.metrics.port) | quote }}
+            {{- end }}
+          {{- if or (include "push.auditAdminEnabled" .) (include "push.auditMetricsEnabled" .) }}
+          ports:
+            {{- if include "push.auditAdminEnabled" . }}
+            - name: admin
+              containerPort: {{ int .Values.auditService.admin.port }}
+            {{- end }}
+            {{- if include "push.auditMetricsEnabled" . }}
+            - name: metrics
+              containerPort: {{ int .Values.auditService.metrics.port }}
+            {{- end }}
+          {{- end }}
           resources:
             {{- toYaml .Values.auditService.resources | nindent 12 }}
           volumeMounts:
             {{- include "push.auditSettingsMount" . | nindent 12 }}
+            {{- include "push.auditExportsMount" . | nindent 12 }}
             {{- with include "push.auditKeyMount" . }}
             {{- . | trim | nindent 12 }}
             {{- end }}
             {{- with include "push.auditDataMount" . }}
             {{- . | trim | nindent 12 }}
             {{- end }}
+            {{- with include "push.auditTablesMount" . }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
+            {{- with include "push.auditForwardMount" . }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
+            {{- if include "push.auditCopiesAttachments" . }}
+            {{- include "push.auditAttachmentKeysMount" . | nindent 12 }}
+            {{- end }}
             {{- with include "push.identityMounts" (dict "root" . "key" "audit" "postgres" true "redis" false) }}
             {{- . | trim | nindent 12 }}
             {{- end }}
       volumes:
         {{- include "push.auditSettingsVolume" . | nindent 8 }}
+        {{- include "push.auditExportsVolume" . | nindent 8 }}
         {{- with include "push.auditKeyVolume" . }}
         {{- . | trim | nindent 8 }}
         {{- end }}
         {{- with include "push.auditDataVolume" . }}
         {{- . | trim | nindent 8 }}
+        {{- end }}
+        {{- with include "push.auditTablesVolume" . }}
+        {{- . | trim | nindent 8 }}
+        {{- end }}
+        {{- with include "push.auditForwardVolume" . }}
+        {{- . | trim | nindent 8 }}
+        {{- end }}
+        {{- if include "push.auditCopiesAttachments" . }}
+        {{- include "push.auditAttachmentKeysVolume" . | nindent 8 }}
         {{- end }}
         {{- with include "push.identityVolumes" (dict "root" . "key" "audit" "postgres" true "redis" false) }}
         {{- . | trim | nindent 8 }}

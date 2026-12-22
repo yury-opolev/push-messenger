@@ -19,6 +19,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::SdkError;
+use crate::agent_actions::OfferSlot;
 use crate::attachments::UploadOutcome;
 use crate::calls::{CallEndReason, CallErrorCode, CallEvent, CallState, IceCandidate, SdpKind};
 use crate::error::{action_id, error_code_name};
@@ -28,7 +29,7 @@ use crate::policy::{Acks, Backoff};
 use crate::store::{Applied, Store, bytes};
 
 mod audit;
-
+mod presence;
 /// How many events wait for the app at most. An app that stops reading loses the newer
 /// ones and is told so with [`Event::EventsLost`]; the store holds everything anyway.
 pub(crate) const EVENT_QUEUE: usize = 10_000;
@@ -45,6 +46,8 @@ pub(crate) struct Shared {
     /// [`NOT_SERVING`], [`SERVING`] and [`SERVING_CALLS`].
     calls_offered: AtomicU8,
     pub attachment_max_bytes: AtomicU64,
+    /// What the serving connection offers of agent actions.
+    pub agent_actions: OfferSlot,
     /// The calls this client knows to be live, for [`CallEvent::Synced`]'s `gone`.
     live_calls: Mutex<LiveCalls>,
 }
@@ -90,6 +93,7 @@ impl Shared {
             presence_sharing: Mutex::new(None),
             calls_offered: AtomicU8::new(NOT_SERVING),
             attachment_max_bytes: AtomicU64::new(0),
+            agent_actions: OfferSlot::default(),
             live_calls: Mutex::new(LiveCalls::default()),
         }
     }
@@ -217,31 +221,6 @@ impl Shared {
             .unanswered
             .retain(|call| unsynced.contains(call) && live.contains(call));
         previous.difference(&calls.live).copied().collect()
-    }
-
-    /// Records the presence sharing setting of `user` that the server answered.
-    pub fn learned_presence_sharing(&self, user: UserId, share: bool) {
-        *self
-            .presence_sharing
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((user, share));
-    }
-
-    /// Whether a presence change of `about` is dropped: the signed-in user is known to
-    /// hide their presence, and `about` is someone else. The opt-out is reciprocal, but an
-    /// announcement the server computed just before the hide committed can still arrive.
-    fn drops_presence_of(&self, about: UserId) -> bool {
-        let learned = *self
-            .presence_sharing
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match learned {
-            Some((hider, false)) if hider != about => {
-                // A setting learned for another user (signed out since) does not count.
-                self.store().owner().ok().flatten() == Some(hider)
-            }
-            _ => false,
-        }
     }
 
     /// The store. Each use is short: one statement or one transaction.

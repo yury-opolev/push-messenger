@@ -33,11 +33,13 @@ mod label;
 mod manifest;
 pub mod record;
 mod redact;
+pub mod retention;
 mod stream;
 mod strict;
 mod validate;
 mod verify;
 mod version;
+mod withheld;
 
 pub use canonical::{Bytes, CanonicalError, canonical_json};
 pub use chain::{ChainEnd, ChainWriter, ChainedLine, ChainedRecord, Segment, decode_line};
@@ -58,7 +60,8 @@ pub use stream::{ChainCheck, DayCheck};
 pub use strict::parse_strict;
 pub use validate::{MAX_DAYS_OR_GB, MAX_RECORDS};
 pub use verify::{
-    ArchiveDay, ArchiveObject, Assurance, ExpectedRange, Problem, Verification, verify_day,
-    verify_days,
+    ArchiveDay, ArchiveObject, Assurance, ExpectedRange, Problem, Verification, WithheldLine,
+    verify_day, verify_days, verify_export_day, verify_export_lines, verify_lines,
 };
 pub use version::ConfigVersion;
+pub use withheld::{Withheld, WithholdError, withhold};
