@@ -529,7 +529,7 @@ file-lines	crates/push-bridge/src/voice/adapter/link.rs	736
 file-lines	crates/push-bridge/src/voice/adapter/router.rs	911
 file-lines	crates/push-domain/src/calls/machine.rs	679
 file-lines	crates/push-domain/src/calls/tests/machine.rs (tests)	1545
-file-lines	crates/push-domain/src/memory.rs	2049
+file-lines	crates/push-domain/src/memory.rs	2030
 file-lines	crates/push-domain/src/model.rs	596
 file-lines	crates/push-domain/src/templates/definition.rs	820
 file-lines	crates/push-gateway/src/attachments.rs	526
@@ -558,7 +558,6 @@ file-lines	crates/push-sdk/src/media/driver.rs	700
 file-lines	crates/push-sdk/src/owners.rs	632
 file-lines	crates/push-sdk/src/store.rs	951
 file-lines	crates/push-sdk/src/testing.rs	934
-file-lines	crates/push-store/src/attachments.rs	533
 file-lines	crates/push-store/src/store.rs	2144
 file-lines	crates/push-testkit/src/scenarios/outgoing.rs (tests)	1035
 file-lines	crates/push-tray-core/src/glyph.rs	683
@@ -732,7 +731,6 @@ parameters	crates/push-smoke agent (tests)	6,6
 parameters	crates/push-smoke owner_call (tests)	6,6
 parameters	crates/push-store <PgTx as Tx>::resolve_outgoing	6
 parameters	crates/push-store claim	6
-parameters	crates/push-store insert_upload	6
 parameters	crates/push-tray-core arc_points	6
 parameters	crates/push-voice-adapter-testkit send_transcript (tests)	6
 silenced	apps/push-agent-tray missing lints.workspace (product, file)	1

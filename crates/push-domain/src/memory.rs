@@ -13,9 +13,10 @@ use futures_util::StreamExt;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use uuid::Uuid;
 
+use crate::attachments::files::{AttachmentFileStore, FileUpload};
 use crate::attachments::{
     Attachment, AttachmentStore, BlobDeletion, BlobRecord, GcReport, QUOTA_DAY, QUOTA_HOUR, Quota,
-    QuotaUsage, UPLOAD_TTL, check_quota,
+    QuotaUsage, UPLOAD_TTL,
 };
 use crate::calls::{CallHistoryRow, CallKeys, HistoryCursor};
 use crate::error::{DomainError, DomainResult};
@@ -97,7 +98,7 @@ struct State {
     blob_intents: HashMap<AttachmentId, (bool, DateTime<Utc>)>,
     blob_repair_cursors: HashMap<String, (DateTime<Utc>, Option<String>)>,
     /// The upload log of the quotas: `(user, at, received bytes)`.
-    attachment_uploads: Vec<(UserId, DateTime<Utc>, u64)>,
+    attachment_uploads: files::UploadLog,
     audit: audit::AuditState,
 }
 
@@ -114,8 +115,8 @@ impl State {
         let mut day_log: Vec<(DateTime<Utc>, u64)> = self
             .attachment_uploads
             .iter()
-            .filter(|(uploader, at, _)| *uploader == user && *at > now - QUOTA_DAY)
-            .map(|(_, at, bytes)| (*at, *bytes))
+            .filter(|(uploader, at, ..)| *uploader == user && *at > now - QUOTA_DAY)
+            .map(|(_, at, bytes, _)| (*at, *bytes))
             .collect();
         day_log.sort_by_key(|(at, _)| *at);
         let hour: Vec<DateTime<Utc>> = day_log
@@ -1872,7 +1873,7 @@ impl Tx for InMemoryTx {
         }
         self.work
             .attachment_uploads
-            .retain(|(uploader, _, _)| *uploader != user);
+            .retain(|(uploader, ..)| *uploader != user);
         Ok(())
     }
 }
@@ -2059,34 +2060,14 @@ impl AttachmentStore for InMemoryStore {
         received_bytes: u64,
         now: DateTime<Utc>,
     ) -> DomainResult<()> {
-        let mut tx = self.begin().await?;
-        let state = &mut tx.work;
-        if !state.reservation_live(blob.object_id) {
-            return Err(missing("unexpired blob reservation"));
-        }
-        if !state.users.contains(&attachment.uploader) {
-            return Err(missing("user"));
-        }
-        if state.deleted_users.contains_key(&attachment.uploader) {
-            return Err(DomainError::UnknownDevice);
-        }
-        if state.attachments.contains_key(&attachment.id) {
-            return Err(missing("unique attachment"));
-        }
-        check_quota(
-            &state.quota_usage(attachment.uploader, now),
+        AttachmentFileStore::put_file(
+            self,
+            FileUpload::image(attachment, blob),
             quota,
             received_bytes,
             now,
         )
-        .map_err(|retry_after_s| DomainError::RateLimited { retry_after_s })?;
-        state
-            .attachment_uploads
-            .push((attachment.uploader, now, received_bytes));
-        state.blob_intents.remove(&blob.object_id);
-        state.attachment_blobs.insert(attachment.id, blob);
-        state.attachments.insert(attachment.id, attachment);
-        tx.commit().await
+        .await
     }
 
     async fn blob_record(&self, id: AttachmentId) -> DomainResult<Option<BlobRecord>> {
@@ -2242,7 +2223,7 @@ impl AttachmentStore for InMemoryStore {
         });
         state
             .attachment_uploads
-            .retain(|(_, at, _)| *at > now - QUOTA_DAY);
+            .retain(|(_, at, ..)| *at > now - QUOTA_DAY);
         Ok(GcReport {
             uploads: expired.len() as u64,
             log_rows: (before - state.attachment_uploads.len()) as u64,

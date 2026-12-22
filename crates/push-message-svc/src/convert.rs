@@ -78,7 +78,9 @@ pub(crate) fn domain_error(error: DomainError) -> Status {
         DomainError::Invalid(ValidationError::Attachment(
             "expired" | "unknown attachment" | "expired or unknown attachment",
         )) => (Code::InvalidArgument, ErrorCode::AttachmentExpired),
-        DomainError::Invalid(_) => (Code::InvalidArgument, ErrorCode::Invalid),
+        DomainError::Invalid(_) | DomainError::Template(_) => {
+            (Code::InvalidArgument, ErrorCode::Invalid)
+        }
         DomainError::UnknownUser => (Code::NotFound, ErrorCode::UserNotFound),
         DomainError::UnknownDevice => (Code::PermissionDenied, ErrorCode::UnknownDevice),
         DomainError::DeviceNotKnownYet => (Code::Unavailable, ErrorCode::DeviceNotReady),
@@ -99,7 +101,6 @@ pub(crate) fn domain_error(error: DomainError) -> Status {
         DomainError::NotAGroup => (Code::FailedPrecondition, ErrorCode::NotAGroup),
         DomainError::NotAdmin => (Code::PermissionDenied, ErrorCode::NotAdmin),
         DomainError::LastAdmin => (Code::FailedPrecondition, ErrorCode::LastAdmin),
-        DomainError::Template(_) => (Code::InvalidArgument, ErrorCode::Invalid),
         DomainError::CardAnswered => (Code::FailedPrecondition, ErrorCode::Rejected),
         DomainError::TemplateNotFound => (Code::NotFound, ErrorCode::Rejected),
         DomainError::TemplateExists => (Code::AlreadyExists, ErrorCode::Rejected),
@@ -107,6 +108,7 @@ pub(crate) fn domain_error(error: DomainError) -> Status {
         DomainError::NotAllowed => (Code::FailedPrecondition, ErrorCode::NotAllowed),
         DomainError::OwnerDecides => (Code::FailedPrecondition, ErrorCode::OwnerDecides),
         DomainError::RateLimited { .. } => (Code::ResourceExhausted, ErrorCode::RateLimited),
+        DomainError::StorageExceeded { .. } => (Code::ResourceExhausted, ErrorCode::Rejected),
         DomainError::AgentNotFound => (Code::NotFound, ErrorCode::UserNotFound),
         DomainError::WaitingForOwner { .. } => {
             (Code::FailedPrecondition, ErrorCode::WaitingForOwner)

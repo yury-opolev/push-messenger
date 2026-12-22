@@ -6,9 +6,20 @@
 //! bytes are released without any bookkeeping of their own.
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 
+use super::{Attachment, BlobRecord, Quota};
 use crate::error::{DomainError, DomainResult};
 use crate::ids::{AttachmentId, UserId};
+
+/// Which storage limit an upload hit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StorageLimit {
+    /// The bytes of all live attachments of the user.
+    Total,
+    /// The file bytes received in a rolling 24 hours.
+    FileDay,
+}
 
 /// What an attachment holds. The codes are stored, so they never change.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -69,6 +80,11 @@ impl ScanState {
         }
     }
 
+    /// Whether a file in `self` may move to `to`. A verdict moves a pending file only.
+    pub fn may_become(self, to: Self) -> bool {
+        self == Self::Pending && matches!(to, Self::Clean | Self::Quarantined)
+    }
+
     /// Whether the bytes may be handed out.
     pub fn downloadable(self) -> bool {
         matches!(self, Self::None | Self::Clean)
@@ -108,6 +124,52 @@ pub struct StorageQuota {
     pub bytes_per_user: u64,
     /// File bytes one user may receive in a rolling 24 hours.
     pub file_bytes_per_day: u64,
+}
+
+/// An upload to store: its row, its bytes' reference, its file side and the limits it must pass
+/// together with the insert.
+#[derive(Debug, Clone)]
+pub struct FileUpload {
+    pub attachment: Attachment,
+    pub blob: BlobRecord,
+    pub meta: FileMeta,
+    pub storage: StorageQuota,
+    /// The largest file allowed, which the daily file bytes never go below.
+    pub max_file_bytes: u64,
+}
+
+impl FileUpload {
+    /// An image with the default file side, under no storage limit.
+    pub fn image(attachment: Attachment, blob: BlobRecord) -> Self {
+        Self {
+            attachment,
+            blob,
+            meta: FileMeta::default(),
+            storage: StorageQuota::default(),
+            max_file_bytes: 0,
+        }
+    }
+
+    /// Checks the storage limits, given the bytes the user holds and has received as files
+    /// in the last 24 hours. The stores call it under the uploader's lock.
+    pub fn check_limits(&self, used: u64, file_day_bytes: u64) -> DomainResult<()> {
+        let size = self.attachment.size;
+        self.storage
+            .check_storage(used, size)
+            .map_err(|remaining| DomainError::StorageExceeded {
+                limit: StorageLimit::Total,
+                remaining,
+            })?;
+        if self.meta.kind != AttachmentKind::File {
+            return Ok(());
+        }
+        self.storage
+            .check_file_day_bytes(file_day_bytes, size, self.max_file_bytes)
+            .map_err(|remaining| DomainError::StorageExceeded {
+                limit: StorageLimit::FileDay,
+                remaining,
+            })
+    }
 }
 
 /// Whether `incoming` more bytes fit a storage `limit` when `used` are held. If not,
@@ -159,10 +221,24 @@ pub trait AttachmentFileStore: Send + Sync {
     async fn storage_used(&self, user: UserId) -> DomainResult<u64>;
     /// The file side of an attachment. `None` when the attachment does not exist.
     async fn file_meta(&self, id: AttachmentId) -> DomainResult<Option<FileMeta>>;
-    /// Replaces the file side of an attachment. `false` when the attachment does not exist.
-    async fn set_file_meta(&self, id: AttachmentId, meta: FileMeta) -> DomainResult<bool>;
-    /// Changes only the scan state. `false` when the attachment does not exist.
-    async fn set_scan_state(&self, id: AttachmentId, state: ScanState) -> DomainResult<bool>;
+    /// Like [`AttachmentStore::put`], with the file side and the storage limits. One
+    /// transaction under the uploader's lock writes the row with its file side and the upload
+    /// log, after the limits pass; two uploads cannot both take the last bytes.
+    async fn put_file(
+        &self,
+        upload: FileUpload,
+        quota: &Quota,
+        received_bytes: u64,
+        now: DateTime<Utc>,
+    ) -> DomainResult<()>;
+    /// Moves the scan state from `from` to `to` when it still is `from` and
+    /// [`ScanState::may_become`] allows it. `false` otherwise, or when the attachment is gone.
+    async fn set_scan_state(
+        &self,
+        id: AttachmentId,
+        from: ScanState,
+        to: ScanState,
+    ) -> DomainResult<bool>;
 }
 
 #[cfg(test)]
@@ -237,6 +313,16 @@ mod tests {
         }
         assert!(AttachmentKind::try_from(0).is_err());
         assert!(ScanState::try_from(4).is_err());
+    }
+
+    #[test]
+    fn only_a_pending_file_gets_a_verdict() {
+        assert!(ScanState::Pending.may_become(ScanState::Clean));
+        assert!(ScanState::Pending.may_become(ScanState::Quarantined));
+        assert!(!ScanState::Pending.may_become(ScanState::Pending));
+        assert!(!ScanState::Pending.may_become(ScanState::None));
+        assert!(!ScanState::Quarantined.may_become(ScanState::Clean));
+        assert!(!ScanState::None.may_become(ScanState::Pending));
     }
 
     #[test]

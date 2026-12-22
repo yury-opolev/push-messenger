@@ -1,37 +1,60 @@
-//! File attachments: the file side of an attachment row and the bytes a user stores.
+//! File attachments: the file side of an attachment row, the bytes a user stores, and the
+//! storage limits checked together with the upload.
 
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::TimeDelta;
+use push_domain::attachments::BlobRecord;
 use push_domain::{
-    Attachment, AttachmentFileStore, AttachmentId, AttachmentKind, AttachmentStore, FileMeta,
-    ScanState, Store, Tx, UserId,
+    Attachment, AttachmentFileStore, AttachmentId, AttachmentKind, AttachmentStore, DomainError,
+    DomainResult, FileMeta, FileUpload, ScanState, StorageLimit, StorageQuota, Store, Tx, UserId,
 };
 
-use super::attachments::{claim, publish, roomy, upload};
+use super::attachments::{claim, roomy, upload};
 use super::{add_users, start};
 use crate::{Backend, Case, case_list};
 
-/// Stores an unclaimed upload of `size` bytes.
-async fn put_sized<S: Store>(
+const MAX_FILE: u64 = 100;
+
+/// Stores an upload of `size` bytes with `meta`, under `storage`.
+async fn put_with<S: Store>(
     store: &S,
     uploader: UserId,
     size: u64,
-    at: DateTime<Utc>,
-) -> Attachment {
+    meta: FileMeta,
+    storage: StorageQuota,
+) -> DomainResult<Attachment> {
+    let at = start();
     let attachment = Attachment {
         size,
         ..upload(uploader, at)
     };
-    publish(store, attachment.clone(), &roomy(), size, at)
-        .await
-        .unwrap();
-    attachment
+    store.reserve_blob(attachment.id).await?;
+    let upload = FileUpload {
+        attachment: attachment.clone(),
+        blob: BlobRecord::postgres(attachment.id),
+        meta,
+        storage,
+        max_file_bytes: MAX_FILE,
+    };
+    store.put_file(upload, &roomy(), size, at).await?;
+    Ok(attachment)
 }
 
-fn report() -> FileMeta {
+fn unlimited() -> StorageQuota {
+    StorageQuota::default()
+}
+
+/// Stores an unclaimed image of `size` bytes.
+async fn put_sized<S: Store>(store: &S, uploader: UserId, size: u64) -> Attachment {
+    put_with(store, uploader, size, FileMeta::default(), unlimited())
+        .await
+        .unwrap()
+}
+
+fn report(scan_state: ScanState) -> FileMeta {
     FileMeta {
         kind: AttachmentKind::File,
         file_name: "report.pdf".into(),
-        scan_state: ScanState::Pending,
+        scan_state,
         upload_sha256: Some(vec![9; 32]),
     }
 }
@@ -41,10 +64,10 @@ async fn storage_used_counts_the_live_bytes_of_one_user<B: Backend>(backend: &B)
     let (alice, bob) = (UserId::new(), UserId::new());
     add_users(&store, &[alice, bob]).await;
     assert_eq!(store.storage_used(alice).await, Ok(0));
-    put_sized(&store, alice, 10, start()).await;
-    let claimed = put_sized(&store, alice, 20, start()).await;
+    put_sized(&store, alice, 10).await;
+    let claimed = put_sized(&store, alice, 20).await;
     claim(&store, &[claimed.id], alice).await;
-    put_sized(&store, bob, 5, start()).await;
+    put_sized(&store, bob, 5).await;
 
     assert_eq!(store.storage_used(alice).await, Ok(30));
     assert_eq!(store.storage_used(bob).await, Ok(5));
@@ -55,8 +78,8 @@ async fn storage_is_released_when_a_message_is_deleted<B: Backend>(backend: &B) 
     let store = backend.store().await;
     let alice = UserId::new();
     add_users(&store, &[alice]).await;
-    let sent = put_sized(&store, alice, 10, start()).await;
-    let kept = put_sized(&store, alice, 4, start()).await;
+    let sent = put_sized(&store, alice, 10).await;
+    let kept = put_sized(&store, alice, 4).await;
     let (_, message, _) = claim(&store, &[sent.id], alice).await;
     claim(&store, &[kept.id], alice).await;
 
@@ -70,8 +93,8 @@ async fn storage_is_released_when_the_user_is_deleted<B: Backend>(backend: &B) {
     let store = backend.store().await;
     let alice = UserId::new();
     add_users(&store, &[alice]).await;
-    put_sized(&store, alice, 10, start()).await;
-    let claimed = put_sized(&store, alice, 4, start()).await;
+    put_sized(&store, alice, 10).await;
+    let claimed = put_sized(&store, alice, 4).await;
     claim(&store, &[claimed.id], alice).await;
 
     let mut tx = store.begin().await.unwrap();
@@ -84,67 +107,180 @@ async fn storage_is_released_when_an_unclaimed_upload_is_collected<B: Backend>(b
     let store = backend.store().await;
     let alice = UserId::new();
     add_users(&store, &[alice]).await;
-    put_sized(&store, alice, 10, start()).await;
-    let later = start() + TimeDelta::hours(23);
-    put_sized(&store, alice, 6, later).await;
-    assert_eq!(store.storage_used(alice).await, Ok(16));
-
-    store
-        .collect_garbage(start() + TimeDelta::hours(25))
-        .await
-        .unwrap();
-    assert_eq!(store.storage_used(alice).await, Ok(6));
+    put_sized(&store, alice, 10).await;
+    let stale = start() + TimeDelta::hours(25);
+    store.collect_garbage(stale).await.unwrap();
+    assert_eq!(store.storage_used(alice).await, Ok(0));
 }
 
-async fn an_upload_is_an_unscanned_image_until_its_file_side_is_set<B: Backend>(backend: &B) {
+async fn an_upload_over_the_storage_limit_is_refused_with_the_remaining_bytes<B: Backend>(
+    backend: &B,
+) {
+    let store = backend.store().await;
+    let (alice, bob) = (UserId::new(), UserId::new());
+    add_users(&store, &[alice, bob]).await;
+    let storage = StorageQuota {
+        bytes_per_user: 50,
+        file_bytes_per_day: 0,
+    };
+    put_with(&store, alice, 30, FileMeta::default(), storage)
+        .await
+        .unwrap();
+    put_with(&store, bob, 50, FileMeta::default(), storage)
+        .await
+        .unwrap();
+
+    let refused = put_with(&store, alice, 21, FileMeta::default(), storage).await;
+    assert_eq!(
+        refused.unwrap_err(),
+        DomainError::StorageExceeded {
+            limit: StorageLimit::Total,
+            remaining: 20
+        }
+    );
+    assert_eq!(store.storage_used(alice).await, Ok(30));
+    put_with(&store, alice, 20, FileMeta::default(), storage)
+        .await
+        .unwrap();
+}
+
+async fn concurrent_uploads_cannot_exceed_the_storage_limit<B: Backend>(backend: &B) {
     let store = backend.store().await;
     let alice = UserId::new();
     add_users(&store, &[alice]).await;
-    let attachment = put_sized(&store, alice, 3, start()).await;
+    let storage = StorageQuota {
+        bytes_per_user: 50,
+        file_bytes_per_day: 0,
+    };
+    let racers: Vec<_> = (0..4)
+        .map(|_| {
+            let store = store.clone();
+            tokio::spawn(
+                async move { put_with(&store, alice, 20, FileMeta::default(), storage).await },
+            )
+        })
+        .collect();
+    let mut stored = 0;
+    for racer in racers {
+        stored += usize::from(racer.await.unwrap().is_ok());
+    }
+    assert_eq!(stored, 2);
+    assert_eq!(store.storage_used(alice).await, Ok(40));
+}
+
+async fn deleting_files_does_not_reset_the_daily_file_bytes<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let alice = UserId::new();
+    add_users(&store, &[alice]).await;
+    let storage = StorageQuota {
+        bytes_per_user: 0,
+        file_bytes_per_day: 150,
+    };
+    // Images never count toward the file bytes.
+    put_with(&store, alice, 90, FileMeta::default(), storage)
+        .await
+        .unwrap();
+    let file = put_with(&store, alice, 100, report(ScanState::Clean), storage)
+        .await
+        .unwrap();
+    store.delete(file.id).await.unwrap();
+
+    let refused = put_with(&store, alice, 100, report(ScanState::Clean), storage).await;
+    assert_eq!(
+        refused.unwrap_err(),
+        DomainError::StorageExceeded {
+            limit: StorageLimit::FileDay,
+            remaining: 50
+        }
+    );
+    put_with(&store, alice, 50, report(ScanState::Clean), storage)
+        .await
+        .unwrap();
+}
+
+async fn an_upload_is_an_unscanned_image_unless_stored_as_a_file<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let alice = UserId::new();
+    add_users(&store, &[alice]).await;
+    let image = put_sized(&store, alice, 3).await;
+    let stored = report(ScanState::Pending);
+    let file = put_with(&store, alice, 3, stored.clone(), unlimited())
+        .await
+        .unwrap();
 
     assert_eq!(
-        store.file_meta(attachment.id).await,
+        store.file_meta(image.id).await,
         Ok(Some(FileMeta::default()))
     );
+    assert_eq!(store.file_meta(file.id).await, Ok(Some(stored)));
     assert_eq!(store.file_meta(AttachmentId::new()).await, Ok(None));
 }
 
-async fn the_file_side_survives_a_claim_and_a_scan_verdict<B: Backend>(backend: &B) {
+async fn the_file_side_survives_a_claim<B: Backend>(backend: &B) {
     let store = backend.store().await;
     let alice = UserId::new();
     add_users(&store, &[alice]).await;
-    let attachment = put_sized(&store, alice, 3, start()).await;
-    assert_eq!(store.set_file_meta(attachment.id, report()).await, Ok(true));
-    claim(&store, &[attachment.id], alice).await;
-    assert_eq!(store.file_meta(attachment.id).await, Ok(Some(report())));
+    let file = put_with(&store, alice, 3, report(ScanState::Pending), unlimited())
+        .await
+        .unwrap();
+    claim(&store, &[file.id], alice).await;
 
-    let verdict = store
-        .set_scan_state(attachment.id, ScanState::Quarantined)
-        .await;
-    assert_eq!(verdict, Ok(true));
-    let expected = FileMeta {
-        scan_state: ScanState::Quarantined,
-        ..report()
-    };
-    assert_eq!(store.file_meta(attachment.id).await, Ok(Some(expected)));
+    assert_eq!(
+        store.file_meta(file.id).await,
+        Ok(Some(report(ScanState::Pending)))
+    );
 }
 
-async fn the_file_side_of_a_missing_attachment_is_not_written<B: Backend>(backend: &B) {
+async fn a_pending_file_takes_one_verdict<B: Backend>(backend: &B) {
     let store = backend.store().await;
     let alice = UserId::new();
     add_users(&store, &[alice]).await;
-    let attachment = put_sized(&store, alice, 3, start()).await;
-    store.delete(attachment.id).await.unwrap();
+    let file = put_with(&store, alice, 3, report(ScanState::Pending), unlimited())
+        .await
+        .unwrap();
+    let verdict = |from, to| store.set_scan_state(file.id, from, to);
 
+    let stale = verdict(ScanState::Clean, ScanState::Quarantined).await;
+    assert_eq!(stale, Ok(false));
+    let first = verdict(ScanState::Pending, ScanState::Quarantined).await;
+    assert_eq!(first, Ok(true));
+    let release = verdict(ScanState::Quarantined, ScanState::Clean).await;
+    assert_eq!(release, Ok(false));
+    let again = verdict(ScanState::Pending, ScanState::Clean).await;
+    assert_eq!(again, Ok(false));
     assert_eq!(
-        store.set_file_meta(attachment.id, report()).await,
-        Ok(false)
+        store.file_meta(file.id).await,
+        Ok(Some(report(ScanState::Quarantined)))
     );
+}
+
+async fn a_scan_state_only_moves_from_pending<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let alice = UserId::new();
+    add_users(&store, &[alice]).await;
+    let image = put_sized(&store, alice, 3).await;
+
+    let refused = store
+        .set_scan_state(image.id, ScanState::None, ScanState::Pending)
+        .await;
+    assert_eq!(refused, Ok(false));
+    let unknown = store
+        .set_scan_state(AttachmentId::new(), ScanState::Pending, ScanState::Clean)
+        .await;
+    assert_eq!(unknown, Ok(false));
     assert_eq!(
-        store.set_scan_state(attachment.id, ScanState::Clean).await,
-        Ok(false)
+        store.file_meta(image.id).await,
+        Ok(Some(FileMeta::default()))
     );
-    assert_eq!(store.file_meta(attachment.id).await, Ok(None));
+    let deleted = put_with(&store, alice, 3, report(ScanState::Pending), unlimited())
+        .await
+        .unwrap();
+    store.delete(deleted.id).await.unwrap();
+    let late = store
+        .set_scan_state(deleted.id, ScanState::Pending, ScanState::Clean)
+        .await;
+    assert_eq!(late, Ok(false));
+    assert_eq!(store.file_meta(deleted.id).await, Ok(None));
 }
 
 pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
@@ -153,8 +289,12 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
         storage_is_released_when_a_message_is_deleted,
         storage_is_released_when_the_user_is_deleted,
         storage_is_released_when_an_unclaimed_upload_is_collected,
-        an_upload_is_an_unscanned_image_until_its_file_side_is_set,
-        the_file_side_survives_a_claim_and_a_scan_verdict,
-        the_file_side_of_a_missing_attachment_is_not_written,
+        an_upload_over_the_storage_limit_is_refused_with_the_remaining_bytes,
+        concurrent_uploads_cannot_exceed_the_storage_limit,
+        deleting_files_does_not_reset_the_daily_file_bytes,
+        an_upload_is_an_unscanned_image_unless_stored_as_a_file,
+        the_file_side_survives_a_claim,
+        a_pending_file_takes_one_verdict,
+        a_scan_state_only_moves_from_pending,
     ]
 }
