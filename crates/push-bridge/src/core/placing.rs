@@ -260,6 +260,10 @@ impl<M: Messenger> Core<M> {
     }
 
     fn changed(&mut self, message: Message) {
+        // A deleted text holds no longer, also when it was dropped before.
+        if message.deleted {
+            self.forget_text(message.conversation_id, message.seq);
+        }
         let key = (message.sender_id, message.conversation_id);
         let Some(chat) = self.contacts.waiting.chats.get_mut(&key) else {
             return;
@@ -269,9 +273,7 @@ impl<M: Messenger> Core<M> {
             return;
         };
         chat.texts.remove(index);
-        if message.deleted {
-            self.forget_text(key.1, message.seq);
-        } else {
+        if !message.deleted {
             self.keep(message);
         }
     }

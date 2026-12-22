@@ -2,7 +2,7 @@
 //! back until the agent took it or the bridge answered it in the same chat, also across
 //! restarts. Positions are cumulative, so none goes past such a text.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
 use push_bridge_control::PeekKind;
@@ -24,11 +24,10 @@ const NOTED_CHATS: usize = 1_000;
 #[derive(Default)]
 pub(super) struct ReadMarks {
     chats: HashMap<ConversationId, Chat>,
-    /// The owner's prompts that the backend has not answered.
-    prompts: usize,
-    /// The texts of the prompt sent while no other one was out.
-    starting: Vec<i64>,
-    /// When a turn began while that prompt was the only one out.
+    /// The texts of each of the owner's prompts that the backend has not answered.
+    prompts: Vec<Vec<i64>>,
+    /// When the running prompted turn counts from: its start, or the answer that left one
+    /// prompt out.
     started: Option<Instant>,
     /// The owner's texts that an earlier run left, until the owner was told.
     owner_left: Option<OwnerTexts>,
@@ -40,8 +39,8 @@ pub(super) struct ReadMarks {
 struct Chat {
     /// The texts that wait; `true`: handed to the backend, which has not taken it yet.
     waiting: BTreeMap<i64, bool>,
-    /// The first text that nobody will handle.
-    dropped: Option<i64>,
+    /// The texts that nobody will handle.
+    dropped: BTreeSet<i64>,
     /// The first text an earlier run left, until it is read again or the owner is told.
     left: Option<i64>,
     /// The highest text taken up or answered.
@@ -52,19 +51,25 @@ struct Chat {
 
 impl Chat {
     fn take(&mut self, seq: i64) {
-        self.waiting.remove(&seq);
+        self.forget(seq);
         self.done = self.done.max(seq);
     }
 
     fn drop_text(&mut self, seq: i64) {
         self.waiting.remove(&seq);
-        self.dropped = Some(self.dropped.map_or(seq, |first| first.min(seq)));
+        self.dropped.insert(seq);
+    }
+
+    /// The text `seq` neither waits nor holds.
+    fn forget(&mut self, seq: i64) {
+        self.waiting.remove(&seq);
+        self.dropped.remove(&seq);
     }
 
     /// The position to mark now: up to the last text done, before the first that holds.
     fn due(&self) -> Option<i64> {
         let waiting = self.waiting.keys().next().copied();
-        let holds = [waiting, self.dropped, self.left];
+        let holds = [waiting, self.dropped.first().copied(), self.left];
         let first = holds.into_iter().flatten().min();
         let position = first.map_or(self.done, |first| self.done.min(first - 1));
         (position > self.marked).then_some(position)
@@ -134,19 +139,30 @@ impl ReadMarks {
                 noted.handed.insert(key.clone(), *seq);
             }
             let has_room = noted.held.len() < NOTED_CHATS || noted.held.contains_key(&key);
-            if let Some(seq) = chat.dropped.filter(|_| has_room) {
-                let first = noted.held.entry(key).or_insert(seq);
-                *first = (*first).min(seq);
+            match chat.dropped.first() {
+                Some(&seq) if has_room => drop(noted.held.insert(key, seq)),
+                Some(_) => {}
+                None => drop(noted.held.remove(&key)),
             }
         }
         noted.owner = self.owner_texts(owner);
     }
 
-    /// The owner's texts that nothing was done with yet.
+    /// The texts of the prompt whose turn started: the only one out.
+    fn running(&self) -> Option<&[i64]> {
+        match self.prompts.as_slice() {
+            [seqs] if self.started.is_some() => Some(seqs),
+            _ => None,
+        }
+    }
+
+    /// The owner's texts that nothing was done with, and whose turn did not start.
     fn owner_texts(&self, owner: ConversationId) -> Option<OwnerTexts> {
         let chat = self.chats.get(&owner);
         let waiting = chat.into_iter().flat_map(|chat| chat.waiting.keys());
-        waiting.fold(self.owner_left, |texts, &seq| {
+        let running = self.running().unwrap_or_default();
+        let untouched = waiting.filter(|seq| !running.contains(seq));
+        untouched.fold(self.owner_left, |texts, &seq| {
             Some(texts.map_or(
                 OwnerTexts {
                     first: seq,
@@ -224,7 +240,7 @@ impl<M: Messenger> Core<M> {
     /// The text `seq` was deleted, or is not the bridge's to act on: it holds no longer.
     pub(super) fn forget_text(&mut self, conversation: ConversationId, seq: Option<i64>) {
         if let Some(seq) = seq {
-            self.reads.chat(conversation).waiting.remove(&seq);
+            self.reads.chat(conversation).forget(seq);
             self.mark_due(conversation);
         }
     }
@@ -247,38 +263,44 @@ impl<M: Messenger> Core<M> {
 
     /// The owner's texts `seqs` go to the backend as a prompt.
     pub(super) fn prompt_sent(&mut self, seqs: &[i64]) {
-        self.reads.prompts += 1;
-        if self.reads.prompts == 1 {
-            self.reads.starting = seqs.to_vec();
-            self.reads.started = None;
-        }
+        self.reads.prompts.push(seqs.to_vec());
     }
 
-    /// The backend answered the prompt of `seqs`: no turn that started is theirs now.
+    /// The backend answered the prompt of `seqs`. A turn that started may be the one of the
+    /// prompt left, so its time counts anew: a refusal of that one still comes first.
     pub(super) fn prompt_answered(&mut self, seqs: &[i64]) {
-        self.reads.prompts = self.reads.prompts.saturating_sub(1);
-        if self.reads.starting == seqs {
-            self.reads.starting.clear();
-            self.reads.started = None;
+        if let Some(index) = self.reads.prompts.iter().position(|out| out == seqs) {
+            self.reads.prompts.remove(index);
         }
+        let is_alone = self.reads.prompts.len() == 1;
+        self.reads.started = self
+            .reads
+            .started
+            .filter(|_| is_alone)
+            .map(|_| Instant::now());
     }
 
     /// A prompted turn began (the call that sent it returns when the turn ends).
     pub(super) fn prompted_turn_started(&mut self) {
-        if self.reads.prompts == 1 && self.contacts.waiting.has_nothing_untaken() {
-            self.reads.started = Some(Instant::now());
-        }
+        self.reads.started = Some(Instant::now());
     }
 
-    /// The turn is the owner's when their prompt is still out a moment later.
+    /// The turn that started is over.
+    pub(super) fn prompted_turn_ended(&mut self) {
+        self.reads.started = None;
+    }
+
+    /// The turn is the owner's when their prompt is still out a moment later, and no
+    /// contact's text may have started it.
     pub(super) fn read_started(&mut self) {
         let is_due = self
             .reads
             .started
             .is_some_and(|started| started.elapsed() >= PROMPT_TAKEN);
-        if is_due && self.reads.prompts == 1 {
-            self.reads.started = None;
-            let seqs = std::mem::take(&mut self.reads.starting);
+        if !is_due || !self.contacts.waiting.has_nothing_untaken() {
+            return;
+        }
+        if let Some(seqs) = self.reads.running().map(<[i64]>::to_vec) {
             self.owner_read(&seqs);
         }
     }

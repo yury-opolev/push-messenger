@@ -458,8 +458,9 @@ replies when its text passes 4,000 characters or a [card](#7-cards) opens in it:
 | `text` | the assistant's text. Past 4,000 characters the reply is final and the text continues in a new reply (running steps move on with it) |
 
 **Seen.** A text holds the read position back until the agent took it, or the bridge
-answered it in the same chat. Nothing else frees it, except that the text is deleted or was
-written in a group. The position covers everything before it, so it never passes such a text.
+answered it in the same chat. Nothing else frees it, except that the text is deleted, was
+skipped as too old, or is a contact's text in a group. The position covers everything
+before it, so it never passes such a text.
 
 - The agent takes a text when it is steered into the running turn, or when its turn starts.
   Coda answers a prompt only when the turn ends. So a turn's start counts once the prompt has
@@ -468,14 +469,14 @@ written in a group. The position covers everything before it, so it never passes
   because its sender got the error.
 - The bridge answers with a command's reply, a card's answer, a refusal or a notice that
   something was not delivered.
-- A text that nobody will handle holds for good: one held back, dropped, too old or ignored.
+- A text that nobody will handle holds for good: one held back, dropped or ignored.
   Later texts of that chat then stay at "delivered". The bridge tells the contact nothing more.
 - Owner's texts that still wait when the bridge stops are noted in `state.json`. They do not
   run later. The next start says in the owner's chat how many were not handled, and asks for
   them again. That line answers them.
 - The hold survives a restart. `state.json` notes it within half a second.
-- With two prompts out at once, or while a contact's text is being taken, the mark may come
-  only when the turn ends.
+- With two prompts out at once, or while a contact's text is being taken, the mark waits
+  until one prompt is left and the contact's text is taken.
 - A mark that fails is logged (`mark_read_failed`) and sent with the next one. It delays no
   turn.
 

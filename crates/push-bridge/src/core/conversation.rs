@@ -121,11 +121,11 @@ impl<M: Messenger> Core<M> {
 
     /// The owner's text to the agent, in their chat with it.
     async fn owner_message(&mut self, message: Message) {
-        self.reads.waits(&message);
+        // A skipped text does not wait and does not hold: the bridge decided on it.
         if self.before_start(&message) {
-            tracing::info!(event = "old_text_skipped");
-            return self.hold_text(self.conversation, message.seq);
+            return tracing::info!(event = "old_text_skipped");
         }
+        self.reads.waits(&message);
         if !message.attachments.is_empty() {
             return self.owner_images(message).await;
         }

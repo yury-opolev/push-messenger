@@ -164,6 +164,7 @@ impl<M: Messenger> Core<M> {
     async fn end_turn(&mut self, interrupted: bool) {
         tracing::info!(event = "turn_ended", interrupted);
         self.approvals.turn_ended();
+        self.prompted_turn_ended();
         if let Some(mut turn) = self.turn.take() {
             let updates = turn.renderer.finish(interrupted);
             self.apply(&mut turn.pages, updates);

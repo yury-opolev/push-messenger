@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use push_sdk::{ContactState, ConversationId, InboundPolicy, Message, MessageKind, UserId};
+use push_sdk::{ContactState, ConversationId, Event, InboundPolicy, Message, MessageKind, UserId};
 
 use super::tests::{Harness, settle};
 use crate::backend::{Capability, ErrorKind, TurnSource};
@@ -210,6 +210,9 @@ async fn what_was_held_before_a_restart_is_still_not_passed() {
     h.state
         .update(|state| state.unhandled.held.insert(chat.to_string(), 1))
         .unwrap();
+    // The held text has `seq` 1; the later one comes after it.
+    let held = h.messenger.message(chat, alice, MessageKind::Text, "held");
+    assert_eq!(held.seq, Some(1));
     h.start();
     settle().await;
     says(&h, alice, "later").await;
@@ -435,4 +438,126 @@ async fn a_text_sent_right_after_another_is_not_read_with_its_turn() {
     assert!(owner_read_to(&h) >= first.seq);
     assert!(owner_read_to(&h) < second.seq);
     drop(answer);
+}
+
+/// "two" waits for the turn of "one" and is sent while the prompt of "one" is still out.
+/// The turn of "two" starts before or after that prompt is answered. Then the bridge stops.
+async fn queued_text_runs_and_the_bridge_stops(starts_before_the_answer: bool) {
+    let mut h = started().await;
+    h.backend.set_capabilities([]);
+    let one = h.backend.hold_next_prompt();
+    owner_says(&h, "one").await;
+    turn_starts(&h).await;
+    let queued = owner_says(&h, "two").await;
+    let two = h.backend.hold_next_prompt();
+    turn_ends(&h).await;
+    if starts_before_the_answer {
+        h.backend.turn_started(TurnSource::Prompt);
+        settle().await;
+        drop(one);
+        tokio::time::sleep(SETTLED).await;
+    } else {
+        drop(one);
+        settle().await;
+        turn_starts(&h).await;
+    }
+    assert_eq!(owner_read_to(&h), queued.seq);
+    h.stop().await.unwrap();
+    assert_eq!(h.state.get().unhandled.owner, None);
+    drop(two);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_queued_text_whose_turn_starts_after_the_earlier_answer_is_taken() {
+    queued_text_runs_and_the_bridge_stops(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_queued_text_whose_turn_starts_before_the_earlier_answer_is_taken() {
+    queued_text_runs_and_the_bridge_stops(true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_text_is_taken_once_a_contact_s_text_that_was_out_at_its_turn_s_start_is() {
+    let h = started().await;
+    let alice = contact(&h);
+    let take = h.backend.hold_next_contact();
+    says(&h, alice, "one").await;
+    let answer = h.backend.hold_next_prompt();
+    let text = owner_says(&h, "hi").await;
+    turn_starts(&h).await;
+    drop(take);
+    tokio::time::sleep(SETTLED).await;
+    assert_eq!(owner_read_to(&h), text.seq);
+    drop(answer);
+}
+
+/// The turn started, so the text is the agent's, also before it is marked.
+#[tokio::test(start_paused = true)]
+async fn a_stop_right_after_the_turn_started_names_no_text() {
+    let mut h = started().await;
+    let answer = h.backend.hold_next_prompt();
+    owner_says(&h, "one").await;
+    h.backend.turn_started(TurnSource::Prompt);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(h.state.get().unhandled.owner, None);
+    h.stop().await.unwrap();
+    assert_eq!(h.state.get().unhandled.owner, None);
+    drop(answer);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_owner_text_skipped_as_too_old_does_not_hold_the_chat() {
+    let mut h = Harness::echo(300);
+    h.start();
+    settle().await;
+    let chat = h.messenger.conversation();
+    let owner = h.messenger.owner_id();
+    let mut old = h
+        .messenger
+        .message(chat, owner, MessageKind::Text, "yesterday");
+    old.server_ts = old.server_ts.map(|now| now - 86_400_000_000);
+    h.messenger.inject(Event::MessageAdded(old));
+    settle().await;
+    let later = owner_says(&h, "hi").await;
+    tokio::time::sleep(SETTLED).await;
+    assert_eq!(owner_read_to(&h), later.seq);
+    assert!(h.state.get().unhandled.held.is_empty());
+}
+
+/// An earlier run noted a text as held, and also as waiting: it is taken after all.
+#[tokio::test(start_paused = true)]
+async fn a_held_entry_ends_when_the_text_is_handled_after_all() {
+    let mut h = Harness::named("Test");
+    h.backend.set_accepts_contacts(true);
+    h.messenger.set_inbound(InboundPolicy::Contacts);
+    let alice = contact(&h);
+    let chat = h.messenger.conversation_with(alice);
+    let text = h.messenger.message(chat, alice, MessageKind::Text, "again");
+    h.messenger.keep_in_history(text.clone());
+    let seq = text.seq.unwrap();
+    h.state
+        .update(|state| {
+            state.unhandled.held.insert(chat.to_string(), seq);
+            let range = (seq, seq);
+            state.unhandled.waiting.insert(chat.to_string(), range);
+        })
+        .unwrap();
+    h.start();
+    tokio::time::sleep(SETTLED).await;
+    assert_eq!(read_to(&h, chat), Some(seq));
+    assert!(h.state.get().unhandled.held.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_held_entry_ends_when_the_text_is_deleted() {
+    let h = started().await;
+    let (_, first, mut held) = held_back(&h).await;
+    tokio::time::sleep(SETTLED).await;
+    assert!(!h.state.get().unhandled.held.is_empty());
+    (held.deleted, held.body) = (true, None);
+    h.messenger.inject(Event::MessageDeleted(held));
+    tokio::time::sleep(SETTLED).await;
+    assert!(h.state.get().unhandled.held.is_empty());
+    assert!(read_to(&h, first.conversation_id) >= first.seq);
 }
