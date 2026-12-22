@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use push_sdk::{AttachmentInfo, ClientMsgId, MessageId};
 
-use super::{Arriving, Core, Input, Internal};
+use super::{Core, Input, Internal};
 use crate::actions::{ActionCode, ActionResult};
 use crate::backend::PromptImage;
 use crate::images::{self, ImageError, MAX_IMAGE_BYTES, MAX_INBOUND_IMAGES, MAX_QUEUED_IMAGES};
@@ -15,6 +15,16 @@ use crate::messenger::Messenger;
 /// The longest the owner's images of one message may take to download: the owner's
 /// later messages wait for them.
 const DOWNLOAD_DEADLINE: Duration = Duration::from_secs(90);
+
+/// An owner's message on its way to the agent ([`Core::arriving`]).
+pub(super) enum Arriving {
+    /// Its images are downloading (download `id`, at most `images` of them).
+    Downloading {
+        id: u64,
+        images: usize,
+    },
+    Ready(Input),
+}
 
 impl Arriving {
     /// The images it holds or may hold.

@@ -73,6 +73,7 @@ use crate::render::{TurnRenderer, reply_bodies};
 use crate::state::{State, StateFile};
 use crate::voice::{VoiceSetup, policy::Verdict};
 use clock::Clock;
+use images::Arriving;
 use internal::Internal;
 
 /// How often the core polls the reply, the cards' deadlines and the activity.
@@ -322,16 +323,6 @@ impl From<String> for Input {
             seqs: Vec::new(),
         }
     }
-}
-
-/// An owner's message on its way to the agent ([`Core::arriving`]).
-enum Arriving {
-    /// Its images are downloading (download `id`, at most `images` of them).
-    Downloading {
-        id: u64,
-        images: usize,
-    },
-    Ready(Input),
 }
 
 /// The running turn's reply.
@@ -698,6 +689,7 @@ impl<M: Messenger> Core<M> {
         self.expire_requests().await;
         self.expire_contact_requests();
         self.note_unhandled();
+        self.read_started();
         self.tell_lost();
         self.refresh_contact_activity(false).await;
         self.expire_asking();

@@ -188,7 +188,7 @@ impl<M: Messenger> Core<M> {
         if !waiting.has_room(key.0, &message) {
             tracing::warn!(event = "contact_text_no_room");
             waiting.lose(key.0, usize::from(message.body.is_some()));
-            return self.forget_text(key.1, message.seq);
+            return self.hold_text(key.1, message.seq);
         }
         self.reads.waits(&message);
         let waiting = &mut self.contacts.waiting;
@@ -200,6 +200,7 @@ impl<M: Messenger> Core<M> {
     /// Writes down where texts wait, for the next run if this one ends too soon, and the
     /// lost ones. What cannot be written now is written later.
     pub(super) fn note_unhandled(&mut self) {
+        let (reads, owner) = (&self.reads, self.conversation);
         let waiting = &mut self.contacts.waiting;
         let (ranges, lost) = (waiting.ranges(), &waiting.lost);
         let written = self.state.update(|state| {
@@ -208,6 +209,7 @@ impl<M: Messenger> Core<M> {
             for (user, count) in lost {
                 *state.unhandled.lost.entry(user.to_string()).or_default() += count;
             }
+            reads.note(&mut state.unhandled, owner);
             // Only a change is written to the file.
             state.unhandled != before
         });
@@ -330,7 +332,7 @@ impl<M: Messenger> Core<M> {
                 self.note_handled();
                 let seq = text.seq;
                 self.decide(text, is_direct).await;
-                self.forget_unless_handed(key.1, seq);
+                self.hold_unless_handed(key.1, seq);
             } else if chat.is_asked {
                 return;
             } else if chat.texts.is_empty() {
@@ -401,7 +403,7 @@ impl<M: Messenger> Core<M> {
         self.contacts.waiting.lose(key.0, count);
         self.note_handled();
         for text in chat.texts {
-            self.forget_text(key.1, text.seq);
+            self.hold_text(key.1, text.seq);
         }
     }
 

@@ -31,7 +31,10 @@ impl<M: Messenger> Core<M> {
     pub(super) async fn on_messenger(&mut self, event: Event) -> Result<(), BridgeError> {
         match event {
             Event::MessageAdded(message) => self.on_message(message).await,
-            Event::MessageSent(message) => self.cards.sent(&message),
+            Event::MessageSent(message) => {
+                self.cards.sent(&message);
+                self.left_told(&message);
+            }
             Event::SendFailed {
                 client_msg_id,
                 error,
@@ -118,11 +121,11 @@ impl<M: Messenger> Core<M> {
 
     /// The owner's text to the agent, in their chat with it.
     async fn owner_message(&mut self, message: Message) {
+        self.reads.waits(&message);
         if self.before_start(&message) {
             tracing::info!(event = "old_text_skipped");
-            return;
+            return self.hold_text(self.conversation, message.seq);
         }
-        self.reads.waits(&message);
         if !message.attachments.is_empty() {
             return self.owner_images(message).await;
         }
@@ -156,6 +159,8 @@ impl<M: Messenger> Core<M> {
         if self.stranger(message.sender_id, message.conversation_id) {
             let seqs: Vec<i64> = message.seq.into_iter().collect();
             self.read(message.conversation_id, &seqs);
+        } else {
+            self.hold_text(message.conversation_id, message.seq);
         }
     }
 
@@ -185,6 +190,8 @@ impl<M: Messenger> Core<M> {
                 if message.sender_id == self.owner || !self.approvals.may_be_off() {
                     let seqs: Vec<i64> = message.seq.into_iter().collect();
                     self.read(message.conversation_id, &seqs);
+                } else {
+                    self.hold_text(message.conversation_id, message.seq);
                 }
             }
             CardCheck::Refused(refusal) => {

@@ -103,7 +103,7 @@ impl<M: Messenger> Core<M> {
         }
         if !direct {
             tracing::debug!(event = "contact_message_ignored", kind = ?message.kind);
-            return;
+            return self.forget_text(message.conversation_id, message.seq);
         }
         if self.before_start(&message) {
             tracing::info!(event = "old_text_skipped");

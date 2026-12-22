@@ -457,16 +457,27 @@ replies when its text passes 4,000 characters or a [card](#7-cards) opens in it:
 | `steps` | at most 50 tool calls; when full, the oldest finished step makes room. Each is labelled `<tool> <target>` (the path, command, query, pattern, URL or description from the call's input), masked, one line, at most 80 characters; a subagent's tool is `<task>: <tool> <target>`. Status `running`, then `done` or `failed`, with the duration as the detail; `pending` in a reply a card ended while the step ran |
 | `text` | the assistant's text. Past 4,000 characters the reply is final and the text continues in a new reply (running steps move on with it) |
 
-**Seen.** A person sees a text as seen when the agent takes it up: when its turn starts, or
-when it is steered into the running turn. A text that the bridge answers itself is seen at
-once: a command, an answer to a card, a refusal, a notice that it was not delivered. The
-position covers everything before it, so it never passes a text that still waits (for the
-running turn, for an image to download, during an upgrade). The same holds for a contact's
-texts, which count only when they reach the agent. A text that never reaches it is not marked
-by itself: a later text that does moves the position past it. So are texts that waited in
-memory when the bridge stopped. If two prompts are out at once, or a contact's text is being
-taken, the mark may come only when the turn ends. A mark that fails is logged
-(`mark_read_failed`) and sent with the next one; it delays no turn.
+**Seen.** A text holds the read position back until the agent took it, or the bridge
+answered it in the same chat. Nothing else frees it, except that the text is deleted or was
+written in a group. The position covers everything before it, so it never passes such a text.
+
+- The agent takes a text when it is steered into the running turn, or when its turn starts.
+  Coda answers a prompt only when the turn ends. So a turn's start counts once the prompt has
+  stayed out for a second. A busy agent refuses sooner than that.
+- A contact's text is taken when the backend says so. A text that failed counts as answered,
+  because its sender got the error.
+- The bridge answers with a command's reply, a card's answer, a refusal or a notice that
+  something was not delivered.
+- A text that nobody will handle holds for good: one held back, dropped, too old or ignored.
+  Later texts of that chat then stay at "delivered". The bridge tells the contact nothing more.
+- Owner's texts that still wait when the bridge stops are noted in `state.json`. They do not
+  run later. The next start says in the owner's chat how many were not handled, and asks for
+  them again. That line answers them.
+- The hold survives a restart. `state.json` notes it within half a second.
+- With two prompts out at once, or while a contact's text is being taken, the mark may come
+  only when the turn ends.
+- A mark that fails is logged (`mark_read_failed`) and sent with the next one. It delays no
+  turn.
 
 **Cards end a reply.** When a request opens a card (a permission, a question, a plan
 approval, or the `/mode bypass` or `/yolo` confirmation), the reply in progress gets a
@@ -723,7 +734,7 @@ All in the bridge's folder: `%LOCALAPPDATA%\push-messenger\coda-bridge` by defau
 | File | Content |
 |---|---|
 | `config.json` | the configuration ([fields](#2-write-configjson)); written by you |
-| `state.json` | written by the bridge (atomically): `device_id` and `registration_id` (the SDK's device and pending registration), `enrolled_user_id`, `folder` (the current folder), `sessions` (folder → session id), `agent_message_cursor` and `engine_instance` (background messages already shown), `unhandled` (ids and counts of contacts' texts that waited or were lost, never a text). No tokens, no keys |
+| `state.json` | written by the bridge (atomically): `device_id` and `registration_id` (the SDK's device and pending registration), `enrolled_user_id`, `folder` (the current folder), `sessions` (folder → session id), `agent_message_cursor` and `engine_instance` (background messages already shown), `unhandled` (ids, counts and positions of texts that waited, were lost or hold the [read position](#6-behaviour), never a text). No tokens, no keys |
 | `logs\bridge.log` | JSON lines (`tracing`), appended; at start a log over 10 MB is renamed to `bridge.log.1` (replacing it). Level from `PUSH_BRIDGE_LOG` (`tracing` filter syntax, e.g. `debug`), default `info` |
 | `logs\voice-adapter.log` | only with a spawned [voice adapter](#voice-adapter) and `stderr` `log`: the adapter's stderr, appended; at each (re)start a log over 5 MiB is renamed to `voice-adapter.log.1` (replacing it). What it holds is up to the adapter |
 | `coda-mcp\.mcp.json` | only with `coda` and [tools](#24-coda-tools) on: written before each Coda start, the user's own MCP servers plus `push` (this program's `tools-mcp` with the tools endpoint and the run's token). Coda reads it as its user layer (`CODA_USER_MCP_DIR`) |
@@ -2696,8 +2707,8 @@ What happens to contacts meanwhile:
 - **A text** is held back and counted (`contact_held_back`). It does not run later, also not
   when approvals are on again. What counts is the moment the text would go to the backend. The owner hears how many texts did not reach the backend, in
   the note about lost texts (at most once an hour). The bridge says nothing about it in the
-  contact's chat, and does not mark it as [seen](#6-behaviour) (a later text that reaches
-  the agent moves the position past it). `/help` and `/status` of a contact still work.
+  contact's chat, and does not mark it as [seen](#6-behaviour). Later texts of that contact
+  stay unseen too. `/help` and `/status` of a contact still work.
 - **An answer to an open question** of the backend is held back too; the question is declined.
 - **A call** to a contact is not placed (`unavailable`).
 

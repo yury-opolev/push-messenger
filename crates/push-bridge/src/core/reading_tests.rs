@@ -10,6 +10,9 @@ use crate::backend::{Capability, ErrorKind, TurnSource};
 use crate::messenger::server_error;
 use crate::test_backend::error;
 
+/// Long enough for a turn's start to count, and for the state to be written.
+const SETTLED: Duration = Duration::from_secs(2);
+
 /// A running agent, open to its contacts.
 async fn started() -> Harness {
     let mut h = Harness::named("Test");
@@ -52,7 +55,7 @@ async fn says(h: &Harness, sender: UserId, text: &str) -> Message {
 
 async fn turn_starts(h: &Harness) {
     h.backend.turn_started(TurnSource::Prompt);
-    settle().await;
+    tokio::time::sleep(SETTLED).await;
 }
 
 async fn turn_ends(h: &Harness) {
@@ -74,6 +77,7 @@ async fn a_text_is_read_when_its_turn_starts_not_when_it_ends() {
     settle().await;
     // The echo agent's turn stays open until its question is answered.
     let text = owner_says(&h, "ask").await;
+    tokio::time::sleep(SETTLED).await;
     assert_eq!(h.cards().len(), 1);
     assert_eq!(owner_read_to(&h), text.seq);
 }
@@ -166,21 +170,176 @@ async fn a_contact_s_text_is_read_when_the_backend_takes_it() {
     assert_eq!(read_to(&h, first.conversation_id), second.seq);
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_text_held_back_while_approvals_are_off_is_not_read() {
-    let h = started().await;
-    let alice = contact(&h);
-    let first = says(&h, alice, "one").await;
-    owner_says(&h, "/mode bypass").await;
+/// Alice's chat: one text taken, then one held back while approvals are off.
+async fn held_back(h: &Harness) -> (UserId, Message, Message) {
+    let alice = contact(h);
+    let first = says(h, alice, "one").await;
+    owner_says(h, "/mode bypass").await;
     let card = h.card(1).await;
     h.messenger.answer(card, &["approve"]);
     settle().await;
-    says(&h, alice, "held").await;
-    assert_eq!(read_to(&h, first.conversation_id), first.seq);
+    let held = says(h, alice, "held").await;
     assert_eq!(h.count(&format!("contact {alice} held")), 0);
+    (alice, first, held)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_text_held_back_while_approvals_are_off_is_never_passed() {
+    let h = started().await;
+    let (alice, first, held) = held_back(&h).await;
+    let chat = first.conversation_id;
+    says(&h, alice, "/help").await;
+    assert!(read_to(&h, chat) < held.seq);
     owner_says(&h, "/mode default").await;
-    let later = says(&h, alice, "later").await;
-    assert_eq!(read_to(&h, first.conversation_id), later.seq);
+    says(&h, alice, "later").await;
+    assert_eq!(h.count(&format!("contact {alice} later")), 1);
+    assert!(read_to(&h, chat) >= first.seq);
+    assert!(read_to(&h, chat) < held.seq);
+    tokio::time::sleep(SETTLED).await;
+    let noted = h.state.get().unhandled.held;
+    assert_eq!(noted.get(&chat.to_string()), held.seq.as_ref());
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_was_held_before_a_restart_is_still_not_passed() {
+    let mut h = Harness::named("Test");
+    h.backend.set_accepts_contacts(true);
+    h.messenger.set_inbound(InboundPolicy::Contacts);
+    let alice = contact(&h);
+    let chat = h.messenger.conversation_with(alice);
+    h.state
+        .update(|state| state.unhandled.held.insert(chat.to_string(), 1))
+        .unwrap();
+    h.start();
+    settle().await;
+    says(&h, alice, "later").await;
+    assert_eq!(h.count(&format!("contact {alice} later")), 1);
+    assert_eq!(read_to(&h, chat), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_text_the_backend_had_not_taken_at_the_stop_is_not_passed_later() {
+    let mut h = started().await;
+    let alice = contact(&h);
+    let _take = h.backend.hold_next_contact();
+    let text = says(&h, alice, "one").await;
+    h.stop().await.unwrap();
+    let noted = h.state.get().unhandled.handed;
+    assert_eq!(
+        noted.get(&text.conversation_id.to_string()),
+        text.seq.as_ref()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn texts_left_by_a_run_that_cannot_be_read_are_not_passed() {
+    let mut h = Harness::named("Test");
+    h.backend.set_accepts_contacts(true);
+    h.messenger.set_inbound(InboundPolicy::Contacts);
+    let alice = contact(&h);
+    let chat = h.messenger.conversation_with(alice);
+    // Nothing of the noted range is in the history.
+    h.state
+        .update(|state| state.unhandled.waiting.insert(chat.to_string(), (1, 1)))
+        .unwrap();
+    h.messenger.message(chat, alice, MessageKind::Text, "gone");
+    h.start();
+    settle().await;
+    says(&h, alice, "later").await;
+    assert_eq!(h.count(&format!("contact {alice} later")), 1);
+    assert_eq!(read_to(&h, chat), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stranger_s_unanswered_text_is_not_passed_by_the_next_refusal() {
+    let h = started().await;
+    let mallory = h.messenger.add_user("mallory", false);
+    let first = says(&h, mallory, "one").await;
+    let second = says(&h, mallory, "two").await;
+    tokio::time::sleep(Duration::from_secs(3_601)).await;
+    says(&h, mallory, "three").await;
+    assert!(read_to(&h, first.conversation_id) >= first.seq);
+    assert!(read_to(&h, first.conversation_id) < second.seq);
+}
+
+/// The next run of a bridge that stopped, with the same state.
+async fn next_run(before: &Harness) -> Harness {
+    let mut h = Harness::named("Test");
+    h.state = before.state.clone();
+    h.start();
+    h.backend.wait_for("start", 1).await;
+    tokio::time::sleep(SETTLED).await;
+    h
+}
+
+fn said_stopped(h: &Harness) -> Vec<String> {
+    let mut replies = h.replies();
+    replies.retain(|reply| reply.contains("because the bridge stopped"));
+    replies
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_a_stop_the_owner_hears_how_many_texts_were_not_handled() {
+    let mut h = started().await;
+    h.backend.set_capabilities([]);
+    owner_says(&h, "one").await;
+    turn_starts(&h).await;
+    owner_says(&h, "two").await;
+    let last = owner_says(&h, "three").await;
+    h.stop().await.unwrap();
+
+    let mut next = next_run(&h).await;
+    assert_eq!(
+        said_stopped(&next),
+        ["2 texts were not handled because the bridge stopped. Please send them again."]
+    );
+    assert_eq!(owner_read_to(&next), last.seq);
+    assert_eq!(next.count("prompt"), 0);
+    next.stop().await.unwrap();
+
+    assert!(said_stopped(&next_run(&next).await).is_empty());
+}
+
+/// Without a stop, as after a kill: the waiting texts are noted while they wait.
+#[tokio::test(start_paused = true)]
+async fn the_owner_s_waiting_texts_are_noted_while_they_wait() {
+    let h = started().await;
+    h.backend.set_capabilities([]);
+    owner_says(&h, "one").await;
+    turn_starts(&h).await;
+    let waiting = owner_says(&h, "two").await;
+    tokio::time::sleep(SETTLED).await;
+    let noted = h.state.get().unhandled.owner.expect("noted");
+    assert_eq!((Some(noted.first), noted.count), (waiting.seq, 1));
+    turn_ends(&h).await;
+    tokio::time::sleep(SETTLED).await;
+    assert_eq!(h.state.get().unhandled.owner, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_state_that_cannot_be_written_does_not_stop_the_turn() {
+    let h = started().await;
+    let file = h.root.parent().unwrap().join("state.json");
+    let _ = std::fs::remove_file(&file);
+    std::fs::create_dir(&file).unwrap();
+    owner_says(&h, "one").await;
+    tokio::time::sleep(SETTLED).await;
+    h.backend.wait_for("prompt one", 1).await;
+}
+
+/// Another turn starts while the owner's prompt is out, and the prompt is refused.
+#[tokio::test(start_paused = true)]
+async fn a_turn_that_was_not_the_owner_s_does_not_read_their_text() {
+    let h = started().await;
+    h.backend.set_capabilities([]);
+    let answer = h.backend.hold_next_prompt();
+    h.backend.next_prompt(Err(error("prompt", ErrorKind::Busy)));
+    owner_says(&h, "one").await;
+    h.backend.turn_started(TurnSource::Prompt);
+    settle().await;
+    drop(answer);
+    settle().await;
+    assert_eq!(owner_read_to(&h), None);
 }
 
 /// A run ends while a contact's text waits; the next run reads it only once it is taken.
