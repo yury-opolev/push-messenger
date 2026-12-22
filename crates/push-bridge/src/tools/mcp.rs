@@ -29,10 +29,10 @@ pub const LATEST_PROTOCOL_VERSION: &str = "2025-06-18";
 pub const SERVER_NAME: &str = "push";
 
 /// The longest line read from the client.
-const MAX_INPUT: usize = 4 << 20;
-const PARSE_ERROR: i64 = -32700;
-const INVALID_PARAMS: i64 = -32602;
-const METHOD_NOT_FOUND: i64 = -32601;
+pub(crate) const MAX_INPUT: usize = 4 << 20;
+pub(crate) const PARSE_ERROR: i64 = -32700;
+pub(crate) const INVALID_PARAMS: i64 = -32602;
+pub(crate) const METHOD_NOT_FOUND: i64 = -32601;
 
 /// What the model is told about the tools' results.
 const INSTRUCTIONS: &str = "\
@@ -177,21 +177,26 @@ where
     read
 }
 
-fn result(id: Value, result: Value) -> Value {
+pub(crate) fn result(id: Value, result: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "result": result })
 }
 
-fn error(id: Value, code: i64, message: &str) -> Value {
+pub(crate) fn error(id: Value, code: i64, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
-fn initialize(params: &Value) -> Value {
-    let asked = params.get("protocolVersion").and_then(Value::as_str);
-    let version = asked
+/// The MCP version to answer an `initialize` with.
+pub(crate) fn version_for(params: &Value) -> &str {
+    params
+        .get("protocolVersion")
+        .and_then(Value::as_str)
         .filter(|asked| PROTOCOL_VERSIONS.contains(asked))
-        .unwrap_or(LATEST_PROTOCOL_VERSION);
+        .unwrap_or(LATEST_PROTOCOL_VERSION)
+}
+
+fn initialize(params: &Value) -> Value {
     json!({
-        "protocolVersion": version,
+        "protocolVersion": version_for(params),
         "capabilities": { "tools": {} },
         "serverInfo": { "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") },
         "instructions": INSTRUCTIONS,
@@ -200,7 +205,7 @@ fn initialize(params: &Value) -> Value {
 
 /// The action a `tools/call` asks for: `Err` for a protocol error (no such tool),
 /// `Ok(Err)` for arguments that do not fit (a tool error the model can correct).
-fn tool_action(params: &Value) -> Result<Result<Action, String>, String> {
+pub(crate) fn tool_action(params: &Value) -> Result<Result<Action, String>, String> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
@@ -218,7 +223,7 @@ fn tool_action(params: &Value) -> Result<Result<Action, String>, String> {
         .map_err(|failure| format!("invalid arguments for {name}: {failure}")))
 }
 
-fn tool_text(text: &str, is_error: bool) -> Value {
+pub(crate) fn tool_text(text: &str, is_error: bool) -> Value {
     json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
 }
 
@@ -245,7 +250,7 @@ async fn forward(connector: &dyn Connector, token: &str, action: &Action) -> Val
     }
 }
 
-fn tool_result(result: &ActionResult) -> Value {
+pub(crate) fn tool_result(result: &ActionResult) -> Value {
     let text = serde_json::to_string(result).expect("a result serializes");
     let ok = matches!(result.code, ActionCode::Done | ActionCode::WaitingForOwner);
     tool_text(&text, !ok)

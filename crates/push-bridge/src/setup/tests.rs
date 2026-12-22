@@ -198,6 +198,26 @@ async fn a_good_request_writes_a_configuration_and_stores_the_agent() {
 }
 
 #[tokio::test]
+async fn a_claude_agent_needs_no_folder_and_no_program() {
+    let fixture = Fixture::new();
+    let request = json!({
+        "server": "https://chat.example.com",
+        "code": CODE,
+        "name": "claude",
+        "backend": "claude",
+    });
+    let result = fixture.run(&request, &Fake::default()).await;
+    assert_eq!(result, Ok(done()));
+    let config = fixture.config();
+    config.validate().unwrap();
+    assert_eq!(config.backend, BackendKind::Claude);
+    assert_eq!(config.coda_program(), None);
+    assert_eq!(config.loop_guard_turns, Some(20));
+    assert!(config.roots.is_empty() && config.uses_bridge_folder());
+    assert_eq!(config.key.name, "push-messenger-agent-claude");
+}
+
+#[tokio::test]
 async fn a_byte_order_mark_and_blanks_around_the_code_do_no_harm() {
     let fixture = Fixture::new();
     let fake = Fake::default();

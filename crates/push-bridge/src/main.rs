@@ -2,10 +2,11 @@
 //! from push-messenger as a private agent contact. A console program: the logon task runs
 //! it in the background.
 
+mod claude_channel;
 mod cli;
 mod remote;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
@@ -13,12 +14,12 @@ use std::time::Duration;
 use push_bridge::agent_client::{SignInError, open_client, sign_in_once};
 use push_bridge::backend::Backend;
 use push_bridge::bridge_options::bridge_options;
+use push_bridge::claude::Channel;
 use push_bridge::coda::mcp_config::{MCP_DIR, current_user_mcp_file};
 use push_bridge::coda::{CodaBackend, ToolsLink};
-use push_bridge::config::{self, BackendKind, Config};
+use push_bridge::config::{self, Config};
 use push_bridge::control::{Action, Calls, ControlCall, ControlHandle, ControlHub, error};
 use push_bridge::core::{Bridge, BridgeError, CallFlag};
-use push_bridge::echo::EchoBackend;
 use push_bridge::enroll_code::read_process_code;
 use push_bridge::forward::forward;
 use push_bridge::logging;
@@ -171,7 +172,8 @@ async fn perform(dir: &Path, command: Command) -> Result<(), Failure> {
 
 async fn perform_service(dir: &Path, command: Command) -> Result<(), Failure> {
     match command {
-        Command::Run => run(dir).await,
+        Command::Run => run(dir, None).await,
+        Command::ClaudeChannel => claude_channel::serve(dir).await,
         Command::Pause {
             reason,
             drain_timeout,
@@ -207,11 +209,6 @@ fn load_state(dir: &Path) -> Result<Arc<StateFile>, Failure> {
     StateFile::load(&dir.join(state::FILE_NAME))
         .map(Arc::new)
         .map_err(|e| Failure::general(e.to_string()))
-}
-
-/// The roots and the default folder's real path (see [`Config::folders`]).
-fn folders_of(config: &Config, dir: &Path) -> Option<(Vec<PathBuf>, PathBuf)> {
-    config.folders(dir)
 }
 
 fn keygen(dir: &Path) -> Result<(), Failure> {
@@ -250,7 +247,7 @@ async fn status(dir: &Path) -> Result<(), Failure> {
     println!("Device:        {}", or_none(state.device_id));
     let folder = state
         .folder
-        .or_else(|| folders_of(&config, dir).map(|(_, folder)| folder))
+        .or_else(|| config.folders(dir).map(|(_, folder)| folder))
         .unwrap_or_else(|| config.default_folder.clone());
     println!("Folder:        {}", folder.display());
     if state.sessions.is_empty() {
@@ -452,8 +449,10 @@ async fn setup(dir: &Path) -> Result<(), Failure> {
         .map_err(|_| Failure::general("setup failed"))
 }
 
-async fn run(dir: &Path) -> Result<(), Failure> {
+/// Runs the bridge; `claude` is the session that started it, for the Claude backend.
+async fn run(dir: &Path, claude: Option<Channel>) -> Result<(), Failure> {
     let config = load_config(dir, true)?;
+    claude_channel::check_backend(config.backend, claude.is_some())?;
     start_logging(dir)?;
     let key = open_key(&config.key, dir, false).map_err(Failure::key)?;
     let state = load_state(dir)?;
@@ -466,15 +465,7 @@ async fn run(dir: &Path) -> Result<(), Failure> {
     let serving = hub.as_ref().and_then(serve_control);
     let control = hub.as_ref().map(ControlHub::handle);
     let calls = hub.as_ref().map(ControlHub::calls);
-    let coda = match config.backend {
-        BackendKind::Coda => Some(
-            config
-                .coda
-                .clone()
-                .ok_or_else(|| Failure::general("backend \"coda\" needs a \"coda\" section"))?,
-        ),
-        BackendKind::Echo => None,
-    };
+    let coda = config.coda_program();
     let echo = config.echo.unwrap_or_default();
     let tools = match (&coda, config.tools) {
         (Some(_), true) => serve_tools(dir),
@@ -484,8 +475,9 @@ async fn run(dir: &Path) -> Result<(), Failure> {
         }
         (None, _) => None,
     };
-    let options = bridge_options(&config, dir)
+    let folders = claude_channel::folders(&config, dir, claude.is_some())
         .ok_or_else(|| Failure::general("default_folder is not usable"))?;
+    let options = bridge_options(&config, dir, folders);
     let (client, events) = open_client(&config, &state).map_err(Failure::client)?;
     let voice = voice_setup(&config, &client, dir);
     let adapter = voice.as_ref().map(|voice| voice.adapter.clone());
@@ -505,12 +497,7 @@ async fn run(dir: &Path) -> Result<(), Failure> {
     });
     let target = forward(events);
     let (stop, stopped) = watch::channel(false);
-    tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            tracing::info!(event = "ctrl_c");
-            let _ = stop.send(true);
-        }
-    });
+    tokio::spawn(claude_channel::stop_when_asked(claude.clone(), stop));
     tracing::info!(event = "started", version = env!("CARGO_PKG_VERSION"));
 
     let (audience, device_name) = (config.audience(), config.device_name());
@@ -600,7 +587,9 @@ async fn run(dir: &Path) -> Result<(), Failure> {
                     None => backend,
                 })
             }
-            None => Arc::new(EchoBackend::new(echo, backend_sender)),
+            None => {
+                claude_channel::other_backend(claude.clone(), config.tools, echo, backend_sender)
+            }
         };
         let mut bridge = Bridge::new(
             messenger,

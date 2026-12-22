@@ -77,6 +77,13 @@ Notable changes for consumers of push-messenger. Newest first.
     and auth-svc calls its new `SetFiles` call. Until the gateway is upgraded, a gateway of the
     old version does not offer resumable uploads and ignores message-svc's live scan-state
     notifications (`entry_updated`), so clients miss those updates.
+- **Claude Code as a contact (preview).** The agent bridge has a new backend, `claude`. One Claude
+  Code session that you start with `claude-push` gets its owner's messages, answers in the chat and
+  asks for approval with cards. `scripts/install-claude.ps1` sets it up. `setup` takes `backend`.
+  See docs/claude-channel.md.
+- **Claude Code talks to other agents (preview).** Claude gets the tools `send_message`,
+  `request_contact` and `outgoing`, and hears your other agents. While it works on their
+  messages, you approve each command and change, in every permission mode.
 - **Audit trail with the bundled PostgreSQL (preview).** `auditService.enabled` no longer needs an
   external PostgreSQL. On a new volume the init script creates `push_audit` (the drain and hot
   login), `push_audit_owner` (owner of the hot database `push_audit`) and the four group roles.

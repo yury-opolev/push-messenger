@@ -1,15 +1,19 @@
 //! The core's options from the configuration.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::config::Config;
 use crate::core::BridgeOptions;
 
-/// Where the agent may work, how it starts and where the owner's files go; `None` when the
-/// default folder is not usable. `dir` is the bridge's folder (see [`Config::folders`]).
-pub fn bridge_options(config: &Config, dir: &Path) -> Option<BridgeOptions> {
-    let (roots, default_folder) = config.folders(dir)?;
-    Some(BridgeOptions {
+/// Where the agent may work, how it starts and where the owner's files go. `dir` is the
+/// bridge's folder; `folders` are the roots and the default folder (see [`Config::folders`]).
+pub fn bridge_options(
+    config: &Config,
+    dir: &Path,
+    folders: (Vec<PathBuf>, PathBuf),
+) -> BridgeOptions {
+    let (roots, default_folder) = folders;
+    BridgeOptions {
         files: Some(
             config
                 .files
@@ -19,7 +23,7 @@ pub fn bridge_options(config: &Config, dir: &Path) -> Option<BridgeOptions> {
         default_folder,
         default_mode: config.default_permission_mode,
         loop_guard_turns: config.loop_guard_turns,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -39,16 +43,21 @@ mod tests {
         serde_json::from_value(text).unwrap()
     }
 
+    fn options(config: &Config, dir: &TestDir) -> BridgeOptions {
+        let folders = config.folders(dir.path()).unwrap();
+        bridge_options(config, dir.path(), folders)
+    }
+
     #[test]
     fn the_inbox_follows_the_configuration_inside_the_default_folder() {
         let dir = TestDir::new();
         dir.mkdir("root/work");
-        let defaults = bridge_options(&config(&dir, serde_json::json!({})), dir.path()).unwrap();
+        let defaults = options(&config(&dir, serde_json::json!({})), &dir);
         let files = defaults.files.unwrap();
         assert!(files.inbox.ends_with(Path::new("work").join(".push-inbox")));
         assert_eq!(files.max_bytes, crate::files::config::DEFAULT_INBOX_BYTES);
         let said = serde_json::json!({"inbox": "in/box", "inbox_max_bytes": 5_000});
-        let said = bridge_options(&config(&dir, said), dir.path()).unwrap();
+        let said = options(&config(&dir, said), &dir);
         let files = said.files.unwrap();
         assert!(
             files

@@ -16,8 +16,8 @@ commands:
                          the code comes from --code <code>, from standard input with
                          --code -, or from PUSH_AGENT_ENROLL_CODE
   setup                  set a new agent up from one JSON object on standard input
-                         (server, code, name, work_folder, coda): write config.json,
-                         make the key and enroll; print one line of JSON
+                         (server, code, name, backend, work_folder, coda): write
+                         config.json, make the key and enroll; print one line of JSON
   run                    run the bridge (what the scheduled task runs)
   status                 print the configuration path, the key, the device, the folder
                          and the sessions (no secrets)
@@ -59,6 +59,8 @@ pub enum Command {
     /// Serves the bridge's tools to Coda over stdio (MCP); Coda starts it, people do not,
     /// so the help does not list it.
     ToolsMcp,
+    /// Connects the Claude Code session that starts it; people do not start it either.
+    ClaudeChannel,
     /// OAuth connection adapter; contains no provider credentials.
     Connect {
         name: String,
@@ -104,6 +106,7 @@ fn plain_command(word: &str) -> Result<Command, String> {
         "status" => Command::Status,
         "resume" => Command::Resume,
         "tools-mcp" => Command::ToolsMcp,
+        "claude-channel" => Command::ClaudeChannel,
         "help" => Command::Help,
         // The word is not shown: it may be the code, given without its option.
         _ => return Err("unknown command".to_owned()),
@@ -328,6 +331,8 @@ mod tests {
     fn tools_mcp_parses_but_is_not_in_the_help() {
         assert_eq!(command(&["tools-mcp"]), Command::ToolsMcp);
         assert!(!USAGE.contains("tools-mcp"));
+        assert_eq!(command(&["claude-channel"]), Command::ClaudeChannel);
+        assert!(!USAGE.contains("claude-channel"));
     }
 
     #[test]

@@ -7,8 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::PermissionMode;
 use crate::folders;
+pub use backend_kind::BackendKind;
 use removed::{Removed, present};
 
+mod backend_kind;
 mod removed;
 
 /// The configuration file's name in the bridge's folder.
@@ -419,38 +421,6 @@ pub enum KeyStorage {
     SoftwareFile,
 }
 
-/// The agent backend.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub enum BackendKind {
-    Coda,
-    /// The echo test agent ([`crate::echo`]).
-    Echo,
-}
-
-impl TryFrom<String> for BackendKind {
-    type Error = String;
-
-    fn try_from(name: String) -> Result<Self, Self::Error> {
-        match name.as_str() {
-            "coda" => Ok(Self::Coda),
-            "echo" => Ok(Self::Echo),
-            _ => Err(format!(
-                "unknown backend \"{name}\": the backends are \"coda\" and \"echo\""
-            )),
-        }
-    }
-}
-
-impl From<BackendKind> for String {
-    fn from(kind: BackendKind) -> Self {
-        match kind {
-            BackendKind::Coda => "coda".to_owned(),
-            BackendKind::Echo => "echo".to_owned(),
-        }
-    }
-}
-
 /// The echo backend's settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -612,16 +582,16 @@ impl Config {
         self.validate_rest()
     }
 
-    /// The echo backend without `roots` and `default_folder`: it works in the bridge's
-    /// own folder.
+    /// No `roots` and no `default_folder`, which only Coda needs: the echo backend works in
+    /// the bridge's own folder, and Claude in the folder of its session.
     pub fn uses_bridge_folder(&self) -> bool {
-        self.backend == BackendKind::Echo
+        self.backend != BackendKind::Coda
             && self.roots.is_empty()
             && self.default_folder.as_os_str().is_empty()
     }
 
     /// The roots and the default folder's real path (a relative one is inside the first
-    /// root); the echo backend without them works in the bridge's folder `dir`. `None`
+    /// root); a backend without them works in `dir`. `None`
     /// when the default folder is not usable.
     pub fn folders(&self, dir: &Path) -> Option<(Vec<PathBuf>, PathBuf)> {
         if self.uses_bridge_folder() {
@@ -658,6 +628,13 @@ impl Config {
             }
             _ => Ok(()),
         }
+    }
+
+    /// Coda's section when Coda is the backend.
+    pub fn coda_program(&self) -> Option<CodaConfig> {
+        self.coda
+            .clone()
+            .filter(|_| self.backend == BackendKind::Coda)
     }
 
     /// [`Config::socket_url`], or the one derived from `api_url`.
@@ -860,7 +837,9 @@ mod tests {
         config["backend"] = json!("cortex");
         let error = load(&fixture, &config).unwrap_err().to_string();
         assert!(
-            error.contains("unknown backend \"cortex\": the backends are \"coda\" and \"echo\""),
+            error.contains(
+                "unknown backend \"cortex\": the backends are \"coda\", \"claude\" and \"echo\""
+            ),
             "{error}"
         );
     }

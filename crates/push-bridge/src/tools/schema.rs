@@ -7,11 +7,11 @@ use serde_json::{Value, json};
 const HANDLE: &str = "A push-messenger handle, like \"@alice\".";
 
 /// A JSON Schema string property.
-fn text_property(description: &str) -> Value {
+pub(crate) fn text_property(description: &str) -> Value {
     json!({ "type": "string", "description": description })
 }
 
-fn object_schema(properties: Value, required: &[&str]) -> Value {
+pub(crate) fn object_schema(properties: Value, required: &[&str]) -> Value {
     json!({
         "type": "object",
         "properties": properties,

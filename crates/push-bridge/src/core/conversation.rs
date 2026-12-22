@@ -227,7 +227,10 @@ impl<M: Messenger> Core<M> {
             tracing::info!(event = "command", name = command.name());
             return self.owner_command(command, input).await;
         }
-        if let Some(request) = self.open.first() {
+        self.close_withdrawn_requests();
+        if let Some(request) = self.open.first()
+            && self.is_typed_answer(&request.kind, &input.text)
+        {
             match cards::answer_from_text(&request.kind, &input.text) {
                 TypedOutcome::Answer(answer) => {
                     let request = self.open.remove(0);

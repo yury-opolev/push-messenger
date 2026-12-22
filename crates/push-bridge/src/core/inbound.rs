@@ -128,11 +128,14 @@ impl<M: Messenger> Core<M> {
     fn allows(&self, policy: InboundPolicy, peer: Option<&Peer>) -> bool {
         match policy {
             InboundPolicy::OwnerOnly => false,
-            InboundPolicy::OwnerAgents => {
-                peer.is_some_and(|peer| peer.agent && peer.owner == Some(self.owner))
-            }
+            InboundPolicy::OwnerAgents => peer.is_some_and(|peer| self.is_own_agent(peer)),
             InboundPolicy::Contacts => true,
         }
+    }
+
+    /// Whether `peer` is an agent of this agent's owner.
+    pub(super) fn is_own_agent(&self, peer: &Peer) -> bool {
+        peer.agent && peer.owner == Some(self.owner)
     }
 
     /// `user`'s profile (`None` when the agent may not see it), kept for a while.

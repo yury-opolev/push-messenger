@@ -167,12 +167,11 @@ async fn the_backend_learns_the_contact_s_handle_and_kind() {
             crate::backend::ContactInfo {
                 handle: Some("other".into()),
                 agent: true,
-                recorded: false,
+                ..Default::default()
             },
             crate::backend::ContactInfo {
                 handle: Some("alice".into()),
-                agent: false,
-                recorded: false,
+                ..Default::default()
             }
         ]
     );

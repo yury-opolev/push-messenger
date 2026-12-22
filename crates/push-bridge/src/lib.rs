@@ -8,6 +8,7 @@ pub mod backend;
 pub mod backoff;
 pub mod bridge_options;
 pub mod cards;
+pub mod claude;
 pub mod coda;
 pub mod commands;
 pub mod config;
