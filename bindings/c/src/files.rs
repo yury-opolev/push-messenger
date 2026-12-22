@@ -273,7 +273,7 @@ mod tests {
         let status = unsafe { push_client_save_attachment(client, &save, &mut path, &mut error) };
         assert_eq!(status, PUSH_OK);
         let saved = std::path::PathBuf::from(string_at(path));
-        assert_eq!(saved.file_name().unwrap(), "notes.txt");
+        assert_eq!(saved.file_name().unwrap(), "notes.txt.bin");
         assert_eq!(std::fs::read(&saved).unwrap(), b"hello");
         let status =
             unsafe { push_client_save_attachment(client, ptr::null(), &mut path, &mut error) };

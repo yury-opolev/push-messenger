@@ -170,7 +170,11 @@ mod tests {
     #[test]
     fn a_path_outside_the_roots_is_refused_whatever_it_is_called() {
         let f = fixture();
-        for path in ["../outside.txt", "sub/../../outside.txt"] {
+        for path in [
+            "../outside.txt",
+            "sub/../../outside.txt",
+            "missing/../../outside.txt",
+        ] {
             assert_eq!(load_in(&f, path), Err(FileError::OutsideRoots), "{path}");
         }
         let absolute = f.dir.path().join("outside.txt");

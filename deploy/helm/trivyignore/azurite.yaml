@@ -19,6 +19,9 @@
 # tedious (CVE-2026-150442): a SQL Server client that Azurite loads only for its SQL-based
 # blob metadata. The tests run the table service with in-memory persistence and never open a
 # SQL connection.
+#
+# mysql2 (CVE-2026-139877): a MySQL client that Azurite loads only for MySQL-backed metadata.
+# The tests run the table service with in-memory persistence and never open a MySQL connection.
 vulnerabilities:
   - id: CVE-2026-140044
     purls:
@@ -57,4 +60,9 @@ vulnerabilities:
     purls:
       - "pkg:npm/tedious@20.3.8"
     statement: SQL Server client used only by Azurite's SQL blob metadata; the tests use the in-memory table service
+    expired_at: 2027-01-15
+  - id: CVE-2026-139877
+    purls:
+      - "pkg:npm/mysql2@3.24.6"
+    statement: MySQL client used only by Azurite's MySQL-backed metadata; the tests use the in-memory table service
     expired_at: 2027-01-15

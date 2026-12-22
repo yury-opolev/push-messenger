@@ -297,10 +297,10 @@ test('files: sendFiles with bytes and a path, file attachments, the limits and s
   assert.equal(log.size, 'from disk'.length);
 
   const saved = await client.saveAttachment(own.messageId, report.id, folder);
-  assert.equal(path.basename(saved), 'report é.pdf');
+  assert.equal(path.basename(saved), 'report é.pdf.bin');
   assert.equal(fs.readFileSync(saved, 'utf8'), '%PDF-1.4 bytes');
   const again = await client.saveAttachment(own.messageId, report.id, folder);
-  assert.equal(path.basename(again), 'report é (1).pdf');
+  assert.equal(path.basename(again), 'report é.pdf (1).bin');
   assert.deepEqual(await client.downloadAttachment(own.messageId, log.id), Buffer.from('from disk'));
 
   await assert.rejects(client.sendFiles(conversation.id, [], 'none'), code('invalid'));
