@@ -36,15 +36,15 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 mod offers;
+mod open;
 
 use self::offers::capabilities;
+use self::open::open;
 use crate::SdkError;
 use crate::attachments::{AttachmentApi, UploadOutcome, upload_pending};
 use crate::credentials::Credentials;
@@ -777,17 +777,6 @@ fn next(counter: &mut u32) -> u32 {
     let attempt = *counter;
     *counter = counter.saturating_add(1);
     attempt
-}
-
-async fn open(endpoint: &Endpoint) -> Result<Socket, tokio_tungstenite::tungstenite::Error> {
-    let mut request = endpoint.socket_url.as_str().into_client_request()?;
-    if let Some(host) = &endpoint.host {
-        let value = HeaderValue::from_str(host)
-            .map_err(|error| tokio_tungstenite::tungstenite::Error::HttpFormat(error.into()))?;
-        request.headers_mut().insert("Host", value);
-    }
-    let (socket, _) = connect_async(request).await?;
-    Ok(socket)
 }
 
 async fn send_now(socket: &mut Socket, body: Body) -> Result<(), ()> {
