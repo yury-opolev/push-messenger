@@ -429,6 +429,9 @@ def storage():
     from copy import deepcopy
 
     defaults = render({})
+    database = next(d for d in defaults if d["kind"] == "StatefulSet" and d["metadata"]["name"].endswith("postgres"))
+    claim = database["spec"]["volumeClaimTemplates"][0]["spec"]["resources"]["requests"]["storage"]
+    assert claim, "the bundled database needs a storage size"
     assert not any(d["kind"] == "ServiceAccount" for d in defaults)
     for _, container in containers(defaults):
         assert not any(e["name"].startswith(("PUSH_ATTACHMENT_STORE", "PUSH_ATTACHMENT_KEY",

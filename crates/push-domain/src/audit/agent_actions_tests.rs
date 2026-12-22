@@ -375,6 +375,48 @@ async fn events_the_bridge_dropped_leave_a_record_of_the_gap() {
 }
 
 #[tokio::test]
+async fn a_permission_decision_names_the_owner_and_refuses_another_approver() {
+    let (svc, owner, agent, chat) = world(config()).await;
+    let stranger = user(&svc).await;
+    let decided = |decision, approver: Option<UserId>| {
+        event(
+            Some(chat),
+            Payload::PermissionDecided(PermissionDecided {
+                request: label("run_command"),
+                decision,
+                approver: approver.map(|id| id.0),
+                opened_at: None,
+            }),
+        )
+    };
+    let events = vec![
+        decided(PermissionDecision::Allowed, Some(stranger)),
+        decided(PermissionDecision::Denied, None),
+        decided(PermissionDecision::Allowed, Some(owner)),
+        decided(PermissionDecision::Expired, Some(stranger)),
+    ];
+
+    svc.record_agent_actions(agent, batch(events))
+        .await
+        .unwrap();
+
+    let records = records(&svc).await;
+    let approvers: Vec<_> = records
+        .iter()
+        .filter_map(|record| match payload(record) {
+            Payload::PermissionDecided(decided) => Some(decided.approver),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(approvers, [Some(owner.0), Some(owner.0), None]);
+    let expected = ActionsDropped {
+        buffer_full: 0,
+        not_member: 1,
+    };
+    assert_eq!(gaps(&records), [expected]);
+}
+
+#[tokio::test]
 async fn events_of_a_conversation_the_agent_is_not_in_are_counted_in_the_gap() {
     let (svc, owner, agent, chat) = world(config()).await;
     let stranger = user(&svc).await;

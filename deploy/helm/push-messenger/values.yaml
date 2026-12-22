@@ -545,7 +545,7 @@ audit:
     expiryDays: 30
     label: Confidential
   # true records the live messages of the conversations that were already recorded when it
-  # first ran, once ever (docs/audit-trail.md, "Backfill"). message-svc runs it after migration 0030.
+  # first ran, once ever (docs/audit-trail.md, "Backfill"). message-svc runs it after migration 0031.
   # Switching it off and on again never repeats it.
   backfill: false
 
@@ -670,6 +670,8 @@ postgres:
   # off, so that the one-time SQL for an existing volume (docs/audit-trail.md) can read them.
   auditPassword: ""
   auditOwnerPassword: ""
+  # Size of the volume.
+  storage: 1Gi
   # Empty: the cluster's default storage class.
   storageClassName: ""
   resources:

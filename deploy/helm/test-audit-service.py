@@ -288,6 +288,9 @@ def check_refusals():
             "GCS sink not implemented yet")
     refused(lambda v: v["auditService"].update(archiveUrl="https://files.example/trail"),
             "an https:// archive must be an Azure container")
+    refused(lambda v: (v["audit"]["retention"].update(legalHold=True),
+                       v["auditService"].update(archiveUrl="s3://bucket/trail")),
+            "audit.retention.legalHold needs an Azure archive")
     refused(lambda v: v["auditService"].update(unlockedArchive=False), "cannot be locked")
     refused(lambda v: v["auditService"].update(volume={}), "set auditService.volume")
     refused(lambda v: v["auditService"].update(archiveUrl="file:///etc/trail"),

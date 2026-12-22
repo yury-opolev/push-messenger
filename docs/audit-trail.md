@@ -69,7 +69,7 @@ The chart and the services refuse these settings with the same words:
 - `onSinkFailure: failClosed` without `sink.primary`.
 - `erasure: cryptoShred` without `hot.backend: postgres`, which keeps the data keys.
 - `hot.days` over `retention.deletedAccountDays`, with a hot store and `erasure: none`. Deleting the hot rows of a deleted account would break the hot day.
-- `retention.legalHold: true` with an archive that is not on Azure. The service refuses it at start.
+- `retention.legalHold: true` with an archive that is not on Azure. The service refuses it at start, and the chart refuses it when `auditService.archiveUrl` is not an Azure blob URL.
 
 ### Retention of deleted accounts
 
@@ -132,6 +132,8 @@ message-svc reads the settings file at start, checks it and logs it. Settings th
 ### Preview only
 
 Audit is a preview. Use it in staging only. Turning audit on also needs `PUSH_AUDIT_PREVIEW=1`, or message-svc and push-audit refuse to start.
+
+Branch builds before the merge migrated the migrations as 0025 to 0030. They are now 0026 to 0031. Recreate a preview database that a branch build migrated. Do not upgrade it in place.
 
 ### The outbox
 
@@ -315,7 +317,7 @@ push-bridge keeps its events in a buffer in memory. It sends a batch every two s
 - Each connection starts with a batch that names the versions of the bridge, the tray, and the backend, even with no events. So an idle agent still reports.
 - A turn records `started` with its provenance, and then `finished`, `interrupted`, `cancelled`, `failed` or `timed_out`. Provenance names the backend and its version, the bridge, and the tray that started it. The model is recorded only when the backend reports it. A failed turn has an error code such as `backend_exited`, never an error message.
 - A tool call records what the policy did: `allowed`, `held`, `refused` or `blocked`, with the reason code. The `action_id` of a held action is the id of its `held_action.decided` record. Arguments leave out texts that are recorded as messages already. A path outside the allowed roots is not recorded.
-- A permission prompt records one `permission.decided` record when a person answers it, with the time it opened. A prompt that expires, or that is declined with its turn, is recorded too, without an approver.
+- A permission prompt records one `permission.decided` record when a person answers it, with the time it opened. The server names the agent's owner as the approver of an allowed or denied prompt. The bridge is the agent's own code, so a record that names another approver is refused and counted in `agent.actions_dropped` as `not_member`. A prompt that expires, or that is declined with its turn, is recorded too, without an approver.
 - The loop guard records `agent.loop_paused` for the chat that it paused.
 
 ### Ids

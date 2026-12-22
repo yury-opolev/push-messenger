@@ -4,6 +4,16 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+### Changed
+
+- **Recreate preview databases that a pre-merge branch build migrated.** The audit migrations
+  were renumbered from 0025–0030 to 0026–0031. A database that a branch build migrated holds the
+  old numbers and cannot be upgraded in place. Recreate it. Audit is a preview, for staging only.
+- The server names the agent's owner as the approver of a `permission.decided` record. It refuses
+  and counts a record whose approver is someone else.
+- The chart refuses `audit.retention.legalHold: true` when `auditService.archiveUrl` is not an
+  Azure blob URL.
+
 ### Added
 
 - **Audit trail with the bundled PostgreSQL (preview).** `auditService.enabled` no longer needs an

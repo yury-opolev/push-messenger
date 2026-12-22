@@ -65,6 +65,9 @@ cannot be locked, so it needs the development override.
 {{- end -}}
 {{- if not (kindIs "map" $service.volume) -}}{{- fail "auditService.volume must be a Kubernetes VolumeSource object" -}}{{- end -}}
 {{- include "push.checkAuditArchive" . -}}
+{{- if and .Values.audit.retention.legalHold (not (regexMatch "^https://[^/]+\\.blob\\.core\\.windows\\.net/" (toString $service.archiveUrl))) -}}
+{{- fail "audit.retention.legalHold needs an Azure archive; other stores have no legal hold" -}}
+{{- end -}}
 {{- include "push.checkAuditStore" (dict "name" "auditService.stagingUrl" "value" $service.stagingUrl "root" .) -}}
 {{- if eq (trimSuffix "/" $service.archiveUrl) (trimSuffix "/" $service.stagingUrl) -}}
 {{- fail "auditService.stagingUrl must differ from auditService.archiveUrl: staging is deleted, the archive is locked" -}}

@@ -14,9 +14,9 @@ use push_domain::{
 use push_proto::internal::v1::messaging_server::Messaging as MessagingRpc;
 use push_proto::internal::v1::{IdentifyRequest, SendRequest, SyncRequest};
 use push_proto::v1::{
-    AgentAction, AgentLoopPaused, AgentMcpCall, AgentMcpStatus, AgentOutcome, AgentToolCall,
-    AgentTurn, AgentTurnPhase, Capability, ContentType, Deliver, ErrorCode, RecordAgentActions,
-    Send, agent_action,
+    AgentAction, AgentLoopPaused, AgentMcpCall, AgentMcpStatus, AgentOutcome, AgentPermission,
+    AgentPermissionDecision, AgentToolCall, AgentTurn, AgentTurnPhase, Capability, ContentType,
+    Deliver, ErrorCode, RecordAgentActions, Send, agent_action,
 };
 use push_proto::{error_from_status, id_bytes};
 use tonic::{Code, Request, Status};
@@ -508,4 +508,32 @@ async fn a_batch_over_the_byte_limit_is_invalid_and_a_smaller_one_is_taken() {
     assert!(refused.message().contains("split"), "{}", refused.message());
     assert!(records(&world).await.is_empty());
     assert!(record(&world.svc, world.agent, fits).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_permission_decision_is_attributed_to_the_owner_whatever_the_bridge_says() {
+    let world = world(Some(config())).await;
+    let stranger = UserId::new();
+    let decided = |approver: UserId| AgentAction {
+        event: Some(agent_action::Event::Permission(AgentPermission {
+            request: "run_command".into(),
+            decision: AgentPermissionDecision::Allowed.into(),
+            approver: id_bytes(approver.0),
+            ..AgentPermission::default()
+        })),
+        ..AgentAction::default()
+    };
+
+    let call = batch(vec![decided(stranger), decided(world.owner)]);
+    record(&world.svc, world.agent, call).await.unwrap();
+
+    let approvers: Vec<_> = records(&world)
+        .await
+        .iter()
+        .filter_map(|record| match payload(record) {
+            Payload::PermissionDecided(decided) => Some(decided.approver),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(approvers, [Some(world.owner.0)]);
 }

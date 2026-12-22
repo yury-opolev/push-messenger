@@ -2,7 +2,7 @@
 //! prompts. The agent's bridge sends them in batches (docs/audit-trail.md).
 
 use chrono::{DateTime, Utc};
-use push_audit::record::agent::{ActionTaken, ActionsDropped, McpCall};
+use push_audit::record::agent::{ActionTaken, ActionsDropped, McpCall, PermissionDecision};
 use push_audit::record::{Actor, Payload, Timestamp};
 use push_audit::{Content, EventFamily};
 use uuid::Uuid;
@@ -147,11 +147,14 @@ async fn record_event<T: Tx>(
     now: DateTime<Utc>,
 ) -> DomainResult<Verdict> {
     let (actor, state) = who;
+    let Some(payload) = attributed(event.payload, state) else {
+        return Ok(Verdict::NotMember);
+    };
     let verdict = verdict(tx, settings, state, event.conversation).await?;
     if !matches!(verdict, Verdict::Recorded) {
         return Ok(verdict);
     }
-    let mut draft = Draft::new(actor.clone(), now, with_content(settings, event.payload));
+    let mut draft = Draft::new(actor.clone(), now, with_content(settings, payload));
     draft.conversation = event.conversation;
     let mut record = draft.build(settings);
     record.client_ts = event.client_ts.map(Timestamp);
@@ -189,6 +192,22 @@ async fn verdict<T: Tx>(
         Verdict::NotRecorded
     })
 }
+/// A person's answer to a permission prompt is the agent's owner's: the server names the
+/// owner as the approver and refuses a payload that names anyone else, because the bridge
+/// is the agent's own code. An expired prompt has no approver.
+fn attributed(payload: Payload, agent: &AuditMember) -> Option<Payload> {
+    let Payload::PermissionDecided(mut decided) = payload else {
+        return Some(payload);
+    };
+    let owner = agent.owner.map(|owner| owner.0);
+    decided.approver = match (decided.decision, decided.approver) {
+        (PermissionDecision::Expired, _) => None,
+        (_, Some(claimed)) if Some(claimed) != owner => return None,
+        _ => owner,
+    };
+    Some(Payload::PermissionDecided(decided))
+}
+
 /// The payload as the settings keep it: without arguments for `content: metadata`.
 fn with_content(settings: &AuditSettings, payload: Payload) -> Payload {
     if settings.config().content == Content::Full {
