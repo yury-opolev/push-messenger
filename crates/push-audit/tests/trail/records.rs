@@ -101,6 +101,13 @@ fn each_kind_belongs_to_its_family() {
         (RecordKind::MessageDeleted, Some(EventFamily::Deletes)),
         (RecordKind::AttachmentStored, Some(EventFamily::Attachments)),
         (RecordKind::CallEnded, Some(EventFamily::Calls)),
+        (RecordKind::MessageBackfilled, Some(EventFamily::Messages)),
+        (
+            RecordKind::ConversationBackfilled,
+            Some(EventFamily::System),
+        ),
+        (RecordKind::BackfillStarted, None),
+        (RecordKind::BackfillFinished, None),
         (RecordKind::MembershipChanged, Some(EventFamily::System)),
         (RecordKind::McpCall, Some(EventFamily::AgentActions)),
         (RecordKind::SinkOutage, None),

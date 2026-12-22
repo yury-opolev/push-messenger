@@ -92,6 +92,15 @@ fn a_stored_attachment_and_a_deleted_message_name_theirs() {
         erased_body: None,
         erased_attachments: vec![attachment(5, AttachmentProof::Metadata)],
     });
+    let backfilled = Payload::MessageBackfilled(push_audit::record::backfill::MessageBackfilled {
+        message_id: Uuid::from_u128(9),
+        content_type: ContentType::Text,
+        body: None,
+        answer: None,
+        attachments: vec![attachment(6, AttachmentProof::Metadata)],
+        stored_sent_at: None,
+        edited: false,
+    });
 
     assert_eq!(
         entries(&line(stored).1)[0].attachment_id,
@@ -100,6 +109,10 @@ fn a_stored_attachment_and_a_deleted_message_name_theirs() {
     assert_eq!(
         entries(&line(deleted).1)[0].attachment_id,
         Uuid::from_u128(5)
+    );
+    assert_eq!(
+        entries(&line(backfilled).1)[0].attachment_id,
+        Uuid::from_u128(6)
     );
 }
 

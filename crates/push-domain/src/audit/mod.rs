@@ -11,6 +11,10 @@ mod allowed;
 mod attachment_copy;
 #[cfg(test)]
 mod attachment_copy_tests;
+mod backfill;
+#[cfg(test)]
+mod backfill_tests;
+mod backfill_tx;
 mod calls;
 mod contacts;
 mod conversations;
@@ -46,6 +50,8 @@ use uuid::Uuid;
 pub use agent_actions::{AgentActionBatch, AgentEvent};
 pub(crate) use allowed::{action_held, connection_policy, held_action, policies};
 pub use attachment_copy::object_name as attachment_object_name;
+pub use backfill::BackfillStep;
+pub use backfill_tx::{AuditBackfillTx, BackfillCursor, BackfillProgress, BackfillState};
 pub(crate) use calls::call_ended;
 pub(crate) use contacts::{
     ContactStep, Request, contact_changed, contact_removed, contact_requested,
@@ -109,6 +115,13 @@ impl<S, C, N> Messaging<S, C, N> {
     /// Whether the service records for the audit trail.
     pub fn audit_enabled(&self) -> bool {
         self.audit.is_some()
+    }
+
+    /// Whether audit is on with `backfill: true`, so the backfill may run.
+    pub fn backfill_enabled(&self) -> bool {
+        self.audit
+            .as_deref()
+            .is_some_and(|settings| settings.config().backfill)
     }
 
     /// The time now, with the audit settings that a change records under.

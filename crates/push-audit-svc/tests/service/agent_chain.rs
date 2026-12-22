@@ -12,7 +12,7 @@ use push_audit_svc::hot::archive_query::scan;
 use push_audit_svc::hot::query::ActorRole;
 use push_audit_svc::hot::{HotReader, Query};
 use push_domain::InMemoryStore;
-use push_testkit::{AgentChain, Backend, SECRETS, agent_chain};
+use push_testkit::{Backend, SECRETS, agent_chain};
 use uuid::Uuid;
 
 use crate::common::{Memory, at, day, memory, resume};
@@ -30,13 +30,13 @@ impl Backend for InMemory {
 }
 
 /// The chain's records, chained into the archive and finalized on the day they were made.
-async fn archived(chain: &AgentChain) -> Memory {
+pub(crate) async fn archived(records: &[AuditRecord]) -> Memory {
     let memory = memory();
     let mut ledger = memory.ledger.clone();
     let mut archive = resume(&memory.stores, &mut ledger, "2026-01-01", 1).await;
     archive.roll(&mut ledger, day("2026-01-01")).await.unwrap();
     let queued = (1..)
-        .zip(chain.records.clone())
+        .zip(records.iter().cloned())
         .map(|(id, record)| Queued { id, record })
         .collect();
     archive
@@ -47,7 +47,7 @@ async fn archived(chain: &AgentChain) -> Memory {
     memory
 }
 
-fn query(conversation: Option<Uuid>, actor: Option<(Uuid, ActorRole)>) -> Query {
+pub(crate) fn query(conversation: Option<Uuid>, actor: Option<(Uuid, ActorRole)>) -> Query {
     Query {
         from: day("2026-01-01"),
         to: day("2026-01-01"),
@@ -58,7 +58,7 @@ fn query(conversation: Option<Uuid>, actor: Option<(Uuid, ActorRole)>) -> Query 
 
 /// What an export of `query` gives from the hot store and from the archive alone: the same
 /// lines, and the records in them.
-async fn exports(memory: &Memory, query: &Query) -> (Vec<String>, Vec<AuditRecord>) {
+pub(crate) async fn exports(memory: &Memory, query: &Query) -> (Vec<String>, Vec<AuditRecord>) {
     let hot: Arc<dyn HotReader> = Arc::new(hot_of(memory, &["2026-01-01"]).await);
     let mut ledger = memory.ledger.clone();
     let scanned = scan(&memory.stores, &mut ledger, 0, query).await.unwrap();
@@ -87,7 +87,7 @@ fn payloads(records: &[AuditRecord]) -> Vec<&Payload> {
 #[tokio::test]
 async fn a_request_is_followable_through_the_exports_by_conversation_and_by_actor() {
     let chain = agent_chain(&InMemory).await;
-    let memory = archived(&chain).await;
+    let memory = archived(&chain.records).await;
 
     let (_, between_agents) = exports(&memory, &query(Some(chain.agents_chat), None)).await;
     let (_, of_first) = exports(
@@ -135,7 +135,7 @@ async fn a_request_is_followable_through_the_exports_by_conversation_and_by_acto
 #[tokio::test]
 async fn the_second_agents_export_holds_its_refusal_its_permission_provenance_and_mcp_call() {
     let chain = agent_chain(&InMemory).await;
-    let memory = archived(&chain).await;
+    let memory = archived(&chain.records).await;
 
     let (_, records) = exports(
         &memory,
@@ -159,7 +159,7 @@ async fn the_second_agents_export_holds_its_refusal_its_permission_provenance_an
 #[tokio::test]
 async fn no_secret_of_the_table_is_in_any_export() {
     let chain = agent_chain(&InMemory).await;
-    let memory = archived(&chain).await;
+    let memory = archived(&chain.records).await;
     let queries = [
         query(None, None),
         query(Some(chain.agents_chat), None),

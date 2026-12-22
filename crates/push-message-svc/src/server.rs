@@ -200,7 +200,7 @@ pub async fn serve(
     })
     .await;
     match seeded {
-        Ok(Some(_)) => {}
+        Ok(Some(_)) => crate::audit_backfill::start(&messaging, &shutdown),
         Ok(None) => {
             store.close().await;
             return finish(health_server).await;

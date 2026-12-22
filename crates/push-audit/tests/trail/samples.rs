@@ -4,6 +4,9 @@ use push_audit::record::agent::{
     ActionOutcome, ActionTaken, ActionsDropped, CorrelationQuality, LoopPaused, McpCall, McpStatus,
     PermissionDecided, PermissionDecision, Provenance, TurnChanged, TurnPhase,
 };
+use push_audit::record::backfill::{
+    BackfillFinished, BackfillStarted, ConversationBackfilled, MessageBackfilled,
+};
 use push_audit::record::chat::{
     Attachment, AttachmentAccessed, AttachmentProof, AttachmentStored, CallDirection, CallEnded,
     CardAnswer, ContentType, MessageDeleted, MessageEdited, MessageSent,
@@ -167,6 +170,24 @@ fn chat_samples() -> Vec<AuditRecord> {
             outcome: label("completed"),
             started_by_agent: false,
         })),
+        record(Payload::MessageBackfilled(MessageBackfilled {
+            message_id: id(34),
+            content_type: ContentType::Text,
+            body: Some("older".to_string()),
+            answer: None,
+            attachments: vec![attachment(AttachmentProof::Hash(Hash([7; 32])))],
+            stored_sent_at: Some(at("2026-01-05T08:00:00.000000Z")),
+            edited: true,
+        })),
+        record(Payload::MessageBackfilled(MessageBackfilled {
+            message_id: id(35),
+            content_type: ContentType::Rich,
+            body: None,
+            answer: None,
+            attachments: Vec::new(),
+            stored_sent_at: None,
+            edited: false,
+        })),
     ]
 }
 
@@ -228,6 +249,11 @@ fn system_samples() -> Vec<AuditRecord> {
             action_id: id(60),
             decision: Decision::Approved,
             approver: id(1),
+        })),
+        record(Payload::ConversationBackfilled(ConversationBackfilled {
+            conversation_kind: ConversationKind::Group,
+            title: Some("Team".to_string()),
+            stored_created_at: Some(at("2026-01-04T08:00:00.000000Z")),
         })),
     ]
 }
@@ -353,6 +379,14 @@ fn trail_samples() -> Vec<AuditRecord> {
             attachment_id: id(40),
             object: "attachments/2026-12-20/00000000-0000-0000-0000-000000000028".to_string(),
             reason: label("source_missing"),
+        })),
+        trail_record(Payload::BackfillStarted(BackfillStarted {
+            cutoff: at("2026-12-20T09:30:00.123456Z"),
+        })),
+        trail_record(Payload::BackfillFinished(BackfillFinished {
+            cutoff: at("2026-12-20T09:30:00.123456Z"),
+            conversations: 3,
+            messages: 120,
         })),
     ]
 }

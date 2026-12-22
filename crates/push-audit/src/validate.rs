@@ -208,15 +208,23 @@ fn warnings(config: &AuditConfig) -> Vec<String> {
         (retention.days, retention.deleted_account_days),
         (Some(days), Some(deleted)) if days != deleted
     );
+    let mut warnings = Vec::new();
     if differs && config.erasure == Erasure::None {
-        return vec![
+        warnings.push(
             "audit.retention.deletedAccountDays differs from audit.retention.days while audit.erasure is none. \
              The storage lock keeps every record for the longer period. The shorter one applies only to \
              exports and the hot store."
                 .to_string(),
-        ];
+        );
     }
-    Vec::new()
+    if config.backfill && !config.enabled {
+        warnings.push(
+            "audit.backfill does nothing while audit.enabled is false. The backfill runs once, \
+             in the run that first has audit on with it."
+                .to_string(),
+        );
+    }
+    warnings
 }
 
 fn require(present: bool, path: &str, problems: &mut Vec<String>) {

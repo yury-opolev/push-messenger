@@ -9,9 +9,11 @@ use uuid::Uuid;
 
 use super::{InMemoryTx, missing, views};
 use crate::attachments::BlobRecord;
+
+mod backfill;
 use crate::audit::{
-    AgentVersions, AuditMember, AuditRun, AuditStart, AuditTx, MemberView, OptOutChange, OutboxRow,
-    RecordedMessage, RecordingState, decode_record, encode_record,
+    AgentVersions, AuditMember, AuditRun, AuditStart, AuditTx, BackfillState, MemberView,
+    OptOutChange, OutboxRow, RecordedMessage, RecordingState, decode_record, encode_record,
 };
 use crate::error::{DomainError, DomainResult};
 use crate::ids::{AttachmentId, ConversationId, MessageId, UserId};
@@ -49,6 +51,8 @@ pub(super) struct AuditState {
     agent_clients: HashMap<UserId, (AgentVersions, DateTime<Utc>)>,
     /// The queued copies of attachment bytes: the attachment of each object.
     copies: HashMap<AttachmentId, AttachmentId>,
+    /// The one-time backfill's row.
+    pub(super) backfill: Option<BackfillState>,
 }
 
 impl AuditState {

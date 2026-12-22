@@ -42,6 +42,7 @@ pub fn entries(line: &str) -> Vec<AttachmentEntry> {
 pub fn entries_of(record_id: Uuid, payload: &Payload) -> Vec<AttachmentEntry> {
     let attachments: &[Attachment] = match payload {
         Payload::MessageSent(sent) => &sent.attachments,
+        Payload::MessageBackfilled(backfilled) => &backfilled.attachments,
         Payload::MessageDeleted(deleted) => &deleted.erased_attachments,
         Payload::AttachmentStored(stored) => std::slice::from_ref(&stored.attachment),
         _ => &[],

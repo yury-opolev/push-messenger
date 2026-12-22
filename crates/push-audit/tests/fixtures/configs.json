@@ -79,7 +79,8 @@
     { "name": "URL export target", "patch": { "exports": { "allowedTargets": ["/var/push-audit-exports", "https://audit.blob.example/exports"] } } },
     { "name": "postgres IPv6 host", "patch": { "hot": { "postgres": { "host": "[2001:db8::5]:5432" } } } },
     { "name": "postgres host and port", "patch": { "hot": { "postgres": { "host": "db.example:5432", "auth": "entra" } } } },
-    { "name": "no tiering", "patch": { "tiering": { "coolAfterDays": null, "coldAfterDays": null } } }
+    { "name": "no tiering", "patch": { "tiering": { "coolAfterDays": null, "coldAfterDays": null } } },
+    { "name": "one-time backfill with attachment bytes", "patch": { "backfill": true, "attachments": "bytes" } }
   ],
   "invalid": [
     { "name": "enabled without primary sink", "patch": { "sink": { "primary": null } }, "error": "audit.enabled requires audit.sink.primary" },

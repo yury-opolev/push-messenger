@@ -6,6 +6,19 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **One-time backfill (preview).** `audit.backfill: true` now works. message-svc records the live
+  messages of the conversations that are recorded when it first runs, once ever. It queues
+  `backfill.started`, `conversation.backfilled`, `message.backfilled` and `backfill.finished`
+  through the normal outbox, so they join the same chain at the time they are written. Each
+  record says when the message was sent as the chat database stores it (`stored_sent_at`), and
+  never claims that as the time it occurred. Deleted messages and messages recorded live are
+  skipped, and `content`, opt-outs and `cryptoShred` apply as for a send. The backfill waits
+  while the sink is down or the outbox is over half of `buffer.maxRecords`, so it never makes a
+  record refused or a send fail. A crash resumes at the cursor. A second replica takes turns.
+  The new migration is `0029_audit_backfill.sql` in the messaging database: run
+  `push-message-svc migrate` before turning it on. Settings that turn `backfill` on while audit is
+  off now warn. Switching it off and on again does not repeat it.
+
 - **Forwarding sinks (preview).** `audit.sink.export` now works. push-audit sends each archived
   record line, byte for byte, to an OTLP/HTTP JSON endpoint, a webhook or a syslog server. The
   copy never slows the drain. Each sink queues up to 10 000 lines and drops the rest. Metrics

@@ -18,6 +18,7 @@
 mod attachments;
 mod audit;
 mod audit_agents;
+mod audit_backfill;
 mod audit_capacity;
 mod audit_config;
 mod audit_copy;

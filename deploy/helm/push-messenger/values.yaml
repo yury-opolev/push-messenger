@@ -533,6 +533,9 @@ audit:
     allowedTargets: [/var/push-audit-exports]
     expiryDays: 30
     label: Confidential
+  # true records the live messages of the conversations that are recorded when it first runs,
+  # once ever (docs/audit-trail.md, "Backfill"). message-svc runs it after migration 0029.
+  # Switching it off and on again never repeats it.
   backfill: false
 
 # The audit sink writer push-audit (docs/audit-trail.md, "The chart"). Off by default.

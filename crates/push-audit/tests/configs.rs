@@ -100,6 +100,16 @@ fn a_shorter_deleted_account_retention_without_erasure_warns() {
 }
 
 #[test]
+fn a_backfill_while_audit_is_off_warns_that_it_does_nothing() {
+    let off = base_with(json!({ "enabled": false, "backfill": true }));
+    let warnings = off.validate().unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("audit.backfill"), "{warnings:?}");
+    let on = base_with(json!({ "backfill": true }));
+    assert_eq!(on.validate().unwrap(), Vec::<String>::new());
+}
+
+#[test]
 fn the_version_ignores_key_order_and_spelled_out_defaults() {
     let short = AuditConfig::from_json(r#"{"enabled":true,"scope":"agents"}"#).unwrap();
     let reordered =

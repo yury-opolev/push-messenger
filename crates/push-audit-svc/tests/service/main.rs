@@ -7,6 +7,7 @@ mod admin_pg;
 mod admin_start;
 mod agent_chain;
 mod archive;
+mod backfill;
 mod bridges;
 mod capacity;
 mod common;

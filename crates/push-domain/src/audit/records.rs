@@ -176,14 +176,14 @@ async fn appended<T: Tx>(
         .ok_or_else(|| DomainError::Store("the appended entry is missing".into()))
 }
 /// A body as the record keeps it: not at all with `content: metadata`.
-fn text(content: Content, body: Option<&[u8]>) -> Option<String> {
+pub(super) fn text(content: Content, body: Option<&[u8]>) -> Option<String> {
     match content {
         Content::Full => body.map(|body| String::from_utf8_lossy(body).into_owned()),
         Content::Metadata => None,
     }
 }
 
-fn content_type(content_type: ContentType) -> RecordContentType {
+pub(super) fn content_type(content_type: ContentType) -> RecordContentType {
     match content_type {
         ContentType::Rich => RecordContentType::Rich,
         ContentType::Answer => RecordContentType::Answer,
@@ -193,7 +193,7 @@ fn content_type(content_type: ContentType) -> RecordContentType {
 }
 
 /// The card and the options an answer chose. They are metadata, so every setting keeps them.
-fn card_answer(entry: &Entry) -> Option<CardAnswer> {
+pub(super) fn card_answer(entry: &Entry) -> Option<CardAnswer> {
     if entry.content_type != ContentType::Answer {
         return None;
     }
@@ -207,7 +207,7 @@ fn card_answer(entry: &Entry) -> Option<CardAnswer> {
 /// The attachments of `message` as the record lists them, when `include` selects them. The
 /// record of a send passes `copying`, which queues the copy of the bytes under `attachments:
 /// bytes`. Any other record only names the proof.
-async fn attachments<T: Tx>(
+pub(super) async fn attachments<T: Tx>(
     tx: &mut T,
     settings: &AuditSettings,
     message: MessageId,

@@ -34,7 +34,7 @@ The chart writes that file as `audit.json` in the ConfigMap `<release>-audit`. I
 | `onSinkFailure` | `buffer` | `buffer` or `failClosed` |
 | `buffer.maxRecords` | `1000000` | The outbox bound while the sink is down. |
 | `exports` | `[/var/push-audit-exports]`, `30`, `Confidential` | `allowedTargets`, `expiryDays`, `label` |
-| `backfill` | `false` | `true` records the current chat state once. |
+| `backfill` | `false` | `true` records the live messages of recorded conversations once ever. See [backfill](#backfill). |
 
 The archive format is `jsonl` for now. Parquet needs a large new dependency, so it comes in a later stage.
 
@@ -169,7 +169,7 @@ The same rule decides the records of other changes. A change in a conversation i
 | A deleted agent's relationships end. | `contact.changed`, marked `automatic` | The deleted agent |
 | A person issues or revokes an invite. | `invite.changed` | The person |
 | An owner changes an agent's connection, inbound, outgoing or call policy. | `policy.changed` | The owner |
-| An owner approves or declines an agent's held action. | `held_action.decided` | The agent |
+| An owner approves or declines an agent's held action. | `held_action.decided`, `conversation.backfilled` | The agent |
 | An owner enrolls an agent. | `agent.enrolled` | The owner |
 | A person or agent is deleted. Always, while audit is on. | `account.deleted` | The server |
 | A call ends. | `call.ended` | The caller |
@@ -908,6 +908,36 @@ An export adds `attachments/<attachment id>` to its package, decrypted and check
 
 push-audit needs the settings `PUSH_ATTACHMENT_STORE_*` and `PUSH_ATTACHMENT_KEY_*` of message-svc. It refuses to start with `attachments: bytes` and the family `attachments` without them. It opens the store and the key when the first copy is due, not at start. If they cannot be opened, push-audit logs a warning and tries again, and the status and metrics show the copies that wait. The default is `attachments: hash`, so `bytes` is an opt-in. It uses the key only to unwrap. On Azure, give its identity the role Storage Blob Data Reader on the attachment container. Give it the data actions `Microsoft.KeyVault/vaults/keys/read` and `Microsoft.KeyVault/vaults/keys/unwrap/action` on the key, in a custom role, and nothing else. The key provider reads the properties of the key when it opens, which needs `read`. This is a residual risk: push-audit can unwrap the data key of every attachment. Keep its identity apart from message-svc's. Local keys are 32-byte files, and the trail key must still differ from the attachment key.
 
+## Backfill
+
+With `backfill: true`, message-svc records the messages that were stored before the trail, once ever. Use it when audit is turned on for a deployment that already has chat history.
+
+### What it records
+
+- The conversations that the rule records when the backfill runs, with their current members and opt-outs. `scope`, `optOut`, `include` and `content` apply as they do to a live message.
+- Live messages only. A deleted message is skipped. An edited message is recorded as it is now, with `edited: true`. Earlier versions are not rebuilt.
+- A message that the trail recorded when it was sent is skipped.
+- `backfill.started` and `backfill.finished`, which have no family and carry the cutoff time and the counts. `conversation.backfilled` lists the current members once for each conversation. `message.backfilled` holds the message as stored.
+- A conversation that the backfill finds recorded for the first time is announced to its members as at a send, with a `recording.changed` record.
+
+The records go through the same outbox, so they join the same chain at the time the backfill wrote them. Nothing is back-dated and no chain is rebuilt. Their `occurred_at` is the backfill time.
+
+`stored_sent_at` is the send time as the chat database stores it. The trail did not witness it, and it is never the `occurred_at` of the record. The actor is the original sender. With `erasure: cryptoShred`, the payload is sealed under that account's key like any other.
+
+With `content: metadata`, bodies and titles are left out. With `attachments: bytes`, the backfill queues the copy of each attachment as a send does. An attachment whose object is gone keeps its hash only.
+
+Each message is marked as recorded. A later edit or delete of it therefore records the body it replaces, as for a live message, when `content` is `full`.
+
+### How it runs
+
+Every replica with the setting loops over batches of at most 200 messages of one conversation. A batch is one transaction. It holds the row `messaging.audit_backfill` (migration `0029_audit_backfill.sql`), takes the conversation's lock, queues the records and moves the cursor. A crash between batches loses nothing and repeats nothing. Replicas take turns on the row.
+
+The row stays after the backfill ends, so it runs once ever. Switching `backfill` off and on again does not repeat it. A run with `backfill: false` or audit off does nothing and stores nothing.
+
+The backfill yields to live traffic. It waits 30 seconds while the sink writer's heartbeat is stale or the outbox holds more than half of `buffer.maxRecords`. A batch that finds the bound reached rolls back. So it never makes a live record refused, and never makes a send fail under `failClosed`.
+
+Residual risks: the cutoff is the time of the first batch, and the trail holds no earlier witness of a backfilled message. A message that was edited or deleted before the backfill shows only its last state, or nothing.
+
 ## Admin access
 
 An admin reads the status of the trail and exports it through the admin listener. The `push-admin` command line is its client. Every use of the listener is recorded in the trail itself.
@@ -1071,14 +1101,14 @@ A reader refuses a line that repeats a key in any object, at any depth. It refus
 
 | Family | Kinds |
 | --- | --- |
-| `messages` | `message.sent` |
+| `messages` | `message.sent`, `message.backfilled` |
 | `edits` | `message.edited` |
 | `deletes` | `message.deleted` |
 | `attachments` | `attachment.stored`, `attachment.accessed` |
 | `calls` | `call.ended` |
-| `system` | `conversation.created`, `conversation.renamed`, `membership.changed`, `conversation.hidden`, `contact.changed`, `invite.changed`, `policy.changed`, `agent.enrolled`, `account.deleted`, `held_action.decided` |
+| `system` | `conversation.created`, `conversation.renamed`, `membership.changed`, `conversation.hidden`, `contact.changed`, `invite.changed`, `policy.changed`, `agent.enrolled`, `account.deleted`, `held_action.decided`, `conversation.backfilled` |
 | `agentActions` | `agent.turn`, `agent.action`, `mcp.call`, `permission.decided`, `agent.loop_paused`, `agent.actions_dropped` |
-| always recorded | `audit.config`, `recording.changed`, `opt_out.changed`, `sink.outage`, `audit.access`, `keys.destroyed`, `archive.unverified`, `outbox.quarantined`, `attachment.copy_failed` |
+| always recorded | `audit.config`, `recording.changed`, `opt_out.changed`, `sink.outage`, `audit.access`, `keys.destroyed`, `archive.unverified`, `outbox.quarantined`, `attachment.copy_failed`, `backfill.started`, `backfill.finished` |
 
 The family decides whether `include` in the settings records a kind. The trail's own kinds are always recorded. `crates/push-audit/tests/fixtures/records.jsonl` pins one line for each kind. It pins an attachment in each of the three modes too.
 

@@ -14,6 +14,7 @@ mod attachment_bytes;
 mod attachment_ops;
 mod attachments;
 mod audit;
+mod audit_backfill;
 mod audit_run;
 pub use attachment_ops::attachment_operation;
 mod byte_config;

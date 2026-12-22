@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 use super::agent::{
     ActionTaken, ActionsDropped, LoopPaused, McpCall, PermissionDecided, TurnChanged,
 };
+use super::backfill::{
+    BackfillFinished, BackfillStarted, ConversationBackfilled, MessageBackfilled,
+};
 use super::chat::{
     AttachmentAccessed, AttachmentStored, CallEnded, MessageDeleted, MessageEdited, MessageSent,
 };
@@ -101,6 +104,10 @@ kinds! {
     ArchiveUnverified = "archive.unverified", None;
     OutboxQuarantined = "outbox.quarantined", None;
     AttachmentCopyFailed = "attachment.copy_failed", None;
+    BackfillStarted = "backfill.started", None;
+    BackfillFinished = "backfill.finished", None;
+    ConversationBackfilled = "conversation.backfilled", Some(System);
+    MessageBackfilled = "message.backfilled", Some(Messages);
 }
 
 impl RecordKind {
