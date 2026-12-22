@@ -244,6 +244,8 @@ jobs:
         working-directory: crates/push-media
       - run: cargo fuzz run process -- -max_total_time=60
         working-directory: crates/push-media
+      - run: cargo fuzz run file_sniff -- -max_total_time=60
+        working-directory: crates/push-media
 
   # Known vulnerabilities, licences and sources of the Rust dependencies (deny.toml), and
   # known vulnerabilities of the Node binding's runtime dependencies.

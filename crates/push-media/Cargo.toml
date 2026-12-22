@@ -1,6 +1,6 @@
 [package]
 name = "push-media"
-description = "Image attachment processing: type sniffing, pixel limits, metadata stripping and thumbnails, with no I/O."
+description = "Image and file attachment processing: type detection, name cleaning, type sniffing, pixel limits, metadata stripping and thumbnails, with no I/O."
 publish = false
 version.workspace = true
 edition.workspace = true
@@ -13,6 +13,7 @@ color_quant.workspace = true
 image.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
+unicode-normalization.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
