@@ -55,15 +55,14 @@ impl Harness {
         Self::named("Test")
     }
 
-    /// With the echo backend (answers wait `answer_timeout_s`) instead of the test one.
-    pub(super) fn echo(answer_timeout_s: u64) -> Self {
+    /// With the backend that `new` makes instead of the test one.
+    pub(super) fn custom(
+        new: impl FnOnce(mpsc::UnboundedSender<BackendEvent>) -> Arc<dyn Backend>,
+    ) -> Self {
         let mut harness = Self::named("Unused");
         let (sender, receiver) = mpsc::unbounded_channel();
-        let config = crate::config::EchoConfig { answer_timeout_s };
-        harness.custom = Some(Arc::new(crate::echo::EchoBackend::new(config, sender)));
-        if let Some(channels) = &mut harness.channels {
-            channels.0 = receiver;
-        }
+        harness.custom = Some(new(sender));
+        harness.channels.as_mut().expect("not started").0 = receiver;
         harness
     }
 

@@ -11,14 +11,15 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::oneshot;
 
 pub use crate::actions::ActionRequest;
 pub use crate::commands::ScheduleWhen;
 pub use contact::{ContactId, ContactInfo, Taken};
+pub use responder::Responder;
 pub use restart::{NotRestored, PrepareOptions, Prepared, Restored};
 
 mod contact;
+mod responder;
 mod restart;
 
 /// How a backend writes the text of its turns and background messages.
@@ -194,28 +195,6 @@ pub enum Answer {
     Plan(bool),
     /// No answer: the request is declined.
     Decline,
-}
-
-/// The way back to the backend for one request. Dropping it without answering declines.
-pub struct Responder(oneshot::Sender<Answer>);
-
-impl Responder {
-    /// A responder and the receiver its answer arrives on (an error there means declined).
-    pub fn new() -> (Self, oneshot::Receiver<Answer>) {
-        let (sender, receiver) = oneshot::channel();
-        (Self(sender), receiver)
-    }
-
-    /// Sends the answer; a backend that stopped waiting is no error.
-    pub fn answer(self, answer: Answer) {
-        let _ = self.0.send(answer);
-    }
-}
-
-impl fmt::Debug for Responder {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("Responder")
-    }
 }
 
 /// A request from the agent together with the way to answer it.
@@ -406,6 +385,13 @@ pub trait Backend: Send + Sync + 'static {
     fn answer_timeout(&self) -> Duration {
         crate::cards::CARD_TIMEOUT
     }
+    /// The agent's questions are open in another place too, such as its terminal. Then a
+    /// request whose answer it no longer waits for is closed, and only a plain yes or no
+    /// is a typed answer to a permission card: any other text is for the agent.
+    fn asks_elsewhere(&self) -> bool {
+        false
+    }
+
     /// The activity labels while working and while a question is open.
     fn activity_labels(&self) -> ActivityLabels {
         ActivityLabels::default()

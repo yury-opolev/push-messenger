@@ -31,6 +31,8 @@ mod actions_tests;
 #[cfg(test)]
 mod audit_tests;
 #[cfg(test)]
+mod claude_tests;
+#[cfg(test)]
 mod echo_tests;
 #[cfg(test)]
 mod images_tests;

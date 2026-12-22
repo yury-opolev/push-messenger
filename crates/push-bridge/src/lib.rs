@@ -7,6 +7,7 @@ pub mod agent_client;
 pub mod backend;
 pub mod backoff;
 pub mod cards;
+pub mod claude;
 pub mod coda;
 pub mod commands;
 pub mod config;

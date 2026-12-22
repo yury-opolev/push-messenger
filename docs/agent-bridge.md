@@ -6,7 +6,8 @@ agent becomes a private [owned agent](entra-sign-in.md#owned-agents-and-app-only
 contact: the owner sends it tasks, watches it think and work, approves its edits and
 commands, answers its questions and approves its plans from cards, and controls the session
 with `/` commands. Coda is the first backend; `echo` is a deterministic test agent
-([echo backend](#19-echo-backend)). Design: the implementation plan
+([echo backend](#19-echo-backend)). A Claude Code session can be the agent too: see
+[Claude Code as a contact](claude-channel.md). Design: the implementation plan
 [2026-10-29-agent-bridge](superpowers/plans/2026-10-29-agent-bridge.md). Where this guide
 and the plan differ, this guide describes what the code does.
 
@@ -223,7 +224,7 @@ Create `%LOCALAPPDATA%\push-messenger\coda-bridge\config.json`. Every field:
 | `roots` | yes (`echo`: no) | the folders the agent may work in and below; at least one. The echo backend may leave out `roots` and `default_folder` together and works in the bridge's folder | |
 | `default_folder` | yes (`echo`: no) | the folder a new bridge starts in: a real folder inside `roots`; a relative path is relative to the first root | |
 | `default_permission_mode` | no | `default`, `acceptEdits` or `plan`; `bypassPermissions` is refused (use `/mode bypass`) | `default` |
-| `backend` | yes | `coda`, or `echo` (the [echo test agent](#19-echo-backend)) | |
+| `backend` | yes | `coda`, `claude` ([Claude Code](claude-channel.md)) or `echo` (the [echo test agent](#19-echo-backend)) | |
 | `echo.answerTimeoutS` | no | with `echo`: how long an `ask` or `pick` card waits, 10 to 3600 seconds | `300` |
 | `coda.exe` | with `coda` | the path to `coda.exe` (a bare name is looked up on `PATH`) | |
 | `coda.args` | no | extra arguments after `serve`, as a list | `[]` |
@@ -389,6 +390,7 @@ the tray runs it, and gives it one JSON object on standard input:
 | `server` | the server's address, without a path. It must be `https`; `http` is only for this computer (`localhost`, `127.0.0.1`, `[::1]`) |
 | `code` | the owner's one-time code |
 | `name` | the agent's name on this computer: 1 to 32 small letters, digits and dashes, with a letter first. Device names of Windows, such as `con`, are refused |
+| `backend` | `coda` or `claude`; `coda` when it is left out. `claude` needs no `work_folder` and no `coda` |
 | `work_folder` | the full path of the folder the agent works in. It becomes the only root and the default folder |
 | `coda` | Coda's program: a name on the `PATH`, or the full path. `config.json` gets the full path |
 

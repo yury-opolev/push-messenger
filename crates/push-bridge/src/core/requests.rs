@@ -117,8 +117,34 @@ impl<M: Messenger> Core<M> {
         self.update_activity(false).await;
     }
 
+    /// Whether the owner's `text` is for the open request rather than for the agent.
+    pub(super) fn is_typed_answer(&self, kind: &CardKind, text: &str) -> bool {
+        !self.backend.asks_elsewhere() || *kind != CardKind::Permission || cards::is_yes_or_no(text)
+    }
+
+    /// Closes the requests that were settled elsewhere ([`Backend::asks_elsewhere`]).
+    pub(super) fn close_withdrawn_requests(&mut self) {
+        if !self.backend.asks_elsewhere() {
+            return;
+        }
+        let is_withdrawn = |request: &mut OpenRequest| {
+            let responder = request.responder.as_ref();
+            responder.is_some_and(Responder::is_withdrawn)
+        };
+        let closed: Vec<_> = self.open.extract_if(.., is_withdrawn).collect();
+        for request in closed {
+            tracing::info!(event = "card_withdrawn", kind = ?request.kind);
+            if let Some(card) = request.card {
+                self.cards.close(card);
+            }
+            self.peek_card(request.card, CardState::Expired);
+            self.request_closed(&request, "withdrawn", Decision::Expired);
+        }
+    }
+
     /// Requests past their deadline get their timeout answer and "No answer; skipped".
     pub(super) async fn expire_requests(&mut self) {
+        self.close_withdrawn_requests();
         let now = Instant::now();
         if self.open.iter().all(|request| request.deadline > now) {
             return;
