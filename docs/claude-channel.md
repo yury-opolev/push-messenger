@@ -1,0 +1,122 @@
+# Claude Code as a contact
+
+With this you reach one Claude Code session on your computer from push-messenger. You send it a
+message from your phone. Claude works on it in the open session and answers in the chat. When
+Claude wants to run a command or change a file, you approve it from a card.
+
+It is a mode of the [agent bridge](agent-bridge.md). Only the session that you start with
+`claude-push` uses it. Every other `claude` session works as before.
+
+- [Set it up once](#set-it-up-once)
+- [Use it](#use-it)
+- [What to expect](#what-to-expect)
+- [How it works](#how-it-works)
+- [Security](#security)
+- [When something is wrong](#when-something-is-wrong)
+- [Remove it](#remove-it)
+
+## Set it up once
+
+You need:
+
+- Windows with Claude Code, signed in with a claude.ai account or a Console API key. The version must know [channels](https://code.claude.com/docs/en/channels), a research preview of Claude Code. This was tested with 2.1.356.
+- A push-messenger server where owners can make agents. See [enable it](agent-key-sign-in.md#enable-it).
+
+Then:
+
+1. Build the bridge with `cargo build --release -p push-bridge`. Copy `target\release\push-agent-bridge.exe` to `%LOCALAPPDATA%\Programs\push-messenger`.
+2. In the web app, make an agent, for example "Claude". Press **Copy for the tray**. The code works once, for ten minutes.
+3. Run the script and paste the line:
+
+```powershell
+.\crates\push-bridge\scripts\install-claude.ps1
+```
+
+4. Check that the agent's page in the web app shows the same key as the script.
+
+The script makes the key and stores the agent in `%LOCALAPPDATA%\push-messenger\agents\claude`. It
+writes the command `claude-push` to `%USERPROFILE%\.local\bin`. Use `-Exe`, `-Name` and `-BinDir` for
+other places. You can run it again at any time. It keeps an agent that is set up.
+
+## Use it
+
+Start Claude in the folder of your project:
+
+```powershell
+claude-push
+```
+
+Claude Code warns about development channels each time. Choose "I am using this for local
+development". Then write to the agent in push-messenger.
+
+All options of `claude` work. To open an earlier session with the bridge, use
+`claude-push --resume <session id>` or `claude-push --continue`. A session that is open already
+cannot be connected. Close it and open it again with `claude-push`.
+
+## What to expect
+
+- **The session must be open.** When it is closed, the agent is offline. The server keeps your messages, and Claude gets them when you start `claude-push` again.
+- **One message at a time.** What you send while Claude works waits until Claude is done. Claude Code treats a message in the middle of its work as untrusted, so Claude would not act on it.
+- **You read what Claude sends with its reply tool.** The rest stays in the terminal. When Claude finishes without a reply, the chat says so.
+- **Approvals are in both places.** The first answer counts, in the terminal or on the card. A card without an answer is a "no" after an hour. When you answer in the terminal, the card closes once Claude replies or finishes.
+- **You can type the answer to a card.** `yes` approves and `no` rejects. Any other text waits for Claude to be done, as always.
+- **`/stop` does not stop Claude.** Press Esc in the terminal. `/status` and `/help` work. The commands for sessions, folders, models and modes are not supported.
+- **Pictures are not passed on.** Claude gets the caption and a note.
+- **One session for each agent.** A second `claude-push` says that the agent is in use. For two sessions at once, make a second agent and use `-Name` and another `-BinDir`.
+
+At its start, Claude Code may say `server:push · no MCP server configured with that name`. The
+channel works all the same.
+
+## How it works
+
+Claude Code starts `push-agent-bridge --dir <folder> claude-channel` as an MCP server and ends it with
+the session. The server is a [channel](https://code.claude.com/docs/en/channels-reference). It has one
+tool for Claude, `reply`. Behind it runs the same core as for Coda: the owner check, the cards, the
+masking of secrets and the log.
+
+The script writes three files:
+
+| File | What it does |
+|---|---|
+| `<folder>\claude-mcp.json` | names the bridge as the MCP server `push` |
+| `<folder>\claude-settings.json` | hooks that call the tool `session_state` when Claude starts and stops working |
+| `claude-push.cmd` | starts `claude` with both files, the channel, and leave to use `reply` without asking |
+
+Without the hooks, the bridge takes Claude as done ten seconds after its last reply.
+
+`config.json` has `"backend": "claude"` and needs no `roots`, `default_folder` or `coda`. Claude works
+in the folder where you started it. `push-agent-bridge run` and the tray do not start such an agent.
+
+## Security
+
+- Only the agent's owner reaches Claude. Anyone else gets "This agent is private."
+- Who can use your push-messenger account can give Claude work and approve its tools on your computer. Protect the account as you protect the computer.
+- Only a clear "Approve" allows a tool. A refusal, no answer or a lost connection does not.
+- The key stays in Windows key storage and cannot be exported.
+- The flag `--dangerously-load-development-channels` lets Claude Code load a channel that is not on its own list. `claude-push` names only this one.
+
+## When something is wrong
+
+The log is `%LOCALAPPDATA%\push-messenger\agents\claude\logs\bridge.log`. It holds no messages. In the
+session, `/mcp` shows whether the server `push` is connected.
+
+| What you see | What to do |
+|---|---|
+| "Another Claude session uses this agent" | close the other `claude-push` session, then start again |
+| "The server does not accept this agent's key" | the agent was deleted: [remove it](#remove-it) and set it up again |
+| Setup says `code_refused` | the code is wrong, used or too old: copy a new one |
+| Setup says `already_set_up` | the folder or the key belongs to an earlier agent: [remove it](#remove-it), or use another `-Name` |
+| Setup says anything else | see [setup from one JSON object](agent-bridge.md#setup-from-one-json-object) |
+| Messages do not arrive | check `/mcp`, and that you accepted the warning about development channels |
+
+## Remove it
+
+Delete the agent in the web app. Then delete its key, its folder and the command:
+
+```powershell
+.\crates\push-bridge\scripts\uninstall.ps1 -TaskName push-agent-claude -Dir "$env:LOCALAPPDATA\push-messenger\agents\claude" -DeleteKey -DeleteState
+Remove-Item "$env:USERPROFILE\.local\bin\claude-push.cmd"
+```
+
+`-TaskName` keeps the logon task of a Coda agent: without it, the script removes that task. A Claude
+agent has no task, so the script says that there is none.

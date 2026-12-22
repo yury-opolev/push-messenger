@@ -12,14 +12,22 @@ pub fn lock_path() -> PathBuf {
     config::default_dir().with_file_name("setup.lock")
 }
 
-/// Holds the lock until the file is dropped. The system also frees it when the process
-/// ends in any other way, so a file that is left over locks nothing.
+/// Holds the lock until the file is dropped.
 pub(super) fn take(path: &Path) -> Result<File, SetupProblem> {
-    let file = open(path).map_err(|_| failed("the lock file could not be opened"))?;
+    try_take(path)
+        .map_err(|_| failed("the lock file could not be locked"))?
+        .ok_or(SetupProblem::Busy)
+}
+
+/// The lock of `path`, held until the file is dropped; `None` while another process holds
+/// it. The system also frees it when the process ends in any other way, so a file that is
+/// left over locks nothing.
+pub fn try_take(path: &Path) -> std::io::Result<Option<File>> {
+    let file = open(path)?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(SetupProblem::Busy),
-        Err(TryLockError::Error(_)) => Err(failed("the lock file could not be locked")),
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error),
     }
 }
 

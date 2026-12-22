@@ -36,7 +36,14 @@ pub struct SetupRequest {
     pub server: String,
     pub code: String,
     pub name: String,
+    /// Which agent; Coda when it is left out.
+    #[serde(default)]
+    pub backend: BackendKind,
+    /// Coda only: where it works.
+    #[serde(default)]
     pub work_folder: PathBuf,
+    /// Coda only: its program.
+    #[serde(default)]
     pub coda: PathBuf,
 }
 
@@ -67,10 +74,9 @@ impl SetupRequest {
         if !is_name(&self.name) {
             return Err(SetupProblem::BadName);
         }
-        if !is_full_folder(&self.work_folder) {
-            return Err(SetupProblem::NoFolder);
-        }
-        let exe = full_program(&self.coda).ok_or(SetupProblem::NoCoda)?;
+        let is_coda = self.backend == BackendKind::Coda;
+        let coda = is_coda.then(|| self.coda_section()).transpose()?;
+        let work_folder = is_coda.then(|| self.work_folder.clone());
         let config = Config {
             api_url,
             socket_url: None,
@@ -79,14 +85,11 @@ impl SetupRequest {
             allow_insecure_transport: false,
             key: key(&self.name),
             device_name: None,
-            roots: vec![self.work_folder.clone()],
-            default_folder: self.work_folder.clone(),
+            roots: work_folder.iter().cloned().collect(),
+            default_folder: work_folder.unwrap_or_default(),
             default_permission_mode: PermissionMode::Default,
-            backend: BackendKind::Coda,
-            coda: Some(CodaConfig {
-                exe,
-                args: Vec::new(),
-            }),
+            backend: self.backend,
+            coda,
             echo: None,
             control: true,
             peek: true,
@@ -99,6 +102,17 @@ impl SetupRequest {
             .validate()
             .map_err(|_| failed("the configuration is not valid"))?;
         Ok(config)
+    }
+
+    /// Coda's section, once its work folder and its program are there.
+    fn coda_section(&self) -> Result<CodaConfig, SetupProblem> {
+        if !is_full_folder(&self.work_folder) {
+            return Err(SetupProblem::NoFolder);
+        }
+        Ok(CodaConfig {
+            exe: full_program(&self.coda).ok_or(SetupProblem::NoCoda)?,
+            args: Vec::new(),
+        })
     }
 }
 

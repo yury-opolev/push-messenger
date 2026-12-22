@@ -2,15 +2,25 @@
 //! time: echoes, `ask` and `pick` cards with their answer rules, the timeout, paging,
 //! old texts at startup, and its commands. Its voice call is in `voice_tests`.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use push_sdk::{ActivityState, ContactState, Event, InboundPolicy, MessageKind, UserId};
 
 use super::tests::{Harness, settle};
 use crate::commands;
-use crate::echo::NAME;
+use crate::config::EchoConfig;
+use crate::echo::{EchoBackend, NAME};
 use crate::messenger::{Call, TestMessenger, param, template};
 use crate::render::TEXT_PAGE;
+
+impl Harness {
+    /// With the echo backend (answers wait `answer_timeout_s`) instead of the test one.
+    pub(super) fn echo(answer_timeout_s: u64) -> Self {
+        let config = EchoConfig { answer_timeout_s };
+        Self::custom(|events| Arc::new(EchoBackend::new(config, events)))
+    }
+}
 
 /// The latest body of every agent reply (sends and their edits), in the order sent:
 /// `(template, text)`.

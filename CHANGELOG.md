@@ -35,6 +35,10 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Claude Code as a contact (preview).** The agent bridge has a new backend, `claude`. One Claude
+  Code session that you start with `claude-push` gets its owner's messages, answers in the chat and
+  asks for approval with cards. `scripts/install-claude.ps1` sets it up. `setup` takes `backend`.
+  See docs/claude-channel.md.
 - **Audit trail with the bundled PostgreSQL (preview).** `auditService.enabled` no longer needs an
   external PostgreSQL. On a new volume the init script creates `push_audit` (the drain and hot
   login), `push_audit_owner` (owner of the hot database `push_audit`) and the four group roles.

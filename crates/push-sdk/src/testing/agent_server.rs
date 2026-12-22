@@ -42,6 +42,8 @@ struct World {
     history: Vec<v1::Deliver>,
     /// The bodies the agent sent, with their chats.
     sent: Vec<(ConversationId, String)>,
+    /// The bodies the agent edited its messages to, with their chats.
+    edits: Vec<(ConversationId, String)>,
     /// The listings of conversations asked for.
     listings: usize,
     /// How long a listing of conversations takes.
@@ -151,14 +153,22 @@ impl AgentServer {
 
     /// The bodies the agent sent in `conversation`, in order.
     pub fn sent_in(&self, conversation: ConversationId) -> Vec<String> {
-        let world = lock(&self.world);
-        let there = world.sent.iter().filter(|(to, _)| *to == conversation);
-        there.map(|(_, body)| body.clone()).collect()
+        bodies_in(&lock(&self.world).sent, conversation)
+    }
+
+    /// The bodies the agent edited its messages in `conversation` to, in order.
+    pub fn edits_in(&self, conversation: ConversationId) -> Vec<String> {
+        bodies_in(&lock(&self.world).edits, conversation)
     }
 }
 
 fn lock(world: &Mutex<World>) -> MutexGuard<'_, World> {
     world.lock().unwrap()
+}
+
+fn bodies_in(bodies: &[(ConversationId, String)], conversation: ConversationId) -> Vec<String> {
+    let there = bodies.iter().filter(|(to, _)| *to == conversation);
+    there.map(|(_, body)| body.clone()).collect()
 }
 
 fn conversation_of(id: &[u8]) -> ConversationId {
@@ -263,9 +273,20 @@ impl World {
         let conversation = conversation_of(&send.conversation_id);
         let body = String::from_utf8(send.body).unwrap();
         self.sent.push((conversation, body));
+        self.acked(send.client_msg_id)
+    }
+
+    fn edited(&mut self, edit: v1::Edit) -> Body {
+        let conversation = conversation_of(&edit.conversation_id);
+        let body = String::from_utf8(edit.body).unwrap();
+        self.edits.push((conversation, body));
+        self.acked(edit.client_msg_id)
+    }
+
+    fn acked(&mut self, client_msg_id: Vec<u8>) -> Body {
         self.last_seq += 1;
         Body::SendAck(v1::SendAck {
-            client_msg_id: send.client_msg_id,
+            client_msg_id,
             message_id: id_bytes(Uuid::now_v7()),
             seq: self.last_seq,
             server_ts: now_us(),
@@ -290,6 +311,7 @@ fn on_frame(
         }),
         Body::Ping(_) => Body::Pong(v1::Pong {}),
         Body::Send(send) => lock(world).stored(send),
+        Body::Edit(edit) => lock(world).edited(edit),
         Body::Request(request) => {
             let listing = matches!(request.body, Some(request::Body::ListConversations(_)));
             lock(world).listings += usize::from(listing);

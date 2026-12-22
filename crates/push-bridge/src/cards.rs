@@ -371,6 +371,14 @@ pub fn timeout_answer(kind: &CardKind) -> Option<Answer> {
     }
 }
 
+/// Whether `text` says yes or no and nothing else.
+pub fn is_yes_or_no(text: &str) -> bool {
+    let text = text.trim();
+    ["yes", "y", "no", "n"]
+        .iter()
+        .any(|word| text.eq_ignore_ascii_case(word))
+}
+
 /// Numbers one to ten as words, as options are said and heard.
 pub(crate) const NUMBER_WORDS: [&str; MAX_OPTIONS] = [
     "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",

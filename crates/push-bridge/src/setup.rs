@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use serde::Serialize;
 use serde_json::json;
 
-pub use lock::lock_path;
+pub use lock::{lock_path, try_take};
 pub use request::SetupRequest;
 pub use server::ServerEnroller;
 

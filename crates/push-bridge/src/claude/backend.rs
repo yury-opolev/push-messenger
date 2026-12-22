@@ -1,0 +1,296 @@
+//! [`ClaudeBackend`]: the owner's texts into the session, Claude's replies and permission
+//! questions out of it. A turn runs from the owner's text to the final reply.
+
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinSet;
+
+use super::{Channel, FromClaude, NAME, PermissionQuestion};
+use crate::backend::{
+    ActivityLabels, Answer, Backend, BackendCommand, BackendError, BackendEvent, BackendRequest,
+    BackendStatus, Capability, CommandReply, ErrorKind, PendingMessages, RequestKind, Responder,
+    StartOptions, Started, SteerOutcome, TextFormat, TurnSource, unsupported,
+};
+
+/// How long a card waits. The question is open in the terminal too, so there is no hurry.
+pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+/// What the owner reads when Claude finished and did not use the reply tool.
+pub const NO_REPLY: &str = "(Claude finished without a reply here. Its terminal shows more.)";
+/// Claude's lines in the owner's `/help`.
+pub const HELP: &str = "This agent is a Claude Code session in a terminal. What you send while \
+    it works waits until it is done. Only the terminal can stop it, start a new session or \
+    change the folder.";
+
+const SESSION: &str = "claude";
+
+/// The running turn.
+struct Turn {
+    has_text: bool,
+    /// Dropped when the turn ends: `prompt` waits for that.
+    _running: oneshot::Sender<()>,
+}
+
+struct Shared {
+    channel: Channel,
+    events: mpsc::UnboundedSender<BackendEvent>,
+    turn: Mutex<Option<Turn>>,
+    /// Permission questions that wait for the owner.
+    questions: Mutex<JoinSet<()>>,
+}
+
+/// One Claude Code session as the agent.
+pub struct ClaudeBackend {
+    shared: Arc<Shared>,
+    recorded: AtomicBool,
+    running: watch::Sender<bool>,
+    /// Texts go to Claude one at a time, in their order.
+    order: tokio::sync::Mutex<()>,
+}
+
+impl ClaudeBackend {
+    /// The session behind `channel`, reporting through `events`.
+    pub fn new(channel: Channel, events: mpsc::UnboundedSender<BackendEvent>) -> Self {
+        let mut incoming = channel.listen();
+        let shared = Arc::new(Shared {
+            channel,
+            events,
+            turn: Mutex::default(),
+            questions: Mutex::default(),
+        });
+        let listening = Arc::clone(&shared);
+        tokio::spawn(async move {
+            while let Some(message) = incoming.recv().await {
+                listening.on_claude(message);
+            }
+        });
+        Self {
+            shared,
+            recorded: AtomicBool::new(false),
+            running: watch::Sender::new(false),
+            order: tokio::sync::Mutex::default(),
+        }
+    }
+
+    /// Resolves when the bridge stops the backend.
+    async fn stopped(&self) {
+        let mut running = self.running.subscribe();
+        let _ = running.wait_for(|running| !running).await;
+    }
+}
+
+impl Shared {
+    fn turn(&self) -> MutexGuard<'_, Option<Turn>> {
+        self.turn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn emit(&self, event: BackendEvent) {
+        let _ = self.events.send(event);
+    }
+
+    fn questions(&self) -> MutexGuard<'_, JoinSet<()>> {
+        self.questions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn on_claude(&self, message: FromClaude) {
+        // Claude goes on, so its questions were answered in the terminal.
+        if !matches!(message, FromClaude::Permission(_)) {
+            *self.questions() = JoinSet::new();
+        }
+        match message {
+            FromClaude::Reply { text, more } => self.on_reply(text, more),
+            FromClaude::Permission(question) => self.ask(question),
+            FromClaude::Idle => {
+                self.finish_unanswered();
+                self.channel.set_idle();
+            }
+        }
+    }
+
+    /// Starts the turn of the owner's text; the receiver ends with it.
+    fn begin(&self, text: &str, recorded: bool) -> oneshot::Receiver<()> {
+        let (running, ended) = oneshot::channel();
+        *self.turn() = Some(Turn {
+            has_text: false,
+            _running: running,
+        });
+        self.emit(BackendEvent::TurnStarted {
+            source: TurnSource::Prompt,
+        });
+        self.channel.push_owner_text(text, recorded);
+        ended
+    }
+
+    /// A reply is part of the running turn, else a turn of its own.
+    fn on_reply(&self, text: String, more: bool) {
+        let mut turn = self.turn();
+        let is_own = turn.is_none();
+        if is_own {
+            self.emit(BackendEvent::TurnStarted {
+                source: TurnSource::Engine,
+            });
+        }
+        let follows = turn.as_ref().is_some_and(|turn| turn.has_text);
+        let gap = if follows { "\n\n" } else { "" };
+        self.emit(BackendEvent::TextDelta(format!("{gap}{text}")));
+        match turn.as_mut() {
+            Some(turn) if more => turn.has_text = true,
+            _ => self.end(&mut turn),
+        }
+    }
+
+    /// Claude is done: a turn still open ends, and says so when it had no reply.
+    fn finish_unanswered(&self) {
+        let mut turn = self.turn();
+        let Some(open) = turn.as_ref() else {
+            return;
+        };
+        if !open.has_text {
+            self.emit(BackendEvent::TextDelta(NO_REPLY.to_owned()));
+        }
+        self.end(&mut turn);
+    }
+
+    fn end(&self, turn: &mut Option<Turn>) {
+        self.emit(BackendEvent::TurnEnded { interrupted: false });
+        *turn = None;
+    }
+
+    /// Asks the owner. Only a clear yes allows the tool.
+    fn ask(&self, question: PermissionQuestion) {
+        let PermissionQuestion { id, tool, preview } = question;
+        let (responder, answer) = Responder::new();
+        self.emit(BackendEvent::Request(BackendRequest {
+            kind: RequestKind::Permission { tool, preview },
+            responder,
+        }));
+        let channel = self.channel.clone();
+        self.questions().spawn(async move {
+            let allowed = matches!(answer.await, Ok(Answer::Permission(true)));
+            channel.answer_permission(&id, allowed);
+        });
+    }
+}
+
+fn not_running() -> BackendError {
+    BackendError {
+        method: "prompt".to_owned(),
+        code: "not_running".to_owned(),
+        message: "the Claude session is not connected".to_owned(),
+        kind: ErrorKind::NotRunning,
+    }
+}
+
+#[async_trait::async_trait]
+impl Backend for ClaudeBackend {
+    fn name(&self) -> &str {
+        NAME
+    }
+
+    fn capabilities(&self) -> BTreeSet<Capability> {
+        BTreeSet::new()
+    }
+
+    fn text_format(&self) -> TextFormat {
+        TextFormat::Markdown
+    }
+
+    fn asks_elsewhere(&self) -> bool {
+        true
+    }
+
+    fn answer_timeout(&self) -> Duration {
+        ANSWER_TIMEOUT
+    }
+
+    fn activity_labels(&self) -> ActivityLabels {
+        ActivityLabels {
+            working: "working".to_owned(),
+            ..ActivityLabels::default()
+        }
+    }
+
+    fn help(&self) -> Option<&str> {
+        Some(HELP)
+    }
+
+    fn set_recorded(&self, recorded: bool) {
+        self.recorded.store(recorded, Ordering::Relaxed);
+    }
+
+    /// Claude Code started the bridge, so there is nothing to start.
+    async fn start(&self, options: StartOptions) -> Result<Started, BackendError> {
+        self.set_recorded(options.recorded);
+        self.running.send_replace(true);
+        Ok(Started {
+            session_id: SESSION.to_owned(),
+            engine_instance: None,
+            version: self.shared.channel.version(),
+            restored: None,
+        })
+    }
+
+    async fn stop(&self) {
+        self.running.send_replace(false);
+        *self.shared.turn() = None;
+    }
+
+    async fn prompt(&self, text: &str) -> Result<(), BackendError> {
+        let next = async {
+            let order = self.order.lock().await;
+            self.shared.channel.idle().await;
+            order
+        };
+        let _order = tokio::select! {
+            biased;
+            () = self.stopped() => return Err(not_running()),
+            order = next => order,
+        };
+        let ended = self
+            .shared
+            .begin(text, self.recorded.load(Ordering::Relaxed));
+        let _ = ended.await;
+        Ok(())
+    }
+
+    async fn steer(&self, _text: &str) -> Result<SteerOutcome, BackendError> {
+        Err(unsupported("steer"))
+    }
+
+    async fn interrupt(&self) -> Result<(), BackendError> {
+        Err(BackendError {
+            method: "stop".to_owned(),
+            code: "terminal_only".to_owned(),
+            message: "Claude still works. Press Esc in its terminal to stop it".to_owned(),
+            kind: ErrorKind::Refused,
+        })
+    }
+
+    async fn command(&self, _command: BackendCommand) -> Result<CommandReply, BackendError> {
+        Err(unsupported("command"))
+    }
+
+    async fn status(&self) -> Result<BackendStatus, BackendError> {
+        Ok(BackendStatus {
+            version: self.shared.channel.version(),
+            ..BackendStatus::default()
+        })
+    }
+
+    async fn pending_messages(
+        &self,
+        _after: Option<u64>,
+        _engine_instance: Option<&str>,
+    ) -> Result<PendingMessages, BackendError> {
+        Ok(PendingMessages::default())
+    }
+}
+
+#[cfg(test)]
+#[path = "backend_tests.rs"]
+mod tests;

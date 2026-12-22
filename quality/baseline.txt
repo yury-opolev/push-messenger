@@ -510,7 +510,6 @@ file-lines	crates/push-auth-core/src/owners.rs	1219
 file-lines	crates/push-auth-core/src/tests/agents.rs (tests)	1593
 file-lines	crates/push-auth-core/src/tests/owners.rs (tests)	1101
 file-lines	crates/push-blob/src/config.rs	669
-file-lines	crates/push-bridge/src/backend.rs	509
 file-lines	crates/push-bridge/src/coda/backend.rs	1391
 file-lines	crates/push-bridge/src/coda/backend/tests.rs (tests)	1572
 file-lines	crates/push-bridge/src/config.rs	532
