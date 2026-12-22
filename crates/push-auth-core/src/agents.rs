@@ -93,6 +93,32 @@ async fn lock_redeemable_owner(
     .ok_or(AuthError::EnrollmentInvalid)
 }
 
+/// A code is good while it has not expired and the device that made it is still a signed-in
+/// device of the owner; otherwise it answers as a used one. `FOR SHARE` puts a removal of
+/// the device, which locks no account, either before this redemption or after it. Call
+/// after the account locks.
+async fn require_live_code(
+    connection: &mut PgConnection,
+    unexpired: bool,
+    owner_id: Uuid,
+    agent_id: Uuid,
+) -> Result<(), AuthError> {
+    if !unexpired {
+        return Err(AuthError::EnrollmentInvalid);
+    }
+    sqlx::query(
+        "SELECT 1 FROM auth.device d JOIN auth.agent_enrollment e \
+         ON e.consent_device_id = d.device_id WHERE e.user_id = $1 AND d.user_id = $2 \
+         AND d.revoked_at IS NULL FOR SHARE OF d",
+    )
+    .bind(agent_id)
+    .bind(owner_id)
+    .fetch_optional(connection)
+    .await?
+    .map(|_| ())
+    .ok_or(AuthError::EnrollmentInvalid)
+}
+
 /// The test for a person, on `auth.user_account AS a`: a human account, not an agent and
 /// not a linked-only app account. Those predate `kind`, so their default `user` is not a
 /// human; the provider list is `AGENT_PROVIDERS`.
@@ -278,10 +304,8 @@ impl Auth {
         .bind(refresh_hash(code).as_slice())
         .fetch_optional(&mut *tx)
         .await?;
-        let (tenant, valid) = pending.ok_or(AuthError::EnrollmentInvalid)?;
-        if !valid {
-            return Err(AuthError::EnrollmentInvalid);
-        }
+        let (tenant, unexpired) = pending.ok_or(AuthError::EnrollmentInvalid)?;
+        require_live_code(&mut tx, unexpired, owner_id, user_id).await?;
         // For `agent-key` the owner's reservation and its code are the authority.
         if principal.provider == ENTRA_APP_PROVIDER
             && tenant.map(|t| t.to_string()).as_deref() != Some(principal.issuer.as_str())

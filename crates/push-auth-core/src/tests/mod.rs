@@ -7,6 +7,7 @@ mod admin;
 mod admin_delete_agent;
 mod admin_history;
 mod admin_routes;
+mod agent_consent;
 mod agent_key;
 mod agents;
 mod calls;
