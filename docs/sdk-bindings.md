@@ -371,7 +371,9 @@ text in place of the files, and `send_files` fails at once with `not_available`.
   the outbox never holds a large file. Names are cleaned as the server cleans them.
 - Every upload carries the SHA-256 in `Content-Digest`. A file above 8 MiB goes up in
   resumable chunks, each with its own digest. After a dropped connection the SDK asks the
-  server for its offset and carries on from there. A refused file (`quota_exceeded`,
+  server for its offset and carries on from there. A token that expires mid-upload is
+  refreshed and the same session goes on. The session id is kept in the outbox, so a restart
+  resumes it too. A refused file (`quota_exceeded`,
   `type_not_allowed`, `blocked_content`, `digest_mismatch`) fails the message with
   `sendFailed`.
 - `download_attachment` checks every download against the attachment's SHA-256 and the

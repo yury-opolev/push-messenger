@@ -558,4 +558,128 @@ mod tests {
         assert_eq!(error.code(), "quota_exceeded");
         assert!(!error.is_retryable());
     }
+
+    async fn until_count(what: &str, counter: &std::sync::atomic::AtomicUsize, wanted: usize) {
+        until(what, || counter.load(Ordering::SeqCst) >= wanted).await;
+    }
+
+    fn large() -> Vec<u8> {
+        pattern(9 * 1024 * 1024 + 123)
+    }
+
+    #[tokio::test]
+    async fn a_token_that_expires_mid_upload_is_refreshed_and_the_same_session_goes_on() {
+        let mut f = Auto::start().await;
+        let conversation = f.conversation().await;
+        let refreshes = f.auth.refreshes.load(Ordering::SeqCst);
+        let files = &f.gateway.attachments.files;
+        files.chunk_size.store(4 * 1024 * 1024, Ordering::SeqCst);
+        files.expire_token_next.store(1, Ordering::SeqCst);
+        let content = large();
+        let file = bytes_file("movie.mkv", content.clone());
+        let (message, attachments) = sent_with_files(&mut f, conversation, vec![file]).await;
+
+        let files = &f.gateway.attachments.files;
+        assert_eq!(files.sessions.load(Ordering::SeqCst), 1, "no new session");
+        assert_eq!(
+            files.chunks.load(Ordering::SeqCst),
+            4,
+            "3 chunks and the refused one"
+        );
+        assert_eq!(f.auth.refreshes.load(Ordering::SeqCst), refreshes + 1);
+        assert_eq!(files.aborts.load(Ordering::SeqCst), 0);
+        let saved = f
+            .client
+            .download_attachment(message, attachments[0].id)
+            .await;
+        assert_eq!(saved.unwrap(), content);
+    }
+
+    #[tokio::test]
+    async fn a_restart_resumes_the_stored_session_instead_of_starting_over() {
+        let mut f = Auto::start().await;
+        let conversation = f.conversation().await;
+        let files = &f.gateway.attachments.files;
+        files.chunk_size.store(4 * 1024 * 1024, Ordering::SeqCst);
+        files.fail_chunks_next.store(1000, Ordering::SeqCst);
+        let content = large();
+        let file = bytes_file("movie.mkv", content.clone());
+        let queued = f
+            .client
+            .send_files(conversation, vec![file], "")
+            .await
+            .unwrap();
+        until_count("an attempt that ends", &files.chunks, 6).await;
+        assert_eq!(files.sessions.load(Ordering::SeqCst), 1);
+
+        files.fail_chunks_next.store(0, Ordering::SeqCst);
+        f.restart();
+        f.client.connect().unwrap();
+        let message = f.sent(&queued).await.message_id.unwrap();
+        let files = &f.gateway.attachments.files;
+        assert_eq!(
+            files.sessions.load(Ordering::SeqCst),
+            1,
+            "the session was resumed"
+        );
+        assert_eq!(files.files.load(Ordering::SeqCst), 1);
+        assert_eq!(f.gateway.stored_sends(), 1);
+        until("the attachments", || {
+            f.client
+                .messages(conversation, None, 10)
+                .unwrap()
+                .iter()
+                .any(|m| m.message_id == Some(message) && !m.attachments.is_empty())
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_session_the_server_forgot_is_replaced_by_a_new_one() {
+        let mut f = Auto::start().await;
+        let conversation = f.conversation().await;
+        let files = &f.gateway.attachments.files;
+        files.chunk_size.store(4 * 1024 * 1024, Ordering::SeqCst);
+        files.fail_chunks_next.store(1000, Ordering::SeqCst);
+        let file = bytes_file("movie.mkv", large());
+        let queued = f
+            .client
+            .send_files(conversation, vec![file], "")
+            .await
+            .unwrap();
+        until_count("an attempt that ends", &files.chunks, 6).await;
+        files.forget_sessions();
+        files.fail_chunks_next.store(0, Ordering::SeqCst);
+        f.sent(&queued).await;
+        let files = &f.gateway.attachments.files;
+        assert_eq!(files.sessions.load(Ordering::SeqCst), 2);
+        assert_eq!(files.files.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_chunk_the_server_refuses_for_good_deletes_the_session_and_fails_the_message() {
+        let mut f = Auto::start().await;
+        let conversation = f.conversation().await;
+        let files = &f.gateway.attachments.files;
+        files.chunk_size.store(4 * 1024 * 1024, Ordering::SeqCst);
+        files.reject_chunks_next.store(1, Ordering::SeqCst);
+        let file = bytes_file("movie.mkv", large());
+        let queued = f
+            .client
+            .send_files(conversation, vec![file], "")
+            .await
+            .unwrap();
+        let id = queued.client_msg_id;
+        let Event::SendFailed { error, .. } = f
+            .event(|event| matches!(event, Event::SendFailed { client_msg_id, .. } if *client_msg_id == id))
+            .await
+        else {
+            unreachable!();
+        };
+        assert_eq!(error.code(), "quota_exceeded");
+        let files = &f.gateway.attachments.files;
+        until_count("the session is deleted", &files.aborts, 1).await;
+        assert_eq!(files.sessions.load(Ordering::SeqCst), 1);
+        assert_eq!(files.files.load(Ordering::SeqCst), 0);
+    }
 }

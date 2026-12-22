@@ -124,6 +124,8 @@ pub(crate) struct QueuedFile {
     pub name: String,
     pub source: FileSource,
     pub size: u64,
+    /// The resumable upload session kept for it: its id and chunk size.
+    pub session: Option<(String, u64)>,
 }
 
 /// Refuses what the server would: no file or too many, an empty one or one over `max_bytes`,
@@ -173,6 +175,7 @@ fn check_file(file: OutgoingFile, max_bytes: u64) -> Result<QueuedFile, SdkError
         name: sanitize_file_name(&file.name),
         source,
         size,
+        session: None,
     })
 }
 

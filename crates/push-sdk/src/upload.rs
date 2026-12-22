@@ -50,31 +50,46 @@ fn outcome_of(failure: Failure) -> UploadOutcome {
 }
 
 /// Runs `call` with a fresh access token; a token refused as expired is refreshed once.
-pub(crate) async fn with_token<T, Fut>(
+pub(crate) async fn authorized<T, Fut>(
     credentials: &Credentials,
     mut call: impl FnMut(String) -> Fut,
-) -> Result<T, UploadOutcome>
+) -> Result<T, Failure>
 where
     Fut: Future<Output = Result<T, Failure>>,
 {
     let mut refreshed = false;
     loop {
         // Signed out meanwhile: the connection ends and reports it.
-        let session = credentials.fresh().await.map_err(|_| RETRY)?;
-        let failure = match call(session.access_token.clone()).await {
-            Ok(done) => return Ok(done),
-            Err(failure) => failure,
-        };
-        if failure.token_expired() && !refreshed {
-            refreshed = true;
-            let _ = credentials.refresh(&session.access_token).await;
-            continue;
+        let session = credentials
+            .fresh()
+            .await
+            .map_err(|_| Failure::local("signed out meanwhile".to_owned()))?;
+        match call(session.access_token.clone()).await {
+            Err(failure) if failure.token_expired() && !refreshed => {
+                refreshed = true;
+                let _ = credentials.refresh(&session.access_token).await;
+            }
+            done => return done,
         }
-        tracing::info!(status = ?failure.status(), code = failure.code(), "upload failed");
-        return Err(outcome_of(failure));
     }
 }
 
+/// What to do about a failed upload, after noting it.
+pub(crate) fn failed(failure: Failure) -> UploadOutcome {
+    tracing::info!(status = ?failure.status(), code = failure.code(), "upload failed");
+    outcome_of(failure)
+}
+
+/// [`authorized`], with the failure turned into what the outbox does about it.
+pub(crate) async fn with_token<T, Fut>(
+    credentials: &Credentials,
+    call: impl FnMut(String) -> Fut,
+) -> Result<T, UploadOutcome>
+where
+    Fut: Future<Output = Result<T, Failure>>,
+{
+    authorized(credentials, call).await.map_err(failed)
+}
 /// The store failed under an upload: it goes again later.
 pub(crate) fn store_failed(error: &SdkError, step: &str) -> UploadOutcome {
     tracing::warn!(

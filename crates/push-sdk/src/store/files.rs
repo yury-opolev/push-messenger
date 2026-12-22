@@ -12,12 +12,14 @@ use crate::files::{FileSource, QueuedFile};
 use crate::model::{Message, MessageKind};
 
 /// `outbox_attachments.kind` is 0 for an image and 1 for a file; a file has its name, and
-/// either its bytes or its path. `message_attachments` gains what a delivered file carries.
+/// either its bytes or its path, and the resumable upload session kept for it. `message_attachments` gains what a delivered file carries.
 pub(super) const SCHEMA_V8: &str = "
 ALTER TABLE outbox_attachments ADD COLUMN kind INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE outbox_attachments ADD COLUMN file_name TEXT;
 ALTER TABLE outbox_attachments ADD COLUMN file_path TEXT;
 ALTER TABLE outbox_attachments ADD COLUMN size INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE outbox_attachments ADD COLUMN upload_session TEXT;
+ALTER TABLE outbox_attachments ADD COLUMN upload_chunk INTEGER;
 ALTER TABLE message_attachments ADD COLUMN kind INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE message_attachments ADD COLUMN file_name TEXT NOT NULL DEFAULT '';
 ALTER TABLE message_attachments ADD COLUMN scan_state INTEGER NOT NULL DEFAULT 0;
@@ -79,12 +81,15 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT file_name, file_path, bytes, size FROM outbox_attachments
+                "SELECT file_name, file_path, bytes, size, upload_session, upload_chunk FROM outbox_attachments
                  WHERE client_msg_id = ?1 AND ordinal = ?2 AND kind = 1",
                 params![bytes(client_msg_id.0), ordinal],
                 |row| {
                     let path: Option<String> = row.get(1)?;
                     let size: i64 = row.get(3)?;
+                    let session: Option<String> = row.get(4)?;
+                    let chunk: Option<i64> = row.get(5)?;
+                    let chunk = chunk.and_then(|chunk| u64::try_from(chunk).ok());
                     Ok(QueuedFile {
                         name: row.get(0)?,
                         source: match path {
@@ -92,10 +97,33 @@ impl Store {
                             None => FileSource::Bytes(row.get(2)?),
                         },
                         size: u64::try_from(size).unwrap_or(0),
+                        session: session.zip(chunk),
                     })
                 },
             )
             .optional()?)
+    }
+
+    /// Keeps the resumable upload session of file `ordinal` of a queued message, or
+    /// forgets it with `None`.
+    pub fn set_upload_session(
+        &mut self,
+        client_msg_id: ClientMsgId,
+        ordinal: u32,
+        session: Option<(&str, u64)>,
+    ) -> Result<(), SdkError> {
+        let (id, chunk) = session.unzip();
+        self.conn.execute(
+            "UPDATE outbox_attachments SET upload_session = ?3, upload_chunk = ?4
+             WHERE client_msg_id = ?1 AND ordinal = ?2",
+            params![
+                bytes(client_msg_id.0),
+                ordinal,
+                id,
+                chunk.map(|chunk| i64::try_from(chunk).unwrap_or(i64::MAX))
+            ],
+        )?;
+        Ok(())
     }
 }
 
@@ -112,6 +140,7 @@ mod tests {
             name: name.to_owned(),
             source,
             size,
+            session: None,
         }
     }
 
@@ -182,5 +211,23 @@ mod tests {
             None,
             "dropped with the message"
         );
+    }
+
+    #[test]
+    fn a_resumable_session_is_kept_with_its_file_until_forgotten() {
+        let mut f = fixture();
+        let id = ClientMsgId::new();
+        let file = queued("a.bin", FileSource::Bytes(vec![1]), 1);
+        f.store
+            .queue_files(f.conversation, id, "", &[file], 1_000)
+            .unwrap();
+        assert_eq!(f.store.outbox_file(id, 0).unwrap().unwrap().session, None);
+        f.store
+            .set_upload_session(id, 0, Some(("abc", 4_194_304)))
+            .unwrap();
+        let kept = f.store.outbox_file(id, 0).unwrap().unwrap().session;
+        assert_eq!(kept, Some(("abc".to_owned(), 4_194_304)));
+        f.store.set_upload_session(id, 0, None).unwrap();
+        assert_eq!(f.store.outbox_file(id, 0).unwrap().unwrap().session, None);
     }
 }

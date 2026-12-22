@@ -25,8 +25,12 @@ pub const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 /// The image types the server takes.
 pub const IMAGE_MEDIA_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 
-/// How long an upload or a download may take: the gateway's own deadline for an upload.
+/// How long an upload request may take: the gateway's own deadline for an upload.
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// How long a download may go without a byte before it fails: a large file on a slow link
+/// takes as long as it takes, but a stalled one must end.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -259,13 +263,13 @@ pub(crate) struct AttachmentApi {
     http: reqwest::Client,
     origin: String,
     host: Option<String>,
+    idle: Duration,
 }
 
 impl AttachmentApi {
     pub fn new(socket_url: &str, host: Option<&str>) -> Result<Self, SdkError> {
         let http = reqwest::Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(TRANSFER_TIMEOUT)
             .no_proxy()
             .build()
             .map_err(|error| SdkError::Network(error.to_string()))?;
@@ -273,6 +277,7 @@ impl AttachmentApi {
             http,
             origin: http_origin(socket_url)?,
             host: host.map(str::to_owned),
+            idle: IDLE_TIMEOUT,
         })
     }
 
@@ -281,12 +286,32 @@ impl AttachmentApi {
         format!("{}{relative}", self.origin)
     }
 
-    pub(crate) fn request(&self, method: reqwest::Method, url: &str) -> reqwest::RequestBuilder {
+    /// A request with no total time limit: a download is limited by [Self::idle] instead.
+    pub(crate) fn stream_request(
+        &self,
+        method: reqwest::Method,
+        url: &str,
+    ) -> reqwest::RequestBuilder {
         let request = self.http.request(method, url);
         match &self.host {
             Some(host) => request.header(header::HOST, host),
             None => request,
         }
+    }
+
+    pub(crate) fn request(&self, method: reqwest::Method, url: &str) -> reqwest::RequestBuilder {
+        self.stream_request(method, url).timeout(TRANSFER_TIMEOUT)
+    }
+
+    /// How long a download may go without a byte.
+    pub(crate) fn idle(&self) -> Duration {
+        self.idle
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_idle(mut self, idle: Duration) -> Self {
+        self.idle = idle;
+        self
     }
 
     /// `POST /v1/attachments`.

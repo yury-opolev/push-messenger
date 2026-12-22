@@ -2,6 +2,8 @@
 //! match the SHA-256 the message carries and the `Content-Digest` (RFC 9530) of the
 //! response, or the caller never sees them.
 
+use std::time::Duration;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use reqwest::header;
@@ -32,6 +34,10 @@ pub(crate) fn parse_digest(value: &str) -> Option<Vec<u8>> {
         .filter(|digest| digest.len() == 32)
 }
 
+fn stalled() -> Failure {
+    Failure::local("the download stalled".to_owned())
+}
+
 fn mismatch(what: &str) -> SdkError {
     SdkError::Integrity(format!("the file does not match {what}"))
 }
@@ -43,12 +49,15 @@ pub(crate) struct Transfer {
     hasher: Sha256,
     received: u64,
     max: u64,
+    idle: Duration,
 }
 
 impl Transfer {
     /// The next piece of the body; at most `max` bytes in all.
     pub async fn next(&mut self) -> Result<Option<Vec<u8>>, Failure> {
-        let Some(chunk) = self.response.chunk().await.map_err(Failure::network)? else {
+        let next = tokio::time::timeout(self.idle, self.response.chunk());
+        let next = next.await.map_err(|_| stalled())?;
+        let Some(chunk) = next.map_err(Failure::network)? else {
             return Ok(None);
         };
         self.received += chunk.len() as u64;
@@ -83,10 +92,10 @@ impl AttachmentApi {
     /// Starts fetching a link's file: at most `max` bytes, or [`MAX_DOWNLOAD_BYTES`].
     pub async fn download(&self, url: &str, max: Option<u64>) -> Result<Transfer, Failure> {
         let max = max.unwrap_or(MAX_DOWNLOAD_BYTES);
-        let response = self
-            .request(reqwest::Method::GET, url)
-            .send()
+        let sent = self.stream_request(reqwest::Method::GET, url).send();
+        let response = tokio::time::timeout(self.idle(), sent)
             .await
+            .map_err(|_| stalled())?
             .map_err(Failure::network)?;
         if !response.status().is_success() {
             return Err(refusal(response).await);
@@ -108,6 +117,7 @@ impl AttachmentApi {
             hasher: Sha256::new(),
             received: 0,
             max,
+            idle: self.idle(),
         })
     }
 }

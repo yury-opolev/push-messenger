@@ -33,7 +33,15 @@ pub struct FakeFiles {
     pub chunk_size: AtomicU64,
     /// Chunks stored but answered `503`, as if the connection dropped before the answer.
     pub drop_chunk_answers_next: AtomicUsize,
-    /// Chunk requests taken, and sessions opened, and files stored.
+    /// Chunk requests refused `401 token_expired`, before anything is stored.
+    pub expire_token_next: AtomicUsize,
+    /// Chunk requests answered `503`, nothing stored.
+    pub fail_chunks_next: AtomicUsize,
+    /// Chunk requests refused `413 quota_exceeded` for good.
+    pub reject_chunks_next: AtomicUsize,
+    /// Sessions deleted by the client.
+    pub aborts: AtomicUsize,
+    /// Chunk requests taken, sessions opened and files stored.
     pub chunks: AtomicUsize,
     pub sessions: AtomicUsize,
     pub files: AtomicUsize,
@@ -50,6 +58,10 @@ impl Default for FakeFiles {
             quota_remaining: Mutex::new(None),
             chunk_size: AtomicU64::new(0),
             drop_chunk_answers_next: AtomicUsize::new(0),
+            expire_token_next: AtomicUsize::new(0),
+            fail_chunks_next: AtomicUsize::new(0),
+            reject_chunks_next: AtomicUsize::new(0),
+            aborts: AtomicUsize::new(0),
             chunks: AtomicUsize::new(0),
             sessions: AtomicUsize::new(0),
             files: AtomicUsize::new(0),
@@ -64,6 +76,13 @@ struct Session {
     sha256: Vec<u8>,
     size: u64,
     received: Vec<u8>,
+}
+
+impl FakeFiles {
+    /// Forgets every open session, as a server restart or the session TTL would.
+    pub fn forget_sessions(&self) {
+        self.open.lock().unwrap().clear();
+    }
 }
 
 impl Upload {
@@ -260,6 +279,20 @@ async fn open(attachments: std::sync::Arc<FakeAttachments>, headers: HeaderMap) 
     (StatusCode::CREATED, axum::Json(answer)).into_response()
 }
 
+/// The refusal a test asked for a chunk request, if any.
+fn refused_chunk(attachments: &FakeAttachments) -> Option<Response> {
+    let files = &attachments.files;
+    if FakeAttachments::take(&files.expire_token_next) {
+        return Some(attachment_error(StatusCode::UNAUTHORIZED, "token_expired"));
+    }
+    if FakeAttachments::take(&files.fail_chunks_next) {
+        let answer = (StatusCode::SERVICE_UNAVAILABLE, [("retry-after", "0")]);
+        return Some(answer.into_response());
+    }
+    let rejected = FakeAttachments::take(&files.reject_chunks_next);
+    rejected.then(|| attachment_error(StatusCode::PAYLOAD_TOO_LARGE, "quota_exceeded"))
+}
+
 fn offset_headers(offset: usize) -> [(&'static str, String); 1] {
     [("upload-offset", offset.to_string())]
 }
@@ -275,6 +308,9 @@ async fn chunk(
     (headers, body): (HeaderMap, Bytes),
 ) -> Response {
     attachments.files.chunks.fetch_add(1, Ordering::SeqCst);
+    if let Some(refused) = refused_chunk(&attachments) {
+        return refused;
+    }
     let mut open = attachments.files.open.lock().unwrap();
     let Some(session) = open.get_mut(&id) else {
         return no_such_upload();
@@ -310,6 +346,12 @@ async fn status(attachments: std::sync::Arc<FakeAttachments>, id: Uuid) -> Respo
     }
 }
 
+async fn abort(attachments: std::sync::Arc<FakeAttachments>, id: Uuid) -> Response {
+    attachments.files.open.lock().unwrap().remove(&id);
+    attachments.files.aborts.fetch_add(1, Ordering::SeqCst);
+    StatusCode::NO_CONTENT.into_response()
+}
+
 async fn complete(attachments: std::sync::Arc<FakeAttachments>, id: Uuid) -> Response {
     let session = attachments.files.open.lock().unwrap().remove(&id);
     let Some(session) = session else {
@@ -330,7 +372,8 @@ pub(super) fn routes(attachments: std::sync::Arc<FakeAttachments>) -> Router {
     use axum::extract::Query;
     use axum::routing::put;
 
-    let (opened, chunked, checked, completed) = (
+    let (opened, chunked, checked, completed, aborted) = (
+        attachments.clone(),
         attachments.clone(),
         attachments.clone(),
         attachments.clone(),
@@ -352,7 +395,8 @@ pub(super) fn routes(attachments: std::sync::Arc<FakeAttachments>) -> Router {
                     chunk(chunked.clone(), id, offset, (headers, body))
                 },
             )
-            .head(move |Path(id): Path<Uuid>| status(checked.clone(), id)),
+            .head(move |Path(id): Path<Uuid>| status(checked.clone(), id))
+            .delete(move |Path(id): Path<Uuid>| abort(aborted.clone(), id)),
         )
         .route(
             "/v1/attachments/uploads/{id}/complete",

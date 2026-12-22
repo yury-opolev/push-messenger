@@ -87,17 +87,26 @@ pub(crate) struct Destination {
     pub name: String,
 }
 
-/// `name`, or `stem (n).ext` for the first `n` that is free.
+/// The longest file name the common file systems take, in bytes.
+const NAME_MAX: usize = 255;
+
+/// `name`, or `stem (n).ext` for a number: the stem is cut so the whole name still fits.
 fn numbered(name: &str, number: u32) -> String {
     if number == 0 {
         return name.to_owned();
     }
-    match name.rsplit_once('.') {
-        Some((stem, extension)) => format!("{stem} ({number}).{extension}"),
-        None => format!("{name} ({number})"),
-    }
+    let (stem, extension) = match name.rsplit_once('.') {
+        Some((stem, extension)) => (stem, format!(".{extension}")),
+        None => (name, String::new()),
+    };
+    let suffix = format!(" ({number}){extension}");
+    let room = NAME_MAX.saturating_sub(suffix.len()).min(stem.len());
+    let end = (0..=room)
+        .rev()
+        .find(|&at| stem.is_char_boundary(at))
+        .unwrap_or(0);
+    format!("{}{suffix}", &stem[..end])
 }
-
 /// Reserves a name in the directory for the file: an empty file nobody else holds.
 async fn reserve(destination: &Destination) -> Result<PathBuf, Fetch> {
     for number in 0..1000 {
@@ -120,18 +129,35 @@ async fn reserve(destination: &Destination) -> Result<PathBuf, Fetch> {
     )))
 }
 
-/// Writes the download to `<path>.part`, then moves it over the reserved `path`.
+/// A new hidden file in the directory for the bytes to arrive in: a name nobody else uses,
+/// never one that belongs to another program.
+async fn open_part(directory: &Path) -> Result<(tokio::fs::File, PathBuf), Fetch> {
+    for _ in 0..100 {
+        let path = directory.join(format!(".{}.part", uuid::Uuid::now_v7().simple()));
+        let created = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .await;
+        match created {
+            Ok(file) => return Ok((file, path)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(storage(&error)),
+        }
+    }
+    Err(Fetch::Failed(SdkError::Storage(
+        "no free temporary name in the directory".to_owned(),
+    )))
+}
+
+/// Writes the download to a temporary file, then moves it over the reserved `path`.
 async fn write_part(
     api: &AttachmentApi,
     (url, known): (&str, &Known),
     path: &Path,
 ) -> Result<(), Fetch> {
-    let mut part = path.as_os_str().to_owned();
-    part.push(".part");
-    let part = PathBuf::from(part);
-    let mut file = tokio::fs::File::create(&part)
-        .await
-        .map_err(|error| storage(&error))?;
+    let directory = path.parent().unwrap_or_else(|| Path::new("."));
+    let (mut file, part) = open_part(directory).await?;
     let written = stream(api, url, known, &mut file).await;
     let finished = match written {
         Ok(()) => file.flush().await.map_err(|error| storage(&error)),
@@ -149,7 +175,6 @@ async fn write_part(
     }
     moved
 }
-
 /// Saves `url` in the destination's directory under a name that is free, and returns the
 /// path. Nothing is left behind when the download fails or does not pass its checks.
 pub(crate) async fn fetch_file(
@@ -198,5 +223,124 @@ mod tests {
         };
         assert!(matches!(reserve(&missing).await, Err(Fetch::Failed(_))));
         tokio::fs::remove_dir_all(&directory).await.unwrap();
+    }
+
+    use std::convert::Infallible;
+    use std::time::Duration;
+
+    use axum::Router;
+    use axum::body::{Body, Bytes};
+    use axum::routing::get;
+    use sha2::{Digest, Sha256};
+
+    async fn serve(router: Router) -> (AttachmentApi, String) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let api = AttachmentApi::new(&format!("ws://{address}/v1/socket"), None).unwrap();
+        (api, format!("http://{address}"))
+    }
+
+    /// `count` pieces `gap` apart, then the end of the body, or no end at all.
+    fn ticking(count: usize, gap: Duration, stalls: bool) -> Body {
+        let pieces = futures_util::stream::unfold(0, move |sent| async move {
+            if sent < count {
+                tokio::time::sleep(gap).await;
+                return Some((Ok::<_, Infallible>(Bytes::from("ab")), sent + 1));
+            }
+            if stalls {
+                std::future::pending::<()>().await;
+            }
+            None
+        });
+        Body::from_stream(pieces)
+    }
+
+    fn scratch() -> PathBuf {
+        let directory = std::env::temp_dir().join(format!("push-sdk-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir(&directory).unwrap();
+        directory
+    }
+
+    fn hello() -> Known {
+        Known {
+            size: Some(5),
+            sha256: Some(Sha256::digest(b"hello").to_vec()),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_save_never_touches_a_part_file_that_belongs_to_another_program() {
+        let (api, origin) = serve(Router::new().route("/ok", get(|| async { "hello" }))).await;
+        let directory = scratch();
+        std::fs::write(directory.join("report.pdf.part"), "keep").unwrap();
+        let destination = Destination {
+            directory: directory.clone(),
+            name: "report.pdf".to_owned(),
+        };
+        let saved = fetch_file(api, format!("{origin}/ok"), hello(), destination)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&saved).unwrap(), b"hello");
+        assert_eq!(
+            std::fs::read(directory.join("report.pdf.part")).unwrap(),
+            b"keep"
+        );
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 2);
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_longest_names_can_be_saved_twice() {
+        let (api, origin) = serve(Router::new().route("/ok", get(|| async { "hello" }))).await;
+        let directory = scratch();
+        let name = format!("{}.pdf", "x".repeat(251));
+        assert_eq!(name.len(), NAME_MAX);
+        let numbered_name = numbered(&name, 12);
+        assert!(numbered_name.len() <= NAME_MAX && numbered_name.ends_with(" (12).pdf"));
+        let multibyte = numbered(&format!("{}.txt", "é".repeat(127)), 3);
+        assert!(multibyte.len() <= NAME_MAX && multibyte.ends_with(" (3).txt"));
+        let destination = Destination {
+            directory: directory.clone(),
+            name,
+        };
+        for _ in 0..2 {
+            let url = format!("{origin}/ok");
+            let saved = fetch_file(api.clone(), url, hello(), destination.clone()).await;
+            assert_eq!(std::fs::read(saved.unwrap()).unwrap(), b"hello");
+        }
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 2);
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_stalled_body_fails_and_a_slow_one_that_keeps_coming_succeeds() {
+        let router = Router::new()
+            .route("/stall", get(|| async { ticking(1, Duration::ZERO, true) }))
+            .route(
+                "/slow",
+                get(|| async { ticking(5, Duration::from_millis(150), false) }),
+            );
+        let (api, origin) = serve(router).await;
+        let api = api.with_idle(Duration::from_millis(400));
+
+        let mut stalled = api
+            .download(&format!("{origin}/stall"), None)
+            .await
+            .unwrap();
+        assert_eq!(stalled.next().await.unwrap().unwrap(), b"ab");
+        let error = stalled.next().await.unwrap_err();
+        assert_eq!(error.status(), None);
+        assert!(error.into_error().is_retryable());
+
+        // Slower overall than the idle limit, but never silent for that long.
+        let started = tokio::time::Instant::now();
+        let bytes = fetch_bytes(api, format!("{origin}/slow"), Known::default())
+            .await
+            .unwrap();
+        assert_eq!(bytes, b"ababababab");
+        assert!(started.elapsed() > Duration::from_millis(400));
     }
 }

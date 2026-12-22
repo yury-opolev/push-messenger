@@ -43,6 +43,7 @@ mod model;
 mod outgoing;
 mod owners;
 mod policy;
+mod resumable;
 mod secrets;
 mod store;
 #[cfg(any(test, feature = "testing"))]

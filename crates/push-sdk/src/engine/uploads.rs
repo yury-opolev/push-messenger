@@ -213,6 +213,7 @@ mod tests {
             name: "a.txt".to_owned(),
             source: FileSource::Bytes(vec![1]),
             size: 1,
+            session: None,
         };
         f.shared
             .store()
