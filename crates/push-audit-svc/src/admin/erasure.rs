@@ -75,6 +75,7 @@ impl TrailAdmin {
             filter: None,
             records: None,
             target: Some(format!("subject:{}", input.subject)),
+            export_id: None,
         };
         self.access.record(&entry).await.map_err(unavailable)?;
         let through = input

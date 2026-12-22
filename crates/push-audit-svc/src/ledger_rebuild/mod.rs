@@ -162,6 +162,7 @@ impl Rebuild<'_> {
             filter: None,
             records: None,
             target: Some(format!("{mode:?}, {} days", plan.days.len())),
+            export_id: None,
         };
         self.access.record(&entry).await?;
         security_line(&entry);

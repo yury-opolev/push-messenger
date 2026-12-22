@@ -358,6 +358,7 @@ fn trail_samples() -> Vec<AuditRecord> {
                 }),
                 records: Some(42),
                 target: Some("/var/push-audit-exports/case-1".to_string()),
+                export_id: None,
             }))
         },
         trail_record(Payload::KeysDestroyed(KeysDestroyed {
@@ -404,6 +405,7 @@ fn admin_record(action: AccessAction) -> AuditRecord {
             filter: None,
             records: None,
             target: None,
+            export_id: None,
         }))
     }
 }

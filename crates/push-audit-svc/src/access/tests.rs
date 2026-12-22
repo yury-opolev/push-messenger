@@ -13,6 +13,7 @@ fn entry(action: AccessAction) -> AccessEntry {
         filter: None,
         records: Some(3),
         target: Some("/var/push-audit-exports/case-1".into()),
+        export_id: Some(Uuid::from_u128(9)),
     }
 }
 
@@ -37,6 +38,7 @@ fn an_access_record_names_the_admin_the_action_and_the_target() {
     };
     assert_eq!(accessed.action, AccessAction::Export);
     assert_eq!(accessed.records, Some(3));
+    assert_eq!(accessed.export_id, Some(Uuid::from_u128(9)));
     assert_eq!(
         accessed.target.as_deref(),
         Some("/var/push-audit-exports/case-1")

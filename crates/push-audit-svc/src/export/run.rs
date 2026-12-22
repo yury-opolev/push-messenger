@@ -75,7 +75,7 @@ pub async fn run_export(
     requester: &AdminActor,
     export_id: Uuid,
 ) -> Result<Finished, ExportError> {
-    let intent = entry(request, requester, None);
+    let intent = entry(request, requester, export_id, None);
     job.access.record(&intent).await?;
     let mut writer = PackageWriter::new(job.package);
     match write_package(job, request, requester, export_id, &mut writer).await {
@@ -87,14 +87,21 @@ pub async fn run_export(
     }
 }
 
-/// The access record of an export: with the count once it is known.
-fn entry(request: &ExportRequest, requester: &AdminActor, records: Option<u64>) -> AccessEntry {
+/// The access record of an export: with the count once it is known. The id links the
+/// intent to the completing record and to the package's folder.
+fn entry(
+    request: &ExportRequest,
+    requester: &AdminActor,
+    export_id: Uuid,
+    records: Option<u64>,
+) -> AccessEntry {
     AccessEntry {
         actor: requester.clone(),
         action: AccessAction::Export,
         filter: Some(request.filter()),
         records,
         target: Some(request.target.clone()),
+        export_id: Some(export_id),
     }
 }
 
@@ -110,7 +117,7 @@ async fn write_package(
     writer
         .put("report.json", serde_json::to_vec_pretty(&report)?)
         .await?;
-    let completed = entry(request, requester, Some(report.records()));
+    let completed = entry(request, requester, export_id, Some(report.records()));
     job.access.record(&completed).await?;
     let filter = request.filter();
     let describe = Describe {

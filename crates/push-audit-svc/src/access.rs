@@ -64,6 +64,8 @@ pub struct AccessEntry {
     pub filter: Option<AccessFilter>,
     pub records: Option<u64>,
     pub target: Option<String>,
+    /// The export that this record belongs to, for the intent and the completing record.
+    pub export_id: Option<Uuid>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -123,6 +125,7 @@ pub fn access_record(version: &str, entry: &AccessEntry, at: chrono::DateTime<Ut
             filter: entry.filter.clone(),
             records: entry.records,
             target: entry.target.clone(),
+            export_id: entry.export_id,
         })),
     }
 }

@@ -154,7 +154,9 @@ Notable changes for consumers of push-messenger. Newest first.
   `auditService.exports.volume`. See [Admin access](docs/audit-trail.md#admin-access).
 
   **Record schema change (preview):** the actor kind `admin`, the `audit.access` actions
-  `status` and `rebuild_ledger`, and an optional `filter` are new under `"v":1`. A reader
+  `status` and `rebuild_ledger`, an optional `filter` and an optional `export_id` are new
+  under `"v":1`. An export's intent and completing records carry the same `export_id`, so
+  they can be linked. A reader
   outside this repository must accept them. The pinned lines of the other kinds are unchanged.
   `push-audit` also gains `verify_lines`, which checks the lines of a day that another store
   holds against its manifest, and `push-credentials` gains `TokenDigests`.

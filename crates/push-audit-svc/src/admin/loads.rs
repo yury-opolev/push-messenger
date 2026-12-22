@@ -87,6 +87,7 @@ impl TrailAdmin {
             filter: Some(access_filter(input.range, input.conversation, input.actor)),
             records: None,
             target: None,
+            export_id: None,
         };
         self.access.record(&entry).await.map_err(unavailable)?;
         security_line(&entry);

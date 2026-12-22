@@ -275,6 +275,8 @@ async fn an_export_records_who_asked_what_and_how_many_records_before_publishing
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].action, AccessAction::Export);
     assert_eq!(entries[0].records, None, "the intent has no count yet");
+    assert_eq!(entries[0].export_id, Some(setup.export_id));
+    assert_eq!(entries[1].export_id, Some(setup.export_id));
     assert_eq!(entries[1].records, Some(2));
     assert_eq!(entries[0].filter, entries[1].filter);
     assert_eq!(entries[0].target, entries[1].target);

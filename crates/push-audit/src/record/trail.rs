@@ -116,6 +116,10 @@ pub struct TrailAccessed {
     pub records: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// The export that this record is about, on the intent and the completing record of an
+    /// export. It is the name of the package's folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export_id: Option<Uuid>,
 }
 
 /// The copy of an attachment's bytes could not be made, so the archive holds its hash only.

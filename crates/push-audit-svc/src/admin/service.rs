@@ -140,6 +140,7 @@ impl AdminActions for TrailAdmin {
             filter: None,
             records: None,
             target: None,
+            export_id: None,
         };
         self.access.record(&entry).await.map_err(unavailable)?;
         security_line(&entry);
