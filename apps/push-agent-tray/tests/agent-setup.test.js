@@ -385,13 +385,14 @@ test("the focus goes to the field the sentence is about", async () => {
   const cases = [
     [WRONG_CODE, "setupCode"],
     [UNREACHABLE, "setupServer"],
-    ["The address must start with https://.", "setupServer"],
+    ["Use only the address, such as https://chat.example.com.", "setupServer"],
     ["Use 1 to 32 small letters, digits and dashes. Start with a letter.", "setupName"],
     ["This computer already has an agent with that name. Choose another name.", "setupName"],
     ["That folder does not exist.", "setupFolder"],
     [CODA_MISSING, "setupCoda"],
     ["The agent could not be connected. Try again.", "setupConnect"],
     ["Another agent is being connected on this computer. Wait a moment and try again.", "setupConnect"],
+    ["Too many tries. Wait a few minutes.", "setupConnect"],
   ];
   for (const [sentence, field] of cases) {
     const page = await openTray();
@@ -503,7 +504,7 @@ test("the sentences the page compares are the ones the tray sends", () => {
   const page = fs.readFileSync(path.join(__dirname, "../dist/agent-setup.js"), "utf8");
   const words = (text) => text.replace(/\\\n\s*/g, "");
   for (const sentence of [
-    WRONG_CODE, UNREACHABLE, CODA_MISSING, "The address must start with https://.",
+    WRONG_CODE, UNREACHABLE, CODA_MISSING, "Use only the address, such as https://chat.example.com.",
     "Use 1 to 32 small letters, digits and dashes. Start with a letter.",
     "This computer already has an agent with that name. Choose another name.",
     "That folder does not exist.",
