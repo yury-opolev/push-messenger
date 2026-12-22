@@ -6,8 +6,8 @@ use std::time::Duration;
 use push_sdk::{ContactState, InboundPolicy, SdkError};
 
 use crate::core::tests::{Harness, settle};
-use crate::core::voice_tests::Captured;
 use crate::state::State;
+use crate::test_logs::CapturedLogs;
 
 const TICK: Duration = Duration::from_millis(500);
 
@@ -31,34 +31,15 @@ async fn waiting_text(away: usize) -> (Harness, PathBuf) {
     (h, blocker)
 }
 
-pub(in crate::core) fn count(captured: &Captured, event: &str) -> usize {
-    let logs = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+pub(in crate::core) fn count(captured: &CapturedLogs, event: &str) -> usize {
+    let logs = captured.text();
     let wanted = format!("\"{event}\"");
     logs.lines().filter(|line| line.contains(&wanted)).count()
 }
 
-/// Takes this thread's log lines into `captured` while the result lives.
-///
-/// With only one subscriber alive, tracing asks the thread that meets a log line first
-/// whether anybody wants it. Another test's thread has none, and its "never" would be
-/// kept for all threads. The second subscriber makes tracing ask every one of them.
-pub(in crate::core) fn capture(
-    captured: &Captured,
-) -> (tracing::Dispatch, tracing::subscriber::DefaultGuard) {
-    let info = || tracing_subscriber::EnvFilter::new("info");
-    let second = tracing::Dispatch::new(crate::logging::subscriber(std::io::sink, info()));
-    let captured = captured.clone();
-    let guard = tracing::subscriber::set_default(crate::logging::subscriber(
-        move || captured.clone(),
-        info(),
-    ));
-    (second, guard)
-}
-
 #[tokio::test(start_paused = true)]
 async fn a_state_file_that_cannot_be_written_is_logged_once_and_its_return_once() {
-    let captured = Captured::default();
-    let _capture = capture(&captured);
+    let captured = CapturedLogs::start("info");
     let (_h, blocker) = waiting_text(20).await;
     tokio::time::sleep(10 * TICK).await;
     assert_eq!(count(&captured, "state_save_failed"), 1);
@@ -72,8 +53,7 @@ async fn a_state_file_that_cannot_be_written_is_logged_once_and_its_return_once(
 
 #[tokio::test(start_paused = true)]
 async fn a_second_fault_is_logged_also_when_the_first_had_nothing_left_to_write() {
-    let captured = Captured::default();
-    let _capture = capture(&captured);
+    let captured = CapturedLogs::start("info");
     // The server is away for a moment only: the text is handled while the file is blocked.
     let (h, blocker) = waiting_text(2).await;
     tokio::time::sleep(20 * TICK).await;
@@ -95,8 +75,7 @@ async fn a_second_fault_is_logged_also_when_the_first_had_nothing_left_to_write(
 
 #[tokio::test(start_paused = true)]
 async fn lost_texts_that_cannot_be_marked_as_told_are_logged_once_and_told_once() {
-    let captured = Captured::default();
-    let _capture = capture(&captured);
+    let captured = CapturedLogs::start("info");
     let mut h = Harness::echo(300);
     h.messenger.set_inbound(InboundPolicy::Contacts);
     h.start();

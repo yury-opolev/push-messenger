@@ -1,15 +1,13 @@
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use serde_json::{Value, json};
-use tracing_subscriber::EnvFilter;
 
 use super::*;
 use crate::config::{BackendKind, KeyStorage};
-use crate::logging;
 use crate::test_dir::TestDir;
+use crate::test_logs::CapturedLogs;
 
 const CODE: &str = "SECRET-CODE-0123456789";
 const KEY_NAME: &str = "push-messenger-agent-coda";
@@ -626,34 +624,15 @@ fn the_answer_is_one_line_of_json() {
     }
 }
 
-/// Where the log goes in a test.
-#[derive(Clone, Default)]
-struct Log(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Log {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 #[test]
 fn no_answer_log_line_or_file_holds_the_code() {
-    let log = Log::default();
-    let writer = log.clone();
-    let subscriber = logging::subscriber(move || writer.clone(), EnvFilter::new("trace"));
+    let log = CapturedLogs::start("trace");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
-    tracing::subscriber::with_default(subscriber, || {
-        tracing::info!(event = "the log works");
-        runtime.block_on(every_outcome());
-    });
-    let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    tracing::info!(event = "the log works");
+    runtime.block_on(every_outcome());
+    let log = log.text();
     assert!(log.contains("the log works"));
     assert!(!log.contains(CODE));
 }
@@ -797,40 +776,39 @@ async fn read_http(stream: &mut tokio::net::TcpStream) -> String {
 /// with the key alone. Neither run logs the code.
 #[test]
 fn a_lost_answer_is_made_good_with_a_real_key() {
-    let log = Log::default();
-    let writer = log.clone();
-    let subscriber = logging::subscriber(move || writer.clone(), EnvFilter::new("trace"));
+    let log = CapturedLogs::start("trace");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     let user = uuid::Uuid::new_v4();
     let fixture = Fixture::new();
-    let (first, second) = tracing::subscriber::with_default(subscriber, || {
-        runtime.block_on(async {
-            let server = losing_the_first_answer(user).await;
-            let request = fixture.with("server", server).to_string();
-            let first = run(
-                &fixture.dir,
-                &fixture.lock(),
-                &mut request.as_bytes(),
-                &WithKeyFile,
-            )
-            .await;
-            let second = run(
-                &fixture.dir,
-                &fixture.lock(),
-                &mut request.as_bytes(),
-                &WithKeyFile,
-            )
-            .await;
-            (first, second)
-        })
+    // The run itself logs nothing: this line shows that the log was on.
+    tracing::info!(event = "the log works");
+    let (first, second) = runtime.block_on(async {
+        let server = losing_the_first_answer(user).await;
+        let request = fixture.with("server", server).to_string();
+        let first = run(
+            &fixture.dir,
+            &fixture.lock(),
+            &mut request.as_bytes(),
+            &WithKeyFile,
+        )
+        .await;
+        let second = run(
+            &fixture.dir,
+            &fixture.lock(),
+            &mut request.as_bytes(),
+            &WithKeyFile,
+        )
+        .await;
+        (first, second)
     });
     assert_eq!(first, Err(SetupProblem::Unreachable));
     assert_eq!(second.unwrap().user_id, user.to_string());
     assert_eq!(fixture.enrolled_user(), Some(user.to_string()));
-    let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    let log = log.text();
+    assert!(log.contains("the log works"));
     assert!(!log.contains(CODE));
 }
 

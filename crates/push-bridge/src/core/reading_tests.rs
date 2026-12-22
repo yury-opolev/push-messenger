@@ -5,12 +5,12 @@ use std::time::Duration;
 
 use push_sdk::{ContactState, ConversationId, Event, InboundPolicy, Message, MessageKind, UserId};
 
-use super::placing::saving_tests::{capture, count};
+use super::placing::saving_tests::count;
 use super::tests::{Harness, exited, settle};
-use super::voice_tests::Captured;
 use crate::backend::{Capability, ErrorKind, TurnSource};
 use crate::messenger::server_error;
 use crate::test_backend::error;
+use crate::test_logs::CapturedLogs;
 
 /// Long enough for a turn's start to count, and for the state to be written.
 const SETTLED: Duration = Duration::from_secs(2);
@@ -583,8 +583,7 @@ async fn a_turn_cut_by_an_exit_reads_no_later_text() {
 
 #[tokio::test(start_paused = true)]
 async fn a_mark_that_keeps_failing_is_logged_once() {
-    let captured = Captured::default();
-    let _capture = capture(&captured);
+    let captured = CapturedLogs::start("info");
     let h = started().await;
     for _ in 0..3 {
         h.messenger
