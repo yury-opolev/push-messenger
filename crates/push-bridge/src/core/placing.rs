@@ -72,6 +72,8 @@ pub(super) struct Waiting {
     left: HashMap<ConversationId, Range>,
     /// The texts lost since `state.json` was written, by sender.
     lost: BTreeMap<UserId, usize>,
+    /// The last write of where texts wait failed. It is logged once, not at each tick.
+    is_save_failing: bool,
 }
 
 #[derive(Default)]
@@ -88,6 +90,19 @@ impl Waiting {
         let own = Room::taken(own.flat_map(|(_, chat)| &chat.texts));
         let all = Room::taken(self.chats.values().flat_map(|chat| &chat.texts));
         CONTACT_ROOM.holds(&own, message) && WHOLE_ROOM.holds(&all, message)
+    }
+
+    /// Says when writing `state.json` starts to fail, and when it works again.
+    fn note_save(&mut self, is_failing: bool) {
+        if is_failing == self.is_save_failing {
+            return;
+        }
+        self.is_save_failing = is_failing;
+        if is_failing {
+            tracing::warn!(event = "state_save_failed");
+        } else {
+            tracing::info!(event = "state_save_works");
+        }
     }
 
     /// `count` texts of `user` will not reach the backend.
@@ -175,14 +190,22 @@ impl<M: Messenger> Core<M> {
         let waiting = &mut self.contacts.waiting;
         let (ranges, lost) = (waiting.ranges(), &waiting.lost);
         let written = self.state.update(|state| {
+            let before = state.unhandled.clone();
             state.unhandled.waiting = ranges;
             for (user, count) in lost {
                 *state.unhandled.lost.entry(user.to_string()).or_default() += count;
             }
+            // Only a change is written to the file.
+            state.unhandled != before
         });
         match written {
-            Ok(()) => waiting.lost.clear(),
-            Err(_) => tracing::warn!(event = "state_save_failed"),
+            Ok(is_written) => {
+                waiting.lost.clear();
+                if is_written {
+                    waiting.note_save(false);
+                }
+            }
+            Err(_) => waiting.note_save(true),
         }
     }
 
@@ -359,5 +382,7 @@ impl<M: Messenger> Core<M> {
     }
 }
 
+#[cfg(test)]
+mod saving_tests;
 #[cfg(test)]
 mod tests;

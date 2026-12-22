@@ -1537,8 +1537,9 @@ async fn calls_are_advertised_while_the_adapter_listens_and_never_withdrawn_duri
     assert!(!*a.flag.borrow());
 }
 
+/// The log lines of a test, for this and `placing::saving_tests`.
 #[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
+pub(super) struct Captured(pub(super) Arc<Mutex<Vec<u8>>>);
 
 impl std::io::Write for Captured {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
