@@ -417,7 +417,8 @@ async fn coturn_accepts_minted_credentials_and_denies_private_peers() {
     }
 
     // Expired credentials, another secret and a credential for another user are refused.
-    let (username, password) = credentials(now - 1);
+    // Expired well beyond the clock of the container, which may lag the host's by a second.
+    let (username, password) = credentials(now - 30);
     assert_eq!(
         Session::allocate(port, &username, &password).await.err(),
         Some(401),
