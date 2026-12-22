@@ -226,10 +226,10 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Fixed
 
-- **Contacts wait while approvals are off.** Coda asks for no approval after `/mode bypass`
-  or `/yolo`, or while a goal is set. So the bridge now holds back the texts, answers and
-  calls of contacts in that time. The owner hears how many. Approvals stay on while a
-  contact's text is still at work.
+- **Contacts are held back while approvals are off.** Coda asks for no approval after
+  `/mode bypass` or `/yolo`, or while a goal is set. In that time, contacts' texts and answers
+  do not reach the agent, and it places no calls to them. A text held back is lost. The owner
+  hears how many. Approvals stay on while a contact's text is still at work.
 
 - **`/new` begins a really new conversation**, in a new Coda process. The model and the
   effort stay. The goal, the tasks and schedules in memory end.
@@ -238,8 +238,14 @@ Notable changes for consumers of push-messenger. Newest first.
   Files of an earlier version are corrected at the start.
 
 - **A held credential file is tried again on Windows.** Another program, such as a virus
-  scanner, can hold it for a moment. The bridge logs a state file that it cannot write once,
-  and once more when it works again.
+  scanner, can hold it for a moment. The bridge no longer logs a state file that it
+  cannot write at each tick.
+
+- **An agent code ends with its device.** A code no longer works once the device that made it
+  was removed, or its owner signed out everywhere or was disabled.
+
+- **A group request that is refused** no longer locks the named users first. An external
+  sign-in that ends in "unavailable" now logs `auth.external.gave_up`.
 
 - **Clearer words in Add agent…** for an address with a path and for too many tries.
 

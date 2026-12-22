@@ -155,7 +155,7 @@ one with the new key: that is a new account, with a new user id.
 | Status | Code | When |
 |---|---|---|
 | 200 | | enrolled, or signed in |
-| 400 | `enrollment_invalid` | the code is wrong, expired or spent, or its owner is disabled |
+| 400 | `enrollment_invalid` | the code is wrong, expired or spent, its owner is disabled, or the device that made it was removed |
 | 400 | `invalid` | a malformed body, or both `enrollment_code` and `device_id` |
 | 401 | `token_invalid` | the assertion is refused (see the reasons below), including a replay and a key that no agent has enrolled; no account is created |
 | 401 | `session_expired` | `POST /v1/auth/refresh` past the maximum session age; sign the device in again |

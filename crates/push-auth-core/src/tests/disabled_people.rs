@@ -416,12 +416,10 @@ async fn a_pending_agent_cannot_enrol_while_its_owner_is_disabled() {
     .unwrap();
     assert_eq!((identities, devices), (0, 0));
 
+    // Disabling signed every device out, so the code stays dead: its device is gone.
     auth.enable_person(owner.user_id).await.unwrap();
-    let enrolled = auth
-        .enroll_agent(&app, &reservation.enrollment_code)
-        .await
-        .unwrap();
-    assert_eq!(enrolled.user_id, reservation.user_id);
+    let refused = auth.enroll_agent(&app, &reservation.enrollment_code).await;
+    assert_eq!(refused.err(), Some(AuthError::EnrollmentInvalid));
 }
 
 #[tokio::test]

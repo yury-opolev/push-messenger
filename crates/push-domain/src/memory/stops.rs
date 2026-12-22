@@ -8,6 +8,15 @@ use crate::error::{DomainError, DomainResult};
 use crate::ids::UserId;
 use crate::stops::StopTx;
 
+/// The in-memory store has no user locks to take.
+#[cfg(not(test))]
+pub(super) fn users_locked(_state: &mut State, _users: &[UserId]) -> DomainResult<()> {
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) use lock_probe::users_locked;
+
 /// See [`Tx::forget_agent`](crate::Tx::forget_agent).
 pub(super) fn forget_agent(state: &mut State, agent: UserId) {
     state.agent_policies.remove(&agent);
@@ -58,6 +67,43 @@ impl StopTx for InMemoryTx {
         self.work
             .stops
             .retain(|(agent, peer), _| *agent != user && *peer != user);
+        Ok(())
+    }
+}
+
+/// What a unit test sees of the user locks, which the store-wide lock otherwise hides. It
+/// watches the test's own thread.
+#[cfg(test)]
+pub(crate) mod lock_probe {
+    use std::cell::{Cell, RefCell};
+
+    use chrono::Utc;
+
+    use super::State;
+    use crate::error::DomainResult;
+    use crate::ids::UserId;
+
+    thread_local! {
+        static TAKEN: RefCell<Vec<Vec<UserId>>> = const { RefCell::new(Vec::new()) };
+        static STOP: Cell<Option<(UserId, UserId)>> = const { Cell::new(None) };
+    }
+
+    /// The users of every lock taken since the last call.
+    pub(crate) fn taken() -> Vec<Vec<UserId>> {
+        TAKEN.take()
+    }
+
+    /// Makes the next lock find a stop of `agent` with `peer`, as if it had been committed
+    /// while the caller waited for the lock.
+    pub(crate) fn stop_at_next_lock(agent: UserId, peer: UserId) {
+        STOP.set(Some((agent, peer)));
+    }
+
+    pub(in crate::memory) fn users_locked(state: &mut State, users: &[UserId]) -> DomainResult<()> {
+        TAKEN.with_borrow_mut(|taken| taken.push(users.to_vec()));
+        if let Some(pair) = STOP.take() {
+            state.stops.insert(pair, Utc::now());
+        }
         Ok(())
     }
 }

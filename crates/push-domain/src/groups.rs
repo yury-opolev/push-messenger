@@ -22,6 +22,8 @@ use crate::validation::{MAX_GROUP_MEMBERS, ValidationError, validate_title};
 
 mod leave;
 pub(crate) use leave::leave_on;
+#[cfg(test)]
+mod tests;
 
 impl<S, C, N> Messaging<S, C, N>
 where
@@ -278,14 +280,12 @@ pub(crate) async fn create_group_on<T: Tx>(
     let now = at.now;
     let mut users = others.to_vec();
     users.push(creator);
-    // Before the check, so a stop or a block is either seen here or comes after the group.
+    // A refused request locks nobody. The check under the locks is the one that counts.
+    require_may_talk(tx, creator, others).await?;
+    // Before that check, so a stop or a block is either seen there or comes after the group.
     // Taken already when the gate ran; taking them again changes nothing.
     tx.lock_users(&users).await?;
-    for other in others {
-        if !may_talk(tx, creator, *other).await? {
-            return Err(DomainError::NotContact);
-        }
-    }
+    require_may_talk(tx, creator, others).await?;
     let conversation = Conversation {
         id: ConversationId::new(),
         kind: ConversationKind::Group,
@@ -354,14 +354,12 @@ async fn add_on<T: Tx>(
     added: Vec<UserId>,
     locked: &[UserId],
 ) -> DomainResult<()> {
-    // Before the check, so a stop or a block is either seen here or comes after the change.
+    // A refused request locks nobody. The check under the locks is the one that counts.
+    require_may_talk(&mut *change.tx, admin, &added).await?;
+    // Before that check, so a stop or a block is either seen there or comes after the change.
     // Taken already when the gate ran; taking them again changes nothing.
     change.tx.lock_users(locked).await?;
-    for user in &added {
-        if !may_talk(&mut *change.tx, admin, *user).await? {
-            return Err(DomainError::NotContact);
-        }
-    }
+    require_may_talk(&mut *change.tx, admin, &added).await?;
     let event = SystemEvent::MembersAdded {
         actor: admin,
         users: added.clone(),
@@ -376,6 +374,16 @@ async fn add_on<T: Tx>(
             seq,
         )
         .await?;
+    }
+    Ok(())
+}
+
+/// `NotContact` unless `user` may talk to every one of `others` (see [`may_talk`]).
+async fn require_may_talk<T: Tx>(tx: &mut T, user: UserId, others: &[UserId]) -> DomainResult<()> {
+    for other in others {
+        if !may_talk(tx, user, *other).await? {
+            return Err(DomainError::NotContact);
+        }
     }
     Ok(())
 }

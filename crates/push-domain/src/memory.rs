@@ -33,7 +33,7 @@ use crate::validation::ValidationError;
 mod audit;
 mod call_history;
 mod constraints;
-mod stops;
+pub(crate) mod stops;
 mod views;
 
 use constraints::{check_template_status, missing};
@@ -481,9 +481,9 @@ impl Tx for InMemoryTx {
         Ok(())
     }
 
-    async fn lock_users(&mut self, _users: &[UserId]) -> DomainResult<()> {
+    async fn lock_users(&mut self, users: &[UserId]) -> DomainResult<()> {
         // Every in-memory transaction already holds the store-wide lock.
-        Ok(())
+        stops::users_locked(&mut self.work, users)
     }
 
     async fn get_contact(

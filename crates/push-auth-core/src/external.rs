@@ -234,7 +234,7 @@ impl Auth {
                 return Ok(created);
             }
         }
-        Err(AuthError::Unavailable)
+        Err(gave_up(principal, "identity_conflict"))
     }
 
     /// The identity's account, recording this sign-in and the address the token carried.
@@ -368,7 +368,20 @@ async fn insert_account(
             return Err(AuthError::HandleTaken);
         }
     }
-    Err(AuthError::Unavailable)
+    Err(gave_up(principal, "no_free_handle"))
+}
+
+/// The answer to a sign-in that used up its attempts, and the only line that says why. It
+/// names the provider and nothing of the person.
+fn gave_up(principal: &Principal, reason: &'static str) -> AuthError {
+    tracing::warn!(
+        target: "security",
+        event = "auth.external.gave_up",
+        provider = %principal.provider,
+        reason,
+        "a sign-in used up its attempts to find or create an account"
+    );
+    AuthError::Unavailable
 }
 
 /// The security line for a new account: Entra ID users and other external identities.
