@@ -13,7 +13,8 @@ use crate::messenger::Messenger;
 use crate::trail::Decision;
 
 impl<M: Messenger> Core<M> {
-    pub(super) async fn open_request(&mut self, request: BackendRequest) {
+    /// Shows the backend's request to the owner.
+    pub(super) async fn ask_owner(&mut self, request: BackendRequest) {
         let BackendRequest { kind, responder } = request;
         let plan = match &kind {
             RequestKind::Permission { tool, preview } => {
@@ -172,6 +173,7 @@ impl<M: Messenger> Core<M> {
     /// Closes the backend's open requests locally (the backend declined them already)
     /// and says why once.
     pub(super) fn close_backend_requests(&mut self, why: &str) {
+        self.contacts.checks.drop_waiting();
         let (closed, open): (Vec<_>, Vec<_>) = std::mem::take(&mut self.open)
             .into_iter()
             .partition(|request| request.kind != CardKind::Bypass);

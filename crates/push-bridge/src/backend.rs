@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::actions::ActionRequest;
 pub use crate::commands::ScheduleWhen;
 pub use contact::{ContactId, ContactInfo, Taken};
-pub use responder::Responder;
+pub use responder::{BackendRequest, Responder};
 pub use restart::{NotRestored, PrepareOptions, Prepared, Restored};
 
 mod contact;
@@ -195,13 +195,6 @@ pub enum Answer {
     Plan(bool),
     /// No answer: the request is declined.
     Decline,
-}
-
-/// A request from the agent together with the way to answer it.
-#[derive(Debug)]
-pub struct BackendRequest {
-    pub kind: RequestKind,
-    pub responder: Responder,
 }
 
 /// How a task ended.
@@ -426,6 +419,12 @@ pub trait Backend: Send + Sync + 'static {
         _taken: Taken,
     ) -> Result<(), BackendError> {
         Err(unsupported("contact/prompt"))
+    }
+    /// The handle of the user that `request` asks to write to: only when it is a permission
+    /// request for the bridge's own `send_message` and nothing else. The core may then
+    /// answer it without the owner. `None` (the default): the owner is asked.
+    fn message_recipient(&self, _request: &RequestKind) -> Option<String> {
+        None
     }
     /// Starts the agent in `options.folder` (restarting its process when the folder
     /// changed or it is not running) and opens `options.session`, or a new session when

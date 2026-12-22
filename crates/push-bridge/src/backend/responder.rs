@@ -4,7 +4,14 @@ use std::fmt;
 
 use tokio::sync::oneshot;
 
-use super::Answer;
+use super::{Answer, RequestKind};
+
+/// A request from the agent together with the way to answer it.
+#[derive(Debug)]
+pub struct BackendRequest {
+    pub kind: RequestKind,
+    pub responder: Responder,
+}
 
 /// The way back to the backend for one request. Dropping it without answering declines.
 pub struct Responder(oneshot::Sender<Answer>);

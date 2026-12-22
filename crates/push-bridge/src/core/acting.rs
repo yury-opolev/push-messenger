@@ -16,9 +16,10 @@ use push_sdk::{ClientMsgId, ConversationId, OutgoingAction, OutgoingState, SdkEr
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
+use super::recipient::find;
 use super::{Core, Internal, calling::Purpose, contact_calls::Caller, contact_detail::requested};
 use crate::actions::{
-    Action, ActionCode, ActionRequest, ActionResult, Target, group_name, handle, parse_group,
+    Action, ActionCode, ActionRequest, ActionResult, Target, group_name, parse_group,
 };
 use crate::messenger::{Messenger, Peer};
 use crate::render::formatted_bodies;
@@ -111,9 +112,9 @@ impl<M: Messenger> Core<M> {
             action => {
                 let messenger = self.messenger.clone();
                 let internal = self.internal.clone();
-                let owner = self.owner;
+                let (owner, checked) = (self.owner, self.checked_recipient(&action));
                 tokio::spawn(async move {
-                    let acted = run(messenger.as_ref(), owner, action).await;
+                    let acted = run(messenger.as_ref(), owner, action, checked).await;
                     let _ = internal.send(Internal::Acted { note, reply, acted });
                 });
                 return;
@@ -469,8 +470,14 @@ impl<M: Messenger> Core<M> {
 }
 
 /// Runs the server's part of `action` for the agent whose owner is `owner`.
-async fn run<M: Messenger + ?Sized>(messenger: &M, owner: UserId, action: Action) -> Acted {
-    run_checked(messenger, owner, action)
+/// `checked`: whom a message goes to, when that is known already.
+async fn run<M: Messenger + ?Sized>(
+    messenger: &M,
+    owner: UserId,
+    action: Action,
+    checked: Option<Peer>,
+) -> Acted {
+    run_checked(messenger, owner, action, checked)
         .await
         .unwrap_or_else(Acted::Finished)
 }
@@ -480,6 +487,7 @@ async fn run_checked<M: Messenger + ?Sized>(
     messenger: &M,
     owner: UserId,
     action: Action,
+    checked: Option<Peer>,
 ) -> Result<Acted, ActionResult> {
     Ok(match action {
         Action::RequestContact { handle } => {
@@ -498,27 +506,14 @@ async fn run_checked<M: Messenger + ?Sized>(
             to: Target::Handle(handle),
             text,
         } => {
-            let peer = find(messenger, &handle).await?;
+            let peer = match checked {
+                Some(peer) => peer,
+                None => find(messenger, &handle).await?,
+            };
             if peer.user_id == owner {
                 return Ok(Acted::ToOwner { text });
             }
-            match messenger.open_direct(peer.user_id).await {
-                Ok(conversation) => Acted::Deliver {
-                    conversation,
-                    to: format!("@{}", peer.handle),
-                    agent: peer.agent,
-                    text,
-                },
-                Err(error) => refused(
-                    &error,
-                    PendingKind::Send {
-                        target: peer.user_id.to_string(),
-                        handle: peer.handle,
-                        texts: vec![text],
-                        agent: peer.agent,
-                    },
-                ),
-            }
+            message_to(messenger, peer, text).await
         }
         Action::SendMessage {
             to: Target::Group(group),
@@ -607,21 +602,25 @@ async fn run_checked<M: Messenger + ?Sized>(
     })
 }
 
-/// The user with `handle`; `not_found` when there is none.
-async fn find<M: Messenger + ?Sized>(messenger: &M, text: &str) -> Result<Peer, ActionResult> {
-    let Some(handle) = handle(text) else {
-        return Err(ActionResult::new(
-            ActionCode::NotFound,
-            format!("not a handle: {text}"),
-        ));
-    };
-    messenger.lookup(&handle).await.map_err(|error| {
-        let mut result = ActionResult::from_sdk(&error);
-        if result.code == ActionCode::NotFound {
-            result.detail = format!("no user @{handle}");
-        }
-        result
-    })
+/// Opens the chat with `peer` for `text`, or keeps the text until the owner approves it.
+async fn message_to<M: Messenger + ?Sized>(messenger: &M, peer: Peer, text: String) -> Acted {
+    match messenger.open_direct(peer.user_id).await {
+        Ok(conversation) => Acted::Deliver {
+            conversation,
+            to: format!("@{}", peer.handle),
+            agent: peer.agent,
+            text,
+        },
+        Err(error) => refused(
+            &error,
+            PendingKind::Send {
+                target: peer.user_id.to_string(),
+                handle: peer.handle,
+                texts: vec![text],
+                agent: peer.agent,
+            },
+        ),
+    }
 }
 
 /// The server's refusal; `waiting_for_owner` keeps `pending` for the approval.

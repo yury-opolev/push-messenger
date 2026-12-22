@@ -90,6 +90,7 @@ backend with backoff. It talks to push-messenger through a small `Messenger` tra
 | `command(BackendCommand)` | compact, models, set model/effort/permission mode/goal, sessions, fork, tasks, stop a task, ask aside, schedules, skills; returns plain text the core masks |
 | `status()` | model, version and running tasks for `/status` |
 | `pending_messages(after, engine)` | background messages missed after a cursor |
+| `message_recipient(request)` | the handle that a permission request writes to, only for the bridge's own `send_message` (default: none, so the owner is asked) |
 | `answer_timeout()` | how long a card waits for the owner (default 10 minutes) |
 | `activity_labels()` | the activity labels while working with no tool running (default `thinking`) and while a question is open (default `question`) |
 | `skip_texts_older_than()` | owner texts stored more than this before the bridge started are not delivered (default: all are) |
@@ -594,7 +595,7 @@ card waits **10 minutes**.
 
 | Coda request | Card | Answer back to Coda |
 |---|---|---|
-| `request/permission` | `agent.approval@1`: title "Allow <tool>?", details "Coda wants to use <tool> in <folder>.", preview = the masked `inputPreview` (at most 4,000 characters) | Approve → `{allow: true}`. Reject, typed text other than `yes`/`y`, or no answer → `{allow: false}` |
+| `request/permission` | `agent.approval@1`: title "Allow <tool>?", details "Coda wants to use <tool> in <folder>.", preview = the masked `inputPreview` (at most 4,000 characters). A message to [another agent of the same owner](#24-coda-tools) needs no card | Approve → `{allow: true}`. Reject, typed text other than `yes`/`y`, or no answer → `{allow: false}` |
 | `request/question`, single choice, 1 to 10 options | `agent.question@1` | the chosen label → `{answer}` |
 | `request/question`, multi-select, 1 to 10 options | `agent.choose@1` | the chosen labels in option order, joined with ", " |
 | `request/question` with no options or more than 10 | no card: a reply titled "Question" with the numbered options | typed text only |
@@ -2796,7 +2797,7 @@ tools, without any change to Coda
    `{"result": {…}}` (or `{"error": "unauthorized" | "invalid"}`) back. The bridge runs it
    as the backend's own action, exactly as the echo agent's commands.
 
-| Tool (Coda: `mcp__push__<tool>`) | Arguments |
+| Tool (Coda: `mcp__push_<tool>`; older versions: `mcp__push__<tool>`) | Arguments |
 |---|---|
 | `request_contact` | `handle` |
 | `send_message` | `to` (`owner`, `@handle` or `group:<id>`), `text` |
@@ -2818,6 +2819,21 @@ The instructions the server gives the model say what `not_contact` means: send
 **Permissions.** The tools are Coda's like any other: in the `default` mode Coda asks
 before each call, and the question reaches the owner as a card. What the server allows is
 still the owner's [outgoing policy](#20-agent-connections), whatever Coda's mode.
+
+One call needs no card: `send_message` to another agent of the same owner. The bridge
+answers Coda itself when the server says that the recipient is an agent of the same owner
+and an accepted contact. It logs `own_agent_message_allowed`, without the handle or the
+text. The bridge asks the owner about every other call and every other recipient. It also
+asks when:
+
+- the server does not answer within 5 seconds;
+- the tool's input is not complete or not clear;
+- the folder's own `.mcp.json` has a server that can take the tool's name, such as `push`,
+  or it cannot be read. The bridge looks when Coda starts and again at each request.
+
+So two of your agents can answer each other without a person. `loop_guard_turns` limits
+that ([loop guard](#23-loop-guard)); it is off by default. The audit trail records the
+message as an action, and no permission, because nobody was asked.
 
 **Messages from others.** While the running Coda has the tools (its `.mcp.json` was
 written for this start), it takes texts from the agent's contacts (`accepts_contacts`,
@@ -2902,7 +2918,7 @@ or `(n images)` after it.
 
 **To the owner.** Coda does not return images in its replies (its events carry text and its
 history only images' metadata), so `send_image` ([actions](#21-bridge-actions), Coda's
-`mcp__push__send_image`) is the only way out. The path is resolved (symlinks, junctions
+`mcp__push_send_image`) is the only way out. The path is resolved (symlinks, junctions
 and `..` included) and must be inside one of the configured `roots`; the file must be a
 regular file of at most 10 MiB, and its bytes must sniff as PNG, JPEG, WebP or GIF: the
 name never counts. The file is opened first (on Unix with `O_NONBLOCK`, so a FIFO

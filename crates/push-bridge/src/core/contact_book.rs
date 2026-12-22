@@ -25,6 +25,8 @@ pub(super) struct Contacts {
     pub(super) notice: String,
     /// The contacts told the notice in this session.
     pub(super) noticed: std::collections::HashSet<UserId>,
+    /// The messages to other agents that may need no card.
+    pub(super) checks: super::own_agents::Checks,
 }
 
 impl Default for Contacts {
@@ -38,6 +40,7 @@ impl Default for Contacts {
             activity: std::collections::HashMap::new(),
             notice: NOTICE.to_owned(),
             noticed: std::collections::HashSet::new(),
+            checks: super::own_agents::Checks::default(),
         }
     }
 }
@@ -47,6 +50,17 @@ impl Contacts {
     pub(super) fn fresh_state(&self, user: UserId) -> Option<(ContactState, Instant)> {
         let known = self.states.get(&user).copied();
         known.filter(|(_, at)| at.elapsed() < CONTACT_FRESH)
+    }
+
+    /// The user with `handle`, if their profile was read lately.
+    pub(super) fn fresh_peer_named(&self, handle: &str) -> Option<Peer> {
+        let fresh = self
+            .peers
+            .values()
+            .filter(|(_, at)| at.elapsed() < CONTACT_FRESH);
+        let mut peers = fresh.filter_map(|(peer, _)| peer.as_ref());
+        let named = peers.find(|peer| peer.handle.eq_ignore_ascii_case(handle));
+        named.cloned()
     }
 
     /// The relationship as asked at `at`, unless a later word came meanwhile.

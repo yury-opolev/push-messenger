@@ -309,6 +309,7 @@ impl<M: Messenger> Core<M> {
 
     async fn interrupt(&mut self) {
         tracing::info!(event = "interrupt");
+        self.contacts.checks.drop_waiting();
         if let Err(error) = self.backend.interrupt().await {
             self.backend_failed(&error);
         }
