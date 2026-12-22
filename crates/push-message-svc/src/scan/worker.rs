@@ -10,6 +10,7 @@ use futures_util::future::join_all;
 use push_domain::{Attachment, Clock, DomainResult, Messaging, Notifier, ScanState, Store};
 use tokio_util::sync::CancellationToken;
 
+use super::release::release_due;
 use super::{Scanner, Verdict};
 use crate::attachment_bytes::AttachmentBytes;
 use crate::files_config::ScanConfig;
@@ -23,8 +24,6 @@ const RETRY_DELAY: Duration = Duration::from_secs(1);
 const RETRY_CAP: Duration = Duration::from_secs(30);
 /// The time a lease keeps beyond the scans and waits it covers.
 const LEASE_SLACK: Duration = Duration::from_secs(60);
-/// The files whose bytes are released in one pass.
-const RELEASE_BATCH: u32 = 64;
 
 /// Scans the files that wait for a verdict.
 pub struct ScanWorker<S, C, N> {
@@ -96,7 +95,7 @@ where
         let claimed = store.claim_pending_scans(now, self.lease(), limit).await?;
         let scanned = claimed.len();
         join_all(claimed.into_iter().map(|file| self.settle(file))).await;
-        self.release_due().await?;
+        release_due(&self.messaging, self.config.quarantine_retention).await?;
         Ok(scanned)
     }
 
@@ -154,19 +153,5 @@ where
         };
         let body = verified(read.body, &file.sha256);
         self.scanner.scan(file.id, body).await
-    }
-
-    /// Releases the bytes of quarantined files whose retention is over.
-    async fn release_due(&self) -> DomainResult<()> {
-        let retention = TimeDelta::from_std(self.config.quarantine_retention)
-            .unwrap_or_else(|_| TimeDelta::days(365));
-        let due = self.messaging.now() - retention;
-        let store = self.messaging.attachment_store();
-        let released = store.release_quarantined(due, RELEASE_BATCH).await?;
-        if !released.is_empty() {
-            let count = released.len();
-            tracing::info!(count, "bytes of quarantined attachments released");
-        }
-        Ok(())
     }
 }

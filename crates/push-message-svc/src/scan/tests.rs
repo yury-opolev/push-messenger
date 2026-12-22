@@ -139,7 +139,7 @@ async fn an_upload_waits_for_its_verdict_and_cannot_be_downloaded() {
         refusal(&refused),
         (
             Code::FailedPrecondition,
-            ErrorCode::NotAvailable,
+            ErrorCode::ScanPending,
             "scan pending".to_owned()
         )
     );
@@ -363,6 +363,23 @@ async fn upload_png(world: &World) -> AttachmentId {
 }
 
 #[tokio::test]
+async fn quarantined_bytes_are_released_even_after_scanning_is_switched_off() {
+    let extra = [("PUSH_ATTACHMENT_SCAN_QUARANTINE_RETENTION_DAYS", "7")];
+    let (world, _directory) = scanning(&extra).await;
+    let id = world.shared_file("virus.pdf", PDF).await;
+    let scanner = Fake::answering(&[Verdict::Infected]);
+    worker(&world, &scanner, &extra).work().await.unwrap();
+    assert!(bytes_kept(&world, id).await);
+
+    // Scanning is off now: there is no worker, only the release the tasks always run.
+    world.clock.advance(TimeDelta::days(7));
+    let retention = Duration::from_secs(7 * 86_400);
+    let released = super::release::release_due(&world.svc, retention).await;
+
+    assert_eq!(released, Ok(1));
+    assert!(!bytes_kept(&world, id).await);
+}
+#[tokio::test]
 async fn a_worker_exists_only_for_a_hook() {
     let (world, _directory) = scanning(&[]).await;
     let bytes = AttachmentBytes::new(
@@ -385,13 +402,17 @@ async fn a_worker_exists_only_for_a_hook() {
             ..AttachmentSettings::new(keys)
         }
     };
-    let found = |settings: Option<&AttachmentSettings>| {
-        super::scan_worker(&world.svc, &bytes, settings)
-            .unwrap()
-            .is_some()
+    let tasks = |settings: Option<&AttachmentSettings>| {
+        let tasks = super::scan_tasks(&world.svc, &bytes, settings).unwrap();
+        (tasks.worker.is_some(), tasks.retention)
     };
 
-    assert!(!found(None));
-    assert!(!found(Some(&settings(&[]))));
-    assert!(found(Some(&settings(&HOOK))));
+    assert_eq!(tasks(None), (false, None));
+    let off = tasks(Some(&settings(&[])));
+    assert_eq!(
+        off,
+        (false, Some(Duration::ZERO)),
+        "release runs without a hook"
+    );
+    assert!(tasks(Some(&settings(&HOOK))).0);
 }

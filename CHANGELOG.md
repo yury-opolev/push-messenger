@@ -23,7 +23,7 @@ Notable changes for consumers of push-messenger. Newest first.
   quarantines it: `403` `blocked_content`, and its bytes are deleted at once, or after
   `PUSH_ATTACHMENT_SCAN_QUARANTINE_RETENTION_DAYS`. Any other answer than `clean` is not clean.
   Images are scanned too with `PUSH_ATTACHMENT_SCAN_IMAGES`. Each verdict delivers the entry of the
-  message again to the sender and every member, with the same `seq` and the new `scan_state`.
+  message again to the sender and every member who may see it, with the same `seq` and the new `scan_state`.
   Clients without files read `[file blocked: name]`. The trail records `attachment.scanned`. New
   settings: `PUSH_ATTACHMENT_SCAN_MODE`, `_URL`, `_TOKEN`, `_ALLOW_HTTP`, `_TIMEOUT_SECONDS`,
   `_RETRIES`, `_CONCURRENCY`, `_QUARANTINE_RETENTION_DAYS` and `_IMAGES`, in the chart as

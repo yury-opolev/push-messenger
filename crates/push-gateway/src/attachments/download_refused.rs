@@ -8,9 +8,6 @@ use tonic::Code;
 
 use super::{forbidden, not_found, refusal, unavailable};
 
-/// What message-svc says of a file whose scan has no verdict yet.
-const SCAN_PENDING: &str = "scan pending";
-
 /// The answer for `status`: a link that does not hold is 403, an unknown attachment 404, a
 /// file whose scan is not done 409 `scan_pending` (a later try may find it cleared), and
 /// blocked content (quarantined, or on the blocklist) 403 `blocked_content`.
@@ -34,7 +31,7 @@ fn precondition_failed(status: &tonic::Status) -> Response {
             "blocked_content",
             "this content is blocked",
         ),
-        ErrorCode::NotAvailable if error.message == SCAN_PENDING => refusal(
+        ErrorCode::ScanPending => refusal(
             StatusCode::CONFLICT,
             "scan_pending",
             "the file is being scanned; try again shortly",
@@ -72,9 +69,15 @@ mod tests {
             ),
             (
                 Code::FailedPrecondition,
-                ErrorCode::NotAvailable,
-                SCAN_PENDING,
+                ErrorCode::ScanPending,
+                "scan pending",
                 409,
+            ),
+            (
+                Code::FailedPrecondition,
+                ErrorCode::NotAvailable,
+                "scan pending",
+                503,
             ),
             (
                 Code::FailedPrecondition,

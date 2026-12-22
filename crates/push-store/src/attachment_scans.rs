@@ -1,13 +1,54 @@
 //! Content scans in PostgreSQL (migration 0034): the files that wait for a verdict are leased
 //! to one worker, and the bytes of quarantined files are released to the deletion queue.
 
+use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
-use push_domain::{Attachment, AttachmentId, DomainResult};
-use sqlx::PgPool;
+use push_domain::{Attachment, AttachmentId, DomainResult, ScanState, ScanTx};
+use sqlx::{PgExecutor, PgPool};
 use uuid::Uuid;
 
 use crate::attachments::{COLUMNS, read_all};
 use crate::error::store_error;
+use crate::store::PgTx;
+
+/// Moves the scan state of `id` from the first state of `change` to the second, at `at`, when it
+/// still is the first and may become the second. Whether it moved.
+pub(crate) async fn set_state<'e>(
+    executor: impl PgExecutor<'e>,
+    id: AttachmentId,
+    change: (ScanState, ScanState),
+    at: DateTime<Utc>,
+) -> DomainResult<bool> {
+    let (from, to) = change;
+    if !from.may_become(to) {
+        return Ok(false);
+    }
+    let done = sqlx::query(
+        "UPDATE messaging.attachments SET scan_state = $3, scanned_at = $4 \
+         WHERE id = $1 AND scan_state = $2",
+    )
+    .bind(id.0)
+    .bind(from.code())
+    .bind(to.code())
+    .bind(at)
+    .execute(executor)
+    .await
+    .map_err(store_error)?;
+    Ok(done.rows_affected() == 1)
+}
+
+#[async_trait]
+impl ScanTx for PgTx {
+    async fn set_scan_state(
+        &mut self,
+        id: AttachmentId,
+        from: ScanState,
+        to: ScanState,
+        at: DateTime<Utc>,
+    ) -> DomainResult<bool> {
+        set_state(self.conn(), id, (from, to), at).await
+    }
+}
 
 /// Leases up to `limit` pending files, oldest first, until `now + lease`. Another worker's
 /// leased file is skipped, not waited for.

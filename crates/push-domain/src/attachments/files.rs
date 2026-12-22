@@ -220,6 +220,21 @@ impl StorageQuota {
     }
 }
 
+/// The scan verdict inside a transaction, so it commits with what the verdict causes: the entry
+/// that is published again and the record of the trail. Every [`Tx`](crate::Tx) is one.
+#[async_trait]
+pub trait ScanTx: Send {
+    /// Like [`AttachmentFileStore::set_scan_state`], in this transaction: nothing is decided
+    /// until it commits, and a rollback leaves the file pending, so the verdict can be given again.
+    async fn set_scan_state(
+        &mut self,
+        id: AttachmentId,
+        from: ScanState,
+        to: ScanState,
+        at: DateTime<Utc>,
+    ) -> DomainResult<bool>;
+}
+
 /// File metadata and storage accounting. Every [`Store`](crate::Store) is one.
 #[async_trait]
 pub trait AttachmentFileStore: Send + Sync {

@@ -48,7 +48,7 @@ pub use agents::{
     AGENT_WAITING_OUT_MAX, AgentConversation, OwnerAction, RefusalDelay,
 };
 pub use attachments::files::{
-    AttachmentFileStore, AttachmentKind, FileMeta, FileUpload, ScanState, StorageLimit,
+    AttachmentFileStore, AttachmentKind, FileMeta, FileUpload, ScanState, ScanTx, StorageLimit,
     StorageQuota, check_file_day_bytes, check_storage,
 };
 pub use attachments::upload_sessions::{

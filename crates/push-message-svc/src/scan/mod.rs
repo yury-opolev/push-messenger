@@ -15,6 +15,7 @@ use crate::attachment_bytes::AttachmentBytes;
 use crate::attachment_settings::AttachmentSettings;
 use crate::files_config::ScanMode;
 
+mod release;
 mod updates;
 mod webhook;
 mod worker;
@@ -44,22 +45,64 @@ pub trait Scanner: Send + Sync {
     async fn scan(&self, id: AttachmentId, body: ByteStream) -> Verdict;
 }
 
-/// The worker `settings` ask for: one that posts to the configured webhook. None while
-/// attachments are off or nothing is scanned.
-pub(crate) fn scan_worker<S, C, N>(
-    messaging: &Arc<Messaging<S, C, N>>,
-    bytes: &AttachmentBytes,
-    settings: Option<&AttachmentSettings>,
-) -> anyhow::Result<Option<ScanWorker<S, C, N>>>
+/// What runs for scans: the worker, when `settings` ask for a hook, and the release of
+/// quarantined bytes, whatever the mode, so bytes quarantined before scanning was switched
+/// off still go when their retention is over.
+pub(crate) struct ScanTasks<S, C, N> {
+    pub(crate) worker: Option<ScanWorker<S, C, N>>,
+    /// The retention of quarantined bytes; none while attachments are off.
+    pub(crate) retention: Option<std::time::Duration>,
+}
+
+impl<S, C, N> ScanTasks<S, C, N>
 where
     S: Store + 'static,
     C: Clock + 'static,
     N: Notifier + 'static,
 {
-    let scan = settings.map(|settings| &settings.files.scan);
-    let Some(config) = scan.filter(|config| config.mode == ScanMode::Hook) else {
-        return Ok(None);
+    /// Starts the release of quarantined bytes in `servers`, if attachments are on.
+    pub(crate) fn release<E: Send + 'static>(
+        &self,
+        servers: &mut tokio::task::JoinSet<Result<(), E>>,
+        messaging: &Arc<Messaging<S, C, N>>,
+        shutdown: &tokio_util::sync::CancellationToken,
+    ) {
+        let Some(retention) = self.retention else {
+            return;
+        };
+        let (messaging, stop) = (Arc::clone(messaging), shutdown.clone());
+        servers.spawn(async move {
+            release::run_release(messaging, retention, stop).await;
+            Ok(())
+        });
+    }
+}
+
+/// The scan tasks `settings` ask for: a worker that posts to the configured webhook with a
+/// hook, and the release of quarantined bytes with attachments on.
+pub(crate) fn scan_tasks<S, C, N>(
+    messaging: &Arc<Messaging<S, C, N>>,
+    bytes: &AttachmentBytes,
+    settings: Option<&AttachmentSettings>,
+) -> anyhow::Result<ScanTasks<S, C, N>>
+where
+    S: Store + 'static,
+    C: Clock + 'static,
+    N: Notifier + 'static,
+{
+    let Some(config) = settings.map(|settings| &settings.files.scan) else {
+        return Ok(ScanTasks {
+            worker: None,
+            retention: None,
+        });
     };
+    let retention = Some(config.quarantine_retention);
+    if config.mode != ScanMode::Hook {
+        return Ok(ScanTasks {
+            worker: None,
+            retention,
+        });
+    }
     let scanner = Arc::new(WebhookScanner::new(config)?);
     let (concurrency, retries) = (config.concurrency, config.retries);
     tracing::info!(
@@ -73,5 +116,8 @@ where
         scanner,
         config.clone(),
     );
-    Ok(Some(worker))
+    Ok(ScanTasks {
+        worker: Some(worker),
+        retention,
+    })
 }

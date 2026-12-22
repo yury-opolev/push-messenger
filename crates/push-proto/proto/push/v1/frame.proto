@@ -1196,6 +1196,9 @@ enum ErrorCode {
   // Send: an attachment is quarantined, blocked or still pending where policy forbids
   // sending it. Upload another file.
   ERROR_CODE_ATTACHMENT_BLOCKED = 38;
+  // Download of a file whose content scan has no verdict yet. Try again shortly; the entry is
+  // delivered again when the verdict comes. Servers before this code answer NOT_AVAILABLE.
+  ERROR_CODE_SCAN_PENDING = 39;
 }
 
 message Error {

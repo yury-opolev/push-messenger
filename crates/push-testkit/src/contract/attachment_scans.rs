@@ -5,7 +5,7 @@ use chrono::TimeDelta;
 use push_domain::attachments::BlobRecord;
 use push_domain::{
     Attachment, AttachmentFileStore, AttachmentId, AttachmentStore, FileMeta, FileUpload,
-    ScanState, StorageQuota, Store, UserId,
+    ScanState, ScanTx, StorageQuota, Store, Tx, UserId,
 };
 
 use super::attachment_files::{put_with, report};
@@ -157,11 +157,39 @@ async fn released_object_store_bytes_wait_in_the_deletion_queue<B: Backend>(back
         .collect();
     assert_eq!(queued, vec![(attachment.id, "object-store")]);
 }
+async fn a_verdict_in_a_transaction_commits_or_rolls_back_with_it<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let alice = UserId::new();
+    add_users(&store, &[alice]).await;
+    let file = pending(&store, alice).await;
+    let state = || async { store.file_meta(file.id).await.unwrap().unwrap().scan_state };
+
+    let mut tx = store.begin().await.unwrap();
+    let moved = tx
+        .set_scan_state(file.id, ScanState::Pending, ScanState::Quarantined, start())
+        .await;
+    assert_eq!(moved, Ok(true));
+    tx.rollback().await.unwrap();
+    assert_eq!(
+        state().await,
+        ScanState::Pending,
+        "a rolled back verdict is no verdict"
+    );
+
+    let mut tx = store.begin().await.unwrap();
+    let first = tx.set_scan_state(file.id, ScanState::Pending, ScanState::Clean, start());
+    assert_eq!(first.await, Ok(true));
+    let second = tx.set_scan_state(file.id, ScanState::Pending, ScanState::Quarantined, start());
+    assert_eq!(second.await, Ok(false));
+    tx.commit().await.unwrap();
+    assert_eq!(state().await, ScanState::Clean);
+}
 pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
     case_list![
         a_claim_leases_only_pending_files_and_only_once,
         a_claim_takes_the_limit_and_leaves_the_rest,
         a_verdict_ends_the_scan_claim,
+        a_verdict_in_a_transaction_commits_or_rolls_back_with_it,
         quarantined_bytes_are_released_once_their_retention_is_over,
         released_object_store_bytes_wait_in_the_deletion_queue,
     ]

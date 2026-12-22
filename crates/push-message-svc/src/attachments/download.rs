@@ -232,16 +232,13 @@ fn refusal(settings: &AttachmentSettings, target: &Attachment) -> Option<Status>
     }
 }
 
-/// A refusal of a file whose scan has no verdict yet. The message is what the gateway tells
-/// apart from a file that is not available at all.
-pub(crate) const SCAN_PENDING: &str = "scan pending";
-
+/// A refusal of a file whose scan has no verdict yet.
 fn scan_pending() -> Status {
     error_status(
         Code::FailedPrecondition,
         v1::Error {
-            code: ErrorCode::NotAvailable.into(),
-            message: SCAN_PENDING.to_owned(),
+            code: ErrorCode::ScanPending.into(),
+            message: "scan pending".to_owned(),
             retryable: true,
             ..v1::Error::default()
         },

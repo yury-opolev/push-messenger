@@ -8,13 +8,13 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::attachments::run_garbage_collection;
-use crate::scan::ScanWorker;
+use crate::scan::ScanTasks;
 
 /// Starts the tasks in `servers`; they end with `shutdown`.
 pub(crate) fn spawn_attachment_tasks<S, C, N, E>(
     servers: &mut JoinSet<Result<(), E>>,
     messaging: &Arc<Messaging<S, C, N>>,
-    scan: Option<ScanWorker<S, C, N>>,
+    scan: ScanTasks<S, C, N>,
     shutdown: &CancellationToken,
 ) where
     S: Store + 'static,
@@ -27,7 +27,8 @@ pub(crate) fn spawn_attachment_tasks<S, C, N, E>(
         run_garbage_collection(collecting, stop).await;
         Ok(())
     });
-    if let Some(worker) = scan {
+    scan.release(servers, messaging, shutdown);
+    if let Some(worker) = scan.worker {
         let stop = shutdown.clone();
         servers.spawn(async move {
             worker.run(stop).await;
@@ -46,6 +47,7 @@ mod tests {
     use super::*;
     use crate::attachment_bytes::AttachmentBytes;
     use crate::files_config::ScanConfig;
+    use crate::scan::ScanWorker;
     use crate::scan::{Scanner, Verdict};
 
     struct Idle;
@@ -78,15 +80,22 @@ mod tests {
         let mut servers = JoinSet::new();
         let shutdown = CancellationToken::new();
 
-        spawn_attachment_tasks(&mut servers, &messaging, Some(worker), &shutdown);
+        let tasks = ScanTasks {
+            worker: Some(worker),
+            retention: Some(Duration::ZERO),
+        };
+
+        spawn_attachment_tasks(&mut servers, &messaging, tasks, &shutdown);
         shutdown.cancel();
 
-        assert!(ended(&mut servers).await && ended(&mut servers).await);
+        for _ in 0..3 {
+            assert!(ended(&mut servers).await);
+        }
         assert!(servers.is_empty());
     }
 
     #[tokio::test]
-    async fn without_a_worker_only_the_collection_runs() {
+    async fn the_release_runs_without_a_worker_and_the_collection_always_runs() {
         let messaging = Arc::new(Messaging::new(
             InMemoryStore::default(),
             SystemClock,
@@ -95,10 +104,21 @@ mod tests {
         let mut servers = JoinSet::new();
         let shutdown = CancellationToken::new();
 
-        spawn_attachment_tasks(&mut servers, &messaging, None, &shutdown);
+        let release = ScanTasks {
+            worker: None,
+            retention: Some(Duration::ZERO),
+        };
+        spawn_attachment_tasks(&mut servers, &messaging, release, &shutdown);
+        let collection_only = ScanTasks {
+            worker: None,
+            retention: None,
+        };
+        spawn_attachment_tasks(&mut servers, &messaging, collection_only, &shutdown);
         shutdown.cancel();
 
-        assert!(ended(&mut servers).await);
+        for _ in 0..3 {
+            assert!(ended(&mut servers).await);
+        }
         assert!(servers.is_empty());
     }
 }

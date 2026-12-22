@@ -3,7 +3,7 @@
 //! the file as a download or as blocked without a new sync.
 
 use crate::attachments::Attachment;
-use crate::attachments::files::ScanState;
+use crate::attachments::files::{ScanState, ScanTx};
 use crate::clock::Clock;
 use crate::error::DomainResult;
 use crate::ids::{AttachmentId, ConversationId, MessageId};
@@ -21,38 +21,44 @@ where
     /// [`ScanState::Quarantined`]. `false`, and nothing else happens, when the file is gone or
     /// already has a verdict, so a repeated or late answer changes nothing.
     ///
-    /// When the file belongs to a message, the trail records the verdict (if it recorded the
-    /// message) and the entry is published again to every current member, with the new state.
+    /// The verdict, the record of the trail (if it recorded the message) and the entry
+    /// that is published again commit in one transaction. If any of them fails, the file stays
+    /// pending and the verdict can be given again. The entry goes to every current member
+    /// who may see it.
     pub async fn record_scan_verdict(
         &self,
         id: AttachmentId,
         verdict: ScanState,
     ) -> DomainResult<bool> {
         let now = self.clock.now();
-        if !(self.store)
+        let Some(mut attachment) = self.store.get(id).await? else {
+            return Ok(false);
+        };
+        let mut tx = self.store.begin().await?;
+        if !tx
             .set_scan_state(id, ScanState::Pending, verdict, now)
             .await?
         {
+            tx.rollback().await?;
             return Ok(false);
         }
-        let Some(attachment) = self.store.get(id).await? else {
-            return Ok(true);
+        attachment.file.scan_state = verdict;
+        let update = match (attachment.conversation, attachment.message) {
+            (Some(conversation), Some(message)) => {
+                crate::audit::attachment_scanned(&mut tx, self.moment_at(now), &attachment).await?;
+                updated_entry(&mut tx, conversation, message).await?
+            }
+            _ => None,
         };
-        let (Some(conversation), Some(message)) = (attachment.conversation, attachment.message)
-        else {
-            return Ok(true);
-        };
-        let mut tx = self.store.begin().await?;
-        crate::audit::attachment_scanned(&mut tx, self.moment_at(now), &attachment).await?;
-        let update = updated_entry(&mut tx, conversation, message).await?;
         tx.commit().await?;
         self.publish(update.into_iter().collect()).await;
         Ok(true)
     }
 }
 
-/// The event that shows the current state of `message` to its members, unless the message is
-/// gone.
+/// The event that shows the current state of `message` to the members who may see it, unless
+/// the message is gone. A member who joined after the message, or rejoined after it, never saw
+/// the entry and is not told of it.
 async fn updated_entry<T: Tx>(
     tx: &mut T,
     conversation: ConversationId,
@@ -64,7 +70,8 @@ async fn updated_entry<T: Tx>(
     if entry.deleted_at.is_some() {
         return Ok(None);
     }
-    let members = tx.members(conversation).await?;
+    let mut members = tx.members(conversation).await?;
+    members.retain(|member| member.visible_from_seq <= entry.seq);
     let attachments: Vec<Attachment> = tx.attachments_of(&[message]).await?;
     Ok(Some(Event::EntryUpdated {
         to: current_member_ids(&members),
@@ -72,7 +79,6 @@ async fn updated_entry<T: Tx>(
         attachments,
     }))
 }
-
 #[cfg(test)]
 mod tests {
     use push_audit::record::chat::ScanState as RecordScan;
@@ -80,11 +86,17 @@ mod tests {
     use push_audit::{AttachmentMode, AuditConfig, EventFamily};
 
     use super::*;
-    use crate::attachments::AttachmentStore;
+    use crate::attachments::files::{AttachmentFileStore, FileUpload, StorageQuota};
     use crate::attachments::files::{AttachmentKind, FileMeta};
+    use crate::attachments::{AttachmentStore, BlobRecord, Quota};
     use crate::audit::AuditTx;
     use crate::audit::attachment_copy_tests::{encrypted, sent_as, sent_with};
+    use crate::ids::{ClientMsgId, DeviceId};
+    use crate::model::ContentType;
+    use crate::send::SendMessage;
     use crate::testing::TestService;
+    use crate::testing::{befriend, user};
+    use chrono::Utc;
 
     fn pending_file() -> FileMeta {
         FileMeta {
@@ -134,6 +146,75 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_member_who_joined_after_the_message_is_not_told_of_its_file() {
+        let (svc, _) = crate::testing::service();
+        let svc = svc.with_attachments(true).with_max_files_per_message(1);
+        let [alice, bob, carol] = [user(&svc).await, user(&svc).await, user(&svc).await];
+        befriend(&svc, alice, bob).await;
+        befriend(&svc, alice, carol).await;
+        let group = svc.create_group(alice, "Team", &[bob]).await.unwrap();
+        let device = DeviceId::new();
+        svc.register_device(device, alice).await.unwrap();
+        let id = AttachmentId::new();
+        let file = FileUpload {
+            attachment: Attachment {
+                id,
+                uploader: alice,
+                conversation: None,
+                message: None,
+                ordinal: 0,
+                media_type: "application/pdf".into(),
+                size: 3,
+                width: 0,
+                height: 0,
+                sha256: vec![7; 32],
+                thumbnail: Vec::new(),
+                created_at: Utc::now(),
+                claimed_at: None,
+                file: FileMeta::default(),
+            },
+            blob: BlobRecord::postgres(id),
+            meta: pending_file(),
+            storage: StorageQuota::default(),
+            max_file_bytes: 0,
+            session: None,
+        };
+        svc.store.reserve_blob(id).await.unwrap();
+        let quota = Quota {
+            uploads_per_hour: 10,
+            bytes_per_day: 1 << 20,
+        };
+        svc.store
+            .put_file(file, &quota, 3, Utc::now())
+            .await
+            .unwrap();
+        let message = SendMessage {
+            sender: alice,
+            device,
+            conversation: group,
+            client_msg_id: ClientMsgId::new(),
+            content_type: ContentType::Text,
+            body: b"see".to_vec(),
+            client_ts: None,
+            attachments: vec![id],
+            files_allowed: true,
+            correlation: None,
+        };
+        svc.send_message(message).await.unwrap();
+        svc.add_members(alice, group, &[carol]).await.unwrap();
+        svc.notifier.take();
+
+        svc.record_scan_verdict(id, ScanState::Clean).await.unwrap();
+
+        let events = svc.notifier.take();
+        let [Event::EntryUpdated { to, .. }] = events.as_slice() else {
+            panic!("expected one entry update, got {events:?}");
+        };
+        let mut expected = vec![alice, bob];
+        expected.sort();
+        assert_eq!(to, &expected, "carol joined after the message");
+    }
     #[tokio::test]
     async fn only_the_first_verdict_counts() {
         let (svc, id) = sent_pending().await;

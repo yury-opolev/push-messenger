@@ -247,7 +247,7 @@ pub async fn serve(
         owners_api = owners_api.with_attachments(attachments.clone());
         attachments.watch_blocklist(&shutdown);
     }
-    let scan = crate::scan::scan_worker(&messaging, &attachment_bytes, attachments.as_ref())?;
+    let scan = crate::scan::scan_tasks(&messaging, &attachment_bytes, attachments.as_ref())?;
     let attachments_api = AttachmentsApi::new(Arc::clone(&messaging), attachments)
         .with_bytes(attachment_bytes.clone());
 

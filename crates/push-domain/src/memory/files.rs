@@ -6,9 +6,9 @@ use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
 use uuid::Uuid;
 
-use super::{InMemoryStore, State, missing};
+use super::{InMemoryStore, InMemoryTx, State, missing};
 use crate::attachments::files::{
-    AttachmentFileStore, AttachmentKind, FileMeta, FileUpload, ScanState,
+    AttachmentFileStore, AttachmentKind, FileMeta, FileUpload, ScanState, ScanTx,
 };
 use crate::attachments::{Attachment, BlobDeletion, QUOTA_DAY, Quota, check_quota};
 use crate::error::{DomainError, DomainResult};
@@ -147,19 +147,7 @@ impl AttachmentFileStore for InMemoryStore {
         to: ScanState,
         at: DateTime<Utc>,
     ) -> DomainResult<bool> {
-        if !from.may_become(to) {
-            return Ok(false);
-        }
-        let mut state = self.state.lock().await;
-        let state = &mut *state;
-        match state.attachments.get_mut(&id) {
-            Some(attachment) if attachment.file.scan_state == from => {
-                attachment.file.scan_state = to;
-                state.scans.verdicts.insert(id, at);
-                Ok(true)
-            }
-            _ => Ok(false),
-        }
+        Ok(self.state.lock().await.set_scan(id, from, to, at))
     }
 
     async fn claim_pending_scans(
@@ -212,6 +200,19 @@ impl AttachmentFileStore for InMemoryStore {
     }
 }
 
+#[async_trait]
+impl ScanTx for InMemoryTx {
+    async fn set_scan_state(
+        &mut self,
+        id: AttachmentId,
+        from: ScanState,
+        to: ScanState,
+        at: DateTime<Utc>,
+    ) -> DomainResult<bool> {
+        Ok(self.work.set_scan(id, from, to, at))
+    }
+}
+
 /// What the scans keep beside the attachment rows: the leases of the files being scanned,
 /// when each verdict came, and the files whose bytes were released.
 #[derive(Debug, Clone, Default)]
@@ -241,6 +242,25 @@ impl ScanBook {
 }
 
 impl State {
+    /// Moves the scan state of `id` from `from` to `to` when it still is `from` and may become it.
+    fn set_scan(
+        &mut self,
+        id: AttachmentId,
+        from: ScanState,
+        to: ScanState,
+        at: DateTime<Utc>,
+    ) -> bool {
+        let Some(attachment) = self.attachments.get_mut(&id) else {
+            return false;
+        };
+        if attachment.file.scan_state != from || !from.may_become(to) {
+            return false;
+        }
+        attachment.file.scan_state = to;
+        self.scans.verdicts.insert(id, at);
+        true
+    }
+
     /// Forgets the bytes of `id`: the stored object, and the record that points at it, which
     /// an object store keeps in the deletion queue until its object is gone.
     pub(super) fn drop_bytes(&mut self, id: AttachmentId) {

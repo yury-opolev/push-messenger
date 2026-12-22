@@ -174,21 +174,7 @@ impl AttachmentFileStore for PgStore {
         to: ScanState,
         at: DateTime<Utc>,
     ) -> DomainResult<bool> {
-        if !from.may_become(to) {
-            return Ok(false);
-        }
-        let done = sqlx::query(
-            "UPDATE messaging.attachments SET scan_state = $3, scanned_at = $4 \
-             WHERE id = $1 AND scan_state = $2",
-        )
-        .bind(id.0)
-        .bind(from.code())
-        .bind(to.code())
-        .bind(at)
-        .execute(self.pool())
-        .await
-        .map_err(store_error)?;
-        Ok(done.rows_affected() == 1)
+        scans::set_state(self.pool(), id, (from, to), at).await
     }
 
     async fn claim_pending_scans(

@@ -449,7 +449,7 @@ separate expired and unknown messages above.
   URL in a browser). Use `width` and `height` to reserve the full image's space.
 - **Scan updates.** With scanning on ([§8.4](#84-content-scans-message-svc-only)), a verdict delivers
   the entry of the message again, with the same `seq`. `Attachment.scan_state` moves from `PENDING`
-  to `CLEAN` or `QUARANTINED`. The entry goes to the sender and every current member, on every
+  to `CLEAN` or `QUARANTINED`. The entry goes to every current member who may see the message, on every
   connection. Replace the entry you hold with the same `seq`. A device that was offline gets the
   current state on its next sync or history page. A quarantined attachment carries no thumbnail.
   A pending one carries none until it is clean.
@@ -946,7 +946,7 @@ each to a webhook, and records the answer:
 
 Only the exact word ``clean`` clears a file. The check fails closed. A quarantined file answers
 ``403`` ``blocked_content``, and a send that claims it is refused with ``ERROR_CODE_ATTACHMENT_BLOCKED``.
-A pending file answers ``409`` ``scan_pending`` to ``GET`` and ``HEAD``. The sender may send a file
+A pending file answers ``409`` ``scan_pending`` to ``GET`` and ``HEAD``. Between services this is ``ERROR_CODE_SCAN_PENDING`` (39); a server from before it says ``NOT_AVAILABLE``. The sender may send a file
 that is still pending. Images are scanned only with ``PUSH_ATTACHMENT_SCAN_IMAGES``. Uploads of all
 kinds, buffered, streamed or resumable, are stored pending.
 
@@ -983,7 +983,8 @@ encrypted. Use a scanner that takes the plaintext, such as ClamAV behind a small
 
 **Quarantine retention.** The row of a quarantined file stays, so clients see it as blocked. Its
 bytes go into the deletion queue once the retention is over: at once with ``0``. The queue is the one
-that erases deleted attachments. It waits for an audit copy of the object.
+that erases deleted attachments. It waits for an audit copy of the object. The release runs in every
+message-svc replica whatever the scan mode, so bytes quarantined before you switched scanning off still go.
 
 **Operation.** Migration ``0034`` adds three nullable columns and two small partial indexes to
 ``attachments``, and changes no data. A worker that dies leaves its lease, which runs out after the
