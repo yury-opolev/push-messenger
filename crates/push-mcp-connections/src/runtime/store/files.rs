@@ -124,7 +124,7 @@ pub(super) fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
         platform::replace(&temp, path)?;
         platform::sync_parent(path)
     })();
-    let cleanup = match fs::remove_file(&temp) {
+    let cleanup = match platform::remove(&temp) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
@@ -136,7 +136,7 @@ pub(super) fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 pub(super) fn remove(path: &Path) -> Result<(), String> {
     // unlink removes a link itself, never its target.
-    match fs::remove_file(path) {
+    match platform::remove(path) {
         Ok(()) => platform::sync_parent(path)
             .map_err(|error| io_error("encrypted credential file deletion failed", error)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -172,3 +172,5 @@ pub(super) fn cleanup_temporary(root: &Path, owned: fn(&str) -> bool) -> Result<
 
 #[cfg(test)]
 mod diagnostic_tests;
+#[cfg(all(test, windows))]
+mod held_tests;

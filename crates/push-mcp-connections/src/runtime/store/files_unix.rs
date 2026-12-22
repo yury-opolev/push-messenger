@@ -43,6 +43,10 @@ pub(super) fn create_file(path: &Path) -> std::io::Result<File> {
         .open(path)
 }
 
+pub(super) fn remove(path: &Path) -> std::io::Result<()> {
+    fs::remove_file(path)
+}
+
 pub(super) fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
     fs::rename(from, to)
 }
