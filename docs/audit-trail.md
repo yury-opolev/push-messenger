@@ -309,6 +309,7 @@ The bridge sends a `RecordAgentActions` request (`Request` field 29). The server
 push-bridge keeps its events in a buffer in memory. It sends a batch every two seconds, or at fifty events, with one batch in flight. After a failure it sends the same batch again with the same id.
 
 - The buffer holds 2000 events. When it is full, the bridge drops the newest and reports the count in `dropped` of the next batch. A crash loses at most what the last two seconds held.
+- message-svc adds each accepted batch's `dropped` to the counter `push_agent_actions_dropped_total{by="bridge"}` on its `/metrics`. It counts the events that it skips itself, such as an MCP call to a destination with secrets, as `{by="server"}`. The counters start at zero when the pod starts, so alert on their rate. The record `agent.actions_dropped` stays the proof in the trail.
 - The bridge splits a batch by encoded size, so no batch is refused as too big. It sends numbers as numbers, but floats as text, because the server refuses floats.
 - `NOT_AVAILABLE` from the server, or a connection that does not offer agent actions, clears the buffer and stops the bridge until the next connection offers them again. While there is no connection, events wait.
 - Each connection starts with a batch that names the versions of the bridge, the tray, and the backend, even with no events. So an idle agent still reports.
@@ -1035,7 +1036,7 @@ The answers are JSON with `Cache-Control: no-store`.
 | --- | --- |
 | `401 unauthorized` | No credential, a garbled one, a wrong token, or a token that Entra ID refuses. |
 | `403 forbidden` | A valid Entra ID sign-in without the audit admin role. |
-| `429 too_many_failures` | The address failed ten times in a minute. |
+| `429 too_many_failures` | The address failed ten times in a minute, or too many addresses failed at once (see [Residual risks](#residual-risks)). |
 | `400 invalid_request`, `413`, `415` | The body is not valid, is over 4 KiB, or is not JSON. |
 | `400 target_not_allowed`, `target_unsupported`, `target_malformed` | The export target is refused. |
 | `409 erasure_off`, `legal_hold` | An erasure is refused: erasure is off, or a legal hold is on. |
@@ -1227,6 +1228,7 @@ These risks remain by design. Read them before you rely on the trail as evidence
 - **Backfill claims little.** A backfilled message has no earlier witness. Its `stored_sent_at` is what the chat database says, and a message that was edited or deleted before shows only its last state.
 - **The agent bridge reports what it reports.** The server cannot check it. See "Agent actions".
 - **push-audit holds every key it needs.** It can unwrap the data key of each attachment, and with `cryptoShred` the key of each account. A compromised pod can read what it can reach.
+- **A flood of failed sign-ins can lock the admin listener.** The limiter remembers 10 000 addresses, each for one minute. While live entries fill it, an address it does not know is refused with `429 too_many_failures`, even with a right token. That includes the operator. It clears when the minute is over, or when the pod restarts. Each replica counts alone. Keep the listener on a private network, so that only trusted addresses can reach it.
 - **Azure is the only checked cloud.** The stand-in server of the tests cannot prove Azure's WORM storage. Rehearse the lock once against a real container with `deploy/minikube/audit-rehearsal.ps1`.
 
 ## What is not built

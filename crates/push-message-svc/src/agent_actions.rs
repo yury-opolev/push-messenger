@@ -6,6 +6,8 @@ mod payloads;
 #[cfg(test)]
 mod tests;
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use push_domain::audit::{AgentActionBatch, AgentEvent, AgentVersions};
 use push_domain::{Clock, ConversationId, Messaging, Notifier, Store, UserId};
 use push_proto::v1::{AgentAction, ClientVersions, Done, RecordAgentActions, response};
@@ -18,21 +20,48 @@ use crate::correlation::{from_ids, optional_id};
 /// The most actions in one batch.
 const MAX_ACTIONS: usize = 100;
 
+/// The events that a bridge reported as dropped, and those that the server skipped, in the
+/// batches it accepted since it started.
+static DROPPED_BY_BRIDGE: AtomicU64 = AtomicU64::new(0);
+static DROPPED_BY_SERVER: AtomicU64 = AtomicU64::new(0);
+
+/// The counter of dropped agent actions in the Prometheus text format, for `/metrics`.
+pub(crate) fn render_metrics() -> String {
+    let name = "push_agent_actions_dropped_total";
+    let mut out = format!(
+        "# HELP {name} Agent action events that never reached the trail, by who dropped them.\n# TYPE {name} counter\n"
+    );
+    for (by, total) in [
+        ("bridge", &DROPPED_BY_BRIDGE),
+        ("server", &DROPPED_BY_SERVER),
+    ] {
+        out.push_str(&format!(
+            "{name}{{by=\"{by}\"}} {}\n",
+            total.load(Ordering::Relaxed)
+        ));
+    }
+    out
+}
+
 /// `RecordAgentActions`: records the batch for `agent`, the user the gateway verified.
 pub(crate) async fn record<S: Store, C: Clock, N: Notifier>(
     messaging: &Messaging<S, C, N>,
     agent: UserId,
     call: RecordAgentActions,
 ) -> Result<response::Body, Status> {
-    let batch = batch(call)?;
+    let (batch, skipped) = batch(call)?;
+    let reported = batch.dropped;
     messaging
         .record_agent_actions(agent, batch)
         .await
         .map_err(domain_error)?;
+    DROPPED_BY_BRIDGE.fetch_add(u64::from(reported), Ordering::Relaxed);
+    DROPPED_BY_SERVER.fetch_add(skipped, Ordering::Relaxed);
     Ok(response::Body::Done(Done {}))
 }
 
-fn batch(call: RecordAgentActions) -> Result<AgentActionBatch, Status> {
+/// The batch for the domain, and how many of its actions the server skipped.
+fn batch(call: RecordAgentActions) -> Result<(AgentActionBatch, u64), Status> {
     if !call.fits_in_frame() {
         return Err(invalid("a batch is at most 127 KiB: split it"));
     }
@@ -47,18 +76,20 @@ fn batch(call: RecordAgentActions) -> Result<AgentActionBatch, Status> {
     for action in call.actions {
         events.extend(event(action)?);
     }
-    if events.len() < received {
+    let skipped = received - events.len();
+    if skipped > 0 {
         tracing::warn!(
-            dropped = received - events.len(),
+            dropped = skipped,
             "agent actions dropped for a destination that is not a plain host"
         );
     }
-    Ok(AgentActionBatch {
+    let batch = AgentActionBatch {
         batch_id,
         events,
         versions: call.versions.as_ref().map(versions).transpose()?,
         dropped: call.dropped,
-    })
+    };
+    Ok((batch, skipped as u64))
 }
 
 /// The event of `action`; `None` when its payload is dropped.

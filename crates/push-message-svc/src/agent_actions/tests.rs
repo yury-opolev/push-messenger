@@ -316,6 +316,42 @@ async fn an_mcp_call_with_refused_arguments_says_so() {
     assert_eq!(seen, [(false, true), (true, false)]);
 }
 #[tokio::test]
+async fn the_dropped_events_of_a_bridge_and_of_the_server_are_counted_in_the_metrics() {
+    let world = world(Some(config())).await;
+    let before = dropped_counts();
+    let mut call = batch(vec![
+        mcp("https://u:p@mcp.example.com"),
+        mcp("mcp.example.com:8443"),
+    ]);
+    call.dropped = 7;
+
+    record(&world.svc, world.agent, call).await.unwrap();
+
+    let (bridge, server) = dropped_counts();
+    assert!(bridge >= before.0 + 7, "{bridge} after {}", before.0);
+    assert!(server > before.1, "{server} after {}", before.1);
+    let text = super::render_metrics();
+    assert!(text.contains("# TYPE push_agent_actions_dropped_total counter"));
+    assert!(text.contains("push_agent_actions_dropped_total{by=\"bridge\"}"));
+    assert!(text.contains("push_agent_actions_dropped_total{by=\"server\"}"));
+}
+
+/// The two totals of the metrics, as the bridge and the server dropped them.
+fn dropped_counts() -> (u64, u64) {
+    let text = super::render_metrics();
+    let total = |by: &str| {
+        let line = text
+            .lines()
+            .find(|line| {
+                line.starts_with(&format!("push_agent_actions_dropped_total{{by=\"{by}\"}}"))
+            })
+            .unwrap();
+        line.rsplit(' ').next().unwrap().parse().unwrap()
+    };
+    (total("bridge"), total("server"))
+}
+
+#[tokio::test]
 async fn an_mcp_call_to_a_destination_with_secrets_is_dropped_whole() {
     let world = world(Some(config())).await;
     let calls = vec![

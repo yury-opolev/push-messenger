@@ -579,6 +579,7 @@ async fn metrics(State(health): State<Health>) -> impl IntoResponse {
     }
     body.push_str(&health.reloader.render_metrics());
     body.push_str(&crate::attachment_bytes::render_metrics());
+    body.push_str(&crate::agent_actions::render_metrics());
     ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], body)
 }
 
