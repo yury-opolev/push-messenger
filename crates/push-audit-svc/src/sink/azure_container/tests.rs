@@ -34,7 +34,8 @@ async fn answer(
 ) -> (Status, HeaderMap, &'static str) {
     let request = format!("{method} {uri}");
     server.seen.lock().unwrap().push((request, headers, body));
-    let (status, canned, body) = server.answers.lock().unwrap().pop_front().unwrap();
+    let canned = server.answers.lock().unwrap().pop_front();
+    let (status, canned, body) = canned.unwrap_or((500, vec![], "no answer is left"));
     let mut headers = HeaderMap::new();
     for (name, value) in canned {
         let name = HeaderName::from_static(name);
@@ -128,19 +129,17 @@ async fn versions_are_listed_page_by_page_and_a_deleted_blob_is_hidden() {
 #[tokio::test]
 async fn a_page_that_repeats_or_an_error_ends_the_list() {
     let looping = page(&[], "same");
-    let answers = vec![
-        (200, vec![], looping),
-        (200, vec![], looping),
-        (
-            403,
-            vec![("x-ms-error-code", "AuthorizationPermissionMismatch")],
-            "",
-        ),
-    ];
-    let (container, _server) = container(answers).await;
+    // One server for each case, so that no pooled connection or answer carries over.
+    let (repeating, _) = container(vec![(200, vec![], looping), (200, vec![], looping)]).await;
+    let (denying, _) = container(vec![(
+        403,
+        vec![("x-ms-error-code", "AuthorizationPermissionMismatch")],
+        "",
+    )])
+    .await;
 
-    let repeated = container.versions("days/").await.unwrap_err();
-    let denied = container.versions("days/").await.unwrap_err();
+    let repeated = repeating.versions("days/").await.unwrap_err();
+    let denied = denying.versions("days/").await.unwrap_err();
 
     assert!(
         repeated.to_string().contains("repeats a page"),
