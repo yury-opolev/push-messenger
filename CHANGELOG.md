@@ -424,6 +424,8 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Fixed
 
+- The SDK connects over `wss://` when the build has two rustls providers. A workspace build of
+  `push-agent-bridge` panicked, stayed offline and exited.
 - **Contacts are held back while approvals are off.** Coda asks for no approval after
   `/mode bypass` or `/yolo`, or while a goal is set. In that time, contacts' texts and answers
   do not reach the agent, and it places no calls to them. A text held back is lost. The owner
