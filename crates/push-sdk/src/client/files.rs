@@ -16,6 +16,7 @@ use crate::engine::attachments_not_available;
 use crate::file_name::disk_name;
 use crate::files::{MAX_FILE_BYTES, OutgoingFile, check_files};
 use crate::model::{Event, Message};
+use crate::resumable::{Session, abort_stored};
 use crate::store::Store;
 
 /// The name a received attachment is saved under: its cleaned name, or `image.<type>`.
@@ -89,6 +90,30 @@ impl Client {
         };
         let fetch = move |api, url, known| fetch_file(api, url, known, destination.clone());
         self.download_with(message, attachment, fetch).await
+    }
+
+    /// Takes back an unsent message (see [`Store::drop_unsent`]) and deletes, in the
+    /// background, the upload sessions its files left open on the server.
+    pub(super) fn drop_unsent(&self, id: ClientMsgId) -> Result<bool, SdkError> {
+        let sessions = self.inner.shared.store().upload_sessions(id)?;
+        let dropped = self.inner.shared.store().drop_unsent(id)?;
+        if dropped && !sessions.is_empty() {
+            let (api, credentials) = (
+                self.inner.attachments.clone(),
+                self.inner.credentials.clone(),
+            );
+            let _ = self.spawn(async move {
+                for (id, chunk_size) in sessions {
+                    let session = Session {
+                        id,
+                        offset: 0,
+                        chunk_size,
+                    };
+                    abort_stored(&api, &credentials, &session).await;
+                }
+            });
+        }
+        Ok(dropped)
     }
 
     /// Queues what `queue` builds from the caption and a new message id, as one
@@ -681,5 +706,85 @@ mod tests {
         until_count("the session is deleted", &files.aborts, 1).await;
         assert_eq!(files.sessions.load(Ordering::SeqCst), 1);
         assert_eq!(files.files.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_retryable_refusal_keeps_the_session_and_the_next_attempt_resumes_it() {
+        let mut f = Auto::start().await;
+        let conversation = f.conversation().await;
+        let files = &f.gateway.attachments.files;
+        files.chunk_size.store(4 * 1024 * 1024, Ordering::SeqCst);
+        files.forbid_chunks_next.store(1000, Ordering::SeqCst);
+        let file = bytes_file("movie.mkv", large());
+        let queued = f
+            .client
+            .send_files(conversation, vec![file], "")
+            .await
+            .unwrap();
+        until_count("a refused chunk", &files.chunks, 2).await;
+        files.forbid_chunks_next.store(0, Ordering::SeqCst);
+        f.sent(&queued).await;
+        let files = &f.gateway.attachments.files;
+        assert_eq!(files.aborts.load(Ordering::SeqCst), 0, "nothing is deleted");
+        assert_eq!(
+            files.sessions.load(Ordering::SeqCst),
+            1,
+            "the session was resumed"
+        );
+        assert_eq!(files.files.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_message_deletes_the_session_its_upload_left_open() {
+        let f = Auto::start().await;
+        let conversation = f.conversation().await;
+        let files = &f.gateway.attachments.files;
+        files.chunk_size.store(4 * 1024 * 1024, Ordering::SeqCst);
+        files.fail_chunks_next.store(1000, Ordering::SeqCst);
+        let file = bytes_file("movie.mkv", large());
+        let queued = f
+            .client
+            .send_files(conversation, vec![file], "")
+            .await
+            .unwrap();
+        until_count("an attempt that ends", &files.chunks, 6).await;
+        let cancelled = f.client.cancel(conversation, queued.client_msg_id).unwrap();
+        assert!(cancelled);
+        until_count("the session is deleted", &files.aborts, 1).await;
+        assert_eq!(files.files.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_changed_size_fails_the_send_and_deletes_the_session() {
+        let mut f = Auto::start().await;
+        let conversation = f.conversation().await;
+        let directory = scratch_directory();
+        let path = directory.join("movie.mkv");
+        std::fs::write(&path, large()).unwrap();
+        let files = &f.gateway.attachments.files;
+        files.chunk_size.store(4 * 1024 * 1024, Ordering::SeqCst);
+        files.fail_chunks_next.store(1000, Ordering::SeqCst);
+        let file = OutgoingFile {
+            name: "movie.mkv".to_owned(),
+            source: FileSource::Path(path.clone()),
+        };
+        let queued = f
+            .client
+            .send_files(conversation, vec![file], "")
+            .await
+            .unwrap();
+        until_count("an attempt that ends", &files.chunks, 6).await;
+        std::fs::write(&path, pattern(9 * 1024 * 1024 + 124)).unwrap();
+        let id = queued.client_msg_id;
+        let Event::SendFailed { error, .. } = f
+            .event(|event| matches!(event, Event::SendFailed { client_msg_id, .. } if *client_msg_id == id))
+            .await
+        else {
+            unreachable!();
+        };
+        assert_eq!(error.code(), "file_unreadable");
+        let files = &f.gateway.attachments.files;
+        until_count("the session is deleted", &files.aborts, 1).await;
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 }

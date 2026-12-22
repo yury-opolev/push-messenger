@@ -104,6 +104,22 @@ impl Store {
             .optional()?)
     }
 
+    /// The resumable upload sessions kept for a queued message's files: id and chunk size.
+    pub fn upload_sessions(
+        &self,
+        client_msg_id: ClientMsgId,
+    ) -> Result<Vec<(String, u64)>, SdkError> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT upload_session, upload_chunk FROM outbox_attachments
+             WHERE client_msg_id = ?1 AND upload_session IS NOT NULL AND upload_chunk IS NOT NULL",
+        )?;
+        let rows = statement.query_map(params![bytes(client_msg_id.0)], |row| {
+            let chunk: i64 = row.get(1)?;
+            Ok((row.get(0)?, u64::try_from(chunk).unwrap_or(0)))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Keeps the resumable upload session of file `ordinal` of a queued message, or
     /// forgets it with `None`.
     pub fn set_upload_session(

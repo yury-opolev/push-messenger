@@ -14,7 +14,7 @@ use crate::credentials::Credentials;
 use crate::engine::Shared;
 use crate::files::{FileSource, QueuedFile};
 use crate::integrity::digest_header;
-use crate::resumable::{Session, upload_resumable};
+use crate::resumable::{Session, discard, upload_resumable};
 use crate::upload::{UploadOutcome, authorized, failed, store_failed};
 
 /// Files above this many bytes go up in chunks, resumable.
@@ -142,6 +142,7 @@ async fn upload_queued(
 ) -> Result<Uploaded, Failure> {
     let (digest, size) = file.source.digest().await?;
     if size != file.size {
+        discard((api, credentials), file, remember).await;
         return Err(Failure::unreadable("the file changed"));
     }
     if size > RESUMABLE_THRESHOLD {

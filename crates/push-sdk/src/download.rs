@@ -343,4 +343,23 @@ mod tests {
         assert_eq!(bytes, b"ababababab");
         assert!(started.elapsed() > Duration::from_millis(400));
     }
+
+    #[tokio::test]
+    async fn an_error_body_that_stalls_still_gives_the_status() {
+        let router = Router::new().route(
+            "/refused",
+            get(|| async {
+                (
+                    axum::http::StatusCode::FORBIDDEN,
+                    ticking(0, Duration::ZERO, true),
+                )
+            }),
+        );
+        let (api, origin) = serve(router).await;
+        let api = api.with_idle(Duration::from_millis(300));
+        let url = format!("{origin}/refused");
+        let outcome = tokio::time::timeout(Duration::from_secs(5), api.download(&url, None)).await;
+        let failure = outcome.expect("the error body is bounded").err().unwrap();
+        assert_eq!(failure.status(), Some(403));
+    }
 }

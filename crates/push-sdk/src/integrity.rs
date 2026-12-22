@@ -10,7 +10,7 @@ use reqwest::header;
 use sha2::{Digest, Sha256};
 
 use crate::SdkError;
-use crate::attachments::{AttachmentApi, Failure, refusal};
+use crate::attachments::{AttachmentApi, Failure, refusal_within};
 
 /// The most a download may bring when the file's size is not known: the largest file a
 /// gateway can be configured to take.
@@ -98,7 +98,7 @@ impl AttachmentApi {
             .map_err(|_| stalled())?
             .map_err(Failure::network)?;
         if !response.status().is_success() {
-            return Err(refusal(response).await);
+            return Err(refusal_within(response, self.idle()).await);
         }
         if response.content_length().is_some_and(|length| length > max) {
             return Err(Failure::local(

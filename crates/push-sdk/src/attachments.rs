@@ -375,6 +375,12 @@ fn http_origin(socket_url: &str) -> Result<String, SdkError> {
 /// The gateway's `{"error", "message"}`, or the status alone for any other body. The body
 /// is never quoted otherwise.
 pub(crate) async fn refusal(response: reqwest::Response) -> Failure {
+    refusal_within(response, IDLE_TIMEOUT).await
+}
+
+/// [`refusal`] for a response with no total time limit (a download): an error body that
+/// stalls for `idle` is read as empty, so the status still decides.
+pub(crate) async fn refusal_within(response: reqwest::Response, idle: Duration) -> Failure {
     #[derive(Deserialize)]
     struct ErrorBody {
         error: String,
@@ -387,7 +393,8 @@ pub(crate) async fn refusal(response: reqwest::Response) -> Failure {
         .get(header::RETRY_AFTER)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.trim().parse().ok());
-    let body = response.bytes().await.unwrap_or_default();
+    let body = tokio::time::timeout(idle, response.bytes()).await;
+    let body = body.ok().and_then(Result::ok).unwrap_or_default();
     let (code, message) = match serde_json::from_slice::<ErrorBody>(&body) {
         Ok(body) => (body.error, body.message),
         Err(_) => (

@@ -16,7 +16,7 @@ use crate::credentials::Credentials;
 use crate::file_upload::content_disposition;
 use crate::files::QueuedFile;
 use crate::integrity::digest_header;
-use crate::upload::authorized;
+use crate::upload::{authorized, permanent};
 
 /// Failed chunk attempts in a row, with no progress, before the upload is given up for now.
 const MAX_STALLS: u32 = 5;
@@ -209,26 +209,51 @@ impl Resumable<'_> {
         Ok(None)
     }
 
-    /// What the session becomes once the upload ended: kept when the next attempt may carry
-    /// on, forgotten when it is done or the server lost it, deleted when the server
-    /// refused it for good (it holds the user's quota until it expires).
+    /// What the session becomes once the upload ended: forgotten when it is done or the
+    /// server lost it, deleted when the server refused the file for good (it holds the
+    /// user's quota until it expires), and kept for every refusal the outbox retries: the
+    /// next attempt carries on from the server's offset.
     async fn settle(&self, result: &Result<Uploaded, Failure>, remember: Remember<'_>) {
         match result {
-            Err(failure) if may_resume(failure) => {}
-            Err(failure) if !gone(failure) => {
-                let (api, session) = (self.api, &self.session);
-                let delete = |token: String| async move {
-                    api.abort(&token, session).await;
-                    Ok::<(), Failure>(())
-                };
-                let _ = authorized(self.credentials, delete).await;
+            Err(failure) if permanent(failure) => {
+                abort_stored(self.api, self.credentials, &self.session).await;
                 remember(None);
             }
+            Err(failure) if !gone(failure) => {}
             _ => remember(None),
         }
     }
 }
 
+/// Deletes a session on the server, best effort, with a fresh token.
+pub(crate) async fn abort_stored(
+    api: &AttachmentApi,
+    credentials: &Credentials,
+    session: &Session,
+) {
+    let delete = |token: String| async move {
+        api.abort(&token, session).await;
+        Ok::<(), Failure>(())
+    };
+    let _ = authorized(credentials, delete).await;
+}
+
+/// Deletes the session kept for `file`, if any, and forgets it.
+pub(crate) async fn discard(
+    (api, credentials): (&AttachmentApi, &Credentials),
+    file: &QueuedFile,
+    remember: Remember<'_>,
+) {
+    if let Some((id, chunk_size)) = &file.session {
+        let session = Session {
+            id: id.clone(),
+            offset: 0,
+            chunk_size: *chunk_size,
+        };
+        abort_stored(api, credentials, &session).await;
+        remember(None);
+    }
+}
 /// The session to upload `file` in: the one kept in the outbox, if the server still has it,
 /// else a new one.
 async fn session_for(

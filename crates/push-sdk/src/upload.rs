@@ -29,10 +29,17 @@ pub(crate) const RETRY: UploadOutcome = UploadOutcome::Retry {
     retry_after_s: None,
 };
 
+/// The server refused the upload for good: the message cannot be sent.
+pub(crate) fn permanent(failure: &Failure) -> bool {
+    matches!(failure.status(), Some(400 | 413 | 415 | 422))
+}
+
 /// What to do about an upload the server refused.
 fn outcome_of(failure: Failure) -> UploadOutcome {
+    if permanent(&failure) {
+        return UploadOutcome::Failed(failure.into_error());
+    }
     match failure.status() {
-        Some(400 | 413 | 415 | 422) => UploadOutcome::Failed(failure.into_error()),
         Some(404) => UploadOutcome::Failed(SdkError::Server {
             code: "not_available".to_owned(),
             message: "the server does not take attachments".to_owned(),

@@ -39,6 +39,8 @@ pub struct FakeFiles {
     pub fail_chunks_next: AtomicUsize,
     /// Chunk requests refused `413 quota_exceeded` for good.
     pub reject_chunks_next: AtomicUsize,
+    /// Chunk requests refused `403 device_not_ready`: a refusal the outbox retries.
+    pub forbid_chunks_next: AtomicUsize,
     /// Sessions deleted by the client.
     pub aborts: AtomicUsize,
     /// Chunk requests taken, sessions opened and files stored.
@@ -61,6 +63,7 @@ impl Default for FakeFiles {
             expire_token_next: AtomicUsize::new(0),
             fail_chunks_next: AtomicUsize::new(0),
             reject_chunks_next: AtomicUsize::new(0),
+            forbid_chunks_next: AtomicUsize::new(0),
             aborts: AtomicUsize::new(0),
             chunks: AtomicUsize::new(0),
             sessions: AtomicUsize::new(0),
@@ -288,6 +291,9 @@ fn refused_chunk(attachments: &FakeAttachments) -> Option<Response> {
     if FakeAttachments::take(&files.fail_chunks_next) {
         let answer = (StatusCode::SERVICE_UNAVAILABLE, [("retry-after", "0")]);
         return Some(answer.into_response());
+    }
+    if FakeAttachments::take(&files.forbid_chunks_next) {
+        return Some(attachment_error(StatusCode::FORBIDDEN, "device_not_ready"));
     }
     let rejected = FakeAttachments::take(&files.reject_chunks_next);
     rejected.then(|| attachment_error(StatusCode::PAYLOAD_TOO_LARGE, "quota_exceeded"))
