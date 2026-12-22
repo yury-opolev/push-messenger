@@ -433,9 +433,8 @@ calls:
       # deploy/docker/coturn.Dockerfile into your own registry like the other images, rebuild
       # it when Alpine ships fixes, and set this to its digest (docs/calls.md §13.7). The
       # default is for quick starts only: the same Dockerfile built and published by this
-      # repository (ghcr.io/yury-opolev/push-coturn), scanned by CI and weekly. It is still
-      # coturn 4.18.0, without the security fixes of 4.19.1: do not open it to the internet.
-      image: ghcr.io/yury-opolev/push-coturn:4.18.0-alpine-r5@sha256:aff8d7d0adf92cbfb07f804658c3aad8cee34b1567e7e826057800d7bc6bc8e3
+      # repository (ghcr.io/yury-opolev/push-coturn), scanned by CI and weekly.
+      image: ghcr.io/yury-opolev/push-coturn:4.19.2-alpine-20261222-59ff5c1@sha256:d78a6e8f43c4d993d734689fb1d882bfbec899c387e2bce0ae2c6e1a47ee89ac
       # true: an init container copies /usr/bin/turnserver without its file capabilities into
       # an emptyDir and coturn runs the copy (works with any coturn image, upstream's
       # included). false: coturn runs /opt/coturn/bin/turnserver from the image, no init
