@@ -235,6 +235,25 @@ the IPv4 excepts under 0.0.0.0/0 cover the addresses they embed. coturn keeps de
 {{- end -}}
 
 {{/*
+coturn's bps-capacity: bytes per second of all sessions together. coturn reserves maxBps of it
+for a session, or less when the client asks for less. With quotas.capacityBps 0 (or missing, in the values of an older release)
+it is what the relay ports and quotas.total allow anyway, so no session is refused for it; 0,
+which is no cap, when that does not fit in coturn's 32 bits.
+*/}}
+{{- define "push.turnCapacityBps" -}}
+{{- $internal := .Values.calls.turn.internal -}}
+{{- $maxBps := int64 $internal.quotas.maxBps -}}
+{{- $capacity := int64 ($internal.quotas.capacityBps | default 0) -}}
+{{- if not $capacity -}}
+{{- $relay := splitList "-" (toString $internal.relayPortRange) -}}
+{{- $ports := add (sub (int (index $relay 1)) (int (index $relay 0))) 1 -}}
+{{- $capacity = mul (min $ports (int64 $internal.quotas.total)) $maxBps -}}
+{{- if gt $capacity 4294967295 -}}{{- $capacity = 0 -}}{{- end -}}
+{{- end -}}
+{{- $capacity -}}
+{{- end -}}
+
+{{/*
 coturn's configuration without the shared secret: the config init container appends it
 (secretSource config), or coturn reads it from its SQLite database (secretSource database).
 */}}
@@ -254,6 +273,7 @@ max-port={{ int (index $relay 1) }}
 user-quota={{ int64 $internal.quotas.user }}
 total-quota={{ int64 $internal.quotas.total }}
 max-bps={{ int64 $internal.quotas.maxBps }}
+bps-capacity={{ include "push.turnCapacityBps" . }}
 {{- if $internal.tlsSecret }}
 tls-listening-port=5349
 cert=/etc/coturn/tls/tls.crt
@@ -448,6 +468,13 @@ relay ports (advertised as external-ip:<port>) would be reachable at their numbe
 {{- include "push.checkInteger" (dict "name" "calls.turn.internal.quotas.user" "value" $internal.quotas.user "min" 1 "max" 1000) -}}
 {{- include "push.checkInteger" (dict "name" "calls.turn.internal.quotas.total" "value" $internal.quotas.total "min" 1 "max" 100000) -}}
 {{- include "push.checkInteger" (dict "name" "calls.turn.internal.quotas.maxBps" "value" $internal.quotas.maxBps "min" 8000 "max" 1000000000) -}}
+{{- $capacityBps := $internal.quotas.capacityBps | default 0 -}}
+{{- include "push.checkInteger" (dict "name" "calls.turn.internal.quotas.capacityBps" "value" $capacityBps "min" 0 "max" 4294967295) -}}
+{{- /* coturn gives the last session what is left of the cap, which can be too little for a call. A
+multiple avoids that for clients that ask for no bandwidth of their own. */ -}}
+{{- if mod (int64 $capacityBps) (int64 $internal.quotas.maxBps) -}}
+{{- fail "calls.turn.internal.quotas.capacityBps must be 0 or a multiple of calls.turn.internal.quotas.maxBps" -}}
+{{- end -}}
 {{- if not (and (kindIs "string" $internal.image) (regexMatch `^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?(/[a-z0-9]+([._-]+[a-z0-9]+)*)*:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}@sha256:[a-f0-9]{64}$` $internal.image)) -}}
 {{- fail "calls.turn.internal.image must be <repository>:<tag>@sha256:<64 hex digits>" -}}
 {{- end -}}

@@ -251,7 +251,11 @@ try {
         if (-not $passed) { Write-Host $result }
         $except = kubectl --context $Context --namespace $Namespace get networkpolicy push-coturn `
             -o jsonpath='{.spec.egress[0].to[1].ipBlock.except}'
-        $passed -and $except -match 'fd00:10:240::/48' -and $except -notmatch 'ffff'
+        # No IPv4-mapped entry (::ffff:<IPv4>); the IPv4-translated ::ffff:0:0:0/96 is another range.
+        $mapped = '::ffff:([0-9a-f]{1,4}:[0-9a-f]{1,4}|[0-9.]+)/'
+        $listed = $except -match 'fd00:10:240::/48' -and $except -match '"::ffff:0:0:0/96"' -and $except -notmatch $mapped
+        if (-not $listed) { Write-Host "the policy's IPv6 exceptions: $except" }
+        $passed -and $listed
     }
     Check 'the upgraded coturn pod becomes Ready' { CoturnReady }
 } finally {

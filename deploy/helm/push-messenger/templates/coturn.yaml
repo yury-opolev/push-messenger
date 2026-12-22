@@ -308,10 +308,6 @@ spec:
       port: {{ $port }}
       targetPort: {{ $port }}
       protocol: UDP
-    - name: rt-{{ $port }}
-      port: {{ $port }}
-      targetPort: {{ $port }}
-      protocol: TCP
     {{- end }}
 ---
 apiVersion: v1
@@ -340,7 +336,8 @@ spec:
 {{- end -}}
 {{- end }}
 ---
-# TURN from anywhere; the relay reaches public addresses only (the denied peers, as in
+# TURN from anywhere; the relay reaches public addresses only, over UDP
+# to ports from 1024 only: not DNS, NTP or other servers (the denied peers, as in
 # coturn's denied-peer-ip, less the IPv4-mapped ones ipBlock refuses: push.turnPolicyDeniedCidrs).
 # Prometheus only from calls.turn.internal.metricsPeers.
 apiVersion: networking.k8s.io/v1
@@ -369,9 +366,6 @@ spec:
         - protocol: UDP
           port: {{ $minPort }}
           endPort: {{ $maxPort }}
-        - protocol: TCP
-          port: {{ $minPort }}
-          endPort: {{ $maxPort }}
     {{- with $internal.metricsPeers }}
     - ports:
         - protocol: TCP
@@ -387,7 +381,11 @@ spec:
         {{- end }}
     {{- end }}
   egress:
-    - to:
+    - ports:
+        - protocol: UDP
+          port: 1024
+          endPort: 65535
+      to:
         - ipBlock:
             cidr: "0.0.0.0/0"
             except:
