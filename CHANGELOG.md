@@ -4,6 +4,25 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+### Security
+
+- **The chart's TURN relay opens no TCP connection to peers.** Before, a signed-in person could
+  use it as a TCP proxy to any public address. `no-tcp-relay` is now always set. The Service
+  offers the relay ports over UDP only. The NetworkPolicy lets the relay send UDP only, to ports
+  from 1024. Clients still reach coturn itself over TCP and TLS. Close the relay range over TCP in
+  your own firewall.
+- **coturn moves to 4.19.2** in `deploy/docker/coturn.Dockerfile`. 4.19.1 fixes a hole that lets a
+  stranger keep a relay thread busy over TCP. Build the image again and pin its digest. The
+  quick-start default image (`calls.turn.internal.image`) is 4.19.2 too.
+- `calls.turn.internal.quotas.capacityBps` caps the relay's total traffic (coturn's
+  `bps-capacity`). It caps the bytes, not the number of sessions: `quotas.total` does that. The
+  default refuses nobody. See docs/calls.md, §13.2.
+- An agent's relay credentials count against its owner's quota. An agent of a disabled owner gets
+  none.
+- coturn answers at most 50 requests a second without a login for each source address (UDP).
+  It also refuses peers in the IPv4-translated range `::ffff:0:0:0/96` and in four special IPv6 ranges:
+  `3fff::/20`, `5f00::/16`, `2001:2::/48` and `2001:20::/28`.
+
 ### Changed
 
 - **Recreate preview databases that a pre-merge branch build migrated.** The audit migrations

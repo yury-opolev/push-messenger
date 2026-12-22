@@ -31,14 +31,20 @@
 # Not ::/128: coturn reads a range of the unspecified address as every address, IPv4
 # too, and would deny all peers. No peer can have that address anyway.
 ::1/128
-# IPv4-mapped, NAT64, Teredo and 6to4 addresses embed IPv4 ones.
+# IPv4-mapped, IPv4-translated, NAT64, Teredo and 6to4 addresses embed IPv4 ones.
 ::ffff:0:0/96
+::ffff:0:0:0/96
 64:ff9b::/96
 64:ff9b:1::/48
 2001::/32
 2002::/16
 100::/64
 2001:db8::/32
+# Documentation, segment routing, benchmarking and ORCHIDv2: no peer has such an address.
+3fff::/20
+5f00::/16
+2001:2::/48
+2001:20::/28
 # Unique local (with AWS's metadata fd00:ec2::254), link-local, site-local, multicast.
 fc00::/7
 fe80::/10

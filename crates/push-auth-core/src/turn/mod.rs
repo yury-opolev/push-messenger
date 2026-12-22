@@ -1,6 +1,6 @@
 //! TURN credentials for voice calls (spec 2026-11-03 voice calls §8, T5, T6, T12):
 //! `GET /v1/calls/ice-servers` hands a signed-in user the browser-ready ICE servers and
-//! when they expire.
+//! when they expire. The user id here is the account the relay counts: an agent's owner.
 //!
 //! - `internal` (the chart's coturn) and `external` `generic` use the TURN REST scheme:
 //!   username `"<expiry unix seconds>:<user id>"`, credential
@@ -450,6 +450,12 @@ impl Turn {
         };
         counter.fetch_add(1, Ordering::Relaxed);
         result
+    }
+
+    /// Counts a request that gets no ICE servers whatever the settings, and its answer.
+    pub(crate) fn refuse(&self) -> AuthError {
+        self.metrics.failures.fetch_add(1, Ordering::Relaxed);
+        AuthError::TurnUnavailable
     }
 
     async fn mint(&self, settings: &TurnSettings, user: Uuid) -> Result<IceServers, AuthError> {
