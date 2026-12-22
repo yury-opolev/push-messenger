@@ -290,6 +290,28 @@ async fn a_refused_completion_leaves_the_session_open<B: Backend>(backend: &B) {
     assert_eq!(store.storage_used(alice).await, Ok(25));
 }
 
+async fn a_chunk_added_beside_a_close_is_queued_for_deletion<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let alice = UserId::new();
+    add_users(&store, &[alice]).await;
+    for _ in 0..100 {
+        let open = open(&store, alice, 25).await;
+        let staged = chunk(0, CHUNK);
+        store.reserve_blob(staged.blob.object_id).await.unwrap();
+        let (adding, closing) = (store.clone(), store.clone());
+        let id = open.id;
+        let object = staged.blob.object_id;
+        let add = tokio::spawn(async move { adding.add_chunk(id, staged).await.unwrap() });
+        let close = tokio::spawn(async move { closing.close_session(id).await.unwrap() });
+        let (added, closed) = (add.await.unwrap(), close.await.unwrap());
+
+        assert!(closed);
+        // A chunk that was added never leaks: its object waits in the deletion queue.
+        assert_eq!(queued(&store).await.contains(&object), added);
+        assert_eq!(store.upload_session(id).await, Ok(None));
+    }
+}
+
 async fn deleting_a_user_closes_their_sessions<B: Backend>(backend: &B) {
     let store = backend.store().await;
     let (alice, bob) = (UserId::new(), UserId::new());
@@ -310,6 +332,7 @@ async fn deleting_a_user_closes_their_sessions<B: Backend>(backend: &B) {
 
 pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
     case_list![
+        a_chunk_added_beside_a_close_is_queued_for_deletion,
         an_open_session_counts_against_the_storage_of_its_user,
         a_session_over_the_storage_limit_is_refused_with_the_remaining_bytes,
         a_user_holds_at_most_the_open_sessions_allowed,

@@ -177,7 +177,7 @@ opened it. Any other user gets `404`. Use it for files above 8 MiB. Smaller file
 | Request | What it does |
 |---|---|
 | `POST /v1/attachments/uploads` | Opens a session. Send `Upload-Length` (the size of the file), `Content-Digest` (the SHA-256 of the whole file) and `Content-Disposition` (the name). A session always needs the digest, whatever `PUSH_ATTACHMENT_REQUIRE_UPLOAD_DIGEST` says. Answers `201` with `{"upload_id", "offset", "chunk_size", "expires_at"}` and a `Location` |
-| `PUT /v1/attachments/uploads/{id}?offset=N` | Takes the chunk that starts at byte `N`. `Content-Length` is required. Every chunk but the last is exactly `chunk_size` bytes. `Content-Digest` is optional and checked when sent. Answers `204` with the new `Upload-Offset` |
+| `PUT /v1/attachments/uploads/{id}?offset=N` | Takes the chunk that starts at byte `N`. `Content-Length` is required. Every chunk but the last is exactly `chunk_size` bytes. `Content-Digest` is required unless `PUSH_ATTACHMENT_REQUIRE_UPLOAD_DIGEST` is `false`, and is checked. Answers `204` with the new `Upload-Offset` |
 | `HEAD /v1/attachments/uploads/{id}` | Answers `204` with `Upload-Offset`, the bytes stored, and `Upload-Length`. Ask it after a break |
 | `POST /v1/attachments/uploads/{id}/complete` | Checks and stores the file, then answers `201` as `POST /v1/attachments` does |
 | `DELETE /v1/attachments/uploads/{id}` | Deletes the session and its chunks. Answers `204` |
@@ -202,7 +202,7 @@ deletes their chunk objects.
 | Status | `error` | When |
 |---|---|---|
 | `400` | `digest_mismatch` | a chunk does not match its `Content-Digest`, or the file does not match the digest of the session |
-| `400` | `digest_required` | the session came without `Content-Digest` |
+| `400` | `digest_required` | the session came without `Content-Digest`, or a chunk did without it while the server requires it |
 | `400` | `bad_chunk_length` | the chunk is not the size expected at its offset |
 | `400` | `bad_request` | `Upload-Length`, `offset` or `Content-Length` is missing or not a number |
 | `404` | `not_found` | no such session, or it is another user's |

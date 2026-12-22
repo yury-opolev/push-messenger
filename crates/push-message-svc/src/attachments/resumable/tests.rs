@@ -239,7 +239,7 @@ async fn a_dropped_chunk_is_sent_again_and_the_file_completes_whole() {
         session: Some(reference(&world, &session)),
         offset: 16,
         length: 16,
-        sha256: Vec::new(),
+        sha256: digest_of(&PDF[16..32]),
     };
     let cut = vec![
         Ok(ChunkPart {
@@ -433,4 +433,19 @@ async fn a_chunk_request_has_one_start_and_then_bytes() {
     assert_eq!(world.status(&session).await.unwrap().offset, 0);
     let empty = world.attachments.put_chunk_parts(stream::empty()).await;
     assert_eq!(empty.unwrap_err().code(), Code::InvalidArgument);
+}
+
+#[tokio::test]
+async fn a_chunk_needs_its_digest_unless_the_setting_is_off() {
+    let world = small_chunks(&[]).await;
+    let session = world.session(PDF).await;
+
+    let bare = world.put(&session, 0, &PDF[..16], Vec::new()).await;
+
+    assert_eq!(refusal(&bare.unwrap_err()).2, "digest required");
+    assert_eq!(world.status(&session).await.unwrap().offset, 0);
+    let lax = small_chunks(&[("PUSH_ATTACHMENT_REQUIRE_UPLOAD_DIGEST", "false")]).await;
+    let session = lax.session(PDF).await;
+    let taken = lax.put(&session, 0, &PDF[..16], Vec::new()).await;
+    assert!(taken.unwrap().stored);
 }

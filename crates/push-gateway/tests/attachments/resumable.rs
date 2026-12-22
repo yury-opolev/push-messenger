@@ -370,3 +370,27 @@ async fn resumable_a_path_that_is_not_a_session_is_404() {
     assert_eq!(unknown.status(), 404);
     stack.stop().await;
 }
+
+#[tokio::test]
+async fn resumable_a_chunk_needs_its_digest_unless_the_setting_is_off() {
+    let strict = small_chunks(|_| {}).await;
+    let who = person(&strict).await;
+    let bytes = pdf(2);
+    let path = opened(&strict, who, &bytes).await;
+
+    let bare = put(&strict, who, &path, 0, chunk_of(&bytes, 0))
+        .send()
+        .await;
+
+    let (status, code, _) = refusal_of(bare.unwrap()).await;
+    assert_eq!((status, code.as_str()), (400, "digest_required"));
+    assert_eq!(offset_of(&strict, who, &path).await, 0);
+    strict.stop().await;
+
+    let lax = small_chunks(|settings| settings.files.require_upload_digest = false).await;
+    let who = person(&lax).await;
+    let path = opened(&lax, who, &bytes).await;
+    let taken = put(&lax, who, &path, 0, chunk_of(&bytes, 0)).send().await;
+    assert_eq!(taken.unwrap().status(), 204);
+    lax.stop().await;
+}

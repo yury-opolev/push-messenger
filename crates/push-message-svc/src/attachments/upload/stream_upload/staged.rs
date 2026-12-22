@@ -81,6 +81,9 @@ where
             length,
             sha256,
         } = plan;
+        if sha256.is_empty() && self.settings()?.files.require_upload_digest {
+            return Err(Refusal::DigestRequired.into());
+        }
         let store = self.messaging.attachment_store();
         let id = AttachmentId(uuid::Uuid::new_v4());
         store.reserve_blob(id).await.map_err(domain_error)?;

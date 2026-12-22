@@ -61,7 +61,18 @@ async fn open_sessions(conn: &mut PgConnection, user: UserId) -> DomainResult<i6
 }
 
 /// Deletes the session, which deletes its chunks, and queues their objects; whether it was there.
+/// The session row is locked first, so a chunk being added commits before the chunks are read.
 async fn close_in(conn: &mut PgConnection, id: UploadSessionId) -> DomainResult<bool> {
+    let held: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM messaging.attachment_upload_sessions WHERE id=$1 FOR UPDATE",
+    )
+    .bind(id.0)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(store_error)?;
+    if held.is_none() {
+        return Ok(false);
+    }
     sqlx::query(
         "INSERT INTO messaging.attachment_blob_deletions(id, backend) \
          SELECT object_id, backend FROM messaging.attachment_upload_chunks WHERE session_id=$1 \
@@ -101,12 +112,13 @@ pub(crate) async fn close_completed(
 
 /// Closes every session of `user`, as the deletion of their account does.
 pub(crate) async fn close_sessions_of(conn: &mut PgConnection, user: UserId) -> DomainResult<()> {
-    let ids: Vec<uuid::Uuid> =
-        sqlx::query_scalar("SELECT id FROM messaging.attachment_upload_sessions WHERE user_id=$1")
-            .bind(user.0)
-            .fetch_all(&mut *conn)
-            .await
-            .map_err(store_error)?;
+    let ids: Vec<uuid::Uuid> = sqlx::query_scalar(
+        "SELECT id FROM messaging.attachment_upload_sessions WHERE user_id=$1 FOR UPDATE",
+    )
+    .bind(user.0)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(store_error)?;
     for id in ids {
         close_in(&mut *conn, UploadSessionId(id)).await?;
     }
