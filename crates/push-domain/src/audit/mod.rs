@@ -50,7 +50,7 @@ use uuid::Uuid;
 pub use agent_actions::{AgentActionBatch, AgentEvent};
 pub(crate) use allowed::{action_held, connection_policy, held_action, policies};
 pub use attachment_copy::object_name as attachment_object_name;
-pub use backfill::BackfillStep;
+pub use backfill::{BACKFILL_MIN_BOUND, BackfillStep};
 pub use backfill_tx::{AuditBackfillTx, BackfillCursor, BackfillProgress, BackfillState};
 pub(crate) use calls::call_ended;
 pub(crate) use contacts::{

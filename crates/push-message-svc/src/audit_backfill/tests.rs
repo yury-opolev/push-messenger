@@ -20,6 +20,10 @@ const QUICK: Pace = Pace {
 
 /// A core with audit and the backfill on, and a store with one message sent before.
 async fn core_with_history(sink_alive: bool) -> (Arc<Core>, InMemoryStore) {
+    core_with_bound(sink_alive, 1_000_000).await
+}
+
+async fn core_with_bound(sink_alive: bool, bound: i64) -> (Arc<Core>, InMemoryStore) {
     let store = InMemoryStore::new();
     let plain = Messaging::new(store.clone(), SystemClock, NoopNotifier);
     let (alice, bob, device) = (UserId::new(), UserId::new(), DeviceId::new());
@@ -38,10 +42,11 @@ async fn core_with_history(sink_alive: bool) -> (Arc<Core>, InMemoryStore) {
         body: b"old".to_vec(),
         client_ts: None,
     };
-    plain.send_text(text).await.unwrap();
+    plain.send_text(text.clone()).await.unwrap();
     let config = AuditConfig {
         enabled: true,
         backfill: true,
+        buffer: push_audit::Buffer { max_records: bound },
         ..AuditConfig::default()
     };
     if sink_alive {
@@ -51,6 +56,13 @@ async fn core_with_history(sink_alive: bool) -> (Arc<Core>, InMemoryStore) {
     }
     let core = Messaging::new(store.clone(), SystemClock, NoopNotifier)
         .with_audit(AuditSettings::new(config));
+    // A live message makes the conversation recorded, and tells its members.
+    let live = SendText {
+        client_msg_id: ClientMsgId::new(),
+        body: b"live".to_vec(),
+        ..text
+    };
+    core.send_text(live).await.unwrap();
     (Arc::new(core), store)
 }
 
@@ -59,6 +71,13 @@ async fn queued_kinds(store: &InMemoryStore) -> Vec<RecordKind> {
     let rows = tx.audit_outbox(0, 100).await.unwrap();
     tx.rollback().await.unwrap();
     rows.iter().map(|row| row.record.body.kind()).collect()
+}
+
+/// Whether the backfill began.
+async fn started(store: &InMemoryStore) -> bool {
+    queued_kinds(store)
+        .await
+        .contains(&RecordKind::BackfillStarted)
 }
 
 #[tokio::test]
@@ -88,7 +107,7 @@ async fn start_runs_the_loop_only_where_the_backfill_is_on() {
 
     start(&plain, &shutdown);
     tokio::time::sleep(Duration::from_millis(50)).await;
-    assert!(queued_kinds(&store).await.is_empty(), "audit is off here");
+    assert!(!started(&store).await, "audit is off here");
 
     start(&core, &shutdown);
     for _ in 0..200 {
@@ -117,5 +136,18 @@ async fn the_loop_waits_for_the_sink_and_stops_at_shutdown() {
         .await
         .expect("shutdown stops it")
         .unwrap();
-    assert!(queued_kinds(&store).await.is_empty(), "nothing was queued");
+    assert!(!started(&store).await, "nothing was started");
+}
+
+#[tokio::test]
+async fn the_loop_stops_at_once_when_the_bound_is_too_small() {
+    let (core, store) = core_with_bound(true, 8).await;
+
+    let run = backfill(core, QUICK, CancellationToken::new());
+    tokio::time::timeout(Duration::from_secs(5), run)
+        .await
+        .expect("the loop gives up instead of waiting for ever");
+
+    let kinds = queued_kinds(&store).await;
+    assert!(!kinds.contains(&RecordKind::BackfillStarted), "{kinds:?}");
 }

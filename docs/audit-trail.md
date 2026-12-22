@@ -140,7 +140,7 @@ A conversation is recorded while at least one member is audited. Then every mess
 
 ### Edits and deletes
 
-An edit or delete follows the message it changes. `messaging.audit_message` lists the messages that the rule recorded when they were sent. Their edits and deletes are recorded, even after every member opted out. The edits and deletes of other messages are never recorded, even when the conversation is recorded later. So no change copies earlier content into the trail. Messages sent before audit was turned on are not recorded.
+An edit or delete follows the message it changes. `messaging.audit_message` lists the messages that the rule recorded when they were sent. Their edits and deletes are recorded, even after every member opted out. The edits and deletes of other messages are never recorded, even when the conversation is recorded later. So no change copies earlier content into the trail. Messages sent before audit was turned on are not recorded, except by the one-time [backfill](#backfill), and only in conversations whose members were told that they are recorded.
 
 An edit record holds the body before and after the edit. Chat keeps only the latest edit text, but the trail keeps every one. A delete record holds the body and the attachment details that the delete erased from chat.
 
@@ -169,10 +169,11 @@ The same rule decides the records of other changes. A change in a conversation i
 | A deleted agent's relationships end. | `contact.changed`, marked `automatic` | The deleted agent |
 | A person issues or revokes an invite. | `invite.changed` | The person |
 | An owner changes an agent's connection, inbound, outgoing or call policy. | `policy.changed` | The owner |
-| An owner approves or declines an agent's held action. | `held_action.decided`, `conversation.backfilled` | The agent |
+| An owner approves or declines an agent's held action. | `held_action.decided` | The agent |
 | An owner enrolls an agent. | `agent.enrolled` | The owner |
 | A person or agent is deleted. Always, while audit is on. | `account.deleted` | The server |
 | A call ends. | `call.ended` | The caller |
+| The backfill lists a conversation that was already recorded. | `conversation.backfilled` | The service |
 
 - A membership record always lists the members after the change. It is recorded when the rule records the members before or after the change, with the opt-outs that count at that moment. So the trail shows the change that starts recording and the one that stops it. The stored recording state only decides which record lists the members.
 - With `system` left out of `include`, a membership change still makes the next record list the members.
@@ -914,11 +915,11 @@ With `backfill: true`, message-svc records the messages that were stored before 
 
 ### What it records
 
-- The conversations that the rule records when the backfill runs, with their current members and opt-outs. `scope`, `optOut`, `include` and `content` apply as they do to a live message.
+- Only conversations that were stored as recorded before the backfill began. Their members were told already, as for any recorded conversation. `scope`, `optOut`, `include` and `content` apply as they do to a live message.
 - Live messages only. A deleted message is skipped. An edited message is recorded as it is now, with `edited: true`. Earlier versions are not rebuilt.
 - A message that the trail recorded when it was sent is skipped.
 - `backfill.started` and `backfill.finished`, which have no family and carry the cutoff time and the counts. `conversation.backfilled` lists the current members once for each conversation. `message.backfilled` holds the message as stored.
-- A conversation that the backfill finds recorded for the first time is announced to its members as at a send, with a `recording.changed` record.
+- Nothing else. A conversation that no live change has recorded yet is skipped, and so is one that became recorded after the backfill began. Its history is never recorded, because its members were not told. The backfill never starts recording a conversation and never notifies anyone.
 
 The records go through the same outbox, so they join the same chain at the time the backfill wrote them. Nothing is back-dated and no chain is rebuilt. Their `occurred_at` is the backfill time.
 
@@ -934,7 +935,7 @@ Every replica with the setting loops over batches of at most 200 messages of one
 
 The row stays after the backfill ends, so it runs once ever. Switching `backfill` off and on again does not repeat it. A run with `backfill: false` or audit off does nothing and stores nothing.
 
-The backfill yields to live traffic. It waits 30 seconds while the sink writer's heartbeat is stale or the outbox holds more than half of `buffer.maxRecords`. A batch that finds the bound reached rolls back. So it never makes a live record refused, and never makes a send fail under `failClosed`.
+The backfill yields to live traffic. It waits 30 seconds while the sink writer's heartbeat is stale, or while the outbox share that the batch counts in cannot take the batch within its first half. The outbox is split in 16 shares, so a batch holds at most `buffer.maxRecords / 32 - 2` messages. A batch that finds no room rolls back. So it never makes a live record refused, and never makes a send fail under `failClosed`. With `buffer.maxRecords` below 64 no batch can ever fit. The backfill then stores nothing, and message-svc logs an error and stops it.
 
 Residual risks: the cutoff is the time of the first batch, and the trail holds no earlier witness of a backfilled message. A message that was edited or deleted before the backfill shows only its last state, or nothing.
 

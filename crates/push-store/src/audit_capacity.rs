@@ -72,6 +72,17 @@ const ADMITS: &str = "\
         JOIN messaging.audit_capacity_freed f ON f.shard = c.shard WHERE c.shard = \
         pg_current_xact_id()::text::bigint % least(16, greatest($1, 1))), false)";
 
+/// Like [`ADMITS`], for `$2` records of the transaction: they and the shard's waiting records
+/// fit in the first half of its slice of `$1`.
+const ROOM: &str = "\
+    SELECT coalesce((SELECT healthy_until > clock_timestamp() \
+        FROM messaging.audit_sink_state), false) \
+    AND coalesce((SELECT c.queued - f.freed + $2 <= (greatest($1, 1) / least(16, greatest($1, 1)) \
+        + (c.shard < greatest($1, 1) % least(16, greatest($1, 1)))::int) / 2 \
+        FROM messaging.audit_capacity c \
+        JOIN messaging.audit_capacity_freed f ON f.shard = c.shard WHERE c.shard = \
+        pg_current_xact_id()::text::bigint % least(16, greatest($1, 1))), false)";
+
 /// A record's columns, as the outbox stores them.
 pub(crate) struct Row<'record> {
     pub occurred_at: chrono::DateTime<chrono::Utc>,
@@ -123,6 +134,23 @@ async fn lock_shard(connection: &mut PgConnection, bound: i64) -> DomainResult<(
         .await
         .map_err(store_error)?;
     Ok(())
+}
+
+/// Whether `records` more fit in the first half of this transaction's share of `bound`, with
+/// the heartbeat alive. It takes the shard lock first, so nothing else counts there until the
+/// transaction ends.
+pub(crate) async fn has_room(
+    connection: &mut PgConnection,
+    bound: i64,
+    records: i64,
+) -> DomainResult<bool> {
+    lock_shard(connection, bound).await?;
+    sqlx::query_scalar(ROOM)
+        .bind(bound)
+        .bind(records)
+        .fetch_one(connection)
+        .await
+        .map_err(store_error)
 }
 
 /// Whether the sink takes this transaction's records. It takes the shard lock first, so a

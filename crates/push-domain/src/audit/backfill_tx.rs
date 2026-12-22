@@ -64,10 +64,13 @@ pub trait AuditBackfillTx: Send {
     /// row exists. The backfill runs once ever, so a row that was finished stays.
     async fn begin_backfill(&mut self, at: DateTime<Utc>, version: &str) -> DomainResult<bool>;
     /// The conversation of the first live message after `after`, in the order of
-    /// (conversation, seq). A live message is a message that was not deleted.
+    /// (conversation, seq), among the conversations stored as recorded since `recorded_by`
+    /// or earlier: their members were told before the backfill began. A live message is a
+    /// message that was not deleted.
     async fn next_backfill_conversation(
         &mut self,
         after: BackfillCursor,
+        recorded_by: DateTime<Utc>,
     ) -> DomainResult<Option<ConversationId>>;
     /// At most `limit` live messages of `conversation` with a seq above `after_seq`, by seq.
     async fn backfill_messages(

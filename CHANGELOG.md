@@ -7,7 +7,7 @@ Notable changes for consumers of push-messenger. Newest first.
 ### Added
 
 - **One-time backfill (preview).** `audit.backfill: true` now works. message-svc records the live
-  messages of the conversations that are recorded when it first runs, once ever. It queues
+  messages of the conversations that were already recorded when it first ran, once ever. It queues
   `backfill.started`, `conversation.backfilled`, `message.backfilled` and `backfill.finished`
   through the normal outbox, so they join the same chain at the time they are written. Each
   record says when the message was sent as the chat database stores it (`stored_sent_at`), and

@@ -165,6 +165,10 @@ impl AuditTx for PgTx {
         audit_capacity::admits(self.conn(), bound).await
     }
 
+    async fn audit_sink_has_room(&mut self, bound: i64, records: i64) -> DomainResult<bool> {
+        audit_capacity::has_room(self.conn(), bound, records).await
+    }
+
     async fn register_audit_config(
         &mut self,
         version: &str,

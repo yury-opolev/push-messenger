@@ -60,6 +60,12 @@ impl AuditState {
     pub(super) fn copying(&self, object: AttachmentId) -> bool {
         self.copies.contains_key(&object)
     }
+
+    /// Since when the conversation is stored as recorded; `None` if it is not.
+    pub(super) fn recorded_since(&self, conversation: ConversationId) -> Option<DateTime<Utc>> {
+        let (state, since) = self.conversations.get(&conversation)?;
+        state.recorded.then_some(*since)
+    }
 }
 
 impl InMemoryTx {
@@ -170,6 +176,12 @@ impl AuditTx for InMemoryTx {
         let audit = &self.work.audit;
         let healthy = audit.healthy_until.is_some_and(|until| until > Utc::now());
         Ok(healthy && audit.pending < bound)
+    }
+
+    async fn audit_sink_has_room(&mut self, bound: i64, records: i64) -> DomainResult<bool> {
+        let audit = &self.work.audit;
+        let healthy = audit.healthy_until.is_some_and(|until| until > Utc::now());
+        Ok(healthy && audit.pending + records <= bound / 2)
     }
 
     async fn register_audit_config(

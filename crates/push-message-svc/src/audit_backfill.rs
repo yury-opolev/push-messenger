@@ -59,6 +59,12 @@ pub(crate) async fn backfill<S: Store, N: Notifier>(
                 read += moved;
                 pace.between
             }
+            Ok(BackfillStep::TooSmall) => {
+                tracing::error!(
+                    "audit backfill: audit.buffer.maxRecords is too small for it; raise it or turn the backfill off"
+                );
+                return;
+            }
             Ok(BackfillStep::Waiting) => {
                 tracing::info!(read, "audit backfill: waiting for the sink");
                 pace.wait

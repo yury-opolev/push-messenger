@@ -3,12 +3,14 @@
 //! With `backfill: true` and audit on, message-svc runs it once ever. It goes through the same
 //! outbox as every record, so its records join the same chain at the time it ran: nothing is
 //! back-dated. A record says when the message was sent as the chat database stores it, which
-//! the trail did not witness. Only live messages of conversations that the rule records now
-//! are covered, in their current form.
+//! the trail did not witness. Only live messages are covered, in their current form, and only
+//! of conversations stored as recorded before the backfill began: their members were told
+//! already. The backfill never starts recording a conversation and never tells members.
 //!
 //! Each batch is one transaction on one conversation: its records, the marks of its messages
-//! and the new cursor commit together. A batch yields to live traffic: it waits while the
-//! outbox is over half its bound, and never makes a live record refused.
+//! and the new cursor commit together. A batch yields to live traffic: it waits while its
+//! share of the outbox cannot take it within its first half, and never makes a live record
+//! refused.
 
 use chrono::{DateTime, Utc};
 use push_audit::Content;
@@ -20,26 +22,32 @@ use push_audit::record::{Actor, Payload, RecordKind, Timestamp};
 
 use super::attachment_copy::Copying;
 use super::records::{attachments, card_answer, content_type, text};
-use super::transition::announce;
 use super::{
     AuditMember, AuditSettings, BackfillCursor, BackfillProgress, BackfillState, Draft, Recording,
-    actor_of, enqueue, evaluate, members_list, offer, rule, take_due,
+    actor_of, current, enqueue, members_list, offer, rule, take_due,
 };
 use crate::clock::Clock;
 use crate::error::DomainResult;
-use crate::ids::UserId;
+use crate::ids::{ConversationId, UserId};
 use crate::model::{ConversationKind, Entry};
-use crate::notify::{Event, Notifier};
 use crate::service::Messaging;
 use crate::store::{Store, Tx};
+
+/// The least `buffer.maxRecords` that the backfill can work with. The outbox is split in 16
+/// shares and a batch holds at most half of one: a conversation record and a message record
+/// need a share of at least 4.
+pub const BACKFILL_MIN_BOUND: i64 = 64;
 
 /// What one call of [`Messaging::backfill_batch`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackfillStep {
     /// The backfill is off, or ran and ended, here or on another replica.
     Done,
-    /// The sink is down or the outbox is over half its bound: try again later.
+    /// The sink is down or the outbox has no room for a batch now: try again later.
     Waiting,
+    /// `buffer.maxRecords` is below [`BACKFILL_MIN_BOUND`]: no batch can ever fit. Nothing was
+    /// stored. Raise the bound or turn `backfill` off.
+    TooSmall,
     /// A batch committed after reading this many messages. Call again.
     Moved(usize),
 }
@@ -53,11 +61,11 @@ enum Gate {
 /// What a batch did inside its transaction.
 enum Batch {
     Ended,
-    /// The sink is down or the outbox is busy, or it refused a record meanwhile. The\n    /// transaction rolls back.
+    /// The sink is down, the outbox has no room, or it refused a record meanwhile. The
+    /// transaction rolls back.
     Yield,
     Moved {
         read: usize,
-        events: Vec<Event>,
     },
 }
 
@@ -68,10 +76,10 @@ struct Counts {
     messages: u64,
 }
 
-/// Messages read per batch, at most: an eighth of the outbox bound leaves its other half
-/// for live traffic.
+/// Messages read per batch, at most. A batch queues them with one conversation record, which
+/// has to fit in half of a share of `bound / 16`, so `bound / 32 - 2` messages leave slack.
 fn room(limit: u32, bound: i64) -> u32 {
-    let share = u32::try_from(bound / 8).unwrap_or(u32::MAX);
+    let share = u32::try_from(bound / 32 - 2).unwrap_or(1);
     limit.min(share).max(1)
 }
 
@@ -79,7 +87,6 @@ impl<S, C, N> Messaging<S, C, N>
 where
     S: Store,
     C: Clock,
-    N: Notifier,
 {
     /// Runs one batch of at most `limit` messages of the one-time backfill. It does nothing
     /// unless audit is on with `backfill: true`. The first call that finds no row begins the
@@ -90,6 +97,9 @@ where
         let Some(settings) = self.audit.as_deref().filter(|set| set.config().backfill) else {
             return Ok(BackfillStep::Done);
         };
+        if settings.config().buffer.max_records < BACKFILL_MIN_BOUND {
+            return Ok(BackfillStep::TooSmall);
+        }
         let now = self.clock.now();
         let mut tx = self.store.begin().await?;
         let row = match gate(&mut tx, settings, now).await? {
@@ -102,9 +112,8 @@ where
                 tx.commit().await?;
                 Ok(BackfillStep::Done)
             }
-            Batch::Moved { read, events } => {
+            Batch::Moved { read } => {
                 tx.commit().await?;
-                self.publish(events).await;
                 Ok(BackfillStep::Moved(read))
             }
         }
@@ -147,26 +156,26 @@ async fn gate<T: Tx>(
     })
 }
 
-/// Reads the next conversation's live messages, records them if the rule records the
-/// conversation now, and moves the cursor on. With no message left, ends the backfill.
+/// Reads the next consented conversation's live messages, records them and moves the cursor
+/// on. With no message left, ends the backfill. A conversation counts only if it was stored
+/// as recorded when the backfill began, and still is under its lock.
 async fn batch<T: Tx>(
     tx: &mut T,
     settings: &AuditSettings,
     row: &BackfillState,
     (limit, now): (u32, DateTime<Utc>),
 ) -> DomainResult<Batch> {
-    let Some(conversation) = tx.next_backfill_conversation(row.cursor).await? else {
+    let next = tx
+        .next_backfill_conversation(row.cursor, row.started_at)
+        .await?;
+    let Some(conversation) = next else {
         finish(tx, settings, row, now).await?;
         return Ok(Batch::Ended);
     };
     tx.lock_audit_conversation(conversation).await?;
-    // Only after the conversation lock, as a live send takes them: conversation, then outbox.
-    let bound = settings.config().buffer.max_records;
-    if !tx.audit_sink_admits(bound / 2).await? {
-        return Ok(Batch::Yield);
-    }
-    // Read again under the lock: a delete that waited for it has committed by now.
+    // Read under the lock: a delete or an opt-out that waited for it has committed by now.
     let after = Some(row.cursor).filter(|at| at.conversation == conversation);
+    let bound = settings.config().buffer.max_records;
     let entries = tx
         .backfill_messages(
             conversation,
@@ -174,32 +183,55 @@ async fn batch<T: Tx>(
             room(limit, bound),
         )
         .await?;
-    let members = tx.members(conversation).await?;
-    let evaluation = evaluate(tx, settings, conversation, &members, now).await?;
-    let events = announce(tx, settings, &evaluation, None, now).await?;
-    let mut counts = Counts::default();
-    let mut cursor = BackfillCursor::past(conversation);
-    if let (true, Some(last)) = (evaluation.recorded, entries.last()) {
-        cursor.seq = last.seq;
-        let first = after.is_none();
-        let recording = &evaluation.recording;
-        match record_all(tx, settings, recording, (&entries, first, now)).await? {
-            Some(done) => counts = done,
-            None => return Ok(Batch::Yield),
-        }
+    let recorded = tx.audit_recording(conversation).await?;
+    let Some(last) = entries
+        .last()
+        .filter(|_| recorded.is_some_and(|state| state.recorded))
+    else {
+        return skip(tx, conversation).await;
+    };
+    // Only after the conversation lock, as a live send takes them: conversation, then outbox.
+    let needed = i64::try_from(entries.len() + 1).unwrap_or(i64::MAX);
+    if !tx.audit_sink_has_room(bound, needed).await? {
+        return Ok(Batch::Yield);
     }
+    let members = tx.members(conversation).await?;
+    let users: Vec<UserId> = current(&members).iter().map(|row| row.user_id).collect();
+    let states = tx.audit_members(&users).await?;
+    let recording = Recording {
+        conversation,
+        states,
+        members: &members,
+    };
+    let first = after.is_none();
+    let Some(counts) = record_all(tx, settings, &recording, (&entries, first, now)).await? else {
+        return Ok(Batch::Yield);
+    };
     let progress = BackfillProgress {
-        cursor,
+        cursor: BackfillCursor {
+            conversation,
+            seq: last.seq,
+        },
         conversations: counts.conversations,
         messages: counts.messages,
     };
     tx.advance_backfill(progress).await?;
     Ok(Batch::Moved {
         read: entries.len(),
-        events,
     })
 }
 
+/// Moves the cursor past a conversation with nothing to record, such as one that stopped being
+/// recorded or lost its messages while the batch waited.
+async fn skip<T: Tx>(tx: &mut T, conversation: ConversationId) -> DomainResult<Batch> {
+    let progress = BackfillProgress {
+        cursor: BackfillCursor::past(conversation),
+        conversations: 0,
+        messages: 0,
+    };
+    tx.advance_backfill(progress).await?;
+    Ok(Batch::Moved { read: 0 })
+}
 /// Queues `backfill.finished` and ends the backfill.
 async fn finish<T: Tx>(
     tx: &mut T,

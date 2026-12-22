@@ -4,7 +4,7 @@ use chrono::{TimeDelta, Utc};
 use push_audit::record::{AuditRecord, Body, Payload, RecordKind, Timestamp};
 use push_audit::{AuditConfig, Content, OptOutRule, Scope};
 
-use super::{AuditBackfillTx, AuditSettings, AuditTx, BackfillStep, OptOutChange};
+use super::{AuditBackfillTx, AuditSettings, AuditTx, BACKFILL_MIN_BOUND, BackfillStep};
 use crate::ids::{ClientMsgId, ConversationId, DeviceId, UserId};
 use crate::model::SendReceipt;
 use crate::send::SendText;
@@ -122,10 +122,12 @@ async fn each_live_message_of_a_recorded_conversation_is_recorded_once_as_stored
     let second = say(&svc, &bob, chat, "second").await;
     let before = Utc::now();
     let svc = audited(svc, backfilling()).await;
+    say(&svc, &alice, chat, "live").await;
 
     let steps = run(&svc, 200).await;
 
-    assert_eq!(steps, [BackfillStep::Moved(2), BackfillStep::Done]);
+    assert_eq!(steps, [BackfillStep::Moved(3), BackfillStep::Done]);
+    let sent = RecordKind::MessageSent;
     let started = RecordKind::BackfillStarted;
     let ended = RecordKind::BackfillFinished;
     let (conversation, message) = (
@@ -134,7 +136,7 @@ async fn each_live_message_of_a_recorded_conversation_is_recorded_once_as_stored
     );
     assert_eq!(
         kinds(&svc).await,
-        [started, conversation, message, message, ended]
+        [sent, started, conversation, message, message, ended]
     );
     let messages = backfilled(&svc).await;
     let actors: Vec<_> = messages.iter().map(|(_, record)| record.actor.id).collect();
@@ -232,17 +234,11 @@ async fn a_conversation_where_everyone_opted_out_is_skipped() {
     let mut config = backfilling();
     config.opt_out.people = OptOutRule::Allowed;
     let svc = audited(svc, config).await;
-    let mut tx = svc.store.begin().await.unwrap();
+    say(&svc, &alice, private, "live").await;
+    say(&svc, &alice, open, "live").await;
     for who in [&alice, &bob] {
-        let change = OptOutChange {
-            user: who.user,
-            opted_out: true,
-            changed_by: who.user,
-            at: Utc::now(),
-        };
-        tx.set_audit_opt_out(change).await.unwrap();
+        svc.set_audit_opt_out(who.user, Some(true)).await.unwrap();
     }
-    tx.commit().await.unwrap();
 
     run(&svc, 200).await;
 
@@ -286,6 +282,7 @@ async fn metadata_content_leaves_out_bodies_and_titles() {
         ..backfilling()
     };
     let svc = audited(svc, config).await;
+    say(&svc, &alice, group, "ping").await;
 
     run(&svc, 200).await;
 
@@ -315,6 +312,7 @@ async fn an_edit_after_the_backfill_records_the_body_it_replaces() {
     };
     svc.edit_text(edit.clone()).await.unwrap();
     let svc = audited(svc, backfilling()).await;
+    say(&svc, &alice, chat, "live").await;
     run(&svc, 200).await;
     let (body, record) = backfilled(&svc).await.remove(0);
     let Payload::MessageBackfilled(message) = payload(&record) else {
@@ -347,10 +345,11 @@ async fn a_busy_outbox_makes_the_backfill_wait_without_refusing_anything() {
     let chat = chat(&svc, &alice, &bob).await;
     say(&svc, &alice, chat, "old").await;
     let mut config = backfilling();
-    config.buffer.max_records = 4;
+    config.buffer.max_records = BACKFILL_MIN_BOUND;
     let svc = audited(svc, config).await;
-    say(&svc, &alice, chat, "live one").await;
-    say(&svc, &bob, chat, "live two").await;
+    for _ in 0..31 {
+        say(&svc, &alice, chat, "live").await;
+    }
 
     assert_eq!(run(&svc, 200).await, [BackfillStep::Waiting]);
 
@@ -374,6 +373,8 @@ async fn a_backfill_that_stopped_goes_on_after_its_cursor_without_repeats() {
         }
     }
     let svc = audited(svc, backfilling()).await;
+    say(&svc, &alice, first, "live").await;
+    say(&svc, &alice, second, "live").await;
 
     assert_eq!(svc.backfill_batch(2).await.unwrap(), BackfillStep::Moved(2));
     let rest = run(&svc, 2).await;
@@ -396,4 +397,72 @@ async fn a_backfill_that_stopped_goes_on_after_its_cursor_without_repeats() {
         .filter(|record| record.body.kind() == RecordKind::ConversationBackfilled)
         .count();
     assert_eq!(conversations, 2, "each conversation is listed once");
+}
+
+#[tokio::test]
+async fn a_bound_below_the_minimum_is_refused_at_once_and_stores_nothing() {
+    let (svc, _) = service();
+    let (alice, bob) = (person(&svc).await, person(&svc).await);
+    let chat = chat(&svc, &alice, &bob).await;
+    say(&svc, &alice, chat, "old").await;
+    let mut config = backfilling();
+    config.buffer.max_records = BACKFILL_MIN_BOUND - 1;
+    let svc = audited(svc, config).await;
+    say(&svc, &alice, chat, "live").await;
+
+    assert_eq!(run(&svc, 200).await, [BackfillStep::TooSmall]);
+
+    assert!(!state_exists(&svc).await);
+}
+
+#[tokio::test]
+async fn a_conversation_that_was_never_announced_is_skipped_and_not_started() {
+    let (svc, _) = service();
+    let (alice, bob) = (person(&svc).await, person(&svc).await);
+    let chat = chat(&svc, &alice, &bob).await;
+    say(&svc, &alice, chat, "old").await;
+    let svc = audited(svc, backfilling()).await;
+
+    assert_eq!(run(&svc, 200).await, [BackfillStep::Done]);
+
+    assert_eq!(
+        kinds(&svc).await,
+        [RecordKind::BackfillStarted, RecordKind::BackfillFinished]
+    );
+    assert!(
+        queued(&svc)
+            .await
+            .iter()
+            .all(|record| { record.body.kind() != RecordKind::RecordingChanged }),
+        "the backfill never tells members"
+    );
+    let mut tx = svc.store.begin().await.unwrap();
+    assert_eq!(tx.audit_recording(chat).await.unwrap(), None);
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_conversation_that_became_recorded_after_the_start_is_skipped() {
+    let (svc, _) = service();
+    let (alice, bob, carol) = (person(&svc).await, person(&svc).await, person(&svc).await);
+    let early = chat(&svc, &alice, &bob).await;
+    let late = chat(&svc, &alice, &carol).await;
+    for body in ["a", "b"] {
+        say(&svc, &alice, early, body).await;
+    }
+    say(&svc, &alice, late, "old late").await;
+    let svc = audited(svc, backfilling()).await;
+    say(&svc, &alice, early, "live").await;
+
+    assert_eq!(svc.backfill_batch(1).await.unwrap(), BackfillStep::Moved(1));
+    say(&svc, &alice, late, "live").await;
+    run(&svc, 1).await;
+
+    let mut bodies: Vec<_> = backfilled(&svc)
+        .await
+        .into_iter()
+        .map(|(b, _)| b.unwrap())
+        .collect();
+    bodies.sort();
+    assert_eq!(bodies, ["a", "b"]);
 }

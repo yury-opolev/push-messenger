@@ -22,8 +22,11 @@ const BEGIN: &str = "INSERT INTO messaging.audit_backfill \
     (started_at, config_version, cursor_conversation, cursor_seq) VALUES ($1, $2, $3, 0) \
     ON CONFLICT (singleton) DO NOTHING";
 
-/// The live messages are the ones of `message_live`: a message that was not deleted.
+/// The live messages are the ones of `message_live`: a message that was not deleted. Only
+/// conversations stored as recorded by `$4` count: their members were told by then.
 const NEXT: &str = "SELECT m.conversation_id FROM messaging.message m \
+    JOIN messaging.audit_conversation_state s \
+    ON s.conversation_id = m.conversation_id AND s.recorded AND s.since <= $4 \
     WHERE (m.conversation_id, m.seq) > ($1, $2) AND m.kind = $3 AND m.deleted_at IS NULL \
     ORDER BY m.conversation_id, m.seq LIMIT 1";
 
@@ -81,11 +84,13 @@ impl AuditBackfillTx for PgTx {
     async fn next_backfill_conversation(
         &mut self,
         after: BackfillCursor,
+        recorded_by: DateTime<Utc>,
     ) -> DomainResult<Option<ConversationId>> {
         let next: Option<Uuid> = sqlx::query_scalar(NEXT)
             .bind(after.conversation.0)
             .bind(after.seq)
             .bind(encode(EntryKind::Message))
+            .bind(recorded_by)
             .fetch_optional(self.conn())
             .await
             .map_err(store_error)?;

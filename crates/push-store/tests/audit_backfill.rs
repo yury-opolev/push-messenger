@@ -80,10 +80,11 @@ async fn say(service: &Service, who: &Person, chat: ConversationId, body: &str) 
 }
 
 /// Three conversations with `per_chat` messages from Alice each, stored while audit is off,
-/// and one message deleted in each. Returns how many messages are live from Alice.
-async fn history(pool: &PgPool, per_chat: usize) -> usize {
+/// and one message deleted in each. Returns how many messages are live from Alice, Alice and the chats.
+async fn history(pool: &PgPool, per_chat: usize) -> (usize, Person, Vec<ConversationId>) {
     let plain = service(pool, None);
     let alice = person(&plain).await;
+    let mut chats = Vec::new();
     for _ in 0..3 {
         let bob = person(&plain).await;
         plain.contact_request(alice.user, bob.user).await.unwrap();
@@ -101,8 +102,17 @@ async fn history(pool: &PgPool, per_chat: usize) -> usize {
             target: MessageRef::Id(gone.message_id),
         };
         plain.delete_message(delete).await.unwrap();
+        chats.push(chat);
     }
-    3 * per_chat
+    (3 * per_chat, alice, chats)
+}
+
+/// A live message in each chat: the first one records the conversation and tells its members,
+/// as the backfill requires.
+async fn announce(service: &Service, alice: &Person, chats: &[ConversationId]) {
+    for chat in chats {
+        say(service, alice, *chat, "live").await;
+    }
 }
 
 async fn sink_alive(pool: &PgPool) {
@@ -137,8 +147,9 @@ async fn run(service: &Service, limit: u32) -> BackfillStep {
 #[tokio::test]
 async fn the_backfill_runs_once_ever_and_skips_what_was_deleted() {
     let (_container, pool) = database().await;
-    let live = history(&pool, 4).await;
+    let (live, alice, chats) = history(&pool, 4).await;
     let service = service(&pool, Some(backfilling()));
+    announce(&service, &alice, &chats).await;
 
     assert_eq!(
         run(&service, 200).await,
@@ -182,12 +193,13 @@ async fn the_backfill_runs_once_ever_and_skips_what_was_deleted() {
 #[tokio::test]
 async fn two_runners_at_once_record_each_message_once() {
     let (_container, pool) = database().await;
-    let live = history(&pool, 6).await;
+    let (live, alice, chats) = history(&pool, 6).await;
     sink_alive(&pool).await;
     let (first, second) = (
         service(&pool, Some(backfilling())),
         service(&pool, Some(backfilling())),
     );
+    announce(&first, &alice, &chats).await;
 
     let (one, two) = tokio::join!(run(&first, 4), run(&second, 4));
 
@@ -205,4 +217,66 @@ async fn two_runners_at_once_record_each_message_once() {
     assert_eq!(count(&pool, "conversation.backfilled").await, 3);
     assert_eq!(count(&pool, "backfill.started").await, 1);
     assert_eq!(count(&pool, "backfill.finished").await, 1);
+}
+
+/// What a drain would do: counts the records of `kinds`, then deletes every row, which frees
+/// the capacity they held.
+async fn drain(pool: &PgPool, kinds: [&str; 2]) -> [i64; 2] {
+    let counted = [count(pool, kinds[0]).await, count(pool, kinds[1]).await];
+    sqlx::query("DELETE FROM messaging.audit_outbox")
+        .execute(pool)
+        .await
+        .unwrap();
+    counted
+}
+
+#[tokio::test]
+async fn a_big_conversation_is_backfilled_in_small_batches_without_refusing_live_records() {
+    let (_container, pool) = database().await;
+    let plain = service(&pool, None);
+    let (alice, bob) = (person(&plain).await, person(&plain).await);
+    plain.contact_request(alice.user, bob.user).await.unwrap();
+    plain.contact_accept(bob.user, alice.user).await.unwrap();
+    let chat = plain.open_direct(alice.user, bob.user).await.unwrap();
+    for number in 0..300 {
+        say(&plain, &alice, chat, &format!("old {number}")).await;
+    }
+    let mut config = backfilling();
+    config.buffer.max_records = 2_000;
+    let service = service(&pool, Some(config));
+    say(&service, &alice, chat, "live").await;
+    sink_alive(&pool).await;
+
+    let (mut backfilled, mut live) = (0, 0);
+    let (mut waits, mut sent_live) = (0, 0);
+    loop {
+        match service.backfill_batch(200).await.unwrap() {
+            BackfillStep::Moved(_) if sent_live < 3 => {
+                sent_live += 1;
+                say(&service, &alice, chat, "live").await;
+            }
+            BackfillStep::Moved(_) => {}
+            BackfillStep::Waiting => {
+                waits += 1;
+                assert!(waits < 100, "the backfill waits for ever");
+                let [moved, sent] = drain(&pool, ["message.backfilled", "message.sent"]).await;
+                (backfilled, live) = (backfilled + moved, live + sent);
+            }
+            other => {
+                assert_eq!(other, BackfillStep::Done);
+                break;
+            }
+        }
+    }
+
+    let [moved, sent] = drain(&pool, ["message.backfilled", "message.sent"]).await;
+    assert_eq!(backfilled + moved, 300);
+    assert!(live + sent >= 2, "live records were queued meanwhile");
+    let refused: i64 = sqlx::query_scalar(
+        "SELECT coalesce(sum(refused), 0)::bigint FROM messaging.audit_capacity",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(refused, 0, "no live record was refused");
 }

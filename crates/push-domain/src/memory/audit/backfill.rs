@@ -53,10 +53,17 @@ impl AuditBackfillTx for InMemoryTx {
     async fn next_backfill_conversation(
         &mut self,
         after: BackfillCursor,
+        recorded_by: DateTime<Utc>,
     ) -> DomainResult<Option<ConversationId>> {
+        let states = &self.work.audit;
+        let consented = |entry: &&Entry| {
+            states
+                .recorded_since(entry.conversation_id)
+                .is_some_and(|since| since <= recorded_by)
+        };
         Ok(self
             .live_after(after)
-            .next()
+            .find(consented)
             .map(|entry| entry.conversation_id))
     }
 

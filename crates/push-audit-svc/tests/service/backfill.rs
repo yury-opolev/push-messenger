@@ -46,6 +46,16 @@ async fn backfilled() -> (Vec<AuditRecord>, ConversationId) {
     tx.set_audit_heartbeat(Some(Utc::now() + TimeDelta::seconds(600)));
     tx.commit().await.unwrap();
     let audited = plain.with_audit(AuditSettings::new(config));
+    // A live message records the conversation and tells its members, which the backfill needs.
+    let live = SendText {
+        client_msg_id: ClientMsgId::new(),
+        body: b"live".to_vec(),
+        sender: alice,
+        device,
+        conversation: chat,
+        client_ts: None,
+    };
+    audited.send_text(live).await.unwrap();
     while let BackfillStep::Moved(_) = audited.backfill_batch(200).await.unwrap() {}
     let mut tx = store.begin().await.unwrap();
     let rows = tx.audit_outbox(0, 1000).await.unwrap();
