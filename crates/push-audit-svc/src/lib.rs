@@ -9,6 +9,7 @@ pub mod access;
 pub mod admin;
 pub mod archive;
 pub mod attachments;
+pub mod cli;
 pub mod config;
 pub mod drain;
 pub mod erasure;

@@ -4,7 +4,9 @@ use chrono::{TimeDelta, Utc};
 use push_audit::record::{AuditRecord, Body, Payload, RecordKind, Timestamp};
 use push_audit::{AuditConfig, Content, OptOutRule, Scope};
 
-use super::{AuditBackfillTx, AuditSettings, AuditTx, BACKFILL_MIN_BOUND, BackfillStep};
+use super::{
+    AuditBackfillTx, AuditSettings, AuditTx, BACKFILL_MIN_BOUND, BackfillCursor, BackfillStep,
+};
 use crate::ids::{ClientMsgId, ConversationId, DeviceId, UserId};
 use crate::model::SendReceipt;
 use crate::send::SendText;
@@ -514,4 +516,15 @@ async fn a_conversation_unrecorded_from_the_start_keeps_its_unrecorded_messages_
 
     let bodies: Vec<_> = backfilled(&svc).await.into_iter().map(|(b, _)| b).collect();
     assert_eq!(bodies, [Some("history".to_string())]);
+}
+
+#[test]
+fn a_cursor_past_a_conversation_follows_all_its_messages_and_follows_the_start() {
+    let chat = ConversationId::new();
+
+    let past = BackfillCursor::past(chat);
+
+    assert_eq!((past.conversation, past.seq), (chat, i64::MAX));
+    assert_ne!(past, BackfillCursor::START);
+    assert_eq!(BackfillCursor::START.seq, 0);
 }

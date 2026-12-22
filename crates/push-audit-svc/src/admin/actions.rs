@@ -95,3 +95,6 @@ pub trait AdminActions: Send + Sync {
         Err(ActionError::ErasureOff)
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -12,7 +12,6 @@ coverage	crates/push-agent-key/src/software.rs	72
 coverage	crates/push-auth-core/src/admin.rs	89
 coverage	crates/push-auth-core/src/db.rs	88
 coverage	crates/push-auth-core/src/directory.rs	89
-coverage	crates/push-auth-core/src/error.rs	81
 coverage	crates/push-auth-core/src/identity/mod.rs	83
 coverage	crates/push-auth-core/src/owners.rs	87
 coverage	crates/push-auth-core/src/server.rs	85
@@ -22,14 +21,12 @@ coverage	crates/push-blob/src/cloud_keys.rs	41
 coverage	crates/push-blob/src/cloud_keys/gcp.rs	85
 coverage	crates/push-blob/src/config.rs	85
 coverage	crates/push-blob/src/keys.rs	24
-coverage	crates/push-bridge-control/src/endpoint.rs	85
 coverage	crates/push-bridge-control/src/transport.rs	71
 coverage	crates/push-bridge-control/src/transport/windows.rs	0
 coverage	crates/push-bridge/src/backend.rs	69
 coverage	crates/push-bridge/src/backoff.rs	85
 coverage	crates/push-bridge/src/coda/backend.rs	82
 coverage	crates/push-bridge/src/coda/mcp_config.rs	85
-coverage	crates/push-bridge/src/commands.rs	88
 coverage	crates/push-bridge/src/config.rs	85
 coverage	crates/push-bridge/src/connections.rs	30
 coverage	crates/push-bridge/src/control.rs	88
@@ -43,7 +40,6 @@ coverage	crates/push-bridge/src/core/upgrade.rs	87
 coverage	crates/push-bridge/src/core/voice.rs	88
 coverage	crates/push-bridge/src/echo.rs	85
 coverage	crates/push-bridge/src/exe/windows.rs	0
-coverage	crates/push-bridge/src/logging.rs	63
 coverage	crates/push-bridge/src/main.rs	9
 coverage	crates/push-bridge/src/messenger.rs	73
 coverage	crates/push-bridge/src/remote.rs	68
@@ -93,7 +89,6 @@ coverage	crates/push-message-svc/src/main.rs	0
 coverage	crates/push-message-svc/src/server.rs	86
 coverage	crates/push-message-svc/src/templates.rs	82
 coverage	crates/push-sdk/src/attachments.rs	75
-coverage	crates/push-sdk/src/auth.rs	87
 coverage	crates/push-sdk/src/bin/push-sdk-fakes.rs	0
 coverage	crates/push-sdk/src/calls.rs	88
 coverage	crates/push-sdk/src/client/owners.rs	0
@@ -112,7 +107,6 @@ coverage	crates/push-tray-core/src/autostart.rs	58
 coverage	crates/push-tray-core/src/client.rs	81
 coverage	crates/push-tray-core/src/connections.rs	0
 coverage	crates/push-tray-core/src/diagnostics.rs	65
-coverage	crates/push-tray-core/src/lib.rs	0
 coverage	crates/push-tray-core/src/open.rs	33
 coverage	crates/push-tray-core/src/paths.rs	76
 coverage	crates/push-tray-core/src/supervisor.rs	86

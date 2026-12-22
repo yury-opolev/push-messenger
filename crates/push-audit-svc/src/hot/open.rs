@@ -60,3 +60,6 @@ fn tables(target: &TablesTarget, stores: &Stores) -> anyhow::Result<Hot> {
     let store = AzureTables::new(target.endpoint.clone(), target.credential.clone())?;
     Ok(Hot::tables(Arc::new(store), stores.clone()))
 }
+
+#[cfg(test)]
+mod tests;

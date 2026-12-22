@@ -56,3 +56,68 @@ fn an_access_record_reads_back_as_a_record_the_drain_accepts() {
         record
     );
 }
+
+#[test]
+fn a_filter_names_the_role_of_the_actor_and_the_days() {
+    let range = DayRange {
+        from: "2026-12-01".parse().unwrap(),
+        to: "2026-12-02".parse().unwrap(),
+    };
+    let who = Uuid::from_u128(4);
+
+    let modes: Vec<_> = [ActorRole::Author, ActorRole::Member, ActorRole::Both]
+        .into_iter()
+        .map(|role| {
+            access_filter(range, None, Some((who, role)))
+                .actor
+                .unwrap()
+                .mode
+        })
+        .collect();
+
+    assert_eq!(
+        modes,
+        [FilterMode::Author, FilterMode::Member, FilterMode::Both]
+    );
+    let plain = access_filter(range, Some(Uuid::from_u128(5)), None);
+    assert_eq!(plain.conversation_id, Some(Uuid::from_u128(5)));
+    assert_eq!((plain.from_day, plain.to_day), (range.from, range.to));
+}
+
+#[derive(Clone, Default)]
+struct Lines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Lines {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn the_security_line_names_the_admin_and_the_action_and_no_token() {
+    let lines = Lines::default();
+    let writer = lines.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .finish();
+
+    tracing::subscriber::with_default(subscriber, || {
+        security_line(&entry(AccessAction::Export));
+    });
+
+    let logged = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+    for part in [
+        "audit.admin.access",
+        "Export",
+        "entra:tenant",
+        "192.0.2.5",
+        "case-1",
+    ] {
+        assert!(logged.contains(part), "{part} in {logged}");
+    }
+}

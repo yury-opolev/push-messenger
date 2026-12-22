@@ -188,3 +188,6 @@ fn loop_paused(paused: AgentLoopPaused) -> Result<LoopPaused, Status> {
         reason: label(&paused.reason, "reason")?,
     })
 }
+
+#[cfg(test)]
+mod tests;

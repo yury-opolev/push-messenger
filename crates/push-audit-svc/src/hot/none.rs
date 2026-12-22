@@ -76,3 +76,6 @@ impl HotMaintenance for NoHot {
         Ok(0)
     }
 }
+
+#[cfg(test)]
+mod tests;

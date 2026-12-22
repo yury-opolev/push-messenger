@@ -143,3 +143,6 @@ impl KeyWrapper for UnwrapOnly {
         self.0.unwrap(key).await
     }
 }
+
+#[cfg(test)]
+mod tests;
