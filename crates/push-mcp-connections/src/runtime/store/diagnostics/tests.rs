@@ -87,3 +87,28 @@ fn temporary_cleanup_never_follows_a_matching_symbolic_link() {
     assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
     assert_eq!(fs::read(target).unwrap(), b"untouched synthetic data");
 }
+
+/// The history is written where a line is logged, also on a thread that others wait for.
+#[cfg(windows)]
+#[test]
+fn a_held_history_file_fails_at_once_and_stays() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let directory = Directory::new();
+    let private = PrivateDirectory::open(&directory.0.join("diagnostics")).unwrap();
+    private.write("connections.jsonl", b"old\n").unwrap();
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1) // others may read, and neither replace nor remove
+        .open(directory.0.join("diagnostics").join("connections.jsonl"))
+        .unwrap();
+    let start = std::time::Instant::now();
+    assert!(private.write("connections.jsonl", b"new\n").is_err());
+    assert!(private.remove("connections.jsonl").is_err());
+    let waited = start.elapsed();
+    drop(held);
+    assert!(waited < std::time::Duration::from_millis(700), "{waited:?}");
+    assert_eq!(
+        private.read("connections.jsonl", 64).unwrap().unwrap(),
+        b"old\n"
+    );
+}

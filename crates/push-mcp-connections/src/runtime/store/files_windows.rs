@@ -216,8 +216,9 @@ pub(super) fn create_file(path: &Path) -> std::io::Result<File> {
 }
 
 /// Tries again, for at most [`HELD_LIMIT`], while `attempt` fails because the file is
-/// held. Every other error comes back at once.
-fn while_held(mut attempt: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+/// held. Every other error comes back at once. It waits on its thread, and it assumes
+/// that no other process works on the same folder in that time: no lock stops one.
+pub(super) fn while_held(attempt: &mut dyn FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
     let start = Instant::now();
     loop {
         match attempt() {
@@ -237,14 +238,6 @@ fn is_held(error: &std::io::Error) -> bool {
 
 /// Puts `from` in the place of `to` in one step: after a failure `to` is as before.
 pub(super) fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
-    while_held(|| move_over(from, to))
-}
-
-pub(super) fn remove(path: &Path) -> std::io::Result<()> {
-    while_held(|| fs::remove_file(path))
-}
-
-fn move_over(from: &Path, to: &Path) -> std::io::Result<()> {
     // SAFETY: both paths are NUL-terminated and valid through this synchronous call.
     if unsafe {
         MoveFileExW(

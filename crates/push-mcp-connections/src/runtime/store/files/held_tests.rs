@@ -85,7 +85,7 @@ fn a_replacement_waits_until_the_new_file_is_let_go() {
     let new = directory.0.join("new");
     write(&new, b"new").unwrap();
     let holder = hold_for_a_moment(&new);
-    platform::replace(&new, &path).unwrap();
+    platform::while_held(&mut || platform::replace(&new, &path)).unwrap();
     holder.join().unwrap();
     assert_eq!(read(&path).unwrap().unwrap().as_slice(), b"new");
 }
@@ -135,8 +135,11 @@ fn another_error_is_not_tried_again() {
     let directory = Directory::new();
     let path = directory.credential();
     let start = Instant::now();
-    let error = platform::replace(&directory.0.join("missing"), &path).unwrap_err();
-    assert!(start.elapsed() < MOMENT, "{:?}", start.elapsed());
+    let missing = directory.0.join("missing");
+    let error = platform::while_held(&mut || platform::replace(&missing, &path)).unwrap_err();
+    // Well under the limit of one second, also on a busy computer.
+    let limit = Duration::from_millis(700);
+    assert!(start.elapsed() < limit, "{:?}", start.elapsed());
     assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
     assert_eq!(read(&path).unwrap().unwrap().as_slice(), b"old");
 }

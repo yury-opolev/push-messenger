@@ -43,8 +43,9 @@ pub(super) fn create_file(path: &Path) -> std::io::Result<File> {
         .open(path)
 }
 
-pub(super) fn remove(path: &Path) -> std::io::Result<()> {
-    fs::remove_file(path)
+/// A file that another program reads can be replaced and removed here: one try.
+pub(super) fn while_held(attempt: &mut dyn FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    attempt()
 }
 
 pub(super) fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
