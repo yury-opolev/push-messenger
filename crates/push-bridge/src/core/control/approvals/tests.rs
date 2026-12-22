@@ -14,6 +14,8 @@ use crate::core::tests::{Harness, settle};
 use crate::core::voice_tests::{call_action, contact_voice};
 use crate::test_backend::error;
 
+mod ending_tests;
+
 /// The owner hears of lost texts at most once in this time.
 const HOUR: Duration = Duration::from_secs(3_600);
 const BYPASS: &str = "command SetPermissionMode(bypassPermissions)";
@@ -239,7 +241,7 @@ async fn a_goal_keeps_texts_out_until_it_is_cleared_and_its_turn_ended() {
     owner_says(&h, "/goal ship it").await;
     assert!(said(&h, "While a goal is set"), "{:?}", h.replies());
     assert!(!reaches(&h, alice, "one").await);
-    owner_says(&h, "/new").await;
+    owner_says(&h, "/resume s-7").await;
     assert!(
         !reaches(&h, alice, "two").await,
         "the process keeps its goal"

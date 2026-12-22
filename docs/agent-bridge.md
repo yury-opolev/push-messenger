@@ -609,7 +609,7 @@ again when it is back."
 
 | Command | Effect |
 |---|---|
-| `/new` | a new session in the current folder; the permission mode returns to `default_permission_mode`. During a turn it interrupts the turn first and starts the session when the turn ends |
+| `/new` | a new session in the current folder, in a new Coda process: a running Coda would keep the old conversation. The permission mode returns to `default_permission_mode`. The folder and the choices of `/model` and `/effort` stay. The goal, running tasks and in-memory schedules of the old session end; schedules that Coda keeps in a file stay. During a turn it interrupts the turn first and starts the session when the turn ends |
 | `/cd <path>` | switches to a real folder (symlinks, junctions and `..` resolved; relative to the current folder; quotes allowed) inside `roots`, restarting `coda serve --cwd <path>` and resuming that folder's stored session or starting a new one. Refused outside the roots ("Cannot switch to …: outside the allowed roots. Allowed roots: …"), for a missing path or a file. `/mode bypass` does not carry over. Not during a turn |
 | `/stop` | `session/interrupt`; "Nothing is running." when idle |
 | `/status` | session id, folder, model, permission mode (`bypassPermissions (approvals are OFF until /new)` when bypassed), busy or idle, running tasks, Coda's version |
@@ -644,7 +644,7 @@ restarts."
 |---|---|
 | Someone else controls the agent | Only text from `owner_user_id` (from the agent's own profile) in the owner's direct conversation reaches Coda (a backend that opts in with `accepts_contacts`, the echo test agent and Coda with its [tools](#24-coda-tools), also gets the plain texts of the accepted contacts the owner's inbound policy lets in, never their commands or calls). Only the owner's card answers count, checked by the bridge with `CardBook` (sender, card, offered values, deadline), since the server does not check who answers |
 | Contacts reach the backend without the owner's consent | The owner's [inbound policy](#22-inbound-policy-and-agent-turns) decides, enforced by the bridge: `owner_only` (the default) lets nobody else in, `owner_agents` only the owner's own agents (by the sender's profile: `kind` agent, `owner_user_id` the owner), `contacts` every accepted contact. Without the settings (an older server) the bridge stays `owner_only` |
-| A contact's words run tools without the owner's approval | While the owner's session runs without approvals, or may do so, [nothing a contact writes or says reaches the backend](#contacts-while-approvals-are-off). Approvals cannot be switched off while a contact's text is still at work. Limit: what a contact wrote earlier stays in the session's history until `/new` |
+| A contact's words run tools without the owner's approval | While the owner's session runs without approvals, or may do so, [nothing a contact writes or says reaches the backend](#contacts-while-approvals-are-off). Approvals cannot be switched off while a contact's text is still at work. Limits: what a contact wrote earlier stays in the conversation until `/new`, and the card for `/mode bypass` says so. A schedule runs with the approvals of that moment |
 | Key theft | A non-exportable P-256 key in the TPM (or the software provider, encrypted with the user's DPAPI keys); signing happens inside the provider and only the public key leaves it. Each assertion lives 120 s, has a new `jti` and is accepted once by auth-svc. `software-file` keys are plain files: development only |
 | Secrets leaving the machine | Everything sent is masked first (below) and capped. **Message history is stored on the server unencrypted**: bodies, cards and answers are plaintext to the server and its operators, and stay in the history |
 | Approval bypass from a stolen messenger session | `/mode bypass` (and `/yolo`) needs a confirmation card; `default_permission_mode` cannot be `bypassPermissions`; `/new`, `/cd` and a bridge restart reset it; `/status` shows it |
@@ -2104,7 +2104,7 @@ or steer) and the card stays open, its question spoken as usual.
 | Card | Said |
 |---|---|
 | permission (`agent.approval@1`) | "Coda wants to use <tool>. Approve or reject?" |
-| `/mode bypass`, `/yolo` | "Turn off approvals until you start a new session? Your contacts are held back meanwhile. Approve or reject?" |
+| `/mode bypass`, `/yolo` | "Turn off approvals until you start a new session? Your contacts are held back meanwhile. Approve or reject?" (before "Your": "This conversation holds texts from contacts." when it does) |
 | plan (`agent.plan-approval@1`) | "The plan is in the chat. Approve or reject?" |
 | question, 1 to 10 options | "<question> Option one: <label>. Option two: <label>." then "Or say your own answer." when free text is allowed and "You can pick several." for a multi-select (the question at most 500 characters, masked) |
 | question, no options | "<question>" |
@@ -2672,12 +2672,12 @@ without approvals, no text of a contact and no word of a call with a contact rea
 backend. The owner's own texts work as always. Approvals count as off:
 
 - in the mode `bypassPermissions` (`/mode bypass`, `/yolo`), from the owner's "approve" on.
-  When the backend does not clearly say that a change failed or was taken back, they count as
-  off until it confirms another mode (send `/mode default`);
+  After a change that failed they count as off until the backend confirms another mode. The
+  owner reads "Contacts are held back until you send /mode default.";
 - while a goal is set: by `/goal`, by `coda.args` (`--goal`), by `CODA_SERVE_GOAL`, or
   restored after an upgrade. Coda then decides about each tool itself and asks nobody. A goal
-  stays when `/new` starts a session in the same Coda process. After `/goal` without text it
-  counts until the running turn ends.
+  counts also when it is reached. `/goal` without text ends it, once the running turn has
+  ended, and so does `/new` (a goal from `coda.args` comes back with it).
 
 What happens to contacts meanwhile:
 
@@ -2692,10 +2692,16 @@ A contact's text may already be at work when the owner wants to switch approvals
 a goal. It may be in the running turn, or on its way to the backend. It may also be in a task
 that was started while it was at work, or a call with a contact may be running. Then nothing
 is switched, and the owner reads "Approvals stay on: Coda still works on something from a contact, or talks with
-one." The owner tries again when that has ended. `/stop` ends the running turn, and `/tasks`
-lists the tasks.
+one." The owner tries again when that has ended. `/stop` ends the running turn, and
+`/task stop <id>` ends a task (`/tasks` lists them). A contact who writes all the time can
+keep approvals on. Then the owner sets "Who can message it" to "Only me" in the app first.
 
-`/status` says "Contacts: held back" while this rule holds. The mode `acceptEdits` does not
+The card for `/mode bypass` says two more things. The first is whether the conversation holds
+texts from contacts, or may hold them because it is from an earlier time; `/new` leaves them
+out. The second is that a schedule runs with the approvals of that moment. While they are off
+it asks nobody, also if a contact's turn made it.
+
+`/status` says "Contacts: held back" while this rule holds, and which command ends it. The mode `acceptEdits` does not
 count as approvals off: Coda then changes files without asking, but asks for everything else.
 
 ## 23. Loop guard

@@ -13,13 +13,14 @@ use super::{Core, Flow, Internal};
 use crate::backend::{
     BackendCommand, BackendError, Capability, CommandReply, ErrorKind, PermissionMode,
 };
-use crate::cards;
 use crate::commands::{self, Command};
 use crate::control::{Action, ControlCall, Reply, error};
 use crate::folders;
 use crate::messenger::Messenger;
 
 pub(super) mod approvals;
+
+use approvals::ContactTexts;
 
 const WAIT: &str = "Wait until the turn ends.";
 
@@ -182,7 +183,7 @@ impl<M: Messenger> Core<M> {
                 if self.approvals.mode == PermissionMode::BypassPermissions {
                     self.reply("Approvals are already off.");
                 } else {
-                    self.post_card(cards::bypass_card(&self.name), None).await;
+                    self.post_card(self.bypass_card(), None).await;
                 }
             }
             Command::Mode(mode) => match PermissionMode::parse(&mode) {
@@ -326,7 +327,11 @@ impl<M: Messenger> Core<M> {
                 self.adopt(self.folder.clone(), started).await;
                 self.close_backend_requests("Declined: a new session started.");
                 self.cancel_bypass_request();
-                self.reply(&format!("New session {id} in {}.", self.folder.display()));
+                self.reply(&format!(
+                    "New session {id} in {}. The goal, tasks and in-memory schedules of the \
+                     old one have ended.",
+                    self.folder.display()
+                ));
             }
             Err(error) => self.start_failed(&error),
         }
@@ -388,7 +393,11 @@ impl<M: Messenger> Core<M> {
             .await
         {
             Ok(started) => {
+                let is_same = self.session.as_ref() == Some(&started.session_id);
                 self.adopt(self.folder.clone(), started).await;
+                if !is_same {
+                    self.approvals.contact_texts = ContactTexts::Maybe;
+                }
                 self.close_backend_requests("Declined: another session was resumed.");
                 self.cancel_bypass_request();
                 self.reply(&format!("Resumed session {id}."));

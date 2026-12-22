@@ -32,7 +32,6 @@ cognitive	crates/push-blob ObjectBlobStore::page_objects	17
 cognitive	crates/push-blob build	18
 cognitive	crates/push-blob lookup_captures_configuration_without_reading_process_environment (tests)	12
 cognitive	crates/push-bridge <CodaBackend as Backend>::command	14
-cognitive	crates/push-bridge <CodaBackend as Backend>::start	12
 cognitive	crates/push-bridge <ManualStarter as Starter>::start (tests)	15
 cognitive	crates/push-bridge Bridge::run	13
 cognitive	crates/push-bridge CallsConfig::validate	14
@@ -265,7 +264,6 @@ cyclomatic	crates/push-blob resource	18,13
 cyclomatic	crates/push-bridge <BackendCommand as Debug>::fmt	15
 cyclomatic	crates/push-bridge <BackendEvent as Debug>::fmt	15
 cyclomatic	crates/push-bridge <CodaBackend as Backend>::command	23
-cyclomatic	crates/push-bridge <CodaBackend as Backend>::start	12
 cyclomatic	crates/push-bridge <ManualStarter as Starter>::start (tests)	13
 cyclomatic	crates/push-bridge ActionResult::from_sdk	12
 cyclomatic	crates/push-bridge Bridge::run	14
@@ -610,7 +608,6 @@ function-lines	crates/push-blob EncryptedBlobStore::put_at	75
 function-lines	crates/push-blob ObjectBlobStore::page_objects	84
 function-lines	crates/push-blob build	65
 function-lines	crates/push-bridge <CodaBackend as Backend>::command	127
-function-lines	crates/push-bridge <CodaBackend as Backend>::start	96
 function-lines	crates/push-bridge Bridge::run	86
 function-lines	crates/push-bridge Core::approved	69
 function-lines	crates/push-bridge Core::command	77

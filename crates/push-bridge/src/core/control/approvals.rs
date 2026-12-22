@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use push_sdk::UserId;
 
 use crate::backend::{Answer, BackendCommand, PermissionMode, Started};
+use crate::cards::{self, CardPlan};
 use crate::core::Core;
 use crate::core::calling::{Dialing, Purpose};
 use crate::messenger::Messenger;
@@ -27,6 +28,15 @@ enum Goal {
     Set,
     /// Cleared, but the running turn may still follow it.
     Ending,
+}
+
+/// Whether the conversation holds texts from contacts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::core) enum ContactTexts {
+    Nothing,
+    /// It is from an earlier time.
+    Maybe,
+    Some,
 }
 
 /// What a contact's texts may still be doing in the backend.
@@ -54,6 +64,9 @@ pub(in crate::core) struct Approvals {
     /// A change to bypass failed or outlived its session: the backend may have made it.
     is_unsure: bool,
     goal: Goal,
+    /// Goals the backend has not answered yet.
+    setting_goals: usize,
+    pub(in crate::core) contact_texts: ContactTexts,
     contact_work: ContactWork,
 }
 
@@ -64,6 +77,8 @@ impl Approvals {
             switching: 0,
             is_unsure: false,
             goal: Goal::default(),
+            setting_goals: 0,
+            contact_texts: ContactTexts::Nothing,
             contact_work: ContactWork::default(),
         }
     }
@@ -73,7 +88,23 @@ impl Approvals {
         self.mode == PermissionMode::BypassPermissions
             || self.switching > 0
             || self.is_unsure
-            || matches!(self.goal, Goal::Set | Goal::Ending)
+            || self.may_have_goal()
+    }
+
+    fn may_have_goal(&self) -> bool {
+        self.setting_goals > 0 || matches!(self.goal, Goal::Set | Goal::Ending)
+    }
+
+    /// The commands that end what [`Approvals::may_be_off`] found.
+    fn how_to_end(&self) -> &'static str {
+        let is_goal_alone = self.mode != PermissionMode::BypassPermissions
+            && self.switching == 0
+            && !self.is_unsure;
+        match (is_goal_alone, self.may_have_goal()) {
+            (true, _) => "/goal without text",
+            (false, true) => "/mode default and /goal without text",
+            (false, false) => "/mode default",
+        }
     }
 
     /// `command` goes to the backend.
@@ -82,13 +113,17 @@ impl Approvals {
             BackendCommand::SetPermissionMode(PermissionMode::BypassPermissions) => {
                 self.switching += 1;
             }
-            BackendCommand::SetGoal(Some(_)) => self.goal = Goal::Set,
+            BackendCommand::SetGoal(Some(_)) => {
+                self.setting_goals += 1;
+                self.goal = Goal::Set;
+            }
             _ => {}
         }
     }
 
     /// A contact's text goes to the backend.
     fn contact_sent(&mut self) {
+        self.contact_texts = ContactTexts::Some;
         self.contact_work.in_flight += 1;
     }
 
@@ -98,17 +133,22 @@ impl Approvals {
         self.contact_work.is_in_turn |= is_turn_running;
     }
 
-    /// The backend answered a change of the goal; a turn that runs still follows the old one.
-    fn goal_answered(&mut self, is_set: bool, is_cleared: bool, is_turn_running: bool) {
-        if is_set {
+    /// The backend answered a goal that was sent.
+    fn goal_answered(&mut self, is_ok: bool, is_outdated: bool) {
+        self.setting_goals = self.setting_goals.saturating_sub(1);
+        // After an error it may be set all the same, but not in a process that is gone.
+        if is_ok || !is_outdated {
             self.goal = Goal::Set;
-        } else if is_cleared {
-            self.goal = if is_turn_running {
-                Goal::Ending
-            } else {
-                Goal::Off
-            };
         }
+    }
+
+    /// The goal is cleared; a turn that runs still follows it.
+    fn goal_cleared(&mut self, is_turn_running: bool) {
+        self.goal = if is_turn_running {
+            Goal::Ending
+        } else {
+            Goal::Off
+        };
     }
 
     pub(in crate::core) fn turn_ended(&mut self) {
@@ -134,6 +174,15 @@ impl<M: Messenger> Core<M> {
             self.approvals.process_gone();
         }
         self.approvals.is_unsure = false;
+        if self.session.as_ref() != Some(&started.session_id) {
+            let stored = self.state.get().sessions;
+            let is_old = stored.values().any(|id| *id == started.session_id);
+            self.approvals.contact_texts = if is_old {
+                ContactTexts::Maybe
+            } else {
+                ContactTexts::Nothing
+            };
+        }
         if !matches!(self.approvals.goal, Goal::Unknown) {
             return;
         }
@@ -155,27 +204,40 @@ impl<M: Messenger> Core<M> {
         is_ok: bool,
         is_outdated: bool,
     ) {
-        let is_confirmed = is_ok && !is_outdated;
         match command {
-            BackendCommand::SetPermissionMode(PermissionMode::BypassPermissions) => {
-                self.approvals.switching = self.approvals.switching.saturating_sub(1);
-                self.approvals.is_unsure |= !is_confirmed;
-                if !is_ok && is_outdated {
-                    // It may have reached the new session: set the current mode again.
-                    let mode = self.approvals.mode;
-                    self.command_in_background(BackendCommand::SetPermissionMode(mode));
+            BackendCommand::SetPermissionMode(mode) => {
+                self.mode_answered(*mode, is_ok, is_outdated);
+            }
+            BackendCommand::SetGoal(goal) => {
+                let is_turn_running = self.turn.is_some();
+                let approvals = &mut self.approvals;
+                if goal.is_some() {
+                    approvals.goal_answered(is_ok, is_outdated);
+                } else if is_ok && !is_outdated {
+                    approvals.goal_cleared(is_turn_running);
                 }
             }
-            BackendCommand::SetPermissionMode(_) => self.approvals.is_unsure &= !is_confirmed,
-            BackendCommand::SetGoal(goal) => {
-                let is_cleared = goal.is_none() && is_confirmed;
-                self.approvals.goal_answered(
-                    goal.is_some() && is_ok,
-                    is_cleared,
-                    self.turn.is_some(),
-                );
-            }
             _ => {}
+        }
+    }
+
+    fn mode_answered(&mut self, mode: PermissionMode, is_ok: bool, is_outdated: bool) {
+        let is_confirmed = is_ok && !is_outdated;
+        if mode == PermissionMode::BypassPermissions {
+            self.approvals.switching = self.approvals.switching.saturating_sub(1);
+            self.approvals.is_unsure |= !is_confirmed;
+        } else {
+            self.approvals.is_unsure &= !is_confirmed;
+        }
+        if is_ok || !self.approvals.is_unsure {
+            return;
+        }
+        if is_outdated {
+            // It may have reached the new session: set the current mode again.
+            let mode = self.approvals.mode;
+            self.command_in_background(BackendCommand::SetPermissionMode(mode));
+        } else {
+            self.reply("Contacts are held back until you send /mode default.");
         }
     }
 
@@ -212,7 +274,8 @@ impl<M: Messenger> Core<M> {
         if self.backend.accepts_contacts() {
             self.reply(&format!(
                 "While a goal is set, {0} decides about its tools without asking you. Texts \
-                 and calls from your contacts do not reach {0} meanwhile.",
+                 and calls from your contacts do not reach {0} meanwhile, also when the goal \
+                 is reached. Send /goal without text to end that.",
                 self.name
             ));
         }
@@ -235,7 +298,9 @@ impl<M: Messenger> Core<M> {
     fn contact_at_work(&self) -> String {
         format!(
             "{} still works on something from a contact, or talks with one. Try again when \
-             that has ended. /stop ends the running turn, /tasks lists the tasks.",
+             that has ended. /stop ends the running turn, /tasks lists the tasks and \
+             /task stop <id> ends one. If contacts write all the time, set \"Who can message \
+             it\" to \"Only me\" in the app first.",
             self.name
         )
     }
@@ -262,6 +327,17 @@ impl<M: Messenger> Core<M> {
         Answer::Decline
     }
 
+    /// The card that asks the owner to switch approvals off.
+    pub(in crate::core) fn bypass_card(&self) -> CardPlan {
+        let holds = match self.approvals.contact_texts {
+            _ if !self.backend.accepts_contacts() => None,
+            ContactTexts::Nothing => None,
+            ContactTexts::Maybe => Some("may hold"),
+            ContactTexts::Some => Some("holds"),
+        };
+        cards::bypass_card(&self.name, holds)
+    }
+
     /// The permission mode's lines in `/status`.
     pub(super) fn approvals_status(&self) -> String {
         let mode = match self.approvals.mode {
@@ -271,8 +347,9 @@ impl<M: Messenger> Core<M> {
         if self.approvals.may_be_off() && self.backend.accepts_contacts() {
             return format!(
                 "Permission mode: {mode}\nContacts: held back ({} works, or may work, without \
-                 your approval)",
-                self.name
+                 your approval). To end this, send {}.",
+                self.name,
+                self.approvals.how_to_end()
             );
         }
         format!("Permission mode: {mode}")

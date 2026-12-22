@@ -1937,7 +1937,7 @@ async fn bypass_reported_not_restored_asks_for_a_confirmation() {
     let h = Harness::started().await;
     upgraded_into(&h, upgraded("1.1", Some(bypass_not_restored()))).await;
     h.card(1).await;
-    let bypass = cards::bypass_card("Test").card.expect("a card");
+    let bypass = cards::bypass_card("Test", None).card.expect("a card");
     assert_eq!(h.cards()[0].1, template(&bypass));
     h.reply_containing("Approvals were off before the upgrade")
         .await;

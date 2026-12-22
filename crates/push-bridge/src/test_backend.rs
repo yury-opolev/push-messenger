@@ -387,6 +387,12 @@ impl Backend for TestBackend {
             Some(id) => id,
             None => {
                 script.sessions += 1;
+                // As Coda does it: a second new session comes with a new process.
+                if script.sessions > 1
+                    && let Some(engine) = &mut script.engine_instance
+                {
+                    engine.push('\'');
+                }
                 format!("session-{}", script.sessions)
             }
         };

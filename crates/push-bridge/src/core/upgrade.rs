@@ -19,7 +19,6 @@ use super::{Core, Input, Internal};
 use crate::backend::{
     BackendError, ErrorKind, PermissionMode, PrepareOptions, Prepared, Restored, Started,
 };
-use crate::cards;
 use crate::commands::Command;
 use crate::control::{Reply, error};
 use crate::exe::{self, Fingerprint, Probe};
@@ -751,7 +750,7 @@ impl<M: Messenger> Core<M> {
         ));
         if resume.bypass_before || bypass_not_restored {
             self.reply("Approvals were off before the upgrade; confirm to turn them off again.");
-            let card = cards::bypass_card(&self.name);
+            let card = self.bypass_card();
             self.post_card(card, None).await;
         }
     }
