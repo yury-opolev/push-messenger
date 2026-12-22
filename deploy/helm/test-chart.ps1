@@ -494,7 +494,8 @@ Check 'turn: the NetworkPolicies pass the API server''s ipBlock rules (dual-stac
     (IpBlockRules $turnInternal) -and (IpBlockRules $turnTls) -and (IpBlockRules $turnIpv6)
 }
 Check 'turn: deniedPeerCidrs overrides are written canonically in the NetworkPolicy, as given to coturn' {
-    $overrides = @('10.244.0.0/16', 'FD00:10:244:0:0:0:0:0/56', 'fd00:0010:0096::/112', '2001:db8:0:0:1::/80')
+    # The last two are a node's own public addresses (docs/calls.md, 13.2).
+    $overrides = @('10.244.0.0/16', 'FD00:10:244:0:0:0:0:0/56', 'fd00:0010:0096::/112', '2001:db8:0:0:1::/80', '192.0.3.7/32', '2600::7/128')
     $rendered = helm template push $chart @turnArgs --set "calls.turn.internal.deniedPeerCidrs={$($overrides -join ',')}" | Out-String
     $LASTEXITCODE -eq 0 -and (IpBlockRules $rendered) -and (CoturnMatrix $rendered @{ cidrs = $overrides })
 }

@@ -816,7 +816,7 @@ Client SDKs: push-sdk's `Calls::ice_servers()` ([§18](#18-push-sdk)).
   192.0.0.192, Azure's host address 168.63.129.16, multicast and reserved ranges,
   documentation ranges, and the IPv6 equivalents (ULA fc00::/7 with AWS's
   fd00:ec2::254, link-local, site-local, multicast, and the IPv4-embedding IPv4-mapped,
-  IPv4-translated, NAT64, Teredo and 6to4 ranges), plus your cluster's pod and service CIDRs
+  IPv4-translated, NAT64, Teredo and 6to4 ranges, and special ranges such as benchmarking), plus your cluster's pod and service CIDRs
   (`deniedPeerCidrs`, required). The list is
   [`files/coturn/denied-peers.txt`](../deploy/helm/push-messenger/files/coturn/denied-peers.txt);
   an integration test proves the real coturn refuses these peers (403). The coturn pod's

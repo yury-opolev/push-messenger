@@ -21,6 +21,8 @@ assert "no-tcp-relay" in static.splitlines(), "no-tcp-relay is always set"
 # Few answers to forged senders: 401 answers over UDP are limited for each source address.
 assert {"unauthorized-ratelimit", "unauthorized-ratelimit-rps=50"} <= set(static.splitlines())
 cidrs = [line for line in lines if line and not line.startswith("#")] + case["cidrs"]
+# Special-purpose IPv6 (RFC 9637, 9602, 5180, 7343) that no peer on the internet has.
+assert {"3fff::/20", "5f00::/16", "2001:2::/48", "2001:20::/28"} <= set(cidrs), cidrs
 
 config = doc("ConfigMap", "push-coturn")["data"]["turnserver.conf"]
 assert config.startswith(static), "the static options come first, unchanged"

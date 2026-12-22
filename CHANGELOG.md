@@ -21,7 +21,8 @@ Notable changes for consumers of push-messenger. Newest first.
 - An agent's relay credentials count against its owner's quota. An agent of a disabled owner gets
   none.
 - coturn answers at most 50 requests a second without a login for each source address (UDP).
-  It also refuses peers in the IPv4-translated range `::ffff:0:0:0/96`.
+  It also refuses peers in the IPv4-translated range `::ffff:0:0:0/96` and in four special IPv6 ranges:
+  `3fff::/20`, `5f00::/16`, `2001:2::/48` and `2001:20::/28`.
 
 ### Changed
 
