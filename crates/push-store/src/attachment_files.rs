@@ -29,7 +29,8 @@ pub(crate) fn file_meta(row: &PgRow) -> DomainResult<FileMeta> {
 
 pub(crate) async fn storage_used(conn: &mut PgConnection, user: UserId) -> DomainResult<u64> {
     let used: i64 = sqlx::query_scalar(
-        "SELECT (COALESCE((SELECT SUM(size) FROM messaging.attachments WHERE uploader_id = $1), 0) \
+        "SELECT (COALESCE((SELECT SUM(size) FROM messaging.attachments \
+         WHERE uploader_id = $1 AND bytes_released_at IS NULL), 0) \
          + COALESCE((SELECT SUM(declared_size) FROM messaging.attachment_upload_sessions \
          WHERE user_id = $1), 0))::bigint",
     )

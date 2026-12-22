@@ -103,7 +103,13 @@ async fn quarantined_bytes_are_released_once_their_retention_is_over<B: Backend>
 
     let early = at - TimeDelta::seconds(1);
     assert_eq!(store.release_quarantined(early, 10).await, Ok(Vec::new()));
+    assert_eq!(store.storage_used(alice).await, Ok(6));
     assert_eq!(store.release_quarantined(at, 10).await, Ok(vec![bad.id]));
+    assert_eq!(
+        store.storage_used(alice).await,
+        Ok(3),
+        "released bytes are no longer counted"
+    );
     assert_eq!(store.release_quarantined(at, 10).await, Ok(Vec::new()));
     let kept = store.scan_attachments(None, 10).await.unwrap();
     assert_eq!(ids(kept), vec![good.id], "released bytes are not listed");

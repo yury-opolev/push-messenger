@@ -47,6 +47,7 @@ impl State {
             .attachments
             .values()
             .filter(|attachment| attachment.uploader == user)
+            .filter(|attachment| !self.scans.released(attachment.id))
             .map(|attachment| attachment.size)
             .sum();
         stored + self.sessions_size(user)
