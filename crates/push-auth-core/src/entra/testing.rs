@@ -55,7 +55,7 @@ pub const KEY_B: TestKey = TestKey {
 };
 
 impl TestKey {
-    fn encoding(self) -> EncodingKey {
+    pub(crate) fn encoding(self) -> EncodingKey {
         EncodingKey::from_rsa_der(&STANDARD.decode(self.der).expect("the test key is base64"))
     }
 

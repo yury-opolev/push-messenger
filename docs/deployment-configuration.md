@@ -482,6 +482,17 @@ device; [guide](entra-sign-in.md#admin-api)). It is never routed by the chart's 
 `networkPolicy.adminPeers` lists who may reach it (none by default: use
 `kubectl port-forward`).
 
+### OpenID sign-in providers
+
+`auth.signIn.oidc.providers` names at most five further providers whose ID tokens auth-svc
+accepts ([guide](openid-sign-in.md)). Each has `id`, `issuer`, `jwksUrl`, `clientIds` and
+`maxSessionHours`. They render `PUSH_OIDC_PROVIDERS`. An empty list renders nothing.
+
+With egress policies auth-svc needs HTTPS to each `jwksUrl`:
+`networkPolicy.egress.oidcCidrs` (auth-svc only), `httpsCidrs` or `extra` rules. Set
+`auth.joinPolicy: invite`, or anybody with an account at a provider can join.
+`test-chart-oidc.ps1` checks the rendering and refusals.
+
 ### Agent key sign-in
 
 `auth.signIn.providers` may include `agent-key`: owned agents sign in with a key pair of

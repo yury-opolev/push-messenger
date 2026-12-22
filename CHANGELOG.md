@@ -6,6 +6,15 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Sign in through OpenID providers.** auth-svc accepts the ID token of at most five
+  configured providers, such as Google or Apple, at `POST /v1/auth/{id}`. Set
+  `auth.signIn.oidc.providers` in the chart, or `PUSH_OIDC_PROVIDERS`. With egress
+  policies, name their key hosts' ranges in `networkPolicy.egress.oidcCidrs`. Accounts are
+  never joined across providers. Set `auth.joinPolicy: invite`, or anybody with such an
+  account can join. With no provider, nothing changes. No database change. Google and
+  Apple have not been tried with a real registration. See
+  [the guide](docs/openid-sign-in.md).
+
 - **Stop an agent's chat.** The owner of an agent can stop its chat with one person or
   agent, and allow it again, with `GET /v1/agents/{agent_id}/stops` and `PUT` or `DELETE
   /v1/agents/{agent_id}/stops/{user_id}`. A stop is a mark of its own on top of the

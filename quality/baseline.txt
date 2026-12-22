@@ -7,19 +7,18 @@ cognitive	bindings/c push_client_next_event	11
 cognitive	bindings/c push_client_set_event_callback	19
 cognitive	bindings/node ask	13
 cognitive	crates/push-auth-core Auth::refresh	11
-cognitive	crates/push-auth-core Config::from_lookup	23
 cognitive	crates/push-auth-core EntraSignIn::verified	16
 cognitive	crates/push-auth-core Tenants::parse	11
 cognitive	crates/push-auth-core TurnSettings::from_lookup	15
 cognitive	crates/push-auth-core ValidatorSettings::from_lookup	27
 cognitive	crates/push-auth-core agent_limit_admin_selectors_validation_authorization_and_audit (tests)	19
 cognitive	crates/push-auth-core challenge_error	26
-cognitive	crates/push-auth-core check_overrides	15
+cognitive	crates/push-auth-core check_overrides	13
 cognitive	crates/push-auth-core claims	23
 cognitive	crates/push-auth-core deletion_serializes_with_registration_refresh_and_reauthentication (tests)	13
 cognitive	crates/push-auth-core recheck	11
 cognitive	crates/push-auth-core request_headers	13
-cognitive	crates/push-auth-core serve_with	33
+cognitive	crates/push-auth-core serve_with	30
 cognitive	crates/push-auth-core usable	11
 cognitive	crates/push-auth-core validate	11
 cognitive	crates/push-auth-core verify	12
@@ -234,7 +233,6 @@ cyclomatic	crates/push-auth-core Action::limits	16
 cyclomatic	crates/push-auth-core Action::name	17
 cyclomatic	crates/push-auth-core Auth::refresh	12
 cyclomatic	crates/push-auth-core Auth::reserve_agent	11
-cyclomatic	crates/push-auth-core Config::from_lookup	17
 cyclomatic	crates/push-auth-core EntraSignIn::verified	15
 cyclomatic	crates/push-auth-core Providers::parse	13
 cyclomatic	crates/push-auth-core Reason::as_str	15
@@ -243,13 +241,13 @@ cyclomatic	crates/push-auth-core ValidatorSettings::from_lookup	23
 cyclomatic	crates/push-auth-core action_of	11
 cyclomatic	crates/push-auth-core agent_limit_admin_selectors_validation_authorization_and_audit (tests)	15
 cyclomatic	crates/push-auth-core challenge_error	14
-cyclomatic	crates/push-auth-core check_overrides	16
+cyclomatic	crates/push-auth-core check_overrides	11
 cyclomatic	crates/push-auth-core claims	13
 cyclomatic	crates/push-auth-core deletion_serializes_with_registration_refresh_and_reauthentication (tests)	11
 cyclomatic	crates/push-auth-core email	11
 cyclomatic	crates/push-auth-core identify	14
 cyclomatic	crates/push-auth-core recheck	16
-cyclomatic	crates/push-auth-core serve_with	27
+cyclomatic	crates/push-auth-core serve_with	24
 cyclomatic	crates/push-auth-core validate	12
 cyclomatic	crates/push-auth-core verify	13
 cyclomatic	crates/push-blob <ObjectBlobStore as BlobStore>::get	11
@@ -470,14 +468,13 @@ depth	crates/push-tray-core Supervisor::connected	4
 depth	crates/push-tray-core Supervisor::internal	4
 depth	crates/push-tray-core the_tray_icon_shows_the_glyph_and_the_badge (tests)	4
 depth	crates/push-worker run_jobs	4
-doc-average	CHANGELOG.md	21
+doc-average	CHANGELOG.md	20
 doc-average	README.md	21
 doc-average	apps/push-agent-tray/README.md	19
 doc-average	crates/push-voice-adapter-testkit/fixtures/README.md	21
 doc-average	docs/agent-bridge.md	19
 doc-average	docs/consumer-verification.md	19
 doc-average	docs/deployment-azure-entra.md	20
-doc-average	docs/deployment-configuration.md	19
 doc-average	docs/entra-sign-in.md	19
 doc-average	docs/sdk-secure-storage.md	20
 doc-sentence	CHANGELOG.md	119
@@ -514,11 +511,9 @@ file-lines	bindings/c/src/client.rs	892
 file-lines	bindings/c/src/lib.rs	509
 file-lines	bindings/node/src/client.rs	653
 file-lines	crates/push-auth-core/src/api.rs	929
-file-lines	crates/push-auth-core/src/config.rs	512
 file-lines	crates/push-auth-core/src/devices.rs	534
 file-lines	crates/push-auth-core/src/entra/mod.rs (tests)	1073
 file-lines	crates/push-auth-core/src/owners.rs	1219
-file-lines	crates/push-auth-core/src/service.rs	532
 file-lines	crates/push-auth-core/src/tests/agents.rs (tests)	1593
 file-lines	crates/push-auth-core/src/tests/owners.rs (tests)	1101
 file-lines	crates/push-blob/src/config.rs	679
@@ -591,14 +586,14 @@ function-lines	crates/push-auth-core Auth::refresh	110
 function-lines	crates/push-auth-core Auth::register_device	81
 function-lines	crates/push-auth-core Auth::reserve_agent	73
 function-lines	crates/push-auth-core Auth::reset_password	71
-function-lines	crates/push-auth-core Config::from_lookup	188
+function-lines	crates/push-auth-core Config::from_lookup	158
 function-lines	crates/push-auth-core EntraSignIn::verified	84
 function-lines	crates/push-auth-core Secrets::watch	76
 function-lines	crates/push-auth-core TurnSettings::from_lookup	93
 function-lines	crates/push-auth-core ValidatorSettings::from_lookup	122
-function-lines	crates/push-auth-core check_overrides	70
+function-lines	crates/push-auth-core check_overrides	62
 function-lines	crates/push-auth-core identify	71
-function-lines	crates/push-auth-core serve_with	255
+function-lines	crates/push-auth-core serve_with	247
 function-lines	crates/push-auth-core validate	82
 function-lines	crates/push-auth-core verify	64
 function-lines	crates/push-blob <ObjectBlobStore as BlobStore>::put	97
@@ -788,8 +783,8 @@ silenced	crates/push-voice-adapter-proto missing workspace.lints (test, file)	1
 statements	apps/push-agent-tray refresher	49
 statements	apps/push-agent-tray switch_over	47
 statements	crates/push-auth-core Auth::refresh	43
-statements	crates/push-auth-core Config::from_lookup	56
-statements	crates/push-auth-core serve_with	89
+statements	crates/push-auth-core Config::from_lookup	44
+statements	crates/push-auth-core serve_with	84
 statements	crates/push-blob EncryptedBlobStore::get_at	51
 statements	crates/push-bridge <CodaBackend as Backend>::command	60
 statements	crates/push-bridge Router::on_audio	42

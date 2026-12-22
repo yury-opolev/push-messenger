@@ -119,6 +119,10 @@ spec:
             # Sign-in beyond email and password (auth.signIn, docs/entra-sign-in.md).
             {{- . | nindent 12 }}
             {{- end }}
+            {{- with (include "push.oidcEnv" . | trim) }}
+            # Further OpenID providers (auth.signIn.oidc, docs/openid-sign-in.md).
+            {{- . | nindent 12 }}
+            {{- end }}
             {{- if .Values.auth.admin.enabled }}
             # The admin API on its own listener, reachable only from networkPolicy.adminPeers.
             {{- include "push.applicationEnv" (dict "root" . "name" "PUSH_AUTH_ADMIN_TOKEN" "key" "auth-admin-token") | nindent 12 }}

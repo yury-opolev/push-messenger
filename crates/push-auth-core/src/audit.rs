@@ -214,9 +214,9 @@ pub(crate) fn event(
         .then_some("auth.token.refused")
 }
 
-/// The event of an answer of the external authenticator's route,
-/// `POST /v1/auth/{provider}` (spec 2026-10-19 pluggable identity, D9), by its status
-/// and security-relevant error code. Ordinary malformed bodies are not audited. A provider that
+/// The event of an answer of `POST /v1/auth/{provider}` for `entra-app`, an OpenID
+/// provider or the external authenticator (spec 2026-10-19 pluggable identity, D9), by
+/// its status and security-relevant error code. Ordinary malformed bodies are not audited. A provider that
 /// keeps the id `entra` keeps Entra ID's events instead.
 pub(crate) fn external_event(status: StatusCode, code: Option<&str>) -> Option<&'static str> {
     sign_in_event(
