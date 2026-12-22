@@ -930,7 +930,7 @@ impl Messenger for TestMessenger {
         if let Some(error) = self.failure("send_rich") {
             return Err(error);
         }
-        let id = ClientMsgId::new();
+        let id = self.new_message(conversation)?;
         self.record(Call::SendRich {
             conversation,
             id,
@@ -962,7 +962,7 @@ impl Messenger for TestMessenger {
     }
 
     fn send_text(&self, conversation: ConversationId, text: &str) -> Result<ClientMsgId, SdkError> {
-        let id = ClientMsgId::new();
+        let id = self.new_message(conversation)?;
         self.record(Call::SendText {
             conversation,
             id,
@@ -1056,7 +1056,7 @@ impl Messenger for TestMessenger {
                 return Err(error.clone());
             }
         }
-        Ok(self.conversation_with(peer))
+        Ok(self.opened_direct(peer))
     }
 
     async fn is_group_member(&self, group: ConversationId) -> Result<bool, SdkError> {

@@ -29,6 +29,8 @@ mod voice;
 #[cfg(test)]
 mod actions_tests;
 #[cfg(test)]
+mod approved_chat_tests;
+#[cfg(test)]
 mod audit_tests;
 #[cfg(test)]
 mod claude_tests;

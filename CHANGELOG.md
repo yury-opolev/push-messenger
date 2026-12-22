@@ -450,6 +450,8 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Fixed
 
+- **The first message to a new contact is sent once the owner approves the chat.** The bridge
+  said "the message was not sent". It did not know the chat that the server had just opened.
 - The SDK connects over `wss://` when the build has two rustls providers. A workspace build of
   `push-agent-bridge` panicked, stayed offline and exited. A default provider that the app
   installed is still used, else ring.

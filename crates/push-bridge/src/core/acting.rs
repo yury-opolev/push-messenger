@@ -318,23 +318,7 @@ impl<M: Messenger> Core<M> {
         resolved_at_ms: Option<i64>,
     ) {
         match kind {
-            PendingKind::Send { .. } => match conversation {
-                Some(conversation) => self.approved_send(kind, Ok(conversation)),
-                None => {
-                    let PendingKind::Send { target, .. } = &kind else {
-                        return;
-                    };
-                    let Ok(target) = target.parse::<UserId>() else {
-                        return self.approved_send(kind, Err(SdkError::Invalid("target".into())));
-                    };
-                    let messenger = self.messenger.clone();
-                    let internal = self.internal.clone();
-                    tokio::spawn(async move {
-                        let result = messenger.open_direct(target).await;
-                        let _ = internal.send(Internal::ApprovedChat { kind, result });
-                    });
-                }
-            },
+            PendingKind::Send { .. } => self.open_approved_chat(kind),
             PendingKind::Call {
                 target,
                 handle,
@@ -381,6 +365,23 @@ impl<M: Messenger> Core<M> {
                 self.reply(&format!("Owner approved: @{handle} added to {group}."));
             }
         }
+    }
+
+    /// Opens the approved chat, also when the server names it: the server opened it, but
+    /// the client sends nothing into a chat that it did not ask for or list itself.
+    fn open_approved_chat(&mut self, kind: PendingKind) {
+        let PendingKind::Send { target, .. } = &kind else {
+            return;
+        };
+        let Ok(target) = target.parse::<UserId>() else {
+            return self.approved_send(kind, Err(SdkError::Invalid("target".into())));
+        };
+        let messenger = self.messenger.clone();
+        let internal = self.internal.clone();
+        tokio::spawn(async move {
+            let result = messenger.open_direct(target).await;
+            let _ = internal.send(Internal::ApprovedChat { kind, result });
+        });
     }
 
     /// An approved chat is open (or could not be opened): the held text goes into it.

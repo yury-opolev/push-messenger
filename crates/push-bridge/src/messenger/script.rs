@@ -1,9 +1,9 @@
 //! What a [`TestMessenger`] answers when the core asks about a contact.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::time::Duration;
 
-use push_sdk::{ContactState, ConversationId, Message, SdkError, UserId};
+use push_sdk::{ClientMsgId, ContactState, ConversationId, Message, SdkError, UserId};
 
 use super::{Peer, Range, TestMessenger};
 
@@ -17,6 +17,8 @@ pub(super) struct Script {
     history: Vec<Message>,
     /// How long each answer takes.
     delay: Duration,
+    /// Chats the server has and this device does not know yet.
+    unstored: HashSet<ConversationId>,
 }
 
 impl TestMessenger {
@@ -43,6 +45,32 @@ impl TestMessenger {
     /// The server has `message`; no event tells of it.
     pub fn keep_in_history(&self, message: Message) {
         self.lock().script.history.push(message);
+    }
+
+    /// The owner approved the agent's chat with `peer`: the server opens it. As the real
+    /// client, this device takes no message for it until it asked for the chat itself.
+    pub fn approve_chat(&self, peer: UserId) -> ConversationId {
+        let conversation = self.conversation_with(peer);
+        self.lock().script.unstored.insert(conversation);
+        conversation
+    }
+
+    /// The direct chat with `peer` as the server answers `OpenDirect`, known from now on.
+    pub(super) fn opened_direct(&self, peer: UserId) -> ConversationId {
+        let conversation = self.conversation_with(peer);
+        self.lock().script.unstored.remove(&conversation);
+        conversation
+    }
+
+    /// The id of a new message in `conversation`, if this device knows the chat.
+    pub(super) fn new_message(
+        &self,
+        conversation: ConversationId,
+    ) -> Result<ClientMsgId, SdkError> {
+        if self.lock().script.unstored.contains(&conversation) {
+            return Err(SdkError::Invalid("no such conversation".to_owned()));
+        }
+        Ok(ClientMsgId::new())
     }
 
     async fn think(&self) {
