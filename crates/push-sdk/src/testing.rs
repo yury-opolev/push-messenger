@@ -17,8 +17,8 @@ use push_domain::{ConversationId, DeviceId, MAX_PRESENCE_BATCH, UserId};
 use push_proto::v1::frame::Body;
 use push_proto::v1::{
     ContactList, ContentType, ConversationList, Deliver, DirectOpened, EntryKind, ErrorCode, Pong,
-    Presence, PresenceList, PresenceSharing, PresenceState, Ready, Request, Response, SendAck,
-    request, response,
+    Presence, PresenceList, PresenceSharing, PresenceState, Request, Response, SendAck, request,
+    response,
 };
 use push_proto::{decode_frame, encode_frame};
 use serde_json::{Value, json};
@@ -33,6 +33,7 @@ use uuid::Uuid;
 
 mod agent_server;
 mod audit;
+pub mod files;
 mod profiles;
 mod stored_wire;
 
@@ -464,6 +465,8 @@ pub struct FakeAttachments {
     /// Sends with attachments refused with `invalid` `expired`.
     pub expire_sends_next: AtomicUsize,
     pub send_failures: Mutex<std::collections::VecDeque<(ErrorCode, String)>>,
+    /// The file side: capability, limits, chunk and session knobs and counters.
+    pub files: files::FakeFiles,
     /// Downloads answered `403 forbidden`.
     pub forbid_downloads_next: AtomicUsize,
     /// Downloads answered with the image's bytes altered (its last byte flipped).
@@ -476,6 +479,8 @@ pub struct FakeAttachments {
 struct Upload {
     media_type: String,
     bytes: Vec<u8>,
+    /// The cleaned name of a file; none for an image.
+    file_name: Option<String>,
     /// The message that claimed it.
     message: Option<Uuid>,
 }
@@ -484,11 +489,7 @@ impl FakeAttachments {
     fn attachment(&self, id: Uuid) -> Option<push_proto::v1::Attachment> {
         let stored = self.stored.lock().unwrap();
         let upload = stored.get(&id)?;
-        Some(stored_wire::attachment(
-            id,
-            &upload.media_type,
-            &upload.bytes,
-        ))
+        Some(stored_wire::attachment(id, upload))
     }
 
     /// Claims the uploads for `message`: `Err` names why one cannot be.
@@ -632,45 +633,12 @@ fn attachment_routes(attachments: Arc<FakeAttachments>) -> Router {
     use axum::routing::get;
 
     let uploads = attachments.clone();
-    Router::new()
+    files::routes(attachments.clone())
         .route(
             "/v1/attachments",
             post(move |headers: HeaderMap, body: Bytes| {
                 let attachments = uploads.clone();
-                async move {
-                    let bearer = headers
-                        .get("authorization")
-                        .and_then(|value| value.to_str().ok())
-                        .and_then(|value| value.strip_prefix("Bearer "));
-                    if bearer.is_none_or(str::is_empty) {
-                        return attachment_error(StatusCode::UNAUTHORIZED, "unauthenticated");
-                    }
-                    let failure = attachments.upload_failures.lock().unwrap().pop_front();
-                    if let Some((status, code)) = failure {
-                        let status = StatusCode::from_u16(status).unwrap();
-                        return attachment_error(status, &code);
-                    }
-                    let media_type = headers
-                        .get("content-type")
-                        .and_then(|value| value.to_str().ok())
-                        .unwrap_or("application/octet-stream")
-                        .to_owned();
-                    let id = Uuid::now_v7();
-                    attachments.stored.lock().unwrap().insert(
-                        id,
-                        Upload {
-                            media_type,
-                            bytes: body.to_vec(),
-                            message: None,
-                        },
-                    );
-                    attachments.uploads.fetch_add(1, Ordering::SeqCst);
-                    let answer = json!({
-                        "attachment_id": id,
-                        "expires_at": now_us() + 24 * 3_600_000_000,
-                    });
-                    (StatusCode::CREATED, Json(answer)).into_response()
-                }
+                async move { files::upload(&attachments, &headers, &body) }
             }),
         )
         .route(
@@ -697,7 +665,8 @@ fn attachment_routes(attachments: Arc<FakeAttachments>) -> Router {
                     {
                         *last ^= 0xff;
                     }
-                    (StatusCode::OK, content_type, bytes).into_response()
+                    let headers = files::download_headers(upload);
+                    (StatusCode::OK, content_type, headers, bytes).into_response()
                 }
             }),
         )
@@ -881,15 +850,13 @@ async fn serve(
                 let wanted = i32::from(push_proto::v1::Capability::Attachments);
                 let on = !attachments.disabled.load(Ordering::SeqCst);
                 active = identify.capabilities.contains(&wanted) && on;
-                vec![Body::Ready(Ready {
-                    user_id: id_bytes(user.0),
-                    device_id: id_bytes(device.0),
-                    heartbeat_ms: 30_000,
-                    capabilities: audit::ready_capabilities(on.then_some(wanted), &identify, log),
-                    attachment_max_bytes: if on { 10 * 1024 * 1024 } else { 0 },
-                    audit: audit::status(log),
-                    ..Ready::default()
-                })]
+                let ids = (id_bytes(user.0), id_bytes(device.0));
+                vec![Body::Ready(files::ready(
+                    &identify,
+                    ids,
+                    (on, log),
+                    attachments,
+                ))]
             }
             Body::Ping(_) => vec![Body::Pong(Pong {})],
             Body::Send(send) => {

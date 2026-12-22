@@ -158,23 +158,21 @@ cognitive	crates/push-message-svc chart_rendered_object_store_environment_parses
 cognitive	crates/push-message-svc each_listener_serves_only_its_own_api (tests)	11
 cognitive	crates/push-message-svc notifications	28
 cognitive	crates/push-message-svc serve	26
-cognitive	crates/push-sdk Client::download_attachment	11
 cognitive	crates/push-sdk Client::sign_in_with	11
 cognitive	crates/push-sdk Connection::handshake	12
 cognitive	crates/push-sdk Connection::run	30
-cognitive	crates/push-sdk Connection::serve	40
+cognitive	crates/push-sdk Connection::serve	39
 cognitive	crates/push-sdk Driver::on_call_event	17
 cognitive	crates/push-sdk Driver::run	14
 cognitive	crates/push-sdk Engine::on_send_ack	14
-cognitive	crates/push-sdk Engine::pump	23
+cognitive	crates/push-sdk Engine::pump	22
 cognitive	crates/push-sdk FakeAuth::start	31
 cognitive	crates/push-sdk Store::apply_deliver	12
 cognitive	crates/push-sdk Store::store_entry	14
 cognitive	crates/push-sdk answer	18
-cognitive	crates/push-sdk attachment_routes	11
 cognitive	crates/push-sdk mapped_address	17
 cognitive	crates/push-sdk on_send	14
-cognitive	crates/push-sdk serve	17
+cognitive	crates/push-sdk serve	13
 cognitive	crates/push-sdk usable	19
 cognitive	crates/push-smoke agents_act_under_their_owners_policies (tests)	29
 cognitive	crates/push-smoke agents_connect_under_their_owners_policy_and_the_owner_reads_their_chats (tests)	23
@@ -379,7 +377,7 @@ cyclomatic	crates/push-sdk Client::sign_in_with	11
 cyclomatic	crates/push-sdk Connection::handshake	19
 cyclomatic	crates/push-sdk Connection::on_own_frame	11
 cyclomatic	crates/push-sdk Connection::run	28
-cyclomatic	crates/push-sdk Connection::serve	37
+cyclomatic	crates/push-sdk Connection::serve	36
 cyclomatic	crates/push-sdk Driver::on_call_event	21
 cyclomatic	crates/push-sdk Driver::on_rtc_event	12
 cyclomatic	crates/push-sdk Driver::run	14
@@ -388,13 +386,13 @@ cyclomatic	crates/push-sdk Engine::on_call_frame	14
 cyclomatic	crates/push-sdk Engine::on_deliver	12
 cyclomatic	crates/push-sdk Engine::on_frame	20
 cyclomatic	crates/push-sdk Engine::on_send_ack	11
-cyclomatic	crates/push-sdk Engine::pump	14
+cyclomatic	crates/push-sdk Engine::pump	13
 cyclomatic	crates/push-sdk FakeAuth::start	16
 cyclomatic	crates/push-sdk Store::apply_deliver	12
 cyclomatic	crates/push-sdk answer	20
 cyclomatic	crates/push-sdk mapped_address	11
 cyclomatic	crates/push-sdk on_send	11
-cyclomatic	crates/push-sdk serve	14
+cyclomatic	crates/push-sdk serve	13
 cyclomatic	crates/push-sdk usable	12
 cyclomatic	crates/push-smoke Target::parse_mode (tests)	12
 cyclomatic	crates/push-smoke agents_act_under_their_owners_policies (tests)	25
@@ -449,7 +447,6 @@ depth	crates/push-mcp-connections oidc_identity_requires_valid_signature_audienc
 depth	crates/push-mcp-connections private_callback_slash_compatibility_and_actionable_rejections (tests)	4
 depth	crates/push-media strip	4
 depth	crates/push-message-svc AttachmentBytes::repair	4
-depth	crates/push-sdk Client::download_attachment	4
 depth	crates/push-sdk Driver::on_rtc_event	4
 depth	crates/push-sdk mapped_address	4
 depth	crates/push-sdk usable	4
@@ -519,7 +516,7 @@ file-lines	crates/push-bridge/src/core/upgrade.rs	652
 file-lines	crates/push-bridge/src/core/voice.rs	524
 file-lines	crates/push-bridge/src/core/voice_tests.rs (tests)	1930
 file-lines	crates/push-bridge/src/main.rs	709
-file-lines	crates/push-bridge/src/messenger.rs	954
+file-lines	crates/push-bridge/src/messenger.rs	953
 file-lines	crates/push-bridge/src/render.rs	694
 file-lines	crates/push-bridge/src/voice/adapter/link.rs	736
 file-lines	crates/push-bridge/src/voice/adapter/router.rs	911
@@ -529,7 +526,7 @@ file-lines	crates/push-domain/src/memory.rs	2002
 file-lines	crates/push-domain/src/model.rs	596
 file-lines	crates/push-domain/src/templates/definition.rs	820
 file-lines	crates/push-gateway/src/hub.rs	543
-file-lines	crates/push-gateway/src/server.rs	1340
+file-lines	crates/push-gateway/src/server.rs	1339
 file-lines	crates/push-gateway/tests/calls.rs (tests)	1249
 file-lines	crates/push-gateway/tests/gateway.rs (tests)	1536
 file-lines	crates/push-load/src/calls.rs (tests)	1241
@@ -543,14 +540,14 @@ file-lines	crates/push-message-svc/src/server.rs	525
 file-lines	crates/push-message-svc/tests/calls_service.rs (tests)	1270
 file-lines	crates/push-message-svc/tests/service.rs (tests)	1115
 file-lines	crates/push-sdk/src/auth.rs	621
-file-lines	crates/push-sdk/src/client.rs	659
-file-lines	crates/push-sdk/src/connection.rs	697
-file-lines	crates/push-sdk/src/engine.rs	914
+file-lines	crates/push-sdk/src/client.rs	650
+file-lines	crates/push-sdk/src/connection.rs	693
+file-lines	crates/push-sdk/src/engine.rs	828
 file-lines	crates/push-sdk/src/engine.rs (tests)	1399
 file-lines	crates/push-sdk/src/media/driver.rs	700
 file-lines	crates/push-sdk/src/owners.rs	632
-file-lines	crates/push-sdk/src/store.rs	951
-file-lines	crates/push-sdk/src/testing.rs	934
+file-lines	crates/push-sdk/src/store.rs	859
+file-lines	crates/push-sdk/src/testing.rs	899
 file-lines	crates/push-store/src/store.rs	2144
 file-lines	crates/push-testkit/src/scenarios/outgoing.rs (tests)	1035
 file-lines	crates/push-tray-core/src/glyph.rs	683
@@ -657,14 +654,13 @@ function-lines	crates/push-sdk AuthApi::agent_history	66
 function-lines	crates/push-sdk Client::sign_in_with	68
 function-lines	crates/push-sdk Connection::handshake	85
 function-lines	crates/push-sdk Connection::run	133
-function-lines	crates/push-sdk Connection::serve	171
+function-lines	crates/push-sdk Connection::serve	170
 function-lines	crates/push-sdk Engine::on_call_frame	78
 function-lines	crates/push-sdk Engine::pump	72
 function-lines	crates/push-sdk FakeAuth::start	232
 function-lines	crates/push-sdk Relay::allocate	70
 function-lines	crates/push-sdk Store::store_entry	78
 function-lines	crates/push-sdk answer	111
-function-lines	crates/push-sdk attachment_routes	77
 function-lines	crates/push-sdk on_send	109
 function-lines	crates/push-sdk start	65
 function-lines	crates/push-store <PgBlobStore as BlobStore>::get	64

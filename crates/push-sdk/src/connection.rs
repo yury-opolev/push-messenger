@@ -45,13 +45,15 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 mod offers;
 
 use self::offers::capabilities;
+pub(crate) use self::offers::{Features, Offered};
 use crate::SdkError;
-use crate::attachments::{AttachmentApi, UploadOutcome, upload_pending};
+use crate::attachments::AttachmentApi;
 use crate::credentials::Credentials;
 use crate::engine::{Engine, Shared};
 use crate::model::{ConnectionState, Event};
 use crate::policy::{AfterClose, Backoff, FrameBudget, after_close, first_ping};
 use crate::secrets::Session;
+use crate::upload::{UploadOutcome, upload_pending};
 
 /// How long opening the socket may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -151,10 +153,8 @@ pub(crate) struct Connection {
     engine: Engine,
     /// Where the outbox uploads images.
     attachments: AttachmentApi,
-    /// [`crate::Config::attachments`]: advertise attachments in `Identify`.
-    advertise_attachments: bool,
-    /// [`crate::Config::agent_actions`]: advertise agent actions in `Identify`.
-    advertise_agent_actions: bool,
+    /// What the app asked to advertise in `Identify` besides calls.
+    features: Features,
     pong_timeout: Duration,
     /// How long a connection must stay up to reset the backoff.
     stable: Duration,
@@ -176,8 +176,7 @@ impl Connection {
             credentials,
             endpoint,
             attachments,
-            advertise_attachments: false,
-            advertise_agent_actions: false,
+            features: Features::default(),
             calls,
             state,
             commands,
@@ -186,15 +185,10 @@ impl Connection {
         }
     }
 
-    /// Advertises attachments in `Identify` ([`crate::Config::attachments`]).
-    pub fn with_attachments(mut self, advertise: bool) -> Self {
-        self.advertise_attachments = advertise;
-        self
-    }
-
-    /// Advertises agent actions in `Identify` ([`crate::Config::agent_actions`]).
-    pub fn with_agent_actions(mut self, advertise: bool) -> Self {
-        self.advertise_agent_actions = advertise;
+    /// Advertises attachments, files and agent actions in `Identify` (the app's
+    /// [`crate::Config`]).
+    pub fn with_features(mut self, features: Features) -> Self {
+        self.features = features;
         self
     }
 
@@ -505,11 +499,10 @@ impl Connection {
             reauth_at: None,
             uploads: JoinSet::new(),
         };
-        let attachments = self.take_offers(ready, advertised_calls);
+        let offered = self.take_offers(ready, advertised_calls);
         self.set_state(ConnectionState::Connected);
         let mut out = Vec::new();
-        self.engine
-            .set_attachments(self.advertise_attachments && attachments);
+        self.engine.set_offers(offered);
         self.engine.start(unix_ms(), &mut out);
         let after = loop {
             for id in self.engine.take_uploads() {
@@ -711,6 +704,7 @@ impl Connection {
         self.shared
             .attachment_max_bytes
             .store(0, std::sync::atomic::Ordering::SeqCst);
+        self.shared.files.clear();
         self.engine.stop();
         for (_, reply) in live.pending.drain() {
             let _ = reply.send(Err(SdkError::Disconnected));

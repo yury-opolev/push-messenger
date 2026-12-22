@@ -707,8 +707,7 @@ impl TestMessenger {
                 size: bytes.len() as u64,
                 width: 1,
                 height: 1,
-                thumbnail: Vec::new(),
-                sha256: Vec::new(),
+                ..AttachmentInfo::default()
             });
         }
         self.inject(Event::MessageAdded(message.clone()));

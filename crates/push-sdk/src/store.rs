@@ -13,35 +13,35 @@
 
 use std::time::Duration;
 
-use push_domain::{
-    AttachmentId, ClientMsgId, ConversationId, MAX_UNREAD, MessageId, SendCorrelation, UserId,
-};
+use push_domain::{ClientMsgId, ConversationId, MAX_UNREAD, MessageId, SendCorrelation, UserId};
 use push_proto::v1::{self, ContentType, Deliver, EntryKind};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::SdkError;
-use crate::attachments::AttachmentInfo;
 use crate::audit::AuditDisclosure;
 use crate::key::DatabaseKey;
 use crate::model::{Conversation, ConversationKind, Message, MessageKind, MessageStatus};
 
+mod attachments;
 mod audit;
 mod contacts;
 mod correlation;
+mod files;
 mod migrate;
 pub(crate) mod outbox;
 
 pub(crate) use audit::Flagged;
 use audit::SCHEMA_V6;
 use correlation::SCHEMA_V7;
+use files::SCHEMA_V8;
 use migrate::migrate;
 
 /// The schema steps: `SCHEMA_STEPS[n]` brings a database from version `n` to `n + 1`.
 /// Each runs in one transaction with the version bump, so a crash leaves the old version.
 const SCHEMA_STEPS: &[&str] = &[
-    SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7,
+    SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8,
 ];
 
 const SCHEMA_V1: &str = "
@@ -573,7 +573,7 @@ impl Store {
         let created = before.is_none();
         if let Some(conversation) = &before {
             if entry.seq <= self.received(conversation.id)? {
-                return Ok((Applied::Duplicate, None, false));
+                return Ok((self.replayed(entry)?, None, false));
             }
         } else {
             self.conn.execute(
@@ -688,94 +688,6 @@ impl Store {
                 ))
             }
         }
-    }
-
-    /// Keeps a message entry's attachments (an edit entry's are its target's, which never
-    /// change); a deleted message keeps none. Whether the message had none held before
-    /// and has some now.
-    fn store_attachments(&mut self, entry: &Deliver) -> Result<bool, SdkError> {
-        if entry.kind() != EntryKind::Message {
-            return Ok(false);
-        }
-        if entry.deleted {
-            self.conn.execute(
-                "DELETE FROM message_attachments WHERE message_id = ?1",
-                params![entry.message_id],
-            )?;
-            return Ok(false);
-        }
-        if entry.attachments.is_empty() {
-            return Ok(false);
-        }
-        let held: i64 = self.conn.query_row(
-            "SELECT count(*) FROM message_attachments WHERE message_id = ?1",
-            params![entry.message_id],
-            |row| row.get(0),
-        )?;
-        for (ordinal, attachment) in entry.attachments.iter().enumerate() {
-            let Some(info) = AttachmentInfo::from_wire(attachment) else {
-                tracing::warn!("skipped an attachment whose id is not an id");
-                continue;
-            };
-            self.conn.execute(
-                "INSERT OR REPLACE INTO message_attachments (message_id, ordinal, attachment_id,
-                     media_type, size, width, height, thumbnail, sha256)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![
-                    entry.message_id,
-                    i64::try_from(ordinal).unwrap_or(i64::MAX),
-                    bytes(info.id.0),
-                    info.media_type,
-                    i64::try_from(info.size).unwrap_or(i64::MAX),
-                    info.width,
-                    info.height,
-                    info.thumbnail,
-                    info.sha256,
-                ],
-            )?;
-        }
-        Ok(held == 0)
-    }
-
-    /// The attachments held for a message, in order.
-    fn attachments_of(
-        &self,
-        message_id: Option<MessageId>,
-    ) -> Result<Vec<AttachmentInfo>, SdkError> {
-        let Some(message_id) = message_id else {
-            return Ok(Vec::new());
-        };
-        let mut statement = self.conn.prepare_cached(&format!(
-            "{ATTACHMENT_COLUMNS} WHERE message_id = ?1 ORDER BY ordinal"
-        ))?;
-        let rows = statement.query_map(params![bytes(message_id.0)], attachment_row)?;
-        Ok(rows.collect::<Result<_, _>>()?)
-    }
-
-    /// `message` with its attachments.
-    fn with_attachments(&self, message: Option<Message>) -> Result<Option<Message>, SdkError> {
-        message
-            .map(|mut message| {
-                message.attachments = self.attachments_of(message.message_id)?;
-                Ok(message)
-            })
-            .transpose()
-    }
-
-    /// One attachment of a message, if held.
-    pub fn attachment(
-        &self,
-        message_id: MessageId,
-        attachment_id: AttachmentId,
-    ) -> Result<Option<AttachmentInfo>, SdkError> {
-        Ok(self
-            .conn
-            .query_row(
-                &format!("{ATTACHMENT_COLUMNS} WHERE message_id = ?1 AND attachment_id = ?2"),
-                params![bytes(message_id.0), bytes(attachment_id.0)],
-                attachment_row,
-            )
-            .optional()?)
     }
 
     fn target_at(
@@ -1082,22 +994,6 @@ fn message_row(row: &Row<'_>, me: UserId) -> rusqlite::Result<Message> {
         answer_seq: row.get(13)?,
         card_seq: row.get(14)?,
         attachments: Vec::new(),
-    })
-}
-
-const ATTACHMENT_COLUMNS: &str = "SELECT attachment_id, media_type, size, width, height, thumbnail,
-    sha256 FROM message_attachments";
-
-fn attachment_row(row: &Row<'_>) -> rusqlite::Result<AttachmentInfo> {
-    let size: i64 = row.get(2)?;
-    Ok(AttachmentInfo {
-        id: AttachmentId(uuid_at(row, 0)?),
-        media_type: row.get(1)?,
-        size: u64::try_from(size).unwrap_or(0),
-        width: row.get(3)?,
-        height: row.get(4)?,
-        thumbnail: row.get(5)?,
-        sha256: row.get(6)?,
     })
 }
 

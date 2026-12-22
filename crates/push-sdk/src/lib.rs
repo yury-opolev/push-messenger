@@ -6,8 +6,8 @@
 //! [`SecretStore`] the app provides), the WebSocket
 //! connection to the gateway with its reconnects, a local SQLite store of conversations,
 //! messages and contacts (encrypted as a whole when the app gives a key), the outbox that
-//! sends messages, edits and deletes exactly once (with the images a message carries,
-//! uploaded first), and one stream of events for the UI.
+//! sends messages, edits and deletes exactly once (with the images and files a message
+//! carries, uploaded first), and one stream of events for the UI.
 //!
 //! The Node and C bindings (Plan 10) wrap this crate and add no logic. The public types
 //! are therefore plain data: identifiers, strings, numbers and enums, with no lifetimes
@@ -29,8 +29,13 @@ mod cards;
 mod client;
 mod connection;
 mod credentials;
+mod download;
 mod engine;
 mod error;
+mod file_name;
+mod file_upload;
+mod files;
+mod integrity;
 mod key;
 #[cfg(feature = "calls-media")]
 pub mod media;
@@ -43,6 +48,7 @@ mod store;
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub mod testing;
+mod upload;
 
 pub use agent_actions::{AgentActionsOffer, RecordBatch};
 pub use agent_key::{
@@ -61,6 +67,7 @@ pub use calls::{
 pub use cards::{CardBook, CardCheck, CardRefusal, OpenCard};
 pub use client::{Account, Calls, Client, Config, EDIT_WINDOW, Events};
 pub use error::SdkError;
+pub use files::{AttachmentKind, FileSource, MAX_FILE_BYTES, OutgoingFile, ScanState};
 pub use key::DatabaseKey;
 pub use model::{
     Activity, ActivityState, ConnectionState, Contact, ContactState, Conversation,

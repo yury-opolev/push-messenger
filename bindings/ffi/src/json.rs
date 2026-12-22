@@ -30,12 +30,14 @@ use serde_json::{Value, json};
 
 mod audit;
 mod calls;
+mod files;
 
 pub use audit::{
     audit_changed, audit_disclosure, audit_self, audit_status_changed, invite_notice,
     optional_audit, optional_audit_self,
 };
 pub use calls::{call_event, call_state, ice_candidate};
+pub use files::{attachment, files, outgoing_file};
 
 /// An error: `{"code", "message", "retryable", "retryAfterS"}`. `code` is
 /// [`SdkError::code`], identical in Rust, Node and C. `audit_notice_changed` adds
@@ -172,20 +174,6 @@ pub fn message(message: &Message) -> Value {
         "answerSeq": message.answer_seq,
         "cardSeq": message.card_seq,
         "attachments": list(&message.attachments, attachment),
-    })
-}
-
-/// An image on a message: `{id, mediaType, size, width, height, thumbnail, sha256}`, the
-/// thumbnail (a WebP image) and the SHA-256 (32 bytes) as base64.
-pub fn attachment(attachment: &AttachmentInfo) -> Value {
-    json!({
-        "id": attachment.id.to_string(),
-        "mediaType": attachment.media_type,
-        "size": attachment.size,
-        "width": attachment.width,
-        "height": attachment.height,
-        "thumbnail": base64(&attachment.thumbnail),
-        "sha256": base64(&attachment.sha256),
     })
 }
 
@@ -511,10 +499,12 @@ struct ConfigFields {
     allow_insecure_transport: bool,
     #[serde(default)]
     attachments: bool,
+    #[serde(default)]
+    files: bool,
 }
 
 /// A [`push_sdk::Config`] from `{"authUrl", "socketUrl", "databasePath", "host"?,
-/// "requestTimeoutMs"?, "allowInsecureTransport"?, "attachments"?}` and, apart from the
+/// "requestTimeoutMs"?, "allowInsecureTransport"?, "attachments"?, "files"?}` and, apart from the
 /// JSON so it never sits in a string, the database key's 32 bytes. An unknown field is
 /// refused, so a misspelt setting is not silently dropped.
 pub fn config(value: Value, database_key: Option<&[u8]>) -> Result<push_sdk::Config, SdkError> {
@@ -528,6 +518,7 @@ pub fn config(value: Value, database_key: Option<&[u8]>) -> Result<push_sdk::Con
     }
     config.allow_insecure_transport = fields.allow_insecure_transport;
     config.attachments = fields.attachments;
+    config.files = fields.files;
     config.database_key = database_key.map(DatabaseKey::from_bytes).transpose()?;
     Ok(config)
 }
@@ -728,6 +719,7 @@ mod tests {
                 height: 2,
                 thumbnail: b"RIFF\x0c\0\0\0WEBPfake".to_vec(),
                 sha256: vec![0xff; 32],
+                ..AttachmentInfo::default()
             }],
         });
         assert_eq!(
@@ -740,6 +732,9 @@ mod tests {
                 "height": 2,
                 "thumbnail": "UklGRgwAAABXRUJQZmFrZQ==",
                 "sha256": "//////////////////////////////////////////8=",
+                "kind": "image",
+                "fileName": "",
+                "scanState": "none",
             }])
         );
         assert_eq!(

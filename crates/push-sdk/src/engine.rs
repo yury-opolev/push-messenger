@@ -8,7 +8,6 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
 
 use push_domain::{CallId, ClientMsgId, ConversationId, DeviceId, UserId};
 use push_proto::v1::frame::Body;
@@ -20,9 +19,9 @@ use uuid::Uuid;
 
 use crate::SdkError;
 use crate::agent_actions::OfferSlot;
-use crate::attachments::UploadOutcome;
 use crate::calls::{CallEndReason, CallErrorCode, CallEvent, CallState, IceCandidate, SdpKind};
 use crate::error::{action_id, error_code_name};
+use crate::files::FileLimits;
 use crate::model::{Activity, ActivityState, Contact, ContactState, Event, OutboxKind, Presence};
 use crate::outgoing::{AgentSettings, OutgoingAction};
 use crate::policy::{Acks, Backoff};
@@ -30,6 +29,7 @@ use crate::store::{Applied, Store, bytes};
 
 mod audit;
 mod presence;
+mod uploads;
 /// How many events wait for the app at most. An app that stops reading loses the newer
 /// ones and is told so with [`Event::EventsLost`]; the store holds everything anyway.
 pub(crate) const EVENT_QUEUE: usize = 10_000;
@@ -46,6 +46,7 @@ pub(crate) struct Shared {
     /// [`NOT_SERVING`], [`SERVING`] and [`SERVING_CALLS`].
     calls_offered: AtomicU8,
     pub attachment_max_bytes: AtomicU64,
+    pub files: FileLimits,
     /// What the serving connection offers of agent actions.
     pub agent_actions: OfferSlot,
     /// The calls this client knows to be live, for [`CallEvent::Synced`]'s `gone`.
@@ -93,6 +94,7 @@ impl Shared {
             presence_sharing: Mutex::new(None),
             calls_offered: AtomicU8::new(NOT_SERVING),
             attachment_max_bytes: AtomicU64::new(0),
+            files: FileLimits::new(),
             agent_actions: OfferSlot::default(),
             live_calls: Mutex::new(LiveCalls::default()),
         }
@@ -308,6 +310,7 @@ pub(crate) struct Engine {
     backlog: bool,
     /// Whether the connection serves attachments (both sides list the capability).
     attachments: bool,
+    files: bool,
     /// Outbox rows whose images must be uploaded now (see [`Engine::take_uploads`]).
     uploads: Vec<ClientMsgId>,
     /// Failed upload attempts in a row, per outbox row: the backoff.
@@ -329,80 +332,12 @@ impl Engine {
             broken: false,
             backlog: false,
             attachments: false,
+            files: false,
             uploads: Vec::new(),
             upload_failures: HashMap::new(),
             reuploaded: BTreeSet::new(),
             audit: audit::AuditOrder::default(),
         }
-    }
-
-    /// Whether the connection about to start serves attachments; set before
-    /// [`Engine::start`].
-    pub fn set_attachments(&mut self, available: bool) {
-        self.attachments = available;
-    }
-
-    /// The outbox rows whose images to upload now, each once: the connection uploads them
-    /// and reports with [`Engine::on_uploaded`].
-    pub fn take_uploads(&mut self) -> Vec<ClientMsgId> {
-        std::mem::take(&mut self.uploads)
-    }
-
-    /// The images of outbox row `id` were uploaded, or could not be.
-    pub fn on_uploaded(
-        &mut self,
-        id: ClientMsgId,
-        outcome: UploadOutcome,
-        now_ms: i64,
-        out: &mut Vec<Body>,
-    ) {
-        match outcome {
-            UploadOutcome::Done => {
-                self.upload_failures.remove(&id);
-                if let Err(error) = self.shared.store().retry_at(id, now_ms) {
-                    tracing::warn!(code = error.code(), "could not queue an uploaded message");
-                }
-            }
-            UploadOutcome::Retry { retry_after_s } => {
-                let failures = self.upload_failures.entry(id).or_insert(0);
-                let delay = match retry_after_s {
-                    Some(seconds) => Duration::from_secs(u64::from(seconds)),
-                    None => Backoff::OUTBOX.delay(*failures),
-                };
-                *failures = failures.saturating_add(1);
-                let at = now_ms + i64::try_from(delay.as_millis()).unwrap_or(i64::MAX / 2);
-                if let Err(error) = self.shared.store().retry_at(id, at) {
-                    tracing::warn!(code = error.code(), "could not schedule an upload");
-                }
-            }
-            UploadOutcome::Failed(error) => self.give_up(id, &error),
-        }
-        self.pump(now_ms, out);
-    }
-
-    /// Outbox row `id` cannot be sent: it leaves the outbox (with whatever depended on
-    /// it) and the UI is told.
-    fn give_up(&mut self, id: ClientMsgId, error: &SdkError) {
-        self.forget_uploads(id);
-        let removed = self.shared.store().refused(id);
-        match removed {
-            Ok(removed) => {
-                for row in removed {
-                    self.shared.emit(Event::SendFailed {
-                        conversation_id: row.conversation_id,
-                        client_msg_id: row.client_msg_id,
-                        kind: row.kind,
-                        error: error.clone(),
-                    });
-                }
-            }
-            Err(error) => tracing::warn!(code = error.code(), "could not record a failed send"),
-        }
-    }
-
-    fn forget_uploads(&mut self, id: ClientMsgId) {
-        self.upload_failures.remove(&id);
-        self.reuploaded.remove(&id);
     }
 
     /// A wake left read positions unsent; call [`Engine::wake`] again once the frames it
@@ -508,7 +443,7 @@ impl Engine {
                     .map(|upload| upload.map(|(upload, _)| upload))
                     .collect();
                 let marked = match uploads {
-                    _ if !images.is_empty() && !self.attachments => {
+                    _ if !self.takes(&images) => {
                         unavailable.push(id);
                         continue;
                     }
@@ -833,43 +768,6 @@ impl Engine {
             Err(error) => tracing::warn!(code = error.code(), "could not record a failed send"),
         }
         self.pump(now_ms, out);
-    }
-
-    /// A send refused because its uploads are gone (expired or collected):
-    /// the images are uploaded again and the message sent with the same `client_msg_id`,
-    /// once. Whether it was.
-    fn reupload(&mut self, id: ClientMsgId, error: &v1::Error, now_ms: i64) -> bool {
-        let legacy_reason = error
-            .message
-            .strip_prefix("invalid input: ")
-            .unwrap_or(&error.message);
-        let refused_uploads = error.code() == v1::ErrorCode::AttachmentExpired
-            || (error.code() == v1::ErrorCode::Invalid && UPLOAD_REFUSALS.contains(&legacy_reason));
-        if !refused_uploads || self.reuploaded.contains(&id) {
-            return false;
-        }
-        let mut store = self.shared.store();
-        let has_images = store
-            .outbox_images(id)
-            .is_ok_and(|images| !images.is_empty());
-        if !has_images {
-            return false;
-        }
-        match store
-            .clear_uploads(id)
-            .and_then(|()| store.retry_at(id, now_ms))
-        {
-            Ok(()) => {
-                drop(store);
-                tracing::info!(reason = error.message, "uploading a message's images again");
-                self.reuploaded.insert(id);
-                true
-            }
-            Err(failure) => {
-                tracing::warn!(code = failure.code(), "could not upload images again");
-                false
-            }
-        }
     }
 
     fn on_listing(&mut self, request_id: u64, answer: Option<response::Body>, out: &mut Vec<Body>) {

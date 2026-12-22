@@ -4671,6 +4671,7 @@ dependencies = [
  "futures-util",
  "opus",
  "push-domain",
+ "push-media",
  "push-proto",
  "rand 0.9.5",
  "reqwest 0.12.28",
@@ -4684,6 +4685,7 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "turn-client-proto",
+ "unicode-normalization",
  "uuid",
  "zeroize",
 ]

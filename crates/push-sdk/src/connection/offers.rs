@@ -14,7 +14,33 @@ use crate::agent_actions;
 pub(super) struct Advertise {
     pub calls: bool,
     pub attachments: bool,
+    pub files: bool,
     pub agent_actions: bool,
+}
+
+/// The features the app asked for in its [`crate::Config`], other than calls.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Features {
+    pub attachments: bool,
+    pub files: bool,
+    pub agent_actions: bool,
+}
+
+impl Features {
+    pub(crate) fn of(config: &crate::Config) -> Self {
+        Self {
+            attachments: config.attachments,
+            files: config.files,
+            agent_actions: config.agent_actions,
+        }
+    }
+}
+
+/// What the serving connection takes of attachments and files: both sides list it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Offered {
+    pub attachments: bool,
+    pub files: bool,
 }
 
 pub(super) fn capabilities(advertise: Advertise) -> Vec<i32> {
@@ -22,6 +48,7 @@ pub(super) fn capabilities(advertise: Advertise) -> Vec<i32> {
     let optional = [
         (advertise.calls, Capability::Calls),
         (advertise.attachments, Capability::Attachments),
+        (advertise.files, Capability::FileAttachments),
         (advertise.agent_actions, Capability::AgentActions),
     ];
     capabilities.extend(
@@ -37,17 +64,19 @@ impl Connection {
     pub(super) fn advertise(&self, calls: bool) -> Advertise {
         Advertise {
             calls,
-            attachments: self.advertise_attachments,
-            agent_actions: self.advertise_agent_actions,
+            attachments: self.features.attachments,
+            files: self.features.files,
+            agent_actions: self.features.agent_actions,
         }
     }
 
-    /// Keeps what `ready` offers: calls, attachments, the audit status and agent actions.
-    /// Returns whether attachments are offered.
-    pub(super) fn take_offers(&self, ready: &v1::Ready, advertised_calls: bool) -> bool {
+    /// Keeps what `ready` offers: calls, attachments, files, the audit status and agent
+    /// actions. Returns what the app both asked for and the server offers.
+    pub(super) fn take_offers(&self, ready: &v1::Ready, advertised_calls: bool) -> Offered {
         let calls = advertised_calls && ready.capabilities.contains(&Capability::Calls.into());
         self.shared.set_calls_offered(Some(calls));
-        let attachments = ready.capabilities.contains(&Capability::Attachments.into());
+        let offers = |capability: Capability| ready.capabilities.contains(&capability.into());
+        let attachments = offers(Capability::Attachments);
         let max_bytes = if attachments {
             ready.attachment_max_bytes
         } else {
@@ -55,10 +84,15 @@ impl Connection {
         };
         let limit = &self.shared.attachment_max_bytes;
         limit.store(max_bytes, Ordering::SeqCst);
+        let files = self.features.files && offers(Capability::FileAttachments);
+        self.shared.files.take(ready, files);
         self.shared.take_audit_status(ready.audit.as_ref());
-        let offer = agent_actions::offered(self.advertise_agent_actions, ready);
+        let offer = agent_actions::offered(self.features.agent_actions, ready);
         self.shared.agent_actions.set(offer);
-        attachments
+        Offered {
+            attachments: self.features.attachments && attachments,
+            files,
+        }
     }
 }
 
@@ -71,11 +105,13 @@ mod tests {
         let none = Advertise {
             calls: false,
             attachments: false,
+            files: false,
             agent_actions: false,
         };
         let all = Advertise {
             calls: true,
             attachments: true,
+            files: true,
             agent_actions: true,
         };
         let audit = i32::from(Capability::AuditDisclosure);
@@ -87,6 +123,7 @@ mod tests {
                 audit,
                 Capability::Calls.into(),
                 Capability::Attachments.into(),
+                Capability::FileAttachments.into(),
                 Capability::AgentActions.into()
             ]
         );
@@ -97,6 +134,14 @@ mod tests {
         assert_eq!(
             capabilities(only_actions),
             [audit, Capability::AgentActions.into()]
+        );
+        let only_files = Advertise {
+            files: true,
+            ..none
+        };
+        assert_eq!(
+            capabilities(only_files),
+            [audit, Capability::FileAttachments.into()]
         );
     }
 }

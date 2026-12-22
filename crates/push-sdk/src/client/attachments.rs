@@ -2,16 +2,16 @@
 //! images and sent once the outbox has uploaded them; full images come through
 //! short-lived links.
 
-use push_domain::{AttachmentId, ClientMsgId, ConversationId, MessageId, validate_text};
+use push_domain::{AttachmentId, ConversationId, MessageId};
 use push_proto::v1::{AttachmentLink as LinkRequest, request, response};
 
+use super::Client;
 use super::requests::unexpected;
-use super::{Client, blocking};
 use crate::SdkError;
 use crate::attachments::{AttachmentLink, ImageUpload, check_images};
-use crate::connection::unix_ms;
+use crate::download::fetch_bytes;
 use crate::engine::attachments_not_available;
-use crate::model::{Event, Message};
+use crate::model::Message;
 use crate::store::bytes;
 
 impl Client {
@@ -45,46 +45,15 @@ impl Client {
         images: Vec<ImageUpload>,
         caption: &str,
     ) -> Result<Message, SdkError> {
-        if !self.inner.attachments_enabled {
+        if !self.inner.features.attachments {
             return Err(attachments_not_available());
         }
-        check_images(
-            &images,
-            self.attachment_max_bytes()
-                .unwrap_or(crate::MAX_IMAGE_BYTES as u64),
-        )?;
-        if !caption.is_empty() {
-            validate_text(caption.as_bytes())
-                .map_err(|error| SdkError::Invalid(error.to_string()))?;
-        }
-        self.me()?;
-        if self
-            .inner
-            .shared
-            .store()
-            .conversation(conversation)?
-            .is_none()
-        {
-            return Err(SdkError::Invalid("no such conversation".to_owned()));
-        }
-        let (shared, caption) = (self.inner.shared.clone(), caption.to_owned());
-        let message = self
-            .run(async move {
-                blocking(&shared, move |store| {
-                    store.queue_images(
-                        conversation,
-                        ClientMsgId::new(),
-                        &caption,
-                        &images,
-                        unix_ms() * 1000,
-                    )
-                })
-                .await
-            })
-            .await?;
-        self.inner.shared.emit(Event::MessageAdded(message.clone()));
-        self.wake();
-        Ok(message)
+        let limit = self.attachment_max_bytes();
+        check_images(&images, limit.unwrap_or(crate::MAX_IMAGE_BYTES as u64))?;
+        self.queue_attachments(conversation, caption, move |store, id, caption, now_us| {
+            store.queue_images(conversation, id, caption, &images, now_us)
+        })
+        .await
     }
 
     /// A short-lived link to the full image of `attachment` on `message` (one the user
@@ -112,46 +81,24 @@ impl Client {
         })
     }
 
-    /// The full image of `attachment` on `message`: through a new link, renewed once if
-    /// the download is refused with 403 (the link expired, or the key that signed it was
+    /// The full image or file of `attachment` on `message`: through a new link, renewed once
+    /// if the download is refused with 403 (the link expired, or the key that signed it was
     /// rotated). When the store holds the attachment's metadata, the bytes must match its
-    /// size and SHA-256. A 404 (`not_found`) means the image is gone: its message was
-    /// deleted.
+    /// size and SHA-256, and the response's `Content-Digest` must match them too: otherwise
+    /// it fails with `integrity_error` and the app never sees the bytes. A 404 (`not_found`)
+    /// means the attachment is gone: its message was deleted. A file still being scanned
+    /// answers `scan_pending` (409); a blocked one `blocked_content` (403).
     pub async fn download_attachment(
         &self,
         message: MessageId,
         attachment: AttachmentId,
     ) -> Result<Vec<u8>, SdkError> {
-        let known = self.inner.shared.store().attachment(message, attachment)?;
-        let mut renewed = false;
-        loop {
-            let link = self.attachment_link(message, attachment).await?;
-            let api = self.inner.attachments.clone();
-            let max = known.as_ref().map(|known| known.size);
-            let fetched = self
-                .run(async move { Ok(api.download(&link.url, max).await) })
-                .await?;
-            match fetched {
-                Ok(image) => {
-                    if let Some(known) = &known {
-                        use sha2::Digest;
-                        if sha2::Sha256::digest(&image).as_slice() != known.sha256.as_slice() {
-                            return Err(SdkError::Network(
-                                "the image does not match its SHA-256".to_owned(),
-                            ));
-                        }
-                    }
-                    return Ok(image);
-                }
-                Err(failure) if failure.status() == Some(403) && !renewed => renewed = true,
-                Err(failure) => return Err(failure.into_error()),
-            }
-        }
+        self.download_with(message, attachment, fetch_bytes).await
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
     use std::time::Duration;
@@ -164,9 +111,9 @@ mod tests {
     use crate::testing::{AutoGateway, FAKE_THUMBNAIL, FakeAuth};
     use crate::{Client, Config, Events, MemorySecretStore, Platform, SdkError};
 
-    const WITHIN: Duration = Duration::from_secs(10);
+    pub(in crate::client) const WITHIN: Duration = Duration::from_secs(10);
 
-    fn png(marker: u8) -> ImageUpload {
+    pub(in crate::client) fn png(marker: u8) -> ImageUpload {
         let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
         bytes.extend(std::iter::repeat_n(marker, 64));
         ImageUpload {
@@ -176,18 +123,18 @@ mod tests {
     }
 
     /// A signed-in client of [`AutoGateway`], on a database that outlives it.
-    struct Auto {
-        client: Client,
-        events: Events,
-        auth: FakeAuth,
-        gateway: AutoGateway,
-        secrets: Arc<MemorySecretStore>,
+    pub(in crate::client) struct Auto {
+        pub(in crate::client) client: Client,
+        pub(in crate::client) events: Events,
+        pub(in crate::client) auth: FakeAuth,
+        pub(in crate::client) gateway: AutoGateway,
+        pub(in crate::client) secrets: Arc<MemorySecretStore>,
         database: String,
         _keep: rusqlite::Connection,
     }
 
     impl Auto {
-        async fn start() -> Self {
+        pub(in crate::client) async fn start() -> Self {
             let auth = FakeAuth::start().await;
             let gateway = AutoGateway::start(auth.identity.clone()).await;
             let database = format!("file:images-{}?mode=memory&cache=shared", Uuid::now_v7());
@@ -209,7 +156,7 @@ mod tests {
             }
         }
 
-        fn open(
+        pub(in crate::client) fn open(
             auth: &FakeAuth,
             gateway: &AutoGateway,
             database: &str,
@@ -218,7 +165,7 @@ mod tests {
             Self::open_with(auth, gateway, database, secrets, true)
         }
 
-        fn open_with(
+        pub(in crate::client) fn open_with(
             auth: &FakeAuth,
             gateway: &AutoGateway,
             database: &str,
@@ -228,13 +175,14 @@ mod tests {
             let config = Config {
                 request_timeout: Duration::from_secs(5),
                 attachments,
+                files: attachments,
                 ..Config::new(&auth.url, &gateway.url, database)
             };
             Client::open(config, secrets.clone()).unwrap()
         }
 
         /// Drops the client as a crash would, and opens it again on the same database.
-        fn restart(&mut self) {
+        pub(in crate::client) fn restart(&mut self) {
             let (client, events) =
                 Self::open(&self.auth, &self.gateway, &self.database, &self.secrets);
             drop(std::mem::replace(&mut self.client, client));
@@ -242,12 +190,12 @@ mod tests {
         }
 
         /// Connects and opens a direct conversation with someone.
-        async fn conversation(&self) -> ConversationId {
+        pub(in crate::client) async fn conversation(&self) -> ConversationId {
             self.client.connect().unwrap();
             self.client.open_direct(UserId::new()).await.unwrap().id
         }
 
-        async fn event(&mut self, wanted: impl Fn(&Event) -> bool) -> Event {
+        pub(in crate::client) async fn event(&mut self, wanted: impl Fn(&Event) -> bool) -> Event {
             loop {
                 let event = tokio::time::timeout(WITHIN, self.events.next())
                     .await
@@ -259,7 +207,7 @@ mod tests {
             }
         }
 
-        async fn sent(&mut self, queued: &Message) -> Message {
+        pub(in crate::client) async fn sent(&mut self, queued: &Message) -> Message {
             let id = queued.client_msg_id;
             match self
                 .event(
@@ -273,7 +221,7 @@ mod tests {
         }
     }
 
-    async fn until(what: &str, done: impl Fn() -> bool) {
+    pub(in crate::client) async fn until(what: &str, done: impl Fn() -> bool) {
         let deadline = tokio::time::Instant::now() + WITHIN;
         while !done() {
             assert!(tokio::time::Instant::now() < deadline, "{what} within 10 s");

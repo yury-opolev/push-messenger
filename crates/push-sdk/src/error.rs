@@ -73,6 +73,10 @@ pub enum SdkError {
     /// The server could not be reached.
     #[error("network: {0}")]
     Network(String),
+    /// A downloaded file does not match its SHA-256 or its `Content-Digest`: its bytes
+    /// were never handed to the app. Repeating the download unchanged does not help.
+    #[error("integrity_error: {0}")]
+    Integrity(String),
     /// The local database failed.
     #[error("local storage: {0}")]
     Storage(String),
@@ -109,6 +113,7 @@ impl SdkError {
             Self::Invalid(_) => "invalid",
             Self::UnexpectedAnswer(_) => "unexpected_answer",
             Self::Network(_) => "network",
+            Self::Integrity(_) => "integrity_error",
             Self::Storage(_) => "storage",
             Self::Secrets(_) => "secrets",
             Self::Signer(_) => "signer",
@@ -299,6 +304,17 @@ mod tests {
         assert_eq!(bare.audit_notice(), None);
         assert_eq!(SdkError::Closed.code(), "closed");
         assert_eq!(SdkError::Disconnected.code(), "disconnected");
+    }
+
+    #[test]
+    fn a_file_that_fails_its_digest_is_an_integrity_error() {
+        let error = SdkError::Integrity("the file does not match its SHA-256".to_owned());
+        assert_eq!(error.code(), "integrity_error");
+        assert!(!error.is_retryable());
+        assert_eq!(
+            error.to_string(),
+            "integrity_error: the file does not match its SHA-256"
+        );
     }
 
     #[test]
