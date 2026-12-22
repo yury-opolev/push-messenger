@@ -1,0 +1,14 @@
+{{- /* The hash blocklist of attachments.hashBlocklist.digests; message-svc reads it again while running. */ -}}
+{{- if and .Values.attachments.enabled .Values.attachments.hashBlocklist.digests (not .Values.attachments.hashBlocklist.existingConfigMap) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "push.blocklistConfigMap" . }}
+  labels:
+    {{- include "push.labels" (dict "root" . "component" "attachment-blocklist") | nindent 4 }}
+data:
+  sha256.txt: |
+    {{- range .Values.attachments.hashBlocklist.digests }}
+    {{ lower . }}
+    {{- end }}
+{{- end }}

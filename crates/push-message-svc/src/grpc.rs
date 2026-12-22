@@ -38,10 +38,10 @@ pub use accounts::AccountsApi;
 /// The `Messaging` service: what the gateway calls for a connected device. The gateway
 /// passes the user and device it verified.
 pub struct MessagingApi<S, C, N> {
-    messaging: Arc<Messaging<S, C, N>>,
+    pub(crate) messaging: Arc<Messaging<S, C, N>>,
     presence: Arc<dyn PresenceStates>,
-    calls: Option<Arc<dyn CallsApi>>,
-    attachments: Option<AttachmentSettings>,
+    pub(crate) calls: Option<Arc<dyn CallsApi>>,
+    pub(crate) attachments: Option<AttachmentSettings>,
 }
 
 impl<S, C, N> MessagingApi<S, C, N> {
@@ -103,8 +103,7 @@ where
             .identify(device, user, issued_at)
             .await
             .map_err(domain_error)?;
-        let calls = self.calls.is_some();
-        let identified = disclosure::identified(&self.messaging, calls, user).await?;
+        let identified = disclosure::identified(self, user).await?;
         Ok(Response::new(identified))
     }
 

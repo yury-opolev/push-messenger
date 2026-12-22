@@ -29,6 +29,11 @@ pub use reconcile::reconcile;
 /// The most bytes of a file that [`detect`] reads.
 pub const MAX_HEAD_BYTES: usize = 64 * 1024;
 
+/// Every group name an admin may list in a file policy, sorted.
+pub fn group_names() -> Vec<&'static str> {
+    groups::names()
+}
+
 /// The media type of content whose type is unknown.
 pub const OCTET_STREAM: &str = groups::OCTET_STREAM;
 

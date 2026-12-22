@@ -217,3 +217,12 @@ fn every_detectable_type_is_in_the_table() {
         assert_eq!(Detected::of(entry.media_type).media_type, entry.media_type);
     }
 }
+
+#[test]
+fn the_group_names_are_the_ones_a_policy_accepts() {
+    let names = super::group_names();
+    assert!(names.len() > 10 && names.windows(2).all(|pair| pair[0] < pair[1]));
+    for name in names {
+        assert!(FilePolicy::parse(PolicyMode::Any, &strings(&[name]), &[], &[]).is_ok());
+    }
+}

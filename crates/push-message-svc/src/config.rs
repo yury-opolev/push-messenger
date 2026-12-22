@@ -49,6 +49,7 @@ use push_store::{DatabaseTarget, DatabaseVars, StoreOptions, postgres_auth};
 /// | `PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS` | upload bodies buffered at once by this process, 1 to 256; each may hold up to `PUSH_ATTACHMENT_MAX_BYTES`, and an upload over the cap is refused `RESOURCE_EXHAUSTED` `RATE_LIMITED` (retry after 1 s) | `8` |
 /// | `PUSH_ATTACHMENT_LINK_KEY` (or `_FILE`) | base64 of at least 32 bytes, the HMAC key of download links; reloadable like the internal tokens | required when attachments are enabled |
 /// | `PUSH_ATTACHMENT_LINK_KEY_SECONDARY` (or `_FILE`) | overlap only: the standby link key, same rules, different from the primary; links signed with it still verify | required with overlap and a link key, refused otherwise |
+/// | `PUSH_ATTACHMENT_FILES_*`, `PUSH_ATTACHMENT_MAX_FILE_BYTES`, `PUSH_ATTACHMENT_STORAGE_PER_USER_BYTES` and other file settings | files besides images, their policy, size and storage limits; the full table is in [`crate::FilesConfig`] | files off |
 #[derive(Clone, PartialEq, Eq)]
 pub struct Config {
     pub database: DatabaseTarget,
@@ -88,160 +89,11 @@ const RELOADABLE: [&str; 8] = [
     "PUSH_ATTACHMENT_LINK_KEY_SECONDARY",
 ];
 
-/// Image attachments (spec 2026-12-09 image attachments §3).
-#[derive(Clone, PartialEq, Eq)]
-pub struct AttachmentsConfig {
-    pub bytes: crate::ByteConfig,
-    /// Whether uploads, sends with attachments and links are served
-    /// (`PUSH_ATTACHMENTS_ENABLED`).
-    pub enabled: bool,
-    /// The largest upload, in bytes received (`PUSH_ATTACHMENT_MAX_BYTES`).
-    pub max_bytes: u64,
-    /// The most pixels of an image (`PUSH_ATTACHMENT_MAX_PIXELS`).
-    pub max_pixels: u64,
-    /// Uploads per user per rolling hour (`PUSH_ATTACHMENT_UPLOADS_PER_HOUR`).
-    pub uploads_per_hour: u32,
-    /// Bytes received per user per rolling 24 hours (`PUSH_ATTACHMENT_BYTES_PER_DAY`).
-    pub bytes_per_day: u64,
-    /// How long a download link works (`PUSH_ATTACHMENT_LINK_TTL_S`).
-    pub link_ttl: Duration,
-    /// Images decoded at once by this process
-    /// (`PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES`).
-    pub max_concurrent_decodes: usize,
-    /// Upload bodies buffered at once by this process
-    /// (`PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS`).
-    pub max_concurrent_uploads: usize,
-    /// The link HMAC key, base64 as configured (`PUSH_ATTACHMENT_LINK_KEY`).
-    pub link_key: Option<String>,
-    /// Its standby during a rotation (`PUSH_ATTACHMENT_LINK_KEY_SECONDARY`).
-    pub link_key_secondary: Option<String>,
-}
-
-impl Default for AttachmentsConfig {
-    fn default() -> Self {
-        Self {
-            bytes: crate::ByteConfig::default(),
-            enabled: false,
-            max_bytes: 10 * 1024 * 1024,
-            max_pixels: 40_000_000,
-            uploads_per_hour: 60,
-            bytes_per_day: 200 * 1024 * 1024,
-            link_ttl: Duration::from_secs(300),
-            max_concurrent_decodes: 1,
-            max_concurrent_uploads: 8,
-            link_key: None,
-            link_key_secondary: None,
-        }
-    }
-}
-
-impl std::fmt::Debug for AttachmentsConfig {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("AttachmentsConfig")
-            .field("enabled", &self.enabled)
-            .field("max_bytes", &self.max_bytes)
-            .field("max_pixels", &self.max_pixels)
-            .field("uploads_per_hour", &self.uploads_per_hour)
-            .field("bytes_per_day", &self.bytes_per_day)
-            .field("link_ttl", &self.link_ttl)
-            .field("max_concurrent_decodes", &self.max_concurrent_decodes)
-            .field("max_concurrent_uploads", &self.max_concurrent_uploads)
-            .field("link_key", &self.link_key.as_ref().map(|_| "<redacted>"))
-            .field(
-                "link_key_secondary",
-                &self.link_key_secondary.as_ref().map(|_| "<redacted>"),
-            )
-            .finish()
-    }
-}
-
-impl AttachmentsConfig {
-    fn from_lookup(
-        lookup: &impl Fn(&str) -> Option<String>,
-        overlap: bool,
-    ) -> Result<Self, ConfigError> {
-        const KEY: &str = "PUSH_ATTACHMENT_LINK_KEY";
-        const SECONDARY: &str = "PUSH_ATTACHMENT_LINK_KEY_SECONDARY";
-        let enabled = flag(lookup, "PUSH_ATTACHMENTS_ENABLED", false)?;
-        let link_key = push_credentials::application_secret(lookup, KEY).map_err(problem)?;
-        if enabled && link_key.is_none() {
-            return Err(ConfigError::Missing(KEY));
-        }
-        let link_key_secondary = push_credentials::secondary_application_secret(
-            lookup,
-            KEY,
-            SECONDARY,
-            overlap,
-            link_key.is_some(),
-        )
-        .map_err(problem)?;
-        if let Some(key) = &link_key {
-            crate::attachments::LinkKeys::checked(key, link_key_secondary.as_deref()).map_err(
-                |(rejected, reason)| {
-                    redacted(
-                        match rejected {
-                            Rejected::Primary => KEY,
-                            Rejected::Secondary => SECONDARY,
-                        },
-                        reason,
-                    )
-                },
-            )?;
-        }
-        Ok(Self {
-            bytes: crate::ByteConfig::from_lookup(lookup).map_err(|_| {
-                redacted(
-                    "PUSH_ATTACHMENT_STORE",
-                    "incomplete or invalid byte storage configuration".into(),
-                )
-            })?,
-            enabled,
-            max_bytes: number_in(
-                lookup,
-                "PUSH_ATTACHMENT_MAX_BYTES",
-                10 * 1024 * 1024,
-                1..=100 * 1024 * 1024,
-            )?,
-            max_pixels: number_in(
-                lookup,
-                "PUSH_ATTACHMENT_MAX_PIXELS",
-                40_000_000,
-                1..=u64::MAX,
-            )?,
-            uploads_per_hour: number_in(
-                lookup,
-                "PUSH_ATTACHMENT_UPLOADS_PER_HOUR",
-                60,
-                1..=u32::MAX,
-            )?,
-            bytes_per_day: number_in(
-                lookup,
-                "PUSH_ATTACHMENT_BYTES_PER_DAY",
-                200 * 1024 * 1024,
-                1..=u64::MAX,
-            )?,
-            link_ttl: seconds_in(lookup, "PUSH_ATTACHMENT_LINK_TTL_S", 300, 30..=3600)?,
-            max_concurrent_decodes: number_in(
-                lookup,
-                "PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES",
-                1,
-                1..=64,
-            )?,
-            max_concurrent_uploads: number_in(
-                lookup,
-                "PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS",
-                8,
-                1..=256,
-            )?,
-            link_key,
-            link_key_secondary,
-        })
-    }
-}
+mod attachments_config;
+pub use attachments_config::AttachmentsConfig;
 
 /// A whole number within `range`, or `default` when unset or empty.
-fn number_in<T>(
+pub(crate) fn number_in<T>(
     lookup: &impl Fn(&str) -> Option<String>,
     name: &'static str,
     default: T,
@@ -660,7 +512,7 @@ pub(crate) fn problem(problem: ConfigProblem) -> ConfigError {
 }
 
 /// `true` or `false`; `default` when unset or empty.
-fn flag(
+pub(crate) fn flag(
     lookup: &impl Fn(&str) -> Option<String>,
     name: &'static str,
     default: bool,
@@ -687,7 +539,7 @@ fn redacted(name: &'static str, reason: String) -> ConfigError {
 }
 
 /// A variable parsed as `T`, or `default` when it is unset or empty.
-fn parsed<T>(
+pub(crate) fn parsed<T>(
     lookup: &impl Fn(&str) -> Option<String>,
     name: &'static str,
     default: T,
@@ -1263,6 +1115,7 @@ mod tests {
                 max_concurrent_uploads: 8,
                 link_key: None,
                 link_key_secondary: None,
+                files: crate::FilesConfig::default(),
             }
         );
     }

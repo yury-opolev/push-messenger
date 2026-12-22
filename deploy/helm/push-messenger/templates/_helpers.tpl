@@ -1185,6 +1185,7 @@ numbers in the ranges the services accept at start, also with attachments off.
 {{- include "push.checkInteger" (dict "name" (printf "attachments.%s" (index $limit 0)) "value" (index $attachments (index $limit 0)) "min" (index $limit 1) "max" (index $limit 2)) -}}
 {{- end -}}
 {{- include "push.checkAttachmentStorage" . -}}
+{{- include "push.checkAttachmentFiles" . -}}
 {{- end -}}
 
 {{/*

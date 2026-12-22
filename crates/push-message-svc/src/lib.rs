@@ -12,11 +12,16 @@
 mod agent_actions;
 mod attachment_bytes;
 mod attachment_ops;
+mod attachment_settings;
 mod attachments;
 mod audit;
 mod audit_backfill;
 mod audit_run;
+mod blocklist;
+pub use blocklist::{BlocklistError, HashBlocklist};
+mod files_config;
 pub use attachment_ops::attachment_operation;
+pub use files_config::FilesConfig;
 mod byte_config;
 pub use attachment_bytes::AttachmentBytes;
 pub use byte_config::ByteConfig;

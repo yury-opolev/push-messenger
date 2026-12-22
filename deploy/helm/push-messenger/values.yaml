@@ -279,7 +279,8 @@ messageSvc:
     # Room for image attachments: memory is about
     #   attachments.maxConcurrentDecodes x 12 x attachments.maxPixels
     #   + attachments.maxConcurrentUploads x attachments.maxBytes + ~100 MiB baseline,
-    # plus processed outputs and active storage streams x segment/provider buffers.
+    # plus attachments.files.maxConcurrentUploads x attachments.files.maxBytes with files on
+    # (the chart refuses a limit below the sum), and active storage streams x segment/provider buffers.
     # Storage/download streaming does not remove bounded image-processing buffers.
     # 1 x 480 MB + 8 x 10 MiB + 100 MiB = about 660 MB with the defaults.
     limits:
@@ -358,6 +359,43 @@ attachments:
   # Attachment requests (uploads and downloads) each gateway replica serves at once,
   # 1 to 4096; one more is answered 503 with Retry-After.
   maxConcurrentRequests: 64
+  # Storage quota of each user: stored bytes of images and files together, 0 to
+  # 1125899906842624; 0 is unlimited. A refused upload is 413 quota_exceeded with the bytes
+  # left, and a deleted message gives its bytes back. The upload rates above do not.
+  quota:
+    perUserBytes: 2147483648
+  # Files besides images (docs/attachments.md). Off until a release that accepts uploads
+  # of files is deployed everywhere; then clients see "[file: name, size]" text from older
+  # versions. Needs attachments.enabled. The service refuses what the chart refuses.
+  files:
+    enabled: false
+    # allowlist: only allow; denylist: all but deny; any: everything, unknown content too.
+    policy: allowlist
+    # Groups or exact media types (type/subtype), see the groups in docs/attachments.md.
+    allow: [pdf, text, markdown, csv, json, xml, log, office, opendocument, zip, gzip, tar, 7z, audio, video]
+    deny: []
+    # Refused under every policy; an exact type in allow lifts it only with overrideAlwaysDeny.
+    alwaysDeny: [executables, scripts, installers]
+    overrideAlwaysDeny: false
+    # The largest file in bytes, 1 to 104857600 (buffered uploads); 26214400 at most with
+    # attachments.store.type postgres. Both services enforce it.
+    maxBytes: 26214400
+    # File bytes received per user per rolling 24 hours, at least maxBytes. 0: four times
+    # maxBytes.
+    bytesPerDay: 0
+    # File uploads each message-svc replica buffers at once, 1 to 64, each up to maxBytes:
+    # keep messageSvc.resources.limits.memory above the sum in its comment, plus
+    # maxConcurrentUploads x maxBytes of files.
+    maxConcurrentUploads: 2
+    # A file upload must carry its SHA-256 (Content-Digest).
+    requireUploadDigest: true
+  # SHA-256 digests (64 hex characters each) of files that are refused on upload and not
+  # served. Either list them here or name a ConfigMap whose key sha256.txt has one per
+  # line. The file is read again while the service runs.
+  hashBlocklist:
+    digests: []
+    existingConfigMap: ""
+    reloadSeconds: 30
 
 # Voice calls (docs/calls.md). Off by default; enable once every gateway and message-svc
 # replica runs a version with calls.

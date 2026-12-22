@@ -13,7 +13,7 @@ use push_credentials::startup::{redis_permanent, retry};
 use push_credentials::{
     AuthMode, AzureConfig, RedisConnector, Rejected, ReloadableSecret, SecretReloader,
 };
-use push_domain::{DomainError, Quota};
+use push_domain::DomainError;
 use push_proto::internal::v1::accounts_server::AccountsServer;
 use push_proto::internal::v1::agent_owners_server::AgentOwnersServer;
 use push_proto::internal::v1::attachments_server::AttachmentsServer;
@@ -27,9 +27,10 @@ use tokio_stream::wrappers::TcpListenerStream;
 use tokio_util::sync::CancellationToken;
 
 use crate::Listeners;
-use crate::attachments::{AttachmentSettings, AttachmentsApi, LinkKeys, run_garbage_collection};
+use crate::attachment_settings::attachment_settings;
+use crate::attachments::{AttachmentsApi, run_garbage_collection};
 use crate::calls::{CallHistory, CallHistoryApi, CallService, CallsApi, RedisCalls};
-use crate::config::{AttachmentsConfig, Config, token_pair};
+use crate::config::{Config, token_pair};
 use crate::grpc::{AccountsApi, DirectoryApi, InternalToken, InternalTokens, MessagingApi};
 use crate::metrics::Metrics;
 use crate::notify::RedisNotifier;
@@ -395,39 +396,6 @@ pub async fn serve(
 /// A configured duration as a domain time span.
 pub(crate) fn delta(duration: Duration) -> chrono::TimeDelta {
     chrono::TimeDelta::from_std(duration).unwrap_or(chrono::TimeDelta::MAX)
-}
-
-/// The attachment settings when attachments are enabled, their link keys registered with
-/// `reloader` so a rotated key file applies from the next link on.
-fn attachment_settings(
-    reloader: &SecretReloader,
-    config: &AttachmentsConfig,
-) -> anyhow::Result<Option<AttachmentSettings>> {
-    let (true, Some(key)) = (config.enabled, config.link_key.as_deref()) else {
-        return Ok(None);
-    };
-    let keys = reloader
-        .watch(
-            ("PUSH_ATTACHMENT_LINK_KEY", key),
-            config
-                .link_key_secondary
-                .as_deref()
-                .map(|secondary| ("PUSH_ATTACHMENT_LINK_KEY_SECONDARY", secondary)),
-            LinkKeys::build,
-        )
-        .map_err(crate::config::problem)?;
-    Ok(Some(AttachmentSettings {
-        keys,
-        max_bytes: config.max_bytes,
-        max_pixels: config.max_pixels,
-        quota: Quota {
-            uploads_per_hour: config.uploads_per_hour,
-            bytes_per_day: config.bytes_per_day,
-        },
-        link_ttl: delta(config.link_ttl),
-        max_concurrent_decodes: config.max_concurrent_decodes,
-        max_concurrent_uploads: config.max_concurrent_uploads,
-    }))
 }
 
 /// One internal API's token variables, primary then secondary, with their start-up values.

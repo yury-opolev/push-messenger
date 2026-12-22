@@ -454,6 +454,12 @@ message IdentifyResponse {
   repeated push.v1.Capability capabilities = 1;
   // The user's own audit status, for Ready.audit. Set only while audit is on.
   push.v1.AuditSelf audit = 2;
+  // The largest file in bytes, for Ready.attachment_max_file_bytes. Zero unless
+  // CAPABILITY_FILE_ATTACHMENTS is served.
+  uint64 attachment_max_file_bytes = 3;
+  // The bytes of storage the user has left, for Ready.attachment_quota_remaining. Unset
+  // without a storage quota or without CAPABILITY_FILE_ATTACHMENTS.
+  optional uint64 attachment_quota_remaining = 4;
 }
 
 message SendRequest {

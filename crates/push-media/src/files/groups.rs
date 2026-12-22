@@ -233,3 +233,14 @@ pub(super) fn members(group: &str) -> impl Iterator<Item = &'static str> + '_ {
         .filter(move |entry| entry.groups.contains(&group))
         .map(|entry| entry.media_type)
 }
+
+/// Every group name an admin may list, sorted and without repeats.
+pub(super) fn names() -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = TYPES
+        .iter()
+        .flat_map(|entry| entry.groups.iter().copied())
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}

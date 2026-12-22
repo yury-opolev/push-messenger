@@ -543,7 +543,6 @@ file-lines	crates/push-mcp-connections/src/runtime/tests.rs (tests)	1935
 file-lines	crates/push-message-svc/src/attachments.rs	647
 file-lines	crates/push-message-svc/src/attachments/tests.rs (tests)	1412
 file-lines	crates/push-message-svc/src/calls/mod.rs	678
-file-lines	crates/push-message-svc/src/config.rs	585
 file-lines	crates/push-message-svc/src/grpc.rs	512
 file-lines	crates/push-message-svc/src/requests/tests.rs (tests)	1476
 file-lines	crates/push-message-svc/src/server.rs	564
@@ -652,7 +651,6 @@ function-lines	crates/push-mcp-connections store_worker	68
 function-lines	crates/push-mcp-connections validate	65
 function-lines	crates/push-message-svc <AttachmentsApi as Attachments>::download	94
 function-lines	crates/push-message-svc AttachmentsApi::upload_parts	99
-function-lines	crates/push-message-svc AttachmentsConfig::from_lookup	81
 function-lines	crates/push-message-svc CallService::commit	75
 function-lines	crates/push-message-svc CallService::invite	105
 function-lines	crates/push-message-svc Config::from_lookup	107

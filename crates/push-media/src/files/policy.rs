@@ -76,7 +76,7 @@ pub enum PolicyError {
 }
 
 /// The admin's file policy, built once from the settings.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FilePolicy {
     mode: PolicyMode,
     allow: BTreeSet<String>,

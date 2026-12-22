@@ -763,6 +763,39 @@ with the existing `PUSH_MESSAGING_TOKEN`: there is nothing more to configure. On
 the gateway stops accepting attachment requests at once; requests still running get the
 same 10-second drain as WebSockets.
 
+### 8.3 File settings (message-svc only)
+
+File attachments are in progress. These settings exist, and `Ready` carries the limits, but
+the upload and download of files arrive in later stages. Leave `files.enabled` off until then.
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `PUSH_ATTACHMENT_FILES_ENABLED` | `true` or `false`: accept files besides images; needs attachments. Clients see `CAPABILITY_FILE_ATTACHMENTS` in `Ready` | `false` |
+| `PUSH_ATTACHMENT_FILES_POLICY` | `allowlist` (only the allow list), `denylist` (all but the deny list) or `any` (also unknown content) | `allowlist` |
+| `PUSH_ATTACHMENT_FILES_ALLOW` | comma-separated groups and exact media types an allowlist accepts | `pdf,text,markdown,csv,json,xml,log,office,opendocument,zip,gzip,tar,7z,audio,video` |
+| `PUSH_ATTACHMENT_FILES_DENY` | groups and types a denylist refuses | none |
+| `PUSH_ATTACHMENT_FILES_ALWAYS_DENY` | groups and types refused under every policy | `executables,scripts,installers` |
+| `PUSH_ATTACHMENT_FILES_OVERRIDE_ALWAYS_DENY` | `true` or `false`: an exact type in the allow list is accepted although it is always denied; a group never is | `false` |
+| `PUSH_ATTACHMENT_MAX_FILE_BYTES` | the largest file in bytes, 1 to 104857600; at most 26214400 with the PostgreSQL byte store | `26214400` (25 MiB) |
+| `PUSH_ATTACHMENT_STORAGE_PER_USER_BYTES` | bytes of images and files one user stores; 0 is unlimited. A refused upload is `413` `quota_exceeded` with the bytes left | `2147483648` (2 GiB) |
+| `PUSH_ATTACHMENT_FILE_BYTES_PER_DAY` | file bytes received per user per rolling 24 hours, at least `PUSH_ATTACHMENT_MAX_FILE_BYTES` | four times the largest file |
+| `PUSH_ATTACHMENT_REQUIRE_UPLOAD_DIGEST` | `true` or `false`: a file upload must carry its SHA-256 | `true` |
+| `PUSH_ATTACHMENT_HASH_BLOCKLIST_FILE` | a file of SHA-256 digests in hex, one per line, `#` starts a comment; a listed file is refused and not served | none |
+| `PUSH_ATTACHMENT_HASH_BLOCKLIST_RELOAD_SECONDS` | how often the blocklist file is read again, 1 to 3600; a bad edit keeps the previous list | `30` |
+| `PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS` | file uploads buffered at once by this process, 1 to 64, each up to the largest file | `2` |
+
+The groups are `7z`, `archive`, `audio`, `csv`, `executables`, `gzip`, `html`, `image`, `installers`,
+`json`, `log`, `markdown`, `office`, `opendocument`, `pdf`, `scripts`, `svg`, `tar`, `text`, `video`, `xml`
+and `zip`. A name that is neither a group nor a media type refuses the start-up. A typo
+cannot widen the policy. The chart refuses the same values. Its `attachments.files`,
+`attachments.quota` and `attachments.hashBlocklist` settings map to the variables above. It
+also refuses a memory limit under the decodes, the buffered uploads, the buffered files and
+100 MiB together.
+
+`Ready` carries `attachment_max_file_bytes` and the user's `attachment_quota_remaining` when
+both `CAPABILITY_ATTACHMENTS` and `CAPABILITY_FILE_ATTACHMENTS` are offered. The remaining
+bytes are unset when the quota is unlimited.
+
 ## 9. Client recipes
 
 SDK support: see [docs/sdk-bindings.md](sdk-bindings.md). The recipe below uses only the

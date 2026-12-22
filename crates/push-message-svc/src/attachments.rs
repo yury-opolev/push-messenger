@@ -16,21 +16,21 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::DateTime;
 use futures_util::{Stream, StreamExt, stream};
 use hmac::{Hmac, Mac};
 use prost::bytes::Bytes;
-use push_credentials::{Rejected, ReloadableSecret};
+use push_credentials::Rejected;
 use push_domain::{
     Attachment, AttachmentId, Clock, DeviceId, DomainError, DomainResult, Entry, GcReport,
-    Messaging, Notifier, Quota, Store, UPLOAD_TTL, UserId, check_quota,
+    Messaging, Notifier, Store, UPLOAD_TTL, UserId, check_quota,
 };
 use push_media::{Limits, MediaError};
 use push_proto::internal::v1::{
     DownloadHead, DownloadPart, DownloadRequest, UploadPart, UploadReply, attachments_server,
     download_part, upload_part,
 };
-use push_proto::v1::{self, AttachmentLinkReply, Deliver, ErrorCode};
+use push_proto::v1::{self, Deliver, ErrorCode};
 use push_proto::{error_status, id, id_bytes};
 use sha2::Sha256;
 use tokio::sync::Semaphore;
@@ -122,7 +122,13 @@ impl LinkKeys {
         primary | secondary
     }
 
-    fn sign_owner(&self, attachment: Uuid, expires_at: i64, agent: Uuid, owner: Uuid) -> String {
+    pub(crate) fn sign_owner(
+        &self,
+        attachment: Uuid,
+        expires_at: i64,
+        agent: Uuid,
+        owner: Uuid,
+    ) -> String {
         let signature = owner_mac(&self.primary, attachment, expires_at, agent, owner);
         format!(
             "owner.{owner}.{}",
@@ -186,73 +192,7 @@ pub fn link_path(attachment: Uuid, expires_at: i64, user: Uuid, signature: &str)
     format!("/v1/attachments/{attachment}?exp={expires_at}&u={user}&sig={signature}")
 }
 
-/// How message-svc serves attachments, when they are enabled.
-#[derive(Debug, Clone)]
-pub struct AttachmentSettings {
-    /// The link keys, read at every link and download, so a reload applies at once.
-    pub keys: ReloadableSecret<LinkKeys>,
-    /// The largest upload, in bytes received.
-    pub max_bytes: u64,
-    /// The most pixels of an image.
-    pub max_pixels: u64,
-    /// The upload quotas of each user.
-    pub quota: Quota,
-    /// How long a link works.
-    pub link_ttl: TimeDelta,
-    /// Images decoded at once by this process.
-    pub max_concurrent_decodes: usize,
-    /// Upload bodies buffered at once by this process, each up to `max_bytes`.
-    pub max_concurrent_uploads: usize,
-}
-
-impl AttachmentSettings {
-    /// With `keys` and the default limits: 10 MiB, 40 MP, the default quota,
-    /// 5-minute links, 1 decode and 8 buffered uploads at once.
-    pub fn new(keys: ReloadableSecret<LinkKeys>) -> Self {
-        Self {
-            keys,
-            max_bytes: 10 * 1024 * 1024,
-            max_pixels: Limits::default().max_pixels,
-            quota: Quota::default(),
-            link_ttl: TimeDelta::seconds(300),
-            max_concurrent_decodes: 1,
-            max_concurrent_uploads: 8,
-        }
-    }
-
-    /// A link to `attachment` for `user`, valid for the link TTL from `now`.
-    pub(crate) fn link(
-        &self,
-        attachment: AttachmentId,
-        user: UserId,
-        now: DateTime<Utc>,
-    ) -> AttachmentLinkReply {
-        let expires_at = micros(now + self.link_ttl);
-        let signature = self.keys.current().sign(attachment.0, expires_at, user.0);
-        AttachmentLinkReply {
-            url: link_path(attachment.0, expires_at, user.0, &signature),
-            expires_at,
-        }
-    }
-
-    pub(crate) fn owner_link(
-        &self,
-        attachment: AttachmentId,
-        agent: UserId,
-        owner: UserId,
-        now: DateTime<Utc>,
-    ) -> AttachmentLinkReply {
-        let expires_at = micros(now + self.link_ttl);
-        let signature = self
-            .keys
-            .current()
-            .sign_owner(attachment.0, expires_at, agent.0, owner.0);
-        AttachmentLinkReply {
-            url: link_path(attachment.0, expires_at, agent.0, &signature),
-            expires_at,
-        }
-    }
-}
+pub use crate::attachment_settings::AttachmentSettings;
 
 /// The answer to an attachment call while attachments are not served.
 pub(crate) fn not_available() -> Status {

@@ -16,6 +16,17 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Configuration and `Ready` limits for files (message-svc, gateway and chart, stage F4 of file
+  attachments).** message-svc reads the file policy, the largest file and the per-user storage
+  quota. It also reads the daily file bytes, the upload digest switch, the hash blocklist and the
+  file upload concurrency (`PUSH_ATTACHMENT_FILES_*`, `PUSH_ATTACHMENT_MAX_FILE_BYTES`,
+  `PUSH_ATTACHMENT_STORAGE_PER_USER_BYTES`, `PUSH_ATTACHMENT_HASH_BLOCKLIST_FILE`). It refuses a bad
+  value at start-up by name. Files stay off by default. `Identify` and `Ready` carry
+  `CAPABILITY_FILE_ATTACHMENTS`, the file size limit and the storage the user has left when files
+  are on. The blocklist file is read again while the service runs. The chart has the same
+  settings (`attachments.files`, `attachments.quota`, `attachments.hashBlocklist`). It refuses
+  what the service refuses, and a memory limit that cannot hold the buffered files. No upload of
+  files is accepted yet.
 - **File type detection, policy and name cleaning (push-media, stage F1 of file attachments).**
   `push_media::files` names a file's type from its bytes, never from its name. It reads Office,
   OpenDocument, JAR and APK containers by entry name without inflating anything. A file policy
