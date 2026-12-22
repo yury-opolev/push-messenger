@@ -1,7 +1,7 @@
 //! The bridge's log: JSON lines in `<dir>\logs\bridge.log`. Events carry names, codes,
 //! counts and durations only, never bodies, previews, plans, tokens or assertions.
 
-use std::fs::OpenOptions;
+use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -9,6 +9,8 @@ use std::sync::Mutex;
 use tracing::Subscriber;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::MakeWriter;
+
+use crate::private;
 
 /// The log file's name in `<dir>\logs`.
 pub const FILE_NAME: &str = "bridge.log";
@@ -43,18 +45,29 @@ where
         .finish()
 }
 
-/// Rotates the log if it is too large, then appends to it for the rest of the process.
-/// Returns the log's path.
+/// Opens the log (see [`open`]) and appends to it for the rest of the process. Returns
+/// the log's path.
 pub fn init(dir: &Path) -> io::Result<PathBuf> {
     let path = path(dir);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    rotate(&path, ROTATE_BYTES)?;
-    let file = OpenOptions::new().create(true).append(true).open(&path)?;
+    let file = open(&path)?;
     tracing::subscriber::set_global_default(subscriber(Mutex::new(file), filter()))
         .map_err(io::Error::other)?;
+    // Older bridges left them open to other accounts.
+    for folder in [dir, &dir.join("logs")] {
+        if let Err(error) = private::close_folder(folder) {
+            tracing::warn!(event = "folder_not_private", kind = ?error.kind());
+        }
+    }
     Ok(path)
+}
+
+/// The log `path`, rotated if it is too large.
+pub(crate) fn open(path: &Path) -> io::Result<File> {
+    if let Some(parent) = path.parent() {
+        private::make_folder(parent)?;
+    }
+    rotate(path, ROTATE_BYTES)?;
+    private::file_options().create(true).append(true).open(path)
 }
 
 /// Renames `path` to `<path>.1` (replacing it) when `path` is larger than `limit` bytes.

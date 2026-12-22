@@ -53,7 +53,7 @@ here too, this guide describes what the code does.
 | Questions to the owner | `agent.approval@1`, `agent.question@1`, `agent.choose@1`, `agent.plan-approval@1` ([built-ins](rich-messages.md#6-built-in-templates)) |
 | Status | live activity: working, waiting, idle ([activity](activity-presence.md#7-agents)) |
 | Voice calls | the owner may call the agent from their app (build with `--features voice`, a `calls` section): what they say becomes prompts, posted as `agent.transcript@1`; the replies are spoken; the speech runs in a separate voice adapter process (any engine, local or cloud); cards can be answered by voice ([voice calls](#18-voice-calls)) |
-| Stored on the machine | `config.json`, `state.json` (no secrets) and a JSON-lines log; tokens stay in memory |
+| Stored on the machine | `config.json`, `state.json` (no keys or tokens, but [private](#9-security-model)) and a JSON-lines log; tokens stay in memory |
 
 ## 2. Architecture
 
@@ -652,7 +652,7 @@ restarts."
 | Command injection | Coda gets text over JSON-RPC, never through a shell; `coda serve` is started with its arguments as a list |
 | Credentials in Coda's hands | The bridge never sets `CODA_SERVE_API_KEY` (an LLM credential in Coda's engine) and removes it from Coda's environment; stdio needs no key |
 | Logs | Names, codes, counts and durations only: never message bodies, previews, plans, typed answers, tokens or assertions |
-| Secrets at rest | Tokens stay in memory; the SDK's database is in memory; `state.json` holds ids only |
+| Secrets at rest | Tokens stay in memory; the SDK's database is in memory. `state.json` holds ids, and the texts of the agent's messages that wait for the owner's approval, as plain text. On Linux and macOS the bridge's folder (0700) and the files in it (0600, `state.json`, `config.json` and the logs) are for the owner of the account only; each start corrects wider rights of an earlier version |
 | Another local user drives the bridge | The [control channel](#access-rules) is a local pipe whose DACL admits only the user and SYSTEM, and each side checks the other's user SID (Unix: a 0600 socket in a 0700 folder and a peer uid check); it carries states, counts, names and error codes only, except the [chat peek](#chat-peek) (the owner conversation's last messages, masked, in memory only; `"peek": false` turns it off); `"control": false` turns the channel off |
 | Someone else talks to the agent by voice | Only the owner's calls are answered (the server refuses non-contacts first), one at a time; a transcript is never a `/` command. A contact the agent called itself (under the owner's `calls` policy) talks only to the backend as that contact, never to the owner's session or cards |
 | Someone connects to the agent behind the owner's back | The agent cannot accept contact requests (`owner_decides`): the owner's policy and decisions do ([§20](#20-agent-connections)); an agent's invites count for nothing |
