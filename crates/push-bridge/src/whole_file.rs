@@ -1,21 +1,24 @@
 //! Files that are written whole or not at all.
 
-use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use crate::private;
+
 /// Writes `<path>.tmp`, then renames it over `path`: a crash leaves the old file or the
-/// new one, never half of one. Makes the folder when it is missing.
+/// new one, never half of one. Makes the folder when it is missing. Both are for the user
+/// alone (see [`private`]).
 pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        private::make_folder(parent)?;
     }
     let mut temporary = path.to_owned().into_os_string();
     temporary.push(".tmp");
     let temporary = PathBuf::from(temporary);
     // The rest of a run that was stopped, or a link: neither is written through.
     let _ = std::fs::remove_file(&temporary);
-    let written = File::create_new(&temporary).and_then(|mut file| {
+    let opened = private::file_options().create_new(true).open(&temporary);
+    let written = opened.and_then(|mut file| {
         file.write_all(bytes)?;
         file.sync_all()
     });

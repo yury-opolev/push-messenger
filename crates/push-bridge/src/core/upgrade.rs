@@ -19,7 +19,6 @@ use super::{Core, Input, Internal};
 use crate::backend::{
     BackendError, ErrorKind, PermissionMode, PrepareOptions, Prepared, Restored, Started,
 };
-use crate::cards;
 use crate::commands::Command;
 use crate::control::{Reply, error};
 use crate::exe::{self, Fingerprint, Probe};
@@ -464,7 +463,7 @@ impl<M: Messenger> Core<M> {
                     .as_ref()
                     .and_then(|fingerprint| fingerprint.version.clone())
             });
-        let bypass_before = self.mode == PermissionMode::BypassPermissions;
+        let bypass_before = self.approvals.mode == PermissionMode::BypassPermissions;
         let note = format!("({} paused for an upgrade)", self.name);
         let cut = self.cut_turn(&note);
         let declined = format!("Declined: {} is being upgraded.", self.name);
@@ -652,7 +651,7 @@ impl<M: Messenger> Core<M> {
     async fn resume_after_pause(&mut self) {
         let restore_next = self.restore_next;
         let default_mode = self.options.default_mode;
-        let current_mode = self.mode;
+        let current_mode = self.approvals.mode;
         let carry = self.pending_resume.take();
         let Some(pause) = self.pause.as_mut() else {
             self.pending_resume = carry;
@@ -688,7 +687,7 @@ impl<M: Messenger> Core<M> {
         {
             Ok(started) => {
                 self.pause = None;
-                self.mode = mode;
+                self.approvals.mode = mode;
                 self.start_failing = false;
                 self.back_after_pause(folder, started, resume).await;
                 self.publish();
@@ -698,7 +697,7 @@ impl<M: Messenger> Core<M> {
             Err(failure) => {
                 self.pause = None;
                 // Approvals stay off until confirmed again, whichever start works.
-                self.mode = mode;
+                self.approvals.mode = mode;
                 self.restore_next = restore;
                 self.pending_resume = Some(resume);
                 self.retry_start(&failure, Some("restarted"));
@@ -751,7 +750,7 @@ impl<M: Messenger> Core<M> {
         ));
         if resume.bypass_before || bypass_not_restored {
             self.reply("Approvals were off before the upgrade; confirm to turn them off again.");
-            let card = cards::bypass_card(&self.name);
+            let card = self.bypass_card();
             self.post_card(card, None).await;
         }
     }

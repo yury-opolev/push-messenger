@@ -439,7 +439,7 @@ struct Core<M: Messenger> {
 
     folder: PathBuf,
     session: Option<String>,
-    mode: PermissionMode,
+    approvals: control::approvals::Approvals,
     version: Option<String>,
     engine_instance: Option<String>,
 
@@ -559,7 +559,7 @@ impl<M: Messenger> Core<M> {
             contacts: contacts::Contacts::default(),
             state,
             folder: options.default_folder.clone(),
-            mode: options.default_mode,
+            approvals: control::approvals::Approvals::new(options.default_mode),
             options,
             internal,
             owner,

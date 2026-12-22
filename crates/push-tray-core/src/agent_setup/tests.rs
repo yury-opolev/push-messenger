@@ -226,7 +226,11 @@ fn each_problem_code_has_its_sentence() {
             "unreachable",
             "The server could not be reached. Check the address and try again.",
         ),
-        ("bad_server", "The address must start with https://."),
+        (
+            "bad_server",
+            "Use only the address, such as https://chat.example.com.",
+        ),
+        ("rate_limited", "Too many tries. Wait a few minutes."),
         (
             "bad_name",
             "Use 1 to 32 small letters, digits and dashes. Start with a letter.",
@@ -255,6 +259,19 @@ fn each_problem_code_has_its_sentence() {
         let (_dir, _fake, result) = run_with(&NOTHING, &failure(code));
         assert_eq!(result, Err(sentence.to_owned()), "code {code}");
     }
+}
+
+/// The bridge's test compares its codes with the same list.
+#[test]
+fn the_tray_knows_every_code_of_the_bridge() {
+    let listed: std::collections::BTreeSet<&str> =
+        include_str!("../../../push-bridge/src/setup/codes.txt")
+            .lines()
+            .collect();
+    // These two say nothing that a person can act on: the general sentence.
+    let mut known = std::collections::BTreeSet::from(["bad_request", "failed"]);
+    known.extend(SENTENCES.iter().map(|(code, _)| *code));
+    assert_eq!(known, listed);
 }
 
 #[test]

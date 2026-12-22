@@ -23,6 +23,7 @@ pub mod logging;
 pub mod mask;
 pub mod messenger;
 pub mod peek;
+mod private;
 pub mod recorded;
 pub mod render;
 pub mod rich_body;

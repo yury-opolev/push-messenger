@@ -4,7 +4,10 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::FromRawHandle;
 use std::ptr;
-use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree};
+use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree,
+};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
     GetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
@@ -19,6 +22,11 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, MOVEFILE_REPLACE_EXISTING,
     MOVEFILE_WRITE_THROUGH, MoveFileExW,
 };
+
+/// How long a replacement or a removal is tried while something else holds the file, such
+/// as a virus scanner that reads a new file.
+const HELD_LIMIT: Duration = Duration::from_secs(1);
+const HELD_PAUSE: Duration = Duration::from_millis(20);
 
 struct Local(PSECURITY_DESCRIPTOR);
 impl Drop for Local {
@@ -207,6 +215,28 @@ pub(super) fn create_file(path: &Path) -> std::io::Result<File> {
     }
 }
 
+/// Tries again, for at most [`HELD_LIMIT`], while `attempt` fails because the file is
+/// held. Every other error comes back at once. It waits on its thread, and it assumes
+/// that no other process works on the same folder in that time: no lock stops one.
+pub(super) fn while_held(attempt: &mut dyn FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    let start = Instant::now();
+    loop {
+        match attempt() {
+            Err(error) if is_held(&error) && start.elapsed() < HELD_LIMIT => {
+                std::thread::sleep(HELD_PAUSE);
+            }
+            result => return result,
+        }
+    }
+}
+
+fn is_held(error: &std::io::Error) -> bool {
+    error.raw_os_error().is_some_and(|code| {
+        [ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION].contains(&code.cast_unsigned())
+    })
+}
+
+/// Puts `from` in the place of `to` in one step: after a failure `to` is as before.
 pub(super) fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
     // SAFETY: both paths are NUL-terminated and valid through this synchronous call.
     if unsafe {

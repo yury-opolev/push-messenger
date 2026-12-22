@@ -67,9 +67,9 @@ fn utterance(hz: f64) -> Vec<i16> {
 }
 
 /// A bridge with voice, its phone and the adapters it started.
-struct Voice {
-    h: Harness,
-    phone: Arc<FakePhone>,
+pub(super) struct Voice {
+    pub(super) h: Harness,
+    pub(super) phone: Arc<FakePhone>,
     starter: Option<Arc<ScriptedStarter>>,
 }
 
@@ -133,7 +133,7 @@ impl Voice {
     }
 
     /// Waits until `done` holds (in tokio's clock); panics after 60 s.
-    async fn until(&self, what: &str, done: impl Fn() -> bool) {
+    pub(super) async fn until(&self, what: &str, done: impl Fn() -> bool) {
         for _ in 0..6000 {
             if done() {
                 return;
@@ -734,7 +734,7 @@ fn wall(time: &str) -> (Arc<Mutex<NaiveDateTime>>, crate::voice::policy::LocalTi
 
 impl Voice {
     /// The call on the control channel.
-    fn call_info(&self) -> Option<(CallPhase, CallDirection)> {
+    pub(super) fn call_info(&self) -> Option<(CallPhase, CallDirection)> {
         self.h
             .control_status()
             .call
@@ -747,7 +747,7 @@ impl Voice {
     }
 
     /// Waits (up to 15 minutes) until the bridge places its `count`th call.
-    async fn dialed(&self, count: usize) -> FakeCall {
+    pub(super) async fn dialed(&self, count: usize) -> FakeCall {
         for _ in 0..900 {
             if self.phone.dialed().len() >= count {
                 return self.phone.wait_dialed().await;
@@ -1537,8 +1537,9 @@ async fn calls_are_advertised_while_the_adapter_listens_and_never_withdrawn_duri
     assert!(!*a.flag.borrow());
 }
 
+/// The log lines of a test, for this and `placing::saving_tests`.
 #[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
+pub(super) struct Captured(pub(super) Arc<Mutex<Vec<u8>>>);
 
 impl std::io::Write for Captured {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -1746,7 +1747,7 @@ async fn the_backend_s_call_action_rings_the_owner_with_its_reason() {
 
 /// A bridge with voice whose backend takes contacts, and bob: a person who is the agent's
 /// accepted contact.
-async fn contact_voice() -> (Voice, UserId) {
+pub(super) async fn contact_voice() -> (Voice, UserId) {
     let h = Harness::named("Coda");
     h.backend.set_accepts_contacts(true);
     let starter = then_not_found(vec![Plan::Adapter(voice_script())]);
@@ -1763,7 +1764,7 @@ async fn contact_voice() -> (Voice, UserId) {
 }
 
 /// The backend's `call` action to `to`; its result, once answered.
-fn call_action(
+pub(super) fn call_action(
     v: &Voice,
     to: &str,
     reason: Option<&str>,

@@ -29,8 +29,9 @@ const DEVICE_NAMES: [&str; 22] = [
 ];
 
 /// Each problem code of the bridge's `setup`, with its sentence (spec 6.3). `bad_request`
-/// and `failed` have no sentence of their own.
-const SENTENCES: [(&str, &str); 9] = [
+/// and `failed` have no sentence of their own. The codes are those of push-bridge's
+/// `setup/codes.txt`.
+const SENTENCES: [(&str, &str); 10] = [
     (
         "code_refused",
         "The code is wrong, used or too old. Make a new agent in the web app and use its code.",
@@ -39,7 +40,11 @@ const SENTENCES: [(&str, &str); 9] = [
         "unreachable",
         "The server could not be reached. Check the address and try again.",
     ),
-    ("bad_server", "The address must start with https://."),
+    (
+        "bad_server",
+        "Use only the address, such as https://chat.example.com.",
+    ),
+    ("rate_limited", "Too many tries. Wait a few minutes."),
     ("bad_name", BAD_NAME),
     (
         "already_set_up",

@@ -31,14 +31,13 @@ cognitive	crates/push-blob ObjectBlobStore::page_objects	17
 cognitive	crates/push-blob build	18
 cognitive	crates/push-blob lookup_captures_configuration_without_reading_process_environment (tests)	12
 cognitive	crates/push-bridge <CodaBackend as Backend>::command	14
-cognitive	crates/push-bridge <CodaBackend as Backend>::start	12
 cognitive	crates/push-bridge <ManualStarter as Starter>::start (tests)	15
 cognitive	crates/push-bridge Bridge::run	13
 cognitive	crates/push-bridge CallsConfig::validate	14
 cognitive	crates/push-bridge Config::validate	19
 cognitive	crates/push-bridge Core::approved	13
 cognitive	crates/push-bridge Core::command	11
-cognitive	crates/push-bridge Core::commanded	15
+cognitive	crates/push-bridge Core::commanded	13
 cognitive	crates/push-bridge Core::dialed	12
 cognitive	crates/push-bridge Core::greet_owner_called	12
 cognitive	crates/push-bridge Core::on_call	14
@@ -262,7 +261,6 @@ cyclomatic	crates/push-blob resource	18,13
 cyclomatic	crates/push-bridge <BackendCommand as Debug>::fmt	15
 cyclomatic	crates/push-bridge <BackendEvent as Debug>::fmt	15
 cyclomatic	crates/push-bridge <CodaBackend as Backend>::command	23
-cyclomatic	crates/push-bridge <CodaBackend as Backend>::start	12
 cyclomatic	crates/push-bridge <ManualStarter as Starter>::start (tests)	13
 cyclomatic	crates/push-bridge ActionResult::from_sdk	12
 cyclomatic	crates/push-bridge Bridge::run	14
@@ -273,7 +271,7 @@ cyclomatic	crates/push-bridge Core::approved	12
 cyclomatic	crates/push-bridge Core::call_owner_if_due	11
 cyclomatic	crates/push-bridge Core::call_unanswered	19
 cyclomatic	crates/push-bridge Core::command	39
-cyclomatic	crates/push-bridge Core::commanded	13
+cyclomatic	crates/push-bridge Core::commanded	12
 cyclomatic	crates/push-bridge Core::dialed	12
 cyclomatic	crates/push-bridge Core::greet_owner_called	11
 cyclomatic	crates/push-bridge Core::on_backend	18
@@ -513,16 +511,16 @@ file-lines	crates/push-auth-core/src/owners.rs	1219
 file-lines	crates/push-auth-core/src/tests/agents.rs (tests)	1593
 file-lines	crates/push-auth-core/src/tests/owners.rs (tests)	1101
 file-lines	crates/push-blob/src/config.rs	669
-file-lines	crates/push-bridge/src/backend.rs	506
-file-lines	crates/push-bridge/src/coda/backend.rs	1405
-file-lines	crates/push-bridge/src/coda/backend/tests.rs (tests)	1574
+file-lines	crates/push-bridge/src/backend.rs	509
+file-lines	crates/push-bridge/src/coda/backend.rs	1391
+file-lines	crates/push-bridge/src/coda/backend/tests.rs (tests)	1572
 file-lines	crates/push-bridge/src/config.rs	532
 file-lines	crates/push-bridge/src/core.rs	624
 file-lines	crates/push-bridge/src/core/acting.rs	606
 file-lines	crates/push-bridge/src/core/calling.rs	539
-file-lines	crates/push-bridge/src/core/contacts.rs	549
+file-lines	crates/push-bridge/src/core/contacts.rs	550
 file-lines	crates/push-bridge/src/core/tests.rs (tests)	2249
-file-lines	crates/push-bridge/src/core/upgrade.rs	653
+file-lines	crates/push-bridge/src/core/upgrade.rs	652
 file-lines	crates/push-bridge/src/core/voice.rs	524
 file-lines	crates/push-bridge/src/core/voice_tests.rs (tests)	1930
 file-lines	crates/push-bridge/src/main.rs	709
@@ -599,11 +597,10 @@ function-lines	crates/push-blob EncryptedBlobStore::get_at	112
 function-lines	crates/push-blob EncryptedBlobStore::put_at	75
 function-lines	crates/push-blob ObjectBlobStore::page_objects	84
 function-lines	crates/push-blob build	65
-function-lines	crates/push-bridge <CodaBackend as Backend>::command	127
-function-lines	crates/push-bridge <CodaBackend as Backend>::start	96
+function-lines	crates/push-bridge <CodaBackend as Backend>::command	117
 function-lines	crates/push-bridge Bridge::run	86
 function-lines	crates/push-bridge Core::approved	69
-function-lines	crates/push-bridge Core::command	77
+function-lines	crates/push-bridge Core::command	76
 function-lines	crates/push-bridge Core::new	83
 function-lines	crates/push-bridge Core::on_backend	71
 function-lines	crates/push-bridge Core::open_contact_request	70
@@ -779,7 +776,7 @@ statements	crates/push-auth-core Auth::refresh	43
 statements	crates/push-auth-core Config::from_lookup	44
 statements	crates/push-auth-core serve_with	84
 statements	crates/push-blob EncryptedBlobStore::get_at	51
-statements	crates/push-bridge <CodaBackend as Backend>::command	60
+statements	crates/push-bridge <CodaBackend as Backend>::command	52
 statements	crates/push-bridge Router::on_audio	42
 statements	crates/push-bridge Session::on_notification	53
 statements	crates/push-bridge parse	44
