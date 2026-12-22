@@ -591,7 +591,9 @@ async fn run(dir: &Path, claude: Option<Channel>) -> Result<(), Failure> {
                     None => backend,
                 })
             }
-            None => claude_channel::other_backend(claude.clone(), echo, backend_sender),
+            None => {
+                claude_channel::other_backend(claude.clone(), config.tools, echo, backend_sender)
+            }
         };
         let mut bridge = Bridge::new(
             messenger,

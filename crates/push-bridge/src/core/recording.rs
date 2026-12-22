@@ -107,6 +107,7 @@ impl<M: Messenger> Core<M> {
                 .as_ref()
                 .map(|peer| peer.handle.clone())
                 .filter(|handle| !handle.is_empty()),
+            is_own_agent: peer.as_ref().is_some_and(|peer| self.is_own_agent(peer)),
             agent: peer.is_some_and(|peer| peer.agent),
             recorded: self.recorded(chat.direct().unwrap_or(self.conversation)),
         }

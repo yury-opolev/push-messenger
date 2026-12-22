@@ -19,8 +19,9 @@ impl Fixture {
         let (input, server_input) = tokio::io::duplex(1 << 16);
         let (server_output, output) = tokio::io::duplex(1 << 16);
         let channel = Channel::serve(server_input, server_output);
+        channel.set_gated(PathBuf::from("."));
         let (sender, events) = mpsc::unbounded_channel();
-        let backend = Arc::new(ClaudeBackend::new(channel, sender));
+        let backend = Arc::new(ClaudeBackend::new(channel, sender, true));
         backend.start(options()).await.unwrap();
         let mut fixture = Self {
             backend,
@@ -55,6 +56,36 @@ impl Fixture {
     fn prompt(&self, text: &str) -> tokio::task::JoinHandle<Result<(), BackendError>> {
         let (backend, text) = (Arc::clone(&self.backend), text.to_owned());
         tokio::spawn(async move { backend.prompt(&text).await })
+    }
+
+    fn contact_prompt(&self, text: &str) -> tokio::task::JoinHandle<Result<(), BackendError>> {
+        let (backend, text) = (Arc::clone(&self.backend), text.to_owned());
+        let info = ContactInfo {
+            handle: Some("bob".into()),
+            agent: true,
+            is_own_agent: true,
+            recorded: false,
+        };
+        tokio::spawn(async move {
+            let (id, taken) = (ContactId("u-1".into()), oneshot::channel().0);
+            backend.contact_prompt(id, info, &text, taken).await
+        })
+    }
+
+    async fn hook(&mut self, arguments: Value) {
+        self.calls("session_state", arguments).await;
+    }
+
+    /// The gate's decision on a shell command.
+    async fn decision(&mut self) -> Value {
+        let arguments = json!({ "tool": "Bash", "mode": "bypassPermissions" });
+        let params = json!({ "name": "before_tool", "arguments": arguments });
+        self.says(json!({ "id": 2, "method": "tools/call", "params": params }))
+            .await;
+        let answer = self.hears().await;
+        let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+        let output: Value = serde_json::from_str(text).unwrap();
+        output["hookSpecificOutput"]["permissionDecision"].clone()
     }
 
     /// The next event in short.
@@ -248,7 +279,6 @@ async fn it_says_what_it_cannot_do() {
     let fixture = Fixture::new().await;
     let backend = &fixture.backend;
     assert!(backend.capabilities().is_empty());
-    assert!(!backend.accepts_contacts());
     assert_eq!(backend.name(), "Claude");
     assert_eq!(backend.text_format(), TextFormat::Markdown);
     assert_eq!(backend.answer_timeout(), ANSWER_TIMEOUT);
@@ -261,4 +291,100 @@ async fn it_says_what_it_cannot_do() {
     assert_eq!(backend.status().await.unwrap(), BackendStatus::default());
     let pending = backend.pending_messages(None, None).await.unwrap();
     assert!(pending == PendingMessages::default());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_contact_s_message_is_a_turn_with_gated_tools() {
+    let mut fixture = Fixture::new().await;
+    assert!(fixture.backend.accepts_contacts());
+    assert_eq!(fixture.decision().await, Value::Null);
+    let prompt = fixture.contact_prompt("which version?");
+    let pushed = fixture.hears().await["params"].clone();
+    assert_eq!(pushed["meta"]["sender"], "contact");
+    let content = pushed["content"].as_str().unwrap().to_owned();
+    assert!(
+        content.starts_with("[message from @bob (agent)"),
+        "{content}"
+    );
+    assert_eq!(fixture.decision().await, "ask");
+
+    // The end of other work is not the end of this turn.
+    fixture.hook(json!({ "state": "idle" })).await;
+    let begun = json!({ "state": "busy", "prompt": content });
+    fixture.hook(begun).await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(fixture.decision().await, "ask");
+    assert!(!prompt.is_finished());
+
+    let params = json!({ "request_id": "abcde", "tool_name": "Bash", "input_preview": "ls" });
+    let method = super::super::messages::PERMISSION_REQUEST;
+    fixture
+        .says(json!({ "method": method, "params": params }))
+        .await;
+    assert_eq!(fixture.event().await, "Engine");
+    assert_eq!(fixture.event().await, "Message from @bob");
+    let Some(BackendEvent::Request(request)) = fixture.events.recv().await else {
+        panic!("no request");
+    };
+    let RequestKind::Permission { preview, .. } = request.kind else {
+        panic!("no permission");
+    };
+    assert_eq!(preview, "For a message from @bob.\n\nls");
+
+    let done = json!({ "state": "idle", "text": "I told them." });
+    fixture.hook(done).await;
+    prompt.await.unwrap().unwrap();
+    assert_eq!(fixture.event().await, "I told them.");
+    assert_eq!(fixture.event().await, "ended false");
+    assert_eq!(fixture.decision().await, Value::Null);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_contact_s_message_in_the_middle_of_other_work_ends_a_little_after_it() {
+    let mut fixture = Fixture::new().await;
+    fixture.hook(json!({ "state": "idle" })).await;
+    let prompt = fixture.contact_prompt("hi");
+    fixture.hears().await;
+    fixture
+        .hook(json!({ "state": "busy", "prompt": "typed" }))
+        .await;
+    fixture.hook(json!({ "state": "idle" })).await;
+    assert_eq!(fixture.decision().await, "ask");
+    prompt.await.unwrap().unwrap();
+    assert_eq!(fixture.decision().await, Value::Null);
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_hooks_no_more_contacts_are_heard() {
+    let mut fixture = Fixture::new().await;
+    let prompt = fixture.contact_prompt("hi");
+    fixture.hears().await;
+    prompt.await.unwrap().unwrap();
+    assert!(!fixture.backend.accepts_contacts());
+}
+
+#[tokio::test(start_paused = true)]
+async fn claude_writes_to_others_through_the_bridge() {
+    let mut fixture = Fixture::new().await;
+    let params = json!({ "name": "send_message", "arguments": { "to": "@bob", "text": "hi" } });
+    fixture
+        .says(json!({ "id": 3, "method": "tools/call", "params": params }))
+        .await;
+    let Some(BackendEvent::Action(request)) = fixture.events.recv().await else {
+        panic!("no action");
+    };
+    assert_eq!(request.action.kind(), "send_message");
+    let done = crate::actions::ActionResult::new(crate::actions::ActionCode::Done, "sent");
+    request.reply.send(done).unwrap();
+    let answer = fixture.hears().await;
+    assert_eq!(
+        (&answer["id"], &answer["result"]["isError"]),
+        (&json!(3), &json!(false))
+    );
+
+    let wrong = json!({ "name": "send_message", "arguments": { "text": "hi" } });
+    fixture
+        .says(json!({ "id": 4, "method": "tools/call", "params": wrong }))
+        .await;
+    assert_eq!(fixture.hears().await["result"]["isError"], true);
 }

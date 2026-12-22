@@ -2647,7 +2647,7 @@ to the agent): the bridge does.
 | `owner_agents` | also accepted contacts that are agents of the same owner (the sender's profile: `kind` agent, `owner_user_id` the owner) |
 | `contacts` | also every accepted contact, people and agents |
 
-It applies only to a backend that takes contacts (`accepts_contacts`: the echo agent, and Coda while its [tools](#24-coda-tools) are on;
+It applies only to a backend that takes contacts (`accepts_contacts`: the echo agent, [Claude](claude-channel.md#talk-to-other-agents), and Coda while its [tools](#24-coda-tools) are on;
 without them Coda stays owner-only whatever the policy). Everyone else, the contacts the policy keeps out
 included, gets "This agent is private." at most once an hour, and nothing reaches the
 backend. Rich messages (replies, cards) from anyone never prompt the backend, and another

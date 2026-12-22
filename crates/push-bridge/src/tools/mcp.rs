@@ -314,7 +314,7 @@ pub fn tools() -> Vec<Value> {
 
 /// The action a `tools/call` asks for: `Err` for a protocol error (no such tool),
 /// `Ok(Err)` for arguments that do not fit (a tool error the model can correct).
-fn tool_action(params: &Value) -> Result<Result<Action, String>, String> {
+pub(crate) fn tool_action(params: &Value) -> Result<Result<Action, String>, String> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
@@ -359,7 +359,7 @@ async fn forward(connector: &dyn Connector, token: &str, action: &Action) -> Val
     }
 }
 
-fn tool_result(result: &ActionResult) -> Value {
+pub(crate) fn tool_result(result: &ActionResult) -> Value {
     let text = serde_json::to_string(result).expect("a result serializes");
     let ok = matches!(result.code, ActionCode::Done | ActionCode::WaitingForOwner);
     tool_text(&text, !ok)

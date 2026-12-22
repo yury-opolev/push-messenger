@@ -120,7 +120,13 @@ struct Session {
 
 impl Session {
     async fn start(folder: &Path) -> Self {
+        Self::start_with(folder, "0").await
+    }
+
+    /// `gated`: "1" when the session's hooks ask before each tool.
+    async fn start_with(folder: &Path, gated: &str) -> Self {
         let mut child = program(folder, &["claude-channel"])
+            .env("PUSH_BRIDGE_CLAUDE_GATED", gated)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -186,6 +192,29 @@ async fn the_owner_s_texts_reach_the_session_and_its_replies_come_back() {
     let sent = session.calls("reply", json!({ "text": "All green" })).await;
     assert_eq!(sent["isError"], false);
     world.wait_for_reply(chat, "All green").await;
+    assert_eq!(session.end().await, Some(0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_contact_reaches_a_session_whose_tools_are_gated() {
+    let world = World::new("claude").await;
+    let contact = UserId::new();
+    world.server.accept_contact(contact);
+    let chat = world.server.new_direct(contact);
+    let mut session = Session::start_with(&world.folder, "1").await;
+    world.wait_for_the_agent().await;
+    world.server.write(chat, contact, "which version?");
+
+    let pushed = session.hears().await["params"].clone();
+    assert_eq!(pushed["meta"]["sender"], "contact");
+    let content = pushed["content"].as_str().unwrap();
+    assert!(content.contains("@person"), "{content}");
+    let tool = json!({ "tool": "Write", "mode": "bypassPermissions" });
+    let verdict = session.calls("before_tool", tool).await;
+    let verdict = verdict["content"][0]["text"].as_str().unwrap();
+    assert!(verdict.contains("\"ask\""), "{verdict}");
+    let outgoing = session.calls("outgoing", json!({})).await;
+    assert_eq!(outgoing["isError"], false);
     assert_eq!(session.end().await, Some(0));
 }
 

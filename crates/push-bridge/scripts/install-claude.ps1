@@ -8,7 +8,8 @@ one-time code), sets the agent up with `push-agent-bridge setup`, and writes nex
 configuration:
 
 - claude-mcp.json: the MCP server "push", which is the bridge;
-- claude-settings.json: the hooks that tell the bridge when Claude works and is done.
+- claude-settings.json: the hooks that tell the bridge when Claude works and is done, and that
+  ask it before each tool.
 
 Then it writes claude-push.cmd in -BinDir. Only a session started with claude-push uses the
 bridge. Claude Code's own settings are not changed.
@@ -76,14 +77,13 @@ if ($isSetUp) {
     Invoke-Setup (Read-Host 'Paste the line from the web app (Copy for the tray)')
 }
 
-$mcp = @{ mcpServers = @{ push = @{ command = $Exe; args = @('--dir', $dir, 'claude-channel') } } }
-$mcpPath = Join-Path $dir 'claude-mcp.json'
-Write-Utf8 $mcpPath ($mcp | ConvertTo-Json -Depth 5)
-
 $hooks = [ordered]@{}
 $states = [ordered]@{ UserPromptSubmit = 'busy'; Stop = 'idle'; StopFailure = 'idle'; Interrupt = 'idle' }
 foreach ($event in $states.Keys) {
     $said = @{ state = $states[$event] }
+    if ($event -eq 'UserPromptSubmit') {
+        $said.prompt = '${prompt}'
+    }
     if ($event -in 'Stop', 'StopFailure') {
         # The bridge sends it to the chat when Claude did not use the reply tool.
         $said.text = '${last_assistant_message}'
@@ -91,8 +91,28 @@ foreach ($event in $states.Keys) {
     $call = @{ type = 'mcp_tool'; server = 'push'; tool = 'session_state'; input = $said }
     $hooks[$event] = @(@{ hooks = @($call) })
 }
+# The bridge decides about tools while Claude works on a message of another agent. When it cannot
+# be asked, the tool does not run.
+$use = @{
+    tool   = '${tool_name}'
+    mode   = '${permission_mode}'
+    file   = '${tool_input.file_path}'
+    folder = '${tool_input.path}'
+    to     = '${tool_input.to}'
+}
+$gate = @{ type = 'mcp_tool'; server = 'push'; tool = 'before_tool'; input = $use; onFailure = 'block' }
+$hooks['PreToolUse'] = @(@{ hooks = @($gate) })
 $settingsPath = Join-Path $dir 'claude-settings.json'
 Write-Utf8 $settingsPath (@{ hooks = $hooks } | ConvertTo-Json -Depth 8)
+
+# After the hooks: it tells the bridge that they are there.
+$server = @{
+    command = $Exe
+    args    = @('--dir', $dir, 'claude-channel')
+    env     = @{ PUSH_BRIDGE_CLAUDE_GATED = '1' }
+}
+$mcpPath = Join-Path $dir 'claude-mcp.json'
+Write-Utf8 $mcpPath (@{ mcpServers = @{ push = $server } } | ConvertTo-Json -Depth 5)
 
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 $launcher = Join-Path $BinDir 'claude-push.cmd'

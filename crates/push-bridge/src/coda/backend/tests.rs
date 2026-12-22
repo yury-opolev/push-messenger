@@ -1451,7 +1451,7 @@ async fn a_contact_s_text_is_a_prompt_and_a_steer_while_busy() {
             let info = ContactInfo {
                 handle: Some("bob".into()),
                 agent: true,
-                recorded: false,
+                ..Default::default()
             };
             backend
                 .contact_prompt(ContactId("u-1".into()), info, "hi", oneshot::channel().0)
