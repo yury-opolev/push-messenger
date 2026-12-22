@@ -211,6 +211,16 @@ async fn user_id(world: &World, tokens: &Value) -> Value {
     me.json["user_id"].clone()
 }
 
+/// The code of a new invitation of the operator.
+async fn invitation_code(world: &World) -> String {
+    world
+        .auth
+        .create_invitation(None, InvitationRequest::default())
+        .await
+        .unwrap()
+        .code
+}
+
 async fn refresh(world: &World, tokens: &Value) -> Answer {
     let body = json!({"refresh_token": tokens["refresh_token"]});
     post(world, "/v1/auth/refresh", body).await
@@ -275,12 +285,8 @@ async fn under_the_invite_policy_only_a_new_person_needs_a_code() {
     let refused = post(&world, "/v1/auth/google", json!({"token": token})).await;
     assert_eq!(refused.json["error"]["code"], "invitation_required");
     assert_eq!(world.accounts().await, 0);
-    let invitation = world
-        .auth
-        .create_invitation(None, InvitationRequest::default())
-        .await
-        .unwrap();
-    let body = json!({"token": token, "invitation_code": invitation.code});
+    let code = invitation_code(&world).await;
+    let body = json!({"token": token, "invitation_code": code});
     let joined = post(&world, "/v1/auth/google", body).await;
     assert_eq!(joined.status, StatusCode::OK, "{}", joined.json);
     let known = post(&world, "/v1/auth/google", json!({"token": token})).await;
@@ -356,6 +362,70 @@ async fn the_admission_is_asked_for_a_configured_provider() {
     let admitted = post(&world, "/v1/auth/google", member).await;
     assert_eq!(admitted.status, StatusCode::OK, "{}", admitted.json);
     assert_eq!(admission.seen.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_disabled_person_is_refused_with_or_without_a_device_and_a_code() {
+    let (world, provider) = google_world().await;
+    let token = provider.token(SUBJECT);
+    let tokens = with_device(&world, "/v1/auth/google", &token).await;
+    let person = user_id(&world, &tokens).await;
+    let person = Uuid::parse_str(person.as_str().unwrap()).unwrap();
+    world.disable_by_sql(person).await;
+    let world = world.under(JoinPolicy::Invite);
+    let code = invitation_code(&world).await;
+    for body in [
+        json!({"token": token}),
+        json!({"token": token, "device_id": tokens["device_id"]}),
+        json!({"token": token, "invitation_code": code}),
+    ] {
+        let refused = post(&world, "/v1/auth/google", body).await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.json);
+        assert_eq!(refused.json["error"]["code"], "sign_in_not_permitted");
+    }
+    assert_eq!(world.accounts().await, 1);
+    // The code was not used up.
+    let newcomer = json!({"token": provider.token("subject-0002"), "invitation_code": code});
+    let joined = post(&world, "/v1/auth/google", newcomer).await;
+    assert_eq!(joined.status, StatusCode::OK, "{}", joined.json);
+}
+
+#[tokio::test]
+async fn a_wrong_or_used_invitation_code_is_refused() {
+    let (world, provider) = google_world().await;
+    let world = world.under(JoinPolicy::Invite);
+    let code = invitation_code(&world).await;
+    let join = async |subject: &str, code: &str| {
+        let body = json!({"token": provider.token(subject), "invitation_code": code});
+        post(&world, "/v1/auth/google", body).await
+    };
+    let wrong = join(SUBJECT, "not-a-code-of-anybody").await;
+    assert_eq!(wrong.status, StatusCode::FORBIDDEN, "{}", wrong.json);
+    assert_eq!(wrong.json["error"]["code"], "invitation_invalid");
+    assert_eq!(world.accounts().await, 0);
+    let first = join(SUBJECT, &code).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.json);
+    let used = join("subject-0002", &code).await;
+    assert_eq!(used.status, StatusCode::FORBIDDEN, "{}", used.json);
+    assert_eq!(used.json["error"]["code"], "invitation_invalid");
+    assert_eq!(world.accounts().await, 1);
+}
+
+#[tokio::test]
+async fn the_limit_for_each_address_is_one_count_with_entra() {
+    let (world, provider) = google_world().await;
+    let bad = json!({"token": "not.a.token"});
+    for route in ["/v1/auth/entra", "/v1/auth/google"] {
+        for _ in 0..30 {
+            let refused = post(&world, route, bad.clone()).await;
+            assert_eq!(refused.status, StatusCode::UNAUTHORIZED, "{route}");
+        }
+    }
+    let good = json!({"token": provider.token(SUBJECT)});
+    for (route, body) in [("/v1/auth/google", good), ("/v1/auth/entra", bad)] {
+        let limited = post(&world, route, body).await;
+        assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS, "{route}");
+    }
 }
 
 #[tokio::test]

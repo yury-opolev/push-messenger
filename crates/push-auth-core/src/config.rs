@@ -124,7 +124,9 @@ pub struct Config {
     pub entra_app: Option<EntraAppSettings>,
     /// Key sign-in policy, read only with explicit `agent-key` opt-in.
     pub agent_key: Option<AgentKeySettings>,
-    /// The OpenID providers that may sign in, from `PUSH_OIDC_PROVIDERS`.
+    /// The OpenID providers that may sign in, from `PUSH_OIDC_PROVIDERS`. A list set in
+    /// code must come from [`OidcSettings::parse_list`]: an id that is taken or used
+    /// twice makes the router panic.
     pub oidc: Vec<OidcSettings>,
     /// Maximum active + unexpired pending agents per human owner (0 disables enrollment).
     pub agents_per_user: u32,

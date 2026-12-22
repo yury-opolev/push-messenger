@@ -53,7 +53,8 @@ const PASSWORD_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 
 /// What a binary of one's own substitutes (spec 2026-10-19 pluggable identity, D6): an
 /// authenticator, served at `/v1/auth/{its provider id}` when `PUSH_AUTH_PROVIDERS` names
-/// `external`, and an admission asked on every sign-in by token (Entra ID's included).
+/// `external`, and an admission asked on every sign-in by token (Entra ID's and the OpenID
+/// providers' included).
 #[derive(Debug, Clone, Default)]
 pub struct Overrides {
     pub authenticator: Option<Arc<dyn Authenticator>>,
