@@ -350,7 +350,7 @@ function CoturnMatrix([string] $rendered, [hashtable] $case) {
         annotations = $null; resources = @{}; metricsPeers = @(); volume = $null
         secretFile = '/etc/coturn/secret/turn-shared-secret'; secretName = 'push-secrets'
         copyBinary = $true
-        image = 'ghcr.io/yury-opolev/push-coturn:4.18.0-alpine-r5@sha256:aff8d7d0adf92cbfb07f804658c3aad8cee34b1567e7e826057800d7bc6bc8e3'
+        image = 'ghcr.io/yury-opolev/push-coturn:4.19.2-alpine-20261222-59ff5c1@sha256:d78a6e8f43c4d993d734689fb1d882bfbec899c387e2bce0ae2c6e1a47ee89ac'
     }
     foreach ($key in $case.Keys) { $values[$key] = $case[$key] }
     $result = $values | ConvertTo-Json -Depth 10 -Compress | & $python.Source (Join-Path $PSScriptRoot 'test-coturn.py') 2>&1

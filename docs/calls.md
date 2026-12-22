@@ -920,7 +920,7 @@ field. Values under `calls.turn`:
 | `internal.deniedPeerCidrs` | `[]` | required: the cluster's pod and service CIDRs (IPv4 and IPv6 network addresses, at least /8 and /16). Add the nodes' public addresses here as `/32` and `/128`, after reading what it costs ([§13.2](#132-security)) ("calls.turn.internal.deniedPeerCidrs must list the cluster's pod and service CIDRs") |
 | `internal.quotas` | `{user: 12, total: 1200, maxBps: 512000, capacityBps: 0}` | integers 1–1000, 1–100000, 8000–1000000000, 0–4294967295 |
 | `internal.quotas.capacityBps` | `0` | the total cap in bytes per second, not in sessions ([§13.2](#132-security)): a multiple of `maxBps`. `0`: the relay ports or `quotas.total`, whichever is less, times `maxBps`; no cap when that is over 4294967295 |
-| `internal.image` | `ghcr.io/yury-opolev/push-coturn:4.18.0-alpine-r5@sha256:aff8d7d0…`: quick starts only; production builds [`deploy/docker/coturn.Dockerfile`](../deploy/docker/coturn.Dockerfile) into its own registry ([§13.7](#137-building-and-upgrading-coturn)). The default is still coturn 4.18.0, without the security fixes of 4.19.1. Do not open it to the internet | `<repository>:<tag>@sha256:<digest>` |
+| `internal.image` | `ghcr.io/yury-opolev/push-coturn:4.19.2-alpine-20261222-59ff5c1@sha256:d78a6e8f…`: quick starts only; production builds [`deploy/docker/coturn.Dockerfile`](../deploy/docker/coturn.Dockerfile) into its own registry ([§13.7](#137-building-and-upgrading-coturn)) | `<repository>:<tag>@sha256:<digest>` |
 | `internal.copyBinary` | `true` | `true`: an init container copies `/usr/bin/turnserver` without its file capabilities (any coturn image). `false`: no init step, coturn runs the image's `/opt/coturn/bin/turnserver` (images built from `coturn.Dockerfile`) |
 | `internal.secretSource` | `config` | `config` or `database` (see "Secrets in coturn's database" in [§13.4](#134-coturn-in-the-chart)); `database` needs `mode: internal` with `internal.enabled` ("calls.turn.internal.secretSource database requires calls.turn.mode internal with calls.turn.internal.enabled") |
 | `internal.metricsPeers` | `[]` | peers allowed to scrape coturn's port 9641 (both label maps, like `networkPolicy.adminPeers`) |
@@ -1506,7 +1506,7 @@ keeps messaging working:
 
 1. Build `deploy/docker/coturn.Dockerfile` again and pin the new digest. coturn 4.19.1 fixes
    a hole that lets a stranger keep a relay thread busy over TCP
-   ([§13.7](#137-building-and-upgrading-coturn)).
+   ([§13.7](#137-building-and-upgrading-coturn)). The chart's default image has the fix.
 2. Close the relay range over TCP in your own firewall. Only UDP is used now. Keep 3478/TCP
    and the TLS port open.
 3. An agent now shares `quotas.user` with its owner. Raise it if one person runs many calls
