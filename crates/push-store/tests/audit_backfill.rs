@@ -280,3 +280,41 @@ async fn a_big_conversation_is_backfilled_in_small_batches_without_refusing_live
     .unwrap();
     assert_eq!(refused, 0, "no live record was refused");
 }
+
+#[tokio::test]
+async fn a_message_sent_while_the_conversation_was_not_recorded_is_not_backfilled() {
+    let (_container, pool) = database().await;
+    let plain = service(&pool, None);
+    let (alice, bob) = (person(&plain).await, person(&plain).await);
+    plain.contact_request(alice.user, bob.user).await.unwrap();
+    plain.contact_accept(bob.user, alice.user).await.unwrap();
+    let chat = plain.open_direct(alice.user, bob.user).await.unwrap();
+    say(&plain, &alice, chat, "history").await;
+    let mut config = backfilling();
+    config.opt_out.people = push_audit::OptOutRule::Allowed;
+    let service = service(&pool, Some(config));
+    say(&service, &alice, chat, "live").await;
+    for who in [&alice, &bob] {
+        service
+            .set_audit_opt_out(who.user, Some(true))
+            .await
+            .unwrap();
+    }
+    say(&service, &alice, chat, "unrecorded").await;
+    service
+        .set_audit_opt_out(alice.user, Some(false))
+        .await
+        .unwrap();
+    sink_alive(&pool).await;
+
+    assert_eq!(run(&service, 200).await, BackfillStep::Done);
+
+    let bodies: Vec<String> = sqlx::query_scalar(
+        "SELECT payload::jsonb -> 'payload' ->> 'body' FROM messaging.audit_outbox \
+         WHERE kind = 'message.backfilled'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(bodies, ["history"]);
+}

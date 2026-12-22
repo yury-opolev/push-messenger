@@ -126,7 +126,7 @@ async fn each_live_message_of_a_recorded_conversation_is_recorded_once_as_stored
 
     let steps = run(&svc, 200).await;
 
-    assert_eq!(steps, [BackfillStep::Moved(3), BackfillStep::Done]);
+    assert_eq!(steps, [BackfillStep::Moved(2), BackfillStep::Done]);
     let sent = RecordKind::MessageSent;
     let started = RecordKind::BackfillStarted;
     let ended = RecordKind::BackfillFinished;
@@ -465,4 +465,28 @@ async fn a_conversation_that_became_recorded_after_the_start_is_skipped() {
         .collect();
     bodies.sort();
     assert_eq!(bodies, ["a", "b"]);
+}
+
+#[tokio::test]
+async fn a_message_sent_while_the_conversation_was_not_recorded_is_not_backfilled() {
+    let (svc, _) = service();
+    let (alice, bob) = (person(&svc).await, person(&svc).await);
+    let chat = chat(&svc, &alice, &bob).await;
+    say(&svc, &alice, chat, "history").await;
+    let mut config = backfilling();
+    config.opt_out.people = OptOutRule::Allowed;
+    let svc = audited(svc, config).await;
+    say(&svc, &alice, chat, "live").await;
+    for who in [&alice, &bob] {
+        svc.set_audit_opt_out(who.user, Some(true)).await.unwrap();
+    }
+    say(&svc, &alice, chat, "unrecorded").await;
+    svc.set_audit_opt_out(alice.user, Some(false))
+        .await
+        .unwrap();
+
+    run(&svc, 200).await;
+
+    let bodies: Vec<_> = backfilled(&svc).await.into_iter().map(|(b, _)| b).collect();
+    assert_eq!(bodies, [Some("history".to_string())]);
 }

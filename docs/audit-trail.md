@@ -919,6 +919,7 @@ With `backfill: true`, message-svc records the messages that were stored before 
 - Live messages only. A deleted message is skipped. An edited message is recorded as it is now, with `edited: true`. Earlier versions are not rebuilt.
 - A message that the trail recorded when it was sent is skipped.
 - `backfill.started` and `backfill.finished`, which have no family and carry the cutoff time and the counts. `conversation.backfilled` lists the current members once for each conversation. `message.backfilled` holds the message as stored.
+- Only messages from before the conversation was first covered. A message sent while the conversation was not recorded, such as after every member opted out, was decided by the live rule. It is never backfilled, even if the conversation is recorded again. Migration `0030_audit_first_seq.sql` stores that boundary. It sets 0 for conversations stored before it, so none of their history is backfilled.
 - Nothing else. A conversation that no live change has recorded yet is skipped, and so is one that became recorded after the backfill began. Its history is never recorded, because its members were not told. The backfill never starts recording a conversation and never notifies anyone.
 
 The records go through the same outbox, so they join the same chain at the time the backfill wrote them. Nothing is back-dated and no chain is rebuilt. Their `occurred_at` is the backfill time.
