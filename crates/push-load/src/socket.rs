@@ -9,6 +9,7 @@ use futures_util::{SinkExt, StreamExt};
 use push_proto::v1::frame::Body;
 use push_proto::v1::{self, Capability, Identify, request, response};
 use push_proto::{decode_frame, encode_frame, id};
+use rustls::crypto::CryptoProvider;
 use rustls::{ClientConfig, RootCertStore};
 use tokio::net::TcpStream;
 use tokio::time::Instant;
@@ -48,19 +49,19 @@ pub fn close_code(frame: Option<tokio_tungstenite::tungstenite::protocol::CloseF
     frame.map_or(NO_STATUS, |frame| frame.code.into())
 }
 
-/// TLS for `wss://` as push-sdk sets it (its connection/open.rs): ring by name, because
-/// rustls cannot choose when the build also has aws-lc-rs, and the webpki roots.
-fn tls() -> anyhow::Result<Connector> {
+/// TLS for `wss://` as push-sdk sets it (its connection/open.rs): the installed default
+/// provider, else ring by name, and the webpki roots.
+fn client_config(installed: Option<Arc<CryptoProvider>>) -> anyhow::Result<ClientConfig> {
     let roots = RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = installed.unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
     let config = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .context("the TLS protocol versions")?
         .with_root_certificates(roots)
         .with_no_client_auth();
-    Ok(Connector::Rustls(Arc::new(config)))
+    Ok(config)
 }
 
 async fn connect(target: &Target) -> anyhow::Result<Socket> {
@@ -73,7 +74,13 @@ async fn connect(target: &Target) -> anyhow::Result<Socket> {
         .socket_url()
         .into_client_request()
         .context("the socket URL")?;
-    let handshake = client_async_tls_with_config(request, stream, None, Some(tls()?));
+    let tls = client_config(CryptoProvider::get_default().cloned())?;
+    let handshake = client_async_tls_with_config(
+        request,
+        stream,
+        None,
+        Some(Connector::Rustls(Arc::new(tls))),
+    );
     let (socket, _) = tokio::time::timeout(CONNECT_TIMEOUT, handshake)
         .await
         .map_err(|_| anyhow::anyhow!("the WebSocket handshake timed out"))?
@@ -188,7 +195,7 @@ mod tests {
     use std::sync::Arc;
 
     use rustls::ServerConfig;
-    use rustls::crypto::{CryptoProvider, aws_lc_rs, ring};
+    use rustls::crypto::{aws_lc_rs, ring};
     use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
     use tokio::net::TcpListener;
     use tokio_rustls::TlsAcceptor;
@@ -230,5 +237,31 @@ mod tests {
 
         assert!(format!("{error:?}").contains("UnknownIssuer"), "{error:?}");
         assert!(CryptoProvider::get_default().is_none());
+    }
+
+    /// A provider an app could install: unlike ring's, it has one cipher suite.
+    fn of_the_app() -> Arc<CryptoProvider> {
+        let mut provider = aws_lc_rs::default_provider();
+        provider.cipher_suites.truncate(1);
+        Arc::new(provider)
+    }
+
+    // A process default stays for every test of the process, so these two pass it in.
+
+    #[test]
+    fn the_provider_the_app_installed_is_used() {
+        let installed = of_the_app();
+
+        let config = client_config(Some(installed.clone())).unwrap();
+
+        assert!(Arc::ptr_eq(config.crypto_provider(), &installed));
+    }
+
+    #[test]
+    fn ring_is_used_when_the_app_installed_no_provider() {
+        let config = client_config(None).unwrap();
+
+        let used = format!("{:?}", config.crypto_provider());
+        assert_eq!(used, format!("{:?}", ring::default_provider()));
     }
 }

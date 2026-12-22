@@ -1,12 +1,13 @@
 //! Opens the gateway's WebSocket.
 //!
-//! The TLS settings name ring as their provider. Without them, tokio-tungstenite asks rustls
-//! for the process's default provider. rustls panics when there is none and the build has
-//! both ring and aws-lc-rs, as a build of the whole workspace does. A library must not set
-//! that default for the app that embeds it.
+//! The TLS settings use the provider that the app installed as the process's default, as
+//! reqwest does, else ring. They do not leave the choice to rustls: it panics when there is
+//! no default and the build has both ring and aws-lc-rs, as a build of the whole workspace
+//! does. A library must not set that default for the app that embeds it.
 
 use std::sync::Arc;
 
+use rustls::crypto::CryptoProvider;
 use rustls::{ClientConfig, RootCertStore};
 use tokio_tungstenite::tungstenite::Error;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -29,14 +30,20 @@ async fn open_trusting(endpoint: &Endpoint, roots: RootCertStore) -> Result<Sock
         let value = HeaderValue::from_str(host).map_err(|error| Error::HttpFormat(error.into()))?;
         request.headers_mut().insert("Host", value);
     }
-    let tls = Connector::Rustls(Arc::new(client_config(roots)?));
+    let tls = Connector::Rustls(Arc::new(client_config(
+        CryptoProvider::get_default().cloned(),
+        roots,
+    )?));
     let (socket, _) = connect_async_tls_with_config(request, None, false, Some(tls)).await?;
     Ok(socket)
 }
 
 /// rustls's usual protocol versions and certificate checks, with no client certificate.
-fn client_config(roots: RootCertStore) -> Result<ClientConfig, Error> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+fn client_config(
+    installed: Option<Arc<CryptoProvider>>,
+    roots: RootCertStore,
+) -> Result<ClientConfig, Error> {
+    let provider = installed.unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
     let config = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|error| Error::Tls(error.into()))?
@@ -48,7 +55,7 @@ fn client_config(roots: RootCertStore) -> Result<ClientConfig, Error> {
 #[cfg(test)]
 mod tests {
     use rustls::ServerConfig;
-    use rustls::crypto::{CryptoProvider, aws_lc_rs, ring};
+    use rustls::crypto::{aws_lc_rs, ring};
     use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
     use tokio::net::TcpListener;
     use tokio_rustls::TlsAcceptor;
@@ -123,5 +130,31 @@ mod tests {
             format!("{error:?}").contains("NotValidForName"),
             "{error:?}"
         );
+    }
+
+    /// A provider an app could install: unlike ring's, it has one cipher suite.
+    fn of_the_app() -> Arc<CryptoProvider> {
+        let mut provider = aws_lc_rs::default_provider();
+        provider.cipher_suites.truncate(1);
+        Arc::new(provider)
+    }
+
+    // A process default stays for every test of the process, so these two pass it in.
+
+    #[test]
+    fn the_provider_the_app_installed_is_used() {
+        let installed = of_the_app();
+
+        let config = client_config(Some(installed.clone()), RootCertStore::empty()).unwrap();
+
+        assert!(Arc::ptr_eq(config.crypto_provider(), &installed));
+    }
+
+    #[test]
+    fn ring_is_used_when_the_app_installed_no_provider() {
+        let config = client_config(None, RootCertStore::empty()).unwrap();
+
+        let used = format!("{:?}", config.crypto_provider());
+        assert_eq!(used, format!("{:?}", ring::default_provider()));
     }
 }

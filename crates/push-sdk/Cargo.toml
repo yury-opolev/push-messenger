@@ -40,7 +40,7 @@ sha2.workspace = true
 str0m = { version = "0.25", default-features = false, features = ["aws-lc-rs"], optional = true }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
-# wss:// with rustls. connection/open.rs names ring as the provider, with these roots.
+# wss:// with rustls. connection/open.rs names the provider and these roots.
 rustls = { workspace = true, features = ["tls12"] }
 tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
 webpki-roots = "0.26"

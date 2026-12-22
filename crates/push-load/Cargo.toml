@@ -17,7 +17,7 @@ push-proto.workspace = true
 redis.workspace = true
 # HTTPS with rustls, ring and the webpki roots, as push-sdk.
 reqwest = { workspace = true, features = ["rustls-tls"] }
-# wss:// with rustls. src/socket.rs names ring as the provider, with these roots.
+# wss:// with rustls. src/socket.rs names the provider and these roots.
 rustls = { workspace = true, features = ["tls12"] }
 serde.workspace = true
 serde_json.workspace = true
