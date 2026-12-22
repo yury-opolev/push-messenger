@@ -31,9 +31,10 @@ use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
 
 use crate::activity::ActivityState;
+use crate::attachments::Attachment;
 use crate::audit::AuditDisclosure;
 use crate::ids::{ConversationId, DeviceId, UserId};
-use crate::model::{AgentSettings, ContactState, OutgoingAction};
+use crate::model::{AgentSettings, ContactState, Entry, OutgoingAction};
 use crate::presence::PresenceView;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +60,14 @@ pub enum Event {
         user: UserId,
         conversation: ConversationId,
         read_seq: i64,
+    },
+    /// A message whose attachments changed state, as it now reads: the entry and its
+    /// attachments, for every current member in `to` (sorted). Clients replace the entry they
+    /// hold; the seq does not change.
+    EntryUpdated {
+        to: Vec<UserId>,
+        entry: Box<Entry>,
+        attachments: Vec<Attachment>,
     },
     /// These devices must be disconnected at once (spec §5.3, §5.4). Published to the
     /// devices, not to their users. Repeating a kick is harmless.

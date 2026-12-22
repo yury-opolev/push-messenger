@@ -5,14 +5,20 @@ use push_proto::id_bytes;
 use push_proto::v1;
 
 /// An attachment as clients receive it on `Deliver`.
-pub(super) fn attachment(attachment: Attachment) -> v1::Attachment {
+pub(crate) fn attachment(attachment: Attachment) -> v1::Attachment {
+    // A preview of a file that no scan cleared is as blocked as its bytes.
+    let thumbnail = if attachment.file.scan_state.downloadable() {
+        attachment.thumbnail
+    } else {
+        Vec::new()
+    };
     v1::Attachment {
         attachment_id: id_bytes(attachment.id.0),
         media_type: attachment.media_type,
         size: attachment.size,
         width: attachment.width,
         height: attachment.height,
-        thumbnail: attachment.thumbnail,
+        thumbnail,
         sha256: attachment.sha256,
         kind: kind(attachment.file.kind).into(),
         file_name: attachment.file.file_name,
@@ -74,6 +80,23 @@ mod tests {
         assert_eq!(wire.kind(), v1::AttachmentKind::File);
         assert_eq!(wire.file_name, "report.pdf");
         assert_eq!(wire.scan_state(), v1::ScanState::Pending);
+    }
+
+    #[test]
+    fn the_preview_waits_for_the_scan_and_stays_away_from_quarantined_files() {
+        for (state, shown) in [
+            (ScanState::None, true),
+            (ScanState::Clean, true),
+            (ScanState::Pending, false),
+            (ScanState::Quarantined, false),
+        ] {
+            let mut image = stored(FileMeta {
+                scan_state: state,
+                ..FileMeta::default()
+            });
+            image.thumbnail = b"preview".to_vec();
+            assert_eq!(!attachment(image).thumbnail.is_empty(), shown, "{state:?}");
+        }
     }
 
     #[test]

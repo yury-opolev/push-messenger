@@ -98,6 +98,7 @@ struct State {
     blob_intents: HashMap<AttachmentId, (bool, DateTime<Utc>)>,
     blob_repair_cursors: HashMap<String, (DateTime<Utc>, Option<String>)>,
     attachment_uploads: files::UploadLog,
+    scans: files::ScanBook,
     sessions: upload_sessions::Sessions,
     audit: audit::AuditState,
 }
@@ -142,24 +143,7 @@ impl State {
 
     fn delete_attachment(&mut self, id: AttachmentId) {
         self.attachments.remove(&id);
-        self.attachment_data.remove(&id);
-        self.attachment_data_created.remove(&id);
-        if let Some(record) = self.attachment_blobs.remove(&id) {
-            if record.backend != "postgres" {
-                self.blob_deletions.entry(record.object_id).or_insert((
-                    BlobDeletion {
-                        object_id: record.object_id,
-                        backend: record.backend,
-                        attempts: 0,
-                        lease: Uuid::nil(),
-                    },
-                    DateTime::<Utc>::MIN_UTC,
-                ));
-            } else {
-                self.attachment_data.remove(&record.object_id);
-                self.attachment_data_created.remove(&record.object_id);
-            }
-        }
+        self.drop_bytes(id);
     }
 }
 
@@ -2121,13 +2105,11 @@ impl AttachmentStore for InMemoryStore {
         after: Option<AttachmentId>,
         limit: u32,
     ) -> DomainResult<Vec<Attachment>> {
-        Ok(self
-            .state
-            .lock()
-            .await
+        let state = self.state.lock().await;
+        Ok(state
             .attachments
             .values()
-            .filter(|a| after.is_none_or(|id| a.id > id))
+            .filter(|a| after.is_none_or(|id| a.id > id) && !state.scans.released(a.id))
             .take(limit.min(1000) as usize)
             .cloned()
             .collect())

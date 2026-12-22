@@ -16,7 +16,51 @@
         "PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE": "10",
         "PUSH_ATTACHMENT_UPLOAD_CHUNK_BYTES": "8388608",
         "PUSH_ATTACHMENT_UPLOAD_MAX_OPEN_SESSIONS": "4",
-        "PUSH_ATTACHMENT_UPLOAD_SESSION_TTL_SECONDS": "86400"
+        "PUSH_ATTACHMENT_UPLOAD_SESSION_TTL_SECONDS": "86400",
+        "PUSH_ATTACHMENT_SCAN_MODE": "none",
+        "PUSH_ATTACHMENT_SCAN_IMAGES": "false",
+        "PUSH_ATTACHMENT_SCAN_CONCURRENCY": "2",
+        "PUSH_ATTACHMENT_SCAN_QUARANTINE_RETENTION_DAYS": "0",
+        "PUSH_ATTACHMENT_SCAN_ALLOW_HTTP": "false",
+        "PUSH_ATTACHMENT_SCAN_TIMEOUT_SECONDS": "120",
+        "PUSH_ATTACHMENT_SCAN_RETRIES": "2"
+      }
+    },
+    {
+      "name": "a scanning hook for files and images",
+      "values": {
+        "attachments": {
+          "files": {"enabled": true},
+          "scan": {
+            "mode": "hook",
+            "images": true,
+            "concurrency": 8,
+            "quarantineRetentionDays": 30,
+            "hook": {"url": "https://scanner.scan.svc/scan", "timeoutSeconds": 300, "retries": 0}
+          }
+        }
+      },
+      "env": {
+        "PUSH_ATTACHMENT_SCAN_MODE": "hook",
+        "PUSH_ATTACHMENT_SCAN_URL": "https://scanner.scan.svc/scan",
+        "PUSH_ATTACHMENT_SCAN_IMAGES": "true",
+        "PUSH_ATTACHMENT_SCAN_CONCURRENCY": "8",
+        "PUSH_ATTACHMENT_SCAN_QUARANTINE_RETENTION_DAYS": "30",
+        "PUSH_ATTACHMENT_SCAN_TIMEOUT_SECONDS": "300",
+        "PUSH_ATTACHMENT_SCAN_RETRIES": "0"
+      }
+    },
+    {
+      "name": "a plain http scanner inside the cluster",
+      "values": {
+        "attachments": {
+          "scan": {"mode": "hook", "hook": {"url": "http://clamav.scan.svc:8080/scan", "allowHttp": true}}
+        }
+      },
+      "env": {
+        "PUSH_ATTACHMENT_SCAN_MODE": "hook",
+        "PUSH_ATTACHMENT_SCAN_URL": "http://clamav.scan.svc:8080/scan",
+        "PUSH_ATTACHMENT_SCAN_ALLOW_HTTP": "true"
       }
     },
     {
@@ -260,6 +304,55 @@
       "chart": "attachments.files.requireUploadDigest must be true or false",
       "env": {"PUSH_ATTACHMENT_REQUIRE_UPLOAD_DIGEST": "maybe"},
       "variable": "PUSH_ATTACHMENT_REQUIRE_UPLOAD_DIGEST"
+    },
+    {
+      "name": "a scan mode that is not known",
+      "values": {"attachments": {"scan": {"mode": "clamav"}}},
+      "chart": "attachments.scan.mode must be none or hook",
+      "env": {"PUSH_ATTACHMENT_SCAN_MODE": "clamav"},
+      "variable": "PUSH_ATTACHMENT_SCAN_MODE"
+    },
+    {
+      "name": "a hook without a URL",
+      "values": {"attachments": {"scan": {"mode": "hook"}}},
+      "chart": "attachments.scan.hook.url is required with attachments.scan.mode hook",
+      "env": {"PUSH_ATTACHMENT_SCAN_MODE": "hook"},
+      "variable": "PUSH_ATTACHMENT_SCAN_URL"
+    },
+    {
+      "name": "a hook over plain http",
+      "values": {"attachments": {"scan": {"mode": "hook", "hook": {"url": "http://scanner/scan"}}}},
+      "chart": "attachments.scan.hook.url must be an https URL",
+      "env": {"PUSH_ATTACHMENT_SCAN_MODE": "hook", "PUSH_ATTACHMENT_SCAN_URL": "http://scanner/scan"},
+      "variable": "PUSH_ATTACHMENT_SCAN_URL"
+    },
+    {
+      "name": "a scan that never ends",
+      "values": {"attachments": {"scan": {"hook": {"timeoutSeconds": 0}}}},
+      "chart": "attachments.scan.hook.timeoutSeconds must be an integer from 1 to 3600",
+      "env": {"PUSH_ATTACHMENT_SCAN_TIMEOUT_SECONDS": "0"},
+      "variable": "PUSH_ATTACHMENT_SCAN_TIMEOUT_SECONDS"
+    },
+    {
+      "name": "too many scan retries",
+      "values": {"attachments": {"scan": {"hook": {"retries": 11}}}},
+      "chart": "attachments.scan.hook.retries must be an integer from 0 to 10",
+      "env": {"PUSH_ATTACHMENT_SCAN_RETRIES": "11"},
+      "variable": "PUSH_ATTACHMENT_SCAN_RETRIES"
+    },
+    {
+      "name": "too many scans at once",
+      "values": {"attachments": {"scan": {"concurrency": 33}}},
+      "chart": "attachments.scan.concurrency must be an integer from 1 to 32",
+      "env": {"PUSH_ATTACHMENT_SCAN_CONCURRENCY": "33"},
+      "variable": "PUSH_ATTACHMENT_SCAN_CONCURRENCY"
+    },
+    {
+      "name": "a quarantine kept for over a year",
+      "values": {"attachments": {"scan": {"quarantineRetentionDays": 366}}},
+      "chart": "attachments.scan.quarantineRetentionDays must be an integer from 0 to 365",
+      "env": {"PUSH_ATTACHMENT_SCAN_QUARANTINE_RETENTION_DAYS": "366"},
+      "variable": "PUSH_ATTACHMENT_SCAN_QUARANTINE_RETENTION_DAYS"
     }
   ]
 }

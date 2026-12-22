@@ -400,7 +400,33 @@ attachments:
       chunkBytes: 8388608
       maxOpen: 4
       ttlSeconds: 86400
-  # SHA-256 digests (64 hex characters each) of files that are refused on upload and not
+  # Content scans (docs/attachments.md). none: nothing is scanned. hook: every file waits
+  # "pending" until a scanner you run answers clean; infected, an error or no answer after
+  # the retries quarantines it. The scanner gets the plaintext of each file, so run it
+  # inside the cluster and let message-svc reach it (with networkPolicy.egress.enabled, add a
+  # rule for it to networkPolicy.egress.extra). The service refuses what the chart refuses.
+  scan:
+    mode: none
+    # Scan images too; they are re-encoded, so files are the larger risk.
+    images: false
+    # Files this message-svc replica scans at once, 1 to 32.
+    concurrency: 2
+    # Days the bytes of a quarantined file stay for an admin, 0 to 365. 0 deletes them when
+    # the verdict comes. The row stays, so clients see the file as blocked.
+    quarantineRetentionDays: 0
+    hook:
+      # POST of the bytes; answers 200 {"verdict": "clean" | "infected"}. https unless
+      # allowHttp, which is for a scanner inside the cluster only.
+      url: ""
+      allowHttp: false
+      # How long one scan may take, 1 to 3600 seconds, and how often a failed one is tried
+      # again before the file is quarantined, 0 to 10.
+      timeoutSeconds: 120
+      retries: 2
+      # An existing Secret with a bearer token for the scanner: both name and key, or neither.
+      tokenSecret:
+        name: ""
+        key: ""  # SHA-256 digests (64 hex characters each) of files that are refused on upload and not
   # served. Either list them here or name a ConfigMap whose key sha256.txt has one per
   # line. The file is read again while the service runs.
   hashBlocklist:

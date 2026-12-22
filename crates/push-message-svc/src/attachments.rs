@@ -523,11 +523,11 @@ pub async fn run_garbage_collection<S, C, N>(
     }
 }
 
-mod download;
+pub(crate) mod download;
 mod file_upload;
 mod resumable;
 mod upload;
-mod wire;
+pub(crate) mod wire;
 
 pub use resumable::{UploadSessionsApi, attachment_routes};
 

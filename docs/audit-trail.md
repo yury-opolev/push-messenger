@@ -1175,7 +1175,7 @@ A reader refuses a line that repeats a key in any object, at any depth. It refus
 
 - An attachment has `sha256` only with `attachments: hash` or `bytes`. With `bytes` it also has `object`, the archive copy. With `metadata` it has neither. This holds for files as for images.
 - An attachment has a `name`, the cleaned file name, which is empty for an image. A file has `kind: file`, and `scan_state` when it was scanned: `pending`, `clean` or `quarantined`. An image has neither field, so lines from before files read the same.
-- `attachment.scanned` records the verdict of a content scan on a file: its `attachment_id` and `scan_state`.
+- `attachment.scanned` records the verdict of a content scan: its `attachment_id` and `scan_state`, `clean` or `quarantined`. The server is the actor. It is recorded for a file of a message that the trail recorded, and only while the family `attachments` is included. A file that was never scanned has no such record. A quarantined file keeps the copy that `attachments: bytes` made of it.
 - A card answer in `message.sent` has `answer`, with `card_message_id` and the chosen `option_ids` in their order.
 - `attachment.accessed` records who read an attachment. The actor is the reader.
 - `agent.action` has an `action_id`. When the action was held, `held_action.decided` carries the same `action_id`.

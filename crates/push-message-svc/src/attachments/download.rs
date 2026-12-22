@@ -7,12 +7,13 @@ use futures_util::{StreamExt, stream};
 use push_domain::attachments::BlobRecord;
 use push_domain::{
     Attachment, AttachmentId, AttachmentKind, BlobRead, ByteStream, Clock, DomainError, Notifier,
-    Store, UserId,
+    ScanState, Store, UserId,
 };
 use push_media::files::{download_file_name, stored_extension};
-use push_proto::id;
 use push_proto::internal::v1::{DownloadHead, DownloadPart, DownloadRequest, download_part};
-use tonic::Status;
+use push_proto::v1::{self, ErrorCode};
+use push_proto::{error_status, id};
+use tonic::{Code, Status};
 use uuid::Uuid;
 
 use super::{
@@ -151,8 +152,8 @@ where
             return Err(link_refused());
         }
         let target = self.target(&link).await?;
-        if !servable(settings, &target) {
-            return Err(blocked());
+        if let Some(refused) = refusal(settings, &target) {
+            return Err(refused);
         }
         let slice = match target.file.kind {
             AttachmentKind::File => Slice::of(&request.range, target.size),
@@ -216,14 +217,35 @@ where
     }
 }
 
-/// Whether the content may be handed out: it is cleared by any scan, and neither the SHA-256
-/// of the stored bytes nor that of the upload is on the blocklist.
-fn servable(settings: &AttachmentSettings, target: &Attachment) -> bool {
+/// Why the content may not be handed out, if it may not: the SHA-256 of the stored bytes or
+/// that of the upload is on the blocklist, or the scan quarantined it (blocked), or the scan
+/// has not given its verdict yet (pending, which a later try may find cleared).
+fn refusal(settings: &AttachmentSettings, target: &Attachment) -> Option<Status> {
     let uploaded = target.file.upload_sha256.as_deref().unwrap_or_default();
-    target.file.scan_state.downloadable()
-        && !settings.blocklist.contains(&target.sha256)
-        && !settings.blocklist.contains(uploaded)
+    if settings.blocklist.contains(&target.sha256) || settings.blocklist.contains(uploaded) {
+        return Some(blocked());
+    }
+    match target.file.scan_state {
+        ScanState::None | ScanState::Clean => None,
+        ScanState::Pending => Some(scan_pending()),
+        ScanState::Quarantined => Some(blocked()),
+    }
 }
 
+/// A refusal of a file whose scan has no verdict yet. The message is what the gateway tells
+/// apart from a file that is not available at all.
+pub(crate) const SCAN_PENDING: &str = "scan pending";
+
+fn scan_pending() -> Status {
+    error_status(
+        Code::FailedPrecondition,
+        v1::Error {
+            code: ErrorCode::NotAvailable.into(),
+            message: SCAN_PENDING.to_owned(),
+            retryable: true,
+            ..v1::Error::default()
+        },
+    )
+}
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

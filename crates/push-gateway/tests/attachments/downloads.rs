@@ -3,7 +3,7 @@
 use super::*;
 
 /// The download link that `socket`'s user gets for `attachment` of the message `message_id`.
-async fn link_to(socket: &mut Socket, message_id: Vec<u8>, attachment: Uuid) -> String {
+pub(super) async fn link_to(socket: &mut Socket, message_id: Vec<u8>, attachment: Uuid) -> String {
     let link = request::Body::AttachmentLink(v1::AttachmentLink {
         message_id,
         attachment_id: id_bytes(attachment),

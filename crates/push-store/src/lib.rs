@@ -16,6 +16,7 @@
 //! never mixes two services' migrations.
 
 mod attachment_files;
+mod attachment_scans;
 mod attachments;
 mod audit;
 mod audit_agents;

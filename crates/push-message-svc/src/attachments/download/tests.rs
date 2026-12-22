@@ -32,14 +32,15 @@ type Clocked = Arc<ManualClock>;
 const PDF: &[u8] = b"%PDF-1.7\n1 0 obj << >> endobj\n%%EOF\n";
 const KEY: &str = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
 
-struct World {
-    attachments: AttachmentsApi<InMemoryStore, Clocked, Arc<RecordingNotifier>>,
-    svc: Arc<Messaging<InMemoryStore, Clocked, Arc<RecordingNotifier>>>,
-    store: InMemoryStore,
-    clock: Clocked,
+pub(crate) struct World {
+    pub(crate) attachments: AttachmentsApi<InMemoryStore, Clocked, Arc<RecordingNotifier>>,
+    pub(crate) svc: Arc<Messaging<InMemoryStore, Clocked, Arc<RecordingNotifier>>>,
+    pub(crate) store: InMemoryStore,
+    pub(crate) clock: Clocked,
+    pub(crate) notifier: Arc<RecordingNotifier>,
     blocklist: Arc<HashBlocklist>,
-    alice: (UserId, DeviceId),
-    bob: UserId,
+    pub(crate) alice: (UserId, DeviceId),
+    pub(crate) bob: UserId,
     chat: ConversationId,
 }
 
@@ -54,21 +55,25 @@ fn audit_settings() -> AuditSettings {
 
 /// Alice and bob in a chat, with a blocklist file at `list` that is read at start.
 async fn world(list: &Path, audit: bool) -> World {
+    world_with(list, audit, &[]).await
+}
+
+/// The same, with the file settings `extra` besides the one that turns files on.
+pub(crate) async fn world_with(list: &Path, audit: bool, extra: &[(&str, &str)]) -> World {
     let clock = Arc::new(ManualClock::new(
         Utc.with_ymd_and_hms(2026, 12, 22, 12, 0, 0).unwrap(),
     ));
     let store = InMemoryStore::default();
     let files = FilesConfig::from_lookup(&|name| {
-        (name == "PUSH_ATTACHMENT_FILES_ENABLED").then(|| "true".to_owned())
+        let set = extra.iter().find(|(key, _)| *key == name);
+        let on = (name == "PUSH_ATTACHMENT_FILES_ENABLED").then(|| "true".to_owned());
+        set.map(|(_, value)| (*value).to_owned()).or(on)
     })
     .unwrap();
-    let mut messaging = Messaging::new(
-        store.clone(),
-        Arc::clone(&clock),
-        Arc::new(RecordingNotifier::default()),
-    )
-    .with_attachments(true)
-    .with_max_files_per_message(files.max_per_message);
+    let notifier = Arc::new(RecordingNotifier::default());
+    let mut messaging = Messaging::new(store.clone(), Arc::clone(&clock), Arc::clone(&notifier))
+        .with_attachments(true)
+        .with_max_files_per_message(files.max_per_message);
     if audit {
         messaging = messaging.with_audit(audit_settings());
     }
@@ -91,6 +96,7 @@ async fn world(list: &Path, audit: bool) -> World {
         svc,
         store,
         clock,
+        notifier,
         blocklist,
         alice: (alice, device),
         bob,
@@ -100,7 +106,7 @@ async fn world(list: &Path, audit: bool) -> World {
 
 impl World {
     /// Alice uploads `bytes` as a file named `name` and sends it to bob.
-    async fn shared_file(&self, name: &str, bytes: &[u8]) -> AttachmentId {
+    pub(crate) async fn shared_file(&self, name: &str, bytes: &[u8]) -> AttachmentId {
         let (alice, device) = self.alice;
         let start = UploadStart {
             kind: WireKind::File.into(),
@@ -149,7 +155,7 @@ impl World {
     }
 
     /// Bob's download through a link signed for him.
-    fn link(&self, attachment: AttachmentId) -> DownloadRequest {
+    pub(crate) fn link(&self, attachment: AttachmentId) -> DownloadRequest {
         let expires = (self.clock.now() + TimeDelta::hours(1)).timestamp_micros();
         let keys = LinkKeys::build(KEY, None).unwrap();
         DownloadRequest {
@@ -162,7 +168,7 @@ impl World {
     }
 
     /// The head, the bytes that arrived and how the stream ended.
-    async fn download(
+    pub(crate) async fn download(
         &self,
         attachment: AttachmentId,
     ) -> Result<(DownloadHead, Vec<u8>, Option<Status>), Status> {
@@ -182,7 +188,7 @@ impl World {
         .await
     }
 
-    async fn fetch(
+    pub(crate) async fn fetch(
         &self,
         request: DownloadRequest,
     ) -> Result<(DownloadHead, Vec<u8>, Option<Status>), Status> {
@@ -208,7 +214,7 @@ impl World {
         Ok((head, bytes, None))
     }
 
-    async fn queued(&self, kind: RecordKind) -> Vec<AuditRecord> {
+    pub(crate) async fn queued(&self, kind: RecordKind) -> Vec<AuditRecord> {
         let mut tx = self.store.begin().await.unwrap();
         let rows = tx.audit_outbox(0, 100).await.unwrap();
         tx.rollback().await.unwrap();

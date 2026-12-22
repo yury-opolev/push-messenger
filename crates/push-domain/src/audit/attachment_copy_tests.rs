@@ -23,7 +23,7 @@ use crate::testing::{TestService, befriend, service, user};
 
 const SHA256: [u8; 32] = [7; 32];
 
-fn config(mode: AttachmentMode) -> AuditConfig {
+pub(crate) fn config(mode: AttachmentMode) -> AuditConfig {
     AuditConfig {
         enabled: true,
         include: vec![EventFamily::Messages, EventFamily::Attachments],
@@ -32,7 +32,7 @@ fn config(mode: AttachmentMode) -> AuditConfig {
     }
 }
 
-fn encrypted(id: AttachmentId) -> BlobRecord {
+pub(crate) fn encrypted(id: AttachmentId) -> BlobRecord {
     BlobRecord {
         backend: "object-store".into(),
         object_id: id,
@@ -50,8 +50,17 @@ async fn sent(
 }
 
 /// The same, for an attachment with the file side `file`.
-async fn sent_as(
+pub(crate) async fn sent_as(
     mode: AttachmentMode,
+    record: fn(AttachmentId) -> BlobRecord,
+    file: FileMeta,
+) -> (TestService, AttachmentId, AuditRecord) {
+    sent_with(config(mode), record, file).await
+}
+
+/// The same, under the audit settings udit.
+pub(crate) async fn sent_with(
+    audit: AuditConfig,
     record: fn(AttachmentId) -> BlobRecord,
     file: FileMeta,
 ) -> (TestService, AttachmentId, AuditRecord) {
@@ -59,7 +68,7 @@ async fn sent_as(
         .0
         .with_attachments(true)
         .with_max_files_per_message(1)
-        .with_audit(AuditSettings::new(config(mode)));
+        .with_audit(AuditSettings::new(audit));
     let (alice, bob) = (user(&svc).await, user(&svc).await);
     befriend(&svc, alice, bob).await;
     let conversation = svc.open_direct(alice, bob).await.unwrap();

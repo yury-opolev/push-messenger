@@ -142,6 +142,23 @@ def streaming():
         render(audit(mode))
 
 
+def scan():
+    """The scanner's token comes from the Secret named, only with a hook, and a half-named one is refused."""
+    hook = {"url": "https://scanner.scan.svc/scan", "tokenSecret": {"name": "scanner-token", "key": "bearer"}}
+    spec, _ = message_svc(render({"attachments": {"scan": {"mode": "hook", "hook": hook}}}))
+    entries = {e["name"]: e for e in spec["containers"][0]["env"]}
+    assert entries["PUSH_ATTACHMENT_SCAN_TOKEN"]["valueFrom"]["secretKeyRef"] == {"name": "scanner-token", "key": "bearer"}
+    assert "value" not in entries["PUSH_ATTACHMENT_SCAN_TOKEN"], "the token is never rendered as a value"
+
+    spec, _ = message_svc(render({"attachments": {"scan": {"mode": "hook", "hook": {"url": hook["url"]}}}}))
+    assert not any(e["name"] == "PUSH_ATTACHMENT_SCAN_TOKEN" for e in spec["containers"][0]["env"])
+    spec, env = message_svc(render({"attachments": {"scan": {"hook": hook}}}))
+    assert "PUSH_ATTACHMENT_SCAN_URL" not in env and not any(e["name"] == "PUSH_ATTACHMENT_SCAN_TOKEN" for e in spec["containers"][0]["env"])
+
+    refused({"attachments": {"scan": {"hook": {"tokenSecret": {"name": "only-a-name"}}}}}, "needs both name and key, or neither")
+    refused({"attachments": {"scan": {"images": "yes"}}}, "attachments.scan.images must be true or false")
+
+
 fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
 groups_match(fixture)
 with ThreadPoolExecutor(max_workers=4) as pool:
@@ -150,6 +167,7 @@ with ThreadPoolExecutor(max_workers=4) as pool:
     for job in jobs:
         job.result()
 blocklist()
+scan()
 memory()
 streaming()
 print("ok   attachment files")

@@ -6,7 +6,7 @@
 //! bytes are released without any bookkeeping of their own.
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 
 use super::{Attachment, BlobRecord, Quota};
 use crate::error::{DomainError, DomainResult};
@@ -237,14 +237,32 @@ pub trait AttachmentFileStore: Send + Sync {
         received_bytes: u64,
         now: DateTime<Utc>,
     ) -> DomainResult<()>;
-    /// Moves the scan state from `from` to `to` when it still is `from` and
+    /// Moves the scan state from `from` to `to`, at `at`, when it still is `from` and
     /// [`ScanState::may_become`] allows it. `false` otherwise, or when the attachment is gone.
     async fn set_scan_state(
         &self,
         id: AttachmentId,
         from: ScanState,
         to: ScanState,
+        at: DateTime<Utc>,
     ) -> DomainResult<bool>;
+    /// Leases up to `limit` pending files for `lease` from `now`, oldest first, to the
+    /// caller. A file whose lease has not run out is not handed out again, so with several
+    /// replicas each file is scanned by one at a time.
+    async fn claim_pending_scans(
+        &self,
+        now: DateTime<Utc>,
+        lease: TimeDelta,
+        limit: u32,
+    ) -> DomainResult<Vec<Attachment>>;
+    /// Drops the bytes of up to `limit` quarantined files whose verdict came at or before
+    /// `scanned_before`, and returns them. The rows stay, so clients keep seeing the file as
+    /// blocked; the bytes go through the deletion queue, which waits for an audit copy.
+    async fn release_quarantined(
+        &self,
+        scanned_before: DateTime<Utc>,
+        limit: u32,
+    ) -> DomainResult<Vec<AttachmentId>>;
 }
 
 #[cfg(test)]

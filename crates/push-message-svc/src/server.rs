@@ -27,7 +27,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::Listeners;
 use crate::attachment_settings::attachment_settings;
-use crate::attachments::{AttachmentsApi, attachment_routes, run_garbage_collection};
+use crate::attachment_tasks::spawn_attachment_tasks;
+use crate::attachments::{AttachmentsApi, attachment_routes};
 use crate::calls::{CallHistory, CallHistoryApi, CallService, CallsApi, RedisCalls};
 use crate::config::{Config, token_pair};
 use crate::grpc::{AccountsApi, DirectoryApi, InternalToken, InternalTokens, MessagingApi};
@@ -246,6 +247,7 @@ pub async fn serve(
         owners_api = owners_api.with_attachments(attachments.clone());
         attachments.watch_blocklist(&shutdown);
     }
+    let scan = crate::scan::scan_worker(&messaging, &attachment_bytes, attachments.as_ref())?;
     let attachments_api = AttachmentsApi::new(Arc::clone(&messaging), attachments)
         .with_bytes(attachment_bytes.clone());
 
@@ -351,14 +353,7 @@ pub async fn serve(
             Ok(())
         });
     }
-    {
-        let shutdown = shutdown.clone();
-        let messaging = Arc::clone(&messaging);
-        servers.spawn(async move {
-            run_garbage_collection(messaging, shutdown).await;
-            Ok(())
-        });
-    }
+    spawn_attachment_tasks(&mut servers, &messaging, scan, &shutdown);
     {
         let shutdown = shutdown.clone();
         let every = config.agents.sweep;

@@ -61,10 +61,38 @@ holds the cases both sides read.
 {{- include "push.checkInteger" (dict "name" "attachments.files.uploadSessions.chunkBytes" "value" $files.uploadSessions.chunkBytes "min" 1048576 "max" 67108864) -}}
 {{- include "push.checkInteger" (dict "name" "attachments.files.uploadSessions.maxOpen" "value" $files.uploadSessions.maxOpen "min" 1 "max" 32) -}}
 {{- include "push.checkInteger" (dict "name" "attachments.files.uploadSessions.ttlSeconds" "value" $files.uploadSessions.ttlSeconds "min" 60 "max" 604800) -}}
+{{- include "push.checkAttachmentScan" . -}}
 {{- include "push.checkAttachmentBlocklist" . -}}
 {{- include "push.checkFileMemory" . -}}
 {{- end -}}
 
+{{/* Checks the content scan settings, also with scanning off. */}}
+{{- define "push.checkAttachmentScan" -}}
+{{- $scan := .Values.attachments.scan -}}
+{{- if not (has $scan.mode (list "none" "hook")) -}}
+{{- fail "attachments.scan.mode must be none or hook" -}}
+{{- end -}}
+{{- range $name, $value := dict "scan.images" $scan.images "scan.hook.allowHttp" $scan.hook.allowHttp -}}
+{{- if not (kindIs "bool" $value) -}}{{- fail (printf "attachments.%s must be true or false" $name) -}}{{- end -}}
+{{- end -}}
+{{- include "push.checkInteger" (dict "name" "attachments.scan.concurrency" "value" $scan.concurrency "min" 1 "max" 32) -}}
+{{- include "push.checkInteger" (dict "name" "attachments.scan.quarantineRetentionDays" "value" $scan.quarantineRetentionDays "min" 0 "max" 365) -}}
+{{- include "push.checkInteger" (dict "name" "attachments.scan.hook.timeoutSeconds" "value" $scan.hook.timeoutSeconds "min" 1 "max" 3600) -}}
+{{- include "push.checkInteger" (dict "name" "attachments.scan.hook.retries" "value" $scan.hook.retries "min" 0 "max" 10) -}}
+{{- $secret := $scan.hook.tokenSecret -}}
+{{- if ne (empty $secret.name) (empty $secret.key) -}}
+{{- fail "attachments.scan.hook.tokenSecret needs both name and key, or neither" -}}
+{{- end -}}
+{{- if eq $scan.mode "hook" -}}
+{{- $url := toString $scan.hook.url -}}
+{{- if not $url -}}
+{{- fail "attachments.scan.hook.url is required with attachments.scan.mode hook" -}}
+{{- end -}}
+{{- if not (or (regexMatch `^https://[^/[:space:]]+` $url) (and $scan.hook.allowHttp (regexMatch `^http://[^/[:space:]]+` $url))) -}}
+{{- fail "attachments.scan.hook.url must be an https URL (http only with attachments.scan.hook.allowHttp)" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- define "push.checkAttachmentBlocklist" -}}
 {{- $list := .Values.attachments.hashBlocklist -}}
 {{- include "push.checkInteger" (dict "name" "attachments.hashBlocklist.reloadSeconds" "value" $list.reloadSeconds "min" 1 "max" 3600) -}}
@@ -145,7 +173,34 @@ buffered up to 100 MiB. No limit set: nothing to check.
   value: {{ int64 $files.uploadSessions.maxOpen | quote }}
 - name: PUSH_ATTACHMENT_UPLOAD_SESSION_TTL_SECONDS
   value: {{ int64 $files.uploadSessions.ttlSeconds | quote }}
-{{- if include "push.blocklistConfigMap" . }}
+{{- $scan := $a.scan }}
+- name: PUSH_ATTACHMENT_SCAN_MODE
+  value: {{ $scan.mode | quote }}
+- name: PUSH_ATTACHMENT_SCAN_IMAGES
+  value: {{ $scan.images | quote }}
+- name: PUSH_ATTACHMENT_SCAN_CONCURRENCY
+  value: {{ int64 $scan.concurrency | quote }}
+- name: PUSH_ATTACHMENT_SCAN_QUARANTINE_RETENTION_DAYS
+  value: {{ int64 $scan.quarantineRetentionDays | quote }}
+- name: PUSH_ATTACHMENT_SCAN_ALLOW_HTTP
+  value: {{ $scan.hook.allowHttp | quote }}
+- name: PUSH_ATTACHMENT_SCAN_TIMEOUT_SECONDS
+  value: {{ int64 $scan.hook.timeoutSeconds | quote }}
+- name: PUSH_ATTACHMENT_SCAN_RETRIES
+  value: {{ int64 $scan.hook.retries | quote }}
+{{- if eq $scan.mode "hook" }}
+- name: PUSH_ATTACHMENT_SCAN_URL
+  value: {{ $scan.hook.url | quote }}
+{{- with $scan.hook.tokenSecret }}
+{{- if .name }}
+- name: PUSH_ATTACHMENT_SCAN_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ .name | quote }}
+      key: {{ .key | quote }}
+{{- end }}
+{{- end }}
+{{- end }}{{- if include "push.blocklistConfigMap" . }}
 - name: PUSH_ATTACHMENT_HASH_BLOCKLIST_FILE
   value: /etc/push/attachment-blocklist/sha256.txt
 - name: PUSH_ATTACHMENT_HASH_BLOCKLIST_RELOAD_SECONDS

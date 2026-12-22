@@ -717,6 +717,11 @@ message Notification {
     // An action of an agent changed (the user is its owner, or the agent itself); sent to
     // every connection of the user as outgoing_action_event.
     push.v1.OutgoingActionEvent outgoing_action_changed = 11;
+    // The scan state of a message's files changed: the entry as it now reads, with its
+    // attachments, sent to every connection of the user as a deliver. Clients replace the
+    // entry they hold by its seq; a device that was offline gets the current entry on sync.
+    // Unlike the others it carries the message, so it stays on the cluster's own Redis.
+    push.v1.Deliver entry_updated = 12;
   }
 }
 

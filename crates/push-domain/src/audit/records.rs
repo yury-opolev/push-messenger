@@ -241,11 +241,16 @@ fn record_attachment(attachment: &Attachment, proof: AttachmentProof) -> RecordA
             AttachmentKind::Image => RecordAttachmentKind::Image,
             AttachmentKind::File => RecordAttachmentKind::File,
         },
-        scan_state: match file.scan_state {
-            ScanState::None => RecordScan::None,
-            ScanState::Pending => RecordScan::Pending,
-            ScanState::Clean => RecordScan::Clean,
-            ScanState::Quarantined => RecordScan::Quarantined,
-        },
+        scan_state: record_scan_state(file.scan_state),
+    }
+}
+
+/// The state a record keeps of a file's scan.
+pub(super) fn record_scan_state(state: ScanState) -> RecordScan {
+    match state {
+        ScanState::None => RecordScan::None,
+        ScanState::Pending => RecordScan::Pending,
+        ScanState::Clean => RecordScan::Clean,
+        ScanState::Quarantined => RecordScan::Quarantined,
     }
 }

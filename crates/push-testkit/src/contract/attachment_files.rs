@@ -15,7 +15,7 @@ use crate::{Backend, Case, case_list};
 const MAX_FILE: u64 = 100;
 
 /// Stores an upload of `size` bytes with `meta`, under `storage`.
-async fn put_with<S: Store>(
+pub(super) async fn put_with<S: Store>(
     store: &S,
     uploader: UserId,
     size: u64,
@@ -51,7 +51,7 @@ async fn put_sized<S: Store>(store: &S, uploader: UserId, size: u64) -> Attachme
         .unwrap()
 }
 
-fn report(scan_state: ScanState) -> FileMeta {
+pub(super) fn report(scan_state: ScanState) -> FileMeta {
     FileMeta {
         kind: AttachmentKind::File,
         file_name: "report.pdf".into(),
@@ -259,7 +259,7 @@ async fn a_pending_file_takes_one_verdict<B: Backend>(backend: &B) {
     let file = put_with(&store, alice, 3, report(ScanState::Pending), unlimited())
         .await
         .unwrap();
-    let verdict = |from, to| store.set_scan_state(file.id, from, to);
+    let verdict = |from, to| store.set_scan_state(file.id, from, to, start());
 
     let stale = verdict(ScanState::Clean, ScanState::Quarantined).await;
     assert_eq!(stale, Ok(false));
@@ -282,11 +282,16 @@ async fn a_scan_state_only_moves_from_pending<B: Backend>(backend: &B) {
     let image = put_sized(&store, alice, 3).await;
 
     let refused = store
-        .set_scan_state(image.id, ScanState::None, ScanState::Pending)
+        .set_scan_state(image.id, ScanState::None, ScanState::Pending, start())
         .await;
     assert_eq!(refused, Ok(false));
     let unknown = store
-        .set_scan_state(AttachmentId::new(), ScanState::Pending, ScanState::Clean)
+        .set_scan_state(
+            AttachmentId::new(),
+            ScanState::Pending,
+            ScanState::Clean,
+            start(),
+        )
         .await;
     assert_eq!(unknown, Ok(false));
     assert_eq!(
@@ -298,7 +303,7 @@ async fn a_scan_state_only_moves_from_pending<B: Backend>(backend: &B) {
         .unwrap();
     store.delete(deleted.id).await.unwrap();
     let late = store
-        .set_scan_state(deleted.id, ScanState::Pending, ScanState::Clean)
+        .set_scan_state(deleted.id, ScanState::Pending, ScanState::Clean, start())
         .await;
     assert_eq!(late, Ok(false));
     assert_eq!(store.file_meta(deleted.id).await, Ok(None));

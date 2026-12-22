@@ -1,13 +1,16 @@
 //! File metadata, storage limits and storage accounting of the in-memory store.
 
+use std::collections::{HashMap, HashSet};
+
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
+use uuid::Uuid;
 
 use super::{InMemoryStore, State, missing};
 use crate::attachments::files::{
     AttachmentFileStore, AttachmentKind, FileMeta, FileUpload, ScanState,
 };
-use crate::attachments::{QUOTA_DAY, Quota, check_quota};
+use crate::attachments::{Attachment, BlobDeletion, QUOTA_DAY, Quota, check_quota};
 use crate::error::{DomainError, DomainResult};
 use crate::ids::{AttachmentId, UserId};
 use crate::store::{Store, Tx};
@@ -142,17 +145,124 @@ impl AttachmentFileStore for InMemoryStore {
         id: AttachmentId,
         from: ScanState,
         to: ScanState,
+        at: DateTime<Utc>,
     ) -> DomainResult<bool> {
         if !from.may_become(to) {
             return Ok(false);
         }
         let mut state = self.state.lock().await;
+        let state = &mut *state;
         match state.attachments.get_mut(&id) {
             Some(attachment) if attachment.file.scan_state == from => {
                 attachment.file.scan_state = to;
+                state.scans.verdicts.insert(id, at);
                 Ok(true)
             }
             _ => Ok(false),
         }
+    }
+
+    async fn claim_pending_scans(
+        &self,
+        now: DateTime<Utc>,
+        lease: TimeDelta,
+        limit: u32,
+    ) -> DomainResult<Vec<Attachment>> {
+        let mut state = self.state.lock().await;
+        let state = &mut *state;
+        let mut waiting: Vec<&Attachment> = (state.attachments.values())
+            .filter(|attachment| attachment.file.scan_state == ScanState::Pending)
+            .filter(|attachment| {
+                state
+                    .scans
+                    .leases
+                    .get(&attachment.id)
+                    .is_none_or(|until| *until <= now)
+            })
+            .collect();
+        waiting.sort_by_key(|attachment| (attachment.created_at, attachment.id));
+        waiting.truncate(limit.min(1000) as usize);
+        let claimed: Vec<Attachment> = waiting.into_iter().cloned().collect();
+        for attachment in &claimed {
+            state.scans.leases.insert(attachment.id, now + lease);
+        }
+        Ok(claimed)
+    }
+
+    async fn release_quarantined(
+        &self,
+        scanned_before: DateTime<Utc>,
+        limit: u32,
+    ) -> DomainResult<Vec<AttachmentId>> {
+        let mut state = self.state.lock().await;
+        let due = state.scans.due(scanned_before, limit.min(1000) as usize);
+        let due: Vec<AttachmentId> =
+            due.into_iter()
+                .filter(|id| {
+                    state.attachments.get(id).is_some_and(|attachment| {
+                        attachment.file.scan_state == ScanState::Quarantined
+                    })
+                })
+                .collect();
+        for id in &due {
+            state.drop_bytes(*id);
+            state.scans.released.insert(*id);
+        }
+        Ok(due)
+    }
+}
+
+/// What the scans keep beside the attachment rows: the leases of the files being scanned,
+/// when each verdict came, and the files whose bytes were released.
+#[derive(Debug, Clone, Default)]
+pub(super) struct ScanBook {
+    leases: HashMap<AttachmentId, DateTime<Utc>>,
+    verdicts: HashMap<AttachmentId, DateTime<Utc>>,
+    released: HashSet<AttachmentId>,
+}
+
+impl ScanBook {
+    /// Whether the bytes of `id` were released.
+    pub(super) fn released(&self, id: AttachmentId) -> bool {
+        self.released.contains(&id)
+    }
+
+    /// Up to `limit` files, in id order, whose verdict came at or before `before` and whose
+    /// bytes are not released yet.
+    fn due(&self, before: DateTime<Utc>, limit: usize) -> Vec<AttachmentId> {
+        let mut due: Vec<AttachmentId> = (self.verdicts.iter())
+            .filter(|(id, at)| **at <= before && !self.released.contains(id))
+            .map(|(id, _)| *id)
+            .collect();
+        due.sort();
+        due.truncate(limit);
+        due
+    }
+}
+
+impl State {
+    /// Forgets the bytes of `id`: the stored object, and the record that points at it, which
+    /// an object store keeps in the deletion queue until its object is gone.
+    pub(super) fn drop_bytes(&mut self, id: AttachmentId) {
+        self.attachment_data.remove(&id);
+        self.attachment_data_created.remove(&id);
+        let Some(record) = self.attachment_blobs.remove(&id) else {
+            return;
+        };
+        if record.backend == "postgres" {
+            self.attachment_data.remove(&record.object_id);
+            self.attachment_data_created.remove(&record.object_id);
+            return;
+        }
+        let deletion = BlobDeletion {
+            object_id: record.object_id,
+            backend: record.backend,
+            attempts: 0,
+            lease: Uuid::nil(),
+        };
+        let at = DateTime::<Utc>::MIN_UTC;
+        self.blob_deletions
+            .entry(record.object_id)
+            .or_insert((deletion, at));
     }
 }

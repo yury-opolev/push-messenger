@@ -1,45 +1,52 @@
 //! The text that stands for a message's attachments where files cannot be shown (file
 //! attachments design §1): clients without `CAPABILITY_FILE_ATTACHMENTS`, and the owner view.
 
-use crate::v1::{Attachment, AttachmentKind};
+use crate::v1::{Attachment, AttachmentKind, ScanState};
 
 /// The text for a message with images and files: the image label (`[image]` or
-/// `[n images]`), then one `[file: name, size]` per file, then the caption, each part
-/// separated by a space. An attachment of kind UNSPECIFIED counts as an image.
+/// `[n images]`), one `[image blocked]` per image a scan quarantined, then one
+/// `[file: name, size]` per file (`[file blocked: name]` for a quarantined one), then the
+/// caption, each part separated by a space. An attachment of kind UNSPECIFIED counts as an
+/// image.
 pub fn attachments_fallback_text(attachments: &[Attachment], caption: &[u8]) -> Vec<u8> {
-    let images = attachments
+    let (files, images): (Vec<_>, Vec<_>) = attachments
         .iter()
-        .filter(|attachment| attachment.kind() != AttachmentKind::File)
-        .count();
+        .partition(|attachment| attachment.kind() == AttachmentKind::File);
+    let (blocked, shown): (Vec<_>, Vec<_>) =
+        images.into_iter().partition(|image| is_blocked(image));
     let mut parts: Vec<Vec<u8>> = Vec::new();
-    match images {
+    match shown.len() {
         0 => {}
         1 => parts.push(b"[image]".to_vec()),
         n => parts.push(format!("[{n} images]").into_bytes()),
     }
-    for file in attachments
-        .iter()
-        .filter(|attachment| attachment.kind() == AttachmentKind::File)
-    {
-        parts.push(file_label(&file.file_name, file.size).into_bytes());
-    }
+    parts.extend(blocked.iter().map(|_| b"[image blocked]".to_vec()));
+    parts.extend(files.into_iter().map(|file| file_label(file).into_bytes()));
     if !caption.is_empty() {
         parts.push(caption.to_vec());
     }
     parts.join(&b' ')
 }
 
-/// `[file: name, size]`; control characters in the name become spaces, and invisible and
-/// bidirectional formatting characters are dropped.
-fn file_label(name: &str, size: u64) -> String {
-    let name: String = name
+fn is_blocked(attachment: &Attachment) -> bool {
+    attachment.scan_state() == ScanState::Quarantined
+}
+
+/// `[file: name, size]`, or `[file blocked: name]` once a scan quarantined it; control
+/// characters in the name become spaces, and invisible and bidirectional formatting
+/// characters are dropped.
+fn file_label(file: &Attachment) -> String {
+    let name: String = file
+        .file_name
         .chars()
         .filter(|&c| !is_invisible(c))
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    format!("[file: {name}, {}]", format_size(size))
+    if is_blocked(file) {
+        return format!("[file blocked: {name}]");
+    }
+    format!("[file: {name}, {}]", format_size(file.size))
 }
-
 /// The characters that hide or reorder text without showing: zero-width marks, direction
 /// marks and overrides, line and paragraph separators, invisible operators and the byte order mark.
 fn is_invisible(c: char) -> bool {
@@ -105,6 +112,39 @@ mod tests {
             text(&attachments, b"see"),
             "[2 images] [file: a.pdf, 1 KB] [file: b.txt, 20 B] see"
         );
+    }
+
+    fn quarantined(attachment: Attachment) -> Attachment {
+        Attachment {
+            scan_state: ScanState::Quarantined.into(),
+            ..attachment
+        }
+    }
+
+    #[test]
+    fn a_blocked_file_says_so_and_keeps_its_name_but_not_its_size() {
+        assert_eq!(
+            text(&[quarantined(file("virus.pdf", 2_400_000))], b"see"),
+            "[file blocked: virus.pdf] see"
+        );
+    }
+
+    #[test]
+    fn a_blocked_image_is_not_counted_among_the_images() {
+        let attachments = [image(), quarantined(image()), file("a.pdf", 1000)];
+        assert_eq!(
+            text(&attachments, b""),
+            "[image] [image blocked] [file: a.pdf, 1 KB]"
+        );
+    }
+
+    #[test]
+    fn a_file_still_in_its_scan_reads_as_any_other_file() {
+        let pending = Attachment {
+            scan_state: ScanState::Pending.into(),
+            ..file("a.pdf", 1000)
+        };
+        assert_eq!(text(&[pending], b""), "[file: a.pdf, 1 KB]");
     }
 
     #[test]

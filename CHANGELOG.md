@@ -16,7 +16,20 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
-- **Resumable uploads (stage F9 of file attachments).** `POST /v1/attachments/uploads` opens a
+- **Content scans and live scan states (stage F10 of file attachments).** With
+  `PUSH_ATTACHMENT_SCAN_MODE=hook`, every new file is stored pending and cannot be downloaded:
+  `GET` and `HEAD` answer `409` `scan_pending`. A worker in message-svc posts the bytes to a
+  webhook you run. `clean` opens the file. `infected`, an error or a timeout after the retries
+  quarantines it: `403` `blocked_content`, and its bytes are deleted at once, or after
+  `PUSH_ATTACHMENT_SCAN_QUARANTINE_RETENTION_DAYS`. Any other answer than `clean` is not clean.
+  Images are scanned too with `PUSH_ATTACHMENT_SCAN_IMAGES`. Each verdict delivers the entry of the
+  message again to the sender and every member, with the same `seq` and the new `scan_state`.
+  Clients without files read `[file blocked: name]`. The trail records `attachment.scanned`. New
+  settings: `PUSH_ATTACHMENT_SCAN_MODE`, `_URL`, `_TOKEN`, `_ALLOW_HTTP`, `_TIMEOUT_SECONDS`,
+  `_RETRIES`, `_CONCURRENCY`, `_QUARANTINE_RETENTION_DAYS` and `_IMAGES`, in the chart as
+  `attachments.scan`. Migration `0034` adds three nullable columns and two partial indexes.
+  message-svc publishes a new internal notification, `entry_updated`: upgrade the gateway before
+  message-svc, or older gateways ignore the updates until they are replaced.- **Resumable uploads (stage F9 of file attachments).** `POST /v1/attachments/uploads` opens a
   session for a file of a known size and SHA-256. `PUT /v1/attachments/uploads/{id}?offset=N`
   takes the chunks in order. `HEAD` tells the offset after a break. `POST …/complete` checks and
   stores the file as a streamed upload does. It reads the chunks in order and never holds the

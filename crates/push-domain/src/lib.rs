@@ -29,6 +29,7 @@ mod presence;
 mod read;
 mod registry;
 mod rich;
+mod scan;
 mod send;
 mod send_attachments;
 mod service;

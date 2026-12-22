@@ -274,7 +274,8 @@ Errors:
 | Status | `error` | When |
 |---|---|---|
 | `403` | `forbidden` | the signature is wrong, the link has expired, or a query parameter is missing or malformed: ask for a new link |
-| `403` | `blocked_content` | the SHA-256 is on the hash blocklist, or the file is not cleared by a scan. A hash added after the upload blocks the download |
+| `403` | `blocked_content` | the SHA-256 is on the hash blocklist, or a scan quarantined the file. A hash added after the upload blocks the download |
+| `409` | `scan_pending` | the file waits for its scan. Try again shortly; the entry is delivered again when the verdict comes ([§8.4](#84-content-scans-message-svc-only)) |
 | `404` | `not_found` | the path is not a UUID, the attachment does not exist or was deleted, its message was deleted, or the link's user can no longer see the message |
 | `429` | `rate_limited` | the link's user already has 4 downloads streaming from this gateway; `Retry-After: 1` |
 | `503` | `unavailable` | too many attachment requests at once, or message-svc is unreachable; `Retry-After: 1` |
@@ -394,6 +395,10 @@ the caption. A connection without attachments gets one text: the image label, th
 labels, then the caption, such as `[image] [file: report.pdf, 2.4 MB] look`. Sizes use decimal
 units. Control and invisible characters in a name are dropped.
 
+A file that a scan quarantined reads `[file blocked: name]` in the same places, without its size. An
+image that a scan quarantined is left out of the image count and reads `[image blocked]`. A file that
+still waits for its scan reads as any other file.
+
 ### 4.2 Send
 
 A `Send` with a non-empty `attachments` list follows these rules; a `Send` without
@@ -442,6 +447,12 @@ separate expired and unknown messages above.
   live path and in `FetchHistory` pages (a `HistoryPage` entry is a `Deliver`).
 - Show `Attachment.thumbnail` directly: it is a WebP image (a `data:image/webp;base64,…`
   URL in a browser). Use `width` and `height` to reserve the full image's space.
+- **Scan updates.** With scanning on ([§8.4](#84-content-scans-message-svc-only)), a verdict delivers
+  the entry of the message again, with the same `seq`. `Attachment.scan_state` moves from `PENDING`
+  to `CLEAN` or `QUARANTINED`. The entry goes to the sender and every current member, on every
+  connection. Replace the entry you hold with the same `seq`. A device that was offline gets the
+  current state on its next sync or history page. A quarantined attachment carries no thumbnail.
+  A pending one carries none until it is clean.
 - **Edits** change the caption only; attachments never change. A message with attachments
   may be edited to an empty caption (an empty edit of any other message is still
   refused). An edit entry carries, in `Deliver.attachments`, the attachments of the
@@ -566,6 +577,7 @@ PostgreSQL. Migration `0012` is unchanged. Additive migrations `0013` and `0014`
 | `attachment_blob_deletions` | external deletion outbox, lease, retry time and attempt count |
 | `attachment_blob_intents`, `attachment_blob_repair_cursors` | publication fences and resumable orphan scan progress |
 | `attachment_upload_sessions`, `attachment_upload_chunks` | open resumable uploads and the staged objects of their chunks (migration `0033`) |
+| `attachments.scan_lease_until`, `scanned_at`, `bytes_released_at` | the lease of a scan, when its verdict came, and when the bytes of a quarantined file were released (migration `0034`) |
 
 Object names contain only the configured prefix and a UUID, never names, users or
 conversations. Verified migration copies use fresh physical UUIDs; do not assume the
@@ -885,7 +897,8 @@ same 10-second drain as WebSockets.
 
 File attachments are in progress. Files up to 250 MiB upload as a stream, and `Ready` carries
 the limits. Files download with safe headers, as ranges too, and are checked against their
-digest. Scanning and the clients arrive in later stages. Leave `files.enabled` off until then.
+digest. Files can wait for a content scan ([§8.4](#84-content-scans-message-svc-only)). The clients arrive
+in a later stage. Leave `files.enabled` off until then.
 
 | Variable | Meaning | Default |
 |---|---|---|
@@ -919,6 +932,65 @@ smaller of the largest file and 100 MiB each, and 100 MiB together.
 both `CAPABILITY_ATTACHMENTS` and `CAPABILITY_FILE_ATTACHMENTS` are offered. The remaining
 bytes are unset when the quota is unlimited.
 
+### 8.4 Content scans (message-svc only)
+
+With ``PUSH_ATTACHMENT_SCAN_MODE=hook`` every new file lands **pending**: it can be sent, but not
+downloaded. A worker in each message-svc replica leases the pending files, streams the bytes of
+each to a webhook, and records the answer:
+
+| Answer | Result |
+|---|---|
+| ``clean`` | the file is ``CLEAN`` and downloads |
+| ``infected`` | the file is ``QUARANTINED`` |
+| an error, a timeout, a bad status, a redirect or any other word | tried again up to the retries, then ``QUARANTINED`` |
+
+Only the exact word ``clean`` clears a file. The check fails closed. A quarantined file answers
+``403`` ``blocked_content``, and a send that claims it is refused with ``ERROR_CODE_ATTACHMENT_BLOCKED``.
+A pending file answers ``409`` ``scan_pending`` to ``GET`` and ``HEAD``. The sender may send a file
+that is still pending. Images are scanned only with ``PUSH_ATTACHMENT_SCAN_IMAGES``. Uploads of all
+kinds, buffered, streamed or resumable, are stored pending.
+
+The verdict is recorded once. A late or repeated answer changes nothing. The entry of the message
+is then delivered again to the sender and every member ([§4.3](#43-deliver-history-edits-and-deletes)).
+With audit on and the family ``attachments``, the trail gets an ``attachment.scanned`` record for a
+message it recorded, with the server as the actor. A quarantined file whose bytes were copied for
+the trail keeps that copy: the copy is the evidence, and the deletion queue waits for it.
+
+| Variable | Meaning | Default |
+|---|---|---|
+| ``PUSH_ATTACHMENT_SCAN_MODE`` | ``none`` or ``hook`` | ``none`` |
+| ``PUSH_ATTACHMENT_SCAN_URL`` | the webhook; required with ``hook``, and ``https`` | none |
+| ``PUSH_ATTACHMENT_SCAN_TOKEN`` | a bearer token sent to the webhook. A secret: set it from a Secret, never in the chart values | none |
+| ``PUSH_ATTACHMENT_SCAN_ALLOW_HTTP`` | ``true`` accepts a plain ``http`` URL, for a scanner inside the cluster | ``false`` |
+| ``PUSH_ATTACHMENT_SCAN_TIMEOUT_SECONDS`` | how long one scan may take, 1 to 3600 | ``120`` |
+| ``PUSH_ATTACHMENT_SCAN_RETRIES`` | tries again after an error before the file is quarantined, 0 to 10 | ``2`` |
+| ``PUSH_ATTACHMENT_SCAN_CONCURRENCY`` | files this process scans at once, 1 to 32 | ``2`` |
+| ``PUSH_ATTACHMENT_SCAN_QUARANTINE_RETENTION_DAYS`` | days the bytes of a quarantined file are kept for an admin; 0 deletes them when the verdict comes, 0 to 365 | ``0`` |
+| ``PUSH_ATTACHMENT_SCAN_IMAGES`` | ``true`` scans images too | ``false`` |
+
+The chart's ``attachments.scan`` maps to these. The bearer token comes from the Secret named by
+``attachments.scan.hook.tokenSecret`` (``name`` and ``key``). The chart refuses the values the service
+refuses.
+
+**The webhook.** message-svc sends ``POST`` with the bytes as ``application/octet-stream`` and the
+attachment's id in ``X-Attachment-Id``. It never sends the name or the owner. The answer is ``200``
+with JSON ``{"verdict": "clean"}`` or ``{"verdict": "infected"}``. It follows no redirect. The
+scanner sees the plaintext of every file: the bytes are encrypted at rest, but not toward the
+scanner. Run it inside the cluster, use ``https`` or an allowed in-cluster ``http`` URL, and with
+``networkPolicy.egress.enabled`` allow message-svc to reach it and nothing else of its kind.
+Cloud malware scanning of storage, such as Defender for Storage, cannot read these objects. They are
+encrypted. Use a scanner that takes the plaintext, such as ClamAV behind a small REST wrapper.
+
+**Quarantine retention.** The row of a quarantined file stays, so clients see it as blocked. Its
+bytes go into the deletion queue once the retention is over: at once with ``0``. The queue is the one
+that erases deleted attachments. It waits for an audit copy of the object.
+
+**Operation.** Migration ``0034`` adds three nullable columns and two small partial indexes to
+``attachments``, and changes no data. A worker that dies leaves its lease, which runs out after the
+scan and its tries; another replica then scans the file. Before you switch scanning on, stop
+uploads of files or accept that files uploaded earlier stay unscanned (``scan_state`` none, as
+before). Files already pending when you switch it off are scanned by the replicas that still run the
+worker; switch it off only when none are left.
 ## 9. Client recipes
 
 SDK support: see [docs/sdk-bindings.md](sdk-bindings.md). The recipe below uses only the

@@ -17,7 +17,8 @@
 //! | `PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS` | file uploads buffered at once by this process, 1 to 64 | `2` |
 //! | `PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE` | files one message carries, 1 to 20; a message always carries at most 4 images | `10` |
 //!
-//! The limits of resumable uploads are in [`UploadSessionConfig`].
+//! The limits of resumable uploads are in [`UploadSessionConfig`]; the content scan is in
+//! [`ScanConfig`].
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -27,8 +28,10 @@ use push_media::files::{FilePolicy, PolicyError, PolicyMode};
 
 use crate::config::{ConfigError, flag, number_in, parsed};
 
+mod scan;
 mod sessions;
 
+pub use scan::{ScanConfig, ScanMode, ScanToken};
 pub use sessions::UploadSessionConfig;
 
 const MIB: u64 = 1024 * 1024;
@@ -63,6 +66,8 @@ pub struct FilesConfig {
     pub max_per_message: usize,
     /// The limits of resumable uploads.
     pub sessions: UploadSessionConfig,
+    /// Whether uploads wait for a content scan, and where it runs.
+    pub scan: ScanConfig,
 }
 
 impl Default for FilesConfig {
@@ -118,6 +123,7 @@ impl FilesConfig {
                 1..=MAX_FILES_PER_MESSAGE,
             )?,
             sessions: UploadSessionConfig::from_lookup(lookup)?,
+            scan: ScanConfig::from_lookup(lookup)?,
         })
     }
 

@@ -5,7 +5,7 @@ use futures_util::{Stream, StreamExt, stream};
 use prost::bytes::Bytes;
 use push_domain::attachments::BlobRecord;
 use push_domain::{
-    Attachment, AttachmentId, DeviceId, DomainError, FileMeta, FileUpload, Quota, Store,
+    Attachment, AttachmentId, DeviceId, DomainError, FileMeta, FileUpload, Quota, ScanState, Store,
     UPLOAD_TTL, UploadSessionId, UserId, check_quota,
 };
 use push_media::Limits;
@@ -253,6 +253,14 @@ where
             received,
             session,
         } = written;
+        // Every path stores through here, so every upload waits for a verdict the same way.
+        let meta = match files.scan.scans(meta.kind) {
+            true => FileMeta {
+                scan_state: ScanState::Pending,
+                ..meta
+            },
+            false => meta,
+        };
         let reply = UploadReply {
             attachment_id: id_bytes(attachment.id.0),
             expires_at: micros(attachment.created_at + UPLOAD_TTL),

@@ -47,7 +47,7 @@ pub(crate) async fn consume_intent(conn: &mut PgConnection, id: AttachmentId) ->
 }
 
 /// The metadata columns [`attachment`] reads; never the bytes.
-const COLUMNS: &str = "id, uploader_id, conversation_id, message_id, ordinal, media_type, \
+pub(crate) const COLUMNS: &str = "id, uploader_id, conversation_id, message_id, ordinal, media_type, \
                        size, width, height, sha256, thumbnail, created_at, claimed_at, kind, file_name, \
                        scan_state, upload_sha256";
 
@@ -80,7 +80,7 @@ fn attachment(row: &PgRow) -> Result<Attachment, sqlx::Error> {
     })
 }
 
-fn read_all(rows: &[PgRow]) -> DomainResult<Vec<Attachment>> {
+pub(crate) fn read_all(rows: &[PgRow]) -> DomainResult<Vec<Attachment>> {
     rows.iter()
         .map(|row| attachment(row).map_err(store_error))
         .collect()
@@ -421,7 +421,7 @@ impl AttachmentStore for PgStore {
         limit: u32,
     ) -> DomainResult<Vec<Attachment>> {
         let rows = sqlx::query(&format!(
-            "SELECT {COLUMNS} FROM messaging.attachments WHERE id>$1 ORDER BY id LIMIT $2"
+            "SELECT {COLUMNS} FROM messaging.attachments WHERE id>$1 AND bytes_released_at IS NULL ORDER BY id LIMIT $2"
         ))
         .bind(after.map(|id| id.0).unwrap_or(Uuid::nil()))
         .bind(i64::from(limit.min(1000)))

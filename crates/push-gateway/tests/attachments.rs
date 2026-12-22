@@ -1062,3 +1062,5 @@ async fn a_file_needs_the_capability_on_the_connection_that_sends_it() {
 mod downloads;
 #[path = "attachments/resumable.rs"]
 mod resumable;
+#[path = "attachments/scans.rs"]
+mod scans;

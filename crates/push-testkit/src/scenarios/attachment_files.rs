@@ -101,7 +101,12 @@ async fn a_quarantined_file_cannot_be_sent<B: Backend>(backend: &B) {
     assert!(
         world
             .store
-            .set_scan_state(bad, ScanState::Pending, ScanState::Quarantined)
+            .set_scan_state(
+                bad,
+                ScanState::Pending,
+                ScanState::Quarantined,
+                world.clock.now()
+            )
             .await
             .unwrap()
     );

@@ -525,10 +525,10 @@ file-lines	crates/push-bridge/src/voice/adapter/link.rs	736
 file-lines	crates/push-bridge/src/voice/adapter/router.rs	911
 file-lines	crates/push-domain/src/calls/machine.rs	679
 file-lines	crates/push-domain/src/calls/tests/machine.rs (tests)	1545
-file-lines	crates/push-domain/src/memory.rs	2029
+file-lines	crates/push-domain/src/memory.rs	2002
 file-lines	crates/push-domain/src/model.rs	596
 file-lines	crates/push-domain/src/templates/definition.rs	820
-file-lines	crates/push-gateway/src/hub.rs	566
+file-lines	crates/push-gateway/src/hub.rs	543
 file-lines	crates/push-gateway/src/server.rs	1340
 file-lines	crates/push-gateway/tests/calls.rs (tests)	1249
 file-lines	crates/push-gateway/tests/gateway.rs (tests)	1536
@@ -539,7 +539,7 @@ file-lines	crates/push-message-svc/src/attachments/tests.rs (tests)	1412
 file-lines	crates/push-message-svc/src/calls/mod.rs	678
 file-lines	crates/push-message-svc/src/grpc.rs	512
 file-lines	crates/push-message-svc/src/requests/tests.rs (tests)	1476
-file-lines	crates/push-message-svc/src/server.rs	534
+file-lines	crates/push-message-svc/src/server.rs	525
 file-lines	crates/push-message-svc/tests/calls_service.rs (tests)	1270
 file-lines	crates/push-message-svc/tests/service.rs (tests)	1115
 file-lines	crates/push-sdk/src/auth.rs	621
@@ -650,7 +650,7 @@ function-lines	crates/push-message-svc attachment_operation	66
 function-lines	crates/push-message-svc frame_event	73
 function-lines	crates/push-message-svc get_presence	68
 function-lines	crates/push-message-svc notifications	146
-function-lines	crates/push-message-svc serve	324
+function-lines	crates/push-message-svc serve	315
 function-lines	crates/push-message-svc signal	84
 function-lines	crates/push-sdk <CallEvent as Debug>::fmt	70
 function-lines	crates/push-sdk AuthApi::agent_history	66
@@ -775,7 +775,7 @@ statements	crates/push-mcp-connections Manager::sign_in	48
 statements	crates/push-mcp-connections consume	41
 statements	crates/push-mcp-connections validate	43
 statements	crates/push-message-svc answer	43
-statements	crates/push-message-svc serve	121
+statements	crates/push-message-svc serve	117
 statements	crates/push-sdk Connection::run	55
 statements	crates/push-sdk FakeAuth::start	107
 statements	crates/push-tray-core PathParser::run	49

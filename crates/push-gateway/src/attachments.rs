@@ -45,6 +45,7 @@ use uuid::Uuid;
 
 mod body;
 mod download_headers;
+mod download_refused;
 mod resumable;
 mod upload_file;
 
@@ -52,6 +53,7 @@ use crate::server::{BearerToken, verify};
 use crate::tokens::{Claims, TokenError, Verifier};
 use body::{driven, pump, upload_chunk};
 use download_headers::{download_headers, download_status, requested_range, unsatisfiable};
+use download_refused::download_refused;
 use upload_file::UploadRequest;
 
 /// message-svc's `Attachments` API, every call carrying the gateway's internal token.
@@ -491,27 +493,6 @@ fn sent(
     let max_age = cache_seconds(head.link_expires_at, now);
     let headers = download_headers(&head, media_type, max_age);
     (download_status(&head), headers, Body::from_stream(chunks)).into_response()
-}
-
-/// The HTTP answer to a download message-svc refused.
-fn download_refused(status: &tonic::Status) -> Response {
-    match status.code() {
-        Code::PermissionDenied => forbidden(),
-        Code::NotFound => not_found(),
-        Code::FailedPrecondition
-            if error_from_status(status).code() == ErrorCode::AttachmentBlocked =>
-        {
-            refusal(
-                StatusCode::FORBIDDEN,
-                "blocked_content",
-                "this content is blocked",
-            )
-        }
-        other => {
-            tracing::warn!(code = ?other, "a download failed");
-            unavailable()
-        }
-    }
 }
 
 /// Whole seconds from `now` until the link expires (both µs), at least 0.

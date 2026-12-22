@@ -1,15 +1,16 @@
 //! File metadata, storage limits and storage accounting in PostgreSQL (migration 0032).
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use push_domain::attachments::QUOTA_DAY;
 use push_domain::{
-    AttachmentFileStore, AttachmentId, AttachmentKind, DomainError, DomainResult, FileMeta,
-    FileUpload, Quota, ScanState, Store, Tx, UserId, check_quota,
+    Attachment, AttachmentFileStore, AttachmentId, AttachmentKind, DomainError, DomainResult,
+    FileMeta, FileUpload, Quota, ScanState, Store, Tx, UserId, check_quota,
 };
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
 
+use crate::attachment_scans as scans;
 use crate::attachments::{consume_intent, convert, quota_usage};
 use crate::error::store_error;
 use crate::store::PgStore;
@@ -171,19 +172,39 @@ impl AttachmentFileStore for PgStore {
         id: AttachmentId,
         from: ScanState,
         to: ScanState,
+        at: DateTime<Utc>,
     ) -> DomainResult<bool> {
         if !from.may_become(to) {
             return Ok(false);
         }
         let done = sqlx::query(
-            "UPDATE messaging.attachments SET scan_state = $3 WHERE id = $1 AND scan_state = $2",
+            "UPDATE messaging.attachments SET scan_state = $3, scanned_at = $4 \
+             WHERE id = $1 AND scan_state = $2",
         )
         .bind(id.0)
         .bind(from.code())
         .bind(to.code())
+        .bind(at)
         .execute(self.pool())
         .await
         .map_err(store_error)?;
         Ok(done.rows_affected() == 1)
+    }
+
+    async fn claim_pending_scans(
+        &self,
+        now: DateTime<Utc>,
+        lease: TimeDelta,
+        limit: u32,
+    ) -> DomainResult<Vec<Attachment>> {
+        scans::claim_pending(self.pool(), now, lease, limit).await
+    }
+
+    async fn release_quarantined(
+        &self,
+        scanned_before: DateTime<Utc>,
+        limit: u32,
+    ) -> DomainResult<Vec<AttachmentId>> {
+        scans::release_quarantined(self.pool(), scanned_before, limit).await
     }
 }
