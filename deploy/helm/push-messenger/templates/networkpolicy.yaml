@@ -96,6 +96,12 @@ datastores (bundled: their pods; external: their CIDRs), HTTPS and extra rules. 
 {{- $signIn = append $signIn (dict "cidr" . "port" 443) -}}
 {{- end -}}
 {{- end -}}
+{{- /* Further OpenID providers: auth-svc alone fetches their keys. */ -}}
+{{- if include "push.oidcEnabled" . -}}
+{{- range $egress.oidcCidrs -}}
+{{- $signIn = append $signIn (dict "cidr" . "port" 443) -}}
+{{- end -}}
+{{- end -}}
 {{- $egressOf = dict
   "auth" (concat (list (dict "peer" "message-svc" "port" 50053)) $postgresTo $redisTo $https $signIn)
   "message-svc" (concat $postgresTo $redisTo $https)
