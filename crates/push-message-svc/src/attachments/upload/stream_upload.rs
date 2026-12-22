@@ -10,7 +10,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use futures_util::{Stream, StreamExt, stream};
 use prost::bytes::Bytes;
 use push_domain::attachments::BlobRecord;
-use push_domain::{AttachmentId, ByteStream, Clock, DomainError, DomainResult, Notifier, Store};
+use push_domain::{
+    AttachmentId, ByteStream, Clock, DomainError, DomainResult, Notifier, Store, UploadSessionId,
+};
 use push_media::files::MAX_HEAD_BYTES;
 use push_proto::internal::v1::{UploadPart, UploadReply, UploadStart, upload_part};
 use sha2::{Digest, Sha256};
@@ -35,14 +37,19 @@ struct Tee {
 }
 
 impl Tee {
+    /// Takes the digest and the head of the next bytes of the body.
+    fn absorb(&mut self, chunk: &[u8]) {
+        self.hasher.update(chunk);
+        self.received += chunk.len() as u64;
+        let room = MAX_HEAD_BYTES.saturating_sub(self.head.len());
+        self.head.extend_from_slice(&chunk[..chunk.len().min(room)]);
+    }
+
     /// Passes a part on as bytes, taking its digest and head; any other part ends the body.
     fn take(&mut self, part: Result<UploadPart, Status>) -> DomainResult<Bytes> {
         match part.map(|part| part.part) {
             Ok(Some(upload_part::Part::Chunk(chunk))) => {
-                self.hasher.update(&chunk);
-                self.received += chunk.len() as u64;
-                let room = MAX_HEAD_BYTES.saturating_sub(self.head.len());
-                self.head.extend_from_slice(&chunk[..chunk.len().min(room)]);
+                self.absorb(&chunk);
                 Ok(Bytes::from(chunk))
             }
             Ok(_) => Err(self.fail(invalid("a part after start must be a chunk"))),
@@ -60,16 +67,55 @@ fn locked(tee: &Mutex<Tee>) -> MutexGuard<'_, Tee> {
     tee.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// `parts` as the bytes of the store, through `tee`.
-fn teed(
-    parts: impl Stream<Item = Result<UploadPart, Status>> + Send + 'static,
+/// `body`, marking `tee` as ended once it has ended.
+fn finishing(
+    body: impl Stream<Item = DomainResult<Bytes>> + Send + 'static,
     tee: &Arc<Mutex<Tee>>,
 ) -> ByteStream {
-    let tee = Arc::clone(tee);
-    let ended = Arc::clone(&tee);
+    let ended = Arc::clone(tee);
     let end =
         stream::once(async move { locked(&ended).ended = true }).filter_map(|()| async { None });
-    Box::pin(parts.map(move |part| locked(&tee).take(part)).chain(end))
+    Box::pin(body.chain(end))
+}
+
+/// The body of a file on its way into the store: its bytes, what is taken from them and the
+/// upload session the file completes, if any.
+pub(in crate::attachments) struct Source {
+    body: ByteStream,
+    tee: Arc<Mutex<Tee>>,
+    session: Option<UploadSessionId>,
+}
+
+impl Source {
+    /// The bytes of the chunk parts of an upload.
+    pub(in crate::attachments) fn parts(
+        parts: impl Stream<Item = Result<UploadPart, Status>> + Send + 'static,
+    ) -> Self {
+        let tee = Arc::new(Mutex::new(Tee::default()));
+        let taken = Arc::clone(&tee);
+        let body = finishing(parts.map(move |part| locked(&taken).take(part)), &tee);
+        Self {
+            body,
+            tee,
+            session: None,
+        }
+    }
+
+    /// The bytes of the chunks of the session `session`, which the file completes.
+    fn staged(bytes: ByteStream, session: UploadSessionId) -> Self {
+        let tee = Arc::new(Mutex::new(Tee::default()));
+        let taken = Arc::clone(&tee);
+        let tapped = bytes.inspect(move |part| {
+            if let Ok(chunk) = part {
+                locked(&taken).absorb(chunk);
+            }
+        });
+        Self {
+            body: finishing(tapped, &tee),
+            tee,
+            session: Some(session),
+        }
+    }
 }
 
 impl<S, C, N> AttachmentsApi<S, C, N>
@@ -95,28 +141,34 @@ where
             return Err(Refusal::DigestRequired.into());
         }
         self.check_room(admitted.user, size).await?;
-        self.stream_file(start, admitted, parts, size).await
+        self.stream_file(start, admitted, Source::parts(parts), size)
+            .await
     }
 
     /// Writes the body of `size` bytes, then checks what was taken from it: the digest, the
-    /// type and the room. The object is deleted when any of them refuses.
-    async fn stream_file(
+    /// type and the room. The object is deleted when any of them refuses, and the upload
+    /// session of the file, if any, closes with it.
+    pub(in crate::attachments) async fn stream_file(
         &self,
         start: &UploadStart,
         admitted: &Admitted,
-        parts: impl Stream<Item = Result<UploadPart, Status>> + Send + 'static,
+        source: Source,
         size: u64,
     ) -> Result<UploadReply, Status> {
-        let tee = Arc::new(Mutex::new(Tee::default()));
+        let Source { body, tee, session } = source;
         let id = AttachmentId(uuid::Uuid::new_v4());
         let store = self.messaging.attachment_store();
         store.reserve_blob(id).await.map_err(domain_error)?;
-        let put = self.bytes.put_sized(id, size, teed(parts, &tee)).await;
+        let put = self.bytes.put_sized(id, size, body).await;
         let blob = put.map_err(|error| write_failed(&tee, size, error))?;
         let written = match self.row(start, admitted, &tee, (id, size), &blob) {
-            Ok(written) => written,
+            Ok(written) => Written { session, ..written },
             Err(status) => {
                 self.bytes.discard(&blob).await;
+                if let Some(session) = session {
+                    // A session that stays open is collected when it expires.
+                    let _ = store.close_session(session).await;
+                }
                 return Err(status);
             }
         };
@@ -163,6 +215,7 @@ where
             blob: blob.clone(),
             meta,
             received: size,
+            session: None,
         })
     }
 }
@@ -175,6 +228,7 @@ fn certain(error: &DomainError) -> bool {
             | DomainError::StorageExceeded { .. }
             | DomainError::Invalid(_)
             | DomainError::NotAllowed
+            | DomainError::TargetNotFound
             | DomainError::AttachmentBlocked
     )
 }
@@ -192,6 +246,9 @@ fn write_failed(tee: &Mutex<Tee>, size: u64, error: DomainError) -> Status {
     }
     domain_error(error)
 }
+
+mod staged;
+pub(in crate::attachments) use staged::ChunkPlan;
 
 #[cfg(test)]
 mod tests;

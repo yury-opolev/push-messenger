@@ -31,9 +31,8 @@ use axum::routing::{get, post};
 use futures_util::{Stream, stream};
 use http_body_util::BodyExt as _;
 use push_proto::internal::v1::attachments_client::AttachmentsClient;
-use push_proto::internal::v1::{
-    DownloadHead, DownloadPart, DownloadRequest, UploadPart, download_part, upload_part,
-};
+use push_proto::internal::v1::upload_sessions_client::UploadSessionsClient;
+use push_proto::internal::v1::{DownloadHead, DownloadPart, DownloadRequest, download_part};
 use push_proto::v1::ErrorCode;
 use push_proto::{error_from_status, id_bytes};
 use tokio::sync::{Semaphore, mpsc};
@@ -44,19 +43,38 @@ use tonic::service::interceptor::InterceptedService;
 use tonic::transport::Channel;
 use uuid::Uuid;
 
+mod body;
 mod download_headers;
+mod resumable;
 mod upload_file;
 
 use crate::server::{BearerToken, verify};
 use crate::tokens::{Claims, TokenError, Verifier};
+use body::{driven, pump, upload_chunk};
 use download_headers::{download_headers, download_status, requested_range, unsatisfiable};
 use upload_file::UploadRequest;
 
 /// message-svc's `Attachments` API, every call carrying the gateway's internal token.
 pub(crate) type AttachmentsApi = AttachmentsClient<InterceptedService<Channel, BearerToken>>;
 
-/// The bytes of one chunk sent to message-svc.
-const CHUNK: usize = 64 * 1024;
+/// message-svc's `UploadSessions` API, every call carrying the gateway's internal token.
+pub(crate) type SessionsApi = UploadSessionsClient<InterceptedService<Channel, BearerToken>>;
+
+/// message-svc's attachment APIs on one channel.
+#[derive(Clone)]
+pub(crate) struct Apis {
+    pub(crate) uploads: AttachmentsApi,
+    pub(crate) sessions: SessionsApi,
+}
+
+impl Apis {
+    pub(crate) fn new(channel: Channel, token: BearerToken) -> Self {
+        Self {
+            uploads: AttachmentsClient::with_interceptor(channel.clone(), token.clone()),
+            sessions: UploadSessionsClient::with_interceptor(channel, token),
+        }
+    }
+}
 
 /// The least time a download's body gets, however soon its link expires.
 const MIN_BODY_TIME: Duration = Duration::from_secs(60);
@@ -69,7 +87,7 @@ pub(crate) const DOWNLOADS_PER_USER: usize = 4;
 /// What the routes need.
 #[derive(Clone)]
 pub(crate) struct Attachments {
-    pub(crate) api: AttachmentsApi,
+    pub(crate) api: Apis,
     pub(crate) verifier: Verifier,
     /// The largest upload body, in bytes.
     pub(crate) max_bytes: u64,
@@ -153,8 +171,8 @@ pub(crate) fn router(attachments: Attachments) -> Router {
             "/v1/attachments",
             post(upload).layer(DefaultBodyLimit::disable()),
         )
-        .route("/v1/attachments/{id}", get(download))
-        .with_state(attachments);
+        .route("/v1/attachments/{id}", get(download));
+    let routes = resumable::mount(routes).with_state(attachments);
     admitted(routes, max_concurrent_requests)
 }
 
@@ -246,14 +264,6 @@ fn snake(code: ErrorCode) -> String {
         .to_ascii_lowercase()
 }
 
-/// Why streaming the request body stopped.
-enum Pumped {
-    /// The body is over the limit.
-    TooLarge,
-    /// The client's body failed (it went away, or sent a broken encoding).
-    Broken,
-}
-
 async fn upload(
     State(attachments): State<Attachments>,
     headers: HeaderMap,
@@ -270,27 +280,13 @@ async fn upload(
     let (parts, receiver) = mpsc::channel(4);
     // The channel is empty: the first part always fits.
     let _ = parts.try_send(request.start);
-    let mut api = attachments.api.clone();
+    let mut api = attachments.api.uploads.clone();
     let call = api.upload(ReceiverStream::new(receiver));
-    let pump = pump(body, parts, request.limit);
-    tokio::pin!(call, pump);
-    let mut pumping = true;
-    // Dropping the call on a refused body cancels the upload: message-svc stores nothing.
-    let answer = loop {
-        tokio::select! {
-            answer = &mut call => break answer,
-            pumped = &mut pump, if pumping => match pumped {
-                Ok(()) => pumping = false,
-                Err(Pumped::TooLarge) => return too_large(),
-                Err(Pumped::Broken) => {
-                    return refusal(StatusCode::BAD_REQUEST, "bad_request", "the request body broke off");
-                }
-            },
-        }
-    };
-    match answer {
-        Ok(reply) => upload_file::created(&claims, reply.into_inner()),
-        Err(status) => upload_refused(&status),
+    let pump = pump(body, parts, request.limit, upload_chunk);
+    match driven(call, pump).await {
+        Ok(Ok(reply)) => upload_file::created(&claims, reply.into_inner()),
+        Ok(Err(status)) => upload_refused(&status),
+        Err(response) => *response,
     }
 }
 
@@ -323,30 +319,6 @@ async fn authenticated(verifier: &Verifier, headers: &HeaderMap) -> Result<Claim
             ),
         })
     })
-}
-
-/// Streams the request body into `parts` in chunks of at most [`CHUNK`], counting bytes;
-/// stops past `max_bytes`. Ends the upload stream (drops `parts`) when the body ends.
-async fn pump(body: Body, parts: mpsc::Sender<UploadPart>, max_bytes: u64) -> Result<(), Pumped> {
-    let mut stream = body.into_data_stream();
-    let mut received: u64 = 0;
-    while let Some(data) = stream.next().await {
-        let data = data.map_err(|_| Pumped::Broken)?;
-        received += data.len() as u64;
-        if received > max_bytes {
-            return Err(Pumped::TooLarge);
-        }
-        for chunk in data.chunks(CHUNK) {
-            let part = UploadPart {
-                part: Some(upload_part::Part::Chunk(chunk.to_vec())),
-            };
-            // message-svc already answered (a refusal): the call's answer says why.
-            if parts.send(part).await.is_err() {
-                return Ok(());
-            }
-        }
-    }
-    Ok(())
 }
 
 fn unavailable() -> Response {
@@ -477,7 +449,7 @@ async fn opened(
     attachments: &Attachments,
     request: DownloadRequest,
 ) -> Result<(DownloadHead, tonic::Streaming<DownloadPart>), Box<Response>> {
-    let mut parts = match attachments.api.clone().download(request).await {
+    let mut parts = match attachments.api.uploads.clone().download(request).await {
         Ok(parts) => parts.into_inner(),
         Err(status) => return Err(Box::new(download_refused(&status))),
     };

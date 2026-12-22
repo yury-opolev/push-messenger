@@ -34,6 +34,7 @@ async fn put_with<S: Store>(
         meta,
         storage,
         max_file_bytes: MAX_FILE,
+        session: None,
     };
     store.put_file(upload, &roomy(), size, at).await?;
     Ok(attachment)

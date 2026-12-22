@@ -12,6 +12,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
 
 pub mod files;
+pub mod upload_sessions;
 
 use crate::clock::Clock;
 use crate::conversations::{require_conversation, require_member};

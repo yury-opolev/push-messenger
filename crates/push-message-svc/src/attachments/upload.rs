@@ -6,7 +6,7 @@ use prost::bytes::Bytes;
 use push_domain::attachments::BlobRecord;
 use push_domain::{
     Attachment, AttachmentId, DeviceId, DomainError, FileMeta, FileUpload, Quota, Store,
-    UPLOAD_TTL, UserId, check_quota,
+    UPLOAD_TTL, UploadSessionId, UserId, check_quota,
 };
 use push_media::Limits;
 use push_proto::id_bytes;
@@ -43,6 +43,8 @@ pub(super) struct Written {
     pub(super) blob: BlobRecord,
     pub(super) meta: FileMeta,
     pub(super) received: u64,
+    /// The upload session the file completes, closed with its row.
+    pub(super) session: Option<UploadSessionId>,
 }
 
 impl<S, C, N> AttachmentsApi<S, C, N>
@@ -68,13 +70,13 @@ where
         self.accept_image(&start, &admitted, body).await
     }
 
-    /// Checks who sends the upload and holds its slots: one per user, and one of the
-    /// process-wide buffers of its kind, so buffered bodies stay bounded whatever the number
-    /// of users. A user already over the hourly quota is refused before any body is read.
-    async fn admit(&self, start: &UploadStart) -> Result<Admitted, Status> {
+    /// The user of `start`, when their device is known and files are on if `start` is one.
+    pub(in crate::attachments) async fn identify_caller(
+        &self,
+        start: &UploadStart,
+    ) -> Result<UserId, Status> {
         let settings = self.settings()?;
-        let file = start.kind() == AttachmentKind::File;
-        if file && !settings.files.enabled {
+        if start.kind() == AttachmentKind::File && !settings.files.enabled {
             return Err(not_available());
         }
         let user = parse_id(&start.user_id, "user_id", UserId)?;
@@ -85,6 +87,19 @@ where
             .identify(device, user, issued_at)
             .await
             .map_err(domain_error)?;
+        Ok(user)
+    }
+
+    /// Checks who sends the upload and holds its slots: one per user, and one of the
+    /// process-wide buffers of its kind, so buffered bodies stay bounded whatever the number
+    /// of users. A user already over the hourly quota is refused before any body is read.
+    pub(in crate::attachments) async fn admit(
+        &self,
+        start: &UploadStart,
+    ) -> Result<Admitted, Status> {
+        let settings = self.settings()?;
+        let file = start.kind() == AttachmentKind::File;
+        let user = self.identify_caller(start).await?;
         let rate_limited = || domain_error(DomainError::RateLimited { retry_after_s: 1 });
         let slot = self.uploads.try_acquire(user).ok_or_else(rate_limited)?;
         let (buffers, quota, max_bytes) = if file {
@@ -204,6 +219,7 @@ where
             blob,
             meta,
             received,
+            session: None,
         };
         self.commit_upload(admitted, written).await
     }
@@ -235,6 +251,7 @@ where
             blob,
             meta,
             received,
+            session,
         } = written;
         let reply = UploadReply {
             attachment_id: id_bytes(attachment.id.0),
@@ -249,6 +266,7 @@ where
             meta,
             storage: files.storage,
             max_file_bytes: files.max_bytes,
+            session,
         };
         self.messaging
             .attachment_store()
@@ -300,3 +318,4 @@ pub(super) async fn collect(
 }
 
 mod stream_upload;
+pub(super) use stream_upload::ChunkPlan;

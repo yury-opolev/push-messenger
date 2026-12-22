@@ -10,7 +10,7 @@ use chrono::{DateTime, Utc};
 
 use super::{Attachment, BlobRecord, Quota};
 use crate::error::{DomainError, DomainResult};
-use crate::ids::{AttachmentId, UserId};
+use crate::ids::{AttachmentId, UploadSessionId, UserId};
 
 /// Which storage limit an upload hit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,6 +136,11 @@ pub struct FileUpload {
     pub storage: StorageQuota,
     /// The largest file allowed, which the daily file bytes never go below.
     pub max_file_bytes: u64,
+    /// The upload session this file completes, if any. [`AttachmentFileStore::put_file`]
+    /// closes it in the same transaction, before the limits are checked, so its declared
+    /// size no longer counts against them. A session that is gone or another user's is
+    /// refused as `TargetNotFound`.
+    pub session: Option<UploadSessionId>,
 }
 
 impl FileUpload {
@@ -147,6 +152,7 @@ impl FileUpload {
             meta: FileMeta::default(),
             storage: StorageQuota::default(),
             max_file_bytes: 0,
+            session: None,
         }
     }
 

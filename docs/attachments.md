@@ -166,6 +166,54 @@ is the digest the client sent.
 | `429` | `rate_limited` | the file bytes of the last 24 hours are used up (`Retry-After` is an upper bound), or another quota ([§6](#6-quotas-and-limits)) |
 | `503` | `not_available` | the server does not accept files |
 
+#### Resumable uploads
+
+A big file or a bad network needs an upload that can go on after a break. A session takes a
+file in chunks of one size, in order. A chunk is stored on its own, so a dropped request loses
+only that chunk. Any message-svc replica can take any chunk. A session belongs to the user who
+opened it. Any other user gets `404`. Use it for files above 8 MiB. Smaller files fit one
+`POST /v1/attachments`.
+
+| Request | What it does |
+|---|---|
+| `POST /v1/attachments/uploads` | Opens a session. Send `Upload-Length` (the size of the file), `Content-Digest` (the SHA-256 of the whole file) and `Content-Disposition` (the name). A session always needs the digest, whatever `PUSH_ATTACHMENT_REQUIRE_UPLOAD_DIGEST` says. Answers `201` with `{"upload_id", "offset", "chunk_size", "expires_at"}` and a `Location` |
+| `PUT /v1/attachments/uploads/{id}?offset=N` | Takes the chunk that starts at byte `N`. `Content-Length` is required. Every chunk but the last is exactly `chunk_size` bytes. `Content-Digest` is optional and checked when sent. Answers `204` with the new `Upload-Offset` |
+| `HEAD /v1/attachments/uploads/{id}` | Answers `204` with `Upload-Offset`, the bytes stored, and `Upload-Length`. Ask it after a break |
+| `POST /v1/attachments/uploads/{id}/complete` | Checks and stores the file, then answers `201` as `POST /v1/attachments` does |
+| `DELETE /v1/attachments/uploads/{id}` | Deletes the session and its chunks. Answers `204` |
+
+To resume, send `HEAD`, then send the chunk that starts at `Upload-Offset`. A chunk that is not
+the next one stores nothing and is answered `409` with the current offset in `offset` and in
+`Upload-Offset`. A chunk that breaks off stores nothing either.
+
+`complete` runs the checks of a streamed upload on the bytes of all chunks in order. The chunks
+are never held whole: they stream into the final object. The SHA-256 of the whole file must
+match the digest of the session. The detected type must pass the policy. The hash must not be
+on the blocklist. The file must fit the storage quota. A file that is refused closes the
+session and deletes its chunks, so nothing is stored. A failure of the byte store leaves the
+session open, and `complete` can be sent again.
+
+An open session counts its whole declared size against the storage quota of its user until it
+is completed, aborted or expired. A session that does not fit is refused at the start with
+`413` `quota_exceeded`. A session expires `PUSH_ATTACHMENT_UPLOAD_SESSION_TTL_SECONDS` after it
+opened. The garbage collection removes expired sessions every ten minutes, and the drain
+deletes their chunk objects.
+
+| Status | `error` | When |
+|---|---|---|
+| `400` | `digest_mismatch` | a chunk does not match its `Content-Digest`, or the file does not match the digest of the session |
+| `400` | `digest_required` | the session came without `Content-Digest` |
+| `400` | `bad_chunk_length` | the chunk is not the size expected at its offset |
+| `400` | `bad_request` | `Upload-Length`, `offset` or `Content-Length` is missing or not a number |
+| `404` | `not_found` | no such session, or it is another user's |
+| `409` | `offset_mismatch` | the chunk is not the next one; the JSON has `offset` |
+| `409` | `incomplete` | `complete` came before every byte was stored |
+| `410` | `session_expired` | the session has expired |
+| `413` | `quota_exceeded` | the file does not fit the storage quota, or is over the largest file (`too_large`) |
+| `429` | `rate_limited` | the user holds the most open sessions |
+
+The other refusals of [`POST /v1/attachments`](#31-post-v1attachments) apply at `complete`.
+
 ### 3.2 `GET /v1/attachments/{id}`
 
 The link from `AttachmentLinkReply.url` ([§4.4](#44-attachmentlink)) is a relative
@@ -486,6 +534,8 @@ message-svc processes every upload in the `push-media` crate (no I/O, fuzzed; se
 | Downloads streaming | 4 at once | per link user, per gateway replica | `429` + `Retry-After: 1` |
 | Attachments per message | 4 | per `Send` | `ERROR_CODE_INVALID` |
 | Unclaimed upload lifetime | 24 hours | per upload | `ERROR_CODE_ATTACHMENT_EXPIRED` `expired` / `unknown attachment` |
+| Open upload sessions | 4 (`PUSH_ATTACHMENT_UPLOAD_MAX_OPEN_SESSIONS`) | per user | `429` |
+| Upload session lifetime | 24 hours (`PUSH_ATTACHMENT_UPLOAD_SESSION_TTL_SECONDS`) | per session | `410` |
 | Link lifetime | 5 minutes (`PUSH_ATTACHMENT_LINK_TTL_S`) | per link | `403` |
 
 The quotas count every upload message-svc stores, by the bytes received (before
@@ -515,6 +565,7 @@ PostgreSQL. Migration `0012` is unchanged. Additive migrations `0013` and `0014`
 | `attachment_blob_objects`, `attachment_blob_chunks` | bounded streaming PostgreSQL objects for the new byte path |
 | `attachment_blob_deletions` | external deletion outbox, lease, retry time and attempt count |
 | `attachment_blob_intents`, `attachment_blob_repair_cursors` | publication fences and resumable orphan scan progress |
+| `attachment_upload_sessions`, `attachment_upload_chunks` | open resumable uploads and the staged objects of their chunks (migration `0033`) |
 
 Object names contain only the configured prefix and a UUID, never names, users or
 conversations. Verified migration copies use fresh physical UUIDs; do not assume the
@@ -852,6 +903,9 @@ digest. Scanning and the clients arrive in later stages. Leave `files.enabled` o
 | `PUSH_ATTACHMENT_HASH_BLOCKLIST_RELOAD_SECONDS` | how often the blocklist file is read again, 1 to 3600; a bad edit keeps the previous list | `30` |
 | `PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS` | file uploads taken at once by this process, 1 to 64. Each streams in bounded buffers, or is buffered up to 100 MiB when it has no length | `2` |
 | `PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE` | files one message carries, 1 to 20. A message always carries at most 4 images | `10` |
+| `PUSH_ATTACHMENT_UPLOAD_CHUNK_BYTES` | the size of every chunk but the last of a resumable upload, 1048576 to 67108864 | `8388608` (8 MiB) |
+| `PUSH_ATTACHMENT_UPLOAD_MAX_OPEN_SESSIONS` | open resumable upload sessions one user holds, 1 to 32 | `4` |
+| `PUSH_ATTACHMENT_UPLOAD_SESSION_TTL_SECONDS` | how long a resumable upload session lives, 60 to 604800 | `86400` |
 
 The groups are `7z`, `archive`, `audio`, `csv`, `executables`, `gzip`, `html`, `image`, `installers`,
 `json`, `log`, `markdown`, `office`, `opendocument`, `pdf`, `scripts`, `svg`, `tar`, `text`, `video`, `xml`

@@ -25,12 +25,28 @@ pub(super) fn daily_bytes(kind: AttachmentKind, bytes: u64) -> u64 {
 }
 
 impl State {
-    fn storage_used(&self, user: UserId) -> u64 {
-        self.attachments
+    /// Deletes the attachments, the upload log and the upload sessions of `user`.
+    pub(super) fn delete_user_files(&mut self, user: UserId) {
+        let ids: Vec<AttachmentId> = (self.attachments.values())
+            .filter(|attachment| attachment.uploader == user)
+            .map(|attachment| attachment.id)
+            .collect();
+        for id in ids {
+            self.delete_attachment(id);
+        }
+        self.attachment_uploads
+            .retain(|(uploader, ..)| *uploader != user);
+        self.close_sessions_of(user);
+    }
+
+    pub(super) fn storage_used(&self, user: UserId) -> u64 {
+        let stored: u64 = self
+            .attachments
             .values()
             .filter(|attachment| attachment.uploader == user)
             .map(|attachment| attachment.size)
-            .sum()
+            .sum();
+        stored + self.sessions_size(user)
     }
 
     fn file_bytes_last_day(&self, user: UserId, now: DateTime<Utc>) -> u64 {
@@ -101,6 +117,9 @@ impl AttachmentFileStore for InMemoryStore {
     ) -> DomainResult<()> {
         let mut tx = self.begin().await?;
         let state = &mut tx.work;
+        if let Some(session) = upload.session {
+            state.close_completed(session, upload.attachment.uploader)?;
+        }
         state.refuse(&upload, quota, received_bytes, now)?;
         let FileUpload {
             mut attachment,

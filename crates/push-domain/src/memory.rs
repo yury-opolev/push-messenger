@@ -36,6 +36,7 @@ mod call_history;
 mod constraints;
 mod files;
 pub(crate) mod stops;
+mod upload_sessions;
 mod views;
 
 use constraints::{check_template_status, missing};
@@ -96,8 +97,8 @@ struct State {
     blob_deletions: HashMap<AttachmentId, (BlobDeletion, DateTime<Utc>)>,
     blob_intents: HashMap<AttachmentId, (bool, DateTime<Utc>)>,
     blob_repair_cursors: HashMap<String, (DateTime<Utc>, Option<String>)>,
-    /// The upload log of the quotas: `(user, at, received bytes)`.
     attachment_uploads: files::UploadLog,
+    sessions: upload_sessions::Sessions,
     audit: audit::AuditState,
 }
 
@@ -136,6 +137,7 @@ impl State {
         self.attachments.contains_key(&id)
             || self.attachment_blobs.values().any(|b| b.object_id == id)
             || self.blob_deletions.contains_key(&id)
+            || self.chunk_staged(id)
     }
 
     fn delete_attachment(&mut self, id: AttachmentId) {
@@ -1860,19 +1862,7 @@ impl Tx for InMemoryTx {
     }
 
     async fn delete_user_attachments(&mut self, user: UserId) -> DomainResult<()> {
-        let ids: Vec<AttachmentId> = self
-            .work
-            .attachments
-            .values()
-            .filter(|attachment| attachment.uploader == user)
-            .map(|attachment| attachment.id)
-            .collect();
-        for id in ids {
-            self.work.delete_attachment(id);
-        }
-        self.work
-            .attachment_uploads
-            .retain(|(uploader, ..)| *uploader != user);
+        self.work.delete_user_files(user);
         Ok(())
     }
 }

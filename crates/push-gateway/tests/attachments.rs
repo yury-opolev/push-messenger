@@ -22,6 +22,7 @@ use push_message_svc::{
 use push_proto::internal::v1::agent_owners_server::AgentOwners as _;
 use push_proto::internal::v1::attachments_server::AttachmentsServer;
 use push_proto::internal::v1::messaging_server::MessagingServer;
+use push_proto::internal::v1::upload_sessions_server::UploadSessionsServer;
 use push_proto::internal::v1::{AgentAttachmentLinkRequest, AgentRef};
 use push_proto::v1::frame::Body;
 use push_proto::v1::{
@@ -118,6 +119,8 @@ async fn stack_with(
     let grpc = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let message_svc = format!("http://{}", grpc.local_addr().unwrap());
     let guard = InternalToken::messaging(Some(MESSAGING_TOKEN.to_owned()));
+    let attachments = AttachmentsApi::new(Arc::clone(&messaging), Some(settings.clone()));
+    let sessions = attachments.upload_sessions();
     tokio::spawn(
         tonic::transport::Server::builder()
             .add_service(MessagingServer::with_interceptor(
@@ -126,9 +129,10 @@ async fn stack_with(
                 guard.clone(),
             ))
             .add_service(AttachmentsServer::with_interceptor(
-                AttachmentsApi::new(Arc::clone(&messaging), Some(settings)),
-                guard,
+                attachments,
+                guard.clone(),
             ))
+            .add_service(UploadSessionsServer::with_interceptor(sessions, guard))
             .serve_with_incoming(TcpListenerStream::new(grpc)),
     );
 
@@ -1056,3 +1060,5 @@ async fn a_file_needs_the_capability_on_the_connection_that_sends_it() {
 
 #[path = "attachments/downloads.rs"]
 mod downloads;
+#[path = "attachments/resumable.rs"]
+mod resumable;

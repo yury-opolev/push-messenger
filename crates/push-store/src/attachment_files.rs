@@ -13,6 +13,7 @@ use sqlx::{PgConnection, Row};
 use crate::attachments::{consume_intent, convert, quota_usage};
 use crate::error::store_error;
 use crate::store::PgStore;
+use crate::upload_sessions::close_completed;
 
 pub(crate) fn file_meta(row: &PgRow) -> DomainResult<FileMeta> {
     let kind: i16 = row.try_get("kind").map_err(store_error)?;
@@ -25,9 +26,11 @@ pub(crate) fn file_meta(row: &PgRow) -> DomainResult<FileMeta> {
     })
 }
 
-async fn storage_used(conn: &mut PgConnection, user: UserId) -> DomainResult<u64> {
+pub(crate) async fn storage_used(conn: &mut PgConnection, user: UserId) -> DomainResult<u64> {
     let used: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(size), 0)::bigint FROM messaging.attachments WHERE uploader_id = $1",
+        "SELECT (COALESCE((SELECT SUM(size) FROM messaging.attachments WHERE uploader_id = $1), 0) \
+         + COALESCE((SELECT SUM(declared_size) FROM messaging.attachment_upload_sessions \
+         WHERE user_id = $1), 0))::bigint",
     )
     .bind(user.0)
     .fetch_one(conn)
@@ -111,6 +114,9 @@ pub(crate) async fn put_file(
         return Err(DomainError::UnknownDevice);
     }
     let conn = tx.conn();
+    if let Some(session) = upload.session {
+        close_completed(&mut *conn, session, uploader).await?;
+    }
     let usage = quota_usage(&mut *conn, uploader, now).await?;
     check_quota(&usage, quota, received_bytes, now)
         .map_err(|retry_after_s| DomainError::RateLimited { retry_after_s })?;

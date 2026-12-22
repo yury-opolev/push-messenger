@@ -96,6 +96,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::attachments::files::AttachmentFileStore;
+use crate::attachments::upload_sessions::UploadSessionStore;
 use crate::attachments::{Attachment, AttachmentStore};
 use crate::audit::{AuditBackfillTx, AuditTx};
 use crate::calls::{CallHistoryRow, CallKeys, HistoryCursor};
@@ -119,7 +120,7 @@ pub enum InsertOutcome {
 }
 
 #[async_trait]
-pub trait Store: AttachmentStore + AttachmentFileStore + Send + Sync {
+pub trait Store: AttachmentStore + AttachmentFileStore + UploadSessionStore + Send + Sync {
     type Tx: Tx;
 
     async fn begin(&self) -> DomainResult<Self::Tx>;

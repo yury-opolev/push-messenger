@@ -44,8 +44,8 @@ mod templates;
 mod verify_stream;
 
 pub use attachments::{
-    AttachmentSettings, AttachmentsApi, LinkKeys, collect_garbage, link_path,
-    run_garbage_collection,
+    AttachmentSettings, AttachmentsApi, LinkKeys, UploadSessionsApi, attachment_routes,
+    collect_garbage, link_path, run_garbage_collection,
 };
 pub use calls::{CallHistory, CallHistoryApi, CallService, CallsApi, RedisCalls};
 pub use config::{AgentsConfig, AttachmentsConfig, CallsConfig, Config, ConfigError};

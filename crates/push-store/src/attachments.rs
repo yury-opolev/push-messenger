@@ -250,10 +250,10 @@ pub(crate) async fn delete_of_user(conn: &mut PgConnection, user: UserId) -> Dom
         .map_err(store_error)?;
     sqlx::query("DELETE FROM messaging.attachment_uploads WHERE user_id = $1")
         .bind(user.0)
-        .execute(conn)
+        .execute(&mut *conn)
         .await
         .map_err(store_error)?;
-    Ok(())
+    crate::upload_sessions::close_sessions_of(conn, user).await
 }
 
 #[async_trait]
@@ -276,7 +276,7 @@ impl AttachmentStore for PgStore {
         let mut tx = self.pool().begin().await.map_err(store_error)?;
         lock_blob(&mut tx, object_id).await?;
         // A fresh snapshot AFTER the shared publication lock sees the winner's commit.
-        let protected: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM messaging.attachments WHERE id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_records WHERE object_id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_deletions WHERE id=$1) OR EXISTS(SELECT 1 FROM messaging.audit_attachment_copy WHERE object_id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_intents WHERE id=$1 AND state='uploading' AND expires_at>clock_timestamp())")
+        let protected: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM messaging.attachments WHERE id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_records WHERE object_id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_deletions WHERE id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_upload_chunks WHERE object_id=$1) OR EXISTS(SELECT 1 FROM messaging.audit_attachment_copy WHERE object_id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_intents WHERE id=$1 AND state='uploading' AND expires_at>clock_timestamp())")
             .bind(object_id.0).fetch_one(&mut *tx).await.map_err(store_error)?;
         if protected {
             return Ok(false);
@@ -475,7 +475,7 @@ impl AttachmentStore for PgStore {
     }
 
     async fn blob_referenced(&self, object_id: AttachmentId) -> DomainResult<bool> {
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM messaging.attachments WHERE id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_records WHERE object_id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_deletions WHERE id=$1)")
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM messaging.attachments WHERE id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_records WHERE object_id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_deletions WHERE id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_upload_chunks WHERE object_id=$1)")
             .bind(object_id.0).fetch_one(self.pool()).await.map_err(store_error)
     }
 

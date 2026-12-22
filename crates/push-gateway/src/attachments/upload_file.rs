@@ -73,11 +73,11 @@ impl UploadRequest {
     }
 }
 
-fn bad_request(message: &str) -> Box<Response> {
+pub(super) fn bad_request(message: &str) -> Box<Response> {
     Box::new(refusal(StatusCode::BAD_REQUEST, "bad_request", message))
 }
 
-fn content_length(headers: &HeaderMap) -> Result<Option<u64>, Box<Response>> {
+pub(super) fn content_length(headers: &HeaderMap) -> Result<Option<u64>, Box<Response>> {
     let Some(value) = headers.get(header::CONTENT_LENGTH) else {
         return Ok(None);
     };
@@ -89,7 +89,7 @@ fn content_length(headers: &HeaderMap) -> Result<Option<u64>, Box<Response>> {
 
 /// The SHA-256 of `Content-Digest: sha-256=:<base64>:`; none when the header or its SHA-256
 /// member is missing.
-fn digest(headers: &HeaderMap) -> Result<Option<Vec<u8>>, Box<Response>> {
+pub(super) fn digest(headers: &HeaderMap) -> Result<Option<Vec<u8>>, Box<Response>> {
     let Some(value) = headers.get("content-digest") else {
         return Ok(None);
     };
@@ -114,7 +114,7 @@ fn digest(headers: &HeaderMap) -> Result<Option<Vec<u8>>, Box<Response>> {
 }
 
 /// The name in `Content-Disposition` (empty when it has none); none without the header.
-fn file_name(headers: &HeaderMap) -> Result<Option<String>, Box<Response>> {
+pub(super) fn file_name(headers: &HeaderMap) -> Result<Option<String>, Box<Response>> {
     let Some(value) = headers.get(header::CONTENT_DISPOSITION) else {
         return Ok(None);
     };

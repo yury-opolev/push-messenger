@@ -16,6 +16,17 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Resumable uploads (stage F9 of file attachments).** `POST /v1/attachments/uploads` opens a
+  session for a file of a known size and SHA-256. `PUT /v1/attachments/uploads/{id}?offset=N`
+  takes the chunks in order. `HEAD` tells the offset after a break. `POST …/complete` checks and
+  stores the file as a streamed upload does. It reads the chunks in order and never holds the
+  file. A chunk with a wrong digest is `400`, and a chunk that is not the next is `409` with the
+  current offset; both store nothing. A file that is refused at `complete` stores nothing and
+  its chunks are deleted. Open sessions count against the storage quota. New settings:
+  `PUSH_ATTACHMENT_UPLOAD_CHUNK_BYTES`, `PUSH_ATTACHMENT_UPLOAD_MAX_OPEN_SESSIONS` and
+  `PUSH_ATTACHMENT_UPLOAD_SESSION_TTL_SECONDS`, in the chart as `attachments.files.uploadSessions`.
+  Migration `0033` adds two tables and changes no data. message-svc serves a new internal gRPC
+  service, `UploadSessions`: upgrade message-svc before the gateway.
 - **Streaming audit copies and exports (stage F8b of file attachments).** push-audit streams the
   copy of an attachment from the attachment store to the archive, and the export of a copy from
   the archive into the package, in parts. A file of 250 MiB takes a few parts of memory. The

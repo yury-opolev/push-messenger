@@ -24,7 +24,7 @@ use crate::files_config::FilesConfig;
 
 type Clocked = Arc<ManualClock>;
 
-const PDF: &[u8] = b"%PDF-1.7\n1 0 obj << >> endobj\n%%EOF\n";
+pub(in crate::attachments) const PDF: &[u8] = b"%PDF-1.7\n1 0 obj << >> endobj\n%%EOF\n";
 
 /// A DOS header whose PE offset points at the signature right after it.
 fn executable() -> Vec<u8> {
@@ -35,7 +35,7 @@ fn executable() -> Vec<u8> {
     head
 }
 
-fn files(variables: &[(&str, &str)]) -> FilesConfig {
+pub(in crate::attachments) fn files(variables: &[(&str, &str)]) -> FilesConfig {
     let mut map: HashMap<String, String> = variables
         .iter()
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
@@ -44,15 +44,19 @@ fn files(variables: &[(&str, &str)]) -> FilesConfig {
     FilesConfig::from_lookup(&|name| map.get(name).cloned()).unwrap()
 }
 
-struct World {
-    attachments: AttachmentsApi<InMemoryStore, Clocked, Arc<RecordingNotifier>>,
-    store: InMemoryStore,
-    clock: Clocked,
-    user: UserId,
-    device: DeviceId,
+pub(in crate::attachments) struct World {
+    pub(in crate::attachments) attachments:
+        AttachmentsApi<InMemoryStore, Clocked, Arc<RecordingNotifier>>,
+    pub(in crate::attachments) store: InMemoryStore,
+    pub(in crate::attachments) clock: Clocked,
+    pub(in crate::attachments) user: UserId,
+    pub(in crate::attachments) device: DeviceId,
 }
 
-async fn world(files: FilesConfig, blocklist: Option<HashBlocklist>) -> World {
+pub(in crate::attachments) async fn world(
+    files: FilesConfig,
+    blocklist: Option<HashBlocklist>,
+) -> World {
     let clock = Arc::new(ManualClock::new(
         Utc.with_ymd_and_hms(2026, 12, 22, 12, 0, 0).unwrap(),
     ));
@@ -83,7 +87,7 @@ async fn world(files: FilesConfig, blocklist: Option<HashBlocklist>) -> World {
     }
 }
 
-fn digest_of(bytes: &[u8]) -> Vec<u8> {
+pub(in crate::attachments) fn digest_of(bytes: &[u8]) -> Vec<u8> {
     Sha256::digest(bytes).to_vec()
 }
 
@@ -134,7 +138,7 @@ impl World {
         self.send_parts(self.start(&file), file.bytes).await
     }
 
-    async fn stored_bytes(&self, id: AttachmentId) -> Option<Vec<u8>> {
+    pub(in crate::attachments) async fn stored_bytes(&self, id: AttachmentId) -> Option<Vec<u8>> {
         let mut read = push_domain::BlobStore::get(&self.store, id, None)
             .await
             .unwrap()?;
@@ -146,14 +150,14 @@ impl World {
     }
 
     /// Nothing of an upload remains: no row and no counted upload.
-    async fn assert_nothing_stored(&self) {
+    pub(in crate::attachments) async fn assert_nothing_stored(&self) {
         assert_eq!(self.store.storage_used(self.user).await, Ok(0));
         let usage = self.store.quota_usage(self.user, self.clock.now()).await;
         assert_eq!(usage.unwrap().uploads_last_hour, 0);
     }
 }
 
-fn refusal(status: &Status) -> (Code, ErrorCode, String) {
+pub(in crate::attachments) fn refusal(status: &Status) -> (Code, ErrorCode, String) {
     let error = error_from_status(status);
     (status.code(), error.code(), error.message)
 }

@@ -16,6 +16,8 @@
 //! | `PUSH_ATTACHMENT_HASH_BLOCKLIST_RELOAD_SECONDS` | how often the blocklist file is read again, 1 to 3600 | `30` |
 //! | `PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS` | file uploads buffered at once by this process, 1 to 64 | `2` |
 //! | `PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE` | files one message carries, 1 to 20; a message always carries at most 4 images | `10` |
+//!
+//! The limits of resumable uploads are in [`UploadSessionConfig`].
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -24,6 +26,10 @@ use push_domain::{MAX_FILES_PER_MESSAGE, StorageQuota};
 use push_media::files::{FilePolicy, PolicyError, PolicyMode};
 
 use crate::config::{ConfigError, flag, number_in, parsed};
+
+mod sessions;
+
+pub use sessions::UploadSessionConfig;
 
 const MIB: u64 = 1024 * 1024;
 /// The largest file: an upload streams to the object store, never held whole.
@@ -55,6 +61,8 @@ pub struct FilesConfig {
     pub max_concurrent_uploads: usize,
     /// The most files one message carries.
     pub max_per_message: usize,
+    /// The limits of resumable uploads.
+    pub sessions: UploadSessionConfig,
 }
 
 impl Default for FilesConfig {
@@ -109,6 +117,7 @@ impl FilesConfig {
                 10,
                 1..=MAX_FILES_PER_MESSAGE,
             )?,
+            sessions: UploadSessionConfig::from_lookup(lookup)?,
         })
     }
 

@@ -58,6 +58,9 @@ holds the cases both sides read.
 {{- end -}}
 {{- include "push.checkInteger" (dict "name" "attachments.files.maxConcurrentUploads" "value" $files.maxConcurrentUploads "min" 1 "max" 64) -}}
 {{- include "push.checkInteger" (dict "name" "attachments.files.maxPerMessage" "value" $files.maxPerMessage "min" 1 "max" 20) -}}
+{{- include "push.checkInteger" (dict "name" "attachments.files.uploadSessions.chunkBytes" "value" $files.uploadSessions.chunkBytes "min" 1048576 "max" 67108864) -}}
+{{- include "push.checkInteger" (dict "name" "attachments.files.uploadSessions.maxOpen" "value" $files.uploadSessions.maxOpen "min" 1 "max" 32) -}}
+{{- include "push.checkInteger" (dict "name" "attachments.files.uploadSessions.ttlSeconds" "value" $files.uploadSessions.ttlSeconds "min" 60 "max" 604800) -}}
 {{- include "push.checkAttachmentBlocklist" . -}}
 {{- include "push.checkFileMemory" . -}}
 {{- end -}}
@@ -136,6 +139,12 @@ buffered up to 100 MiB. No limit set: nothing to check.
   value: {{ $files.requireUploadDigest | quote }}
 - name: PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS
   value: {{ int64 $files.maxConcurrentUploads | quote }}
+- name: PUSH_ATTACHMENT_UPLOAD_CHUNK_BYTES
+  value: {{ int64 $files.uploadSessions.chunkBytes | quote }}
+- name: PUSH_ATTACHMENT_UPLOAD_MAX_OPEN_SESSIONS
+  value: {{ int64 $files.uploadSessions.maxOpen | quote }}
+- name: PUSH_ATTACHMENT_UPLOAD_SESSION_TTL_SECONDS
+  value: {{ int64 $files.uploadSessions.ttlSeconds | quote }}
 {{- if include "push.blocklistConfigMap" . }}
 - name: PUSH_ATTACHMENT_HASH_BLOCKLIST_FILE
   value: /etc/push/attachment-blocklist/sha256.txt

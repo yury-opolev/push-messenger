@@ -26,6 +26,7 @@ mod positions;
 mod stops;
 mod templates;
 mod transactions;
+mod upload_sessions;
 mod users;
 
 pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
@@ -44,6 +45,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         ("contract::stops", stops::cases()),
         ("contract::attachments", attachments::cases()),
         ("contract::attachment_files", attachment_files::cases()),
+        ("contract::upload_sessions", upload_sessions::cases()),
         ("contract::audit", audit::cases()),
         ("contract::audit_marks", audit_marks::cases()),
     ];

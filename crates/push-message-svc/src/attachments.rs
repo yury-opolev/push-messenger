@@ -26,6 +26,7 @@ use push_domain::{
 };
 use push_media::MediaError;
 use push_proto::error_status;
+use push_proto::id_bytes;
 use push_proto::internal::v1::{
     DownloadPart, DownloadRequest, UploadPart, UploadReply, attachments_server,
 };
@@ -250,7 +251,7 @@ fn not_found() -> Status {
 
 /// The uploads in progress per user, at most [`UPLOADS_IN_FLIGHT_PER_USER`] each, so one
 /// user cannot hold many uploads (and their bytes) at once.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct UploadSlots {
     in_flight: Arc<Mutex<HashMap<UserId, u32>>>,
 }
@@ -306,7 +307,7 @@ impl Drop for UploadSlot {
 
 /// The image decodes of this process, at most a fixed number at once: each may hold up
 /// to [`push_media::PEAK_BYTES_PER_PIXEL`] bytes per allowed pixel, whoever sends the images.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Decodes {
     permits: Arc<Semaphore>,
 }
@@ -486,7 +487,8 @@ where
         .attachment_store()
         .collect_garbage(messaging.now())
         .await?;
-    if report == GcReport::default() {
+    let sessions = resumable::expire_sessions(messaging).await?;
+    if report == GcReport::default() && sessions == 0 {
         tracing::debug!("no attachment garbage to collect");
     } else {
         tracing::info!(
@@ -523,8 +525,11 @@ pub async fn run_garbage_collection<S, C, N>(
 
 mod download;
 mod file_upload;
+mod resumable;
 mod upload;
 mod wire;
+
+pub use resumable::{UploadSessionsApi, attachment_routes};
 
 #[cfg(test)]
 mod tests;

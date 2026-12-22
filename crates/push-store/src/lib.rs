@@ -33,6 +33,7 @@ mod options;
 mod rows;
 mod stops;
 mod store;
+mod upload_sessions;
 
 pub use audit_config::register_audit_config;
 pub use connect::{

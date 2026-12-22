@@ -16,7 +16,6 @@ use push_credentials::{
 use push_domain::DomainError;
 use push_proto::internal::v1::accounts_server::AccountsServer;
 use push_proto::internal::v1::agent_owners_server::AgentOwnersServer;
-use push_proto::internal::v1::attachments_server::AttachmentsServer;
 use push_proto::internal::v1::calls_server::CallsServer;
 use push_proto::internal::v1::directory_server::DirectoryServer;
 use push_proto::internal::v1::messaging_server::MessagingServer;
@@ -28,7 +27,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::Listeners;
 use crate::attachment_settings::attachment_settings;
-use crate::attachments::{AttachmentsApi, run_garbage_collection};
+use crate::attachments::{AttachmentsApi, attachment_routes, run_garbage_collection};
 use crate::calls::{CallHistory, CallHistoryApi, CallService, CallsApi, RedisCalls};
 use crate::config::{Config, token_pair};
 use crate::grpc::{AccountsApi, DirectoryApi, InternalToken, InternalTokens, MessagingApi};
@@ -289,12 +288,9 @@ pub async fn serve(
     );
     servers.spawn(
         tonic::transport::Server::builder()
+            .add_routes(attachment_routes(attachments_api, messaging_token.clone()))
             .add_service(MessagingServer::with_interceptor(
                 messaging_api,
-                messaging_token.clone(),
-            ))
-            .add_service(AttachmentsServer::with_interceptor(
-                attachments_api,
                 messaging_token,
             ))
             .serve_with_incoming_shutdown(

@@ -17,7 +17,6 @@ use push_credentials::startup::{redis_permanent, retry};
 use push_credentials::{
     AuthMode, AzureConfig, RedisConnector, Rejected, ReloadableSecret, SecretReloader,
 };
-use push_proto::internal::v1::attachments_client::AttachmentsClient;
 use push_proto::internal::v1::messaging_client::MessagingClient;
 use push_proto::internal::v1::{
     AckRequest, ActivityRequest, CallDeviceRequest, CallRequest, DeleteRequest, EditRequest,
@@ -39,7 +38,7 @@ use tonic::transport::{Channel, Endpoint};
 use uuid::Uuid;
 
 use crate::activity::ActivityLimiter;
-use crate::attachments::{Attachments, DOWNLOADS_PER_USER, UserDownloads};
+use crate::attachments::{Apis, Attachments, DOWNLOADS_PER_USER, UserDownloads};
 use crate::config::{Config, messaging_token};
 use crate::drain::Drain;
 use crate::fallback::Shown;
@@ -158,7 +157,7 @@ pub async fn serve(
         .map_err(crate::config::problem)?;
     // Uploads stream for as long as the client takes to send its image.
     let uploads = endpoint.clone().timeout(UPLOAD_TIMEOUT).connect_lazy();
-    let attachments_api = AttachmentsClient::with_interceptor(uploads, BearerToken(token.clone()));
+    let attachments_api = Apis::new(uploads, BearerToken(token.clone()));
     // message-svc keeps sync batches within 2 MiB; the margin covers an older replica.
     let messaging = MessagingClient::with_interceptor(endpoint.connect_lazy(), BearerToken(token))
         .max_decoding_message_size(MAX_MESSAGING_DECODE_BYTES);

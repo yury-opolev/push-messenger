@@ -59,6 +59,7 @@ async fn file<S: Store + Clone>(
         meta,
         storage: StorageQuota::default(),
         max_file_bytes: 0,
+        session: None,
     };
     world.store.reserve_blob(id).await.unwrap();
     let quota = Quota {

@@ -392,6 +392,14 @@ attachments:
     maxPerMessage: 10
     # A file upload must carry its SHA-256 (Content-Digest).
     requireUploadDigest: true
+    # Resumable uploads (docs/attachments.md). A session takes a file in chunks of one size, in
+    # order. chunkBytes is 1048576 to 67108864; maxOpen is the open sessions each user holds,
+    # 1 to 32; ttlSeconds is how long a session lives, 60 to 604800. An open session counts
+    # its whole file against the storage quota of its user.
+    uploadSessions:
+      chunkBytes: 8388608
+      maxOpen: 4
+      ttlSeconds: 86400
   # SHA-256 digests (64 hex characters each) of files that are refused on upload and not
   # served. Either list them here or name a ConfigMap whose key sha256.txt has one per
   # line. The file is read again while the service runs.

@@ -97,6 +97,7 @@ async fn sent_as(
         meta: file,
         storage: StorageQuota::default(),
         max_file_bytes: 0,
+        session: None,
     };
     svc.store.put_file(upload, &quota, 3, now).await.unwrap();
     let message = SendMessage {

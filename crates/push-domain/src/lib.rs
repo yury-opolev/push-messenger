@@ -50,6 +50,9 @@ pub use attachments::files::{
     AttachmentFileStore, AttachmentKind, FileMeta, FileUpload, ScanState, StorageLimit,
     StorageQuota, check_file_day_bytes, check_storage,
 };
+pub use attachments::upload_sessions::{
+    ChunkRefusal, SessionLimits, UploadChunk, UploadSession, UploadSessionStore,
+};
 pub use attachments::{
     Attachment, AttachmentStore, GcReport, MAX_ATTACHMENTS_PER_MESSAGE, MAX_FILES_PER_MESSAGE,
     Quota, QuotaUsage, UPLOAD_TTL, check_quota,
@@ -60,7 +63,9 @@ pub use correlation::SendCorrelation;
 pub use edit::{DeleteMessage, EditText, MessageRef};
 pub use error::{DomainError, DomainResult};
 pub use history::HistoryPage;
-pub use ids::{AttachmentId, CallId, ClientMsgId, ConversationId, DeviceId, MessageId, UserId};
+pub use ids::{
+    AttachmentId, CallId, ClientMsgId, ConversationId, DeviceId, MessageId, UploadSessionId, UserId,
+};
 pub use invites::Redeem;
 pub use memory::InMemoryStore;
 pub use model::{
