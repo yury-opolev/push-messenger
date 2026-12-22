@@ -236,7 +236,7 @@ the IPv4 excepts under 0.0.0.0/0 cover the addresses they embed. coturn keeps de
 
 {{/*
 coturn's bps-capacity: bytes per second of all sessions together. coturn reserves maxBps of it
-for every session. With quotas.capacityBps 0 (or missing, in the values of an older release)
+for a session, or less when the client asks for less. With quotas.capacityBps 0 (or missing, in the values of an older release)
 it is what the relay ports and quotas.total allow anyway, so no session is refused for it; 0,
 which is no cap, when that does not fit in coturn's 32 bits.
 */}}
@@ -470,7 +470,8 @@ relay ports (advertised as external-ip:<port>) would be reachable at their numbe
 {{- include "push.checkInteger" (dict "name" "calls.turn.internal.quotas.maxBps" "value" $internal.quotas.maxBps "min" 8000 "max" 1000000000) -}}
 {{- $capacityBps := $internal.quotas.capacityBps | default 0 -}}
 {{- include "push.checkInteger" (dict "name" "calls.turn.internal.quotas.capacityBps" "value" $capacityBps "min" 0 "max" 4294967295) -}}
-{{- /* coturn gives the last session what is left of the cap, which can be too little for a call. */ -}}
+{{- /* coturn gives the last session what is left of the cap, which can be too little for a call. A
+multiple avoids that for clients that ask for no bandwidth of their own. */ -}}
 {{- if mod (int64 $capacityBps) (int64 $internal.quotas.maxBps) -}}
 {{- fail "calls.turn.internal.quotas.capacityBps must be 0 or a multiple of calls.turn.internal.quotas.maxBps" -}}
 {{- end -}}

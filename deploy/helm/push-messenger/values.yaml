@@ -396,7 +396,7 @@ calls:
         tcp: 3478
         tls: 5349
       # Relay ports, "<min>-<max>" within 1024 to 65535, at most 500 ports: each is a
-      # Service port (UDP), so keep the range small.
+      # Service port (UDP), so keep the range small, but well above 2 x quotas.user.
       relayPortRange: "49160-49200"
       # A kubernetes.io/tls Secret for turns: (TURN over TLS on ports.tls). Empty: turn: only.
       tlsSecret: ""
@@ -415,20 +415,25 @@ calls:
       deniedPeerCidrs: []
       quotas:
         # Relayed sessions per person with their agents (1 to 1000) and in total (1 to 100000).
+        # A session can take two relay ports: keep 2 x user well below the number of ports in
+        # relayPortRange. With the defaults one person can hold 24 of the 41 ports
+        # (docs/calls.md, 13.2).
         user: 12
         total: 1200
         # Bytes per second per session: 8000 to 1000000000.
         maxBps: 512000
         # The total cap (coturn's bps-capacity), each way: a multiple of maxBps, at most
-        # 4294967295. Not a shared meter: every session reserves maxBps of it, used or not, so
-        # it limits the number of sessions to capacityBps / maxBps. 0: what the relay ports
-        # and total allow anyway (20992000 with the defaults), so it refuses nobody.
+        # 4294967295. It caps the bytes. A session reserves maxBps of it, used or not, or less
+        # when the client asks for less. So it does not limit the number of sessions: use
+        # total for that. 0: what the relay ports and total allow anyway (20992000 with the
+        # defaults), so it refuses nobody.
         capacityBps: 0
       # coturn's image, <repository>:<tag>@sha256:<digest>. Production: build
       # deploy/docker/coturn.Dockerfile into your own registry like the other images, rebuild
       # it when Alpine ships fixes, and set this to its digest (docs/calls.md §13.7). The
       # default is for quick starts only: the same Dockerfile built and published by this
-      # repository (ghcr.io/yury-opolev/push-coturn), scanned by CI and weekly.
+      # repository (ghcr.io/yury-opolev/push-coturn), scanned by CI and weekly. It is still
+      # coturn 4.18.0, without the security fixes of 4.19.1: do not open it to the internet.
       image: ghcr.io/yury-opolev/push-coturn:4.18.0-alpine-r5@sha256:aff8d7d0adf92cbfb07f804658c3aad8cee34b1567e7e826057800d7bc6bc8e3
       # true: an init container copies /usr/bin/turnserver without its file capabilities into
       # an emptyDir and coturn runs the copy (works with any coturn image, upstream's

@@ -833,24 +833,57 @@ Client SDKs: push-sdk's `Calls::ice_servers()` ([§18](#18-push-sdk)).
   candidate. This holds only where the CNI enforces policies.
 - **Bandwidth and allocation abuse** is bounded by four settings. Raise them only with a
   reason.
-  - `user-quota`: 12 concurrent allocations per person, counted across credentials.
+  - `user-quota`: 12 concurrent allocations per person, counted across credentials. See
+    "One session can take two ports" below.
   - `total-quota`: 1200 allocations in all.
   - `max-bps`: 512000 bytes per second per session, each way. Opus audio needs about
     10 kB/s.
   - `bps-capacity` (`quotas.capacityBps`): the total cap. It is **not a shared meter**.
-    coturn reserves `max-bps` of it for every session, used or not. When nothing is left it
-    refuses a new session with 486. So it limits the number of sessions to
-    `capacityBps / maxBps`. The default is what the relay ports allow anyway: 41 ports
+    coturn reserves `max-bps` of it for a normal session, used or not. When nothing is left
+    it refuses a new session with 486. A client can ask for less bandwidth, and coturn then
+    reserves only that. So it caps the bytes and **does not limit the number of sessions**.
+    Use `total-quota` for that. Such a client can also leave a rest that is too small for
+    the next caller's call. The default is what the relay ports allow anyway: 41 ports
     × 512000 = 20992000. It refuses nobody and limits nothing more.
 - **To lower the most traffic the relay can carry**, lower `maxBps`, and set `capacityBps`
   to `maxBps` times the sessions you want. For example `maxBps: 32000` with
-  `capacityBps: 640000` allows 20 sessions, enough for 10 calls where both sides use the
-  relay. The server can send out twice `capacityBps`, because each way counts on its own.
+  `capacityBps: 640000` holds 20 normal sessions. A browser can open one session for each
+  `turn:` or `turns:` URL and each network it is on, and coturn here has two or three URLs.
+  With two URLs and one network, 20 sessions are 10 browsers, or 5 calls between browsers.
+  Measure your own calls. The server can send out twice `capacityBps`, because each way
+  counts on its own.
   The caps count bytes, not packets or new connections.
+- **One session can take two ports.** A client can ask for a pair of ports (EVEN-PORT, RFC
+  8656). coturn has no setting against it and counts one session. With the defaults, one
+  person can hold 24 of the 41 relay ports, and two people can take them all. New calls
+  then get no relay (508). Choose `quotas.user` and `relayPortRange` together:
+  - Two times `quotas.user` is the most ports one person can hold. Keep it well below the
+    number of ports. With `quotas.user: 6` and 41 ports, one person holds at most 12.
+  - Do not set `quotas.user` too low. A call takes two or three sessions for each browser
+    of that person, and their agents share the quota.
+  - `relayPortRange` can have up to 500 ports. Each one is a port of the Service.
+- **The node's own public address is not denied by default.** The chart does not know it. A
+  signed-in person may then reach UDP services of the node from port 1024 through the relay.
+  An example is the tunnel of the pod network (UDP 8472 with flannel's VXLAN).
+  - **When:** the node holds its public address on its own network interface, such as one
+    server with a public IP. The packets then stay inside the machine, and the cloud's
+    firewall does not see them. Where the cloud translates the address outside the machine,
+    its firewall probably still applies.
+  - **How to deny it:** add every public address of the nodes to `deniedPeerCidrs`, IPv4 as
+    `/32` and IPv6 as `/128`. coturn and the NetworkPolicy then both refuse it.
+  - **What it costs:** if that address is also the relay's `externalIp`, a call fails when
+    both sides use the relay, because each side is then the other's peer at that address.
+    This includes every call where both sides allow only the relay. If the relay has an
+    address of its own (a load balancer), denying the nodes' addresses costs no call.
+  - **Without that cost:** on the node itself, drop UDP from the coturn pod to the node's own
+    addresses, except to the relay ports.
 - **Requests without a login** get at most 50 answers a second for each source address over
   UDP (`unauthorized-ratelimit`). A forged sender gains little: an answer is 2 to 3 times
-  the request. The limit does not cover plain STUN binding requests. If your own route
-  hides the clients' addresses, all clients share the 50; those over it can use TCP.
+  the request. The limit does not cover plain STUN binding requests. A stranger who forges
+  a person's address can use up their 50 answers. That person then gets no new relay over
+  UDP, but still over TCP or TLS. If your own route hides the clients' addresses, all clients
+  share the 50, and one stranger can stop new UDP relays for everybody. The chart's
+  LoadBalancer Service keeps the addresses (`externalTrafficPolicy: Local`).
 - RFC 5780 NAT discovery is off (`no-rfc5780`). DTLS listeners, the CLI, the web admin and
   mobility are off (coturn's defaults). TLS 1.0 and 1.1 are refused.
 - **Trade-off of a local relay**: because private ranges are denied, coturn cannot relay
@@ -871,15 +904,15 @@ field. Values under `calls.turn`:
 | `internal.publicHost` | `""` | required: the DNS name or IP clients reach coturn at, over UDP too ("calls.turn.internal.publicHost must be the DNS name or IP address clients reach coturn at") |
 | `internal.realm` | `""` | empty: `publicHost` |
 | `internal.ports` | `{udp: 3478, tcp: 3478, tls: 5349}` | the public Service ports, 1–65535 (coturn listens on 3478 and 5349; e.g. `tls: 443` for firewalls that only pass 443) |
-| `internal.relayPortRange` | `"49160-49200"` | `"<min>-<max>"`, 1024 ≤ min ≤ max ≤ 65535, at most 500 ports; each port is a UDP Service port, so keep it small (one relay port per relayed call leg) |
+| `internal.relayPortRange` | `"49160-49200"` | `"<min>-<max>"`, 1024 ≤ min ≤ max ≤ 65535, at most 500 ports; each port is a UDP Service port, so keep it small, but well above two times `quotas.user` ([§13.2](#132-security)) |
 | `internal.tlsSecret` | `""` | a `kubernetes.io/tls` Secret: adds `turns:` on `ports.tls` |
 | `internal.service` | `{type: LoadBalancer, annotations: {}, loadBalancerIP: ""}` | `LoadBalancer` or `ClusterIP` (not `NodePort`: node ports cannot carry the relay ports at their numbers); string annotations; an IP; the public ports lie outside the relay range, and `ports.tls` differs from `ports.tcp` (with `tlsSecret`) |
 | `internal.resources` | `{}` | container resources |
 | `internal.externalIp` | `""` | the public IP coturn advertises as its relay address; empty: `service.loadBalancerIP`, else `publicHost` when it is an IP. One of them is required ("calls.turn.internal.externalIp must be set …") |
-| `internal.deniedPeerCidrs` | `[]` | required: the cluster's pod and service CIDRs (IPv4 and IPv6 network addresses, at least /8 and /16) ("calls.turn.internal.deniedPeerCidrs must list the cluster's pod and service CIDRs") |
+| `internal.deniedPeerCidrs` | `[]` | required: the cluster's pod and service CIDRs (IPv4 and IPv6 network addresses, at least /8 and /16). Add the nodes' public addresses here as `/32` and `/128`, after reading what it costs ([§13.2](#132-security)) ("calls.turn.internal.deniedPeerCidrs must list the cluster's pod and service CIDRs") |
 | `internal.quotas` | `{user: 12, total: 1200, maxBps: 512000, capacityBps: 0}` | integers 1–1000, 1–100000, 8000–1000000000, 0–4294967295 |
-| `internal.quotas.capacityBps` | `0` | the total cap in bytes per second ([§13.2](#132-security)): a multiple of `maxBps`. `0`: the relay ports or `quotas.total`, whichever is less, times `maxBps`; no cap when that is over 4294967295 |
-| `internal.image` | `ghcr.io/yury-opolev/push-coturn:4.18.0-alpine-r5@sha256:aff8d7d0…`: quick starts only; production builds [`deploy/docker/coturn.Dockerfile`](../deploy/docker/coturn.Dockerfile) into its own registry ([§13.7](#137-building-and-upgrading-coturn)) | `<repository>:<tag>@sha256:<digest>` |
+| `internal.quotas.capacityBps` | `0` | the total cap in bytes per second, not in sessions ([§13.2](#132-security)): a multiple of `maxBps`. `0`: the relay ports or `quotas.total`, whichever is less, times `maxBps`; no cap when that is over 4294967295 |
+| `internal.image` | `ghcr.io/yury-opolev/push-coturn:4.18.0-alpine-r5@sha256:aff8d7d0…`: quick starts only; production builds [`deploy/docker/coturn.Dockerfile`](../deploy/docker/coturn.Dockerfile) into its own registry ([§13.7](#137-building-and-upgrading-coturn)). The default is still coturn 4.18.0, without the security fixes of 4.19.1. Do not open it to the internet | `<repository>:<tag>@sha256:<digest>` |
 | `internal.copyBinary` | `true` | `true`: an init container copies `/usr/bin/turnserver` without its file capabilities (any coturn image). `false`: no init step, coturn runs the image's `/opt/coturn/bin/turnserver` (images built from `coturn.Dockerfile`) |
 | `internal.secretSource` | `config` | `config` or `database` (see "Secrets in coturn's database" in [§13.4](#134-coturn-in-the-chart)); `database` needs `mode: internal` with `internal.enabled` ("calls.turn.internal.secretSource database requires calls.turn.mode internal with calls.turn.internal.enabled") |
 | `internal.metricsPeers` | `[]` | peers allowed to scrape coturn's port 9641 (both label maps, like `networkPolicy.adminPeers`) |
@@ -1110,8 +1143,9 @@ so is the runtime base of this repository's own images:
   "networkProfile.{pods:podCidr,services:serviceCidr}"` (kubenet and Azure CNI Overlay:
   e.g. `10.244.0.0/16` and `10.0.0.0/16`); with flat Azure CNI the pods use the VNet's
   addresses: list the VNet's address space. RFC 1918 ranges are denied anyway; list them
-  so non-RFC 1918 cluster ranges are not forgotten.
-- One coturn serves many calls (each relayed call leg uses a relay port); for more, run
+  so non-RFC 1918 cluster ranges are not forgotten. If a node has a public IP, read about the
+  node's own address in [§13.2](#132-security).
+- One coturn serves many calls (each relay session uses one port, or two); for more, run
   another release's coturn with its own IP, or a provider.
 
 ### 13.6 Local clusters
@@ -1215,6 +1249,7 @@ change) or when the Dockerfile moves. To move to a new coturn release:
 | Relay candidates appear but no audio | the relay port range is not reachable over UDP, or the peer is on a denied range (expected for private peers) |
 | Allocation fails with 401 | clock skew between auth-svc and coturn larger than the remaining lifetime, or the coturn pod reads another `turn-shared-secret` than auth-svc (restart coturn after rotating it) |
 | Allocation fails with 486 | the person and their agents reached `quotas.user` concurrent allocations (stale tabs or devices), or the relay reached `quotas.total` or `quotas.capacityBps` |
+| Allocation fails with 508 | every port of `relayPortRange` is taken: use a larger range or a lower `quotas.user` ([§13.2](#132-security)) |
 | Corporate networks block UDP | use `turns:` on 443 (`ports.tls: 443` with `tlsSecret`) or a provider that offers TCP/TLS on 443 |
 
 Rotate `turn-shared-secret` by changing it in the Secret and restarting auth-svc and
@@ -1467,8 +1502,10 @@ keeps messaging working:
 2. Close the relay range over TCP in your own firewall. Only UDP is used now. Keep 3478/TCP
    and the TLS port open.
 3. An agent now shares `quotas.user` with its owner. Raise it if one person runs many calls
-   at once through agents.
-4. coturn restarts once. Relayed calls recover with an ICE restart.
+   at once through agents, together with `relayPortRange` ([§13.2](#132-security)).
+4. If a node has a public address, decide whether to add it to `deniedPeerCidrs`
+   ([§13.2](#132-security)).
+5. coturn restarts once. Relayed calls recover with an ICE restart.
 
 **Rolling back:** set `calls.enabled: false` first (calls in progress end as their state
 expires within two minutes; clients hide call UI on their next `Ready`), then roll back
