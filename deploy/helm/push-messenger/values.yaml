@@ -534,7 +534,7 @@ audit:
     expiryDays: 30
     label: Confidential
   # true records the live messages of the conversations that were already recorded when it
-  # first ran, once ever (docs/audit-trail.md, "Backfill"). message-svc runs it after migration 0029.
+  # first ran, once ever (docs/audit-trail.md, "Backfill"). message-svc runs it after migration 0030.
   # Switching it off and on again never repeats it.
   backfill: false
 

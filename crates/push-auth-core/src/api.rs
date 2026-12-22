@@ -42,7 +42,8 @@ use crate::error::AuthError;
 use crate::identity::{IdentityState, identify};
 use crate::limits::{Action, Limits};
 use crate::own_profile::{ProfileBody, own_profile, update_profile};
-use crate::owners::{self, AgentOwnerApi};
+use crate::owner_routes::owner_routes;
+use crate::owners::AgentOwnerApi;
 use crate::rules::{self, Invalid};
 use crate::service::{Auth, Signup};
 use crate::sign_in::sign_in;
@@ -144,63 +145,6 @@ fn account_routes() -> Router<Api> {
         .route("/v1/calls", get(call_history))
         .route("/v1/calls/{call_id}", delete(hide_call))
         .route("/v1/calls/ice-servers", get(ice_servers))
-}
-
-/// Every `/v1/agents/{agent_id}/...` route of an agent's owner.
-fn owner_routes() -> Router<Api> {
-    Router::new()
-        .route(
-            "/v1/agents/{agent_id}/policy",
-            get(owners::get_policy).put(owners::put_policy),
-        )
-        .route("/v1/agents/{agent_id}/requests", get(owners::list_requests))
-        .route(
-            "/v1/agents/{agent_id}/requests/{user_id}/approve",
-            post(owners::approve),
-        )
-        .route(
-            "/v1/agents/{agent_id}/requests/{user_id}/decline",
-            post(owners::decline),
-        )
-        .route(
-            "/v1/agents/{agent_id}/requests/{user_id}/block",
-            post(owners::block),
-        )
-        .route("/v1/agents/{agent_id}/contacts", get(owners::list_contacts))
-        .route(
-            "/v1/agents/{agent_id}/conversations",
-            get(owners::conversations),
-        )
-        .route(
-            "/v1/agents/{agent_id}/conversations/{conversation_id}/messages",
-            get(owners::messages),
-        )
-        .route("/v1/agents/{agent_id}/calls", get(owners::calls))
-        .route(
-            "/v1/agents/{agent_id}/conversations/{conversation_id}/messages/{message_id}/attachments/{attachment_id}/link",
-            get(owners::attachment_link),
-        )
-        .route(
-            "/v1/agents/{agent_id}/contacts/{user_id}",
-            delete(owners::remove_contact),
-        )
-        .route(
-            "/v1/agents/{agent_id}/outgoing-policy",
-            get(owners::get_outgoing_policy).put(owners::put_outgoing_policy),
-        )
-        .route(
-            "/v1/agents/{agent_id}/inbound-policy",
-            get(owners::get_inbound_policy).put(owners::put_inbound_policy),
-        )
-        .route("/v1/agents/{agent_id}/outgoing", get(owners::list_outgoing))
-        .route(
-            "/v1/agents/{agent_id}/outgoing/{action_id}/approve",
-            post(owners::approve_outgoing),
-        )
-        .route(
-            "/v1/agents/{agent_id}/outgoing/{action_id}/decline",
-            post(owners::decline_outgoing),
-        )
 }
 
 async fn no_store_by_default(mut response: Response) -> Response {

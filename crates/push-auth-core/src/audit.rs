@@ -393,6 +393,24 @@ mod tests {
             ),
             (
                 Method::GET,
+                "/v1/agents/{agent_id}/stops",
+                200,
+                Some("agent.stops.listed"),
+            ),
+            (
+                Method::PUT,
+                "/v1/agents/{agent_id}/stops/{user_id}",
+                204,
+                Some("agent.chat.stopped"),
+            ),
+            (
+                Method::DELETE,
+                "/v1/agents/{agent_id}/stops/{user_id}",
+                204,
+                Some("agent.chat.allowed"),
+            ),
+            (
+                Method::GET,
                 "/v1/agents/{agent_id}/conversations",
                 200,
                 Some("agent.view.conversations"),
@@ -910,6 +928,9 @@ mod tests {
             ("POST", "/requests/{user_id}/block", "agent.request.blocked"),
             ("GET", "/contacts", "agent.contacts.listed"),
             ("DELETE", "/contacts/{user_id}", "agent.contact.removed"),
+            ("GET", "/stops", "agent.stops.listed"),
+            ("PUT", "/stops/{user_id}", "agent.chat.stopped"),
+            ("DELETE", "/stops/{user_id}", "agent.chat.allowed"),
             ("GET", "/conversations", "agent.view.conversations"),
             (
                 "GET",
@@ -938,7 +959,7 @@ mod tests {
                 "agent.outgoing.declined",
             ),
         ];
-        assert_eq!(owner_cases.len(), 19, "one case for each owner route");
+        assert_eq!(owner_cases.len(), 22, "one case for each owner route");
         for (method, suffix, expected) in owner_cases {
             let route = format!("{agent}{suffix}");
             assert_eq!(

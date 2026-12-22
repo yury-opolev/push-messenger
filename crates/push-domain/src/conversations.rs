@@ -4,7 +4,6 @@ use chrono::{DateTime, Utc};
 
 use crate::audit::{self, Moment};
 use crate::clock::Clock;
-use crate::contacts::are_contacts;
 use crate::error::{DomainError, DomainResult};
 use crate::ids::{ConversationId, UserId};
 use crate::model::{
@@ -15,6 +14,7 @@ use crate::notify::{Event, Notifier};
 use crate::outgoing::{Ask, Gate, acting_agent, gate};
 use crate::read::visible_group_positions;
 use crate::service::Messaging;
+use crate::stops::may_talk;
 use crate::store::{InsertOutcome, Store, Tx};
 use crate::validation::{MAX_UNREAD, ValidationError};
 
@@ -24,7 +24,8 @@ where
     C: Clock,
     N: Notifier,
 {
-    /// Returns the direct conversation between two accepted contacts, creating it if needed.
+    /// Returns the direct conversation between two accepted contacts whose chat no owner
+    /// stopped, creating it if needed.
     ///
     /// An agent opening a new one with someone other than its owner passes its owner's
     /// outgoing policy first (spec 2026-11-09 proactive agents §3): `NotAllowedByOwner`,
@@ -72,13 +73,13 @@ where
 }
 
 /// The direct conversation of `me` and `peer`, if there is one; `NotContact` unless they
-/// are accepted contacts. The caller holds their pair lock.
+/// are accepted contacts whose chat no owner stopped. The caller holds their pair lock.
 pub(crate) async fn existing_direct<T: Tx>(
     tx: &mut T,
     me: UserId,
     peer: UserId,
 ) -> DomainResult<Option<ConversationId>> {
-    if !are_contacts(tx, me, peer).await? {
+    if !may_talk(tx, me, peer).await? {
         return Err(DomainError::NotContact);
     }
     tx.find_direct(direct_key(me, peer)).await

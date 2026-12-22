@@ -3,13 +3,13 @@
 use chrono::{DateTime, Utc};
 
 use crate::clock::Clock;
-use crate::contacts::are_contacts;
 use crate::error::{DomainError, DomainResult};
 use crate::ids::UserId;
 use crate::model::{ContactState, OutgoingAction};
 use crate::notify::Notifier;
 use crate::outgoing::{Ask, Gate, acting_agent, gate, use_call_grant};
 use crate::service::Messaging;
+use crate::stops::may_talk;
 use crate::store::{Store, Tx};
 use crate::validation::ValidationError;
 
@@ -20,15 +20,15 @@ where
     N: Notifier,
 {
     /// Whether `caller` may call `callee`: accepted contacts both ways with no block
-    /// either way, or an owned agent and its owner with no block (even without contact
-    /// rows). Only its owner calls an agent. An agent calls its owner, and a person who is
+    /// either way and no stop, or an owned agent and its owner with no block (even without
+    /// contact rows). Only its owner calls an agent. An agent calls its owner, and a person who is
     /// its accepted contact under its owner's call policy (spec 2026-11-09 proactive
     /// agents D11): an approved call is used first (once, within [`CALL_GRANT`]), else
     /// `off` is `NotAllowedByOwner`, `ask` stores a waiting action (`WaitingForOwner`) and
     /// `allowed` counts the call (`RateLimited`). Two agents that are accepted contacts get
     /// `NotAllowed` (agents talk in messages and cards only); every other refusal is
-    /// `NotContact`, so the answer never reveals which ids exist, a block or an agent;
-    /// `Invalid(SelfTarget)` for oneself. Returns whether the caller is an agent (the
+    /// `NotContact`, so the answer never reveals which ids exist, a block, a stop or an
+    /// agent; `Invalid(SelfTarget)` for oneself. Returns whether the caller is an agent (the
     /// call is started by an agent).
     ///
     /// [`CALL_GRANT`]: crate::outgoing::CALL_GRANT
@@ -86,33 +86,47 @@ async fn permission<T: Tx>(
     if caller_owner.is_some() && callee_owner.is_some() {
         // Agents talk to each other in messages and cards only (spec 2026-11-06 agent
         // connections D8). Agents that are not contacts stay strangers.
-        return if are_contacts(tx, caller, callee).await? {
+        return if may_talk(tx, caller, callee).await? {
             Err(DomainError::NotAllowed)
         } else {
             Err(DomainError::NotContact)
         };
     }
     if let Some(owner) = caller_owner {
-        if owner == callee {
-            return Ok(Permit::Allowed { by_agent: true });
-        }
-        if !are_contacts(tx, caller, callee).await? || acting_agent(tx, caller).await?.is_none() {
-            return Err(DomainError::NotContact);
-        }
-        // Under the agent's lock, so one approved call rings once.
-        tx.lock_users(&[caller]).await?;
-        if use_call_grant(tx, caller, callee, now).await? {
-            return Ok(Permit::Allowed { by_agent: true });
-        }
-        return match gate(tx, caller, Ask::call(callee), now).await? {
-            Gate::Proceed => Ok(Permit::Allowed { by_agent: true }),
-            Gate::Waiting { action, new } => Ok(Permit::Waiting { owner, action, new }),
-        };
+        return agent_permission(tx, (caller, owner), callee, now).await;
     }
     if let Some(owner) = callee_owner {
         return allowed(owner == caller);
     }
-    allowed(are_contacts(tx, caller, callee).await?)
+    allowed(may_talk(tx, caller, callee).await?)
+}
+
+/// What `agent` of `owner` may do about calling `callee`, who is not an agent.
+async fn agent_permission<T: Tx>(
+    tx: &mut T,
+    (agent, owner): (UserId, UserId),
+    callee: UserId,
+    now: DateTime<Utc>,
+) -> DomainResult<Permit> {
+    if owner == callee {
+        return Ok(Permit::Allowed { by_agent: true });
+    }
+    if !may_talk(tx, agent, callee).await? || acting_agent(tx, agent).await?.is_none() {
+        return Err(DomainError::NotContact);
+    }
+    // Under the agent's lock, so one approved call rings once.
+    tx.lock_users(&[agent]).await?;
+    // Asked again: a stop may have committed while this waited for the lock.
+    if tx.is_stopped(agent, callee).await? {
+        return Err(DomainError::NotContact);
+    }
+    if use_call_grant(tx, agent, callee, now).await? {
+        return Ok(Permit::Allowed { by_agent: true });
+    }
+    match gate(tx, agent, Ask::call(callee), now).await? {
+        Gate::Proceed => Ok(Permit::Allowed { by_agent: true }),
+        Gate::Waiting { action, new } => Ok(Permit::Waiting { owner, action, new }),
+    }
 }
 
 fn allowed(yes: bool) -> DomainResult<Permit> {

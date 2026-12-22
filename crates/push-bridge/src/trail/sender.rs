@@ -1,13 +1,14 @@
 //! Sends the buffered agent actions: a batch every two seconds or at fifty actions, one in
 //! flight at a time, the same batch again after a failure.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use push_sdk::agent_actions::{AgentActionsOffer, RecordBatch};
 use push_sdk::{Client, ConnectionState, SdkError, SendCorrelation};
+use tokio::sync::Notify;
 
-use super::Trail;
+use super::{Shared, Trail};
 
 /// How long actions wait for a batch to fill.
 const FLUSH_EVERY: Duration = Duration::from_secs(2);
@@ -73,14 +74,22 @@ pub(super) async fn flush_once(trail: &Trail, sink: &dyn Sink) {
     }
 }
 
-/// Flushes on the timer, and at once when a batch is full.
-pub(super) async fn run(trail: Trail, sink: Arc<dyn Sink>) {
+/// Flushes on the timer, and at once when a batch is full. It ends once every handle of the
+/// trail is gone, so a bridge that is dropped lets go of its connection.
+pub(super) async fn run(shared: Weak<Shared>, wake: Arc<Notify>) {
     loop {
         tokio::select! {
-            () = trail.shared.wake.notified() => {}
+            () = wake.notified() => {}
             () = tokio::time::sleep(FLUSH_EVERY) => {}
         }
-        flush_once(&trail, sink.as_ref()).await;
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        let trail = Trail { shared };
+        let sink = trail.lock().sink.clone();
+        if let Some(sink) = sink {
+            flush_once(&trail, sink.as_ref()).await;
+        }
     }
 }
 
@@ -295,7 +304,11 @@ mod tests {
     async fn the_timer_flushes_every_two_seconds_and_a_full_batch_at_once() {
         let trail = Trail::new();
         let fake = Fake::new(offered(true));
-        let task = tokio::spawn(run(trail.clone(), fake.clone()));
+        let task = tokio::spawn(run(
+            Arc::downgrade(&trail.shared),
+            trail.shared.wake.clone(),
+        ));
+        trail.set_sink(fake.clone());
         tokio::task::yield_now().await;
         loop_paused(&trail);
 
@@ -311,6 +324,18 @@ mod tests {
         tokio::task::yield_now().await;
         assert_eq!(fake.sent().len(), 2, "no wait for the timer");
         task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_sender_lets_go_of_its_connection_when_the_trail_is_dropped() {
+        let trail = Trail::new();
+        let fake = Fake::new(offered(true));
+        trail.attach(fake.clone());
+
+        drop(trail);
+        tokio::time::sleep(2 * FLUSH_EVERY).await;
+
+        assert_eq!(Arc::strong_count(&fake), 1);
     }
 
     #[tokio::test]

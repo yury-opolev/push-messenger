@@ -32,6 +32,7 @@ mod read_state;
 mod receipts;
 mod rich;
 mod send;
+mod stops;
 mod sync;
 mod templates;
 mod visibility;
@@ -68,6 +69,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         ("receipts", receipts::cases()),
         ("rich", rich::cases()),
         ("send", send::cases()),
+        ("stops", stops::cases()),
         ("sync", sync::cases()),
         ("templates", templates::cases()),
         ("visibility", visibility::cases()),

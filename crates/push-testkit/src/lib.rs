@@ -19,6 +19,7 @@ use push_domain::Store;
 
 mod concurrency;
 mod concurrency_audit;
+mod concurrency_stops;
 mod contract;
 mod scenarios;
 mod world;

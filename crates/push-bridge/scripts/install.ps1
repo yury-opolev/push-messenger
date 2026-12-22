@@ -5,7 +5,7 @@ Starts push-agent-bridge at logon: registers a Scheduled Task for the current us
 .DESCRIPTION
 The task runs `<Exe> --dir "<Dir>" run` when the current user logs on, as that user,
 without elevation, restarts it every minute after a failure (up to 999 times) and has
-no time limit. Run `push-agent-bridge --dir <Dir> keygen` and `enroll --code <code>`
+no time limit. Run `push-agent-bridge --dir <Dir> keygen` and `enroll --code -`
 first. The bridge is a console program: the task runs it hidden, through
 `%SystemRoot%\System32\conhost.exe --headless "<Exe>" --dir "<Dir>" run`, so no console
 window shows; the bridge writes to its log. Where conhost.exe is missing the task runs

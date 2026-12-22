@@ -1,4 +1,4 @@
-//! The agent action tables of the `messaging` schema (migration 0025): the batches that were
+//! The agent action tables of the `messaging` schema (migration 0026): the batches that were
 //! queued and the software each agent's bridge reported.
 
 use chrono::{DateTime, Utc};

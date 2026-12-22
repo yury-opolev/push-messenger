@@ -36,6 +36,22 @@ pub fn default_bridge_dir_from(env: impl Fn(&str) -> Option<OsString>) -> PathBu
     base.join("push-messenger").join("coda-bridge")
 }
 
+/// Where the tray makes the folders of the agents it sets up:
+/// `%LOCALAPPDATA%\push-messenger\agents` on Windows, else
+/// `$XDG_STATE_HOME/push-messenger/agents` (default `~/.local/state/…`).
+pub fn agents_dir() -> PathBuf {
+    agents_dir_from(real_env)
+}
+
+/// [`agents_dir`] with the environment given.
+pub fn agents_dir_from(env: impl Fn(&str) -> Option<OsString>) -> PathBuf {
+    #[cfg(windows)]
+    let base = local_app_data(&env);
+    #[cfg(not(windows))]
+    let base = xdg_state_home(&env);
+    base.join("push-messenger").join("agents")
+}
+
 /// Where desktop sessions look for autostart entries (Linux):
 /// `$XDG_CONFIG_HOME/autostart` (default `~/.config/autostart`).
 pub fn xdg_autostart_dir() -> PathBuf {
@@ -167,6 +183,10 @@ mod tests {
             default_bridge_dir_from(&vars),
             PathBuf::from(r"C:\Users\u\AppData\Local\push-messenger\coda-bridge")
         );
+        assert_eq!(
+            agents_dir_from(&vars),
+            PathBuf::from(r"C:\Users\u\AppData\Local\push-messenger\agents")
+        );
     }
 
     #[cfg(not(windows))]
@@ -180,6 +200,10 @@ mod tests {
         assert_eq!(
             default_bridge_dir_from(&vars),
             PathBuf::from("/home/u/.local/state/push-messenger/coda-bridge")
+        );
+        assert_eq!(
+            agents_dir_from(&vars),
+            PathBuf::from("/home/u/.local/state/push-messenger/agents")
         );
         let xdg = env(&[("XDG_CONFIG_HOME", "/c"), ("XDG_STATE_HOME", "/s")]);
         assert_eq!(

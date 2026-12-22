@@ -1,4 +1,4 @@
-//! The backfill row in `messaging.audit_backfill` (migration 0029) and the reads of the live
+//! The backfill row in `messaging.audit_backfill` (migration 0030) and the reads of the live
 //! messages it covers.
 
 use async_trait::async_trait;

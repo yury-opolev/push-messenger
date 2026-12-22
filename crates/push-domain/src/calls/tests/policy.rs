@@ -319,3 +319,64 @@ async fn agents_never_call_each_other() {
     assert!(may_call(&service, owner, agent).await);
     assert!(may_call(&service, sibling, owner).await);
 }
+
+#[tokio::test]
+async fn a_stopped_agent_calls_nobody_it_is_stopped_with() {
+    let (service, _, _, owner, agent, friend) =
+        agent_with_contact(Some(OutgoingPolicy::Allowed)).await;
+    service.stop_agent_peer(owner, agent, friend).await.unwrap();
+    assert_eq!(
+        service.call_permission(agent, friend).await,
+        Err(DomainError::NotContact)
+    );
+    assert_eq!(service.call_permission(agent, owner).await, Ok(true));
+    service
+        .allow_agent_peer(owner, agent, friend)
+        .await
+        .unwrap();
+    assert_eq!(service.call_permission(agent, friend).await, Ok(true));
+}
+
+#[tokio::test]
+async fn a_stop_leaves_an_approved_call_unused() {
+    let (service, _, _, owner, agent, friend) = agent_with_contact(Some(OutgoingPolicy::Ask)).await;
+    let action = waiting_id(service.call_permission(agent, friend).await);
+    service
+        .approve_outgoing(owner, agent, action)
+        .await
+        .unwrap();
+    service.stop_agent_peer(owner, agent, friend).await.unwrap();
+    assert_eq!(
+        service.call_permission(agent, friend).await,
+        Err(DomainError::NotContact)
+    );
+    service
+        .allow_agent_peer(owner, agent, friend)
+        .await
+        .unwrap();
+    assert_eq!(service.call_permission(agent, friend).await, Ok(true));
+}
+
+#[tokio::test]
+async fn stopped_agents_look_like_strangers_to_each_other() {
+    let (service, _) = service();
+    let (owner, agent, sibling) = (UserId::new(), UserId::new(), UserId::new());
+    service.enroll_agent(owner, agent).await.unwrap();
+    service.enroll_agent(owner, sibling).await.unwrap();
+    allow_requests(&service, owner, agent).await;
+    service
+        .set_agent_policy(owner, sibling, crate::model::AgentPolicy::AutoOwn)
+        .await
+        .unwrap();
+    service.contact_request(agent, sibling).await.unwrap();
+    service
+        .stop_agent_peer(owner, agent, sibling)
+        .await
+        .unwrap();
+    for (caller, callee) in [(agent, sibling), (sibling, agent)] {
+        assert_eq!(
+            service.call_permission(caller, callee).await,
+            Err(DomainError::NotContact)
+        );
+    }
+}

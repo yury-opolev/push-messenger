@@ -427,3 +427,98 @@ time {
   border-radius: 4px;
   padding: 6px 8px;
 }
+
+/* Add agent form */
+body.adding #agent,
+body.adding #empty,
+body.adding #connections {
+  display: none;
+}
+
+#agentSetup {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  max-width: 560px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#agentSetup h1 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.field label {
+  font-weight: 600;
+}
+
+.field input {
+  min-width: 0;
+  flex: 1;
+  padding: 4px 6px;
+}
+
+.field input[aria-invalid="true"] {
+  border-color: #d13438;
+}
+
+.hint {
+  font-size: 12px;
+  opacity: 0.75;
+}
+
+.done {
+  border: 1px solid #2e9d4f;
+  border-radius: 4px;
+  padding: 6px 8px;
+  overflow-wrap: anywhere;
+}
+
+.done:empty {
+  display: none;
+}
+
+#agentSetup p {
+  margin: 0;
+}
+
+#setupKeyWarning,
+#setupProblem {
+  overflow-wrap: anywhere;
+}
+
+#addAgent,
+#addFolder {
+  align-self: flex-start;
+}
+
+/* The fields scroll; the sentence and the buttons never do, so a refusal is always seen. */
+#setupFields {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-right: 4px;
+}
+
+#setupFooter {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+button[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}

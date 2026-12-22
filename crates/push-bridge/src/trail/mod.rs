@@ -51,7 +51,7 @@ pub struct Trail {
 
 struct Shared {
     state: Mutex<State>,
-    wake: Notify,
+    wake: Arc<Notify>,
 }
 
 struct State {
@@ -101,7 +101,7 @@ impl Trail {
                     retry_wait: RETRY_FIRST,
                     mcp_rate: mcp::Rate::default(),
                 }),
-                wake: Notify::new(),
+                wake: Arc::new(Notify::new()),
             }),
         }
     }
@@ -115,9 +115,12 @@ impl Trail {
 
     /// Sends what is kept to `sink` from now on, and stamps its sends with the turn's ids.
     pub fn attach(&self, sink: Arc<dyn Sink>) {
-        self.set_sink(sink.clone());
+        self.set_sink(sink);
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            let task = runtime.spawn(sender::run(self.clone(), sink));
+            let task = runtime.spawn(sender::run(
+                Arc::downgrade(&self.shared),
+                self.shared.wake.clone(),
+            ));
             self.lock().sender = Some(task);
         }
     }

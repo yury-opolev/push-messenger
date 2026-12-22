@@ -57,6 +57,13 @@
 //! and forgetting a deleted agent's actions take the agent's user lock alone, so each
 //! sees whether the agent is deleted ([`Tx::mark_user_deleted`], under the same lock).
 //!
+//! Stopping an agent's chat and allowing it again take the pair lock and then both users'
+//! locks in one call, as a block does. They check for deleted users under those locks, and
+//! a deletion forgets the agent's stops under its user lock, so no stop outlives the agent.
+//! Whoever asks for a stop under the user lock of either side gets an exact answer: a send
+//! (its sender's lock), making a group and adding members (every added user's lock) and an
+//! agent's call (the agent's lock). So each of them is ordered before the stop, or refused.
+//!
 //! Template operations lock in the order publisher ([`Tx::claim_publisher`]) → version
 //! ([`Tx::lock_template`]) → change counter ([`Tx::next_template_change`]). A submission
 //! first takes its submitter's lock ([`Tx::lock_users`]), before the publisher, so one
@@ -99,6 +106,7 @@ use crate::model::{
     OutgoingError, OutgoingKind, OutgoingState, PublisherOwner, StoredTemplate, TemplateEvent,
     TemplateStatus,
 };
+use crate::stops::StopTx;
 use crate::templates::TemplateRef;
 
 /// Result of an insert guarded by a uniqueness rule.
@@ -117,7 +125,7 @@ pub trait Store: AttachmentStore + Send + Sync {
 }
 
 #[async_trait]
-pub trait Tx: AuditTx + AuditBackfillTx + Send {
+pub trait Tx: AuditTx + AuditBackfillTx + StopTx + Send {
     async fn commit(self) -> DomainResult<()>;
     async fn rollback(self) -> DomainResult<()>;
     /// Marks a point that [`Tx::rollback_to_savepoint`] goes back to; it goes back to the

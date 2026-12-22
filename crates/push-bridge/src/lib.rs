@@ -3,6 +3,7 @@
 //! Coda is the first backend; [`echo`] is a deterministic test agent.
 
 pub mod actions;
+pub mod agent_client;
 pub mod backend;
 pub mod backoff;
 pub mod cards;
@@ -13,8 +14,10 @@ pub mod connections;
 pub mod control;
 pub mod core;
 pub mod echo;
+pub mod enroll_code;
 pub mod exe;
 pub mod folders;
+pub mod forward;
 pub mod images;
 pub mod logging;
 pub mod mask;
@@ -23,11 +26,16 @@ pub mod peek;
 pub mod recorded;
 pub mod render;
 pub mod rich_body;
+pub mod setup;
+pub mod signer;
 pub mod state;
+pub mod status_lines;
 pub mod test_backend;
 pub mod tools;
 pub mod trail;
+pub mod unhandled;
 pub mod voice;
+pub mod whole_file;
 
 #[cfg(test)]
 pub(crate) mod test_dir;

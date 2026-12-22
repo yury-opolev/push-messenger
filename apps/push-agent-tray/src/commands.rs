@@ -24,6 +24,7 @@ use tauri::{AppHandle, Manager, WebviewWindow, Wry};
 use crate::app::{self, Shell};
 use crate::window;
 
+mod agent_setup;
 mod diagnostics;
 mod registry;
 
@@ -543,10 +544,10 @@ async fn add_folder(window: WebviewWindow, app: AppHandle) -> Result<Option<Stri
     if let Some(refusal) = app.state::<Shell>().refusal() {
         return Err(refusal);
     }
-    match app::pick_folder(&app).await {
-        Some(dir) => app::add_dir(&app, &dir).await.map(Some),
-        None => Ok(None),
-    }
+    let Some(dir) = app::pick_folder(&app).await else {
+        return Ok(None);
+    };
+    app::add_dir(&app, &dir).await.map(Some)
 }
 
 #[tauri::command]

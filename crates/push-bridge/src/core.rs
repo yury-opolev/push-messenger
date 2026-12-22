@@ -7,12 +7,14 @@ mod acting_owner;
 mod calling;
 mod clock;
 mod contact_calls;
+mod contact_detail;
 mod contacts;
 mod control;
 mod conversation;
 mod images;
 mod inbound;
 mod loop_guard;
+mod placing;
 mod recording;
 mod report;
 mod requests;
@@ -366,11 +368,8 @@ enum Internal {
     },
     /// The phone placed (or failed to place) the call to the owner.
     Dialed { result: Result<Line, SdkError> },
-    /// The backend is done with a contact's text.
-    ContactPrompted {
-        chat: contacts::ContactChat,
-        result: Result<(), BackendError>,
-    },
+    /// What was done for a contact in the background.
+    Contact(placing::ContactDone),
     /// The server answered the backend's action `kind`; the core finishes it.
     Acted {
         note: crate::trail::ActionNote,
@@ -743,7 +742,7 @@ impl<M: Messenger> Core<M> {
             Internal::Answered { call_id, result } => self.answered(call_id, result).await,
             Internal::Voice { call_id, event } => self.on_voice(call_id, event).await,
             Internal::Dialed { result } => self.dialed(result).await,
-            Internal::ContactPrompted { chat, result } => self.contact_prompted(chat, result).await,
+            Internal::Contact(done) => self.contact_done(done).await,
             Internal::Acted { note, reply, acted } => self.acted(note, reply, acted).await,
             Internal::ApprovedChat { kind, result } => self.approved_send(kind, result),
             Internal::Reconciled { result } => self.reconciled(result).await,
@@ -755,6 +754,8 @@ impl<M: Messenger> Core<M> {
         self.poll_turn();
         self.expire_requests().await;
         self.expire_contact_requests();
+        self.note_unhandled();
+        self.tell_lost();
         self.refresh_contact_activity(false).await;
         self.expire_asking();
         self.confirm_contact_call();

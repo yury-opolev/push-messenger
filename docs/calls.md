@@ -737,7 +737,7 @@ short-lived TURN credentials for the relay the deployment chose:
 | `external`, `provider: generic` | a provider or a coturn of your own speaking the TURN REST scheme (Xirsys, a self-run coturn, …) at `external.urls` | the same scheme with the provider's shared secret |
 | `external`, `provider: cloudflare` | Cloudflare Realtime TURN | auth-svc calls `POST https://rtc.live.cloudflare.com/v1/turn/keys/<keyId>/credentials/generate-ice-servers` with the key's API token (`Bearer`) and `{"ttl": ttlSeconds}`, and hands out the `iceServers` of the answer (URLs on port 53 are dropped: browsers block them) |
 | `external`, `provider: twilio` | Twilio Network Traversal Service | auth-svc calls `POST https://api.twilio.com/2010-04-01/Accounts/<accountSid>/Tokens.json` with Basic auth (account SID and auth token) and `Ttl=ttlSeconds`, and hands out its `ice_servers` (lifetime: the shorter of `ttlSeconds` and Twilio's `ttl`) |
-| `stun-only` | none: `relay: false`. Development only; calls between symmetric NATs fail | none |
+| `stun-only` | none: `relay: false`. No relay: calls between strict networks fail | none |
 
 Provider credentials are kept per user in auth-svc's memory and handed out again until a
 minute (a fifth of `ttlSeconds` when that is shorter) before they expire; concurrent
@@ -1417,12 +1417,13 @@ keeps messaging working:
    ([deployment-upgrade.md](deployment-upgrade.md)). message-svc applies the history
    migration; nothing else changes.
 2. Wait until every gateway and message-svc replica runs this version.
-3. Choose TURN ([§13](#13-turn)): for production `internal` (public IP, DNS, NSG ports,
+3. Choose TURN ([§13](#13-turn)). For production use `internal` (public IP, DNS, NSG ports,
    `deniedPeerCidrs`, [§13.5](#135-aks)) or an `external` provider (its secret in your
-   Secret); `stun-only` only for development.
+   Secret). `stun-only` has no relay, so calls between strict networks fail.
 4. Set `calls.enabled: true` with the `calls.turn` values and upgrade. Check
-   `GET /v1/calls/ice-servers` answers 200 with `relay: true`, coturn's pod is ready, and
-   a test call between two networks connects (the example page, [§14](#14-browser-recipe)).
+   `GET /v1/calls/ice-servers` answers 200 with `relay: true` (`false` with `stun-only`).
+   Check coturn's pod is ready, and a test call between two networks connects (the example
+   page, [§14](#14-browser-recipe)).
 5. Optionally verify capacity with `push-load calls` ([§15.3](#153-load)) and alert on
    `push_calls_ended_total{reason="failed"}` and `push_turn_credentials_failures_total`.
 

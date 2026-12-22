@@ -181,6 +181,9 @@ once, and does not advertise calls, so the owner's app shows the agent as unreac
 
 Keep the program somewhere stable: the logon task runs it from that path.
 
+The tray can do the steps 2, 3 and 5 for you. First make the agent in the web app (step 4).
+Then press **Add agent…** and paste the line from the web app ([the form](#add-agent)). The steps below are the way by hand.
+
 ### 2. Write `config.json`
 
 Create `%LOCALAPPDATA%\push-messenger\coda-bridge\config.json`. Every field:
@@ -262,6 +265,18 @@ with your device access token and `{"handle":"coda","display_name":"Coda"}`
 
 ### 5. Enroll
 
+Pass the code on standard input. Other programs of the same user can read the arguments of
+a running program, so a code in an argument is worse:
+
+```powershell
+$code = Read-Host "Code"
+$code | C:\Tools\push-agent-bridge.exe enroll --code -
+```
+
+Or set `PUSH_AGENT_ENROLL_CODE` and run `enroll` with no code. Only `enroll` reads that
+variable, and `--code` wins over it. Remove the variable after `enroll`, so that the
+bridge's programs do not inherit it. A code as an argument still works:
+
 ```powershell
 C:\Tools\push-agent-bridge.exe enroll --code <code>
 ```
@@ -316,7 +331,7 @@ Each agent is one instance with its own folder, key, task and agent account:
 $dir = "$env:LOCALAPPDATA\push-messenger\coda-bridge-docs"
 # config.json in $dir with "key": {"name": "push-messenger-coda-docs"} and its own roots
 C:\Tools\push-agent-bridge.exe --dir $dir keygen
-C:\Tools\push-agent-bridge.exe --dir $dir enroll --code <code of the second agent>
+C:\Tools\push-agent-bridge.exe --dir $dir enroll --code -   # then type the code of the second agent
 & .\crates\push-bridge\scripts\install.ps1 -Exe C:\Tools\push-agent-bridge.exe -Dir $dir -TaskName push-agent-bridge-docs
 ```
 
@@ -333,7 +348,8 @@ push-agent-bridge [--dir <folder>] <command>
 |---|---|
 | `keygen` | creates the key if needed; prints its storage and thumbprint |
 | `thumbprint` | prints the thumbprint of the existing key |
-| `enroll --code <code>` | enrolls with the owner's one-time code and registers this device |
+| `enroll [--code <code> \| --code -]` | enrolls with the owner's one-time code and registers this device. The code comes from `--code -` (one line of standard input), `--code <code>` or `PUSH_AGENT_ENROLL_CODE`. An option wins over the variable. Prefer standard input: other programs of the same user can read arguments |
+| `setup` | sets a new agent up from one JSON object on standard input: writes `config.json`, makes the key and enrolls. It prints one line of JSON ([details](#setup-from-one-json-object)) |
 | `run` | runs the bridge until Ctrl-C (what the logon task runs) |
 | `status` | prints the configuration path (and what is wrong with it), the key and its thumbprint, the agent user, the device, the folder, the sessions per folder, voice (`off (no calls section)`, `off (no calls.adapter)`, the voice adapter's state such as `adapter ready (…)`, or configured in a build without voice; [details](#build-with-voice)) and the log's path; no secrets |
 | `pause [--reason <text>] [--drain-timeout <seconds>]` | asks the running bridge (through its [control channel](#14-control-channel-for-other-tools)) to [pause Coda for an upgrade](#15-upgrade-mode): Coda finishes its work (600 s at most by default), saves its state and is stopped; prints "Coda is paused; its program is released." once its program can be replaced. The bridge starts Coda again with its state once the program file changed, and holds the owner's texts meanwhile |
@@ -342,8 +358,8 @@ push-agent-bridge [--dir <folder>] <command>
 
 `--dir` may come anywhere; `--dir=<folder>`, `--code=<code>`, `--reason=<text>` and
 `--drain-timeout=<seconds>` work too. `keygen`, `thumbprint` and `status` read
-`config.json` without validating it; `enroll` and `run` validate it first. `enroll` and
-`run` write the log; the others print only. `pause` and `resume` find the bridge by its
+`config.json` without validating it; `enroll` and `run` validate it first. `setup` writes
+it. `enroll` and `run` write the log; the others print only. `pause` and `resume` find the bridge by its
 folder (the `--dir`), name the backend as the bridge's status does ("The agent" while the
 bridge is still signing in), and fail with exit code 1 when no bridge runs for the folder
 ("The bridge in <dir> is not running (no control channel)."), when it does not answer in
@@ -355,8 +371,61 @@ paused (not_paused)", `exe_unavailable`, or `unavailable` while it signs in).
 |---|---|
 | 0 | done (`run`: stopped by Ctrl-C or by a `shutdown` on the control channel, such as the tray's Stop) |
 | 1 | failed: a bad command line, an unreadable or invalid `config.json` or `state.json`, a wrong, expired or spent enrollment code, or one whose owner is disabled (`enrollment_invalid`), another refused sign-in or enrollment (for example `identity_in_use`, `rate_limited`, the network), the account is not an owned agent, the device was removed, or the bridge's data was opened elsewhere |
-| 2 | not set up: no key (`run keygen first`), not enrolled (`run push-agent-bridge enroll --code <code>`), or the server does not accept the key (`token_invalid`: enroll again) |
+| 2 | not set up: no key (`run keygen first`), not enrolled (`run push-agent-bridge enroll --code -`), or the server does not accept the key (`token_invalid`: enroll again) |
 | 3 | the key provider failed: the message carries its code, such as `NTE_BAD_KEYSET (0x80090016)`, never key material |
+
+### Setup from one JSON object
+
+`setup` does the steps 2, 3 and 5 of [section 4](#4-setup-on-windows) at once. A program such as
+the tray runs it, and gives it one JSON object on standard input:
+
+```json
+{"server": "https://push.example.com", "code": "<code>", "name": "coda", "work_folder": "C:\\src", "coda": "coda"}
+```
+
+| Field | Meaning |
+|---|---|
+| `server` | the server's address, without a path. It must be `https`; `http` is only for this computer (`localhost`, `127.0.0.1`, `[::1]`) |
+| `code` | the owner's one-time code |
+| `name` | the agent's name on this computer: 1 to 32 small letters, digits and dashes, with a letter first. Device names of Windows, such as `con`, are refused |
+| `work_folder` | the full path of the folder the agent works in. It becomes the only root and the default folder |
+| `coda` | Coda's program: a name on the `PATH`, or the full path. `config.json` gets the full path |
+
+The object may have 16 KiB at most, and no other fields. `--dir` names the agent's folder,
+which `setup` makes when it is missing. The key is called `push-messenger-agent-<name>`. On
+Windows it is in Windows key storage. Elsewhere it is the plain file `agent-key.p8`, which
+only you can read.
+
+One `setup` runs at a time for each user. It holds the lock file `setup.lock` next to the
+default folder of the bridge. The file may stay; the system frees the lock when `setup` ends.
+
+The answer is one line on standard output. The exit code is 0 or 1:
+
+```json
+{"ok": true, "user_id": "<user id>", "thumbprint": "<thumbprint>"}
+{"ok": false, "code": "bad_name"}
+```
+
+| `code` | Meaning |
+|---|---|
+| `bad_request` | the input is no such JSON object, or it holds no usable code |
+| `bad_server` | the address is not allowed |
+| `bad_name` | the name is not allowed |
+| `no_folder` | the work folder does not exist, or the path is not full |
+| `no_coda` | the program was not found or cannot be opened |
+| `already_set_up` | the folder has an agent, or a file or key that `setup` did not make. Nothing changes |
+| `busy` | another `setup` of the same user runs. Wait a moment and try again |
+| `key_failed` | the key could not be opened or made |
+| `code_refused` | the code is wrong, used or too old |
+| `unreachable` | the server did not answer, or it is no push-messenger |
+| `failed` | anything else. Standard error says what is known, such as a wrong clock or agents that are switched off |
+
+The one-time code is never in the answer, in an error or in a file.
+
+**A failed `setup` can be repeated** with the same name and folder. That also holds when the
+server took the code and its answer was lost. The server then knows the key already, so
+`setup` signs in with the key alone and stores the agent's id. The agent of the first code is
+the one that is connected. An agent made for the new code stays unused.
 
 ## 6. Behaviour
 
@@ -523,6 +592,7 @@ bridge replies "No answer; skipped".
 open requests as declined and say so once, e.g. "Declined: the turn was stopped." If the server refuses a card (`SendFailed`, or a send that fails at once), the
 request is declined and the bridge replies "Could not show the card (<code>); the request
 was declined."
+There is no reply when a contact's card is refused with `not_contact`: the chat is closed.
 
 ## 8. Commands
 
@@ -639,7 +709,7 @@ All in the bridge's folder: `%LOCALAPPDATA%\push-messenger\coda-bridge` by defau
 | File | Content |
 |---|---|
 | `config.json` | the configuration ([fields](#2-write-configjson)); written by you |
-| `state.json` | written by the bridge (atomically): `device_id` and `registration_id` (the SDK's device and pending registration), `enrolled_user_id`, `folder` (the current folder), `sessions` (folder → session id), `agent_message_cursor` and `engine_instance` (background messages already shown). No tokens, no keys |
+| `state.json` | written by the bridge (atomically): `device_id` and `registration_id` (the SDK's device and pending registration), `enrolled_user_id`, `folder` (the current folder), `sessions` (folder → session id), `agent_message_cursor` and `engine_instance` (background messages already shown), `unhandled` (ids and counts of contacts' texts that waited or were lost, never a text). No tokens, no keys |
 | `logs\bridge.log` | JSON lines (`tracing`), appended; at start a log over 10 MB is renamed to `bridge.log.1` (replacing it). Level from `PUSH_BRIDGE_LOG` (`tracing` filter syntax, e.g. `debug`), default `info` |
 | `logs\voice-adapter.log` | only with a spawned [voice adapter](#voice-adapter) and `stderr` `log`: the adapter's stderr, appended; at each (re)start a log over 5 MiB is renamed to `voice-adapter.log.1` (replacing it). What it holds is up to the adapter |
 | `coda-mcp\.mcp.json` | only with `coda` and [tools](#24-coda-tools) on: written before each Coda start, the user's own MCP servers plus `push` (this program's `tools-mcp` with the tools endpoint and the run's token). Coda reads it as its user layer (`CODA_USER_MCP_DIR`) |
@@ -665,7 +735,7 @@ The tray keeps `tray.json` outside the bridge folders
 
 | Symptom | Cause and fix |
 |---|---|
-| Exit 2, "This agent is not enrolled: run `push-agent-bridge enroll --code <code>`…" | `state.json` has no `enrolled_user_id`: enroll with a new code. A new `--dir` starts unenrolled |
+| Exit 2, "This agent is not enrolled: run `push-agent-bridge enroll --code -`…" | `state.json` has no `enrolled_user_id`: enroll with a new code. A new `--dir` starts unenrolled |
 | Exit 2, "The server does not accept this agent's key (token_invalid)…" | No live agent is bound to this key: it was never enrolled, the agent was deleted, `key.name` names another key, or `audience` does not match `PUSH_AUTH_AGENT_KEY_AUDIENCE` (also check the clock: assertions live 120 s with 60 s of skew). Compare `thumbprint` with `GET /v1/agents`; enroll again with a new code |
 | Exit 2, "…: run `push-agent-bridge keygen` first." | No key named `key.name` (or no `agent-key.p8`). Create it; if the agent was enrolled with a key that is gone, delete the agent and enroll a new one (key rotation is not supported) |
 | Exit 1, "The enrollment code is wrong, expired or already used." | `enrollment_invalid`: codes work once, for ten minutes, and not while the owner is disabled. Create a new one, or ask the operator to enable the owner |
@@ -699,7 +769,7 @@ Not run in CI: it needs a deployment with `agent-key`, a Windows machine with Co
 owner's app. Use a scratch root folder.
 
 1. **Create an agent and enroll.** `keygen`, create the agent, compare the thumbprint,
-   `enroll --code <code>`, `install.ps1`. The agent shows in the owner's contacts, and
+   `enroll --code -`, `install.ps1`. The agent shows in the owner's contacts, and
    `status` shows the agent user and the device.
 2. **Ask something harmless** ("What is in this folder?"). One reply appears, shows
    thinking and steps while it runs, ends with text, and the activity goes working → idle.
@@ -808,7 +878,7 @@ tabs).
 
 **Left:** the agents, each with its name (display name and handle), its badge, its state
 label (followed by the call in a few words, as in the menu, while one runs or rings) and
-its folder; below them "Add agent folder…".
+its folder; below them "Add agent…" and "Add agent folder…".
 
 **Right:** the selected agent, in four tabs.
 
@@ -1013,15 +1083,65 @@ console, or one an earlier tray process started: the bridges are not tied to the
 life, so after a tray crash they keep running and the next tray only shows them, as
 "running (started outside the tray)").
 
+### Add agent…
+
+**Add agent…** connects an agent with a one-time code. In the web app the person makes an
+agent and presses **Copy for the tray**. That copies one line: the server's address, a space
+and the code. In the tray they press **Add agent…** and paste the line in the Code or the
+Server field. Either field takes it and fills both.
+
+| Field | Starts as | Meaning |
+|---|---|---|
+| Code | empty | works once, for ten minutes |
+| Server | empty | the address the code goes to, shown above **Connect** |
+| Name on this computer | `coda` | 1 to 32 small letters, digits and dashes |
+| Folder the agent works in | empty, with **Choose…** | the agent can read and change files there |
+| Coda program | `coda` | a name on the `PATH`, or the full path |
+
+**Connect** stays off until the code, server, name and folder have text. While it works it
+says "Connecting…", and a second press does nothing. Then the form closes, the agent is in
+the list and starts, and a line says "Connected. Key: `<thumbprint>`. The agent's page in the
+web app must show the same key." Focus moves to the new agent. **Cancel** and Escape close
+the form and give the focus back to **Add agent…**.
+
+The tray makes the folder `%LOCALAPPDATA%\push-messenger\agents\<name>`. On other systems
+it is the matching state folder. Then the tray runs `push-agent-bridge --dir <folder> setup` with the
+fields as [one JSON object](#setup-from-one-json-object) on standard input, for at most 60
+seconds. A name with a space around it is trimmed. Then it adds the folder as **Add agent
+folder…** does. Each answer of `setup` has its own plain sentence. An
+answer that is not known gives "The agent could not be connected. Try again."
+
+When the agent is connected but the tray could not add the folder, the form closes and says
+"The agent is connected, but the tray could not add it. Use Add agent folder… and pick
+`<folder>`."
+
+The bridge must be as new as the tray. An older bridge has no `setup`, and the form then says
+"The agent could not be connected. Try again." every time.
+
+If you quit the tray while it connects (up to 60 seconds), the bridge may still finish. The
+tray then does not list the agent. Start the tray again and use **Add agent folder…**. Pick
+`%LOCALAPPDATA%\push-messenger\agents\<name>`. A new try with the same name says "This
+computer already has an agent with that name."
+
+The code field is empty when the form closes. It is also empty after a refused code. It stays
+after "The server could not be reached. Check the address and try again.", so that the person
+can try again. The field has `autocomplete="off"`. Windows can keep the clipboard's history
+and copy it to other devices. The code works once and for ten minutes only, which limits the
+harm. Outside Windows the key is a plain file,
+and the form then says so: "On this computer the agent's key is a plain file.
+Anyone who can read your files can use it."
+
 ### What it never does
 
-The tray never runs `keygen` or `enroll`, never touches keys, tokens, `config.json` or
-`state.json` (it only reads `config.json`'s `api_url` for "Open in messenger" and opens the
-file in its editor when asked), and never sees message content except the masked [chat
-peek](#chat-peek) in the window's Chat tab (and, when turned on, the menu's last agent
-line): the control channel's other requests and events carry states, counts, names and
-error codes only, and so do the tooltip and the notifications. It changes Scheduled Tasks
-only in a switch-over the user confirmed.
+The tray never touches a key or a token itself. It asks the bridge to set an agent up when
+the person fills in the form: it runs `setup`, and the bridge makes the key and writes
+`config.json` and `state.json`. The tray never runs `keygen` or `enroll`, and never writes
+`config.json` or `state.json`. It only reads `config.json`'s `api_url` for "Open in
+messenger" and opens the file in its editor when asked. It never sees message content except
+the masked [chat peek](#chat-peek) in the window's Chat tab (and, when turned on, the
+menu's last agent line). The control channel's other requests and events carry states,
+counts, names and error codes only, and so do the tooltip and the notifications. It changes
+Scheduled Tasks only in a switch-over the user confirmed.
 
 ### Security
 
@@ -1039,8 +1159,9 @@ only in a switch-over the user confirmed.
   and the global Tauri API is off. It reaches the app only through the app's own commands
   (`window_view`, `agent_view`, `act`, `open_folder`, `open_config`, `open_log`,
   `log_tail`, `peek`, `open_messenger`, `set_agent_setting`, `set_global_setting`,
-  `remove_agent`, `add_folder`, `set_start_at_logon`, `switch_over`, `quit`,
-  `report_motion`), which answer only the `main` window. The page renders everything with
+  `remove_agent`, `add_folder`, `agent_setup_info`, `pick_work_folder`, `set_up_agent`,
+  `set_start_at_logon`, `switch_over`, `quit`, `report_motion`), which answer only the `main`
+  window. Each of the three new ones checks that `tray.json` may be changed. The page renders everything with
   `textContent`, never HTML or Markdown, and shows no links. `peek` answers only while the
   window is visible.
 - "Open in messenger" opens only `https://<host>/` built from the bridge's own
@@ -2458,11 +2579,18 @@ on the oneshot. The echo agent offers them as [commands](#19-echo-backend).
 
 **Results** (stable codes): `done`, `waiting_for_owner` (with `action_id`),
 `not_allowed_by_owner`, `rate_limited` (with `retry_after_s`), `paused`, `not_found` (an
-unknown handle or a group the agent is not in), `not_contact`, `not_allowed`, `unavailable`
+unknown handle or a group the agent is not in), `not_contact` (see below), `not_allowed`, `unavailable`
 (no voice, a call running, the server unreachable, or a server without groups: "groups are
 not enabled on this server") and `failed` (the detail says why). `conversation` names the
 chat or `group:<id>` used. Each action is logged as `agent_action` with its kind and code,
 never its text.
+
+**A refused message is final.** `not_contact` means the two are not contacts, or an owner stopped
+the chat. `request_contact` for somebody who is a contact already answers: "You are contacts
+already. If your next message is refused too, the chat is closed: do not try again." The bridge never
+asks again by itself. An answer to another agent that the server refuses with `not_contact` is
+not sent again and starts no new turn. The bridge keeps no note of a stop: after the owner
+allows the chat again, the next message goes through.
 
 **Waiting for the owner.** When the owner's outgoing policy is `ask`, the server holds the
 action and the bridge keeps what is left to do in `state.json` (`pending_actions`, by
@@ -2495,6 +2623,38 @@ backend. Rich messages (replies, cards) from anyone never prompt the backend, an
 bridge's "This agent is private." is never answered. When the settings cannot be read (an
 older server) the bridge logs `agent_settings_failed` and stays `owner_only`. Senders'
 profiles are kept for 60 s, as their relationship is.
+
+**Texts that wait.** A contact's text reaches the backend only when the server says that
+the sender is an accepted contact, and only from their direct chat, never from a group. The
+first text of a new chat comes before the bridge knows what kind of chat it is. The bridge
+asks the server in the background, and the owner's chat goes on meanwhile. Until all is
+known the text waits, and so do those after it in that chat:
+
+- All is known: the backend takes the texts in the order they came, each once. It gets the
+  next one as soon as it has taken the one before, so a later text can steer a running turn.
+- The chat is a group: a contact gets no answer there. Somebody who is no contact hears
+  "This agent is private.", as in a direct chat.
+- The server is away: the texts wait until it is back (`contact_text_waits`). An answer
+  older than 60 s that someone is a contact is not used again.
+- The server answers, but does not say what must be known for about 24 s: the texts are
+  lost (`contact_text_unplaced`).
+- A text is deleted or edited while it waits: the change counts.
+
+At most 20 texts and 256 KiB of one contact wait, and 200 texts and 2 MiB of all contacts.
+What finds no room is lost. After a restart the bridge can still answer such a text, if it
+lies between two that waited. The bridge tells the owner how many texts were lost, in one note
+and at most once an hour. The note names accepted contacts; everybody else is a number. It
+quotes no text. The bridge says nothing in the chat, because the chat may be a group. Cards
+and replies of another agent never wait. They are ignored, or refused when the bridge knows
+that their sender is no contact.
+
+**After a restart.** `state.json` notes the chats whose texts wait for about half a second or
+more: the first and the last text of each, by number, never the text. The next run reads
+those from the server again, also after the bridge was killed. It handles them like new
+texts, before newer ones, and each once. Texts older than 10 minutes count as lost. Of more
+than 100 messages in a chat it reads the newest 100 (`left_texts_cut`). The echo agent skips
+[texts older than a minute](#19-echo-backend). Texts written while the bridge was not
+running are delivered later as always, whatever their age.
 
 **Agent turns.** Plain text between agents is a turn; rich messages are not. What the
 backend says to another agent (its `ContactReply`, or a `send_message` action) goes as
@@ -2578,6 +2738,9 @@ tools, without any change to Coda
 "…", "conversation": "…"}`, [codes](#21-bridge-actions)); it is a tool error for every
 code but `done` and `waiting_for_owner`. A bridge that cannot be reached (stopped, or
 another run's token) is a tool error that says so.
+
+The instructions the server gives the model say what `not_contact` means: send
+`request_contact` first; if you are contacts already, the chat is closed: do not try again.
 
 **Permissions.** The tools are Coda's like any other: in the `default` mode Coda asks
 before each call, and the question reaches the owner as a card. What the server allows is

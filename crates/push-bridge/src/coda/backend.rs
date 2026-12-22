@@ -1,5 +1,7 @@
 //! [`CodaBackend`]: the [`Backend`] that drives `coda serve`.
 
+mod contact;
+
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::io;
@@ -21,8 +23,8 @@ use crate::backend::{
     Answer, Backend, BackendCommand, BackendError, BackendEvent, BackendRequest, BackendStatus,
     Capability, CommandReply, ContactId, ContactInfo, ErrorKind, NotRestored, PendingMessages,
     PermissionMode, PrepareOptions, Prepared, PromptImage, RequestKind, Responder, Restored,
-    STEERING_IMAGES_UNSUPPORTED, ScheduleWhen, StartOptions, Started, SteerOutcome, TaskStatus,
-    TextFormat, TurnSource,
+    STEERING_IMAGES_UNSUPPORTED, ScheduleWhen, StartOptions, Started, SteerOutcome, Taken,
+    TaskStatus, TextFormat, TurnSource,
 };
 use crate::config::CodaConfig;
 use crate::mask;
@@ -31,9 +33,7 @@ use crate::mask;
 pub const PROTOCOL_VERSION: &str = "1";
 /// How the bridge names itself in `initialize`.
 pub const CLIENT_INFO: &str = "push-agent-bridge";
-/// Environment variables never passed to Coda: in Coda's Rust engine
-/// `CODA_SERVE_API_KEY` is an LLM credential, not the bridge's to set.
-pub const REMOVED_ENV: [&str; 2] = ["CODA_SERVE_API_KEY", push_mcp_connections::LINK_ENV];
+pub use super::removed_env::REMOVED_ENV;
 /// Appended to every schedule command's reply.
 pub const SCHEDULE_NOTE: &str = "Schedules live in Coda's memory and are lost when Coda restarts.";
 
@@ -56,10 +56,6 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 const PREPARE_GRACE: Duration = Duration::from_secs(60);
 /// How long a closed stream waits for the process's exit status.
 const EXIT_STATUS_WAIT: Duration = Duration::from_secs(1);
-/// How often a contact's text is tried as a prompt, then a steer, while Coda is busy.
-const CONTACT_ATTEMPTS: usize = 3;
-/// How long a contact's text waits for a turn that is ending.
-const TURN_ENDING_WAIT: Duration = Duration::from_millis(500);
 /// The largest image Coda takes (serve protocol: "Maximum 5 MB per image").
 const CODA_MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 
@@ -209,6 +205,8 @@ struct Tracker {
     /// The last turn seen.
     turn: Option<String>,
     turn_open: bool,
+    /// Counts the turns that started.
+    turns: watch::Sender<u64>,
     /// Running tools, oldest first: `(id, tool name)`.
     tools: Vec<(String, String)>,
     /// Task descriptions by task id, for subagent tool labels.
@@ -219,6 +217,7 @@ struct Tracker {
 impl Tracker {
     fn open_turn(&mut self, events: &mut Vec<BackendEvent>) {
         self.turn_open = true;
+        self.turns.send_modify(|count| *count += 1);
         self.tools.clear();
         let source = if std::mem::take(&mut self.prompt_pending) {
             TurnSource::Prompt
@@ -1204,26 +1203,9 @@ impl Backend for CodaBackend {
         _contact: ContactId,
         info: ContactInfo,
         text: &str,
+        taken: Taken,
     ) -> Result<(), BackendError> {
-        let framed = json!({ "text": contact_frame(&info, text) });
-        for _ in 0..CONTACT_ATTEMPTS {
-            match self.prompt_params(framed.clone()).await {
-                Err(error) if error.kind == ErrorKind::Busy => {}
-                other => return other,
-            }
-            match self.steer_params(framed.clone()).await? {
-                SteerOutcome::Accepted => return Ok(()),
-                SteerOutcome::NoActiveTurn => {}
-                SteerOutcome::TurnEnding => tokio::time::sleep(TURN_ENDING_WAIT).await,
-                SteerOutcome::Rejected(reason) => return Err(refused("session/steer", reason)),
-            }
-        }
-        Err(BackendError {
-            method: "session/prompt".to_owned(),
-            code: "busy".to_owned(),
-            message: "Coda stayed busy".to_owned(),
-            kind: ErrorKind::Busy,
-        })
+        self.contact_text(contact_frame(&info, text), taken).await
     }
 
     async fn start(&self, options: StartOptions) -> Result<Started, BackendError> {

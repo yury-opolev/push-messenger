@@ -10,6 +10,9 @@ use push_sdk::{SecretError, SecretStore};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::unhandled::Unhandled;
+use crate::whole_file;
+
 /// The state file's name in the bridge's folder.
 pub const FILE_NAME: &str = "state.json";
 
@@ -39,6 +42,8 @@ pub struct State {
     /// The agent's actions waiting for its owner, by action id: what the bridge still
     /// has to do once the owner approves (spec 2026-11-09 proactive agents §7.3).
     pub pending_actions: BTreeMap<String, PendingAction>,
+    /// Contacts' texts that did not reach the backend.
+    pub unhandled: Unhandled,
 }
 
 /// An action of the agent that waits for its owner.
@@ -167,30 +172,12 @@ impl StateFile {
         Ok(result)
     }
 
-    /// Writes `state.json.tmp`, then renames it over `state.json`: a crash leaves the old
-    /// file or the new one, never half of one.
     fn save(&self, state: &State) -> Result<(), StateError> {
-        let failed = |error: std::io::Error| StateError::Write {
+        let json = serde_json::to_vec_pretty(state).expect("state serializes");
+        whole_file::write(&self.path, &json).map_err(|error| StateError::Write {
             path: self.path.display().to_string(),
             message: error.to_string(),
-        };
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent).map_err(failed)?;
-        }
-        let mut temporary = self.path.clone().into_os_string();
-        temporary.push(".tmp");
-        let temporary = PathBuf::from(temporary);
-        let json = serde_json::to_vec_pretty(state).expect("state serializes");
-        let written = std::fs::File::create(&temporary).and_then(|mut file| {
-            std::io::Write::write_all(&mut file, &json)?;
-            file.sync_all()
-        });
-        written
-            .and_then(|()| std::fs::rename(&temporary, &self.path))
-            .map_err(|error| {
-                let _ = std::fs::remove_file(&temporary);
-                failed(error)
-            })
+        })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {

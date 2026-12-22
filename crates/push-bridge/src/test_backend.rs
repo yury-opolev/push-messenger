@@ -12,7 +12,7 @@ use crate::backend::{
     Answer, Backend, BackendCommand, BackendError, BackendEvent, BackendRequest, BackendStatus,
     Capability, CommandReply, ContactId, ContactInfo, ErrorKind, PendingMessages, PrepareOptions,
     Prepared, PromptImage, RequestKind, Responder, STEERING_IMAGES_UNSUPPORTED, StartOptions,
-    Started, SteerOutcome, TextFormat, TurnSource, without_images,
+    Started, SteerOutcome, Taken, TextFormat, TurnSource, without_images,
 };
 use crate::messenger::wait;
 
@@ -58,6 +58,10 @@ struct Script {
     accepts_contacts: bool,
     /// Who each contact prompt was from, in order.
     contact_infos: Vec<ContactInfo>,
+    /// The next contact prompts wait for these before they are taken.
+    contact_holds: VecDeque<oneshot::Receiver<()>>,
+    /// The next contact prompts, once taken, end only after these.
+    contact_turns: VecDeque<oneshot::Receiver<()>>,
     /// Takes images with prompts and steers.
     accepts_images: bool,
     /// The images prompted or steered with, in order.
@@ -101,6 +105,8 @@ impl TestBackend {
                 text_format: TextFormat::Plain,
                 accepts_contacts: false,
                 contact_infos: Vec::new(),
+                contact_holds: VecDeque::new(),
+                contact_turns: VecDeque::new(),
                 accepts_images: false,
                 images: Vec::new(),
                 steers_images: true,
@@ -259,6 +265,20 @@ impl TestBackend {
             .collect()
     }
 
+    /// The next contact prompt is taken only once the sender is used or dropped.
+    pub fn hold_next_contact(&self) -> oneshot::Sender<()> {
+        let (release, hold) = oneshot::channel();
+        self.lock().contact_holds.push_back(hold);
+        release
+    }
+
+    /// The turn of the next contact prompt ends only once the sender is used or dropped.
+    pub fn hold_next_contact_turn(&self) -> oneshot::Sender<()> {
+        let (end, turn) = oneshot::channel();
+        self.lock().contact_turns.push_back(turn);
+        end
+    }
+
     /// Who each contact prompt so far was from, in order.
     pub fn contact_infos(&self) -> Vec<ContactInfo> {
         self.lock().contact_infos.clone()
@@ -387,9 +407,19 @@ impl Backend for TestBackend {
         contact: ContactId,
         info: ContactInfo,
         text: &str,
+        taken: Taken,
     ) -> Result<(), BackendError> {
+        let hold = self.lock().contact_holds.pop_front();
+        if let Some(hold) = hold {
+            let _ = hold.await;
+        }
         self.lock().contact_infos.push(info);
         self.record(format!("contact {} {text}", contact.0));
+        drop(taken);
+        let turn = self.lock().contact_turns.pop_front();
+        if let Some(turn) = turn {
+            let _ = turn.await;
+        }
         Ok(())
     }
 

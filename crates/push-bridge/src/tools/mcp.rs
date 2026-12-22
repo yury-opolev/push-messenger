@@ -41,7 +41,8 @@ and calls. Each returns JSON {code, detail, ...}. code \"done\": carried out. \
 retry; \"outgoing\" lists what waits). Errors: \"not_allowed_by_owner\" (your owner turned \
 it off), \"rate_limited\" (retry after retry_after_s seconds), \"paused\" (the chat is \
 paused until a person writes), \"not_found\", \"not_contact\" (send request_contact \
-first), \"not_allowed\", \"unavailable\", \"failed\".";
+first; if you are contacts already, the chat is closed: do not try again), \"not_allowed\", \
+\"unavailable\", \"failed\".";
 
 /// How a tool call reaches the bridge.
 #[async_trait::async_trait]
@@ -504,6 +505,22 @@ mod tests {
             LATEST_PROTOCOL_VERSION
         );
         assert_eq!(client.request("ping", json!({})).await["result"], json!({}));
+    }
+
+    #[tokio::test]
+    async fn the_instructions_say_a_closed_chat_is_final() {
+        let mut client = Client::start(endpoint(&[]));
+        let response = client
+            .request("initialize", json!({"protocolVersion": "2025-03-26"}))
+            .await;
+        let instructions = response["result"]["instructions"].as_str().unwrap();
+        assert!(
+            instructions.contains(
+                "\"not_contact\" (send request_contact first; if you are contacts already, \
+                 the chat is closed: do not try again)"
+            ),
+            "{instructions}"
+        );
     }
 
     #[tokio::test]

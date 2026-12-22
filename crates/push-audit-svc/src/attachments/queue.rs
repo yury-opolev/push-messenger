@@ -1,5 +1,5 @@
 //! The queue of copies in the messaging database (`messaging.audit_attachment_copy`,
-//! migration 0028). Message-svc adds a row when a message with an attachment is sent. The sink
+//! migration 0029). Message-svc adds a row when a message with an attachment is sent. The sink
 //! writer reads the due rows, and removes a row once its copy is locked in the archive.
 
 use async_trait::async_trait;

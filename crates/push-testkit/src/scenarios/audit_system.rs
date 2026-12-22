@@ -163,7 +163,8 @@ async fn a_direct_chat_and_its_hiding_are_recorded<B: Backend>(backend: &B) {
     );
 }
 
-fn contact_steps(records: &[AuditRecord]) -> Vec<(UserId, ContactChanged)> {
+/// Who took each recorded contact step, and the step.
+pub(super) fn contact_steps(records: &[AuditRecord]) -> Vec<(UserId, ContactChanged)> {
     of_kind(records, "contact.changed")
         .into_iter()
         .map(|record| match payload(record) {
@@ -173,7 +174,11 @@ fn contact_steps(records: &[AuditRecord]) -> Vec<(UserId, ContactChanged)> {
         .collect()
 }
 
-fn step(change: ContactChange, peer: &Person, decided_by: Option<Decider>) -> ContactChanged {
+pub(super) fn step(
+    change: ContactChange,
+    peer: &Person,
+    decided_by: Option<Decider>,
+) -> ContactChanged {
     ContactChanged {
         peer: peer.user.0,
         change,

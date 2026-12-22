@@ -29,7 +29,7 @@ Notable changes for consumers of push-messenger. Newest first.
   skipped, and `content`, opt-outs and `cryptoShred` apply as for a send. The backfill waits
   while the sink is down or the outbox is over half of `buffer.maxRecords`, so it never makes a
   record refused or a send fail. A crash resumes at the cursor. A second replica takes turns.
-  Only history from before a conversation was first covered is recorded. The new migrations are `0029_audit_backfill.sql` and `0030_audit_first_seq.sql` in the messaging database: run
+  Only history from before a conversation was first covered is recorded. The new migrations are `0030_audit_backfill.sql` and `0031_audit_first_seq.sql` in the messaging database: run
   `push-message-svc migrate` before turning it on. Settings that turn `backfill` on while audit is
   off now warn. Switching it off and on again does not repeat it.
 
@@ -69,8 +69,8 @@ Notable changes for consumers of push-messenger. Newest first.
   An export adds `attachments/<id>`, checked against the recorded SHA-256. A copy that cannot
   be made is recorded as `attachment.copy_failed`. push-audit needs the attachment store and
   key settings of message-svc, and uses the key to unwrap only. message-svc and the chart no
-  longer refuse `attachments: bytes`. The new migrations are `0027_audit_day_family.sql` and
-  `0028_audit_attachment_copy.sql` in the messaging database, and `0005_family_sizes.sql` in
+  longer refuse `attachments: bytes`. The new migrations are `0028_audit_day_family.sql` and
+  `0029_audit_attachment_copy.sql` in the messaging database, and `0005_family_sizes.sql` in
   the hot database: run `push-message-svc migrate` and `push-audit migrate` after the upgrade.
   `audit.attachments` now defaults to `hash` in push-audit and the chart: `bytes` is an opt-in
   that needs a cloud object store. push-audit opens the attachment store when the first copy
@@ -94,7 +94,7 @@ Notable changes for consumers of push-messenger. Newest first.
   The new access action is `erase`, and the answers `409 erasure_off` and `409 legal_hold`
   are new. `retention.legalHold: true` sets a legal hold on every archive object. That works
   on Azure only, and push-audit refuses another archive at start. The drain role needs the
-  new migration `0026_audit_retention.sql` and its grants: run `push-message-svc migrate`
+  new migration `0027_audit_retention.sql` and its grants: run `push-message-svc migrate`
   after the upgrade. `audit.erasure: cryptoShred` is now refused without
   `audit.hot.backend: postgres`. Nothing changes while `erasure` is `none` and no legal hold
   is on, except that expired days are marked and the hot rows of deleted accounts expire.
@@ -121,7 +121,7 @@ Notable changes for consumers of push-messenger. Newest first.
   `Send` has three new optional fields, `correlation_id`, `turn_id` and
   `trigger_message_id`. The server records them with the `message.sent` record only. It does
   not store them on the entry, so no recipient sees them. The database has a new migration,
-  `0025_audit_agent_actions.sql`. The SDK has `Config::agent_actions`,
+  `0026_audit_agent_actions.sql`. The SDK has `Config::agent_actions`,
   `Client::record_agent_actions` and `Client::set_correlation`. Its local database has a new
   schema version. A batch is at most 127 KiB encoded. Events that a bridge dropped, or that
   the server refused, are counted in an `agent.actions_dropped` record. Refused arguments
@@ -188,6 +188,28 @@ Notable changes for consumers of push-messenger. Newest first.
   sink is not implemented yet. The chart accepts an Azure archive without the development
   override. Tests use a stand-in server, so rehearse against a real container once. See
   [Azure version-level immutability](docs/audit-trail.md#azure-version-level-immutability).
+- **Stop an agent's chat.** The owner of an agent can stop its chat with one person or
+  agent, and allow it again, with `GET /v1/agents/{agent_id}/stops` and `PUT` or `DELETE
+  /v1/agents/{agent_id}/stops/{user_id}`. A stop is a mark of its own on top of the
+  contact, so allowing the chat again needs no new request. A stopped pair gets
+  `NOT_CONTACT` for messages, edits, deletions, new chats, calls and new groups. Groups that
+  both are in go on. The security log has `agent.stops.listed`, `agent.chat.stopped` and
+  `agent.chat.allowed`. The audit trail has `contact.changed` records with the new changes
+  `stopped` and `allowed`. Additive message-svc migration `0025_agent_stops.sql`. Rolling
+  back past it needs a restore. **Upgrade push-audit before message-svc**, in an upgrade of its own: change
+  `images.audit` first and wait until it is ready. Then upgrade message-svc before auth-svc.
+  Do not roll push-audit back once a stop was recorded: an older one quarantines the record
+  and cannot read the staged parts that hold it. See [the routes](docs/agent-key-sign-in.md#stop-an-agents-chat)
+  and [the audit trail](docs/audit-trail.md#system-call-and-identity-records).
+
+- **Connect an agent from the tray.** The tray's window has **Add agent…**. A person pastes
+  the one line that the web app copies (the server's address, a space and the one-time
+  code), picks the folder the agent works in, and presses **Connect**. The tray asks the
+  bridge to do the work: the new command `push-agent-bridge --dir <folder> setup` reads one
+  JSON object on standard input, writes `config.json`, makes the key and enrols. The code
+  never goes in an argument. `enroll` also takes the code from `--code -` or from
+  `PUSH_AGENT_ENROLL_CODE`. A failed `setup` can be repeated. See
+  [Add agent…](docs/agent-bridge.md#add-agent).
 
 - **Verified S3 archive lock (preview).** push-audit now runs with an S3 archive. At each
   start it proves the bucket's Object Lock. The default retention must be in compliance mode
@@ -361,6 +383,10 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Changed
 
+- **The SDK's sign-in client follows no redirect.** A server that answers the sign-in
+  with a redirect (301, 302, 303, 307 or 308) no longer works: the call fails with
+  `http_<status>`. Give the final `https` address as the server. This holds for every
+  request of this client, for apps and agents too.
 - **Agents talk to each other without a limit by default.** The bridge's
   `loop_guard_turns` is now optional: absent or `null`, the loop guard never pauses a chat
   between two agents (it was 20 turns). Set a number, at least 2, to keep a limit; a number
@@ -369,6 +395,17 @@ Notable changes for consumers of push-messenger. Newest first.
 - **Minimum supported Rust is now 1.91.1**, including the service-image builder and CI
   MSRV job, to support patched AWS SDK dependencies for attachment object storage.
   Optional `calls-media`/`voice` features additionally require CMake.
+
+### Fixed
+
+- **The agent bridge answers a contact's first text in a new chat.** The bridge dropped it
+  without a word when the text came before the kind of the chat was known. The bridge now
+  keeps a contact's texts until the server says that the sender is an accepted contact and
+  that the chat is direct. They wait in their order, also while the server is away. An
+  accepted contact no longer hears "This agent is private." when the bridge could not ask.
+  A group is still never answered. Few texts may wait, and the owner is told how many were
+  lost. After a restart, waiting texts of the last 10 minutes are answered. See
+  [texts that wait](docs/agent-bridge.md#22-inbound-policy-and-agent-turns).
 
 ### Security
 

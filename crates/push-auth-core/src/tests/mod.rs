@@ -23,6 +23,7 @@ mod join;
 mod operator_accounts;
 mod operator_people_audit;
 mod owners;
+mod stops;
 mod switch;
 mod templates;
 mod turn;

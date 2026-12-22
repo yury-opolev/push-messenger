@@ -23,12 +23,12 @@ use push_proto::v1::{Attachment, ContentType, ConversationKind, Deliver, EntryKi
 
 /// Records every call; answers from what it holds.
 #[derive(Debug, Default)]
-struct Stub {
+pub(super) struct Stub {
     calls: Mutex<Vec<String>>,
     policy: Mutex<&'static str>,
     waiting: Vec<(Uuid, DateTime<Utc>)>,
     contacts: Vec<(Uuid, &'static str)>,
-    owner: Mutex<Option<Uuid>>,
+    pub(super) owner: Mutex<Option<Uuid>>,
     conversations: Vec<internal::AgentConversation>,
     page: HistoryPage,
     call_log: Vec<CallEntry>,
@@ -40,10 +40,10 @@ struct Stub {
 }
 
 impl Stub {
-    fn record(&self, call: String) {
+    pub(super) fn record(&self, call: String) {
         self.calls.lock().unwrap().push(call);
     }
-    fn calls(&self) -> Vec<String> {
+    pub(super) fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
     }
 }
@@ -215,7 +215,7 @@ impl crate::Directory for AllBut {
     }
 }
 
-fn with_owners(auth: Auth, owners: Arc<Stub>) -> Router {
+pub(super) fn with_owners(auth: Auth, owners: Arc<Stub>) -> Router {
     with_owners_hiding(auth, owners, Vec::new())
 }
 

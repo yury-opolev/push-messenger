@@ -176,6 +176,7 @@ The same rule decides the records of other changes. A change in a conversation i
 | A member hides a direct conversation or shows it again. | `conversation.hidden` | The member |
 | A new message shows a hidden conversation again, or a deletion hides one. | `conversation.hidden`, marked `automatic` | The member whose view changed |
 | A contact request, accept, decline, block, unblock or removal. | `contact.changed` | The one who acts |
+| An owner stops an agent's chat with somebody, or allows it again. | `contact.changed`, with the change `stopped` or `allowed`, decided by `owner` | The agent |
 | A deleted agent's relationships end. | `contact.changed`, marked `automatic` | The deleted agent |
 | A person issues or revokes an invite. | `invite.changed` | The person |
 | An owner changes an agent's connection, inbound, outgoing or call policy. | `policy.changed` | The owner |
@@ -203,6 +204,8 @@ The same rule decides the records of other changes. A change in a conversation i
 - The marker's time is the time of chat's tombstone, when chat first learned of the deletion. A replay does not move it.
 - While audit is off, a deletion writes nothing for the trail. The deleted account's records then keep `retention.days`, as every account's records do. When `deletedAccountDays` is the shorter period, as is usual, nothing expires early. Chat keeps each deletion and its time in its tombstone. The retention loop reads these tombstones, so a deletion while audit was off still gets `deletedAccountDays` from its time (see [Retention and erasure](#retention-and-erasure)).
 - A call record holds the call id, the peer, the start, answer and end times, the duration, the outcome and whether an agent started it. Audio and transcripts are never recorded. A call has one record, from the caller's side.
+- A stop of an agent's chat is a `contact.changed` record with the change `stopped` or `allowed`. The agent is the actor, and `decided_by` is `owner`. A record is written only when the agent's own row changed, so a repeat or a second tab writes none. An owner of both agents gets one record, for the agent that was named.
+- **Upgrade order.** The values `stopped` and `allowed` are new. Upgrade push-audit before message-svc. An older push-audit puts such a record in quarantine, and the trail then holds only an `outbox.quarantined` record for the stop. At a restart, an older push-audit cannot read staged parts that hold one, and its drain does not start. So do not roll push-audit back once a stop was recorded. One `helm upgrade` with new images starts every rollout together. So change `images.audit` in an upgrade of its own first, and wait until push-audit is ready. Then upgrade the other images.
 ### Disclosure and opt-out
 
 Disclosure is not a setting: while audit is on, every member is told, whether they are audited or opted out.
@@ -987,7 +990,7 @@ With `backfill: true`, message-svc records the messages that were stored before 
 - Live messages only. A deleted message is skipped. An edited message is recorded as it is now, with `edited: true`. Earlier versions are not rebuilt.
 - A message that the trail recorded when it was sent is skipped.
 - `backfill.started` and `backfill.finished`, which have no family and carry the cutoff time and the counts. `conversation.backfilled` lists the current members once for each conversation. `message.backfilled` holds the message as stored.
-- Only messages stored before the rule first decided on the conversation, even if it decided not to record it. A message sent while the conversation was not recorded, such as after every member opted out, was decided by the live rule. It is never backfilled, even if the conversation is recorded again. Migration `0030_audit_first_seq.sql` stores the conversation's last seq at that first decision, so replica clocks do not matter. When the first decision is not a send, the last message before it is left out too. That errs on the safe side. The migration gives conversations stored before it no boundary, so none of their history is backfilled.
+- Only messages stored before the rule first decided on the conversation, even if it decided not to record it. A message sent while the conversation was not recorded, such as after every member opted out, was decided by the live rule. It is never backfilled, even if the conversation is recorded again. Migration `0031_audit_first_seq.sql` stores the conversation's last seq at that first decision, so replica clocks do not matter. When the first decision is not a send, the last message before it is left out too. That errs on the safe side. The migration gives conversations stored before it no boundary, so none of their history is backfilled.
 - Nothing else. A conversation that no live change has recorded yet is skipped, and so is one that became recorded after the backfill began. Its history is never recorded, because its members were not told. The backfill never starts recording a conversation and never notifies anyone.
 
 The records go through the same outbox, so they join the same chain at the time the backfill wrote them. Nothing is back-dated and no chain is rebuilt. Their `occurred_at` is the backfill time.
@@ -1000,7 +1003,7 @@ Each message is marked as recorded. A later edit or delete of it therefore recor
 
 ### How it runs
 
-Every replica with the setting loops over batches of at most 200 messages of one conversation. A batch is one transaction. It holds the row `messaging.audit_backfill` (migration `0029_audit_backfill.sql`), takes the conversation's lock, queues the records and moves the cursor. A crash between batches loses nothing and repeats nothing. Replicas take turns on the row.
+Every replica with the setting loops over batches of at most 200 messages of one conversation. A batch is one transaction. It holds the row `messaging.audit_backfill` (migration `0030_audit_backfill.sql`), takes the conversation's lock, queues the records and moves the cursor. A crash between batches loses nothing and repeats nothing. Replicas take turns on the row.
 
 The row stays after the backfill ends, so it runs once ever. Switching `backfill` off and on again does not repeat it. A run with `backfill: false` or audit off does nothing and stores nothing.
 

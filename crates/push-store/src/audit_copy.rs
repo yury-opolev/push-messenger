@@ -1,4 +1,4 @@
-//! The copy rows of attachment bytes in `messaging.audit_attachment_copy` (migration 0028),
+//! The copy rows of attachment bytes in `messaging.audit_attachment_copy` (migration 0029),
 //! as message-svc queues them inside the chat transaction.
 
 use chrono::{DateTime, Utc};

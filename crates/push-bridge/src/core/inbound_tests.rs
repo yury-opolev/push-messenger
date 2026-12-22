@@ -432,6 +432,42 @@ async fn two_agents_stop_at_the_limit_and_say_so_once() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_answer_refused_as_not_contact_is_final() {
+    let h = guarded(None).await;
+    let peer = foreign_agent(&h, "peer");
+    let with_peer = h.messenger.conversation_with(peer);
+    turn(&h, peer, "hi", 1).await;
+    let sent = h
+        .messenger
+        .calls()
+        .into_iter()
+        .find_map(|call| match call {
+            Call::SendText { id, .. } => Some(id),
+            _ => None,
+        })
+        .expect("the answer was sent");
+    h.messenger.inject(Event::SendFailed {
+        conversation_id: with_peer,
+        client_msg_id: sent,
+        kind: push_sdk::OutboxKind::Send,
+        error: server_error("not_contact"),
+    });
+    settle().await;
+    let calls = h.messenger.calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, Call::RequestContact { .. })),
+        "no new request"
+    );
+    assert_eq!(
+        echoes(&h, with_peer),
+        ["echo: hi"],
+        "no new turn, no resend"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn send_message_counts_and_is_refused_in_a_paused_chat() {
     let h = guarded(4).await;
     let peer = foreign_agent(&h, "peer");
@@ -490,6 +526,36 @@ async fn a_late_reply_to_a_paused_agent_is_dropped() {
     );
 }
 
+/// A peer's question card is refused with `error`; what the agent wrote to the peer.
+async fn after_a_refused_card(error: push_sdk::SdkError) -> Vec<String> {
+    let h = guarded(None).await;
+    let peer = foreign_agent(&h, "peer");
+    let with_peer = h.messenger.conversation_with(peer);
+    h.messenger.fail_next_rich(error);
+    h.messenger.says(peer, "ask");
+    settle().await;
+    let mut texts = replies_to(&h, with_peer);
+    texts.extend(plain_to(&h, with_peer));
+    texts
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_card_refused_as_not_contact_gets_no_note() {
+    assert_eq!(
+        after_a_refused_card(server_error("not_contact")).await,
+        Vec::<String>::new()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_card_refused_for_another_reason_gets_a_note() {
+    let texts = after_a_refused_card(server_error("rate_limited")).await;
+    assert_eq!(
+        texts,
+        ["Could not show the card (rate_limited); the request was declined."]
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_owner_lists_and_resumes_paused_chats() {
     let h = guarded(4).await;
@@ -545,6 +611,9 @@ async fn a_person_s_message_in_the_chat_resets_the_count() {
     let peer = foreign_agent(&h, "peer");
     let carol = person(&h, "carol");
     let with_peer = h.messenger.conversation_with(peer);
+    // The agent knows her: she wrote before.
+    h.messenger.says(carol, "hello");
+    settle().await;
     turn(&h, peer, "one", 1).await;
     h.messenger.inject(Event::MessageAdded(h.messenger.message(
         with_peer,

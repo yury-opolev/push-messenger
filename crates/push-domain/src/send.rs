@@ -3,7 +3,6 @@ use chrono::{DateTime, Utc};
 use crate::attachments::MAX_ATTACHMENTS_PER_MESSAGE;
 use crate::audit::{self, Moment, ViewChange};
 use crate::clock::Clock;
-use crate::contacts::are_contacts;
 use crate::conversations::require_conversation;
 use crate::correlation::SendCorrelation;
 use crate::error::{DomainError, DomainResult};
@@ -17,6 +16,7 @@ use crate::notify::{Event, Notifier};
 use crate::read::{direct_receipt, group_positions_before, group_receipt};
 use crate::rich::{Content, check_answer, check_rich};
 use crate::service::{Messaging, current_member_ids, require_device};
+use crate::stops::may_talk;
 use crate::store::{InsertOutcome, Store, Tx};
 use crate::validation::{ValidationError, validate_text};
 
@@ -331,7 +331,7 @@ where
             .ok_or(DomainError::NotMember)?;
         if conversation.kind == ConversationKind::Direct {
             for peer in members.iter().filter(|member| member.user_id != sender) {
-                if !are_contacts(&mut tx, sender, peer.user_id).await? {
+                if !may_talk(&mut tx, sender, peer.user_id).await? {
                     return Err(DomainError::NotContact);
                 }
             }

@@ -1,0 +1,24 @@
+//! What the core tells a backend about an accepted contact and their text.
+
+use tokio::sync::oneshot;
+
+/// An accepted contact the core passed to [`super::Backend::contact_prompt`]: an opaque id the
+/// backend hands back in its contact events.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ContactId(pub String);
+
+/// The backend's word that it has a contact's text: it drops this once a text it gets later
+/// cannot overtake this one.
+pub type Taken = oneshot::Sender<()>;
+
+/// Who an accepted contact is, as far as the core knows: for a backend that tells its
+/// agent whom to answer (Coda frames the text with it).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContactInfo {
+    /// Their handle without the `@`; `None` when their profile could not be read.
+    pub handle: Option<String>,
+    /// An agent (not a person).
+    pub agent: bool,
+    /// Their conversation with the agent is recorded for audit.
+    pub recorded: bool,
+}

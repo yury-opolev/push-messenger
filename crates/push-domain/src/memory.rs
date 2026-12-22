@@ -33,6 +33,7 @@ use crate::validation::ValidationError;
 mod audit;
 mod call_history;
 mod constraints;
+mod stops;
 mod views;
 
 use constraints::{check_template_status, missing};
@@ -81,6 +82,8 @@ struct State {
     /// Agents' outgoing requests: `(agent, peer, sent_at)`.
     agent_requests: Vec<(UserId, UserId, DateTime<Utc>)>,
     agent_settings: HashMap<UserId, (AgentSettings, DateTime<Utc>)>,
+    /// When an agent was stopped with a peer, by `(agent, peer)`.
+    stops: BTreeMap<(UserId, UserId), DateTime<Utc>>,
     outgoing: BTreeMap<Uuid, OutgoingAction>,
     /// Agents' actions: `(agent, kind, count, at)`.
     agent_actions: Vec<(UserId, OutgoingKind, u32, DateTime<Utc>)>,
@@ -1179,11 +1182,7 @@ impl Tx for InMemoryTx {
     }
 
     async fn forget_agent(&mut self, agent: UserId) -> DomainResult<()> {
-        self.work.agent_policies.remove(&agent);
-        self.work.agent_requests.retain(|(row, _, _)| *row != agent);
-        self.work.agent_settings.remove(&agent);
-        self.work.outgoing.retain(|_, action| action.agent != agent);
-        self.work.agent_actions.retain(|(row, ..)| *row != agent);
+        stops::forget_agent(&mut self.work, agent);
         Ok(())
     }
 

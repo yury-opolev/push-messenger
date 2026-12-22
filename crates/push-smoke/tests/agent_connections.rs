@@ -287,6 +287,37 @@ async fn converse(sender: &mut Socket, recipient: &mut Socket, conversation: &[u
     }
 }
 
+/// A message that the server refuses: the error's code.
+async fn refused_send(socket: &mut Socket, conversation: &[u8]) -> ErrorCode {
+    let client_msg_id = id_bytes(Uuid::now_v7());
+    send(
+        socket,
+        Body::Send(Send {
+            client_msg_id: client_msg_id.clone(),
+            conversation_id: conversation.to_vec(),
+            content_type: ContentType::Text.into(),
+            body: b"into a stopped chat".to_vec(),
+            client_ts: None,
+            attachments: Vec::new(),
+            correlation_id: Vec::new(),
+            trigger_message_id: Vec::new(),
+            turn_id: Vec::new(),
+        }),
+    )
+    .await;
+    loop {
+        match next(socket).await {
+            Body::Error(error) if error.client_msg_id.as_deref() == Some(&client_msg_id[..]) => {
+                return error.code();
+            }
+            Body::SendAck(ack) if ack.client_msg_id == client_msg_id => {
+                panic!("a message was stored in a stopped chat");
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Every owner route of `agent`, as `(method, path)`.
 fn owner_routes(agent: Uuid, user: Uuid, conversation: &str) -> Vec<(reqwest::Method, String)> {
     let base = format!("/v1/agents/{agent}");
@@ -308,6 +339,9 @@ fn owner_routes(agent: Uuid, user: Uuid, conversation: &str) -> Vec<(reqwest::Me
         ),
         (reqwest::Method::GET, format!("{base}/contacts")),
         (reqwest::Method::DELETE, format!("{base}/contacts/{user}")),
+        (reqwest::Method::GET, format!("{base}/stops")),
+        (reqwest::Method::PUT, format!("{base}/stops/{user}")),
+        (reqwest::Method::DELETE, format!("{base}/stops/{user}")),
         (reqwest::Method::GET, format!("{base}/conversations")),
         (
             reqwest::Method::GET,
@@ -328,6 +362,75 @@ fn owner_routes(agent: Uuid, user: Uuid, conversation: &str) -> Vec<(reqwest::Me
             format!("{base}/outgoing/{conversation}/decline"),
         ),
     ]
+}
+
+/// The accounts of the stop and allow step.
+struct Parties<'a> {
+    http: &'a reqwest::Client,
+    base: &'a str,
+    owner: &'a Account,
+    coda: &'a Account,
+    echo: &'a Account,
+}
+
+/// The owner stops the chat of Coda and Echo: nothing goes through, and the list shows it
+/// on both agents' pages. Allowing it again brings the same chat back.
+async fn stop_and_allow(
+    parties: &Parties<'_>,
+    echo_socket: &mut Socket,
+    coda_socket: &mut Socket,
+    conversation: &[u8],
+) {
+    let Parties {
+        http,
+        base,
+        owner,
+        coda,
+        echo,
+    } = parties;
+    let coda_base = format!("/v1/agents/{}", coda.user);
+    let echo_base = format!("/v1/agents/{}", echo.user);
+    let stop = format!("{coda_base}/stops/{}", echo.user);
+    for _ in 0..2 {
+        let (status, answer) =
+            owner_call(http, base, reqwest::Method::PUT, &stop, &owner.token, None).await;
+        assert_eq!((status, answer), (204, Value::Null));
+    }
+    for (agent_base, peer) in [(&coda_base, echo.user), (&echo_base, coda.user)] {
+        let path = format!("{agent_base}/stops");
+        let (status, listed) =
+            owner_call(http, base, reqwest::Method::GET, &path, &owner.token, None).await;
+        assert_eq!((status, listed), (200, json!({"stopped": [peer]})));
+    }
+    for socket in [&mut *echo_socket, &mut *coda_socket] {
+        assert_eq!(
+            refused_send(socket, conversation).await,
+            ErrorCode::NotContact
+        );
+    }
+    let own = format!("{coda_base}/stops/{}", owner.user);
+    for method in [reqwest::Method::PUT, reqwest::Method::DELETE] {
+        let (status, answer) = owner_call(http, base, method, &own, &owner.token, None).await;
+        assert_eq!(status, 400, "{answer}");
+        assert_eq!(answer["error"]["code"], "owner_contact");
+    }
+    for _ in 0..2 {
+        let (status, _) = owner_call(
+            http,
+            base,
+            reqwest::Method::DELETE,
+            &stop,
+            &owner.token,
+            None,
+        )
+        .await;
+        assert_eq!(status, 204);
+    }
+    let path = format!("{coda_base}/stops");
+    let (status, listed) =
+        owner_call(http, base, reqwest::Method::GET, &path, &owner.token, None).await;
+    assert_eq!((status, listed), (200, json!({"stopped": []})));
+    converse(echo_socket, coda_socket, conversation, "back again").await;
 }
 
 #[tokio::test]
@@ -723,6 +826,22 @@ async fn agents_connect_under_their_owners_policy_and_the_owner_reads_their_chat
     .await
     .expect("the call is refused");
     assert_eq!(refused.code(), ErrorCode::NotAllowed);
+
+    // 6. The owner stops and allows the chat of Coda and Echo.
+    let parties = Parties {
+        http: &http,
+        base: &base,
+        owner: &owner,
+        coda: &coda,
+        echo: &echo,
+    };
+    stop_and_allow(
+        &parties,
+        &mut echo_socket,
+        &mut coda_socket,
+        &chat.conversation_id,
+    )
+    .await;
 
     for socket in [
         &mut owner_socket,

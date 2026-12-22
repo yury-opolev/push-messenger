@@ -408,6 +408,23 @@ fn admin_record(action: AccessAction) -> AuditRecord {
     }
 }
 
+/// An owner stopped their agent's chat with a person, and allowed it again.
+fn stop_samples() -> Vec<AuditRecord> {
+    [ContactChange::Stopped, ContactChange::Allowed]
+        .map(|change| AuditRecord {
+            actor: agent(),
+            conversation_id: None,
+            ..record(Payload::ContactChanged(ContactChanged {
+                peer: id(4),
+                change,
+                decided_by: Some(Decider::Owner),
+                automatic: false,
+                invite_id: None,
+            }))
+        })
+        .to_vec()
+}
+
 fn sealed_sample() -> AuditRecord {
     AuditRecord {
         body: Body::Sealed(SealedBody {
@@ -431,6 +448,7 @@ pub fn samples() -> Vec<AuditRecord> {
     all.extend(system_samples());
     all.extend(agent_samples());
     all.extend(trail_samples());
+    all.extend(stop_samples());
     all.push(sealed_sample());
     all
 }
