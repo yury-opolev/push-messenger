@@ -192,6 +192,9 @@ impl Messenger for Bare {
     ) -> Result<push_sdk::ClientMsgId, push_sdk::SdkError> {
         Ok(push_sdk::ClientMsgId::new())
     }
+    fn mark_read(&self, _: ConversationId, _: i64) -> Result<(), push_sdk::SdkError> {
+        Ok(())
+    }
     async fn activity(
         &self,
         _: ConversationId,

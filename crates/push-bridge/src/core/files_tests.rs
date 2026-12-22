@@ -10,11 +10,11 @@ use push_sdk::{ContactState, ConversationId, FileSource, InboundPolicy};
 use push_sdk::{ScanState, SdkError};
 
 use super::images_tests::{act, last_prompt};
-use super::placing::saving_tests::{capture, count};
+use super::placing::saving_tests::count;
 use super::tests::{Harness, settle};
-use super::voice_tests::Captured;
 use crate::actions::{Action, ActionCode, Target};
 use crate::messenger::{Call, param, server_error, template};
+use crate::test_logs::CapturedLogs;
 
 const REPORT: &[u8] = b"%PDF-1.7 report";
 
@@ -524,8 +524,7 @@ async fn a_failure_to_queue_the_file_is_the_action_s_result() {
 
 #[tokio::test(start_paused = true)]
 async fn logs_carry_counts_and_codes_only() {
-    let captured = Captured::default();
-    let _capture = capture(&captured);
+    let captured = CapturedLogs::start("info");
     let h = Harness::started().await;
     std::fs::write(h.work.join("private-notes.txt"), b"hello").unwrap();
     h.messenger.owner_sends_files(
@@ -538,7 +537,7 @@ async fn logs_carry_counts_and_codes_only() {
     h.backend.wait_for("prompt", 1).await;
     act(&h, send_file("private-notes.txt", Target::Owner)).await;
     act(&h, send_file("../../private-notes.txt", Target::Owner)).await;
-    let logs = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    let logs = captured.text();
     assert_eq!(count(&captured, "files_received"), 1);
     assert_eq!(count(&captured, "file_refused"), 1);
     for secret in [

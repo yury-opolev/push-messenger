@@ -11,7 +11,7 @@ use std::time::Duration;
 use push_sdk::{ConversationId, Message, UserId};
 
 use super::placing::ContactDone;
-use super::{Arriving, Core, Internal};
+use super::{Arriving, Core, Input, Internal};
 use crate::files::config::{FilesConfig, FilesSetup};
 use crate::files::inbox::Inbox;
 use crate::files::receive::{Destination, Incoming, Received, Refused, Timing, receive};
@@ -28,10 +28,10 @@ const RECEIVE_DEADLINE: Duration = Duration::from_secs(30 * 60);
 /// Whose files they are, and where their text goes on.
 pub(super) enum Whom {
     /// The owner's: download `id` of the messages on their way to the backend.
-    Owner { id: u64 },
+    Owner { id: u64, seqs: Vec<i64> },
     Contact {
         user: UserId,
-        conversation: ConversationId,
+        chat: (ConversationId, Option<i64>),
         agent: bool,
     },
 }
@@ -61,11 +61,17 @@ impl<M: Messenger> Core<M> {
             .record(|ring| ring.owner_text(time, &text::peek_text(files.len(), &caption)));
         tracing::info!(event = "owner_files", count = files.len());
         let incoming = incoming_of(&message, files);
+        let seqs = message.seq.into_iter().collect();
         let id = self.next_download;
         self.next_download += 1;
         self.arriving
             .push_back(Arriving::Downloading { id, images: 0 });
-        self.receive_in_background(incoming, caption, Whom::Owner { id }, "owner".to_owned());
+        self.receive_in_background(
+            incoming,
+            caption,
+            Whom::Owner { id, seqs },
+            "owner".to_owned(),
+        );
         if !images.is_empty() {
             message.attachments = images;
             self.owner_images(message).await;
@@ -77,6 +83,7 @@ impl<M: Messenger> Core<M> {
     /// sender is told, and the caption (if any) goes on with a note.
     pub(super) async fn contact_files(&mut self, mut message: Message, agent: bool) {
         let (user, conversation) = (message.sender_id, message.conversation_id);
+        let chat = (conversation, message.seq);
         let attachments = std::mem::take(&mut message.attachments);
         let (files, images): (Vec<_>, Vec<_>) = attachments.into_iter().partition(files::is_file);
         let caption =
@@ -86,21 +93,17 @@ impl<M: Messenger> Core<M> {
             tracing::info!(event = "contact_files_dropped", count = files.len());
             self.contact_reply(conversation, text::NOT_FROM_CONTACTS);
             if caption.trim().is_empty() {
-                return;
+                return self.read(conversation, &message.seq.into_iter().collect::<Vec<_>>());
             }
             let note = text::not_taken(files.len());
             let text = crate::images::with_note(&caption, &note);
-            return self.contact_text(user, conversation, text, agent).await;
+            return self.contact_text(user, chat, text, agent).await;
         }
         let from = peer.map_or_else(
             || "a contact".to_owned(),
             |peer| format!("@{}", peer.handle),
         );
-        let whom = Whom::Contact {
-            user,
-            conversation,
-            agent,
-        };
+        let whom = Whom::Contact { user, chat, agent };
         self.receive_in_background(incoming_of(&message, files), caption, whom, from);
     }
 
@@ -141,19 +144,18 @@ impl<M: Messenger> Core<M> {
     pub(super) async fn files_arrived(&mut self, arrived: Arrived) {
         let Arrived { whom, text, told } = arrived;
         match whom {
-            Whom::Owner { id } => {
+            Whom::Owner { id, seqs } => {
                 told.iter().for_each(|note| self.reply(note));
-                self.downloaded(id, text.into()).await;
+                let images = Vec::new();
+                self.downloaded(id, Input { text, images, seqs }).await;
             }
-            Whom::Contact {
-                user,
-                conversation,
-                agent,
-            } => {
+            Whom::Contact { user, chat, agent } => {
                 told.iter()
-                    .for_each(|note| self.contact_reply(conversation, note));
-                if !text.trim().is_empty() {
-                    self.contact_text(user, conversation, text, agent).await;
+                    .for_each(|note| self.contact_reply(chat.0, note));
+                if text.trim().is_empty() {
+                    self.read(chat.0, &chat.1.into_iter().collect::<Vec<_>>());
+                } else {
+                    self.contact_text(user, chat, text, agent).await;
                 }
             }
         }

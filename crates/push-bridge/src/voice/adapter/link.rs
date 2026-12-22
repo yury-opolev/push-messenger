@@ -904,7 +904,7 @@ async fn drain<W: AsyncWrite + Unpin>(
 
 #[cfg(test)]
 mod tests {
-    use std::io;
+    use crate::test_logs::CapturedLogs;
 
     use push_voice_adapter_proto::{CallEndReason, CallEnded, CallStarted, StopSpeaking};
     use tokio::io::{AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf};
@@ -1428,36 +1428,10 @@ mod tests {
         }
     }
 
-    #[derive(Clone, Default)]
-    struct Captured(Arc<Mutex<Vec<u8>>>);
-
-    impl io::Write for Captured {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
     #[tokio::test(start_paused = true)]
     async fn logs_carry_no_text() {
-        let captured = Captured::default();
-        let make = {
-            let captured = captured.clone();
-            move || captured.clone()
-        };
-        let _guard = tracing::subscriber::set_default(crate::logging::subscriber(
-            make,
-            tracing_subscriber::EnvFilter::new("trace"),
-        ));
+        let captured = CapturedLogs::start("trace");
         let (link, mut events, mut fake) = ready().await;
-        // A callsite another test thread was registering while this subscriber was set may
-        // have cached `never` (tracing's registration race): rebuild once that is over.
-        std::thread::sleep(Duration::from_millis(50));
-        tracing::callsite::rebuild_interest_cache();
         link.send(BridgeMessage::CallStarted(CallStarted {
             call_id: "c1".into(),
             peer: "SECRET peer".into(),
@@ -1475,7 +1449,7 @@ mod tests {
         fake.sync(1).await;
         link.close();
         closed(&mut events).await;
-        let logs = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+        let logs = captured.text();
         assert!(logs.contains("adapter_unknown_type"), "{logs}");
         assert!(logs.contains("adapter_invalid_message"), "{logs}");
         assert!(logs.contains("adapter_error"), "{logs}");

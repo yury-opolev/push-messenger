@@ -179,6 +179,7 @@ impl<M: Messenger> Core<M> {
             None => self.intake.early(id, Early::Stored, self.clock.now_ms()),
         }
         self.cards.sent(message);
+        self.left_told(message);
     }
 
     /// Deletes the copies an earlier run left: the SDK's outbox is in memory, so none is

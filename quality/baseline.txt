@@ -41,7 +41,6 @@ cognitive	crates/push-bridge Core::commanded	13
 cognitive	crates/push-bridge Core::dialed	12
 cognitive	crates/push-bridge Core::greet_owner_called	12
 cognitive	crates/push-bridge Core::on_call	14
-cognitive	crates/push-bridge Core::on_message	13
 cognitive	crates/push-bridge Core::on_voice	12
 cognitive	crates/push-bridge Core::post_card	11
 cognitive	crates/push-bridge Core::watch_pause	13
@@ -272,7 +271,7 @@ cyclomatic	crates/push-bridge Core::greet_owner_called	11
 cyclomatic	crates/push-bridge Core::on_backend	18
 cyclomatic	crates/push-bridge Core::on_call	13
 cyclomatic	crates/push-bridge Core::on_internal	13
-cyclomatic	crates/push-bridge Core::on_message	21
+cyclomatic	crates/push-bridge Core::on_message	18
 cyclomatic	crates/push-bridge Core::on_messenger	13
 cyclomatic	crates/push-bridge Core::on_voice	15
 cyclomatic	crates/push-bridge Core::steer	11
@@ -394,7 +393,7 @@ cyclomatic	crates/push-sdk mapped_address	11
 cyclomatic	crates/push-sdk on_send	11
 cyclomatic	crates/push-sdk serve	13
 cyclomatic	crates/push-sdk usable	12
-cyclomatic	crates/push-smoke Target::parse_mode (tests)	12
+cyclomatic	crates/push-smoke Target::parse_mode (tests)	11
 cyclomatic	crates/push-smoke agents_act_under_their_owners_policies (tests)	25
 cyclomatic	crates/push-smoke agents_connect_under_their_owners_policy_and_the_owner_reads_their_chats (tests)	18
 cyclomatic	crates/push-smoke change (tests)	23
@@ -470,7 +469,7 @@ doc-sentence	docs/activity-presence.md	18
 doc-sentence	docs/agent-bridge.md	178
 doc-sentence	docs/agent-key-sign-in.md	6
 doc-sentence	docs/attachments.md	24
-doc-sentence	docs/calls.md	74
+doc-sentence	docs/calls.md	73
 doc-sentence	docs/consumer-verification.md	11
 doc-sentence	docs/deployment-azure-entra.md	15
 doc-sentence	docs/deployment-configuration.md	40
@@ -495,7 +494,7 @@ file-lines	apps/push-agent-tray/src/commands.rs	528
 file-lines	bindings/c/src/client.rs	892
 file-lines	bindings/c/src/lib.rs	504
 file-lines	bindings/node/src/client.rs	653
-file-lines	crates/push-auth-core/src/api.rs	929
+file-lines	crates/push-auth-core/src/api.rs	912
 file-lines	crates/push-auth-core/src/devices.rs	534
 file-lines	crates/push-auth-core/src/entra/mod.rs (tests)	1073
 file-lines	crates/push-auth-core/src/owners.rs	1154
@@ -505,14 +504,14 @@ file-lines	crates/push-bridge/src/backend.rs	509
 file-lines	crates/push-bridge/src/coda/backend.rs	1391
 file-lines	crates/push-bridge/src/coda/backend/tests.rs (tests)	1572
 file-lines	crates/push-bridge/src/config.rs	532
-file-lines	crates/push-bridge/src/core.rs	614
+file-lines	crates/push-bridge/src/core.rs	582
 file-lines	crates/push-bridge/src/core/acting.rs	587
 file-lines	crates/push-bridge/src/core/calling.rs	539
-file-lines	crates/push-bridge/src/core/contacts.rs	550
+file-lines	crates/push-bridge/src/core/contacts.rs	542
 file-lines	crates/push-bridge/src/core/tests.rs (tests)	2249
 file-lines	crates/push-bridge/src/core/upgrade.rs	652
 file-lines	crates/push-bridge/src/core/voice.rs	524
-file-lines	crates/push-bridge/src/core/voice_tests.rs (tests)	1930
+file-lines	crates/push-bridge/src/core/voice_tests.rs (tests)	1910
 file-lines	crates/push-bridge/src/main.rs	704
 file-lines	crates/push-bridge/src/render.rs	694
 file-lines	crates/push-bridge/src/voice/adapter/link.rs	736
@@ -538,7 +537,7 @@ file-lines	crates/push-message-svc/tests/calls_service.rs (tests)	1270
 file-lines	crates/push-message-svc/tests/service.rs (tests)	1115
 file-lines	crates/push-sdk/src/auth.rs	621
 file-lines	crates/push-sdk/src/client.rs	650
-file-lines	crates/push-sdk/src/connection.rs	693
+file-lines	crates/push-sdk/src/connection.rs	683
 file-lines	crates/push-sdk/src/engine.rs	828
 file-lines	crates/push-sdk/src/engine.rs (tests)	1399
 file-lines	crates/push-sdk/src/media/driver.rs	700
@@ -551,7 +550,7 @@ file-lines	crates/push-tray-core/src/glyph.rs	683
 file-lines	crates/push-tray-core/src/supervisor.rs	1206
 file-lines	crates/push-tray-core/src/supervisor/tests.rs (tests)	1084
 file-lines	crates/push-voice-adapter-proto/src/message.rs	675
-file-lines	deploy/helm/test-chart.ps1 (tests)	2340
+file-lines	deploy/helm/test-chart.ps1 (tests)	2228
 function-lines	apps/push-agent-tray connection_action	81
 function-lines	apps/push-agent-tray menu_peek	66
 function-lines	apps/push-agent-tray peek	67

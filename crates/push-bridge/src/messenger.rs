@@ -12,7 +12,7 @@ use push_sdk::{
     ActivityState, AgentSettings, AttachmentId, AttachmentInfo, AuditDisclosure, AuditSelf, Client,
     ClientMsgId, ContactState, ConversationId, ConversationKind, Event, Events, ImageUpload,
     InboundPolicy, Message, MessageId, MessageKind, MessageStatus, OutboxKind, OutgoingAction,
-    OutgoingFile, OutgoingPolicy, Profile, ScanState, SdkError, UserId,
+    OutgoingFile, OutgoingPolicy, ScanState, SdkError, UserId,
 };
 use serde_json::json;
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -23,12 +23,15 @@ pub use crate::rich_body::{param, template};
 pub use call::Call;
 use fixtures::{check_rich, now_us};
 pub use history::Range;
+pub use peer::Peer;
 
 mod audit;
 mod call;
 mod fixtures;
 mod history;
 mod kinds;
+mod peer;
+mod reads;
 mod script;
 mod trail_link;
 
@@ -55,6 +58,9 @@ pub trait Messenger: TrailLink + Send + Sync + 'static {
         body: &str,
     ) -> Result<(), SdkError>;
     fn send_text(&self, conversation: ConversationId, text: &str) -> Result<ClientMsgId, SdkError>;
+    /// The agent has taken up (or the bridge has answered) all of `conversation` up to
+    /// `seq`: its sender sees it as seen.
+    fn mark_read(&self, conversation: ConversationId, seq: i64) -> Result<(), SdkError>;
     /// Live activity in `conversation`; fire and forget.
     async fn activity(
         &self,
@@ -202,29 +208,6 @@ pub trait Messenger: TrailLink + Send + Sync + 'static {
     }
 }
 
-/// Another user, as the agent sees them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Peer {
-    pub user_id: UserId,
-    /// Without the `@`; empty for a deleted account.
-    pub handle: String,
-    /// An agent (not a person).
-    pub agent: bool,
-    /// An agent's owner.
-    pub owner: Option<UserId>,
-}
-
-impl From<Profile> for Peer {
-    fn from(profile: Profile) -> Self {
-        Self {
-            user_id: profile.user_id,
-            handle: profile.handle,
-            agent: profile.kind == "agent",
-            owner: profile.owner_user_id,
-        }
-    }
-}
-
 fn not_available(what: &str) -> SdkError {
     SdkError::Invalid(format!("{what} is not available"))
 }
@@ -323,6 +306,10 @@ impl Messenger for SdkMessenger {
 
     fn send_text(&self, conversation: ConversationId, text: &str) -> Result<ClientMsgId, SdkError> {
         Ok(self.client.send(conversation, text)?.client_msg_id)
+    }
+
+    fn mark_read(&self, conversation: ConversationId, seq: i64) -> Result<(), SdkError> {
+        self.client.mark_read(conversation, seq)
     }
 
     async fn activity(

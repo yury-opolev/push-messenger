@@ -110,6 +110,9 @@ impl<M: Messenger> Core<M> {
             self.apply(&mut turn.pages, updates);
         }
         self.report_turn_started(source);
+        if source == TurnSource::Prompt {
+            self.prompted_turn_started();
+        }
         self.turn();
         self.poll_turn();
         self.update_activity(false).await;
@@ -161,6 +164,7 @@ impl<M: Messenger> Core<M> {
     async fn end_turn(&mut self, interrupted: bool) {
         tracing::info!(event = "turn_ended", interrupted);
         self.approvals.turn_ended();
+        self.prompted_turn_ended();
         if let Some(mut turn) = self.turn.take() {
             let updates = turn.renderer.finish(interrupted);
             self.apply(&mut turn.pages, updates);
@@ -444,6 +448,7 @@ impl<M: Messenger> Core<M> {
 
     /// Ends the running turn with `note`; `false` when none runs.
     pub(super) fn cut_turn(&mut self, note: &str) -> bool {
+        self.prompted_turn_ended();
         let Some(mut turn) = self.turn.take() else {
             return false;
         };

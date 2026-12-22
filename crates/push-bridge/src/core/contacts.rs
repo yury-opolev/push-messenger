@@ -12,6 +12,7 @@ use push_sdk::{
 };
 use tokio::time::{Duration, Instant};
 
+pub(super) use super::contact_book::Contacts;
 use super::placing::ContactDone;
 use super::{Core, Internal};
 use crate::backend::{
@@ -19,7 +20,7 @@ use crate::backend::{
 };
 use crate::cards::{self, CardKind, TypedOutcome};
 use crate::commands::{self, Command};
-use crate::messenger::{Messenger, Peer};
+use crate::messenger::Messenger;
 use crate::render::{formatted_bodies, reply_bodies};
 
 /// How long the server's answer about a relationship (or a profile) is trusted.
@@ -91,69 +92,18 @@ pub(super) struct ContactRequest {
     deadline: Instant,
 }
 
-/// What the core knows about the agent's contacts.
-pub(super) struct Contacts {
-    /// Each user's relationship and when it was learned.
-    states: std::collections::HashMap<UserId, (ContactState, Instant)>,
-    /// Each user's profile (`None` when hidden) and when it was read.
-    pub(super) peers: std::collections::HashMap<UserId, (Option<Peer>, Instant)>,
-    /// Each contact's direct conversation with the agent.
-    pub(super) conversations: std::collections::HashMap<UserId, ConversationId>,
-    /// Their texts that wait (see [`super::placing`]).
-    pub(super) waiting: super::placing::Waiting,
-    /// The contacts' open questions, oldest first.
-    pub(super) open: Vec<ContactRequest>,
-    /// The activity shown in each contact's conversation (not idle), and when it was sent.
-    activity: std::collections::HashMap<ConversationId, (ActivityState, Option<String>, Instant)>,
-    /// That chats are visible to the owner, with the owner's name.
-    pub(super) notice: String,
-    /// The contacts told the notice in this session.
-    pub(super) noticed: std::collections::HashSet<UserId>,
-}
-
-impl Default for Contacts {
-    fn default() -> Self {
-        Self {
-            states: std::collections::HashMap::new(),
-            peers: std::collections::HashMap::new(),
-            conversations: std::collections::HashMap::new(),
-            waiting: super::placing::Waiting::default(),
-            open: Vec::new(),
-            activity: std::collections::HashMap::new(),
-            notice: NOTICE.to_owned(),
-            noticed: std::collections::HashSet::new(),
-        }
-    }
-}
-
-impl Contacts {
-    /// The server's word on `user`, and when it was learned; `None` when it is out of date.
-    pub(super) fn fresh_state(&self, user: UserId) -> Option<(ContactState, Instant)> {
-        let known = self.states.get(&user).copied();
-        known.filter(|(_, at)| at.elapsed() < CONTACT_FRESH)
-    }
-
-    /// The relationship as asked at `at`, unless a later word came meanwhile.
-    pub(super) fn learn_state(&mut self, user: UserId, state: ContactState, at: Instant) {
-        let known = self.states.entry(user).or_insert((state, at));
-        if known.1 <= at {
-            *known = (state, at);
-        }
-    }
-}
-
 impl<M: Messenger> Core<M> {
     /// Handles a message once what must be known about it is ([`super::placing`]); `direct`:
     /// it is in its sender's direct chat.
     pub(super) async fn decide(&mut self, message: Message, direct: bool) {
-        let (user, conversation) = (message.sender_id, message.conversation_id);
+        let user = message.sender_id;
         let state = self.contacts.states.get(&user).map(|(state, _)| *state);
         if state != Some(ContactState::Accepted) {
-            return self.stranger(user, conversation);
+            return self.refuse(&message);
         }
         if !direct {
             tracing::debug!(event = "contact_message_ignored", kind = ?message.kind);
-            return;
+            return self.forget_text(message.conversation_id, message.seq);
         }
         if self.before_start(&message) {
             tracing::info!(event = "old_text_skipped");
@@ -179,7 +129,7 @@ impl<M: Messenger> Core<M> {
                 event = "contact_not_allowed",
                 policy = self.intake.messages.as_str()
             );
-            return self.stranger(user, conversation);
+            return self.refuse(&message);
         }
         let agent = peer.is_some_and(|peer| peer.agent);
         if message.attachments.iter().any(crate::files::is_file) {
@@ -188,7 +138,8 @@ impl<M: Messenger> Core<M> {
         if let Some(text) = message.body {
             // A contact's images never reach the backend: it reads them as a marker.
             let text = crate::images::with_marker(text, message.attachments.len());
-            self.contact_text(user, conversation, text, agent).await;
+            let chat = (conversation, message.seq);
+            self.contact_text(user, chat, text, agent).await;
         } else if message.attachments.is_empty() {
             // It waited too long, or while the policy still kept its sender out.
             self.contacts.waiting.lose(user, 1);
@@ -237,10 +188,11 @@ impl<M: Messenger> Core<M> {
     pub(super) async fn contact_text(
         &mut self,
         user: UserId,
-        conversation: ConversationId,
+        (conversation, seq): (ConversationId, Option<i64>),
         text: String,
         agent: bool,
     ) {
+        let seqs: Vec<i64> = seq.into_iter().collect();
         if !agent && self.contacts.noticed.insert(user) {
             let notice = self.contacts.notice.clone();
             self.contact_reply(conversation, &notice);
@@ -254,7 +206,8 @@ impl<M: Messenger> Core<M> {
                     Command::Status => self.contact_status().await,
                     _ => OWNER_ONLY.to_owned(),
                 };
-                return self.contact_reply(conversation, &reply);
+                self.contact_reply(conversation, &reply);
+                return self.read(conversation, &seqs);
             }
         };
         if let Some(index) = self
@@ -263,20 +216,48 @@ impl<M: Messenger> Core<M> {
             .iter()
             .position(|request| request.user == user)
         {
-            match cards::answer_from_text(&self.contacts.open[index].kind, &text) {
-                TypedOutcome::Answer(answer) => {
-                    let request = self.contacts.open.remove(index);
-                    tracing::info!(event = "contact_card_answered_by_text");
-                    self.settle_contact(request, answer).await;
-                }
-                TypedOutcome::Retry(reply) => self.contact_reply(conversation, reply),
+            self.contact_typed_answer(index, &text).await;
+            // An answer is held back while approvals are off.
+            if !self.approvals.may_be_off() {
+                self.read(conversation, &seqs);
             }
             return;
         }
         tracing::info!(event = "contact_prompt");
-        let taken = self.next_waits_until_taken(user);
-        self.prompt_contact(user, ContactChat::Direct(conversation), text, taken)
+        let mark = seq.map(|seq| (conversation, seq));
+        self.prompt_contact_text(user, conversation, text, mark)
             .await;
+    }
+
+    /// A contact's text while a question to them is open: it answers it.
+    async fn contact_typed_answer(&mut self, index: usize, text: &str) {
+        match cards::answer_from_text(&self.contacts.open[index].kind, text) {
+            TypedOutcome::Answer(answer) => {
+                let request = self.contacts.open.remove(index);
+                tracing::info!(event = "contact_card_answered_by_text");
+                self.settle_contact(request, answer).await;
+            }
+            TypedOutcome::Retry(reply) => {
+                self.contact_reply(self.contacts.open[index].conversation, reply);
+            }
+        }
+    }
+
+    /// A contact's text goes to the backend; `mark` is read once it takes it.
+    async fn prompt_contact_text(
+        &mut self,
+        user: UserId,
+        conversation: ConversationId,
+        text: String,
+        mark: Option<(ConversationId, i64)>,
+    ) {
+        let taken = self.next_waits_until_taken(user, mark);
+        let chat = ContactChat::Direct(conversation);
+        if self.prompt_contact(user, chat, text, taken).await
+            && let Some(mark) = mark
+        {
+            self.reads.hand_over(mark);
+        }
     }
 
     /// Gives a contact's `text` to the backend as their message, showing the agent at
@@ -287,9 +268,9 @@ impl<M: Messenger> Core<M> {
         chat: ContactChat,
         text: String,
         taken: Taken,
-    ) {
+    ) -> bool {
         if !self.lets_contact_through(user) {
-            return;
+            return false;
         }
         if let Some(conversation) = chat.direct() {
             let working = self.labels.working.clone();
@@ -306,6 +287,7 @@ impl<M: Messenger> Core<M> {
                 .await;
             let _ = internal.send(Internal::Contact(ContactDone::Prompted { chat, result }));
         });
+        true
     }
 
     /// `/status` for a contact: the backend's name and version, nothing about the

@@ -73,7 +73,7 @@ fn write_script(dir: &Path, record: &Path, extra: &Extra, answer: &str) -> PathB
             "@echo off\r\necho %* > \"{record}\\args.txt\"\r\nfindstr \"^\" > \"{record}\\stdin.txt\"\r\n{print}{}\r\n",
             extra.windows
         );
-        std::fs::write(&path, text).unwrap();
+        write_program(&path, &text);
         path
     } else {
         let path = dir.join("bridge.sh");
@@ -86,20 +86,35 @@ fn write_script(dir: &Path, record: &Path, extra: &Extra, answer: &str) -> PathB
             "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{record}/args.txt'\ncat > '{record}/stdin.txt'\n{print}{}\n",
             extra.unix
         );
-        std::fs::write(&path, text).unwrap();
-        make_executable(&path);
+        write_program(&path, &text);
         path
     }
 }
 
+/// Has another program write the script. Linux refuses to start a file that is open for
+/// writing, and a program that another test starts would hold this process's handle for a
+/// moment. So this process never opens it.
 #[cfg(unix)]
-fn make_executable(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+fn write_program(path: &Path, text: &str) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let mut writer = Command::new("sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = writer.stdin.take().unwrap();
+    input.write_all(text.as_bytes()).unwrap();
+    drop(input);
+    assert!(writer.wait().unwrap().success());
 }
 
 #[cfg(not(unix))]
-fn make_executable(_path: &Path) {}
+fn write_program(path: &Path, text: &str) {
+    std::fs::write(path, text).unwrap();
+}
 
 fn form(name: &str) -> SetupForm {
     SetupForm {
@@ -158,8 +173,32 @@ fn the_good_names_of_the_bridge_are_good_here_too() {
             let result = set_up(&fake.exe, &dir.path().join("agents"), &form(name), LONG);
             (dir, fake, result)
         };
-        assert!(result.is_ok(), "name {name}");
+        let ran = _fake.read("args.txt");
+        assert!(result.is_ok(), "name {name}: {result:?}, ran with {ran:?}");
     }
+}
+
+/// Linux refuses to start a file that any process holds open for writing, and a program
+/// that another thread starts holds what this process has open for a moment.
+#[cfg(unix)]
+#[test]
+fn a_fake_program_starts_at_once_while_other_threads_start_theirs() {
+    let start_many = || {
+        for _ in 0..200 {
+            let dir = TestDir::new();
+            let fake = Fake::new(&dir, &NOTHING, "");
+            let mut child = run::command(&fake.exe, dir.path())
+                .spawn()
+                .unwrap_or_else(|error| panic!("the fake program did not start: {error}"));
+            drop(child.stdin.take());
+            child.wait().unwrap();
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(start_many);
+        }
+    });
 }
 
 #[cfg(unix)]
@@ -380,8 +419,7 @@ fn a_program_that_does_not_read_its_input_does_not_hold_the_tray() {
     } else {
         "#!/bin/sh\necho '{\"ok\":true,\"thumbprint\":\"T\"}'\nexec sleep 60\n"
     };
-    std::fs::write(&program, text).unwrap();
-    make_executable(&program);
+    write_program(&program, text);
     let mut big = form("coda");
     big.coda = "c".repeat(4 * 1024 * 1024);
     let started = Instant::now();
@@ -412,8 +450,7 @@ fn an_answer_that_is_whole_only_when_the_program_is_killed_is_kept() {
     } else {
         format!("#!/bin/sh\ncat '{}'\nexec sleep 60\n", answer.display())
     };
-    std::fs::write(&program, text).unwrap();
-    make_executable(&program);
+    write_program(&program, &text);
     let started = Instant::now();
     let result = set_up(
         &program,

@@ -45,6 +45,8 @@ pub(super) struct Recorded {
     /// What `max_file_bytes` answers.
     pub(super) max_file_bytes: Option<u64>,
     pub(super) script: script::Script,
+    /// The read positions marked, in order.
+    pub(super) reads: Vec<(ConversationId, i64)>,
     /// The audit state the SDK stored (see [`audit`]).
     pub(super) audit: audit::Stored,
     /// The ids the client would stamp on each send, in order.
@@ -211,7 +213,7 @@ impl TestMessenger {
         self.lock().outgoing = actions;
     }
 
-    fn failure(&self, method: &'static str) -> Option<SdkError> {
+    pub(super) fn failure(&self, method: &'static str) -> Option<SdkError> {
         self.lock()
             .failures
             .get_mut(method)

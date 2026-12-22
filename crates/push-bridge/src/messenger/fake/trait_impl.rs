@@ -93,6 +93,10 @@ impl Messenger for TestMessenger {
         Ok(id)
     }
 
+    fn mark_read(&self, conversation: ConversationId, seq: i64) -> Result<(), SdkError> {
+        self.record_read(conversation, seq)
+    }
+
     async fn activity(
         &self,
         conversation: ConversationId,

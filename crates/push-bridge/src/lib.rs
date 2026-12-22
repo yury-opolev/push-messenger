@@ -42,3 +42,5 @@ pub mod whole_file;
 
 #[cfg(test)]
 pub(crate) mod test_dir;
+#[cfg(test)]
+pub(crate) mod test_logs;

@@ -21,7 +21,7 @@
 param(
     [Parameter(Mandatory)] [string] $Context,
     [string] $Namespace = 'push-chart-test',
-    [string] $CoturnImage = 'ghcr.io/yury-opolev/push-coturn:4.18.0-alpine-r5@sha256:aff8d7d0adf92cbfb07f804658c3aad8cee34b1567e7e826057800d7bc6bc8e3',
+    [string] $CoturnImage = 'ghcr.io/yury-opolev/push-coturn:4.19.2-alpine-20261222-59ff5c1@sha256:d78a6e8f43c4d993d734689fb1d882bfbec899c387e2bce0ae2c6e1a47ee89ac',
     [bool] $CopyBinary = $true
 )
 $ErrorActionPreference = 'Stop'
@@ -251,7 +251,11 @@ try {
         if (-not $passed) { Write-Host $result }
         $except = kubectl --context $Context --namespace $Namespace get networkpolicy push-coturn `
             -o jsonpath='{.spec.egress[0].to[1].ipBlock.except}'
-        $passed -and $except -match 'fd00:10:240::/48' -and $except -notmatch 'ffff'
+        # No IPv4-mapped entry (::ffff:<IPv4>); the IPv4-translated ::ffff:0:0:0/96 is another range.
+        $mapped = '::ffff:([0-9a-f]{1,4}:[0-9a-f]{1,4}|[0-9.]+)/'
+        $listed = $except -match 'fd00:10:240::/48' -and $except -match '"::ffff:0:0:0/96"' -and $except -notmatch $mapped
+        if (-not $listed) { Write-Host "the policy's IPv6 exceptions: $except" }
+        $passed -and $listed
     }
     Check 'the upgraded coturn pod becomes Ready' { CoturnReady }
 } finally {

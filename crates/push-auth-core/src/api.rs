@@ -39,6 +39,7 @@ use crate::calls::{CallCursor, CallLog};
 use crate::devices::{Caller, Tokens};
 use crate::directory::Directory;
 use crate::error::AuthError;
+use crate::ice_servers::ice_servers;
 use crate::identity::{IdentityState, identify};
 use crate::limits::{Action, Limits};
 use crate::own_profile::{ProfileBody, own_profile, update_profile};
@@ -757,29 +758,6 @@ pub(crate) fn profile_json(profile: &crate::profiles::PublicProfile) -> Value {
         "deleted": profile.deleted,
         "state": profile.state(),
     })
-}
-
-/// `GET /v1/calls/ice-servers` (spec 2026-11-03 voice calls §8): the caller's ICE servers
-/// for `RTCPeerConnection`, `{"ice_servers": [{urls, username?, credential?}],
-/// "expires_at", "relay"}`; `turn_unavailable` (503) instead of servers that could not
-/// work. Credentials are scoped to the caller and never logged.
-async fn ice_servers(
-    State(api): State<Api>,
-    headers: HeaderMap,
-    ClientIp(ip): ClientIp,
-) -> Result<Response, AuthError> {
-    let caller = caller(&api, &headers).await?;
-    let user = caller.user_id.to_string();
-    api.limits
-        .check(Action::TurnCredentials, ip, Some(&user))
-        .await?;
-    let servers = api.turn.ice_servers(caller.user_id).await?;
-    Ok(Json(json!({
-        "ice_servers": servers.servers,
-        "expires_at": servers.expires_at.to_rfc3339_opts(SecondsFormat::Secs, true),
-        "relay": servers.relay,
-    }))
-    .into_response())
 }
 
 /// Whether the body is declared as JSON (`application/json`, any parameters).
