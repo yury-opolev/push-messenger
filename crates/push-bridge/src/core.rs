@@ -16,8 +16,11 @@ mod images;
 mod inbound;
 mod internal;
 mod loop_guard;
+mod outsiders;
+mod own_agents;
 mod placing;
 mod reading;
+mod recipient;
 mod recording;
 mod report;
 mod requests;
@@ -29,6 +32,8 @@ mod voice;
 
 #[cfg(test)]
 mod actions_tests;
+#[cfg(test)]
+mod approved_chat_tests;
 #[cfg(test)]
 mod audit_tests;
 #[cfg(test)]

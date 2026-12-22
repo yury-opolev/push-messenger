@@ -18,6 +18,7 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::contacts::{CONTACT_FRESH, ContactChat};
+use super::own_agents::Recipient;
 use super::{Core, Internal};
 use crate::backend::{BackendError, Taken};
 use crate::messenger::{Messenger, Range};
@@ -154,6 +155,11 @@ pub(super) enum ContactDone {
     Named(Lost),
     /// A message's files were received, in the background, for the owner or a contact.
     Files(super::files::Arrived),
+    /// Whom the message of the waiting request `id` is for; `None`: nobody says.
+    RecipientChecked {
+        id: u64,
+        recipient: Option<Recipient>,
+    },
 }
 
 impl<M: Messenger> Core<M> {
@@ -171,6 +177,9 @@ impl<M: Messenger> Core<M> {
             ContactDone::Left(conversation, texts) => self.left_read(conversation, texts).await,
             ContactDone::Named(lost) => self.lost_named(lost),
             ContactDone::Files(arrived) => self.files_arrived(arrived).await,
+            ContactDone::RecipientChecked { id, recipient } => {
+                self.recipient_checked(id, recipient).await;
+            }
         }
     }
 

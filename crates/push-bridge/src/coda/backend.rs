@@ -18,7 +18,8 @@ use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot, watch};
 
 pub use super::frame::contact_frame;
-use super::mcp_config::{ToolsLink, USER_MCP_DIR_ENV, write_backend_mcp_config};
+use super::mcp_config::ToolsLink;
+use super::own_tools::OwnTools;
 use super::rpc::{Incoming, RpcError, RpcPeer};
 use super::start_goal;
 use crate::backend::{
@@ -993,6 +994,8 @@ pub struct CodaBackend {
     /// Whether the Coda process started last got the tools' `.mcp.json`: only then does
     /// Coda take contacts' texts (it answers them with `send_message`).
     tools_written: AtomicBool,
+    /// The bridge's tools in that process, if no other server can have their names.
+    own_tools: Mutex<Option<OwnTools>>,
     /// The owner's chat is recorded for audit: Coda's serve protocol has no system context
     /// to add to, so each owner prompt and steer starts with the recorded line.
     recorded: AtomicBool,
@@ -1032,45 +1035,6 @@ impl CodaBackend {
         self
     }
 
-    /// The environment for a new Coda process: with tools, `CODA_USER_MCP_DIR` once its
-    /// `.mcp.json` is written (a failure is logged; Coda then starts without the tools and
-    /// takes no contacts' texts until a later start writes it).
-    fn spawn_env(&self, _folder: &Path) -> Vec<(OsString, OsString)> {
-        self.tools_written.store(false, Ordering::SeqCst);
-        let (dir, user_file, tools) = match (&self.tools, &self.connections) {
-            (Some((link, user_file)), _) => (&link.dir, user_file, Some(link)),
-            (None, Some(connections)) => (&connections.dir, &connections.user_file, None),
-            (None, None) => {
-                return Vec::new();
-            }
-        };
-        let servers = self
-            .connections
-            .as_ref()
-            .map(|c| c.servers())
-            .unwrap_or_default();
-        match write_backend_mcp_config(dir, user_file.as_deref(), tools, &servers) {
-            Ok(dir) => {
-                self.tools_written.store(tools.is_some(), Ordering::SeqCst);
-                vec![(USER_MCP_DIR_ENV.into(), dir.into_os_string())]
-            }
-            Err(error) => {
-                tracing::warn!(
-                    event = "coda_mcp_write_failed",
-                    kind = ?error.kind(),
-                    "cannot write Coda's .mcp.json: Coda starts without the bridge's tools \
-                     and takes no texts from contacts"
-                );
-                if self.connections.is_some() {
-                    let _=self.events.send(BackendEvent::Error("Tray connections could not be configured; MCP is disabled for this backend launch. Check the bridge folder permissions.".into()));
-                    vec![("CODA_SERVE_DISABLE_MCP".into(), "1".into())]
-                } else {
-                    Vec::new()
-                }
-            }
-        }
-    }
-
     pub fn with_launcher(
         launcher: Arc<dyn Launcher>,
         events: mpsc::UnboundedSender<BackendEvent>,
@@ -1084,6 +1048,7 @@ impl CodaBackend {
             tools: None,
             connections: None,
             tools_written: AtomicBool::new(false),
+            own_tools: Mutex::default(),
             recorded: AtomicBool::new(false),
             starts_with_goal: false,
         }
@@ -1283,6 +1248,10 @@ impl Backend for CodaBackend {
 
     fn starts_with_goal(&self) -> bool {
         self.starts_with_goal
+    }
+
+    fn message_recipient(&self, request: &RequestKind) -> Option<String> {
+        lock(&self.own_tools).as_ref()?.message_recipient(request)
     }
 
     /// The framed text ([`contact_frame`]) as a prompt; while a turn runs, as a steer.

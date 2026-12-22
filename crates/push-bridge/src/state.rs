@@ -2,7 +2,7 @@
 //! no key: tokens stay in memory ([`BridgeSecretStore`]) and the key stays in key storage. It
 //! does hold texts that wait for the owner's approval, so it is for the user alone.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -43,6 +43,9 @@ pub struct State {
     /// The agent's actions waiting for its owner, by action id: what the bridge still
     /// has to do once the owner approves (spec 2026-11-09 proactive agents §7.3).
     pub pending_actions: BTreeMap<String, PendingAction>,
+    /// The sessions that hold, or may hold, texts from people other than the owner and
+    /// from others' agents.
+    pub outsider_sessions: BTreeSet<String>,
     /// Contacts' texts that did not reach the backend.
     pub unhandled: Unhandled,
 }

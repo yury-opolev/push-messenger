@@ -25,7 +25,7 @@ use crate::actions::{Action, ActionCode, ActionResult};
 pub const PROTOCOL_VERSIONS: [&str; 3] = ["2024-11-05", "2025-03-26", "2025-06-18"];
 /// The latest of [`PROTOCOL_VERSIONS`].
 pub const LATEST_PROTOCOL_VERSION: &str = "2025-06-18";
-/// The server's name: Coda shows the tools as `mcp__push__<tool>`.
+/// The server's name: Coda shows the tools as `mcp__push_<tool>`.
 pub const SERVER_NAME: &str = "push";
 
 /// The longest line read from the client.

@@ -346,7 +346,7 @@ async fn a_held_message_is_sent_once_the_owner_approves_the_chat() {
             }
         )]
     );
-    let chat = ConversationId::new();
+    let chat = h.messenger.approve_chat(bob);
     // Someone else's action, and this one still waiting, change nothing.
     let mut other = decided(&h, "a-2", OutgoingKind::Chat, OutgoingState::Approved, None);
     other.agent = UserId::new();
@@ -395,7 +395,7 @@ async fn texts_held_for_the_same_waiting_chat_are_all_sent_in_order() {
             }
         )]
     );
-    let chat = ConversationId::new();
+    let chat = h.messenger.approve_chat(bob);
     h.messenger.inject(Event::OutgoingActionChanged(decided(
         &h,
         "a-2",
@@ -632,8 +632,9 @@ async fn actions_decided_while_away_are_settled_at_start_and_after_a_reconnect()
         kind,
         created_at_ms: now - age_ms,
     };
+    let bob = UserId::new();
     let send = |handle: &str| PendingKind::Send {
-        target: UserId::new().to_string(),
+        target: bob.to_string(),
         handle: handle.into(),
         texts: vec![format!("hi {handle}")],
         agent: false,
@@ -651,7 +652,7 @@ async fn actions_decided_while_away_are_settled_at_start_and_after_a_reconnect()
                 .insert("old".into(), keep(send("dave"), 49 * 3_600 * 1_000));
         })
         .unwrap();
-    let chat = ConversationId::new();
+    let chat = h.messenger.approve_chat(bob);
     h.messenger.set_outgoing(vec![
         decided(
             &h,

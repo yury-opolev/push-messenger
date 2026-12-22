@@ -35,7 +35,6 @@ cognitive	crates/push-bridge <ManualStarter as Starter>::start (tests)	15
 cognitive	crates/push-bridge Bridge::run	13
 cognitive	crates/push-bridge CallsConfig::validate	14
 cognitive	crates/push-bridge Config::validate	19
-cognitive	crates/push-bridge Core::approved	13
 cognitive	crates/push-bridge Core::command	11
 cognitive	crates/push-bridge Core::commanded	13
 cognitive	crates/push-bridge Core::dialed	12
@@ -260,7 +259,6 @@ cyclomatic	crates/push-bridge Bridge::run	14
 cyclomatic	crates/push-bridge CallsConfig::validate	11
 cyclomatic	crates/push-bridge Command::name	24
 cyclomatic	crates/push-bridge Config::validate	19
-cyclomatic	crates/push-bridge Core::approved	12
 cyclomatic	crates/push-bridge Core::call_owner_if_due	11
 cyclomatic	crates/push-bridge Core::call_unanswered	19
 cyclomatic	crates/push-bridge Core::command	39
@@ -498,11 +496,11 @@ file-lines	crates/push-auth-core/src/entra/mod.rs (tests)	1073
 file-lines	crates/push-auth-core/src/owners.rs	1154
 file-lines	crates/push-auth-core/src/tests/agents.rs (tests)	1593
 file-lines	crates/push-blob/src/config.rs	669
-file-lines	crates/push-bridge/src/coda/backend.rs	1391
+file-lines	crates/push-bridge/src/coda/backend.rs	1362
 file-lines	crates/push-bridge/src/coda/backend/tests.rs (tests)	1572
 file-lines	crates/push-bridge/src/config.rs	513
-file-lines	crates/push-bridge/src/core.rs	582
-file-lines	crates/push-bridge/src/core/acting.rs	587
+file-lines	crates/push-bridge/src/core.rs	585
+file-lines	crates/push-bridge/src/core/acting.rs	580
 file-lines	crates/push-bridge/src/core/calling.rs	539
 file-lines	crates/push-bridge/src/core/contacts.rs	542
 file-lines	crates/push-bridge/src/core/tests.rs (tests)	2248
@@ -580,7 +578,6 @@ function-lines	crates/push-blob ObjectBlobStore::page_objects	84
 function-lines	crates/push-blob build	65
 function-lines	crates/push-bridge <CodaBackend as Backend>::command	117
 function-lines	crates/push-bridge Bridge::run	86
-function-lines	crates/push-bridge Core::approved	69
 function-lines	crates/push-bridge Core::command	76
 function-lines	crates/push-bridge Core::new	83
 function-lines	crates/push-bridge Core::on_backend	71
@@ -597,7 +594,7 @@ function-lines	crates/push-bridge parse	111,70
 function-lines	crates/push-bridge question_card	61
 function-lines	crates/push-bridge route	88
 function-lines	crates/push-bridge run	189
-function-lines	crates/push-bridge run_checked	130
+function-lines	crates/push-bridge run_checked	118
 function-lines	crates/push-bridge serve	85
 function-lines	crates/push-bridge validate_adapter	66
 function-lines	crates/push-credentials SecretReloader::watch	75

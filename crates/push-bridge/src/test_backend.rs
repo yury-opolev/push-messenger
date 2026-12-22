@@ -426,6 +426,16 @@ impl Backend for TestBackend {
         self.lock().accepts_contacts
     }
 
+    /// The preview of a request for the tool `send_message`.
+    fn message_recipient(&self, request: &RequestKind) -> Option<String> {
+        match request {
+            RequestKind::Permission { tool, preview } if tool == "send_message" => {
+                Some(preview.clone())
+            }
+            _ => None,
+        }
+    }
+
     fn starts_with_goal(&self) -> bool {
         self.lock().starts_with_goal
     }

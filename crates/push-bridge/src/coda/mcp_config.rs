@@ -65,7 +65,7 @@ pub fn current_user_mcp_file() -> Option<PathBuf> {
 }
 
 /// The `push` server's entry.
-fn push_server(link: &ToolsLink) -> Value {
+pub(super) fn push_server(link: &ToolsLink) -> Value {
     json!({
         "command": link.exe.to_string_lossy(),
         "args": ["tools-mcp"],

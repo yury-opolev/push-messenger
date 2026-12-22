@@ -44,7 +44,7 @@ const GREETING: &str = "Connected to Coda in work.";
 const SECRET_HZ: f64 = 2200.0;
 const SECRET_WORDS: &str = "my token=abc123def";
 
-fn fixture(name: &str) -> Fixture {
+pub(super) fn fixture(name: &str) -> Fixture {
     Fixture::named(name)
 }
 
@@ -129,7 +129,7 @@ impl Voice {
     }
 
     /// Waits until `text` was spoken.
-    async fn until_said(&self, text: &str) {
+    pub(super) async fn until_said(&self, text: &str) {
         self.until(text, || self.said(text) > 0).await;
     }
 
@@ -227,13 +227,13 @@ impl Voice {
 }
 
 /// Lets what the agent says play out (the adapter speaks 20 ms a character).
-async fn quiet() {
+pub(super) async fn quiet() {
     tokio::time::sleep(Duration::from_secs(3)).await;
 }
 
 /// The owner says `audio` in real time (the bridge keeps 1 s of the owner's audio queued
 /// for the adapter).
-async fn say(call: &FakeCall, audio: &[i16]) {
+pub(super) async fn say(call: &FakeCall, audio: &[i16]) {
     call.say_paced(audio).await;
 }
 

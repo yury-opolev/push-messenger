@@ -112,6 +112,8 @@ impl<M: Messenger> Core<M> {
         }
         self.intake.messages = settings.inbound;
         self.intake.files = settings.files;
+        self.contacts.is_policy_known = true;
+        self.note_outsiders();
     }
 
     /// Whether the inbound policy lets `peer`, an accepted contact, reach the backend.
