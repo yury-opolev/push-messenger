@@ -38,6 +38,8 @@ mod echo_tests;
 #[cfg(test)]
 mod files_tests;
 #[cfg(test)]
+mod images_scan_tests;
+#[cfg(test)]
 mod images_tests;
 #[cfg(test)]
 mod inbound_tests;

@@ -232,6 +232,11 @@ impl Messenger for TestMessenger {
         if let Some(error) = self.failure("download_attachment") {
             return Err(error);
         }
+        match self.lock().image_scans.get(&attachment) {
+            Some(ScanState::Pending) => return Err(server_error("scan_pending")),
+            Some(ScanState::Quarantined) => return Err(server_error("blocked_content")),
+            _ => {}
+        }
         self.lock()
             .attachments
             .get(&attachment)
@@ -285,7 +290,9 @@ impl Messenger for TestMessenger {
         _seq: i64,
         attachment: AttachmentId,
     ) -> Option<ScanState> {
-        self.lock().files.get(&attachment).map(|file| file.scan)
+        let recorded = self.lock();
+        let file = recorded.files.get(&attachment).map(|file| file.scan);
+        file.or_else(|| recorded.image_scans.get(&attachment).copied())
     }
 
     fn max_file_bytes(&self) -> Option<u64> {

@@ -147,7 +147,7 @@ async fn receive_one<M: Messenger + ?Sized>(
 
 /// Waits while the file's scan is pending (as long as `timing` says); a blocked file is
 /// refused at once, a clean one or one never scanned goes on.
-async fn await_scan<M: Messenger + ?Sized>(
+pub(crate) async fn await_scan<M: Messenger + ?Sized>(
     messenger: &M,
     incoming: &Incoming,
     file: &AttachmentInfo,

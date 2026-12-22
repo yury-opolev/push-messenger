@@ -37,11 +37,16 @@ impl TestMessenger {
     ) -> Message {
         let conversation = self.conversation_with(sender);
         let mut message = self.message(conversation, sender, MessageKind::Text, caption);
+        let scan = self.lock().next_image_scan.take();
         for (media_type, bytes) in images {
             let id = AttachmentId::new();
             self.lock().attachments.insert(id, bytes.clone());
+            if let Some(scan) = scan {
+                self.lock().image_scans.insert(id, scan);
+            }
             message.attachments.push(AttachmentInfo {
                 id,
+                scan_state: scan.unwrap_or(ScanState::None),
                 media_type: (*media_type).to_owned(),
                 size: bytes.len() as u64,
                 width: 1,
@@ -70,10 +75,20 @@ impl TestMessenger {
         self.inject(Event::MessageAdded(message.clone()));
         message
     }
+    /// The images of the next message arrive in scan state `scan`, as when the server
+    /// scans images.
+    pub fn next_images_scan(&self, scan: ScanState) {
+        self.lock().next_image_scan = Some(scan);
+    }
+
     /// The server finishes scanning `attachment`: it is now `scan`.
     pub fn scanned(&self, attachment: AttachmentId, scan: ScanState) {
-        if let Some(file) = self.lock().files.get_mut(&attachment) {
+        let mut recorded = self.lock();
+        if let Some(file) = recorded.files.get_mut(&attachment) {
             file.scan = scan;
+        }
+        if let Some(image) = recorded.image_scans.get_mut(&attachment) {
+            *image = scan;
         }
     }
 

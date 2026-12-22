@@ -53,6 +53,11 @@ pub fn not_loaded(count: usize) -> String {
     format!("({} could not be loaded)", images(count))
 }
 
+/// The note for images that the server's content scan blocked.
+pub fn blocked(count: usize) -> String {
+    format!("({} blocked by the content scan)", images(count))
+}
+
 /// The note for images refused by their content or size (`max_bytes`: the largest the
 /// backend takes), or beyond [`MAX_INBOUND_IMAGES`].
 pub fn refused(count: usize, max_bytes: usize) -> String {

@@ -36,6 +36,10 @@ pub(super) struct Recorded {
     pub(super) attachments: HashMap<AttachmentId, Vec<u8>>,
     /// The files delivered, by id: their names, bytes and where their scan stands.
     pub(super) files: HashMap<AttachmentId, files::Delivered>,
+    /// Where the scan of an image stands, when the server scans images.
+    pub(super) image_scans: HashMap<AttachmentId, ScanState>,
+    /// The scan state the next delivered images start in.
+    pub(super) next_image_scan: Option<ScanState>,
     /// The next downloads wait for these before they return.
     pub(super) download_holds: VecDeque<oneshot::Receiver<()>>,
     /// The next calls of a method (by its name) wait for these before they go on.
