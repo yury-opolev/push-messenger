@@ -797,6 +797,10 @@ Client SDKs: push-sdk's `Calls::ice_servers()` ([§18](#18-push-sdk)).
   logged: auth-svc's logs, audit lines and metrics carry no credential, username, secret
   or provider token (`Debug` output is redacted; tests check the logs). A leaked
   credential works until it expires, for at most `quotas.user` allocations.
+- **An open relay outlives its credentials.** coturn checks the expiry only when a relay is
+  allocated. A client that keeps refreshing keeps the relay, also after its person was
+  disabled. To end it, disable the person, wait `ttlSeconds`, then restart coturn. An
+  earlier restart is not enough: credentials that are still valid open a new relay.
 - **Provider secrets** (Cloudflare API token, Twilio auth token, a generic shared secret)
   come only from the Secret or a mounted file, never from chart values: the `…Secret`
   values name a Secret key. auth-svc calls providers over HTTPS with a 5 s timeout and
@@ -809,20 +813,33 @@ Client SDKs: push-sdk's `Calls::ice_servers()` ([§18](#18-push-sdk)).
   192.0.0.192, Azure's host address 168.63.129.16, multicast and reserved ranges,
   documentation ranges, and the IPv6 equivalents (ULA fc00::/7 with AWS's
   fd00:ec2::254, link-local, site-local, multicast, and the IPv4-embedding IPv4-mapped,
-  NAT64, Teredo and 6to4 ranges), plus your cluster's pod and service CIDRs
+  IPv4-translated, NAT64, Teredo and 6to4 ranges), plus your cluster's pod and service CIDRs
   (`deniedPeerCidrs`, required). The list is
   [`files/coturn/denied-peers.txt`](../deploy/helm/push-messenger/files/coturn/denied-peers.txt);
   an integration test proves the real coturn refuses these peers (403). The coturn pod's
   NetworkPolicy repeats the list as egress exceptions (less the IPv4-mapped range, which
   Kubernetes refuses in `ipBlock`, [§13.4](#134-coturn-in-the-chart)), as a second layer
   where the CNI enforces policies.
-- **Bandwidth and allocation abuse** is bounded by `user-quota` (12 concurrent
-  allocations per user, counted by the user id across credentials), `total-quota` (1200)
-  and `max-bps` (512000 bytes per second per session; Opus audio needs about 10 kB/s).
-  Raise them only with a reason.
-- Not configured on purpose: TCP relay (RFC 6062) stays on (`no-tcp-relay` is not set)
-  for clients that can only use TCP; RFC 5780 NAT discovery is off (`no-rfc5780`); DTLS
-  listeners and the CLI are off (coturn's defaults).
+- **No TCP to peers.** `no-tcp-relay` is always set, and there is no value to change it.
+  With TCP peers (RFC 6062) a signed-in person could use the relay as a TCP proxy to any
+  public address. Calls never need them: browsers and the media helper ask for a UDP relay
+  only. A client that cannot use UDP still reaches coturn itself over TCP or TLS. coturn
+  refuses a TCP relay with 442. The NetworkPolicy lets the pod open UDP only.
+- **No UDP to ports below 1024.** The NetworkPolicy keeps the relay away from DNS, NTP and
+  other servers. A peer behind a rare router that uses such a port needs its own relay
+  candidate. This holds only where the CNI enforces policies.
+- **Bandwidth and allocation abuse** is bounded by three settings. Raise them only with a
+  reason.
+  - `user-quota`: 12 concurrent allocations per user id, counted across credentials.
+  - `total-quota`: 1200 allocations in all.
+  - `max-bps`: 512000 bytes per second per session, each way. Opus audio needs about
+    10 kB/s.
+- **Requests without a login** get at most 50 answers a second for each source address over
+  UDP (`unauthorized-ratelimit`). A forged sender gains little: an answer is 2 to 3 times
+  the request. The limit does not cover plain STUN binding requests. If your own route
+  hides the clients' addresses, all clients share the 50; those over it can use TCP.
+- RFC 5780 NAT discovery is off (`no-rfc5780`). DTLS listeners, the CLI, the web admin and
+  mobility are off (coturn's defaults). TLS 1.0 and 1.1 are refused.
 - **Trade-off of a local relay**: because private ranges are denied, coturn cannot relay
   to peers on private addresses, so on a LAN-only or local cluster setup relayed calls
   fail (use direct candidates or `stun-only` there, [§13.6](#136-local-clusters)).
@@ -841,7 +858,7 @@ field. Values under `calls.turn`:
 | `internal.publicHost` | `""` | required: the DNS name or IP clients reach coturn at, over UDP too ("calls.turn.internal.publicHost must be the DNS name or IP address clients reach coturn at") |
 | `internal.realm` | `""` | empty: `publicHost` |
 | `internal.ports` | `{udp: 3478, tcp: 3478, tls: 5349}` | the public Service ports, 1–65535 (coturn listens on 3478 and 5349; e.g. `tls: 443` for firewalls that only pass 443) |
-| `internal.relayPortRange` | `"49160-49200"` | `"<min>-<max>"`, 1024 ≤ min ≤ max ≤ 65535, at most 500 ports; each port is a UDP and a TCP Service port, so keep it small (one relay port per relayed call leg) |
+| `internal.relayPortRange` | `"49160-49200"` | `"<min>-<max>"`, 1024 ≤ min ≤ max ≤ 65535, at most 500 ports; each port is a UDP Service port, so keep it small (one relay port per relayed call leg) |
 | `internal.tlsSecret` | `""` | a `kubernetes.io/tls` Secret: adds `turns:` on `ports.tls` |
 | `internal.service` | `{type: LoadBalancer, annotations: {}, loadBalancerIP: ""}` | `LoadBalancer` or `ClusterIP` (not `NodePort`: node ports cannot carry the relay ports at their numbers); string annotations; an IP; the public ports lie outside the relay range, and `ports.tls` differs from `ports.tcp` (with `tlsSecret`) |
 | `internal.resources` | `{}` | container resources |
@@ -896,14 +913,14 @@ With `calls.enabled`, `mode: internal` and `internal.enabled`, the chart renders
   `no-tls`) and one `denied-peer-ip` range per denied CIDR.
 - **Service `<release>-coturn`** (`LoadBalancer` by default, `externalTrafficPolicy:
   Local` so coturn sees client addresses): `ports.udp`/UDP and `ports.tcp`/TCP to 3478,
-  `ports.tls`/TCP to 5349 with `tlsSecret`, and every relay port over UDP and TCP. It is
+  `ports.tls`/TCP to 5349 with `tlsSecret`, and every relay port over UDP. It is
   not an Ingress route: TURN is not HTTP.
 - **Service `<release>-coturn-metrics`** (ClusterIP, 9641): coturn's Prometheus
   endpoint (`turn_total_allocations`, `turn_total_traffic_*`, `turn_auth_credential_failures`;
   without usernames as labels, coturn's default). The chart adds no scrape configuration.
 - **NetworkPolicy `<release>-coturn`** (with `networkPolicy.enabled`): ingress from
-  anywhere on 3478 (UDP/TCP), 5349 (TLS) and the relay range; 9641 only from
-  `metricsPeers`; egress to `0.0.0.0/0` and `::/0` except every denied CIDR, in
+  anywhere on 3478 (UDP/TCP), 5349 (TLS) and the relay range (UDP); 9641 only from
+  `metricsPeers`; egress over UDP to ports 1024–65535 of `0.0.0.0/0` and `::/0` except every denied CIDR, in
   canonical form (`FD00:10:244:0:0:0:0:0/56` becomes `fd00:10:244::/56`), but the
   IPv4-mapped ones (`::ffff:0:0/96` and within): the API server refuses them in `ipBlock`
   ("must not have an IPv4-mapped IPv6 address"), a pod never sends to such an address,
@@ -1072,8 +1089,8 @@ so is the runtime base of this repository's own images:
 - **NSG**: AKS opens the Service's ports on its managed NSG. With your own NSG on the
   node subnet, allow inbound from `Internet` to the public IP: **3478/UDP**, **3478/TCP**
   (or `ports.udp`/`ports.tcp`), **5349/TCP** (`ports.tls`, with TLS) and the relay range
-  **49160–49200/UDP and TCP**; outbound UDP/TCP to the Internet must stay open (relayed
-  media goes to the peers).
+  **49160–49200/UDP**; outbound UDP to the Internet must stay open (relayed media goes to
+  the peers). The relay opens no outbound TCP.
 - **deniedPeerCidrs**: `az aks show -g <rg> -n <cluster> --query
   "networkProfile.{pods:podCidr,services:serviceCidr}"` (kubenet and Azure CNI Overlay:
   e.g. `10.244.0.0/16` and `10.0.0.0/16`); with flat Azure CNI the pods use the VNet's
@@ -1181,7 +1198,7 @@ change) or when the Dockerfile moves. To move to a new coturn release:
 |---|---|
 | `GET /v1/calls/ice-servers` answers 503 `turn_unavailable` | `calls.enabled` and `calls.turn` are set (auth-svc logs its TURN mode at start); for providers, auth-svc's warning "the TURN provider issued no usable credentials" shows the HTTP status (401/403: wrong token or key id) and `push_turn_provider_requests_total{outcome="error"}` grows |
 | Calls connect only on the same network | no relay candidate: open the NSG/firewall ports above for UDP; check `externalIp` is the public IP (`external-ip` in the ConfigMap) and `publicHost` resolves to it |
-| Relay candidates appear but no audio | the relay port range is not reachable (both UDP and TCP), or the peer is on a denied range (expected for private peers) |
+| Relay candidates appear but no audio | the relay port range is not reachable over UDP, or the peer is on a denied range (expected for private peers) |
 | Allocation fails with 401 | clock skew between auth-svc and coturn larger than the remaining lifetime, or the coturn pod reads another `turn-shared-secret` than auth-svc (restart coturn after rotating it) |
 | Allocation fails with 486 | the user reached `quotas.user` concurrent allocations (stale tabs or devices) |
 | Corporate networks block UDP | use `turns:` on 443 (`ports.tls: 443` with `tlsSecret`) or a provider that offers TCP/TLS on 443 |
@@ -1426,6 +1443,13 @@ keeps messaging working:
    page, [§14](#14-browser-recipe)).
 5. Optionally verify capacity with `push-load calls` ([§15.3](#153-load)) and alert on
    `push_calls_ended_total{reason="failed"}` and `push_turn_credentials_failures_total`.
+
+**From a release with TCP relay ports** (only with
+`calls.turn.mode: internal`):
+
+1. Close the relay range over TCP in your own firewall. Only UDP is used now. Keep 3478/TCP
+   and the TLS port open.
+2. coturn restarts once. Relayed calls recover with an ICE restart.
 
 **Rolling back:** set `calls.enabled: false` first (calls in progress end as their state
 expires within two minutes; clients hide call UI on their next `Ready`), then roll back

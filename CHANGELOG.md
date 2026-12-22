@@ -4,6 +4,16 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+### Security
+
+- **The chart's TURN relay opens no TCP connection to peers.** Before, a signed-in person could
+  use it as a TCP proxy to any public address. `no-tcp-relay` is now always set. The Service
+  offers the relay ports over UDP only. The NetworkPolicy lets the relay send UDP only, to ports
+  from 1024. Clients still reach coturn itself over TCP and TLS. Close the relay range over TCP in
+  your own firewall.
+- coturn answers at most 50 requests a second without a login for each source address (UDP).
+  It also refuses peers in the IPv4-translated range `::ffff:0:0:0/96`.
+
 ### Changed
 
 - **Recreate preview databases that a pre-merge branch build migrated.** The audit migrations

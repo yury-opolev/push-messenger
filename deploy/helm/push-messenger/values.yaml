@@ -396,7 +396,7 @@ calls:
         tcp: 3478
         tls: 5349
       # Relay ports, "<min>-<max>" within 1024 to 65535, at most 500 ports: each is a
-      # Service port (UDP and TCP), so keep the range small.
+      # Service port (UDP), so keep the range small.
       relayPortRange: "49160-49200"
       # A kubernetes.io/tls Secret for turns: (TURN over TLS on ports.tls). Empty: turn: only.
       tlsSecret: ""

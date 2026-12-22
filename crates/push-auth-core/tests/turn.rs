@@ -2,7 +2,8 @@
 //! running), started with the chart's pinned image, `files/coturn/turnserver.conf` and
 //! every range of `files/coturn/denied-peers.txt` (spec 2026-11-03 voice calls, T5, T6):
 //! minted credentials allocate a relay, expired or forged ones are refused, and the relay
-//! refuses permissions for private, loopback, link-local and metadata peers.
+//! refuses permissions for private, loopback, link-local and metadata peers. It opens no TCP
+//! connection to a peer, still relays UDP, and keeps to the total traffic cap.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::{Duration, Instant};
@@ -27,15 +28,24 @@ const MAGIC: u32 = 0x2112_a442;
 const BINDING: u16 = 0x0001;
 const ALLOCATE: u16 = 0x0003;
 const CREATE_PERMISSION: u16 = 0x0008;
+const CONNECT: u16 = 0x000A;
+const SEND_INDICATION: u16 = 0x0016;
+const DATA_INDICATION: u16 = 0x0017;
 const SUCCESS: u16 = 0x0100;
 const ERROR: u16 = 0x0110;
 const USERNAME: u16 = 0x0006;
 const MESSAGE_INTEGRITY: u16 = 0x0008;
 const ERROR_CODE: u16 = 0x0009;
 const XOR_PEER_ADDRESS: u16 = 0x0012;
+const DATA: u16 = 0x0013;
 const REALM_ATTRIBUTE: u16 = 0x0014;
 const NONCE: u16 = 0x0015;
+const XOR_RELAYED_ADDRESS: u16 = 0x0016;
 const REQUESTED_TRANSPORT: u16 = 0x0019;
+
+/// The relay transports a client can ask for: UDP, and TCP to peers (RFC 6062).
+const UDP: u8 = 17;
+const TCP: u8 = 6;
 
 fn chart_file(name: &str) -> String {
     let path = format!(
@@ -87,12 +97,13 @@ fn range(cidr: &str) -> String {
     }
 }
 
-/// The chart's configuration with the test's realm, ports, quotas and secret.
-fn config() -> String {
+/// The chart's configuration with the test's realm, ports, quotas and secret, then `extra`
+/// lines (a later line wins).
+fn config(extra: &str) -> String {
     let mut config = chart_file("files/coturn/turnserver.conf");
     config.push_str(&format!(
         "realm={REALM}\nmin-port=49160\nmax-port=49200\nuser-quota=12\ntotal-quota=1200\n\
-         max-bps=512000\nno-tls\nstatic-auth-secret={SECRET}\n"
+         max-bps=512000\nbps-capacity=20992000\nno-tls\nstatic-auth-secret={SECRET}\n"
     ));
     let denied = chart_file("files/coturn/denied-peers.txt");
     let cidrs = denied
@@ -103,15 +114,16 @@ fn config() -> String {
     for cidr in cidrs {
         config.push_str(&format!("denied-peer-ip={}\n", range(cidr)));
     }
+    config.push_str(extra);
     config
 }
 
-async fn coturn() -> (ContainerAsync<GenericImage>, u16) {
+async fn coturn(extra: &str) -> (ContainerAsync<GenericImage>, u16) {
     let (repository, tag) = pinned_image();
     let container = GenericImage::new(repository, tag)
         .with_exposed_port(ContainerPort::Tcp(3478))
         .with_wait_for(WaitFor::Nothing)
-        .with_copy_to("/etc/coturn/push-test.conf", config().into_bytes())
+        .with_copy_to("/etc/coturn/push-test.conf", config(extra).into_bytes())
         .with_cmd(["-c", "/etc/coturn/push-test.conf"])
         .start()
         .await
@@ -181,12 +193,18 @@ async fn exchange(
     stream
         .write_all(&encode(kind, &transaction, attributes, key))
         .await?;
+    let (kind, answered, parsed) = read_message(stream).await?;
+    assert_eq!(answered, transaction, "the answer to this request");
+    Ok((kind, parsed))
+}
+
+/// Reads one message: its type, transaction id and attributes.
+async fn read_message(stream: &mut TcpStream) -> std::io::Result<(u16, [u8; 12], Attributes)> {
     let mut header = [0u8; 20];
     stream.read_exact(&mut header).await?;
     let length = u16::from_be_bytes([header[2], header[3]]) as usize;
     let mut body = vec![0u8; length];
     stream.read_exact(&mut body).await?;
-    assert_eq!(&header[8..20], &transaction, "the answer to this request");
     let mut parsed = Vec::new();
     let mut at = 0;
     while at + 4 <= body.len() {
@@ -195,7 +213,12 @@ async fn exchange(
         parsed.push((kind, body[at + 4..at + 4 + size].to_vec()));
         at += (4 + size).next_multiple_of(4);
     }
-    Ok((u16::from_be_bytes([header[0], header[1]]), parsed))
+    let transaction = header[8..20].try_into().unwrap();
+    Ok((
+        u16::from_be_bytes([header[0], header[1]]),
+        transaction,
+        parsed,
+    ))
 }
 
 fn attribute(attributes: &Attributes, kind: u16) -> Option<&[u8]> {
@@ -210,8 +233,25 @@ fn error_code(attributes: &Attributes) -> u16 {
     u16::from(value[2] & 0x07) * 100 + u16::from(value[3])
 }
 
+/// The value of an XOR-PEER-ADDRESS attribute for an IPv4 address and port.
+fn xor_address(address: Ipv4Addr, port: u16) -> Vec<u8> {
+    let mut value = vec![0, 0x01];
+    value.extend_from_slice(&(port ^ (MAGIC >> 16) as u16).to_be_bytes());
+    value.extend_from_slice(&(u32::from(address) ^ MAGIC).to_be_bytes());
+    value
+}
+
+/// The IPv4 address and port in an XOR address attribute.
+fn from_xor_address(value: &[u8]) -> (Ipv4Addr, u16) {
+    let port = u16::from_be_bytes([value[2], value[3]]) ^ (MAGIC >> 16) as u16;
+    let address = u32::from_be_bytes(value[4..8].try_into().unwrap()) ^ MAGIC;
+    (Ipv4Addr::from(address), port)
+}
+
 /// A TURN client session on one TCP connection, after a successful allocation.
 struct Session {
+    /// The relayed address and port.
+    relay: (Ipv4Addr, u16),
     stream: TcpStream,
     username: String,
     nonce: Vec<u8>,
@@ -221,8 +261,18 @@ struct Session {
 impl Session {
     /// Allocates a UDP relay with `username` and `password`; the error code on refusal.
     async fn allocate(port: u16, username: &str, password: &str) -> Result<Self, u16> {
+        Self::allocate_over(UDP, port, username, password).await
+    }
+
+    /// Allocates a relay that speaks `relay_transport` to its peers.
+    async fn allocate_over(
+        relay_transport: u8,
+        port: u16,
+        username: &str,
+        password: &str,
+    ) -> Result<Self, u16> {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        let transport = vec![17, 0, 0, 0];
+        let transport = vec![relay_transport, 0, 0, 0];
         let (kind, challenge) = exchange(
             &mut stream,
             ALLOCATE,
@@ -238,6 +288,7 @@ impl Session {
         let nonce = attribute(&challenge, NONCE).unwrap().to_vec();
         let key = Md5::digest(format!("{username}:{REALM}:{password}")).to_vec();
         let mut session = Self {
+            relay: (Ipv4Addr::UNSPECIFIED, 0),
             stream,
             username: username.to_owned(),
             nonce,
@@ -247,6 +298,7 @@ impl Session {
             .authenticated(ALLOCATE, vec![(REQUESTED_TRANSPORT, transport)])
             .await;
         if kind == ALLOCATE | SUCCESS {
+            session.relay = from_xor_address(attribute(&answer, XOR_RELAYED_ADDRESS).unwrap());
             Ok(session)
         } else {
             Err(error_code(&answer))
@@ -271,23 +323,45 @@ impl Session {
 
     /// Asks for a permission to relay to `peer`: `Ok` or the error code.
     async fn permit(&mut self, peer: Ipv4Addr) -> Result<(), u16> {
-        let magic = MAGIC.to_be_bytes();
-        let mut value = vec![0, 0x01];
-        value.extend_from_slice(&(5000u16 ^ (MAGIC >> 16) as u16).to_be_bytes());
-        value.extend(
-            peer.octets()
-                .iter()
-                .zip(magic)
-                .map(|(byte, mask)| byte ^ mask),
-        );
-        let (kind, answer) = self
-            .authenticated(CREATE_PERMISSION, vec![(XOR_PEER_ADDRESS, value)])
-            .await;
-        if kind == CREATE_PERMISSION | SUCCESS {
+        self.ask_for_peer(CREATE_PERMISSION, peer, 5000).await
+    }
+
+    /// Asks for a TCP connection to `peer` (RFC 6062): `Ok` or the error code.
+    async fn connect(&mut self, peer: Ipv4Addr, port: u16) -> Result<(), u16> {
+        self.ask_for_peer(CONNECT, peer, port).await
+    }
+
+    async fn ask_for_peer(&mut self, kind: u16, peer: Ipv4Addr, port: u16) -> Result<(), u16> {
+        let peer = vec![(XOR_PEER_ADDRESS, xor_address(peer, port))];
+        let (answered, answer) = self.authenticated(kind, peer).await;
+        if answered == kind | SUCCESS {
             Ok(())
         } else {
             Err(error_code(&answer))
         }
+    }
+
+    /// Sends `data` through the relay to `peer`, in a Send indication (no answer).
+    async fn send(&mut self, peer: (Ipv4Addr, u16), data: &[u8]) {
+        let transaction = Uuid::new_v4().as_bytes()[..12].try_into().unwrap();
+        let attributes = [
+            (XOR_PEER_ADDRESS, xor_address(peer.0, peer.1)),
+            (DATA, data.to_vec()),
+        ];
+        let message = encode(SEND_INDICATION, &transaction, &attributes, None);
+        self.stream.write_all(&message).await.unwrap();
+    }
+
+    /// The next data the relay passes on, and the peer it came from.
+    async fn receive(&mut self) -> ((Ipv4Addr, u16), Vec<u8>) {
+        let message = read_message(&mut self.stream);
+        let (kind, _, attributes) = tokio::time::timeout(Duration::from_secs(10), message)
+            .await
+            .expect("data from the peer")
+            .unwrap();
+        assert_eq!(kind, DATA_INDICATION);
+        let peer = from_xor_address(attribute(&attributes, XOR_PEER_ADDRESS).unwrap());
+        (peer, attribute(&attributes, DATA).unwrap().to_vec())
     }
 }
 
@@ -299,7 +373,7 @@ fn credentials(expires_at: i64) -> (String, String) {
 
 #[tokio::test]
 async fn coturn_accepts_minted_credentials_and_denies_private_peers() {
-    let (container, port) = coturn().await;
+    let (container, port) = coturn("").await;
     // Every option of the chart's file is one this coturn knows (an upgrade that drops an
     // option shows here, not as a silently weaker relay).
     let logs = String::from_utf8_lossy(&container.stdout_to_vec().await.unwrap()).into_owned();
@@ -367,7 +441,7 @@ async fn coturn_accepts_minted_credentials_and_denies_private_peers() {
 
 #[tokio::test]
 async fn coturn_limits_allocations_per_user_across_credentials() {
-    let (_container, port) = coturn().await;
+    let (_container, port) = coturn("").await;
     let now = chrono::Utc::now().timestamp();
     let user = Uuid::now_v7();
     // user-quota 12: the 13th concurrent allocation of one user is refused (486), also
@@ -393,5 +467,58 @@ async fn coturn_limits_allocations_per_user_across_credentials() {
     Session::allocate(port, &username, &password)
         .await
         .expect("another user has a quota of their own");
+    drop(sessions);
+}
+
+#[tokio::test]
+async fn coturn_opens_no_tcp_connection_to_a_peer() {
+    let (_container, port) = coturn("").await;
+    let (username, password) = credentials(chrono::Utc::now().timestamp() + 600);
+
+    let over_tcp = Session::allocate_over(TCP, port, &username, &password).await;
+    assert_eq!(over_tcp.err(), Some(442), "a relay with TCP to peers");
+
+    let mut session = Session::allocate(port, &username, &password)
+        .await
+        .expect("a relay with UDP to peers");
+    let connected = session.connect(Ipv4Addr::new(1, 1, 1, 1), 443).await;
+    assert_eq!(connected, Err(403), "CONNECT to a public address");
+}
+
+/// Two callers that reach coturn over TCP hear each other: what goes to the peers is UDP.
+/// The relay addresses are in Docker's bridge range, which only this test allows.
+#[tokio::test]
+async fn coturn_relays_udp_between_two_sessions_over_tcp() {
+    let (_container, port) = coturn("allowed-peer-ip=172.16.0.0-172.31.255.255\n").await;
+    let expires_at = chrono::Utc::now().timestamp() + 600;
+    let (username, password) = credentials(expires_at);
+    let mut alice = Session::allocate(port, &username, &password).await.unwrap();
+    let (username, password) = credentials(expires_at);
+    let mut bob = Session::allocate(port, &username, &password).await.unwrap();
+    alice.permit(bob.relay.0).await.expect("bob's relay");
+    bob.permit(alice.relay.0).await.expect("alice's relay");
+
+    alice.send(bob.relay, b"hello bob").await;
+
+    assert_eq!(bob.receive().await, (alice.relay, b"hello bob".to_vec()));
+}
+
+/// coturn reserves max-bps of bps-capacity for every session: a cap of two sessions'
+/// traffic refuses the third one, whoever asks.
+#[tokio::test]
+async fn coturn_refuses_a_session_over_the_total_traffic_cap() {
+    let (_container, port) = coturn("bps-capacity=1024000\n").await;
+    let expires_at = chrono::Utc::now().timestamp() + 600;
+    let mut sessions = Vec::new();
+    for _ in 0..2 {
+        let (username, password) = credentials(expires_at);
+        let session = Session::allocate(port, &username, &password).await;
+        sessions.push(session.expect("within the cap"));
+    }
+
+    let (username, password) = credentials(expires_at);
+    let third = Session::allocate(port, &username, &password).await;
+
+    assert_eq!(third.err(), Some(486), "over the cap");
     drop(sessions);
 }
