@@ -17,7 +17,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
-use crate::attachment_files::put_file;
+use crate::attachment_files::{file_meta, put_file};
 use crate::error::store_error;
 use crate::locks;
 use crate::store::PgStore;
@@ -48,7 +48,8 @@ pub(crate) async fn consume_intent(conn: &mut PgConnection, id: AttachmentId) ->
 
 /// The metadata columns [`attachment`] reads; never the bytes.
 const COLUMNS: &str = "id, uploader_id, conversation_id, message_id, ordinal, media_type, \
-                       size, width, height, sha256, thumbnail, created_at, claimed_at";
+                       size, width, height, sha256, thumbnail, created_at, claimed_at, kind, file_name, \
+                       scan_state, upload_sha256";
 
 fn decode_error(message: String) -> sqlx::Error {
     sqlx::Error::Decode(message.into())
@@ -75,6 +76,7 @@ fn attachment(row: &PgRow) -> Result<Attachment, sqlx::Error> {
         thumbnail: row.try_get("thumbnail")?,
         created_at: row.try_get("created_at")?,
         claimed_at: row.try_get("claimed_at")?,
+        file: file_meta(row).map_err(|error| decode_error(error.to_string()))?,
     })
 }
 

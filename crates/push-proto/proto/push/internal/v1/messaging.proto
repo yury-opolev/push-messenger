@@ -462,6 +462,11 @@ message IdentifyResponse {
   optional uint64 attachment_quota_remaining = 4;
 }
 
+// A detail of a RESOURCE_EXHAUSTED status for a full storage quota: the bytes that still fit.
+message StorageLeft {
+  uint64 remaining_bytes = 1;
+}
+
 message SendRequest {
   bytes user_id = 1;
   bytes device_id = 2;

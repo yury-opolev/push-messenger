@@ -16,6 +16,20 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Buffered file uploads end to end (stage F5 of file attachments).** `POST /v1/attachments`
+  takes a file when the request has a `Content-Disposition` header, up to the largest file
+  (100 MiB at most), with its SHA-256 in `Content-Digest`. message-svc checks the digest, the
+  detected type against the policy, the hash blocklist and the storage quota. It stores the
+  bytes as sent and refuses with `digest_mismatch`, `digest_required`, `type_not_allowed`,
+  `blocked_content` or `quota_exceeded` (with the bytes left), storing nothing. A message
+  carries up to `PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE` files (default 10) besides at most 4
+  images. A send that claims a file needs `CAPABILITY_FILE_ATTACHMENTS` on its connection, and
+  a quarantined file is refused with `ERROR_CODE_ATTACHMENT_BLOCKED`. `Deliver` and history
+  carry the kind, name and scan state. A client without the capability reads each file as a
+  `[file: name, size]` label. The hash blocklist is read at start-up and again at its interval.
+  Images now count against the storage quota too, and an image upload can carry a digest.
+  `Error.remaining_bytes` (9) says how many bytes still fit. The `files` fallback label drops
+  invisible and bidirectional characters of a name.
 - **Configuration and `Ready` limits for files (message-svc, gateway and chart, stage F4 of file
   attachments).** message-svc reads the file policy, the largest file and the per-user storage
   quota. It also reads the daily file bytes, the upload digest switch, the hash blocklist and the

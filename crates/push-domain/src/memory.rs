@@ -90,7 +90,6 @@ struct State {
     /// Agents' actions: `(agent, kind, count, at)`.
     agent_actions: Vec<(UserId, OutgoingKind, u32, DateTime<Utc>)>,
     attachments: BTreeMap<AttachmentId, Attachment>,
-    files: files::FileState,
     attachment_data: HashMap<AttachmentId, Vec<u8>>,
     attachment_data_created: BTreeMap<AttachmentId, DateTime<Utc>>,
     attachment_blobs: HashMap<AttachmentId, BlobRecord>,

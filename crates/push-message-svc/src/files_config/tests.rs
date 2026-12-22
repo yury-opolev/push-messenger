@@ -82,6 +82,21 @@ fn the_postgres_byte_store_caps_files_at_twenty_five_mebibytes() {
 }
 
 #[test]
+fn files_per_message_stay_within_one_and_the_domain_limit() {
+    assert_eq!(config(&[]).unwrap().max_per_message, 10);
+    let with = |value| config(&[("PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE", value)]);
+    assert_eq!(with("1").unwrap().max_per_message, 1);
+    assert_eq!(with("20").unwrap().max_per_message, 20);
+    for value in ["0", "21", "many"] {
+        assert!(
+            matches!(with(value), Err(ConfigError::Invalid { name, .. })
+            if name == "PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE"),
+            "{value}"
+        );
+    }
+}
+
+#[test]
 fn the_daily_file_bytes_never_go_below_one_file() {
     let limits = |day: &'static str| {
         config(&[

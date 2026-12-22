@@ -12,7 +12,8 @@
         "PUSH_ATTACHMENT_MAX_FILE_BYTES": "26214400",
         "PUSH_ATTACHMENT_STORAGE_PER_USER_BYTES": "2147483648",
         "PUSH_ATTACHMENT_REQUIRE_UPLOAD_DIGEST": "true",
-        "PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS": "2"
+        "PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS": "2",
+        "PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE": "10"
       }
     },
     {
@@ -30,6 +31,7 @@
             "maxBytes": 1000,
             "bytesPerDay": 5000,
             "maxConcurrentUploads": 5,
+            "maxPerMessage": 20,
             "requireUploadDigest": false
           },
           "hashBlocklist": {"digests": ["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"], "reloadSeconds": 5}
@@ -47,6 +49,7 @@
         "PUSH_ATTACHMENT_STORAGE_PER_USER_BYTES": "0",
         "PUSH_ATTACHMENT_REQUIRE_UPLOAD_DIGEST": "false",
         "PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS": "5",
+        "PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE": "20",
         "PUSH_ATTACHMENT_HASH_BLOCKLIST_FILE": "/etc/push/attachment-blocklist/sha256.txt",
         "PUSH_ATTACHMENT_HASH_BLOCKLIST_RELOAD_SECONDS": "5"
       }
@@ -149,6 +152,20 @@
       "chart": "attachments.files.maxConcurrentUploads must be an integer from 1 to 64",
       "env": {"PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS": "65"},
       "variable": "PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS"
+    },
+    {
+      "name": "no files in a message",
+      "values": {"attachments": {"files": {"maxPerMessage": 0}}},
+      "chart": "attachments.files.maxPerMessage must be an integer from 1 to 20",
+      "env": {"PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE": "0"},
+      "variable": "PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE"
+    },
+    {
+      "name": "more files in a message than a message carries",
+      "values": {"attachments": {"files": {"maxPerMessage": 21}}},
+      "chart": "attachments.files.maxPerMessage must be an integer from 1 to 20",
+      "env": {"PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE": "21"},
+      "variable": "PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE"
     },
     {
       "name": "a blocklist that is never read",

@@ -17,6 +17,9 @@ pub(crate) struct Offer {
     /// Attachments are offered and the client advertised them; otherwise every `Deliver`
     /// goes through the fallback ([`crate::fallback`]).
     pub(crate) attachments_active: bool,
+    /// Files are offered and the client advertised them too; otherwise its files reach it
+    /// as text.
+    pub(crate) files_active: bool,
     /// The client shows audit disclosure; otherwise audit entries go through the fallback.
     pub(crate) audit_active: bool,
     /// The user's audit status for `Ready`, while message-svc records for the audit trail.
@@ -47,9 +50,9 @@ pub(crate) fn offer(
     };
     let calls_active = active(calls_enabled, Capability::Calls);
     let attachments_active = active(attachments_enabled, Capability::Attachments);
-    if served(attachments_enabled, Capability::Attachments) {
-        active(true, Capability::FileAttachments);
-    }
+    let files_active = served(attachments_enabled, Capability::Attachments)
+        && active(true, Capability::FileAttachments)
+        && attachments_active;
     active(true, Capability::AuditDisclosure);
     // Only agents send actions, so Ready lists the feature for a client that advertised it.
     if served(true, Capability::AgentActions)
@@ -61,6 +64,7 @@ pub(crate) fn offer(
         capabilities,
         calls_active,
         attachments_active,
+        files_active,
         audit_active: advertised.contains(&i32::from(Capability::AuditDisclosure)),
         audit: response.audit,
         file_limits: (
@@ -75,6 +79,7 @@ impl Offer {
     pub(crate) fn shown(&self) -> Shown {
         Shown {
             attachments: self.attachments_active,
+            files: self.files_active,
             audit: self.audit_active,
         }
     }
@@ -191,6 +196,30 @@ mod tests {
         assert_eq!(ready(&files_only), (0, 0, None));
         let gateway_off = offer(false, false, &limits(vec![images, files]), &[images, files]);
         assert_eq!(ready(&gateway_off), (0, 0, None));
+    }
+
+    #[test]
+    fn files_are_shown_only_when_attachments_and_files_are_both_offered_and_advertised() {
+        let (images, files) = (
+            i32::from(Capability::Attachments),
+            i32::from(Capability::FileAttachments),
+        );
+        let serving = IdentifyResponse {
+            capabilities: vec![images, files],
+            ..IdentifyResponse::default()
+        };
+        let shown = |response: &IdentifyResponse, advertised: &[i32]| {
+            let shown = offer(false, true, response, advertised).shown();
+            (shown.attachments, shown.files)
+        };
+        assert_eq!(shown(&serving, &[images, files]), (true, true));
+        assert_eq!(shown(&serving, &[images]), (true, false));
+        assert_eq!(shown(&serving, &[files]), (false, false));
+        let images_only = IdentifyResponse {
+            capabilities: vec![images],
+            ..IdentifyResponse::default()
+        };
+        assert_eq!(shown(&images_only, &[images, files]), (true, false));
     }
 
     #[test]

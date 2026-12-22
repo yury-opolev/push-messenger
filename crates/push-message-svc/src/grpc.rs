@@ -108,7 +108,7 @@ where
     }
 
     async fn send(&self, request: Request<SendRequest>) -> Result<Response<SendAck>, Status> {
-        let request = request.into_inner();
+        let (files_allowed, request) = (push_proto::files_allowed(&request), request.into_inner());
         let sender = parse_id(&request.user_id, "user_id", UserId)?;
         let device = parse_id(&request.device_id, "device_id", DeviceId)?;
         let send = request.send.ok_or_else(|| invalid("send is required"))?;
@@ -121,6 +121,7 @@ where
             client_ts: send.client_ts.map(from_micros).transpose()?,
             correlation: correlation::from_send(&send)?,
             body: send.body,
+            files_allowed,
             attachments: send
                 .attachments
                 .iter()

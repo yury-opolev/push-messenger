@@ -95,6 +95,7 @@ impl World {
             thumbnail: Vec::new(),
             created_at: at,
             claimed_at: None,
+            file: push_domain::FileMeta::default(),
         };
         self.store.reserve_blob(attachment.id).await.unwrap();
         let upload = FileUpload::image(attachment.clone(), BlobRecord::postgres(attachment.id));

@@ -24,8 +24,10 @@ use crate::store::{Store, Tx};
 
 /// How long an upload may wait for the message that claims it.
 pub const UPLOAD_TTL: TimeDelta = TimeDelta::hours(24);
-/// The most attachments one message may carry.
+/// The most images one message may carry.
 pub const MAX_ATTACHMENTS_PER_MESSAGE: usize = 4;
+/// The most files per message an admin may allow.
+pub const MAX_FILES_PER_MESSAGE: usize = 20;
 /// The window of the upload count quota.
 pub const QUOTA_HOUR: TimeDelta = TimeDelta::hours(1);
 /// The window of the received bytes quota.
@@ -52,6 +54,9 @@ pub struct Attachment {
     pub thumbnail: Vec<u8>,
     pub created_at: DateTime<Utc>,
     pub claimed_at: Option<DateTime<Utc>>,
+    /// The file side. Filled when the row is read; a stored upload takes it from its
+    /// [`FileUpload`](files::FileUpload).
+    pub file: files::FileMeta,
 }
 
 /// The upload limits of one user.

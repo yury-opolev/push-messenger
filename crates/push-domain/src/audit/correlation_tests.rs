@@ -38,6 +38,7 @@ async fn sent(enabled: bool, correlation: Option<SendCorrelation>) -> Vec<AuditR
         body: b"hello".to_vec(),
         client_ts: None,
         attachments: Vec::new(),
+        files_allowed: true,
         correlation,
     };
     svc.send_message(message).await.unwrap();

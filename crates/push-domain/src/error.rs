@@ -85,6 +85,9 @@ pub enum DomainError {
     /// A storage limit of attachments: `remaining` bytes still fit.
     #[error("storage limit reached; {remaining} bytes still fit")]
     StorageExceeded { limit: StorageLimit, remaining: u64 },
+    /// A send claims a file that is quarantined, so it cannot be shared.
+    #[error("an attachment is blocked")]
+    AttachmentBlocked,
     /// Not an agent of this owner (unknown, another owner's, not an agent, or deleted):
     /// one answer for all, so it reveals nothing.
     #[error("agent not found")]

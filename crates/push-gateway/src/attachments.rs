@@ -32,10 +32,10 @@ use futures_util::{Stream, stream};
 use http_body_util::BodyExt as _;
 use push_proto::internal::v1::attachments_client::AttachmentsClient;
 use push_proto::internal::v1::{
-    DownloadPart, DownloadRequest, UploadPart, UploadStart, download_part, upload_part,
+    DownloadPart, DownloadRequest, UploadPart, download_part, upload_part,
 };
 use push_proto::v1::ErrorCode;
-use push_proto::{error_from_status, id, id_bytes};
+use push_proto::{error_from_status, id_bytes};
 use tokio::sync::{Semaphore, mpsc};
 use tokio_stream::StreamExt as _;
 use tokio_stream::wrappers::ReceiverStream;
@@ -44,8 +44,11 @@ use tonic::service::interceptor::InterceptedService;
 use tonic::transport::Channel;
 use uuid::Uuid;
 
+mod upload_file;
+
 use crate::server::{BearerToken, verify};
-use crate::tokens::{TokenError, Verifier};
+use crate::tokens::{Claims, TokenError, Verifier};
+use upload_file::UploadRequest;
 
 /// message-svc's `Attachments` API, every call carrying the gateway's internal token.
 pub(crate) type AttachmentsApi = AttachmentsClient<InterceptedService<Channel, BearerToken>>;
@@ -194,6 +197,11 @@ fn refusal(status: StatusCode, code: &str, message: &str) -> Response {
         "message": message,
         "retryable": retryable,
     });
+    json_error(status, &body)
+}
+
+/// An error answer with its JSON `body`: never cached, never sniffed.
+fn json_error(status: StatusCode, body: &serde_json::Value) -> Response {
     (
         status,
         [
@@ -219,7 +227,7 @@ fn too_large() -> Response {
     refusal(
         StatusCode::PAYLOAD_TOO_LARGE,
         "too_large",
-        "the image is too large",
+        "the upload is too large",
     )
 }
 
@@ -251,74 +259,20 @@ async fn upload(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    let Some(token) = bearer_token(&headers) else {
-        return refusal(
-            StatusCode::UNAUTHORIZED,
-            "unauthenticated",
-            "an access token is required",
-        );
-    };
-    let claims = match verify(&attachments.verifier, token).await {
+    let claims = match authenticated(&attachments.verifier, &headers).await {
         Ok(claims) => claims,
-        Err(TokenError::Invalid) => {
-            return refusal(
-                StatusCode::UNAUTHORIZED,
-                "invalid_token",
-                "the access token is not valid",
-            );
-        }
-        Err(TokenError::Expired) => {
-            return refusal(
-                StatusCode::UNAUTHORIZED,
-                "token_expired",
-                "the access token has expired",
-            );
-        }
-        Err(TokenError::KeysUnavailable) => {
-            return retry_later(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "unavailable",
-                "access tokens cannot be checked now; retry",
-                1,
-            );
-        }
+        Err(response) => return *response,
     };
-    let content_length = match headers.get(header::CONTENT_LENGTH) {
-        None => None,
-        Some(value) => match value.to_str().ok().and_then(|value| value.parse().ok()) {
-            Some(length) => Some(length),
-            None => {
-                return refusal(
-                    StatusCode::BAD_REQUEST,
-                    "bad_request",
-                    "Content-Length is not a number",
-                );
-            }
-        },
-    };
-    if content_length.is_some_and(|length: u64| length > attachments.max_bytes) {
-        return too_large();
-    }
-    let declared_type = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
-        .to_owned();
-    let start = UploadPart {
-        part: Some(upload_part::Part::Start(UploadStart::image(
-            id_bytes(claims.user),
-            id_bytes(claims.device),
-            claims.issued_at,
-            declared_type,
-            content_length,
-        ))),
+    let request = match UploadRequest::read(&headers, &claims, attachments.max_bytes) {
+        Ok(request) => request,
+        Err(response) => return *response,
     };
     let (parts, receiver) = mpsc::channel(4);
     // The channel is empty: the first part always fits.
-    let _ = parts.try_send(start);
+    let _ = parts.try_send(request.start);
     let mut api = attachments.api.clone();
     let call = api.upload(ReceiverStream::new(receiver));
-    let pump = pump(body, parts, attachments.max_bytes);
+    let pump = pump(body, parts, request.limit);
     tokio::pin!(call, pump);
     let mut pumping = true;
     // Dropping the call on a refused body cancels the upload: message-svc stores nothing.
@@ -335,36 +289,40 @@ async fn upload(
         }
     };
     match answer {
-        Ok(reply) => {
-            let reply = reply.into_inner();
-            let Ok(attachment) = id(&reply.attachment_id) else {
-                tracing::warn!("message-svc answered an upload without a valid id");
-                return unavailable();
-            };
-            tracing::info!(
-                user = %claims.user,
-                device = %claims.device,
-                %attachment,
-                size = reply.size,
-                media_type = reply.media_type,
-                "attachment uploaded"
-            );
-            let body = serde_json::json!({
-                "attachment_id": attachment.hyphenated().to_string(),
-                "expires_at": reply.expires_at,
-            });
-            (
-                StatusCode::CREATED,
-                [
-                    (header::CONTENT_TYPE, "application/json"),
-                    (header::CACHE_CONTROL, "no-store"),
-                ],
-                body.to_string(),
-            )
-                .into_response()
-        }
+        Ok(reply) => upload_file::created(&claims, reply.into_inner()),
         Err(status) => upload_refused(&status),
     }
+}
+
+/// The claims of the request's bearer token, or the answer that refuses it.
+async fn authenticated(verifier: &Verifier, headers: &HeaderMap) -> Result<Claims, Box<Response>> {
+    let Some(token) = bearer_token(headers) else {
+        return Err(Box::new(refusal(
+            StatusCode::UNAUTHORIZED,
+            "unauthenticated",
+            "an access token is required",
+        )));
+    };
+    verify(verifier, token).await.map_err(|error| {
+        Box::new(match error {
+            TokenError::Invalid => refusal(
+                StatusCode::UNAUTHORIZED,
+                "invalid_token",
+                "the access token is not valid",
+            ),
+            TokenError::Expired => refusal(
+                StatusCode::UNAUTHORIZED,
+                "token_expired",
+                "the access token has expired",
+            ),
+            TokenError::KeysUnavailable => retry_later(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "unavailable",
+                "access tokens cannot be checked now; retry",
+                1,
+            ),
+        })
+    })
 }
 
 /// Streams the request body into `parts` in chunks of at most [`CHUNK`], counting bytes;
@@ -422,12 +380,7 @@ fn upload_refused(status: &tonic::Status) -> Response {
     let error = error_from_status(status);
     let code = snake(error.code());
     match status.code() {
-        Code::ResourceExhausted => retry_later(
-            StatusCode::TOO_MANY_REQUESTS,
-            "rate_limited",
-            &error.message,
-            error.retry_after_s.unwrap_or(1),
-        ),
+        Code::ResourceExhausted => upload_file::exhausted(status, &error),
         Code::OutOfRange => too_large(),
         Code::InvalidArgument => match error.message.as_str() {
             "unsupported type" => refusal(
@@ -440,7 +393,7 @@ fn upload_refused(status: &tonic::Status) -> Response {
                 &reason.replace(' ', "_"),
                 reason,
             ),
-            _ => refusal(StatusCode::UNPROCESSABLE_ENTITY, "invalid", &error.message),
+            other => upload_file::refused(other),
         },
         Code::Unauthenticated => refusal(StatusCode::UNAUTHORIZED, &code, &error.message),
         Code::PermissionDenied => refusal(StatusCode::FORBIDDEN, &code, &error.message),

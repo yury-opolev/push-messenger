@@ -57,6 +57,7 @@ holds the cases both sides read.
 {{- include "push.checkInteger" (dict "name" "attachments.files.bytesPerDay" "value" $files.bytesPerDay "min" $files.maxBytes "max" 1125899906842624) -}}
 {{- end -}}
 {{- include "push.checkInteger" (dict "name" "attachments.files.maxConcurrentUploads" "value" $files.maxConcurrentUploads "min" 1 "max" 64) -}}
+{{- include "push.checkInteger" (dict "name" "attachments.files.maxPerMessage" "value" $files.maxPerMessage "min" 1 "max" 20) -}}
 {{- include "push.checkAttachmentBlocklist" . -}}
 {{- include "push.checkFileMemory" . -}}
 {{- end -}}
@@ -128,6 +129,8 @@ files: decodes x 12 x maxPixels + uploads x maxBytes + file uploads x files.maxB
 - name: PUSH_ATTACHMENT_FILE_BYTES_PER_DAY
   value: {{ int64 $files.bytesPerDay | quote }}
 {{- end }}
+- name: PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE
+  value: {{ int64 $files.maxPerMessage | quote }}
 - name: PUSH_ATTACHMENT_REQUIRE_UPLOAD_DIGEST
   value: {{ $files.requireUploadDigest | quote }}
 - name: PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS

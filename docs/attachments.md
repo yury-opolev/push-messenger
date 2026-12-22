@@ -131,6 +131,35 @@ Errors:
 A `404` means the gateway does not serve attachments at all (its
 `PUSH_ATTACHMENTS_ENABLED` is off).
 
+#### Files
+
+A request with a `Content-Disposition` header uploads a file, not an image. The body is stored
+byte for byte, up to `PUSH_ATTACHMENT_MAX_FILE_BYTES`. Files need `PUSH_ATTACHMENT_FILES_ENABLED`
+on message-svc ([§8.3](#83-file-settings-message-svc-only)). The gateway passes on at most 100
+MiB of a file and message-svc refuses what is over the file limit with `413` `too_large`.
+
+| Header | Value |
+|---|---|
+| `Content-Disposition` | `attachment; filename*=UTF-8'<percent-encoded name>` (RFC 8187), or `filename="<name>"`. The name is shown to people, never used to pick the type. The server cleans it: no path, control or bidirectional characters |
+| `Content-Digest` | `sha-256=:<base64>:` (RFC 9530), the SHA-256 of the exact bytes. Required for files unless `PUSH_ATTACHMENT_REQUIRE_UPLOAD_DIGEST` is `false`. An image upload may send it too, and it is then checked |
+
+The server hashes the body while it receives it. It stores a file only when four things hold.
+The hash matches the digest. The detected type passes the policy. The hash is not on the
+blocklist. The file fits the user's storage. A refusal stores nothing. The stored type is the detected type: a
+`.pdf` that holds an executable is refused as an executable. The `sha256` of a file in `Deliver`
+is the digest the client sent.
+
+| Status | `error` | When |
+|---|---|---|
+| `400` | `digest_mismatch` | the body is not what `Content-Digest` says |
+| `400` | `digest_required` | a file came without `Content-Digest` and the server requires it |
+| `400` | `bad_request` | `Content-Digest` is not `sha-256=:<base64 of 32 bytes>:` |
+| `413` | `quota_exceeded` | the file does not fit the storage quota. The JSON has `remaining`, the bytes that still fit |
+| `415` | `type_not_allowed` | the detected type is refused by the policy, or it is an executable, script or installer |
+| `422` | `blocked_content` | the SHA-256 is on the hash blocklist |
+| `429` | `rate_limited` | the file bytes of the last 24 hours are used up (`Retry-After` is an upper bound), or another quota ([§6](#6-quotas-and-limits)) |
+| `503` | `not_available` | the server does not accept files |
+
 ### 3.2 `GET /v1/attachments/{id}`
 
 The link from `AttachmentLinkReply.url` ([§4.4](#44-attachmentlink)) is a relative
@@ -286,6 +315,12 @@ agent's chats (`GET /v1/agents/{agent_id}/conversations/{conversation_id}/messag
 bodies the same way and counts the images in each entry's numeric `attachments`, with
 metadata in the additive `attachment_metadata` array ([§3.3](#33-agent-owner-message-attachments)).
 
+A connection that lists `CAPABILITY_ATTACHMENTS` but not `CAPABILITY_FILE_ATTACHMENTS` keeps
+its images as attachments. Each file becomes a `[file: name, size]` label in the body, before
+the caption. A connection without attachments gets one text: the image label, then the file
+labels, then the caption, such as `[image] [file: report.pdf, 2.4 MB] look`. Sizes use decimal
+units. Control and invisible characters in a name are dropped.
+
 ### 4.2 Send
 
 A `Send` with a non-empty `attachments` list follows these rules; a `Send` without
@@ -293,7 +328,8 @@ attachments keeps the existing rules.
 
 - `content_type` must be `CONTENT_TYPE_TEXT`. Its `body` is the caption and may be empty;
   a non-empty caption is checked as any text message.
-- At most 4 attachments, all distinct, in display order.
+- At most 4 images and, when files are on, at most `PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE` files
+  (default 10), all distinct, in display order. A message with files and no images is fine.
 - Every upload must be the sender's own, unclaimed (not used by another message) and
   unexpired (uploaded less than 24 hours ago).
 
@@ -302,12 +338,14 @@ A refusal is an `Error` frame carrying the `client_msg_id`, and stores nothing:
 | `code` | `message` |
 |---|---|
 | `ERROR_CODE_INVALID` | `only a text message carries attachments` |
-| `ERROR_CODE_INVALID` | `a message carries at most 4 attachments` |
+| `ERROR_CODE_INVALID` | `a message carries at most 4 attachments` (more than the images and files together), `a message carries at most 4 images`, or `a message carries at most N files` |
 | `ERROR_CODE_INVALID` | `an attachment is referenced twice` |
 | `ERROR_CODE_ATTACHMENT_EXPIRED` (35) | `invalid input: expired` or `invalid input: unknown attachment` (expired, missing or already collected upload); existing diagnostic text is retained |
 | `ERROR_CODE_INVALID` | `invalid input: not your upload`, `invalid input: already used` |
 | `ERROR_CODE_INVALID` | an `attachment_id` that is not 16 bytes |
 | `ERROR_CODE_NOT_AVAILABLE` | `attachments are not available on this server` |
+| `ERROR_CODE_NOT_AVAILABLE` | `files are not available on this connection`: the send claims a file and the connection did not list `CAPABILITY_FILE_ATTACHMENTS` in `Identify` and `Ready` |
+| `ERROR_CODE_ATTACHMENT_BLOCKED` (38) | `an attachment is blocked`: a claimed file is quarantined |
 | `ERROR_CODE_NOT_AVAILABLE` | `attachments are not available on this connection`: the gateway's answer, without asking message-svc, when the connection is not attachments-active ([§4.1](#41-capability-and-fallback)); never retryable |
 
 Retries: a `Send` sent again with the same `client_msg_id` returns the original `SendAck`,
@@ -765,8 +803,9 @@ same 10-second drain as WebSockets.
 
 ### 8.3 File settings (message-svc only)
 
-File attachments are in progress. These settings exist, and `Ready` carries the limits, but
-the upload and download of files arrive in later stages. Leave `files.enabled` off until then.
+File attachments are in progress. Uploads of files up to 100 MiB work, buffered in memory, and
+`Ready` carries the limits. The download of files with safe headers, scanning and the clients
+arrive in later stages. Leave `files.enabled` off until then.
 
 | Variable | Meaning | Default |
 |---|---|---|
@@ -783,6 +822,7 @@ the upload and download of files arrive in later stages. Leave `files.enabled` o
 | `PUSH_ATTACHMENT_HASH_BLOCKLIST_FILE` | a file of SHA-256 digests in hex, one per line, `#` starts a comment; a listed file is refused and not served | none |
 | `PUSH_ATTACHMENT_HASH_BLOCKLIST_RELOAD_SECONDS` | how often the blocklist file is read again, 1 to 3600; a bad edit keeps the previous list | `30` |
 | `PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS` | file uploads buffered at once by this process, 1 to 64, each up to the largest file | `2` |
+| `PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE` | files one message carries, 1 to 20. A message always carries at most 4 images | `10` |
 
 The groups are `7z`, `archive`, `audio`, `csv`, `executables`, `gzip`, `html`, `image`, `installers`,
 `json`, `log`, `markdown`, `office`, `opendocument`, `pdf`, `scripts`, `svg`, `tar`, `text`, `video`, `xml`

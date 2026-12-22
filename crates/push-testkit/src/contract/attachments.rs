@@ -36,6 +36,7 @@ pub(super) fn upload(uploader: UserId, created_at: DateTime<Utc>) -> Attachment 
         thumbnail: b"thumb".to_vec(),
         created_at,
         claimed_at: None,
+        file: push_domain::FileMeta::default(),
     }
 }
 
@@ -155,6 +156,7 @@ async fn an_upload_is_claimed_once<B: Backend>(backend: &B) {
         message: Some(message),
         ordinal,
         claimed_at: Some(start()),
+        file: push_domain::FileMeta::default(),
         ..attachment.clone()
     };
     let both = vec![expected(&second, 0), expected(&first, 1)];

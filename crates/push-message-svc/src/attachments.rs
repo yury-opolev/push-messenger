@@ -22,16 +22,16 @@ use hmac::{Hmac, Mac};
 use prost::bytes::Bytes;
 use push_credentials::Rejected;
 use push_domain::{
-    Attachment, AttachmentId, Clock, DeviceId, DomainError, DomainResult, Entry, GcReport,
-    Messaging, Notifier, Store, UPLOAD_TTL, UserId, check_quota,
+    Attachment, AttachmentId, Clock, DomainResult, Entry, GcReport, Messaging, Notifier, Store,
+    UserId,
 };
-use push_media::{Limits, MediaError};
+use push_media::MediaError;
 use push_proto::internal::v1::{
     DownloadHead, DownloadPart, DownloadRequest, UploadPart, UploadReply, attachments_server,
-    download_part, upload_part,
+    download_part,
 };
 use push_proto::v1::{self, Deliver, ErrorCode};
-use push_proto::{error_status, id, id_bytes};
+use push_proto::{error_status, id};
 use sha2::Sha256;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
@@ -345,8 +345,10 @@ pub struct AttachmentsApi<S, C, N> {
     messaging: Arc<Messaging<S, C, N>>,
     settings: Option<AttachmentSettings>,
     uploads: UploadSlots,
-    /// The upload bodies being buffered, at most `max_concurrent_uploads` at once.
+    /// The image bodies being buffered, at most `max_concurrent_uploads` at once.
     buffers: Arc<Semaphore>,
+    /// The file bodies being buffered, at most the file `max_concurrent_uploads` at once.
+    file_buffers: Arc<Semaphore>,
     decodes: Decodes,
     bytes: crate::AttachmentBytes,
 }
@@ -382,11 +384,16 @@ where
                 .as_ref()
                 .map_or(1, |settings| settings.max_concurrent_uploads.max(1)),
         ));
+        let file_buffers =
+            Arc::new(Semaphore::new(settings.as_ref().map_or(1, |settings| {
+                settings.files.max_concurrent_uploads.max(1)
+            })));
         Self {
             messaging,
             settings,
             uploads: UploadSlots::default(),
             buffers,
+            file_buffers,
             decodes,
             bytes,
         }
@@ -402,111 +409,6 @@ where
             .as_ref()
             .filter(|_| self.messaging.attachments_enabled())
             .ok_or_else(not_available)
-    }
-
-    /// `Upload` over any stream of parts.
-    pub(crate) async fn upload_parts(
-        &self,
-        mut parts: impl Stream<Item = Result<UploadPart, Status>> + Unpin + Send,
-    ) -> Result<UploadReply, Status> {
-        let first = parts.next().await.transpose()?.and_then(|part| part.part);
-        let Some(upload_part::Part::Start(start)) = first else {
-            return Err(invalid("the first part must be start"));
-        };
-        let settings = self.settings()?;
-        let user = parse_id(&start.user_id, "user_id", UserId)?;
-        let device = parse_id(&start.device_id, "device_id", DeviceId)?;
-        let issued_at = DateTime::from_timestamp(start.issued_at, 0)
-            .ok_or_else(|| invalid("issued_at is out of range"))?;
-        self.messaging
-            .identify(device, user, issued_at)
-            .await
-            .map_err(domain_error)?;
-        // Held for the whole upload, the bytes received included.
-        let _slot = self
-            .uploads
-            .try_acquire(user)
-            .ok_or_else(|| domain_error(DomainError::RateLimited { retry_after_s: 1 }))?;
-        // Process-wide, so buffered bodies stay bounded whatever the number of users.
-        let _buffer = Arc::clone(&self.buffers)
-            .try_acquire_owned()
-            .map_err(|_| domain_error(DomainError::RateLimited { retry_after_s: 1 }))?;
-        let store = self.messaging.attachment_store();
-        // Cheap, before reading the image: a user already over quota is refused at once.
-        let now = self.messaging.now();
-        let usage = store.quota_usage(user, now).await.map_err(domain_error)?;
-        check_quota(&usage, &settings.quota, 0, now)
-            .map_err(|retry_after_s| domain_error(DomainError::RateLimited { retry_after_s }))?;
-        let declared = start.content_length.unwrap_or(0);
-        if declared > settings.max_bytes {
-            return Err(too_large());
-        }
-        let mut body = Vec::with_capacity(
-            usize::try_from(declared).map_or(0, |declared| declared.min(PREALLOCATE_AT_MOST)),
-        );
-        while let Some(part) = parts.next().await {
-            match part?.part {
-                Some(upload_part::Part::Chunk(chunk)) => {
-                    if (body.len() + chunk.len()) as u64 > settings.max_bytes {
-                        return Err(too_large());
-                    }
-                    body.extend_from_slice(&chunk);
-                }
-                Some(upload_part::Part::Start(_)) => {
-                    return Err(invalid("start comes once, first"));
-                }
-                None => return Err(invalid("a part is empty")),
-            }
-        }
-        let received = body.len() as u64;
-        let limits = Limits {
-            max_pixels: settings.max_pixels,
-            ..Limits::default()
-        };
-        let processed = self
-            .decodes
-            .run(move || push_media::process(&body, &limits))
-            .await?
-            .map_err(|error| media_error(&error))?;
-        let now = self.messaging.now();
-        let attachment = Attachment {
-            // Random, so an id reveals nothing and cannot be guessed.
-            id: AttachmentId(Uuid::new_v4()),
-            uploader: user,
-            conversation: None,
-            message: None,
-            ordinal: 0,
-            media_type: processed.media_type.as_str().to_owned(),
-            size: processed.data.len() as u64,
-            width: processed.width,
-            height: processed.height,
-            sha256: processed.sha256.to_vec(),
-            thumbnail: processed.thumbnail,
-            created_at: now,
-            claimed_at: None,
-        };
-        let reply = UploadReply {
-            attachment_id: id_bytes(attachment.id.0),
-            expires_at: micros(now + UPLOAD_TTL),
-            media_type: attachment.media_type.clone(),
-            size: attachment.size,
-        };
-        store
-            .reserve_blob(attachment.id)
-            .await
-            .map_err(domain_error)?;
-        let body = Bytes::from(processed.data);
-        let body = Box::pin(stream::iter(chunks(body).map(Ok)));
-        let blob = self
-            .bytes
-            .put(&attachment, body)
-            .await
-            .map_err(domain_error)?;
-        store
-            .put(attachment, blob, &settings.quota, received, now)
-            .await
-            .map_err(domain_error)?;
-        Ok(reply)
     }
 }
 
@@ -712,6 +614,8 @@ pub async fn run_garbage_collection<S, C, N>(
     }
 }
 
+mod file_upload;
+mod upload;
 mod wire;
 
 #[cfg(test)]

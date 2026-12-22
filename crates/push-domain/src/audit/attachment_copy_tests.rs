@@ -64,6 +64,7 @@ async fn sent(
         thumbnail: b"thumb".to_vec(),
         created_at: now,
         claimed_at: None,
+        file: crate::attachments::files::FileMeta::default(),
     };
     let quota = Quota {
         uploads_per_hour: 100,
@@ -83,6 +84,7 @@ async fn sent(
         body: b"look".to_vec(),
         client_ts: None,
         attachments: vec![attachment.id],
+        files_allowed: true,
         correlation: None,
     };
     svc.send_message(message).await.unwrap();

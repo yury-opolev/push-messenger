@@ -12,6 +12,7 @@ use push_audit::{AuditConfig, ConfigError};
 use push_domain::audit::AuditSettings;
 use push_domain::{Messaging, Notifier, Store, SystemClock};
 
+use crate::attachment_settings::AttachmentSettings;
 use crate::config::AgentsConfig;
 use crate::server::delta;
 
@@ -33,14 +34,14 @@ pub(crate) enum AuditStartupError {
     Preview,
 }
 
-/// The messaging core with the agents' refusal delay, attachments when `attachments`, and the
-/// audit settings from the environment. With audit off, it watches in the background for
+/// The messaging core with the agents' refusal delay, attachments and their file limit when
+/// `attachments` is set, and the audit settings from the environment. With audit off, it watches in the background for
 /// conversations to tell that they are no longer recorded ([`crate::audit_run::watch`]).
 pub(crate) fn messaging<S, N>(
     store: S,
     notifier: N,
     agents: &AgentsConfig,
-    attachments: bool,
+    attachments: Option<&AttachmentSettings>,
 ) -> Result<Messaging<S, SystemClock, N>, AuditStartupError>
 where
     S: Store + Clone + 'static,
@@ -53,7 +54,10 @@ where
     }
     Ok(Messaging::new(store, SystemClock, notifier)
         .with_refusal_delay(delta(agents.refusal_min), delta(agents.refusal_max))
-        .with_attachments(attachments)
+        .with_attachments(attachments.is_some())
+        .with_max_files_per_message(
+            attachments.map_or(0, AttachmentSettings::max_files_per_message),
+        )
         .with_audit(audit))
 }
 

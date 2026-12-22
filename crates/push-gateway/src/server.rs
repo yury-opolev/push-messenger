@@ -1005,16 +1005,7 @@ impl Connected {
             Step::ReAuth(token) => self.reauth(&token).await,
             Step::Send(frame) => {
                 let client_msg_id = frame.client_msg_id.clone();
-                // Without the capability on this connection, message-svc may not serve
-                // attachments either (an older replica during a rolling upgrade).
-                if !self.shown.attachments && !frame.attachments.is_empty() {
-                    let error = Error {
-                        code: ErrorCode::NotAvailable.into(),
-                        message: "attachments are not available on this connection".to_owned(),
-                        retryable: false,
-                        client_msg_id: Some(client_msg_id),
-                        ..Default::default()
-                    };
+                if let Some(error) = self.shown.refuse(&frame) {
                     return send(&mut self.socket, Body::Error(error)).await;
                 }
                 if !self.may_write(&client_msg_id).await? {
@@ -1025,7 +1016,8 @@ impl Connected {
                     device_id: id_bytes(self.device),
                     send: Some(frame),
                 };
-                let body = match self.messaging.send(request).await {
+                let marked = push_proto::files_request(request, self.shown.files);
+                let body = match self.messaging.send(marked).await {
                     Ok(ack) => Body::SendAck(ack.into_inner()),
                     Err(status) => {
                         self.end_if_over(&status).await?;

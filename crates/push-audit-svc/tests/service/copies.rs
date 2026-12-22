@@ -326,6 +326,7 @@ async fn the_runtime_role_queues_a_copy_inside_the_send_without_reading_the_row(
         thumbnail: Vec::new(),
         created_at: Utc::now(),
         claimed_at: None,
+        file: push_domain::FileMeta::default(),
     };
     let record = BlobRecord {
         backend: "object-store".into(),

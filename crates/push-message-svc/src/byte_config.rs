@@ -254,6 +254,7 @@ mod tests {
             thumbnail: vec![],
             created_at: now,
             claimed_at: None,
+            file: push_domain::FileMeta::default(),
         };
         let quota = Quota {
             uploads_per_hour: 1,

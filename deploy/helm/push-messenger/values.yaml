@@ -387,6 +387,8 @@ attachments:
     # keep messageSvc.resources.limits.memory above the sum in its comment, plus
     # maxConcurrentUploads x maxBytes of files.
     maxConcurrentUploads: 2
+    # Files one message carries, 1 to 20. A message always carries at most 4 images.
+    maxPerMessage: 10
     # A file upload must carry its SHA-256 (Content-Digest).
     requireUploadDigest: true
   # SHA-256 digests (64 hex characters each) of files that are refused on upload and not

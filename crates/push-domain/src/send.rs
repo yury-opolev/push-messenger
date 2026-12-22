@@ -1,6 +1,5 @@
 use chrono::{DateTime, Utc};
 
-use crate::attachments::MAX_ATTACHMENTS_PER_MESSAGE;
 use crate::audit::{self, Moment, ViewChange};
 use crate::clock::Clock;
 use crate::conversations::require_conversation;
@@ -15,10 +14,11 @@ use crate::model::{
 use crate::notify::{Event, Notifier};
 use crate::read::{direct_receipt, group_positions_before, group_receipt};
 use crate::rich::{Content, check_answer, check_rich};
+use crate::send_attachments::Claim;
 use crate::service::{Messaging, current_member_ids, require_device};
 use crate::stops::may_talk;
 use crate::store::{InsertOutcome, Store, Tx};
-use crate::validation::{ValidationError, validate_text};
+use crate::validation::validate_text;
 
 /// A message to append. `sender` and `device` come from the verified token.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,9 +33,12 @@ pub struct SendMessage {
     pub body: Vec<u8>,
     pub client_ts: Option<DateTime<Utc>>,
     /// Uploads of the sender for the message to claim, in display order: at most
-    /// [`MAX_ATTACHMENTS_PER_MESSAGE`], distinct, and only on a `Text` message, whose body
+    /// [`MAX_ATTACHMENTS_PER_MESSAGE`](crate::MAX_ATTACHMENTS_PER_MESSAGE) images plus the service's file limit, distinct, and only on a `Text` message, whose body
     /// (the caption) may then be empty.
     pub attachments: Vec<AttachmentId>,
+    /// Whether the sender's connection takes files. Without it, claiming a file is
+    /// `NotAvailable`.
+    pub files_allowed: bool,
     /// The agent turn behind the message, for the audit trail only.
     pub correlation: Option<SendCorrelation>,
 }
@@ -115,6 +118,7 @@ where
             body: command.body,
             client_ts: command.client_ts,
             attachments: Vec::new(),
+            files_allowed: false,
             correlation: None,
         })
         .await
@@ -138,7 +142,7 @@ where
     /// are `NotAvailable`. The uploads are claimed in the append's transaction, after a
     /// retry has been answered, so a retry never claims again; a claim that fails (unknown,
     /// another user's, already used or expired) is `Invalid` naming the problem.
-    pub async fn send_message(&self, command: SendMessage) -> DomainResult<SendReceipt> {
+    pub async fn send_message(&self, mut command: SendMessage) -> DomainResult<SendReceipt> {
         let content = if command.attachments.is_empty() {
             Content::parse(command.content_type, &command.body)?
         } else {
@@ -188,7 +192,7 @@ where
             sender_id: command.sender,
             sender_device_id: Some(command.device),
             content_type: command.content_type,
-            body: Some(command.body),
+            body: Some(std::mem::take(&mut command.body)),
             client_ts: command.client_ts,
             server_ts: now,
             edited_at: None,
@@ -213,14 +217,8 @@ where
                 .await;
         }
         if !command.attachments.is_empty() {
-            tx.claim_attachments(
-                &command.attachments,
-                command.sender,
-                conversation.id,
-                receipt.message_id,
-                now,
-            )
-            .await?;
+            let claim = Claim::new(&command, conversation.id, receipt.message_id, now);
+            self.claim_checked(&mut tx, claim).await?;
         }
         if let Some(mut card) = card {
             card.answer_seq = Some(seq);
@@ -262,27 +260,6 @@ where
         events.extend(group);
         self.publish(events).await;
         Ok(receipt)
-    }
-
-    /// The rules of a send's attachments that need no storage (spec 2026-12-09 image
-    /// attachments §1): the server accepts them, the message is a text, and it names at
-    /// most [`MAX_ATTACHMENTS_PER_MESSAGE`] distinct uploads.
-    fn check_attachments(&self, command: &SendMessage) -> DomainResult<()> {
-        let problem = if command.content_type != ContentType::Text {
-            "only a text message carries attachments"
-        } else if command.attachments.len() > MAX_ATTACHMENTS_PER_MESSAGE {
-            "a message carries at most 4 attachments"
-        } else if command
-            .attachments
-            .iter()
-            .enumerate()
-            .any(|(index, id)| command.attachments[..index].contains(id))
-        {
-            "an attachment is referenced twice"
-        } else {
-            return Ok(());
-        };
-        Err(ValidationError::Attachment(problem).into())
     }
 
     /// The common start of every append (spec §4.2): checks the device, locks the

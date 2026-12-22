@@ -102,14 +102,13 @@ cognitive	crates/push-domain parse_block	28
 cognitive	crates/push-domain permission	11
 cognitive	crates/push-domain sync_view	13
 cognitive	crates/push-domain tick	15
-cognitive	crates/push-gateway Connected::run	25
+cognitive	crates/push-gateway Connected::run	24
 cognitive	crates/push-gateway Hub::dispatch	14
 cognitive	crates/push-gateway converse	32
 cognitive	crates/push-gateway identify	14
 cognitive	crates/push-gateway refresh_keys	11
 cognitive	crates/push-gateway requests_edits_deletes_and_reads_go_through_and_group_requests_are_refused (tests)	13
 cognitive	crates/push-gateway subscribe	48
-cognitive	crates/push-gateway upload	14
 cognitive	crates/push-load AuthApi::post (tests)	12
 cognitive	crates/push-load PairCalls::on_frame (tests)	39
 cognitive	crates/push-load PairCalls::on_sync (tests)	17
@@ -159,7 +158,7 @@ cognitive	crates/push-message-svc attachment_operation	12
 cognitive	crates/push-message-svc chart_rendered_object_store_environment_parses (tests)	12
 cognitive	crates/push-message-svc each_listener_serves_only_its_own_api (tests)	11
 cognitive	crates/push-message-svc notifications	28
-cognitive	crates/push-message-svc serve	27
+cognitive	crates/push-message-svc serve	26
 cognitive	crates/push-sdk Client::download_attachment	11
 cognitive	crates/push-sdk Client::sign_in_with	11
 cognitive	crates/push-sdk Connection::handshake	12
@@ -325,7 +324,7 @@ cyclomatic	crates/push-domain on_frame	32
 cyclomatic	crates/push-domain parse_block	22
 cyclomatic	crates/push-domain parse_item	11
 cyclomatic	crates/push-domain resolve	12
-cyclomatic	crates/push-gateway Connected::run	26
+cyclomatic	crates/push-gateway Connected::run	25
 cyclomatic	crates/push-gateway Hub::dispatch	13
 cyclomatic	crates/push-gateway Session::on_binary	21
 cyclomatic	crates/push-gateway converse	33
@@ -333,7 +332,6 @@ cyclomatic	crates/push-gateway identify	14
 cyclomatic	crates/push-gateway requests_edits_deletes_and_reads_go_through_and_group_requests_are_refused (tests)	13
 cyclomatic	crates/push-gateway server_frame	12
 cyclomatic	crates/push-gateway subscribe	36
-cyclomatic	crates/push-gateway upload	15
 cyclomatic	crates/push-gateway upload_refused	12
 cyclomatic	crates/push-load CallsOptions::validate (tests)	11
 cyclomatic	crates/push-load PairCalls::on_frame (tests)	37
@@ -376,7 +374,7 @@ cyclomatic	crates/push-message-svc domain_error	39
 cyclomatic	crates/push-message-svc frame_event	13
 cyclomatic	crates/push-message-svc notifications	22
 cyclomatic	crates/push-message-svc outgoing_error	11
-cyclomatic	crates/push-message-svc serve	24
+cyclomatic	crates/push-message-svc serve	23
 cyclomatic	crates/push-sdk CallErrorCode::from_wire	13
 cyclomatic	crates/push-sdk CardBook::check	11
 cyclomatic	crates/push-sdk Client::sign_in_with	11
@@ -529,23 +527,22 @@ file-lines	crates/push-bridge/src/voice/adapter/link.rs	736
 file-lines	crates/push-bridge/src/voice/adapter/router.rs	911
 file-lines	crates/push-domain/src/calls/machine.rs	679
 file-lines	crates/push-domain/src/calls/tests/machine.rs (tests)	1545
-file-lines	crates/push-domain/src/memory.rs	2030
+file-lines	crates/push-domain/src/memory.rs	2029
 file-lines	crates/push-domain/src/model.rs	596
 file-lines	crates/push-domain/src/templates/definition.rs	820
-file-lines	crates/push-gateway/src/attachments.rs	526
 file-lines	crates/push-gateway/src/hub.rs	566
-file-lines	crates/push-gateway/src/server.rs	1346
+file-lines	crates/push-gateway/src/server.rs	1340
 file-lines	crates/push-gateway/tests/calls.rs (tests)	1249
 file-lines	crates/push-gateway/tests/gateway.rs (tests)	1536
 file-lines	crates/push-load/src/calls.rs (tests)	1241
 file-lines	crates/push-mcp-connections/src/runtime.rs	817
 file-lines	crates/push-mcp-connections/src/runtime/tests.rs (tests)	1935
-file-lines	crates/push-message-svc/src/attachments.rs	647
+file-lines	crates/push-message-svc/src/attachments.rs	510
 file-lines	crates/push-message-svc/src/attachments/tests.rs (tests)	1412
 file-lines	crates/push-message-svc/src/calls/mod.rs	678
 file-lines	crates/push-message-svc/src/grpc.rs	512
 file-lines	crates/push-message-svc/src/requests/tests.rs (tests)	1476
-file-lines	crates/push-message-svc/src/server.rs	564
+file-lines	crates/push-message-svc/src/server.rs	536
 file-lines	crates/push-message-svc/tests/calls_service.rs (tests)	1270
 file-lines	crates/push-message-svc/tests/service.rs (tests)	1115
 file-lines	crates/push-sdk/src/auth.rs	621
@@ -623,19 +620,18 @@ function-lines	crates/push-domain Definition::check_layout	115
 function-lines	crates/push-domain Messaging::carry_out	67
 function-lines	crates/push-domain Messaging::change_message	83
 function-lines	crates/push-domain Messaging::list_conversations_with	110
-function-lines	crates/push-domain Messaging::send_message	119
+function-lines	crates/push-domain Messaging::send_message	113
 function-lines	crates/push-domain check_markdown	83
 function-lines	crates/push-domain on_frame	143
 function-lines	crates/push-domain parse_block	116
 function-lines	crates/push-gateway Config::from_lookup	112
-function-lines	crates/push-gateway Connected::run	135
+function-lines	crates/push-gateway Connected::run	129
 function-lines	crates/push-gateway Session::on_binary	62
 function-lines	crates/push-gateway converse	111
 function-lines	crates/push-gateway download	81
 function-lines	crates/push-gateway identify	135
 function-lines	crates/push-gateway serve	142
 function-lines	crates/push-gateway subscribe	149
-function-lines	crates/push-gateway upload	118
 function-lines	crates/push-mcp-connections Manager::action	74
 function-lines	crates/push-mcp-connections Manager::discover_oauth	86
 function-lines	crates/push-mcp-connections Manager::route_callback	64
@@ -650,7 +646,6 @@ function-lines	crates/push-mcp-connections private_redirect	81
 function-lines	crates/push-mcp-connections store_worker	68
 function-lines	crates/push-mcp-connections validate	65
 function-lines	crates/push-message-svc <AttachmentsApi as Attachments>::download	94
-function-lines	crates/push-message-svc AttachmentsApi::upload_parts	99
 function-lines	crates/push-message-svc CallService::commit	75
 function-lines	crates/push-message-svc CallService::invite	105
 function-lines	crates/push-message-svc Config::from_lookup	107

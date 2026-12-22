@@ -15,11 +15,12 @@
 //! | `PUSH_ATTACHMENT_HASH_BLOCKLIST_FILE` | a file of SHA-256 digests in hex, one per line, that are refused | none |
 //! | `PUSH_ATTACHMENT_HASH_BLOCKLIST_RELOAD_SECONDS` | how often the blocklist file is read again, 1 to 3600 | `30` |
 //! | `PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS` | file uploads buffered at once by this process, 1 to 64 | `2` |
+//! | `PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE` | files one message carries, 1 to 20; a message always carries at most 4 images | `10` |
 
 use std::path::PathBuf;
 use std::time::Duration;
 
-use push_domain::StorageQuota;
+use push_domain::{MAX_FILES_PER_MESSAGE, StorageQuota};
 use push_media::files::{FilePolicy, PolicyError, PolicyMode};
 
 use crate::config::{ConfigError, flag, number_in, parsed};
@@ -52,6 +53,8 @@ pub struct FilesConfig {
     pub blocklist_reload: Duration,
     /// File uploads buffered at once by this process.
     pub max_concurrent_uploads: usize,
+    /// The most files one message carries.
+    pub max_per_message: usize,
 }
 
 impl Default for FilesConfig {
@@ -99,6 +102,12 @@ impl FilesConfig {
                 "PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS",
                 2,
                 1..=64,
+            )?,
+            max_per_message: number_in(
+                lookup,
+                "PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE",
+                10,
+                1..=MAX_FILES_PER_MESSAGE,
             )?,
         })
     }

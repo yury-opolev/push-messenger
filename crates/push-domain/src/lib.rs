@@ -30,6 +30,7 @@ mod read;
 mod registry;
 mod rich;
 mod send;
+mod send_attachments;
 mod service;
 mod stops;
 pub mod store;
@@ -50,8 +51,8 @@ pub use attachments::files::{
     StorageQuota, check_file_day_bytes, check_storage,
 };
 pub use attachments::{
-    Attachment, AttachmentStore, GcReport, MAX_ATTACHMENTS_PER_MESSAGE, Quota, QuotaUsage,
-    UPLOAD_TTL, check_quota,
+    Attachment, AttachmentStore, GcReport, MAX_ATTACHMENTS_PER_MESSAGE, MAX_FILES_PER_MESSAGE,
+    Quota, QuotaUsage, UPLOAD_TTL, check_quota,
 };
 pub use blob::{BlobPage, BlobRead, BlobStore, ByteStream};
 pub use clock::{Clock, ManualClock, SystemClock};

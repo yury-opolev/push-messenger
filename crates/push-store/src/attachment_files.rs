@@ -14,7 +14,7 @@ use crate::attachments::{consume_intent, convert, quota_usage};
 use crate::error::store_error;
 use crate::store::PgStore;
 
-fn file_meta(row: &PgRow) -> DomainResult<FileMeta> {
+pub(crate) fn file_meta(row: &PgRow) -> DomainResult<FileMeta> {
     let kind: i16 = row.try_get("kind").map_err(store_error)?;
     let scan: i16 = row.try_get("scan_state").map_err(store_error)?;
     Ok(FileMeta {

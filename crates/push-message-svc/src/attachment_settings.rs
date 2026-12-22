@@ -1,12 +1,16 @@
 //! How message-svc serves attachments, from the configuration.
 
+use std::sync::Arc;
+
 use chrono::{DateTime, TimeDelta, Utc};
 use push_credentials::{ReloadableSecret, SecretReloader};
 use push_domain::{AttachmentId, Quota, UserId};
 use push_media::Limits;
 use push_proto::v1::AttachmentLinkReply;
+use tokio_util::sync::CancellationToken;
 
 use crate::attachments::{LinkKeys, link_path};
+use crate::blocklist::HashBlocklist;
 use crate::config::AttachmentsConfig;
 use crate::convert::micros;
 use crate::files_config::FilesConfig;
@@ -30,6 +34,8 @@ pub struct AttachmentSettings {
     pub max_concurrent_uploads: usize,
     /// Files besides images: the policy, the size and the storage limits.
     pub files: FilesConfig,
+    /// The refused SHA-256 digests of files, reloaded while the service runs.
+    pub blocklist: Arc<HashBlocklist>,
 }
 
 impl AttachmentSettings {
@@ -45,7 +51,27 @@ impl AttachmentSettings {
             max_concurrent_decodes: 1,
             max_concurrent_uploads: 8,
             files: FilesConfig::default(),
+            blocklist: Arc::new(HashBlocklist::empty()),
         }
+    }
+
+    /// The files one message may carry: none while files are off.
+    pub fn max_files_per_message(&self) -> usize {
+        if self.files.enabled {
+            self.files.max_per_message
+        } else {
+            0
+        }
+    }
+
+    /// Reads the blocklist file again at the configured interval until `shutdown`; none
+    /// without a blocklist file. The task ends with `shutdown`, so its handle may be dropped.
+    pub fn watch_blocklist(
+        &self,
+        shutdown: &CancellationToken,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        self.blocklist
+            .spawn(self.files.blocklist_reload, shutdown.clone())
     }
 
     /// A link to `attachment` for `user`, valid for the link TTL from `now`.
@@ -113,7 +139,16 @@ pub(crate) fn attachment_settings(
         max_concurrent_decodes: config.max_concurrent_decodes,
         max_concurrent_uploads: config.max_concurrent_uploads,
         files: config.files.clone(),
+        blocklist: Arc::new(load_blocklist(&config.files)?),
     }))
+}
+
+/// The blocklist the admin named, read now so a service never starts without it, or none.
+fn load_blocklist(files: &FilesConfig) -> anyhow::Result<HashBlocklist> {
+    match &files.hash_blocklist {
+        Some(path) => Ok(HashBlocklist::load(path)?),
+        None => Ok(HashBlocklist::empty()),
+    }
 }
 
 #[cfg(test)]

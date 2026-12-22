@@ -4,8 +4,10 @@
 //! `audit_recording` system entry becomes a plain text, so every client shows it.
 
 use push_proto::v1::frame::Body;
-use push_proto::v1::{ContentType, Deliver, response};
-use push_proto::{fallback_text, id_bytes};
+use push_proto::v1::{
+    AttachmentKind, ContentType, Deliver, Error, ErrorCode, Send as SendFrame, response,
+};
+use push_proto::{attachments_fallback_text, id_bytes};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -14,10 +16,28 @@ use uuid::Uuid;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shown {
     pub attachments: bool,
+    /// Files are shown as cards; without it, a file reaches the client as text.
+    pub files: bool,
     pub audit: bool,
 }
 
 impl Shown {
+    /// The refusal of `send` when it carries attachments and this connection does not show
+    /// them: message-svc may not serve them either (an older replica during a rolling upgrade).
+    /// Files are checked by message-svc, which is told whether the connection shows them.
+    pub fn refuse(self, send: &SendFrame) -> Option<Error> {
+        if self.attachments || send.attachments.is_empty() {
+            return None;
+        }
+        Some(Error {
+            code: ErrorCode::NotAvailable.into(),
+            message: "attachments are not available on this connection".to_owned(),
+            retryable: false,
+            client_msg_id: Some(send.client_msg_id.clone()),
+            ..Default::default()
+        })
+    }
+
     /// `body` as this client may see it.
     pub fn apply(self, mut body: Body) -> Body {
         match &mut body {
@@ -38,6 +58,8 @@ impl Shown {
     fn rewrite(self, deliver: &mut Deliver) {
         if !self.attachments {
             rewrite_deliver(deliver);
+        } else if !self.files {
+            rewrite_files(deliver);
         }
         if !self.audit {
             rewrite_audit(deliver);
@@ -87,23 +109,39 @@ pub fn audit_text(recorded: bool, retention_days: u32) -> String {
 }
 
 /// Clears the attachments of `deliver` and, unless the message is deleted (no body),
-/// sets its body to [`fallback_text`]: `[image]` (or `[n images]`), then `" "` and the
-/// caption when there is one. A `Deliver` without attachments is left as it is.
+/// sets its body to [`attachments_fallback_text`]: `[image]` (or `[n images]`), one
+/// `[file: name, size]` per file, then the caption when there is one. A `Deliver` without
+/// attachments is left as it is.
 pub fn rewrite_deliver(deliver: &mut Deliver) {
-    let count = deliver.attachments.len();
-    if count == 0 {
+    if deliver.attachments.is_empty() {
         return;
     }
-    deliver.attachments.clear();
-    let Some(caption) = deliver.body.as_mut() else {
+    let attachments = std::mem::take(&mut deliver.attachments);
+    if let Some(caption) = deliver.body.as_mut() {
+        *caption = attachments_fallback_text(&attachments, caption);
+    }
+}
+
+/// Moves the files of `deliver` into its body as `[file: name, size]` labels before the
+/// caption, for a client that shows images but not files. The images stay attachments.
+pub fn rewrite_files(deliver: &mut Deliver) {
+    let (files, images): (Vec<_>, Vec<_>) = std::mem::take(&mut deliver.attachments)
+        .into_iter()
+        .partition(|attachment| attachment.kind() == AttachmentKind::File);
+    deliver.attachments = images;
+    if files.is_empty() {
         return;
-    };
-    *caption = fallback_text(count, caption);
+    }
+    if let Some(caption) = deliver.body.as_mut() {
+        *caption = attachments_fallback_text(&files, caption);
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use push_proto::v1::{Attachment, EntryKind, HistoryPage, Response};
+    use push_proto::v1::{
+        Attachment, AttachmentKind, AttachmentRef, EntryKind, HistoryPage, Response,
+    };
 
     use super::*;
 
@@ -146,6 +184,88 @@ mod tests {
         assert!(deliver.attachments.is_empty());
     }
 
+    fn file(name: &str, size: u64) -> Attachment {
+        Attachment {
+            kind: AttachmentKind::File.into(),
+            file_name: name.to_owned(),
+            media_type: "application/pdf".to_owned(),
+            size,
+            sha256: vec![3; 32],
+            ..Attachment::default()
+        }
+    }
+
+    fn mixed(body: Option<&str>) -> Deliver {
+        Deliver {
+            body: body.map(|body| body.as_bytes().to_vec()),
+            attachments: vec![image(), file("a.pdf", 1000), file("b.txt", 20)],
+            ..Deliver::default()
+        }
+    }
+
+    fn shown(attachments: bool, files: bool, deliver: Deliver) -> Deliver {
+        let shown = Shown {
+            attachments,
+            files,
+            audit: true,
+        };
+        let Body::Deliver(deliver) = shown.apply(Body::Deliver(deliver)) else {
+            panic!("still a deliver");
+        };
+        deliver
+    }
+
+    #[test]
+    fn a_client_with_images_but_not_files_keeps_the_images_and_reads_the_files_as_text() {
+        let deliver = shown(true, false, mixed(Some("see")));
+        assert_eq!(deliver.attachments, vec![image()]);
+        let expected = "[file: a.pdf, 1 KB] [file: b.txt, 20 B] see";
+        assert_eq!(deliver.body.as_deref(), Some(expected.as_bytes()));
+    }
+
+    #[test]
+    fn a_client_without_attachments_reads_images_and_files_as_text() {
+        for files in [false, true] {
+            let deliver = shown(false, files, mixed(Some("see")));
+            assert!(deliver.attachments.is_empty());
+            let expected = "[image] [file: a.pdf, 1 KB] [file: b.txt, 20 B] see";
+            assert_eq!(deliver.body.as_deref(), Some(expected.as_bytes()));
+        }
+    }
+
+    #[test]
+    fn a_client_with_files_gets_the_entry_as_it_is_and_a_deleted_one_keeps_no_body() {
+        let original = mixed(Some("see"));
+        assert_eq!(shown(true, true, original.clone()), original);
+        let deleted = shown(true, false, mixed(None));
+        assert_eq!((deleted.body, deleted.attachments.len()), (None, 1));
+        let images_only = Deliver {
+            attachments: vec![image()],
+            ..Deliver::default()
+        };
+        assert_eq!(shown(true, false, images_only.clone()), images_only);
+    }
+
+    #[test]
+    fn a_send_with_attachments_from_a_connection_without_them_is_refused() {
+        let with = |attachments: bool| Shown {
+            attachments,
+            files: false,
+            audit: true,
+        };
+        let send = |count: usize| SendFrame {
+            client_msg_id: vec![9; 16],
+            attachments: vec![AttachmentRef::default(); count],
+            ..SendFrame::default()
+        };
+        let error = with(false).refuse(&send(1)).unwrap();
+        assert_eq!(error.code(), ErrorCode::NotAvailable);
+        assert_eq!(error.client_msg_id, Some(vec![9; 16]));
+        assert!(!error.retryable);
+        assert_eq!(with(false).refuse(&send(0)), None);
+        assert_eq!(with(true).refuse(&send(1)), None);
+    }
+
     #[test]
     fn an_entry_without_attachments_is_unchanged() {
         let original = entry(Some("plain"), 0);
@@ -175,24 +295,38 @@ mod tests {
             server_ts: i64::MAX,
             edited_at: Some(i64::MAX),
             edit_seq: Some(i64::MAX),
-            attachments: vec![
-                Attachment {
-                    media_type: "image/jpeg".to_owned(),
-                    size: u64::MAX,
-                    width: u32::MAX,
-                    height: u32::MAX,
-                    thumbnail: vec![5; 8 * 1024],
-                    ..image()
-                };
-                push_domain::MAX_ATTACHMENTS_PER_MESSAGE
-            ],
             ..Deliver::default()
         };
+        let largest_image = Attachment {
+            media_type: "image/jpeg".to_owned(),
+            size: u64::MAX,
+            width: u32::MAX,
+            height: u32::MAX,
+            thumbnail: vec![5; 8 * 1024],
+            ..image()
+        };
+        let longest_file = Attachment {
+            size: u64::MAX,
+            file_name: "n".repeat(255),
+            ..file("", 0)
+        };
+        deliver.attachments = vec![largest_image; push_domain::MAX_ATTACHMENTS_PER_MESSAGE];
+        deliver
+            .attachments
+            .extend(vec![longest_file; push_domain::MAX_FILES_PER_MESSAGE]);
         let whole = push_proto::encode_frame(push_proto::v1::frame::Body::Deliver(deliver.clone()));
         assert!(
             whole.len() < push_proto::MAX_FRAME_BYTES,
             "{} bytes",
             whole.len()
+        );
+        let mut half = deliver.clone();
+        rewrite_files(&mut half);
+        let half = push_proto::encode_frame(push_proto::v1::frame::Body::Deliver(half));
+        assert!(
+            half.len() < push_proto::MAX_FRAME_BYTES,
+            "{} bytes",
+            half.len()
         );
         rewrite_deliver(&mut deliver);
         let text = push_proto::encode_frame(push_proto::v1::frame::Body::Deliver(deliver));
@@ -214,6 +348,7 @@ mod tests {
         };
         let shown = Shown {
             attachments: false,
+            files: false,
             audit: true,
         };
         let Body::Response(page) = shown.apply(Body::Response(page)) else {
@@ -258,6 +393,7 @@ mod tests {
     fn an_audit_entry_reaches_an_old_client_as_a_text() {
         let old = Shown {
             attachments: true,
+            files: true,
             audit: false,
         };
         let Body::Deliver(text) = old.apply(Body::Deliver(system(RECORDED))) else {
@@ -279,6 +415,7 @@ mod tests {
     fn other_entries_and_new_clients_keep_the_audit_entry() {
         let new = Shown {
             attachments: true,
+            files: true,
             audit: true,
         };
         let original = Body::Deliver(system(RECORDED));

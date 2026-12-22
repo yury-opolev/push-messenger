@@ -29,13 +29,24 @@ pub fn attachments_fallback_text(attachments: &[Attachment], caption: &[u8]) -> 
     parts.join(&b' ')
 }
 
-/// `[file: name, size]`; control characters in the name become spaces.
+/// `[file: name, size]`; control characters in the name become spaces, and invisible and
+/// bidirectional formatting characters are dropped.
 fn file_label(name: &str, size: u64) -> String {
     let name: String = name
         .chars()
+        .filter(|&c| !is_invisible(c))
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     format!("[file: {name}, {}]", format_size(size))
+}
+
+/// The characters that hide or reorder text without showing: zero-width marks, direction
+/// marks and overrides, line and paragraph separators, invisible operators and the byte order mark.
+fn is_invisible(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x206F | 0xFEFF
+    )
 }
 
 /// Sizes in decimal units: `512 B`, `1.5 KB`, `2.4 MB`, and `1 KB` for a round number.
@@ -48,7 +59,7 @@ fn format_size(size: u64) -> String {
         _ => ("MB", MB),
     };
     // Tenths, rounded half up, in integers.
-    let tenths = (size * 10 + divisor / 2) / divisor;
+    let tenths = (u128::from(size) * 10 + u128::from(divisor / 2)) / u128::from(divisor);
     match tenths % 10 {
         0 => format!("{} {unit}", tenths / 10),
         fraction => format!("{}.{fraction} {unit}", tenths / 10),
@@ -113,6 +124,7 @@ mod tests {
             (999_950, "1 MB"),
             (25_000_000, "25 MB"),
             (262_144_000, "262.1 MB"),
+            (u64::MAX, "18446744073709.6 MB"),
         ];
         for (size, expected) in cases {
             assert_eq!(format_size(size), expected, "{size}");
@@ -122,5 +134,11 @@ mod tests {
     #[test]
     fn control_characters_in_a_name_cannot_break_the_line() {
         assert_eq!(text(&[file("a\nb.pdf", 1)], b""), "[file: a b.pdf, 1 B]");
+    }
+
+    #[test]
+    fn bidi_and_invisible_characters_in_a_name_are_removed() {
+        let name = "a\u{202E}fdp.exe\u{2028}b\u{200B}\u{FEFF}\u{2060}c";
+        assert_eq!(text(&[file(name, 1)], b""), "[file: afdp.exebc, 1 B]");
     }
 }

@@ -52,6 +52,7 @@ async fn a_second_collector_skips_while_one_is_working() {
         thumbnail: vec![1],
         created_at: created,
         claimed_at: None,
+        file: push_domain::FileMeta::default(),
     };
     store.reserve_blob(expired.id).await.unwrap();
     store

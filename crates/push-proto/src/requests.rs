@@ -3,7 +3,7 @@
 use prost::Message;
 
 use crate::codec::MAX_AGENT_BATCH_BYTES;
-use crate::internal::v1::UploadStart;
+use crate::internal::v1::{SendRequest, UploadStart};
 use crate::v1::{RecordAgentActions, RedeemInvite};
 
 impl UploadStart {
@@ -25,6 +25,29 @@ impl UploadStart {
             ..Self::default()
         }
     }
+}
+
+/// The metadata name by which the gateway tells message-svc that the connection of a sender takes
+/// files (`CAPABILITY_FILE_ATTACHMENTS`). It rides beside the internal token, so a client cannot
+/// set it.
+const FILES_ALLOWED: &str = "x-push-files-allowed";
+
+/// A request for `send`, marked as from a connection that takes files when `allowed`. A send
+/// without the mark cannot claim a file.
+pub fn files_request(send: SendRequest, allowed: bool) -> tonic::Request<SendRequest> {
+    let mut request = tonic::Request::new(send);
+    if allowed {
+        request.metadata_mut().insert(
+            FILES_ALLOWED,
+            tonic::metadata::MetadataValue::from_static("1"),
+        );
+    }
+    request
+}
+
+/// Whether `request` was marked by [`files_request`].
+pub fn files_allowed<T>(request: &tonic::Request<T>) -> bool {
+    request.metadata().contains_key(FILES_ALLOWED)
 }
 
 impl RedeemInvite {
@@ -79,6 +102,15 @@ mod tests {
         assert!(fits.fits_in_frame());
         assert!(encode_frame(frame).len() <= MAX_FRAME_BYTES);
         assert!(!batch_of(100, 4096).fits_in_frame(), "100 actions of 4 KiB");
+    }
+
+    #[test]
+    fn a_send_is_marked_only_when_its_connection_takes_files() {
+        let marked = files_request(SendRequest::default(), true);
+        let plain = files_request(SendRequest::default(), false);
+        assert!(files_allowed(&marked));
+        assert!(!files_allowed(&plain));
+        assert!(!files_allowed(&tonic::Request::new(())));
     }
 
     #[test]

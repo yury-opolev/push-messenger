@@ -186,7 +186,7 @@ pub async fn serve(
         store.clone(),
         notifier,
         &config.agents,
-        attachments.is_some(),
+        attachments.as_ref(),
     )?);
     // Before readiness and serving, so clients find the built-ins in the first catalog and
     // a run with audit on has its generation.
@@ -236,6 +236,7 @@ pub async fn serve(
     if let Some(calls) = &calls {
         messaging_api = messaging_api.with_calls(Arc::clone(calls) as Arc<dyn CallsApi>);
     }
+    let mut owners_api = AgentOwnersApi::new(Arc::clone(&messaging));
     if let Some(attachments) = &attachments {
         tracing::info!(
             max_bytes = attachments.max_bytes,
@@ -243,10 +244,8 @@ pub async fn serve(
             "attachments are enabled"
         );
         messaging_api = messaging_api.with_attachments(attachments.clone());
-    }
-    let mut owners_api = AgentOwnersApi::new(Arc::clone(&messaging));
-    if let Some(settings) = &attachments {
-        owners_api = owners_api.with_attachments(settings.clone());
+        owners_api = owners_api.with_attachments(attachments.clone());
+        attachments.watch_blocklist(&shutdown);
     }
     let attachments_api = AttachmentsApi::new(Arc::clone(&messaging), attachments)
         .with_bytes(attachment_bytes.clone());

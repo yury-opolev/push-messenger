@@ -1,7 +1,5 @@
 //! File metadata, storage limits and storage accounting of the in-memory store.
 
-use std::collections::HashMap;
-
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 
@@ -13,9 +11,6 @@ use crate::attachments::{QUOTA_DAY, Quota, check_quota};
 use crate::error::{DomainError, DomainResult};
 use crate::ids::{AttachmentId, UserId};
 use crate::store::{Store, Tx};
-
-/// File metadata by attachment. An entry of a deleted attachment is never read.
-pub(super) type FileState = HashMap<AttachmentId, FileMeta>;
 
 /// The upload log of the quotas: `(user, at, received bytes, kind)`.
 pub(super) type UploadLog = Vec<(UserId, DateTime<Utc>, u64, AttachmentKind)>;
@@ -84,8 +79,8 @@ impl AttachmentFileStore for InMemoryStore {
         let state = self.state.lock().await;
         Ok(state
             .attachments
-            .contains_key(&id)
-            .then(|| state.files.get(&id).cloned().unwrap_or_default()))
+            .get(&id)
+            .map(|attachment| attachment.file.clone()))
     }
 
     async fn put_file(
@@ -99,7 +94,7 @@ impl AttachmentFileStore for InMemoryStore {
         let state = &mut tx.work;
         state.refuse(&upload, quota, received_bytes, now)?;
         let FileUpload {
-            attachment,
+            mut attachment,
             blob,
             meta,
             ..
@@ -109,7 +104,7 @@ impl AttachmentFileStore for InMemoryStore {
             .push((attachment.uploader, now, received_bytes, meta.kind));
         state.blob_intents.remove(&blob.object_id);
         state.attachment_blobs.insert(attachment.id, blob);
-        state.files.insert(attachment.id, meta);
+        attachment.file = meta;
         state.attachments.insert(attachment.id, attachment);
         tx.commit().await
     }
@@ -123,12 +118,10 @@ impl AttachmentFileStore for InMemoryStore {
         if !from.may_become(to) {
             return Ok(false);
         }
-        let mut guard = self.state.lock().await;
-        let state = &mut *guard;
-        let alive = state.attachments.contains_key(&id);
-        match state.files.get_mut(&id) {
-            Some(meta) if alive && meta.scan_state == from => {
-                meta.scan_state = to;
+        let mut state = self.state.lock().await;
+        match state.attachments.get_mut(&id) {
+            Some(attachment) if attachment.file.scan_state == from => {
+                attachment.file.scan_state = to;
                 Ok(true)
             }
             _ => Ok(false),
