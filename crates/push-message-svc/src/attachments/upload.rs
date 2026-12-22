@@ -215,7 +215,21 @@ where
         admitted: &Admitted,
         written: Written,
     ) -> Result<UploadReply, Status> {
-        let files = &self.settings()?.files;
+        self.try_commit(admitted, written)
+            .await
+            .map_err(domain_error)
+    }
+
+    /// [`Self::commit_upload`], with the error as the store gave it.
+    pub(super) async fn try_commit(
+        &self,
+        admitted: &Admitted,
+        written: Written,
+    ) -> DomainResult<UploadReply> {
+        let files = &self
+            .settings()
+            .map_err(|_| DomainError::NotAvailable("attachments"))?
+            .files;
         let Written {
             attachment,
             blob,
@@ -239,8 +253,7 @@ where
         self.messaging
             .attachment_store()
             .put_file(upload, &admitted.quota, received, now)
-            .await
-            .map_err(domain_error)?;
+            .await?;
         Ok(reply)
     }
 }

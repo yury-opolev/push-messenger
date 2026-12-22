@@ -7,7 +7,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use futures_util::{Stream, StreamExt};
+use futures_util::{Stream, StreamExt, stream};
 use prost::bytes::Bytes;
 use push_domain::attachments::BlobRecord;
 use push_domain::{AttachmentId, ByteStream, Clock, DomainError, DomainResult, Notifier, Store};
@@ -29,6 +29,8 @@ struct Tee {
     hasher: Sha256,
     head: Vec<u8>,
     received: u64,
+    /// Whether the body ended: a write that fails before that failed on its own.
+    ended: bool,
     failure: Option<Status>,
 }
 
@@ -64,7 +66,10 @@ fn teed(
     tee: &Arc<Mutex<Tee>>,
 ) -> ByteStream {
     let tee = Arc::clone(tee);
-    Box::pin(parts.map(move |part| locked(&tee).take(part)))
+    let ended = Arc::clone(&tee);
+    let end =
+        stream::once(async move { locked(&ended).ended = true }).filter_map(|()| async { None });
+    Box::pin(parts.map(move |part| locked(&tee).take(part)).chain(end))
 }
 
 impl<S, C, N> AttachmentsApi<S, C, N>
@@ -108,14 +113,23 @@ where
         store.reserve_blob(id).await.map_err(domain_error)?;
         let put = self.bytes.put_sized(id, size, teed(parts, &tee)).await;
         let blob = put.map_err(|error| write_failed(&tee, size, error))?;
-        let reply = match self.row(start, admitted, &tee, (id, size), &blob) {
-            Ok(written) => self.commit_upload(admitted, written).await,
-            Err(status) => Err(status),
+        let written = match self.row(start, admitted, &tee, (id, size), &blob) {
+            Ok(written) => written,
+            Err(status) => {
+                self.bytes.discard(&blob).await;
+                return Err(status);
+            }
         };
-        if reply.is_err() {
-            self.bytes.discard(&blob).await;
+        match self.try_commit(admitted, written).await {
+            Ok(reply) => Ok(reply),
+            Err(error) => {
+                // An unclear failure may have committed the row: its bytes stay.
+                if certain(&error) {
+                    self.bytes.discard(&blob).await;
+                }
+                Err(domain_error(error))
+            }
         }
-        reply
     }
 
     /// The row of the written bytes, when what was taken from them is accepted.
@@ -153,14 +167,27 @@ where
     }
 }
 
+/// Whether `error` says the row was not added, so its bytes may go.
+fn certain(error: &DomainError) -> bool {
+    matches!(
+        error,
+        DomainError::RateLimited { .. }
+            | DomainError::StorageExceeded { .. }
+            | DomainError::Invalid(_)
+            | DomainError::NotAllowed
+            | DomainError::AttachmentBlocked
+    )
+}
+
 /// Why a write failed: the body's own failure, a body that is not its declared length, or
-/// the store's.
+/// the store's, which is unavailable and may be tried again.
 fn write_failed(tee: &Mutex<Tee>, size: u64, error: DomainError) -> Status {
     let mut tee = locked(tee);
     if let Some(status) = tee.failure.take() {
         return status;
     }
-    if tee.received != size {
+    let overran = tee.received > size;
+    if overran || (tee.ended && tee.received < size) {
         return Refusal::DigestMismatch.into();
     }
     domain_error(error)

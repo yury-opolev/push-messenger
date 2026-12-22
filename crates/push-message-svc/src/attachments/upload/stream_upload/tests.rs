@@ -69,6 +69,35 @@ impl BlobStore for Counting {
     }
 }
 
+/// An object store that is down: its writes fail before they read any of the body.
+struct Down;
+
+#[async_trait]
+impl BlobStore for Down {
+    async fn put(&self, _: AttachmentId, _: ByteStream, _: u64) -> DomainResult<u64> {
+        Err(push_domain::DomainError::Store("the store is down".into()))
+    }
+
+    async fn get(
+        &self,
+        _: AttachmentId,
+        _: Option<std::ops::Range<u64>>,
+    ) -> DomainResult<Option<BlobRead>> {
+        Ok(None)
+    }
+
+    async fn delete(&self, _: AttachmentId) -> DomainResult<()> {
+        Ok(())
+    }
+
+    async fn list(&self, _: chrono::DateTime<Utc>, _: Option<String>) -> DomainResult<BlobPage> {
+        Ok(BlobPage {
+            ids: Vec::new(),
+            next: None,
+        })
+    }
+}
+
 struct World {
     api: Api,
     messaging: Arc<Messaging<InMemoryStore, Clocked, Arc<RecordingNotifier>>>,
@@ -97,6 +126,13 @@ fn files(maximum: u64, uploads: u64) -> FilesConfig {
     FilesConfig::from_lookup(&|name| variables.get(name).cloned()).unwrap()
 }
 
+fn settings(files: FilesConfig) -> AttachmentSettings {
+    let keys = LinkKeys::build("AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=", None);
+    let mut settings = AttachmentSettings::new(ReloadableSecret::fixed(keys.unwrap()));
+    settings.files = files;
+    settings
+}
+
 fn world(files: FilesConfig) -> World {
     let clock = Arc::new(ManualClock::new(
         Utc.with_ymd_and_hms(2026, 12, 22, 12, 0, 0).unwrap(),
@@ -111,9 +147,7 @@ fn world(files: FilesConfig) -> World {
         .with_attachments(true)
         .with_max_files_per_message(files.max_per_message),
     );
-    let keys = LinkKeys::build("AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=", None);
-    let mut settings = AttachmentSettings::new(ReloadableSecret::fixed(keys.unwrap()));
-    settings.files = files;
+    let settings = settings(files);
     let root = tempfile::tempdir().unwrap();
     let taken = Arc::new(AtomicU64::new(0));
     let objects = Arc::new(Counting {
@@ -345,4 +379,46 @@ async fn a_body_that_breaks_off_stores_nothing() {
     let status = world.api.upload_parts(parts).await.unwrap_err();
     assert_eq!(status.code(), Code::Cancelled);
     assert_eq!(world.leftovers().await, 0);
+}
+
+#[tokio::test]
+async fn a_store_that_fails_before_reading_the_body_is_unavailable_not_a_digest_mismatch() {
+    let world = world(files(10 * MIB, 2));
+    let who = world.user().await;
+    let bytes = crate::AttachmentBytes::new(
+        Arc::new(world.store.clone()),
+        Some(Arc::new(Down) as Arc<dyn BlobStore>),
+        None,
+        4 * 1024 * 1024,
+        false,
+        false,
+    )
+    .unwrap();
+    let api = AttachmentsApi::new(
+        Arc::clone(&world.messaging),
+        Some(settings(files(10 * MIB, 2))),
+    )
+    .with_bytes(bytes);
+    let body = chunk_at(0, 4096);
+    let start = world.start(who, Some(4096), &Sha256::digest(&body));
+    let status = api.upload_parts(plain(start, body)).await.unwrap_err();
+    assert_eq!(status.code(), Code::Unavailable);
+}
+
+#[test]
+fn only_definite_refusals_delete_written_bytes() {
+    use push_domain::{DomainError, StorageLimit};
+    let definite = [
+        DomainError::RateLimited { retry_after_s: 1 },
+        DomainError::StorageExceeded {
+            limit: StorageLimit::Total,
+            remaining: 0,
+        },
+        DomainError::AttachmentBlocked,
+    ];
+    assert!(definite.iter().all(super::certain));
+    assert!(!super::certain(&DomainError::Store(
+        "commit unknown".into()
+    )));
+    assert!(!super::certain(&DomainError::Conflict));
 }
