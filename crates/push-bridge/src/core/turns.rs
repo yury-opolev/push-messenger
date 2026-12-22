@@ -445,6 +445,7 @@ impl<M: Messenger> Core<M> {
 
     /// Ends the running turn with `note`; `false` when none runs.
     pub(super) fn cut_turn(&mut self, note: &str) -> bool {
+        self.prompted_turn_ended();
         let Some(mut turn) = self.turn.take() else {
             return false;
         };

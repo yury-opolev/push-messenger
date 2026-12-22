@@ -33,6 +33,8 @@ pub(super) struct ReadMarks {
     owner_left: Option<OwnerTexts>,
     /// The message that tells them.
     telling: Option<ClientMsgId>,
+    /// The last mark failed, and that is logged.
+    is_mark_failing: bool,
 }
 
 #[derive(Default)]
@@ -305,15 +307,22 @@ impl<M: Messenger> Core<M> {
         }
     }
 
-    /// Tells the server how far `conversation` is read. A failure is logged and tried
-    /// again with the next text; it holds nothing up.
+    /// Tells the server how far `conversation` is read. A failure is tried again later and
+    /// logged once, until a mark works; it holds nothing up.
     fn mark_due(&mut self, conversation: ConversationId) {
         let Some(position) = self.reads.chat(conversation).due() else {
             return;
         };
         match self.messenger.mark_read(conversation, position) {
-            Ok(()) => self.reads.chat(conversation).marked = position,
-            Err(error) => tracing::warn!(event = "mark_read_failed", code = error.code()),
+            Ok(()) => {
+                self.reads.chat(conversation).marked = position;
+                self.reads.is_mark_failing = false;
+            }
+            Err(error) => {
+                if !std::mem::replace(&mut self.reads.is_mark_failing, true) {
+                    tracing::warn!(event = "mark_read_failed", code = error.code());
+                }
+            }
         }
     }
 }

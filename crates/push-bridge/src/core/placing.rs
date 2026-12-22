@@ -417,6 +417,6 @@ impl<M: Messenger> Core<M> {
 }
 
 #[cfg(test)]
-mod saving_tests;
+pub(super) mod saving_tests;
 #[cfg(test)]
 mod tests;

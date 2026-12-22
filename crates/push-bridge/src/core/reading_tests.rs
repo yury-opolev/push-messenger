@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use push_sdk::{ContactState, ConversationId, Event, InboundPolicy, Message, MessageKind, UserId};
 
-use super::tests::{Harness, settle};
+use super::placing::saving_tests::{capture, count};
+use super::tests::{Harness, exited, settle};
+use super::voice_tests::Captured;
 use crate::backend::{Capability, ErrorKind, TurnSource};
 use crate::messenger::server_error;
 use crate::test_backend::error;
@@ -560,4 +562,43 @@ async fn a_held_entry_ends_when_the_text_is_deleted() {
     tokio::time::sleep(SETTLED).await;
     assert!(h.state.get().unhandled.held.is_empty());
     assert!(read_to(&h, first.conversation_id) >= first.seq);
+}
+
+/// The backend exits in a contact's turn: that turn is over, and reads no later text.
+#[tokio::test(start_paused = true)]
+async fn a_turn_cut_by_an_exit_reads_no_later_text() {
+    let h = started().await;
+    let alice = contact(&h);
+    says(&h, alice, "one").await;
+    turn_starts(&h).await;
+    h.backend.emit(exited());
+    tokio::time::sleep(SETTLED).await;
+    let answer = h.backend.hold_next_prompt();
+    let text = owner_says(&h, "hi").await;
+    tokio::time::sleep(SETTLED).await;
+    assert!(owner_read_to(&h) < text.seq);
+    assert!(h.state.get().unhandled.owner.is_some());
+    drop(answer);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_mark_that_keeps_failing_is_logged_once() {
+    let captured = Captured::default();
+    let _capture = capture(&captured);
+    let h = started().await;
+    for _ in 0..3 {
+        h.messenger
+            .fail_next("mark_read", server_error("unavailable"));
+    }
+    let answer = h.backend.hold_next_prompt();
+    let text = owner_says(&h, "hi").await;
+    turn_starts(&h).await;
+    tokio::time::sleep(SETTLED).await;
+    assert_eq!(owner_read_to(&h), text.seq);
+    assert_eq!(count(&captured, "mark_read_failed"), 1);
+    h.messenger
+        .fail_next("mark_read", server_error("unavailable"));
+    owner_says(&h, "/help").await;
+    assert_eq!(count(&captured, "mark_read_failed"), 2);
+    drop(answer);
 }
