@@ -80,6 +80,29 @@ pub async fn grant_messaging_runtime_access(pool: &PgPool, role: &str) -> Result
     transaction.commit().await
 }
 
+/// Grants `role` the drain access, or with `optional` skips it while the role does not exist.
+/// Returns whether it was granted. An existing volume of the bundled PostgreSQL has no audit
+/// roles until the operator creates them, and its init scripts never rerun.
+pub async fn grant_audit_drain_access_if(
+    pool: &PgPool,
+    role: &str,
+    optional: bool,
+) -> Result<bool, sqlx::Error> {
+    if optional && !audit_role_exists(pool, role).await? {
+        return Ok(false);
+    }
+    grant_audit_drain_access(pool, role).await.map(|()| true)
+}
+
+/// Whether the login `role` exists.
+pub async fn audit_role_exists(pool: &PgPool, role: &str) -> Result<bool, sqlx::Error> {
+    check(role)?;
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)")
+        .bind(role)
+        .fetch_one(pool)
+        .await
+}
+
 fn check(role: &str) -> Result<(), sqlx::Error> {
     if is_principal_name(role) {
         return Ok(());

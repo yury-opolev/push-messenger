@@ -11,8 +11,11 @@ Notable changes for consumers of push-messenger. Newest first.
   login), `push_audit_owner` (owner of the hot database `push_audit`) and the four group roles.
   None is a superuser. The chart generates `audit-db-password` and `audit-owner-db-password`.
   It builds `audit-database-url`, `audit-hot-database-url` and `audit-hot-owner-url` from them.
-  An init container of message-svc grants the drain role. PostgreSQL does not rerun init scripts.
-  An existing volume needs a one-time command: see "Bundled PostgreSQL" in docs/audit-trail.md.
+  An init container of message-svc grants the drain role, and skips it with a warning while the role is
+  missing (`PUSH_AUDIT_DRAIN_ROLE_OPTIONAL=1`). PostgreSQL does not rerun init scripts. The chart
+  keeps both passwords in the Secret even while audit is off (`postgres.auditPassword` and
+  `postgres.auditOwnerPassword` set your own). An existing volume needs a one-time SQL step in a set
+  order: see "Bundled PostgreSQL" in docs/audit-trail.md. The hot database must be `push_audit`.
   `deploy/minikube/audit-rehearsal.ps1` rehearses the trail on a local profile, with the webhook
   sink, and prints an Azure checklist. The audit docs now have profiles, a sizing formula and a
   list of residual risks. Parquet stays planned and refused.

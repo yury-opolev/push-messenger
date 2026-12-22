@@ -94,7 +94,7 @@ Each workload receives only the keys it uses, as individual `secretKeyRef`s (nev
 | `attachment-link-key` | message-svc only, when `attachments.enabled` (the default) | the HMAC key of attachment download links: standard base64 of at least 32 bytes, e.g. `openssl rand -base64 32`; generated (32 random bytes) for a chart-managed Secret |
 | `audit-database-url` | push-audit, when `auditService.enabled` with `postgres.external.auth: password` or the bundled PostgreSQL | message-svc's database as push-audit's drain role (docs/audit-trail.md) |
 | `audit-hot-database-url`, `audit-hot-owner-url` | push-audit, when `auditService.enabled` with a password login and `audit.hot.backend` `postgres` | the hot database as the service's login, and as its owner for `push-audit migrate` (docs/audit-trail.md) |
-| `audit-db-password`, `audit-owner-db-password` | Postgres empty-volume initialization, bundled PostgreSQL with `auditService.enabled` | the `push_audit` login password and the `push_audit_owner` password. Neither role is a superuser. |
+| `audit-db-password`, `audit-owner-db-password` | Postgres empty-volume initialization, bundled PostgreSQL | the `push_audit` login password and the `push_audit_owner` password. Neither role is a superuser. The chart keeps them even while audit is off. Set your own with `postgres.auditPassword` and `postgres.auditOwnerPassword`. |
 | the key named by `audit.sink.export[].secretKey` | push-audit, for a forwarding sink | the webhook signing secret, or the OTLP bearer token (docs/audit-trail.md, "Forwarding sinks"). The pod gets it as `PUSH_AUDIT_FORWARD_SECRET_<i>`. `auditService.forward.caConfigMap` and `.egress` set the extra authorities and the egress to the sinks. |
 
 The three `turn-*` keys may be named otherwise in a consumer-managed Secret:
@@ -737,7 +737,7 @@ The forwarding sinks use these variables. The chart sets them. Set them yourself
 | `PUSH_AUDIT_FORWARD_SECRET_<i>` | The secret of sink *i*, from the key `secretKey` of the consumer Secret. |
 | `PUSH_AUDIT_FORWARD_CA_FILE` | A PEM bundle of extra authorities. |
 
-With the bundled PostgreSQL the chart makes push-audit's roles on a new volume, and an init container of message-svc grants the drain role. An existing volume needs a one-time command: see [Bundled PostgreSQL](audit-trail.md#bundled-postgresql). The Secret keys are in the table above.
+With the bundled PostgreSQL the chart makes push-audit's roles on a new volume, and an init container of message-svc grants the drain role. An existing volume needs a one-time SQL step, in a set order: see [Bundled PostgreSQL](audit-trail.md#bundled-postgresql). Set `audit.hot.postgres.database` to `push_audit` there. The Secret keys are in the table above.
 
 ## In-cluster transport
 

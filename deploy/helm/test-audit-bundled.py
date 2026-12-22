@@ -108,6 +108,7 @@ def check_drain_grant(docs):
     assert init["args"] == ["migrate"]
     env = env_of(init)
     assert env["PUSH_AUDIT_DRAIN_ROLE"]["value"] == "push_audit"
+    assert env["PUSH_AUDIT_DRAIN_ROLE_OPTIONAL"]["value"] == "1", "a missing role must not stop message-svc"
     assert env["PUSH_DATABASE_URL"]["valueFrom"]["secretKeyRef"]["key"] == "database-url"
     audit = find(docs, "Deployment", "audit")["spec"]["template"]["spec"]
     for container in audit.get("initContainers", []) + audit["containers"]:
@@ -130,9 +131,24 @@ def check_off_and_refusals():
     assert "30-push-audit.sh" not in find(docs, "ConfigMap", "postgres-init")["data"]
     env = env_of(find(docs, "StatefulSet", "postgres")["spec"]["template"]["spec"]["containers"][0])
     assert "PUSH_AUDIT_DB_PASSWORD" not in env
+    data = find(docs, "Secret", "secrets")["stringData"]
+    for key in ("audit-db-password", "audit-owner-db-password"):
+        assert re.fullmatch(r"[A-Za-z0-9]{32}", data[key]), key + " must exist before audit is turned on"
+    assert "audit-database-url" not in data, "no audit URL while audit is off"
+    given = {"postgres": {"auditPassword": "LoginPass123", "auditOwnerPassword": "OwnerPass456"}}
+    data = find(render(dict(VALUES, **given)), "Secret", "secrets")["stringData"]
+    assert data["audit-db-password"] == "LoginPass123" and data["audit-owner-db-password"] == "OwnerPass456"
+    assert ":LoginPass123@" in data["audit-database-url"]
+    render(dict(VALUES, postgres={"auditPassword": "no spaces!"}), "postgres.auditPassword")
+    render(dict(VALUES, postgres={"auditOwnerPassword": "no spaces!"}), "postgres.auditOwnerPassword")
+    render(dict(VALUES, secrets={"existingSecret": "mine"}, postgres={"auditPassword": "LoginPass123"}),
+           "postgres.auditPassword")
     hot = json.loads(json.dumps(VALUES))
     hot["audit"]["hot"] = {"postgres": {"database": "push_messaging"}}
     render(hot, "audit.hot.postgres.database must differ")
+    other = json.loads(json.dumps(VALUES))
+    other["audit"]["hot"] = {"postgres": {"database": "trail_hot"}}
+    render(other, "audit.hot.postgres.database must be push_audit with the bundled PostgreSQL")
 
 
 def main():

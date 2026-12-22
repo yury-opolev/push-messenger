@@ -77,6 +77,8 @@ values would be silently ignored, so they are refused by name, never by value.
   "postgres.messagingPassword" .Values.postgres.messagingPassword
   "postgres.authPassword" .Values.postgres.authPassword
   "postgres.workerPassword" .Values.postgres.workerPassword
+  "postgres.auditPassword" .Values.postgres.auditPassword
+  "postgres.auditOwnerPassword" .Values.postgres.auditOwnerPassword
   "redis.password" .Values.redis.password
   "auth.signingKey" .Values.auth.signingKey
   "auth.linkKey" .Values.auth.linkKey

@@ -654,7 +654,11 @@ postgres:
   authPassword: ""
   # The password of the worker's own role, push_worker; the same rules.
   workerPassword: ""
-  storage: 1Gi
+  # The passwords of push-audit's login, push_audit, and of the owner of its hot database,
+  # push_audit_owner; the same rules. The chart keeps them in the Secret even while audit is
+  # off, so that the one-time SQL for an existing volume (docs/audit-trail.md) can read them.
+  auditPassword: ""
+  auditOwnerPassword: ""
   # Empty: the cluster's default storage class.
   storageClassName: ""
   resources:

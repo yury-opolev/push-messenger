@@ -10,14 +10,18 @@ in-namespace TLS echo pod. Sends messages with the smoke image, waits for the dr
 checks the hot store, asks push-admin for the status and an export, and checks the signed
 webhook copy. Then it deletes only that namespace. It does not provision a cluster.
 
-With -AzureArchiveUrl it also needs a cluster whose pods can use Azure workload identity
-(not minikube), and the Azure CLI signed in with rights on the container. It then uses that
-archive with its lock, and tries to delete and overwrite the locked start probe, which the
-container must refuse. Run the checklist it prints by hand for what a script cannot prove.
+With -AzureArchiveUrl it runs on any cluster that you select with -Cluster (a kube context),
+for example AKS, not on minikube. The pods use Azure workload identity (-AzureClientId, the
+identity of push-audit), the images come from -Registry at -ImageTag, and the Azure CLI must be
+signed in with rights on the container. It skips the local ingress, the dev mailbox and the
+smoke scenario, which need minikube, so send a few messages yourself before it waits for the
+drain. It uses the archive with its lock, and tries to delete and overwrite the locked start
+probe, which the container must refuse. Run the checklist it prints by hand for what a script
+cannot prove.
 .EXAMPLE
 deploy\minikube\audit-rehearsal.ps1 -Cluster push -Build
 .EXAMPLE
-deploy\minikube\audit-rehearsal.ps1 -Cluster aks-staging -AzureArchiveUrl https://account.blob.core.windows.net/audit-trail/push -AzureClientId 00000000-0000-0000-0000-000000000000
+deploy\minikube\audit-rehearsal.ps1 -Cluster aks-staging -AzureArchiveUrl https://account.blob.core.windows.net/audit-trail/push -AzureClientId 00000000-0000-0000-0000-000000000000 -Registry myregistry.azurecr.io/push-messenger -ImageTag 1.2.3
 #>
 [CmdletBinding()]
 param(
@@ -29,18 +33,29 @@ param(
     [ValidatePattern('^https://[a-z0-9]+\.blob\.core\.windows\.net/[a-z0-9-]+(/.*)?$')]
     [string] $AzureArchiveUrl,
     [ValidatePattern('^[0-9a-fA-F-]{36}$')]
-    [string] $AzureClientId
+    [string] $AzureClientId,
+    # With -AzureArchiveUrl: where the images are, as <registry>/<path>/<component>:<ImageTag>.
+    [ValidatePattern('^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)*$')]
+    [string] $Registry,
+    [ValidatePattern('^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$')]
+    [string] $ImageTag
 )
 
 $ErrorActionPreference = 'Stop'
-if ($AzureArchiveUrl -and -not $AzureClientId) { throw '-AzureArchiveUrl needs -AzureClientId.' }
+if ($AzureArchiveUrl -and -not ($AzureClientId -and $Registry -and $ImageTag)) {
+    throw '-AzureArchiveUrl needs -AzureClientId, -Registry and -ImageTag.'
+}
+if (-not $AzureArchiveUrl -and ($Registry -or $ImageTag -or $AzureClientId)) {
+    throw '-AzureClientId, -Registry and -ImageTag are for -AzureArchiveUrl only.'
+}
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $chart = Join-Path $root 'deploy\helm\push-messenger'
 $id = [Guid]::NewGuid().ToString('N').Substring(0, 8)
 $namespace = "push-audit-$id"
 $release = 'audit-check'
-$tag = if ($Build) { "audit-check-$id" } else { 'dev' }
+$tag = if ($AzureArchiveUrl) { $ImageTag } elseif ($Build) { "audit-check-$id" } else { 'dev' }
 $components = 'auth', 'message-svc', 'gateway', 'worker', 'smoke', 'audit'
+$imageKeys = @{ auth = 'auth'; 'message-svc' = 'messageSvc'; gateway = 'gateway'; worker = 'worker'; smoke = 'smoke'; audit = 'audit' }
 $created = $false
 
 function Invoke-Step([string] $What, [scriptblock] $Command) {
@@ -91,8 +106,10 @@ function Invoke-Manifest($Manifest) {
 
 function Invoke-Admin([string[]] $Arguments, [string] $Token) {
     $pod = "admin-$(New-RandomText 6)"
+    $image = if ($AzureArchiveUrl) { "$Registry/audit:$tag" } else { "push-messenger/audit:$tag" }
+    $pull = if ($AzureArchiveUrl) { 'IfNotPresent' } else { 'Never' }
     $output = kubectl --context $Cluster -n $namespace run $pod --rm -i --restart=Never `
-        --image "push-messenger/audit:$tag" --image-pull-policy=Never `
+        --image $image --image-pull-policy=$pull `
         --labels 'push.io/audit-admin-client=true' `
         --env "PUSH_ADMIN_URL=http://$release-audit-admin:8090" --env "PUSH_ADMIN_TOKEN=$Token" `
         --command -- /usr/local/bin/push-admin @Arguments
@@ -194,23 +211,30 @@ server.serve_forever()
             '--set', "azure.workloadIdentity.clientIds.audit=$AzureClientId") }
         else { @('--set', 'auditService.archiveUrl=file:///var/lib/push-audit/archive',
             '--set', 'auditService.unlockedArchive=true') }
+    # The dev mailbox, the minikube ingress and the smoke scenario are for minikube only.
+    $environment = if ($AzureArchiveUrl) {
+        @('--set', 'ingress.enabled=false', '--set', 'ingress.scheme=http', '--set', "ingress.host=audit-$id.local")
+    } else {
+        @('-f', (Join-Path $chart 'values-minikube.yaml'), '--set', "ingress.host=audit-$id.local")
+    }
+    $images = foreach ($component in $components) {
+        $key = $imageKeys[$component]
+        if ($AzureArchiveUrl) { '--set'; "images.$key.repository=$Registry/$component" }
+        '--set'; "images.$key.tag=$tag"
+    }
     $exportSink = '[{"type":"webhook","endpoint":"https://audit-echo:8443/audit","secretKey":"audit-forward-secret"}]'
     # No --wait: push-audit needs the two keys added to the chart's Secret just below.
     Invoke-Step 'install with the bundled PostgreSQL, push-audit and a webhook sink' {
         helm upgrade --install $release $chart --kube-context $Cluster --namespace $namespace `
-            -f (Join-Path $chart 'values-minikube.yaml') `
-            --set "ingress.host=audit-$id.local" `
-            --set-json "audit={`"enabled`":true,`"attachments`":`"hash`",`"retention`":{`"days`":30,`"deletedAccountDays`":30},`"sink`":{`"primary`":{`"type`":`"immutableBlob`",`"provider`":`"azure`",`"container`":`"audit-trail`",`"keyRef`":`"audit-trail-key`"},`"export`":$exportSink}}" `
+            @environment `
+            --set-json "audit={`"enabled`":true,`"attachments`":`"hash`",`"retention`":{`"days`":365,`"deletedAccountDays`":365},`"sink`":{`"primary`":{`"type`":`"immutableBlob`",`"provider`":`"azure`",`"container`":`"audit-trail`",`"keyRef`":`"audit-trail-key`"},`"export`":$exportSink}}" `
             --set auditService.enabled=true --set auditService.preview=true `
             --set-json 'auditService.volume={"emptyDir":{}}' `
             --set "auditService.stagingUrl=file:///var/lib/push-audit/staging" `
             --set auditService.key.secretName=audit-trail-key `
             --set auditService.admin.enabled=true --set auditService.admin.tokenSecretKey=audit-admin-token `
             --set auditService.forward.caConfigMap=audit-echo-ca `
-            @archive `
-            --set "images.auth.tag=$tag" --set "images.messageSvc.tag=$tag" `
-            --set "images.gateway.tag=$tag" --set "images.worker.tag=$tag" `
-            --set "images.smoke.tag=$tag" --set "images.audit.tag=$tag"
+            @archive @images
     }
     $patch = @{ stringData = @{ 'audit-admin-token' = $adminToken; 'audit-forward-secret' = $forwardSecret } } | ConvertTo-Json -Compress
     Invoke-Step 'add the operator token and the signing secret to the chart Secret' {
@@ -221,8 +245,12 @@ server.serve_forever()
             kubectl --context $Cluster -n $namespace rollout status "deployment/$release-$deployment" --timeout=600s
         }
     }
-    Invoke-Step 'run the deployed smoke scenario, which sends messages' {
-        helm test $release --kube-context $Cluster --namespace $namespace --logs --timeout 6m
+    if ($AzureArchiveUrl) {
+        Read-Host 'Send a few messages in a recorded conversation now, then press Enter' | Out-Null
+    } else {
+        Invoke-Step 'run the deployed smoke scenario, which sends messages' {
+            helm test $release --kube-context $Cluster --namespace $namespace --logs --timeout 6m
+        }
     }
 
     Wait-Until 'the outbox to drain' { (Invoke-Sql 'push_messaging' 'SELECT count(*) FROM messaging.audit_outbox') -eq '0' }
@@ -234,10 +262,11 @@ server.serve_forever()
     $status = Invoke-Admin @('audit', 'status') $adminToken
     if (-not ($status -join "`n")) { throw 'push-admin audit status printed nothing.' }
     $conversation = Invoke-Sql 'push_messaging' 'SELECT conversation_id FROM messaging.conversation LIMIT 1'
+    $filter = if ($conversation) { @('--conversation', $conversation) } else { @() }
     $today = [DateTime]::UtcNow.ToString('yyyy-MM-dd')
-    Invoke-Admin @('audit', 'export', '--from', $today, '--to', $today, '--conversation', $conversation,
-        '--out', "/var/push-audit-exports/rehearsal") $adminToken | Out-Host
-    Write-Host 'PASS: push-admin status and the export of one conversation.'
+    Invoke-Admin (@('audit', 'export', '--from', $today, '--to', $today) + $filter +
+        @('--out', '/var/push-audit-exports/rehearsal')) $adminToken | Out-Host
+    Write-Host 'PASS: push-admin status and the export.'
 
     $logs = kubectl --context $Cluster -n $namespace logs audit-echo
     if ($LASTEXITCODE -ne 0 -or "$logs" -notmatch 'ECHO \d+ v1=[0-9a-f]{64} \d+') {

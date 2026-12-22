@@ -172,6 +172,8 @@ grants push-audit's login the drain role there. push-audit never owns or alters 
           key: database-url
     - name: PUSH_AUDIT_DRAIN_ROLE
       value: push_audit
+    - name: PUSH_AUDIT_DRAIN_ROLE_OPTIONAL
+      value: "1"
   resources:
     requests:
       cpu: 50m
@@ -313,6 +315,9 @@ file, never as a variable. With workload identity push.identityEnv gives the tok
 {{- end -}}
 {{- if eq $hot.postgres.database .Values.postgres.external.databases.messaging -}}
 {{- fail "audit.hot.postgres.database must differ from postgres.external.databases.messaging: each database has its own migrations" -}}
+{{- end -}}
+{{- if and .Values.postgres.enabled (ne $hot.postgres.database "push_audit") -}}
+{{- fail "audit.hot.postgres.database must be push_audit with the bundled PostgreSQL: its init script creates only that database" -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

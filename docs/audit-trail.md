@@ -566,16 +566,35 @@ The bundled PostgreSQL (`postgres.enabled`) is meant for local use and small tri
 - The Secret gets `audit-db-password` and `audit-owner-db-password`, 32 random letters and digits that stay the same on upgrades. It gets `audit-database-url`, `audit-hot-database-url` and `audit-hot-owner-url` from them.
 - An init container of message-svc runs `push-message-svc migrate` with `PUSH_AUDIT_DRAIN_ROLE=push_audit`. It uses message-svc's own owner login, so push-audit never gets more than the outbox rights.
 
-PostgreSQL runs init scripts only on an empty volume. An existing installation keeps its volume, so it has no such roles. push-audit then fails to connect, and its log says so. Run this once, with the superuser, before you turn the audit service on. The passwords come from the Secret that the upgrade has made or that you provide:
+PostgreSQL runs init scripts only on an empty volume. An existing installation keeps its volume, so it has no such roles. Do the steps in this order:
+
+1. Upgrade the chart with `auditService.enabled: false`. The Secret now holds `audit-db-password` and `audit-owner-db-password`, even with audit off. You may set your own with `postgres.auditPassword` and `postgres.auditOwnerPassword`, letters and digits only.
+2. Run the SQL below once, as the superuser. It reads the passwords from the Secret.
+3. Turn `auditService.enabled` on.
 
 ```sh
 kubectl exec -i <release>-postgres-0 -- psql -U push -d postgres \
   --set=login_password="$(kubectl get secret <release>-secrets -o jsonpath='{.data.audit-db-password}' | base64 -d)" \
-  --set=owner_password="$(kubectl get secret <release>-secrets -o jsonpath='{.data.audit-owner-db-password}' | base64 -d)" \
-  < 30-push-audit.sh-body.sql
+  --set=owner_password="$(kubectl get secret <release>-secrets -o jsonpath='{.data.audit-owner-db-password}' | base64 -d)" <<'SQL'
+CREATE ROLE push_audit_writer NOLOGIN;
+CREATE ROLE push_audit_export NOLOGIN;
+CREATE ROLE push_audit_maintenance NOLOGIN;
+CREATE ROLE push_audit_keys NOLOGIN;
+CREATE ROLE push_audit LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD :'login_password';
+CREATE ROLE push_audit_owner LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD :'owner_password';
+GRANT push_audit_writer, push_audit_export, push_audit_maintenance, push_audit_keys TO push_audit;
+CREATE DATABASE push_audit OWNER push_audit_owner;
+REVOKE ALL ON DATABASE push_audit FROM PUBLIC;
+GRANT CONNECT ON DATABASE push_audit TO push_audit;
+GRANT CONNECT ON DATABASE push_messaging TO push_audit;
+SQL
 ```
 
-The file is the SQL between the `<<'SQL'` lines of the key `30-push-audit.sh` in the ConfigMap `<release>-postgres-init`. Print it with `kubectl get configmap <release>-postgres-init -o jsonpath='{.data.30-push-audit\.sh}'`. Never give push-audit the superuser as a shortcut. The bundled server has one superuser, `push`, which can read everything, including the outbox. For production use an external PostgreSQL.
+The same statements are in the key `30-push-audit.sh` of the ConfigMap `<release>-postgres-init`, once audit is on.
+
+If message-svc starts before the roles exist, its grant step logs a warning and skips the grant. message-svc still runs. push-audit cannot connect until the roles exist, and its log says so. Run the SQL, then restart message-svc once so that it grants the drain role.
+
+If a password in the Secret differs from the role's, push-audit fails to sign in. Repair it with `ALTER ROLE push_audit PASSWORD '<value>'` and the same for `push_audit_owner`, as the superuser. Use the value in the Secret. Never give push-audit the superuser as a shortcut. The bundled server has one superuser, `push`, which can read everything, including the outbox. For production use an external PostgreSQL.
 
 ### Limits
 
