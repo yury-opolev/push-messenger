@@ -28,3 +28,35 @@ impl Seen {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn conversation() -> ConversationId {
+        ConversationId(uuid::Uuid::from_u128(1))
+    }
+
+    fn last_seq() -> i64 {
+        i64::try_from(SEEN).unwrap()
+    }
+
+    #[test]
+    fn a_message_is_first_delivered_once() {
+        let mut seen = Seen::default();
+        assert!(seen.first_delivery(conversation(), 1));
+        assert!(!seen.first_delivery(conversation(), 1));
+    }
+
+    #[test]
+    fn the_oldest_message_is_forgotten_when_there_are_too_many() {
+        let mut seen = Seen::default();
+        for seq in 0..=last_seq() {
+            assert!(seen.first_delivery(conversation(), seq));
+        }
+        assert_eq!(seen.messages.len(), SEEN);
+        assert_eq!(seen.order.len(), SEEN);
+        assert!(!seen.first_delivery(conversation(), 1), "still remembered");
+        assert!(seen.first_delivery(conversation(), 0), "forgotten");
+    }
+}
