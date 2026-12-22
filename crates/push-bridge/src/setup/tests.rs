@@ -834,23 +834,33 @@ fn a_lost_answer_is_made_good_with_a_real_key() {
     assert!(!log.contains(CODE));
 }
 
+/// Each problem that is named, once. A new one that is not named here does not compile.
+macro_rules! every_problem {
+    ($($name:ident),*) => {{
+        match SetupProblem::Failed {
+            $(SetupProblem::$name)|* => {}
+        }
+        [$(SetupProblem::$name),*]
+    }};
+}
+
 /// The tray's test compares its sentences with the same list.
 #[test]
 fn every_problem_is_answered_with_a_code_of_the_shared_list() {
-    let problems = [
-        SetupProblem::BadRequest,
-        SetupProblem::BadServer,
-        SetupProblem::BadName,
-        SetupProblem::AlreadySetUp,
-        SetupProblem::Busy,
-        SetupProblem::NoFolder,
-        SetupProblem::NoCoda,
-        SetupProblem::KeyFailed,
-        SetupProblem::CodeRefused,
-        SetupProblem::KeyInUse,
-        SetupProblem::RateLimited,
-        SetupProblem::Unreachable,
-        SetupProblem::Failed,
+    let problems = every_problem![
+        BadRequest,
+        BadServer,
+        BadName,
+        AlreadySetUp,
+        Busy,
+        NoFolder,
+        NoCoda,
+        KeyFailed,
+        CodeRefused,
+        KeyInUse,
+        RateLimited,
+        Unreachable,
+        Failed
     ];
     let written: std::collections::BTreeSet<String> = problems
         .into_iter()

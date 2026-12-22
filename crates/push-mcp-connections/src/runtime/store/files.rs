@@ -112,7 +112,25 @@ pub(super) fn read_bounded(
     Ok(Some(bytes))
 }
 
+/// How a replacement or a removal is tried.
+type Attempts = fn(&mut dyn FnMut() -> std::io::Result<()>) -> std::io::Result<()>;
+
+fn once(attempt: &mut dyn FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    attempt()
+}
+
+/// Writes a credential file. It waits a short time for a file that something else holds,
+/// so it belongs on a thread that may block.
 pub(super) fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_with(path, bytes, platform::while_held)
+}
+
+/// [`write`] with one try, for the diagnostics: they write where a line is logged.
+pub(super) fn write_once(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_with(path, bytes, once)
+}
+
+fn write_with(path: &Path, bytes: &[u8], attempts: Attempts) -> Result<(), String> {
     validate_file(path)?;
     let temp = path.with_extension(format!("{}.tmp", oauth2::CsrfToken::new_random().secret()));
     let result = (|| {
@@ -121,10 +139,10 @@ pub(super) fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
         file.sync_all()?;
         drop(file);
         platform::validate(&temp, false)?;
-        platform::replace(&temp, path)?;
+        attempts(&mut || platform::replace(&temp, path))?;
         platform::sync_parent(path)
     })();
-    let cleanup = match platform::remove(&temp) {
+    let cleanup = match attempts(&mut || fs::remove_file(&temp)) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
@@ -134,9 +152,19 @@ pub(super) fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .map_err(|error| io_error("encrypted credential file write failed", error))
 }
 
+/// Removes a credential file, waiting as [`write`] does.
 pub(super) fn remove(path: &Path) -> Result<(), String> {
+    remove_with(path, platform::while_held)
+}
+
+/// [`remove`] with one try, for the diagnostics.
+pub(super) fn remove_once(path: &Path) -> Result<(), String> {
+    remove_with(path, once)
+}
+
+fn remove_with(path: &Path, attempts: Attempts) -> Result<(), String> {
     // unlink removes a link itself, never its target.
-    match platform::remove(path) {
+    match attempts(&mut || fs::remove_file(path)) {
         Ok(()) => platform::sync_parent(path)
             .map_err(|error| io_error("encrypted credential file deletion failed", error)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -164,7 +192,7 @@ pub(super) fn cleanup_temporary(root: &Path, owned: fn(&str) -> bool) -> Result<
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
         if owned(name) && validate_file(&entry.path())? {
-            remove(&entry.path())?;
+            remove_once(&entry.path())?;
         }
     }
     Ok(())

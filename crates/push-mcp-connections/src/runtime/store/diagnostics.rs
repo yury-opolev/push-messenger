@@ -30,11 +30,11 @@ impl PrivateDirectory {
     }
 
     pub fn write(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
-        super::files::write(&self.path(name)?, bytes)
+        super::files::write_once(&self.path(name)?, bytes)
     }
 
     pub fn remove(&self, name: &str) -> Result<(), String> {
-        super::files::remove(&self.path(name)?)
+        super::files::remove_once(&self.path(name)?)
     }
 
     pub fn cleanup_temporary(&self) -> Result<(), String> {

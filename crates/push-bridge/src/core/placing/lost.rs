@@ -20,7 +20,7 @@ pub(in crate::core) type Lost = Vec<(Option<Peer>, usize)>;
 
 impl<M: Messenger> Core<M> {
     /// Asks who wrote the lost texts when the owner may hear of them now.
-    pub(in crate::core) fn tell_lost(&self) {
+    pub(in crate::core) fn tell_lost(&mut self) {
         let state = self.state.get().unhandled;
         let now = self.clock.now_ms();
         let every = i64::try_from(TOLD_EVERY.as_millis()).unwrap_or(i64::MAX);
@@ -35,13 +35,8 @@ impl<M: Messenger> Core<M> {
         }
         // The policy keeps every contact out: none of their texts was meant to arrive.
         let is_told = self.inbound != InboundPolicy::OwnerOnly;
-        self.save(|state| {
-            state.unhandled.lost.clear();
-            if is_told {
-                state.unhandled.told_at_ms = Some(now);
-            }
-        });
-        if !is_told {
+        // Told only once it is marked: else each tick would tell it again.
+        if !self.mark_lost_as_told(is_told.then_some(now)) || !is_told {
             return;
         }
         let (messenger, internal) = (self.messenger.clone(), self.internal.clone());
@@ -66,6 +61,23 @@ impl<M: Messenger> Core<M> {
                 }
             }
         });
+    }
+
+    /// Takes the lost texts out of `state.json`; whether that worked. `told_at_ms` is set
+    /// when the owner is about to hear of them.
+    fn mark_lost_as_told(&mut self, told_at_ms: Option<i64>) -> bool {
+        let written = self.state.update(|state| {
+            state.unhandled.lost.clear();
+            if told_at_ms.is_some() {
+                state.unhandled.told_at_ms = told_at_ms;
+            }
+        });
+        let is_failing = written.is_err();
+        if is_failing && !self.contacts.waiting.is_telling_failing {
+            tracing::warn!(event = "state_save_failed");
+        }
+        self.contacts.waiting.is_telling_failing = is_failing;
+        !is_failing
     }
 
     pub(super) fn lost_named(&mut self, lost: Lost) {

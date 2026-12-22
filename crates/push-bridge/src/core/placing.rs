@@ -74,6 +74,8 @@ pub(super) struct Waiting {
     lost: BTreeMap<UserId, usize>,
     /// The last write of where texts wait failed. It is logged once, not at each tick.
     is_save_failing: bool,
+    /// The same for marking the lost texts as told (see [`lost`]).
+    is_telling_failing: bool,
 }
 
 #[derive(Default)]
@@ -203,6 +205,9 @@ impl<M: Messenger> Core<M> {
                 waiting.lost.clear();
                 if is_written {
                     waiting.note_save(false);
+                } else {
+                    // Nothing is left to write: a later failure is a new one.
+                    waiting.is_save_failing = false;
                 }
             }
             Err(_) => waiting.note_save(true),

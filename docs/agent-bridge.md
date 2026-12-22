@@ -418,6 +418,7 @@ The answer is one line on standard output. The exit code is 0 or 1:
 | `busy` | another `setup` of the same user runs. Wait a moment and try again |
 | `key_failed` | the key could not be opened or made |
 | `code_refused` | the code is wrong, used or too old |
+| `rate_limited` | the server has had too many tries. Wait a few minutes |
 | `unreachable` | the server did not answer, or it is no push-messenger |
 | `failed` | anything else. Standard error says what is known, such as a wrong clock or agents that are switched off |
 
