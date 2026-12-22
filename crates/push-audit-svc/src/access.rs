@@ -101,10 +101,11 @@ impl AccessLog for PgAccessLog {
         let mut drain = Drain::connect(&self.connector.options())
             .await
             .map_err(|error| failed(&error))?;
-        let queued = queue(&mut drain.connection, &record).await;
-        let closed = drain.close().await;
-        queued.map_err(|error| failed(&error))?;
-        closed.map_err(|error| failed(&error))
+        let queued = queue(&mut drain.connection, &record)
+            .await
+            .map_err(|error| failed(&error));
+        let closed = drain.close().await.map_err(|error| failed(&error));
+        queued.and(closed)
     }
 }
 
@@ -132,17 +133,14 @@ pub fn access_record(version: &str, entry: &AccessEntry, at: chrono::DateTime<Ut
 
 /// Logs the access on the `security` target. Never a token, and never a record.
 pub fn security_line(entry: &AccessEntry) {
-    tracing::info!(
-        target: "security",
-        event = "audit.admin.access",
-        action = ?entry.action,
-        actor = %entry.actor.id,
-        session = %entry.actor.session,
-        ip = entry.actor.client_ip.as_deref().unwrap_or("unknown"),
-        records = entry.records,
-        target_name = entry.target.as_deref(),
-        "an admin accessed the audit trail"
+    let (actor, session) = (&entry.actor.id, &entry.actor.session);
+    let (ip, records) = (
+        entry.actor.client_ip.as_deref().unwrap_or("unknown"),
+        entry.records,
     );
+    let (action, target_name) = (&entry.action, entry.target.as_deref());
+    tracing::info!(target: "security", event = "audit.admin.access", action = ?action, actor = %actor,
+        session = %session, ip, records, target_name, "an admin accessed the audit trail");
 }
 
 #[cfg(test)]

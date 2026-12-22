@@ -34,7 +34,7 @@ fn an_unknown_command_exits_with_the_usage_code() {
 
 #[test]
 fn a_command_without_a_server_exits_with_the_setup_code_naming_the_variable() {
-    let output = push_admin().arg("status").output().unwrap();
+    let output = push_admin().args(["audit", "status"]).output().unwrap();
 
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     let error = String::from_utf8_lossy(&output.stderr);
