@@ -288,6 +288,9 @@ impl<M: Messenger> Core<M> {
         text: String,
         taken: Taken,
     ) {
+        if !self.lets_contact_through(user) {
+            return;
+        }
         if let Some(conversation) = chat.direct() {
             let working = self.labels.working.clone();
             self.contact_activity(conversation, ActivityState::Working, Some(&working))
@@ -323,6 +326,7 @@ impl<M: Messenger> Core<M> {
         chat: ContactChat,
         result: Result<(), BackendError>,
     ) {
+        self.approvals.contact_prompted(self.turn.is_some());
         if let Err(error) = result {
             tracing::warn!(
                 event = "contact_prompt_failed",
@@ -500,6 +504,7 @@ impl<M: Messenger> Core<M> {
         if let Some(card) = request.card {
             self.cards.close(card);
         }
+        let answer = self.contact_answer(request.user, answer);
         if let Some(responder) = request.responder {
             responder.answer(answer);
         }

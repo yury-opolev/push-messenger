@@ -9,7 +9,7 @@ const SETUP_WRONG_CODE = "The code is wrong, used or too old. Make a new agent i
 const SETUP_FOCUS = new Map([
   [SETUP_WRONG_CODE, "setupCode"],
   ["The server could not be reached. Check the address and try again.", "setupServer"],
-  ["The address must start with https://.", "setupServer"],
+  ["Use only the address, such as https://chat.example.com.", "setupServer"],
   ["Use 1 to 32 small letters, digits and dashes. Start with a letter.", "setupName"],
   ["This computer already has an agent with that name. Choose another name.", "setupName"],
   ["That folder does not exist.", "setupFolder"],

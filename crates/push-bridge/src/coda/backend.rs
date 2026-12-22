@@ -1,6 +1,7 @@
 //! [`CodaBackend`]: the [`Backend`] that drives `coda serve`.
 
 mod contact;
+mod process;
 
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
@@ -19,6 +20,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 pub use super::frame::contact_frame;
 use super::mcp_config::{ToolsLink, USER_MCP_DIR_ENV, write_backend_mcp_config};
 use super::rpc::{Incoming, RpcError, RpcPeer};
+use super::start_goal;
 use crate::backend::{
     Answer, Backend, BackendCommand, BackendError, BackendEvent, BackendRequest, BackendStatus,
     Capability, CommandReply, ContactId, ContactInfo, ErrorKind, NotRestored, PendingMessages,
@@ -268,6 +270,9 @@ struct Session {
     /// The process's permission mode; `None` while a change is unconfirmed or failed.
     mode: Mutex<Option<PermissionMode>>,
     version: Mutex<Option<String>>,
+    /// It has opened a session: a new one needs another process ([`process`]).
+    is_opened: AtomicBool,
+    choice: Mutex<process::Choice>,
     /// Stopped on purpose: its end is not reported as [`BackendEvent::Exited`].
     retired: AtomicBool,
     kill: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -299,6 +304,8 @@ impl Session {
             mode: Mutex::new(Some(mode)),
             version: Mutex::new(None),
             retired: AtomicBool::new(false),
+            is_opened: AtomicBool::new(false),
+            choice: Mutex::default(),
             kill: Mutex::new(Some(spawned.kill)),
             tracker: Mutex::new(Tracker::default()),
             steering_images: AtomicBool::new(false),
@@ -989,13 +996,20 @@ pub struct CodaBackend {
     /// The owner's chat is recorded for audit: Coda's serve protocol has no system context
     /// to add to, so each owner prompt and steer starts with the recorded line.
     recorded: AtomicBool,
+    /// Each Coda process has a goal from its start.
+    starts_with_goal: bool,
 }
 
 impl CodaBackend {
     /// Runs `coda serve` as configured.
     pub fn new(config: CodaConfig, events: mpsc::UnboundedSender<BackendEvent>) -> Self {
         let exe = config.exe.clone();
-        Self::with_launcher(Arc::new(ProcessLauncher::new(config)), events).with_executable(exe)
+        let inherited = std::env::var_os(start_goal::GOAL_ENV);
+        let starts_with_goal = start_goal::starts_with_goal(&config.args, inherited.as_deref());
+        let launcher = Arc::new(ProcessLauncher::new(config));
+        let mut backend = Self::with_launcher(launcher, events).with_executable(exe);
+        backend.starts_with_goal = starts_with_goal;
+        backend
     }
 
     /// Reports `path` as the program file ([`Backend::executable`]).
@@ -1071,6 +1085,7 @@ impl CodaBackend {
             connections: None,
             tools_written: AtomicBool::new(false),
             recorded: AtomicBool::new(false),
+            starts_with_goal: false,
         }
     }
 
@@ -1122,6 +1137,65 @@ impl CodaBackend {
         Ok(())
     }
 
+    /// `initialize` for `options` in the process of `session`.
+    async fn open(session: &Session, options: &StartOptions) -> Result<Started, BackendError> {
+        const METHOD: &str = "initialize";
+        let mut params = json!({
+            "protocolVersion": PROTOCOL_VERSION,
+            "clientInfo": CLIENT_INFO,
+            "clientCapabilities": { "stateEvents": true },
+        });
+        if let Some(id) = &options.session {
+            params["sessionId"] = json!(id);
+        }
+        if options.restore {
+            params["restore"] = json!(true);
+        }
+        let result = match session
+            .call(METHOD, params.clone(), Some(INITIALIZE_TIMEOUT))
+            .await
+        {
+            Err(failure)
+                if options.restore
+                    && failure.code.parse::<i64>() == Ok(UNSUPPORTED_RESTART_FORMAT) =>
+            {
+                // A newer Coda saved the state: the session opens without it.
+                tracing::warn!(event = "restore_unsupported_format");
+                if let Some(fields) = params.as_object_mut() {
+                    fields.remove("restore");
+                }
+                let mut result = session
+                    .call(METHOD, params, Some(INITIALIZE_TIMEOUT))
+                    .await?;
+                result["restored"] = json!({
+                    "applied": false,
+                    "ignoredReason": "unsupportedFormat",
+                });
+                result
+            }
+            other => other?,
+        };
+        let session_id = opened_id(&result)?;
+        if supported(&result, "state.turnEvents") {
+            lock(&session.tracker).state_events = true;
+        }
+        let steering_images = supported(&result, "steering.images");
+        session
+            .steering_images
+            .store(steering_images, Ordering::SeqCst);
+        let version = version_text(&result);
+        *lock(&session.version) = version.clone();
+        if *lock(&session.mode) != Some(options.permission_mode) {
+            session.set_permission_mode(options.permission_mode).await?;
+        }
+        Ok(Started {
+            session_id,
+            engine_instance: optional_text(&result, "engineInstanceId"),
+            version,
+            restored: restored(&result),
+        })
+    }
+
     /// One `session/steer` with `params`.
     async fn steer_params(&self, params: Value) -> Result<SteerOutcome, BackendError> {
         const METHOD: &str = "session/steer";
@@ -1137,6 +1211,16 @@ impl CodaBackend {
             None => SteerOutcome::Rejected("rejected".to_owned()),
         })
     }
+}
+
+/// The session id in `initialize`'s `result`.
+fn opened_id(result: &Value) -> Result<String, BackendError> {
+    optional_text(result, "sessionId").ok_or_else(|| BackendError {
+        method: "initialize".to_owned(),
+        code: "protocol".to_owned(),
+        message: "Coda sent no session id".to_owned(),
+        kind: ErrorKind::Other,
+    })
 }
 
 /// Whether `initialize`'s `result` advertises the capability `name`.
@@ -1197,6 +1281,10 @@ impl Backend for CodaBackend {
         self.tools_written.load(Ordering::SeqCst)
     }
 
+    fn starts_with_goal(&self) -> bool {
+        self.starts_with_goal
+    }
+
     /// The framed text ([`contact_frame`]) as a prompt; while a turn runs, as a steer.
     async fn contact_prompt(
         &self,
@@ -1209,101 +1297,17 @@ impl Backend for CodaBackend {
     }
 
     async fn start(&self, options: StartOptions) -> Result<Started, BackendError> {
-        const METHOD: &str = "initialize";
         let _lifecycle = self.lifecycle.lock().await;
         self.set_recorded(options.recorded);
-        let current = lock(&self.active).clone();
-        let reusable = current
-            .as_ref()
-            .filter(|session| session.is_running() && session.folder == options.folder)
-            .cloned();
-        let session = match reusable {
-            Some(session) => session,
-            None => {
-                let old = lock(&self.active).take();
-                if let Some(old) = old {
-                    old.retire().await;
-                }
-                let env = self.spawn_env(&options.folder);
-                let spawned = self
-                    .launcher
-                    .spawn(&options.folder, options.permission_mode, &env)
-                    .await
-                    .map_err(|error| BackendError {
-                        method: "spawn".to_owned(),
-                        code: "spawn".to_owned(),
-                        message: format!("cannot start Coda: {error}"),
-                        kind: ErrorKind::NotRunning,
-                    })?;
-                let session = Session::launch(
-                    spawned,
-                    options.folder.clone(),
-                    options.permission_mode,
-                    self.events.clone(),
-                );
-                *lock(&self.active) = Some(Arc::clone(&session));
-                session
-            }
-        };
-        let mut params = json!({
-            "protocolVersion": PROTOCOL_VERSION,
-            "clientInfo": CLIENT_INFO,
-            "clientCapabilities": { "stateEvents": true },
-        });
-        if let Some(id) = &options.session {
-            params["sessionId"] = json!(id);
+        let session = self.process_for(&options).await?;
+        let started = Self::open(&session, &options).await;
+        match &started {
+            Ok(_) => self.opened(&session).await,
+            Err(error) if error.kind == ErrorKind::SessionNotFound => {}
+            // Nobody knows what this process has opened or restored: no text may reach it.
+            Err(_) => session.retire().await,
         }
-        if options.restore {
-            params["restore"] = json!(true);
-        }
-        let result = match session
-            .call(METHOD, params.clone(), Some(INITIALIZE_TIMEOUT))
-            .await
-        {
-            Err(failure)
-                if options.restore
-                    && failure.code.parse::<i64>() == Ok(UNSUPPORTED_RESTART_FORMAT) =>
-            {
-                // A newer Coda saved the state: the session opens without it.
-                tracing::warn!(event = "restore_unsupported_format");
-                if let Some(fields) = params.as_object_mut() {
-                    fields.remove("restore");
-                }
-                let mut result = session
-                    .call(METHOD, params, Some(INITIALIZE_TIMEOUT))
-                    .await?;
-                result["restored"] = json!({
-                    "applied": false,
-                    "ignoredReason": "unsupportedFormat",
-                });
-                result
-            }
-            other => other?,
-        };
-        let session_id = optional_text(&result, "sessionId").ok_or_else(|| BackendError {
-            method: METHOD.to_owned(),
-            code: "protocol".to_owned(),
-            message: "Coda sent no session id".to_owned(),
-            kind: ErrorKind::Other,
-        })?;
-        if supported(&result, "state.turnEvents") {
-            lock(&session.tracker).state_events = true;
-        }
-        let steering_images = supported(&result, "steering.images");
-        session
-            .steering_images
-            .store(steering_images, Ordering::SeqCst);
-        let version = version_text(&result);
-        *lock(&session.version) = version.clone();
-        if *lock(&session.mode) != Some(options.permission_mode) {
-            session.set_permission_mode(options.permission_mode).await?;
-        }
-        Ok(Started {
-            session_id,
-            engine_instance: optional_text(&result, "engineInstanceId"),
-            version,
-            restored: restored(&result),
-        })
+        started
     }
 
     async fn stop(&self) {
@@ -1411,18 +1415,8 @@ impl Backend for CodaBackend {
                 let result = Self::simple(session, "session/models", params, timeout).await?;
                 Ok(reply(format_models(&result)))
             }
-            BackendCommand::SetModel(model) => {
-                let params = json!({ "model": model });
-                let result = Self::simple(session, "session/setModel", params, timeout).await?;
-                let model = optional_text(&result, "model").unwrap_or(model);
-                Ok(reply(format!("Model: {model}.")))
-            }
-            BackendCommand::SetEffort(effort) => {
-                let params = json!({ "effort": effort });
-                let result = Self::simple(session, "session/setEffort", params, timeout).await?;
-                let effort = optional_text(&result, "applied").unwrap_or(effort);
-                Ok(reply(format!("Effort: {effort}.")))
-            }
+            BackendCommand::SetModel(model) => Self::set_model(session, model).await,
+            BackendCommand::SetEffort(effort) => Self::set_effort(session, effort).await,
             BackendCommand::SetPermissionMode(mode) => {
                 let applied = session.set_permission_mode(mode).await?;
                 Ok(reply(format!("Permission mode: {applied}.")))

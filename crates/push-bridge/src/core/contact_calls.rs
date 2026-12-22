@@ -26,6 +26,7 @@ use tokio::time::{Duration, Instant};
 use super::Core;
 use super::calling::Purpose;
 use super::contacts::ContactChat;
+use super::control::approvals::CONTACTS_HELD_BACK;
 use crate::actions::{ActionCode, ActionResult};
 use crate::messenger::{Messenger, Peer};
 use crate::state::PendingKind;
@@ -77,6 +78,11 @@ impl<M: Messenger> Core<M> {
             Some(ActionResult::new(
                 ActionCode::Unavailable,
                 "the backend does not talk with contacts",
+            ))
+        } else if self.approvals.may_be_off() {
+            Some(ActionResult::new(
+                ActionCode::Unavailable,
+                CONTACTS_HELD_BACK,
             ))
         } else {
             None

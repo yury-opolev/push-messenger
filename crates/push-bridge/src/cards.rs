@@ -100,17 +100,34 @@ pub fn permission_card(backend: &str, tool: &str, preview: &str, folder: &Path) 
     )
 }
 
-/// `agent.approval@1` asking to turn approvals off until `/new`.
-pub fn bypass_card(backend: &str) -> CardPlan {
+/// `agent.approval@1` asking to turn approvals off until `/new`. `holds_contacts`: the
+/// conversation "holds" or "may hold" texts from contacts.
+pub fn bypass_card(backend: &str, holds_contacts: Option<&str>) -> CardPlan {
+    let contacts = holds_contacts.map(|holds| {
+        format!(
+            "\n\nThis conversation {holds} texts from contacts, and {backend} still reads \
+             them. Send /new first to leave them out."
+        )
+    });
     let details = format!(
-        "{backend} will run every tool without asking until /new. Approve to switch to bypassPermissions."
+        "{backend} will run every tool without asking until /new. Until approvals are on \
+         again, texts and calls from your contacts do not reach {backend}. Approve to switch \
+         to bypassPermissions.{}\n\nA schedule runs with the approvals of that moment: while \
+         they are off, it asks nobody. /schedule list shows the schedules.",
+        contacts.unwrap_or_default()
     );
     approval(
         "Turn off approvals?".to_owned(),
         &details,
         None,
         CardKind::Bypass,
-        "Turn off approvals until you start a new session? Approve or reject?".to_owned(),
+        format!(
+            "Turn off approvals until you start a new session? {}Your contacts are held back \
+             meanwhile. Approve or reject?",
+            holds_contacts
+                .map(|holds| format!("This conversation {holds} texts from contacts. "))
+                .unwrap_or_default()
+        ),
     )
 }
 
@@ -470,20 +487,23 @@ mod tests {
 
     #[test]
     fn a_bypass_card_is_a_valid_approval() {
-        let plan = bypass_card("Coda");
+        let plan = bypass_card("Coda", None);
         let card = plan.card.as_deref().unwrap();
         let body = valid(card, "agent.approval@1");
         assert_eq!(
             param(&body, "title").as_deref(),
             Some("Turn off approvals?")
         );
-        assert!(param(&body, "details").unwrap().contains("until /new"));
+        let details = param(&body, "details").unwrap();
+        assert!(details.contains("until /new"));
+        assert!(details.contains("texts and calls from your contacts do not reach Coda"));
         assert_eq!(plan.offered, offered(card, "agent.approval@1"));
         assert_eq!(plan.kind, CardKind::Bypass);
         assert_eq!(plan.title, "Turn off approvals?");
         assert_eq!(
             plan.spoken,
-            "Turn off approvals until you start a new session? Approve or reject?"
+            "Turn off approvals until you start a new session? Your contacts are held back \
+             meanwhile. Approve or reject?"
         );
     }
 

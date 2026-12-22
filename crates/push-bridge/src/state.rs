@@ -1,5 +1,6 @@
-//! The bridge's state: `state.json` next to `config.json`. Nothing in it is secret:
-//! tokens stay in memory ([`BridgeSecretStore`]) and the key stays in key storage.
+//! The bridge's state: `state.json` next to `config.json`. It holds no token and
+//! no key: tokens stay in memory ([`BridgeSecretStore`]) and the key stays in key storage. It
+//! does hold texts that wait for the owner's approval, so it is for the user alone.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;

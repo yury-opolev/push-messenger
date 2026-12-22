@@ -8,7 +8,8 @@
 
 mod common;
 
-use std::sync::{Arc, Mutex};
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use common::{Datastores, Stack, lookup};
@@ -52,6 +53,10 @@ const PRINCIPALS: [(&str, &str, &str); 5] = [
 
 static LOG: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
+/// The token streams of the services: auth-svc and message-svc have one each for
+/// PostgreSQL and Redis, the gateway one for Redis and the worker one for PostgreSQL.
+const TOKEN_STREAMS: usize = 6;
+
 struct Capture;
 
 impl std::io::Write for Capture {
@@ -63,6 +68,57 @@ impl std::io::Write for Capture {
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
+}
+
+/// Prints the captured ERROR lines when a step of the test fails: they say why.
+struct ErrorsOnFailure;
+
+impl Drop for ErrorsOnFailure {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        let log = LOG.lock().unwrap_or_else(PoisonError::into_inner);
+        for line in String::from_utf8_lossy(&log).lines() {
+            if line.contains(r#""level":"ERROR""#) {
+                eprintln!("{line}");
+            }
+        }
+    }
+}
+
+/// How many refreshed tokens the captured log tells of from byte `start` on.
+fn refreshed_since(start: usize) -> usize {
+    String::from_utf8_lossy(&LOG.lock().unwrap()[start..])
+        .matches("refreshed an access token")
+        .count()
+}
+
+/// Ends the rotation: returns once every service holds a token that lives for an hour.
+///
+/// The stub makes each new token the role's only password before the service has it, so
+/// a connection opened in between is refused. Azure keeps the older token valid; the
+/// stub does not, so no connection may be cut while tokens still rotate.
+async fn stop_rotating(stub: &StubIssuer) {
+    let log_start = LOG.lock().unwrap().len();
+    let earlier = stub.set_lifetime(Duration::from_secs(3600));
+    let all_refreshed = async {
+        loop {
+            let streams: HashSet<(String, String)> = stub.issued()[earlier..]
+                .iter()
+                .map(|issued| (issued.client_id.clone(), issued.scope.clone()))
+                .collect();
+            if streams.len() == TOKEN_STREAMS && refreshed_since(log_start) >= TOKEN_STREAMS {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), all_refreshed)
+        .await
+        .expect("every service takes a long-lived token within 60 s");
+    // A refresh from just before the change can be among those counted.
+    tokio::time::sleep(Duration::from_secs(1)).await;
 }
 
 struct Azure {
@@ -236,6 +292,7 @@ async fn the_whole_stack_runs_on_rotating_entra_tokens() {
         .with_max_level(tracing::Level::DEBUG)
         .finish();
     tracing::subscriber::set_global_default(subscriber).unwrap();
+    let _errors = ErrorsOnFailure;
 
     let azure = azure(Duration::from_secs(6)).await;
     azure.migrate().await;
@@ -271,6 +328,7 @@ async fn the_whole_stack_runs_on_rotating_entra_tokens() {
     assert!(rotations >= 6 * 7, "{rotations} tokens issued in 45 s");
 
     // New PostgreSQL connections after many rotations: only the newest token works now.
+    stop_rotating(&azure.stub).await;
     sqlx::query(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename LIKE 'push-%-id'",
     )

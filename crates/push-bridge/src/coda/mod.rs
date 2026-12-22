@@ -7,6 +7,7 @@ pub mod framing;
 pub mod mcp_config;
 pub mod removed_env;
 pub mod rpc;
+mod start_goal;
 #[doc(hidden)]
 pub mod testing;
 

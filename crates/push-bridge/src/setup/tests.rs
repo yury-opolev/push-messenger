@@ -833,3 +833,45 @@ fn a_lost_answer_is_made_good_with_a_real_key() {
     let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
     assert!(!log.contains(CODE));
 }
+
+/// Each problem that is named, once. A new one that is not named here does not compile.
+macro_rules! every_problem {
+    ($($name:ident),*) => {{
+        match SetupProblem::Failed {
+            $(SetupProblem::$name)|* => {}
+        }
+        [$(SetupProblem::$name),*]
+    }};
+}
+
+/// The tray's test compares its sentences with the same list.
+#[test]
+fn every_problem_is_answered_with_a_code_of_the_shared_list() {
+    let problems = every_problem![
+        BadRequest,
+        BadServer,
+        BadName,
+        AlreadySetUp,
+        Busy,
+        NoFolder,
+        NoCoda,
+        KeyFailed,
+        CodeRefused,
+        KeyInUse,
+        RateLimited,
+        Unreachable,
+        Failed
+    ];
+    let written: std::collections::BTreeSet<String> = problems
+        .into_iter()
+        .map(|problem| {
+            let line: Value = serde_json::from_str(&answer(&Err(problem))).unwrap();
+            line["code"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    let listed = include_str!("codes.txt")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(written, listed);
+}
