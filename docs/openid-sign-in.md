@@ -138,6 +138,10 @@ reason, never the token:
 | `not_yet_valid` | `nbf` is in the future. Check the clocks. |
 | `subject` | `sub` is missing, too long or has a control character. |
 
+A warning `auth.external.gave_up` means that a good token found no account and could not make
+one. The answer is then 503 too. It names the provider and the reason `identity_conflict` or
+`no_free_handle`, and nothing of the person.
+
 A provider may write `iss` in another form than its address, for example without
 `https://`. Such a token is refused with `issuer`. No setting accepts it, because `issuer`
 must be an `https` address.

@@ -152,7 +152,7 @@ Management is rate limited per IP (300/15 minutes) and user (120/15 minutes), fa
 | `PATCH /v1/agents/{user_id}` | `{handle?,display_name?}`, at least one | 204; same profile validation/handle uniqueness as human profiles |
 | `DELETE /v1/agents/{user_id}` | none | 204; removes a pending reservation, or permanently disables the active agent and releases its identity (app or key) |
 
-Bad/expired/spent codes, and codes of a disabled owner, return 400 `enrollment_invalid`; ambiguous/cross-tenant enrollment
+Bad/expired/spent codes, codes of a disabled owner, and codes whose device was removed return 400 `enrollment_invalid`; ambiguous/cross-tenant enrollment
 or agent ownership returns 403 `enrollment_not_permitted`. Deleted agents stay disabled
 forever: nothing revives the account, and old registration, access and refresh tokens are
 refused. Deletion atomically revokes every device and refresh token and frees the owner's

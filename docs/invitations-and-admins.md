@@ -217,7 +217,7 @@ What follows:
   `deleted: true` and no handle. `GET /v1/users/lookup` answers `user_not_found`. Enabling
   the person brings the profile back.
 - The person's unused agent codes stop working. Redeeming one answers 400
-  `enrollment_invalid` while the owner is disabled.
+  `enrollment_invalid`, also after the person is enabled again. They make a new code then.
 - The person's running agents keep running. An admin or the operator can delete them, as
   [below](#deleting-an-agent). The owner cannot, since their session is gone.
 - `revoke-sessions` only signs an agent out. It can sign in again with its key or its app.
