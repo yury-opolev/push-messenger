@@ -180,7 +180,9 @@ Notable changes for consumers of push-messenger. Newest first.
   `https://<account>.blob.core.windows.net/<container>/<prefix>`. The container needs blob
   versioning and version-level immutability. Its default time-based retention policy must be
   locked and last at least as long as the retention. At each start the probe object's
-  version must get a locked policy that lasts long enough. A delete must be refused, and an
+  version must get a locked policy that lasts long enough. On Azure a plain delete must be
+  refused (`BlobImmutableDueToPolicy`): a container that accepts it fails the probe as
+  unlocked. S3 still passes when a delete only hides the object. An
   overwrite must keep the first version. push-audit reads each archive object by its only
   version. Before the ledger records a day, each object's policy is checked again. A short
   locked policy is extended in place, if push-audit may set policies. The probe now changes

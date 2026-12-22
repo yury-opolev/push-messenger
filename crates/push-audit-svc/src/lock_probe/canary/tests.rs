@@ -186,6 +186,24 @@ async fn an_azure_container_that_keeps_versions_and_refuses_deletes_passes() {
 }
 
 #[tokio::test]
+async fn an_azure_container_that_accepts_a_plain_delete_is_unlocked() {
+    let accepting = Settings {
+        delete_current: DeleteAnswer::Allow,
+        ..Settings::azure()
+    };
+    let (store, _) = FakeVersionedBucket::store(accepting);
+
+    let refused = verify(&store, Provider::Azure, 365, now())
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(refused, LockError::Unlocked("deleted")),
+        "{refused}"
+    );
+}
+
+#[tokio::test]
 async fn a_policy_that_is_not_locked_or_not_long_enough_is_refused() {
     let unlocked = retention("Unlocked", "2030-01-01T00:00:00Z");
     let cases = [

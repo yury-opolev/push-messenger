@@ -519,7 +519,7 @@ At each start push-audit checks the container and runs a probe:
 1. It reads the container's properties. A container that says it has no version-level immutability is refused.
 2. It writes a probe blob under `lock-probe/` and reads its version id. A container without versions is refused.
 3. The probe's version must have a locked policy until at least the start plus the retention. Five minutes of clock skew are allowed.
-4. It deletes the probe. The container must refuse with `BlobImmutableDueToPolicy`.
+4. It deletes the probe. The container must refuse with `BlobImmutableDueToPolicy`. A container that accepts the delete is refused as unlocked, even if a read then shows the blob hidden. S3 differs: a delete that only adds a marker passes.
 5. It overwrites the probe. The container must add a new version, or refuse.
 6. It tries to delete the first version. The container must refuse.
 7. The first version must still read back unchanged, and still be locked.

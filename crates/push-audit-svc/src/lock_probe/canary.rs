@@ -2,11 +2,12 @@
 //! version-level immutability.
 //!
 //! The stores answer a change differently. S3 adds a version or a delete marker, and Azure
-//! adds a version and refuses a delete. So the check proves what holds for both. The bucket's settings lock
-//! new objects for at least the retention, as far as the store shows them. A new object gets
-//! a locked retention, and its first version stays readable and locked after a delete and an
-//! overwrite. A delete or an overwrite either is refused with the store's own refusal or
-//! makes the archive's reader refuse the object instead of missing it.
+//! adds a version and refuses a delete. So the check proves what holds for each provider.
+//! The bucket's settings lock new objects for at least the retention, as far as the store
+//! shows them. A new object gets a locked retention, and its first version stays readable
+//! and locked after a delete and an overwrite. An overwrite is refused or adds a version. On
+//! S3 a delete either is refused or makes the archive's reader refuse the object instead of
+//! missing it. On Azure the delete must be refused (`BlobImmutableDueToPolicy`).
 
 use chrono::{DateTime, Duration, Utc};
 use push_audit::record::Timestamp;
@@ -165,12 +166,16 @@ impl Canary<'_> {
         }
     }
 
-    /// A plain delete must be refused, or leave the first version so that the archive's
-    /// reader refuses the object as hidden.
+    /// A plain delete must be refused. S3 may instead leave the first version, so that the
+    /// archive's reader refuses the object as hidden. Azure has no delete markers, so a
+    /// delete that it accepts removes the blob.
     async fn deleted(&self) -> Result<(), LockError> {
         let deleted = self.bucket.delete_current(&self.name).await;
         if deleted.map_err(LockError::Inconclusive)? == Change::Refused {
             return Ok(());
+        }
+        if self.bucket.provider() == Provider::Azure {
+            return Err(LockError::Unlocked("deleted"));
         }
         match self.archive.read(&self.name).await {
             Err(SinkError::Hidden(_)) => Ok(()),
