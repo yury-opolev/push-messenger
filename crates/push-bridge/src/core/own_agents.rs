@@ -6,6 +6,9 @@
 //!
 //! The server is asked in the background, so the owner is never held up. The request waits
 //! here meanwhile, and goes with its turn, session or process as a card does.
+//!
+//! The owner is also asked while somebody else may be behind the message
+//! ([`super::outsiders`]).
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -24,14 +27,24 @@ use crate::messenger::{Messenger, Peer};
 
 /// How long the server may take before the owner is asked.
 const SERVER_WAIT: Duration = Duration::from_secs(5);
+/// How long an allowed message may take to come: a card beside it may hold it up.
+const MESSAGE_WAIT: Duration = CARD_TIMEOUT;
 
-/// The requests whose recipient is being checked, and the recipients that were.
+/// The requests whose recipient is being checked, and the recipients of those allowed.
 #[derive(Default)]
 pub(super) struct Checks {
     next_id: u64,
     waiting: HashMap<u64, BackendRequest>,
-    /// By handle in lower case: whom the next message to it goes to, and since when.
-    checked: HashMap<String, (Peer, Instant)>,
+    /// One for each allowed message that has not come yet, oldest first.
+    allowed: Vec<Allowed>,
+}
+
+/// Whom an allowed message goes to.
+struct Allowed {
+    /// As the backend wrote it.
+    handle: String,
+    peer: Peer,
+    at: Instant,
 }
 
 impl Checks {
@@ -41,9 +54,20 @@ impl Checks {
         self.next_id
     }
 
-    /// The waiting requests are gone: whoever still waits for an answer gets a refusal.
-    pub(super) fn drop_waiting(&mut self) {
+    /// The turn, the session or the process is gone: whoever still waits for an answer gets
+    /// a refusal, and no allowed message is expected any more.
+    pub(super) fn clear(&mut self) {
         self.waiting.clear();
+        self.allowed.clear();
+    }
+
+    /// Whom the next allowed message to `handle` goes to.
+    fn take_allowed(&mut self, handle: &str) -> Option<Peer> {
+        self.allowed
+            .retain(|allowed| allowed.at.elapsed() < MESSAGE_WAIT);
+        let is_it = |allowed: &Allowed| allowed.handle.eq_ignore_ascii_case(handle);
+        let index = self.allowed.iter().position(is_it)?;
+        Some(self.allowed.remove(index).peer)
     }
 }
 
@@ -51,6 +75,8 @@ impl Checks {
 pub(super) struct Recipient {
     handle: String,
     peer: Peer,
+    /// When the server was asked for `peer`.
+    peer_at: Instant,
     /// The relationship, and when the server was asked; `None`: it did not say.
     contact: Option<(ContactState, Instant)>,
 }
@@ -62,12 +88,13 @@ type States = HashMap<UserId, (ContactState, Instant)>;
 async fn look_up<M: Messenger + ?Sized>(
     messenger: &M,
     handle: String,
-    peer: Option<Peer>,
+    peer: Option<(Peer, Instant)>,
     states: States,
 ) -> Option<Recipient> {
-    let peer = match peer {
-        Some(peer) => peer,
-        None => find(messenger, &handle).await.ok()?,
+    let asked_at = Instant::now();
+    let (peer, peer_at) = match peer {
+        Some(known) => known,
+        None => (find(messenger, &handle).await.ok()?, asked_at),
     };
     let known = states.get(&peer.user_id).copied();
     let contact = match known.filter(|(_, at)| at.elapsed() < CONTACT_FRESH) {
@@ -81,6 +108,7 @@ async fn look_up<M: Messenger + ?Sized>(
     Some(Recipient {
         handle,
         peer,
+        peer_at,
         contact,
     })
 }
@@ -89,8 +117,8 @@ impl<M: Messenger> Core<M> {
     /// The backend asks for a permission or an answer.
     pub(super) async fn open_request(&mut self, request: BackendRequest) {
         match self.backend.message_recipient(&request.kind) {
-            Some(handle) => self.check_recipient(handle, request),
-            None => self.ask_owner(request).await,
+            Some(handle) if !self.may_hear_outsiders() => self.check_recipient(handle, request),
+            _ => self.ask_owner(request).await,
         }
     }
 
@@ -117,43 +145,39 @@ impl<M: Messenger> Core<M> {
         if request.responder.is_withdrawn() {
             return;
         }
-        let needs_no_card = recipient.is_some_and(|recipient| self.learn_recipient(recipient));
-        if !needs_no_card {
+        let allowed = recipient.and_then(|recipient| self.allowed_recipient(recipient));
+        let Some(allowed) = allowed else {
             return self.ask_owner(request).await;
-        }
+        };
+        self.contacts.checks.allowed.push(allowed);
         tracing::info!(event = "own_agent_message_allowed");
         // The trail gets the message, not a permission: nobody was asked, and the server
         // names the owner as the approver of each allowed one.
         request.responder.answer(Answer::Permission(true));
     }
 
-    /// Keeps what the server said; whether the recipient is an own agent and a contact. A
-    /// change of the relationship that came meanwhile counts.
-    fn learn_recipient(&mut self, recipient: Recipient) -> bool {
-        let Recipient {
-            handle,
-            peer,
-            contact,
-        } = recipient;
-        let (user, now) = (peer.user_id, Instant::now());
-        let is_own_agent = self.is_own_agent(&peer);
+    /// Keeps what the server said. The recipient, if it is an own agent and a contact, and
+    /// no outsider may be behind the message. A change that came meanwhile counts.
+    fn allowed_recipient(&mut self, recipient: Recipient) -> Option<Allowed> {
+        let peer = recipient.peer;
+        let (state, asked_at) = recipient.contact?;
         let contacts = &mut self.contacts;
-        if let Some((state, asked_at)) = contact {
-            contacts.learn_state(user, state, asked_at);
-        }
-        contacts.peers.insert(user, (Some(peer.clone()), now));
-        let checked = (peer, now);
-        contacts
-            .checks
-            .checked
-            .insert(handle.to_ascii_lowercase(), checked);
-        let state = contacts.fresh_state(user).map(|(state, _)| state);
-        is_own_agent && contact.is_some() && state == Some(ContactState::Accepted)
+        contacts.learn_peer(&peer, recipient.peer_at);
+        contacts.learn_state(peer.user_id, state, asked_at);
+        let state = contacts.fresh_state(peer.user_id).map(|(state, _)| state);
+        let is_allowed = self.is_own_agent(&peer)
+            && state == Some(ContactState::Accepted)
+            && !self.may_hear_outsiders();
+        is_allowed.then(|| Allowed {
+            handle: recipient.handle,
+            peer,
+            at: Instant::now(),
+        })
     }
 
-    /// Whom `action`, a message, goes to when that was checked for it: the same user, also
-    /// when the handle has changed hands since. It also spares a lookup: the server allows
-    /// few in an hour.
+    /// Whom `action`, a message, goes to when that is known: the user it was allowed for,
+    /// also when the handle has changed hands since. Else the user whose profile was read
+    /// lately: the server allows few lookups in an hour, and a check has just made one.
     pub(super) fn checked_recipient(&mut self, action: &Action) -> Option<Peer> {
         let Action::SendMessage {
             to: Target::Handle(handle),
@@ -162,12 +186,10 @@ impl<M: Messenger> Core<M> {
         else {
             return None;
         };
-        let checked = &mut self.contacts.checks.checked;
-        let (peer, at) = checked.remove(&handle.to_ascii_lowercase())?;
-        // The owner may have been asked in between.
-        (at.elapsed() < CARD_TIMEOUT + SERVER_WAIT).then_some(peer)
+        let allowed = self.contacts.checks.take_allowed(handle);
+        allowed.or_else(|| Some(self.contacts.fresh_peer_named(handle)?.0))
     }
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

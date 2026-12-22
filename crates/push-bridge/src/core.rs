@@ -15,6 +15,7 @@ mod images;
 mod inbound;
 mod internal;
 mod loop_guard;
+mod outsiders;
 mod own_agents;
 mod placing;
 mod reading;

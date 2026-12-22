@@ -22,17 +22,17 @@ use crate::trail::TrailLink;
 /// Longer than the bridge waits for the server.
 const SLOW: Duration = Duration::from_secs(60);
 
-type Waiting = oneshot::Receiver<Answer>;
+pub(in crate::core) type Waiting = oneshot::Receiver<Answer>;
 
 /// The agent asks whether it may write to `handle`.
-fn ask(h: &Harness, handle: &str) -> Waiting {
+pub(in crate::core) fn ask(h: &Harness, handle: &str) -> Waiting {
     h.backend.request(RequestKind::Permission {
         tool: "send_message".into(),
         preview: handle.into(),
     })
 }
 
-fn add_own_agent(messenger: &TestMessenger, handle: &str) -> UserId {
+pub(in crate::core) fn add_own_agent(messenger: &TestMessenger, handle: &str) -> UserId {
     let agent = messenger.add_agent(handle, messenger.owner_id());
     messenger.set_contact(agent, ContactState::Accepted);
     agent
@@ -163,23 +163,72 @@ async fn the_message_goes_to_the_agent_that_was_checked_without_another_lookup()
     // Somebody else takes the handle in between.
     h.messenger.add_user("helper", false);
     tokio::time::sleep(SLOW * 2).await;
-    let send = || {
-        ActionRequest::new(Action::SendMessage {
-            to: "@Helper".parse().unwrap(),
-            text: "hello".into(),
-        })
-    };
-    let (request, sent) = send();
-    h.backend.emit(BackendEvent::Action(request));
-    assert_eq!(sent.await.unwrap().code, ActionCode::Done);
+    assert_eq!(send(&h, "@Helper").await, ActionCode::Done);
     let chat = h.messenger.conversation_with(helper);
     assert_eq!(h.messenger.texts(), [(chat, "hello".to_owned())]);
     assert_eq!(lookups(&h), 1);
     // The check was for one message.
-    let (request, _sent) = send();
-    h.backend.emit(BackendEvent::Action(request));
-    settle().await;
+    send(&h, "helper").await;
     assert_eq!(lookups(&h), 2);
+}
+
+/// The agent sends "hello" to `handle`.
+async fn send(h: &Harness, handle: &str) -> ActionCode {
+    let (request, sent) = ActionRequest::new(Action::SendMessage {
+        to: handle.parse().unwrap(),
+        text: "hello".into(),
+    });
+    h.backend.emit(BackendEvent::Action(request));
+    sent.await.unwrap().code
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_allowed_message_goes_to_the_agent_checked_for_it() {
+    let (h, helper) = with_helper().await;
+    ask(&h, "helper").await.unwrap();
+    ask(&h, "helper").await.unwrap();
+    h.messenger.add_user("helper", false);
+    tokio::time::sleep(SLOW * 2).await;
+    assert_eq!(send(&h, "helper").await, ActionCode::Done);
+    assert_eq!(send(&h, "helper").await, ActionCode::Done);
+    let chat = h.messenger.conversation_with(helper);
+    let hello = (chat, "hello".to_owned());
+    assert_eq!(h.messenger.texts(), [hello.clone(), hello]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_checked_recipient_goes_with_the_turn_or_the_session() {
+    for command in ["/stop", "/new"] {
+        let (h, _) = with_helper().await;
+        h.backend.turn_started(TurnSource::Prompt);
+        ask(&h, "helper").await.unwrap();
+        h.messenger.owner_says(command);
+        h.backend.wait_for("interrupt", 1).await;
+        h.backend.turn_ended(true);
+        tokio::time::sleep(SLOW * 2).await;
+        send(&h, "helper").await;
+        assert_eq!(lookups(&h), 2, "{command}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_restart_of_the_backend_drops_the_checked_recipient() {
+    let (h, _) = with_helper().await;
+    ask(&h, "helper").await.unwrap();
+    h.backend.emit(exited());
+    tokio::time::sleep(SLOW * 2).await;
+    send(&h, "helper").await;
+    assert_eq!(lookups(&h), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_profile_gets_old_while_messages_keep_coming() {
+    let (h, _) = with_helper().await;
+    for _ in 0..6 {
+        ask(&h, "helper").await.unwrap();
+        tokio::time::sleep(Duration::from_secs(40)).await;
+    }
+    assert_eq!(lookups(&h), 3);
 }
 
 #[tokio::test(start_paused = true)]

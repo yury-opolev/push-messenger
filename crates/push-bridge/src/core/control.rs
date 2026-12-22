@@ -286,6 +286,7 @@ impl<M: Messenger> Core<M> {
             }
             BackendCommand::Fork => {
                 if let Some(id) = reply.session.clone() {
+                    self.note_fork(&id, outdated);
                     if outdated {
                         tracing::info!(event = "fork_outdated");
                         return self.reply(&format!(
@@ -309,7 +310,7 @@ impl<M: Messenger> Core<M> {
 
     async fn interrupt(&mut self) {
         tracing::info!(event = "interrupt");
-        self.contacts.checks.drop_waiting();
+        self.contacts.checks.clear();
         if let Err(error) = self.backend.interrupt().await {
             self.backend_failed(&error);
         }

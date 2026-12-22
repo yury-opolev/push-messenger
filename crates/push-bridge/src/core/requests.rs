@@ -173,7 +173,7 @@ impl<M: Messenger> Core<M> {
     /// Closes the backend's open requests locally (the backend declined them already)
     /// and says why once.
     pub(super) fn close_backend_requests(&mut self, why: &str) {
-        self.contacts.checks.drop_waiting();
+        self.contacts.checks.clear();
         let (closed, open): (Vec<_>, Vec<_>) = std::mem::take(&mut self.open)
             .into_iter()
             .partition(|request| request.kind != CardKind::Bypass);

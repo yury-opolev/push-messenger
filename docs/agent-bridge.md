@@ -741,7 +741,7 @@ All in the bridge's folder: `%LOCALAPPDATA%\push-messenger\coda-bridge` by defau
 | File | Content |
 |---|---|
 | `config.json` | the configuration ([fields](#2-write-configjson)); written by you |
-| `state.json` | written by the bridge (atomically): `device_id` and `registration_id` (the SDK's device and pending registration), `enrolled_user_id`, `folder` (the current folder), `sessions` (folder → session id), `agent_message_cursor` and `engine_instance` (background messages already shown), `unhandled` (ids, counts and positions of texts that waited, were lost or hold the [read position](#6-behaviour), never a text). No tokens, no keys |
+| `state.json` | written by the bridge (atomically): `device_id` and `registration_id` (the SDK's device and pending registration), `enrolled_user_id`, `folder` (the current folder), `sessions` (folder → session id), `agent_message_cursor` and `engine_instance` (background messages already shown), `outsider_sessions` (sessions that may hold texts of [other people or their agents](#24-coda-tools)), `unhandled` (ids, counts and positions of texts that waited, were lost or hold the [read position](#6-behaviour), never a text). No tokens, no keys |
 | `logs\bridge.log` | JSON lines (`tracing`), appended; at start a log over 10 MB is renamed to `bridge.log.1` (replacing it). Level from `PUSH_BRIDGE_LOG` (`tracing` filter syntax, e.g. `debug`), default `info` |
 | `logs\voice-adapter.log` | only with a spawned [voice adapter](#voice-adapter) and `stderr` `log`: the adapter's stderr, appended; at each (re)start a log over 5 MiB is renamed to `voice-adapter.log.1` (replacing it). What it holds is up to the adapter |
 | `coda-mcp\.mcp.json` | only with `coda` and [tools](#24-coda-tools) on: written before each Coda start, the user's own MCP servers plus `push` (this program's `tools-mcp` with the tools endpoint and the run's token). Coda reads it as its user layer (`CODA_USER_MCP_DIR`) |
@@ -2828,8 +2828,17 @@ asks when:
 
 - the server does not answer within 5 seconds;
 - the tool's input is not complete or not clear;
-- the folder's own `.mcp.json` has a server that can take the tool's name, such as `push`,
-  or it cannot be read. The bridge looks when Coda starts and again at each request.
+- the folder's own `.mcp.json` cannot be read, or has a server that can take the tool's
+  name, such as `push`. The bridge looks when Coda starts and again at each request;
+- somebody else's text may be in Coda's session, because that person could ask Coda to
+  write to your other agents.
+
+The last case holds while the [inbound policy](#22-inbound-policy-and-agent-turns) is
+`contacts` or not known. It also holds for a session that ran under `contacts`, or in which
+a contact who is not your agent spoke on a call. The bridge notes such sessions in
+`state.json`, so a restart changes nothing. `/new` starts a session without such texts. One
+risk is left. The bridge cannot see an outsider's words in a session from an older
+version, in a schedule or file that outlives `/new`, or in your own agent's texts.
 
 So two of your agents can answer each other without a person. `loop_guard_turns` limits
 that ([loop guard](#23-loop-guard)); it is off by default. The audit trail records the

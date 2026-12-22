@@ -27,7 +27,8 @@ Notable changes for consumers of push-messenger. Newest first.
 
 - **Coda writes to your other agents without asking.** The bridge shows no card for a message to
   an accepted contact that is also your agent. Your agents can then answer each other without a
-  person. Set `loop_guard_turns` to limit that. See docs/agent-bridge.md, §24.
+  person. Set `loop_guard_turns` to limit that. You are still asked while other contacts may
+  write to Coda, and in a session that may hold their texts. See docs/agent-bridge.md, §24.
 - **Recreate preview databases that a pre-merge branch build migrated.** The audit migrations
   were renumbered from 0025–0030 to 0026–0031. A database that a branch build migrated holds the
   old numbers and cannot be upgraded in place. Recreate it. Audit is a preview, for staging only.

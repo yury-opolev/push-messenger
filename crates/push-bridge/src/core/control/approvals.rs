@@ -314,6 +314,7 @@ impl<M: Messenger> Core<M> {
             return false;
         }
         self.approvals.contact_sent();
+        self.note_contact(user);
         true
     }
 

@@ -25,6 +25,11 @@ pub(super) struct Contacts {
     pub(super) notice: String,
     /// The contacts told the notice in this session.
     pub(super) noticed: std::collections::HashSet<UserId>,
+    /// The server has said whose texts the owner lets in.
+    pub(super) is_policy_known: bool,
+    /// A session could not be noted as holding outsiders' texts: until the bridge starts
+    /// again, each session counts as one.
+    pub(super) is_outsider_unsaved: bool,
     /// The messages to other agents that may need no card.
     pub(super) checks: super::own_agents::Checks,
 }
@@ -40,6 +45,8 @@ impl Default for Contacts {
             activity: std::collections::HashMap::new(),
             notice: NOTICE.to_owned(),
             noticed: std::collections::HashSet::new(),
+            is_policy_known: false,
+            is_outsider_unsaved: false,
             checks: super::own_agents::Checks::default(),
         }
     }
@@ -52,15 +59,24 @@ impl Contacts {
         known.filter(|(_, at)| at.elapsed() < CONTACT_FRESH)
     }
 
-    /// The user with `handle`, if their profile was read lately.
-    pub(super) fn fresh_peer_named(&self, handle: &str) -> Option<Peer> {
-        let fresh = self
-            .peers
-            .values()
-            .filter(|(_, at)| at.elapsed() < CONTACT_FRESH);
-        let mut peers = fresh.filter_map(|(peer, _)| peer.as_ref());
-        let named = peers.find(|peer| peer.handle.eq_ignore_ascii_case(handle));
-        named.cloned()
+    /// The user with `handle` and when that was read, if it was lately.
+    pub(super) fn fresh_peer_named(&self, handle: &str) -> Option<(Peer, Instant)> {
+        let known = self.peers.values();
+        let named = known.filter_map(|(peer, at)| Some((peer.as_ref()?, *at)));
+        named
+            .filter(|(peer, at)| {
+                at.elapsed() < CONTACT_FRESH && peer.handle.eq_ignore_ascii_case(handle)
+            })
+            .max_by_key(|(_, at)| *at)
+            .map(|(peer, at)| (peer.clone(), at))
+    }
+
+    /// The profile as asked for at `at`, unless a later one came meanwhile.
+    pub(super) fn learn_peer(&mut self, peer: &Peer, at: Instant) {
+        let known = self.peers.get(&peer.user_id);
+        if known.is_none_or(|(_, known_at)| *known_at < at) {
+            self.peers.insert(peer.user_id, (Some(peer.clone()), at));
+        }
     }
 
     /// The relationship as asked at `at`, unless a later word came meanwhile.
