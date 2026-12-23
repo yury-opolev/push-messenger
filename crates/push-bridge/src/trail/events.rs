@@ -124,7 +124,7 @@ pub struct ActionNote {
     /// The action's id in the trail, unless the server gave it one.
     id: Uuid,
     arguments: Option<Value>,
-    pub(super) started: Instant,
+    pub(crate) started: Instant,
 }
 
 impl ActionNote {

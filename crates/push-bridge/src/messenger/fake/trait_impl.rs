@@ -261,7 +261,7 @@ impl Messenger for TestMessenger {
         }
         let id = self.new_message(conversation)?;
         self.stored(conversation, id, MessageKind::Text, caption, None);
-        Ok(id)
+        self.tell_queued(id).await
     }
 
     async fn save_attachment(
@@ -323,7 +323,7 @@ impl Messenger for TestMessenger {
         }
         let refusal = self.failure("upload");
         self.stored(conversation, id, MessageKind::Text, caption, refusal);
-        Ok(id)
+        self.tell_queued(id).await
     }
 
     async fn outgoing_actions(&self) -> Result<Vec<OutgoingAction>, SdkError> {

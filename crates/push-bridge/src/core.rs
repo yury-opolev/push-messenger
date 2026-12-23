@@ -684,7 +684,7 @@ impl<M: Messenger> Core<M> {
             Internal::Dialed { result } => self.dialed(result).await,
             Internal::Contact(done) => self.contact_done(done).await,
             Internal::Acted { note, reply, acted } => self.acted(note, reply, acted).await,
-            Internal::ApprovedChat { kind, result } => self.approved_send(kind, result),
+            Internal::ApprovedChat { pending, result } => self.approved_send(pending, result),
             Internal::Reconciled { result } => self.reconciled(result).await,
             Internal::Settings { result } => self.settings_read(result),
         }

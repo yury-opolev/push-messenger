@@ -528,6 +528,12 @@ impl<M: Messenger> Core<M> {
         let key = folder_key(&folder);
         let id = started.session_id.clone();
         let engine = started.engine_instance.clone();
+        let is_new = match &self.session {
+            Some(session) => *session != id,
+            None => self.state.get().sessions.get(&key) != Some(&id),
+        };
+        let now = self.clock.now_ms();
+        self.contacts.sends.session_started(is_new, now);
         self.save(|state| {
             state.folder = Some(folder.clone());
             state.sessions.insert(key, id);

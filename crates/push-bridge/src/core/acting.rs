@@ -225,7 +225,7 @@ impl<M: Messenger> Core<M> {
         let what = pending.kind.describe();
         match action.state {
             OutgoingState::Approved => {
-                self.approved(pending.kind, action.conversation, action.resolved_at_ms)
+                self.approved(pending, action.conversation, action.resolved_at_ms)
                     .await;
             }
             OutgoingState::OwnerDeclined | OutgoingState::Expired => {
@@ -248,12 +248,16 @@ impl<M: Messenger> Core<M> {
     /// The owner approved (at `resolved_at_ms`, when known): what was held is done now.
     async fn approved(
         &mut self,
-        kind: PendingKind,
+        pending: PendingAction,
         conversation: Option<ConversationId>,
         resolved_at_ms: Option<i64>,
     ) {
-        match kind {
-            PendingKind::Send { .. } => self.open_approved_chat(kind),
+        let created_at_ms = pending.created_at_ms;
+        match pending.kind {
+            kind @ PendingKind::Send { .. } => self.open_approved_chat(PendingAction {
+                kind,
+                created_at_ms,
+            }),
             PendingKind::Call {
                 target,
                 handle,
@@ -304,18 +308,18 @@ impl<M: Messenger> Core<M> {
 
     /// Opens the approved chat, also when the server names it: the server opened it, but
     /// the client sends nothing into a chat that it did not ask for or list itself.
-    fn open_approved_chat(&mut self, kind: PendingKind) {
-        let PendingKind::Send { target, .. } = &kind else {
+    fn open_approved_chat(&mut self, pending: PendingAction) {
+        let PendingKind::Send { target, .. } = &pending.kind else {
             return;
         };
         let Ok(target) = target.parse::<UserId>() else {
-            return self.approved_send(kind, Err(SdkError::Invalid("target".into())));
+            return self.approved_send(pending, Err(SdkError::Invalid("target".into())));
         };
         let messenger = self.messenger.clone();
         let internal = self.internal.clone();
         tokio::spawn(async move {
             let result = messenger.open_direct(target).await;
-            let _ = internal.send(Internal::ApprovedChat { kind, result });
+            let _ = internal.send(Internal::ApprovedChat { pending, result });
         });
     }
 

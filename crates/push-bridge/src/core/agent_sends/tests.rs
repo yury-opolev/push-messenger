@@ -13,7 +13,7 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::super::tests::{Harness, permission, settle};
-use super::{AgentSends, KEPT, Open, Queued, SentTo, Waiter};
+use super::{AgentSends, Fate, KEPT, Open, Queued, SentTo, Waiter};
 use crate::actions::{Action, ActionRequest, ActionResult, Target};
 use crate::backend::{BackendEvent, ContactId, TurnSource};
 use crate::messenger::{Messenger, server_error};
@@ -152,20 +152,35 @@ async fn any_other_refusal_reaches_the_tool_with_its_reason() {
 #[tokio::test(start_paused = true)]
 async fn the_owner_hears_of_the_limit_once_until_a_message_goes_through() {
     let (h, _) = with_helper().await;
-    for _ in 0..2 {
+    let refused = async || {
         h.messenger.fail_next("text", limited(Some(90)));
         act(&h, message("@helper", "again")).await;
+        settle().await;
+        notes(&h, LIMIT_NOTE)
+    };
+    assert_eq!(refused().await, 1);
+    tokio::time::sleep(Duration::from_secs(3601)).await;
+    assert_eq!(refused().await, 1, "nothing went through");
+    act(&h, message("@helper", "ok")).await;
+    assert_eq!(refused().await, 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_chat_at_the_limit_gives_one_note_an_hour() {
+    let (h, _) = with_helper().await;
+    for _ in 0..10 {
+        h.messenger.fail_next("text", limited(Some(90)));
+        act(&h, message("@helper", "again")).await;
+        act(&h, message("@helper", "ok")).await;
+        tokio::time::sleep(Duration::from_secs(300)).await;
     }
-    settle().await;
     assert_eq!(notes(&h, LIMIT_NOTE), 1);
-    assert_eq!(
-        act(&h, message("@helper", "ok")).await.code.as_str(),
-        "done"
-    );
-    h.messenger.fail_next("text", limited(Some(90)));
+    h.messenger.fail_next("text", server_error("blocked"));
+    h.messenger.hold_outcomes();
     act(&h, message("@helper", "again")).await;
+    h.messenger.release_outcomes();
     settle().await;
-    assert_eq!(notes(&h, LIMIT_NOTE), 2);
+    assert_eq!(notes(&h, "was not delivered: "), 1, "another reason");
 }
 
 #[tokio::test(start_paused = true)]
@@ -336,10 +351,98 @@ async fn a_message_in_pages_is_sent_only_when_each_page_is() {
     h.messenger.fail_next_rich(limited(Some(90)));
     let result = act(&h, message(&to, &long)).await;
     assert_eq!(result.code.as_str(), "rate_limited");
-    let expected = format!("One part was refused, the others were not. {LIMIT_TOLD}");
-    assert_eq!(result.detail, expected);
+    let missing = format!("Of {pages} parts, 1 did not go out: part 1 (starts \"word word");
+    for expected in [
+        "Not all of it was sent: too many messages between agents in this chat. Of",
+        &missing,
+        &format!("{} arrived: parts 2-{pages}.", pages - 1),
+        "Do not send the whole message again. Try again in 90 seconds, not before, and only \
+         with what did not go out. If it is not needed, end your turn.",
+    ] {
+        assert!(result.detail.contains(expected), "{result:?}");
+    }
+    assert!(!result.detail.contains("Not sent:"), "{result:?}");
     let note = "Too many messages in a group of agents. Some were not sent.";
     assert_eq!(notes(&h, note), 1, "{:?}", h.replies());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_message_refused_whole_may_be_sent_again_whole() {
+    let (h, _) = with_helper().await;
+    let to = format!("group:{}", h.messenger.add_group());
+    for wait in [80, 90, 85, 70] {
+        h.messenger.fail_next_rich(limited(Some(wait)));
+    }
+    let result = act(&h, message(&to, &long_text(4))).await;
+    assert_eq!(result.detail, LIMIT_TOLD, "with the longest wait");
+}
+
+/// A text that goes to a group in `pages` parts, each full of its own word.
+fn long_text(pages: usize) -> String {
+    let page = |number: usize| format!("page{number} ").repeat(crate::render::TEXT_PAGE / 6 - 10);
+    (1..=pages).map(page).collect::<Vec<_>>().join("\n")
+}
+
+/// Several parts of a message to a group are refused, one after the wait.
+#[tokio::test(start_paused = true)]
+async fn refused_parts_are_counted_and_told_once_each() {
+    let (h, _) = with_helper().await;
+    let group = h.messenger.add_group();
+    for _ in 0..3 {
+        h.messenger.fail_next_rich(server_error("blocked"));
+    }
+    h.messenger.hold_outcomes();
+    let answer = call(&h, message(&format!("group:{group}"), &long_text(4)));
+    settle().await;
+    h.messenger.release_outcome();
+    h.messenger.release_outcome();
+    let told = answer.await.unwrap().detail;
+    let pages = pages_in(&h, group);
+    assert!(pages >= 4, "{pages}");
+    assert!(
+        told.contains(&format!("Of {pages} parts, 2 did not go out: parts 1-2 (")),
+        "{told}"
+    );
+    assert!(told.contains("None has arrived."), "{told}");
+    assert!(
+        told.contains(&format!("{} may still go out: parts 3-{pages}.", pages - 2)),
+        "{told}"
+    );
+    h.messenger.release_outcomes();
+    settle().await;
+    let note = format!(
+        "went out only in part: blocked: blocked. Of {pages} parts, 1 did not go out: part 3."
+    );
+    assert_eq!(notes(&h, &note), 1, "{:?}", h.replies());
+    assert_eq!(notes(&h, "2 did not go out either, as reported before"), 1);
+    let results = tool_calls(&h);
+    assert_eq!(results.len(), 2, "one record for each time");
+    assert_eq!(results[0].1.action_id, results[1].1.action_id);
+}
+
+#[tokio::test(start_paused = true)]
+async fn parts_that_were_never_tried_are_missing_too() {
+    let (h, _) = with_helper().await;
+    let group = h.messenger.add_group();
+    h.messenger.fail_next("send_rich", SdkError::Offline);
+    let whole = act(&h, message(&format!("group:{group}"), &long_text(4))).await;
+    assert!(!whole.detail.contains("arrived"), "{whole:?}");
+    h.messenger.fail_next("send_rich", SdkError::Offline);
+    let whole = act(&h, message("owner", &long_text(4))).await;
+    assert_eq!(whole.detail, "the message could not be sent");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_queued_message_in_parts_says_how_far_it_is() {
+    let (h, _) = with_helper().await;
+    let to = format!("group:{}", h.messenger.add_group());
+    h.messenger.hold_outcomes();
+    let answer = call(&h, message(&to, &long_text(4)));
+    settle().await;
+    h.messenger.release_outcome();
+    let queued = answer.await.unwrap();
+    assert_eq!(queued.code.as_str(), "queued");
+    assert!(queued.detail.contains("1 of "), "{queued:?}");
 }
 
 fn pages_in(h: &Harness, group: ConversationId) -> usize {
@@ -361,7 +464,7 @@ async fn a_part_refused_in_time_is_told_when_the_rest_is_still_on_its_way() {
     let result = answer.await.unwrap();
     assert_eq!(result.code.as_str(), "rate_limited");
     assert!(
-        result.detail.starts_with("One part was refused"),
+        result.detail.contains("may still go out: parts 2-"),
         "{result:?}"
     );
 }
@@ -528,14 +631,102 @@ async fn a_stop_during_the_wait_says_that_the_outcome_is_not_known() {
     assert_eq!(tool_calls(&h)[0].1.result_status, "unavailable");
 }
 
+/// Another session starts with `command`; its folder is there.
+async fn starts_another_session(h: &Harness, command: &str, said: &str) {
+    std::fs::create_dir_all(h.work.parent().unwrap().join("other")).unwrap();
+    h.messenger.owner_says(command);
+    h.reply_containing(said).await;
+}
+
+const SESSIONS: [(&str, &str); 3] = [
+    ("/new", "New session"),
+    ("/cd ../other", "Folder "),
+    ("/resume s-7", "Resumed session"),
+];
+
 #[tokio::test(start_paused = true)]
-async fn a_new_session_does_not_hear_of_the_old_one_s_messages() {
-    let (h, helper) = with_helper().await;
+async fn another_session_does_not_hear_of_the_old_one_s_messages() {
+    for (command, said) in SESSIONS {
+        let (h, helper) = with_helper().await;
+        h.messenger.fail_next("text", limited(Some(90)));
+        answers(&h, helper, "my answer").await;
+        starts_another_session(&h, command, said).await;
+        assert_eq!(next_line(&h, helper).await, None, "{command}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refusal_after_the_change_of_session_reaches_only_the_owner() {
+    for (command, said) in SESSIONS {
+        for is_answer in [true, false] {
+            let (h, helper) = with_helper().await;
+            h.messenger.fail_next("text", server_error("blocked"));
+            h.messenger.hold_outcomes();
+            let waiting = if is_answer {
+                answers(&h, helper, "my answer").await;
+                None
+            } else {
+                Some(call(&h, message("@helper", "hello")))
+            };
+            settle().await;
+            starts_another_session(&h, command, said).await;
+            h.messenger.release_outcomes();
+            settle().await;
+            let note = "My last message to @helper was not delivered: ";
+            assert_eq!(notes(&h, note), 1, "{command}");
+            assert_eq!(next_line(&h, helper).await, None, "{command}");
+            drop(waiting);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_message_approved_after_a_new_session_gives_it_no_line() {
+    let (h, peer) = with_held_message().await;
+    starts_another_session(&h, "/new", "New session").await;
     h.messenger.fail_next("text", limited(Some(90)));
-    answers(&h, helper, "my answer").await;
-    h.messenger.owner_says("/new");
-    h.reply_containing("New session").await;
-    assert_eq!(next_line(&h, helper).await, None);
+    approve(&h, peer).await;
+    assert_eq!(notes(&h, "Owner approved the chat with @new, but"), 1);
+    assert_eq!(next_line(&h, peer).await, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refusal_after_a_stop_reaches_the_owner_and_the_session() {
+    let (h, helper) = with_helper().await;
+    h.backend.turn_started(TurnSource::Prompt);
+    h.messenger.fail_next("text", server_error("blocked"));
+    h.messenger.hold_outcomes();
+    let _given_up = call(&h, message("@helper", "hello"));
+    settle().await;
+    h.messenger.owner_says("/stop");
+    h.backend.wait_for("interrupt", 1).await;
+    h.messenger.release_outcomes();
+    settle().await;
+    let note = "My last message to @helper was not delivered: ";
+    assert_eq!(notes(&h, note), 1, "{:?}", h.replies());
+    let line = next_line(&h, helper).await.unwrap();
+    assert!(line.contains("blocked"), "{line}");
+}
+
+/// The server can decide about a file before the core hears that it is queued.
+#[tokio::test(start_paused = true)]
+async fn an_outcome_that_comes_first_counts() {
+    let (h, _) = with_helper().await;
+    std::fs::write(h.work.join("out.log"), b"log lines").unwrap();
+    std::fs::write(h.work.join("a.png"), crate::images::tests::png()).unwrap();
+    h.messenger.delay_queueing(Duration::from_secs(2));
+    let image = Action::SendImage {
+        path: "a.png".into(),
+        caption: None,
+    };
+    assert_eq!(act(&h, image).await.code.as_str(), "done");
+    let helper = || Target::Handle("helper".into());
+    assert_eq!(act(&h, file(helper())).await.code.as_str(), "done");
+    h.messenger
+        .fail_next("upload", server_error("type_not_allowed"));
+    let refused = act(&h, file(helper())).await;
+    assert!(refused.detail.contains("type_not_allowed"), "{refused:?}");
+    assert_eq!(notes(&h, "its type is not allowed"), 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -556,7 +747,7 @@ async fn a_lost_connection_in_the_wait_changes_nothing() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_approved_chat_the_loop_guard_paused_gets_no_message() {
+async fn an_approved_chat_the_loop_guard_pauses_gets_no_more() {
     let mut h = Harness::named("Test");
     h.options.loop_guard_turns = Some(2);
     h.start();
@@ -567,20 +758,21 @@ async fn an_approved_chat_the_loop_guard_paused_gets_no_message() {
         *action_id = Some("a-1".into());
     }
     h.messenger.gate_chats(waiting);
-    for text in ["one", "two", "three"] {
+    for text in ["one", "two", "three", "four"] {
         act(&h, message("@new", text)).await;
     }
     approve(&h, peer).await;
     assert_eq!(h.messenger.texts().len(), 2);
-    let note = "Owner approved the chat with @new, but the message was not sent: \
-                one part was refused, the others were not: the loop guard";
+    let note = "Owner approved the chat with @new, but not all of it was sent: the loop guard";
     assert_eq!(notes(&h, note), 1, "{:?}", h.replies());
+    let parts = "Of 4 parts, 2 did not go out: parts 3-4. 2 arrived: parts 1-2.";
+    assert_eq!(notes(&h, parts), 1, "{:?}", h.replies());
 }
 
 /// A message nobody waits for, without an outcome.
 fn unanswered(waiter: Waiter) -> Open {
-    let mut queued = Queued::new(SentTo::owner(ConversationId::new()));
-    queued.add(ClientMsgId::new());
+    let mut queued = Queued::new(SentTo::owner(ConversationId::new()), 0);
+    queued.parts.add("", Fate::Open(ClientMsgId::new()));
     Open {
         queued,
         waiter,

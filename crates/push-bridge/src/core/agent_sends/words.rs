@@ -3,6 +3,7 @@
 
 use push_sdk::{ConversationId, SdkError};
 
+use super::parts::Tally;
 use crate::actions::{ActionCode, ActionResult, group_name};
 
 /// Whom a message goes to.
@@ -82,13 +83,19 @@ pub(in crate::core) struct Refusal {
     /// What a waiting tool answers.
     pub(in crate::core) result: ActionResult,
     pub(in crate::core) reason: String,
+    /// What became of the parts, when only some were refused.
+    pub(super) parts: Option<Tally>,
 }
 
 impl Refusal {
     /// `result`, a failure whose detail is the reason.
     pub(in crate::core) fn before_queueing(result: ActionResult) -> Self {
-        let reason = result.detail.clone();
-        Self { result, reason }
+        let reason = result.detail.trim_end_matches('.').to_owned();
+        Self {
+            result,
+            reason,
+            parts: None,
+        }
     }
 
     /// The server refused a message to `to` for good.
@@ -105,26 +112,42 @@ impl Refusal {
         };
         let mut detail = format!("Not sent: {reason}. It is not queued.");
         if result.code == ActionCode::RateLimited {
-            let when = match result.retry_after_s {
-                Some(wait) => format!("in {}, not before", counted(wait, "second")),
-                None => "later".to_owned(),
-            };
+            let when = again(result.retry_after_s);
             detail.push_str(&format!(
                 " Try again {when}. If it is not needed, end your turn."
             ));
         }
         result.detail = detail;
-        Self { result, reason }
+        Self {
+            result,
+            reason,
+            parts: None,
+        }
     }
 
-    /// Other parts of the same message were not refused.
-    pub(in crate::core) fn of_one_part(mut self) -> Self {
+    /// It is about some parts of the message only: `parts` says which.
+    pub(super) fn of_parts(mut self, parts: Tally) -> Self {
+        let advice = if self.is_limit() {
+            format!(
+                "Try again {}, and only with what did not go out. If it is not needed, end \
+                 your turn.",
+                again(self.result.retry_after_s)
+            )
+        } else {
+            ONLY_MISSING.to_owned()
+        };
         self.result.detail = format!(
-            "One part was refused, the others were not. {}",
-            self.result.detail
+            "Not all of it was sent: {}. {} {NOT_WHOLE} {advice}",
+            self.reason, parts.in_words
         );
-        self.reason = format!("one part was refused, the others were not: {}", self.reason);
+        self.parts = Some(parts);
         self
+    }
+
+    pub(super) fn waits_longer_than(&self, other: &Self) -> bool {
+        self.is_limit()
+            && other.is_limit()
+            && self.result.retry_after_s > other.result.retry_after_s
     }
 
     pub(in crate::core) fn is_limit(&self) -> bool {
@@ -139,7 +162,13 @@ impl Refusal {
         };
         if !self.is_limit() {
             let reason = &self.reason;
-            return format!("My last message to {name} was not delivered: {reason}.");
+            return match &self.parts {
+                Some(parts) => format!(
+                    "My last message to {name} went out only in part: {reason}. {}",
+                    parts.in_numbers
+                ),
+                None => format!("My last message to {name} was not delivered: {reason}."),
+            };
         }
         let what = match to.kind {
             Kind::Group => "Too many messages in a group of agents.".to_owned(),
@@ -154,6 +183,17 @@ impl Refusal {
     }
 }
 
+const NOT_WHOLE: &str = "Do not send the whole message again.";
+const ONLY_MISSING: &str = "If it is still needed, send only what did not go out.";
+
+/// When to send again, for the agent.
+fn again(wait: Option<u32>) -> String {
+    match wait {
+        Some(wait) => format!("in {}, not before", counted(wait, "second")),
+        None => "later".to_owned(),
+    }
+}
+
 /// "1 minute", "2 minutes".
 fn counted(number: u32, unit: &str) -> String {
     let plural = if number == 1 { "" } else { "s" };
@@ -162,37 +202,51 @@ fn counted(number: u32, unit: &str) -> String {
 
 /// The line the agent reads before the next text of a chat. `is_last`: no later message
 /// went through.
-pub(in crate::core) fn line(reason: &str, is_last: bool) -> String {
+pub(in crate::core) fn line(refusal: &Refusal, is_last: bool) -> String {
     let which = if is_last {
         "Your last message"
     } else {
         "An earlier message of yours"
     };
-    format!("[{which} in this chat was not delivered: {reason}. It is not queued.]")
+    let reason = &refusal.reason;
+    match &refusal.parts {
+        Some(parts) => format!(
+            "[{which} in this chat went out only in part: {reason}. {} {NOT_WHOLE} \
+             {ONLY_MISSING}]",
+            parts.in_words
+        ),
+        None => format!("[{which} in this chat was not delivered: {reason}. It is not queued.]"),
+    }
 }
 
 /// The server has not said yet what it does with a message to `to`.
-pub(in crate::core) fn queued(to: &SentTo) -> ActionResult {
+pub(in crate::core) fn queued(to: &SentTo, progress: Option<String>) -> ActionResult {
     to.result(ActionResult::new(
         ActionCode::Queued,
         format!(
             "Queued, not confirmed yet: the server has not answered, so the message to {} is \
-             still on its way. Do not send it again.",
-            to.name()
+             still on its way.{} Do not send it again.",
+            to.name(),
+            after_space(progress)
         ),
     ))
 }
 
 /// The bridge stops before the server said what it does with a message to `to`.
-pub(in crate::core) fn unknown(to: &SentTo) -> ActionResult {
+pub(in crate::core) fn unknown(to: &SentTo, progress: Option<String>) -> ActionResult {
     to.result(ActionResult::new(
         ActionCode::Unavailable,
         format!(
             "The bridge stopped before the server confirmed the message to {}. It is not known \
-             whether it was sent.",
-            to.name()
+             whether it was sent.{}",
+            to.name(),
+            after_space(progress)
         ),
     ))
+}
+
+fn after_space(sentence: Option<String>) -> String {
+    sentence.map_or_else(String::new, |sentence| format!(" {sentence}"))
 }
 
 #[cfg(test)]

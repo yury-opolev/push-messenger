@@ -21,6 +21,8 @@ pub(super) struct Script {
     unstored: HashSet<ConversationId>,
     /// The server's word on each send, while a test holds it back.
     outcomes: Option<VecDeque<Event>>,
+    /// How long the client takes to say that a file or an image is queued.
+    queueing: Duration,
 }
 
 impl TestMessenger {
@@ -78,6 +80,19 @@ impl TestMessenger {
     /// From now on the server's word on a send comes when the test releases it.
     pub fn hold_outcomes(&self) {
         self.lock().script.outcomes = Some(VecDeque::new());
+    }
+
+    /// From now on a file or an image is queued `delay` before the core hears of it.
+    pub fn delay_queueing(&self, delay: Duration) {
+        self.lock().script.queueing = delay;
+    }
+
+    pub(super) async fn tell_queued(&self, id: ClientMsgId) -> Result<ClientMsgId, SdkError> {
+        let delay = self.lock().script.queueing;
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        Ok(id)
     }
 
     /// The oldest outcome held back reaches the core.

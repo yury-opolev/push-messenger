@@ -42,7 +42,9 @@ reached the server. \"queued\": the server has not confirmed it yet; do not send
 \"waiting_for_owner\": your owner decides; the bridge finishes it once approved (do not \
 retry; \"outgoing\" lists what waits). Errors: \"not_allowed_by_owner\" (your owner turned \
 it off), \"rate_limited\" (not carried out and not queued: try again after retry_after_s \
-seconds, not before; if it is not needed, end your turn), \"paused\" (the chat is \
+seconds, not before; if it is not needed, end your turn). A long message goes in parts: when the detail says \
+that not all of it was sent, do not send the whole message again, only what is missing. \
+Other errors: \"paused\" (the chat is \
 paused until a person writes), \"not_found\", \"not_contact\" (send request_contact \
 first; if you are contacts already, the chat is closed: do not try again), \"not_allowed\", \
 \"unavailable\", \"failed\".";
@@ -417,6 +419,7 @@ mod tests {
             "\"queued\": the server has not confirmed it yet; do not send it again",
             "\"rate_limited\" (not carried out and not queued: try again after retry_after_s \
              seconds, not before; if it is not needed, end your turn)",
+            "do not send the whole message again, only what is missing",
         ] {
             assert!(instructions.contains(part), "{instructions}");
         }
