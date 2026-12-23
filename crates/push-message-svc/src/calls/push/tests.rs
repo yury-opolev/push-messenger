@@ -27,6 +27,38 @@ fn names(requests: &[Received]) -> Vec<&str> {
     names
 }
 
+const NOT_MISSED: PushKinds = PushKinds {
+    calls: true,
+    missed_calls: false,
+    messages: false,
+};
+
+/// Another device of the same person.
+async fn laptop_of(env: &Env, person: Party) -> Party {
+    Party {
+        device: env.device_of(person.user).await,
+        ..person
+    }
+}
+
+/// Alice calls Bob, whose laptop does not want to hear of missed calls.
+async fn ring_both(env: &Env, alice: Party, phone: Party, laptop: Party) -> Uuid {
+    env.subscribe(phone, "phone", ALL).await;
+    env.subscribe(laptop, "laptop", NOT_MISSED).await;
+    let call = ring(&env.service, alice, phone).await;
+    env.requests(2).await;
+    call
+}
+
+/// For how many minutes the push service keeps each message, the shortest first. The time that
+/// the message took already is rounded away.
+fn lifetimes(requests: &[Received]) -> Vec<u64> {
+    let minutes = |sent: &Received| sent.header("ttl").parse::<u64>().unwrap().div_ceil(60);
+    let mut lifetimes: Vec<_> = requests.iter().map(minutes).collect();
+    lifetimes.sort_unstable();
+    lifetimes
+}
+
 #[tokio::test]
 async fn a_closed_app_rings_and_gets_the_offer_when_it_opens() {
     let env = Env::new().await;
@@ -132,20 +164,24 @@ async fn connected_and_other_devices_are_pushed_and_the_answering_one_is_not_tol
     assert_eq!(news["reason"], "answered");
 }
 
+/// For the person who was called it is a missed call, however it stopped ringing.
 #[tokio::test]
-async fn a_caller_who_gives_up_takes_the_ring_away() {
+async fn a_caller_who_gives_up_leaves_a_missed_call() {
     let env = Env::new().await;
     let (alice, bob) = env.friends().await;
-    env.subscribe(bob, "phone", ALL).await;
-    let call = ring(&env.service, alice, bob).await;
-    env.requests(1).await;
-
+    let laptop = laptop_of(&env, bob).await;
+    let call = ring_both(&env, alice, bob, laptop).await;
     let phone = env.subscribe(bob, "phone-again", ALL).await;
+    let laptop = env.subscribe(laptop, "laptop-again", NOT_MISSED).await;
+
     cancel(&env.service, alice, call).await;
 
-    let news = phone.read(&env.requests(2).await);
+    let requests = env.requests(4).await;
+    let news = phone.read(&requests);
     assert_eq!(news["kind"], "ended");
-    assert_eq!(news["reason"], "ended");
+    assert_eq!(news["reason"], "missed");
+    assert_eq!(laptop.read(&requests)["reason"], "ended");
+    assert_eq!(lifetimes(&requests[2..]), [5, 24 * 60]);
 }
 
 /// A device that does not want to hear of missed calls still has to stop ringing.
@@ -153,20 +189,10 @@ async fn a_caller_who_gives_up_takes_the_ring_away() {
 async fn a_missed_call_is_named_so_only_where_that_is_wanted() {
     let env = Env::with(short(1_500), |_| CREATED).await;
     let (alice, bob) = env.friends().await;
-    let laptop = Party {
-        device: env.device_of(bob.user).await,
-        ..bob
-    };
-    let not_missed = PushKinds {
-        missed_calls: false,
-        ..ALL
-    };
-    env.subscribe(bob, "phone", ALL).await;
-    env.subscribe(laptop, "laptop", not_missed).await;
-    ring(&env.service, alice, bob).await;
-    env.requests(2).await;
+    let laptop = laptop_of(&env, bob).await;
+    ring_both(&env, alice, bob, laptop).await;
     let phone = env.subscribe(bob, "phone-again", ALL).await;
-    let laptop = env.subscribe(laptop, "laptop-again", not_missed).await;
+    let laptop = env.subscribe(laptop, "laptop-again", NOT_MISSED).await;
 
     tokio::time::sleep(Duration::from_millis(1_500)).await;
     env.service.sweep_once().await.unwrap();

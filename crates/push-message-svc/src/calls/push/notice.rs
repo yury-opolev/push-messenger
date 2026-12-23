@@ -4,9 +4,10 @@
 //! v           1
 //! kind        "ring": somebody calls.  "ended": the call no longer rings.
 //! reason      only with "ended":
-//!             "missed"    nobody answered in time
+//!             "missed"    nobody answered in time, or the caller gave up
 //!             "answered"  another device of this person answered
-//!             "ended"     anything else, such as a caller who gave up
+//!             "ended"     anything else, such as a call that was declined, and a missed call
+//!                         on a device that does not want to hear of missed calls
 //! id          a random value. The ring and the end of one call have the same.
 //! who         tells this device who calls, see `web_push::who`
 //! expires_at  milliseconds since 1970. After this the notification is of no more use.
