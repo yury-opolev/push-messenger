@@ -24,7 +24,7 @@ Microsoft for Edge, Mozilla for Firefox. The message is encrypted for the one br
 |---|---|
 | your server's address, your public key and the contact address you set | names, handles, texts |
 | which browser gets a push, when, and how urgent it is | the id of a person, a device, a call or a conversation |
-| a random id, the same for the ring and the end of one call | who calls |
+| a random value, the same for the ring and the end of one call on this browser | who calls |
 | how long to keep the message, and its size, which is always the same | what the message says |
 
 The service can guess that an urgent push is a call. It can also tell a missed call from other
@@ -53,9 +53,30 @@ Keep a copy of the key in a safe place. If you lose it, every device has to subs
 
 ### Chart
 
-Put the text of the file under the key `web-push-private-key` in your own Secret
-(`secrets.existingSecret`) or in the volume of `secrets.volume`. The chart does not make this
-key. Then set:
+**Add the key first, then turn web push on.** The chart does not make this key. Where it goes
+depends on where your secrets are:
+
+- **The chart's own Secret** (the default). Its name is the name of the release with `-secrets`.
+  Install the chart with web push off, so that the Secret exists. Then add the key:
+
+  ```sh
+  kubectl -n push create secret generic push-secrets \
+    --from-file=web-push-private-key=web-push-private-key \
+    --dry-run=client -o yaml | kubectl apply --server-side -f -
+  ```
+
+  The command adds this one key and leaves the others alone.
+- **A Secret of your own** (`secrets.existingSecret`): put the text of the file under the key
+  `web-push-private-key`.
+- **A volume** (`secrets.volume`): put the file there.
+
+The chart only checks that its own Secret holds the key. It never copies the key into a release.
+So an upgrade and a rollback leave the key alone, and a rollback does not bring an old key back.
+`helm upgrade --force` replaces the whole Secret: add the key again after it. `helm template` has
+no cluster to ask, so it checks nothing. The pod of message-svc then does not start without the
+key, and its events name the key and the Secret.
+
+Then set:
 
 ```yaml
 calls:
@@ -80,7 +101,8 @@ networkPolicy:
 Only message-svc gets the key, the settings and the way out. The chart refuses these settings
 with a clear text:
 
-- web push without calls, without a contact address, or without a Secret of your own;
+- web push without calls or without a contact address;
+- web push while the chart's own Secret has no key;
 - a service that does not exist;
 - egress rules that give message-svc no way to a push service;
 - a range in `webPushCidrs` that holds a private address, such as `10.0.0.0/8` or `0.0.0.0/0`.
@@ -121,7 +143,7 @@ A subscription belongs to the key it was made with. With a new key the push serv
 old subscriptions. So change the key only when you must, for example when somebody else may have
 it.
 
-1. Make a new key and put it in place of the old one.
+1. Make a new key and put it in place of the old one, with the same command as before.
 2. Restart message-svc. It reads the key at start only, also with `secrets.reload`.
 3. Each device subscribes again when its app is opened. Until then it does not ring while the
    app is closed. Its pushes count as `rejected`.
@@ -198,7 +220,7 @@ The payload is JSON. A push message always holds one of these two:
 
 | `reason` | When | Text, for example |
 |---|---|---|
-| `missed` | nobody answered in time, or the caller gave up | "Missed call" |
+| `missed` | nobody answered in time, or the caller gave up or lost the connection | "Missed call" |
 | `answered` | another device of this person answered | "Answered on another device" |
 | `ended` | anything else, such as a declined call; also a missed call on a device with `missed_calls` off | "Call ended" |
 

@@ -548,7 +548,8 @@ calls:
 
 # Web push (docs/web-push.md): a call also rings on devices where the web app is closed. Off by
 # default. Needs calls.enabled and the application secret web-push-private-key, which only
-# message-svc gets. The chart never generates it: use secrets.existingSecret or secrets.volume.
+# message-svc gets. The chart never generates it. Add it to the Secret first, also to the one
+# that the chart makes (push-secrets), and then turn web push on.
 webPush:
   enabled: false
   # An https: or a mailto: address at which a push service can reach you. Required. The push

@@ -54,9 +54,10 @@ Notable changes for consumers of push-messenger. Newest first.
   default".
 - **Calls ring while the web app is closed (docs/web-push.md).** With web push on, a call reaches
   a browser that is not open. It is off by default. `webPush.enabled` needs calls, a contact
-  address and a private key of your own (`web-push-private-key`), which only message-svc gets.
+  address and a private key that you make (`web-push-private-key`). Add the key to the Secret
+  first, also to the one that the chart makes. Only message-svc gets it.
   - *Private.* The message is encrypted. It holds no name, no handle and no id of a person or a
-    call. The push service sees a random id, the time and your contact address.
+    call. The push service sees a random value, the time and your contact address.
   - *API.* `GET`, `PUT` and `DELETE /v1/devices/current/push` on auth-svc.
   - *Chart.* `webPush`, `networkPolicy.egress.webPushCidrs` and
     `secrets.files.web-push-private-key`. Google, Apple and Microsoft are on by default, and

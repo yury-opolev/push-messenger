@@ -52,9 +52,26 @@ so each $ of the contact is written as $$.
 {{- include "push.checkWebPushSubject" $webPush.subject -}}
 {{- include "push.checkWebPushServices" $webPush.services -}}
 {{- if not (or .Values.secrets.existingSecret .Values.secrets.volume) -}}
-{{- fail "webPush.enabled needs a private key: put web-push-private-key in the Secret of secrets.existingSecret, or in secrets.volume (docs/web-push.md). The chart generates none" -}}
+{{- include "push.checkWebPushKey" . -}}
 {{- end -}}
 {{- include "push.checkWebPushEgress" . -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The key in the chart's own Secret, where the operator adds it by hand. It is only looked for.
+The chart never renders it, so no release of Helm holds it: an upgrade leaves it alone, and a
+rollback neither removes it nor brings an old one back. Without a cluster to ask, nothing is
+checked here, and the pod of message-svc does not start without the key. Every namespace has
+the account "default", which tells a cluster without the Secret from no cluster.
+*/}}
+{{- define "push.checkWebPushKey" -}}
+{{- $namespace := .Release.Namespace -}}
+{{- $secret := lookup "v1" "Secret" $namespace (include "push.secretName" .) -}}
+{{- if not (get ($secret.data | default dict) "web-push-private-key") -}}
+{{- if or $secret (lookup "v1" "ServiceAccount" $namespace "default") -}}
+{{- fail (printf "webPush.enabled: the Secret %s has no web-push-private-key. Install with webPush.enabled false first if the Secret does not exist yet. Then make a key with: openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out web-push-private-key, add it to the Secret (docs/web-push.md) and turn web push on" (include "push.secretName" .)) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 

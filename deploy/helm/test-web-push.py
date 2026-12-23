@@ -140,6 +140,15 @@ def the_key_can_be_a_file():
         assert holders == ["web-message-svc"], holders
 
 
+def the_own_secret_of_the_chart_is_enough():
+    """Without a cluster nobody can look the key up. test-web-push-cluster.ps1 has one."""
+    docs = render(merge(ON, {"secrets": {"existingSecret": ""}}))
+    secret = next(doc for doc in docs if doc["kind"] == "Secret")
+    assert KEY not in json.dumps(secret), "the chart must not render the key"
+    entry = environment(docs)["web-message-svc"]["PUSH_WEB_PUSH_PRIVATE_KEY"]
+    assert entry["valueFrom"] == {"secretKeyRef": {"name": "web-secrets", "key": KEY}}
+
+
 def only_message_svc_gets_a_way_out():
     docs = render(merge(ON, egress(APPLE, GOOGLE)))
     for cidr in (APPLE, GOOGLE):
@@ -163,7 +172,6 @@ def refusals():
         yield push(subject=value), subject
     for value in ("google", ["example"], ["Google"], [], ["google", "google"]):
         yield push(services=value), names
-    yield {"secrets": {"existingSecret": ""}}, "webPush.enabled needs a private key"
     volume = {"existingSecret": "", "volume": {"secret": {"secretName": "keys"}}, "files": {KEY: ""}}
     yield {"secrets": volume}, "secrets.files.web-push-private-key needs a filename"
     yield egress(), "message-svc must reach the push services"
@@ -178,7 +186,8 @@ def refusals():
 
 checks = [
     off_renders_nothing, only_message_svc_gets_the_settings, the_settings_reach_the_service,
-    the_key_can_be_a_file, only_message_svc_gets_a_way_out,
+    the_key_can_be_a_file, the_own_secret_of_the_chart_is_enough,
+    only_message_svc_gets_a_way_out,
 ]
 failures = []
 with ThreadPoolExecutor(max_workers=4) as pool:
