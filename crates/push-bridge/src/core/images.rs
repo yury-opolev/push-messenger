@@ -2,6 +2,7 @@
 //! the backend's `send_image` to the owner. Logs carry counts and codes only: never an
 //! image's bytes, a caption or a path.
 
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use push_sdk::{AttachmentInfo, ClientMsgId};
@@ -31,6 +32,9 @@ pub(super) enum Arriving {
         images: usize,
     },
     Ready(Input),
+    /// Holds back the ones before it until the one after it is ready: they are of one
+    /// message.
+    Joint,
 }
 
 impl Arriving {
@@ -39,8 +43,28 @@ impl Arriving {
         match self {
             Self::Downloading { images, .. } => *images,
             Self::Ready(input) => input.images.len(),
+            Self::Joint => 0,
         }
     }
+
+    fn input(self) -> Option<Input> {
+        match self {
+            Self::Ready(input) => Some(input),
+            _ => None,
+        }
+    }
+}
+
+/// How many at the front can go on: all until one that is downloading, but never the first
+/// part of a message without the rest.
+fn ready_count(arriving: &VecDeque<Arriving>) -> usize {
+    let is_loading = |slot: &Arriving| matches!(slot, Arriving::Downloading { .. });
+    let count = arriving.iter().position(is_loading);
+    let mut count = count.unwrap_or(arriving.len());
+    while count > 0 && matches!(arriving[count - 1], Arriving::Joint) {
+        count -= 2;
+    }
+    count
 }
 
 /// `inputs` as one: their texts as paragraphs, their images (at most
@@ -178,12 +202,11 @@ impl<M: Messenger> Core<M> {
             Some(slot) => *slot = Arriving::Ready(input),
             None => return self.deliver(input, 0).await,
         }
-        let mut ready = Vec::new();
-        while let Some(Arriving::Ready(_)) = self.arriving.front() {
-            if let Some(Arriving::Ready(input)) = self.arriving.pop_front() {
-                ready.push(input);
-            }
-        }
+        let ready: Vec<Input> = self
+            .arriving
+            .drain(..ready_count(&self.arriving))
+            .filter_map(Arriving::input)
+            .collect();
         if !ready.is_empty() {
             self.deliver(merged(ready), 0).await;
         }

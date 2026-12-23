@@ -507,6 +507,12 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Fixed
 
+- **A picture and a file of one message reach the agent together.** When the file was ready
+  before the picture, for example while the picture was still scanned, the agent got two
+  messages and could begin with the file alone.
+- **The warning about others' texts in yolo comes only when others could write.** It came after
+  each start of the bridge when "Who can message it" lets every contact in. It now also comes
+  when the bridge could not save its note, and again when it could not be sent.
 - **The first message to a new contact is sent once the owner approves the chat.** The bridge
   said "the message was not sent". It did not know the chat that the server had just opened.
 - The SDK connects over `wss://` when the build has two rustls providers. A workspace build of
