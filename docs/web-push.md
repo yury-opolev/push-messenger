@@ -1,0 +1,273 @@
+# Web push: calls ring while the web app is closed
+
+A browser can wake a web app that is not open. push-messenger uses this for calls. When
+somebody calls, each subscribed device of the called person gets a push. The device shows a
+notification, and a tap on it opens the app. Then the call goes on as in [calls.md](calls.md).
+
+Web push is off by default. It needs calls.
+
+- [1. What the push services learn](#1-what-the-push-services-learn)
+- [2. Set up](#2-set-up)
+- [3. Change the key](#3-change-the-key)
+- [4. Turn it off, or go back to an older version](#4-turn-it-off-or-go-back-to-an-older-version)
+- [5. For authors of clients](#5-for-authors-of-clients)
+- [6. Limits](#6-limits)
+- [7. Metrics](#7-metrics)
+
+## 1. What the push services learn
+
+A push goes through the service of the browser maker: Google for Chrome, Apple for Safari,
+Microsoft for Edge, Mozilla for Firefox. The message is encrypted for the one browser
+(RFC 8291), so the service cannot read it.
+
+| The service sees | It does not see |
+|---|---|
+| your server's address, your public key and the contact address you set | names, handles, texts |
+| which browser gets a push, when, and how urgent it is | the id of a person, a device, a call or a conversation |
+| a random id, the same for the ring and the end of one call | who calls |
+| how long to keep the message, and its size, which is always the same | what the message says |
+
+The service can guess that an urgent push is a call. It can also tell a missed call from other
+ends, because it keeps that message longer. Both cannot be prevented. A person can turn
+the notifications off for each device.
+
+The contact address is for the people who run the push service. They use it when your server
+causes trouble. **Use the `https:` address of your site.** A `mailto:` address works too, but
+then every push shows it to the push service.
+
+## 2. Set up
+
+### Make the key
+
+One private key signs all pushes. Make it with openssl:
+
+```sh
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out web-push-private-key
+```
+
+The file starts with `-----BEGIN PRIVATE KEY-----`. A file that starts with
+`-----BEGIN EC PRIVATE KEY-----` is another form and is refused. You do not have to store the
+public key: message-svc computes it.
+
+Keep a copy of the key in a safe place. If you lose it, every device has to subscribe again.
+
+### Chart
+
+Put the text of the file under the key `web-push-private-key` in your own Secret
+(`secrets.existingSecret`) or in the volume of `secrets.volume`. The chart does not make this
+key. Then set:
+
+```yaml
+calls:
+  enabled: true
+webPush:
+  enabled: true
+  subject: https://chat.example.com
+networkPolicy:
+  egress:
+    # Only when egress.enabled is true.
+    webPushCidrs: []   # the ranges of the push services
+```
+
+| Value | Default | Meaning |
+|---|---|---|
+| `webPush.enabled` | `false` | ring on devices where the app is closed |
+| `webPush.subject` | none | your contact address, `https:` or `mailto:`, at most 256 characters |
+| `webPush.services` | `[google, apple, microsoft]` | the push services to use; `mozilla` is the fourth |
+| `networkPolicy.egress.webPushCidrs` | `[]` | where message-svc may connect to on port 443 |
+| `secrets.files.web-push-private-key` | `web-push-private-key` | the file name in `secrets.volume` |
+
+Only message-svc gets the key, the settings and the way out. The chart refuses these settings
+with a clear text:
+
+- web push without calls, without a contact address, or without a Secret of your own;
+- a service that does not exist;
+- egress rules that give message-svc no way to a push service;
+- a range in `webPushCidrs` that holds a private address, such as `10.0.0.0/8` or `0.0.0.0/0`.
+
+A NetworkPolicy knows addresses, not names, so `webPushCidrs` needs the ranges that the push
+services publish. They change from time to time. When a range is missing, the pushes to that
+service count as `unreachable` ([§7](#7-metrics)).
+
+| Service | Host names |
+|---|---|
+| `google` | `fcm.googleapis.com` |
+| `apple` | names below `push.apple.com` |
+| `microsoft` | names below `notify.windows.com` |
+| `mozilla` | `updates.push.services.mozilla.com` |
+
+message-svc sends to these names only, and only to public addresses.
+
+### Without the chart
+
+| Variable of message-svc | Meaning | Default |
+|---|---|---|
+| `PUSH_WEB_PUSH_ENABLED` | `true` or `false`; needs `PUSH_CALLS_ENABLED=1` | `false` |
+| `PUSH_WEB_PUSH_SUBJECT` | the contact address | required when enabled |
+| `PUSH_WEB_PUSH_SERVICES` | names separated by commas | `google,apple,microsoft` |
+| `PUSH_WEB_PUSH_PRIVATE_KEY`, or `PUSH_WEB_PUSH_PRIVATE_KEY_FILE` | the text of the key file, or its path | required when enabled |
+
+message-svc does not start with a missing or wrong setting. The error names the variable. It
+never shows the key.
+
+### Order of an upgrade
+
+Migration 0036 adds a table. Upgrade message-svc, then auth-svc. Turn web push on when every
+message-svc runs the new version: an older one does not push. auth-svc needs no setting.
+
+## 3. Change the key
+
+A subscription belongs to the key it was made with. With a new key the push services refuse the
+old subscriptions. So change the key only when you must, for example when somebody else may have
+it.
+
+1. Make a new key and put it in place of the old one.
+2. Restart message-svc. It reads the key at start only, also with `secrets.reload`.
+3. Each device subscribes again when its app is opened. Until then it does not ring while the
+   app is closed. Its pushes count as `rejected`.
+
+There is no time with two keys, because a browser subscribes with one key only.
+
+## 4. Turn it off, or go back to an older version
+
+**Turn it off:** set `webPush.enabled: false`. Nothing is sent, and the API answers
+`404 not_found`. The stored subscriptions stay for up to 30 days, so you can turn it on again.
+
+**Go back to an older version:** message-svc from before migration 0036 does not start on a
+newer database, because it finds a migration that it does not know. Take the migration back
+first:
+
+1. Make a backup.
+2. Stop every message-svc.
+3. Run this in the message database (`push_messaging`) as its owner:
+
+   ```sql
+   BEGIN;
+   DROP TABLE messaging.push_subscription;
+   DELETE FROM public._sqlx_migrations WHERE version = 36;
+   COMMIT;
+   ```
+
+4. Start the older version.
+
+This deletes the subscriptions and nothing else. When you upgrade again, the migration runs
+again, and each device subscribes when its app is opened. If later migrations ran too, take
+those back first.
+
+## 5. For authors of clients
+
+### Subscribe
+
+All requests go to `/v1/devices/current/push` on auth-svc with the access token of the device.
+
+| Request | Answer |
+|---|---|
+| `GET` | `{public_key, subscribed, calls, missed_calls, messages}` |
+| `PUT {endpoint, p256dh, auth, calls, missed_calls, messages?}` | `{who_key}` |
+| `DELETE` | 204, also when there was no subscription |
+
+- `404 not_found` means that web push is off, or that the caller is an agent. Hide the setting.
+- Give `public_key` to `pushManager.subscribe` as `applicationServerKey`. When it differs from
+  the key of the subscription you have, unsubscribe and subscribe again.
+- Repeat the `PUT` each time the app starts. A subscription that is not renewed for 30 days ends.
+- Call `DELETE` at sign-out. The server also deletes the subscription when the device is revoked.
+- `calls` and `missed_calls` are the person's choices. `messages` is stored for later and sends
+  nothing yet.
+- After a password reset a `PUT` answers `503 unavailable` for some seconds. Try again.
+
+### The payload
+
+The payload is JSON. A push message always holds one of these two:
+
+```json
+{"v": 1, "kind": "ring", "id": "q83vEjRWeJCrze8SNFZ4kA", "who": "O3hcvsVn7p-UwlC8gMs4nQ", "expires_at": 1767225600000}
+```
+
+```json
+{"v": 1, "kind": "ended", "reason": "missed", "id": "q83vEjRWeJCrze8SNFZ4kA", "who": "O3hcvsVn7p-UwlC8gMs4nQ", "expires_at": 1767312000000}
+```
+
+| Field | Meaning |
+|---|---|
+| `v` | the version, `1`. Show a general text for another one. |
+| `kind` | `ring`: somebody calls. `ended`: the call no longer rings. |
+| `reason` | only with `ended`, see below |
+| `id` | a random value, the same for the ring and the end of one call |
+| `who` | tells this device who calls |
+| `expires_at` | milliseconds since 1970. After this the message is of no more use. |
+
+| `reason` | When | Text, for example |
+|---|---|---|
+| `missed` | nobody answered in time, or the caller gave up | "Missed call" |
+| `answered` | another device of this person answered | "Answered on another device" |
+| `ended` | anything else, such as a declined call; also a missed call on a device with `missed_calls` off | "Call ended" |
+
+Rules for the service worker:
+
+- Show a notification for **every** push. A browser takes the permission away from an app that
+  shows none.
+- Use `id` as the `tag` of the notification, so that the end replaces the ring.
+- Messages can come late or in the wrong order. Show a ring after its `expires_at` as a missed
+  call. Do not let a ring replace an end with the same `id`.
+- On a tap, open the app or bring it to the front. It connects, and `CallSync` holds the call if
+  it still rings. The payload does not hold the id of the call.
+
+### Who calls
+
+`who` is a hash of the caller's user id, made with `who_key`. Only the server and this one device
+know that key. Keep a list on the device from `who` to the name of each contact. Then the service
+worker can write "Anna is calling". Without a match, write "Someone is calling". Delete the list
+and the key at sign-out.
+
+```text
+who = base64url( first 16 bytes of HMAC-SHA-256( key, message ) )      22 characters, no "="
+
+key      the 32 bytes of who_key, which the PUT answers in base64url
+message  the 21 bytes of the ASCII text  push-messenger:who:v1
+         one zero byte
+         the 16 bytes of the caller's user id, in the order the UUID is written
+```
+
+Check your code with these values:
+
+```text
+who_key  AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8
+user id  0190e2a0-0000-7000-8000-000000000001
+who      O3hcvsVn7p-UwlC8gMs4nQ
+```
+
+### What the caller sees
+
+A call to somebody with a subscribed device rings, also when no device is connected. If all
+pushes fail, the caller gets `UNREACHABLE` as without web push.
+
+## 6. Limits
+
+- One subscription for each device. One browser belongs to one device.
+- At most 6 calls in 10 minutes from one person to another are pushed. More calls ring only on
+  connected devices.
+- A push service keeps a ring until the ringing ends, a missed call for 24 hours and another end
+  for 5 minutes.
+- On an iPhone web push works only for an app on the Home Screen.
+
+## 7. Metrics
+
+message-svc counts the messages at `GET /metrics` on its health port:
+
+`push_web_push_messages_total{service, outcome, status}`
+
+| `outcome` | Meaning | What to do |
+|---|---|---|
+| `accepted` | the push service took it | nothing |
+| `gone` | the subscription no longer exists; it is deleted | nothing |
+| `busy` | the service had no time, also at the second try | wait |
+| `rejected` | the service refused it | after a new key this is normal; else check the key and the contact address |
+| `unreachable` | no connection | check DNS, `webPushCidrs` and your firewall |
+| `too_late` | the message lost its use before it could be sent | look for load on message-svc |
+| `not_sealed` | the message could not be encrypted or signed | report it |
+| `capped` | more than 6 calls in 10 minutes to one person | nothing |
+| `queue_full` | too many calls at once | add a replica of message-svc |
+
+`service` is `google`, `apple`, `microsoft`, `mozilla` or `none`. `status` is the class of the
+answer, such as `2xx`, or `none`. No label names a person, a device or a call. The metric appears
+with the first message.
