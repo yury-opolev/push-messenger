@@ -1,0 +1,447 @@
+mod server;
+
+use std::sync::Mutex;
+
+use ring::agreement::{ECDH_P256, EphemeralPrivateKey};
+use ring::rand::SystemRandom;
+use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
+
+use self::server::{HOST, PushServer, Reply};
+use super::super::endpoint::{PushService, Services};
+use super::super::testing::FixedResolver;
+use super::*;
+
+const CREATED: Reply = Reply::Head("HTTP/1.1 201 Created");
+const SECRET_PATH: &str = "/fcm/send/device-1:secret-token";
+const PAYLOAD: &[u8] = b"payload-of-the-test";
+const RANDOM_TOPIC: &str = "q83vEjRWeJCrze8SNFZ4kA";
+/// Set in the child process of the proxy test.
+const DEAD_PROXY: &str = "http://127.0.0.1:1";
+
+fn vapid() -> Vapid {
+    let random = SystemRandom::new();
+    let key = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &random).unwrap();
+    Vapid::new(key.as_ref(), "https://example.com").unwrap()
+}
+
+/// The product's client, except that it trusts the test server and finds it at every name.
+fn client(server: &PushServer) -> PushClient {
+    let resolver = FixedResolver::new(&[&server.address.to_string()]);
+    client_with(server, resolver)
+}
+
+fn client_with(server: &PushServer, resolver: impl Resolve + 'static) -> PushClient {
+    let http = http_client(resolver)
+        .add_root_certificate(server.certificate.clone())
+        .build()
+        .unwrap();
+    PushClient {
+        http,
+        vapid: vapid(),
+    }
+}
+
+fn endpoint() -> Endpoint {
+    let services = Services::new([PushService::Google]);
+    Endpoint::parse(&format!("https://{HOST}{SECRET_PATH}"), &services).unwrap()
+}
+
+fn subscriber() -> SubscriberKeys {
+    let private_key = EphemeralPrivateKey::generate(&ECDH_P256, &SystemRandom::new()).unwrap();
+    let public_key = private_key.compute_public_key().unwrap();
+    SubscriberKeys::new(public_key.as_ref(), &[7; 16]).unwrap()
+}
+
+/// Sends one message that must be handed over within `time_left`.
+async fn send_within(client: &PushClient, time_left: Duration) -> Outcome {
+    let topic = Topic::new(RANDOM_TOPIC).unwrap();
+    let now = Instant::now();
+    let message = Message {
+        payload: PAYLOAD,
+        topic: &topic,
+        expires_at: now + Duration::from_secs(60),
+        deadline: now + time_left,
+    };
+    client.send(&endpoint(), &subscriber(), &message).await
+}
+
+async fn send(client: &PushClient) -> Outcome {
+    send_within(client, Duration::from_secs(20)).await
+}
+
+/// The outcome and the number of requests when the server gives `replies`.
+async fn outcome_of(replies: &[Reply]) -> (Outcome, usize) {
+    let server = PushServer::start(replies).await;
+    let outcome = send(&client(&server)).await;
+    (outcome, server.received().len())
+}
+
+#[tokio::test]
+async fn hands_a_message_to_the_push_service() {
+    let server = PushServer::start(&[CREATED]).await;
+
+    assert_eq!(send(&client(&server)).await, Outcome::Accepted);
+
+    let requests = server.received();
+    assert_eq!(requests.len(), 1);
+    let request = &requests[0];
+    assert_eq!(request.line, format!("POST {SECRET_PATH} HTTP/1.1"));
+    assert_eq!(request.header("host"), HOST);
+    assert_eq!(request.header("content-encoding"), "aes128gcm");
+    assert_eq!(request.header("urgency"), "high");
+    assert_eq!(request.header("topic"), RANDOM_TOPIC);
+    let time_to_live: u64 = request.header("ttl").parse().unwrap();
+    assert!((50..=60).contains(&time_to_live), "{time_to_live}");
+}
+
+/// What a push service can see. A new header must be added here on purpose.
+#[tokio::test]
+async fn a_request_holds_only_the_headers_it_needs() {
+    let server = PushServer::start(&[CREATED]).await;
+    let client = client(&server);
+
+    send(&client).await;
+
+    let request = server.received().remove(0);
+    let mut names: Vec<&str> = request.headers.iter().map(|(name, _)| &**name).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "accept",
+            "authorization",
+            "content-encoding",
+            "content-length",
+            "content-type",
+            "host",
+            "topic",
+            "ttl",
+            "urgency",
+        ]
+    );
+    assert_eq!(request.header("accept"), "*/*");
+    assert_eq!(request.header("content-type"), "application/octet-stream");
+    let authorization = request.header("authorization");
+    assert!(authorization.starts_with("vapid t="));
+    assert!(authorization.ends_with(client.vapid.public_key()));
+}
+
+#[tokio::test]
+async fn the_payload_is_not_readable_in_the_body() {
+    let server = PushServer::start(&[CREATED]).await;
+
+    send(&client(&server)).await;
+
+    let body = server.received().remove(0).body;
+    assert!(body.len() > PAYLOAD.len());
+    assert!(!body.windows(PAYLOAD.len()).any(|part| part == PAYLOAD));
+}
+
+#[tokio::test]
+async fn a_missing_subscription_is_gone() {
+    for reply in ["HTTP/1.1 404 Not Found", "HTTP/1.1 410 Gone"] {
+        assert_eq!(outcome_of(&[Reply::Head(reply)]).await, (Outcome::Gone, 1));
+    }
+}
+
+#[tokio::test]
+async fn a_refused_message_is_not_sent_again() {
+    let (outcome, requests) = outcome_of(&[Reply::Head("HTTP/1.1 403 Forbidden"), CREATED]).await;
+
+    assert_eq!(outcome, Outcome::Rejected(StatusCode::FORBIDDEN));
+    assert_eq!(requests, 1);
+}
+
+#[tokio::test]
+async fn follows_no_redirect() {
+    let redirect = "HTTP/1.1 307 Temporary Redirect\r\nLocation: https://fcm.googleapis.com/other";
+
+    let (outcome, requests) = outcome_of(&[Reply::Head(redirect), CREATED]).await;
+
+    assert_eq!(outcome, Outcome::Rejected(StatusCode::TEMPORARY_REDIRECT));
+    assert_eq!(requests, 1);
+}
+
+#[tokio::test]
+async fn tries_a_busy_service_once_more_with_the_same_body() {
+    let busy = Reply::Head("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0");
+    let server = PushServer::start(&[busy, CREATED]).await;
+
+    assert_eq!(send(&client(&server)).await, Outcome::Accepted);
+
+    let requests = server.received();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0].body == requests[1].body);
+}
+
+#[tokio::test]
+async fn gives_up_after_the_second_try() {
+    let busy = Reply::Head("HTTP/1.1 503 Service Unavailable\r\nRetry-After: 0");
+
+    let (outcome, requests) = outcome_of(&[busy, busy, CREATED]).await;
+
+    assert_eq!(outcome, Outcome::Busy(StatusCode::SERVICE_UNAVAILABLE));
+    assert_eq!(requests, 2);
+}
+
+#[tokio::test]
+async fn waits_as_long_as_the_service_asks() {
+    let busy = Reply::Head("HTTP/1.1 500 Internal Server Error\r\nRetry-After: 1");
+    let started = Instant::now();
+
+    let (outcome, _) = outcome_of(&[busy, CREATED]).await;
+
+    assert_eq!(outcome, Outcome::Accepted);
+    assert!(started.elapsed() >= Duration::from_secs(1));
+}
+
+#[tokio::test]
+async fn does_not_wait_beyond_the_deadline() {
+    for head in [
+        "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 3600",
+        "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 18446744073709551615",
+    ] {
+        let (outcome, requests) = outcome_of(&[Reply::Head(head), CREATED]).await;
+
+        assert_eq!(outcome, Outcome::Busy(StatusCode::TOO_MANY_REQUESTS));
+        assert_eq!(requests, 1);
+    }
+}
+
+#[tokio::test]
+async fn a_silent_service_is_left_at_the_deadline() {
+    let server = PushServer::start(&[Reply::Silence]).await;
+    let started = Instant::now();
+
+    let outcome = send_within(&client(&server), Duration::from_millis(500)).await;
+
+    assert_eq!(outcome, Outcome::Unreachable);
+    assert!(started.elapsed() < Duration::from_secs(4));
+}
+
+#[tokio::test]
+async fn does_not_read_the_body_of_an_answer() {
+    assert_eq!(outcome_of(&[Reply::Endless]).await, (Outcome::Accepted, 1));
+}
+
+#[tokio::test]
+async fn does_not_connect_to_an_address_that_is_not_public() {
+    let server = PushServer::start(&[CREATED]).await;
+    let local = FixedResolver::new(&[&server.address.to_string()]);
+
+    let outcome = send(&client_with(&server, PublicResolver(local))).await;
+
+    assert_eq!(outcome, Outcome::Unreachable);
+    assert_eq!(server.connections(), 0);
+}
+
+/// The client as the service makes it, with the name lookup of this machine.
+#[tokio::test]
+async fn the_real_client_does_not_connect_to_this_machine() {
+    let client = PushClient::new(vapid()).unwrap();
+
+    let error = client.http.get("https://localhost/").send().await;
+
+    let error = format!("{:?}", error.unwrap_err());
+    assert!(error.contains("NoPublicAddress"), "{error}");
+}
+
+#[tokio::test]
+async fn does_not_talk_to_a_server_with_an_unknown_certificate() {
+    let server = PushServer::start(&[CREATED]).await;
+    let http = http_client(FixedResolver::new(&[&server.address.to_string()]));
+    let client = PushClient {
+        http: http.build().unwrap(),
+        vapid: vapid(),
+    };
+
+    assert_eq!(send(&client).await, Outcome::Unreachable);
+    assert_eq!(server.connections(), 1);
+    assert_eq!(server.received().len(), 0);
+}
+
+#[tokio::test]
+async fn speaks_only_https() {
+    let server = PushServer::start(&[CREATED]).await;
+
+    let request = client(&server).http.get(format!("http://{HOST}/"));
+
+    assert!(request.send().await.unwrap_err().is_builder());
+    assert_eq!(server.connections(), 0);
+}
+
+/// The settings of a process cannot be changed safely in a test, so a child process runs
+/// another test of this file with a proxy that does not answer.
+#[test]
+fn uses_no_proxy_from_the_environment() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "web_push::send::tests::hands_a_message_to_the_push_service",
+        ])
+        .env("HTTPS_PROXY", DEAD_PROXY)
+        .env("ALL_PROXY", DEAD_PROXY)
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .output()
+        .unwrap();
+
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("1 passed"), "{text}");
+}
+
+#[tokio::test]
+async fn sends_nothing_after_the_deadline() {
+    let server = PushServer::start(&[CREATED]).await;
+
+    let outcome = send_within(&client(&server), Duration::ZERO).await;
+
+    assert_eq!(outcome, Outcome::TooLate);
+    assert_eq!(server.connections(), 0);
+}
+
+#[tokio::test]
+async fn sends_nothing_to_a_browser_with_a_bad_key() {
+    let server = PushServer::start(&[CREATED]).await;
+    let topic = Topic::new(RANDOM_TOPIC).unwrap();
+    let later = Instant::now() + Duration::from_secs(20);
+    let message = Message {
+        payload: PAYLOAD,
+        topic: &topic,
+        expires_at: later,
+        deadline: later,
+    };
+    let not_on_the_curve = SubscriberKeys::new(&[4; 65], &[7; 16]).unwrap();
+
+    let outcome = client(&server)
+        .send(&endpoint(), &not_on_the_curve, &message)
+        .await;
+
+    assert_eq!(outcome, Outcome::NotSealed);
+    assert_eq!(server.connections(), 0);
+}
+
+#[test]
+fn a_try_takes_no_more_than_five_seconds() {
+    let now = Instant::now();
+    let after = |seconds| now + Duration::from_secs(seconds);
+
+    assert_eq!(try_timeout(after(60), now), Some(Duration::from_secs(5)));
+    assert_eq!(try_timeout(after(2), now), Some(Duration::from_secs(2)));
+    assert_eq!(try_timeout(now, now), None);
+    assert_eq!(try_timeout(now, after(1)), None);
+}
+
+#[test]
+fn reads_how_long_to_wait() {
+    let now = DateTime::from_timestamp(784_111_777, 0).unwrap();
+    let delay = |value: &str| {
+        let value = HeaderValue::from_str(value).unwrap();
+        retry_delay(&HeaderMap::from_iter([(RETRY_AFTER, value)]), now)
+    };
+
+    assert_eq!(delay("0"), Duration::ZERO);
+    assert_eq!(delay("120"), Duration::from_secs(120));
+    assert_eq!(
+        delay("Sun, 06 Nov 1994 08:49:47 GMT"),
+        Duration::from_secs(10)
+    );
+    assert_eq!(delay("Sun, 06 Nov 1994 08:49:07 GMT"), Duration::ZERO);
+    for unclear in ["", "-1", "soon", "99999999999999999999999"] {
+        assert_eq!(delay(unclear), DEFAULT_RETRY_DELAY, "{unclear}");
+    }
+    assert_eq!(retry_delay(&HeaderMap::new(), now), DEFAULT_RETRY_DELAY);
+}
+
+#[test]
+fn a_topic_is_up_to_32_characters_of_base64url() {
+    for topic in ["a", RANDOM_TOPIC, "-_09azAZ", &"a".repeat(32)] {
+        assert!(Topic::new(topic).is_ok(), "{topic}");
+    }
+    for topic in [
+        "",
+        "a b",
+        "a+b",
+        "a/b",
+        "a=",
+        "a\r\nb",
+        "\u{e4}",
+        &"a".repeat(33),
+    ] {
+        assert_eq!(Topic::new(topic), Err(InvalidTopic), "{topic}");
+    }
+}
+
+#[test]
+fn names_each_outcome_for_the_log() {
+    for (outcome, name, status_class) in [
+        (Outcome::Accepted, "accepted", "2xx"),
+        (Outcome::Gone, "gone", "4xx"),
+        (Outcome::Busy(StatusCode::TOO_MANY_REQUESTS), "busy", "4xx"),
+        (Outcome::Busy(StatusCode::BAD_GATEWAY), "busy", "5xx"),
+        (Outcome::Rejected(StatusCode::FOUND), "rejected", "3xx"),
+        (Outcome::Rejected(StatusCode::FORBIDDEN), "rejected", "4xx"),
+        (Outcome::Unreachable, "unreachable", "none"),
+        (Outcome::TooLate, "too_late", "none"),
+        (Outcome::NotSealed, "not_sealed", "none"),
+    ] {
+        assert_eq!(outcome.name(), name);
+        assert_eq!(outcome.status_class(), status_class, "{outcome:?}");
+    }
+}
+
+/// Everything that is logged while the guard lives, at every level.
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Captured {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn the_log_holds_no_address_key_or_payload() {
+    let buffer = Arc::new(Mutex::new(Vec::new()));
+    let writer = Arc::clone(&buffer);
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer(move || Captured(Arc::clone(&writer)))
+        .finish();
+    // With only one subscriber alive, tracing asks the thread that meets a log line first
+    // whether anybody wants it. The thread of another test has none, and its "never" would be
+    // kept for all threads. A second subscriber makes tracing ask every one of them.
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let _guard = tracing::subscriber::set_default(subscriber);
+    tracing::callsite::rebuild_interest_cache();
+    let server = PushServer::start(&[CREATED, Reply::Head("HTTP/1.1 410 Gone")]).await;
+    let client = client(&server);
+
+    send(&client).await;
+    send(&client).await;
+    send_within(&client, Duration::ZERO).await;
+
+    let log = String::from_utf8(buffer.lock().unwrap().clone()).unwrap();
+    for expected in [
+        r#"service="google" outcome="accepted" status="2xx""#,
+        r#"service="google" outcome="gone" status="4xx""#,
+        r#"service="google" outcome="too_late" status="none""#,
+    ] {
+        assert!(log.contains(expected), "{expected} is not in {log}");
+    }
+    for secret in [
+        "secret-token",
+        "payload-of-the-test",
+        "vapid",
+        RANDOM_TOPIC,
+        client.vapid.public_key(),
+    ] {
+        assert!(!log.contains(secret), "{secret} is in {log}");
+    }
+}

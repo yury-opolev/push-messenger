@@ -1,10 +1,15 @@
 //! Web Push through the public parts of the library, with this test as the browser.
 
 use push_message_svc::web_push::encrypt::{MAX_MESSAGE_BYTES, SubscriberKeys, seal};
+use push_message_svc::web_push::endpoint::{Endpoint, PushService, Services};
+use push_message_svc::web_push::send::{Message, Outcome, PushClient, Topic};
+use push_message_svc::web_push::vapid::Vapid;
 use ring::aead::{AES_128_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use ring::agreement::{ECDH_P256, EphemeralPrivateKey, UnparsedPublicKey, agree_ephemeral};
 use ring::hkdf::{HKDF_SHA256, KeyType, Salt};
 use ring::rand::SystemRandom;
+use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
+use tokio::time::Instant;
 
 const AUTH_SECRET: [u8; 16] = [9; 16];
 
@@ -114,4 +119,33 @@ fn each_message_has_its_own_salt_and_key() {
     assert_ne!(first[..16], second[..16], "the salt");
     assert_ne!(first[21..86], second[21..86], "the public key");
     assert_ne!(first[86..], second[86..], "the sealed record");
+}
+
+fn vapid() -> Vapid {
+    let random = SystemRandom::new();
+    let key = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &random).unwrap();
+    Vapid::new(key.as_ref(), "https://example.com").unwrap()
+}
+
+/// The client as the service will make it. Nothing leaves this machine, because the deadline
+/// has passed.
+#[tokio::test]
+async fn the_client_sends_nothing_after_the_deadline() {
+    let client = PushClient::new(vapid()).unwrap();
+    let services = Services::new([PushService::Google]);
+    let endpoint = Endpoint::parse("https://fcm.googleapis.com/fcm/send/x", &services).unwrap();
+    let topic = Topic::new("q83vEjRWeJCrze8SNFZ4kA").unwrap();
+    let now = Instant::now();
+    let message = Message {
+        payload: b"somebody calls",
+        topic: &topic,
+        expires_at: now,
+        deadline: now,
+    };
+
+    let outcome = client
+        .send(&endpoint, &Browser::new().keys(), &message)
+        .await;
+
+    assert_eq!(outcome, Outcome::TooLate);
 }
