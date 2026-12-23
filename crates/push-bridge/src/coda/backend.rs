@@ -284,7 +284,7 @@ struct Session {
     steering_images: AtomicBool,
     /// The session id once Coda advertised `session.systemContext` at `initialize`; held
     /// across each update of the audit line, so the last one wins.
-    system_context: tokio::sync::Mutex<Option<String>>,
+    system_context: tokio::sync::Mutex<system_context::Context>,
     /// Open requests from Coda, by local key: sending declines.
     requests: Mutex<HashMap<u64, oneshot::Sender<()>>>,
     next_request: AtomicU64,
@@ -314,7 +314,7 @@ impl Session {
             kill: Mutex::new(Some(spawned.kill)),
             tracker: Mutex::new(Tracker::default()),
             steering_images: AtomicBool::new(false),
-            system_context: tokio::sync::Mutex::new(None),
+            system_context: tokio::sync::Mutex::default(),
             requests: Mutex::new(HashMap::new()),
             next_request: AtomicU64::new(1),
             events,
@@ -1003,7 +1003,7 @@ pub struct CodaBackend {
     own_tools: Mutex<Option<OwnTools>>,
     /// The owner's chat is recorded for audit: each owner prompt and steer starts with the
     /// recorded line, and a Coda with a system context gets it there too.
-    recorded: Arc<AtomicBool>,
+    recorded: Arc<system_context::AuditFlags>,
     /// Each Coda process has a goal from its start.
     starts_with_goal: bool,
 }
@@ -1054,14 +1054,14 @@ impl CodaBackend {
             connections: None,
             tools_written: AtomicBool::new(false),
             own_tools: Mutex::default(),
-            recorded: Arc::new(AtomicBool::new(false)),
+            recorded: Arc::default(),
             starts_with_goal: false,
         }
     }
 
     /// The owner's `text` with the recorded line while the owner's chat is recorded.
     fn owner_text(&self, text: &str) -> String {
-        crate::recorded::with_header(text, self.recorded.load(Ordering::SeqCst))
+        crate::recorded::with_header(text, self.recorded.owner())
     }
 
     /// The running session, for `method`.
@@ -1110,6 +1110,7 @@ impl CodaBackend {
     /// `initialize` for `options` in the process of `session`.
     async fn open(session: &Session, options: &StartOptions) -> Result<Started, BackendError> {
         const METHOD: &str = "initialize";
+        let mut context = session.system_context.lock().await;
         let mut params = json!({
             "protocolVersion": PROTOCOL_VERSION,
             "clientInfo": CLIENT_INFO,
@@ -1121,6 +1122,7 @@ impl CodaBackend {
         if options.restore {
             params["restore"] = json!(true);
         }
+        context.offer(&mut params, options.recorded);
         let result = match session
             .call(METHOD, params.clone(), Some(INITIALIZE_TIMEOUT))
             .await
@@ -1146,7 +1148,10 @@ impl CodaBackend {
             other => other?,
         };
         let session_id = opened_id(&result)?;
-        session.note_capabilities(&result, &session_id).await;
+        let recorded = options.recorded;
+        session
+            .note_capabilities(&result, &session_id, &mut context, recorded)
+            .await;
         let version = version_text(&result);
         *lock(&session.version) = version.clone();
         if *lock(&session.mode) != Some(options.permission_mode) {
@@ -1185,12 +1190,6 @@ fn opened_id(result: &Value) -> Result<String, BackendError> {
         message: "Coda sent no session id".to_owned(),
         kind: ErrorKind::Other,
     })
-}
-
-/// Whether `initialize`'s `result` advertises the capability `name`.
-fn supported(result: &Value, name: &str) -> bool {
-    let pointer = format!("/capabilities/{name}/supported");
-    result.pointer(&pointer).and_then(Value::as_bool) == Some(true)
 }
 
 /// Images as Coda's serve protocol takes them: `[{mediaType, base64}]` (coda-proto's
@@ -1261,12 +1260,13 @@ impl Backend for CodaBackend {
         text: &str,
         taken: Taken,
     ) -> Result<(), BackendError> {
+        self.note_contact_recorded(info.recorded);
         self.contact_text(contact_frame(&info, text), taken).await
     }
 
     async fn start(&self, options: StartOptions) -> Result<Started, BackendError> {
         let _lifecycle = self.lifecycle.lock().await;
-        self.set_recorded(options.recorded);
+        self.recorded.restart(options.recorded);
         let session = self.process_for(&options).await?;
         let started = Self::open(&session, &options).await;
         match &started {
@@ -1287,7 +1287,7 @@ impl Backend for CodaBackend {
     }
 
     fn set_recorded(&self, recorded: bool) {
-        self.recorded.store(recorded, Ordering::SeqCst);
+        self.recorded.set_owner(recorded);
         self.push_audit_line();
     }
 

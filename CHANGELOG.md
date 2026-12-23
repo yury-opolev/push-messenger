@@ -40,8 +40,9 @@ Notable changes for consumers of push-messenger. Newest first.
 ### Added
 
 - **Coda is told in its system context when its chat is recorded.** With Coda 0.1.207 or later,
-  the bridge sets the `push.audit` line while the owner's chat is recorded for audit. It removes
-  the line when the chat is not recorded. An older Coda gets nothing new.
+  the bridge sets the `push.audit` line while the owner's chat is recorded for audit. The line
+  says "some" once a contact's recorded chat comes. It is removed when the chat is not recorded.
+  An older Coda gets nothing new.
 - **File attachments (docs/attachments.md).** A message carries up to 10 files besides up to 4
   images. Files are on by default (`attachments.files.enabled`, `PUSH_ATTACHMENT_FILES_ENABLED`);
   set it to `false` while a client without files is deployed, which reads `[file: name, size]`.
@@ -632,9 +633,6 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
-- **Coda is told in its system context when its chat is recorded.** With Coda 0.1.207 or later,
-  the bridge sets the `push.audit` line while the owner's chat is recorded for audit. It removes
-  the line when the chat is not recorded. An older Coda gets nothing new.
 - **Forwarding sinks (preview).** `audit.sink.export` now works. push-audit sends each archived
   record line, byte for byte, to an OTLP/HTTP JSON endpoint, a webhook or a syslog server. The
   copy never slows the drain. Each sink queues up to 10 000 lines and drops the rest. Metrics

@@ -2934,7 +2934,7 @@ a text that imitates the header or the markers stays inside its own fence. While
 chat is [recorded for audit](audit-trail.md#the-agent-bridge-and-the-tray), the line
 `[recorded: true — this conversation is recorded for audit, and every member is told]`
 follows the header. While the owner's chat is recorded, the bridge sets Coda's flag, and
-Coda's owner prompts and steers start with the line. A Coda that advertises `session.systemContext` (Coda 0.1.207 and later) also gets the key `push.audit` in its system context while the owner's chat is recorded. The bridge removes it when the chat is not. With audit off, nothing changes. Coda answers with `send_message`; the turn shows in the owner's
+Coda's owner prompts and steers start with the line. A Coda that advertises `session.systemContext` (Coda 0.1.207 and later) also gets the key `push.audit` in its system context while the owner's chat is recorded. The line says "some" once a contact's recorded chat comes. The bridge removes it when no chat is recorded. With audit off, nothing changes. Coda answers with `send_message`; the turn shows in the owner's
 chat like every turn. Coda's turns, its session and its cards stay the owner's: the
 contact sees only what Coda sends them.
 
