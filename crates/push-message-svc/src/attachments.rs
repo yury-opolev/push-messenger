@@ -16,22 +16,21 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use chrono::{DateTime, TimeDelta, Utc};
-use futures_util::{Stream, StreamExt, stream};
+use chrono::DateTime;
+use futures_util::Stream;
 use hmac::{Hmac, Mac};
 use prost::bytes::Bytes;
-use push_credentials::{Rejected, ReloadableSecret};
+use push_credentials::Rejected;
 use push_domain::{
-    Attachment, AttachmentId, Clock, DeviceId, DomainError, DomainResult, Entry, GcReport,
-    Messaging, Notifier, Quota, Store, UPLOAD_TTL, UserId, check_quota,
+    Attachment, Clock, DomainResult, Entry, GcReport, Messaging, Notifier, Store, UserId,
 };
-use push_media::{Limits, MediaError};
+use push_media::MediaError;
+use push_proto::error_status;
+use push_proto::id_bytes;
 use push_proto::internal::v1::{
-    DownloadHead, DownloadPart, DownloadRequest, UploadPart, UploadReply, attachments_server,
-    download_part, upload_part,
+    DownloadPart, DownloadRequest, UploadPart, UploadReply, attachments_server,
 };
-use push_proto::v1::{self, AttachmentLinkReply, Deliver, ErrorCode};
-use push_proto::{error_status, id, id_bytes};
+use push_proto::v1::{self, Deliver, ErrorCode};
 use sha2::Sha256;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
@@ -122,7 +121,13 @@ impl LinkKeys {
         primary | secondary
     }
 
-    fn sign_owner(&self, attachment: Uuid, expires_at: i64, agent: Uuid, owner: Uuid) -> String {
+    pub(crate) fn sign_owner(
+        &self,
+        attachment: Uuid,
+        expires_at: i64,
+        agent: Uuid,
+        owner: Uuid,
+    ) -> String {
         let signature = owner_mac(&self.primary, attachment, expires_at, agent, owner);
         format!(
             "owner.{owner}.{}",
@@ -186,73 +191,7 @@ pub fn link_path(attachment: Uuid, expires_at: i64, user: Uuid, signature: &str)
     format!("/v1/attachments/{attachment}?exp={expires_at}&u={user}&sig={signature}")
 }
 
-/// How message-svc serves attachments, when they are enabled.
-#[derive(Debug, Clone)]
-pub struct AttachmentSettings {
-    /// The link keys, read at every link and download, so a reload applies at once.
-    pub keys: ReloadableSecret<LinkKeys>,
-    /// The largest upload, in bytes received.
-    pub max_bytes: u64,
-    /// The most pixels of an image.
-    pub max_pixels: u64,
-    /// The upload quotas of each user.
-    pub quota: Quota,
-    /// How long a link works.
-    pub link_ttl: TimeDelta,
-    /// Images decoded at once by this process.
-    pub max_concurrent_decodes: usize,
-    /// Upload bodies buffered at once by this process, each up to `max_bytes`.
-    pub max_concurrent_uploads: usize,
-}
-
-impl AttachmentSettings {
-    /// With `keys` and the default limits: 10 MiB, 40 MP, the default quota,
-    /// 5-minute links, 1 decode and 8 buffered uploads at once.
-    pub fn new(keys: ReloadableSecret<LinkKeys>) -> Self {
-        Self {
-            keys,
-            max_bytes: 10 * 1024 * 1024,
-            max_pixels: Limits::default().max_pixels,
-            quota: Quota::default(),
-            link_ttl: TimeDelta::seconds(300),
-            max_concurrent_decodes: 1,
-            max_concurrent_uploads: 8,
-        }
-    }
-
-    /// A link to `attachment` for `user`, valid for the link TTL from `now`.
-    pub(crate) fn link(
-        &self,
-        attachment: AttachmentId,
-        user: UserId,
-        now: DateTime<Utc>,
-    ) -> AttachmentLinkReply {
-        let expires_at = micros(now + self.link_ttl);
-        let signature = self.keys.current().sign(attachment.0, expires_at, user.0);
-        AttachmentLinkReply {
-            url: link_path(attachment.0, expires_at, user.0, &signature),
-            expires_at,
-        }
-    }
-
-    pub(crate) fn owner_link(
-        &self,
-        attachment: AttachmentId,
-        agent: UserId,
-        owner: UserId,
-        now: DateTime<Utc>,
-    ) -> AttachmentLinkReply {
-        let expires_at = micros(now + self.link_ttl);
-        let signature = self
-            .keys
-            .current()
-            .sign_owner(attachment.0, expires_at, agent.0, owner.0);
-        AttachmentLinkReply {
-            url: link_path(attachment.0, expires_at, agent.0, &signature),
-            expires_at,
-        }
-    }
-}
+pub use crate::attachment_settings::AttachmentSettings;
 
 /// The answer to an attachment call while attachments are not served.
 pub(crate) fn not_available() -> Status {
@@ -312,7 +251,7 @@ fn not_found() -> Status {
 
 /// The uploads in progress per user, at most [`UPLOADS_IN_FLIGHT_PER_USER`] each, so one
 /// user cannot hold many uploads (and their bytes) at once.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct UploadSlots {
     in_flight: Arc<Mutex<HashMap<UserId, u32>>>,
 }
@@ -368,7 +307,7 @@ impl Drop for UploadSlot {
 
 /// The image decodes of this process, at most a fixed number at once: each may hold up
 /// to [`push_media::PEAK_BYTES_PER_PIXEL`] bytes per allowed pixel, whoever sends the images.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Decodes {
     permits: Arc<Semaphore>,
 }
@@ -405,8 +344,10 @@ pub struct AttachmentsApi<S, C, N> {
     messaging: Arc<Messaging<S, C, N>>,
     settings: Option<AttachmentSettings>,
     uploads: UploadSlots,
-    /// The upload bodies being buffered, at most `max_concurrent_uploads` at once.
+    /// The image bodies being buffered, at most `max_concurrent_uploads` at once.
     buffers: Arc<Semaphore>,
+    /// The file bodies being buffered, at most the file `max_concurrent_uploads` at once.
+    file_buffers: Arc<Semaphore>,
     decodes: Decodes,
     bytes: crate::AttachmentBytes,
 }
@@ -442,11 +383,16 @@ where
                 .as_ref()
                 .map_or(1, |settings| settings.max_concurrent_uploads.max(1)),
         ));
+        let file_buffers =
+            Arc::new(Semaphore::new(settings.as_ref().map_or(1, |settings| {
+                settings.files.max_concurrent_uploads.max(1)
+            })));
         Self {
             messaging,
             settings,
             uploads: UploadSlots::default(),
             buffers,
+            file_buffers,
             decodes,
             bytes,
         }
@@ -462,111 +408,6 @@ where
             .as_ref()
             .filter(|_| self.messaging.attachments_enabled())
             .ok_or_else(not_available)
-    }
-
-    /// `Upload` over any stream of parts.
-    pub(crate) async fn upload_parts(
-        &self,
-        mut parts: impl Stream<Item = Result<UploadPart, Status>> + Unpin + Send,
-    ) -> Result<UploadReply, Status> {
-        let first = parts.next().await.transpose()?.and_then(|part| part.part);
-        let Some(upload_part::Part::Start(start)) = first else {
-            return Err(invalid("the first part must be start"));
-        };
-        let settings = self.settings()?;
-        let user = parse_id(&start.user_id, "user_id", UserId)?;
-        let device = parse_id(&start.device_id, "device_id", DeviceId)?;
-        let issued_at = DateTime::from_timestamp(start.issued_at, 0)
-            .ok_or_else(|| invalid("issued_at is out of range"))?;
-        self.messaging
-            .identify(device, user, issued_at)
-            .await
-            .map_err(domain_error)?;
-        // Held for the whole upload, the bytes received included.
-        let _slot = self
-            .uploads
-            .try_acquire(user)
-            .ok_or_else(|| domain_error(DomainError::RateLimited { retry_after_s: 1 }))?;
-        // Process-wide, so buffered bodies stay bounded whatever the number of users.
-        let _buffer = Arc::clone(&self.buffers)
-            .try_acquire_owned()
-            .map_err(|_| domain_error(DomainError::RateLimited { retry_after_s: 1 }))?;
-        let store = self.messaging.attachment_store();
-        // Cheap, before reading the image: a user already over quota is refused at once.
-        let now = self.messaging.now();
-        let usage = store.quota_usage(user, now).await.map_err(domain_error)?;
-        check_quota(&usage, &settings.quota, 0, now)
-            .map_err(|retry_after_s| domain_error(DomainError::RateLimited { retry_after_s }))?;
-        let declared = start.content_length.unwrap_or(0);
-        if declared > settings.max_bytes {
-            return Err(too_large());
-        }
-        let mut body = Vec::with_capacity(
-            usize::try_from(declared).map_or(0, |declared| declared.min(PREALLOCATE_AT_MOST)),
-        );
-        while let Some(part) = parts.next().await {
-            match part?.part {
-                Some(upload_part::Part::Chunk(chunk)) => {
-                    if (body.len() + chunk.len()) as u64 > settings.max_bytes {
-                        return Err(too_large());
-                    }
-                    body.extend_from_slice(&chunk);
-                }
-                Some(upload_part::Part::Start(_)) => {
-                    return Err(invalid("start comes once, first"));
-                }
-                None => return Err(invalid("a part is empty")),
-            }
-        }
-        let received = body.len() as u64;
-        let limits = Limits {
-            max_pixels: settings.max_pixels,
-            ..Limits::default()
-        };
-        let processed = self
-            .decodes
-            .run(move || push_media::process(&body, &limits))
-            .await?
-            .map_err(|error| media_error(&error))?;
-        let now = self.messaging.now();
-        let attachment = Attachment {
-            // Random, so an id reveals nothing and cannot be guessed.
-            id: AttachmentId(Uuid::new_v4()),
-            uploader: user,
-            conversation: None,
-            message: None,
-            ordinal: 0,
-            media_type: processed.media_type.as_str().to_owned(),
-            size: processed.data.len() as u64,
-            width: processed.width,
-            height: processed.height,
-            sha256: processed.sha256.to_vec(),
-            thumbnail: processed.thumbnail,
-            created_at: now,
-            claimed_at: None,
-        };
-        let reply = UploadReply {
-            attachment_id: id_bytes(attachment.id.0),
-            expires_at: micros(now + UPLOAD_TTL),
-            media_type: attachment.media_type.clone(),
-            size: attachment.size,
-        };
-        store
-            .reserve_blob(attachment.id)
-            .await
-            .map_err(domain_error)?;
-        let body = Bytes::from(processed.data);
-        let body = Box::pin(stream::iter(chunks(body).map(Ok)));
-        let blob = self
-            .bytes
-            .put(&attachment, body)
-            .await
-            .map_err(domain_error)?;
-        store
-            .put(attachment, blob, &settings.quota, received, now)
-            .await
-            .map_err(domain_error)?;
-        Ok(reply)
     }
 }
 
@@ -594,100 +435,9 @@ where
         &self,
         request: Request<DownloadRequest>,
     ) -> Result<Response<Self::DownloadStream>, Status> {
-        let settings = self.settings()?;
-        let request = request.into_inner();
-        let (Ok(attachment), Ok(user)) = (id(&request.attachment_id), id(&request.user_id)) else {
-            return Err(link_refused());
-        };
-        // The gateway treats the signature as opaque. Owner links authenticate both
-        // principals, so stripping or replacing this prefix cannot turn one into a
-        // normal member link.
-        let (owner, signature) = match request.signature.strip_prefix("owner.") {
-            Some(parts) => {
-                let Some((owner, signature)) = parts.split_once('.') else {
-                    return Err(link_refused());
-                };
-                let Ok(owner) = Uuid::parse_str(owner) else {
-                    return Err(link_refused());
-                };
-                (Some(UserId(owner)), signature)
-            }
-            None => (None, request.signature.as_str()),
-        };
-        let keys = settings.keys.current();
-        let signed = match owner {
-            Some(owner) => {
-                keys.verify_owner(attachment, request.expires_at, user, owner.0, signature)
-            }
-            None => keys.verify(attachment, request.expires_at, user, signature),
-        };
-        if !signed || request.expires_at <= micros(self.messaging.now()) {
-            return Err(link_refused());
-        }
-        let target = match owner {
-            Some(owner) => {
-                self.messaging
-                    .owner_download_target(owner, UserId(user), AttachmentId(attachment))
-                    .await
-            }
-            None => {
-                self.messaging
-                    .download_target(AttachmentId(attachment), UserId(user))
-                    .await
-            }
-        }
-        .map_err(domain_error)?
-        .ok_or_else(not_found)?;
-        let metadata = self.messaging.attachment_store();
-        let bytes = &self.bytes;
-        let read = {
-            let record = metadata
-                .blob_record(target.id)
-                .await
-                .map_err(domain_error)?
-                .ok_or_else(not_found)?;
-            let read = bytes.read(target.id, &record).await.map_err(domain_error)?;
-            if read.is_none() {
-                // A verified online migration may have switched and retired the old generation
-                // between the metadata lookup and opening the byte stream.
-                let current = metadata
-                    .blob_record(target.id)
-                    .await
-                    .map_err(domain_error)?
-                    .ok_or_else(not_found)?;
-                if current != record {
-                    bytes
-                        .read(target.id, &current)
-                        .await
-                        .map_err(domain_error)?
-                } else {
-                    None
-                }
-            } else {
-                read
-            }
-        }
-        .ok_or_else(not_found)?;
-        let head = DownloadPart {
-            part: Some(download_part::Part::Head(DownloadHead {
-                media_type: target.media_type,
-                size: read.size,
-                link_expires_at: request.expires_at,
-            })),
-        };
-        let parts = stream::once(async { Ok(head) }).chain(read.body.flat_map(|part| {
-            stream::iter(match part {
-                Ok(part) => chunks(part)
-                    .map(|chunk| {
-                        Ok(DownloadPart {
-                            part: Some(download_part::Part::Chunk(chunk)),
-                        })
-                    })
-                    .collect::<Vec<_>>(),
-                Err(error) => vec![Err(domain_error(error))],
-            })
-        }));
-        Ok(Response::new(Box::pin(parts)))
+        self.download_parts(request.into_inner())
+            .await
+            .map(Response::new)
     }
 }
 
@@ -699,24 +449,12 @@ fn chunks(data: Bytes) -> impl Iterator<Item = Bytes> + Send + 'static {
         .map(move |start| data.slice(start..data.len().min(start + CHUNK)))
 }
 
-/// An attachment as clients receive it on `Deliver`.
-fn wire(attachment: Attachment) -> v1::Attachment {
-    v1::Attachment {
-        attachment_id: id_bytes(attachment.id.0),
-        media_type: attachment.media_type,
-        size: attachment.size,
-        width: attachment.width,
-        height: attachment.height,
-        thumbnail: attachment.thumbnail,
-        sha256: attachment.sha256,
-    }
-}
-
 /// `entries` as clients receive them, read in one batch: each message with its
 /// attachments, and each edit with those of the message it changes. Deleted entries
-/// carry none.
+/// carry none. A preview of an image on the blocklist of `settings` is left out.
 pub(crate) async fn delivers<S, C, N>(
     messaging: &Messaging<S, C, N>,
+    settings: Option<&AttachmentSettings>,
     entries: Vec<Entry>,
 ) -> Result<Vec<Deliver>, Status>
 where
@@ -724,6 +462,7 @@ where
     C: Clock,
     N: Notifier,
 {
+    let blocklist = settings.map(|settings| &*settings.blocklist);
     let mut attachments: HashMap<_, Vec<Attachment>> = messaging
         .attachments_for_entries(&entries)
         .await
@@ -733,7 +472,10 @@ where
         .map(|entry| {
             let found = attachments.remove(&entry.message_id).unwrap_or_default();
             let mut delivered = deliver(entry);
-            delivered.attachments = found.into_iter().map(wire).collect();
+            delivered.attachments = found
+                .into_iter()
+                .map(|attachment| wire::attachment(attachment, blocklist))
+                .collect();
             delivered
         })
         .collect())
@@ -750,7 +492,8 @@ where
         .attachment_store()
         .collect_garbage(messaging.now())
         .await?;
-    if report == GcReport::default() {
+    let sessions = resumable::expire_sessions(messaging).await?;
+    if report == GcReport::default() && sessions == 0 {
         tracing::debug!("no attachment garbage to collect");
     } else {
         tracing::info!(
@@ -784,6 +527,14 @@ pub async fn run_garbage_collection<S, C, N>(
         wait = GC_EVERY;
     }
 }
+
+pub(crate) mod download;
+mod file_upload;
+mod resumable;
+mod upload;
+pub(crate) mod wire;
+
+pub use resumable::{UploadSessionsApi, attachment_routes};
 
 #[cfg(test)]
 mod tests;

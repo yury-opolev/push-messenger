@@ -13,12 +13,13 @@ use std::time::Duration;
 
 use push_bridge::agent_client::{SignInError, open_client, sign_in_once};
 use push_bridge::backend::Backend;
+use push_bridge::bridge_options::bridge_options;
 use push_bridge::claude::Channel;
 use push_bridge::coda::mcp_config::{MCP_DIR, current_user_mcp_file};
 use push_bridge::coda::{CodaBackend, ToolsLink};
 use push_bridge::config::{self, Config};
 use push_bridge::control::{Action, Calls, ControlCall, ControlHandle, ControlHub, error};
-use push_bridge::core::{Bridge, BridgeError, BridgeOptions, CallFlag};
+use push_bridge::core::{Bridge, BridgeError, CallFlag};
 use push_bridge::enroll_code::read_process_code;
 use push_bridge::forward::forward;
 use push_bridge::logging;
@@ -474,14 +475,9 @@ async fn run(dir: &Path, claude: Option<Channel>) -> Result<(), Failure> {
         }
         (None, _) => None,
     };
-    let (roots, default_folder) = claude_channel::folders(&config, dir, claude.is_some())
+    let folders = claude_channel::folders(&config, dir, claude.is_some())
         .ok_or_else(|| Failure::general("default_folder is not usable"))?;
-    let options = BridgeOptions {
-        roots,
-        default_folder,
-        default_mode: config.default_permission_mode,
-        loop_guard_turns: config.loop_guard_turns,
-    };
+    let options = bridge_options(&config, dir, folders);
     let (client, events) = open_client(&config, &state).map_err(Failure::client)?;
     let voice = voice_setup(&config, &client, dir);
     let adapter = voice.as_ref().map(|voice| voice.adapter.clone());

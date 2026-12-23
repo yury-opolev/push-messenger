@@ -3,12 +3,69 @@
 //! by `AgentSettingsEvent`, and the profiles of those who write (an agent, and whose),
 //! kept as the relationships are.
 
-use push_sdk::{AgentSettings, InboundPolicy, SdkError, UserId};
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use push_sdk::{AgentSettings, ClientMsgId, InboundPolicy, SdkError, UserId};
 use tokio::time::Instant;
 
 use super::contacts::CONTACT_FRESH;
 use super::{Core, Internal};
 use crate::messenger::{Messenger, Peer};
+
+/// What the owner's settings let reach the backend besides the owner's own texts.
+#[derive(Debug, Clone)]
+pub(super) struct Intake {
+    /// Which accepted contacts reach the backend.
+    pub(super) messages: InboundPolicy,
+    /// Which accepted contacts' files reach it (as far as `messages` lets them in).
+    pub(super) files: InboundPolicy,
+    /// The messages with files the agent sent, whose refusal by the server is told.
+    pub(super) sent_files: HashMap<ClientMsgId, PathBuf>,
+    /// What came of agent messages not (yet) known to carry a file, for a short while: the
+    /// outcome of a queued file can arrive before the action that queued it is finished.
+    early: HashMap<ClientMsgId, (Early, i64)>,
+}
+
+/// How an agent message ended before it was known to carry a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Early {
+    Stored,
+    /// Refused by the server with this code.
+    Failed(String),
+}
+
+/// How long an early outcome is kept, and how many.
+const EARLY_KEPT_MS: i64 = 30_000;
+const EARLY_MAX: usize = 64;
+
+impl Intake {
+    /// Keeps the outcome of message `id`, as of `now_ms`.
+    pub(super) fn early(&mut self, id: ClientMsgId, what: Early, now_ms: i64) {
+        self.early
+            .retain(|_, (_, at)| now_ms.saturating_sub(*at) < EARLY_KEPT_MS);
+        if self.early.len() >= EARLY_MAX {
+            self.early.clear();
+        }
+        self.early.insert(id, (what, now_ms));
+    }
+
+    /// The outcome kept for message `id`, once.
+    pub(super) fn take_early(&mut self, id: ClientMsgId) -> Option<Early> {
+        self.early.remove(&id).map(|(what, _)| what)
+    }
+}
+
+impl Default for Intake {
+    fn default() -> Self {
+        Self {
+            messages: InboundPolicy::OwnerOnly,
+            files: InboundPolicy::OwnerOnly,
+            sent_files: HashMap::new(),
+            early: HashMap::new(),
+        }
+    }
+}
 
 impl<M: Messenger> Core<M> {
     /// Reads the agent's settings and its own audit status at start-up; without the
@@ -16,6 +73,7 @@ impl<M: Messenger> Core<M> {
     /// Then reads the texts an earlier run left.
     pub(super) async fn load_settings(&mut self) {
         self.load_audit();
+        self.sweep_staging();
         let result = self.messenger.agent_settings().await;
         self.settings_read(result);
         self.load_reads();
@@ -39,24 +97,38 @@ impl<M: Messenger> Core<M> {
             Err(error) => tracing::warn!(
                 event = "agent_settings_failed",
                 code = error.code(),
-                inbound = self.inbound.as_str()
+                inbound = self.intake.messages.as_str()
             ),
         }
     }
 
     /// The owner's settings, read or reported: the inbound policy applies at once.
     pub(super) fn settings_changed(&mut self, settings: AgentSettings) {
-        if settings.inbound != self.inbound {
+        if settings.inbound != self.intake.messages {
             tracing::info!(event = "inbound_policy", policy = settings.inbound.as_str());
         }
-        self.inbound = settings.inbound;
+        if settings.files != self.intake.files {
+            tracing::info!(event = "files_policy", policy = settings.files.as_str());
+        }
+        self.intake.messages = settings.inbound;
+        self.intake.files = settings.files;
         self.contacts.is_policy_known = true;
         self.note_outsiders();
     }
 
     /// Whether the inbound policy lets `peer`, an accepted contact, reach the backend.
     pub(super) fn inbound_allows(&self, peer: Option<&Peer>) -> bool {
-        match self.inbound {
+        self.allows(self.intake.messages, peer)
+    }
+
+    /// Whether the files policy lets peer, an accepted contact the inbound policy lets in,
+    /// send files to the backend.
+    pub(super) fn files_allow(&self, peer: Option<&Peer>) -> bool {
+        self.allows(self.intake.files, peer)
+    }
+
+    fn allows(&self, policy: InboundPolicy, peer: Option<&Peer>) -> bool {
+        match policy {
             InboundPolicy::OwnerOnly => false,
             InboundPolicy::OwnerAgents => peer.is_some_and(|peer| self.is_own_agent(peer)),
             InboundPolicy::Contacts => true,
@@ -98,5 +170,31 @@ impl<M: Messenger> Core<M> {
     /// `user` is an agent, as last read.
     pub(super) fn is_agent(&self, user: UserId) -> bool {
         self.known_peer(user).is_some_and(|peer| peer.agent)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_early_outcome_is_kept_once_for_a_while_and_in_small_number() {
+        let mut intake = Intake::default();
+        let (a, b) = (ClientMsgId::new(), ClientMsgId::new());
+        intake.early(a, Early::Failed("type_not_allowed".into()), 0);
+        intake.early(b, Early::Stored, 10_000);
+        assert_eq!(
+            intake.take_early(a),
+            Some(Early::Failed("type_not_allowed".into()))
+        );
+        assert_eq!(intake.take_early(a), None, "once");
+        intake.early(a, Early::Stored, 20_000);
+        intake.early(ClientMsgId::new(), Early::Stored, 45_000);
+        assert_eq!(intake.take_early(b), None, "too old");
+        for _ in 0..EARLY_MAX {
+            intake.early(ClientMsgId::new(), Early::Stored, 45_000);
+        }
+        assert_eq!(intake.take_early(a), None, "the cap clears it");
+        assert!(intake.early.len() <= EARLY_MAX);
     }
 }

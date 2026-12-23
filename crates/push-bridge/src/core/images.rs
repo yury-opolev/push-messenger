@@ -4,17 +4,24 @@
 
 use std::time::Duration;
 
-use push_sdk::{AttachmentInfo, ClientMsgId, MessageId};
+use push_sdk::{AttachmentInfo, ClientMsgId};
 
+use super::acting::Acted;
 use super::{Core, Input, Internal};
 use crate::actions::{ActionCode, ActionResult};
 use crate::backend::PromptImage;
+use crate::files::receive::{Incoming, Refused, Timing, await_scan};
 use crate::images::{self, ImageError, MAX_IMAGE_BYTES, MAX_INBOUND_IMAGES, MAX_QUEUED_IMAGES};
 use crate::messenger::Messenger;
 
-/// The longest the owner's images of one message may take to download: the owner's
-/// later messages wait for them.
-const DOWNLOAD_DEADLINE: Duration = Duration::from_secs(90);
+/// The longest the owner's images of one message may take to download, besides the wait for
+/// their scan: the owner's later messages wait for them.
+const DOWNLOAD_TIME: Duration = Duration::from_secs(90);
+
+/// The whole deadline: the download time and the longest wait for a scan.
+fn download_deadline() -> Duration {
+    DOWNLOAD_TIME + Timing::default().scan_wait
+}
 
 /// An owner's message on its way to the agent ([`Core::arriving`]).
 pub(super) enum Arriving {
@@ -56,7 +63,7 @@ pub(super) fn merged(inputs: Vec<Input>) -> Input {
 impl<M: Messenger> Core<M> {
     /// An owner's message with images: never a command or a card's answer, whatever its
     /// caption. A backend that takes images gets them once downloaded and checked (in
-    /// the background, for at most [`DOWNLOAD_DEADLINE`]; the owner's later messages wait
+    /// the background, for at most [`download_deadline`]; the owner's later messages wait
     /// for it, so they reach the backend in order; beyond [`MAX_QUEUED_IMAGES`] waiting,
     /// a message's images are dropped), then as any text: a prompt, a steer or queued. Any other backend
     /// gets the caption and a note, and nothing is downloaded.
@@ -93,11 +100,16 @@ impl<M: Messenger> Core<M> {
             id,
             images: count.min(MAX_INBOUND_IMAGES),
         });
-        let (message, attachments) = (message.message_id, message.attachments);
+        let incoming = Incoming {
+            message: message.message_id,
+            conversation: message.conversation_id,
+            seq: message.seq,
+            files: message.attachments,
+        };
         tokio::spawn(async move {
             let fallback = images::with_note(&caption, &images::not_loaded(count));
-            let download = download(messenger.as_ref(), message, attachments, caption, max_bytes);
-            let input = match tokio::time::timeout(DOWNLOAD_DEADLINE, download).await {
+            let download = download(messenger.as_ref(), incoming, caption, max_bytes);
+            let input = match tokio::time::timeout(download_deadline(), download).await {
                 Ok(input) => input,
                 Err(_) => {
                     tracing::warn!(event = "image_download_timed_out", count);
@@ -106,6 +118,42 @@ impl<M: Messenger> Core<M> {
             };
             let input = Input { seqs, ..input };
             let _ = internal.send(Internal::Downloaded { id, input });
+        });
+    }
+
+    /// `send_image`: the image at `path` is loaded and queued in the owner's chat in a
+    /// task; `noted` is the action's note and the way its result goes back.
+    pub(super) fn send_image(
+        &self,
+        path: String,
+        caption: Option<String>,
+        (note, reply): (
+            crate::trail::ActionNote,
+            tokio::sync::oneshot::Sender<ActionResult>,
+        ),
+    ) {
+        let (folder, roots) = (self.folder.clone(), self.options.roots.clone());
+        let messenger = self.messenger.clone();
+        let internal = self.internal.clone();
+        let conversation = self.conversation;
+        tokio::spawn(async move {
+            let caption = caption.unwrap_or_default();
+            let loaded =
+                tokio::task::spawn_blocking(move || images::load(&path, &folder, &roots)).await;
+            let acted = match loaded {
+                Ok(Ok((_, image))) => {
+                    match messenger
+                        .send_images(conversation, vec![image], &caption)
+                        .await
+                    {
+                        Ok(id) => Acted::ImageSent { id, caption },
+                        Err(error) => Acted::Finished(ActionResult::from_sdk(&error)),
+                    }
+                }
+                Ok(Err(error)) => Acted::Finished(image_refused(&error)),
+                Err(_) => Acted::Finished(ActionResult::failed("the file cannot be read")),
+            };
+            let _ = internal.send(Internal::Acted { note, reply, acted });
         });
     }
 
@@ -151,61 +199,108 @@ impl<M: Messenger> Core<M> {
     }
 }
 
+/// What came of one of the owner's images.
+enum Fetched {
+    Image(PromptImage),
+    Failed,
+    Refused,
+    Blocked,
+}
+
+/// The counts of what was not loaded, for the caption's notes.
+#[derive(Default)]
+struct Dropped {
+    failed: usize,
+    refused: usize,
+    blocked: usize,
+}
+
 /// The owner's images, downloaded and checked: at most [`MAX_INBOUND_IMAGES`], each at
 /// most `max_bytes` (the backend's limit, never above [`MAX_IMAGE_BYTES`]) and a PNG,
 /// JPEG, WebP or GIF by its content (the type sent on is the one sniffed). An image the
-/// server says is larger is not downloaded. The caption carries a note for those refused
-/// or not loaded.
+/// server says is larger is not downloaded; one the server's scan has not cleared yet is
+/// waited for (see [`await_scan`]) and one it blocked is skipped. The caption carries a
+/// note for those refused, blocked or not loaded.
 async fn download<M: Messenger + ?Sized>(
     messenger: &M,
-    message: Option<MessageId>,
-    attachments: Vec<AttachmentInfo>,
+    incoming: Incoming,
     caption: String,
     max_bytes: usize,
 ) -> Input {
     let max_bytes = max_bytes.min(MAX_IMAGE_BYTES);
     let mut images = Vec::new();
-    let (mut failed, mut refused) = (0, 0);
-    for (index, attachment) in attachments.into_iter().enumerate() {
-        if index >= MAX_INBOUND_IMAGES || attachment.size > max_bytes as u64 {
-            refused += 1;
+    let mut dropped = Dropped::default();
+    for (index, attachment) in incoming.files.iter().enumerate() {
+        if index >= MAX_INBOUND_IMAGES {
+            dropped.refused += 1;
             continue;
         }
-        let Some(message) = message else {
-            failed += 1;
-            continue;
-        };
-        match messenger.download_attachment(message, attachment.id).await {
-            Ok(bytes) if bytes.len() > max_bytes => refused += 1,
-            Ok(bytes) => match images::sniffed(&bytes) {
-                Some(media_type) => images.push(PromptImage {
-                    media_type: media_type.to_owned(),
-                    bytes,
-                }),
-                None => refused += 1,
-            },
-            Err(error) => {
-                tracing::warn!(event = "image_download_failed", code = error.code());
-                failed += 1;
-            }
+        match fetch(messenger, &incoming, attachment, max_bytes).await {
+            Fetched::Image(image) => images.push(image),
+            Fetched::Failed => dropped.failed += 1,
+            Fetched::Refused => dropped.refused += 1,
+            Fetched::Blocked => dropped.blocked += 1,
         }
     }
-    if failed + refused > 0 {
-        tracing::info!(event = "owner_images_dropped", failed, refused);
-    }
-    let mut text = caption;
-    if failed > 0 {
-        text = images::with_note(&text, &images::not_loaded(failed));
-    }
-    if refused > 0 {
-        text = images::with_note(&text, &images::refused(refused, max_bytes));
-    }
+    let text = with_notes(caption, &dropped, max_bytes);
     Input {
         images,
         ..text.into()
     }
 }
 
+async fn fetch<M: Messenger + ?Sized>(
+    messenger: &M,
+    incoming: &Incoming,
+    attachment: &AttachmentInfo,
+    max_bytes: usize,
+) -> Fetched {
+    let Some(message) = incoming.message else {
+        return Fetched::Failed;
+    };
+    if attachment.size > max_bytes as u64 {
+        return Fetched::Refused;
+    }
+    match await_scan(messenger, incoming, attachment, Timing::default()).await {
+        Ok(()) => {}
+        Err(Refused::Quarantined) => return Fetched::Blocked,
+        Err(_) => return Fetched::Failed,
+    }
+    match messenger.download_attachment(message, attachment.id).await {
+        Ok(bytes) if bytes.len() > max_bytes => Fetched::Refused,
+        Ok(bytes) => match images::sniffed(&bytes) {
+            Some(media_type) => Fetched::Image(PromptImage {
+                media_type: media_type.to_owned(),
+                bytes,
+            }),
+            None => Fetched::Refused,
+        },
+        Err(error) => {
+            tracing::warn!(event = "image_download_failed", code = error.code());
+            Fetched::Failed
+        }
+    }
+}
+
+fn with_notes(caption: String, dropped: &Dropped, max_bytes: usize) -> String {
+    let Dropped {
+        failed,
+        refused,
+        blocked,
+    } = *dropped;
+    if failed + refused + blocked > 0 {
+        tracing::info!(event = "owner_images_dropped", failed, refused, blocked);
+    }
+    let notes = [
+        (failed, images::not_loaded(failed)),
+        (refused, images::refused(refused, max_bytes)),
+        (blocked, images::blocked(blocked)),
+    ];
+    notes
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .fold(caption, |text, (_, note)| images::with_note(&text, &note))
+}
 /// `send_image`'s refusal of a file.
 pub(super) fn image_refused(error: &ImageError) -> ActionResult {
     let code = match error {

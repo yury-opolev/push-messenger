@@ -668,7 +668,9 @@ mod tests {
             chats: v1::OutgoingPolicy::Ask.into(),
             groups: v1::OutgoingPolicy::Off.into(),
             calls: v1::OutgoingPolicy::Allowed.into(),
+            files: v1::InboundPolicy::Contacts.into(),
         };
+
         answer(
             &mut socket,
             request.request_id,
@@ -678,6 +680,7 @@ mod tests {
         let settings = reading.await.unwrap().unwrap();
         assert_eq!(settings.inbound, crate::InboundPolicy::OwnerOnly);
         assert_eq!(settings.calls, crate::OutgoingPolicy::Allowed);
+        assert_eq!(settings.files, crate::InboundPolicy::Contacts);
 
         let client = f.client.clone();
         let listing = tokio::spawn(async move { client.outgoing_actions().await });

@@ -24,18 +24,17 @@ use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use futures_util::{Stream, stream};
 use http_body_util::BodyExt as _;
 use push_proto::internal::v1::attachments_client::AttachmentsClient;
-use push_proto::internal::v1::{
-    DownloadPart, DownloadRequest, UploadPart, UploadStart, download_part, upload_part,
-};
+use push_proto::internal::v1::upload_sessions_client::UploadSessionsClient;
+use push_proto::internal::v1::{DownloadHead, DownloadPart, DownloadRequest, download_part};
 use push_proto::v1::ErrorCode;
-use push_proto::{error_from_status, id, id_bytes};
+use push_proto::{error_from_status, id_bytes};
 use tokio::sync::{Semaphore, mpsc};
 use tokio_stream::StreamExt as _;
 use tokio_stream::wrappers::ReceiverStream;
@@ -44,16 +43,40 @@ use tonic::service::interceptor::InterceptedService;
 use tonic::transport::Channel;
 use uuid::Uuid;
 
+mod body;
+mod download_headers;
+mod download_refused;
+mod resumable;
+mod upload_file;
+
 use crate::server::{BearerToken, verify};
-use crate::tokens::{TokenError, Verifier};
+use crate::tokens::{Claims, TokenError, Verifier};
+use body::{driven, pump, upload_chunk};
+use download_headers::{download_headers, download_status, requested_range, unsatisfiable};
+use download_refused::download_refused;
+use upload_file::UploadRequest;
 
 /// message-svc's `Attachments` API, every call carrying the gateway's internal token.
 pub(crate) type AttachmentsApi = AttachmentsClient<InterceptedService<Channel, BearerToken>>;
 
-/// The bytes of one chunk sent to message-svc.
-const CHUNK: usize = 64 * 1024;
+/// message-svc's `UploadSessions` API, every call carrying the gateway's internal token.
+pub(crate) type SessionsApi = UploadSessionsClient<InterceptedService<Channel, BearerToken>>;
 
-const SECURITY_POLICY: &str = "default-src 'none'; img-src 'self'";
+/// message-svc's attachment APIs on one channel.
+#[derive(Clone)]
+pub(crate) struct Apis {
+    pub(crate) uploads: AttachmentsApi,
+    pub(crate) sessions: SessionsApi,
+}
+
+impl Apis {
+    pub(crate) fn new(channel: Channel, token: BearerToken) -> Self {
+        Self {
+            uploads: AttachmentsClient::with_interceptor(channel.clone(), token.clone()),
+            sessions: UploadSessionsClient::with_interceptor(channel, token),
+        }
+    }
+}
 
 /// The least time a download's body gets, however soon its link expires.
 const MIN_BODY_TIME: Duration = Duration::from_secs(60);
@@ -66,7 +89,7 @@ pub(crate) const DOWNLOADS_PER_USER: usize = 4;
 /// What the routes need.
 #[derive(Clone)]
 pub(crate) struct Attachments {
-    pub(crate) api: AttachmentsApi,
+    pub(crate) api: Apis,
     pub(crate) verifier: Verifier,
     /// The largest upload body, in bytes.
     pub(crate) max_bytes: u64,
@@ -150,8 +173,8 @@ pub(crate) fn router(attachments: Attachments) -> Router {
             "/v1/attachments",
             post(upload).layer(DefaultBodyLimit::disable()),
         )
-        .route("/v1/attachments/{id}", get(download))
-        .with_state(attachments);
+        .route("/v1/attachments/{id}", get(download));
+    let routes = resumable::mount(routes).with_state(attachments);
     admitted(routes, max_concurrent_requests)
 }
 
@@ -194,6 +217,11 @@ fn refusal(status: StatusCode, code: &str, message: &str) -> Response {
         "message": message,
         "retryable": retryable,
     });
+    json_error(status, &body)
+}
+
+/// An error answer with its JSON `body`: never cached, never sniffed.
+fn json_error(status: StatusCode, body: &serde_json::Value) -> Response {
     (
         status,
         [
@@ -219,7 +247,7 @@ fn too_large() -> Response {
     refusal(
         StatusCode::PAYLOAD_TOO_LARGE,
         "too_large",
-        "the image is too large",
+        "the upload is too large",
     )
 }
 
@@ -238,157 +266,61 @@ fn snake(code: ErrorCode) -> String {
         .to_ascii_lowercase()
 }
 
-/// Why streaming the request body stopped.
-enum Pumped {
-    /// The body is over the limit.
-    TooLarge,
-    /// The client's body failed (it went away, or sent a broken encoding).
-    Broken,
-}
-
 async fn upload(
     State(attachments): State<Attachments>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    let Some(token) = bearer_token(&headers) else {
-        return refusal(
+    let claims = match authenticated(&attachments.verifier, &headers).await {
+        Ok(claims) => claims,
+        Err(response) => return *response,
+    };
+    let request = match UploadRequest::read(&headers, &claims, attachments.max_bytes) {
+        Ok(request) => request,
+        Err(response) => return *response,
+    };
+    let (parts, receiver) = mpsc::channel(4);
+    // The channel is empty: the first part always fits.
+    let _ = parts.try_send(request.start);
+    let mut api = attachments.api.uploads.clone();
+    let call = api.upload(ReceiverStream::new(receiver));
+    let pump = pump(body, parts, request.limit, upload_chunk);
+    match driven(call, pump).await {
+        Ok(Ok(reply)) => upload_file::created(&claims, reply.into_inner()),
+        Ok(Err(status)) => upload_refused(&status),
+        Err(response) => *response,
+    }
+}
+
+/// The claims of the request's bearer token, or the answer that refuses it.
+async fn authenticated(verifier: &Verifier, headers: &HeaderMap) -> Result<Claims, Box<Response>> {
+    let Some(token) = bearer_token(headers) else {
+        return Err(Box::new(refusal(
             StatusCode::UNAUTHORIZED,
             "unauthenticated",
             "an access token is required",
-        );
+        )));
     };
-    let claims = match verify(&attachments.verifier, token).await {
-        Ok(claims) => claims,
-        Err(TokenError::Invalid) => {
-            return refusal(
+    verify(verifier, token).await.map_err(|error| {
+        Box::new(match error {
+            TokenError::Invalid => refusal(
                 StatusCode::UNAUTHORIZED,
                 "invalid_token",
                 "the access token is not valid",
-            );
-        }
-        Err(TokenError::Expired) => {
-            return refusal(
+            ),
+            TokenError::Expired => refusal(
                 StatusCode::UNAUTHORIZED,
                 "token_expired",
                 "the access token has expired",
-            );
-        }
-        Err(TokenError::KeysUnavailable) => {
-            return retry_later(
+            ),
+            TokenError::KeysUnavailable => retry_later(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "unavailable",
                 "access tokens cannot be checked now; retry",
                 1,
-            );
-        }
-    };
-    let content_length = match headers.get(header::CONTENT_LENGTH) {
-        None => None,
-        Some(value) => match value.to_str().ok().and_then(|value| value.parse().ok()) {
-            Some(length) => Some(length),
-            None => {
-                return refusal(
-                    StatusCode::BAD_REQUEST,
-                    "bad_request",
-                    "Content-Length is not a number",
-                );
-            }
-        },
-    };
-    if content_length.is_some_and(|length: u64| length > attachments.max_bytes) {
-        return too_large();
-    }
-    let declared_type = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
-        .to_owned();
-    let start = UploadPart {
-        part: Some(upload_part::Part::Start(UploadStart {
-            user_id: id_bytes(claims.user),
-            device_id: id_bytes(claims.device),
-            issued_at: claims.issued_at,
-            declared_type,
-            content_length,
-        })),
-    };
-    let (parts, receiver) = mpsc::channel(4);
-    // The channel is empty: the first part always fits.
-    let _ = parts.try_send(start);
-    let mut api = attachments.api.clone();
-    let call = api.upload(ReceiverStream::new(receiver));
-    let pump = pump(body, parts, attachments.max_bytes);
-    tokio::pin!(call, pump);
-    let mut pumping = true;
-    // Dropping the call on a refused body cancels the upload: message-svc stores nothing.
-    let answer = loop {
-        tokio::select! {
-            answer = &mut call => break answer,
-            pumped = &mut pump, if pumping => match pumped {
-                Ok(()) => pumping = false,
-                Err(Pumped::TooLarge) => return too_large(),
-                Err(Pumped::Broken) => {
-                    return refusal(StatusCode::BAD_REQUEST, "bad_request", "the request body broke off");
-                }
-            },
-        }
-    };
-    match answer {
-        Ok(reply) => {
-            let reply = reply.into_inner();
-            let Ok(attachment) = id(&reply.attachment_id) else {
-                tracing::warn!("message-svc answered an upload without a valid id");
-                return unavailable();
-            };
-            tracing::info!(
-                user = %claims.user,
-                device = %claims.device,
-                %attachment,
-                size = reply.size,
-                media_type = reply.media_type,
-                "attachment uploaded"
-            );
-            let body = serde_json::json!({
-                "attachment_id": attachment.hyphenated().to_string(),
-                "expires_at": reply.expires_at,
-            });
-            (
-                StatusCode::CREATED,
-                [
-                    (header::CONTENT_TYPE, "application/json"),
-                    (header::CACHE_CONTROL, "no-store"),
-                ],
-                body.to_string(),
-            )
-                .into_response()
-        }
-        Err(status) => upload_refused(&status),
-    }
-}
-
-/// Streams the request body into `parts` in chunks of at most [`CHUNK`], counting bytes;
-/// stops past `max_bytes`. Ends the upload stream (drops `parts`) when the body ends.
-async fn pump(body: Body, parts: mpsc::Sender<UploadPart>, max_bytes: u64) -> Result<(), Pumped> {
-    let mut stream = body.into_data_stream();
-    let mut received: u64 = 0;
-    while let Some(data) = stream.next().await {
-        let data = data.map_err(|_| Pumped::Broken)?;
-        received += data.len() as u64;
-        if received > max_bytes {
-            return Err(Pumped::TooLarge);
-        }
-        for chunk in data.chunks(CHUNK) {
-            let part = UploadPart {
-                part: Some(upload_part::Part::Chunk(chunk.to_vec())),
-            };
-            // message-svc already answered (a refusal): the call's answer says why.
-            if parts.send(part).await.is_err() {
-                return Ok(());
-            }
-        }
-    }
-    Ok(())
+            ),
+        })
+    })
 }
 
 fn unavailable() -> Response {
@@ -422,12 +354,7 @@ fn upload_refused(status: &tonic::Status) -> Response {
     let error = error_from_status(status);
     let code = snake(error.code());
     match status.code() {
-        Code::ResourceExhausted => retry_later(
-            StatusCode::TOO_MANY_REQUESTS,
-            "rate_limited",
-            &error.message,
-            error.retry_after_s.unwrap_or(1),
-        ),
+        Code::ResourceExhausted => upload_file::exhausted(status, &error),
         Code::OutOfRange => too_large(),
         Code::InvalidArgument => match error.message.as_str() {
             "unsupported type" => refusal(
@@ -440,7 +367,7 @@ fn upload_refused(status: &tonic::Status) -> Response {
                 &reason.replace(' ', "_"),
                 reason,
             ),
-            _ => refusal(StatusCode::UNPROCESSABLE_ENTITY, "invalid", &error.message),
+            other => upload_file::refused(other),
         },
         Code::Unauthenticated => refusal(StatusCode::UNAUTHORIZED, &code, &error.message),
         Code::PermissionDenied => refusal(StatusCode::FORBIDDEN, &code, &error.message),
@@ -484,6 +411,8 @@ fn link_parts(query: &HashMap<String, String>) -> Option<(i64, Uuid, String)> {
 
 async fn download(
     State(attachments): State<Attachments>,
+    method: Method,
+    headers: HeaderMap,
     Path(attachment): Path<String>,
     query: Result<Query<HashMap<String, String>>, QueryRejection>,
 ) -> Response {
@@ -500,28 +429,53 @@ async fn download(
         expires_at,
         user_id: id_bytes(user),
         signature,
+        head_only: method == Method::HEAD,
+        range: requested_range(&headers),
     };
-    let mut parts = match attachments.api.clone().download(request).await {
-        Ok(parts) => parts.into_inner(),
-        Err(status) => return download_refused(&status),
+    let (head, parts) = match opened(&attachments, request).await {
+        Ok(opened) => opened,
+        Err(response) => return *response,
     };
-    let head = match parts.message().await {
-        Ok(Some(DownloadPart {
-            part: Some(download_part::Part::Head(head)),
-        })) => head,
-        Ok(_) => {
-            tracing::warn!("message-svc began a download without its head");
-            return unavailable();
-        }
-        Err(status) => return download_refused(&status),
-    };
-    let Ok(media_type) = HeaderValue::from_str(&head.media_type) else {
-        tracing::warn!("message-svc named a media type unfit for a header");
-        return unavailable();
-    };
+    if head.range_unsatisfiable {
+        return unsatisfiable(head.total_size);
+    }
     // Counted once message-svc has verified the link, so a forged `u` takes no one's place.
     let Some(place) = attachments.downloads.try_hold(user) else {
         return too_many_downloads();
+    };
+    sent(head, parts, place)
+}
+
+/// The head of the download `request` asks message-svc for, and the stream of its bytes.
+async fn opened(
+    attachments: &Attachments,
+    request: DownloadRequest,
+) -> Result<(DownloadHead, tonic::Streaming<DownloadPart>), Box<Response>> {
+    let mut parts = match attachments.api.uploads.clone().download(request).await {
+        Ok(parts) => parts.into_inner(),
+        Err(status) => return Err(Box::new(download_refused(&status))),
+    };
+    match parts.message().await {
+        Ok(Some(DownloadPart {
+            part: Some(download_part::Part::Head(head)),
+        })) => Ok((head, parts)),
+        Ok(_) => {
+            tracing::warn!("message-svc began a download without its head");
+            Err(Box::new(unavailable()))
+        }
+        Err(status) => Err(Box::new(download_refused(&status))),
+    }
+}
+
+/// The response that streams `parts` under `head`, holding `place` until it is sent.
+fn sent(
+    head: DownloadHead,
+    parts: tonic::Streaming<DownloadPart>,
+    place: DownloadPlace,
+) -> Response {
+    let Ok(media_type) = HeaderValue::from_str(&head.media_type) else {
+        tracing::warn!("message-svc named a media type unfit for a header");
+        return unavailable();
     };
     let chunks = parts.map(move |part| {
         let _held = &place;
@@ -537,44 +491,8 @@ async fn download(
     let now = unix_micros();
     let chunks = within(chunks, body_deadline(head.link_expires_at, now));
     let max_age = cache_seconds(head.link_expires_at, now);
-    let headers = [
-        (header::CONTENT_TYPE, media_type),
-        (header::CONTENT_LENGTH, HeaderValue::from(head.size)),
-        (
-            header::CONTENT_DISPOSITION,
-            HeaderValue::from_static("inline"),
-        ),
-        (
-            header::X_CONTENT_TYPE_OPTIONS,
-            HeaderValue::from_static("nosniff"),
-        ),
-        (
-            header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static(SECURITY_POLICY),
-        ),
-        (
-            header::CACHE_CONTROL,
-            HeaderValue::from_str(&format!("private, max-age={max_age}"))
-                .expect("a valid header value"),
-        ),
-        (
-            HeaderName::from_static("cross-origin-resource-policy"),
-            HeaderValue::from_static("same-site"),
-        ),
-    ];
-    (StatusCode::OK, headers, Body::from_stream(chunks)).into_response()
-}
-
-/// The HTTP answer to a download message-svc refused.
-fn download_refused(status: &tonic::Status) -> Response {
-    match status.code() {
-        Code::PermissionDenied => forbidden(),
-        Code::NotFound => not_found(),
-        other => {
-            tracing::warn!(code = ?other, "a download failed");
-            unavailable()
-        }
-    }
+    let headers = download_headers(&head, media_type, max_age);
+    (download_status(&head), headers, Body::from_stream(chunks)).into_response()
 }
 
 /// Whole seconds from `now` until the link expires (both µs), at least 0.

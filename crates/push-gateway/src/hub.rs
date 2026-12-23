@@ -39,19 +39,19 @@ use std::time::Duration;
 use prost::Message;
 use push_credentials::{AccessToken, RedisConnector};
 use push_proto::internal::v1::{
-    CallSignal, ContactChanged, Kick, KickReason, Notification, ReadPositionChanged,
-    ReceiptChanged, call_signal, notification::Kind, receipt_changed,
+    CallSignal, ContactChanged, Kick, KickReason, Notification, ReadPositionChanged, call_signal,
+    notification::Kind,
 };
 use push_proto::v1::frame::Body;
-use push_proto::v1::{
-    self, ContactEvent, GroupReceipts, PresenceEvent, ReadPosition, Receipt, receipt,
-};
+use push_proto::v1::{ContactEvent, PresenceEvent, ReadPosition};
 use push_proto::{id, kick_channel, notify_channel};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio_stream::StreamExt;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+
+use crate::receipts;
 
 /// How long a joining connection waits for its channel's subscription to become active.
 const SUBSCRIBE_WAIT: Duration = Duration::from_secs(2);
@@ -363,30 +363,8 @@ impl Hub {
 fn server_frame(kind: Kind) -> Option<Body> {
     Some(match kind {
         Kind::EntriesAvailable(_) => return None,
-        Kind::ReceiptChanged(ReceiptChanged {
-            conversation_id,
-            positions,
-        }) => {
-            let positions = match positions? {
-                receipt_changed::Positions::Direct(direct) => {
-                    receipt::Positions::Direct(v1::DirectReceipt {
-                        user_id: direct.user_id,
-                        delivered_seq: direct.delivered_seq,
-                        read_seq: direct.read_seq,
-                    })
-                }
-                receipt_changed::Positions::Group(group) => {
-                    receipt::Positions::Group(GroupReceipts {
-                        all_delivered_seq: group.all_delivered_seq,
-                        all_read_seq: group.all_read_seq,
-                    })
-                }
-            };
-            Body::Receipt(Receipt {
-                conversation_id,
-                positions: Some(positions),
-            })
-        }
+        Kind::ReceiptChanged(changed) => receipts::frame(changed)?,
+        Kind::EntryUpdated(deliver) => Body::Deliver(deliver),
         Kind::ContactChanged(ContactChanged { peer_id, state }) => {
             Body::ContactEvent(ContactEvent {
                 user_id: peer_id,
@@ -730,7 +708,10 @@ async fn subscribe(
 #[cfg(test)]
 mod tests {
     use push_proto::id_bytes;
-    use push_proto::internal::v1::{DirectReceipt, EntriesAvailable};
+    use push_proto::internal::v1::{
+        DirectReceipt, EntriesAvailable, ReceiptChanged, receipt_changed,
+    };
+    use push_proto::v1::{self, Receipt, receipt};
 
     use super::*;
 
@@ -986,6 +967,31 @@ mod tests {
         assert_eq!(pending(&mut session), None);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn an_updated_entry_reaches_every_connection_of_the_user_as_a_deliver() {
+        let (hub, _commands) = hub();
+        let user = Uuid::now_v7();
+        let (mut session, _, _) = connection(&hub, user).await;
+        let deliver = v1::Deliver {
+            seq: 4,
+            attachments: vec![v1::Attachment {
+                scan_state: v1::ScanState::Quarantined.into(),
+                ..v1::Attachment::default()
+            }],
+            ..v1::Deliver::default()
+        };
+        let payload = Notification {
+            kind: Some(Kind::EntryUpdated(deliver.clone())),
+        }
+        .encode_to_vec();
+
+        hub.dispatch(&notify_channel(user), &payload);
+
+        assert_eq!(
+            pending(&mut session),
+            Some(Signal::Frame(Box::new(Body::Deliver(deliver))))
+        );
+    }
     #[tokio::test(start_paused = true)]
     async fn conversation_flags_become_their_server_frame() {
         let (hub, _commands) = hub();

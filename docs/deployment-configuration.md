@@ -660,18 +660,27 @@ does not pack it onto a node that cannot spare memory for an upload.
 **Request bodies at the ingress.** Controllers often limit request bodies (ingress-nginx
 to 1m by default), which refuses larger uploads with `413` before they reach the gateway.
 The chart renders `/v1/attachments` as an Ingress of its own, `<release>-attachments`, so
-`ingress.attachmentAnnotations` can raise the limit for that route alone, to `maxBytes`
-plus headroom for headers. For ingress-nginx (as `values-minikube.yaml` does):
+`ingress.attachmentAnnotations` can raise the limit for that route alone. Set it to the larger
+of `maxBytes` and `files.maxBytes` plus headroom for headers (27m for the default 25 MiB files).
+A resumable upload sends one chunk per request, so its limit is `files.uploadSessions.chunkBytes`
+plus headroom. Turn request buffering off too, so the controller streams a file to the gateway
+and does not spool it to disk first. For ingress-nginx (as `values-minikube.yaml` does):
 
 ```yaml
 ingress:
   attachmentAnnotations:
-    nginx.ingress.kubernetes.io/proxy-body-size: "12m"
+    nginx.ingress.kubernetes.io/proxy-body-size: "27m"
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
 ```
 
 Consumer-supplied routes (`ingress.enabled: false`) need the same path, Prefix
 `/v1/attachments` to the gateway Service's `http` port, with the same allowance. The
-gateway itself refuses bodies over `maxBytes` with `413`.
+gateway itself refuses bodies over the largest size with `413`.
+
+**Files.** `attachments.files.enabled` is on by default. The chart refuses a memory limit below
+the sum above plus `files.maxConcurrentUploads` times the smaller of `files.maxBytes` and
+100 MiB. It refuses `files.maxBytes` over 25 MiB with PostgreSQL storage, and `scan.mode: hook`
+without a hook URL. See [attachments.md §8.3](attachments.md#83-file-settings-message-svc-only).
 
 With `ingress.enabled: false`, route the prefixes `/v1/admin/invitations` and
 `/v1/admin/agents` to the auth service, never `/v1/admin`. The operator paths under it

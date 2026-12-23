@@ -142,6 +142,7 @@ async fn relay<B: Backend>(
         body: b"please look into the weekly report".to_vec(),
         client_ts: None,
         attachments: Vec::new(),
+        files_allowed: true,
         correlation: Some(ids.clone()),
     };
     world.svc.send_message(message).await.unwrap().message_id.0

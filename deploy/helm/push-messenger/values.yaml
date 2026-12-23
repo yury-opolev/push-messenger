@@ -279,7 +279,8 @@ messageSvc:
     # Room for image attachments: memory is about
     #   attachments.maxConcurrentDecodes x 12 x attachments.maxPixels
     #   + attachments.maxConcurrentUploads x attachments.maxBytes + ~100 MiB baseline,
-    # plus processed outputs and active storage streams x segment/provider buffers.
+    # plus attachments.files.maxConcurrentUploads x min(attachments.files.maxBytes, 100 MiB) with files on
+    # (the chart refuses a limit below the sum), and active storage streams x segment/provider buffers.
     # Storage/download streaming does not remove bounded image-processing buffers.
     # 1 x 480 MB + 8 x 10 MiB + 100 MiB = about 660 MB with the defaults.
     limits:
@@ -358,6 +359,80 @@ attachments:
   # Attachment requests (uploads and downloads) each gateway replica serves at once,
   # 1 to 4096; one more is answered 503 with Retry-After.
   maxConcurrentRequests: 64
+  # Storage quota of each user: stored bytes of images and files together, 0 to
+  # 1125899906842624; 0 is unlimited. A refused upload is 413 quota_exceeded with the bytes
+  # left, and a deleted message gives its bytes back. The upload rates above do not.
+  quota:
+    perUserBytes: 2147483648
+  # Files besides images (docs/attachments.md). On by default; clients of an older version
+  # see "[file: name, size]" text, so set false while one is still deployed. Needs
+  # attachments.enabled. The service refuses what the chart refuses.
+  files:
+    enabled: true
+    # allowlist: only allow; denylist: all but deny; any: everything, unknown content too.
+    policy: allowlist
+    # Groups or exact media types (type/subtype), see the groups in docs/attachments.md.
+    allow: [pdf, text, markdown, csv, json, xml, log, office, opendocument, zip, gzip, tar, 7z, audio, video]
+    deny: []
+    # Refused under every policy; an exact type in allow lifts it only with overrideAlwaysDeny.
+    alwaysDeny: [executables, scripts, installers]
+    overrideAlwaysDeny: false
+    # The largest file in bytes, 1 to 262144000; 26214400 at most with attachments.store.type
+    # postgres. push-audit streams its copies, so audit.attachments bytes does not lower it.
+    maxBytes: 26214400
+    # File bytes received per user per rolling 24 hours, at least maxBytes. 0: four times
+    # maxBytes.
+    bytesPerDay: 0
+    # File uploads each message-svc replica takes at once, 1 to 64. A file of declared length
+    # streams through bounded buffers; one without is buffered up to 100 MiB. Keep
+    # messageSvc.resources.limits.memory above the sum in its comment, plus
+    # maxConcurrentUploads x the smaller of maxBytes and 100 MiB.
+    maxConcurrentUploads: 2
+    # Files one message carries, 1 to 20. A message always carries at most 4 images.
+    maxPerMessage: 10
+    # A file upload must carry its SHA-256 (Content-Digest).
+    requireUploadDigest: true
+    # Resumable uploads (docs/attachments.md). A session takes a file in chunks of one size, in
+    # order. chunkBytes is 1048576 to 67108864; maxOpen is the open sessions each user holds,
+    # 1 to 32; ttlSeconds is how long a session lives, 60 to 604800. An open session counts
+    # its whole file against the storage quota of its user.
+    uploadSessions:
+      chunkBytes: 8388608
+      maxOpen: 4
+      ttlSeconds: 86400
+  # Content scans (docs/attachments.md). none: nothing is scanned. hook: every file waits
+  # "pending" until a scanner you run answers clean; infected, an error or no answer after
+  # the retries quarantines it. The scanner gets the plaintext of each file, so run it
+  # inside the cluster and let message-svc reach it (with networkPolicy.egress.enabled, add a
+  # rule for it to networkPolicy.egress.extra). The service refuses what the chart refuses.
+  scan:
+    mode: none
+    # Scan images too; they are re-encoded, so files are the larger risk.
+    images: false
+    # Files this message-svc replica scans at once, 1 to 32.
+    concurrency: 2
+    # Days the bytes of a quarantined file stay for an admin, 0 to 365. 0 deletes them when
+    # the verdict comes. The row stays, so clients see the file as blocked.
+    quarantineRetentionDays: 0
+    hook:
+      # POST of the bytes; answers 200 {"verdict": "clean" | "infected"}. https unless
+      # allowHttp, which is for a scanner inside the cluster only.
+      url: ""
+      allowHttp: false
+      # How long one scan may take, 1 to 3600 seconds, and how often a failed one is tried
+      # again before the file is quarantined, 0 to 10.
+      timeoutSeconds: 120
+      retries: 2
+      # An existing Secret with a bearer token for the scanner: both name and key, or neither.
+      tokenSecret:
+        name: ""
+        key: ""  # SHA-256 digests (64 hex characters each) of files that are refused on upload and not
+  # served. Either list them here or name a ConfigMap whose key sha256.txt has one per
+  # line. The file is read again while the service runs.
+  hashBlocklist:
+    digests: []
+    existingConfigMap: ""
+    reloadSeconds: 30
 
 # Voice calls (docs/calls.md). Off by default; enable once every gateway and message-svc
 # replica runs a version with calls.
@@ -907,9 +982,13 @@ ingress:
   # public Ingress; a per-route key overrides a common one. authLinkAnnotations applies
   # only to the token-bearing email link routes (e.g. to keep tokens out of access logs).
   # attachmentAnnotations applies to /v1/attachments (attachments.enabled): controllers often
-  # limit request bodies (ingress-nginx to 1m by default), so raise the limit there to
-  # attachments.maxBytes plus headroom, e.g.
-  # nginx.ingress.kubernetes.io/proxy-body-size: "12m" for the 10 MiB default.
+  # limit request bodies (ingress-nginx to 1m by default), so raise the limit there to the
+  # larger of attachments.maxBytes and attachments.files.maxBytes plus headroom, e.g.
+  # nginx.ingress.kubernetes.io/proxy-body-size: "27m" for the 25 MiB default file limit.
+  # A resumable upload sends one chunk per request, so with only resumable uploads the
+  # limit is attachments.files.uploadSessions.chunkBytes plus headroom. Also turn request
+  # buffering off for this route, so the controller streams a file to the gateway instead
+  # of spooling it to disk: nginx.ingress.kubernetes.io/proxy-request-buffering: "off".
   annotations: {}
   gatewayAnnotations: {}
   authAnnotations: {}

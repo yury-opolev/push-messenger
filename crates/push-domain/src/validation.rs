@@ -62,6 +62,9 @@ pub enum ValidationError {
     /// An attachment of a send was refused; the message names the problem.
     #[error("{0}")]
     Attachment(&'static str),
+    /// A send names more attachments of one sort than a message may carry.
+    #[error("a message carries at most {max} {what}")]
+    TooManyAttachments { what: &'static str, max: usize },
 }
 
 /// Checks a text message body.

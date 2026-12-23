@@ -28,6 +28,7 @@ async fn setup() -> (InMemoryStore, Attachment) {
         thumbnail: vec![],
         created_at: Utc::now(),
         claimed_at: None,
+        file: push_domain::FileMeta::default(),
     };
     (metadata, attachment)
 }

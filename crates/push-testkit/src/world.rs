@@ -271,6 +271,7 @@ pub fn message(
         body: body.as_bytes().to_vec(),
         client_ts: None,
         attachments: Vec::new(),
+        files_allowed: true,
         correlation: None,
     }
 }

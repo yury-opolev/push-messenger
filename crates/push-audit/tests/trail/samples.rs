@@ -8,8 +8,9 @@ use push_audit::record::backfill::{
     BackfillFinished, BackfillStarted, ConversationBackfilled, MessageBackfilled,
 };
 use push_audit::record::chat::{
-    Attachment, AttachmentAccessed, AttachmentProof, AttachmentStored, CallDirection, CallEnded,
-    CardAnswer, ContentType, MessageDeleted, MessageEdited, MessageSent,
+    Attachment, AttachmentAccessed, AttachmentKind, AttachmentProof, AttachmentScanned,
+    AttachmentStored, CallDirection, CallEnded, CardAnswer, ContentType, MessageDeleted,
+    MessageEdited, MessageSent, ScanState,
 };
 use push_audit::record::system::{
     AccountDeleted, AgentEnrolled, ContactChange, ContactChanged, ConversationCreated,
@@ -99,6 +100,21 @@ fn attachment(proof: AttachmentProof) -> Attachment {
         content_type: "application/pdf".to_string(),
         size: 2048,
         proof,
+        kind: AttachmentKind::Image,
+        scan_state: ScanState::None,
+    }
+}
+
+/// A file the sender named `report.tar.gz`, in the given scan state.
+fn file(proof: AttachmentProof, scan_state: ScanState) -> Attachment {
+    Attachment {
+        attachment_id: id(41),
+        name: "report.tar.gz".to_string(),
+        content_type: "application/gzip".to_string(),
+        size: 4096,
+        proof,
+        kind: AttachmentKind::File,
+        scan_state,
     }
 }
 
@@ -444,7 +460,40 @@ fn sealed_sample() -> AuditRecord {
     }
 }
 
-/// Every sample: at least one for each kind, and one sealed record last.
+fn sent_with(message: u128, attachment: Attachment) -> AuditRecord {
+    record(Payload::MessageSent(MessageSent {
+        message_id: id(message),
+        client_msg_id: None,
+        content_type: ContentType::Text,
+        body: None,
+        answer: None,
+        attachments: vec![attachment],
+    }))
+}
+
+/// Files in each mode, and a scan verdict. They come after the sealed record so the lines
+/// pinned before files existed stay as they were.
+fn file_samples() -> Vec<AuditRecord> {
+    let hash = Hash([8; 32]);
+    let copy = AttachmentProof::Bytes {
+        sha256: hash,
+        object: "attachments/2026-12-20/41".to_string(),
+    };
+    vec![
+        sent_with(36, file(AttachmentProof::Metadata, ScanState::None)),
+        sent_with(37, file(AttachmentProof::Hash(hash), ScanState::Pending)),
+        record(Payload::AttachmentStored(AttachmentStored {
+            message_id: id(37),
+            attachment: file(copy, ScanState::Clean),
+        })),
+        record(Payload::AttachmentScanned(AttachmentScanned {
+            attachment_id: id(41),
+            scan_state: ScanState::Quarantined,
+        })),
+    ]
+}
+
+/// Every sample: at least one for each kind, the sealed record, then the file samples.
 pub fn samples() -> Vec<AuditRecord> {
     let mut all = chat_samples();
     all.extend(system_samples());
@@ -452,5 +501,6 @@ pub fn samples() -> Vec<AuditRecord> {
     all.extend(trail_samples());
     all.extend(stop_samples());
     all.push(sealed_sample());
+    all.extend(file_samples());
     all
 }

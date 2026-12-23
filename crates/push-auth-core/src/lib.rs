@@ -33,6 +33,7 @@ pub mod links;
 pub mod oidc;
 pub mod outbox;
 mod own_profile;
+mod owner_inbound;
 mod owner_routes;
 pub mod owners;
 pub mod password;

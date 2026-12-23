@@ -38,10 +38,10 @@ pub use accounts::AccountsApi;
 /// The `Messaging` service: what the gateway calls for a connected device. The gateway
 /// passes the user and device it verified.
 pub struct MessagingApi<S, C, N> {
-    messaging: Arc<Messaging<S, C, N>>,
+    pub(crate) messaging: Arc<Messaging<S, C, N>>,
     presence: Arc<dyn PresenceStates>,
-    calls: Option<Arc<dyn CallsApi>>,
-    attachments: Option<AttachmentSettings>,
+    pub(crate) calls: Option<Arc<dyn CallsApi>>,
+    pub(crate) attachments: Option<AttachmentSettings>,
 }
 
 impl<S, C, N> MessagingApi<S, C, N> {
@@ -103,13 +103,12 @@ where
             .identify(device, user, issued_at)
             .await
             .map_err(domain_error)?;
-        let calls = self.calls.is_some();
-        let identified = disclosure::identified(&self.messaging, calls, user).await?;
+        let identified = disclosure::identified(self, user).await?;
         Ok(Response::new(identified))
     }
 
     async fn send(&self, request: Request<SendRequest>) -> Result<Response<SendAck>, Status> {
-        let request = request.into_inner();
+        let (files_allowed, request) = (push_proto::files_allowed(&request), request.into_inner());
         let sender = parse_id(&request.user_id, "user_id", UserId)?;
         let device = parse_id(&request.device_id, "device_id", DeviceId)?;
         let send = request.send.ok_or_else(|| invalid("send is required"))?;
@@ -122,6 +121,7 @@ where
             client_ts: send.client_ts.map(from_micros).transpose()?,
             correlation: correlation::from_send(&send)?,
             body: send.body,
+            files_allowed,
             attachments: send
                 .attachments
                 .iter()
@@ -148,8 +148,8 @@ where
             .sync(device, limit)
             .await
             .map_err(domain_error)?;
-        let (entries, cut) =
-            oldest_within(delivers(&self.messaging, batch.entries).await?, SYNC_BUDGET);
+        let delivered = delivers(&self.messaging, self.attachments.as_ref(), batch.entries);
+        let (entries, cut) = oldest_within(delivered.await?, SYNC_BUDGET);
         Ok(Response::new(SyncResponse {
             entries,
             more: batch.more || cut,

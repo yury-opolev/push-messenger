@@ -8,8 +8,10 @@ use serde::{Deserialize, Serialize};
 use crate::backend::PermissionMode;
 use crate::folders;
 pub use backend_kind::BackendKind;
+use removed::{Removed, present};
 
 mod backend_kind;
+mod removed;
 
 /// The configuration file's name in the bridge's folder.
 pub const FILE_NAME: &str = "config.json";
@@ -65,6 +67,9 @@ pub struct Config {
     /// over the control channel (kept in memory only); `false` turns it off.
     #[serde(default = "yes")]
     pub peek: bool,
+    /// Where the owner's files are saved and how much of them is kept.
+    #[serde(default)]
+    pub files: crate::files::config::FilesConfig,
     /// Voice calls with the owner; absent, calls are declined.
     #[serde(default)]
     pub calls: Option<CallsConfig>,
@@ -118,16 +123,6 @@ pub struct CallsConfig {
     tts: Option<Removed>,
     #[serde(default, skip_serializing, deserialize_with = "present")]
     vad: Option<Removed>,
-}
-
-/// A removed field that was written in `config.json`; its value is ignored.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Removed;
-
-/// Records that a field is present, whatever its value (`null` included).
-fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Removed>, D::Error> {
-    serde::de::IgnoredAny::deserialize(deserializer)?;
-    Ok(Some(Removed))
 }
 
 /// When the bridge calls its owner: a request unanswered for `after_minutes`, or an
@@ -618,6 +613,8 @@ impl Config {
         if let Some(calls) = &self.calls {
             calls.validate().map_err(ConfigError::Invalid)?;
         }
+        let files = self.files.check(&self.roots, &self.default_folder);
+        files.map_err(ConfigError::Invalid)?;
         match (self.backend, &self.coda) {
             (BackendKind::Coda, None) => invalid("backend \"coda\" needs a \"coda\" section"),
             (BackendKind::Coda, Some(coda)) if coda.exe.as_os_str().is_empty() => {

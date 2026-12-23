@@ -1,0 +1,85 @@
+//! The core's options from the configuration.
+
+use std::path::{Path, PathBuf};
+
+use crate::config::Config;
+use crate::core::BridgeOptions;
+
+/// Where the agent may work, how it starts and where the owner's files go. `dir` is the
+/// bridge's folder; `folders` are the roots and the default folder (see [`Config::folders`]).
+pub fn bridge_options(
+    config: &Config,
+    dir: &Path,
+    folders: (Vec<PathBuf>, PathBuf),
+) -> BridgeOptions {
+    let (roots, default_folder) = folders;
+    BridgeOptions {
+        files: Some(
+            config
+                .files
+                .setup(&default_folder, &dir.join("send-staging")),
+        ),
+        roots,
+        default_folder,
+        default_mode: config.default_permission_mode,
+        loop_guard_turns: config.loop_guard_turns,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_dir::TestDir;
+
+    fn config(dir: &TestDir, files: serde_json::Value) -> Config {
+        let text = serde_json::json!({
+            "api_url": "https://push.example",
+            "key": {"name": "agent"},
+            "backend": "echo",
+            "roots": [dir.path().join("root")],
+            "default_folder": "work",
+            "files": files,
+        });
+        serde_json::from_value(text).unwrap()
+    }
+
+    fn options(config: &Config, dir: &TestDir) -> BridgeOptions {
+        let folders = config.folders(dir.path()).unwrap();
+        bridge_options(config, dir.path(), folders)
+    }
+
+    #[test]
+    fn the_inbox_follows_the_configuration_inside_the_default_folder() {
+        let dir = TestDir::new();
+        dir.mkdir("root/work");
+        let defaults = options(&config(&dir, serde_json::json!({})), &dir);
+        let files = defaults.files.unwrap();
+        assert!(files.inbox.ends_with(Path::new("work").join(".push-inbox")));
+        assert_eq!(files.max_bytes, crate::files::config::DEFAULT_INBOX_BYTES);
+        let said = serde_json::json!({"inbox": "in/box", "inbox_max_bytes": 5_000});
+        let said = options(&config(&dir, said), &dir);
+        let files = said.files.unwrap();
+        assert!(
+            files
+                .inbox
+                .ends_with(Path::new("work").join("in").join("box"))
+        );
+        assert_eq!(files.max_bytes, 5_000);
+    }
+
+    #[test]
+    fn an_inbox_outside_the_roots_fails_the_validation_of_the_configuration() {
+        let dir = TestDir::new();
+        dir.mkdir("root/work");
+        let inside = config(&dir, serde_json::json!({"inbox": "in"}));
+        assert!(inside.validate().is_ok());
+        let outside = config(&dir, serde_json::json!({"inbox": "../../elsewhere"}));
+        let error = outside.validate().unwrap_err().to_string();
+        assert!(
+            error.contains("files.inbox is outside the roots"),
+            "{error}"
+        );
+        let zero = config(&dir, serde_json::json!({"inbox_max_bytes": 0}));
+        assert!(zero.validate().is_err());
+    }
+}

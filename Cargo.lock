@@ -4508,6 +4508,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "axum",
+ "base64 0.22.1",
  "futures-util",
  "http-body-util",
  "image",
@@ -4523,6 +4524,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "testcontainers-modules",
  "thiserror 2.0.21",
  "tokio",
@@ -4608,6 +4610,7 @@ dependencies = [
  "proptest",
  "sha2 0.10.9",
  "thiserror 2.0.21",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -4631,6 +4634,7 @@ dependencies = [
  "push-proto",
  "push-store",
  "redis",
+ "reqwest 0.12.28",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
@@ -4671,6 +4675,7 @@ dependencies = [
  "futures-util",
  "opus",
  "push-domain",
+ "push-media",
  "push-proto",
  "rand 0.9.5",
  "rcgen 0.13.2",
@@ -4687,6 +4692,7 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "turn-client-proto",
+ "unicode-normalization",
  "uuid",
  "webpki-roots 0.26.11",
  "zeroize",

@@ -39,13 +39,15 @@ serde_json.workspace = true
 sha2.workspace = true
 str0m = { version = "0.25", default-features = false, features = ["aws-lc-rs"], optional = true }
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 # wss:// with rustls. connection/open.rs names the provider and these roots.
 rustls = { workspace = true, features = ["tls12"] }
 tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
 webpki-roots = "0.26"
 tracing.workspace = true
 turn-client-proto = { version = "0.7", optional = true }
+# NFC for the file names the SDK sends and writes, as the server cleans them.
+unicode-normalization.workspace = true
 uuid.workspace = true
 zeroize.workspace = true
 
@@ -57,6 +59,8 @@ sha2.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+# Holds the SDK's file-name cleaning in step with the server's.
+push-media.workspace = true
 # A TLS listener with a certificate of its own. aws-lc-rs beside ring is what a build of the
 # whole workspace gives rustls, so the tests see what that build sees.
 rcgen.workspace = true

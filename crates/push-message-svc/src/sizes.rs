@@ -1,6 +1,7 @@
-//! Bounds on the size of answers that carry entries. A message holds up to 64 KiB of text
-//! and up to four thumbnails of up to 8 KiB, so a full page of them would not fit a
-//! WebSocket frame (a history page) or the gateway's gRPC decode limit (a sync batch).
+//! Bounds on the size of answers that carry entries. A message holds up to 64 KiB of text,
+//! up to four thumbnails of up to 8 KiB and up to 20 named files, so a full page of them
+//! would not fit a WebSocket frame (a history page) or the gateway's gRPC decode limit (a
+//! sync batch).
 
 use prost::Message;
 use prost::encoding::encoded_len_varint;
@@ -60,15 +61,20 @@ pub(crate) fn oldest_within(mut entries: Vec<Deliver>, budget: usize) -> (Vec<De
 
 #[cfg(test)]
 mod tests {
-    use push_domain::{MAX_ATTACHMENTS_PER_MESSAGE, MAX_HISTORY_PAGE, MAX_SYNC_BATCH};
+    use push_domain::{
+        MAX_ATTACHMENTS_PER_MESSAGE, MAX_FILES_PER_MESSAGE, MAX_HISTORY_PAGE, MAX_SYNC_BATCH,
+    };
     use push_media::THUMBNAIL_MAX_BYTES;
     use push_proto::internal::v1::SyncResponse;
-    use push_proto::v1::{Attachment, HistoryPage, Response, frame::Body, response};
+    use push_proto::v1::{
+        Attachment, AttachmentKind, HistoryPage, Response, ScanState, frame::Body, response,
+    };
     use push_proto::{decode_frame, encode_frame};
 
     use super::*;
 
-    /// An entry with four thumbnails of the largest size and a caption.
+    /// An entry with four thumbnails of the largest size, the most files with the longest
+    /// names, and a caption.
     fn heavy(seq: i64) -> Deliver {
         let attachment = Attachment {
             attachment_id: vec![7; 16],
@@ -78,16 +84,41 @@ mod tests {
             height: 4096,
             thumbnail: vec![0xAB; THUMBNAIL_MAX_BYTES],
             sha256: vec![1; 32],
+            ..Default::default()
         };
+        let file = Attachment {
+            media_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                .to_owned(),
+            width: 0,
+            height: 0,
+            thumbnail: Vec::new(),
+            kind: AttachmentKind::File.into(),
+            file_name: "n".repeat(push_media::files::MAX_FILE_NAME_BYTES),
+            scan_state: ScanState::Quarantined.into(),
+            ..attachment.clone()
+        };
+        let mut attachments = vec![attachment; MAX_ATTACHMENTS_PER_MESSAGE];
+        attachments.extend(vec![file; MAX_FILES_PER_MESSAGE]);
         Deliver {
             conversation_id: vec![3; 16],
             seq,
             message_id: vec![4; 16],
             sender_id: vec![5; 16],
             body: Some(b"a caption".to_vec()),
-            attachments: vec![attachment; MAX_ATTACHMENTS_PER_MESSAGE],
+            attachments,
             ..Deliver::default()
         }
+    }
+
+    #[test]
+    fn the_heaviest_entry_alone_fits_a_history_page() {
+        let mut entry = heavy(i64::MAX);
+        entry.body = Some(vec![b'x'; push_domain::MAX_TEXT_BYTES]);
+        assert!(
+            field_len(&entry) < HISTORY_BUDGET,
+            "{} bytes",
+            field_len(&entry)
+        );
     }
 
     #[test]

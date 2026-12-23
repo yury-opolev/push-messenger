@@ -4,7 +4,7 @@ references, controller-neutral Ingress and immutable image references.
 Renders without a kubeconfig, parses complete resources and never prints rendered
 output (a chart-managed render contains credentials). Synthetic values only.
 
-    python deploy/helm/test-portability.py [--case secrets|mounted|email|ingress|images|storage|numbers|audit|audit-service|audit-tables|audit-forward|audit-bundled]
+    python deploy/helm/test-portability.py [--case secrets|mounted|email|ingress|images|storage|numbers|audit|audit-service|audit-tables|audit-forward|audit-bundled|attachment-files]
 """
 
 import argparse
@@ -19,7 +19,7 @@ import yaml
 CHART = Path(__file__).resolve().parent / "push-messenger"
 parser = argparse.ArgumentParser()
 parser.add_argument("--case", choices=["secrets", "mounted", "email", "ingress", "images", "storage",
-                                       "numbers", "audit", "audit-service", "audit-tables", "audit-forward", "audit-bundled"])
+                                       "numbers", "audit", "audit-service", "audit-tables", "audit-forward", "audit-bundled", "attachment-files"])
 args = parser.parse_args()
 
 
@@ -203,7 +203,8 @@ def mounted():
     smoke = document(docs, "Pod", "smoke")["spec"]
     assert smoke["containers"][0]["env"] == [
         {"name": "PUSH_SMOKE_SIGNING_KEY_FILE", "value": "/consumer/keys/signing-seed"},
-        {"name": "PUSH_SMOKE_ATTACHMENTS", "value": "true"}]
+        {"name": "PUSH_SMOKE_ATTACHMENTS", "value": "true"},
+        {"name": "PUSH_SMOKE_FILES", "value": "true"}]
     assert [m for m in smoke["containers"][0]["volumeMounts"]
             if m["name"] == "application-keys"] == [
         {"name": "application-keys", "mountPath": "/consumer/keys/signing-seed",
@@ -629,9 +630,15 @@ def audit_bundled():
     runpy.run_path(str(Path(__file__).with_name("test-audit-bundled.py")), run_name="__main__")
 
 
+def attachment_files():
+    """File attachment settings, shared with message-svc's tests (test-attachment-files.py)."""
+    runpy.run_path(str(Path(__file__).with_name("test-attachment-files.py")), run_name="__main__")
+
+
 tests = {"secrets": secrets, "mounted": mounted, "email": email, "ingress": ingress, "images": images,
          "storage": storage, "numbers": numbers, "audit": audit, "audit-service": audit_service,
-         "audit-tables": audit_tables, "audit-forward": audit_forward, "audit-bundled": audit_bundled}
+         "audit-tables": audit_tables, "audit-forward": audit_forward, "audit-bundled": audit_bundled,
+         "attachment-files": attachment_files}
 for name, test in tests.items():
     if args.case is None or args.case == name:
         test()

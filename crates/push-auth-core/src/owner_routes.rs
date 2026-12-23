@@ -5,7 +5,7 @@ use axum::Router;
 use axum::routing::{delete, get, post, put};
 
 use crate::api::Api;
-use crate::{owners, stops};
+use crate::{owner_inbound, owners, stops};
 
 /// Every `/v1/agents/{agent_id}/...` route of an agent's owner.
 pub(crate) fn owner_routes() -> Router<Api> {
@@ -54,10 +54,7 @@ pub(crate) fn owner_routes() -> Router<Api> {
             "/v1/agents/{agent_id}/outgoing-policy",
             get(owners::get_outgoing_policy).put(owners::put_outgoing_policy),
         )
-        .route(
-            "/v1/agents/{agent_id}/inbound-policy",
-            get(owners::get_inbound_policy).put(owners::put_inbound_policy),
-        )
+        .merge(owner_inbound::routes())
         .route("/v1/agents/{agent_id}/outgoing", get(owners::list_outgoing))
         .route(
             "/v1/agents/{agent_id}/outgoing/{action_id}/approve",

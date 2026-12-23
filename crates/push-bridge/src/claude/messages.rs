@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 
 use super::gate::ToolUse;
 use crate::actions::Action;
-use crate::tools::mcp::{self, object_schema, text_property, version_for};
+use crate::tools::mcp::{self, version_for};
+use crate::tools::schema::{self, object_schema, text_property};
 
 /// The server's name: Claude Code shows the tool as `mcp__push__reply`.
 pub const SERVER_NAME: &str = "push";
@@ -64,7 +65,7 @@ pub fn initialized(params: &Value) -> Value {
 /// The answer to `tools/list`.
 pub fn tools() -> Value {
     let mut tools = vec![reply_tool()];
-    let actions = mcp::tools().into_iter();
+    let actions = schema::tools().into_iter();
     tools.extend(actions.filter(|tool| ACTIONS.iter().any(|name| tool["name"] == *name)));
     tools.extend(hook_tools());
     json!({ "tools": tools })

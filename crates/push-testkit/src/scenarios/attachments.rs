@@ -33,6 +33,7 @@ async fn upload_of<S: Store + Clone>(
         thumbnail: b"tiny".to_vec(),
         created_at: now,
         claimed_at: None,
+        file: push_domain::FileMeta::default(),
     };
     let id = attachment.id;
     world.store.reserve_blob(id).await?;
@@ -238,7 +239,10 @@ async fn a_message_carries_at_most_four_distinct_attachments<B: Backend>(backend
             .svc
             .send_message(images(&alice, chat, "five", &ids))
             .await,
-        Err(invalid("a message carries at most 4 attachments"))
+        Err(DomainError::Invalid(ValidationError::TooManyAttachments {
+            what: "attachments",
+            max: 4
+        }))
     );
     assert_eq!(
         world

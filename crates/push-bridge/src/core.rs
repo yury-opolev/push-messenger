@@ -11,6 +11,7 @@ mod contact_detail;
 mod contacts;
 mod control;
 mod conversation;
+mod files;
 mod images;
 mod inbound;
 mod internal;
@@ -40,6 +41,10 @@ mod claude_tests;
 #[cfg(test)]
 mod echo_tests;
 #[cfg(test)]
+mod files_tests;
+#[cfg(test)]
+mod images_scan_tests;
+#[cfg(test)]
 mod images_tests;
 #[cfg(test)]
 mod inbound_tests;
@@ -61,7 +66,7 @@ use push_bridge_control::{
 };
 use push_sdk::{
     ActivityState, CallEvent, CallId, CardBook, ClientMsgId, ConnectionState, ConversationId,
-    Event, InboundPolicy, SdkError, UserId,
+    Event, SdkError, UserId,
 };
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, MissedTickBehavior};
@@ -109,7 +114,7 @@ fn retry_delay(retry: u32) -> Option<Duration> {
 }
 
 /// Where the agent may work and how it starts.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BridgeOptions {
     /// `/cd` accepts only folders inside these.
     pub roots: Vec<PathBuf>,
@@ -119,6 +124,8 @@ pub struct BridgeOptions {
     /// Agent turns without a person after which a chat with another agent is paused
     /// (the loop guard; at least 2); `None`: never.
     pub loop_guard_turns: Option<u32>,
+    /// Where the owner's files are saved; None: .push-inbox in the default folder.
+    pub files: Option<crate::files::config::FilesSetup>,
 }
 
 /// Why the bridge stopped.
@@ -370,8 +377,8 @@ struct Core<M: Messenger> {
     answer_timeout: Duration,
     /// The owner's texts stored before this (server time, µs) are not delivered.
     skip_before_us: Option<i64>,
-    /// Which accepted contacts reach the backend (the owner's setting).
-    inbound: InboundPolicy,
+    /// What reaches the backend besides the owner's texts (the owner's settings).
+    intake: inbound::Intake,
     /// Chats with other agents and their turns (see [`loop_guard`]).
     loops: loop_guard::LoopGuard,
     /// The accepted contacts' conversations and questions.
@@ -502,7 +509,7 @@ impl<M: Messenger> Core<M> {
             labels,
             answer_timeout,
             skip_before_us,
-            inbound: InboundPolicy::OwnerOnly,
+            intake: inbound::Intake::default(),
             loops: loop_guard::LoopGuard::new(options.loop_guard_turns),
             contacts: contacts::Contacts::default(),
             state,

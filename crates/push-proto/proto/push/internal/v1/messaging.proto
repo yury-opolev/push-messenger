@@ -95,6 +95,14 @@ message UploadStart {
   string declared_type = 4;
   // The request's Content-Length, when it declared one.
   optional uint64 content_length = 5;
+  // What the upload is; UNSPECIFIED means image.
+  push.v1.AttachmentKind kind = 6;
+  // The file's name as sent, for files.
+  string file_name = 7;
+  // The SHA-256 the client declared for the body, 32 bytes, or empty when it sent none.
+  bytes content_sha256 = 8;
+  // The size the client declared for the whole file; zero when it declared none.
+  uint64 declared_size = 9;
 }
 
 message UploadPart {
@@ -127,6 +135,11 @@ message DownloadRequest {
   bytes user_id = 3;
   // `sig`, base64url as in the link.
   string signature = 4;
+  // A HEAD request: answer with the head only, open no bytes and record no access.
+  bool head_only = 5;
+  // The `Range` header of a file download, as sent (`bytes=0-99`); empty when it sent none. A
+  // range that is not a single valid byte range, or that covers the whole file, is ignored.
+  string range = 6;
 }
 
 message DownloadHead {
@@ -136,6 +149,19 @@ message DownloadHead {
   uint64 size = 2;
   // The link's expiry, microseconds, for Cache-Control.
   int64 link_expires_at = 3;
+  // What the attachment is; anything but IMAGE is served as a file.
+  push.v1.AttachmentKind kind = 4;
+  // For files, the name to download under: cleaned, ending in an extension that fits the type.
+  string file_name = 5;
+  // The SHA-256 of the bytes that follow, 32 bytes, or empty when none was stored.
+  bytes sha256 = 6;
+  // The size of the whole file; `size` is the bytes to follow, which are fewer for a range.
+  uint64 total_size = 7;
+  // The bytes that follow are the range that starts at `range_start`: answer 206.
+  bool partial = 8;
+  uint64 range_start = 9;
+  // The range starts past the end of the file: answer 416 with `total_size`; no bytes follow.
+  bool range_unsatisfiable = 10;
 }
 
 message DownloadPart {
@@ -146,6 +172,81 @@ message DownloadPart {
     bytes chunk = 2;
   }
 }
+
+// Resumable file uploads (docs/attachments.md), called by the gateway's HTTP routes
+// (/v1/attachments/uploads). Never exposed outside the cluster. A session takes a file in
+// chunks of one fixed size, in order, and completes it into an attachment. Errors are
+// statuses carrying a push.v1.Error as for `Attachments`; NOT_FOUND is a session that does not
+// exist, is another user's, or ("expired") has expired.
+service UploadSessions {
+  // Opens a session. `start` is the `UploadStart` of the whole file: its name, its type, its
+  // `declared_size` and its `content_sha256`, which both must be given. RESOURCE_EXHAUSTED:
+  // too many open sessions (RATE_LIMITED) or no storage left (the bytes that fit).
+  rpc Create(UploadStart) returns (UploadSessionReply);
+  // Where the session is.
+  rpc Status(UploadSessionRef) returns (UploadSessionReply);
+  // The first message is `start`, then the chunk's bytes in order. A chunk that is not the next
+  // one is not stored and answered with `stored` false and where the session is. INVALID_ARGUMENT:
+  // a chunk of the wrong size ("wrong chunk length") or that does not match its digest.
+  rpc PutChunk(stream ChunkPart) returns (ChunkReply);
+  // Checks and stores the file as `Attachments/Upload` does, from the chunks, and closes the
+  // session. A file that is refused closes the session too. ABORTED ("incomplete"): not every
+  // byte is stored yet.
+  rpc Complete(UploadSessionRef) returns (UploadReply);
+  // Deletes the session and its chunks.
+  rpc Abort(UploadSessionRef) returns (AbortReply);
+}
+
+// Who asks, as the gateway verified from the bearer token, and the session.
+message UploadSessionRef {
+  bytes user_id = 1;
+  bytes device_id = 2;
+  // The access token's `iat`, in seconds since the Unix epoch.
+  int64 issued_at = 3;
+  // 16 bytes.
+  bytes session_id = 4;
+}
+
+message UploadSessionReply {
+  // 16 bytes.
+  bytes session_id = 1;
+  // The bytes stored so far: where the next chunk starts.
+  uint64 offset = 2;
+  // The size of the whole file.
+  uint64 declared_size = 3;
+  // The size of every chunk but the last.
+  uint64 chunk_size = 4;
+  // When the session is dropped, microseconds.
+  int64 expires_at = 5;
+}
+
+message ChunkStart {
+  UploadSessionRef session = 1;
+  // Where the chunk starts in the file.
+  uint64 offset = 2;
+  // The size of the chunk's bytes.
+  uint64 length = 3;
+  // The SHA-256 the client declared for the chunk, 32 bytes, or empty when it sent none.
+  bytes sha256 = 4;
+}
+
+message ChunkPart {
+  oneof part {
+    // Always first, exactly once.
+    ChunkStart start = 1;
+    // The chunk's bytes, in order.
+    bytes chunk = 2;
+  }
+}
+
+message ChunkReply {
+  // Whether the chunk is stored; false when it was not the next one.
+  bool stored = 1;
+  // The bytes stored after the call: where the next chunk starts.
+  uint64 offset = 2;
+}
+
+message AbortReply {}
 
 // auth-svc's user and device events, relayed by the worker from auth-svc's outbox
 // (spec §2, §5.3). Delivery is at least once and in no particular order, so every call is
@@ -282,6 +383,8 @@ service AgentOwners {
   rpc SetOutgoing(SetOutgoingRequest) returns (AgentSettingsReply);
   // Sets who reaches the agent's backend; the agent is told (AgentSettingsEvent).
   rpc SetInbound(SetInboundRequest) returns (AgentSettingsReply);
+  // Sets who reaches the agent's backend with files; the agent is told (AgentSettingsEvent).
+  rpc SetFiles(SetInboundRequest) returns (AgentSettingsReply);
   // The agent's actions waiting for the owner, oldest first.
   rpc ListOutgoing(AgentRef) returns (OutgoingActions);
   // Approves (carries out as the agent) or declines a waiting action. One that is not
@@ -390,6 +493,7 @@ message SetOutgoingRequest {
   optional push.v1.OutgoingPolicy calls = 5;
 }
 
+// Also what SetFiles takes: the policy for files, with the same values.
 message SetInboundRequest {
   AgentRef agent = 1;
   push.v1.InboundPolicy policy = 2;
@@ -446,6 +550,17 @@ message IdentifyResponse {
   repeated push.v1.Capability capabilities = 1;
   // The user's own audit status, for Ready.audit. Set only while audit is on.
   push.v1.AuditSelf audit = 2;
+  // The largest file in bytes, for Ready.attachment_max_file_bytes. Zero unless
+  // CAPABILITY_FILE_ATTACHMENTS is served.
+  uint64 attachment_max_file_bytes = 3;
+  // The bytes of storage the user has left, for Ready.attachment_quota_remaining. Unset
+  // without a storage quota or without CAPABILITY_FILE_ATTACHMENTS.
+  optional uint64 attachment_quota_remaining = 4;
+}
+
+// A detail of a RESOURCE_EXHAUSTED status for a full storage quota: the bytes that still fit.
+message StorageLeft {
+  uint64 remaining_bytes = 1;
 }
 
 message SendRequest {
@@ -605,6 +720,11 @@ message Notification {
     // An action of an agent changed (the user is its owner, or the agent itself); sent to
     // every connection of the user as outgoing_action_event.
     push.v1.OutgoingActionEvent outgoing_action_changed = 11;
+    // The scan state of a message's files changed: the entry as it now reads, with its
+    // attachments, sent to every connection of the user as a deliver. Clients replace the
+    // entry they hold by its seq; a device that was offline gets the current entry on sync.
+    // Unlike the others it carries the message, so it stays on the cluster's own Redis.
+    push.v1.Deliver entry_updated = 12;
   }
 }
 

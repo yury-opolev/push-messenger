@@ -15,6 +15,9 @@
 //! a database of its own (message-svc: `push_messaging`), so sqlx's migrations table
 //! never mixes two services' migrations.
 
+mod agent_settings;
+mod attachment_files;
+mod attachment_scans;
 mod attachments;
 mod audit;
 mod audit_agents;
@@ -32,6 +35,7 @@ mod options;
 mod rows;
 mod stops;
 mod store;
+mod upload_sessions;
 
 pub use audit_config::register_audit_config;
 pub use connect::{

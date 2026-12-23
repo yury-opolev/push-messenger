@@ -14,6 +14,8 @@ mod sniff;
 mod strip;
 mod thumbnail;
 
+pub mod files;
+
 pub use probe::probe;
 pub use process::process;
 pub use sniff::sniff;

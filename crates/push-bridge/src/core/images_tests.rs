@@ -16,7 +16,7 @@ use crate::images::{MAX_IMAGE_BYTES, refused};
 use crate::messenger::Call;
 
 /// The backend asks for `action`; its result.
-async fn act(h: &Harness, action: Action) -> ActionResult {
+pub(super) async fn act(h: &Harness, action: Action) -> ActionResult {
     let (request, result) = ActionRequest::new(action);
     h.backend.emit(BackendEvent::Action(request));
     tokio::time::timeout(Duration::from_secs(60), result)
@@ -41,7 +41,7 @@ fn downloads(h: &Harness) -> usize {
 }
 
 /// The last `prompt …` or `steer …` call.
-fn last_prompt(h: &Harness) -> String {
+pub(super) fn last_prompt(h: &Harness) -> String {
     h.backend
         .calls()
         .into_iter()
@@ -281,15 +281,16 @@ async fn a_text_after_an_image_waits_for_the_image_s_download() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_stalled_download_gives_up_after_ninety_seconds_with_a_note() {
+async fn a_stalled_download_gives_up_after_its_deadline_with_a_note() {
     let h = Harness::started().await;
     h.backend.set_accepts_images(true);
     let _release = h.messenger.hold_next_download();
     h.messenger
         .owner_sends_images("first", &[("image/png", png())]);
     h.messenger.owner_says("second");
-    tokio::time::sleep(Duration::from_secs(89)).await;
+    tokio::time::sleep(Duration::from_secs(200)).await;
     assert!(prompts(&h).is_empty(), "{:?}", prompts(&h));
+    tokio::time::sleep(Duration::from_secs(15)).await;
     h.backend.wait_for("prompt", 1).await;
     assert_eq!(
         prompts(&h),

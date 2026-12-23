@@ -5,7 +5,7 @@ use crate::actions::{ActionCode, ActionResult, handle};
 use crate::messenger::{Messenger, Peer};
 
 /// The user with `handle`; `not_found` when there is none.
-pub(super) async fn find<M: Messenger + ?Sized>(
+pub(in crate::core) async fn find<M: Messenger + ?Sized>(
     messenger: &M,
     text: &str,
 ) -> Result<Peer, ActionResult> {

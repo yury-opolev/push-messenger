@@ -1,7 +1,7 @@
 //! The working folder: `/cd` accepts only a real path (symlinks and `..` resolved) inside
 //! one of the configured roots.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Why a folder was refused.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -35,7 +35,10 @@ pub fn real_inside(
     current: &Path,
     roots: &[PathBuf],
 ) -> Result<PathBuf, FolderError> {
-    let real = std::fs::canonicalize(current.join(requested)).map_err(|_| FolderError::NotFound)?;
+    let wanted = current.join(requested);
+    let Ok(real) = std::fs::canonicalize(&wanted) else {
+        return Err(missing_reason(&wanted, roots));
+    };
     // Component-wise: `C:\src2` is not inside `C:\src`.
     let inside = roots
         .iter()
@@ -45,6 +48,30 @@ pub fn real_inside(
         return Err(FolderError::OutsideRoots);
     }
     Ok(simplified(real))
+}
+
+/// Why `wanted` cannot be resolved: outside the roots when it leaves them by its `..` steps
+/// (Linux cannot resolve `missing/..`, Windows can), else not found. Nothing is opened.
+fn missing_reason(wanted: &Path, roots: &[PathBuf]) -> FolderError {
+    let mut lexical = PathBuf::new();
+    for component in wanted.components() {
+        match component {
+            Component::ParentDir => {
+                lexical.pop();
+            }
+            Component::CurDir => {}
+            other => lexical.push(other),
+        }
+    }
+    let inside = roots.iter().any(|root| {
+        let canonical = std::fs::canonicalize(root);
+        lexical.starts_with(root) || canonical.is_ok_and(|root| lexical.starts_with(root))
+    });
+    if inside {
+        FolderError::NotFound
+    } else {
+        FolderError::OutsideRoots
+    }
 }
 
 /// The path without the verbatim prefix `canonicalize` adds on Windows.

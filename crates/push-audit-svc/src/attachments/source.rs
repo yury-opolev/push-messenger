@@ -5,14 +5,15 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use futures_util::TryStreamExt;
 use push_blob::config::BlobConfig;
-use push_blob::keys::{Dek, KeyWrapper, LocalKeyWrapper, WrappedKey};
-use push_domain::{AttachmentId, BlobStore};
+use push_blob::encryption::{DEFAULT_SEGMENT_BYTES, EncryptedBlobStore};
+use push_blob::keys::{Dek, Envelope, KeyWrapper, LocalKeyWrapper, WrappedKey};
+use push_domain::{AttachmentId, BlobRead, BlobStore};
 use uuid::Uuid;
 
-use super::CopyError;
-use super::keys::UnwrapOnly;
+use super::keys::{FixedKey, UnwrapOnly};
+use super::tap::{Tap, Tapped};
+use super::{CopyError, CopyRow};
 
 const STORE_URL: &str = "PUSH_ATTACHMENT_STORE_URL";
 const PROVIDER: &str = "PUSH_ATTACHMENT_KEY_PROVIDER";
@@ -72,13 +73,31 @@ impl AttachmentSource {
         }
     }
 
-    /// The encrypted bytes of the object, or `None` when the store does not have it.
-    pub async fn read(&self, object: Uuid) -> Result<Option<Vec<u8>>, CopyError> {
-        let Some(read) = self.blobs.get(AttachmentId(object), None).await? else {
-            return Ok(None);
-        };
-        let parts: Vec<bytes::Bytes> = read.body.try_collect().await?;
-        Ok(Some(parts.concat()))
+    /// The encrypted bytes of the object as a stream, or `None` when the store does not have it.
+    pub async fn open(&self, object: Uuid) -> Result<Option<BlobRead>, CopyError> {
+        Ok(self.blobs.get(AttachmentId(object), None).await?)
+    }
+
+    /// The plain bytes of the object of `row` as a stream, decrypted with `dek`. Each segment is
+    /// authenticated as it is read.
+    pub async fn open_plain(
+        &self,
+        row: &CopyRow,
+        envelope: &Envelope,
+        dek: Dek,
+    ) -> Result<Option<BlobRead>, CopyError> {
+        let keys = Arc::new(FixedKey(dek));
+        let plain = EncryptedBlobStore::new(self.blobs.clone(), keys, DEFAULT_SEGMENT_BYTES)?;
+        let (id, object) = (AttachmentId(row.attachment_id), AttachmentId(row.object_id));
+        Ok(plain.get_at(id, object, envelope, None).await?)
+    }
+
+    /// The same source with a hash of every ranged read it serves from now on.
+    pub fn tapped(&self) -> (AttachmentSource, Tap) {
+        let tap = Tap::default();
+        let blobs = Arc::new(Tapped::new(self.blobs.clone(), tap.clone()));
+        let keys = self.keys.clone();
+        (AttachmentSource { blobs, keys }, tap)
     }
 
     /// The data key of an object, from the key its envelope holds.

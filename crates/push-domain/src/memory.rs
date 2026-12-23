@@ -13,9 +13,10 @@ use futures_util::StreamExt;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use uuid::Uuid;
 
+use crate::attachments::files::{AttachmentFileStore, FileUpload};
 use crate::attachments::{
     Attachment, AttachmentStore, BlobDeletion, BlobRecord, GcReport, QUOTA_DAY, QUOTA_HOUR, Quota,
-    QuotaUsage, UPLOAD_TTL, check_quota,
+    QuotaUsage, UPLOAD_TTL,
 };
 use crate::calls::{CallHistoryRow, CallKeys, HistoryCursor};
 use crate::error::{DomainError, DomainResult};
@@ -33,7 +34,9 @@ use crate::validation::ValidationError;
 mod audit;
 mod call_history;
 mod constraints;
+mod files;
 pub(crate) mod stops;
+mod upload_sessions;
 mod views;
 
 use constraints::{check_template_status, missing};
@@ -94,19 +97,27 @@ struct State {
     blob_deletions: HashMap<AttachmentId, (BlobDeletion, DateTime<Utc>)>,
     blob_intents: HashMap<AttachmentId, (bool, DateTime<Utc>)>,
     blob_repair_cursors: HashMap<String, (DateTime<Utc>, Option<String>)>,
-    /// The upload log of the quotas: `(user, at, received bytes)`.
-    attachment_uploads: Vec<(UserId, DateTime<Utc>, u64)>,
+    attachment_uploads: files::UploadLog,
+    scans: files::ScanBook,
+    sessions: upload_sessions::Sessions,
     audit: audit::AuditState,
 }
 
 impl State {
+    /// Whether an upload holds an unexpired reservation of the object.
+    fn reservation_live(&self, id: AttachmentId) -> bool {
+        self.blob_intents
+            .get(&id)
+            .is_some_and(|(uploading, until)| *uploading && *until > Utc::now())
+    }
+
     /// See [`AttachmentStore::quota_usage`].
     fn quota_usage(&self, user: UserId, now: DateTime<Utc>) -> QuotaUsage {
         let mut day_log: Vec<(DateTime<Utc>, u64)> = self
             .attachment_uploads
             .iter()
-            .filter(|(uploader, at, _)| *uploader == user && *at > now - QUOTA_DAY)
-            .map(|(_, at, bytes)| (*at, *bytes))
+            .filter(|(uploader, at, ..)| *uploader == user && *at > now - QUOTA_DAY)
+            .map(|(_, at, bytes, kind)| (*at, files::daily_bytes(*kind, *bytes)))
             .collect();
         day_log.sort_by_key(|(at, _)| *at);
         let hour: Vec<DateTime<Utc>> = day_log
@@ -127,28 +138,12 @@ impl State {
         self.attachments.contains_key(&id)
             || self.attachment_blobs.values().any(|b| b.object_id == id)
             || self.blob_deletions.contains_key(&id)
+            || self.chunk_staged(id)
     }
 
     fn delete_attachment(&mut self, id: AttachmentId) {
         self.attachments.remove(&id);
-        self.attachment_data.remove(&id);
-        self.attachment_data_created.remove(&id);
-        if let Some(record) = self.attachment_blobs.remove(&id) {
-            if record.backend != "postgres" {
-                self.blob_deletions.entry(record.object_id).or_insert((
-                    BlobDeletion {
-                        object_id: record.object_id,
-                        backend: record.backend,
-                        attempts: 0,
-                        lease: Uuid::nil(),
-                    },
-                    DateTime::<Utc>::MIN_UTC,
-                ));
-            } else {
-                self.attachment_data.remove(&record.object_id);
-                self.attachment_data_created.remove(&record.object_id);
-            }
-        }
+        self.drop_bytes(id);
     }
 }
 
@@ -1851,19 +1846,7 @@ impl Tx for InMemoryTx {
     }
 
     async fn delete_user_attachments(&mut self, user: UserId) -> DomainResult<()> {
-        let ids: Vec<AttachmentId> = self
-            .work
-            .attachments
-            .values()
-            .filter(|attachment| attachment.uploader == user)
-            .map(|attachment| attachment.id)
-            .collect();
-        for id in ids {
-            self.work.delete_attachment(id);
-        }
-        self.work
-            .attachment_uploads
-            .retain(|(uploader, _, _)| *uploader != user);
+        self.work.delete_user_files(user);
         Ok(())
     }
 }
@@ -1990,10 +1973,7 @@ impl AttachmentStore for InMemoryStore {
         let mut state = self.state.lock().await;
         if state.blob_referenced(object_id)
             || state.audit.copying(object_id)
-            || state
-                .blob_intents
-                .get(&object_id)
-                .is_some_and(|(uploading, until)| *uploading && *until > Utc::now())
+            || state.reservation_live(object_id)
         {
             return Ok(false);
         }
@@ -2053,38 +2033,14 @@ impl AttachmentStore for InMemoryStore {
         received_bytes: u64,
         now: DateTime<Utc>,
     ) -> DomainResult<()> {
-        let mut tx = self.begin().await?;
-        let state = &mut tx.work;
-        if !state
-            .blob_intents
-            .get(&blob.object_id)
-            .is_some_and(|(uploading, until)| *uploading && *until > Utc::now())
-        {
-            return Err(missing("unexpired blob reservation"));
-        }
-        if !state.users.contains(&attachment.uploader) {
-            return Err(missing("user"));
-        }
-        if state.deleted_users.contains_key(&attachment.uploader) {
-            return Err(DomainError::UnknownDevice);
-        }
-        if state.attachments.contains_key(&attachment.id) {
-            return Err(missing("unique attachment"));
-        }
-        check_quota(
-            &state.quota_usage(attachment.uploader, now),
+        AttachmentFileStore::put_file(
+            self,
+            FileUpload::image(attachment, blob),
             quota,
             received_bytes,
             now,
         )
-        .map_err(|retry_after_s| DomainError::RateLimited { retry_after_s })?;
-        state
-            .attachment_uploads
-            .push((attachment.uploader, now, received_bytes));
-        state.blob_intents.remove(&blob.object_id);
-        state.attachment_blobs.insert(attachment.id, blob);
-        state.attachments.insert(attachment.id, attachment);
-        tx.commit().await
+        .await
     }
 
     async fn blob_record(&self, id: AttachmentId) -> DomainResult<Option<BlobRecord>> {
@@ -2116,10 +2072,7 @@ impl AttachmentStore for InMemoryStore {
             return Ok(false);
         }
         if (expected.object_id != replacement.object_id || expected.backend != replacement.backend)
-            && !state
-                .blob_intents
-                .get(&replacement.object_id)
-                .is_some_and(|(uploading, until)| *uploading && *until > Utc::now())
+            && !state.reservation_live(replacement.object_id)
         {
             return Err(missing("unexpired blob reservation"));
         }
@@ -2152,13 +2105,11 @@ impl AttachmentStore for InMemoryStore {
         after: Option<AttachmentId>,
         limit: u32,
     ) -> DomainResult<Vec<Attachment>> {
-        Ok(self
-            .state
-            .lock()
-            .await
+        let state = self.state.lock().await;
+        Ok(state
             .attachments
             .values()
-            .filter(|a| after.is_none_or(|id| a.id > id))
+            .filter(|a| after.is_none_or(|id| a.id > id) && !state.scans.released(a.id))
             .take(limit.min(1000) as usize)
             .cloned()
             .collect())
@@ -2243,7 +2194,7 @@ impl AttachmentStore for InMemoryStore {
         });
         state
             .attachment_uploads
-            .retain(|(_, at, _)| *at > now - QUOTA_DAY);
+            .retain(|(_, at, ..)| *at > now - QUOTA_DAY);
         Ok(GcReport {
             uploads: expired.len() as u64,
             log_rows: (before - state.attachment_uploads.len()) as u64,

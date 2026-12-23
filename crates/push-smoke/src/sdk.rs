@@ -68,6 +68,7 @@ impl App {
         // The smoke test reaches the cluster's Services over plain HTTP, inside the cluster.
         config.allow_insecure_transport = true;
         config.attachments = attachments;
+        config.files = attachments && target.files;
         if encrypted {
             let passphrase = format!("{name}'s passphrase {suffix}");
             let salt = DatabaseKey::new_salt();
@@ -174,6 +175,9 @@ impl App {
         Ok(())
     }
 }
+
+mod files;
+pub(crate) use files::files;
 
 /// Runs the SDK scenario.
 pub(crate) async fn run(target: &Target, auth: &Auth<'_>) -> anyhow::Result<()> {
@@ -316,7 +320,7 @@ pub(crate) async fn images(target: &Target, auth: &Auth<'_>) -> anyhow::Result<(
         .attachment_link(message, attachment.id)
         .await
         .context("gus asks for a link to the image")?;
-    fetch_through_link(target, &link.url, &downloaded).await?;
+    fetch_through_link(target, &link.url, &downloaded, "image/png").await?;
     sdk_step("the image's link serves it as image/png with nosniff; a tampered link is refused");
     let _ = (fay.database, gus.database, fay.password, gus.password);
     Ok(())
@@ -388,10 +392,14 @@ fn sha256(bytes: &[u8]) -> Vec<u8> {
     sha2::Sha256::digest(bytes).to_vec()
 }
 
-/// Fetches the image through `url` with no token, as a browser would: 200, the image's
-/// bytes, `image/png` and `nosniff`; with its signature changed, 403. The link is never
-/// shown.
-async fn fetch_through_link(target: &Target, url: &str, image: &[u8]) -> anyhow::Result<()> {
+/// Fetches the attachment through `url` with no token, as a browser would: 200, its bytes,
+/// `media_type` and `nosniff`; with its signature changed, 403. The link is never shown.
+async fn fetch_through_link(
+    target: &Target,
+    url: &str,
+    bytes: &[u8],
+    media_type: &str,
+) -> anyhow::Result<()> {
     let http = reqwest::Client::builder().timeout(STEP_TIMEOUT).build()?;
     let get = |url: String| {
         let mut request = http.get(url);
@@ -418,17 +426,17 @@ async fn fetch_through_link(target: &Target, url: &str, image: &[u8]) -> anyhow:
     if status != 200 {
         bail!("the image's link answered {status}, not 200");
     }
-    if content_type.as_deref() != Some("image/png") || nosniff.as_deref() != Some("nosniff") {
+    if content_type.as_deref() != Some(media_type) || nosniff.as_deref() != Some("nosniff") {
         bail!(
-            "the image's link answered Content-Type {content_type:?} and X-Content-Type-Options {nosniff:?}, not image/png and nosniff"
+            "the link answered Content-Type {content_type:?} and X-Content-Type-Options {nosniff:?}, not {media_type} and nosniff"
         );
     }
     let body = response
         .bytes()
         .await
-        .map_err(|error| anyhow::anyhow!("read the image's link: {}", error.without_url()))?;
-    if body.as_ref() != image {
-        bail!("the image's link served other bytes than the download");
+        .map_err(|error| anyhow::anyhow!("read the link: {}", error.without_url()))?;
+    if body.as_ref() != bytes {
+        bail!("the link served other bytes than the download");
     }
 
     let tampered = tamper_signature(url).context("the image's link has no signature")?;

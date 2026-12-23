@@ -26,6 +26,11 @@ export interface Config {
    * images and `sendImages` fails with `not_available`.
    */
   attachments?: boolean;
+  /**
+   * Advertise that this app shows file attachments and can send them. Off by default: the server
+   * then sends `[file: name, size]` text in place of files and `sendFiles` fails with `not_available`.
+   */
+  files?: boolean;
   /** 32 bytes that encrypt the whole database; never stored or logged by the SDK. */
   databaseKey?: Uint8Array;
 }
@@ -85,7 +90,7 @@ export interface Message {
   attachments: Attachment[];
 }
 
-/** An image on a message. */
+/** An attachment on a message: an image, or a file. */
 export interface Attachment {
   id: string;
   /** `image/png`, `image/jpeg`, `image/webp` or `image/gif`. */
@@ -97,9 +102,17 @@ export interface Attachment {
   height: number;
   /** A WebP image, its longest side at most 160 px, to show at once. */
   thumbnail: Uint8Array;
-  /** The SHA-256 of the full image: 32 bytes. */
+  /** The SHA-256 of the full image or file: 32 bytes. */
   sha256: Uint8Array;
+  kind: 'image' | 'file';
+  /** The cleaned name of a file; empty for an image. */
+  fileName: string;
+  /** A pending or quarantined file is not downloadable; the state changes live (`messageEdited`). */
+  scanState: 'none' | 'pending' | 'clean' | 'quarantined';
 }
+
+/** A file to send: its name and exactly one of `path` (read when it is uploaded) and `data`. */
+export type FileUpload = { name: string; path: string; data?: undefined } | { name: string; data: Uint8Array; path?: undefined };
 
 /** An image to send: PNG, JPEG, WebP or GIF, within attachmentMaxBytes() (10 MiB if unknown). */
 export interface ImageUpload {
@@ -251,6 +264,8 @@ export type OutgoingPolicy = 'allowed' | 'ask' | 'off';
 /** An agent's settings, set by its owner (proactive agents). */
 export interface AgentSettings {
   inbound: 'ownerOnly' | 'ownerAgents' | 'contacts';
+  /** Who reaches the backend with files. */
+  files: 'ownerOnly' | 'ownerAgents' | 'contacts';
   requests: OutgoingPolicy;
   chats: OutgoingPolicy;
   groups: OutgoingPolicy;
@@ -350,6 +365,10 @@ export class Client {
   connect(): void;
   /** Maximum bytes per image on the current connection; null offline or if unknown. */
   attachmentMaxBytes(): number | null;
+  /** Maximum bytes per file on the current connection; null offline or if unknown. */
+  attachmentMaxFileBytes(): number | null;
+  /** Bytes of file storage the user has left; null when unknown or unlimited. */
+  attachmentQuotaRemaining(): number | null;
   disconnect(): void;
   connectionState(): ConnectionState;
   waitConnected(timeoutMs: number): Promise<void>;
@@ -380,6 +399,18 @@ export class Client {
    * (`not_available`) fails it with `sendFailed`.
    */
   sendImages(conversationId: string, images: ImageUpload[], caption?: string | null): Promise<Message>;
+  /**
+   * Queues a text message with files; the caption may be empty or absent. Rejects with `invalid` for no
+   * file, a file without a name or bytes, or one over attachmentMaxFileBytes(). Files go up with their
+   * SHA-256 (resumable above 8 MiB); a refused file (`quota_exceeded`, `type_not_allowed`,
+   * `blocked_content`, …) or a server without files (`not_available`) fails it with `sendFailed`.
+   */
+  sendFiles(conversationId: string, files: FileUpload[], caption?: string | null): Promise<Message>;
+  /**
+   * Saves an attachment in an existing folder under its cleaned name; resolves to the path. Rejects with
+   * `integrity_error` (nothing is left in the folder) when the bytes fail their SHA-256 or digest.
+   */
+  saveAttachment(messageId: string, attachmentId: string, directory: string): Promise<string>;
   /** A short-lived link to the full image of an attachment (5 minutes by default); ask again once it expired. */
   attachmentLink(messageId: string, attachmentId: string): Promise<AttachmentLink>;
   /**

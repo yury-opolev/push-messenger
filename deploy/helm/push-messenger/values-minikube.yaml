@@ -40,10 +40,12 @@ ingress:
     nginx.ingress.kubernetes.io/proxy-body-size: "16k"
   webhookAnnotations:
     nginx.ingress.kubernetes.io/proxy-body-size: "256k"
-  # ingress-nginx takes 1m request bodies by default: uploads need attachments.maxBytes
-  # (10 MiB) plus headroom.
+  # ingress-nginx takes 1m request bodies by default: uploads need the larger of
+  # attachments.maxBytes (10 MiB) and attachments.files.maxBytes (25 MiB) plus headroom.
+  # Unbuffered, a file streams to the gateway instead of landing on the controller's disk.
   attachmentAnnotations:
-    nginx.ingress.kubernetes.io/proxy-body-size: "12m"
+    nginx.ingress.kubernetes.io/proxy-body-size: "27m"
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
 
 # ingress-nginx overwrites X-Real-IP with the client's address.
 auth:

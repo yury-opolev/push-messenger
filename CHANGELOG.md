@@ -39,6 +39,48 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **File attachments (docs/attachments.md).** A message carries up to 10 files besides up to 4
+  images. Files are on by default (`attachments.files.enabled`, `PUSH_ATTACHMENT_FILES_ENABLED`);
+  set it to `false` while a client without files is deployed, which reads `[file: name, size]`.
+  - *Upload and download.* `POST /v1/attachments` with a `Content-Disposition` header stores a
+    file as sent, up to 25 MiB by default and 250 MiB with an object store. A file with a
+    `Content-Length` streams; its SHA-256 goes in `Content-Digest` and a mismatch is
+    `digest_mismatch`. Resumable uploads (`POST /v1/attachments/uploads`, `PUT …?offset=N`,
+    `HEAD`, `POST …/complete`) take the chunks in order and survive a dropped connection.
+    A file downloads as an attachment under its cleaned name with `nosniff`, `Content-Digest`
+    and `Repr-Digest`, and answers one `Range` with `206`. A HEAD answers `404` when the stored
+    bytes are gone, as the GET does. message-svc hashes the stored bytes while it streams them
+    and ends the stream on a mismatch.
+  - *Type, policy and quota.* The type comes from the bytes, never the name. A policy
+    (allowlist, denylist or any) always refuses executables, scripts and installers unless an
+    exact type is allowed on purpose. Names are cleaned of paths, control and bidi characters.
+    The hash blocklist refuses known files. Storage counts images and files together per user
+    (`attachments.quota.perUserBytes`); a refusal says the bytes left (`Error.remaining_bytes`).
+  - *Content scans.* With `PUSH_ATTACHMENT_SCAN_MODE=hook` each new file waits `pending`
+    (`409` `scan_pending`) until a webhook you run answers `clean`. `infected`, an error or a
+    timeout quarantines it (`403` `blocked_content`). Each verdict is delivered again with the
+    same `seq`. The trail records `attachment.scanned`.
+  - *Protocol and clients.* `CAPABILITY_FILE_ATTACHMENTS`, the largest file and the storage
+    left are in `Ready`. The SDK and its C and Node bindings send files (`files: true`,
+    `send_files`) in resumable chunks, check each download against its digest
+    (`integrity_error`) and save under a cleaned name. The local database moves to schema 8.
+  - *Agents and audit.* The agent bridge saves the owner's files in an inbox, checked against
+    their SHA-256, and sends files with the `send_file` action. A files policy
+    (`GET|PUT /v1/agents/{agent_id}/files-policy`) decides whose files reach the backend.
+    The audit trail records the file name, kind and scan state, streams copies of 250 MiB in
+    parts, and exports them the same way.
+  - *Chart.* `attachments.files`, `attachments.quota`, `attachments.hashBlocklist` and
+    `attachments.scan` refuse what the service refuses, including a memory limit too small to
+    buffer the uploads. Set `ingress.attachmentAnnotations` to raise the body size and turn
+    request buffering off. `push-smoke` gains a files scenario.
+  - *Upgrade.* Migrations `0033` to `0035` add the upload session tables, the scan columns
+    and `agent_settings.files`; they run first. Files are on by default now, so the chart checks
+    the message-svc memory limit for them (see "Files on by default" in
+    docs/deployment-upgrade.md). Upgrade in this order: message-svc, then the gateway, then
+    auth-svc. message-svc must come first: the gateway calls its new `UploadSessions` service,
+    and auth-svc calls its new `SetFiles` call. Until the gateway is upgraded, a gateway of the
+    old version does not offer resumable uploads and ignores message-svc's live scan-state
+    notifications (`entry_updated`), so clients miss those updates.
 - **Claude Code as a contact (preview).** The agent bridge has a new backend, `claude`. One Claude
   Code session that you start with `claude-push` gets its owner's messages, answers in the chat and
   asks for approval with cards. `scripts/install-claude.ps1` sets it up. `setup` takes `backend`.

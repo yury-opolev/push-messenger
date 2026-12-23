@@ -8,6 +8,7 @@ import {
   AuditDisclosure,
   AuditSelf,
   InviteNotice,
+  FileUpload,
   ImageUpload,
   Client,
   Presence,
@@ -66,6 +67,9 @@ async function app(): Promise<void> {
   const account = await client.signIn('a@example.com', 'password', 'laptop', 'desktop');
   const attachmentLimit: number | null = client.attachmentMaxBytes();
   console.log(attachmentLimit);
+  const fileLimit: number | null = client.attachmentMaxFileBytes();
+  const quota: number | null = client.attachmentQuotaRemaining();
+  console.log(fileLimit, quota);
   const viaEntra: Account = await client.signInWithEntra('token', null, 'laptop', 'desktop');
   console.log(viaEntra.deviceId);
   const renamed: Profile = await client.updateProfile(null, 'erin');
@@ -90,12 +94,19 @@ async function app(): Promise<void> {
   const photo: ImageUpload = { mediaType: 'image/png', data: new Uint8Array([0x89, 0x50, 0x4e, 0x47]) };
   const withImage = await client.sendImages(conversation.id, [photo], 'look');
   await client.sendImages(conversation.id, [photo]);
+  const report: FileUpload = { name: 'report.pdf', data: new Uint8Array([1, 2, 3]) };
+  const fromDisk: FileUpload = { name: 'log.txt', path: '/var/log/app.log' };
+  const withFiles = await client.sendFiles(conversation.id, [report, fromDisk], 'files');
+  console.log(withFiles.attachments.length);
   for (const message of history) {
     const shown: Attachment | undefined = message.attachments[0];
     if (shown && message.messageId) {
       const thumbnail: Uint8Array = shown.thumbnail;
       const link: AttachmentLink = await client.attachmentLink(message.messageId, shown.id);
       const image: Uint8Array = await client.downloadAttachment(message.messageId, shown.id);
+      const kind: 'image' | 'file' = shown.kind;
+      const where: string = await client.saveAttachment(message.messageId, shown.id, '/tmp/inbox');
+      console.log(kind, shown.fileName, shown.scanState, where);
       console.log(thumbnail.length, shown.sha256.length, shown.width, link.url, link.expiresAt, image.length);
     }
   }

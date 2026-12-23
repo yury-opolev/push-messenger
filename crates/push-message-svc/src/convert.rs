@@ -26,18 +26,69 @@ mod attachment_errors {
             assert!(!error.retryable, "an unchanged frame cannot succeed");
         }
     }
+
+    #[test]
+    fn a_full_storage_says_how_many_bytes_still_fit() {
+        let total = DomainError::StorageExceeded {
+            limit: StorageLimit::Total,
+            remaining: 7,
+        };
+        let status = domain_error(total);
+        assert_eq!(status.code(), Code::ResourceExhausted);
+        let error = push_proto::error_from_status(&status);
+        assert_eq!(error.code(), ErrorCode::Rejected);
+        assert_eq!(push_proto::remaining_bytes(&status), Some(7));
+        assert_eq!(error.retry_after_s, None);
+    }
+
+    #[test]
+    fn the_daily_file_limit_is_a_rate_limit_that_names_a_wait() {
+        let day = DomainError::StorageExceeded {
+            limit: StorageLimit::FileDay,
+            remaining: 0,
+        };
+        let error = push_proto::error_from_status(&domain_error(day));
+        assert_eq!(error.code(), ErrorCode::RateLimited);
+        assert_eq!(error.retry_after_s, Some(3600));
+        assert!(error.retryable);
+        assert_eq!(
+            push_proto::remaining_bytes(&domain_error(DomainError::StorageExceeded {
+                limit: StorageLimit::FileDay,
+                remaining: 5,
+            })),
+            None,
+            "a rate limit names a wait, not the bytes that fit"
+        );
+        assert_eq!(
+            push_proto::remaining_bytes(&domain_error(DomainError::Conflict)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_blocked_attachment_has_its_own_code() {
+        let status = domain_error(DomainError::AttachmentBlocked);
+        assert_eq!(status.code(), Code::FailedPrecondition);
+        let error = push_proto::error_from_status(&status);
+        assert_eq!(error.code(), ErrorCode::AttachmentBlocked);
+        assert!(!error.retryable);
+    }
 }
 
 use chrono::{DateTime, Utc};
 use push_domain::{
     ActivityState, AgentSettings, ContactState, ContentType, DomainError, Entry, EntryKind,
     InboundPolicy, OutgoingAction, OutgoingError, OutgoingKind, OutgoingPolicy, OutgoingState,
-    PresenceView, SendReceipt, UserId, ValidationError,
+    PresenceView, SendReceipt, StorageLimit, UserId, ValidationError,
 };
 use push_proto::v1::{self, Deliver, ErrorCode, SendAck};
-use push_proto::{error_status, id, id_bytes};
+use push_proto::{error_status, id, id_bytes, with_remaining_bytes};
 use tonic::{Code, Status};
 use uuid::Uuid;
+
+/// The wait a client is told after it hits the daily file limit: the day is rolling, and the
+/// bytes that free it are not known here.
+const FILE_DAY_RETRY_S: u32 = 3600;
 
 /// A time as microseconds since the Unix epoch.
 pub(crate) fn micros(at: DateTime<Utc>) -> i64 {
@@ -70,6 +121,19 @@ pub(crate) fn invalid(message: impl Into<String>) -> Status {
     )
 }
 
+/// The codes of the attachment limits and refusals. A full daily file allowance is a rate
+/// limit; a full storage is a plain refusal that says how much still fits.
+fn attachment_codes(error: &DomainError) -> (Code, ErrorCode) {
+    match error {
+        DomainError::StorageExceeded {
+            limit: StorageLimit::FileDay,
+            ..
+        } => (Code::ResourceExhausted, ErrorCode::RateLimited),
+        DomainError::AttachmentBlocked => (Code::FailedPrecondition, ErrorCode::AttachmentBlocked),
+        _ => (Code::ResourceExhausted, ErrorCode::Rejected),
+    }
+}
+
 /// The status for a failed domain operation: every [`DomainError`] has a gRPC code and a
 /// client error code (this match has no catch-all, so a new error must be mapped). Storage
 /// problems are reported without their details, which the store has already logged.
@@ -78,7 +142,9 @@ pub(crate) fn domain_error(error: DomainError) -> Status {
         DomainError::Invalid(ValidationError::Attachment(
             "expired" | "unknown attachment" | "expired or unknown attachment",
         )) => (Code::InvalidArgument, ErrorCode::AttachmentExpired),
-        DomainError::Invalid(_) => (Code::InvalidArgument, ErrorCode::Invalid),
+        DomainError::Invalid(_) | DomainError::Template(_) => {
+            (Code::InvalidArgument, ErrorCode::Invalid)
+        }
         DomainError::UnknownUser => (Code::NotFound, ErrorCode::UserNotFound),
         DomainError::UnknownDevice => (Code::PermissionDenied, ErrorCode::UnknownDevice),
         DomainError::DeviceNotKnownYet => (Code::Unavailable, ErrorCode::DeviceNotReady),
@@ -99,7 +165,6 @@ pub(crate) fn domain_error(error: DomainError) -> Status {
         DomainError::NotAGroup => (Code::FailedPrecondition, ErrorCode::NotAGroup),
         DomainError::NotAdmin => (Code::PermissionDenied, ErrorCode::NotAdmin),
         DomainError::LastAdmin => (Code::FailedPrecondition, ErrorCode::LastAdmin),
-        DomainError::Template(_) => (Code::InvalidArgument, ErrorCode::Invalid),
         DomainError::CardAnswered => (Code::FailedPrecondition, ErrorCode::Rejected),
         DomainError::TemplateNotFound => (Code::NotFound, ErrorCode::Rejected),
         DomainError::TemplateExists => (Code::AlreadyExists, ErrorCode::Rejected),
@@ -107,6 +172,9 @@ pub(crate) fn domain_error(error: DomainError) -> Status {
         DomainError::NotAllowed => (Code::FailedPrecondition, ErrorCode::NotAllowed),
         DomainError::OwnerDecides => (Code::FailedPrecondition, ErrorCode::OwnerDecides),
         DomainError::RateLimited { .. } => (Code::ResourceExhausted, ErrorCode::RateLimited),
+        DomainError::StorageExceeded { .. } | DomainError::AttachmentBlocked => {
+            attachment_codes(&error)
+        }
         DomainError::AgentNotFound => (Code::NotFound, ErrorCode::UserNotFound),
         DomainError::WaitingForOwner { .. } => {
             (Code::FailedPrecondition, ErrorCode::WaitingForOwner)
@@ -131,7 +199,7 @@ fn wire_error(code: Code, error_code: ErrorCode, error: DomainError) -> Status {
         DomainError::KickFailed(_) => "the change was saved but not delivered; retry".to_owned(),
         other => other.to_string(),
     };
-    error_status(
+    let status = error_status(
         code,
         v1::Error {
             code: error_code.into(),
@@ -139,10 +207,19 @@ fn wire_error(code: Code, error_code: ErrorCode, error: DomainError) -> Status {
             retryable: error.is_retryable()
                 || matches!(
                     error,
-                    DomainError::Store(_) | DomainError::RateLimited { .. }
+                    DomainError::Store(_)
+                        | DomainError::RateLimited { .. }
+                        | DomainError::StorageExceeded {
+                            limit: StorageLimit::FileDay,
+                            ..
+                        }
                 ),
             retry_after_s: match error {
                 DomainError::RateLimited { retry_after_s } => Some(retry_after_s),
+                DomainError::StorageExceeded {
+                    limit: StorageLimit::FileDay,
+                    ..
+                } => Some(FILE_DAY_RETRY_S),
                 _ => None,
             },
             action_id: match error {
@@ -151,7 +228,14 @@ fn wire_error(code: Code, error_code: ErrorCode, error: DomainError) -> Status {
             },
             ..v1::Error::default()
         },
-    )
+    );
+    match error {
+        DomainError::StorageExceeded {
+            limit: StorageLimit::Total,
+            remaining,
+        } => with_remaining_bytes(status, remaining),
+        _ => status,
+    }
 }
 
 /// A log entry as the client receives it, in its current state.
@@ -310,6 +394,7 @@ pub(crate) fn agent_settings(settings: &AgentSettings) -> v1::AgentSettings {
         chats: outgoing_policy(settings.chats).into(),
         groups: outgoing_policy(settings.groups).into(),
         calls: outgoing_policy(settings.calls).into(),
+        files: inbound_policy(settings.files).into(),
     }
 }
 

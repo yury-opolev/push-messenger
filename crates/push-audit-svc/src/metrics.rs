@@ -105,6 +105,11 @@ pub fn render(status: &Status) -> String {
     for (tier, bytes) in &status.archive.tiers {
         let _ = writeln!(page, "push_audit_tier_bytes{{tier=\"{tier}\"}} {bytes}");
     }
+    let _ = writeln!(
+        page,
+        "# HELP push_audit_attachment_copy_shadowed_total Copies found with a second version in the archive.\n# TYPE push_audit_attachment_copy_shadowed_total counter\npush_audit_attachment_copy_shadowed_total {}",
+        crate::attachments::shadowed_total()
+    );
     let help = "Bytes an event family takes.";
     let name = "push_audit_family_bytes";
     labeled(&mut page, name, help, "archive", &status.archive.families);

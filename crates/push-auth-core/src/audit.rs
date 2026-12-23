@@ -453,6 +453,18 @@ mod tests {
             ),
             (
                 Method::GET,
+                "/v1/agents/{agent_id}/files-policy",
+                200,
+                Some("agent.files_policy.read"),
+            ),
+            (
+                Method::PUT,
+                "/v1/agents/{agent_id}/files-policy",
+                200,
+                Some("agent.files_policy.changed"),
+            ),
+            (
+                Method::GET,
                 "/v1/agents/{agent_id}/outgoing",
                 200,
                 Some("agent.outgoing.listed"),
@@ -947,6 +959,8 @@ mod tests {
             ("PUT", "/outgoing-policy", "agent.outgoing_policy.changed"),
             ("GET", "/inbound-policy", "agent.inbound_policy.read"),
             ("PUT", "/inbound-policy", "agent.inbound_policy.changed"),
+            ("GET", "/files-policy", "agent.files_policy.read"),
+            ("PUT", "/files-policy", "agent.files_policy.changed"),
             ("GET", "/outgoing", "agent.outgoing.listed"),
             (
                 "POST",
@@ -959,7 +973,7 @@ mod tests {
                 "agent.outgoing.declined",
             ),
         ];
-        assert_eq!(owner_cases.len(), 22, "one case for each owner route");
+        assert_eq!(owner_cases.len(), 24, "one case for each owner route");
         for (method, suffix, expected) in owner_cases {
             let route = format!("{agent}{suffix}");
             assert_eq!(

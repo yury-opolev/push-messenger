@@ -23,6 +23,7 @@ use super::bucket::{
     Change, Extension, LockConfiguration, LockSettings, ObjectVersion, Provider, Retention, Tier,
     VersionDelete, VersionedBucket,
 };
+use super::fake_upload::FakeUpload;
 use super::{SinkError, TrailStore};
 
 /// What the fake does with a request to change or delete a version.
@@ -71,7 +72,7 @@ pub struct Settings {
 type Versions = BTreeMap<String, Vec<(String, bool)>>;
 
 #[derive(Debug, Default)]
-struct State {
+pub(super) struct State {
     versions: Mutex<Versions>,
     next: Mutex<u64>,
     versioning: Versioning,
@@ -85,8 +86,12 @@ struct State {
 }
 
 impl State {
+    pub(super) fn versioning(&self) -> Versioning {
+        self.versioning
+    }
+
     /// Adds a version of `name`, or a delete marker, and returns its id.
-    fn add(&self, name: &str, delete_marker: bool) -> String {
+    pub(super) fn add(&self, name: &str, delete_marker: bool) -> String {
         let mut next = self.next.lock().unwrap();
         *next += 1;
         let id = match self.versioning {
@@ -105,7 +110,7 @@ impl State {
 
 #[derive(Debug)]
 pub struct FakeVersionedBucket {
-    inner: InMemory,
+    inner: Arc<InMemory>,
     state: Arc<State>,
     settings: Settings,
 }
@@ -114,7 +119,7 @@ impl FakeVersionedBucket {
     /// A store over a new fake bucket, and the bucket.
     pub fn store(settings: Settings) -> (TrailStore, Arc<FakeVersionedBucket>) {
         let fake = Arc::new(FakeVersionedBucket {
-            inner: InMemory::new(),
+            inner: Arc::new(InMemory::new()),
             state: Arc::new(State {
                 versioning: settings.versioning,
                 ..State::default()
@@ -227,7 +232,7 @@ impl Default for Settings {
     }
 }
 
-fn stored(name: &str, version: &str) -> Path {
+pub(super) fn stored(name: &str, version: &str) -> Path {
     Path::from(format!("{name}@{version}"))
 }
 
@@ -268,10 +273,15 @@ impl ObjectStore for FakeVersionedBucket {
 
     async fn put_multipart_opts(
         &self,
-        _: &Path,
+        location: &Path,
         _: PutMultipartOptions,
     ) -> Result<Box<dyn MultipartUpload>> {
-        Err(failure("no multipart uploads"))
+        let name = location.to_string();
+        Ok(Box::new(FakeUpload::new(
+            name,
+            self.inner.clone(),
+            self.state.clone(),
+        )))
     }
 
     async fn get_opts(&self, location: &Path, mut options: GetOptions) -> Result<GetResult> {
@@ -465,7 +475,6 @@ mod tests {
         assert!(fake.list(None).try_collect::<Vec<_>>().await.is_err());
         assert!(fake.list_with_delimiter(None).await.is_err());
         assert!(fake.copy(&path, &Path::from("b")).await.is_err());
-        assert!(fake.put_multipart(&path).await.is_err());
         assert!(store.read_version("a", "unknown").await.unwrap().is_none());
         assert_eq!(fake.to_string(), "FakeVersionedBucket");
     }

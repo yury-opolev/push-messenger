@@ -30,3 +30,10 @@ path = "fuzz_targets/process.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "file_sniff"
+path = "fuzz_targets/file_sniff.rs"
+test = false
+doc = false
+bench = false

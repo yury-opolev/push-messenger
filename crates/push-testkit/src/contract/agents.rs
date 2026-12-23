@@ -266,6 +266,7 @@ async fn settings_default_until_set_and_then_replaced<B: Backend>(backend: &B) {
         chats: OutgoingPolicy::Ask,
         groups: OutgoingPolicy::Off,
         calls: OutgoingPolicy::Off,
+        files: InboundPolicy::OwnerOnly,
     };
     assert_eq!(AgentSettings::default(), defaults);
     assert_eq!(tx.agent_settings(agent).await, Ok(defaults));
@@ -280,6 +281,7 @@ async fn settings_default_until_set_and_then_replaced<B: Backend>(backend: &B) {
         chats: OutgoingPolicy::Allowed,
         groups: OutgoingPolicy::Ask,
         calls: OutgoingPolicy::Allowed,
+        files: InboundPolicy::Contacts,
     };
     tx.set_agent_settings(agent, &first, start()).await.unwrap();
     tx.set_agent_settings(agent, &second, start() + TimeDelta::minutes(1))

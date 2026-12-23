@@ -176,7 +176,7 @@ impl Store {
     /// The images a queued message carries, in order, with their uploads.
     pub fn outbox_images(&self, client_msg_id: ClientMsgId) -> Result<Vec<PendingImage>, SdkError> {
         let mut statement = self.conn.prepare_cached(
-            "SELECT ordinal, upload_id, upload_expires_at FROM outbox_attachments
+            "SELECT ordinal, upload_id, upload_expires_at, kind FROM outbox_attachments
              WHERE client_msg_id = ?1 ORDER BY ordinal",
         )?;
         let rows = statement.query_map(params![bytes(client_msg_id.0)], |row| {
@@ -189,6 +189,7 @@ impl Store {
             Ok(PendingImage {
                 ordinal: row.get(0)?,
                 upload,
+                file: row.get::<_, i64>(3)? == 1,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -488,11 +489,13 @@ pub(crate) struct PendingImage {
     pub ordinal: u32,
     /// Its upload and when that expires (microseconds, server clock), once uploaded.
     pub upload: Option<(AttachmentId, i64)>,
+    /// A file rather than an image.
+    pub file: bool,
 }
 
 /// The outbox row of a message and its local echo.
 #[allow(clippy::too_many_arguments)]
-fn insert_send(
+pub(super) fn insert_send(
     tx: &rusqlite::Transaction<'_>,
     me: UserId,
     id: ConversationId,

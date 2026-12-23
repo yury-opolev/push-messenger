@@ -283,6 +283,16 @@ pub(crate) const OWNER_EVENTS: &[(&str, &str, &str)] = &[
     ),
     (
         "GET",
+        "/v1/agents/{agent_id}/files-policy",
+        "agent.files_policy.read",
+    ),
+    (
+        "PUT",
+        "/v1/agents/{agent_id}/files-policy",
+        "agent.files_policy.changed",
+    ),
+    (
+        "GET",
         "/v1/agents/{agent_id}/outgoing",
         "agent.outgoing.listed",
     ),

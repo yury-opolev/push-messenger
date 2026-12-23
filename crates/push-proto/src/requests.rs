@@ -3,7 +3,52 @@
 use prost::Message;
 
 use crate::codec::MAX_AGENT_BATCH_BYTES;
+use crate::internal::v1::{SendRequest, UploadStart};
 use crate::v1::{RecordAgentActions, RedeemInvite};
+
+impl UploadStart {
+    /// The start of an image upload by a device, as the gateway verified it from the bearer
+    /// token issued at `issued_at`.
+    pub fn image(
+        user_id: Vec<u8>,
+        device_id: Vec<u8>,
+        issued_at: i64,
+        declared_type: impl Into<String>,
+        content_length: Option<u64>,
+    ) -> Self {
+        Self {
+            user_id,
+            device_id,
+            issued_at,
+            declared_type: declared_type.into(),
+            content_length,
+            ..Self::default()
+        }
+    }
+}
+
+/// The metadata name by which the gateway tells message-svc that the connection of a sender takes
+/// files (`CAPABILITY_FILE_ATTACHMENTS`). It rides beside the internal token, so a client cannot
+/// set it.
+const FILES_ALLOWED: &str = "x-push-files-allowed";
+
+/// A request for `send`, marked as from a connection that takes files when `allowed`. A send
+/// without the mark cannot claim a file.
+pub fn files_request(send: SendRequest, allowed: bool) -> tonic::Request<SendRequest> {
+    let mut request = tonic::Request::new(send);
+    if allowed {
+        request.metadata_mut().insert(
+            FILES_ALLOWED,
+            tonic::metadata::MetadataValue::from_static("1"),
+        );
+    }
+    request
+}
+
+/// Whether `request` was marked by [`files_request`].
+pub fn files_allowed<T>(request: &tonic::Request<T>) -> bool {
+    request.metadata().contains_key(FILES_ALLOWED)
+}
 
 impl RedeemInvite {
     /// A redeem of `code` that confirms no audit notice, as clients from before the notice
@@ -60,11 +105,29 @@ mod tests {
     }
 
     #[test]
+    fn a_send_is_marked_only_when_its_connection_takes_files() {
+        let marked = files_request(SendRequest::default(), true);
+        let plain = files_request(SendRequest::default(), false);
+        assert!(files_allowed(&marked));
+        assert!(!files_allowed(&plain));
+        assert!(!files_allowed(&tonic::Request::new(())));
+    }
+
+    #[test]
     fn a_plain_redeem_confirms_nothing() {
         let redeem = RedeemInvite::of("ABCDEFGHJK");
         assert_eq!(
             (redeem.code.as_str(), redeem.confirmed_recorded),
             ("ABCDEFGHJK", None)
         );
+    }
+
+    #[test]
+    fn an_image_upload_starts_without_a_file_kind_or_digest() {
+        let start = UploadStart::image(vec![1; 16], vec![2; 16], 9, "image/png", Some(5));
+        assert_eq!(start.declared_type, "image/png");
+        assert_eq!((start.content_length, start.issued_at), (Some(5), 9));
+        assert_eq!(start.kind(), crate::v1::AttachmentKind::Unspecified);
+        assert!(start.content_sha256.is_empty() && start.file_name.is_empty());
     }
 }

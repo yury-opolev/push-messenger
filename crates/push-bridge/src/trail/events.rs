@@ -145,6 +145,9 @@ fn arguments_of(action: &Action, image: Option<String>) -> Option<Value> {
         Action::Invite { group, member } => Some(json!({ "group": group, "member": member })),
         Action::Call { to, reason } => Some(json!({ "to": to.to_string(), "reason": reason })),
         Action::SendImage { .. } => image.map(|path| json!({ "path": path })),
+        Action::SendFile { to, .. } => {
+            image.map(|path| json!({ "path": path, "to": to.to_string() }))
+        }
         Action::NotifyOwner { .. } | Action::Outgoing => None,
     }
 }
@@ -360,6 +363,21 @@ mod tests {
             call_of(tool_call(unknown, &ActionResult::done("ok")))
                 .arguments_json
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_sent_file_is_recorded_with_its_addressee_and_a_path_only_as_the_core_allows() {
+        let action = Action::SendFile {
+            path: "/secret/key.pem".into(),
+            caption: Some("the caption".into()),
+            to: Target::Handle("bob".into()),
+        };
+        let note = ActionNote::of(&action, Some("[outside roots]".into()));
+
+        assert_eq!(
+            call_of(tool_call(note, &ActionResult::done("ok"))).arguments_json,
+            r#"{"path":"[outside roots]","to":"@bob"}"#
         );
     }
 

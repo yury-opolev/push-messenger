@@ -140,6 +140,7 @@ spec:
             - name: PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS
               value: {{ int64 .maxConcurrentUploads | quote }}
             {{- end }}
+            {{- include "push.attachmentFilesEnv" . | trim | nindent 12 }}
             # The download links' HMAC key: only message-svc, which signs and checks them, has it.
             {{- include "push.applicationEnv" (dict "root" . "name" "PUSH_ATTACHMENT_LINK_KEY" "key" "attachment-link-key") | nindent 12 }}
             {{- if include "push.secretOverlap" . }}
@@ -172,11 +173,11 @@ spec:
             periodSeconds: 10
           resources:
             {{- toYaml .Values.messageSvc.resources | nindent 12 }}
-          {{- with (printf "%s%s%s%s" (include "push.identityMounts" (dict "root" . "key" "messageSvc" "postgres" true "redis" true)) (include "push.applicationMounts" (dict "root" . "component" "message-svc")) (include "push.attachmentStorageMounts" .) (include "push.auditMessageSvcMounts" .)) }}
+          {{- with (printf "%s%s%s%s%s" (include "push.identityMounts" (dict "root" . "key" "messageSvc" "postgres" true "redis" true)) (include "push.applicationMounts" (dict "root" . "component" "message-svc")) (include "push.attachmentStorageMounts" .) (include "push.attachmentBlocklistMounts" .) (include "push.auditMessageSvcMounts" .)) }}
           volumeMounts:
             {{- . | trim | nindent 12 }}
           {{- end }}
-      {{- with (printf "%s%s%s%s" (include "push.identityVolumes" (dict "root" . "key" "messageSvc" "postgres" true "redis" true)) (include "push.applicationVolumes" (dict "root" . "component" "message-svc")) (include "push.attachmentStorageVolumes" .) (include "push.auditMessageSvcVolumes" .)) }}
+      {{- with (printf "%s%s%s%s%s" (include "push.identityVolumes" (dict "root" . "key" "messageSvc" "postgres" true "redis" true)) (include "push.applicationVolumes" (dict "root" . "component" "message-svc")) (include "push.attachmentStorageVolumes" .) (include "push.attachmentBlocklistVolumes" .) (include "push.auditMessageSvcVolumes" .)) }}
       volumes:
         {{- . | trim | nindent 8 }}
       {{- end }}

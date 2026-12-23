@@ -15,9 +15,9 @@ use push_proto::internal::v1::{
     DeleteRequest, EditRequest, ReadUpToRequest, ReadUpToResponse, RequestCall,
 };
 use push_proto::v1::{
-    self, DirectReceipts, Done, GetAgentSettings, GroupCreated, GroupReceipts, HistoryPage, Invite,
-    ListContacts, ListOutgoingActions, OutgoingActionList, PresenceList, PresenceSharing, SendAck,
-    conversation_summary, delete, edit, request, response,
+    self, DirectReceipts, Done, FetchHistory, GetAgentSettings, GroupCreated, GroupReceipts,
+    HistoryPage, Invite, ListContacts, ListOutgoingActions, OutgoingActionList, PresenceList,
+    PresenceSharing, SendAck, conversation_summary, delete, edit, request, response,
 };
 use push_proto::{error_from_status, error_status, id_bytes};
 use tonic::Status;
@@ -145,6 +145,30 @@ pub(crate) async fn request<S: Store, C: Clock, N: Notifier>(
     }
 }
 
+/// The page of history that `fetch` asks for, its previews left out where the blocklist says.
+async fn history_page<S: Store, C: Clock, N: Notifier>(
+    messaging: &Messaging<S, C, N>,
+    attachments: Option<&AttachmentSettings>,
+    user: UserId,
+    fetch: FetchHistory,
+) -> Result<HistoryPage, Status> {
+    let conversation = parse_id(&fetch.conversation_id, "conversation_id", ConversationId)?;
+    let limit = match fetch.limit {
+        0 => MAX_HISTORY_PAGE,
+        limit => limit,
+    };
+    let page = messaging
+        .history(user, conversation, fetch.before_seq, limit)
+        .await
+        .map_err(domain_error)?;
+    let delivered = delivers(messaging, attachments, page.entries).await?;
+    let (entries, cut) = newest_within(delivered, HISTORY_BUDGET);
+    Ok(HistoryPage {
+        entries,
+        has_more: page.has_more || cut,
+    })
+}
+
 /// What the domain answers to one request.
 async fn answer<S: Store, C: Clock, N: Notifier>(
     messaging: &Messaging<S, C, N>,
@@ -167,21 +191,7 @@ async fn answer<S: Store, C: Clock, N: Notifier>(
             done(messaging.unhide_conversation(user, conversation).await)?
         }
         request::Body::FetchHistory(fetch) => {
-            let conversation = parse_id(&fetch.conversation_id, "conversation_id", ConversationId)?;
-            let limit = match fetch.limit {
-                0 => MAX_HISTORY_PAGE,
-                limit => limit,
-            };
-            let page = messaging
-                .history(user, conversation, fetch.before_seq, limit)
-                .await
-                .map_err(domain_error)?;
-            let (entries, cut) =
-                newest_within(delivers(messaging, page.entries).await?, HISTORY_BUDGET);
-            response::Body::History(HistoryPage {
-                entries,
-                has_more: page.has_more || cut,
-            })
+            response::Body::History(history_page(messaging, attachments, user, fetch).await?)
         }
         request::Body::OpenDirect(open) => {
             disclosure::open_direct(messaging, user, &open.peer_user_id).await?

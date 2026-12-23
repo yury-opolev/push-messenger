@@ -108,6 +108,8 @@ pub struct AgentSettings {
     pub groups: OutgoingPolicy,
     /// Calls to someone other than the owner.
     pub calls: OutgoingPolicy,
+    /// Who reaches the backend with files.
+    pub files: InboundPolicy,
 }
 
 impl AgentSettings {
@@ -119,6 +121,7 @@ impl AgentSettings {
             chats: OutgoingPolicy::from_wire(settings.chats())?,
             groups: OutgoingPolicy::from_wire(settings.groups())?,
             calls: OutgoingPolicy::from_wire(settings.calls())?,
+            files: InboundPolicy::from_wire(settings.files()).unwrap_or(InboundPolicy::OwnerOnly),
         })
     }
 }

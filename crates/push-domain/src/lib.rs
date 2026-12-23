@@ -19,7 +19,8 @@ pub mod error;
 mod groups;
 mod hiding;
 mod history;
-pub mod ids;
+mod ids;
+pub mod inbound;
 mod invites;
 pub mod memory;
 pub mod model;
@@ -29,7 +30,9 @@ mod presence;
 mod read;
 mod registry;
 mod rich;
+mod scan;
 mod send;
+mod send_attachments;
 mod service;
 mod stops;
 pub mod store;
@@ -45,9 +48,16 @@ pub use agents::{
     AGENT_PENDING_OUT_MAX, AGENT_REQUESTS_PER_DAY, AGENT_REQUESTS_PER_HOUR, AGENT_WAITING_IN_MAX,
     AGENT_WAITING_OUT_MAX, AgentConversation, OwnerAction, RefusalDelay,
 };
+pub use attachments::files::{
+    AttachmentFileStore, AttachmentKind, FileMeta, FileUpload, ScanState, ScanTx, StorageLimit,
+    StorageQuota, check_file_day_bytes, check_storage,
+};
+pub use attachments::upload_sessions::{
+    ChunkRefusal, SessionLimits, UploadChunk, UploadSession, UploadSessionStore,
+};
 pub use attachments::{
-    Attachment, AttachmentStore, GcReport, MAX_ATTACHMENTS_PER_MESSAGE, Quota, QuotaUsage,
-    UPLOAD_TTL, check_quota,
+    Attachment, AttachmentStore, GcReport, MAX_ATTACHMENTS_PER_MESSAGE, MAX_FILES_PER_MESSAGE,
+    Quota, QuotaUsage, UPLOAD_TTL, check_quota,
 };
 pub use blob::{BlobPage, BlobRead, BlobStore, ByteStream};
 pub use clock::{Clock, ManualClock, SystemClock};
@@ -55,7 +65,9 @@ pub use correlation::SendCorrelation;
 pub use edit::{DeleteMessage, EditText, MessageRef};
 pub use error::{DomainError, DomainResult};
 pub use history::HistoryPage;
-pub use ids::{AttachmentId, CallId, ClientMsgId, ConversationId, DeviceId, MessageId, UserId};
+pub use ids::{
+    AttachmentId, CallId, ClientMsgId, ConversationId, DeviceId, MessageId, UploadSessionId, UserId,
+};
 pub use invites::Redeem;
 pub use memory::InMemoryStore;
 pub use model::{

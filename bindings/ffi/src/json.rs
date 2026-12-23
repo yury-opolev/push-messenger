@@ -19,23 +19,25 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use push_sdk::{
-    Account, Activity, ActivityState, AgentSettings, AttachmentInfo, AttachmentLink, ClientMsgId,
-    ConnectionState, Contact, ContactState, Conversation, ConversationId, ConversationKind,
-    DatabaseKey, Device, Event, ImageUpload, InboundPolicy, Invite, Message, MessageKind,
-    MessageStatus, OutboxKind, OutgoingAction, OutgoingKind, OutgoingPolicy, OutgoingState,
-    Platform, Presence, PresenceState, Profile, SdkError,
+    Account, Activity, ActivityState, AgentSettings, AttachmentLink, ClientMsgId, ConnectionState,
+    Contact, ContactState, Conversation, ConversationId, ConversationKind, DatabaseKey, Device,
+    Event, ImageUpload, InboundPolicy, Invite, Message, MessageKind, MessageStatus, OutboxKind,
+    OutgoingAction, OutgoingKind, OutgoingPolicy, OutgoingState, Platform, Presence, PresenceState,
+    Profile, SdkError,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 mod audit;
 mod calls;
+mod files;
 
 pub use audit::{
     audit_changed, audit_disclosure, audit_self, audit_status_changed, invite_notice,
     optional_audit, optional_audit_self,
 };
 pub use calls::{call_event, call_state, ice_candidate};
+pub use files::{attachment, files, outgoing_file};
 
 /// An error: `{"code", "message", "retryable", "retryAfterS"}`. `code` is
 /// [`SdkError::code`], identical in Rust, Node and C. `audit_notice_changed` adds
@@ -172,20 +174,6 @@ pub fn message(message: &Message) -> Value {
         "answerSeq": message.answer_seq,
         "cardSeq": message.card_seq,
         "attachments": list(&message.attachments, attachment),
-    })
-}
-
-/// An image on a message: `{id, mediaType, size, width, height, thumbnail, sha256}`, the
-/// thumbnail (a WebP image) and the SHA-256 (32 bytes) as base64.
-pub fn attachment(attachment: &AttachmentInfo) -> Value {
-    json!({
-        "id": attachment.id.to_string(),
-        "mediaType": attachment.media_type,
-        "size": attachment.size,
-        "width": attachment.width,
-        "height": attachment.height,
-        "thumbnail": base64(&attachment.thumbnail),
-        "sha256": base64(&attachment.sha256),
     })
 }
 
@@ -447,16 +435,20 @@ fn outgoing_policy(policy: OutgoingPolicy) -> &'static str {
     }
 }
 
-/// `{"inbound": "ownerOnly" | "ownerAgents" | "contacts", "requests", "chats", "groups",
-/// "calls"}`, each of the last four `"allowed"`, `"ask"` or `"off"`.
-pub fn agent_settings(settings: &AgentSettings) -> Value {
-    let inbound = match settings.inbound {
+fn inbound_name(policy: InboundPolicy) -> &'static str {
+    match policy {
         InboundPolicy::OwnerOnly => "ownerOnly",
         InboundPolicy::OwnerAgents => "ownerAgents",
         InboundPolicy::Contacts => "contacts",
-    };
+    }
+}
+
+/// `{"inbound": "ownerOnly" | "ownerAgents" | "contacts", "files" (as inbound), "requests", "chats", "groups",
+/// "calls"}`, each of the last four `"allowed"`, `"ask"` or `"off"`.
+pub fn agent_settings(settings: &AgentSettings) -> Value {
     json!({
-        "inbound": inbound,
+        "inbound": inbound_name(settings.inbound),
+        "files": inbound_name(settings.files),
         "requests": outgoing_policy(settings.requests),
         "chats": outgoing_policy(settings.chats),
         "groups": outgoing_policy(settings.groups),
@@ -511,10 +503,12 @@ struct ConfigFields {
     allow_insecure_transport: bool,
     #[serde(default)]
     attachments: bool,
+    #[serde(default)]
+    files: bool,
 }
 
 /// A [`push_sdk::Config`] from `{"authUrl", "socketUrl", "databasePath", "host"?,
-/// "requestTimeoutMs"?, "allowInsecureTransport"?, "attachments"?}` and, apart from the
+/// "requestTimeoutMs"?, "allowInsecureTransport"?, "attachments"?, "files"?}` and, apart from the
 /// JSON so it never sits in a string, the database key's 32 bytes. An unknown field is
 /// refused, so a misspelt setting is not silently dropped.
 pub fn config(value: Value, database_key: Option<&[u8]>) -> Result<push_sdk::Config, SdkError> {
@@ -528,6 +522,7 @@ pub fn config(value: Value, database_key: Option<&[u8]>) -> Result<push_sdk::Con
     }
     config.allow_insecure_transport = fields.allow_insecure_transport;
     config.attachments = fields.attachments;
+    config.files = fields.files;
     config.database_key = database_key.map(DatabaseKey::from_bytes).transpose()?;
     Ok(config)
 }
@@ -568,8 +563,8 @@ pub fn id<T: FromStr>(text: &str, what: &str) -> Result<T, SdkError> {
 #[cfg(test)]
 mod tests {
     use push_sdk::{
-        CallDirection, CallEvent, CallState, CallStatus, ClientMsgId, ConversationId, DeviceId,
-        IceCandidate, SdpKind, UserId,
+        AttachmentInfo, CallDirection, CallEvent, CallState, CallStatus, ClientMsgId,
+        ConversationId, DeviceId, IceCandidate, SdpKind, UserId,
     };
 
     use super::*;
@@ -728,6 +723,7 @@ mod tests {
                 height: 2,
                 thumbnail: b"RIFF\x0c\0\0\0WEBPfake".to_vec(),
                 sha256: vec![0xff; 32],
+                ..AttachmentInfo::default()
             }],
         });
         assert_eq!(
@@ -740,6 +736,9 @@ mod tests {
                 "height": 2,
                 "thumbnail": "UklGRgwAAABXRUJQZmFrZQ==",
                 "sha256": "//////////////////////////////////////////8=",
+                "kind": "image",
+                "fileName": "",
+                "scanState": "none",
             }])
         );
         assert_eq!(
@@ -967,6 +966,7 @@ mod tests {
             chats: OutgoingPolicy::Allowed,
             groups: OutgoingPolicy::Off,
             calls: OutgoingPolicy::Ask,
+            files: InboundPolicy::Contacts,
         }
     }
 
@@ -991,7 +991,7 @@ mod tests {
         let agent = UserId::new();
         assert_eq!(
             event(&Event::AgentSettingsChanged(settings())),
-            json!({"type": "agentSettingsChanged", "settings": {"inbound": "ownerAgents",
+            json!({"type": "agentSettingsChanged", "settings": {"inbound": "ownerAgents", "files": "contacts",
                    "requests": "ask", "chats": "allowed", "groups": "off", "calls": "ask"}})
         );
         assert_eq!(
@@ -1056,6 +1056,7 @@ mod tests {
             SdkError::UnexpectedAnswer(text()),
             SdkError::ConnectionBusy,
             SdkError::Network(text()),
+            SdkError::Integrity(text()),
             SdkError::Storage(text()),
             SdkError::WrongKey,
             SdkError::EncryptionUnavailable,

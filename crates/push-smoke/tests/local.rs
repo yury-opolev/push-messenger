@@ -20,8 +20,9 @@ async fn start() -> (Stack, Containers) {
     (Stack::start(datastores).await, containers)
 }
 
-/// The whole smoke test, its images scenario included: attachments are enabled on
-/// message-svc and the gateway, as the chart's `attachments.enabled` sets them.
+/// The whole smoke test, its images and files scenarios included: attachments and files are
+/// enabled on message-svc and the gateway, as the chart's `attachments.enabled` and
+/// `attachments.files.enabled` set them.
 #[tokio::test]
 async fn the_smoke_test_passes_against_the_whole_stack() {
     let (datastores, _containers) = common::attachments_datastores().await;
@@ -32,6 +33,7 @@ async fn the_smoke_test_passes_against_the_whole_stack() {
     std::fs::create_dir_all(&data_dir).unwrap();
     let mut target = stack.smoke_target(data_dir.to_string_lossy().into_owned());
     target.attachments = true;
+    target.files = true;
     tokio::time::timeout(Duration::from_secs(300), run(&target))
         .await
         .expect("the smoke test finishes within 300 s")

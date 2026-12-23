@@ -7,18 +7,16 @@
 //! is recorded, so a restart never uploads an image twice, and the message is sent with
 //! the same `client_msg_id` on every attempt, so it is stored once.
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use push_domain::{AttachmentId, ClientMsgId, MAX_ATTACHMENTS_PER_MESSAGE};
+use push_domain::{AttachmentId, MAX_ATTACHMENTS_PER_MESSAGE};
 use push_proto::v1;
 use reqwest::header;
 use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::SdkError;
-use crate::credentials::Credentials;
-use crate::engine::Shared;
+use crate::files::{AttachmentKind, ScanState};
 use crate::model::Redacted;
 
 /// The largest image the SDK takes: the gateway's default limit.
@@ -27,12 +25,12 @@ pub const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 /// The image types the server takes.
 pub const IMAGE_MEDIA_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 
-/// The most a download may bring when the image's size is not known: the largest upload a
-/// gateway can be configured to take.
-const MAX_DOWNLOAD_BYTES: u64 = 100 * 1024 * 1024;
-
-/// How long an upload or a download may take: the gateway's own deadline for an upload.
+/// How long an upload request may take: the gateway's own deadline for an upload.
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// How long a download may go without a byte before it fails: a large file on a slow link
+/// takes as long as it takes, but a stalled one must end.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -54,22 +52,46 @@ impl std::fmt::Debug for ImageUpload {
     }
 }
 
-/// An image attached to a message: what the server tells about it, with a thumbnail to
-/// show at once. The full image comes with [`crate::Client::download_attachment`].
+/// An attachment of a message: what the server tells about it, with a thumbnail to show
+/// at once for an image. The full bytes come with [`crate::Client::download_attachment`].
 #[derive(Clone, PartialEq, Eq)]
 pub struct AttachmentInfo {
     pub id: AttachmentId,
-    /// `image/png`, `image/jpeg`, `image/webp` or `image/gif`.
+    /// `image/png`, `image/jpeg`, `image/webp` or `image/gif` for an image; the detected
+    /// type of a file.
     pub media_type: String,
-    /// Bytes of the stored image.
+    /// Bytes of the stored attachment.
     pub size: u64,
-    /// Pixels of the upright image.
+    /// Pixels of the upright image; zero for a file.
     pub width: u32,
     pub height: u32,
-    /// A WebP image, its longest side at most 160 px.
+    /// A WebP image, its longest side at most 160 px; empty for a file.
     pub thumbnail: Vec<u8>,
-    /// The SHA-256 of the stored image: 32 bytes.
+    /// The SHA-256 of the stored bytes: 32 bytes.
     pub sha256: Vec<u8>,
+    pub kind: AttachmentKind,
+    /// The cleaned display name of a file; empty for an image.
+    pub file_name: String,
+    /// A file waiting for its scan is not downloadable yet.
+    pub scan_state: ScanState,
+}
+
+impl Default for AttachmentInfo {
+    /// An empty image under the nil id: for tests that fill in what they look at.
+    fn default() -> Self {
+        Self {
+            id: AttachmentId(Uuid::nil()),
+            media_type: String::new(),
+            size: 0,
+            width: 0,
+            height: 0,
+            thumbnail: Vec::new(),
+            sha256: Vec::new(),
+            kind: AttachmentKind::Image,
+            file_name: String::new(),
+            scan_state: ScanState::None,
+        }
+    }
 }
 
 impl AttachmentInfo {
@@ -83,6 +105,9 @@ impl AttachmentInfo {
             height: attachment.height,
             thumbnail: attachment.thumbnail.clone(),
             sha256: attachment.sha256.clone(),
+            kind: AttachmentKind::from_wire(attachment.kind()),
+            file_name: attachment.file_name.clone(),
+            scan_state: ScanState::from_wire(attachment.scan_state()),
         })
     }
 }
@@ -97,6 +122,9 @@ impl std::fmt::Debug for AttachmentInfo {
             .field("width", &self.width)
             .field("height", &self.height)
             .field("thumbnail", &Redacted(self.thumbnail.len()))
+            .field("kind", &self.kind)
+            .field("file_name", &Redacted(self.file_name.len()))
+            .field("scan_state", &self.scan_state)
             .finish_non_exhaustive()
     }
 }
@@ -156,11 +184,11 @@ pub(crate) struct Failure {
 }
 
 impl Failure {
-    fn network(error: reqwest::Error) -> Self {
+    pub fn network(error: reqwest::Error) -> Self {
         Self::local(error.without_url().to_string())
     }
 
-    fn local(message: String) -> Self {
+    pub fn local(message: String) -> Self {
         Self {
             status: None,
             code: "network".to_owned(),
@@ -169,8 +197,41 @@ impl Failure {
         }
     }
 
+    /// A file that cannot be uploaded as it is: missing, unreadable or changed.
+    pub fn unreadable(message: &str) -> Self {
+        Self {
+            status: Some(400),
+            code: "file_unreadable".to_owned(),
+            message: message.to_owned(),
+            retry_after_s: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn with_status(status: u16, code: &str, retry_after_s: Option<u32>) -> Self {
+        Self {
+            status: Some(status),
+            code: code.to_owned(),
+            message: String::new(),
+            retry_after_s,
+        }
+    }
+
     pub fn status(&self) -> Option<u16> {
         self.status
+    }
+
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
+    pub fn retry_after_s(&self) -> Option<u32> {
+        self.retry_after_s
+    }
+
+    /// The access token was refused as expired: a refresh may fix it.
+    pub fn token_expired(&self) -> bool {
+        self.status == Some(401) && matches!(self.code.as_str(), "invalid_token" | "token_expired")
     }
 
     pub fn into_error(self) -> SdkError {
@@ -202,13 +263,13 @@ pub(crate) struct AttachmentApi {
     http: reqwest::Client,
     origin: String,
     host: Option<String>,
+    idle: Duration,
 }
 
 impl AttachmentApi {
     pub fn new(socket_url: &str, host: Option<&str>) -> Result<Self, SdkError> {
         let http = reqwest::Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(TRANSFER_TIMEOUT)
             .no_proxy()
             .build()
             .map_err(|error| SdkError::Network(error.to_string()))?;
@@ -216,6 +277,7 @@ impl AttachmentApi {
             http,
             origin: http_origin(socket_url)?,
             host: host.map(str::to_owned),
+            idle: IDLE_TIMEOUT,
         })
     }
 
@@ -224,12 +286,32 @@ impl AttachmentApi {
         format!("{}{relative}", self.origin)
     }
 
-    fn request(&self, method: reqwest::Method, url: &str) -> reqwest::RequestBuilder {
+    /// A request with no total time limit: a download is limited by [Self::idle] instead.
+    pub(crate) fn stream_request(
+        &self,
+        method: reqwest::Method,
+        url: &str,
+    ) -> reqwest::RequestBuilder {
         let request = self.http.request(method, url);
         match &self.host {
             Some(host) => request.header(header::HOST, host),
             None => request,
         }
+    }
+
+    pub(crate) fn request(&self, method: reqwest::Method, url: &str) -> reqwest::RequestBuilder {
+        self.stream_request(method, url).timeout(TRANSFER_TIMEOUT)
+    }
+
+    /// How long a download may go without a byte.
+    pub(crate) fn idle(&self) -> Duration {
+        self.idle
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_idle(mut self, idle: Duration) -> Self {
+        self.idle = idle;
+        self
     }
 
     /// `POST /v1/attachments`.
@@ -239,11 +321,6 @@ impl AttachmentApi {
         media_type: &str,
         bytes: Vec<u8>,
     ) -> Result<Uploaded, Failure> {
-        #[derive(Deserialize)]
-        struct Answer {
-            attachment_id: Uuid,
-            expires_at: i64,
-        }
         let url = self.absolute("/v1/attachments");
         let response = self
             .request(reqwest::Method::POST, &url)
@@ -253,43 +330,28 @@ impl AttachmentApi {
             .send()
             .await
             .map_err(Failure::network)?;
-        if response.status() != reqwest::StatusCode::CREATED {
-            return Err(refusal(response).await);
-        }
-        let body = response.bytes().await.map_err(Failure::network)?;
-        let answer: Answer = serde_json::from_slice(&body).map_err(|_| {
-            Failure::local("the gateway answered an upload in an unexpected form".to_owned())
-        })?;
-        Ok(Uploaded {
-            id: AttachmentId(answer.attachment_id),
-            expires_at: answer.expires_at,
-        })
+        created(response).await
     }
+}
 
-    /// Fetches a link's image: at most `max` bytes, or [`MAX_DOWNLOAD_BYTES`].
-    pub async fn download(&self, url: &str, max: Option<u64>) -> Result<Vec<u8>, Failure> {
-        let max = max.unwrap_or(MAX_DOWNLOAD_BYTES);
-        let mut response = self
-            .request(reqwest::Method::GET, url)
-            .send()
-            .await
-            .map_err(Failure::network)?;
-        if !response.status().is_success() {
-            return Err(refusal(response).await);
-        }
-        let too_large = || Failure::local("the image is larger than announced".to_owned());
-        if response.content_length().is_some_and(|length| length > max) {
-            return Err(too_large());
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(Failure::network)? {
-            if (bytes.len() + chunk.len()) as u64 > max {
-                return Err(too_large());
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        Ok(bytes)
+/// The `201` of an upload, or why it was refused.
+pub(crate) async fn created(response: reqwest::Response) -> Result<Uploaded, Failure> {
+    #[derive(Deserialize)]
+    struct Answer {
+        attachment_id: Uuid,
+        expires_at: i64,
     }
+    if response.status() != reqwest::StatusCode::CREATED {
+        return Err(refusal(response).await);
+    }
+    let body = response.bytes().await.map_err(Failure::network)?;
+    let answer: Answer = serde_json::from_slice(&body).map_err(|_| {
+        Failure::local("the gateway answered an upload in an unexpected form".to_owned())
+    })?;
+    Ok(Uploaded {
+        id: AttachmentId(answer.attachment_id),
+        expires_at: answer.expires_at,
+    })
 }
 
 /// The HTTP origin serving a WebSocket URL: `https` for `wss`, `http` for `ws`.
@@ -312,7 +374,13 @@ fn http_origin(socket_url: &str) -> Result<String, SdkError> {
 
 /// The gateway's `{"error", "message"}`, or the status alone for any other body. The body
 /// is never quoted otherwise.
-async fn refusal(response: reqwest::Response) -> Failure {
+pub(crate) async fn refusal(response: reqwest::Response) -> Failure {
+    refusal_within(response, IDLE_TIMEOUT).await
+}
+
+/// [`refusal`] for a response with no total time limit (a download): an error body that
+/// stalls for `idle` is read as empty, so the status still decides.
+pub(crate) async fn refusal_within(response: reqwest::Response, idle: Duration) -> Failure {
     #[derive(Deserialize)]
     struct ErrorBody {
         error: String,
@@ -325,7 +393,8 @@ async fn refusal(response: reqwest::Response) -> Failure {
         .get(header::RETRY_AFTER)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.trim().parse().ok());
-    let body = response.bytes().await.unwrap_or_default();
+    let body = tokio::time::timeout(idle, response.bytes()).await;
+    let body = body.ok().and_then(Result::ok).unwrap_or_default();
     let (code, message) = match serde_json::from_slice::<ErrorBody>(&body) {
         Ok(body) => (body.error, body.message),
         Err(_) => (
@@ -338,111 +407,6 @@ async fn refusal(response: reqwest::Response) -> Failure {
         code,
         message,
         retry_after_s,
-    }
-}
-
-/// How uploading a message's images went.
-#[derive(Debug)]
-pub(crate) enum UploadOutcome {
-    /// Every image has an upload (or the message is gone).
-    Done,
-    /// Try again later: after `retry_after_s` when the server said so.
-    Retry { retry_after_s: Option<u32> },
-    /// The server refused an image for good: the message cannot be sent.
-    Failed(SdkError),
-}
-
-const RETRY: UploadOutcome = UploadOutcome::Retry {
-    retry_after_s: None,
-};
-
-/// Uploads the images of outbox entry `id` that have no upload yet, recording each one as
-/// it finishes.
-pub(crate) async fn upload_pending(
-    shared: Arc<Shared>,
-    credentials: Arc<Credentials>,
-    api: AttachmentApi,
-    id: ClientMsgId,
-) -> UploadOutcome {
-    let pending = shared.store().outbox_images(id);
-    let pending = match pending {
-        Ok(pending) => pending,
-        Err(error) => {
-            tracing::warn!(code = error.code(), "could not read the images to upload");
-            return RETRY;
-        }
-    };
-    for image in pending.into_iter().filter(|image| image.upload.is_none()) {
-        let held = shared.store().outbox_image_bytes(id, image.ordinal);
-        let (media_type, bytes) = match held {
-            Ok(Some(held)) => held,
-            // Taken back meanwhile.
-            Ok(None) => return UploadOutcome::Done,
-            Err(error) => {
-                tracing::warn!(code = error.code(), "could not read an image to upload");
-                return RETRY;
-            }
-        };
-        let uploaded = match upload_one(&credentials, &api, &media_type, bytes).await {
-            Ok(uploaded) => uploaded,
-            Err(outcome) => return outcome,
-        };
-        let recorded =
-            shared
-                .store()
-                .set_upload(id, image.ordinal, uploaded.id, uploaded.expires_at);
-        if let Err(error) = recorded {
-            tracing::warn!(code = error.code(), "could not record an upload");
-            return RETRY;
-        }
-    }
-    UploadOutcome::Done
-}
-
-async fn upload_one(
-    credentials: &Credentials,
-    api: &AttachmentApi,
-    media_type: &str,
-    bytes: Vec<u8>,
-) -> Result<Uploaded, UploadOutcome> {
-    let mut refreshed = false;
-    loop {
-        // Signed out meanwhile: the connection ends and reports it.
-        let session = credentials.fresh().await.map_err(|_| RETRY)?;
-        let failure = match api
-            .upload(&session.access_token, media_type, bytes.clone())
-            .await
-        {
-            Ok(uploaded) => return Ok(uploaded),
-            Err(failure) => failure,
-        };
-        let expired = matches!(failure.code.as_str(), "invalid_token" | "token_expired");
-        if failure.status == Some(401) && expired && !refreshed {
-            refreshed = true;
-            let _ = credentials.refresh(&session.access_token).await;
-            continue;
-        }
-        tracing::info!(
-            status = ?failure.status,
-            code = failure.code,
-            "an image upload failed"
-        );
-        return Err(match failure.status {
-            Some(400 | 413 | 415 | 422) => UploadOutcome::Failed(failure.into_error()),
-            Some(404) => UploadOutcome::Failed(SdkError::Server {
-                code: "not_available".to_owned(),
-                message: "the server does not take attachments".to_owned(),
-                retryable: false,
-                retry_after_s: None,
-                action_id: None,
-            }),
-            Some(408 | 429 | 503) => UploadOutcome::Retry {
-                retry_after_s: failure.retry_after_s,
-            },
-            // A network error, a token refused again (the connection finds out why), a
-            // device not ready, or the server's own trouble.
-            _ => RETRY,
-        });
     }
 }
 

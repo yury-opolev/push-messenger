@@ -4,13 +4,14 @@
 //! conversation does so only when the conversation rule says the conversation is recorded.
 //! With audit off, nothing here runs and nothing is stored.
 
+mod accessed;
 mod agent_actions;
 #[cfg(test)]
 mod agent_actions_tests;
 mod allowed;
 mod attachment_copy;
 #[cfg(test)]
-mod attachment_copy_tests;
+pub(crate) mod attachment_copy_tests;
 mod backfill;
 #[cfg(test)]
 mod backfill_tests;
@@ -28,6 +29,7 @@ mod opt_out;
 mod records;
 mod rule;
 mod run;
+mod scanned;
 #[cfg(test)]
 mod sink_tests;
 mod status;
@@ -61,6 +63,7 @@ pub use disclosure::{AuditDisclosure, AuditReason, AuditSelf};
 pub(crate) use invites::{invite_issued, invite_revoked};
 pub(crate) use records::{changed, sent};
 pub use run::{AuditSweep, OffCheck, Stopped, Swept};
+pub(crate) use scanned::attachment_scanned;
 pub(crate) use status::notice_changed;
 pub(crate) use system::{Moment, account_deleted, agent_enrolled, lock_conversation};
 pub use tx::{

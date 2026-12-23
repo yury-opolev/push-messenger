@@ -189,10 +189,7 @@ async fn write_line(
         false => shown.entries.clone(),
     };
     for entry in listed.into_iter().filter(|_| !shown.withheld) {
-        let (entry, file) = retained.attach(entry).await;
-        if let Some((name, bytes)) = file {
-            writer.put(&name, bytes).await?;
-        }
+        let entry = retained.attach(entry, writer).await?;
         writer
             .line(streams.attached, &serde_json::to_string(&entry)?)
             .await?;

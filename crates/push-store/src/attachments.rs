@@ -7,15 +7,17 @@ use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use push_domain::FileUpload;
 use push_domain::attachments::{QUOTA_DAY, QUOTA_HOUR};
 use push_domain::{
     Attachment, AttachmentId, AttachmentStore, ConversationId, DomainError, DomainResult, GcReport,
-    MessageId, Quota, QuotaUsage, Store, Tx, UPLOAD_TTL, UserId, ValidationError, check_quota,
+    MessageId, Quota, QuotaUsage, Store, Tx, UPLOAD_TTL, UserId, ValidationError,
 };
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
+use crate::attachment_files::{file_meta, put_file};
 use crate::error::store_error;
 use crate::locks;
 use crate::store::PgStore;
@@ -32,7 +34,7 @@ async fn lock_blob(conn: &mut PgConnection, id: AttachmentId) -> DomainResult<()
     Ok(())
 }
 
-async fn consume_intent(conn: &mut PgConnection, id: AttachmentId) -> DomainResult<()> {
+pub(crate) async fn consume_intent(conn: &mut PgConnection, id: AttachmentId) -> DomainResult<()> {
     lock_blob(&mut *conn, id).await?;
     let consumed: Option<Uuid> = sqlx::query_scalar("DELETE FROM messaging.attachment_blob_intents WHERE id=$1 AND state='uploading' AND expires_at>clock_timestamp() RETURNING id")
         .bind(id.0).fetch_optional(conn).await.map_err(store_error)?;
@@ -45,8 +47,9 @@ async fn consume_intent(conn: &mut PgConnection, id: AttachmentId) -> DomainResu
 }
 
 /// The metadata columns [`attachment`] reads; never the bytes.
-const COLUMNS: &str = "id, uploader_id, conversation_id, message_id, ordinal, media_type, \
-                       size, width, height, sha256, thumbnail, created_at, claimed_at";
+pub(crate) const COLUMNS: &str = "id, uploader_id, conversation_id, message_id, ordinal, media_type, \
+                       size, width, height, sha256, thumbnail, created_at, claimed_at, kind, file_name, \
+                       scan_state, upload_sha256";
 
 fn decode_error(message: String) -> sqlx::Error {
     sqlx::Error::Decode(message.into())
@@ -73,28 +76,32 @@ fn attachment(row: &PgRow) -> Result<Attachment, sqlx::Error> {
         thumbnail: row.try_get("thumbnail")?,
         created_at: row.try_get("created_at")?,
         claimed_at: row.try_get("claimed_at")?,
+        file: file_meta(row).map_err(|error| decode_error(error.to_string()))?,
     })
 }
 
-fn read_all(rows: &[PgRow]) -> DomainResult<Vec<Attachment>> {
+pub(crate) fn read_all(rows: &[PgRow]) -> DomainResult<Vec<Attachment>> {
     rows.iter()
         .map(|row| attachment(row).map_err(store_error))
         .collect()
 }
 
 /// A number converted to the type the schema or the domain keeps it in.
-fn convert<T: TryFrom<U>, U: Copy + std::fmt::Display>(value: U, what: &str) -> DomainResult<T> {
+pub(crate) fn convert<T: TryFrom<U>, U: Copy + std::fmt::Display>(
+    value: U,
+    what: &str,
+) -> DomainResult<T> {
     T::try_from(value).map_err(|_| DomainError::Store(format!("{what} {value} is out of range")))
 }
 
 /// See [`AttachmentStore::quota_usage`]: one read of the last day of `user`'s log.
-async fn quota_usage(
+pub(crate) async fn quota_usage(
     conn: &mut PgConnection,
     user: UserId,
     now: DateTime<Utc>,
 ) -> DomainResult<QuotaUsage> {
     let rows: Vec<(DateTime<Utc>, i64)> = sqlx::query_as(
-        "SELECT at, bytes FROM messaging.attachment_uploads \
+        "SELECT at, CASE WHEN kind = 1 THEN bytes ELSE 0 END FROM messaging.attachment_uploads \
          WHERE user_id = $1 AND at > $2 ORDER BY at",
     )
     .bind(user.0)
@@ -243,10 +250,10 @@ pub(crate) async fn delete_of_user(conn: &mut PgConnection, user: UserId) -> Dom
         .map_err(store_error)?;
     sqlx::query("DELETE FROM messaging.attachment_uploads WHERE user_id = $1")
         .bind(user.0)
-        .execute(conn)
+        .execute(&mut *conn)
         .await
         .map_err(store_error)?;
-    Ok(())
+    crate::upload_sessions::close_sessions_of(conn, user).await
 }
 
 #[async_trait]
@@ -269,7 +276,7 @@ impl AttachmentStore for PgStore {
         let mut tx = self.pool().begin().await.map_err(store_error)?;
         lock_blob(&mut tx, object_id).await?;
         // A fresh snapshot AFTER the shared publication lock sees the winner's commit.
-        let protected: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM messaging.attachments WHERE id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_records WHERE object_id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_deletions WHERE id=$1) OR EXISTS(SELECT 1 FROM messaging.audit_attachment_copy WHERE object_id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_intents WHERE id=$1 AND state='uploading' AND expires_at>clock_timestamp())")
+        let protected: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM messaging.attachments WHERE id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_records WHERE object_id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_deletions WHERE id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_upload_chunks WHERE object_id=$1) OR EXISTS(SELECT 1 FROM messaging.audit_attachment_copy WHERE object_id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_intents WHERE id=$1 AND state='uploading' AND expires_at>clock_timestamp())")
             .bind(object_id.0).fetch_one(&mut *tx).await.map_err(store_error)?;
         if protected {
             return Ok(false);
@@ -333,7 +340,8 @@ impl AttachmentStore for PgStore {
         received_bytes: u64,
         now: DateTime<Utc>,
     ) -> DomainResult<()> {
-        insert_upload(self, attachment, blob, quota, received_bytes, now).await
+        let upload = FileUpload::image(attachment, blob);
+        put_file(self, upload, quota, received_bytes, now).await
     }
 
     async fn blob_record(&self, id: AttachmentId) -> DomainResult<Option<BlobRecord>> {
@@ -413,7 +421,7 @@ impl AttachmentStore for PgStore {
         limit: u32,
     ) -> DomainResult<Vec<Attachment>> {
         let rows = sqlx::query(&format!(
-            "SELECT {COLUMNS} FROM messaging.attachments WHERE id>$1 ORDER BY id LIMIT $2"
+            "SELECT {COLUMNS} FROM messaging.attachments WHERE id>$1 AND bytes_released_at IS NULL ORDER BY id LIMIT $2"
         ))
         .bind(after.map(|id| id.0).unwrap_or(Uuid::nil()))
         .bind(i64::from(limit.min(1000)))
@@ -467,7 +475,7 @@ impl AttachmentStore for PgStore {
     }
 
     async fn blob_referenced(&self, object_id: AttachmentId) -> DomainResult<bool> {
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM messaging.attachments WHERE id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_records WHERE object_id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_deletions WHERE id=$1)")
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM messaging.attachments WHERE id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_records WHERE object_id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_blob_deletions WHERE id=$1) OR EXISTS(SELECT 1 FROM messaging.attachment_upload_chunks WHERE object_id=$1)")
             .bind(object_id.0).fetch_one(self.pool()).await.map_err(store_error)
     }
 
@@ -528,56 +536,4 @@ impl AttachmentStore for PgStore {
         tx.commit().await?;
         Ok(GcReport { uploads, log_rows })
     }
-}
-
-async fn insert_upload(
-    store: &PgStore,
-    attachment: Attachment,
-    blob: BlobRecord,
-    quota: &Quota,
-    received_bytes: u64,
-    now: DateTime<Utc>,
-) -> DomainResult<()> {
-    let mut tx = store.begin().await?;
-    consume_intent(tx.conn(), blob.object_id).await?;
-    // The uploader's lock serialises their uploads, so two cannot both pass the quota.
-    tx.lock_users(&[attachment.uploader]).await?;
-    // Under the lock `user_deleted` takes: an upload racing the account's deletion
-    // either commits first (and is deleted with the account) or sees it and stops.
-    if tx.is_user_deleted(attachment.uploader).await? {
-        return Err(DomainError::UnknownDevice);
-    }
-    let conn = tx.conn();
-    let usage = quota_usage(&mut *conn, attachment.uploader, now).await?;
-    check_quota(&usage, quota, received_bytes, now)
-        .map_err(|retry_after_s| DomainError::RateLimited { retry_after_s })?;
-    sqlx::query(
-        "INSERT INTO messaging.attachments (id, uploader_id, media_type, size, width, \
-             height, sha256, thumbnail, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
-    )
-    .bind(attachment.id.0)
-    .bind(attachment.uploader.0)
-    .bind(&attachment.media_type)
-    .bind(convert::<i64, u64>(attachment.size, "size")?)
-    .bind(convert::<i32, u32>(attachment.width, "width")?)
-    .bind(convert::<i32, u32>(attachment.height, "height")?)
-    .bind(&attachment.sha256)
-    .bind(&attachment.thumbnail)
-    .bind(attachment.created_at)
-    .execute(&mut *conn)
-    .await
-    .map_err(store_error)?;
-    sqlx::query("INSERT INTO messaging.attachment_blob_records(id,backend,object_id,envelope) VALUES($1,$2,$3,$4)")
-                .bind(attachment.id.0).bind(blob.backend).bind(blob.object_id.0).bind(blob.envelope)
-                .execute(&mut *conn).await.map_err(store_error)?;
-    sqlx::query(
-        "INSERT INTO messaging.attachment_uploads (user_id, at, bytes) VALUES ($1, $2, $3)",
-    )
-    .bind(attachment.uploader.0)
-    .bind(now)
-    .bind(convert::<i64, u64>(received_bytes, "received bytes")?)
-    .execute(&mut *conn)
-    .await
-    .map_err(store_error)?;
-    tx.commit().await
 }

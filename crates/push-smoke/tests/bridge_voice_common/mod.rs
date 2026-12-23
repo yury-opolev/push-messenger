@@ -518,6 +518,7 @@ impl Agent {
                 default_folder: work,
                 default_mode: push_bridge::backend::PermissionMode::Default,
                 loop_guard_turns: None,
+                files: None,
             },
         );
         let (bridge, adapter, advertiser) = match speech {

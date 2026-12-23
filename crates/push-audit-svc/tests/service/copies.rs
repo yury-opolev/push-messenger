@@ -10,6 +10,7 @@ use push_audit_svc::Trail;
 use push_audit_svc::archive::family_size::FamilySizes;
 use push_audit_svc::archive::ledger::Ledger;
 use push_audit_svc::attachments::SourceSettings;
+use push_audit_svc::attachments::open::Found;
 use push_audit_svc::attachments::run::CopyLoop;
 use push_audit_svc::attachments::{CopyQueue, PgCopyQueue};
 use push_audit_svc::lock_probe::Backend;
@@ -71,6 +72,42 @@ async fn a_due_row_is_read_whole_and_removed_when_its_copy_is_done() {
     assert_eq!(rows(&world).await, 0);
 }
 
+#[tokio::test]
+async fn a_claimed_row_is_due_for_no_other_copier_until_its_lease_ends() {
+    let world = World::new().await;
+    let id = queued(&world, 8).await;
+    let trail = Trail::of(&AuditConfig::default());
+    let mut first = PgConnection::connect_with(&world.drain_options())
+        .await
+        .unwrap();
+    let mut second = PgConnection::connect_with(&world.drain_options())
+        .await
+        .unwrap();
+    let mut one = PgCopyQueue {
+        connection: &mut first,
+        trail: &trail,
+    };
+    let mut other = PgCopyQueue {
+        connection: &mut second,
+        trail: &trail,
+    };
+
+    let claimed = one.due(10).await.unwrap();
+    let rival = other.due(10).await.unwrap();
+    sqlx::query(
+        "UPDATE messaging.audit_attachment_copy SET next_attempt = now() - interval '1 second' \
+         WHERE object_id = $1",
+    )
+    .bind(id)
+    .execute(&world.owner)
+    .await
+    .unwrap();
+    let after_the_lease = other.due(10).await.unwrap();
+
+    assert_eq!(claimed.len(), 1);
+    assert!(rival.is_empty(), "a claimed row is not due again");
+    assert_eq!(after_the_lease.len(), 1);
+}
 #[tokio::test]
 async fn a_failed_copy_removes_its_row_and_queues_its_record_in_one_step() {
     let world = World::new().await;
@@ -242,18 +279,19 @@ async fn stored(plain: &'static [u8]) -> Stored {
     }
 }
 
-#[tokio::test]
-async fn the_copy_job_copies_a_queued_attachment_and_its_export_opens_it() {
+/// Queues the copy of plain, runs the copy job until the row is gone, and opens the copy as an
+/// export does.
+async fn copied_and_opened(plain: &'static [u8]) -> Vec<u8> {
+    use futures_util::TryStreamExt;
     use push_audit::Hash;
     use push_audit_svc::attachments::keys::CopyKeys;
-    use push_audit_svc::attachments::open::{Found, open_copy};
+    use push_audit_svc::attachments::open::open_copy;
     use sha2::{Digest, Sha256};
 
-    const PLAIN: &[u8] = b"an attachment that is longer than one segment";
     let world = World::new().await;
     let memory = crate::common::memory();
-    let attachment = stored(PLAIN).await;
-    let sha256 = Sha256::digest(PLAIN).to_vec();
+    let attachment = stored(plain).await;
+    let sha256 = Sha256::digest(plain).to_vec();
     sqlx::query(
         "INSERT INTO messaging.audit_attachment_copy \
          (object_id, attachment_id, subject, day, envelope, sha256, queued_at, next_attempt) \
@@ -294,7 +332,37 @@ async fn the_copy_job_copies_a_queued_attachment_and_its_export_opens_it() {
     let found = open_copy(&memory.stores.locked, &keys, &name, Hash(digest))
         .await
         .unwrap();
-    assert_eq!(found, Found::Bytes(PLAIN.to_vec()));
+    let Found::Plain(opened) = found else {
+        panic!("the copy has plain bytes");
+    };
+    let parts: Vec<bytes::Bytes> = opened.body.try_collect().await.unwrap();
+    parts.concat()
+}
+
+#[tokio::test]
+async fn the_copy_job_copies_a_queued_attachment_and_its_export_opens_it() {
+    const PLAIN: &[u8] = b"an attachment that is longer than one segment";
+
+    let found = copied_and_opened(PLAIN).await;
+
+    assert_eq!(found, PLAIN);
+}
+
+#[tokio::test]
+async fn the_export_opens_the_copy_of_a_file_whose_bytes_are_not_text() {
+    static FILE: [u8; 600] = {
+        let mut bytes = [0u8; 600];
+        let mut index = 0;
+        while index < bytes.len() {
+            bytes[index] = (index % 251) as u8;
+            index += 1;
+        }
+        bytes
+    };
+
+    let found = copied_and_opened(&FILE).await;
+
+    assert_eq!(found, FILE);
 }
 
 #[tokio::test]
@@ -326,6 +394,7 @@ async fn the_runtime_role_queues_a_copy_inside_the_send_without_reading_the_row(
         thumbnail: Vec::new(),
         created_at: Utc::now(),
         claimed_at: None,
+        file: push_domain::FileMeta::default(),
     };
     let record = BlobRecord {
         backend: "object-store".into(),
@@ -429,4 +498,14 @@ async fn a_source_that_cannot_open_stops_nothing_until_a_copy_is_due() {
     assert!(idle.is_ok(), "no copy is due, so the source is not opened");
     assert!(blocked.is_err(), "the copy waits for a source that opens");
     assert_eq!(rows(&world).await, 1, "the row stays queued");
+    let due: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM messaging.audit_attachment_copy WHERE next_attempt <= now()",
+    )
+    .fetch_one(&world.owner)
+    .await
+    .unwrap();
+    assert_eq!(
+        due, 1,
+        "the row is due again at the next pass, not after the lease"
+    );
 }

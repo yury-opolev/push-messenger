@@ -12,11 +12,17 @@
 mod agent_actions;
 mod attachment_bytes;
 mod attachment_ops;
+mod attachment_settings;
+mod attachment_tasks;
 mod attachments;
 mod audit;
 mod audit_backfill;
 mod audit_run;
+mod blocklist;
+pub use blocklist::{BlocklistError, HashBlocklist};
+mod files_config;
 pub use attachment_ops::attachment_operation;
+pub use files_config::{FilesConfig, ScanConfig, ScanMode, ScanToken};
 mod byte_config;
 pub use attachment_bytes::AttachmentBytes;
 pub use byte_config::ByteConfig;
@@ -33,13 +39,15 @@ mod notify;
 mod owners;
 mod presence;
 mod requests;
+mod scan;
 mod server;
 mod sizes;
 mod templates;
+mod verify_stream;
 
 pub use attachments::{
-    AttachmentSettings, AttachmentsApi, LinkKeys, collect_garbage, link_path,
-    run_garbage_collection,
+    AttachmentSettings, AttachmentsApi, LinkKeys, UploadSessionsApi, attachment_routes,
+    collect_garbage, link_path, run_garbage_collection,
 };
 pub use calls::{CallHistory, CallHistoryApi, CallService, CallsApi, RedisCalls};
 pub use config::{AgentsConfig, AttachmentsConfig, CallsConfig, Config, ConfigError};
@@ -55,5 +63,6 @@ pub use presence::{
     FixedPresence, OfflinePresence, PresenceRead, PresenceStates, PresenceUnavailable,
     RedisPresence,
 };
+pub use scan::{ScanWorker, Scanner, Verdict, WebhookScanner};
 pub use server::{init_logging, serve, terminated};
 pub use templates::{TemplatesApi, seed_builtins};

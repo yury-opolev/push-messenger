@@ -10,6 +10,7 @@ mod agent_actions;
 mod attachments;
 mod audit;
 mod calls;
+mod files;
 mod owners;
 mod presence;
 mod requests;
@@ -31,7 +32,7 @@ use crate::SdkError;
 use crate::agent_key::{AgentClaims, AgentSigner};
 use crate::attachments::AttachmentApi;
 use crate::auth::{AuthApi, Platform, Tokens};
-use crate::connection::{Command, Connection, Endpoint, set_state};
+use crate::connection::{Command, Connection, Endpoint, Features, set_state};
 use crate::credentials::{Credentials, MIN_ACCESS_LIFETIME_S, is_refused, unix_now};
 use crate::engine::{EVENT_QUEUE, Shared};
 use crate::key::DatabaseKey;
@@ -75,6 +76,10 @@ pub struct Config {
     /// text in place of the images, and [`Client::send_images`] fails with
     /// `not_available`.
     pub attachments: bool,
+    /// Advertises that this app shows file attachments ([`AttachmentInfo::kind`]) and can
+    /// send them ([`Client::send_files`]). Off by default: the server then sends
+    /// `[file: name, size]` text in place of the files.
+    pub files: bool,
     /// Advertises that this app, an agent's bridge, records its actions for the audit trail
     /// ([Client::agent_actions]). Off by default.
     pub agent_actions: bool,
@@ -92,6 +97,7 @@ impl Config {
             allow_insecure_transport: false,
             calls: false,
             attachments: false,
+            files: false,
             agent_actions: false,
         }
     }
@@ -100,28 +106,16 @@ impl Config {
     /// [`Self::allow_insecure_transport`]: `auth_url` must be `https://` and
     /// `socket_url` `wss://`, except to this machine.
     fn check_transport(&self) -> Result<(), SdkError> {
-        check_url(
-            "auth_url",
-            &self.auth_url,
-            "https",
-            "http",
-            self.allow_insecure_transport,
-        )?;
-        check_url(
-            "socket_url",
-            &self.socket_url,
-            "wss",
-            "ws",
-            self.allow_insecure_transport,
-        )
+        let insecure = self.allow_insecure_transport;
+        check_url("auth_url", &self.auth_url, ("https", "http"), insecure)?;
+        check_url("socket_url", &self.socket_url, ("wss", "ws"), insecure)
     }
 }
 
 fn check_url(
     field: &str,
     url: &str,
-    secure: &str,
-    plain: &str,
+    (secure, plain): (&str, &str),
     allow_insecure: bool,
 ) -> Result<(), SdkError> {
     let parsed =
@@ -365,8 +359,8 @@ struct Inner {
     request_timeout: Duration,
     /// Whether `Identify` advertises calls; shared with the connection task.
     calls_advertised: Arc<AtomicBool>,
-    /// [`Config::attachments`]: whether this app takes attachments.
-    attachments_enabled: bool,
+    /// What the app opted in to in its [`Config`].
+    features: Features,
     /// The gateway's HTTP side, for downloads.
     attachments: AttachmentApi,
 }
@@ -415,6 +409,7 @@ impl Client {
         let state_sender = Arc::new(state_sender);
         let (commands, command_receiver) = mpsc::unbounded_channel();
         let auth_url = config.auth_url.trim_end_matches('/').to_owned();
+        let features = Features::of(&config);
         let endpoint = Endpoint {
             socket_url: config.socket_url,
             host: config.host,
@@ -429,8 +424,7 @@ impl Client {
             state_sender.clone(),
             command_receiver,
         )
-        .with_attachments(config.attachments)
-        .with_agent_actions(config.agent_actions);
+        .with_features(features);
         runtime.spawn(connection.run());
         let inner = Inner {
             runtime: Some(runtime),
@@ -443,7 +437,7 @@ impl Client {
             state_sender,
             request_timeout: config.request_timeout,
             calls_advertised,
-            attachments_enabled: config.attachments,
+            features,
             attachments,
         };
         Ok((
@@ -1057,7 +1051,7 @@ mod tests {
                 heartbeat_ms: 30_000,
                 capabilities,
                 attachment_max_bytes,
-                audit: None,
+                ..Ready::default()
             };
             send(&mut socket, Body::Ready(ready)).await;
             (socket, identify)
@@ -1161,6 +1155,25 @@ mod tests {
         assert_eq!(
             identify.capabilities,
             [audit(), Capability::Attachments.into()]
+        );
+    }
+
+    #[tokio::test]
+    async fn files_are_advertised_only_when_enabled() {
+        use push_proto::v1::Capability;
+
+        let mut f = Fixture::new().await;
+        f.client.connect().unwrap();
+        let (_socket, identify) = f.ready_with(Vec::new()).await;
+        assert_eq!(identify.capabilities, [audit()], "off by default");
+
+        let mut f = Fixture::start_with(|config| config.files = true).await;
+        f.client.connect().unwrap();
+        let (_socket, identify) = f.ready_with(Vec::new()).await;
+        assert_eq!(
+            identify.capabilities,
+            [audit(), Capability::FileAttachments.into()],
+            "files do not imply images"
         );
     }
 

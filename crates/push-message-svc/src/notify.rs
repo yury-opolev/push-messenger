@@ -255,9 +255,17 @@ pub(crate) fn notifications(events: &[Event]) -> Vec<(String, Vec<u8>)> {
                 });
                 messages.push(message(to.0, kind));
             }
-            other => messages.extend(crate::disclosure::notifications(other)),
+            other => messages.extend(carried(other)),
         }
     }
+    messages
+}
+
+/// The notifications of the events that carry more than a doorbell: an audit disclosure, or
+/// an updated entry.
+fn carried(event: &Event) -> Vec<(String, Vec<u8>)> {
+    let mut messages = crate::disclosure::notifications(event);
+    messages.extend(crate::scan::notifications(event));
     messages
 }
 
@@ -400,6 +408,7 @@ mod tests {
         let settings = AgentSettings {
             calls: OutgoingPolicy::Allowed,
             inbound: InboundPolicy::Contacts,
+            files: InboundPolicy::OwnerAgents,
             ..AgentSettings::default()
         };
         let messages = notifications(&[Event::AgentSettings { agent, settings }]);
@@ -414,6 +423,7 @@ mod tests {
                         chats: v1::OutgoingPolicy::Ask.into(),
                         groups: v1::OutgoingPolicy::Off.into(),
                         calls: v1::OutgoingPolicy::Allowed.into(),
+                        files: v1::InboundPolicy::OwnerAgents.into(),
                     }),
                 })
             )]

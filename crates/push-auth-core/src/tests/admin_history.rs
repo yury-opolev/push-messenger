@@ -220,6 +220,7 @@ impl AgentOwnerApi for Recording {
         &self,
         owner: Uuid,
         agent: Uuid,
+        _: crate::owners::Inbound,
         _: &'static str,
     ) -> Result<AgentSettings, AuthError> {
         self.record("set_inbound".into(), owner, agent);

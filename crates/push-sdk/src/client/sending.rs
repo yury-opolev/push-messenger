@@ -210,7 +210,7 @@ impl Client {
         let message = self.own_target(conversation, target)?;
         let mut parent = None;
         if message.seq.is_none() {
-            if self.inner.shared.store().drop_unsent(target)? {
+            if self.drop_unsent(target)? {
                 self.inner.shared.emit(Event::MessageDeleted(Message {
                     body: None,
                     deleted: true,
@@ -249,7 +249,7 @@ impl Client {
         let Some(message) = message else {
             return Ok(false);
         };
-        if !self.inner.shared.store().drop_unsent(client_msg_id)? {
+        if !self.drop_unsent(client_msg_id)? {
             return Ok(false);
         }
         self.inner.shared.emit(Event::MessageDeleted(Message {

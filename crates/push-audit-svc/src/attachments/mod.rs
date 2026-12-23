@@ -10,6 +10,7 @@
 //! the attachment store lost the object or the job gave up, is recorded as
 //! `attachment.copy_failed` and its row is removed.
 
+mod archived;
 mod copy;
 pub mod header;
 pub mod keys;
@@ -17,6 +18,10 @@ pub mod open;
 pub mod queue;
 pub mod run;
 mod source;
+mod stream;
+mod tap;
+
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use push_audit::Hash;
 use push_audit::record::{Day, Timestamp};
@@ -108,7 +113,8 @@ pub async fn copy_due(
     copy_rows(queue, rows, source, archive, keys).await
 }
 
-/// Copies `rows`, which `queue` gave as due, and settles each in the queue.
+/// Copies `rows`, which `queue` gave as due, and settles each in the queue. When the queue
+/// fails, the rows not settled are given back so that the next pass takes them.
 pub async fn copy_rows(
     queue: &mut dyn CopyQueue,
     rows: Vec<CopyRow>,
@@ -117,31 +123,64 @@ pub async fn copy_rows(
     keys: &CopyKeys,
 ) -> Result<CopyReport, CopyError> {
     let mut report = CopyReport::default();
-    for row in rows {
-        match copy_one(source, archive, keys, &row).await {
-            Ok(Copied::Done) => {
-                queue.done(&row).await?;
-                report.copied += 1;
-            }
-            Ok(Copied::SourceMissing) => {
-                queue.failed(&row, "source_missing").await?;
-                report.failed += 1;
-            }
-            Err(error) if error.permanent().is_some() => {
-                let reason = error.permanent().unwrap_or("invalid_row");
-                tracing::error!(error = %error, attachment = %row.attachment_id, "a copy is given up");
-                queue.failed(&row, reason).await?;
-                report.failed += 1;
-            }
-            Err(error) => {
-                tracing::warn!(error = %error, attachment = %row.attachment_id, "a copy is tried again later");
-                queue.retry(&row).await?;
-                report.retried += 1;
-            }
+    for (index, row) in rows.iter().enumerate() {
+        let copied = copy_one(source, archive, keys, row).await;
+        if let Err(error) = settle(queue, row, copied, &mut report).await {
+            let _ = queue.release(&rows[index..]).await;
+            return Err(error);
         }
     }
     Ok(report)
 }
 
+/// Settles `row` in the queue as `copied` says.
+async fn settle(
+    queue: &mut dyn CopyQueue,
+    row: &CopyRow,
+    copied: Result<Copied, CopyError>,
+    report: &mut CopyReport,
+) -> Result<(), CopyError> {
+    match copied {
+        Ok(Copied::Done) => {
+            queue.done(row).await?;
+            report.copied += 1;
+        }
+        Ok(Copied::SourceMissing) => {
+            queue.failed(row, "source_missing").await?;
+            report.failed += 1;
+        }
+        Err(error) => match error.permanent() {
+            Some(reason) => {
+                tracing::error!(error = %error, attachment = %row.attachment_id, "a copy is given up");
+                queue.failed(row, reason).await?;
+                report.failed += 1;
+            }
+            None => {
+                note_retry(&error, row);
+                queue.retry(row).await?;
+                report.retried += 1;
+            }
+        },
+    }
+    Ok(())
+}
+
+/// Logs a copy that is tried again. An object with a second version is never mended by a retry,
+/// so it is an error and is counted for an alert.
+fn note_retry(error: &CopyError, row: &CopyRow) {
+    if matches!(error, CopyError::Archive(SinkError::Shadowed(_))) {
+        SHADOWED.fetch_add(1, Ordering::Relaxed);
+        tracing::error!(error = %error, attachment = %row.attachment_id, "a copy has a second version in the archive; an operator must look at it");
+    } else {
+        tracing::warn!(error = %error, attachment = %row.attachment_id, "a copy is tried again later");
+    }
+}
+
+static SHADOWED: AtomicU64 = AtomicU64::new(0);
+
+/// How many times this process found a copy with a second version in the archive.
+pub fn shadowed_total() -> u64 {
+    SHADOWED.load(Ordering::Relaxed)
+}
 #[cfg(test)]
 pub(crate) mod tests;

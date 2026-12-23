@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -11,7 +12,7 @@ use push_sdk::{
     ActivityState, AgentSettings, AttachmentId, AttachmentInfo, AuditDisclosure, AuditSelf, Client,
     ClientMsgId, ContactState, ConversationId, ConversationKind, Event, Events, ImageUpload,
     InboundPolicy, Message, MessageId, MessageKind, MessageStatus, OutboxKind, OutgoingAction,
-    OutgoingPolicy, SdkError, UserId,
+    OutgoingFile, OutgoingPolicy, ScanState, SdkError, UserId,
 };
 use serde_json::json;
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -166,6 +167,41 @@ pub trait Messenger: TrailLink + Send + Sync + 'static {
         &self,
         _conversation: ConversationId,
         _images: Vec<ImageUpload>,
+        _caption: &str,
+    ) -> Result<ClientMsgId, SdkError> {
+        Err(not_available("attachments"))
+    }
+    /// Saves the file `attachment` of `message` in `directory` under its cleaned name, never
+    /// over another file, once its size and SHA-256 check out; the path. A file still being
+    /// scanned fails with `scan_pending`, a blocked one with `blocked_content`, one that does
+    /// not match its checksum with `integrity_error`.
+    async fn save_attachment(
+        &self,
+        _message: MessageId,
+        _attachment: AttachmentId,
+        _directory: &Path,
+    ) -> Result<PathBuf, SdkError> {
+        Err(not_available("attachments"))
+    }
+    /// Where the scan of `attachment` stands on the stored message `seq` of `conversation`;
+    /// `None` when that is not stored.
+    async fn scan_state(
+        &self,
+        _conversation: ConversationId,
+        _seq: i64,
+        _attachment: AttachmentId,
+    ) -> Option<ScanState> {
+        None
+    }
+    /// The largest file the server takes, when it says.
+    fn max_file_bytes(&self) -> Option<u64> {
+        None
+    }
+    /// Queues a message of `files` (read when uploaded) with `caption` in `conversation`.
+    async fn send_files(
+        &self,
+        _conversation: ConversationId,
+        _files: Vec<OutgoingFile>,
         _caption: &str,
     ) -> Result<ClientMsgId, SdkError> {
         Err(not_available("attachments"))
@@ -419,759 +455,56 @@ impl Messenger for SdkMessenger {
             .await
             .map(|message| message.client_msg_id)
     }
-}
 
-#[derive(Default)]
-struct Recorded {
-    calls: Vec<Call>,
-    /// Peer → direct conversation.
-    conversations: HashMap<UserId, ConversationId>,
-    /// The server ids of the agent's stored messages.
-    stored: HashMap<ClientMsgId, MessageId>,
-    next_seq: i64,
-    /// The next RICH sends the server refuses, with these errors.
-    refusals: Vec<SdkError>,
-    /// The agent's relationships (None for anyone else).
-    contacts: HashMap<UserId, ContactState>,
-    /// The users the server knows, by handle.
-    users: HashMap<String, Peer>,
-    /// The groups the agent is a member of.
-    groups: HashSet<ConversationId>,
-    /// What `outgoing_actions` answers.
-    outgoing: Vec<OutgoingAction>,
-    /// The next calls of a method (by its name) fail with these errors, in order.
-    failures: HashMap<&'static str, VecDeque<SdkError>>,
-    /// The inbound policy `agent_settings` answers (`None`: the default, owner only).
-    inbound: Option<InboundPolicy>,
-    /// The owner's `chats` policy is not `allowed`: opening a direct chat that does not
-    /// exist yet (with anyone but the owner) fails with this error.
-    chats_gate: Option<SdkError>,
-    /// The full images of the attachments delivered, by id.
-    attachments: HashMap<AttachmentId, Vec<u8>>,
-    /// The next downloads wait for these before they return.
-    download_holds: VecDeque<oneshot::Receiver<()>>,
-    script: script::Script,
-    /// The read positions marked, in order.
-    reads: Vec<(ConversationId, i64)>,
-    /// The audit state the SDK stored (see [`audit`]).
-    audit: audit::Stored,
-    /// The ids the client would stamp on each send, in order.
-    stamps: Vec<Option<push_sdk::SendCorrelation>>,
-}
-
-/// The agent's settings with `inbound`, the outgoing policies at the server's defaults.
-pub fn settings(inbound: InboundPolicy) -> AgentSettings {
-    AgentSettings {
-        inbound,
-        requests: OutgoingPolicy::Ask,
-        chats: OutgoingPolicy::Ask,
-        groups: OutgoingPolicy::Off,
-        calls: OutgoingPolicy::Off,
-    }
-}
-
-/// A [`Messenger`] for tests: records every call, plays the server (each send is stored
-/// at once and reported as `MessageSent`, unless [`TestMessenger::fail_next_rich`]) and
-/// injects the owner's and strangers' messages into the core's event channel.
-pub struct TestMessenger {
-    me: UserId,
-    owner: UserId,
-    events: mpsc::Sender<Event>,
-    recorded: Mutex<Recorded>,
-    changed: Notify,
-    trail: Trail,
-}
-
-impl TestMessenger {
-    /// The messenger and the event channel to hand to the core.
-    pub fn new() -> (Arc<Self>, mpsc::Receiver<Event>) {
-        let (events, receiver) = mpsc::channel(EVENT_QUEUE);
-        let owner = UserId::new();
-        let mut recorded = Recorded::default();
-        recorded.users.insert(
-            "test-owner".to_owned(),
-            Peer {
-                user_id: owner,
-                handle: "test-owner".to_owned(),
-                agent: false,
-                owner: None,
-            },
-        );
-        let messenger = Self {
-            me: UserId::new(),
-            owner,
-            events,
-            recorded: Mutex::new(recorded),
-            changed: Notify::new(),
-            trail: Trail::new(),
-        };
-        (Arc::new(messenger), receiver)
-    }
-
-    /// A user the server knows by `handle` (a person, or an agent of another owner);
-    /// returns their id.
-    pub fn add_user(&self, handle: &str, agent: bool) -> UserId {
-        let user_id = UserId::new();
-        self.lock().users.insert(
-            handle.to_owned(),
-            Peer {
-                user_id,
-                handle: handle.to_owned(),
-                agent,
-                owner: agent.then(UserId::new),
-            },
-        );
-        user_id
-    }
-
-    /// An agent the server knows by `handle` whose owner is `owner`; returns its id.
-    pub fn add_agent(&self, handle: &str, owner: UserId) -> UserId {
-        let user_id = UserId::new();
-        self.lock().users.insert(
-            handle.to_owned(),
-            Peer {
-                user_id,
-                handle: handle.to_owned(),
-                agent: true,
-                owner: Some(owner),
-            },
-        );
-        user_id
-    }
-
-    /// What `agent_settings` answers from now on: `inbound`.
-    pub fn set_inbound(&self, inbound: InboundPolicy) {
-        self.lock().inbound = Some(inbound);
-    }
-
-    /// The owner changes the inbound policy: stored, and reported to the core.
-    pub fn change_inbound(&self, inbound: InboundPolicy) {
-        self.set_inbound(inbound);
-        self.inject(Event::AgentSettingsChanged(settings(inbound)));
-    }
-
-    /// A group the agent is a member of.
-    pub fn add_group(&self) -> ConversationId {
-        let group = ConversationId::new();
-        self.lock().groups.insert(group);
-        group
-    }
-
-    /// The next call of `method` (`lookup`, `request_contact`, `open_direct`, `send_rich`,
-    /// `create_group`, `add_members`, `outgoing_actions`, `agent_settings`) fails with
-    /// `error`.
-    pub fn fail_next(&self, method: &'static str, error: SdkError) {
-        self.lock()
-            .failures
-            .entry(method)
-            .or_default()
-            .push_back(error);
-    }
-
-    /// As the server with the owner's `chats` policy at `ask` or `off`: from now on,
-    /// opening a direct chat that does not exist yet fails with `error` (e.g.
-    /// `waiting_for_owner`, which also leaves a waiting action for the owner).
-    pub fn gate_chats(&self, error: SdkError) {
-        self.lock().chats_gate = Some(error);
-    }
-
-    /// Whether a direct chat with `peer` exists (without creating it).
-    pub fn has_direct(&self, peer: UserId) -> bool {
-        self.lock().conversations.contains_key(&peer)
-    }
-
-    /// The peers the agent asked the server to open a direct chat with, in order.
-    pub fn opened_directs(&self) -> Vec<UserId> {
-        self.calls()
-            .into_iter()
-            .filter_map(|call| match call {
-                Call::OpenDirect { peer } => Some(peer),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// What `outgoing_actions` answers from now on.
-    pub fn set_outgoing(&self, actions: Vec<OutgoingAction>) {
-        self.lock().outgoing = actions;
-    }
-
-    fn failure(&self, method: &'static str) -> Option<SdkError> {
-        self.lock()
-            .failures
-            .get_mut(method)
-            .and_then(VecDeque::pop_front)
-    }
-
-    pub fn owner_id(&self) -> UserId {
-        self.owner
-    }
-
-    /// The direct conversation with `peer` (created on first use).
-    pub fn conversation_with(&self, peer: UserId) -> ConversationId {
-        *self.lock().conversations.entry(peer).or_default()
-    }
-
-    /// The direct conversation with the owner.
-    pub fn conversation(&self) -> ConversationId {
-        self.conversation_with(self.owner)
-    }
-
-    /// The next RICH send is refused by the server with `error` (`Event::SendFailed`).
-    pub fn fail_next_rich(&self, error: SdkError) {
-        self.lock().refusals.push(error);
-    }
-
-    /// Delivers `event` to the core.
-    pub fn inject(&self, event: Event) {
-        self.events
-            .try_send(event)
-            .expect("the core reads its events");
-    }
-
-    /// A message delivered from `sender` in `conversation`, with the next `seq`.
-    pub fn message(
-        &self,
-        conversation: ConversationId,
-        sender: UserId,
-        kind: MessageKind,
-        body: &str,
-    ) -> Message {
-        let seq = self.next_seq();
-        Message {
-            conversation_id: conversation,
-            client_msg_id: ClientMsgId::new(),
-            message_id: Some(MessageId::new()),
-            seq: Some(seq),
-            sender_id: sender,
-            kind,
-            body: Some(body.to_owned()),
-            client_ts: None,
-            server_ts: Some(now_us()),
-            edited_at: None,
-            deleted: false,
-            status: MessageStatus::Received,
-            answer_seq: None,
-            card_seq: None,
-            attachments: Vec::new(),
-        }
-    }
-
-    /// The owner writes `text` to the agent; returns the delivered message.
-    pub fn owner_says(&self, text: &str) -> Message {
-        self.says(self.owner, text)
-    }
-
-    /// `sender` writes `text` in their direct conversation with the agent.
-    pub fn says(&self, sender: UserId, text: &str) -> Message {
-        let conversation = self.conversation_with(sender);
-        let message = self.message(conversation, sender, MessageKind::Text, text);
-        self.inject(Event::MessageAdded(message.clone()));
-        message
-    }
-
-    /// The owner sends `images` (`(media type, bytes)`, the type as the server says it)
-    /// with `caption`; returns the delivered message. Their full images are what
-    /// `download_attachment` gives.
-    pub fn owner_sends_images(&self, caption: &str, images: &[(&str, Vec<u8>)]) -> Message {
-        self.sends_images(self.owner, caption, images)
-    }
-
-    /// `sender` sends `images` with `caption` in their direct conversation with the
-    /// agent (see [`TestMessenger::owner_sends_images`]).
-    pub fn sends_images(
-        &self,
-        sender: UserId,
-        caption: &str,
-        images: &[(&str, Vec<u8>)],
-    ) -> Message {
-        let conversation = self.conversation_with(sender);
-        let mut message = self.message(conversation, sender, MessageKind::Text, caption);
-        for (media_type, bytes) in images {
-            let id = AttachmentId::new();
-            self.lock().attachments.insert(id, bytes.clone());
-            message.attachments.push(AttachmentInfo {
-                id,
-                media_type: (*media_type).to_owned(),
-                size: bytes.len() as u64,
-                width: 1,
-                height: 1,
-                thumbnail: Vec::new(),
-                sha256: Vec::new(),
-            });
-        }
-        self.inject(Event::MessageAdded(message.clone()));
-        message
-    }
-
-    /// The next download (recorded at once) returns only once the sender is used or
-    /// dropped.
-    pub fn hold_next_download(&self) -> oneshot::Sender<()> {
-        let (release, hold) = oneshot::channel();
-        self.lock().download_holds.push_back(hold);
-        release
-    }
-
-    /// The images sent: `(conversation, images, caption)`.
-    pub fn sent_images(&self) -> Vec<(ConversationId, Vec<ImageUpload>, String)> {
-        self.calls()
-            .into_iter()
-            .filter_map(|call| match call {
-                Call::SendImages {
-                    conversation,
-                    images,
-                    caption,
-                } => Some((conversation, images, caption)),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// Sets the agent's relationship with `user`.
-    pub fn set_contact(&self, user: UserId, state: ContactState) {
-        self.lock().contacts.insert(user, state);
-    }
-
-    /// `sender` answers the agent's card `card` (a `ClientMsgId` the core sent) with
-    /// `values`, in the owner's conversation.
-    pub fn answer_as(&self, sender: UserId, card: ClientMsgId, values: &[&str]) -> Message {
-        self.answer_in(self.conversation(), sender, card, values)
-    }
-
-    /// `sender` answers the agent's card `card` with `values` in `conversation`.
-    pub fn answer_in(
-        &self,
-        conversation: ConversationId,
-        sender: UserId,
-        card: ClientMsgId,
-        values: &[&str],
-    ) -> Message {
-        let target = self
-            .lock()
-            .stored
-            .get(&card)
-            .copied()
-            .expect("the card was stored");
-        let body = json!({"card": target.to_string(), "values": values, "fallback": "answer"});
-        let mut message =
-            self.message(conversation, sender, MessageKind::Answer, &body.to_string());
-        message.card_seq = Some(1);
-        self.inject(Event::MessageAdded(message.clone()));
-        message
-    }
-
-    /// The owner answers card `card` with `values`.
-    pub fn answer(&self, card: ClientMsgId, values: &[&str]) -> Message {
-        self.answer_as(self.owner, card, values)
-    }
-
-    pub fn calls(&self) -> Vec<Call> {
-        self.lock().calls.clone()
-    }
-
-    /// The RICH bodies sent (not edits), in order: `(id, body)`.
-    pub fn sent_rich(&self) -> Vec<(ClientMsgId, String)> {
-        self.calls()
-            .into_iter()
-            .filter_map(|call| match call {
-                Call::SendRich { id, body, .. } => Some((id, body)),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// The edits made: `(id, body)`.
-    pub fn edits(&self) -> Vec<(ClientMsgId, String)> {
-        self.calls()
-            .into_iter()
-            .filter_map(|call| match call {
-                Call::EditRich { id, body, .. } => Some((id, body)),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// The plain texts sent: `(conversation, text)`.
-    pub fn texts(&self) -> Vec<(ConversationId, String)> {
-        self.calls()
-            .into_iter()
-            .filter_map(|call| match call {
-                Call::SendText {
-                    conversation, text, ..
-                } => Some((conversation, text)),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// The activity sent, with repeats of the same state and label folded.
-    pub fn activities(&self) -> Vec<(ActivityState, Option<String>)> {
-        let mut shown: Vec<(ActivityState, Option<String>)> = Vec::new();
-        for call in self.calls() {
-            if let Call::Activity { state, label, .. } = call
-                && shown.last() != Some(&(state, label.clone()))
-            {
-                shown.push((state, label));
-            }
-        }
-        shown
-    }
-
-    /// The `text` of every `agent.reply@1` or `@2` sent (not edits), in order.
-    pub fn reply_texts(&self) -> Vec<String> {
-        self.sent_rich()
-            .iter()
-            .filter(|(_, body)| template(body).starts_with("agent.reply@"))
-            .filter_map(|(_, body)| param(body, "text"))
-            .collect()
-    }
-
-    /// Waits until `done` holds for the calls so far; panics after 60 s.
-    pub async fn wait_until(&self, what: &str, done: impl Fn(&[Call]) -> bool) {
-        wait(&self.changed, what, || done(&self.calls())).await;
-    }
-
-    fn record(&self, call: Call) {
-        self.lock().calls.push(call);
-        self.changed.notify_waiters();
-    }
-
-    fn next_seq(&self) -> i64 {
-        let mut recorded = self.lock();
-        recorded.next_seq += 1;
-        recorded.next_seq
-    }
-
-    /// Plays the server for one of the agent's sends: its local echo, then stored or
-    /// refused.
-    fn stored(
-        &self,
-        conversation: ConversationId,
-        id: ClientMsgId,
-        kind: MessageKind,
-        body: &str,
-        refusal: Option<SdkError>,
-    ) {
-        let mut message = self.message(conversation, self.me, kind, body);
-        message.client_msg_id = id;
-        message.status = MessageStatus::Pending;
-        let (seq, message_id) = (message.seq, message.message_id);
-        message.seq = None;
-        message.message_id = None;
-        self.inject(Event::MessageAdded(message.clone()));
-        match refusal {
-            Some(error) => self.inject(Event::SendFailed {
-                conversation_id: conversation,
-                client_msg_id: id,
-                kind: OutboxKind::Send,
-                error,
-            }),
-            None => {
-                message.seq = seq;
-                message.message_id = message_id;
-                message.status = MessageStatus::Sent;
-                if let Some(message_id) = message_id {
-                    self.lock().stored.insert(id, message_id);
-                }
-                self.inject(Event::MessageSent(message));
-            }
-        }
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, Recorded> {
-        self.recorded.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
-#[async_trait::async_trait]
-impl Messenger for TestMessenger {
-    fn audit(&self, conversation: ConversationId) -> Option<Option<AuditDisclosure>> {
-        self.lock().audit.conversations.get(&conversation).copied()
-    }
-
-    fn audit_status(&self) -> Option<AuditSelf> {
-        self.lock().audit.status
-    }
-
-    fn me(&self) -> UserId {
-        self.me
-    }
-
-    async fn owner(&self) -> Result<UserId, SdkError> {
-        Ok(self.owner)
-    }
-
-    async fn direct(&self, peer: UserId) -> Result<ConversationId, SdkError> {
-        // The same OpenDirect as the agent's actions: only the owner is never gated.
-        if peer == self.owner {
-            return Ok(self.conversation_with(peer));
-        }
-        self.open_direct(peer).await
-    }
-
-    async fn existing_direct(&self, peer: UserId) -> Result<Option<ConversationId>, SdkError> {
-        Ok(self.lock().conversations.get(&peer).copied())
-    }
-
-    async fn is_direct(
-        &self,
-        conversation: ConversationId,
-        peer: UserId,
-    ) -> Result<Option<bool>, SdkError> {
-        self.scripted_kind(conversation, peer).await
-    }
-
-    async fn texts_in(&self, id: ConversationId, at: Range) -> Result<Vec<Message>, SdkError> {
-        self.scripted_history(id, at).await
-    }
-
-    fn send_rich(&self, conversation: ConversationId, body: &str) -> Result<ClientMsgId, SdkError> {
-        check_rich(body)?;
-        if let Some(error) = self.failure("send_rich") {
-            return Err(error);
-        }
-        let id = self.new_message(conversation)?;
-        self.record(Call::SendRich {
-            conversation,
-            id,
-            body: body.to_owned(),
-        });
-        let stamp = self.trail.correlation();
-        self.lock().stamps.push(stamp);
-        let refusal = {
-            let mut recorded = self.lock();
-            (!recorded.refusals.is_empty()).then(|| recorded.refusals.remove(0))
-        };
-        self.stored(conversation, id, MessageKind::Rich, body, refusal);
-        Ok(id)
-    }
-
-    fn edit_rich(
-        &self,
-        conversation: ConversationId,
-        id: ClientMsgId,
-        body: &str,
-    ) -> Result<(), SdkError> {
-        check_rich(body)?;
-        self.record(Call::EditRich {
-            conversation,
-            id,
-            body: body.to_owned(),
-        });
-        Ok(())
-    }
-
-    fn send_text(&self, conversation: ConversationId, text: &str) -> Result<ClientMsgId, SdkError> {
-        let id = self.new_message(conversation)?;
-        self.record(Call::SendText {
-            conversation,
-            id,
-            text: text.to_owned(),
-        });
-        self.stored(conversation, id, MessageKind::Text, text, None);
-        Ok(id)
-    }
-
-    fn mark_read(&self, conversation: ConversationId, seq: i64) -> Result<(), SdkError> {
-        self.record_read(conversation, seq)
-    }
-
-    async fn activity(
-        &self,
-        conversation: ConversationId,
-        state: ActivityState,
-        label: Option<&str>,
-    ) -> Result<(), SdkError> {
-        self.record(Call::Activity {
-            conversation,
-            state,
-            label: label.map(str::to_owned),
-        });
-        Ok(())
-    }
-
-    async fn profile(&self) -> Option<(String, String)> {
-        Some(("Coda on Devbox".into(), "coda-devbox".into()))
-    }
-
-    async fn owner_name(&self) -> Option<(String, String)> {
-        Some(("Test Owner".into(), "test-owner".into()))
-    }
-
-    async fn reconnect(&self) -> Result<(), SdkError> {
-        self.record(Call::Reconnect);
-        Ok(())
-    }
-
-    async fn contact_state(&self, user: UserId) -> Result<ContactState, SdkError> {
-        self.scripted_relationship(user).await
-    }
-
-    async fn lookup(&self, handle: &str) -> Result<Peer, SdkError> {
-        self.record(Call::Lookup {
-            handle: handle.to_owned(),
-        });
-        if let Some(error) = self.failure("lookup") {
-            return Err(error);
-        }
-        self.lock()
-            .users
-            .get(handle)
-            .cloned()
-            .ok_or_else(|| server_error("not_found"))
-    }
-
-    async fn peers(&self, users: Vec<UserId>) -> Result<Vec<Peer>, SdkError> {
-        self.record(Call::Peers {
-            users: users.clone(),
-        });
-        self.scripted_profiles(&users).await
-    }
-
-    async fn request_contact(&self, user: UserId) -> Result<ContactState, SdkError> {
-        self.record(Call::RequestContact { user });
-        if let Some(error) = self.failure("request_contact") {
-            return Err(error);
-        }
-        let mut recorded = self.lock();
-        let state = recorded
-            .contacts
-            .entry(user)
-            .or_insert(ContactState::RequestedOut);
-        Ok(*state)
-    }
-
-    async fn open_direct(&self, peer: UserId) -> Result<ConversationId, SdkError> {
-        self.record(Call::OpenDirect { peer });
-        if let Some(error) = self.failure("open_direct") {
-            return Err(error);
-        }
-        {
-            let recorded = self.lock();
-            if let Some(error) = recorded
-                .chats_gate
-                .as_ref()
-                .filter(|_| !recorded.conversations.contains_key(&peer))
-            {
-                return Err(error.clone());
-            }
-        }
-        Ok(self.opened_direct(peer))
-    }
-
-    async fn is_group_member(&self, group: ConversationId) -> Result<bool, SdkError> {
-        Ok(self.lock().groups.contains(&group))
-    }
-
-    async fn create_group(
-        &self,
-        title: &str,
-        members: Vec<UserId>,
-    ) -> Result<ConversationId, SdkError> {
-        self.record(Call::CreateGroup {
-            title: title.to_owned(),
-            members,
-        });
-        if let Some(error) = self.failure("create_group") {
-            return Err(error);
-        }
-        Ok(self.add_group())
-    }
-
-    async fn add_members(&self, group: ConversationId, users: Vec<UserId>) -> Result<(), SdkError> {
-        self.record(Call::AddMembers { group, users });
-        match self.failure("add_members") {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
-    }
-
-    async fn agent_settings(&self) -> Result<AgentSettings, SdkError> {
-        self.record(Call::AgentSettings);
-        if let Some(error) = self.failure("agent_settings") {
-            return Err(error);
-        }
-        let inbound = self.lock().inbound.unwrap_or(InboundPolicy::OwnerOnly);
-        Ok(settings(inbound))
-    }
-
-    async fn download_attachment(
+    async fn save_attachment(
         &self,
         message: MessageId,
         attachment: AttachmentId,
-    ) -> Result<Vec<u8>, SdkError> {
-        self.record(Call::DownloadAttachment {
-            message,
-            attachment,
-        });
-        let hold = self.lock().download_holds.pop_front();
-        if let Some(hold) = hold {
-            let _ = hold.await;
-        }
-        if let Some(error) = self.failure("download_attachment") {
-            return Err(error);
-        }
-        self.lock()
-            .attachments
-            .get(&attachment)
-            .cloned()
-            .ok_or_else(|| server_error("not_found"))
+        directory: &Path,
+    ) -> Result<PathBuf, SdkError> {
+        self.client
+            .save_attachment(message, attachment, directory)
+            .await
     }
 
-    async fn send_images(
+    async fn scan_state(
         &self,
         conversation: ConversationId,
-        images: Vec<ImageUpload>,
+        seq: i64,
+        attachment: AttachmentId,
+    ) -> Option<ScanState> {
+        let stored = self
+            .client
+            .messages(conversation, Some(seq.saturating_add(1)), 1)
+            .ok()?;
+        let message = stored
+            .into_iter()
+            .find(|message| message.seq == Some(seq))?;
+        let found = message.attachments.iter().find(|a| a.id == attachment);
+        found.map(|attachment| attachment.scan_state)
+    }
+
+    fn max_file_bytes(&self) -> Option<u64> {
+        self.client.attachment_max_file_bytes()
+    }
+
+    async fn send_files(
+        &self,
+        conversation: ConversationId,
+        files: Vec<OutgoingFile>,
         caption: &str,
     ) -> Result<ClientMsgId, SdkError> {
-        self.record(Call::SendImages {
-            conversation,
-            images,
-            caption: caption.to_owned(),
-        });
-        if let Some(error) = self.failure("send_images") {
-            return Err(error);
-        }
-        let id = ClientMsgId::new();
-        self.stored(conversation, id, MessageKind::Text, caption, None);
-        Ok(id)
-    }
-
-    async fn outgoing_actions(&self) -> Result<Vec<OutgoingAction>, SdkError> {
-        self.record(Call::OutgoingActions);
-        if let Some(error) = self.failure("outgoing_actions") {
-            return Err(error);
-        }
-        Ok(self.lock().outgoing.clone())
+        let queued = self.client.send_files(conversation, files, caption).await;
+        queued.map(|message| message.client_msg_id)
     }
 }
 
-/// A server refusal with `code`, as the gateway or auth-svc sends it.
-pub fn server_error(code: &str) -> SdkError {
-    SdkError::Server {
-        code: code.to_owned(),
-        message: code.replace('_', " "),
-        retryable: false,
-        retry_after_s: None,
-        action_id: None,
-    }
-}
+mod fake;
+pub(crate) use fake::wait;
+pub use fake::{TestMessenger, server_error, settings};
 
-/// Waits until `done()` holds, rechecking whenever `changed` is notified; panics after 60 s.
-pub(crate) async fn wait(changed: &Notify, what: &str, done: impl Fn() -> bool) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    loop {
-        let notified = changed.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-        if done() {
-            return;
-        }
-        if tokio::time::timeout_at(deadline, notified).await.is_err() {
-            panic!("timed out waiting for {what}");
-        }
-    }
-}
+#[cfg(test)]
+mod sdk_tests;
 
 #[cfg(test)]
 mod tests {

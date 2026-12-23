@@ -29,7 +29,11 @@
 //! 9. Fay and Gus, apps opted in to image attachments, exchange a generated PNG: its
 //!    metadata and thumbnail, its download and its signed link (`sdk.rs`). Expected
 //!    unless `--attachments false` (`PUSH_SMOKE_ATTACHMENTS=false`): a deployment without
-//!    attachments fails it.
+//!    attachments fails it;
+//! 10. Hank and Ida, apps opted in to files, exchange a generated 20 MB PDF in resumable
+//!     chunks: its metadata, its download (checked against its SHA-256) and its signed link,
+//!     which a tampered signature does not open. A file over the largest size (30 MB) is
+//!     refused (`sdk/files.rs`). Expected unless `--files false` (`PUSH_SMOKE_FILES=false`).
 //!
 //! The deployment must run the worker with the log sender and `PUSH_DEV_MAILBOX=1`. The
 //! smoke test needs auth-svc's signing key (from the deployment's Secret) for step 6 and
@@ -91,6 +95,9 @@ pub struct Target {
     /// Whether the deployment serves image attachments, so the images scenario runs (and
     /// fails when it does not); `false` skips it.
     pub attachments: bool,
+    /// Whether the deployment accepts files, so the files scenario runs (and fails when it
+    /// does not); `false` skips it. It needs `attachments`.
+    pub files: bool,
 }
 
 impl std::fmt::Debug for Target {
@@ -104,19 +111,20 @@ impl std::fmt::Debug for Target {
             .field("signing_key", &"<redacted>")
             .field("data_dir", &self.data_dir)
             .field("attachments", &self.attachments)
+            .field("files", &self.files)
             .finish()
     }
 }
 
 /// The usage line of the `push-smoke` binary.
-pub const USAGE: &str = "usage: push-smoke --auth <url> --socket <ws-url> --data-dir <dir> [--host <host>] [--attachments true|false] [--entra-accounts <file.jsonl> | --entra-token-url <DEV-ONLY-url>]; password DEV mode also requires --mailbox and PUSH_SMOKE_SIGNING_KEY";
+pub const USAGE: &str = "usage: push-smoke --auth <url> --socket <ws-url> --data-dir <dir> [--host <host>] [--attachments true|false] [--files true|false] [--entra-accounts <file.jsonl> | --entra-token-url <DEV-ONLY-url>]; password DEV mode also requires --mailbox and PUSH_SMOKE_SIGNING_KEY";
 
 impl Target {
-    /// Reads `--auth`, `--mailbox`, `--socket`, `--data-dir`, `--host` and `--attachments`
-    /// from `args`; each one missing there is read from `env` (`PUSH_SMOKE_AUTH_URL`,
+    /// Reads `--auth`, `--mailbox`, `--socket`, `--data-dir`, `--host`, `--attachments` and
+    /// `--files` from `args`; each one missing there is read from `env` (`PUSH_SMOKE_AUTH_URL`,
     /// `PUSH_SMOKE_MAILBOX_URL`, `PUSH_SMOKE_SOCKET_URL`, `PUSH_SMOKE_DATA_DIR`,
-    /// `PUSH_SMOKE_HOST`, `PUSH_SMOKE_ATTACHMENTS`: `true`, the default, or `false`). The
-    /// signing key comes from
+    /// `PUSH_SMOKE_HOST`, `PUSH_SMOKE_ATTACHMENTS`, `PUSH_SMOKE_FILES`: `true`, the default, or
+    /// `false`). The signing key comes from
     /// `PUSH_SMOKE_SIGNING_KEY` or `PUSH_SMOKE_SIGNING_KEY_FILE`: a secret never
     /// belongs in a Pod's arguments.
     pub fn parse(
@@ -140,7 +148,7 @@ impl Target {
         entra: bool,
     ) -> Result<Self, String> {
         let (mut auth_url, mut mailbox_url, mut socket_url, mut host) = (None, None, None, None);
-        let (mut data_dir, mut attachments) = (None, None);
+        let (mut data_dir, mut attachments, mut files) = (None, None, None);
         let mut args = args.into_iter();
         while let Some(flag) = args.next() {
             let slot = match flag.as_str() {
@@ -150,6 +158,7 @@ impl Target {
                 "--host" => &mut host,
                 "--data-dir" => &mut data_dir,
                 "--attachments" => &mut attachments,
+                "--files" => &mut files,
                 other => return Err(format!("unknown argument {other:?}; {USAGE}")),
             };
             *slot = Some(args.next().ok_or_else(|| format!("{flag} needs a value"))?);
@@ -160,13 +169,8 @@ impl Target {
                 .filter(|value| !value.is_empty())
                 .ok_or_else(|| format!("{what} is required; {USAGE}"))
         };
-        let attachments = match attachments {
-            Some(value) => parse_switch(&value, "--attachments")?,
-            None => match env("PUSH_SMOKE_ATTACHMENTS").filter(|value| !value.is_empty()) {
-                Some(value) => parse_switch(&value, "PUSH_SMOKE_ATTACHMENTS")?,
-                None => true,
-            },
-        };
+        let attachments = switch(attachments, "--attachments", "PUSH_SMOKE_ATTACHMENTS", &env)?;
+        let files = switch(files, "--files", "PUSH_SMOKE_FILES", &env)?;
         Ok(Self {
             auth_url: required(
                 auth_url,
@@ -204,7 +208,24 @@ impl Target {
                 "PUSH_SMOKE_DATA_DIR",
             )?,
             attachments,
+            files,
         })
+    }
+}
+
+/// The switch given by `flag`, or by `variable` in `env`, or `true` when neither is set.
+fn switch(
+    flag_value: Option<String>,
+    flag: &str,
+    variable: &str,
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<bool, String> {
+    if let Some(value) = flag_value {
+        return parse_switch(&value, flag);
+    }
+    match env(variable).filter(|value| !value.is_empty()) {
+        Some(value) => parse_switch(&value, variable),
+        None => Ok(true),
     }
 }
 
@@ -258,8 +279,21 @@ pub async fn run(target: &Target) -> anyhow::Result<()> {
     } else {
         step("images: skipped (attachments not expected: --attachments false)");
     }
+    if target.attachments && target.files {
+        sdk::files(target, &auth).await?;
+    } else {
+        step("files: skipped (files not expected: --files false or --attachments false)");
+    }
     step(&format!("PASS in {} ms", started.elapsed().as_millis()));
     Ok(())
+}
+
+/// Runs only the files scenario ([`run`] runs it after the images scenario unless
+/// `target.files` is `false`): two apps built on `push-sdk` exchange a 20 MB PDF, and a 30 MB
+/// file is refused. Fails, saying so, when the deployment does not accept files.
+pub async fn files(target: &Target) -> anyhow::Result<()> {
+    let auth = auth::Auth::connect(target, STEP_TIMEOUT).await?;
+    sdk::files(target, &auth).await
 }
 
 /// Runs only the images scenario ([`run`] runs it last unless `target.attachments` is
@@ -798,7 +832,51 @@ mod tests {
                 signing_key: "c2VjcmV0LWtleQ==".to_owned(),
                 data_dir: "/data".to_owned(),
                 attachments: true,
+                files: true,
             })
+        );
+    }
+
+    #[test]
+    fn the_files_scenario_is_expected_unless_switched_off() {
+        let base = || {
+            args(&[
+                "--auth",
+                "http://a",
+                "--mailbox",
+                "http://w",
+                "--socket",
+                "ws://g/v1/socket",
+                "--data-dir",
+                "/data",
+            ])
+        };
+        let flag = |value: &str| {
+            let mut all = base();
+            all.extend(args(&["--files", value]));
+            all
+        };
+        assert!(Target::parse(base(), key).unwrap().files);
+        assert!(!Target::parse(flag("false"), key).unwrap().files);
+        let off = |name: &str| match name {
+            "PUSH_SMOKE_FILES" => Some("false".to_owned()),
+            other => key(other),
+        };
+        assert!(!Target::parse(base(), off).unwrap().files);
+        assert!(Target::parse(flag("true"), off).unwrap().files);
+        assert!(
+            Target::parse(flag("yes"), key)
+                .unwrap_err()
+                .contains("--files")
+        );
+        let bad = |name: &str| match name {
+            "PUSH_SMOKE_FILES" => Some("1".to_owned()),
+            other => key(other),
+        };
+        assert!(
+            Target::parse(base(), bad)
+                .unwrap_err()
+                .contains("PUSH_SMOKE_FILES")
         );
     }
 
@@ -909,7 +987,9 @@ mod tests {
     #[test]
     fn a_missing_url_or_key_or_an_unknown_flag_is_refused() {
         let all = |name: &str| {
-            (name != "PUSH_SMOKE_SIGNING_KEY_FILE" && name != "PUSH_SMOKE_ATTACHMENTS")
+            (name != "PUSH_SMOKE_SIGNING_KEY_FILE"
+                && name != "PUSH_SMOKE_ATTACHMENTS"
+                && name != "PUSH_SMOKE_FILES")
                 .then(|| format!("value of {name}"))
         };
         assert!(Target::parse(args(&[]), all).is_ok());

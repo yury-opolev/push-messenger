@@ -99,6 +99,7 @@ impl SetupRequest {
             peek: true,
             calls: None,
             loop_guard_turns: (self.backend == BackendKind::Claude).then_some(CLAUDE_LOOP_GUARD),
+            files: Default::default(),
             tools: true,
             connections: push_mcp_connections::Selection::default(),
         };

@@ -80,6 +80,10 @@ id_type!(
     /// An uploaded attachment, assigned by the server.
     AttachmentId
 );
+id_type!(
+    /// A resumable upload, named by an unguessable random UUID.
+    UploadSessionId
+);
 
 #[cfg(test)]
 mod tests {

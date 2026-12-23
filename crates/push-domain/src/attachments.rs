@@ -11,6 +11,9 @@ use std::collections::{HashMap, HashSet};
 use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
 
+pub mod files;
+pub mod upload_sessions;
+
 use crate::clock::Clock;
 use crate::conversations::{require_conversation, require_member};
 use crate::error::{DomainError, DomainResult};
@@ -22,8 +25,10 @@ use crate::store::{Store, Tx};
 
 /// How long an upload may wait for the message that claims it.
 pub const UPLOAD_TTL: TimeDelta = TimeDelta::hours(24);
-/// The most attachments one message may carry.
+/// The most images one message may carry.
 pub const MAX_ATTACHMENTS_PER_MESSAGE: usize = 4;
+/// The most files per message an admin may allow.
+pub const MAX_FILES_PER_MESSAGE: usize = 20;
 /// The window of the upload count quota.
 pub const QUOTA_HOUR: TimeDelta = TimeDelta::hours(1);
 /// The window of the received bytes quota.
@@ -50,6 +55,9 @@ pub struct Attachment {
     pub thumbnail: Vec<u8>,
     pub created_at: DateTime<Utc>,
     pub claimed_at: Option<DateTime<Utc>>,
+    /// The file side. Filled when the row is read; a stored upload takes it from its
+    /// [`FileUpload`](files::FileUpload).
+    pub file: files::FileMeta,
 }
 
 /// The upload limits of one user.
@@ -78,7 +86,8 @@ pub struct QuotaUsage {
     pub uploads_last_hour: u32,
     /// The oldest of those.
     pub oldest_upload_in_hour: Option<DateTime<Utc>>,
-    /// Bytes received after `now - 24 h`.
+    /// Image bytes received after `now - 24 h`. Files count as uploads but not as bytes: they
+    /// have their own daily limit.
     pub bytes_last_day: u64,
     /// Those uploads, `(at, bytes)`, oldest first.
     pub day_log: Vec<(DateTime<Utc>, u64)>,

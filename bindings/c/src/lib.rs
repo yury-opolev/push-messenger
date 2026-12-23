@@ -33,8 +33,10 @@ use serde_json::Value;
 
 mod audit;
 mod client;
-
-pub use {audit::*, client::*};
+mod files;
+mod strings;
+use strings::{owned, put_json};
+pub use {audit::*, client::*, files::*};
 
 /// The call succeeded.
 pub const PUSH_OK: i32 = 0;
@@ -360,17 +362,6 @@ fn buffer<T>(out: *mut T, what: &str) -> Result<*mut T, SdkError> {
     refuse_in_store()?;
     Ok(out)
 }
-fn owned(value: String) -> *mut c_char {
-    CString::new(value.replace('\0', " "))
-        .unwrap_or_default()
-        .into_raw()
-}
-
-/// Stores `value` as JSON in `*out`, for the caller to free with `push_string_free`.
-fn put_json(out: *mut *mut c_char, value: &Value) {
-    unsafe { *out = owned(value.to_string()) };
-}
-
 unsafe fn handle<'a>(client: *const PushClient) -> Result<&'a PushClient, SdkError> {
     refuse_in_store()?;
     if client.is_null() {
@@ -457,15 +448,14 @@ pub unsafe extern "C" fn push_bytes_free(data: *mut u8, data_len: usize) {
 /// checked, the schema migrated): call it off the UI thread.
 ///
 /// `config_json`: `{"authUrl", "socketUrl", "databasePath", "host"?, "requestTimeoutMs"?,
-/// "allowInsecureTransport"?, "attachments"?}`; http:// and ws:// URLs beyond this machine
-/// are `invalid` unless `allowInsecureTransport` is true (development clusters only).
-/// `attachments`: true once the app shows image attachments (false: `[image]` text
-/// instead, and `push_client_send_images` fails with `not_available`).
+/// "allowInsecureTransport"?, "attachments"?, "files"?}`; http:// and ws:// URLs beyond this
+/// machine are `invalid` unless `allowInsecureTransport` is true (development clusters only).
+/// `attachments`, `files`: true once the app shows images, files; else text stands in.
 /// `database_key`: NULL for a plain database, or `PUSH_DATABASE_KEY_LEN` bytes that
 /// encrypt the whole file (`wrong_key` if they do not open it); copied, never stored or
-/// logged. A non-zero `database_key_len` with a NULL key is `invalid`. `store`: the app's secret store, owned by the client from now on (released
-/// even when this fails); `invalid` if it has `load` but no `free_value`. `*client` gets
-/// the client.
+/// logged. A non-zero `database_key_len` with a NULL key is `invalid`. `store`: the app's
+/// secret store, owned by the client from now on (released even when this fails); `invalid`
+/// if it has `load` but no `free_value`. `*client` gets the client.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn push_client_open(
     config_json: *const c_char,
@@ -825,7 +815,7 @@ pub(crate) mod tests {
             (auth, gateway)
         });
         let config = CString::new(format!(
-            r#"{{"authUrl":"{}","socketUrl":"{}","databasePath":":memory:"}}"#,
+            r#"{{"authUrl":"{}","socketUrl":"{}","databasePath":":memory:","attachments":true,"files":true}}"#,
             auth.url, gateway.url
         ))
         .unwrap();
@@ -987,7 +977,7 @@ pub(crate) mod tests {
             (auth, gateway)
         });
         let config = CString::new(format!(
-            r#"{{"authUrl":"{}","socketUrl":"{}","databasePath":":memory:"}}"#,
+            r#"{{"authUrl":"{}","socketUrl":"{}","databasePath":":memory:","attachments":true,"files":true}}"#,
             auth.url, gateway.url
         ))
         .unwrap();

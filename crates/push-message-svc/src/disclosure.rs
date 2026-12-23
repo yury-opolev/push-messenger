@@ -18,6 +18,7 @@ use tonic::{Code, Status};
 
 use crate::agent_actions;
 use crate::convert::{contact_state, domain_error, from_micros, invalid, parse_id};
+use crate::grpc::MessagingApi;
 use crate::notify::message;
 use crate::requests::summary;
 
@@ -46,20 +47,37 @@ fn wire_self(status: AuditSelf) -> v1::AuditSelf {
     }
 }
 
-/// The answer to `Identify` for `user`: the features served, and the user's audit
-/// status while audit is on.
+/// The answer to `Identify` for `user`: the features served, the file limits, and the
+/// user's audit status while audit is on.
 pub(crate) async fn identified<S: Store, C: Clock, N: Notifier>(
-    messaging: &Messaging<S, C, N>,
-    calls: bool,
+    api: &MessagingApi<S, C, N>,
     user: UserId,
 ) -> Result<IdentifyResponse, Status> {
+    let messaging = &api.messaging;
     let mut capabilities = Vec::new();
-    if calls {
+    if api.calls.is_some() {
         capabilities.push(Capability::Calls.into());
     }
     if messaging.attachments_enabled() {
         capabilities.push(Capability::Attachments.into());
     }
+    let files = api
+        .attachments
+        .as_ref()
+        .map(|settings| &settings.files)
+        .filter(|files| files.enabled && messaging.attachments_enabled());
+    let (max_file_bytes, quota_remaining) = match files {
+        Some(files) => {
+            capabilities.push(Capability::FileAttachments.into());
+            let used = messaging
+                .attachment_store()
+                .storage_used(user)
+                .await
+                .map_err(domain_error)?;
+            (files.max_bytes, files.quota_remaining(used))
+        }
+        None => (0, None),
+    };
     let audit = messaging.audit_self(user).await.map_err(domain_error)?;
     if audit.is_some() {
         capabilities.push(Capability::AuditDisclosure.into());
@@ -70,6 +88,8 @@ pub(crate) async fn identified<S: Store, C: Clock, N: Notifier>(
     Ok(IdentifyResponse {
         capabilities,
         audit: audit.map(wire_self),
+        attachment_max_file_bytes: max_file_bytes,
+        attachment_quota_remaining: quota_remaining,
     })
 }
 
@@ -304,5 +324,7 @@ pub(crate) fn flags(
     message(user.0, Kind::ConversationFlags(flags))
 }
 
+#[cfg(test)]
+mod files_tests;
 #[cfg(test)]
 mod tests;

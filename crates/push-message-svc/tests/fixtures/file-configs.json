@@ -1,0 +1,358 @@
+{
+  "groups": ["7z", "archive", "audio", "csv", "executables", "gzip", "html", "image", "installers", "json", "log", "markdown", "office", "opendocument", "pdf", "scripts", "svg", "tar", "text", "video", "xml", "zip"],
+  "valid": [
+    {
+      "name": "the defaults",
+      "values": {},
+      "env": {
+        "PUSH_ATTACHMENT_FILES_ENABLED": "true",
+        "PUSH_ATTACHMENT_FILES_POLICY": "allowlist",
+        "PUSH_ATTACHMENT_FILES_ALWAYS_DENY": "executables,scripts,installers",
+        "PUSH_ATTACHMENT_FILES_OVERRIDE_ALWAYS_DENY": "false",
+        "PUSH_ATTACHMENT_MAX_FILE_BYTES": "26214400",
+        "PUSH_ATTACHMENT_STORAGE_PER_USER_BYTES": "2147483648",
+        "PUSH_ATTACHMENT_REQUIRE_UPLOAD_DIGEST": "true",
+        "PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS": "2",
+        "PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE": "10",
+        "PUSH_ATTACHMENT_UPLOAD_CHUNK_BYTES": "8388608",
+        "PUSH_ATTACHMENT_UPLOAD_MAX_OPEN_SESSIONS": "4",
+        "PUSH_ATTACHMENT_UPLOAD_SESSION_TTL_SECONDS": "86400",
+        "PUSH_ATTACHMENT_SCAN_MODE": "none",
+        "PUSH_ATTACHMENT_SCAN_IMAGES": "false",
+        "PUSH_ATTACHMENT_SCAN_CONCURRENCY": "2",
+        "PUSH_ATTACHMENT_SCAN_QUARANTINE_RETENTION_DAYS": "0",
+        "PUSH_ATTACHMENT_SCAN_ALLOW_HTTP": "false",
+        "PUSH_ATTACHMENT_SCAN_TIMEOUT_SECONDS": "120",
+        "PUSH_ATTACHMENT_SCAN_RETRIES": "2"
+      }
+    },
+    {
+      "name": "a scanning hook for files and images",
+      "values": {
+        "attachments": {
+          "files": {"enabled": true},
+          "scan": {
+            "mode": "hook",
+            "images": true,
+            "concurrency": 8,
+            "quarantineRetentionDays": 30,
+            "hook": {"url": "https://scanner.scan.svc/scan", "timeoutSeconds": 300, "retries": 0}
+          }
+        }
+      },
+      "env": {
+        "PUSH_ATTACHMENT_SCAN_MODE": "hook",
+        "PUSH_ATTACHMENT_SCAN_URL": "https://scanner.scan.svc/scan",
+        "PUSH_ATTACHMENT_SCAN_IMAGES": "true",
+        "PUSH_ATTACHMENT_SCAN_CONCURRENCY": "8",
+        "PUSH_ATTACHMENT_SCAN_QUARANTINE_RETENTION_DAYS": "30",
+        "PUSH_ATTACHMENT_SCAN_TIMEOUT_SECONDS": "300",
+        "PUSH_ATTACHMENT_SCAN_RETRIES": "0"
+      }
+    },
+    {
+      "name": "a plain http scanner inside the cluster",
+      "values": {
+        "attachments": {
+          "scan": {"mode": "hook", "hook": {"url": "http://clamav.scan.svc:8080/scan", "allowHttp": true}}
+        }
+      },
+      "env": {
+        "PUSH_ATTACHMENT_SCAN_MODE": "hook",
+        "PUSH_ATTACHMENT_SCAN_URL": "http://clamav.scan.svc:8080/scan",
+        "PUSH_ATTACHMENT_SCAN_ALLOW_HTTP": "true"
+      }
+    },
+    {
+      "name": "every file setting",
+      "values": {
+        "attachments": {
+          "quota": {"perUserBytes": 0},
+          "files": {
+            "enabled": true,
+            "policy": "denylist",
+            "allow": ["Text", " zip "],
+            "deny": ["pdf", "application/x-custom"],
+            "alwaysDeny": ["scripts"],
+            "overrideAlwaysDeny": true,
+            "maxBytes": 1000,
+            "bytesPerDay": 5000,
+            "maxConcurrentUploads": 5,
+            "maxPerMessage": 20,
+            "requireUploadDigest": false,
+            "uploadSessions": {"chunkBytes": 1048576, "maxOpen": 8, "ttlSeconds": 3600}
+          },
+          "hashBlocklist": {"digests": ["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"], "reloadSeconds": 5}
+        }
+      },
+      "env": {
+        "PUSH_ATTACHMENT_FILES_ENABLED": "true",
+        "PUSH_ATTACHMENT_FILES_POLICY": "denylist",
+        "PUSH_ATTACHMENT_FILES_ALLOW": "Text, zip ",
+        "PUSH_ATTACHMENT_FILES_DENY": "pdf,application/x-custom",
+        "PUSH_ATTACHMENT_FILES_ALWAYS_DENY": "scripts",
+        "PUSH_ATTACHMENT_FILES_OVERRIDE_ALWAYS_DENY": "true",
+        "PUSH_ATTACHMENT_MAX_FILE_BYTES": "1000",
+        "PUSH_ATTACHMENT_FILE_BYTES_PER_DAY": "5000",
+        "PUSH_ATTACHMENT_STORAGE_PER_USER_BYTES": "0",
+        "PUSH_ATTACHMENT_REQUIRE_UPLOAD_DIGEST": "false",
+        "PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS": "5",
+        "PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE": "20",
+        "PUSH_ATTACHMENT_UPLOAD_CHUNK_BYTES": "1048576",
+        "PUSH_ATTACHMENT_UPLOAD_MAX_OPEN_SESSIONS": "8",
+        "PUSH_ATTACHMENT_UPLOAD_SESSION_TTL_SECONDS": "3600",
+        "PUSH_ATTACHMENT_HASH_BLOCKLIST_FILE": "/etc/push/attachment-blocklist/sha256.txt",
+        "PUSH_ATTACHMENT_HASH_BLOCKLIST_RELOAD_SECONDS": "5"
+      }
+    },
+    {
+      "name": "100 MiB files in an object store",
+      "values": {
+        "attachments": {
+          "store": {"type": "objectStore", "objectStore": {"url": "file:///var/lib/push/blobs"}},
+          "encryption": {"allowUnencrypted": true},
+          "files": {"enabled": true, "maxBytes": 104857600}
+        }
+      },
+      "env": {
+        "PUSH_ATTACHMENT_STORE": "object-store",
+        "PUSH_ATTACHMENT_STORE_URL": "file:///var/lib/push/blobs",
+        "PUSH_ATTACHMENT_ALLOW_UNENCRYPTED": "true",
+        "PUSH_ATTACHMENT_MAX_FILE_BYTES": "104857600"
+      }
+    },
+    {
+      "name": "250 MiB files in an object store while audit copies the bytes",
+      "values": {
+        "attachments": {
+          "store": {"type": "objectStore", "objectStore": {"url": "file:///var/lib/push/blobs"}},
+          "encryption": {"allowUnencrypted": true},
+          "files": {"enabled": true, "maxBytes": 262144000}
+        },
+        "audit": {
+          "enabled": true,
+          "attachments": "bytes",
+          "retention": {"days": 365, "deletedAccountDays": 365},
+          "sink": {"primary": {"type": "immutableBlob", "provider": "azure", "container": "audit-trail", "keyRef": "audit-trail-key"}}
+        }
+      },
+      "env": {
+        "PUSH_ATTACHMENT_STORE": "object-store",
+        "PUSH_ATTACHMENT_STORE_URL": "file:///var/lib/push/blobs",
+        "PUSH_ATTACHMENT_ALLOW_UNENCRYPTED": "true",
+        "PUSH_ATTACHMENT_MAX_FILE_BYTES": "262144000"
+      }
+    },
+    {
+      "name": "250 MiB files in an object store",
+      "values": {
+        "attachments": {
+          "store": {"type": "objectStore", "objectStore": {"url": "file:///var/lib/push/blobs"}},
+          "encryption": {"allowUnencrypted": true},
+          "files": {"enabled": true, "maxBytes": 262144000}
+        }
+      },
+      "env": {
+        "PUSH_ATTACHMENT_STORE": "object-store",
+        "PUSH_ATTACHMENT_STORE_URL": "file:///var/lib/push/blobs",
+        "PUSH_ATTACHMENT_ALLOW_UNENCRYPTED": "true",
+        "PUSH_ATTACHMENT_MAX_FILE_BYTES": "262144000"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "no file bytes",
+      "values": {"attachments": {"files": {"maxBytes": 0}}},
+      "chart": "attachments.files.maxBytes must be an integer from 1 to 26214400",
+      "env": {"PUSH_ATTACHMENT_MAX_FILE_BYTES": "0"},
+      "variable": "PUSH_ATTACHMENT_MAX_FILE_BYTES"
+    },
+    {
+      "name": "over 25 MiB with the PostgreSQL byte store",
+      "values": {"attachments": {"files": {"maxBytes": 26214401}}},
+      "chart": "attachments.files.maxBytes must be an integer from 1 to 26214400",
+      "env": {"PUSH_ATTACHMENT_MAX_FILE_BYTES": "26214401"},
+      "variable": "PUSH_ATTACHMENT_MAX_FILE_BYTES"
+    },
+    {
+      "name": "over 250 MiB in an object store",
+      "values": {
+        "attachments": {
+          "store": {"type": "objectStore", "objectStore": {"url": "file:///var/lib/push/blobs"}},
+          "encryption": {"allowUnencrypted": true},
+          "files": {"maxBytes": 262144001}
+        }
+      },
+      "chart": "attachments.files.maxBytes must be an integer from 1 to 262144000",
+      "env": {
+        "PUSH_ATTACHMENT_STORE": "object-store",
+        "PUSH_ATTACHMENT_STORE_URL": "file:///var/lib/push/blobs",
+        "PUSH_ATTACHMENT_ALLOW_UNENCRYPTED": "true",
+        "PUSH_ATTACHMENT_MAX_FILE_BYTES": "262144001"
+      },
+      "variable": "PUSH_ATTACHMENT_MAX_FILE_BYTES"
+    },
+    {
+      "name": "a daily limit under one file",
+      "values": {"attachments": {"files": {"maxBytes": 1000, "bytesPerDay": 999}}},
+      "chart": "attachments.files.bytesPerDay must be an integer from 1000 to",
+      "env": {"PUSH_ATTACHMENT_MAX_FILE_BYTES": "1000", "PUSH_ATTACHMENT_FILE_BYTES_PER_DAY": "999"},
+      "variable": "PUSH_ATTACHMENT_FILE_BYTES_PER_DAY"
+    },
+    {
+      "name": "a negative storage quota",
+      "values": {"attachments": {"quota": {"perUserBytes": -1}}},
+      "chart": "attachments.quota.perUserBytes must be an integer from 0 to",
+      "env": {"PUSH_ATTACHMENT_STORAGE_PER_USER_BYTES": "-1"},
+      "variable": "PUSH_ATTACHMENT_STORAGE_PER_USER_BYTES"
+    },
+    {
+      "name": "an unknown allowed group",
+      "values": {"attachments": {"files": {"allow": ["pdf", "spreadsheets"]}}},
+      "chart": "\"spreadsheets\" is neither a file group nor a media type",
+      "env": {"PUSH_ATTACHMENT_FILES_ALLOW": "pdf,spreadsheets"},
+      "variable": "PUSH_ATTACHMENT_FILES_ALLOW"
+    },
+    {
+      "name": "an unknown denied entry",
+      "values": {"attachments": {"files": {"deny": ["nope"]}}},
+      "chart": "attachments.files.deny: \"nope\"",
+      "env": {"PUSH_ATTACHMENT_FILES_DENY": "nope"},
+      "variable": "PUSH_ATTACHMENT_FILES_DENY"
+    },
+    {
+      "name": "an unknown always-denied entry",
+      "values": {"attachments": {"files": {"alwaysDeny": ["bad type"]}}},
+      "chart": "attachments.files.alwaysDeny: \"bad type\"",
+      "env": {"PUSH_ATTACHMENT_FILES_ALWAYS_DENY": "bad type"},
+      "variable": "PUSH_ATTACHMENT_FILES_ALWAYS_DENY"
+    },
+    {
+      "name": "an unknown policy",
+      "values": {"attachments": {"files": {"policy": "everything"}}},
+      "chart": "attachments.files.policy must be allowlist, denylist or any",
+      "env": {"PUSH_ATTACHMENT_FILES_POLICY": "everything"},
+      "variable": "PUSH_ATTACHMENT_FILES_POLICY"
+    },
+    {
+      "name": "too many concurrent file uploads",
+      "values": {"attachments": {"files": {"maxConcurrentUploads": 65}}},
+      "chart": "attachments.files.maxConcurrentUploads must be an integer from 1 to 64",
+      "env": {"PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS": "65"},
+      "variable": "PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS"
+    },
+    {
+      "name": "no files in a message",
+      "values": {"attachments": {"files": {"maxPerMessage": 0}}},
+      "chart": "attachments.files.maxPerMessage must be an integer from 1 to 20",
+      "env": {"PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE": "0"},
+      "variable": "PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE"
+    },
+    {
+      "name": "more files in a message than a message carries",
+      "values": {"attachments": {"files": {"maxPerMessage": 21}}},
+      "chart": "attachments.files.maxPerMessage must be an integer from 1 to 20",
+      "env": {"PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE": "21"},
+      "variable": "PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE"
+    },
+    {
+      "name": "a chunk under one MiB",
+      "values": {"attachments": {"files": {"uploadSessions": {"chunkBytes": 1048575}}}},
+      "chart": "attachments.files.uploadSessions.chunkBytes must be an integer from 1048576 to 67108864",
+      "env": {"PUSH_ATTACHMENT_UPLOAD_CHUNK_BYTES": "1048575"},
+      "variable": "PUSH_ATTACHMENT_UPLOAD_CHUNK_BYTES"
+    },
+    {
+      "name": "a chunk over 64 MiB",
+      "values": {"attachments": {"files": {"uploadSessions": {"chunkBytes": 67108865}}}},
+      "chart": "attachments.files.uploadSessions.chunkBytes must be an integer from 1048576 to 67108864",
+      "env": {"PUSH_ATTACHMENT_UPLOAD_CHUNK_BYTES": "67108865"},
+      "variable": "PUSH_ATTACHMENT_UPLOAD_CHUNK_BYTES"
+    },
+    {
+      "name": "no open upload sessions",
+      "values": {"attachments": {"files": {"uploadSessions": {"maxOpen": 0}}}},
+      "chart": "attachments.files.uploadSessions.maxOpen must be an integer from 1 to 32",
+      "env": {"PUSH_ATTACHMENT_UPLOAD_MAX_OPEN_SESSIONS": "0"},
+      "variable": "PUSH_ATTACHMENT_UPLOAD_MAX_OPEN_SESSIONS"
+    },
+    {
+      "name": "an upload session that lives over a week",
+      "values": {"attachments": {"files": {"uploadSessions": {"ttlSeconds": 604801}}}},
+      "chart": "attachments.files.uploadSessions.ttlSeconds must be an integer from 60 to 604800",
+      "env": {"PUSH_ATTACHMENT_UPLOAD_SESSION_TTL_SECONDS": "604801"},
+      "variable": "PUSH_ATTACHMENT_UPLOAD_SESSION_TTL_SECONDS"
+    },
+    {
+      "name": "a blocklist that is never read",
+      "values": {"attachments": {"hashBlocklist": {"reloadSeconds": 0}}},
+      "chart": "attachments.hashBlocklist.reloadSeconds must be an integer from 1 to 3600",
+      "env": {"PUSH_ATTACHMENT_HASH_BLOCKLIST_RELOAD_SECONDS": "0"},
+      "variable": "PUSH_ATTACHMENT_HASH_BLOCKLIST_RELOAD_SECONDS"
+    },
+    {
+      "name": "files that are not a switch",
+      "values": {"attachments": {"files": {"enabled": "yes"}}},
+      "chart": "attachments.files.enabled must be true or false",
+      "env": {"PUSH_ATTACHMENT_FILES_ENABLED": "yes"},
+      "variable": "PUSH_ATTACHMENT_FILES_ENABLED"
+    },
+    {
+      "name": "an upload digest that is not a switch",
+      "values": {"attachments": {"files": {"requireUploadDigest": "maybe"}}},
+      "chart": "attachments.files.requireUploadDigest must be true or false",
+      "env": {"PUSH_ATTACHMENT_REQUIRE_UPLOAD_DIGEST": "maybe"},
+      "variable": "PUSH_ATTACHMENT_REQUIRE_UPLOAD_DIGEST"
+    },
+    {
+      "name": "a scan mode that is not known",
+      "values": {"attachments": {"scan": {"mode": "clamav"}}},
+      "chart": "attachments.scan.mode must be none or hook",
+      "env": {"PUSH_ATTACHMENT_SCAN_MODE": "clamav"},
+      "variable": "PUSH_ATTACHMENT_SCAN_MODE"
+    },
+    {
+      "name": "a hook without a URL",
+      "values": {"attachments": {"scan": {"mode": "hook"}}},
+      "chart": "attachments.scan.hook.url is required with attachments.scan.mode hook",
+      "env": {"PUSH_ATTACHMENT_SCAN_MODE": "hook"},
+      "variable": "PUSH_ATTACHMENT_SCAN_URL"
+    },
+    {
+      "name": "a hook over plain http",
+      "values": {"attachments": {"scan": {"mode": "hook", "hook": {"url": "http://scanner/scan"}}}},
+      "chart": "attachments.scan.hook.url must be an https URL",
+      "env": {"PUSH_ATTACHMENT_SCAN_MODE": "hook", "PUSH_ATTACHMENT_SCAN_URL": "http://scanner/scan"},
+      "variable": "PUSH_ATTACHMENT_SCAN_URL"
+    },
+    {
+      "name": "a scan that never ends",
+      "values": {"attachments": {"scan": {"hook": {"timeoutSeconds": 0}}}},
+      "chart": "attachments.scan.hook.timeoutSeconds must be an integer from 1 to 3600",
+      "env": {"PUSH_ATTACHMENT_SCAN_TIMEOUT_SECONDS": "0"},
+      "variable": "PUSH_ATTACHMENT_SCAN_TIMEOUT_SECONDS"
+    },
+    {
+      "name": "too many scan retries",
+      "values": {"attachments": {"scan": {"hook": {"retries": 11}}}},
+      "chart": "attachments.scan.hook.retries must be an integer from 0 to 10",
+      "env": {"PUSH_ATTACHMENT_SCAN_RETRIES": "11"},
+      "variable": "PUSH_ATTACHMENT_SCAN_RETRIES"
+    },
+    {
+      "name": "too many scans at once",
+      "values": {"attachments": {"scan": {"concurrency": 33}}},
+      "chart": "attachments.scan.concurrency must be an integer from 1 to 32",
+      "env": {"PUSH_ATTACHMENT_SCAN_CONCURRENCY": "33"},
+      "variable": "PUSH_ATTACHMENT_SCAN_CONCURRENCY"
+    },
+    {
+      "name": "a quarantine kept for over a year",
+      "values": {"attachments": {"scan": {"quarantineRetentionDays": 366}}},
+      "chart": "attachments.scan.quarantineRetentionDays must be an integer from 0 to 365",
+      "env": {"PUSH_ATTACHMENT_SCAN_QUARANTINE_RETENTION_DAYS": "366"},
+      "variable": "PUSH_ATTACHMENT_SCAN_QUARANTINE_RETENTION_DAYS"
+    }
+  ]
+}

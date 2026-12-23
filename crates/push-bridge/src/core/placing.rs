@@ -153,6 +153,8 @@ pub(super) enum ContactDone {
     Left(ConversationId, Vec<Message>),
     /// Who wrote the texts that were lost.
     Named(Lost),
+    /// A message's files were received, in the background, for the owner or a contact.
+    Files(super::files::Arrived),
     /// Whom the message of the waiting request `id` is for; `None`: nobody says.
     RecipientChecked {
         id: u64,
@@ -174,6 +176,7 @@ impl<M: Messenger> Core<M> {
             ContactDone::Asked { key, facts } => self.asked(key, facts).await,
             ContactDone::Left(conversation, texts) => self.left_read(conversation, texts).await,
             ContactDone::Named(lost) => self.lost_named(lost),
+            ContactDone::Files(arrived) => self.files_arrived(arrived).await,
             ContactDone::RecipientChecked { id, recipient } => {
                 self.recipient_checked(id, recipient).await;
             }
@@ -291,7 +294,8 @@ impl<M: Messenger> Core<M> {
     /// backend anyway.
     fn lighten(&self, mut message: Message) -> Message {
         let sender = self.known_peer(message.sender_id);
-        let unsure = self.inbound == push_sdk::InboundPolicy::OwnerAgents && sender.is_none();
+        let unsure =
+            self.intake.messages == push_sdk::InboundPolicy::OwnerAgents && sender.is_none();
         if !unsure && !self.inbound_allows(sender) {
             message.body = None;
             message.attachments.clear();
@@ -369,7 +373,7 @@ impl<M: Messenger> Core<M> {
         chat.is_asked = true;
         let question = Question {
             key,
-            needs_profile: self.inbound == push_sdk::InboundPolicy::OwnerAgents,
+            needs_profile: self.intake.messages == push_sdk::InboundPolicy::OwnerAgents,
             fallback,
         };
         question.ask(facts, self.messenger.clone(), self.internal.clone());

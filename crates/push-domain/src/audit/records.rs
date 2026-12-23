@@ -1,8 +1,9 @@
 //! The records of messages, edits and deletes, built inside the chat transaction.
 
 use push_audit::record::chat::{
-    Attachment as RecordAttachment, AttachmentProof, CardAnswer, ContentType as RecordContentType,
-    MessageDeleted, MessageEdited, MessageSent,
+    Attachment as RecordAttachment, AttachmentKind as RecordAttachmentKind, AttachmentProof,
+    CardAnswer, ContentType as RecordContentType, MessageDeleted, MessageEdited, MessageSent,
+    ScanState as RecordScan,
 };
 use push_audit::record::{Payload, RecordKind, Timestamp};
 use push_audit::{Content, EventFamily, SinkFailure};
@@ -11,6 +12,7 @@ use super::attachment_copy::{Copying, proof};
 use super::transition::announce;
 use super::{AuditSettings, Queued, Recording, current, evaluate, queue};
 use crate::attachments::Attachment;
+use crate::attachments::files::{AttachmentKind, ScanState};
 use crate::correlation::SendCorrelation;
 use crate::error::{DomainError, DomainResult};
 use crate::ids::{ConversationId, MessageId};
@@ -225,13 +227,30 @@ pub(super) async fn attachments<T: Tx>(
     Ok(listed)
 }
 
-/// An attachment's metadata with the proof of its bytes.
+/// An attachment's metadata with the proof of its bytes. The name is the cleaned one stored at
+/// upload, so the trail never holds a name the sender could use to forge a path or a display.
 fn record_attachment(attachment: &Attachment, proof: AttachmentProof) -> RecordAttachment {
+    let file = &attachment.file;
     RecordAttachment {
         attachment_id: attachment.id.0,
-        name: String::new(),
+        name: file.file_name.clone(),
         content_type: attachment.media_type.clone(),
         size: attachment.size,
         proof,
+        kind: match file.kind {
+            AttachmentKind::Image => RecordAttachmentKind::Image,
+            AttachmentKind::File => RecordAttachmentKind::File,
+        },
+        scan_state: record_scan_state(file.scan_state),
+    }
+}
+
+/// The state a record keeps of a file's scan.
+pub(super) fn record_scan_state(state: ScanState) -> RecordScan {
+    match state {
+        ScanState::None => RecordScan::None,
+        ScanState::Pending => RecordScan::Pending,
+        ScanState::Clean => RecordScan::Clean,
+        ScanState::Quarantined => RecordScan::Quarantined,
     }
 }

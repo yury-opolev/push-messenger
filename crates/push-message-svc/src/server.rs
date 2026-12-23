@@ -13,10 +13,9 @@ use push_credentials::startup::{redis_permanent, retry};
 use push_credentials::{
     AuthMode, AzureConfig, RedisConnector, Rejected, ReloadableSecret, SecretReloader,
 };
-use push_domain::{DomainError, Quota};
+use push_domain::DomainError;
 use push_proto::internal::v1::accounts_server::AccountsServer;
 use push_proto::internal::v1::agent_owners_server::AgentOwnersServer;
-use push_proto::internal::v1::attachments_server::AttachmentsServer;
 use push_proto::internal::v1::calls_server::CallsServer;
 use push_proto::internal::v1::directory_server::DirectoryServer;
 use push_proto::internal::v1::messaging_server::MessagingServer;
@@ -27,9 +26,11 @@ use tokio_stream::wrappers::TcpListenerStream;
 use tokio_util::sync::CancellationToken;
 
 use crate::Listeners;
-use crate::attachments::{AttachmentSettings, AttachmentsApi, LinkKeys, run_garbage_collection};
+use crate::attachment_settings::attachment_settings;
+use crate::attachment_tasks::spawn_attachment_tasks;
+use crate::attachments::{AttachmentsApi, attachment_routes};
 use crate::calls::{CallHistory, CallHistoryApi, CallService, CallsApi, RedisCalls};
-use crate::config::{AttachmentsConfig, Config, token_pair};
+use crate::config::{Config, token_pair};
 use crate::grpc::{AccountsApi, DirectoryApi, InternalToken, InternalTokens, MessagingApi};
 use crate::metrics::Metrics;
 use crate::notify::RedisNotifier;
@@ -185,7 +186,7 @@ pub async fn serve(
         store.clone(),
         notifier,
         &config.agents,
-        attachments.is_some(),
+        attachments.as_ref(),
     )?);
     // Before readiness and serving, so clients find the built-ins in the first catalog and
     // a run with audit on has its generation.
@@ -235,6 +236,7 @@ pub async fn serve(
     if let Some(calls) = &calls {
         messaging_api = messaging_api.with_calls(Arc::clone(calls) as Arc<dyn CallsApi>);
     }
+    let mut owners_api = AgentOwnersApi::new(Arc::clone(&messaging));
     if let Some(attachments) = &attachments {
         tracing::info!(
             max_bytes = attachments.max_bytes,
@@ -242,11 +244,10 @@ pub async fn serve(
             "attachments are enabled"
         );
         messaging_api = messaging_api.with_attachments(attachments.clone());
+        owners_api = owners_api.with_attachments(attachments.clone());
+        attachments.watch_blocklist(&shutdown);
     }
-    let mut owners_api = AgentOwnersApi::new(Arc::clone(&messaging));
-    if let Some(settings) = &attachments {
-        owners_api = owners_api.with_attachments(settings.clone());
-    }
+    let scan = crate::scan::scan_tasks(&messaging, &attachment_bytes, attachments.as_ref())?;
     let attachments_api = AttachmentsApi::new(Arc::clone(&messaging), attachments)
         .with_bytes(attachment_bytes.clone());
 
@@ -289,12 +290,9 @@ pub async fn serve(
     );
     servers.spawn(
         tonic::transport::Server::builder()
+            .add_routes(attachment_routes(attachments_api, messaging_token.clone()))
             .add_service(MessagingServer::with_interceptor(
                 messaging_api,
-                messaging_token.clone(),
-            ))
-            .add_service(AttachmentsServer::with_interceptor(
-                attachments_api,
                 messaging_token,
             ))
             .serve_with_incoming_shutdown(
@@ -355,14 +353,7 @@ pub async fn serve(
             Ok(())
         });
     }
-    {
-        let shutdown = shutdown.clone();
-        let messaging = Arc::clone(&messaging);
-        servers.spawn(async move {
-            run_garbage_collection(messaging, shutdown).await;
-            Ok(())
-        });
-    }
+    spawn_attachment_tasks(&mut servers, &messaging, scan, &shutdown);
     {
         let shutdown = shutdown.clone();
         let every = config.agents.sweep;
@@ -395,39 +386,6 @@ pub async fn serve(
 /// A configured duration as a domain time span.
 pub(crate) fn delta(duration: Duration) -> chrono::TimeDelta {
     chrono::TimeDelta::from_std(duration).unwrap_or(chrono::TimeDelta::MAX)
-}
-
-/// The attachment settings when attachments are enabled, their link keys registered with
-/// `reloader` so a rotated key file applies from the next link on.
-fn attachment_settings(
-    reloader: &SecretReloader,
-    config: &AttachmentsConfig,
-) -> anyhow::Result<Option<AttachmentSettings>> {
-    let (true, Some(key)) = (config.enabled, config.link_key.as_deref()) else {
-        return Ok(None);
-    };
-    let keys = reloader
-        .watch(
-            ("PUSH_ATTACHMENT_LINK_KEY", key),
-            config
-                .link_key_secondary
-                .as_deref()
-                .map(|secondary| ("PUSH_ATTACHMENT_LINK_KEY_SECONDARY", secondary)),
-            LinkKeys::build,
-        )
-        .map_err(crate::config::problem)?;
-    Ok(Some(AttachmentSettings {
-        keys,
-        max_bytes: config.max_bytes,
-        max_pixels: config.max_pixels,
-        quota: Quota {
-            uploads_per_hour: config.uploads_per_hour,
-            bytes_per_day: config.bytes_per_day,
-        },
-        link_ttl: delta(config.link_ttl),
-        max_concurrent_decodes: config.max_concurrent_decodes,
-        max_concurrent_uploads: config.max_concurrent_uploads,
-    }))
 }
 
 /// One internal API's token variables, primary then secondary, with their start-up values.

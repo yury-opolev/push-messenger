@@ -114,6 +114,11 @@ message Ready {
   // The user's own audit status (docs/audit-trail.md). Set only while the server records
   // for the audit trail.
   AuditSelf audit = 6;
+  // Maximum bytes per file when CAPABILITY_FILE_ATTACHMENTS is offered; zero means unknown.
+  uint64 attachment_max_file_bytes = 7;
+  // Bytes of file storage the user has left, when CAPABILITY_FILE_ATTACHMENTS is offered and
+  // the server limits storage. Absent means unlimited or unknown.
+  optional uint64 attachment_quota_remaining = 8;
 }
 
 // The user's own audit status, for settings and profile screens.
@@ -171,6 +176,10 @@ enum Capability {
   // Agent action records (docs/audit-trail.md). In Identify: the client sends
   // RecordAgentActions. In Ready: the server accepts it for this agent.
   CAPABILITY_AGENT_ACTIONS = 4;
+  // File attachments (docs/attachments.md). In Identify: the client can show and fetch files
+  // on Deliver. In Ready: the server takes and serves files. Without it on either side the
+  // client receives each file as the text fallback [file: name, size] with no link.
+  CAPABILITY_FILE_ATTACHMENTS = 5;
 }
 
 // A fresh access token for an identified connection (spec §7.3), sent after
@@ -393,7 +402,22 @@ message Deliver {
   repeated Attachment attachments = 18;
 }
 
-// An image attached to a message (docs/attachments.md).
+// What an attachment is. Old servers never set it: UNSPECIFIED means IMAGE.
+enum AttachmentKind {
+  ATTACHMENT_KIND_UNSPECIFIED = 0;
+  ATTACHMENT_KIND_IMAGE = 1;
+  ATTACHMENT_KIND_FILE = 2;
+}
+
+// Where a file is in the server's content scan. Images are always CLEAN.
+enum ScanState {
+  SCAN_STATE_UNSPECIFIED = 0;
+  SCAN_STATE_PENDING = 1;
+  SCAN_STATE_CLEAN = 2;
+  SCAN_STATE_QUARANTINED = 3;
+}
+
+// An image or a file attached to a message (docs/attachments.md).
 message Attachment {
   // 16 bytes.
   bytes attachment_id = 1;
@@ -408,6 +432,12 @@ message Attachment {
   bytes thumbnail = 6;
   // SHA-256 of the stored image, 32 bytes.
   bytes sha256 = 7;
+  // Image or file; UNSPECIFIED (an old server) means image.
+  AttachmentKind kind = 8;
+  // The file's cleaned name, such as eport.pdf; empty for images.
+  string file_name = 9;
+  // The file's scan state; UNSPECIFIED means clean.
+  ScanState scan_state = 10;
 }
 
 // "I have everything up to seq in this conversation."
@@ -729,6 +759,8 @@ message AgentSettings {
   OutgoingPolicy groups = 4;
   // Calls to someone other than the owner.
   OutgoingPolicy calls = 5;
+  // Files from senders other than the owner; UNSPECIFIED means the owner only.
+  InboundPolicy files = 6;
 }
 
 enum OutgoingKind {
@@ -1161,6 +1193,12 @@ enum ErrorCode {
   // RedeemInvite: the audit notice changed since the user confirmed it. Error.audit holds
   // the current notice; show it, and redeem again with that confirmation.
   ERROR_CODE_AUDIT_NOTICE_CHANGED = 37;
+  // Send: an attachment is quarantined, blocked or still pending where policy forbids
+  // sending it. Upload another file.
+  ERROR_CODE_ATTACHMENT_BLOCKED = 38;
+  // Download of a file whose content scan has no verdict yet. Try again shortly; the entry is
+  // delivered again when the verdict comes. Servers before this code answer NOT_AVAILABLE.
+  ERROR_CODE_SCAN_PENDING = 39;
 }
 
 message Error {

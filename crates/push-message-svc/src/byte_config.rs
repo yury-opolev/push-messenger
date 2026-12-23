@@ -63,6 +63,11 @@ fn invalid(name: &str) -> DomainError {
 }
 
 impl ByteConfig {
+    /// Whether bytes go to the PostgreSQL store, which holds no more than 25 MiB a file.
+    pub fn is_postgres(&self) -> bool {
+        self.get("PUSH_ATTACHMENT_STORE").unwrap_or("postgres") == "postgres"
+    }
+
     pub fn from_lookup(lookup: &impl Fn(&str) -> Option<String>) -> DomainResult<Self> {
         let values = VARIABLES
             .iter()
@@ -249,6 +254,7 @@ mod tests {
             thumbnail: vec![],
             created_at: now,
             claimed_at: None,
+            file: push_domain::FileMeta::default(),
         };
         let quota = Quota {
             uploads_per_hour: 1,

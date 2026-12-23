@@ -1205,6 +1205,8 @@ mod tests {
             ("PUT", "outgoing-policy"),
             ("GET", "inbound-policy"),
             ("PUT", "inbound-policy"),
+            ("GET", "files-policy"),
+            ("PUT", "files-policy"),
             ("GET", "outgoing"),
             ("POST", &format!("outgoing/{OTHER}/approve")),
             ("POST", &format!("outgoing/{OTHER}/decline")),

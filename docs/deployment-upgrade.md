@@ -561,11 +561,29 @@ then upgrade again with it enabled.
 
 Before enabling, check the ingress controller's request body limit on `/v1/attachments`
 (`ingress.attachmentAnnotations`, e.g. ingress-nginx's
-`nginx.ingress.kubernetes.io/proxy-body-size: "12m"`), message-svc's memory limit (the
+`nginx.ingress.kubernetes.io/proxy-body-size: "27m"` and
+`nginx.ingress.kubernetes.io/proxy-request-buffering: "off"` for files), message-svc's memory limit (the
 chart default rises to `1Gi`, and its request to `256Mi`) and the database growth to expect
 ([deployment-configuration.md](deployment-configuration.md#image-attachments)). To
 disable attachments again, set `attachments.enabled: false`: stored images stay in the
 configured byte store, and clients see `[image]` text instead.
+
+### Files on by default
+
+`attachments.files.enabled` is now `true`. A deployment that already runs attachments
+takes files on its next `helm upgrade`. What to check first:
+
+- **Memory.** The chart now refuses a message-svc memory limit below the sum of the image
+  buffers, `files.maxConcurrentUploads` times the smaller of `files.maxBytes` and 100 MiB,
+  and about 100 MiB. With the defaults that is 721172480 bytes (about 688 Mi). A limit of
+  640 Mi to 680 Mi worked before and now fails the upgrade. Raise
+  `messageSvc.resources.limits.memory` to at least that sum, or set
+  `attachments.files.enabled: false`.
+- **Migrations.** Migrations `0033` to `0035` run first. Run `push-message-svc migrate`
+  as for any upgrade.
+- **Order.** Upgrade message-svc, then the gateway, then auth-svc.
+- **Old clients.** A client that does not know files reads each file as the text
+  `[file: name, size]`. Set `files.enabled: false` until every client is new.
 
 ### Optional encrypted/object byte storage
 

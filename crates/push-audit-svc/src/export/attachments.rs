@@ -1,7 +1,7 @@
 //! The attachments that the records of an export refer to, listed with what the trail keeps of
 //! them. With a copy of the bytes in the archive, the package holds the bytes too ([`super::copies`]).
 
-use push_audit::record::chat::{Attachment, AttachmentProof};
+use push_audit::record::chat::{Attachment, AttachmentKind, AttachmentProof};
 use push_audit::record::{Body, Payload};
 use push_audit::{Hash, decode_line};
 use serde::Serialize;
@@ -13,6 +13,7 @@ pub struct AttachmentEntry {
     pub record_id: Uuid,
     pub attachment_id: Uuid,
     pub name: String,
+    pub kind: AttachmentKind,
     pub content_type: String,
     pub size: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -63,6 +64,7 @@ fn entry(record_id: Uuid, attachment: &Attachment) -> AttachmentEntry {
         record_id,
         attachment_id: attachment.attachment_id,
         name: attachment.name.clone(),
+        kind: attachment.kind,
         content_type: attachment.content_type.clone(),
         size: attachment.size,
         sha256,

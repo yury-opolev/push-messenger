@@ -17,10 +17,15 @@ pub(crate) struct Offer {
     /// Attachments are offered and the client advertised them; otherwise every `Deliver`
     /// goes through the fallback ([`crate::fallback`]).
     pub(crate) attachments_active: bool,
+    /// Files are offered and the client advertised them too; otherwise its files reach it
+    /// as text.
+    pub(crate) files_active: bool,
     /// The client shows audit disclosure; otherwise audit entries go through the fallback.
     pub(crate) audit_active: bool,
     /// The user's audit status for `Ready`, while message-svc records for the audit trail.
     pub(crate) audit: Option<AuditSelf>,
+    /// The file size limit and the user's storage left, for Ready when files are offered.
+    pub(crate) file_limits: (u64, Option<u64>),
 }
 
 /// What the server offers a connection: each feature the gateway has enabled
@@ -45,6 +50,9 @@ pub(crate) fn offer(
     };
     let calls_active = active(calls_enabled, Capability::Calls);
     let attachments_active = active(attachments_enabled, Capability::Attachments);
+    let files_active = served(attachments_enabled, Capability::Attachments)
+        && active(true, Capability::FileAttachments)
+        && attachments_active;
     active(true, Capability::AuditDisclosure);
     // Only agents send actions, so Ready lists the feature for a client that advertised it.
     if served(true, Capability::AgentActions)
@@ -56,8 +64,13 @@ pub(crate) fn offer(
         capabilities,
         calls_active,
         attachments_active,
+        files_active,
         audit_active: advertised.contains(&i32::from(Capability::AuditDisclosure)),
         audit: response.audit,
+        file_limits: (
+            response.attachment_max_file_bytes,
+            response.attachment_quota_remaining,
+        ),
     }
 }
 
@@ -66,6 +79,7 @@ impl Offer {
     pub(crate) fn shown(&self) -> Shown {
         Shown {
             attachments: self.attachments_active,
+            files: self.files_active,
             audit: self.audit_active,
         }
     }
@@ -78,6 +92,12 @@ impl Offer {
         };
         if self.capabilities.contains(&Capability::Attachments) {
             ready.attachment_max_bytes = attachment_max_bytes;
+            if self.capabilities.contains(&Capability::FileAttachments) {
+                (
+                    ready.attachment_max_file_bytes,
+                    ready.attachment_quota_remaining,
+                ) = self.file_limits;
+            }
         }
         ready.audit = self.audit;
     }
@@ -92,7 +112,7 @@ mod tests {
         let calls = i32::from(Capability::Calls);
         let serving = IdentifyResponse {
             capabilities: vec![calls],
-            audit: None,
+            ..IdentifyResponse::default()
         };
         let old = IdentifyResponse::default();
         let offered = |enabled, response: &IdentifyResponse, advertised: &[i32]| {
@@ -119,7 +139,7 @@ mod tests {
         );
         let serving = IdentifyResponse {
             capabilities: vec![calls, images],
-            audit: None,
+            ..IdentifyResponse::default()
         };
         let both = offer(true, true, &serving, &[calls, images]);
         assert_eq!(
@@ -137,11 +157,77 @@ mod tests {
     }
 
     #[test]
+    fn file_limits_reach_ready_only_when_both_capabilities_are_offered() {
+        let (images, files) = (
+            i32::from(Capability::Attachments),
+            i32::from(Capability::FileAttachments),
+        );
+        let limits = |capabilities: Vec<i32>| IdentifyResponse {
+            capabilities,
+            attachment_max_file_bytes: 25,
+            attachment_quota_remaining: Some(7),
+            ..IdentifyResponse::default()
+        };
+        let ready = |offer: &Offer| {
+            let mut ready = Body::Ready(push_proto::v1::Ready::default());
+            offer.complete(&mut ready, 10);
+            let Body::Ready(ready) = ready else {
+                panic!("still ready");
+            };
+            (
+                ready.attachment_max_bytes,
+                ready.attachment_max_file_bytes,
+                ready.attachment_quota_remaining,
+            )
+        };
+        let both = offer(false, true, &limits(vec![images, files]), &[images, files]);
+        assert_eq!(
+            both.capabilities,
+            vec![Capability::Attachments, Capability::FileAttachments]
+        );
+        assert_eq!(ready(&both), (10, 25, Some(7)));
+        let old_client = offer(false, true, &limits(vec![images, files]), &[images]);
+        assert_eq!(ready(&old_client), (10, 25, Some(7)));
+        let images_only = offer(false, true, &limits(vec![images]), &[images, files]);
+        assert_eq!(images_only.capabilities, vec![Capability::Attachments]);
+        assert_eq!(ready(&images_only), (10, 0, None));
+        let files_only = offer(false, true, &limits(vec![files]), &[images, files]);
+        assert!(files_only.capabilities.is_empty());
+        assert_eq!(ready(&files_only), (0, 0, None));
+        let gateway_off = offer(false, false, &limits(vec![images, files]), &[images, files]);
+        assert_eq!(ready(&gateway_off), (0, 0, None));
+    }
+
+    #[test]
+    fn files_are_shown_only_when_attachments_and_files_are_both_offered_and_advertised() {
+        let (images, files) = (
+            i32::from(Capability::Attachments),
+            i32::from(Capability::FileAttachments),
+        );
+        let serving = IdentifyResponse {
+            capabilities: vec![images, files],
+            ..IdentifyResponse::default()
+        };
+        let shown = |response: &IdentifyResponse, advertised: &[i32]| {
+            let shown = offer(false, true, response, advertised).shown();
+            (shown.attachments, shown.files)
+        };
+        assert_eq!(shown(&serving, &[images, files]), (true, true));
+        assert_eq!(shown(&serving, &[images]), (true, false));
+        assert_eq!(shown(&serving, &[files]), (false, false));
+        let images_only = IdentifyResponse {
+            capabilities: vec![images],
+            ..IdentifyResponse::default()
+        };
+        assert_eq!(shown(&images_only, &[images, files]), (true, false));
+    }
+
+    #[test]
     fn agent_actions_are_offered_only_when_served_and_advertised() {
         let actions = i32::from(Capability::AgentActions);
         let serving = IdentifyResponse {
             capabilities: vec![actions],
-            audit: None,
+            ..IdentifyResponse::default()
         };
         let offered = |response: &IdentifyResponse, advertised: &[i32]| {
             offer(false, false, response, advertised).capabilities
@@ -165,6 +251,7 @@ mod tests {
         let recording = IdentifyResponse {
             capabilities: vec![i32::from(Capability::AuditDisclosure)],
             audit: Some(audit),
+            ..IdentifyResponse::default()
         };
         let new_client = offer(
             false,

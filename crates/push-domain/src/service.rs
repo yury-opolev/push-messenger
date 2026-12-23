@@ -40,6 +40,8 @@ pub struct Messaging<S, C, N> {
     pub(crate) refusal_delay: crate::agents::RefusalDelay,
     /// Whether sends may carry attachments; off by default.
     pub(crate) attachments_enabled: bool,
+    /// The most files one message may carry besides its images; none by default.
+    pub(crate) max_files_per_message: usize,
     /// The audit settings while audit is on; `None` records nothing.
     pub(crate) audit: Option<std::sync::Arc<crate::audit::AuditSettings>>,
 }
@@ -63,6 +65,7 @@ where
             policy,
             refusal_delay: crate::agents::RefusalDelay::default(),
             attachments_enabled: false,
+            max_files_per_message: 0,
             audit: None,
         }
     }
@@ -72,6 +75,18 @@ where
     pub fn with_attachments(mut self, enabled: bool) -> Self {
         self.attachments_enabled = enabled;
         self
+    }
+
+    /// The same service, letting a message carry up to `max` files besides its images,
+    /// which stay at [`MAX_ATTACHMENTS_PER_MESSAGE`](crate::MAX_ATTACHMENTS_PER_MESSAGE).
+    pub fn with_max_files_per_message(mut self, max: usize) -> Self {
+        self.max_files_per_message = max;
+        self
+    }
+
+    /// The files a message may carry ([`Self::with_max_files_per_message`]).
+    pub fn max_files_per_message(&self) -> usize {
+        self.max_files_per_message
     }
 
     /// Whether sends may carry attachments ([`Self::with_attachments`]).

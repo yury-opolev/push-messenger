@@ -158,7 +158,7 @@ An edit record holds the body before and after the edit. Chat keeps only the lat
 
 A record holds the body that is replaced or erased only if that body was written while audit was on with `content: full`. `audit_message` keeps the seq of that revision. Each send and edit updates it, whichever families `include` selects. So `include: [deletes]` still keeps the erased body. A body written while audit was off, or while `content` was `metadata`, never enters the trail later. Then the edit or delete record leaves the old body out.
 
-A record lists attachments only when `include` has `attachments`. It holds their id, type, size and SHA-256. With `attachments: metadata` it leaves out the hash. With `attachments: bytes` it also names the archive object that will hold a copy of the bytes. See "Attachment copies". Chat attachments have no file name, so `name` is empty.
+A record lists attachments only when `include` has `attachments`. It holds their id, type, size and SHA-256. With `attachments: metadata` it leaves out the hash. With `attachments: bytes` it also names the archive object that will hold a copy of the bytes. See "Attachment copies". A file has its cleaned name in `name`; an image has none, so `name` is empty.
 
 ### Bodies are kept as sent
 
@@ -544,7 +544,7 @@ A store of local files cannot be locked. push-audit runs with it only with `PUSH
 
 `auditService` in the chart values deploys push-audit. It is off by default, and a chart without it renders exactly as before. Turned on, the chart adds these objects:
 
-- A Deployment `<release>-audit` with one replica. A second pod during a rollout only waits for the advisory lock. Unless the admin listener is on, push-audit serves nothing, so it has no probes.
+- A Deployment `<release>-audit` with one replica. A second pod during a rollout only waits for the advisory lock. Its copy job does not wait: it takes only rows that no other copier holds. Unless the admin listener is on, push-audit serves nothing, so it has no probes.
 - Its own ServiceAccount, without a mounted token. With Entra ID it carries `azure.workloadIdentity.clientIds.audit`.
 - A NetworkPolicy that lets nothing in. With `networkPolicy.egress.enabled` it lets push-audit reach DNS, PostgreSQL and the HTTPS ranges.
 - The ConfigMap `<release>-audit` mounted into push-audit and message-svc, with `PUSH_AUDIT_PREVIEW=1`. A change of the settings rolls both.
@@ -912,6 +912,7 @@ archive ≈ days × (messages × 0.6 KB + actions × 0.25 KB) × 0.25
 | Archive of lines | About 0.5 GB. Set `quota.maxGb` to 1 or more, for manifests and slack. |
 | Attachment bytes with `attachments: bytes` | 100 attachments of 500 KB a day is 50 MB a day, about 36 GB. They do not compress. |
 | Attachment hashes with `attachments: hash` | Under 0.1 GB at the same rate. |
+| Files with `attachments: bytes` | A file is copied whole, as stored. Ten files of 50 MB a day is 500 MB a day, about 365 GB over two years. They rarely compress. push-audit copies one in parts, so it never holds a whole file in memory. |
 | Hot store, 90 days in PostgreSQL | 2 to 5 GB with indexes. Plain lines take about 0.2 GB, and rows and indexes take several times that. |
 
 Long bodies and `content: full` raise the first line of the table. `content: metadata` lowers it. Pick `quota.maxGb` for the whole archive, and `hot.maxGb` for the hot store, with at least a third of slack.
@@ -930,6 +931,7 @@ Long bodies and `content: full` raise the first line of the table. `content: met
 | `push_audit_tiering_lagging`, `push_audit_expiry_lagging` | 1 while the lifecycle rule looks late. |
 | `push_audit_outbox_depth`, `push_audit_sink_healthy` | The records waiting, and the health of the sink writer. |
 | `push_audit_attachment_copies_pending`, `push_audit_attachment_copy_oldest_age_seconds`, `push_audit_attachment_copy_max_attempts` | The copies of attachment bytes that wait, the age of the oldest, and the most attempts of any. |
+| `push_audit_attachment_copy_shadowed_total` | A counter of the copies that have a second version in the archive. A retry never mends it. The row stays, and the log says so at error level. Remove the extra version with the cloud provider's tools. |
 
 There are no Prometheus objects in the chart. Here is a rule set to copy:
 
@@ -947,6 +949,8 @@ groups:
         for: 3d
       - alert: AuditAttachmentCopiesStuck
         expr: push_audit_attachment_copy_oldest_age_seconds > 3600
+      - alert: AuditAttachmentCopyShadowed
+        expr: increase(push_audit_attachment_copy_shadowed_total[1h]) > 0
       - alert: AuditSinkUnhealthy
         expr: push_audit_sink_healthy == 0
         for: 5m
@@ -975,11 +979,15 @@ With `attachments: bytes` and the family `attachments`, the trail keeps a copy o
 2. push-audit reads the row, reads the encrypted object from the attachment store, and unwraps its data key with the attachment key. It wraps the key again, and writes the object into the locked archive. The object is one JSON header line, then the encrypted bytes. It checks the lock of the object. Only then does it delete the row.
 3. The byte garbage collector of message-svc leaves an object alone while its row exists. So deleting the message cannot free the bytes before the copy is made.
 
+The bytes are streamed from the attachment store to the archive in parts. A file of 250 MiB takes a few parts of memory, not its size. Before the object is made visible, push-audit reads it from the attachment store a second time and decrypts it. The encrypted bytes of that read must hash as the bytes that were uploaded. The plain bytes must hash as the record says. So the recorded SHA-256 vouches for exactly the bytes in the copy. A copy that fails a check is aborted and leaves nothing in the archive. A changed object is tried again. A plain hash that differs removes the row with `invalid_row`. The object is held and pinned to its version as any other object of the archive is. A copy that exists after a crash must hold the same bytes, which are compared as streams.
+
+Each copier takes its rows with a lease of two hours, so a second pod never copies the same row at the same time. The lease ends early only when the copier settles the row. A row of a copier that crashed is due again after the lease. A copier that fails to open the source, or loses the queue, gives its rows back at once. After the write, push-audit checks that the object has one version only. A second version fails the copy, and the row stays.
+
 The data key is wrapped by the trail key. With `erasure: cryptoShred` it is wrapped by the data key of the account that sent the attachment. Destroying that key then makes the copied bytes unreadable too. A copy made after the destruction gets a key that is never stored.
 
 A copy that cannot be made because of an outage is tried again with longer pauses, up to one hour, for as long as it takes. The row waits, and so does the object in the attachment store. Three causes no retry can mend: the attachment store lost the object (`source_missing`), the row is not valid (`invalid_row`), or the archive holds another object under the name (`object_differs`). The row is then removed and the trail records `attachment.copy_failed` with the reason. The status and the metrics show how many copies wait, the age of the oldest, and the most attempts of any row. So a queue that does not drain is seen. The record of the send still holds the hash. A hash mode (`attachments: hash`) queues nothing: the record keeps the SHA-256 and the metadata only. Bytes kept in the database's own byte store have no encrypted object to copy, so their record keeps the hash too.
 
-An export adds `attachments/<attachment id>` to its package, decrypted and checked against the recorded SHA-256. The `copy` field of `attachments.jsonl` says `included`, `copy_pending` when push-audit has not made the copy yet, `rehydrating` for an archived copy, `unrecoverable` when the key was destroyed, or `unreadable`.
+An export adds `attachments/<attachment id>` to its package, decrypted and checked against the recorded SHA-256. The bytes stream from the archive through the decryption into the package in parts, so an export of a 250 MiB file takes a few parts of memory too. A copy whose bytes fail the check on the way is not kept in the package, and its `copy` is `unreadable`. The `copy` field of `attachments.jsonl` says `included`, `copy_pending` when push-audit has not made the copy yet, `rehydrating` for an archived copy, `unrecoverable` when the key was destroyed, or `unreadable`.
 
 push-audit needs the settings `PUSH_ATTACHMENT_STORE_*` and `PUSH_ATTACHMENT_KEY_*` of message-svc. It refuses to start with `attachments: bytes` and the family `attachments` without them. It opens the store and the key when the first copy is due, not at start. If they cannot be opened, push-audit logs a warning and tries again, and the status and metrics show the copies that wait. The default is `attachments: hash`, so `bytes` is an opt-in. It uses the key only to unwrap. On Azure, give its identity the role Storage Blob Data Reader on the attachment container. Give it the data actions `Microsoft.KeyVault/vaults/keys/read` and `Microsoft.KeyVault/vaults/keys/unwrap/action` on the key, in a custom role, and nothing else. The key provider reads the properties of the key when it opens, which needs `read`. This is a residual risk: push-audit can unwrap the data key of every attachment. Keep its identity apart from message-svc's. Local keys are 32-byte files, and the trail key must still differ from the attachment key.
 
@@ -1069,7 +1077,7 @@ An export writes the folder `<target>/<export id>/`:
 | File | Content |
 | --- | --- |
 | `records.jsonl` | The selected record lines, byte for byte as the archive holds them, in chain order. |
-| `attachments.jsonl` | The metadata of the attachments that the records name. An attachment with a copy also has a `copy` state. |
+| `attachments.jsonl` | The metadata of the attachments that the records name, with `name` and `kind` (`image` or `file`). An attachment with a copy also has a `copy` state. |
 | `attachments/<attachment id>` | The plain bytes of an attachment whose copy is in the archive, checked against the recorded SHA-256. |
 | `opened.jsonl` | With `erasure: cryptoShred`: the opened payload of each sealed record, or why it cannot be opened. |
 | `manifests/<shard>/<day>.json` | The official manifest of each finalized day. |
@@ -1165,7 +1173,9 @@ A reader refuses a line that repeats a key in any object, at any depth. It refus
 
 ### Payload rules
 
-- An attachment has `sha256` only with `attachments: hash` or `bytes`. With `bytes` it also has `object`, the archive copy. With `metadata` it has neither.
+- An attachment has `sha256` only with `attachments: hash` or `bytes`. With `bytes` it also has `object`, the archive copy. With `metadata` it has neither. This holds for files as for images.
+- An attachment has a `name`, the cleaned file name, which is empty for an image. The name is kept under every `content` and `attachments` setting, including `content: metadata`. A file has `kind: file`, and `scan_state` when it was scanned: `pending`, `clean` or `quarantined`. An image has neither field, so lines from before files read the same.
+- `attachment.scanned` records the verdict of a content scan: its `attachment_id` and `scan_state`, `clean` or `quarantined`. The server is the actor. It is recorded for a file of a message that the trail recorded, and only while the family `attachments` is included. A file that was never scanned has no such record. A quarantined file keeps the copy that `attachments: bytes` made of it.
 - A card answer in `message.sent` has `answer`, with `card_message_id` and the chosen `option_ids` in their order.
 - `attachment.accessed` records who read an attachment. The actor is the reader.
 - `agent.action` has an `action_id`. When the action was held, `held_action.decided` carries the same `action_id`.
@@ -1182,7 +1192,7 @@ A reader refuses a line that repeats a key in any object, at any depth. It refus
 | `messages` | `message.sent`, `message.backfilled` |
 | `edits` | `message.edited` |
 | `deletes` | `message.deleted` |
-| `attachments` | `attachment.stored`, `attachment.accessed` |
+| `attachments` | `attachment.stored`, `attachment.accessed`, `attachment.scanned` |
 | `calls` | `call.ended` |
 | `system` | `conversation.created`, `conversation.renamed`, `membership.changed`, `conversation.hidden`, `contact.changed`, `invite.changed`, `policy.changed`, `agent.enrolled`, `account.deleted`, `held_action.decided`, `conversation.backfilled` |
 | `agentActions` | `agent.turn`, `agent.action`, `mcp.call`, `permission.decided`, `agent.loop_paused`, `agent.actions_dropped` |

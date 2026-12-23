@@ -25,6 +25,7 @@ push-media.workspace = true
 push-proto.workspace = true
 push-store.workspace = true
 redis.workspace = true
+reqwest = { workspace = true, features = ["rustls-tls-native-roots", "stream"] }
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true

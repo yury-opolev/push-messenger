@@ -11,16 +11,18 @@ use futures_util::{SinkExt, StreamExt};
 use push_auth_core::tokens::AccessTokens;
 use push_credentials::ReloadableSecret;
 use push_domain::{
-    AttachmentId, AttachmentStore, DeviceId, InMemoryStore, Messaging, Quota, SystemClock, UserId,
+    AttachmentFileStore, AttachmentId, AttachmentStore, DeviceId, InMemoryStore, Messaging, Quota,
+    SystemClock, UserId,
 };
 use push_gateway::{Config, serve};
 use push_message_svc::{
-    AgentOwnersApi, AttachmentSettings, AttachmentsApi, InternalToken, LinkKeys, MessagingApi,
-    RedisNotifier,
+    AgentOwnersApi, AttachmentSettings, AttachmentsApi, FilesConfig, HashBlocklist, InternalToken,
+    LinkKeys, MessagingApi, RedisNotifier,
 };
 use push_proto::internal::v1::agent_owners_server::AgentOwners as _;
 use push_proto::internal::v1::attachments_server::AttachmentsServer;
 use push_proto::internal::v1::messaging_server::MessagingServer;
+use push_proto::internal::v1::upload_sessions_server::UploadSessionsServer;
 use push_proto::internal::v1::{AgentAttachmentLinkRequest, AgentRef};
 use push_proto::v1::frame::Body;
 use push_proto::v1::{
@@ -74,9 +76,18 @@ impl Stack {
     }
 }
 
-/// Redis, message-svc with attachments on (`uploads_per_hour` per user), auth-svc's key
-/// set, and the gateway with its attachment routes on or off.
+/// Redis, message-svc with attachments and files on (`uploads_per_hour` per user), auth-svc's
+/// key set, and the gateway with its attachment routes on or off.
 async fn stack(gateway_attachments: bool, uploads_per_hour: u32) -> Stack {
+    stack_with(gateway_attachments, uploads_per_hour, |_| {}).await
+}
+
+/// [`stack`], with `tweak` applied to message-svc's attachment settings.
+async fn stack_with(
+    gateway_attachments: bool,
+    uploads_per_hour: u32,
+    tweak: impl FnOnce(&mut AttachmentSettings),
+) -> Stack {
     let redis = Redis::default()
         .with_tag("7-alpine")
         .start()
@@ -88,9 +99,6 @@ async fn stack(gateway_attachments: bool, uploads_per_hour: u32) -> Stack {
     );
     let notifier = RedisNotifier::connect(&redis_url).await.unwrap();
     let presence = Arc::new(notifier.presence());
-    let messaging = Arc::new(
-        Messaging::new(InMemoryStore::default(), SystemClock, notifier).with_attachments(true),
-    );
     let mut settings = AttachmentSettings::new(ReloadableSecret::fixed(
         LinkKeys::build(LINK_KEY, None).unwrap(),
     ));
@@ -98,9 +106,21 @@ async fn stack(gateway_attachments: bool, uploads_per_hour: u32) -> Stack {
         uploads_per_hour,
         ..Quota::default()
     };
+    settings.files = FilesConfig::from_lookup(&|name| {
+        (name == "PUSH_ATTACHMENT_FILES_ENABLED").then(|| "true".to_owned())
+    })
+    .unwrap();
+    tweak(&mut settings);
+    let messaging = Arc::new(
+        Messaging::new(InMemoryStore::default(), SystemClock, notifier)
+            .with_attachments(true)
+            .with_max_files_per_message(settings.max_files_per_message()),
+    );
     let grpc = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let message_svc = format!("http://{}", grpc.local_addr().unwrap());
     let guard = InternalToken::messaging(Some(MESSAGING_TOKEN.to_owned()));
+    let attachments = AttachmentsApi::new(Arc::clone(&messaging), Some(settings.clone()));
+    let sessions = attachments.upload_sessions();
     tokio::spawn(
         tonic::transport::Server::builder()
             .add_service(MessagingServer::with_interceptor(
@@ -109,9 +129,10 @@ async fn stack(gateway_attachments: bool, uploads_per_hour: u32) -> Stack {
                 guard.clone(),
             ))
             .add_service(AttachmentsServer::with_interceptor(
-                AttachmentsApi::new(Arc::clone(&messaging), Some(settings)),
-                guard,
+                attachments,
+                guard.clone(),
             ))
+            .add_service(UploadSessionsServer::with_interceptor(sessions, guard))
             .serve_with_incoming(TcpListenerStream::new(grpc)),
     );
 
@@ -811,3 +832,235 @@ async fn a_user_over_the_upload_quota_is_told_when_to_retry() {
     assert_eq!(error_of(refused).await, "rate_limited");
     stack.stop().await;
 }
+
+/// A PDF of `pages` empty pages: a few dozen bytes that the detector takes for a PDF.
+fn pdf(pages: usize) -> Vec<u8> {
+    format!(
+        "%PDF-1.7\n{}%%EOF\n",
+        "1 0 obj << >> endobj\n".repeat(pages)
+    )
+    .into_bytes()
+}
+
+fn digest_header(body: &[u8]) -> String {
+    use base64::Engine as _;
+    let digest = sha2::Sha256::digest(body);
+    format!(
+        "sha-256=:{}:",
+        base64::engine::general_purpose::STANDARD.encode(digest)
+    )
+}
+
+/// Uploads `body` as a file named `name` with `digest` as its `Content-Digest`.
+async fn upload_file(
+    stack: &Stack,
+    (user, device): (Uuid, Uuid),
+    digest: Option<String>,
+    body: &[u8],
+) -> reqwest::Response {
+    let mut request = reqwest::Client::new()
+        .post(stack.url("/v1/attachments"))
+        .bearer_auth(stack.token(user, device))
+        .header(
+            "content-disposition",
+            "attachment; filename*=UTF-8''Q3%20report.pdf",
+        )
+        .body(body.to_vec());
+    if let Some(digest) = digest {
+        request = request.header("content-digest", digest);
+    }
+    request.send().await.unwrap()
+}
+
+/// The error code and the JSON body of a refusal.
+async fn refusal_of(response: reqwest::Response) -> (u16, String, serde_json::Value) {
+    let status = response.status().as_u16();
+    let body: serde_json::Value = response.json().await.unwrap();
+    (status, body["error"].as_str().unwrap().to_owned(), body)
+}
+
+#[tokio::test]
+async fn a_file_reaches_new_clients_as_a_file_and_the_others_as_text() {
+    let stack = stack(true, 60).await;
+    let (alice, alice_device) = person(&stack).await;
+    let (bob, bob_new) = person(&stack).await;
+    let (bob_images, bob_old) = (
+        another_device(&stack, bob).await,
+        another_device(&stack, bob).await,
+    );
+    let conversation = direct_chat(&stack, alice, bob).await;
+    let both = [Capability::Attachments, Capability::FileAttachments];
+    let mut alice_socket = ready(&stack, alice, alice_device, &both).await;
+    let mut new_socket = ready(&stack, bob, bob_new, &both).await;
+    let mut images_socket = ready(&stack, bob, bob_images, &[Capability::Attachments]).await;
+    let mut old_socket = ready(&stack, bob, bob_old, &[]).await;
+
+    let bytes = pdf(3);
+    let response = upload_file(
+        &stack,
+        (alice, alice_device),
+        Some(digest_header(&bytes)),
+        &bytes,
+    )
+    .await;
+    assert_eq!(response.status(), 201);
+    let body: serde_json::Value = response.json().await.unwrap();
+    let file: Uuid = body["attachment_id"].as_str().unwrap().parse().unwrap();
+    let image = uploaded(&stack, alice, alice_device, png(8)).await;
+    send(
+        &mut alice_socket,
+        message(&conversation, "see", &[file, image]),
+    )
+    .await;
+    wait_for(&mut alice_socket, |frame| matches!(frame, Body::SendAck(_))).await;
+
+    let whole = deliver(&mut new_socket).await;
+    let [card, picture] = whole.attachments.as_slice() else {
+        panic!("two attachments, got {:?}", whole.attachments);
+    };
+    assert_eq!(card.kind(), v1::AttachmentKind::File);
+    assert_eq!(
+        (card.file_name.as_str(), card.media_type.as_str()),
+        ("Q3 report.pdf", "application/pdf")
+    );
+    assert_eq!(
+        (card.size, card.sha256.as_slice()),
+        (bytes.len() as u64, sha2::Sha256::digest(&bytes).as_slice())
+    );
+    assert_eq!(picture.kind(), v1::AttachmentKind::Image);
+    let label = format!("[file: Q3 report.pdf, {} B] see", bytes.len());
+    let images_only = deliver(&mut images_socket).await;
+    assert_eq!(images_only.attachments.len(), 1);
+    assert_eq!(images_only.body.as_deref(), Some(label.as_bytes()));
+    let text = deliver(&mut old_socket).await;
+    assert!(text.attachments.is_empty());
+    let expected = format!("[image] [file: Q3 report.pdf, {} B] see", bytes.len());
+    assert_eq!(text.body.as_deref(), Some(expected.as_bytes()));
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn file_uploads_are_refused_with_their_own_statuses_and_store_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("blocked");
+    let blocked = pdf(9);
+    let hex: String = sha2::Sha256::digest(&blocked)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    std::fs::write(&path, hex).unwrap();
+    let stack = stack_with(true, 60, |settings| {
+        settings.blocklist = Arc::new(HashBlocklist::load(&path).unwrap())
+    })
+    .await;
+    let who = person(&stack).await;
+    let ok = pdf(1);
+    let wrong = Some(digest_header(b"other"));
+    let mut exe = vec![0; 0x44];
+    exe[..2].copy_from_slice(b"MZ");
+    exe[0x3C] = 0x40;
+    exe[0x40..].copy_from_slice(b"PE\0\0");
+
+    let cases = [
+        (wrong, ok.clone(), 400, "digest_mismatch"),
+        (None, ok.clone(), 400, "digest_required"),
+        (
+            Some("sha-256=garbage".to_owned()),
+            ok.clone(),
+            400,
+            "bad_request",
+        ),
+        (Some(digest_header(&exe)), exe, 415, "type_not_allowed"),
+        (
+            Some(digest_header(&blocked)),
+            blocked,
+            422,
+            "blocked_content",
+        ),
+    ];
+    for (digest, body, status, code) in cases {
+        let (got, error, _) = refusal_of(upload_file(&stack, who, digest, &body).await).await;
+        assert_eq!((got, error.as_str()), (status, code));
+    }
+    let stored = stack
+        .messaging
+        .attachment_store()
+        .storage_used(UserId(who.0))
+        .await;
+    assert_eq!(stored, Ok(0));
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn a_file_over_the_storage_quota_is_413_with_the_bytes_that_remain() {
+    let stack = stack_with(true, 60, |settings| {
+        settings.files.storage.bytes_per_user = 100
+    })
+    .await;
+    let who = person(&stack).await;
+    let body = vec![b'a'; 60];
+    let first = upload_file(&stack, who, Some(digest_header(&body)), &body).await;
+    assert_eq!(first.status(), 201);
+    let (status, error, body_json) =
+        refusal_of(upload_file(&stack, who, Some(digest_header(&body)), &body).await).await;
+    assert_eq!((status, error.as_str()), (413, "quota_exceeded"));
+    assert_eq!(body_json["remaining"], 40);
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn a_file_over_the_daily_file_bytes_is_429_with_a_retry_after() {
+    let stack = stack_with(true, 60, |settings| {
+        settings.files.max_bytes = 60;
+        settings.files.storage.file_bytes_per_day = 60;
+    })
+    .await;
+    let who = person(&stack).await;
+    let body = vec![b'a'; 60];
+    let first = upload_file(&stack, who, Some(digest_header(&body)), &body).await;
+    assert_eq!(first.status(), 201);
+    let again = upload_file(&stack, who, Some(digest_header(&body)), &body).await;
+    assert_eq!(again.status(), 429);
+    assert_eq!(again.headers()["retry-after"], "3600");
+    assert_eq!(error_of(again).await, "rate_limited");
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn a_file_needs_the_capability_on_the_connection_that_sends_it() {
+    let stack = stack(true, 60).await;
+    let (alice, device) = person(&stack).await;
+    let (bob, _) = person(&stack).await;
+    let conversation = direct_chat(&stack, alice, bob).await;
+    let bytes = pdf(1);
+    let body: serde_json::Value =
+        upload_file(&stack, (alice, device), Some(digest_header(&bytes)), &bytes)
+            .await
+            .json()
+            .await
+            .unwrap();
+    let file: Uuid = body["attachment_id"].as_str().unwrap().parse().unwrap();
+
+    let mut without = ready(&stack, alice, device, &[Capability::Attachments]).await;
+    send(&mut without, message(&conversation, "no", &[file])).await;
+    let Body::Error(error) = wait_for(&mut without, |f| {
+        matches!(f, Body::Error(_) | Body::SendAck(_))
+    })
+    .await
+    else {
+        panic!("the send was accepted");
+    };
+    assert_eq!(error.code(), v1::ErrorCode::NotAvailable);
+    let both = [Capability::Attachments, Capability::FileAttachments];
+    let mut with = ready(&stack, alice, device, &both).await;
+    send(&mut with, message(&conversation, "yes", &[file])).await;
+    wait_for(&mut with, |frame| matches!(frame, Body::SendAck(_))).await;
+    stack.stop().await;
+}
+
+#[path = "attachments/downloads.rs"]
+mod downloads;
+#[path = "attachments/resumable.rs"]
+mod resumable;
+#[path = "attachments/scans.rs"]
+mod scans;

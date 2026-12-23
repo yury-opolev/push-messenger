@@ -14,7 +14,7 @@ impl<M: Messenger> Core<M> {
     /// Notes the current session if every contact may write to it. Called when a session
     /// or the policy is new.
     pub(super) fn note_outsiders(&mut self) {
-        if self.inbound == InboundPolicy::Contacts {
+        if self.intake.messages == InboundPolicy::Contacts {
             self.outsider_in_session();
         }
     }
@@ -41,7 +41,7 @@ impl<M: Messenger> Core<M> {
     pub(super) fn may_hear_outsiders(&self) -> bool {
         !self.contacts.is_policy_known
             || self.contacts.is_outsider_unsaved
-            || self.inbound == InboundPolicy::Contacts
+            || self.intake.messages == InboundPolicy::Contacts
             || self.session_may_hold_outsiders()
     }
 

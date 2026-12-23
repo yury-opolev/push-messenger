@@ -1,9 +1,10 @@
-# Image attachments
+# Attachments: images and files
 
-Messages can carry up to four images. A client uploads each image over HTTPS, then sends
-a text message (the caption, which may be empty) that references the uploads. Every
-recipient gets a small inline thumbnail with the message and loads the full image on
-demand through a short-lived signed link. Design:
+Messages can carry up to four images and up to ten files. A client uploads each one over
+HTTPS, then sends a text message (the caption, which may be empty) that references the
+uploads. Every recipient gets the metadata of each with the message. An image also has a
+small inline thumbnail. The full image or file loads on demand through a short-lived signed
+link. Design:
 [spec 2026-12-09](superpowers/specs/2026-12-09-image-attachments-design.md). Where this
 guide and the spec differ, this guide describes what the code does.
 
@@ -26,10 +27,29 @@ guide and the spec differ, this guide describes what the code does.
 | Protocol (`Send.attachments`, `Deliver.attachments`, `CAPABILITY_ATTACHMENTS`, `AttachmentLink`), the gateway's HTTP routes, message-svc's validation, storage, quotas and garbage collection | available in this release, **off by default** in both services ([§8](#8-configuration)) |
 | push-sdk, the C and Node bindings | SDK support: see [docs/sdk-bindings.md](sdk-bindings.md). Opt in with `attachments: true` in the client config (Rust: `Config::attachments`) once your UI renders attachments; without it you receive the `[image]` text fallback |
 | The agent bridge | the owner's images reach the backend (Coda as images), and the backend sends images with `send_image`: [docs/agent-bridge.md §25](agent-bridge.md#25-images) |
-| The Helm chart | available, **on by default** (`attachments.enabled: true`): the `attachments.*` values, the `attachment-link-key` secret (message-svc only), the `/v1/attachments` Ingress and the smoke test's images scenario; see [docs/deployment-configuration.md](deployment-configuration.md#image-attachments) |
+| The Helm chart | available, **on by default** (`attachments.enabled: true`, `attachments.files.enabled: true`): the `attachments.*` values, the `attachment-link-key` secret (message-svc only), the `/v1/attachments` Ingress and the smoke test's images and files scenarios; see [docs/deployment-configuration.md](deployment-configuration.md#image-attachments) |
 
-Only images ship (PNG, JPEG, WebP and GIF). Nothing in the protocol or the storage is
-specific to images, so documents, audio and video can follow without a protocol break.
+Images are PNG, JPEG, WebP and GIF. They are re-encoded, and each has a thumbnail. Files
+are everything else a policy allows. They are stored as sent.
+
+### 1.1 Files at a glance
+
+- **Files.** A request with a `Content-Disposition` header uploads a file
+  ([§3.1](#31-post-v1attachments)). The type comes from the bytes, never from the name. A
+  policy decides which types are accepted, and executables, scripts and installers are
+  always refused ([§8.3](#83-file-settings-message-svc-only)). The policy decides on the type
+  after the name refined it: plain text named `run.bat` is a script. The name is cleaned of paths
+  and control characters. The default size limit is 25 MiB.
+- **Digests.** A file upload carries its SHA-256 in `Content-Digest` (RFC 9530). The server
+  refuses bytes that do not match. A download carries `Content-Digest` and `Repr-Digest`,
+  and the message carries the SHA-256 too, so a client can prove it got the bytes that were
+  sent ([§3.2](#32-get-v1attachmentsid)).
+- **Resumable uploads.** A session takes a big file in chunks, in order, and goes on after a
+  break ([§3.1, Resumable uploads](#resumable-uploads)).
+- **Scanning.** A scan hook you run can hold each file until it answers clean
+  ([§8.4](#84-content-scans-message-svc-only)).
+- **Browser.** A page uploads and downloads files with `fetch` and `crypto.subtle`
+  ([§9.2](#92-browser-files)).
 
 ## 2. Flow
 
@@ -131,6 +151,90 @@ Errors:
 A `404` means the gateway does not serve attachments at all (its
 `PUSH_ATTACHMENTS_ENABLED` is off).
 
+#### Files
+
+A request with a `Content-Disposition` header uploads a file, not an image. The body is stored
+byte for byte, up to `PUSH_ATTACHMENT_MAX_FILE_BYTES`. Files need `PUSH_ATTACHMENT_FILES_ENABLED`
+on message-svc ([§8.3](#83-file-settings-message-svc-only)). The gateway passes on at most 250
+MiB of a file. message-svc refuses what is over the file limit with `413` `too_large`.
+
+A file that sends its `Content-Length` streams. The gateway sends 64 KiB chunks and message-svc
+writes them to the byte store as they come. It hashes the bytes and keeps the first 64 KiB to
+detect the type, and nothing else is held. A refusal after the last byte deletes the object, so
+a refused file leaves nothing. A file without a length is buffered, and at most 100 MiB of it
+is taken. Images are always buffered.
+
+| Header | Value |
+|---|---|
+| `Content-Disposition` | `attachment; filename*=UTF-8'<percent-encoded name>` (RFC 8187), or `filename="<name>"`. The name is shown to people, never used to pick the type. The server cleans it: no path, control or bidirectional characters |
+| `Content-Digest` | `sha-256=:<base64>:` (RFC 9530), the SHA-256 of the exact bytes. Required for files unless `PUSH_ATTACHMENT_REQUIRE_UPLOAD_DIGEST` is `false`. An image upload may send it too, and it is then checked |
+
+The server hashes the body while it receives it. It stores a file only when four things hold.
+The hash matches the digest. The detected type passes the policy. The hash is not on the
+blocklist. The file fits the user's storage. A refusal stores nothing. The stored type is the detected type: a
+`.pdf` that holds an executable is refused as an executable. The `sha256` of a file in `Deliver`
+is the digest the client sent.
+
+| Status | `error` | When |
+|---|---|---|
+| `400` | `digest_mismatch` | the body is not what `Content-Digest` says |
+| `400` | `digest_required` | a file came without `Content-Digest` and the server requires it |
+| `400` | `bad_request` | `Content-Digest` is not `sha-256=:<base64 of 32 bytes>:` |
+| `413` | `quota_exceeded` | the file does not fit the storage quota. The JSON has `remaining`, the bytes that still fit |
+| `415` | `type_not_allowed` | the detected type is refused by the policy, or it is an executable, script or installer |
+| `422` | `blocked_content` | the SHA-256 is on the hash blocklist |
+| `429` | `rate_limited` | the file bytes of the last 24 hours are used up (`Retry-After` is an upper bound), or another quota ([§6](#6-quotas-and-limits)) |
+| `503` | `not_available` | the server does not accept files |
+
+#### Resumable uploads
+
+A big file or a bad network needs an upload that can go on after a break. A session takes a
+file in chunks of one size, in order. A chunk is stored on its own, so a dropped request loses
+only that chunk. Any message-svc replica can take any chunk. A session belongs to the user who
+opened it. Any other user gets `404`. Use it for files above 8 MiB. Smaller files fit one
+`POST /v1/attachments`.
+
+| Request | What it does |
+|---|---|
+| `POST /v1/attachments/uploads` | Opens a session. Send `Upload-Length` (the size of the file), `Content-Digest` (the SHA-256 of the whole file) and `Content-Disposition` (the name). A session always needs the digest, whatever `PUSH_ATTACHMENT_REQUIRE_UPLOAD_DIGEST` says. Answers `201` with `{"upload_id", "offset", "chunk_size", "expires_at"}` and a `Location` |
+| `PUT /v1/attachments/uploads/{id}?offset=N` | Takes the chunk that starts at byte `N`. `Content-Length` is required. Every chunk but the last is exactly `chunk_size` bytes. `Content-Digest` is required unless `PUSH_ATTACHMENT_REQUIRE_UPLOAD_DIGEST` is `false`, and is checked. Answers `204` with the new `Upload-Offset` |
+| `HEAD /v1/attachments/uploads/{id}` | Answers `204` with `Upload-Offset`, the bytes stored, and `Upload-Length`. Ask it after a break |
+| `POST /v1/attachments/uploads/{id}/complete` | Checks and stores the file, then answers `201` as `POST /v1/attachments` does |
+| `DELETE /v1/attachments/uploads/{id}` | Deletes the session and its chunks. Answers `204` |
+
+To resume, send `HEAD`, then send the chunk that starts at `Upload-Offset`. A chunk that is not
+the next one stores nothing and is answered `409` with the current offset in `offset` and in
+`Upload-Offset`. A chunk that breaks off stores nothing either.
+
+`complete` runs the checks of a streamed upload on the bytes of all chunks in order. The chunks
+are never held whole: they stream into the final object. The SHA-256 of the whole file must
+match the digest of the session. The detected type must pass the policy. The hash must not be
+on the blocklist. The file must fit the storage quota. A file that is refused closes the
+session and deletes its chunks, so nothing is stored. This holds for a refusal of the type, the
+hash, the digest and the quota. A failure of the byte store leaves the
+session open, and `complete` can be sent again.
+
+An open session counts its whole declared size against the storage quota of its user until it
+is completed, aborted or expired. A session that does not fit is refused at the start with
+`413` `quota_exceeded`. A session expires `PUSH_ATTACHMENT_UPLOAD_SESSION_TTL_SECONDS` after it
+opened. The garbage collection removes expired sessions every ten minutes, and the drain
+deletes their chunk objects.
+
+| Status | `error` | When |
+|---|---|---|
+| `400` | `digest_mismatch` | a chunk does not match its `Content-Digest`, or the file does not match the digest of the session |
+| `400` | `digest_required` | the session came without `Content-Digest`, or a chunk did without it while the server requires it |
+| `400` | `bad_chunk_length` | the chunk is not the size expected at its offset |
+| `400` | `bad_request` | `Upload-Length`, `offset` or `Content-Length` is missing or not a number |
+| `404` | `not_found` | no such session, or it is another user's |
+| `409` | `offset_mismatch` | the chunk is not the next one; the JSON has `offset` |
+| `409` | `incomplete` | `complete` came before every byte was stored |
+| `410` | `session_expired` | the session has expired |
+| `413` | `quota_exceeded` | the file does not fit the storage quota, or is over the largest file (`too_large`) |
+| `429` | `rate_limited` | the user holds the most open sessions |
+
+The other refusals of [`POST /v1/attachments`](#31-post-v1attachments) apply at `complete`.
+
 ### 3.2 `GET /v1/attachments/{id}`
 
 The link from `AttachmentLinkReply.url` ([§4.4](#44-attachmentlink)) is a relative
@@ -152,19 +256,37 @@ image until it expires, so do not log or share links. Owner-view links
 identities and downloads re-check current ownership and the agent's message visibility.
 Do not parse or construct either form of signature in clients.
 
-Success is `200 OK`, the image streamed with these headers:
+Success is `200 OK`, the bytes streamed with these headers:
 
-| Header | Value |
-|---|---|
-| `Content-Type` | the stored type (`image/png`, `image/jpeg`, `image/webp` or `image/gif`) |
-| `Content-Length` | the stored size, equal to `Attachment.size` |
-| `Content-Disposition` | `inline` |
-| `X-Content-Type-Options` | `nosniff` |
-| `Content-Security-Policy` | `default-src 'none'; img-src 'self'` |
-| `Cache-Control` | `private, max-age=<seconds left of the link>` |
-| `Cross-Origin-Resource-Policy` | `same-site` |
+| Header | Image | File |
+|---|---|---|
+| `Content-Type` | the stored type (`image/png`, `image/jpeg`, `image/webp` or `image/gif`) | the stored type |
+| `Content-Length` | the stored size, equal to `Attachment.size` | the same |
+| `Content-Disposition` | `inline` | `attachment; filename="<ASCII name>"; filename*=UTF-8''<RFC 8187 name>` |
+| `X-Content-Type-Options` | `nosniff` | `nosniff` |
+| `Content-Security-Policy` | `default-src 'none'; img-src 'self'` | `sandbox; default-src 'none'` |
+| `Cache-Control` | `private, max-age=<seconds left of the link>` | `private, no-store` |
+| `Content-Digest`, `Repr-Digest` | `sha-256=:<base64>:` | the same |
+| `Accept-Ranges` | none | `bytes` |
+| `Cross-Origin-Resource-Policy` | `same-site` | `same-site` |
 
-The bytes hash to `Attachment.sha256`. The body must be sent within what is left of the
+The bytes hash to `Attachment.sha256`. A file downloads under its cleaned name, ending in the
+extension that fits its stored type: `invoice.pdf.hta` stored as text downloads as
+`invoice.pdf.hta.txt`. The SDK saves a file under the same name. The server checks the SHA-256 while it streams. If the stored bytes do not
+match, it holds back the last part and ends the response with an error, so the client sees a
+broken transfer. It counts the failure in `push_attachment_integrity_failures_total`. An image
+stored without a digest is not checked.
+
+A file also answers one `Range: bytes=<first>-<last>`, `bytes=<first>-` or `bytes=-<length>`.
+The answer is `206 Partial Content` with `Content-Range`, and `Content-Length` is the part. It
+has `Repr-Digest` of the whole file and no `Content-Digest`, because the part is not hashed.
+The server cannot check the SHA-256 of a part. The encryption of the store still authenticates
+each segment it reads. A range that starts past the end is `416` with `Content-Range: bytes */<size>`.
+A range that covers the whole file is answered `200` and checked like any download. The server
+ignores a `Range` it cannot read, several ranges, `If-Range`, and any `Range` on an image. A
+`HEAD` with a range gets the headers of the `206`. Each ranged `GET` records `attachment.accessed`.
+
+The body must be sent within what is left of the
 link's lifetime, at least 60 seconds and at most 10 minutes; a body still streaming then
 is cut off (the response ends with an error rather than short).
 
@@ -173,6 +295,8 @@ Errors:
 | Status | `error` | When |
 |---|---|---|
 | `403` | `forbidden` | the signature is wrong, the link has expired, or a query parameter is missing or malformed: ask for a new link |
+| `403` | `blocked_content` | the SHA-256 is on the hash blocklist, or a scan quarantined the file. A hash added after the upload blocks the download |
+| `409` | `scan_pending` | the file waits for its scan. Try again shortly; the entry is delivered again when the verdict comes ([§8.4](#84-content-scans-message-svc-only)) |
 | `404` | `not_found` | the path is not a UUID, the attachment does not exist or was deleted, its message was deleted, or the link's user can no longer see the message |
 | `429` | `rate_limited` | the link's user already has 4 downloads streaming from this gateway; `Retry-After: 1` |
 | `503` | `unavailable` | too many attachment requests at once, or message-svc is unreachable; `Retry-After: 1` |
@@ -286,6 +410,16 @@ agent's chats (`GET /v1/agents/{agent_id}/conversations/{conversation_id}/messag
 bodies the same way and counts the images in each entry's numeric `attachments`, with
 metadata in the additive `attachment_metadata` array ([§3.3](#33-agent-owner-message-attachments)).
 
+A connection that lists `CAPABILITY_ATTACHMENTS` but not `CAPABILITY_FILE_ATTACHMENTS` keeps
+its images as attachments. Each file becomes a `[file: name, size]` label in the body, before
+the caption. A connection without attachments gets one text: the image label, then the file
+labels, then the caption, such as `[image] [file: report.pdf, 2.4 MB] look`. Sizes use decimal
+units. Control and invisible characters in a name are dropped.
+
+A file that a scan quarantined reads `[file blocked: name]` in the same places, without its size. An
+image that a scan quarantined is left out of the image count and reads `[image blocked]`. A file that
+still waits for its scan reads as any other file.
+
 ### 4.2 Send
 
 A `Send` with a non-empty `attachments` list follows these rules; a `Send` without
@@ -293,7 +427,8 @@ attachments keeps the existing rules.
 
 - `content_type` must be `CONTENT_TYPE_TEXT`. Its `body` is the caption and may be empty;
   a non-empty caption is checked as any text message.
-- At most 4 attachments, all distinct, in display order.
+- At most 4 images and, when files are on, at most `PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE` files
+  (default 10), all distinct, in display order. A message with files and no images is fine.
 - Every upload must be the sender's own, unclaimed (not used by another message) and
   unexpired (uploaded less than 24 hours ago).
 
@@ -302,12 +437,14 @@ A refusal is an `Error` frame carrying the `client_msg_id`, and stores nothing:
 | `code` | `message` |
 |---|---|
 | `ERROR_CODE_INVALID` | `only a text message carries attachments` |
-| `ERROR_CODE_INVALID` | `a message carries at most 4 attachments` |
+| `ERROR_CODE_INVALID` | `a message carries at most 4 attachments` (more than the images and files together), `a message carries at most 4 images`, or `a message carries at most N files` |
 | `ERROR_CODE_INVALID` | `an attachment is referenced twice` |
 | `ERROR_CODE_ATTACHMENT_EXPIRED` (35) | `invalid input: expired` or `invalid input: unknown attachment` (expired, missing or already collected upload); existing diagnostic text is retained |
 | `ERROR_CODE_INVALID` | `invalid input: not your upload`, `invalid input: already used` |
 | `ERROR_CODE_INVALID` | an `attachment_id` that is not 16 bytes |
 | `ERROR_CODE_NOT_AVAILABLE` | `attachments are not available on this server` |
+| `ERROR_CODE_NOT_AVAILABLE` | `files are not available on this connection`: the send claims a file and the connection did not list `CAPABILITY_FILE_ATTACHMENTS` in `Identify` and `Ready` |
+| `ERROR_CODE_ATTACHMENT_BLOCKED` (38) | `an attachment is blocked`: a claimed file is quarantined |
 | `ERROR_CODE_NOT_AVAILABLE` | `attachments are not available on this connection`: the gateway's answer, without asking message-svc, when the connection is not attachments-active ([§4.1](#41-capability-and-fallback)); never retryable |
 
 Retries: a `Send` sent again with the same `client_msg_id` returns the original `SendAck`,
@@ -331,6 +468,13 @@ separate expired and unknown messages above.
   live path and in `FetchHistory` pages (a `HistoryPage` entry is a `Deliver`).
 - Show `Attachment.thumbnail` directly: it is a WebP image (a `data:image/webp;base64,…`
   URL in a browser). Use `width` and `height` to reserve the full image's space.
+- **Scan updates.** With scanning on ([§8.4](#84-content-scans-message-svc-only)), a verdict delivers
+  the entry of the message again, with the same `seq`. `Attachment.scan_state` moves from `PENDING`
+  to `CLEAN` or `QUARANTINED`. The entry goes to every current member who may see the message, on every
+  connection. Replace the entry you hold with the same `seq`. A device that was offline gets the
+  current state on its next sync or history page. A quarantined attachment carries no thumbnail.
+  A pending one carries none until it is clean. An image whose digest is on the hash blocklist
+  carries none in a sync or a history page.
 - **Edits** change the caption only; attachments never change. A message with attachments
   may be edited to an empty caption (an empty edit of any other message is still
   refused). An edit entry carries, in `Deliver.attachments`, the attachments of the
@@ -423,6 +567,8 @@ message-svc processes every upload in the `push-media` crate (no I/O, fuzzed; se
 | Downloads streaming | 4 at once | per link user, per gateway replica | `429` + `Retry-After: 1` |
 | Attachments per message | 4 | per `Send` | `ERROR_CODE_INVALID` |
 | Unclaimed upload lifetime | 24 hours | per upload | `ERROR_CODE_ATTACHMENT_EXPIRED` `expired` / `unknown attachment` |
+| Open upload sessions | 4 (`PUSH_ATTACHMENT_UPLOAD_MAX_OPEN_SESSIONS`) | per user | `429` |
+| Upload session lifetime | 24 hours (`PUSH_ATTACHMENT_UPLOAD_SESSION_TTL_SECONDS`) | per session | `410` |
 | Link lifetime | 5 minutes (`PUSH_ATTACHMENT_LINK_TTL_S`) | per link | `403` |
 
 The quotas count every upload message-svc stores, by the bytes received (before
@@ -437,8 +583,8 @@ kept in a separate log: deleting messages does not give quota back.
 The default is unchanged: PostgreSQL plaintext bytes, no key provider and no new chart
 environment variables. Opt in independently to envelope encryption and a private
 `object_store` backend: Azure Blob, S3/S3-compatible, GCS or a local directory.
-The byte interface is media-independent and streamed, with authenticated byte ranges;
-the public HTTP route still serves whole images, not HTTP Range responses.
+The byte interface is media-independent and streamed, with authenticated byte ranges.
+The public HTTP route serves whole images and, for files, HTTP Range responses.
 Clients never receive a bucket URL, SAS or presigned object URL.
 
 Metadata authorization, claims, quotas, thumbnails and plaintext SHA-256 remain in
@@ -452,6 +598,8 @@ PostgreSQL. Migration `0012` is unchanged. Additive migrations `0013` and `0014`
 | `attachment_blob_objects`, `attachment_blob_chunks` | bounded streaming PostgreSQL objects for the new byte path |
 | `attachment_blob_deletions` | external deletion outbox, lease, retry time and attempt count |
 | `attachment_blob_intents`, `attachment_blob_repair_cursors` | publication fences and resumable orphan scan progress |
+| `attachment_upload_sessions`, `attachment_upload_chunks` | open resumable uploads and the staged objects of their chunks (migration `0033`) |
+| `attachments.scan_lease_until`, `scanned_at`, `bytes_released_at` | the lease of a scan, when its verdict came, and when the bytes of a quarantined file were released (migration `0034`) |
 
 Object names contain only the configured prefix and a UUID, never names, users or
 conversations. Verified migration copies use fresh physical UUIDs; do not assume the
@@ -475,6 +623,10 @@ object UUID equals the attachment UUID.
   reference or publication fence. Do not share a prefix between independent databases.
 - **Upload GC:** still starts after 30 seconds, then runs every ten minutes under a
   PostgreSQL advisory lock, expiring 24-hour unclaimed uploads and quota records.
+- **Audit trail:** with audit on and the family `attachments`, a record names each attachment
+  with its cleaned `name`, its `kind` and, for a file, its `scan_state`. With
+  `attachments: bytes`, a copy row blocks the byte garbage collector until push-audit has
+  copied the object. See `docs/audit-trail.md`.
 
 ### 7.1 Encryption and deletion threat model
 
@@ -763,6 +915,106 @@ with the existing `PUSH_MESSAGING_TOKEN`: there is nothing more to configure. On
 the gateway stops accepting attachment requests at once; requests still running get the
 same 10-second drain as WebSockets.
 
+### 8.3 File settings (message-svc only)
+
+Files are on by default. Files up to 250 MiB upload as a stream, and `Ready` carries
+the limits. Files download with safe headers, as ranges too, and are checked against their
+digest. Files can wait for a content scan ([§8.4](#84-content-scans-message-svc-only)).
+Clients of an older version see the text `[file: name, size]`. Set `files.enabled` to `false`
+until every client is new.
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `PUSH_ATTACHMENT_FILES_ENABLED` | `true` or `false`: accept files besides images; needs attachments. Clients see `CAPABILITY_FILE_ATTACHMENTS` in `Ready` | `true` |
+| `PUSH_ATTACHMENT_FILES_POLICY` | `allowlist` (only the allow list), `denylist` (all but the deny list) or `any` (also unknown content) | `allowlist` |
+| `PUSH_ATTACHMENT_FILES_ALLOW` | comma-separated groups and exact media types an allowlist accepts | `pdf,text,markdown,csv,json,xml,log,office,opendocument,zip,gzip,tar,7z,audio,video` |
+| `PUSH_ATTACHMENT_FILES_DENY` | groups and types a denylist refuses | none |
+| `PUSH_ATTACHMENT_FILES_ALWAYS_DENY` | groups and types refused under every policy | `executables,scripts,installers` |
+| `PUSH_ATTACHMENT_FILES_OVERRIDE_ALWAYS_DENY` | `true` or `false`: an exact type in the allow list is accepted although it is always denied; a group never is | `false` |
+| `PUSH_ATTACHMENT_MAX_FILE_BYTES` | the largest file in bytes, 1 to 262144000. At most 26214400 with the PostgreSQL byte store. push-audit streams its copies, so `audit.attachments: bytes` does not lower it | `26214400` (25 MiB) |
+| `PUSH_ATTACHMENT_STORAGE_PER_USER_BYTES` | bytes of images and files one user stores; 0 is unlimited. A refused upload is `413` `quota_exceeded` with the bytes left | `2147483648` (2 GiB) |
+| `PUSH_ATTACHMENT_FILE_BYTES_PER_DAY` | file bytes received per user per rolling 24 hours, at least `PUSH_ATTACHMENT_MAX_FILE_BYTES` | four times the largest file |
+| `PUSH_ATTACHMENT_REQUIRE_UPLOAD_DIGEST` | `true` or `false`: a file upload must carry its SHA-256 | `true` |
+| `PUSH_ATTACHMENT_HASH_BLOCKLIST_FILE` | a file of SHA-256 digests in hex, one per line, `#` starts a comment; a listed file is refused and not served | none |
+| `PUSH_ATTACHMENT_HASH_BLOCKLIST_RELOAD_SECONDS` | how often the blocklist file is read again, 1 to 3600; a bad edit keeps the previous list | `30` |
+| `PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS` | file uploads taken at once by this process, 1 to 64. Each streams in bounded buffers, or is buffered up to 100 MiB when it has no length | `2` |
+| `PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE` | files one message carries, 1 to 20. A message always carries at most 4 images | `10` |
+| `PUSH_ATTACHMENT_UPLOAD_CHUNK_BYTES` | the size of every chunk but the last of a resumable upload, 1048576 to 67108864 | `8388608` (8 MiB) |
+| `PUSH_ATTACHMENT_UPLOAD_MAX_OPEN_SESSIONS` | open resumable upload sessions one user holds, 1 to 32 | `4` |
+| `PUSH_ATTACHMENT_UPLOAD_SESSION_TTL_SECONDS` | how long a resumable upload session lives, 60 to 604800 | `86400` |
+
+The groups are `7z`, `archive`, `audio`, `csv`, `executables`, `gzip`, `html`, `image`, `installers`,
+`json`, `log`, `markdown`, `office`, `opendocument`, `pdf`, `scripts`, `svg`, `tar`, `text`, `video`, `xml`
+and `zip`. A name that is neither a group nor a media type refuses the start-up. A typo
+cannot widen the policy. The chart refuses the same values. Its `attachments.files`,
+`attachments.quota` and `attachments.hashBlocklist` settings map to the variables above. It
+also refuses a memory limit under the decodes, the buffered uploads, the file uploads at the
+smaller of the largest file and 100 MiB each, and 100 MiB together.
+
+`Ready` carries `attachment_max_file_bytes` and the user's `attachment_quota_remaining` when
+both `CAPABILITY_ATTACHMENTS` and `CAPABILITY_FILE_ATTACHMENTS` are offered. The remaining
+bytes are unset when the quota is unlimited.
+
+### 8.4 Content scans (message-svc only)
+
+With ``PUSH_ATTACHMENT_SCAN_MODE=hook`` every new file lands **pending**: it can be sent, but not
+downloaded. A worker in each message-svc replica leases the pending files, streams the bytes of
+each to a webhook, and records the answer:
+
+| Answer | Result |
+|---|---|
+| ``clean`` | the file is ``CLEAN`` and downloads |
+| ``infected`` | the file is ``QUARANTINED`` |
+| an error, a timeout, a bad status, a redirect or any other word | tried again up to the retries, then ``QUARANTINED`` |
+
+Only the exact word ``clean`` clears a file. The check fails closed. A quarantined file answers
+``403`` ``blocked_content``, and a send that claims it is refused with ``ERROR_CODE_ATTACHMENT_BLOCKED``.
+A pending file answers ``409`` ``scan_pending`` to ``GET`` and ``HEAD``. Between services this is ``ERROR_CODE_SCAN_PENDING`` (39); a server from before it says ``NOT_AVAILABLE``. The sender may send a file
+that is still pending. Images are scanned only with ``PUSH_ATTACHMENT_SCAN_IMAGES``. Uploads of all
+kinds, buffered, streamed or resumable, are stored pending.
+
+The verdict is recorded once. A late or repeated answer changes nothing. The entry of the message
+is then delivered again to the sender and every member ([§4.3](#43-deliver-history-edits-and-deletes)).
+With audit on and the family ``attachments``, the trail gets an ``attachment.scanned`` record for a
+message it recorded, with the server as the actor. A quarantined file whose bytes were copied for
+the trail keeps that copy: the copy is the evidence, and the deletion queue waits for it.
+
+| Variable | Meaning | Default |
+|---|---|---|
+| ``PUSH_ATTACHMENT_SCAN_MODE`` | ``none`` or ``hook`` | ``none`` |
+| ``PUSH_ATTACHMENT_SCAN_URL`` | the webhook; required with ``hook``, and ``https`` | none |
+| ``PUSH_ATTACHMENT_SCAN_TOKEN`` | a bearer token sent to the webhook. A secret: set it from a Secret, never in the chart values | none |
+| ``PUSH_ATTACHMENT_SCAN_ALLOW_HTTP`` | ``true`` accepts a plain ``http`` URL, for a scanner inside the cluster | ``false`` |
+| ``PUSH_ATTACHMENT_SCAN_TIMEOUT_SECONDS`` | how long one scan may take, 1 to 3600 | ``120`` |
+| ``PUSH_ATTACHMENT_SCAN_RETRIES`` | tries again after an error before the file is quarantined, 0 to 10 | ``2`` |
+| ``PUSH_ATTACHMENT_SCAN_CONCURRENCY`` | files this process scans at once, 1 to 32 | ``2`` |
+| ``PUSH_ATTACHMENT_SCAN_QUARANTINE_RETENTION_DAYS`` | days the bytes of a quarantined file are kept for an admin; 0 deletes them when the verdict comes, 0 to 365 | ``0`` |
+| ``PUSH_ATTACHMENT_SCAN_IMAGES`` | ``true`` scans images too | ``false`` |
+
+The chart's ``attachments.scan`` maps to these. The bearer token comes from the Secret named by
+``attachments.scan.hook.tokenSecret`` (``name`` and ``key``). The chart refuses the values the service
+refuses.
+
+**The webhook.** message-svc sends ``POST`` with the bytes as ``application/octet-stream`` and the
+attachment's id in ``X-Attachment-Id``. It never sends the name or the owner. The answer is ``200``
+with JSON ``{"verdict": "clean"}`` or ``{"verdict": "infected"}``. It follows no redirect. The
+scanner sees the plaintext of every file: the bytes are encrypted at rest, but not toward the
+scanner. Run it inside the cluster, use ``https`` or an allowed in-cluster ``http`` URL, and with
+``networkPolicy.egress.enabled`` allow message-svc to reach it and nothing else of its kind.
+Cloud malware scanning of storage, such as Defender for Storage, cannot read these objects. They are
+encrypted. Use a scanner that takes the plaintext, such as ClamAV behind a small REST wrapper.
+
+**Quarantine retention.** The row of a quarantined file stays, so clients see it as blocked. Its
+bytes go into the deletion queue once the retention is over: at once with ``0``. The queue is the one
+that erases deleted attachments. It waits for an audit copy of the object. The release runs in every
+message-svc replica whatever the scan mode, so bytes quarantined before you switched scanning off still go.
+
+**Operation.** Migration ``0034`` adds three nullable columns and two small partial indexes to
+``attachments``, and changes no data. A worker that dies leaves its lease, which runs out after the
+scan and its tries; another replica then scans the file. Before you switch scanning on, stop
+uploads of files or accept that files uploaded earlier stay unscanned (``scan_state`` none, as
+before). Files already pending when you switch it off are scanned by the replicas that still run the
+worker; switch it off only when none are left.
 ## 9. Client recipes
 
 SDK support: see [docs/sdk-bindings.md](sdk-bindings.md). The recipe below uses only the
@@ -936,6 +1188,96 @@ Optionally compare the SHA-256 of the blob
 The link URL can also be used directly as an `<img src>` on a page of the same site, but
 then a `403` shows only as an `error` event, so renew the link on `error` before giving
 up.
+
+### 9.2 Browser: files
+
+A file goes through the same route as an image with a `Content-Disposition` header and the
+SHA-256 of its bytes in `Content-Digest` ([§3.1](#31-post-v1attachments)). The server checks
+the digest, so a file that breaks in transit is refused with `digest_mismatch` and stores
+nothing. Read the largest file from `Ready.attachment_max_file_bytes` first.
+
+```js
+async function digestHeader(blob) {
+  const hash = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
+  return `sha-256=:${base64(new Uint8Array(hash))}:`;
+}
+
+async function uploadFile(file) {
+  const name = encodeURIComponent(file.name);
+  const response = await fetch(`${apiBase}/v1/attachments`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Digest": await digestHeader(file),
+      "Content-Disposition": `attachment; filename*=UTF-8''${name}`,
+    },
+    body: file, // fetch sends its Content-Length, so the server streams it
+  });
+  if (response.status === 201) return response.json(); // { attachment_id, expires_at }
+  const body = await response.json().catch(() => ({}));
+  throw Object.assign(new UploadError(body.message ?? "upload failed"), {
+    status: response.status,
+    code: body.error, // "type_not_allowed", "quota_exceeded", "digest_mismatch", ...
+  });
+}
+```
+
+Send the message as for images, with the ids of the uploads in `attachments`, up to ten
+files and four images together. A file above 8 MiB, or on a bad network, uses a resumable
+session ([§3.1, Resumable uploads](#resumable-uploads)). Every chunk carries its own digest:
+
+```js
+async function uploadInChunks(file) {
+  const headers = { Authorization: `Bearer ${accessToken}` };
+  const open = await fetch(`${apiBase}/v1/attachments/uploads`, {
+    method: "POST",
+    headers: {
+      ...headers,
+      "Upload-Length": String(file.size),
+      "Content-Digest": await digestHeader(file),
+      "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+    },
+  });
+  const { upload_id: id, chunk_size: size } = await open.json();
+  const url = `${apiBase}/v1/attachments/uploads/${id}`;
+  for (;;) {
+    // After a break, ask where the server stands.
+    const head = await fetch(url, { method: "HEAD", headers });
+    const offset = Number(head.headers.get("Upload-Offset"));
+    if (offset >= file.size) break;
+    const chunk = file.slice(offset, offset + size);
+    const put = await fetch(`${url}?offset=${offset}`, {
+      method: "PUT",
+      headers: { ...headers, "Content-Digest": await digestHeader(chunk) },
+      body: chunk,
+    });
+    if (!put.ok && put.status !== 409) throw new UploadError(`chunk failed (${put.status})`);
+  }
+  const done = await fetch(`${url}/complete`, { method: "POST", headers });
+  return done.json(); // { attachment_id, expires_at }
+}
+```
+
+A file with a scan pending shows as waiting: its link answers `409` `scan_pending`, and the
+`Deliver` that follows the verdict has the new `scan_state`. A `quarantined` file is never
+downloadable (`403` `blocked_content`).
+
+Download with the link of [§9.1](#91-browser) and check the digest the server sends. The
+response has `Content-Digest` of its bytes. Compare it with the SHA-256 the message carries,
+which the server cannot change after the fact:
+
+```js
+async function downloadFile(messageId, attachment) {
+  const blob = await fetchFull(messageId, attachment);
+  const hash = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
+  const same = new Uint8Array(hash).every((byte, i) => byte === attachment.sha256[i]);
+  if (!same) throw new Error("the file does not match its SHA-256: do not open it");
+  return blob;
+}
+```
+
+A file downloads with `Content-Disposition: attachment` and `nosniff`. Save it under the
+name in `attachment.file_name`, which the server has cleaned, and never open it as a page.
 
 ## 10. Migration, rotation and recovery
 

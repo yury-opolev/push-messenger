@@ -149,6 +149,7 @@ impl AgentOwnerApi for Stops {
         &self,
         _: Uuid,
         _: Uuid,
+        _: push_auth_core::owners::Inbound,
         _: &'static str,
     ) -> Result<AgentSettings, AuthError> {
         Err(AuthError::Unavailable)
