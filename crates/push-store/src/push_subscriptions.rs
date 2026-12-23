@@ -222,6 +222,18 @@ impl PushSubscriptionStore for PgStore {
         Ok(())
     }
 
+    async fn delete_push_endpoint(&self, device: DeviceId, endpoint: &str) -> DomainResult<()> {
+        sqlx::query(
+            "DELETE FROM messaging.push_subscription WHERE device_id = $1 AND endpoint = $2",
+        )
+        .bind(device.0)
+        .bind(endpoint)
+        .execute(self.pool())
+        .await
+        .map_err(store_error)?;
+        Ok(())
+    }
+
     async fn push_subscriptions_for(
         &self,
         user: UserId,

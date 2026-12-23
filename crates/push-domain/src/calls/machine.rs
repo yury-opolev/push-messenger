@@ -689,7 +689,7 @@ fn tick(
 }
 
 /// Ends the call: `CallEnded` to every involved device (spec D9), the caller's first.
-fn end(record: &CallRecord, reason: EndReason, now_ms: i64) -> Outcome {
+pub(super) fn end(record: &CallRecord, reason: EndReason, now_ms: i64) -> Outcome {
     let duration_s = record
         .answered_ms
         .map(|answered| u32::try_from((now_ms - answered).max(0) / 1000).unwrap_or(u32::MAX));

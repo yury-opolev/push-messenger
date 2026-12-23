@@ -133,6 +133,9 @@ pub trait PushSubscriptionStore: Send + Sync {
     ) -> DomainResult<Option<PushSubscription>>;
     /// Deletes the subscription of `device`, if the device belongs to `user`. Repeatable.
     async fn delete_push_subscription(&self, device: DeviceId, user: UserId) -> DomainResult<()>;
+    /// Deletes the subscription of `device` if it still has this endpoint: a push service said
+    /// that the endpoint is gone, and the browser may have a new one since. Repeatable.
+    async fn delete_push_endpoint(&self, device: DeviceId, endpoint: &str) -> DomainResult<()>;
     /// The subscriptions of `user` that want `kind`, sorted by device.
     async fn push_subscriptions_for(
         &self,

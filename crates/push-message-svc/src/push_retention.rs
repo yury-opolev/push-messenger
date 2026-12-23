@@ -148,6 +148,9 @@ mod tests {
         async fn delete_push_subscription(&self, _: DeviceId, _: UserId) -> DomainResult<()> {
             Ok(())
         }
+        async fn delete_push_endpoint(&self, _: DeviceId, _: &str) -> DomainResult<()> {
+            Ok(())
+        }
         async fn push_subscriptions_for(
             &self,
             _: UserId,

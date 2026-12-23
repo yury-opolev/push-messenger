@@ -268,6 +268,28 @@ async fn deleting_an_account_deletes_its_subscriptions<B: Backend>(backend: &B) 
     assert_no_row_left(&store).await;
 }
 
+/// A push service said that an address is gone. The browser may have a new one by then.
+async fn a_dead_endpoint_takes_only_its_own_subscription<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let user = UserId::new();
+    let device = device_of(&store, user).await;
+    let other = device_of(&store, user).await;
+    put(&store, &subscription(device, user, "new", 1), start()).await;
+    put(&store, &subscription(other, user, "other", 1), start()).await;
+    let address = |name| subscription(device, user, name, 1).target.endpoint;
+
+    for unknown in ["old", "other"] {
+        let deleted = store.delete_push_endpoint(device, &address(unknown)).await;
+        assert_eq!(deleted, Ok(()));
+        assert_eq!(ringing(&store, user, start()).await.len(), 2, "{unknown}");
+    }
+    for _ in 0..2 {
+        let deleted = store.delete_push_endpoint(device, &address("new")).await;
+        assert_eq!(deleted, Ok(()));
+        assert_eq!(ringing(&store, user, start()).await, vec![other]);
+    }
+}
+
 async fn reset_password<S: Store>(store: &S, user: UserId, at: DateTime<Utc>) {
     let mut tx = store.begin().await.unwrap();
     tx.lock_users(&[user]).await.unwrap();
@@ -355,6 +377,7 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
         deleting_is_repeatable,
         revoking_a_device_deletes_its_subscription,
         deleting_an_account_deletes_its_subscriptions,
+        a_dead_endpoint_takes_only_its_own_subscription,
         a_password_reset_deletes_what_was_stored_before_it,
         a_password_reset_refuses_what_was_under_way,
         thirty_days_without_renewal_end_a_subscription,

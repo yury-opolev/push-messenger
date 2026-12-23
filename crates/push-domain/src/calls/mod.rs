@@ -7,6 +7,7 @@ mod policy;
 mod sdp;
 #[cfg(test)]
 mod tests;
+mod unreachable;
 
 pub use history::{
     CallHistoryRow, CallKeys, DEFAULT_CALL_HISTORY_PAGE, HistoryCursor, MAX_CALL_HISTORY_PAGE,
@@ -21,3 +22,4 @@ pub use sdp::{
     CallInputError, CandidateInput, MAX_CANDIDATE_BYTES, MAX_SDP_BYTES, MAX_SDP_MID_BYTES,
     MAX_UFRAG_BYTES, check_candidate, check_sdp,
 };
+pub use unreachable::unreachable;

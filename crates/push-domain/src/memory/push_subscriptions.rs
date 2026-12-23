@@ -119,6 +119,14 @@ impl PushSubscriptionStore for InMemoryStore {
         Ok(())
     }
 
+    async fn delete_push_endpoint(&self, device: DeviceId, endpoint: &str) -> DomainResult<()> {
+        let mut state = self.state.lock().await;
+        state
+            .subscriptions
+            .retain(|_, (one, _)| one.device != device || one.target.endpoint != endpoint);
+        Ok(())
+    }
+
     async fn push_subscriptions_for(
         &self,
         user: UserId,
