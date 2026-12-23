@@ -7,8 +7,9 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use push_domain::{
-    DeviceId, DomainError, DomainResult, PushKind, PushKinds, PushSubscription,
-    PushSubscriptionStore, PushTarget, Store, Tx, UserId, WhoKey, push_subscriptions_expire_before,
+    DeviceId, DomainError, DomainResult, PASSWORD_RESET_MARGIN, PushKind, PushKinds,
+    PushSubscription, PushSubscriptionStore, PushTarget, Store, Tx, UserId, WhoKey,
+    push_subscriptions_expire_before,
 };
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
@@ -19,11 +20,15 @@ use crate::locks;
 use crate::password_reset;
 use crate::store::PgStore;
 
-/// The live subscriptions of the user `$1` renewed after `$2`.
+/// The live subscriptions of the user `$1` renewed after `$2`, and more than `$3` after the last
+/// password reset. A reset and a revocation delete the row, but an older version of the service
+/// that runs beside this one does not know the table and leaves it.
 const LIVE: &str = "SELECT s.device_id, d.user_id, s.endpoint, s.p256dh, s.auth, s.who_key, \
      s.calls, s.missed_calls, s.messages \
      FROM messaging.push_subscription s JOIN messaging.member_device d USING (device_id) \
-     WHERE d.user_id = $1 AND d.revoked_at IS NULL AND s.renewed_at > $2";
+     JOIN messaging.known_user u USING (user_id) \
+     WHERE d.user_id = $1 AND d.revoked_at IS NULL AND s.renewed_at > $2 \
+     AND (u.password_reset_at IS NULL OR s.renewed_at > u.password_reset_at + $3)";
 
 fn who_key(bytes: Vec<u8>) -> DomainResult<WhoKey> {
     let key = bytes.try_into();
@@ -199,9 +204,10 @@ impl PushSubscriptionStore for PgStore {
         user: UserId,
         now: DateTime<Utc>,
     ) -> DomainResult<Option<PushSubscription>> {
-        let row = sqlx::query(&format!("{LIVE} AND s.device_id = $3"))
+        let row = sqlx::query(&format!("{LIVE} AND s.device_id = $4"))
             .bind(user.0)
             .bind(push_subscriptions_expire_before(now))
+            .bind(PASSWORD_RESET_MARGIN)
             .bind(device.0)
             .fetch_optional(self.pool())
             .await
@@ -243,6 +249,7 @@ impl PushSubscriptionStore for PgStore {
         let rows = sqlx::query(&format!("{LIVE} ORDER BY s.device_id"))
             .bind(user.0)
             .bind(push_subscriptions_expire_before(now))
+            .bind(PASSWORD_RESET_MARGIN)
             .fetch_all(self.pool())
             .await
             .map_err(store_error)?;

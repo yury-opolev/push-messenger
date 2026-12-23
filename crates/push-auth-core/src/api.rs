@@ -339,7 +339,7 @@ async fn signup(
     JsonBody(body): JsonBody<SignupBody>,
 ) -> Result<Response, AuthError> {
     api.limits
-        .check(Action::Signup, ip, Some(&body.email))
+        .check(Action::SIGNUP, ip, Some(&body.email))
         .await?;
     api.auth
         .signup(Signup {
@@ -379,7 +379,7 @@ async fn verify(
     ClientIp(ip): ClientIp,
     body: Submitted<TokenBody>,
 ) -> Result<Response, AuthError> {
-    api.limits.check(Action::OpenLink, ip, None).await?;
+    api.limits.check(Action::OPEN_LINK, ip, None).await?;
     match body {
         Submitted::Json(body) => {
             api.auth.verify_email(&body.token).await?;
@@ -407,7 +407,7 @@ async fn resend(
     JsonBody(body): JsonBody<EmailBody>,
 ) -> Result<Response, AuthError> {
     api.limits
-        .check(Action::ResendVerification, ip, Some(&body.email))
+        .check(Action::RESEND_VERIFICATION, ip, Some(&body.email))
         .await?;
     api.auth.resend_verification(&body.email).await?;
     Ok(check_email())
@@ -427,7 +427,7 @@ async fn login(
     JsonBody(body): JsonBody<LoginBody>,
 ) -> Result<Response, AuthError> {
     api.limits
-        .check(Action::Login, ip, Some(&body.email))
+        .check(Action::LOGIN, ip, Some(&body.email))
         .await?;
     Ok(match body.device_id {
         None => {
@@ -462,7 +462,7 @@ async fn agent_caller(
     let caller = caller(api, headers).await?;
     api.limits
         .check(
-            Action::AgentManagement,
+            Action::AGENT_MANAGEMENT,
             ip,
             Some(&caller.user_id.to_string()),
         )
@@ -563,7 +563,7 @@ async fn forgot(
     JsonBody(body): JsonBody<EmailBody>,
 ) -> Result<Response, AuthError> {
     api.limits
-        .check(Action::ForgotPassword, ip, Some(&body.email))
+        .check(Action::FORGOT_PASSWORD, ip, Some(&body.email))
         .await?;
     api.auth.forgot_password(&body.email).await?;
     Ok(check_email())
@@ -591,7 +591,7 @@ async fn reset(
     ClientIp(ip): ClientIp,
     body: Submitted<ResetBody>,
 ) -> Result<Response, AuthError> {
-    api.limits.check(Action::OpenLink, ip, None).await?;
+    api.limits.check(Action::OPEN_LINK, ip, None).await?;
     let (body, as_page) = match body {
         Submitted::Json(body) => (body, false),
         Submitted::Form(body) => (body, true),
@@ -705,7 +705,7 @@ async fn lookup(
     let caller = caller(&api, &headers).await?;
     let user = caller.user_id.to_string();
     api.limits
-        .check(Action::HandleLookup, ip, Some(&user))
+        .check(Action::HANDLE_LOOKUP, ip, Some(&user))
         .await?;
     let profile = api.auth.lookup(&query.handle).await?;
     Ok(Json(json!({
@@ -792,7 +792,7 @@ async fn submit_template(
             .map_err(|_| template_body())?;
         api.limits
             .check(
-                Action::TemplateSubmit,
+                Action::TEMPLATE_SUBMIT,
                 ip,
                 Some(&caller.user_id.to_string()),
             )
@@ -849,7 +849,7 @@ async fn template_catalog(
     let caller = caller(&api, &headers).await?;
     api.limits
         .check(
-            Action::TemplateCatalog,
+            Action::TEMPLATE_CATALOG,
             ip,
             Some(&caller.user_id.to_string()),
         )

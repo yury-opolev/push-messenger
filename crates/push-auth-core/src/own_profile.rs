@@ -56,7 +56,7 @@ pub(crate) async fn update_profile(
     if body.handle.is_some() {
         let user = caller.user_id.to_string();
         api.limits
-            .check(Action::HandleChange, ip, Some(&user))
+            .check(Action::HANDLE_CHANGE, ip, Some(&user))
             .await?;
     }
     let profile = api

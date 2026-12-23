@@ -264,7 +264,7 @@ async fn gate(api: &Api, tokens: &Tokens) -> Result<Uuid, AuthError> {
         api,
         &bearer(tokens),
         None,
-        Action::AgentManagement,
+        Action::AGENT_MANAGEMENT,
         &mut OwnerAudit::default(),
     )
     .await

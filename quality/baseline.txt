@@ -217,7 +217,6 @@ cyclomatic	apps/push-agent-tray peek	11
 cyclomatic	apps/push-agent-tray refresher	21
 cyclomatic	bindings/ffi event	22
 cyclomatic	crates/push-agent-key status_name	21
-cyclomatic	crates/push-auth-core Action::limits	16
 cyclomatic	crates/push-auth-core Auth::refresh	12
 cyclomatic	crates/push-auth-core Auth::reserve_agent	11
 cyclomatic	crates/push-auth-core EntraSignIn::verified	15

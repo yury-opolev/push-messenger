@@ -1004,7 +1004,8 @@ service PushSubscriptions {
   // Subscribes the device or renews its subscription; the app calls it at each start, since
   // one that is not renewed for 30 days ends. Another device with the same endpoint loses it.
   // INVALID_ARGUMENT starts its message with the wrong field: "endpoint: ", "p256dh: " or
-  // "auth: ". UNAVAILABLE (DEVICE_NOT_READY) while the worker has not relayed the device yet;
+  // "auth: ". UNAVAILABLE (DEVICE_NOT_READY) while the worker has not relayed the device yet, and
+  // for 30 seconds after a password reset, since the call may have been allowed before it;
   // PERMISSION_DENIED for a revoked device or one of another user.
   rpc Put(PutPushSubscriptionRequest) returns (PutPushSubscriptionReply);
   // Removes the subscription. Repeatable.

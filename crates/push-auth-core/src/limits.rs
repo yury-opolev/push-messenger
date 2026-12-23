@@ -28,71 +28,6 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::AuthError;
 
-/// Declares the actions together with their names in a counter's key, so that none can be added
-/// without a name.
-macro_rules! actions {
-    ($($(#[$attribute:meta])* $action:ident => $name:literal,)+) => {
-        /// What is being limited.
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-        pub enum Action {
-            $($(#[$attribute])* $action,)+
-        }
-
-        impl Action {
-            #[cfg(test)]
-            const ALL: &[Self] = &[$(Self::$action,)+];
-
-            /// The name in a counter's key.
-            fn name(self) -> &'static str {
-                match self {
-                    $(Self::$action => $name,)+
-                }
-            }
-        }
-    };
-}
-
-actions! {
-    Signup => "signup",
-    Login => "login",
-    ResendVerification => "resend",
-    ForgotPassword => "forgot",
-    /// Opening a verification or reset link.
-    OpenLink => "link",
-    HandleLookup => "lookup",
-    /// `POST /v1/auth/{provider}` (Entra ID, an OpenID provider, an agent's key or the
-    /// external provider), counted per IP before the token is checked; every provider
-    /// shares the count.
-    EntraSignIn => "entra",
-    /// `POST /v1/auth/{provider}`, counted per identity `(provider, issuer, subject)` once
-    /// the token is accepted and admitted.
-    EntraAccount => "entra_account",
-    /// `PATCH /v1/users/me` with a handle: per IP and per user.
-    HandleChange => "handle_change",
-    /// The admin API with the admin token, per IP.
-    Admin => "admin",
-    /// Calls of the admin API without the right token, per IP; counted apart from
-    /// [`Action::Admin`], so they never lock the token's holder out.
-    AdminAuthFailure => "admin_auth_failure",
-    AgentManagement => "agents",
-    /// `POST /v1/templates`: per IP and per user.
-    TemplateSubmit => "template_submit",
-    /// `GET /v1/templates`: per IP and per user.
-    TemplateCatalog => "template_catalog",
-    /// `GET /v1/calls` and `DELETE /v1/calls/{call_id}`: per IP and per user.
-    CallHistory => "call_history",
-    /// `GET /v1/calls/ice-servers`: per IP and per user.
-    TurnCredentials => "turn",
-    /// The owner routes of an agent, `/v1/agents/{agent_id}/…` (spec 2026-11-06 agent
-    /// connections): per IP and per user.
-    AgentOwner => "agent_owner",
-    /// `GET` and `PUT /v1/devices/current/push`: per IP and per user.
-    PushSubscription => "push_subscription",
-    /// `DELETE /v1/devices/current/push`: per IP and per user. Counted apart, so that whoever
-    /// has used up the renewals can still turn the notifications off.
-    PushUnsubscribe => "push_unsubscribe",
-}
-
 /// Whom a limit counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Scope {
@@ -127,79 +62,168 @@ const fn per(max: u32, seconds: u64) -> Limit {
     }
 }
 
+const SIGNUP_LIMITS: &[(Scope, Limit)] =
+    &[(Scope::Ip, per(20, HOUR)), (Scope::Account, per(5, HOUR))];
+const LOGIN_LIMITS: &[(Scope, Limit)] = &[
+    (Scope::Ip, per(60, QUARTER)),
+    (Scope::AccountAndIp, per(10, QUARTER)),
+    (Scope::Account, per(100, HOUR)),
+];
+const EMAIL_LIMITS: &[(Scope, Limit)] =
+    &[(Scope::Ip, per(20, HOUR)), (Scope::Account, per(3, HOUR))];
+const LINK_LIMITS: &[(Scope, Limit)] = &[(Scope::Ip, per(60, HOUR))];
+// Spec §5.5: 20 lookups per hour per user.
+const LOOKUP_LIMITS: &[(Scope, Limit)] =
+    &[(Scope::Ip, per(120, HOUR)), (Scope::Account, per(20, HOUR))];
+// Like login per IP; per identity once the token is known to be good.
+const ENTRA_LIMITS: &[(Scope, Limit)] = &[(Scope::Ip, per(60, QUARTER))];
+const ENTRA_ACCOUNT_LIMITS: &[(Scope, Limit)] = &[(Scope::Account, per(20, QUARTER))];
+// Handles are public names: a few changes a day, so nobody cycles through them.
+const HANDLE_CHANGE_LIMITS: &[(Scope, Limit)] =
+    &[(Scope::Ip, per(30, HOUR)), (Scope::Account, per(5, DAY))];
+const ADMIN_LIMITS: &[(Scope, Limit)] = &[(Scope::Ip, per(60, QUARTER))];
+const ADMIN_AUTH_FAILURE_LIMITS: &[(Scope, Limit)] = &[(Scope::Ip, per(20, QUARTER))];
+const AGENTS_LIMITS: &[(Scope, Limit)] = &[
+    (Scope::Ip, per(300, QUARTER)),
+    (Scope::Account, per(120, QUARTER)),
+];
+// Each submission waits for a review (spec 2026-10-26 rich message templates, D6).
+const TEMPLATE_SUBMIT_LIMITS: &[(Scope, Limit)] =
+    &[(Scope::Ip, per(60, HOUR)), (Scope::Account, per(10, HOUR))];
+// Clients poll the catalog (spec D8), mostly answered 304; this only bounds a loop.
+const TEMPLATE_CATALOG_LIMITS: &[(Scope, Limit)] = &[
+    (Scope::Ip, per(600, MINUTE)),
+    (Scope::Account, per(120, MINUTE)),
+];
+// Clients refresh the history on CallHistoryChanged; this only bounds a loop.
+const CALL_HISTORY_LIMITS: &[(Scope, Limit)] = &[
+    (Scope::Ip, per(600, MINUTE)),
+    (Scope::Account, per(120, MINUTE)),
+];
+// Spec 2026-11-03 voice calls §8: 60 per user per hour (a client asks before each
+// call and when its credentials near expiry), more per IP for shared addresses.
+// A page renews its push subscription at each start, so the same fits there.
+const TURN_LIMITS: &[(Scope, Limit)] =
+    &[(Scope::Ip, per(600, HOUR)), (Scope::Account, per(60, HOUR))];
+// An owner reads their agents' chats page by page; this bounds scraping with a
+// stolen token (spec 2026-11-06 agent connections §5.3). Turning notifications off
+// should always work, so the same high limit fits there.
+const AGENT_OWNER_LIMITS: &[(Scope, Limit)] = &[
+    (Scope::Ip, per(1200, HOUR)),
+    (Scope::Account, per(600, HOUR)),
+];
+
+/// What is being limited. An action is plain data, so none can be made without a name and limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Action {
+    /// The name in a counter's key. No two actions share one, or they would share a count.
+    name: &'static str,
+    /// In the order they are counted. A refused request is not counted by the limits after the
+    /// one that refused it, so a guesser stopped per account and IP does not use up the
+    /// account's ceiling.
+    limits: &'static [(Scope, Limit)],
+}
+
 impl Action {
-    /// The limits of the action, in the order they are counted. A refused request is not
-    /// counted by the limits after the one that refused it, so a guesser stopped per
-    /// account and IP does not use up the account's ceiling.
+    pub const SIGNUP: Self = Self {
+        name: "signup",
+        limits: SIGNUP_LIMITS,
+    };
+    pub const LOGIN: Self = Self {
+        name: "login",
+        limits: LOGIN_LIMITS,
+    };
+    pub const RESEND_VERIFICATION: Self = Self {
+        name: "resend",
+        limits: EMAIL_LIMITS,
+    };
+    pub const FORGOT_PASSWORD: Self = Self {
+        name: "forgot",
+        limits: EMAIL_LIMITS,
+    };
+    /// Opening a verification or reset link.
+    pub const OPEN_LINK: Self = Self {
+        name: "link",
+        limits: LINK_LIMITS,
+    };
+    pub const HANDLE_LOOKUP: Self = Self {
+        name: "lookup",
+        limits: LOOKUP_LIMITS,
+    };
+    /// `POST /v1/auth/{provider}` (Entra ID, an OpenID provider, an agent's key or the
+    /// external provider), counted per IP before the token is checked; every provider
+    /// shares the count.
+    pub const ENTRA_SIGN_IN: Self = Self {
+        name: "entra",
+        limits: ENTRA_LIMITS,
+    };
+    /// `POST /v1/auth/{provider}`, counted per identity `(provider, issuer, subject)` once
+    /// the token is accepted and admitted.
+    pub const ENTRA_ACCOUNT: Self = Self {
+        name: "entra_account",
+        limits: ENTRA_ACCOUNT_LIMITS,
+    };
+    /// `PATCH /v1/users/me` with a handle: per IP and per user.
+    pub const HANDLE_CHANGE: Self = Self {
+        name: "handle_change",
+        limits: HANDLE_CHANGE_LIMITS,
+    };
+    /// The admin API with the admin token, per IP.
+    pub const ADMIN: Self = Self {
+        name: "admin",
+        limits: ADMIN_LIMITS,
+    };
+    /// Calls of the admin API without the right token, per IP; counted apart from
+    /// [`Action::ADMIN`], so they never lock the token's holder out.
+    pub const ADMIN_AUTH_FAILURE: Self = Self {
+        name: "admin_auth_failure",
+        limits: ADMIN_AUTH_FAILURE_LIMITS,
+    };
+    pub const AGENT_MANAGEMENT: Self = Self {
+        name: "agents",
+        limits: AGENTS_LIMITS,
+    };
+    /// `POST /v1/templates`: per IP and per user.
+    pub const TEMPLATE_SUBMIT: Self = Self {
+        name: "template_submit",
+        limits: TEMPLATE_SUBMIT_LIMITS,
+    };
+    /// `GET /v1/templates`: per IP and per user.
+    pub const TEMPLATE_CATALOG: Self = Self {
+        name: "template_catalog",
+        limits: TEMPLATE_CATALOG_LIMITS,
+    };
+    /// `GET /v1/calls` and `DELETE /v1/calls/{call_id}`: per IP and per user.
+    pub const CALL_HISTORY: Self = Self {
+        name: "call_history",
+        limits: CALL_HISTORY_LIMITS,
+    };
+    /// `GET /v1/calls/ice-servers`: per IP and per user.
+    pub const TURN_CREDENTIALS: Self = Self {
+        name: "turn",
+        limits: TURN_LIMITS,
+    };
+    /// The owner routes of an agent, `/v1/agents/{agent_id}/…` (spec 2026-11-06 agent
+    /// connections): per IP and per user.
+    pub const AGENT_OWNER: Self = Self {
+        name: "agent_owner",
+        limits: AGENT_OWNER_LIMITS,
+    };
+    /// `GET` and `PUT /v1/devices/current/push`: per IP and per user.
+    pub const PUSH_SUBSCRIPTION: Self = Self {
+        name: "push_subscription",
+        limits: TURN_LIMITS,
+    };
+    /// `DELETE /v1/devices/current/push`: per IP and per user. Counted apart, so that whoever
+    /// has used up the renewals can still turn the notifications off.
+    pub const PUSH_UNSUBSCRIBE: Self = Self {
+        name: "push_unsubscribe",
+        limits: AGENT_OWNER_LIMITS,
+    };
+
+    /// The limits of the action, in the order they are counted.
     pub fn limits(self) -> &'static [(Scope, Limit)] {
-        const SIGNUP: &[(Scope, Limit)] =
-            &[(Scope::Ip, per(20, HOUR)), (Scope::Account, per(5, HOUR))];
-        const LOGIN: &[(Scope, Limit)] = &[
-            (Scope::Ip, per(60, QUARTER)),
-            (Scope::AccountAndIp, per(10, QUARTER)),
-            (Scope::Account, per(100, HOUR)),
-        ];
-        const EMAIL: &[(Scope, Limit)] =
-            &[(Scope::Ip, per(20, HOUR)), (Scope::Account, per(3, HOUR))];
-        const LINK: &[(Scope, Limit)] = &[(Scope::Ip, per(60, HOUR))];
-        // Spec §5.5: 20 lookups per hour per user.
-        const LOOKUP: &[(Scope, Limit)] =
-            &[(Scope::Ip, per(120, HOUR)), (Scope::Account, per(20, HOUR))];
-        // Like login per IP; per identity once the token is known to be good.
-        const ENTRA: &[(Scope, Limit)] = &[(Scope::Ip, per(60, QUARTER))];
-        const ENTRA_ACCOUNT: &[(Scope, Limit)] = &[(Scope::Account, per(20, QUARTER))];
-        // Handles are public names: a few changes a day, so nobody cycles through them.
-        const HANDLE_CHANGE: &[(Scope, Limit)] =
-            &[(Scope::Ip, per(30, HOUR)), (Scope::Account, per(5, DAY))];
-        const ADMIN: &[(Scope, Limit)] = &[(Scope::Ip, per(60, QUARTER))];
-        const ADMIN_AUTH_FAILURE: &[(Scope, Limit)] = &[(Scope::Ip, per(20, QUARTER))];
-        const AGENTS: &[(Scope, Limit)] = &[
-            (Scope::Ip, per(300, QUARTER)),
-            (Scope::Account, per(120, QUARTER)),
-        ];
-        // Each submission waits for a review (spec 2026-10-26 rich message templates, D6).
-        const TEMPLATE_SUBMIT: &[(Scope, Limit)] =
-            &[(Scope::Ip, per(60, HOUR)), (Scope::Account, per(10, HOUR))];
-        // Clients poll the catalog (spec D8), mostly answered 304; this only bounds a loop.
-        const TEMPLATE_CATALOG: &[(Scope, Limit)] = &[
-            (Scope::Ip, per(600, MINUTE)),
-            (Scope::Account, per(120, MINUTE)),
-        ];
-        // Clients refresh the history on CallHistoryChanged; this only bounds a loop.
-        const CALL_HISTORY: &[(Scope, Limit)] = &[
-            (Scope::Ip, per(600, MINUTE)),
-            (Scope::Account, per(120, MINUTE)),
-        ];
-        // Spec 2026-11-03 voice calls §8: 60 per user per hour (a client asks before each
-        // call and when its credentials near expiry), more per IP for shared addresses.
-        // A page renews its push subscription at each start, so the same fits there.
-        const TURN: &[(Scope, Limit)] =
-            &[(Scope::Ip, per(600, HOUR)), (Scope::Account, per(60, HOUR))];
-        // An owner reads their agents' chats page by page; this bounds scraping with a
-        // stolen token (spec 2026-11-06 agent connections §5.3). Turning notifications off
-        // should always work, so the same high limit fits there.
-        const AGENT_OWNER: &[(Scope, Limit)] = &[
-            (Scope::Ip, per(1200, HOUR)),
-            (Scope::Account, per(600, HOUR)),
-        ];
-        match self {
-            Self::Signup => SIGNUP,
-            Self::Login => LOGIN,
-            Self::ResendVerification | Self::ForgotPassword => EMAIL,
-            Self::OpenLink => LINK,
-            Self::HandleLookup => LOOKUP,
-            Self::EntraSignIn => ENTRA,
-            Self::EntraAccount => ENTRA_ACCOUNT,
-            Self::HandleChange => HANDLE_CHANGE,
-            Self::Admin => ADMIN,
-            Self::AdminAuthFailure => ADMIN_AUTH_FAILURE,
-            Self::AgentManagement => AGENTS,
-            Self::TemplateSubmit => TEMPLATE_SUBMIT,
-            Self::TemplateCatalog => TEMPLATE_CATALOG,
-            Self::CallHistory => CALL_HISTORY,
-            Self::TurnCredentials | Self::PushSubscription => TURN,
-            Self::AgentOwner | Self::PushUnsubscribe => AGENT_OWNER,
-        }
+        self.limits
     }
 }
 
@@ -268,7 +292,7 @@ impl Limits {
                     return Err(AuthError::RateLimited { retry_after_s });
                 }
                 Err(error) => {
-                    tracing::warn!(%error, action = action.name(), "rate limit not checked; refusing the request");
+                    tracing::warn!(%error, action = action.name, "rate limit not checked; refusing the request");
                     return Err(AuthError::Unavailable);
                 }
             }
@@ -299,7 +323,7 @@ fn key(action: Action, scope: Scope, subject: &str) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    format!("rl:{}:{}:{hex}", action.name(), scope.name())
+    format!("rl:{}:{}:{hex}", action.name, scope.name())
 }
 
 /// How long a Redis call may take before the request is refused without it.
@@ -428,7 +452,7 @@ mod tests {
         for attempt in 0..3 {
             limits
                 .check(
-                    Action::ResendVerification,
+                    Action::RESEND_VERIFICATION,
                     ip(attempt),
                     Some("a@example.com"),
                 )
@@ -436,7 +460,7 @@ mod tests {
                 .unwrap();
         }
         let refused = limits
-            .check(Action::ResendVerification, ip(9), Some("A@Example.com "))
+            .check(Action::RESEND_VERIFICATION, ip(9), Some("A@Example.com "))
             .await;
         assert!(
             matches!(refused, Err(AuthError::RateLimited { retry_after_s }) if retry_after_s > 3000),
@@ -446,7 +470,7 @@ mod tests {
         for attempt in 0..20 {
             limits
                 .check(
-                    Action::Signup,
+                    Action::SIGNUP,
                     ip(1),
                     Some(&format!("{attempt}@example.com")),
                 )
@@ -455,13 +479,13 @@ mod tests {
         }
         assert!(
             limits
-                .check(Action::Signup, ip(1), Some("new@example.com"))
+                .check(Action::SIGNUP, ip(1), Some("new@example.com"))
                 .await
                 .is_err()
         );
         assert!(
             limits
-                .check(Action::Signup, ip(2), Some("new@example.com"))
+                .check(Action::SIGNUP, ip(2), Some("new@example.com"))
                 .await
                 .is_ok()
         );
@@ -472,12 +496,12 @@ mod tests {
         let limits = memory();
         for _ in 0..10 {
             limits
-                .check(Action::Login, ip(1), Some("a@example.com"))
+                .check(Action::LOGIN, ip(1), Some("a@example.com"))
                 .await
                 .unwrap();
         }
         let refused = limits
-            .check(Action::Login, ip(1), Some("a@example.com"))
+            .check(Action::LOGIN, ip(1), Some("a@example.com"))
             .await;
         assert!(
             matches!(refused, Err(AuthError::RateLimited { retry_after_s }) if retry_after_s <= 900),
@@ -485,18 +509,18 @@ mod tests {
         );
         // The owner, from another address, is not locked out.
         limits
-            .check(Action::Login, ip(2), Some("a@example.com"))
+            .check(Action::LOGIN, ip(2), Some("a@example.com"))
             .await
             .unwrap();
         // Guessing from many addresses meets the ceiling: 100 per hour, 89 to go.
         for attempt in 0..89u8 {
             limits
-                .check(Action::Login, ip(3 + attempt / 10), Some("a@example.com"))
+                .check(Action::LOGIN, ip(3 + attempt / 10), Some("a@example.com"))
                 .await
                 .unwrap();
         }
         let refused = limits
-            .check(Action::Login, ip(12), Some("a@example.com"))
+            .check(Action::LOGIN, ip(12), Some("a@example.com"))
             .await;
         assert!(
             matches!(refused, Err(AuthError::RateLimited { retry_after_s }) if retry_after_s > 900),
@@ -510,26 +534,26 @@ mod tests {
         for host in 0..20u16 {
             let address = IpAddr::from([0x2001, 0xdb8, 1, 2, host, 0, 0, 1]);
             limits
-                .check(Action::OpenLink, Some(address), None)
+                .check(Action::OPEN_LINK, Some(address), None)
                 .await
                 .unwrap();
         }
         for _ in 0..40 {
             limits
-                .check(Action::OpenLink, "2001:db8:1:2::ffff".parse().ok(), None)
+                .check(Action::OPEN_LINK, "2001:db8:1:2::ffff".parse().ok(), None)
                 .await
                 .unwrap();
         }
         assert!(
             limits
-                .check(Action::OpenLink, "2001:db8:1:2:9::9".parse().ok(), None)
+                .check(Action::OPEN_LINK, "2001:db8:1:2:9::9".parse().ok(), None)
                 .await
                 .is_err(),
             "60 per hour for the whole /64"
         );
         assert!(
             limits
-                .check(Action::OpenLink, "2001:db8:1:3::1".parse().ok(), None)
+                .check(Action::OPEN_LINK, "2001:db8:1:3::1".parse().ok(), None)
                 .await
                 .is_ok(),
             "another /64"
@@ -542,7 +566,7 @@ mod tests {
 
     #[test]
     fn handle_lookups_follow_the_spec() {
-        assert!(Action::HandleLookup.limits().contains(&(
+        assert!(Action::HANDLE_LOOKUP.limits().contains(&(
             Scope::Account,
             Limit {
                 max: 20,
@@ -555,7 +579,7 @@ mod tests {
     async fn a_failing_counter_refuses_with_a_retryable_error() {
         let limits = Limits::new(Arc::new(Broken));
         let refused = limits
-            .check(Action::Login, ip(1), Some("a@example.com"))
+            .check(Action::LOGIN, ip(1), Some("a@example.com"))
             .await;
         assert_eq!(refused, Err(AuthError::Unavailable));
         assert!(AuthError::Unavailable.retryable());
@@ -564,14 +588,35 @@ mod tests {
 
     #[test]
     fn every_action_has_a_counter_of_its_own() {
+        let actions = [
+            Action::SIGNUP,
+            Action::LOGIN,
+            Action::RESEND_VERIFICATION,
+            Action::FORGOT_PASSWORD,
+            Action::OPEN_LINK,
+            Action::HANDLE_LOOKUP,
+            Action::ENTRA_SIGN_IN,
+            Action::ENTRA_ACCOUNT,
+            Action::HANDLE_CHANGE,
+            Action::ADMIN,
+            Action::ADMIN_AUTH_FAILURE,
+            Action::AGENT_MANAGEMENT,
+            Action::TEMPLATE_SUBMIT,
+            Action::TEMPLATE_CATALOG,
+            Action::CALL_HISTORY,
+            Action::TURN_CREDENTIALS,
+            Action::AGENT_OWNER,
+            Action::PUSH_SUBSCRIPTION,
+            Action::PUSH_UNSUBSCRIBE,
+        ];
         let names: std::collections::HashSet<_> =
-            Action::ALL.iter().map(|action| action.name()).collect();
-        assert_eq!(names.len(), Action::ALL.len());
+            actions.iter().map(|action| action.name).collect();
+        assert_eq!(names.len(), actions.len());
     }
 
     #[test]
     fn keys_hash_the_subject() {
-        let key = key(Action::Login, Scope::Account, "alice@example.com");
+        let key = key(Action::LOGIN, Scope::Account, "alice@example.com");
         assert!(key.starts_with("rl:login:account:"), "{key}");
         assert!(!key.contains("alice"), "{key}");
         assert_eq!(key.len(), "rl:login:account:".len() + 32);

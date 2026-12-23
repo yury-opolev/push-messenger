@@ -108,7 +108,7 @@ pub(crate) async fn list_agents(
 ) -> Response {
     let mut audit = OwnerAudit::default();
     let result = async {
-        admin_of(&api, &headers, ip, Action::AgentOwner, &mut audit).await?;
+        admin_of(&api, &headers, ip, Action::AGENT_OWNER, &mut audit).await?;
         let Ok(Query(query)) = query else {
             return Err(AuthError::Invalid(Invalid {
                 field: "query",
@@ -145,7 +145,7 @@ pub(crate) async fn delete_agent(
 ) -> Response {
     let mut audit = OwnerAudit::default();
     let result = async {
-        let admin = admin_of(&api, &headers, ip, Action::AgentManagement, &mut audit).await?;
+        let admin = admin_of(&api, &headers, ip, Action::AGENT_MANAGEMENT, &mut audit).await?;
         let Ok(Path(agent_id)) = agent_id else {
             return Err(AuthError::NotFound);
         };
@@ -197,7 +197,7 @@ pub(crate) async fn conversations(
 ) -> Response {
     let mut audit = OwnerAudit::default();
     let result = async {
-        admin_of(&api, &headers, ip, Action::AgentOwner, &mut audit).await?;
+        admin_of(&api, &headers, ip, Action::AGENT_OWNER, &mut audit).await?;
         // A path that does not decode is as missing as one that is no id, after the gate.
         let Ok(Path(agent_id)) = agent_id else {
             return Err(AuthError::NotFound);
@@ -220,7 +220,7 @@ pub(crate) async fn messages(
 ) -> Response {
     let mut audit = OwnerAudit::default();
     let result = async {
-        admin_of(&api, &headers, ip, Action::AgentOwner, &mut audit).await?;
+        admin_of(&api, &headers, ip, Action::AGENT_OWNER, &mut audit).await?;
         let Ok(Path((agent_id, conversation_id))) = path else {
             return Err(AuthError::NotFound);
         };
@@ -240,7 +240,7 @@ pub(crate) async fn attachment_link(
 ) -> Response {
     let mut audit = OwnerAudit::default();
     let result = async {
-        admin_of(&api, &headers, ip, Action::AgentOwner, &mut audit).await?;
+        admin_of(&api, &headers, ip, Action::AGENT_OWNER, &mut audit).await?;
         let Ok(Path((agent_id, conversation_id, message_id, attachment_id))) = path else {
             return Err(AuthError::NotFound);
         };
@@ -266,7 +266,7 @@ pub(crate) async fn calls(
 ) -> Response {
     let mut audit = OwnerAudit::default();
     let result = async {
-        admin_of(&api, &headers, ip, Action::AgentOwner, &mut audit).await?;
+        admin_of(&api, &headers, ip, Action::AGENT_OWNER, &mut audit).await?;
         let Ok(Path(agent_id)) = agent_id else {
             return Err(AuthError::NotFound);
         };

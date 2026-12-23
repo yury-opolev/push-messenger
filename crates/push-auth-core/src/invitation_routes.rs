@@ -31,7 +31,7 @@ pub(crate) async fn create(
 ) -> Response {
     let mut audit = OwnerAudit::default();
     let result = async {
-        let admin = admin_of(&api, &headers, ip, Action::AgentManagement, &mut audit).await?;
+        let admin = admin_of(&api, &headers, ip, Action::AGENT_MANAGEMENT, &mut audit).await?;
         let request = read_invitation_request(&read_json(body)?)?;
         let created = api.auth.create_invitation(Some(admin), request).await?;
         audit.invitation = Some(created.invitation_id);
@@ -58,7 +58,7 @@ pub(crate) async fn list(
 ) -> Response {
     let mut audit = OwnerAudit::default();
     let result = async {
-        admin_of(&api, &headers, ip, Action::AgentManagement, &mut audit).await?;
+        admin_of(&api, &headers, ip, Action::AGENT_MANAGEMENT, &mut audit).await?;
         let invitations = api.auth.list_invitations().await?;
         audit.count = Some(invitations.len());
         let listed: Vec<Value> = invitations.iter().map(InvitationRecord::to_json).collect();
@@ -78,7 +78,7 @@ pub(crate) async fn revoke(
 ) -> Response {
     let mut audit = OwnerAudit::default();
     let result = async {
-        admin_of(&api, &headers, ip, Action::AgentManagement, &mut audit).await?;
+        admin_of(&api, &headers, ip, Action::AGENT_MANAGEMENT, &mut audit).await?;
         // A path that does not decode is as missing as one that is no id, after the gate.
         let Ok(Path(invitation_id)) = invitation_id else {
             return Err(AuthError::NotFound);

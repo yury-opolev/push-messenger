@@ -78,7 +78,7 @@ async fn read(
     headers: HeaderMap,
     ClientIp(ip): ClientIp,
 ) -> Result<Json<Value>, AuthError> {
-    let caller = person(&api, &headers, ip, Action::PushSubscription).await?;
+    let caller = person(&api, &headers, ip, Action::PUSH_SUBSCRIPTION).await?;
     let state = api.push_subscriptions.get(caller).await?;
     let switches = state.switches.unwrap_or_default();
     Ok(Json(json!({
@@ -112,7 +112,7 @@ async fn subscribe(
     ClientIp(ip): ClientIp,
     JsonBody(body): JsonBody<SubscriptionBody>,
 ) -> Result<Json<Value>, AuthError> {
-    let caller = person(&api, &headers, ip, Action::PushSubscription).await?;
+    let caller = person(&api, &headers, ip, Action::PUSH_SUBSCRIPTION).await?;
     let subscription = NewPushSubscription {
         p256dh: decoded(&body.p256dh, P256DH)?,
         auth: decoded(&body.auth, AUTH)?,
@@ -128,7 +128,7 @@ async fn unsubscribe(
     headers: HeaderMap,
     ClientIp(ip): ClientIp,
 ) -> Result<StatusCode, AuthError> {
-    let caller = person(&api, &headers, ip, Action::PushUnsubscribe).await?;
+    let caller = person(&api, &headers, ip, Action::PUSH_UNSUBSCRIBE).await?;
     api.push_subscriptions.delete(caller).await?;
     Ok(StatusCode::NO_CONTENT)
 }

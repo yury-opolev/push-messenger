@@ -4,6 +4,15 @@ use super::*;
 const APPLE: &str = "https://web.push.apple.com";
 const GOOGLE: &str = "https://fcm.googleapis.com";
 
+impl Tokens {
+    /// For the tests of the client.
+    pub(crate) fn is_proven(&self, audience: &str) -> bool {
+        let by_audience = self.lock();
+        let token = by_audience.get(audience).expect("a token was signed");
+        token.is_proven
+    }
+}
+
 fn start() -> DateTime<Utc> {
     DateTime::from_timestamp(1_800_000_000, 0).unwrap()
 }

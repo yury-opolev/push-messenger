@@ -155,6 +155,27 @@ async fn a_refused_message_is_not_sent_again() {
     assert_eq!(requests, 1);
 }
 
+/// Anybody can invent a name. Only a host that took a message counts as real, so an invented one
+/// cannot push the token of a real one out.
+#[tokio::test]
+async fn only_an_accepted_message_proves_a_host() {
+    let audience = endpoint().audience();
+    for head in ["HTTP/1.1 404 Not Found", "HTTP/1.1 403 Forbidden"] {
+        let server = PushServer::start(&[Reply::Head(head)]).await;
+        let client = client(&server);
+        send(&client).await;
+        assert!(!client.tokens.is_proven(&audience), "{head}");
+    }
+    let server = PushServer::start(&[CREATED]).await;
+    let nowhere = client_with(&server, FixedResolver::failing());
+    assert_eq!(send(&nowhere).await, Outcome::Unreachable);
+    assert!(!nowhere.tokens.is_proven(&audience));
+
+    let client = client(&server);
+    assert_eq!(send(&client).await, Outcome::Accepted);
+    assert!(client.tokens.is_proven(&audience));
+}
+
 #[tokio::test]
 async fn follows_no_redirect() {
     let redirect = "HTTP/1.1 307 Temporary Redirect\r\nLocation: https://fcm.googleapis.com/other";

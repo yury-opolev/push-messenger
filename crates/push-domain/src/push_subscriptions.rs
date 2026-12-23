@@ -17,9 +17,10 @@ use crate::ids::{DeviceId, UserId};
 pub const PUSH_SUBSCRIPTION_LIFETIME: TimeDelta = TimeDelta::days(30);
 
 /// How long after a password reset a subscription can still come from before it. The time of a
-/// reset is cut to whole seconds, and a request that auth-svc allowed just before takes up to
-/// five seconds to arrive. The rest is for clocks that differ a little.
-pub const PASSWORD_RESET_MARGIN: TimeDelta = TimeDelta::seconds(10);
+/// reset is cut to whole seconds. A request that auth-svc allowed just before can take some
+/// seconds to arrive, more when auth-svc waits for its database, for Redis or for message-svc.
+/// The rest is for clocks that differ a little.
+pub const PASSWORD_RESET_MARGIN: TimeDelta = TimeDelta::seconds(30);
 
 /// The key of the caller hashes in a device's notifications. Only the server and that device
 /// know it.

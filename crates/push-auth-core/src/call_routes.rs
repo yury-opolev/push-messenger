@@ -50,7 +50,7 @@ async fn call_history(
 ) -> Result<Response, AuthError> {
     let caller = caller(&api, &headers).await?;
     api.limits
-        .check(Action::CallHistory, ip, Some(&caller.user_id.to_string()))
+        .check(Action::CALL_HISTORY, ip, Some(&caller.user_id.to_string()))
         .await?;
     let Ok(Query(query)) = query else {
         return Err(AuthError::Invalid(Invalid {
@@ -107,7 +107,7 @@ async fn hide_call(
 ) -> Result<Response, AuthError> {
     let caller = caller(&api, &headers).await?;
     api.limits
-        .check(Action::CallHistory, ip, Some(&caller.user_id.to_string()))
+        .check(Action::CALL_HISTORY, ip, Some(&caller.user_id.to_string()))
         .await?;
     let call = call_id.parse::<Uuid>().map_err(|_| {
         AuthError::Invalid(Invalid {

@@ -26,7 +26,7 @@ pub(crate) async fn ice_servers(
     let caller = caller(&api, &headers).await?;
     let user = caller.user_id.to_string();
     api.limits
-        .check(Action::TurnCredentials, ip, Some(&user))
+        .check(Action::TURN_CREDENTIALS, ip, Some(&user))
         .await?;
     let Some(account) = api.auth.relay_account(caller.user_id).await? else {
         return Err(api.turn.refuse());

@@ -180,11 +180,11 @@ impl AdminApi {
                 "an admin call was refused"
             );
             self.limits
-                .check(Action::AdminAuthFailure, ip, None)
+                .check(Action::ADMIN_AUTH_FAILURE, ip, None)
                 .await?;
             return Err(AuthError::Unauthorized);
         }
-        self.limits.check(Action::Admin, ip, None).await?;
+        self.limits.check(Action::ADMIN, ip, None).await?;
         Ok(ip)
     }
 
