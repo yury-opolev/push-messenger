@@ -32,6 +32,7 @@ mod drain_role;
 mod error;
 mod locks;
 mod options;
+mod push_subscriptions;
 mod rows;
 mod stops;
 mod store;

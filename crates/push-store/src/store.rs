@@ -21,6 +21,7 @@ use crate::codes::{Code, decode, encode};
 use crate::error::store_error;
 use crate::locks;
 use crate::options::StoreOptions;
+use crate::push_subscriptions;
 use crate::rows::{
     self, conversation_columns, entry_columns, member_columns, outgoing_columns, template_columns,
 };
@@ -248,15 +249,7 @@ impl Tx for PgTx {
     }
 
     async fn revoke_device(&mut self, device: DeviceId) -> DomainResult<()> {
-        sqlx::query(
-            "UPDATE messaging.member_device SET revoked_at = coalesce(revoked_at, now()) \
-             WHERE device_id = $1",
-        )
-        .bind(device.0)
-        .execute(self.conn())
-        .await
-        .map_err(store_error)?;
-        Ok(())
+        push_subscriptions::revoke_device(self.conn(), device).await
     }
 
     async fn device_user(&mut self, device: DeviceId) -> DomainResult<Option<UserId>> {
@@ -1263,6 +1256,7 @@ impl Tx for PgTx {
         .await
         .map_err(store_error)?
         .rows_affected();
+        push_subscriptions::delete_of_user(self.conn(), user).await?;
         Ok(inserted > 0)
     }
 

@@ -17,6 +17,7 @@ const TABLES: &[&str] = &[
     "messaging.conversation_member",
     "messaging.message",
     "messaging.device_cursor",
+    "messaging.push_subscription",
     "messaging.upgrade_sequence",
     "messaging.upgrade_partition",
     "public._sqlx_migrations",
@@ -129,6 +130,13 @@ impl Fixture {
                      (device_id, conversation_id, delivered_seq)
                      VALUES ('00000000-0000-0000-0000-000000000003',
                              '00000000-0000-0000-0000-000000000004', 6);
+                 INSERT INTO messaging.push_subscription
+                     (device_id, endpoint, p256dh, auth, who_key, calls, missed_calls, messages,
+                      renewed_at)
+                     VALUES ('00000000-0000-0000-0000-000000000003', 'https://push.example/a',
+                             decode(repeat('04', 65), 'hex'), decode(repeat('05', 16), 'hex'),
+                             decode(repeat('06', 32), 'hex'), true, true, false,
+                             '2026-01-01T00:00:00Z');
                  CREATE TABLE messaging.upgrade_sequence (id bigserial PRIMARY KEY);
                  INSERT INTO messaging.upgrade_sequence DEFAULT VALUES;
                  CREATE TABLE messaging.upgrade_partition (id integer)

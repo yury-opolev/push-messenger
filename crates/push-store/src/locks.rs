@@ -37,6 +37,11 @@ pub(crate) fn conversation_positions(conversation: ConversationId) -> i64 {
     fnv1a(b"conversation-positions", &[conversation.0])
 }
 
+/// The lock serialising the devices that store the same push endpoint.
+pub(crate) fn push_endpoint(endpoint: &str) -> i64 {
+    fnv1a(format!("push-endpoint{endpoint}").as_bytes(), &[])
+}
+
 /// The lock one replica holds while it collects expired uploads, so the others skip.
 pub(crate) fn attachment_gc() -> i64 {
     fnv1a(b"attachment-gc", &[])

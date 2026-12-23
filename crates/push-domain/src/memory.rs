@@ -35,6 +35,7 @@ mod audit;
 mod call_history;
 mod constraints;
 mod files;
+mod push_subscriptions;
 pub(crate) mod stops;
 mod upload_sessions;
 mod views;
@@ -100,6 +101,7 @@ struct State {
     attachment_uploads: files::UploadLog,
     scans: files::ScanBook,
     sessions: upload_sessions::Sessions,
+    subscriptions: push_subscriptions::Subscriptions,
     audit: audit::AuditState,
 }
 
@@ -439,9 +441,7 @@ impl Tx for InMemoryTx {
     }
 
     async fn revoke_device(&mut self, device: DeviceId) -> DomainResult<()> {
-        if let Some(row) = self.work.devices.get_mut(&device) {
-            row.revoked = true;
-        }
+        self.work.revoke_device(device);
         Ok(())
     }
 
@@ -1115,11 +1115,7 @@ impl Tx for InMemoryTx {
         if !self.work.users.contains(&user) {
             return Err(missing("user"));
         }
-        if self.work.deleted_users.contains_key(&user) {
-            return Ok(false);
-        }
-        self.work.deleted_users.insert(user, at);
-        Ok(true)
+        Ok(self.work.delete_user(user, at))
     }
 
     async fn mark_agent_deletion_views_applied(&mut self, user: UserId) -> DomainResult<bool> {
