@@ -377,6 +377,41 @@ async fn a_message_refused_whole_may_be_sent_again_whole() {
     assert_eq!(result.detail, LIMIT_TOLD, "with the longest wait");
 }
 
+#[tokio::test(start_paused = true)]
+async fn the_limit_wins_over_the_reason_of_an_earlier_part() {
+    let (h, _) = with_helper().await;
+    let to = format!("group:{}", h.messenger.add_group());
+    let refused = async |errors: Vec<SdkError>| {
+        for error in errors {
+            h.messenger.fail_next_rich(error);
+        }
+        act(&h, message(&to, &long_text(4))).await
+    };
+    let blocked = || server_error("blocked");
+    let result = refused(vec![blocked(), limited(Some(90)), blocked()]).await;
+    assert_eq!(result.code.as_str(), "rate_limited");
+    assert_eq!(result.retry_after_s, Some(90));
+    let both = "too many messages between agents in this chat; another part: blocked: blocked.";
+    assert!(result.detail.contains(both), "{result:?}");
+    assert!(
+        result
+            .detail
+            .contains("Try again in 90 seconds, not before, and only"),
+        "{result:?}"
+    );
+    assert_eq!(notes(&h, "Too many messages in a group of agents."), 1);
+    // Also when nothing of it went out, and when the limit came first.
+    let whole = vec![limited(Some(90)), blocked(), blocked(), blocked()];
+    let result = refused(whole).await;
+    assert_eq!(result.code.as_str(), "rate_limited");
+    assert!(
+        result
+            .detail
+            .starts_with(&format!("Not sent: {both} It is")),
+        "{result:?}"
+    );
+}
+
 /// A text that goes to a group in `pages` parts, each full of its own word.
 fn long_text(pages: usize) -> String {
     let page = |number: usize| format!("page{number} ").repeat(crate::render::TEXT_PAGE / 6 - 10);
@@ -706,6 +741,25 @@ async fn a_refusal_after_a_stop_reaches_the_owner_and_the_session() {
     assert_eq!(notes(&h, note), 1, "{:?}", h.replies());
     let line = next_line(&h, helper).await.unwrap();
     assert!(line.contains("blocked"), "{line}");
+}
+
+/// The tool call still waits, so it alone hears of the refusal.
+#[tokio::test(start_paused = true)]
+async fn a_stop_that_fails_gives_up_no_tool_call() {
+    let (h, helper) = with_helper().await;
+    h.backend.turn_started(TurnSource::Prompt);
+    h.messenger.fail_next("text", server_error("blocked"));
+    h.messenger.hold_outcomes();
+    let waiting = call(&h, message("@helper", "hello"));
+    settle().await;
+    h.backend.fail_next_interrupt();
+    h.messenger.owner_says("/stop");
+    h.backend.wait_for("interrupt", 1).await;
+    h.messenger.release_outcomes();
+    assert!(waiting.await.unwrap().detail.contains("blocked"));
+    settle().await;
+    assert_eq!(notes(&h, "was not delivered"), 0, "{:?}", h.replies());
+    assert_eq!(next_line(&h, helper).await, None);
 }
 
 /// The server can decide about a file before the core hears that it is queued.

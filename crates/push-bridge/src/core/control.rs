@@ -306,9 +306,9 @@ impl<M: Messenger> Core<M> {
     async fn interrupt(&mut self) {
         tracing::info!(event = "interrupt");
         self.contacts.checks.clear();
-        self.contacts.sends.stopped(self.clock.now_ms());
-        if let Err(error) = self.backend.interrupt().await {
-            self.backend_failed(&error);
+        match self.backend.interrupt().await {
+            Ok(()) => self.contacts.sends.stopped(self.clock.now_ms()),
+            Err(error) => self.backend_failed(&error),
         }
     }
 

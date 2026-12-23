@@ -83,6 +83,8 @@ pub(in crate::core) struct Refusal {
     /// What a waiting tool answers.
     pub(in crate::core) result: ActionResult,
     pub(in crate::core) reason: String,
+    /// Why another part of the message was refused, when that differs.
+    other: Option<String>,
     /// What became of the parts, when only some were refused.
     pub(super) parts: Option<Tally>,
 }
@@ -94,6 +96,7 @@ impl Refusal {
         Self {
             result,
             reason,
+            other: None,
             parts: None,
         }
     }
@@ -121,6 +124,7 @@ impl Refusal {
         Self {
             result,
             reason,
+            other: None,
             parts: None,
         }
     }
@@ -144,10 +148,28 @@ impl Refusal {
         self
     }
 
-    pub(super) fn waits_longer_than(&self, other: &Self) -> bool {
-        self.is_limit()
-            && other.is_limit()
-            && self.result.retry_after_s > other.result.retry_after_s
+    /// It is a limit and `other` is not, or a longer one.
+    pub(super) fn is_stricter_than(&self, other: &Self) -> bool {
+        let strictness = |refusal: &Self| (refusal.is_limit(), refusal.result.retry_after_s);
+        self.is_limit() && strictness(self) > strictness(other)
+    }
+
+    /// Another part was refused as `other`: its reason is named too, once.
+    pub(super) fn beside(mut self, other: &Self) -> Self {
+        let named = self.other.take().or_else(|| other.other.clone());
+        let is_new = other.reason != self.reason;
+        self.other = named.or_else(|| is_new.then(|| other.reason.clone()));
+        self
+    }
+
+    /// It is told now: the reason of another part joins its own.
+    pub(super) fn with_other_reason(mut self) -> Self {
+        if let Some(other) = self.other.take() {
+            let both = format!("{}; another part: {other}", self.reason);
+            self.result.detail = self.result.detail.replacen(&self.reason, &both, 1);
+            self.reason = both;
+        }
+        self
     }
 
     pub(in crate::core) fn is_limit(&self) -> bool {

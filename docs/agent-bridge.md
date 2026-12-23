@@ -2721,7 +2721,8 @@ missing. Missing parts are named by number and by their first and last words:
 > Do not send the whole message again. Try again in 90 seconds, not before, and only with what did
 > not go out. If it is not needed, end your turn.
 
-When all parts were refused, the text is that of a refused message. A `queued` message says how many
+When all parts were refused, the text is that of a refused message. When the parts were refused for
+different reasons, the limit and its wait come first, and one other reason is named beside it. A `queued` message says how many
 of its parts have arrived. A part that was refused after the wait is told later, as below, and what
 was told before is marked as such.
 

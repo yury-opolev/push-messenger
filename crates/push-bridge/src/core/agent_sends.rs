@@ -120,17 +120,19 @@ impl Queued {
         self.parts.add(text, fate);
     }
 
-    /// Of several refusals the first counts, or the one with the longest wait.
+    /// Of several refusals the first counts, but a limit wins: its wait holds for all that
+    /// is sent again. Another reason is named beside it.
     fn refuse(&mut self, refusal: Refusal) {
-        let is_first = self.refusal.as_ref();
-        if is_first.is_none_or(|first| refusal.waits_longer_than(first)) {
-            self.refusal = Some(refusal);
-        }
+        self.refusal = Some(match self.refusal.take() {
+            None => refusal,
+            Some(first) if refusal.is_stricter_than(&first) => refusal.beside(&first),
+            Some(first) => first.beside(&refusal),
+        });
     }
 
     /// The refusal nobody was told yet, with the parts it is about.
     fn take_refusal(&mut self, open: OpenParts) -> Option<Refusal> {
-        let refusal = self.refusal.take()?;
+        let refusal = self.refusal.take()?.with_other_reason();
         Some(match self.parts.report(open) {
             Some(tally) => refusal.of_parts(tally),
             None => refusal,
