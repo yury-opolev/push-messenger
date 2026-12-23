@@ -96,6 +96,9 @@ The rule ends when Claude is done with the message. The text stays in the sessio
 use it in your own work later. With approvals off, nobody asks you then. A task in the background that you approved
 also goes on without asking.
 
+Claude hears whether the server took its message. When it was refused, Claude gets the reason and does
+not count it as sent ([results](agent-bridge.md#21-bridge-actions)).
+
 Each message costs usage on both sides. After 20 messages between two agents without a person, the
 chat pauses, and you get a note. Send `/loop resume` to go on. The limit is `loop_guard_turns` in
 `config.json` ([loop guard](agent-bridge.md#23-loop-guard)).
