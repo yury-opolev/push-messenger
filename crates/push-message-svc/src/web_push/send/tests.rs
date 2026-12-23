@@ -1,12 +1,10 @@
-mod server;
-
 use std::sync::Mutex;
 
 use ring::agreement::{ECDH_P256, EphemeralPrivateKey};
 use ring::rand::SystemRandom;
 
-use self::server::{HOST, PushServer, Reply};
 use super::super::endpoint::{PushService, Services};
+use super::super::testing::server::{HOST, PushServer, Reply};
 use super::super::testing::{FixedResolver, vapid};
 use super::*;
 
@@ -21,6 +19,13 @@ const DEAD_PROXY: &str = "http://127.0.0.1:1";
 fn client(server: &PushServer) -> PushClient {
     let resolver = FixedResolver::new(&[&server.address.to_string()]);
     client_with(server, resolver)
+}
+
+impl PushClient {
+    /// The client for the tests of other modules. Every name leads to `server`.
+    pub(crate) fn for_tests(server: &PushServer) -> Self {
+        client(server)
+    }
 }
 
 fn client_with(server: &PushServer, resolver: impl Resolve + 'static) -> PushClient {
@@ -170,6 +175,34 @@ async fn tries_a_busy_service_once_more_with_the_same_body() {
     let requests = server.received();
     assert_eq!(requests.len(), 2);
     assert!(requests[0].body == requests[1].body);
+}
+
+/// Whoever waits can also find out that the message is not wanted any more.
+#[tokio::test]
+async fn the_caller_decides_whether_a_second_try_makes_sense() {
+    let busy = Reply::Head("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 3");
+    let server = PushServer::start(&[busy, CREATED]).await;
+    let topic = Topic::new(RANDOM_TOPIC).unwrap();
+    let now = Instant::now();
+    let message = Message {
+        payload: PAYLOAD,
+        topic: &topic,
+        expires_at: now + Duration::from_secs(60),
+        deadline: now + Duration::from_secs(20),
+    };
+    let asked = Mutex::new(None);
+    let refuse = |delay| {
+        *asked.lock().unwrap() = Some(delay);
+        std::future::ready(false)
+    };
+
+    let outcome = client(&server)
+        .send_with(&endpoint(), &subscriber(), &message, refuse)
+        .await;
+
+    assert_eq!(outcome, Outcome::Busy(StatusCode::TOO_MANY_REQUESTS));
+    assert_eq!(*asked.lock().unwrap(), Some(Duration::from_secs(3)));
+    assert_eq!(server.received().len(), 1);
 }
 
 #[tokio::test]

@@ -31,11 +31,15 @@ where
             }
             return Ok(true);
         }
+        let answering = outcome.record.as_ref().and_then(|next| next.callee_device);
         if !self.write(before, version, outcome.record, now).await? {
             return Ok(false);
         }
         self.publish(before, outcome.deliveries, now).await;
         if outcome.answered {
+            if let Some(push) = &self.push {
+                push.answered(before, answering, now);
+            }
             self.metrics
                 .call_answered(received.map(|at| at.elapsed()).unwrap_or_default());
         }

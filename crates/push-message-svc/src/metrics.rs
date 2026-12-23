@@ -9,6 +9,8 @@ use std::time::Duration;
 use push_domain::calls::EndReason;
 use push_proto::v1::ErrorCode;
 
+use crate::web_push::counters::PushCounters;
+
 /// The upper bounds of the histogram buckets, in seconds (`+Inf` follows).
 const BUCKETS: [f64; 9] = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5];
 
@@ -132,6 +134,7 @@ pub struct Metrics {
     signal: [Histogram; SignalFrame::ALL.len()],
     history_deleted: AtomicU64,
     history_write_failures: AtomicU64,
+    pub(crate) web_push: PushCounters,
 }
 
 impl Metrics {
@@ -272,7 +275,7 @@ impl Metrics {
                 "# HELP push_calls_live Calls ringing or active.\n# TYPE push_calls_live gauge\npush_calls_live {live}"
             );
         }
-        out
+        out + &self.web_push.render()
     }
 }
 

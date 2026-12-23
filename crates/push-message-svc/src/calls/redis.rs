@@ -113,14 +113,14 @@ return 0
 ";
 
 /// A Lua script run with `EVALSHA`, loaded with `SCRIPT LOAD` when Redis lacks it.
-struct Script {
+pub(super) struct Script {
     source: &'static str,
     /// The script's SHA1 once Redis loaded it; cleared when Redis lost it.
     sha: Mutex<Option<String>>,
 }
 
 impl Script {
-    const fn new(source: &'static str) -> Self {
+    pub(super) const fn new(source: &'static str) -> Self {
         Self {
             source,
             sha: Mutex::new(None),
@@ -129,7 +129,7 @@ impl Script {
 
     /// Runs the script; once more when the connection was dropped, and then `true`: the
     /// first attempt may have run as well.
-    async fn run<T: FromRedisValue>(
+    pub(super) async fn run<T: FromRedisValue>(
         &self,
         redis: &ConnectionManager,
         keys: &[String],
@@ -230,7 +230,7 @@ pub struct Write<'a> {
 
 /// The call engine's Redis operations.
 pub struct RedisCalls {
-    connection: ConnectionManager,
+    pub(super) connection: ConnectionManager,
     load: Script,
     apply: Script,
     claim: Script,
@@ -516,7 +516,7 @@ impl RedisCalls {
 }
 
 /// `operation`, failed as a timeout after [`REDIS_TIMEOUT`].
-async fn bounded<T>(operation: impl Future<Output = RedisResult<T>>) -> RedisResult<T> {
+pub(super) async fn bounded<T>(operation: impl Future<Output = RedisResult<T>>) -> RedisResult<T> {
     match tokio::time::timeout(REDIS_TIMEOUT, operation).await {
         Ok(result) => result,
         Err(_) => Err(RedisError::from(std::io::Error::new(

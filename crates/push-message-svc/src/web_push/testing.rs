@@ -1,5 +1,8 @@
 //! What the tests of this module share.
 
+pub(crate) mod browser;
+pub(crate) mod server;
+
 use std::net::SocketAddr;
 
 use base64::Engine as _;
@@ -22,7 +25,7 @@ pub(super) fn decode_array<const LENGTH: usize>(printed: &str) -> [u8; LENGTH] {
 }
 
 /// An identity with a new key.
-pub(super) fn vapid() -> Vapid {
+pub(crate) fn vapid() -> Vapid {
     let random = SystemRandom::new();
     let key = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &random).unwrap();
     Vapid::new(key.as_ref(), "https://example.com").unwrap()

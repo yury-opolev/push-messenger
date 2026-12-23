@@ -157,7 +157,22 @@ impl PushClient {
         subscriber: &SubscriberKeys,
         message: &Message<'_>,
     ) -> Outcome {
-        let outcome = self.deliver(endpoint, subscriber, message).await;
+        self.send_with(endpoint, subscriber, message, wait).await
+    }
+
+    /// [`Self::send`], where the caller does the waiting before a second try: `pause` gets the
+    /// time that the service asks for, and answers whether the message is still wanted.
+    pub async fn send_with<F>(
+        &self,
+        endpoint: &Endpoint,
+        subscriber: &SubscriberKeys,
+        message: &Message<'_>,
+        pause: impl FnOnce(Duration) -> F,
+    ) -> Outcome
+    where
+        F: Future<Output = bool>,
+    {
+        let outcome = self.deliver(endpoint, subscriber, message, pause).await;
         if outcome == Outcome::Accepted {
             self.tokens.confirm(&endpoint.audience());
         }
@@ -170,12 +185,16 @@ impl PushClient {
         outcome
     }
 
-    async fn deliver(
+    async fn deliver<F>(
         &self,
         endpoint: &Endpoint,
         subscriber: &SubscriberKeys,
         message: &Message<'_>,
-    ) -> Outcome {
+        pause: impl FnOnce(Duration) -> F,
+    ) -> Outcome
+    where
+        F: Future<Output = bool>,
+    {
         let Some(prepared) = self.prepare(endpoint, subscriber, message) else {
             return Outcome::NotSealed;
         };
@@ -184,7 +203,9 @@ impl PushClient {
         let Some(delay) = first.retry_after.filter(|delay| *delay < time_left) else {
             return first.outcome;
         };
-        tokio::time::sleep(delay).await;
+        if !pause(delay).await {
+            return first.outcome;
+        }
         match self.try_once(&prepared).await.outcome {
             Outcome::TooLate => first.outcome,
             outcome => outcome,
@@ -232,6 +253,11 @@ impl PushClient {
             Err(_) => Answer::last(Outcome::Unreachable),
         }
     }
+}
+
+async fn wait(delay: Duration) -> bool {
+    tokio::time::sleep(delay).await;
+    true
 }
 
 impl Answer {

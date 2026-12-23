@@ -8,6 +8,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::ending::CallEnd;
+use super::push::RingPlan;
 use super::{
     Applied, CallService, Write, decode, encode, in_call, redis_failed, ttl, unavailable, wire,
 };
@@ -20,6 +21,7 @@ struct Attempt {
     /// The device that the caller calls from.
     device: DeviceId,
     callee: UserId,
+    offer: String,
     /// Whether the caller is an agent.
     by_agent: bool,
 }
@@ -51,6 +53,7 @@ where
             caller,
             device,
             callee,
+            offer: invite.offer,
             by_agent: self.check_permission(caller, callee).await?,
         };
         let now = self.redis.now().await.map_err(redis_failed)?;
@@ -60,9 +63,9 @@ where
             .await
             .map_err(redis_failed)?;
         if ringing.is_empty() {
-            return self.answer_without_device(&attempt, now).await;
+            return self.invite_without_device(&attempt, now).await;
         }
-        self.ring(&attempt, invite.offer, ringing, now).await
+        self.ring(&attempt, ringing, None, now).await
     }
 
     /// Whether `call` is a ringing call of `device` of `caller`: an invite sent again
@@ -93,13 +96,36 @@ where
             })
     }
 
-    /// Answers an invite that no device can ring for, as creating the call would: the caller's
-    /// own call first, then busy.
-    async fn answer_without_device(
+    /// An invite to a person without a connected device. It rings when a web push can reach them:
+    /// a device that connects then gets the offer.
+    async fn invite_without_device(
         &self,
         attempt: &Attempt,
         now: i64,
     ) -> Result<CallReply, Status> {
+        if let Some(reply) = self.answer_in_call(attempt, now).await? {
+            return Ok(reply);
+        }
+        let plan = match &self.push {
+            Some(push) => push.plan(attempt.caller, attempt.callee, now).await,
+            None => None,
+        };
+        if plan.is_none() {
+            return Ok(self.not_ringing(attempt, EndReason::Unreachable, now));
+        }
+        // A device may have connected while the subscriptions were read. It found no call then.
+        let ringing = self.redis.live_devices(attempt.callee, now).await;
+        self.ring(attempt, ringing.map_err(redis_failed)?, plan, now)
+            .await
+    }
+
+    /// Answers an invite when one of the two is in a call, as creating the call would: the
+    /// caller's own call first, then busy.
+    async fn answer_in_call(
+        &self,
+        attempt: &Attempt,
+        now: i64,
+    ) -> Result<Option<CallReply>, Status> {
         let current = self.redis.user_call(attempt.caller).await;
         if let Some(current) = current.map_err(redis_failed)? {
             let is_repeated = current == attempt.call
@@ -107,26 +133,25 @@ where
                     .repeated_invite(current, attempt.caller, attempt.device)
                     .await?;
             return if is_repeated {
-                Ok(CallReply::default())
+                Ok(Some(CallReply::default()))
             } else {
                 Err(in_call())
             };
         }
         let callee_call = self.redis.user_call(attempt.callee).await;
-        let reason = match callee_call.map_err(redis_failed)? {
-            Some(_) => EndReason::Busy,
-            None => EndReason::Unreachable,
-        };
-        Ok(self.not_ringing(attempt, reason, now))
+        Ok(callee_call
+            .map_err(redis_failed)?
+            .map(|_| self.not_ringing(attempt, EndReason::Busy, now)))
     }
 
     /// Creates the call and rings the devices in `ringing`. The list may be empty: a device that
-    /// connects before the ring deadline joins the call.
+    /// connects before the ring deadline joins the call. `plan` says whom to push to, when that is
+    /// known already.
     async fn ring(
         &self,
         attempt: &Attempt,
-        offer: String,
         ringing: Vec<DeviceId>,
+        plan: Option<RingPlan>,
         now: i64,
     ) -> Result<CallReply, Status> {
         let (mut record, deliveries) = start(
@@ -134,7 +159,7 @@ where
             attempt.caller,
             attempt.device,
             attempt.callee,
-            offer,
+            attempt.offer.clone(),
             ringing,
             now,
             &self.timing,
@@ -143,6 +168,9 @@ where
         match self.create(&record, now).await? {
             Applied::Ok => {
                 self.started(&record, deliveries, now).await;
+                if let Some(push) = &self.push {
+                    push.ring(&record, plan, now);
+                }
                 Ok(CallReply::default())
             }
             Applied::InCall => Err(in_call()),

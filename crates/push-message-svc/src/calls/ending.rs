@@ -1,6 +1,6 @@
 //! The end of a call: audit, metrics and the call history.
 
-use push_domain::calls::{CallRecord, EndReason, ended_rows};
+use push_domain::calls::{CallRecord, CallState, EndReason, ended_rows};
 use push_domain::{Clock, Notifier, Store, UserId};
 use uuid::Uuid;
 
@@ -50,6 +50,12 @@ where
     /// Everything that follows when a call that rang is over. Only [`CallService::commit`]
     /// calls this, once for each call and after its frames are out.
     pub(super) fn ended(&self, record: &CallRecord, reason: EndReason, now: i64) {
+        // Whoever was pushed heard of an answered call when it was answered.
+        if let Some(push) = &self.push
+            && record.state == CallState::Ringing
+        {
+            push.ended(record, reason, now);
+        }
         self.record_end(&CallEnd {
             call: record.call_id,
             caller: record.caller,

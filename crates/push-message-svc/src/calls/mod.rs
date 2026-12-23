@@ -6,7 +6,9 @@ mod commit;
 mod ending;
 pub(crate) mod history;
 mod invite;
+mod push;
 mod redis;
+mod unheard;
 mod wire;
 
 use std::sync::Arc;
@@ -26,6 +28,7 @@ use tonic::{Code, Status};
 use uuid::Uuid;
 
 pub use self::history::{CallHistory, CallHistoryApi, PURGE_BATCH};
+pub use self::push::CallPush;
 pub use self::redis::{Applied, DUE_KEY, RedisCalls, Write, call_key, devices_key, user_key};
 use crate::config::CallsConfig;
 use crate::convert::{invalid, parse_id};
@@ -85,6 +88,7 @@ pub struct CallService<S, C, N> {
     timing: Timing,
     metrics: Arc<Metrics>,
     history: Arc<CallHistory<S, C, N>>,
+    push: Option<CallPush<S>>,
 }
 
 impl<S, C, N> CallService<S, C, N>
@@ -115,7 +119,16 @@ where
             timing,
             metrics,
             history,
+            push: None,
         }
+    }
+
+    /// Also tells devices about calls by web push. Without this, a call reaches only the devices
+    /// that are connected.
+    #[must_use]
+    pub fn with_push(mut self, push: CallPush<S>) -> Self {
+        self.push = Some(push);
+        self
     }
 
     /// The call state store.
@@ -159,17 +172,23 @@ where
         Ok(claimed)
     }
 
-    /// Sweeps every 500 ms until `shutdown`.
+    /// Sweeps every 500 ms until `shutdown`, and ends the calls that nobody can hear. Then lets the
+    /// web pushes under way finish.
     pub async fn run_sweeper(&self, shutdown: CancellationToken) {
         let mut interval = tokio::time::interval(SWEEP_EVERY);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
-                () = shutdown.cancelled() => return,
-                _ = interval.tick() => {}
+                () = shutdown.cancelled() => break,
+                _ = interval.tick() => {
+                    // A failure is logged; the next sweep tries again.
+                    let _ = self.sweep(&shutdown).await;
+                }
+                call = self.next_unheard() => self.end_unheard(call).await,
             }
-            // A failure is logged; the next sweep tries again.
-            let _ = self.sweep(&shutdown).await;
+        }
+        if let Some(push) = &self.push {
+            push.drain().await;
         }
     }
 

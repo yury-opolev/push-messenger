@@ -11,6 +11,7 @@
 //! connects only to its public addresses.
 
 mod address;
+pub(crate) mod counters;
 pub mod encrypt;
 pub mod endpoint;
 mod resolver;
@@ -20,4 +21,4 @@ pub mod vapid;
 pub mod who;
 
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;

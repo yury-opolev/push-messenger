@@ -48,6 +48,9 @@ fn is_plain_label(label: &str) -> bool {
 }
 
 impl PushService {
+    /// How many there are.
+    pub(crate) const COUNT: usize = 4;
+
     /// The name in the settings and in the log.
     pub fn name(self) -> &'static str {
         match self {
