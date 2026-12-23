@@ -111,6 +111,7 @@ async fn start_with(adjust: impl FnOnce(&mut Config)) -> Running {
         accounts_token_secondary: None,
         directory_token_secondary: None,
         messaging_token_secondary: None,
+        web_push: None,
         calls: CallsConfig {
             enabled: true,
             ..CallsConfig::default()
@@ -255,31 +256,13 @@ async fn shutdown_is_honoured_while_the_database_is_unreachable() {
     let directory = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let health = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let health_addr = health.local_addr().unwrap();
-    let config = Config {
-        database: push_store::DatabaseTarget::Url(
-            "postgres://postgres:postgres@127.0.0.1:1/postgres".to_owned(),
-        ),
-        redis: push_credentials::RedisTarget::Password {
-            url: "redis://127.0.0.1:1".to_owned(),
-        },
-        azure: None,
-        run_migrations: true,
-        grpc_addr: grpc.local_addr().unwrap(),
-        accounts_grpc_addr: accounts.local_addr().unwrap(),
-        directory_grpc_addr: directory.local_addr().unwrap(),
-        health_addr: health.local_addr().unwrap(),
-        store: StoreOptions::default(),
-        accounts_token: None,
-        directory_token: None,
-        messaging_token: None,
-        accounts_token_secondary: None,
-        directory_token_secondary: None,
-        messaging_token_secondary: None,
-        calls: CallsConfig::default(),
-        agents: AgentsConfig::default(),
-        attachments: AttachmentsConfig::default(),
-        reload: None,
-    };
+    // The sockets are open already, so the addresses keep their defaults.
+    let config = Config::from_lookup(|name| match name {
+        "PUSH_DATABASE_URL" => Some("postgres://postgres:postgres@127.0.0.1:1/postgres".to_owned()),
+        "PUSH_REDIS_URL" => Some("redis://127.0.0.1:1".to_owned()),
+        _ => None,
+    })
+    .unwrap();
     let shutdown = CancellationToken::new();
     let server = tokio::spawn(serve(
         config,

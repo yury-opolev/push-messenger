@@ -520,9 +520,8 @@ file-lines	crates/push-mcp-connections/src/runtime/tests.rs (tests)	1935
 file-lines	crates/push-message-svc/src/attachments/tests.rs (tests)	1412
 file-lines	crates/push-message-svc/src/grpc.rs	512
 file-lines	crates/push-message-svc/src/requests/tests.rs (tests)	1476
-file-lines	crates/push-message-svc/src/server.rs	505
 file-lines	crates/push-message-svc/tests/calls_service.rs (tests)	1270
-file-lines	crates/push-message-svc/tests/service.rs (tests)	1115
+file-lines	crates/push-message-svc/tests/service.rs (tests)	1097
 file-lines	crates/push-sdk/src/auth.rs	621
 file-lines	crates/push-sdk/src/client.rs	650
 file-lines	crates/push-sdk/src/connection.rs	683
@@ -619,14 +618,14 @@ function-lines	crates/push-mcp-connections parse_callback	70
 function-lines	crates/push-mcp-connections private_redirect	81
 function-lines	crates/push-mcp-connections store_worker	68
 function-lines	crates/push-mcp-connections validate	65
-function-lines	crates/push-message-svc Config::from_lookup	107
+function-lines	crates/push-message-svc Config::from_lookup	101
 function-lines	crates/push-message-svc Metrics::render	66
 function-lines	crates/push-message-svc answer	161
 function-lines	crates/push-message-svc attachment_operation	66
 function-lines	crates/push-message-svc frame_event	73
 function-lines	crates/push-message-svc get_presence	68
 function-lines	crates/push-message-svc notifications	146
-function-lines	crates/push-message-svc serve	296
+function-lines	crates/push-message-svc serve	289
 function-lines	crates/push-message-svc signal	84
 function-lines	crates/push-sdk <CallEvent as Debug>::fmt	70
 function-lines	crates/push-sdk AuthApi::agent_history	66
@@ -747,7 +746,7 @@ statements	crates/push-gateway serve	49
 statements	crates/push-mcp-connections Manager::sign_in	48
 statements	crates/push-mcp-connections consume	41
 statements	crates/push-mcp-connections validate	43
-statements	crates/push-message-svc serve	115
+statements	crates/push-message-svc serve	113
 statements	crates/push-sdk Connection::run	55
 statements	crates/push-sdk FakeAuth::start	107
 statements	crates/push-tray-core PathParser::run	49

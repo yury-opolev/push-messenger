@@ -4,9 +4,10 @@
 //! browser subscribed with that public key, so nobody else can push to the subscription.
 
 use std::fmt;
+use std::sync::Arc;
 
 use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use chrono::{DateTime, TimeDelta, Utc};
 use ring::error::Unspecified;
 use ring::rand::SystemRandom;
@@ -22,20 +23,31 @@ const MAX_SUBJECT_BYTES: usize = 256;
 /// Why the identity of the server was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidVapid {
-    #[error("the web push key is not a PKCS#8 P-256 private key with its public key")]
+    #[error(
+        "expected a P-256 private key in PKCS#8 as PEM, which starts with -----BEGIN PRIVATE \
+         KEY-----. Make one with: openssl genpkey -algorithm EC -pkeyopt \
+         ec_paramgen_curve:P-256"
+    )]
     Key,
-    #[error("the web push contact is not a mailto: or https: address")]
+    #[error("expected an https: or a mailto: address without spaces, of at most 256 characters")]
     Subject,
 }
 
 /// This server's identity for push services: its signing key and a contact address.
+#[derive(Clone)]
 pub struct Vapid {
-    key: EcdsaKeyPair,
+    key: Arc<EcdsaKeyPair>,
     public_key: String,
     subject: String,
 }
 
 impl Vapid {
+    /// As [`Vapid::new`], with the private key as `openssl genpkey` writes it.
+    pub fn from_pem(private_key: &str, subject: &str) -> Result<Self, InvalidVapid> {
+        let private_key = der_of(private_key).ok_or(InvalidVapid::Key)?;
+        Self::new(&private_key, subject)
+    }
+
     /// `private_key` is PKCS#8 (DER) and holds the public key too. `subject` is the address at
     /// which a push service can reach the people who run this server.
     pub fn new(private_key: &[u8], subject: &str) -> Result<Self, InvalidVapid> {
@@ -50,7 +62,7 @@ impl Vapid {
         .map_err(|_| InvalidVapid::Key)?;
         Ok(Self {
             public_key: URL_SAFE_NO_PAD.encode(key.public_key()),
-            key,
+            key: Arc::new(key),
             subject: subject.to_owned(),
         })
     }
@@ -80,6 +92,16 @@ impl Vapid {
     }
 }
 
+/// The bytes of a private key in PEM.
+fn der_of(pem: &str) -> Option<Vec<u8>> {
+    let body = pem
+        .trim()
+        .strip_prefix("-----BEGIN PRIVATE KEY-----")?
+        .strip_suffix("-----END PRIVATE KEY-----")?;
+    let base64: String = body.split_ascii_whitespace().collect();
+    STANDARD.decode(base64).ok()
+}
+
 /// Whether `subject` is a `mailto:` or an `https:` address (RFC 8292, section 2.1) without
 /// spaces, which some push services refuse.
 fn is_contact(subject: &str) -> bool {
@@ -90,6 +112,15 @@ fn is_contact(subject: &str) -> bool {
         && subject.len() <= MAX_SUBJECT_BYTES
         && subject.bytes().all(|byte| byte.is_ascii_graphic())
 }
+
+/// Two private keys are the same when their public keys are.
+impl PartialEq for Vapid {
+    fn eq(&self, other: &Self) -> bool {
+        self.public_key == other.public_key && self.subject == other.subject
+    }
+}
+
+impl Eq for Vapid {}
 
 impl fmt::Debug for Vapid {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {

@@ -25,7 +25,8 @@ use crate::Listeners;
 use crate::attachment_settings::attachment_settings;
 use crate::attachment_tasks::spawn_attachment_tasks;
 use crate::attachments::{AttachmentsApi, attachment_routes};
-use crate::calls::{CallHistory, CallService, CallsApi, RedisCalls};
+use crate::call_engine::{CallParts, subscription_settings};
+use crate::calls::{CallHistory, CallsApi, RedisCalls};
 use crate::config::{Config, token_pair};
 use crate::directory_server::DirectoryApis;
 use crate::grpc::{AccountsApi, InternalToken, InternalTokens, MessagingApi};
@@ -216,21 +217,13 @@ pub async fn serve(
         call_notifier.clone(),
         Arc::clone(&ready.metrics),
     ));
-    let calls = ready.calls.as_ref().map(|redis| {
-        let _ = redis.set(call_notifier.calls());
-        tracing::info!(
-            ring_s = config.calls.ring.as_secs(),
-            grace_s = config.calls.grace.as_secs(),
-            "calls are enabled"
-        );
-        Arc::new(CallService::new(
-            Arc::clone(&messaging),
-            call_notifier.calls(),
-            call_notifier.clone(),
-            config.calls.timing(),
-            Arc::clone(&ready.metrics),
-        ))
-    });
+    let calls = CallParts {
+        messaging: &messaging,
+        store: &store,
+        notifier: &call_notifier,
+        metrics: &ready.metrics,
+    }
+    .start(&config, ready.calls.as_deref())?;
     let mut messaging_api = MessagingApi::with_presence(Arc::clone(&messaging), presence);
     if let Some(calls) = &calls {
         messaging_api = messaging_api.with_calls(Arc::clone(calls) as Arc<dyn CallsApi>);
@@ -316,8 +309,8 @@ pub async fn serve(
             ),
     );
     tracing::info!(addr = %config.directory_grpc_addr, "serving Directory, Templates, Calls, AgentOwners and PushSubscriptions gRPC");
-    // Web push has no settings yet, so it is off.
-    let push = PushSubscriptionsApi::new(store.clone(), SystemClock, None);
+    let push_settings = subscription_settings(config.web_push.as_ref());
+    let push = PushSubscriptionsApi::new(store.clone(), SystemClock, push_settings);
     let auth_apis = DirectoryApis::new(&messaging, &history, owners_api, push);
     let directory_token = with_tokens(
         InternalToken::directory(config.directory_token)

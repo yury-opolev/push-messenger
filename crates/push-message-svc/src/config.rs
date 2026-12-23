@@ -39,6 +39,7 @@ use push_store::{DatabaseTarget, DatabaseVars, StoreOptions, postgres_auth};
 /// | `PUSH_CALLS_HISTORY_DAYS` | how many days call history is kept, 1 to 3650; applies whether calls are enabled or not | `90` |
 /// | `PUSH_AGENT_REFUSAL_MIN_S`, `PUSH_AGENT_REFUSAL_MAX_S` | a request an agent's policy refused stays pending a random time between these, in seconds (0 to 604800, min ≤ max), then ends like a decline | `600`, `21600` |
 /// | `PUSH_AGENT_SWEEP_SECONDS` | how often due refusals are released, 1 to 300 | `30` |
+/// | `PUSH_WEB_PUSH_ENABLED` and the other `PUSH_WEB_PUSH_*` | calls that ring on devices where the app is closed; the full table is in [`WebPushConfig`] | off |
 /// | `PUSH_ATTACHMENTS_ENABLED` | `true` or `false`: serve image attachments (uploads, sends with attachments, links and downloads; docs/attachments.md) | `false` |
 /// | `PUSH_ATTACHMENT_MAX_BYTES` | the largest upload in bytes, 1 to 104857600 | `10485760` |
 /// | `PUSH_ATTACHMENT_MAX_PIXELS` | the most pixels of an image, at least 1 | `40000000` |
@@ -71,6 +72,8 @@ pub struct Config {
     pub directory_token_secondary: Option<String>,
     pub messaging_token_secondary: Option<String>,
     pub calls: CallsConfig,
+    /// Web push, when it is on.
+    pub web_push: Option<WebPushConfig>,
     pub agents: AgentsConfig,
     pub attachments: AttachmentsConfig,
     /// Runtime reload of the token files (`PUSH_SECRET_RELOAD`); none: read once.
@@ -91,6 +94,8 @@ const RELOADABLE: [&str; 8] = [
 
 mod attachments_config;
 pub use attachments_config::AttachmentsConfig;
+mod web_push_config;
+pub use web_push_config::WebPushConfig;
 
 /// A whole number within `range`, or `default` when unset or empty.
 pub(crate) fn number_in<T>(
@@ -288,6 +293,7 @@ impl std::fmt::Debug for Config {
                     .map(|_| "<redacted>"),
             )
             .field("calls", &self.calls)
+            .field("web_push", &self.web_push)
             .field("agents", &self.agents)
             .field("attachments", &self.attachments)
             .field("reload", &self.reload)
@@ -315,15 +321,8 @@ impl Config {
 
     /// Reads variables through `lookup`, which returns a variable's value if it is set.
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
-        let store = StoreOptions {
-            max_connections: parsed(&lookup, "PUSH_DB_MAX_CONNECTIONS", 10)?,
-            ..StoreOptions::default()
-        };
-        store.validate().map_err(|reason| ConfigError::Invalid {
-            name: "PUSH_DB_MAX_CONNECTIONS",
-            value: store.max_connections.to_string(),
-            reason,
-        })?;
+        let store = store_options(&lookup)?;
+        let calls = CallsConfig::from_lookup(&lookup)?;
         let lookup_dyn: &dyn Fn(&str) -> Option<String> = &lookup;
         let mode = postgres_auth(lookup_dyn).map_err(problem)?;
         let database = DatabaseTarget::from_lookup(
@@ -415,12 +414,27 @@ impl Config {
             accounts_token_secondary,
             directory_token_secondary,
             messaging_token_secondary,
-            calls: CallsConfig::from_lookup(&lookup)?,
+            web_push: WebPushConfig::from_lookup(&lookup, calls.enabled)?,
+            calls,
             agents: AgentsConfig::from_lookup(&lookup)?,
             attachments: AttachmentsConfig::from_lookup(&lookup, overlap)?,
             reload,
         })
     }
+}
+
+/// How the pool uses the database.
+fn store_options(lookup: &impl Fn(&str) -> Option<String>) -> Result<StoreOptions, ConfigError> {
+    let store = StoreOptions {
+        max_connections: parsed(lookup, "PUSH_DB_MAX_CONNECTIONS", 10)?,
+        ..StoreOptions::default()
+    };
+    store.validate().map_err(|reason| ConfigError::Invalid {
+        name: "PUSH_DB_MAX_CONNECTIONS",
+        value: store.max_connections.to_string(),
+        reason,
+    })?;
+    Ok(store)
 }
 
 /// An internal token: unset or empty is `None`; otherwise it must pass [`check_token`].

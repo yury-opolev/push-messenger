@@ -48,8 +48,15 @@ fn is_plain_label(label: &str) -> bool {
 }
 
 impl PushService {
+    /// Every push service there is.
+    pub const ALL: [Self; 4] = [Self::Google, Self::Apple, Self::Microsoft, Self::Mozilla];
     /// How many there are.
-    pub(crate) const COUNT: usize = 4;
+    pub(crate) const COUNT: usize = Self::ALL.len();
+
+    /// The push service with this [`name`](Self::name).
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|service| service.name() == name)
+    }
 
     /// The name in the settings and in the log.
     pub fn name(self) -> &'static str {
@@ -74,6 +81,17 @@ impl PushService {
 /// The push services that are switched on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Services(Vec<PushService>);
+
+/// Those of the common browsers. Firefox uses Mozilla's, which has to be named.
+impl Default for Services {
+    fn default() -> Self {
+        Self::new([
+            PushService::Google,
+            PushService::Apple,
+            PushService::Microsoft,
+        ])
+    }
+}
 
 impl Services {
     pub fn new(services: impl IntoIterator<Item = PushService>) -> Self {
