@@ -2,7 +2,10 @@
 //! push-domain over compare-and-set Redis state, publishing, the sweeper, audit and
 //! metrics. Never logs SDP, candidates or addresses (spec D18, T10).
 
+mod commit;
+mod ending;
 pub(crate) mod history;
+mod invite;
 mod redis;
 mod wire;
 
@@ -12,10 +15,9 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use push_domain::calls::{
-    CallEvent, CallRecord, CallState, Delivery, EndReason, Outcome, Refusal, Side, Timing,
-    ended_rows, start, sync_view, transition,
+    CallEvent, CallRecord, CallState, Refusal, Side, Timing, sync_view, transition,
 };
-use push_domain::{Clock, DeviceId, DomainError, Messaging, Notifier, Store, UserId};
+use push_domain::{Clock, DeviceId, Messaging, Notifier, Store, UserId};
 use push_proto::error_status;
 use push_proto::internal::v1::{CallDeviceRequest, CallReply, CallRequest, call_request};
 use push_proto::v1::{self, CallSync, ErrorCode};
@@ -26,7 +28,7 @@ use uuid::Uuid;
 pub use self::history::{CallHistory, CallHistoryApi, PURGE_BATCH};
 pub use self::redis::{Applied, DUE_KEY, RedisCalls, Write, call_key, devices_key, user_key};
 use crate::config::CallsConfig;
-use crate::convert::{domain_error, invalid, parse_id};
+use crate::convert::{invalid, parse_id};
 use crate::metrics::Metrics;
 use crate::notify::RedisNotifier;
 
@@ -188,152 +190,6 @@ where
             }
         };
         Ok((reply, kind))
-    }
-
-    async fn invite(
-        &self,
-        caller: UserId,
-        device: DeviceId,
-        frame: v1::CallInvite,
-    ) -> Result<CallReply, Status> {
-        let invite = wire::invite(frame)?;
-        let callee = invite.callee;
-        if callee == caller {
-            return Err(invalid("callee_user_id: a user cannot call themselves"));
-        }
-        // Before the permission: an agent's permission is stateful (a call grant or the
-        // outgoing gate), so a resend must not be gated again.
-        if self.repeated_invite(invite.call_id, caller, device).await? {
-            return Ok(CallReply::default());
-        }
-        let by_agent = self
-            .messaging
-            .call_permission(caller, callee)
-            .await
-            .map_err(|error| match error {
-                DomainError::UnknownUser => domain_error(DomainError::NotContact),
-                other => domain_error(other),
-            })?;
-        let now = self.redis.now().await.map_err(redis_failed)?;
-        let ringing = self
-            .redis
-            .live_devices(callee, now)
-            .await
-            .map_err(redis_failed)?;
-        if ringing.is_empty() {
-            // As the create would answer: the caller's own call first, then busy.
-            if let Some(current) = self.redis.user_call(caller).await.map_err(redis_failed)? {
-                if current == invite.call_id
-                    && self.repeated_invite(current, caller, device).await?
-                {
-                    return Ok(CallReply::default());
-                }
-                return Err(in_call());
-            }
-            let busy = self
-                .redis
-                .user_call(callee)
-                .await
-                .map_err(redis_failed)?
-                .is_some();
-            let reason = if busy {
-                EndReason::Busy
-            } else {
-                EndReason::Unreachable
-            };
-            return Ok(self.not_ringing(invite.call_id, caller, callee, reason, now, by_agent));
-        }
-        let (mut record, deliveries) = start(
-            invite.call_id,
-            caller,
-            device,
-            callee,
-            invite.offer,
-            ringing,
-            now,
-            &self.timing,
-        );
-        record.by_agent = by_agent;
-        let json = encode(&record)?;
-        let write = Write {
-            call: record.call_id,
-            expected: None,
-            record: Some(&json),
-            ttl_ms: ttl(&record, now),
-            due_ms: record.due_ms,
-            lock: vec![caller, callee],
-            release: Vec::new(),
-        };
-        match self.redis.apply(&write).await.map_err(redis_failed)? {
-            Applied::Ok => {}
-            Applied::InCall => return Err(in_call()),
-            Applied::Busy => {
-                return Ok(self.not_ringing(
-                    invite.call_id,
-                    caller,
-                    callee,
-                    EndReason::Busy,
-                    now,
-                    by_agent,
-                ));
-            }
-            Applied::Exists => {
-                return if self.repeated_invite(record.call_id, caller, device).await? {
-                    Ok(CallReply::default())
-                } else {
-                    Err(invalid("call_id is already used"))
-                };
-            }
-            Applied::Conflict => return Err(unavailable()),
-        }
-        self.publish(&record, deliveries, now).await;
-        tracing::info!(
-            target: "security",
-            event = "call.started",
-            call_id = %record.call_id,
-            caller = %caller.0,
-            callee = %callee.0,
-            "a call started ringing"
-        );
-        self.metrics.call_started();
-        Ok(CallReply::default())
-    }
-
-    /// Whether `call` is a ringing call of `device` of `caller`: an invite sent again
-    /// (its reply was lost) is accepted without effect.
-    async fn repeated_invite(
-        &self,
-        call: Uuid,
-        caller: UserId,
-        device: DeviceId,
-    ) -> Result<bool, Status> {
-        let (stored, _) = self.redis.load(call).await.map_err(redis_failed)?;
-        Ok(decode(call, stored).is_some_and(|(_, record)| {
-            record.caller == caller
-                && record.caller_device == device
-                && record.state == CallState::Ringing
-        }))
-    }
-
-    /// An invite that cannot ring: answered `CallEnded` at once, audited as an end and
-    /// written to the call history (the callee's only for `Busy`). `by_agent`: the caller
-    /// is an agent.
-    fn not_ringing(
-        &self,
-        call: Uuid,
-        caller: UserId,
-        callee: UserId,
-        reason: EndReason,
-        now: i64,
-        by_agent: bool,
-    ) -> CallReply {
-        audit_end(call, caller, callee, reason, 0, false);
-        self.metrics.call_ended(reason);
-        let rows = ended_rows(call, caller, callee, now, None, now, reason, by_agent);
-        self.history.record_in_background(call, rows, now);
-        CallReply {
-            ended: Some(wire::ended(call, reason, None)),
-        }
     }
 
     async fn frame(
@@ -499,101 +355,6 @@ where
         }
         Ok((gone, connected))
     }
-
-    /// Writes `outcome` over `before`, read at `version`, then publishes, audits and
-    /// counts it. `Ok(false)` when another write came first: read again.
-    async fn commit(
-        &self,
-        before: &CallRecord,
-        version: u64,
-        outcome: Outcome,
-        now: i64,
-        received: Option<Instant>,
-    ) -> Result<bool, Status> {
-        if !outcome.changed {
-            // Nothing to write; a repeated accept still re-sends its frame.
-            if !outcome.deliveries.is_empty() {
-                self.publish(before, outcome.deliveries, now).await;
-            }
-            return Ok(true);
-        }
-        let json;
-        let write = match &outcome.record {
-            Some(next) => {
-                json = encode(next)?;
-                Write {
-                    call: before.call_id,
-                    expected: Some(version),
-                    record: Some(&json),
-                    ttl_ms: ttl(next, now),
-                    due_ms: next.due_ms,
-                    lock: vec![before.caller, before.callee],
-                    release: Vec::new(),
-                }
-            }
-            None => Write {
-                call: before.call_id,
-                expected: Some(version),
-                record: None,
-                ttl_ms: 0,
-                due_ms: 0,
-                lock: Vec::new(),
-                release: vec![before.caller, before.callee],
-            },
-        };
-        match self.redis.apply(&write).await.map_err(redis_failed)? {
-            Applied::Ok => {}
-            Applied::Conflict => return Ok(false),
-            Applied::InCall | Applied::Busy | Applied::Exists => return Err(unavailable()),
-        }
-        self.publish(before, outcome.deliveries, now).await;
-        if outcome.answered {
-            self.metrics
-                .call_answered(received.map(|at| at.elapsed()).unwrap_or_default());
-        }
-        if let Some(reason) = outcome.ended {
-            let duration_s = before
-                .answered_ms
-                .map_or(0, |answered| (now - answered).max(0) / 1000);
-            audit_end(
-                before.call_id,
-                before.caller,
-                before.callee,
-                reason,
-                duration_s,
-                before.answered_ms.is_some(),
-            );
-            self.metrics.call_ended(reason);
-            let rows = ended_rows(
-                before.call_id,
-                before.caller,
-                before.callee,
-                before.created_ms,
-                before.answered_ms,
-                now,
-                reason,
-                before.by_agent,
-            );
-            self.history.record_in_background(before.call_id, rows, now);
-        }
-        Ok(true)
-    }
-
-    /// Publishes the frames of `deliveries` in one pipeline. A failure is logged: the
-    /// devices recover through `CallSync` and their own timers.
-    async fn publish(&self, record: &CallRecord, deliveries: Vec<Delivery>, now: i64) {
-        let messages: Vec<(String, Vec<u8>)> = deliveries
-            .into_iter()
-            .map(|delivery| wire::signal(record, delivery, now))
-            .collect();
-        if let Err(error) = self.notifier.publish_raw(&messages).await {
-            tracing::warn!(
-                %error,
-                count = messages.len(),
-                "could not publish call frames; devices recover through CallSync"
-            );
-        }
-    }
 }
 
 #[async_trait]
@@ -649,27 +410,6 @@ fn device_request(request: &CallDeviceRequest) -> Result<(UserId, DeviceId, Uuid
             std::convert::identity,
         )?,
     ))
-}
-
-fn audit_end(
-    call: Uuid,
-    caller: UserId,
-    callee: UserId,
-    reason: EndReason,
-    duration_s: i64,
-    answered: bool,
-) {
-    tracing::info!(
-        target: "security",
-        event = "call.ended",
-        call_id = %call,
-        caller = %caller.0,
-        callee = %callee.0,
-        reason = reason.as_str(),
-        duration_s,
-        answered,
-        "a call ended"
-    );
 }
 
 /// How long a record and its locks live from `now` (spec §5).

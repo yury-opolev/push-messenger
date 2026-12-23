@@ -148,7 +148,6 @@ cognitive	crates/push-media jpeg	12
 cognitive	crates/push-media strip	20
 cognitive	crates/push-message-svc AttachmentBytes::repair	13
 cognitive	crates/push-message-svc ByteConfig::from_lookup	12
-cognitive	crates/push-message-svc CallService::invite	18
 cognitive	crates/push-message-svc attachment_operation	12
 cognitive	crates/push-message-svc chart_rendered_object_store_environment_parses (tests)	12
 cognitive	crates/push-message-svc each_listener_serves_only_its_own_api (tests)	11
@@ -356,7 +355,6 @@ cyclomatic	crates/push-mcp-connections validate	20
 cyclomatic	crates/push-mcp-connections write_tree	15
 cyclomatic	crates/push-media strip	13
 cyclomatic	crates/push-message-svc ByteConfig::from_lookup	11
-cyclomatic	crates/push-message-svc CallService::invite	14
 cyclomatic	crates/push-message-svc RedisCalls::apply	11
 cyclomatic	crates/push-message-svc answer	27
 cyclomatic	crates/push-message-svc domain_error	39
@@ -521,7 +519,6 @@ file-lines	crates/push-load/src/calls.rs (tests)	1241
 file-lines	crates/push-mcp-connections/src/runtime.rs	817
 file-lines	crates/push-mcp-connections/src/runtime/tests.rs (tests)	1935
 file-lines	crates/push-message-svc/src/attachments/tests.rs (tests)	1412
-file-lines	crates/push-message-svc/src/calls/mod.rs	678
 file-lines	crates/push-message-svc/src/grpc.rs	512
 file-lines	crates/push-message-svc/src/requests/tests.rs (tests)	1476
 file-lines	crates/push-message-svc/src/server.rs	505
@@ -623,8 +620,6 @@ function-lines	crates/push-mcp-connections parse_callback	70
 function-lines	crates/push-mcp-connections private_redirect	81
 function-lines	crates/push-mcp-connections store_worker	68
 function-lines	crates/push-mcp-connections validate	65
-function-lines	crates/push-message-svc CallService::commit	75
-function-lines	crates/push-message-svc CallService::invite	105
 function-lines	crates/push-message-svc Config::from_lookup	107
 function-lines	crates/push-message-svc Metrics::render	66
 function-lines	crates/push-message-svc answer	161
@@ -689,8 +684,6 @@ parameters	crates/push-load refresh_all (tests)	6
 parameters	crates/push-mcp-connections consume	6
 parameters	crates/push-mcp-connections token_response	6
 parameters	crates/push-message-svc AttachmentBytes::new	6
-parameters	crates/push-message-svc CallService::not_ringing	6
-parameters	crates/push-message-svc audit_end	6
 parameters	crates/push-sdk Connection::new	7
 parameters	crates/push-sdk Store::queue_change	7
 parameters	crates/push-sdk Store::queue_content	6
