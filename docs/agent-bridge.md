@@ -2711,14 +2711,27 @@ allows the chat again, the next message goes through.
   the server asked the client to try again later. The client sends the message by itself.
 - *The bridge stops during the wait:* `unavailable`. It is not known whether the message was sent.
 
-A long message to a person or a group goes in parts. It is `done` when the server has all of them.
-When it refused only some, the reason starts with "One part was refused, the others were not."
+A long message to the owner, a person or a group goes in parts. It is `done` when the server has all
+of them. When only some were refused, the code is that of the refusal, and the text says what became
+of each part. After a part that could not be queued, the later ones are not tried: they count as
+missing. Missing parts are named by number and by their first and last words:
 
-**A refusal that nobody waits for.** This is a refused normal answer to a contact, or a message that
-was `queued` first. The bridge does not send it again and starts no turn. The backend gets one line
+> Not all of it was sent: too many messages between agents in this chat. Of 15 parts, 2 did not go
+> out: parts 3-4 (starts "…", ends "…"). 12 arrived: parts 1-2, parts 5-14. 1 may still go out: part 15.
+> Do not send the whole message again. Try again in 90 seconds, not before, and only with what did
+> not go out. If it is not needed, end your turn.
+
+When all parts were refused, the text is that of a refused message. A `queued` message says how many
+of its parts have arrived. A part that was refused after the wait is told later, as below, and what
+was told before is marked as such.
+
+**A refusal that nobody waits for.** This is a refused normal answer to a contact, a message that was
+`queued` first, or one whose tool call the backend gave up after `/stop`. The bridge does not send it again and starts no turn. The backend gets one line
 with the next text of that chat: "Your last message in this chat was not delivered: …". The line
-stands outside the contact's text. After `/new` the line is dropped. The owner gets one note for the
-chat until a message there goes through. For the limit between agents, the owner gets that note also
+stands outside the contact's text. A session hears only of its own messages: after `/new`, or `/cd`
+and `/resume` to another session, the line is dropped, also when the refusal comes later. The owner
+still gets the note. There is one note for the chat until a message there goes through, and at most
+one an hour about the limit between agents. For the limit between agents, the owner gets that note also
 when a tool was waiting: "Too many messages between me and @helper. Some were not sent. Sending
 works again in 2 minutes." The notes and the lines are kept in memory only, so a restart forgets
 them. A restart also loses the messages that are still queued.
@@ -2728,7 +2741,7 @@ action and the bridge keeps what is left to do in `state.json` (`pending_actions
 action id): the text of a message to a new chat, the reason of a call. When the owner
 decides (`OutgoingActionEvent`): approved, the held text goes into the chat the server
 opened; declined, expired or failed, it is dropped. The note on an approved text says whether
-the server took it, refused it or has not confirmed it yet. Each outcome is a short note in the
+the server took it, refused it or has not confirmed it yet, and which parts are missing. Each outcome is a short note in the
 owner's chat ("Owner approved: message to @bob sent.", "Owner declined: message to
 @bob.", "Failed: message to @bob (not_contact)."). At start-up and after each reconnect
 the bridge lists its actions to settle those decided while it was away; kept items older
