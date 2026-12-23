@@ -95,6 +95,11 @@ values would be silently ignored, so they are refused by name, never by value.
 {{/* The volume is consumer-owned; workloads bind only their consumed key files. */}}
 {{- define "push.checkSecretVolume" -}}
 {{- $secrets := .Values.secrets -}}
+{{- range keys $secrets | sortAlpha -}}
+{{- if not (has . (list "existingSecret" "volume" "mountPath" "overlap" "reload" "reloadIntervalSeconds" "files")) -}}
+{{- fail (printf "secrets: unknown field %q. A secret never belongs in the values: helm stores them with each release" .) -}}
+{{- end -}}
+{{- end -}}
 {{- if not (kindIs "map" $secrets.volume) -}}
 {{- fail "secrets.volume must be a Kubernetes VolumeSource object without name" -}}
 {{- end -}}
