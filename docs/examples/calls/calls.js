@@ -19,6 +19,9 @@ const CAPABILITY_CALLS = "CAPABILITY_CALLS";
 const FINAL_CLOSE = (code) => (code >= 4001 && code <= 4003) || code === 4007;
 
 class CallGone extends Error {}
+// "ending": CALL_NOT_FOUND came and the call waits for the CallEnded that says why.
+const isOver = (call) => call.status === "ending" || call.status === "ended";
+const END_REASON_WAIT_MS = 2000;
 const RECONNECT_FIRST_MS = 500;
 const RECONNECT_MAX_MS = 8000;
 
@@ -87,7 +90,10 @@ export class CallClient {
 
   close() {
     this.closedByUser = true;
-    for (const call of this.calls.values()) this.release(call);
+    for (const call of this.calls.values()) {
+      clearTimeout(call.endTimer);
+      this.release(call);
+    }
     this.calls.clear();
     if (this.ws) this.ws.close(1000);
   }
@@ -188,9 +194,9 @@ export class CallClient {
   }
 
   // Throws CallGone when the call ended while this client awaited something (a CallEnded,
-  // a hang-up click), so no media or frame outlives it.
+  // a CALL_NOT_FOUND, a hang-up click), so no media or frame outlives it.
   alive(call) {
-    if (call.status === "ended") {
+    if (isOver(call)) {
       this.release(call);
       throw new CallGone();
     }
@@ -242,6 +248,7 @@ export class CallClient {
   // CallRenegotiate with the local description, typed by what it is: an implicit
   // setLocalDescription() can make an answer when the peer's offer arrived first.
   sendDescription(call) {
+    if (!call.pc) return;
     const { type, sdp } = call.pc.localDescription;
     this.send({
       call_renegotiate: { call_id: call.idBytes, sdp, type: type === "offer" ? "CALL_SDP_TYPE_OFFER" : "CALL_SDP_TYPE_ANSWER" },
@@ -251,6 +258,7 @@ export class CallClient {
   // ---- trickle ICE -----------------------------------------------------------------
 
   localCandidate(call, candidate) {
+    if (isOver(call)) return;
     const frame = candidate && candidate.candidate
       ? {
           call_id: call.idBytes,
@@ -338,7 +346,7 @@ export class CallClient {
       call.status = "ringing";
       this.changed(call);
     } catch (error) {
-      if (error instanceof CallGone) return id;
+      if (isOver(call)) return id;
       this.log(`call failed: ${error.message}`);
       this.end(call, "FAILED (local)");
     }
@@ -363,7 +371,7 @@ export class CallClient {
       this.changed(call);
       await this.flushPeerCandidates(call);
     } catch (error) {
-      if (error instanceof CallGone) return;
+      if (isOver(call)) return;
       this.log(`answer failed: ${error.message}`);
       this.send({ call_hangup: { call_id: call.idBytes, reason: "CALL_END_REASON_FAILED" } });
     }
@@ -381,7 +389,7 @@ export class CallClient {
     if (!call) return;
     // Not invited yet (still preparing media): the server knows nothing, end it here.
     if (call.status === "calling") this.end(call, "CANCELLED (local)");
-    else if (call.role === "caller" && call.status !== "active") this.send({ call_cancel: { call_id: call.idBytes } });
+    else if (call.role === "caller" && call.status === "ringing") this.send({ call_cancel: { call_id: call.idBytes } });
     else this.send({ call_hangup: { call_id: call.idBytes } });
   }
 
@@ -421,7 +429,18 @@ export class CallClient {
     call.pc = null;
   }
 
+  // CALL_NOT_FOUND comes straight from the gateway and can overtake the CallEnded that
+  // says why: release the media now, wait a little for the reason.
+  awaitEndReason(call) {
+    call.status = "ending";
+    this.release(call);
+    call.endTimer = setTimeout(() => this.end(call, "ERROR CALL_NOT_FOUND"), END_REASON_WAIT_MS);
+    this.changed(call);
+  }
+
   end(call, reason, durationS) {
+    if (call.status === "ended") return;
+    clearTimeout(call.endTimer);
     this.release(call);
     call.status = "ended";
     call.endReason = reason;
@@ -441,7 +460,9 @@ export class CallClient {
         this.incoming(body);
         break;
       case "call_accepted":
-        if (call) this.accepted(call, body);
+        // Without its media here the call cannot go on: hang up, so the callee is not alone.
+        if (call && !isOver(call)) this.accepted(call, body);
+        else this.send({ call_hangup: { call_id: body.call_id, reason: "CALL_END_REASON_FAILED" } });
         break;
       case "call_taken":
         // Another device of ours answered: stop ringing here.
@@ -504,8 +525,12 @@ export class CallClient {
 
   callError(call, body) {
     this.log(`call error ${body.code}: ${body.message}`);
-    if (!call) return;
+    // Further errors neither restart nor cut short the wait for CallEnded.
+    if (!call || call.status === "ending") return;
     switch (body.code) {
+      case "ERROR_CODE_CALL_NOT_FOUND":
+        this.awaitEndReason(call);
+        break;
       case "ERROR_CODE_ALREADY_ANSWERED":
         // A cancel lost the race: the call is connected, hang it up.
         if (call.role === "caller") this.send({ call_hangup: { call_id: call.idBytes } });
@@ -521,8 +546,8 @@ export class CallClient {
         this.end(call, "ERROR INVALID");
         break;
       default:
-        // CALL_NOT_FOUND, NOT_CONTACT, INVALID, IN_CALL, RATE_LIMITED, NOT_AVAILABLE:
-        // the call does not exist (any more) for this device.
+        // NOT_CONTACT, INVALID, IN_CALL, RATE_LIMITED, NOT_AVAILABLE: the call does not
+        // exist (any more) for this device.
         this.end(call, `ERROR ${String(body.code).replace("ERROR_CODE_", "")}`);
     }
   }
@@ -555,13 +580,25 @@ export class CallClient {
     }
     for (const state of states) {
       const id = bytesToUuid(state.call_id);
-      const call = this.calls.get(id);
+      let call = this.calls.get(id);
       const ringingIn = state.direction === "CALL_DIRECTION_IN" && state.status === "CALL_STATUS_RINGING";
-      if (ringingIn && !call) {
+      // Still ringing: a hang-up would decline it on every device, so it rings here again.
+      if (ringingIn && call?.status === "ending") {
+        this.end(call, "ERROR CALL_NOT_FOUND");
+        call = undefined;
+      }
+      const answeredElsewhere = state.status === "CALL_STATUS_ACTIVE" && !state.this_device;
+      if (call?.status === "ending" && !answeredElsewhere) {
+        // The server still has it: hang it up, so the other side is not left alone.
+        this.send({ call_hangup: { call_id: state.call_id, reason: "CALL_END_REASON_FAILED" } });
+      } else if (ringingIn && !call) {
         this.incoming(state, true);
-      } else if (state.status === "CALL_STATUS_ACTIVE" && !state.this_device) {
+      } else if (answeredElsewhere) {
         // Answered on another device while this one was away.
         if (call) this.end(call, "TAKEN (answered on another device)");
+      } else if (state.status === "CALL_STATUS_RINGING" && state.this_device && !call) {
+        // An outgoing call this client gave up: stop the callee ringing.
+        this.send({ call_cancel: { call_id: state.call_id } });
       } else if (state.status === "CALL_STATUS_ACTIVE" && state.this_device) {
         if (call && call.pc) {
           // A caller that missed CallAccepted while away: the call is active now, and
