@@ -210,14 +210,20 @@ impl Env {
         self.service.attach(request).await.unwrap()
     }
 
+    /// Waits until the push service has `count` requests, for some seconds at most.
+    pub(super) async fn arrived(&self, count: usize) {
+        for _ in 0..500 {
+            if self.server.received().len() >= count {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("fewer than {count} requests arrived");
+    }
+
     /// Waits until the push service has `count` requests, and a little longer for one too many.
     pub(super) async fn requests(&self, count: usize) -> Vec<Received> {
-        for _ in 0..200 {
-            if self.server.received().len() >= count {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
+        self.arrived(count).await;
         tokio::time::sleep(Duration::from_millis(300)).await;
         let received = self.server.received();
         let names: Vec<_> = received.iter().map(name_of).collect();

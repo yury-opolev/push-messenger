@@ -103,6 +103,26 @@ async fn a_call_goes_on_when_a_device_connected_or_one_push_may_arrive() {
     assert!(!is_over(&env, carol).await);
 }
 
+/// The call may be over by then, or Redis may fail. Neither is an end, and neither stops the
+/// sweeper.
+#[tokio::test]
+async fn giving_up_a_call_that_is_over_or_unreadable_changes_nothing() {
+    let env = Env::new().await;
+    let broken = uuid::Uuid::now_v7();
+    let _: () = redis::cmd("SET")
+        .arg(crate::calls::call_key(broken))
+        .arg("not a hash")
+        .query_async(&mut env.redis().await)
+        .await
+        .unwrap();
+
+    env.service.end_unheard(uuid::Uuid::now_v7()).await;
+    env.service.end_unheard(broken).await;
+
+    let text = env.metrics.render(None);
+    assert!(text.contains("push_calls_ended_total{reason=\"unreachable\"} 0\n"));
+}
+
 /// The end waits for its own ring, whoever ends the call.
 #[tokio::test]
 async fn an_end_follows_a_ring_that_is_still_on_its_way() {
@@ -115,15 +135,11 @@ async fn an_end_follows_a_ring_that_is_still_on_its_way() {
     let (alice, bob) = env.friends().await;
     let phone = env.subscribe(bob, "slow", ALL).await;
     let call = ring(&env.service, alice, bob).await;
-    while env.server.received().is_empty() {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    env.arrived(1).await;
     let rung = Instant::now();
 
     cancel(&other, alice, call).await;
-    while env.server.received().len() < 2 {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    env.arrived(2).await;
 
     assert!(
         rung.elapsed() >= Duration::from_millis(700),
@@ -171,6 +187,25 @@ async fn a_busy_service_is_tried_again_while_the_call_rings() {
     env.requests(3).await;
 }
 
+/// With web push off, the sweeper ends missed calls and stops as it always did.
+#[tokio::test]
+async fn the_sweeper_works_without_web_push() {
+    let env = Env::with(super::short(500), |_| CREATED).await;
+    let older = env.older_replica().await;
+    let (alice, bob) = env.friends().await;
+    env.online(bob).await;
+    ring(&env.service, alice, bob).await;
+    let shutdown = CancellationToken::new();
+    let stop = shutdown.clone();
+    let task = tokio::spawn(async move { older.run_sweeper(stop).await });
+
+    assert!(is_over(&env, alice).await);
+
+    shutdown.cancel();
+    let stopped = tokio::time::timeout(Duration::from_secs(1), task).await;
+    stopped.expect("it stops at once").unwrap();
+}
+
 #[tokio::test]
 async fn shutdown_lets_a_push_finish() {
     let env = Env::with(Timing::default(), |_| SLOW).await;
@@ -178,9 +213,7 @@ async fn shutdown_lets_a_push_finish() {
     let (alice, bob) = env.friends().await;
     env.subscribe(bob, "phone", ALL).await;
     ring(&env.service, alice, bob).await;
-    while env.server.received().is_empty() {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    env.arrived(1).await;
 
     shutdown.cancel();
     task.await.unwrap();
