@@ -15,6 +15,8 @@ pub(super) fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static 
         super::set_global_setting,
         super::remove_agent,
         super::add_folder,
+        super::agent_mode::set_agent_mode,
+        super::agent_mode::restart_agent,
         super::agent_setup::agent_setup_info,
         super::agent_setup::pick_work_folder,
         super::agent_setup::set_up_agent,

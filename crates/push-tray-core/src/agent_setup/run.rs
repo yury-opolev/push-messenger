@@ -1,4 +1,4 @@
-//! Runs the bridge's `setup` with a time limit, and reads what it prints.
+//! Runs a command of the bridge, such as `setup`, with a time limit, and reads what it prints.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
@@ -20,7 +20,7 @@ const GRACE: Duration = Duration::from_secs(2);
 /// holds the pipe. On a normal end the wait is over at once.
 const LAST_CHANCE: Duration = Duration::from_secs(2);
 
-/// Runs `<exe> --dir <folder> setup`, gives it `input` and closes its standard input, and
+/// Runs `<exe> --dir <folder> <name>`, gives it `input` and closes its standard input, and
 /// returns the first line of its standard output (at most 4 KiB), as soon as it is whole.
 /// `None` when it could not start or printed no line within `limit`.
 ///
@@ -29,8 +29,13 @@ const LAST_CHANCE: Duration = Duration::from_secs(2);
 /// it prints. A program without an answer is killed at the limit.
 ///
 /// The output is read while the program runs, so that a full pipe cannot stop it.
-pub(super) fn run(exe: &Path, folder: &Path, input: Vec<u8>, limit: Duration) -> Option<Vec<u8>> {
-    let mut child = command(exe, folder).spawn().ok()?;
+pub(crate) fn run(
+    exe: &Path,
+    (folder, name): (&Path, &str),
+    input: Vec<u8>,
+    limit: Duration,
+) -> Option<Vec<u8>> {
+    let mut child = command(exe, folder, name).spawn().ok()?;
     send(child.stdin.take().expect("standard input is piped"), input);
     let answer = receive(child.stdout.take().expect("standard output is piped"));
     let line = answer.recv_timeout(limit).ok();
@@ -42,12 +47,12 @@ pub(super) fn run(exe: &Path, folder: &Path, input: Vec<u8>, limit: Duration) ->
     line.or_else(|| answer.recv_timeout(LAST_CHANCE).ok())
 }
 
-pub(super) fn command(exe: &Path, folder: &Path) -> Command {
+pub(super) fn command(exe: &Path, folder: &Path, name: &str) -> Command {
     let mut command = crate::hidden_command(exe);
     command
         .arg("--dir")
         .arg(folder)
-        .arg("setup")
+        .arg(name)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

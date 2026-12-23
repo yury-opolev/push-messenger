@@ -3,15 +3,19 @@
 //! reaches the backend: the text is counted as lost and never runs later. While a
 //! contact's text is still at work, approvals are not switched off.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use push_sdk::UserId;
+use tokio::time::Instant;
 
 use crate::backend::{Answer, BackendCommand, PermissionMode, Started};
 use crate::cards::{self, CardPlan};
 use crate::core::Core;
 use crate::core::calling::{Dialing, Purpose};
+use crate::core::contacts::ContactChat;
 use crate::messenger::Messenger;
+
+mod bypass;
 
 /// Why a contact cannot be called now.
 pub(in crate::core) const CONTACTS_HELD_BACK: &str =
@@ -68,6 +72,10 @@ pub(in crate::core) struct Approvals {
     setting_goals: usize,
     pub(in crate::core) contact_texts: ContactTexts,
     contact_work: ContactWork,
+    /// The own agents told that their text was held back, and when.
+    told_held_back: HashMap<UserId, Instant>,
+    /// The session of which the owner heard, in this bypass, that it may hold others' texts.
+    pub(in crate::core) warned_session: Option<String>,
 }
 
 impl Approvals {
@@ -80,6 +88,8 @@ impl Approvals {
             setting_goals: 0,
             contact_texts: ContactTexts::Nothing,
             contact_work: ContactWork::default(),
+            told_held_back: HashMap::new(),
+            warned_session: None,
         }
     }
 
@@ -307,12 +317,18 @@ impl<M: Messenger> Core<M> {
 
     /// Whether a contact's text may go to the backend now; if not, it is counted, and the
     /// owner hears of it.
-    pub(in crate::core) fn lets_contact_through(&mut self, user: UserId) -> bool {
-        if self.approvals.may_be_off() {
+    pub(in crate::core) fn lets_contact_through(
+        &mut self,
+        user: UserId,
+        chat: &ContactChat,
+    ) -> bool {
+        if self.approvals.may_be_off() && !self.is_let_in_without_approvals(user) {
             tracing::info!(event = "contact_held_back");
             self.contacts.waiting.lose(user, 1);
+            self.tell_held_back(user, chat);
             return false;
         }
+        self.approvals.told_held_back.remove(&user);
         self.approvals.contact_sent();
         self.note_contact(user);
         true
@@ -336,21 +352,27 @@ impl<M: Messenger> Core<M> {
             ContactTexts::Maybe => Some("may hold"),
             ContactTexts::Some => Some("holds"),
         };
-        cards::bypass_card(&self.name, holds)
+        cards::bypass_card(&self.name, holds, self.options.own_agents_in_bypass)
     }
 
     /// The permission mode's lines in `/status`.
     pub(super) fn approvals_status(&self) -> String {
         let mode = match self.approvals.mode {
+            PermissionMode::BypassPermissions if self.is_bypass_default() => {
+                "bypassPermissions (approvals are OFF, also after /new: the default set on the \
+                 agent's computer)"
+            }
             PermissionMode::BypassPermissions => "bypassPermissions (approvals are OFF until /new)",
             mode => mode.as_str(),
         };
         if self.approvals.may_be_off() && self.backend.accepts_contacts() {
             return format!(
-                "Permission mode: {mode}\nContacts: held back ({} works, or may work, without \
-                 your approval). To end this, send {}.",
+                "Permission mode: {mode}\nContacts: held back{} ({} works, or may work, without \
+                 your approval). To end this, send {}.{}",
+                self.exception_for_own_agents(),
                 self.name,
-                self.approvals.how_to_end()
+                self.approvals.how_to_end(),
+                self.why_own_agents_are_out()
             );
         }
         format!("Permission mode: {mode}")

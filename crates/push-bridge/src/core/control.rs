@@ -179,13 +179,7 @@ impl<M: Messenger> Core<M> {
                 }
                 self.reply(&format!("{help}\n\n{}", commands::OWNER_NOTE));
             }
-            Command::Mode(mode) if mode == "bypass" => {
-                if self.approvals.mode == PermissionMode::BypassPermissions {
-                    self.reply("Approvals are already off.");
-                } else {
-                    self.post_card(self.bypass_card(), None).await;
-                }
-            }
+            Command::Mode(mode) if mode == "bypass" => self.bypass_asked().await,
             Command::Mode(mode) => match PermissionMode::parse(&mode) {
                 Some(mode) => self.command_in_background(BackendCommand::SetPermissionMode(mode)),
                 None => self.reply("Usage: /mode <default|acceptEdits|plan|bypass>"),
@@ -281,8 +275,9 @@ impl<M: Messenger> Core<M> {
             BackendCommand::SetPermissionMode(mode) => {
                 self.approvals.mode = mode;
                 if mode == PermissionMode::BypassPermissions {
-                    return self.reply("Approvals are off until /new.");
+                    return self.bypass_is_on();
                 }
+                self.approvals.warned_session = None;
             }
             BackendCommand::Fork => {
                 if let Some(id) = reply.session.clone() {
@@ -331,8 +326,9 @@ impl<M: Messenger> Core<M> {
                 self.cancel_bypass_request();
                 self.reply(&format!(
                     "New session {id} in {}. The goal, tasks and in-memory schedules of the \
-                     old one have ended.",
-                    self.folder.display()
+                     old one have ended.{}",
+                    self.folder.display(),
+                    self.bypass_note()
                 ));
             }
             Err(error) => self.start_failed(&error),
@@ -378,6 +374,7 @@ impl<M: Messenger> Core<M> {
                     "Folder {}; {how} session {id}.",
                     self.folder.display()
                 ));
+                self.warn_in_bypass();
             }
             Err(error) => self.start_failed(&error),
         }
@@ -403,6 +400,7 @@ impl<M: Messenger> Core<M> {
                 self.close_backend_requests("Declined: another session was resumed.");
                 self.cancel_bypass_request();
                 self.reply(&format!("Resumed session {id}."));
+                self.warn_in_bypass();
             }
             Err(error) if error.kind == ErrorKind::SessionNotFound => {
                 self.reply(&format!("No session {id} in this folder."));

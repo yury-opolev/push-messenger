@@ -19,7 +19,7 @@ fn card_details(h: &Harness) -> String {
 }
 
 /// The owner asks for bypass and rejects the card: what it said.
-async fn asked_for_bypass(h: &Harness) -> String {
+pub(super) async fn asked_for_bypass(h: &Harness) -> String {
     owner_says(h, "/mode bypass").await;
     let details = card_details(h);
     owner_says(h, "no").await;
@@ -112,7 +112,11 @@ async fn the_owner_reads_how_to_end_each_state() {
     );
     assert!(!reaches(&h, alice, "two").await);
     tokio::time::sleep(HOUR + Duration::from_secs(1)).await;
-    assert!(said(&h, "once approvals are on again"), "{:?}", h.replies());
+    assert!(
+        said(&h, "If approvals are off, end that first"),
+        "{:?}",
+        h.replies()
+    );
     owner_says(&h, "/mode default").await;
     owner_says(&h, "/goal ship it").await;
     owner_says(&h, "/status").await;

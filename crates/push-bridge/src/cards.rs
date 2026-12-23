@@ -102,7 +102,16 @@ pub fn permission_card(backend: &str, tool: &str, preview: &str, folder: &Path) 
 
 /// `agent.approval@1` asking to turn approvals off until `/new`. `holds_contacts`: the
 /// conversation "holds" or "may hold" texts from contacts.
-pub fn bypass_card(backend: &str, holds_contacts: Option<&str>) -> CardPlan {
+pub fn bypass_card(
+    backend: &str,
+    holds_contacts: Option<&str>,
+    lets_own_agents_in: bool,
+) -> CardPlan {
+    let exception = if lets_own_agents_in {
+        ", except texts of your own agents"
+    } else {
+        ""
+    };
     let contacts = holds_contacts.map(|holds| {
         format!(
             "\n\nThis conversation {holds} texts from contacts, and {backend} still reads \
@@ -111,7 +120,7 @@ pub fn bypass_card(backend: &str, holds_contacts: Option<&str>) -> CardPlan {
     });
     let details = format!(
         "{backend} will run every tool without asking until /new. Until approvals are on \
-         again, texts and calls from your contacts do not reach {backend}. Approve to switch \
+         again, texts and calls from your contacts do not reach {backend}{exception}. Approve to switch \
          to bypassPermissions.{}\n\nA schedule runs with the approvals of that moment: while \
          they are off, it asks nobody. /schedule list shows the schedules.",
         contacts.unwrap_or_default()
@@ -495,7 +504,7 @@ mod tests {
 
     #[test]
     fn a_bypass_card_is_a_valid_approval() {
-        let plan = bypass_card("Coda", None);
+        let plan = bypass_card("Coda", None, false);
         let card = plan.card.as_deref().unwrap();
         let body = valid(card, "agent.approval@1");
         assert_eq!(

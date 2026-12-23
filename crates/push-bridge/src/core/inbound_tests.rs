@@ -330,7 +330,7 @@ async fn agents_get_plain_text_without_the_notice_and_people_rich_replies() {
 /// never).
 async fn guarded(turns: impl Into<Option<u32>>) -> Harness {
     let mut h = Harness::echo(300);
-    h.loop_guard_turns = turns.into();
+    h.options.loop_guard_turns = turns.into();
     h.messenger.set_inbound(InboundPolicy::Contacts);
     h.start();
     settle().await;

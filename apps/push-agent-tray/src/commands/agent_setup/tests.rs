@@ -2,7 +2,7 @@ use super::*;
 
 fn json(extra: &str) -> String {
     format!(
-        r#"{{"code":"ONE-TIME","server":"https://chat.example.com","name":"  coda ","workFolder":" C:\\work ","coda":"coda"{extra}}}"#
+        r#"{{"code":"ONE-TIME","server":"https://chat.example.com","name":"  coda ","workFolder":" C:\\work ","coda":"coda","mode":{{"mode":"plan","ownAgents":false}}{extra}}}"#
     )
 }
 
@@ -13,6 +13,10 @@ fn the_page_sends_camel_case_and_the_name_is_trimmed() {
     assert_eq!(form.name, "coda");
     assert_eq!(form.server, "https://chat.example.com");
     assert_eq!(form.coda, "coda");
+    assert_eq!(
+        form.mode.mode,
+        push_tray_core::agent_mode::DefaultMode::Plan
+    );
     assert_eq!(form.work_folder, PathBuf::from("C:\\work"));
     assert!(form.code == "ONE-TIME", "the code goes on unchanged");
 }

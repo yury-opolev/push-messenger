@@ -103,22 +103,9 @@ fn launch_url(url: &str) -> std::io::Result<()> {
 
 /// Read only the additive, non-secret selection; malformed/oversize files give none.
 pub fn selection(dir: &Path) -> push_mcp_connections::Selection {
-    use std::io::Read;
-    let read = || -> Option<push_mcp_connections::Selection> {
-        let mut bytes = Vec::new();
-        std::fs::File::open(dir.join("config.json"))
-            .ok()?
-            .take(65537)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        if bytes.len() > 65536 {
-            return None;
-        }
-        let value: serde_json::Value =
-            serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)).ok()?;
-        serde_json::from_value(value.get("connections")?.clone()).ok()
-    };
-    read().unwrap_or_default()
+    crate::bridge_config::read(dir)
+        .and_then(|value| serde_json::from_value(value.get("connections")?.clone()).ok())
+        .unwrap_or_default()
 }
 
 #[cfg(all(test, windows))]

@@ -22,6 +22,7 @@ pub fn bridge_options(
         roots,
         default_folder,
         default_mode: config.default_permission_mode,
+        own_agents_in_bypass: config.own_agents_in_bypass,
         loop_guard_turns: config.loop_guard_turns,
     }
 }

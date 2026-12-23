@@ -391,6 +391,10 @@ pub struct Status {
     /// Audit disclosure, only while audit is on; absent otherwise (and from older bridges).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audit: Option<AuditInfo>,
+    /// The session is in `bypassPermissions`: the backend uses tools and asks nobody. Absent
+    /// otherwise (and from older bridges).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub approvals_off: bool,
 }
 
 /// Audit disclosure (docs/audit-trail.md): flags and a number only. It never says which
@@ -1186,6 +1190,7 @@ mod tests {
             call: _,           // see CallInfo
             adapter: _,        // see AdapterStatus
             audit: _,          // see AuditInfo
+            approvals_off: _,  // a flag
         } = Status::default();
         let AuditInfo {
             recorded: _,          // flags …

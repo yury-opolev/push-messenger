@@ -144,7 +144,7 @@ fn is_there(path: &Path) -> bool {
     )
 }
 
-fn write_config(dir: &Path, config: &Config) -> Result<(), SetupProblem> {
+pub(crate) fn write_config(dir: &Path, config: &Config) -> Result<(), SetupProblem> {
     let json = serde_json::to_vec_pretty(config)
         .map_err(|_| failed("a path cannot be written in config.json"))?;
     whole_file::write(&dir.join(CONFIG_FILE), &json)

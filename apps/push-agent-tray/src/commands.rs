@@ -2,8 +2,7 @@
 //! one answers only the window labelled [`window::LABEL`]. All are async, so none runs on
 //! the main thread. Errors are short texts the page shows inline.
 
-use std::path::Path;
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 use push_tray_core::logtail::{self, Chunk, TAIL_LINES};
 use push_tray_core::menu::{self, AgentAction};
@@ -24,6 +23,7 @@ use tauri::{AppHandle, Manager, WebviewWindow, Wry};
 use crate::app::{self, Shell};
 use crate::window;
 
+mod agent_mode;
 mod agent_setup;
 mod diagnostics;
 mod registry;

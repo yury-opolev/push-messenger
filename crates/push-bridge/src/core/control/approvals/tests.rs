@@ -14,6 +14,8 @@ use crate::core::tests::{Harness, settle};
 use crate::core::voice_tests::{call_action, contact_voice};
 use crate::test_backend::error;
 
+mod default_bypass_notes_tests;
+mod default_bypass_tests;
 mod ending_tests;
 
 /// The owner hears of lost texts at most once in this time.

@@ -4,6 +4,7 @@
 
 mod claude_channel;
 mod cli;
+mod json_commands;
 mod remote;
 
 use std::path::Path;
@@ -24,7 +25,6 @@ use push_bridge::enroll_code::read_process_code;
 use push_bridge::forward::forward;
 use push_bridge::logging;
 use push_bridge::messenger::{EVENT_QUEUE, Reconnect, SdkMessenger};
-use push_bridge::setup;
 use push_bridge::signer::{KeyError, open_key};
 use push_bridge::state::{self, StateFile};
 use push_bridge::status_lines::{adapter_metrics, voice_status};
@@ -165,7 +165,8 @@ async fn perform(dir: &Path, command: Command) -> Result<(), Failure> {
             let code = read_process_code(&code).map_err(Failure::general)?;
             enroll(dir, &code).await
         }
-        Command::Setup => setup(dir).await,
+        Command::Setup => json_commands::setup(dir).await,
+        Command::SetMode => json_commands::set_mode(dir),
         other => perform_service(dir, other).await,
     }
 }
@@ -190,7 +191,8 @@ async fn perform_service(dir: &Path, command: Command) -> Result<(), Failure> {
         | Command::Thumbprint
         | Command::Status
         | Command::Enroll { .. }
-        | Command::Setup => Ok(()),
+        | Command::Setup
+        | Command::SetMode => Ok(()),
     }
 }
 
@@ -438,15 +440,6 @@ async fn enroll(dir: &Path, code: &str) -> Result<(), Failure> {
         account.user_id, account.device_id, agent.thumbprint
     );
     Ok(())
-}
-
-/// Prints the one line of JSON that the caller reads.
-async fn setup(dir: &Path) -> Result<(), Failure> {
-    let result = setup::run_process(dir).await;
-    println!("{}", setup::answer(&result));
-    result
-        .map(drop)
-        .map_err(|_| Failure::general("setup failed"))
 }
 
 /// Runs the bridge; `claude` is the session that started it, for the Claude backend.

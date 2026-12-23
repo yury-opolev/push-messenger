@@ -48,10 +48,14 @@ pub struct Config {
     /// the first root.
     #[serde(default)]
     pub default_folder: PathBuf,
-    /// `default`, `acceptEdits` or `plan`; never `bypassPermissions` (the owner turns
-    /// approvals off with `/mode bypass`, confirmed by a card, until `/new`).
+    /// The mode of each new session. `bypassPermissions` is for Coda alone. It is chosen on
+    /// this computer (`set-mode`, or the tray), never from the chat.
     #[serde(default)]
     pub default_permission_mode: PermissionMode,
+    /// In `bypassPermissions`, texts of the owner's own agents still reach the backend.
+    /// Left out while off, so that an older bridge still reads the file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_agents_in_bypass: bool,
     pub backend: BackendKind,
     /// Required when `backend` is `coda`.
     #[serde(default)]
@@ -556,10 +560,8 @@ impl Config {
         if self.key.name.trim().is_empty() {
             return invalid("key.name must not be empty");
         }
-        if self.default_permission_mode == PermissionMode::BypassPermissions {
-            return invalid(
-                "default_permission_mode cannot be bypassPermissions: the owner turns approvals off with /mode bypass",
-            );
+        if self.backend.refuses(self.default_permission_mode) {
+            return invalid("default_permission_mode bypassPermissions needs the coda backend");
         }
         if self.uses_bridge_folder() {
             return self.validate_rest();
@@ -969,12 +971,18 @@ mod tests {
     }
 
     #[test]
-    fn bypass_is_never_the_default_mode() {
+    fn bypass_is_a_default_mode_for_coda_alone() {
         let fixture = fixture();
         let mut config = minimal(&fixture);
         config["default_permission_mode"] = json!("bypassPermissions");
-        let error = load(&fixture, &config).unwrap().validate().unwrap_err();
-        assert!(error.to_string().contains("bypassPermissions"), "{error}");
+        let mut config = load(&fixture, &config).unwrap();
+        assert!(config.validate().is_ok());
+        assert!(!config.own_agents_in_bypass, "off until it is chosen");
+        for backend in [BackendKind::Echo, BackendKind::Claude] {
+            config.backend = backend;
+            let error = config.validate().unwrap_err().to_string();
+            assert!(error.contains("bypassPermissions"), "{error}");
+        }
     }
 
     #[test]

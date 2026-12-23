@@ -92,8 +92,6 @@ use internal::Internal;
 const TICK: Duration = Duration::from_millis(500);
 /// Activity is sent again this often while it lasts (others show it for 30 s).
 const ACTIVITY_REFRESH: Duration = Duration::from_secs(15);
-/// A stranger hears "This agent is private." at most once per this.
-const STRANGER_QUIET: Duration = Duration::from_secs(3_600);
 /// The fixed reply to anyone but the owner.
 pub const PRIVATE: &str = "This agent is private.";
 /// A prompt that meets a busy agent with no turn to wait for is sent again after a pause:
@@ -121,6 +119,8 @@ pub struct BridgeOptions {
     pub default_folder: PathBuf,
     /// The permission mode of a new session (and after `/new`).
     pub default_mode: PermissionMode,
+    /// While approvals are off, texts of the owner's own agents still go to the backend.
+    pub own_agents_in_bypass: bool,
     /// Agent turns without a person after which a chat with another agent is paused
     /// (the loop guard; at least 2); `None`: never.
     pub loop_guard_turns: Option<u32>,

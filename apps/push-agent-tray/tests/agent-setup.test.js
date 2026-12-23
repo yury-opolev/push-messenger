@@ -187,7 +187,7 @@ test("while it runs the button says Connecting… and a second press does nothin
     assert.equal((await setupCalls(page)).length, 1);
     assert.deepEqual((await setupCalls(page))[0].args, { form: {
       code: "ABC-123", server: "https://chat.example.com", name: "coda",
-      workFolder: "C:\\work", coda: "coda",
+      workFolder: "C:\\work", coda: "coda", mode: { mode: "default", ownAgents: false },
     } });
     await page.evaluate(() => window.pending.reject("x"));
     await page.getByRole("button", { name: "Connect", exact: true }).waitFor();
@@ -317,11 +317,11 @@ test("the form is reached by keyboard in a sensible order, in both colour scheme
       await openForm(page);
       assert.equal(await page.evaluate(() => document.activeElement.id), "setupCode", "focus moves into the form");
       const order = [];
-      for (let step = 0; step < 6; step += 1) {
+      for (let step = 0; step < 7; step += 1) {
         await page.keyboard.press("Tab");
         order.push(await page.evaluate(() => document.activeElement.id));
       }
-      assert.deepEqual(order, ["setupServer", "setupName", "setupFolder", "chooseFolder", "setupCoda", "setupCancel"]);
+      assert.deepEqual(order, ["setupServer", "setupName", "setupFolder", "chooseFolder", "setupCoda", "setupMode", "setupCancel"]);
       await page.getByLabel("Code", { exact: true }).fill(LINE);
       await page.getByLabel("Folder the agent works in", { exact: true }).fill("C:\\work");
       await page.getByLabel("Code", { exact: true }).press("Enter");

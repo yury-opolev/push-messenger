@@ -146,6 +146,7 @@ function agentRow(agent) {
   row.name.textContent = text(agent.name);
   row.stateLabel.textContent = agent.call ? text(agent.state) + " · " + agent.call : text(agent.state);
   row.folder.textContent = text(agent.folder);
+  row.button.classList.toggle("in-yolo", agent.yolo === true);
   const selected = agent.id === state.selected;
   row.button.setAttribute("aria-selected", selected ? "true" : "false");
   row.button.tabIndex = selected || (!state.selected && agent === state.agents[0]) ? 0 : -1;
@@ -339,12 +340,7 @@ function renderAgent(agent) {
   });
   $("history").replaceChildren(...history);
 
-  const settings = agent.settings || {};
-  $("setAutostart").checked = Boolean(settings.autostart);
-  $("setShowPeek").checked = Boolean(settings.showPeek);
-  const messages = $("setPeekMessages");
-  if (document.activeElement !== messages) messages.value = String(settings.peekMessages || 20);
-  $("configPath").textContent = text(settings.configPath);
+  window.PushTraySettings.render(agent);
   window.PushTrayChat.renderAudit(document, agent.audit);
 }
 
@@ -503,6 +499,7 @@ function wire() {
   }
 
   // A new agent is in the list: show it and give it the focus.
+  window.PushTraySettings.wire({ call, refreshAgent });
   wireAgentSetup({ call, onAdded: async (id) => {
     await refresh();
     if (id && state.agents.some((agent) => agent.id === id)) select(id, true);

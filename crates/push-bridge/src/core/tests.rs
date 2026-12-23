@@ -37,14 +37,15 @@ pub(super) struct Harness {
     channels: Option<Channels>,
     stop: Option<oneshot::Sender<()>>,
     run: Option<JoinHandle<Result<(), BridgeError>>>,
-    hub: ControlHub,
+    pub(super) hub: ControlHub,
     events: broadcast::Receiver<EventLine>,
     /// Calls are taken with this (see `voice_tests`).
     pub(super) voice: Option<crate::voice::VoiceSetup>,
     /// Set while a call is in progress (see `voice_tests`).
     pub(super) call_flag: Option<CallFlag>,
     /// The loop guard's limit (`loop_guard_turns`).
-    pub(super) loop_guard_turns: Option<u32>,
+    /// The mode of new sessions and what own agents may do in it.
+    pub(super) options: BridgeOptions,
     /// Runs instead of `backend` (see [`Harness::echo`]).
     custom: Option<Arc<dyn Backend>>,
     _dir: TestDir,
@@ -101,7 +102,7 @@ impl Harness {
             events,
             voice: None,
             call_flag: None,
-            loop_guard_turns: None,
+            options: BridgeOptions::default(),
             custom: None,
             _dir: dir,
         }
@@ -122,9 +123,7 @@ impl Harness {
             BridgeOptions {
                 roots: vec![self.root.clone()],
                 default_folder: self.work.clone(),
-                default_mode: PermissionMode::Default,
-                loop_guard_turns: self.loop_guard_turns,
-                ..Default::default()
+                ..self.options.clone()
             },
         )
         .with_control(self.hub.handle(), self.hub.calls());
@@ -239,7 +238,7 @@ impl Harness {
     }
 
     /// Writes the backend's program file with `content` and reports it as its executable.
-    fn program(&self, content: &str) -> PathBuf {
+    pub(super) fn program(&self, content: &str) -> PathBuf {
         let path = self._dir.path().join("coda.exe");
         std::fs::write(&path, content).unwrap();
         self.backend.set_executable(Some(path.clone()));
@@ -248,7 +247,7 @@ impl Harness {
 
     /// Asks for a pause (reason "upgrade") over the control channel; the reply comes
     /// once the backend is released.
-    fn pause(&self, drain_timeout_ms: Option<u64>) -> JoinHandle<Reply> {
+    pub(super) fn pause(&self, drain_timeout_ms: Option<u64>) -> JoinHandle<Reply> {
         let hub = self.hub.clone();
         tokio::spawn(async move {
             hub.call(Action::Pause(PauseParams {
@@ -1936,8 +1935,8 @@ async fn bypass_reported_not_restored_asks_for_a_confirmation() {
     let h = Harness::started().await;
     upgraded_into(&h, upgraded("1.1", Some(bypass_not_restored()))).await;
     h.card(1).await;
-    let bypass = cards::bypass_card("Test", None).card.expect("a card");
-    assert_eq!(h.cards()[0].1, template(&bypass));
+    let bypass = cards::bypass_card("Test", None, false).card;
+    assert_eq!(h.cards()[0].1, template(&bypass.unwrap()));
     h.reply_containing("Approvals were off before the upgrade")
         .await;
 }
