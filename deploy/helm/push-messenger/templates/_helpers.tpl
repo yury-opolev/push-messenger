@@ -161,7 +161,7 @@ inside another mount of the containers. */ -}}
 {{- end -}}
 {{- $keys := list "auth-signing-key" "auth-link-key" "accounts-token" "directory-token" "messaging-token" "auth-admin-token" "resend-api-key" "resend-webhook-secret" "turn-shared-secret" "turn-cloudflare-token" "turn-twilio-token" "attachment-link-key" "auth-signing-key-secondary" "auth-link-key-secondary" "accounts-token-secondary" "directory-token-secondary" "messaging-token-secondary" "auth-admin-token-secondary" "turn-shared-secret-secondary" "attachment-link-key-secondary" -}}
 {{- $filenames := dict -}}
-{{- $keys = concat $keys (list "attachment-kek" "attachment-kek-secondary" "attachment-s3-access-key" "attachment-s3-secret-key") -}}
+{{- $keys = concat $keys (list "attachment-kek" "attachment-kek-secondary" "attachment-s3-access-key" "attachment-s3-secret-key" "web-push-private-key") -}}
 {{- range $key, $filename := $secrets.files -}}
 {{- if or (not (has $key $keys)) (not (kindIs "string" $filename)) -}}
 {{- fail "secrets.files must contain only known application keys and string filenames" -}}
@@ -186,6 +186,7 @@ inside another mount of the containers. */ -}}
 {{- if .Values.auth.admin.enabled -}}{{- $required = append $required "auth-admin-token" -}}{{- end -}}
 {{- if eq .Values.worker.email.sender "resend" -}}{{- $required = append $required "resend-api-key" -}}{{- end -}}
 {{- if include "push.attachmentsEnabled" . -}}{{- $required = append $required "attachment-link-key" -}}{{- end -}}
+{{- if include "push.webPushEnabled" . -}}{{- $required = append $required "web-push-private-key" -}}{{- end -}}
 {{- if include "push.hasWebhook" . -}}{{- $required = append $required "resend-webhook-secret" -}}{{- end -}}
 {{- with include "push.turnSecretKey" . -}}{{- $required = append $required . -}}{{- end -}}
 {{- $overlapRoot := . -}}
@@ -264,6 +265,9 @@ Arguments: root, component.
 {{- end -}}
 {{- if and (eq .component "message-svc") (include "push.attachmentsEnabled" $root) -}}
 {{- $keys = append $keys "attachment-link-key" -}}
+{{- end -}}
+{{- if and (eq .component "message-svc") (include "push.webPushEnabled" $root) -}}
+{{- $keys = append $keys "web-push-private-key" -}}
 {{- end -}}
 {{- if eq .component "auth" -}}
 {{- with include "push.turnSecretKey" $root -}}{{- $keys = append $keys . -}}{{- end -}}
