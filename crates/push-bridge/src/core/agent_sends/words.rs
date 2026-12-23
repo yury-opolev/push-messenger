@@ -123,6 +123,7 @@ impl Refusal {
             "One part was refused, the others were not. {}",
             self.result.detail
         );
+        self.reason = format!("one part was refused, the others were not: {}", self.reason);
         self
     }
 

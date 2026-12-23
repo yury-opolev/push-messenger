@@ -572,7 +572,8 @@ async fn an_approved_chat_the_loop_guard_paused_gets_no_message() {
     }
     approve(&h, peer).await;
     assert_eq!(h.messenger.texts().len(), 2);
-    let note = "Owner approved the chat with @new, but the message was not sent: the loop guard";
+    let note = "Owner approved the chat with @new, but the message was not sent: \
+                one part was refused, the others were not: the loop guard";
     assert_eq!(notes(&h, note), 1, "{:?}", h.replies());
 }
 
