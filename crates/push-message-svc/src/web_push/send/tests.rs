@@ -214,7 +214,7 @@ async fn the_caller_decides_whether_a_second_try_makes_sense() {
     let asked = Mutex::new(None);
     let refuse = |delay| {
         *asked.lock().unwrap() = Some(delay);
-        std::future::ready(false)
+        std::future::ready(None::<()>)
     };
 
     let outcome = client(&server)

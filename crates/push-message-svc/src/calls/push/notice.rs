@@ -4,7 +4,7 @@
 //! v           1
 //! kind        "ring": somebody calls.  "ended": the call no longer rings.
 //! reason      only with "ended":
-//!             "missed"    nobody answered in time, or the caller gave up
+//!             "missed"    nobody answered in time, or the caller gave up or lost the connection
 //!             "answered"  another device of this person answered
 //!             "ended"     anything else, such as a call that was declined, and a missed call
 //!                         on a device that does not want to hear of missed calls
@@ -15,43 +15,50 @@
 //!
 //! It is JSON, encrypted for the one device, and filled up to the same size every time. It never
 //! holds a name, a handle or the id of a person, a device, a call or a conversation. The push
-//! service sees the random id, as the topic, so that an end replaces a ring that still waits.
+//! service sees only a topic, so that an end replaces a ring that still waits: a hash of the random
+//! id with the key of the device. So each device has another topic, and nobody without the key can
+//! tell that two of them belong together.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use push_domain::WhoKey;
+use ring::hmac;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::json;
 
 use crate::web_push::send::Topic;
 
 const ID_BYTES: usize = 16;
+/// Separates the hash of a topic from any other use of the key.
+const TOPIC_DOMAIN: &[u8] = b"push-messenger:topic:v1\0";
 
 /// The random id of the notifications of one call. It says nothing about the call.
-#[derive(Clone)]
-pub(super) struct NoticeId {
-    text: String,
-    topic: Topic,
-}
+#[derive(Clone, Copy)]
+pub(super) struct NoticeId([u8; ID_BYTES]);
 
 impl NoticeId {
     /// A new id, or nothing without random numbers.
     pub(super) fn random() -> Option<Self> {
         let mut bytes = [0; ID_BYTES];
         SystemRandom::new().fill(&mut bytes).ok()?;
-        Self::parse(URL_SAFE_NO_PAD.encode(bytes))
+        Some(Self(bytes))
     }
 
-    pub(super) fn parse(text: String) -> Option<Self> {
-        let topic = Topic::new(&text).ok()?;
-        Some(Self { text, topic })
+    pub(super) fn parse(text: &str) -> Option<Self> {
+        let bytes = URL_SAFE_NO_PAD.decode(text).ok()?;
+        bytes.try_into().ok().map(Self)
     }
 
-    pub(super) fn as_str(&self) -> &str {
-        &self.text
+    pub(super) fn text(&self) -> String {
+        URL_SAFE_NO_PAD.encode(self.0)
     }
 
-    pub(super) fn topic(&self) -> &Topic {
-        &self.topic
+    /// What the push service sees of this id at the device that has `key`.
+    pub(super) fn topic(&self, key: &WhoKey) -> Topic {
+        let mut context = hmac::Context::with_key(&hmac::Key::new(hmac::HMAC_SHA256, &key.0));
+        context.update(TOPIC_DOMAIN);
+        context.update(&self.0);
+        Topic::from_hash(context.sign().as_ref())
     }
 }
 
@@ -94,7 +101,7 @@ pub(super) fn notice(id: &NoticeId, news: News, who: &str, expires_at_ms: i64) -
     let mut notice = json!({
         "v": 1,
         "kind": "ring",
-        "id": id.as_str(),
+        "id": id.text(),
         "who": who,
         "expires_at": expires_at_ms,
     });
@@ -112,7 +119,7 @@ mod tests {
     use super::*;
 
     fn read(news: News) -> Value {
-        let id = NoticeId::parse("q83vEjRWeJCrze8SNFZ4kA".to_owned()).unwrap();
+        let id = NoticeId::parse("q83vEjRWeJCrze8SNFZ4kA").unwrap();
         serde_json::from_slice(&notice(&id, news, "O3hcvsVn7p-UwlC8gMs4nQ", 1_700)).unwrap()
     }
 
@@ -150,8 +157,12 @@ mod tests {
     fn each_id_is_new_and_random() {
         let (one, other) = (NoticeId::random().unwrap(), NoticeId::random().unwrap());
 
-        assert_eq!(one.as_str().len(), 22);
-        assert_ne!(one.as_str(), other.as_str());
-        assert!(NoticeId::parse(String::new()).is_none());
+        assert_eq!(one.text().len(), 22);
+        assert_ne!(one.text(), other.text());
+        let read = NoticeId::parse(&one.text()).unwrap();
+        assert_eq!(read.text(), one.text());
+        for wrong in ["", "q83v", "not base64url!"] {
+            assert!(NoticeId::parse(wrong).is_none(), "{wrong}");
+        }
     }
 }

@@ -4,7 +4,7 @@ use push_domain::UserId;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::env::{ALL, Env, Party, cancel, ring};
+use super::env::{ALL, Env, Party, cancel, name_of, ring};
 use crate::web_push::encrypt::MAX_MESSAGE_BYTES;
 use crate::web_push::testing::server::Received;
 use crate::web_push::who::who;
@@ -69,10 +69,8 @@ async fn a_push_names_no_person_no_device_and_no_call() {
         bob.device.0,
         laptop.device.0,
     ];
-    let topic = requests[0].header("topic");
     for request in &requests {
         assert_names_nobody(&head(request), &ids);
-        assert_eq!(request.header("topic"), topic, "an end replaces its ring");
         assert_eq!(request.body.len(), 86 + MAX_MESSAGE_BYTES + 1 + 16);
         assert_eq!(request.headers.len(), 9, "{:?}", request.headers);
     }
@@ -84,7 +82,9 @@ async fn a_push_names_no_person_no_device_and_no_call() {
     assert_ne!(on_phone["who"], on_notebook["who"]);
     for news in [&on_phone, &on_notebook, &end] {
         assert_names_nobody(&news.to_string(), &ids);
-        assert_eq!(news["id"], topic);
+        assert_eq!(news["id"], on_phone["id"]);
+        let id = news["id"].as_str().unwrap();
+        assert!(requests.iter().all(|request| !head(request).contains(id)));
         assert_eq!(news["v"], 1);
     }
     assert_eq!(keys(&on_phone), ["expires_at", "id", "kind", "v", "who"]);
@@ -92,6 +92,30 @@ async fn a_push_names_no_person_no_device_and_no_call() {
         keys(&end),
         ["expires_at", "id", "kind", "reason", "v", "who"]
     );
+}
+
+/// A push service that serves two devices of a person must not see that they belong together.
+#[tokio::test]
+async fn each_device_has_its_own_topic_and_an_end_has_that_of_its_ring() {
+    let env = Env::new().await;
+    let (alice, bob) = env.friends().await;
+    let device = env.device_of(bob.user).await;
+    env.subscribe(bob, "phone", ALL).await;
+    env.subscribe(Party { device, ..bob }, "laptop", ALL).await;
+
+    let call = ring(&env.service, alice, bob).await;
+    env.requests(2).await;
+    cancel(&env.service, alice, call).await;
+
+    let requests = env.requests(4).await;
+    let topics = |name| -> Vec<&str> {
+        let mine = requests.iter().filter(|request| name_of(request) == name);
+        mine.map(|request| request.header("topic")).collect()
+    };
+    let (phone, laptop) = (topics("phone"), topics("laptop"));
+    assert_eq!(phone[0], phone[1]);
+    assert_eq!(laptop[0], laptop[1]);
+    assert_ne!(phone[0], laptop[0]);
 }
 
 #[tokio::test]

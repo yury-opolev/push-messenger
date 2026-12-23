@@ -8,6 +8,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use reqwest::dns::Resolve;
 use reqwest::header::{
@@ -49,6 +51,12 @@ impl Topic {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
         is_valid.then(|| Self(topic.to_owned())).ok_or(InvalidTopic)
+    }
+
+    /// The first 24 bytes of `hash`, which are as long as a topic can be.
+    pub(crate) fn from_hash(hash: &[u8]) -> Self {
+        let bytes = &hash[..hash.len().min(MAX_TOPIC_BYTES / 4 * 3)];
+        Self(URL_SAFE_NO_PAD.encode(bytes))
     }
 }
 
@@ -161,8 +169,9 @@ impl PushClient {
     }
 
     /// [`Self::send`], where the caller does the waiting before a second try: `pause` gets the
-    /// time that the service asks for, and answers whether the message is still wanted.
-    pub async fn send_with<F>(
+    /// time that the service asks for. It answers what to keep until the second try is done, or
+    /// nothing when the message is no longer wanted.
+    pub async fn send_with<F, T>(
         &self,
         endpoint: &Endpoint,
         subscriber: &SubscriberKeys,
@@ -170,7 +179,7 @@ impl PushClient {
         pause: impl FnOnce(Duration) -> F,
     ) -> Outcome
     where
-        F: Future<Output = bool>,
+        F: Future<Output = Option<T>>,
     {
         let outcome = self.deliver(endpoint, subscriber, message, pause).await;
         if outcome == Outcome::Accepted {
@@ -185,7 +194,7 @@ impl PushClient {
         outcome
     }
 
-    async fn deliver<F>(
+    async fn deliver<F, T>(
         &self,
         endpoint: &Endpoint,
         subscriber: &SubscriberKeys,
@@ -193,7 +202,7 @@ impl PushClient {
         pause: impl FnOnce(Duration) -> F,
     ) -> Outcome
     where
-        F: Future<Output = bool>,
+        F: Future<Output = Option<T>>,
     {
         let Some(prepared) = self.prepare(endpoint, subscriber, message) else {
             return Outcome::NotSealed;
@@ -203,9 +212,9 @@ impl PushClient {
         let Some(delay) = first.retry_after.filter(|delay| *delay < time_left) else {
             return first.outcome;
         };
-        if !pause(delay).await {
+        let Some(_kept) = pause(delay).await else {
             return first.outcome;
-        }
+        };
         match self.try_once(&prepared).await.outcome {
             Outcome::TooLate => first.outcome,
             outcome => outcome,
@@ -255,9 +264,9 @@ impl PushClient {
     }
 }
 
-async fn wait(delay: Duration) -> bool {
+async fn wait(delay: Duration) -> Option<()> {
     tokio::time::sleep(delay).await;
-    true
+    Some(())
 }
 
 impl Answer {

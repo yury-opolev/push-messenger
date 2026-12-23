@@ -260,8 +260,9 @@ who      O3hcvsVn7p-UwlC8gMs4nQ
 
 ### What the caller sees
 
-A call to somebody with a subscribed device rings, also when no device is connected. If all
-pushes fail, the caller gets `UNREACHABLE` as without web push.
+A call to somebody with a subscribed device rings, also when no device is connected. If the
+push services refuse every push for good, the caller gets `UNREACHABLE` as without web push. If a
+service is only busy or gives no answer, the call rings to its end.
 
 ## 6. Limits
 

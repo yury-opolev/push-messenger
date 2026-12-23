@@ -17,9 +17,12 @@
 
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use push_domain::{DeviceId, UserId};
 use redis::RedisResult;
 use redis::aio::ConnectionManager;
+use ring::digest;
 use uuid::Uuid;
 
 use super::super::redis::{RedisCalls, Script, bounded, call_key};
@@ -37,8 +40,12 @@ fn push_key(call: Uuid) -> String {
     format!("calls:{{calls}}:push:{call}")
 }
 
+/// The two are hashed, so the name of the counter does not say who calls whom.
 fn cap_key(caller: UserId, callee: UserId) -> String {
-    format!("calls:{{calls}}:push-cap:{}:{}", caller.0, callee.0)
+    let pair = [caller.0.into_bytes(), callee.0.into_bytes()].concat();
+    let hash = digest::digest(&digest::SHA256, &pair);
+    let name = URL_SAFE_NO_PAD.encode(&hash.as_ref()[..16]);
+    format!("calls:{{calls}}:push-cap:{name}")
 }
 
 /// Marks a ring push as on its way: 1, or 0 when the call no longer rings. KEYS: the hash, the
@@ -128,11 +135,7 @@ impl Ledger {
     ) -> RedisResult<bool> {
         let keys = [push_key(call), call_key(call)];
         let ttl_ms = left_ms.max(0) + EXTRA_TTL_MS;
-        let args = [
-            device.0.to_string(),
-            id.as_str().to_owned(),
-            ttl_ms.to_string(),
-        ];
+        let args = [device.0.to_string(), id.text(), ttl_ms.to_string()];
         let (may_go, _): (i64, bool) =
             bounded(self.start.run(&self.connection, &keys, &args)).await?;
         Ok(may_go == 1)
@@ -172,7 +175,7 @@ impl Ledger {
         let (found, _): (Vec<String>, bool) =
             bounded(self.end.run(&self.connection, &keys, &args)).await?;
         let mut found = found.into_iter();
-        let Some(id) = found.next().and_then(NoticeId::parse) else {
+        let Some(id) = found.next().and_then(|id| NoticeId::parse(&id)) else {
             return Ok(None);
         };
         let devices = found

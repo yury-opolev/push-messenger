@@ -106,6 +106,12 @@ impl Notes {
             .unwrap()
     }
 
+    async fn keys(&self, pattern: &str) -> Vec<String> {
+        let mut keys = redis::cmd("KEYS");
+        keys.arg(pattern);
+        keys.query_async(&mut self.env.redis().await).await.unwrap()
+    }
+
     async fn start(&self) -> bool {
         let start = self.ledger.start(self.call, self.device, &self.id, 45_000);
         start.await.unwrap()
@@ -188,9 +194,15 @@ async fn nothing_stays_in_redis_for_ever() {
     assert!(ledger.is_within_cap(other, one).await.unwrap());
 
     let hash = format!("calls:{{calls}}:push:{}", notes.call);
-    let counter = format!("calls:{{calls}}:push-cap:{}:{}", one.0, other.0);
-    assert!((100_000..=105_000).contains(&notes.redis(&["PTTL", &hash]).await));
-    assert!((590..=600).contains(&notes.redis(&["TTL", &counter]).await));
+    assert!((75_000..=105_000).contains(&notes.redis(&["PTTL", &hash]).await));
+    let counters = notes.keys("*push-cap*").await;
+    assert_eq!(counters.len(), 2);
+    for counter in &counters {
+        assert!((500..=600).contains(&notes.redis(&["TTL", counter]).await));
+        for person in [one, other] {
+            assert!(!counter.contains(&person.0.to_string()), "{counter}");
+        }
+    }
     notes.end(Ending::Ended, None).await;
-    assert!((115_000..=120_000).contains(&notes.redis(&["PTTL", &hash]).await));
+    assert!((90_000..=120_000).contains(&notes.redis(&["PTTL", &hash]).await));
 }

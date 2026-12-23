@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use push_domain::calls::Timing;
+use push_domain::calls::{CallRecord, Timing};
 use push_domain::{
     DeviceId, InMemoryStore, Messaging, PushKinds, PushSubscription, PushSubscriptionStore,
     PushTarget, RecordingNotifier, SystemClock, UserId, WhoKey,
@@ -12,13 +12,12 @@ use push_proto::internal::v1::{CallDeviceRequest, CallReply, CallRequest, call_r
 use push_proto::v1::{self, CallMedia};
 use push_proto::{id_bytes, presence_conns_key};
 use serde_json::Value;
-use testcontainers_modules::redis::Redis;
-use testcontainers_modules::testcontainers::runners::AsyncRunner;
-use testcontainers_modules::testcontainers::{ContainerAsync, ImageExt};
 use tonic::Status;
 use uuid::Uuid;
 
 use super::super::CallPush;
+use super::database::Database;
+use super::gate::Gate;
 use crate::calls::{CallService, CallsApi, RedisCalls};
 use crate::metrics::Metrics;
 use crate::notify::RedisNotifier;
@@ -68,8 +67,7 @@ impl Subscribed {
 }
 
 pub(super) struct Env {
-    _container: ContainerAsync<Redis>,
-    url: String,
+    database: Database,
     messaging: Arc<Messaging<InMemoryStore, SystemClock, Arc<RecordingNotifier>>>,
     pub(super) store: InMemoryStore,
     pub(super) server: PushServer,
@@ -93,10 +91,8 @@ impl Env {
         timing: Timing,
         reply: impl Fn(&str) -> Reply + Send + Sync + 'static,
     ) -> Self {
-        let container = Redis::default().with_tag("7-alpine").start();
-        let container = container.await.expect("start Redis (is Docker running?)");
-        let port = port_of(&container).await;
-        let url = format!("redis://127.0.0.1:{port}");
+        let database = Database::new().await;
+        let url = database.url();
         let store = InMemoryStore::default();
         let messaging = Arc::new(Messaging::new(
             store.clone(),
@@ -108,8 +104,7 @@ impl Env {
         let service = older(&url, &messaging, &metrics, timing).await;
         let service = Arc::new(service.with_push(push(&url, &store, &server, &metrics).await));
         Self {
-            _container: container,
-            url,
+            database,
             messaging,
             store,
             server,
@@ -120,17 +115,24 @@ impl Env {
 
     /// Another replica of this version.
     pub(super) async fn replica(&self) -> Service {
-        let push = push(&self.url, &self.store, &self.server, &self.metrics).await;
+        let push = push(
+            &self.database.url(),
+            &self.store,
+            &self.server,
+            &self.metrics,
+        )
+        .await;
         self.older_replica().await.with_push(push)
     }
 
     /// Another replica that knows nothing of web push.
     pub(super) async fn older_replica(&self) -> Service {
-        older(&self.url, &self.messaging, &self.metrics, Timing::default()).await
+        let url = self.database.url();
+        older(&url, &self.messaging, &self.metrics, Timing::default()).await
     }
 
     pub(super) async fn redis(&self) -> redis::aio::MultiplexedConnection {
-        let client = redis::Client::open(self.url.as_str()).unwrap();
+        let client = redis::Client::open(self.database.url()).unwrap();
         client.get_multiplexed_async_connection().await.unwrap()
     }
 
@@ -193,6 +195,18 @@ impl Env {
 
     /// Connects `party`'s device, with a live presence lease.
     pub(super) async fn online(&self, party: Party) -> v1::CallSync {
+        let request = self.connected(party).await;
+        self.service.attach(request).await.unwrap()
+    }
+
+    /// Connects `party`'s device and closes the connection again.
+    pub(super) async fn lost(&self, party: Party) {
+        let request = self.connected(party).await;
+        self.service.attach(request.clone()).await.unwrap();
+        self.service.detach(request).await.unwrap();
+    }
+
+    async fn connected(&self, party: Party) -> CallDeviceRequest {
         let connection = Uuid::now_v7();
         let now = self.service.redis().now().await.unwrap();
         let _: () = redis::cmd("ZADD")
@@ -202,23 +216,49 @@ impl Env {
             .query_async(&mut self.redis().await)
             .await
             .unwrap();
-        let request = CallDeviceRequest {
+        CallDeviceRequest {
             user_id: id_bytes(party.user.0),
             device_id: id_bytes(party.device.0),
             connection_id: id_bytes(connection),
-        };
-        self.service.attach(request).await.unwrap()
+        }
     }
 
-    /// Waits until the push service has `count` requests, for some seconds at most.
+    /// Waits until the push service has `count` requests, for 20 seconds at most.
     pub(super) async fn arrived(&self, count: usize) {
-        for _ in 0..500 {
-            if self.server.received().len() >= count {
+        self.wait_until("the requests", || self.server.received().len() >= count)
+            .await;
+    }
+
+    /// Waits until the metrics count `line`, for 20 seconds at most.
+    pub(super) async fn counted(&self, line: &str) {
+        self.wait_until(line, || self.metrics.render(None).contains(line))
+            .await;
+    }
+
+    async fn wait_until(&self, what: &str, is_there: impl Fn() -> bool) {
+        for _ in 0..2_000 {
+            if is_there() {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        panic!("fewer than {count} requests arrived");
+        panic!("{what} did not come");
+    }
+
+    /// Another replica whose pushes are planned over a Redis connection with a gate.
+    pub(super) async fn gated_replica(&self) -> (Service, Gate) {
+        let gate = Gate::start(&self.database.address()).await;
+        let url = self.database.url_at(&gate.address);
+        let push = push(&url, &self.store, &self.server, &self.metrics).await;
+        (self.older_replica().await.with_push(push), gate)
+    }
+
+    /// The devices that ring for `call`.
+    pub(super) async fn ringing(&self, call: Uuid) -> Vec<DeviceId> {
+        let (stored, _) = self.service.redis().load(call).await.unwrap();
+        let (_, record) = stored.expect("the call is there");
+        let record: CallRecord = serde_json::from_str(&record).unwrap();
+        record.ringing_devices
     }
 
     /// Waits until the push service has `count` requests, and a little longer for one too many.
@@ -230,17 +270,6 @@ impl Env {
         assert_eq!(received.len(), count, "{names:?}");
         received
     }
-}
-
-/// The port of Redis. Docker names it a little late when many containers start at once.
-async fn port_of(container: &ContainerAsync<Redis>) -> u16 {
-    for _ in 0..50 {
-        if let Ok(port) = container.get_host_port_ipv4(6379).await {
-            return port;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    panic!("Docker names no port for Redis");
 }
 
 /// A key that differs between endpoints.

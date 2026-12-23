@@ -244,7 +244,7 @@ impl<S: PushSubscriptionStore> Sender<S> {
         let service = target.endpoint.service();
         let expires_at = started + letter.lifetime;
         let deadline = expires_at.min(started + HAND_OVER);
-        let Some(_turn) = self.crew.turn(service, deadline).await else {
+        let Some(turn) = self.crew.turn(service, deadline).await else {
             self.metrics.web_push.sent(service, Outcome::TooLate);
             return Outcome::TooLate;
         };
@@ -253,14 +253,23 @@ impl<S: PushSubscriptionStore> Sender<S> {
         }
         let who = who(&target.who_key, letter.caller);
         let payload = notice(letter.id, letter.news, &who, letter.expires_at_ms);
+        let topic = letter.id.topic(&target.who_key);
         let message = Message {
             payload: &payload,
-            topic: letter.id.topic(),
+            topic: &topic,
             expires_at,
             deadline,
         };
         let (crew, is_wanted) = (&self.crew, &is_wanted);
-        let pause = |delay| async move { crew.pause(delay).await && is_wanted().await };
+        // The turn goes to somebody else during the pause.
+        let pause = |delay| async move {
+            drop(turn);
+            if !crew.pause(delay).await {
+                return None;
+            }
+            let next_turn = crew.turn(service, deadline).await?;
+            is_wanted().await.then_some(next_turn)
+        };
         let outcome = self
             .client
             .send_with(&target.endpoint, &target.keys, &message, pause)

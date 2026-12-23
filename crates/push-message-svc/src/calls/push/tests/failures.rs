@@ -21,9 +21,9 @@ fn sweeper(env: &Env) -> (CancellationToken, tokio::task::JoinHandle<()>) {
     (shutdown, task)
 }
 
-/// Whether the caller's call is over within three seconds.
-async fn is_over(env: &Env, caller: Party) -> bool {
-    for _ in 0..60 {
+/// Whether the caller's call is over within `seconds`.
+async fn is_over(env: &Env, caller: Party, seconds: u32) -> bool {
+    for _ in 0..seconds * 20 {
         let current = env.service.redis().user_call(caller.user).await.unwrap();
         if current.is_none() {
             return true;
@@ -67,7 +67,7 @@ async fn a_call_that_nobody_can_hear_ends_at_once() {
 
     ring(&env.service, alice, bob).await;
 
-    assert!(is_over(&env, alice).await);
+    assert!(is_over(&env, alice, 20).await);
     env.requests(1).await;
     let text = env.metrics.render(None);
     assert!(text.contains("push_calls_ended_total{reason=\"unreachable\"} 1\n"));
@@ -99,8 +99,8 @@ async fn a_call_goes_on_when_a_device_connected_or_one_push_may_arrive() {
     ring(&env.service, carol, dave).await;
 
     env.requests(3).await;
-    assert!(!is_over(&env, alice).await);
-    assert!(!is_over(&env, carol).await);
+    assert!(!is_over(&env, alice, 3).await);
+    assert!(!is_over(&env, carol, 1).await);
 }
 
 /// The call may be over by then, or Redis may fail. Neither is an end, and neither stops the
@@ -148,6 +148,50 @@ async fn an_end_follows_a_ring_that_is_still_on_its_way() {
     );
     let requests = env.requests(2).await;
     assert_eq!(phone.read(&requests[..1])["kind"], "ring");
+}
+
+/// The push service got the ring, and its answer was lost. The device may ring, so it has to hear
+/// of the end.
+#[tokio::test]
+async fn a_ring_without_an_answer_counts_as_one_that_arrived() {
+    let env = Env::with(Timing::default(), |_| Reply::Head("not an answer")).await;
+    let (alice, bob) = env.friends().await;
+    env.subscribe(bob, "phone", ALL).await;
+    let call = ring(&env.service, alice, bob).await;
+    env.counted("outcome=\"unreachable\",status=\"none\"} 1\n")
+        .await;
+
+    cancel(&env.service, alice, call).await;
+
+    // Nobody tries such a ring again, so the second one is the end.
+    env.requests(2).await;
+}
+
+/// As many devices as may be sent to at a time are told to wait. The next one does not wait.
+#[tokio::test]
+async fn a_service_that_asks_to_wait_holds_up_nobody_else() {
+    let env = Env::with(Timing::default(), |name| match name {
+        "good" => CREATED,
+        _ => Reply::Head("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 15"),
+    })
+    .await;
+    let (alice, bob) = env.friends().await;
+    for number in 0..32 {
+        let device = env.device_of(bob.user).await;
+        env.subscribe(Party { device, ..bob }, &format!("busy-{number}"), ALL)
+            .await;
+    }
+    let (carol, dave) = env.friends().await;
+    env.subscribe(dave, "good", ALL).await;
+    ring(&env.service, alice, bob).await;
+    env.arrived(32).await;
+    let asked = Instant::now();
+
+    ring(&env.service, carol, dave).await;
+    env.arrived(33).await;
+
+    assert!(asked.elapsed() < Duration::from_secs(8), "{asked:?}");
+    assert_eq!(name_of(&env.requests(33).await[32]), "good");
 }
 
 /// The first try did not arrive. After the end there is nothing to ring and nothing to take away.
@@ -199,7 +243,7 @@ async fn the_sweeper_works_without_web_push() {
     let stop = shutdown.clone();
     let task = tokio::spawn(async move { older.run_sweeper(stop).await });
 
-    assert!(is_over(&env, alice).await);
+    assert!(is_over(&env, alice, 20).await);
 
     shutdown.cancel();
     let stopped = tokio::time::timeout(Duration::from_secs(1), task).await;

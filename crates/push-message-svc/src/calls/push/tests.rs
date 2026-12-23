@@ -1,5 +1,7 @@
+mod database;
 mod env;
 mod failures;
+mod gate;
 mod privacy;
 mod replicas;
 
@@ -182,6 +184,67 @@ async fn a_caller_who_gives_up_leaves_a_missed_call() {
     assert_eq!(news["reason"], "missed");
     assert_eq!(laptop.read(&requests)["reason"], "ended");
     assert_eq!(lifetimes(&requests[2..]), [5, 24 * 60]);
+}
+
+/// The caller's connection was lost while it rang. The person who was called missed it all the same.
+#[tokio::test]
+async fn a_caller_who_loses_the_connection_leaves_a_missed_call() {
+    let no_grace = Timing {
+        grace_ms: 0,
+        ..Timing::default()
+    };
+    let env = Env::with(no_grace, |_| CREATED).await;
+    let (alice, bob) = env.friends().await;
+    env.subscribe(bob, "phone", ALL).await;
+    ring(&env.service, alice, bob).await;
+    env.requests(1).await;
+    let phone = env.subscribe(bob, "phone-again", ALL).await;
+
+    env.lost(alice).await;
+    env.service.sweep_once().await.unwrap();
+
+    let requests = env.requests(2).await;
+    assert_eq!(phone.read(&requests)["reason"], "missed");
+    assert_eq!(lifetimes(&requests[1..]), [24 * 60]);
+    let text = env.metrics.render(None);
+    assert!(text.contains("push_calls_ended_total{reason=\"failed\"} 1\n"));
+}
+
+/// The page shows a ring that comes later as a missed call.
+#[tokio::test]
+async fn a_ring_expires_when_the_call_stops_ringing() {
+    let env = Env::new().await;
+    let (alice, bob) = env.friends().await;
+    let phone = env.subscribe(bob, "phone", ALL).await;
+    let before = env.service.redis().now().await.unwrap();
+
+    ring(&env.service, alice, bob).await;
+
+    let after = env.service.redis().now().await.unwrap();
+    let news = phone.read(&env.requests(1).await);
+    let expires_at = news["expires_at"].as_i64().unwrap();
+    assert!((before + 45_000..=after + 45_000).contains(&expires_at));
+}
+
+/// The device found no call when it connected, so the call has to look for it once more.
+#[tokio::test]
+async fn a_device_that_connects_while_the_push_is_planned_rings_by_itself() {
+    let env = Env::new().await;
+    let (replica, mut gate) = env.gated_replica().await;
+    let (alice, bob) = env.friends().await;
+    env.subscribe(bob, "phone", ALL).await;
+    gate.close();
+
+    let connects_meanwhile = async {
+        gate.is_reached().await;
+        let found = env.online(bob).await;
+        gate.open();
+        found
+    };
+    let (call, found) = tokio::join!(ring(&replica, alice, bob), connects_meanwhile);
+
+    assert_eq!(found.calls.len(), 0);
+    assert_eq!(env.ringing(call).await, [bob.device]);
 }
 
 /// A device that does not want to hear of missed calls still has to stop ringing.

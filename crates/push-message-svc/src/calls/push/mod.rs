@@ -134,11 +134,11 @@ impl<S: PushSubscriptionStore + 'static> CallPush<S> {
         self.over(record, Ending::Answered, device, now_ms);
     }
 
-    /// A call is over that nobody answered. When the caller gave up, the person who was called
-    /// missed it just as when the time ran out.
+    /// A call is over that nobody answered. When the caller gave up or lost the connection, the
+    /// person who was called missed it just as when the time ran out.
     pub(super) fn ended(&self, record: &CallRecord, reason: EndReason, now_ms: i64) {
         let ending = match reason {
-            EndReason::Missed | EndReason::Cancelled => Ending::Missed,
+            EndReason::Missed | EndReason::Cancelled | EndReason::Failed => Ending::Missed,
             _ => Ending::Ended,
         };
         self.over(record, ending, None, now_ms);
