@@ -207,6 +207,7 @@ async fn world() -> World {
         templates: Arc::new(NoTemplates),
         call_history: Arc::new(NoCalls),
         agent_owners: Arc::new(Stops),
+        push_subscriptions: Arc::new(push_auth_core::NoPushSubscriptions),
         turn: Arc::new(Turn::disabled()),
     });
     World {

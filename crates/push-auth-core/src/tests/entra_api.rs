@@ -86,6 +86,7 @@ fn rebuild_router(world: &mut World, client_ip_header: Option<HeaderName>) {
         templates: std::sync::Arc::new(crate::templates::NoTemplates),
         call_history: std::sync::Arc::new(crate::calls::NoCalls),
         agent_owners: std::sync::Arc::new(crate::owners::NoAgentOwners),
+        push_subscriptions: std::sync::Arc::new(crate::NoPushSubscriptions),
         turn: std::sync::Arc::new(crate::turn::Turn::disabled()),
     });
 }

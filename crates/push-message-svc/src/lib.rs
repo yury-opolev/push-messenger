@@ -30,6 +30,7 @@ pub mod calls;
 mod config;
 mod convert;
 mod correlation;
+mod directory_server;
 mod disclosure;
 mod grpc;
 mod listeners;
@@ -38,6 +39,8 @@ mod migrate;
 mod notify;
 mod owners;
 mod presence;
+mod push_retention;
+mod push_rpc;
 mod requests;
 mod scan;
 mod server;
@@ -64,6 +67,7 @@ pub use presence::{
     FixedPresence, OfflinePresence, PresenceRead, PresenceStates, PresenceUnavailable,
     RedisPresence,
 };
+pub use push_rpc::{PushSubscriptionsApi, WebPushSettings};
 pub use scan::{ScanWorker, Scanner, Verdict, WebhookScanner};
 pub use server::{init_logging, serve, terminated};
 pub use templates::{TemplatesApi, seed_builtins};

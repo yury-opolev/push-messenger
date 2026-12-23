@@ -11,38 +11,28 @@ use push_store::{Connector, grant_runtime_access, is_permanent_startup, tokens_f
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
+mod message_svc;
 mod overrides;
 
+use message_svc::MessageSvcApis;
 use overrides::check_overrides;
 
 use crate::admin::{AdminApi, admin_router};
 use crate::agent_key::AgentKeySignIn;
 use crate::api::{Api, router};
-use crate::calls::{CallLog, GrpcCalls, NoCalls};
 use crate::config::{Config, MigrateConfig};
 use crate::db::{MIGRATOR, grant_worker_access_on};
-use crate::directory::{Directory, GrpcDirectory, NoDirectory, message_svc_with_bearer};
 use crate::entra::{EntraAppSignIn, EntraSignIn};
 use crate::identity::{Admission, Authenticator};
 use crate::limits::{Limits, RedisCounter};
 use crate::links::LinkSigner;
 use crate::oidc::OidcSignIn;
-use crate::owners::{AgentOwnerApi, GrpcAgentOwners, NoAgentOwners};
 use crate::password::Passwords;
 use crate::secrets::Secrets;
 use crate::service::{Auth, Settings, SignIn};
 use crate::startup::{Health, health_router, log_sign_in_mode};
-use crate::templates::{GrpcTemplates, NoTemplates, TemplateRegistry};
 use crate::tokens::AccessTokens;
 use crate::turn::Turn;
-
-/// The APIs auth-svc asks message-svc.
-type MessageSvcApis = (
-    Arc<dyn Directory>,
-    Arc<dyn TemplateRegistry>,
-    Arc<dyn CallLog>,
-    Arc<dyn AgentOwnerApi>,
-);
 
 /// How long to wait before trying an unreachable dependency again.
 const RETRY_DELAY: Duration = Duration::from_secs(2);
@@ -94,33 +84,7 @@ pub async fn serve_with(
     let secrets = Secrets::watch(&config, &reloader).map_err(crate::config::problem)?;
     let tokens = AccessTokens::clone(&secrets.tokens.current());
     let links = LinkSigner::clone(&secrets.links.current());
-    let (directory, templates, call_history, agent_owners): MessageSvcApis =
-        match (&config.message_svc_url, &secrets.directory) {
-            (Some(url), Some(bearer)) => {
-                // One channel for every API: they are served on the same listener.
-                let channel =
-                    message_svc_with_bearer(url, bearer.clone()).map_err(anyhow::Error::msg)?;
-                (
-                    Arc::new(GrpcDirectory::over(channel.clone())),
-                    Arc::new(GrpcTemplates::over(channel.clone())),
-                    Arc::new(GrpcCalls::over(channel.clone())),
-                    Arc::new(GrpcAgentOwners::over(channel)),
-                )
-            }
-            _ => {
-                tracing::warn!(
-                    "PUSH_MESSAGE_SVC_URL is not set: GET /v1/users, the template routes and \
-                     the call history answer 503, since only message-svc knows whose profiles \
-                     a user may see and keeps the templates and calls"
-                );
-                (
-                    Arc::new(NoDirectory),
-                    Arc::new(NoTemplates),
-                    Arc::new(NoCalls),
-                    Arc::new(NoAgentOwners),
-                )
-            }
-        };
+    let message_svc = MessageSvcApis::new(&config, &secrets).map_err(anyhow::Error::msg)?;
     let turn = Turn::new(config.turn.clone()).map_err(anyhow::Error::msg)?;
     let turn = Arc::new(match secrets.turn.clone() {
         Some(secret) => turn.with_shared_secret(secret),
@@ -291,10 +255,11 @@ pub async fn serve_with(
         auth: auth.clone(),
         limits: limits.clone(),
         client_ip_header: config.client_ip_header.clone(),
-        directory,
-        templates: Arc::clone(&templates),
-        call_history,
-        agent_owners,
+        directory: message_svc.directory,
+        templates: Arc::clone(&message_svc.templates),
+        call_history: message_svc.call_history,
+        agent_owners: message_svc.agent_owners,
+        push_subscriptions: message_svc.push_subscriptions,
         turn,
     });
     // The admin listener exists only with its token (spec D15).
@@ -311,7 +276,7 @@ pub async fn serve_with(
             if let Some(tokens) = &secrets.admin {
                 admin_api = admin_api.with_reloadable_tokens(tokens.clone());
             }
-            let admin = admin_router(admin_api.with_templates(templates));
+            let admin = admin_router(admin_api.with_templates(message_svc.templates));
             Some(tokio::spawn(
                 axum::serve(
                     listener,

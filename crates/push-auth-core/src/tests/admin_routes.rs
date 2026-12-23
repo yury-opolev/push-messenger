@@ -247,6 +247,7 @@ fn api_of(auth: &Auth) -> Api {
         templates: Arc::new(crate::templates::NoTemplates),
         call_history: Arc::new(crate::calls::NoCalls),
         agent_owners: Arc::new(crate::owners::NoAgentOwners),
+        push_subscriptions: Arc::new(crate::NoPushSubscriptions),
         turn: Arc::new(crate::turn::Turn::disabled()),
     }
 }

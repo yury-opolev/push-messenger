@@ -23,6 +23,7 @@ mod codec;
 mod fallback;
 mod file_fallback;
 mod requests;
+mod secret_debug;
 mod storage_left;
 
 pub use codec::{

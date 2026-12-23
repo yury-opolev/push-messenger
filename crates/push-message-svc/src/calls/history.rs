@@ -13,6 +13,7 @@ use push_proto::internal::v1::{
     CallHistoryCursor, CallHistoryEntry, CallHistoryPage, CallHistoryRequest, HideCallRequest,
     HideCallResponse, calls_server,
 };
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
@@ -152,6 +153,19 @@ where
     C: Clock + 'static,
     N: Notifier + 'static,
 {
+    /// [`Self::run_retention`] among the service's `servers`.
+    pub(crate) fn spawn_retention<E: Send + 'static>(
+        self: Arc<Self>,
+        servers: &mut JoinSet<Result<(), E>>,
+        days: u32,
+        shutdown: CancellationToken,
+    ) {
+        servers.spawn(async move {
+            self.run_retention(days, shutdown).await;
+            Ok(())
+        });
+    }
+
     /// [`Self::record`] in a task of its own, so neither the ending frame's RPC deadline nor
     /// a sweep waits for the database or can cancel the write.
     pub(crate) fn record_in_background(

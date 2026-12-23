@@ -64,6 +64,8 @@ pub enum Action {
     /// The owner routes of an agent, `/v1/agents/{agent_id}/…` (spec 2026-11-06 agent
     /// connections): per IP and per user.
     AgentOwner,
+    /// `/v1/devices/current/push`: per IP and per user.
+    PushSubscription,
 }
 
 /// Whom a limit counts.
@@ -101,26 +103,45 @@ const fn per(max: u32, seconds: u64) -> Limit {
 }
 
 impl Action {
+    /// The name in a counter's key: each action is in one of the two families.
     fn name(self) -> &'static str {
-        match self {
+        self.sign_in_name()
+            .or_else(|| self.account_name())
+            .unwrap_or("other")
+    }
+
+    /// Before and during sign-in, and the admin token.
+    fn sign_in_name(self) -> Option<&'static str> {
+        let name = match self {
             Self::Signup => "signup",
             Self::Login => "login",
             Self::ResendVerification => "resend",
             Self::ForgotPassword => "forgot",
             Self::OpenLink => "link",
-            Self::HandleLookup => "lookup",
             Self::EntraSignIn => "entra",
             Self::EntraAccount => "entra_account",
-            Self::HandleChange => "handle_change",
             Self::Admin => "admin",
             Self::AdminAuthFailure => "admin_auth_failure",
+            _ => return None,
+        };
+        Some(name)
+    }
+
+    /// With an access token.
+    fn account_name(self) -> Option<&'static str> {
+        let name = match self {
+            Self::HandleLookup => "lookup",
+            Self::HandleChange => "handle_change",
             Self::AgentManagement => "agents",
             Self::TemplateSubmit => "template_submit",
             Self::TemplateCatalog => "template_catalog",
             Self::CallHistory => "call_history",
             Self::TurnCredentials => "turn",
             Self::AgentOwner => "agent_owner",
-        }
+            Self::PushSubscription => "push_subscription",
+            _ => return None,
+        };
+        Some(name)
     }
 
     /// The limits of the action, in the order they are counted. A refused request is not
@@ -167,6 +188,7 @@ impl Action {
         ];
         // Spec 2026-11-03 voice calls §8: 60 per user per hour (a client asks before each
         // call and when its credentials near expiry), more per IP for shared addresses.
+        // A page renews its push subscription at each start, so the same fits there.
         const TURN: &[(Scope, Limit)] =
             &[(Scope::Ip, per(600, HOUR)), (Scope::Account, per(60, HOUR))];
         // An owner reads their agents' chats page by page; this bounds scraping with a
@@ -190,7 +212,7 @@ impl Action {
             Self::TemplateSubmit => TEMPLATE_SUBMIT,
             Self::TemplateCatalog => TEMPLATE_CATALOG,
             Self::CallHistory => CALL_HISTORY,
-            Self::TurnCredentials => TURN,
+            Self::TurnCredentials | Self::PushSubscription => TURN,
             Self::AgentOwner => AGENT_OWNER,
         }
     }
@@ -553,6 +575,34 @@ mod tests {
         assert_eq!(refused, Err(AuthError::Unavailable));
         assert!(AuthError::Unavailable.retryable());
         assert_eq!(AuthError::Unavailable.status(), 503);
+    }
+
+    #[test]
+    fn every_action_has_a_counter_of_its_own() {
+        let actions = [
+            Action::Signup,
+            Action::Login,
+            Action::ResendVerification,
+            Action::ForgotPassword,
+            Action::OpenLink,
+            Action::HandleLookup,
+            Action::EntraSignIn,
+            Action::EntraAccount,
+            Action::HandleChange,
+            Action::Admin,
+            Action::AdminAuthFailure,
+            Action::AgentManagement,
+            Action::TemplateSubmit,
+            Action::TemplateCatalog,
+            Action::CallHistory,
+            Action::TurnCredentials,
+            Action::AgentOwner,
+            Action::PushSubscription,
+        ];
+        let names: std::collections::HashSet<_> =
+            actions.iter().map(|action| action.name()).collect();
+        assert_eq!(names.len(), actions.len());
+        assert!(!names.contains("other"));
     }
 
     #[test]
