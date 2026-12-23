@@ -16,8 +16,9 @@ use super::{Line, Refusal, Reply, next_line};
 use crate::actions::{Action, ActionCode, ActionRequest, ActionResult};
 use crate::backend::BackendEvent;
 
-/// Connections served at once; more are closed at once.
-const MAX_CONNECTIONS: usize = 16;
+/// Connections served at once; more are closed at once. A send keeps its connection while
+/// it waits for the server.
+const MAX_CONNECTIONS: usize = 64;
 
 /// Where the endpoint's actions go: the running bridge's backend events. A bridge run
 /// attaches its channel; between runs actions answer `unavailable`.
@@ -235,6 +236,33 @@ mod tests {
         };
         let _ = request.reply.send(result);
         request.action
+    }
+
+    /// Each send keeps its connection for as long as it waits for the server's word.
+    #[tokio::test]
+    async fn many_calls_wait_side_by_side() {
+        const CALLS: usize = 50;
+        let (server, mut events) = server();
+        let line =
+            r#"{"token":"abc123","action":{"action":"send_message","to":"@bob","text":"hi"}}"#;
+        let mut clients: Vec<_> = (0..CALLS).map(|_| Client::connect(&server)).collect();
+        for client in &mut clients {
+            client.send(line).await;
+        }
+        let mut waiting = Vec::new();
+        while waiting.len() < CALLS {
+            let event = tokio::time::timeout(WAIT, events.recv()).await;
+            let Ok(Some(BackendEvent::Action(request))) = event else {
+                panic!("only {} calls came through", waiting.len());
+            };
+            waiting.push(request.reply);
+        }
+        for reply in waiting {
+            let _ = reply.send(ActionResult::done("sent"));
+        }
+        for client in &mut clients {
+            assert_eq!(client.next().await.unwrap()["result"]["code"], "done");
+        }
     }
 
     #[tokio::test]
