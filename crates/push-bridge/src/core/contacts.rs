@@ -269,7 +269,7 @@ impl<M: Messenger> Core<M> {
         text: String,
         taken: Taken,
     ) -> bool {
-        if !self.lets_contact_through(user) {
+        if !self.lets_contact_through(user, &chat) {
             return false;
         }
         if let Some(conversation) = chat.direct() {

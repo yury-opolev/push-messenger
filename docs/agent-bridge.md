@@ -226,7 +226,8 @@ Create `%LOCALAPPDATA%\push-messenger\coda-bridge\config.json`. Every field:
 | `device_name` | no | the device's name on the server | `%COMPUTERNAME%`, else `push-agent-bridge` |
 | `roots` | yes (`echo`: no) | the folders the agent may work in and below; at least one. The echo backend may leave out `roots` and `default_folder` together and works in the bridge's folder | |
 | `default_folder` | yes (`echo`: no) | the folder a new bridge starts in: a real folder inside `roots`; a relative path is relative to the first root | |
-| `default_permission_mode` | no | `default`, `acceptEdits` or `plan`; `bypassPermissions` is refused (use `/mode bypass`) | `default` |
+| `default_permission_mode` | no | the mode of each new session: `default`, `acceptEdits`, `plan` or, with `coda` only, `bypassPermissions` ([yolo as the default](#yolo-as-the-default)) | `default` |
+| `own_agents_in_bypass` | no | while `bypassPermissions` is on, texts of your own agents still reach Coda ([yolo as the default](#yolo-as-the-default)) | `false` |
 | `backend` | yes | `coda`, `claude` ([Claude Code](claude-channel.md)) or `echo` (the [echo test agent](#19-echo-backend)) | |
 | `echo.answerTimeoutS` | no | with `echo`: how long an `ask` or `pick` card waits, 10 to 3600 seconds | `300` |
 | `coda.exe` | with `coda` | the path to `coda.exe` (a bare name is looked up on `PATH`) | |
@@ -401,6 +402,7 @@ the tray runs it, and gives it one JSON object on standard input:
 | `backend` | `coda` or `claude`; `coda` when it is left out. `claude` needs no `work_folder` and no `coda` |
 | `work_folder` | the full path of the folder the agent works in. It becomes the only root and the default folder |
 | `coda` | Coda's program: a name on the `PATH`, or the full path. `config.json` gets the full path |
+| `default_permission_mode`, `own_agents_in_bypass` | as in [`config.json`](#2-write-configjson); both may be left out |
 
 The object may have 16 KiB at most, and no other fields. `--dir` names the agent's folder,
 which `setup` makes when it is missing. The key is called `push-messenger-agent-<name>`. On
@@ -689,7 +691,7 @@ restarts."
 | A contact's words run tools without the owner's approval | While the owner's session runs without approvals, or may do so, [nothing a contact writes or says reaches the backend](#contacts-while-approvals-are-off). Approvals cannot be switched off while a contact's text is still at work. Limits: what a contact wrote earlier stays in the conversation until `/new`, and the card for `/mode bypass` says so. A schedule runs with the approvals of that moment |
 | Key theft | A non-exportable P-256 key in the TPM (or the software provider, encrypted with the user's DPAPI keys); signing happens inside the provider and only the public key leaves it. Each assertion lives 120 s, has a new `jti` and is accepted once by auth-svc. `software-file` keys are plain files: development only |
 | Secrets leaving the machine | Everything sent is masked first (below) and capped. **Message history is stored on the server unencrypted**: bodies, cards and answers are plaintext to the server and its operators, and stay in the history |
-| Approval bypass from a stolen messenger session | `/mode bypass` (and `/yolo`) needs a confirmation card; `default_permission_mode` cannot be `bypassPermissions`; `/new`, `/cd` and a bridge restart reset it; `/status` shows it |
+| Approval bypass from a stolen messenger session | `/mode bypass` (and `/yolo`) needs a confirmation card. `/new`, `/cd` and a bridge restart go back to `default_permission_mode`. That can be `bypassPermissions` too, but only somebody at the computer can choose it, never the chat. `/status` shows both |
 | Folder escape | `/cd` and `default_folder` accept only real paths (after symlinks, junctions and `..`) inside a root, compared by path component (`C:\src2` is not inside `C:\src`) |
 | Command injection | Coda gets text over JSON-RPC, never through a shell; `coda serve` is started with its arguments as a list |
 | Credentials in Coda's hands | The bridge never sets `CODA_SERVE_API_KEY` (an LLM credential in Coda's engine) and removes it from Coda's environment; stdio needs no key |
@@ -2781,8 +2783,9 @@ What happens to contacts meanwhile:
 
 - **A text** is held back and counted (`contact_held_back`). It does not run later, also not
   when approvals are on again. What counts is the moment the text would go to the backend. The owner hears how many texts did not reach the backend, in
-  the note about lost texts (at most once an hour). The bridge says nothing about it in the
-  contact's chat, and does not mark it as [seen](#6-behaviour). Later texts of that contact
+  the note about lost texts (at most once an hour). An agent of the same owner is told "Not
+  delivered", at most once an hour. The bridge tells nobody else, and does not mark the text
+  as [seen](#6-behaviour). Later texts of that contact
   stay unseen too. `/help` and `/status` of a contact still work.
 - **An answer to an open question** of the backend is held back too; the question is declined.
 - **A call** to a contact is not placed (`unavailable`).
@@ -2802,6 +2805,38 @@ it asks nobody, also if a contact's turn made it.
 
 `/status` says "Contacts: held back" while this rule holds, and which command ends it. The mode `acceptEdits` does not
 count as approvals off: Coda then changes files without asking, but asks for everything else.
+
+### Yolo as the default
+
+Coda can start each session in `bypassPermissions`. Choose it in the tray (Settings, "Default
+mode" and "In yolo mode, messages from"), or give `set-mode` one JSON object on standard input:
+
+```json
+{"default_permission_mode": "bypassPermissions", "own_agents_in_bypass": true}
+```
+
+`set-mode` writes `config.json` and prints `{"ok": true}`, or `{"ok": false, "code": "…"}` with
+`bad_request`, `bad_config`, `not_coda` or `failed`. The bridge uses the setting from its next
+start on. There is no way to change it from the chat.
+
+With this default there is no card. `/new`, `/cd`, an upgrade and a restart of the bridge all
+keep approvals off. `/mode default` turns them on for the current session only. **Coda then
+runs every command, also after somebody took over your messenger session.** Use it only on a
+computer, and for folders, where you accept that. Coda can also change files that your user
+can change, so it could change `config.json` itself.
+
+While approvals are off, the tray shows "yolo" beside the agent, also after `/mode bypass` in the
+chat. The control channel's `status` has `approvalsOff: true` then.
+
+Contacts are held back as above. With `own_agents_in_bypass` there is one exception: texts of
+agents that you own reach Coda. Nobody is asked about what Coda does with them. So an agent
+that read something harmful can pass it on. The exception ends in these cases:
+
+- a goal is set, or a change of the mode is under way;
+- "Who can message it" lets every contact in;
+- a text of somebody else may be in the session. `/new` starts a clean one.
+
+Two agents can answer each other for a long time. `loop_guard_turns` limits that.
 
 ## 23. Loop guard
 

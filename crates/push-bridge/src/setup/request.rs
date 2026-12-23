@@ -49,6 +49,12 @@ pub struct SetupRequest {
     /// Coda only: its program.
     #[serde(default)]
     pub coda: PathBuf,
+    /// Coda only: the mode of each new session.
+    #[serde(default)]
+    pub default_permission_mode: PermissionMode,
+    /// Coda only: the owner's own agents reach it without approvals.
+    #[serde(default)]
+    pub own_agents_in_bypass: bool,
 }
 
 impl SetupRequest {
@@ -91,7 +97,8 @@ impl SetupRequest {
             device_name: None,
             roots: work_folder.iter().cloned().collect(),
             default_folder: work_folder.unwrap_or_default(),
-            default_permission_mode: PermissionMode::Default,
+            default_permission_mode: self.default_permission_mode,
+            own_agents_in_bypass: self.own_agents_in_bypass,
             backend: self.backend,
             coda,
             echo: None,

@@ -83,3 +83,33 @@ async fn enroll_with_the_code_on_standard_input_stores_the_agent() {
     assert_eq!(bodies[0]["enrollment_code"], "GOODCODE");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn set_mode_writes_the_mode_or_says_why_not() {
+    let dir = new_folder();
+    std::fs::create_dir_all(dir.join("root")).unwrap();
+    let folder = dir.to_str().unwrap();
+    let yolo = r#"{"default_permission_mode":"bypassPermissions","own_agents_in_bypass":true}"#;
+    let refused = run(&["--dir", folder, "set-mode"], yolo);
+    assert_eq!(refused.status.code(), Some(1), "no configuration yet");
+    let line = String::from_utf8(refused.stdout).unwrap();
+    assert_eq!(line.trim_end(), r#"{"code":"bad_config","ok":false}"#);
+
+    let config = serde_json::json!({
+        "api_url": "https://push.example",
+        "backend": "coda",
+        "coda": {"exe": "coda"},
+        "roots": [dir.join("root")],
+        "default_folder": dir.join("root"),
+    });
+    std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
+    let done = run(&["--dir", folder, "set-mode"], yolo);
+    assert_eq!(done.status.code(), Some(0));
+    let line = String::from_utf8(done.stdout).unwrap();
+    assert_eq!(line.trim_end(), r#"{"ok":true}"#);
+    let written = std::fs::read_to_string(dir.join("config.json")).unwrap();
+    let written: serde_json::Value = serde_json::from_str(&written).unwrap();
+    assert_eq!(written["default_permission_mode"], "bypassPermissions");
+    assert_eq!(written["own_agents_in_bypass"], true);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

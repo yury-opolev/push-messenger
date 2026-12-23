@@ -2,13 +2,15 @@
 //! server refused, and the connection.
 
 use push_bridge_control::CardState;
+use std::time::Duration;
+
 use push_sdk::{
     CardCheck, ClientMsgId, ConnectionState, ConversationId, Event, Message, MessageKind, SdkError,
     UserId,
 };
 use tokio::time::Instant;
 
-use super::{BridgeError, Core, Input, Internal, PRIVATE, STRANGER_QUIET, retry_delay};
+use super::{BridgeError, Core, Input, Internal, PRIVATE, retry_delay};
 use crate::backend::{
     Answer, BackendError, Capability, ErrorKind, STEERING_IMAGES_UNSUPPORTED, SteerOutcome,
 };
@@ -26,6 +28,9 @@ const UNDELIVERED_SHOWN: usize = 500;
 const ATTACHMENT_CAPACITY: &str = "attachmentCapacity";
 const IMAGES_UNSUPPORTED: &str = "imagesUnsupported";
 const INVALID_IMAGE: &str = "invalidImage";
+
+/// Somebody who cannot reach the agent hears so at most once per this.
+pub(super) const STRANGER_QUIET: Duration = Duration::from_secs(3_600);
 
 impl<M: Messenger> Core<M> {
     pub(super) async fn on_messenger(&mut self, event: Event) -> Result<(), BridgeError> {

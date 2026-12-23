@@ -37,14 +37,15 @@ pub(super) struct Harness {
     channels: Option<Channels>,
     stop: Option<oneshot::Sender<()>>,
     run: Option<JoinHandle<Result<(), BridgeError>>>,
-    hub: ControlHub,
+    pub(super) hub: ControlHub,
     events: broadcast::Receiver<EventLine>,
     /// Calls are taken with this (see `voice_tests`).
     pub(super) voice: Option<crate::voice::VoiceSetup>,
     /// Set while a call is in progress (see `voice_tests`).
     pub(super) call_flag: Option<CallFlag>,
     /// The loop guard's limit (`loop_guard_turns`).
-    pub(super) loop_guard_turns: Option<u32>,
+    /// The mode of new sessions and what own agents may do in it.
+    pub(super) options: BridgeOptions,
     /// Runs instead of `backend` (see [`Harness::echo`]).
     custom: Option<Arc<dyn Backend>>,
     _dir: TestDir,
@@ -101,7 +102,7 @@ impl Harness {
             events,
             voice: None,
             call_flag: None,
-            loop_guard_turns: None,
+            options: BridgeOptions::default(),
             custom: None,
             _dir: dir,
         }
@@ -122,9 +123,7 @@ impl Harness {
             BridgeOptions {
                 roots: vec![self.root.clone()],
                 default_folder: self.work.clone(),
-                default_mode: PermissionMode::Default,
-                loop_guard_turns: self.loop_guard_turns,
-                ..Default::default()
+                ..self.options.clone()
             },
         )
         .with_control(self.hub.handle(), self.hub.calls());

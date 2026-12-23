@@ -7,6 +7,7 @@ use serde::Serialize;
 
 use push_bridge_control::{AdapterStatus, AuditInfo};
 
+use crate::agent_mode::{self, ModeSetting};
 use crate::menu::{AgentAction, enabled};
 use crate::policy::MAX_EXITS;
 use crate::state::{IconState, backend_name, call_label, call_short, icon_for_view, label};
@@ -51,6 +52,8 @@ pub struct AgentRow {
     /// The voice call in a few words ([`call_short`]), while one runs or rings.
     pub call: Option<String>,
     pub folder: String,
+    /// The agent uses tools now and asks nobody.
+    pub yolo: bool,
 }
 
 /// The selected agent.
@@ -118,6 +121,10 @@ pub struct AgentSettings {
     pub peek_messages: u32,
     /// The bridge's config.json.
     pub config_path: String,
+    /// How it asks before it uses a tool; `None`: not set by the bridge.
+    pub default_mode: Option<ModeSetting>,
+    /// The agent uses tools now, whatever the default is, and asks nobody.
+    pub yolo: bool,
 }
 
 /// The badge's key for the page's styles.
@@ -156,6 +163,7 @@ pub fn window_view(views: &[InstanceView], global: GlobalSettings) -> WindowView
                     state: label(&view.state),
                     call: view.call.as_ref().map(|call| call_short(call).to_owned()),
                     folder: view.dir.display().to_string(),
+                    yolo: agent_mode::is_in_yolo(view),
                 }
             })
             .collect(),
@@ -241,6 +249,8 @@ fn agent_settings(view: &InstanceView, instance: Option<&tray_config::Instance>)
         show_peek: instance.is_none_or(|instance| instance.show_peek),
         peek_messages: instance.map_or(PEEK_MESSAGES_DEFAULT, |instance| instance.peek_messages()),
         config_path: view.dir.join("config.json").display().to_string(),
+        default_mode: agent_mode::read(&view.dir),
+        yolo: agent_mode::is_in_yolo(view),
     }
 }
 
@@ -391,6 +401,7 @@ mod tests {
                     state: "waiting for you".into(),
                     call: None,
                     folder: PathBuf::from("bridges/Coda (coda)").display().to_string(),
+                    yolo: false,
                 },
                 AgentRow {
                     id: "b-id".into(),
@@ -401,6 +412,7 @@ mod tests {
                     state: "connected, idle".into(),
                     call: Some("on a call".into()),
                     folder: PathBuf::from("bridges/b").display().to_string(),
+                    yolo: false,
                 },
             ]
         );
@@ -705,6 +717,8 @@ mod tests {
                     .join("config.json")
                     .display()
                     .to_string(),
+                default_mode: None,
+                yolo: false,
             }
         );
         let instance = tray_config::Instance {

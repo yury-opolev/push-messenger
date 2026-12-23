@@ -1,5 +1,5 @@
 //! The agent tray's core, free of any UI toolkit: setting an agent up through the bridge
-//! ([`agent_setup`]), agent states and their icons and
+//! ([`agent_setup`]), how an agent asks before it uses a tool ([`agent_mode`]), agent states and their icons and
 //! labels ([`state`], [`icon`], drawn from [`glyph`]), the restart policy ([`policy`]), a
 //! state history ([`history`]), the tray's `tray.json` ([`tray_config`]) and folders ([`paths`]), the
 //! tray's own start at logon ([`autostart`]), the switch-over from Scheduled Tasks
@@ -9,8 +9,10 @@
 //! tail ([`logtail`]), and the chat peek's menu line, messenger link and Chat tab
 //! ([`peek`]).
 
+pub mod agent_mode;
 pub mod agent_setup;
 pub mod autostart;
+pub(crate) mod bridge_config;
 pub mod client;
 pub mod connections;
 pub mod diagnostics;

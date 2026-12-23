@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::backend::PermissionMode;
+
 /// The agent backend.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -37,5 +39,12 @@ impl From<BackendKind> for String {
             BackendKind::Claude => "claude",
         };
         name.to_owned()
+    }
+}
+
+impl BackendKind {
+    /// Only Coda may start its sessions without approvals: the others do not take the mode.
+    pub(super) fn refuses(self, default_mode: PermissionMode) -> bool {
+        default_mode == PermissionMode::BypassPermissions && self != Self::Coda
     }
 }

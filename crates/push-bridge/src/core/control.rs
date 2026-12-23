@@ -179,13 +179,7 @@ impl<M: Messenger> Core<M> {
                 }
                 self.reply(&format!("{help}\n\n{}", commands::OWNER_NOTE));
             }
-            Command::Mode(mode) if mode == "bypass" => {
-                if self.approvals.mode == PermissionMode::BypassPermissions {
-                    self.reply("Approvals are already off.");
-                } else {
-                    self.post_card(self.bypass_card(), None).await;
-                }
-            }
+            Command::Mode(mode) if mode == "bypass" => self.bypass_asked().await,
             Command::Mode(mode) => match PermissionMode::parse(&mode) {
                 Some(mode) => self.command_in_background(BackendCommand::SetPermissionMode(mode)),
                 None => self.reply("Usage: /mode <default|acceptEdits|plan|bypass>"),
@@ -281,7 +275,7 @@ impl<M: Messenger> Core<M> {
             BackendCommand::SetPermissionMode(mode) => {
                 self.approvals.mode = mode;
                 if mode == PermissionMode::BypassPermissions {
-                    return self.reply("Approvals are off until /new.");
+                    return self.bypass_is_on();
                 }
             }
             BackendCommand::Fork => {

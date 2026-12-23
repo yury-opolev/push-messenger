@@ -25,6 +25,7 @@ pub mod images;
 pub mod logging;
 pub mod mask;
 pub mod messenger;
+pub mod mode_setting;
 pub mod peek;
 mod private;
 pub mod recorded;

@@ -40,11 +40,14 @@ function setupFormValues() {
     name: value("setupName"),
     workFolder: value("setupFolder"),
     coda: value("setupCoda"),
+    mode: { mode: value("setupMode"), ownAgents: false },
   };
 }
 
 function setupResetFields() {
   for (const id of SETUP_FIELDS) setupById(id).value = SETUP_DEFAULTS[id] || "";
+  setupById("setupMode").value = "default";
+  setupById("setupYoloWarning").hidden = true;
   setupById("setupCode").removeAttribute("aria-invalid");
   setupById("setupProblem").textContent = "";
 }
@@ -154,6 +157,9 @@ function wireAgentSetup({ call, onAdded }) {
   });
   form.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && !running) close(true);
+  });
+  setupById("setupMode").addEventListener("change", (event) => {
+    setupById("setupYoloWarning").hidden = event.target.value !== "bypassPermissions";
   });
   setupById("chooseFolder").addEventListener("click", chooseFolder);
   setupById("setupCancel").addEventListener("click", () => { if (!running) close(true); });

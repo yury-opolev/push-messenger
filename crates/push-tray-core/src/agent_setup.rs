@@ -5,15 +5,17 @@
 //! text made here holds it. The bridge makes the key and the configuration. The tray only
 //! makes the agent's folder, and takes it away again when the bridge left nothing in it.
 
-mod run;
+pub(crate) mod run;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+
+use crate::agent_mode::{BridgeMode, ModeSetting};
 
 const GENERAL: &str = "The agent could not be connected. Try again.";
 const BAD_NAME: &str = "Use 1 to 32 small letters, digits and dashes. Start with a letter.";
@@ -72,6 +74,7 @@ pub struct SetupForm {
     pub name: String,
     pub work_folder: PathBuf,
     pub coda: String,
+    pub mode: ModeSetting,
 }
 
 /// What goes to the bridge's standard input.
@@ -82,6 +85,8 @@ struct Request<'a> {
     name: &'a str,
     work_folder: &'a Path,
     coda: &'a str,
+    #[serde(flatten)]
+    mode: BridgeMode,
 }
 
 /// The bridge's one line of answer.
@@ -111,7 +116,7 @@ pub fn set_up(
     }
     let input = request_bytes(form)?;
     let (folder, is_new) = make_folder(agents_dir, &form.name)?;
-    let answer = run::run(bridge_exe, &folder, input, limit);
+    let answer = run::run(bridge_exe, (&folder, "setup"), input, limit);
     let result = answer.as_deref().map_or_else(general, thumbprint_of);
     match result {
         Ok(thumbprint) => Ok((folder, thumbprint)),
@@ -149,6 +154,7 @@ fn request_bytes(form: &SetupForm) -> Result<Vec<u8>, String> {
         name: &form.name,
         work_folder: &form.work_folder,
         coda: &form.coda,
+        mode: form.mode.into(),
     };
     serde_json::to_vec(&request).or_else(|_| general())
 }

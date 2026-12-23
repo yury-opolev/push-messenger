@@ -18,6 +18,9 @@ commands:
   setup                  set a new agent up from one JSON object on standard input
                          (server, code, name, backend, work_folder, coda): write
                          config.json, make the key and enroll; print one line of JSON
+  set-mode               change how Coda asks before it uses a tool, from one JSON object
+                         on standard input (default_permission_mode,
+                         own_agents_in_bypass); print one line of JSON
   run                    run the bridge (what the scheduled task runs)
   status                 print the configuration path, the key, the device, the folder
                          and the sessions (no secrets)
@@ -46,6 +49,8 @@ pub enum Command {
     },
     /// Sets a new agent up from the JSON object on standard input.
     Setup,
+    /// Changes the default mode from the JSON object on standard input.
+    SetMode,
     Run,
     Status,
     /// Pauses the running bridge's backend for an upgrade.
@@ -92,6 +97,7 @@ fn command_named(
             reason: reason.take(),
             drain_timeout: drain_timeout.take(),
         },
+        "set-mode" => Command::SetMode,
         _ => return plain_command(word),
     })
 }
@@ -256,6 +262,7 @@ mod tests {
         assert_eq!(command(&["keygen"]), Command::Keygen);
         assert_eq!(command(&["thumbprint"]), Command::Thumbprint);
         assert_eq!(command(&["setup"]), Command::Setup);
+        assert_eq!(command(&["set-mode"]), Command::SetMode);
         assert_eq!(command(&["run"]), Command::Run);
         assert_eq!(command(&["status"]), Command::Status);
         for help in ["help", "--help", "-h"] {

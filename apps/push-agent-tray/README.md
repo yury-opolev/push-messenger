@@ -81,6 +81,7 @@ answers only the `main` window:
 - `peek(id, seen)` (the Chat tab; refused while the window is hidden),
   `open_messenger(id)` (the `https://` address is recomputed from `config.json`, never
   taken from the page);
+- `set_agent_mode(id, setting)` (the bridge's own `set-mode` writes it), `restart_agent(id)`;
 - `set_agent_setting(id, key, value)`, `set_global_setting(key, value)`,
   `remove_agent(id)`, `add_folder`, `set_start_at_logon(on)`, `switch_over`, `quit`,
   `report_motion(reduce)`.

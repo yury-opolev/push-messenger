@@ -749,9 +749,7 @@ impl<M: Messenger> Core<M> {
             &lost,
         ));
         if resume.bypass_before || bypass_not_restored {
-            self.reply("Approvals were off before the upgrade; confirm to turn them off again.");
-            let card = self.bypass_card();
-            self.post_card(card, None).await;
+            self.bypass_after_upgrade().await;
         }
     }
 

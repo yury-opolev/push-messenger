@@ -337,7 +337,7 @@ async fn a_reconnect_does_not_end_a_turn() {
 /// The echo agent open to contacts, pausing a chat with an agent after `turns`.
 async fn echo(turns: u32) -> Harness {
     let mut h = Harness::echo(300);
-    h.loop_guard_turns = Some(turns);
+    h.options.loop_guard_turns = Some(turns);
     h.messenger.set_inbound(InboundPolicy::Contacts);
     h.start();
     settle().await;

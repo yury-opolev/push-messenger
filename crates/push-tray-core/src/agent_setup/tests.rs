@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent_mode::DefaultMode;
 use crate::test_dir::TestDir;
 use std::time::Instant;
 
@@ -8,30 +9,30 @@ const LONG: Duration = Duration::from_secs(30);
 
 /// A program that records its arguments and what it reads, runs `extra`, and prints
 /// `answer`.
-struct Fake {
-    exe: PathBuf,
+pub(crate) struct Fake {
+    pub(crate) exe: PathBuf,
     record: PathBuf,
 }
 
 impl Fake {
-    fn new(dir: &TestDir, extra: &Extra, answer: &str) -> Self {
+    pub(crate) fn new(dir: &TestDir, extra: &Extra, answer: &str) -> Self {
         let record = dir.mkdir("record");
         let exe = write_script(dir.path(), &record, extra, answer);
         Self { exe, record }
     }
 
-    fn read(&self, file: &str) -> String {
+    pub(crate) fn read(&self, file: &str) -> String {
         std::fs::read_to_string(self.record.join(file)).unwrap_or_default()
     }
 }
 
 /// What a fake program does besides recording, for each kind of system.
-struct Extra {
+pub(crate) struct Extra {
     unix: &'static str,
     windows: &'static str,
 }
 
-const NOTHING: Extra = Extra {
+pub(crate) const NOTHING: Extra = Extra {
     unix: "",
     windows: "",
 };
@@ -43,7 +44,7 @@ const LEAVES_A_FILE: Extra = Extra {
 };
 
 /// Never ends by itself.
-const NEVER_ENDS: Extra = Extra {
+pub(crate) const NEVER_ENDS: Extra = Extra {
     unix: "exec sleep 60",
     windows: "ping -n 60 127.0.0.1 >nul",
 };
@@ -122,6 +123,10 @@ fn form(name: &str) -> SetupForm {
         server: "https://chat.example.com".to_owned(),
         name: name.to_owned(),
         work_folder: std::env::temp_dir(),
+        mode: ModeSetting {
+            mode: DefaultMode::Plan,
+            own_agents: false,
+        },
         coda: "coda".to_owned(),
     }
 }
@@ -187,7 +192,7 @@ fn a_fake_program_starts_at_once_while_other_threads_start_theirs() {
         for _ in 0..200 {
             let dir = TestDir::new();
             let fake = Fake::new(&dir, &NOTHING, "");
-            let mut child = run::command(&fake.exe, dir.path())
+            let mut child = run::command(&fake.exe, dir.path(), "setup")
                 .spawn()
                 .unwrap_or_else(|error| panic!("the fake program did not start: {error}"));
             drop(child.stdin.take());
@@ -251,6 +256,8 @@ fn the_code_goes_in_standard_input_and_never_in_the_arguments() {
     assert_eq!(input["server"], "https://chat.example.com");
     assert_eq!(input["name"], "coda");
     assert_eq!(input["coda"], "coda");
+    assert_eq!(input["default_permission_mode"], "plan");
+    assert_eq!(input["own_agents_in_bypass"], false);
     assert_eq!(input["work_folder"], std::env::temp_dir().to_str().unwrap());
 }
 
@@ -464,7 +471,7 @@ fn an_answer_that_is_whole_only_when_the_program_is_killed_is_kept() {
 
 #[test]
 fn the_program_gets_its_arguments_and_no_link_variable() {
-    let command = run::command(Path::new("bridge"), Path::new("folder"));
+    let command = run::command(Path::new("bridge"), Path::new("folder"), "setup");
     let arguments: Vec<_> = command.get_args().collect();
     assert_eq!(arguments, ["--dir", "folder", "setup"]);
     let removed = command

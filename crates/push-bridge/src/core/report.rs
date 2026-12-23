@@ -6,7 +6,7 @@ use push_bridge_control::{AdapterStatus, BackendInfo, BridgeState, Event, LastEr
 use push_sdk::ConnectionState;
 
 use super::{Core, OpenRequest};
-use crate::backend::{BackendError, TurnSource};
+use crate::backend::{BackendError, PermissionMode, TurnSource};
 use crate::cards::CardKind;
 use crate::messenger::Messenger;
 use crate::trail::Decision;
@@ -87,6 +87,7 @@ impl<M: Messenger> Core<M> {
             running_tasks: self.running_tasks.len(),
         };
         let open_requests = self.open.len();
+        let approvals_off = self.approvals.mode == PermissionMode::BypassPermissions;
         let pause = self.pause_info();
         // A count only: the held texts themselves never leave the core.
         let held_texts = if pause.is_some() {
@@ -108,6 +109,7 @@ impl<M: Messenger> Core<M> {
                 }
                 status.backend = Some(backend);
                 status.open_requests = open_requests;
+                status.approvals_off = approvals_off;
                 status.held_texts = held_texts;
                 status.pause = pause;
                 status.call = call.clone();

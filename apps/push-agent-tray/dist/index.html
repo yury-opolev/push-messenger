@@ -7,6 +7,7 @@
     <script src="chat.js" defer></script>
     <script src="connections.js" defer></script>
     <script src="agent-setup.js" defer></script>
+    <script src="agent-settings.js" defer></script>
     <script src="app.js" defer></script>
   </head>
   <body>
@@ -54,6 +55,17 @@
           <input id="setupCoda" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" value="coda" aria-describedby="setupCodaHint">
           <span id="setupCodaHint" class="hint">A name on the PATH, or the full path.</span>
         </div>
+        <div class="field">
+          <label for="setupMode">Default mode</label>
+          <select id="setupMode" aria-describedby="setupModeHint">
+                <option value="default">Ask before each tool</option>
+                <option value="acceptEdits">Accept edits, ask for the rest</option>
+                <option value="plan">Plan only</option>
+                <option value="bypassPermissions">Yolo: never ask</option>
+          </select>
+          <span id="setupModeHint" class="hint">You can change it later in the agent's settings.</span>
+          <span id="setupYoloWarning" class="notice" role="status" hidden>In yolo mode the agent runs every command without asking you, in each new session.</span>
+        </div>
         </div>
         <div id="setupFooter">
           <p id="setupProblem" class="refused" role="alert"></p>
@@ -71,7 +83,7 @@
       </section>
       <p id="empty" class="muted">Select an agent.</p>
       <section id="agent" hidden>
-        <h1><span id="agentBadge" class="badge"></span><span id="agentName"></span></h1>
+        <h1><span id="agentBadge" class="badge"></span><span id="agentName"></span> <span id="yoloSign" class="yolo" title="It runs every command without asking you." hidden>Yolo</span></h1>
         <div role="tablist" aria-label="Agent" id="tabs">
           <button type="button" role="tab" id="tab-overview" aria-controls="panel-overview" aria-selected="true">Overview</button>
           <button type="button" role="tab" id="tab-chat" aria-controls="panel-chat" aria-selected="false" tabindex="-1">Chat</button>
@@ -135,6 +147,37 @@
           <p><label><input id="setShowPeek" type="checkbox"> Show chat peek</label></p>
           <p><label>Messages kept <input id="setPeekMessages" type="number" min="10" max="50" step="1"></label></p>
           <p><span id="settingsProblem" class="refused" role="status"></span></p>
+          <section id="modeSettings" aria-labelledby="modeTitle" hidden>
+            <h2 id="modeTitle">Approvals</h2>
+            <p><label>Default mode
+              <select id="setMode" aria-describedby="modeHint">
+                <option value="default">Ask before each tool</option>
+                <option value="acceptEdits">Accept edits, ask for the rest</option>
+                <option value="plan">Plan only</option>
+                <option value="bypassPermissions">Yolo: never ask</option>
+              </select>
+            </label></p>
+            <p id="modeHint" class="hint">For each new session. In the chat, /mode changes only the current one.</p>
+            <p id="ownAgentsRow" hidden>
+              <label>In yolo mode, messages from
+                <select id="setOwnAgents" aria-describedby="ownAgentsHint">
+                  <option value="me">Only me</option>
+                  <option value="agents">Me and my agents</option>
+                </select>
+              </label>
+              <span id="ownAgentsHint" class="hint">It acts on them without asking you. Everybody else is held back. "Who can message it" in the web app applies first.</span>
+            </p>
+            <p id="yoloConfirm" class="notice" hidden>
+              <span>In yolo mode the agent runs every command without asking you, in each new session. Turn it on?</span>
+              <button id="yoloYes" type="button">Turn on yolo</button>
+              <button id="yoloNo" type="button">Cancel</button>
+            </p>
+            <p id="modeRestart" class="row" role="status" hidden>
+              <span>Saved. It applies when the agent restarts. A restart stops what it is doing.</span>
+              <button id="restartNow" type="button">Restart now</button>
+            </p>
+            <p id="modeProblem" class="refused" role="status"></p>
+          </section>
           <h2>Audit trail</h2>
           <p id="auditStatus"></p>
           <p id="auditOptOut" hidden>

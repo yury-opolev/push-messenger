@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use push_bridge_control::instance_id;
+use push_tray_core::agent_mode::ModeSetting;
 use push_tray_core::agent_setup::{self, SetupForm};
 use push_tray_core::supervisor::Command;
 use push_tray_core::{paths, supervisor};
@@ -43,6 +44,7 @@ pub(super) struct SetupFormJson {
     name: String,
     work_folder: String,
     coda: String,
+    mode: ModeSetting,
 }
 
 impl SetupFormJson {
@@ -54,6 +56,7 @@ impl SetupFormJson {
             name: self.name.trim().to_owned(),
             work_folder: PathBuf::from(self.work_folder.trim()),
             coda: self.coda,
+            mode: self.mode,
         }
     }
 }

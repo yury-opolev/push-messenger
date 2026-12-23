@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use push_bridge_control::CallPhase;
 
+use crate::agent_mode::signed_name;
 use crate::schedtask::Offer;
 use crate::state::{
     AgentState, IconState, UNKNOWN_BACKEND, call_short, icon_for_view, label,
@@ -206,7 +207,7 @@ pub fn build(
         };
         Item::Agent {
             id: agent_id(&view.id),
-            label: escape(&format!("{}: {line}", view.name)),
+            label: escape(&format!("{}: {line}", signed_name(view))),
             icon: icon_for_view(&view.state, view.connected),
         }
     }));
@@ -275,7 +276,7 @@ pub fn log_path(dir: &Path) -> PathBuf {
 pub fn tooltip(views: &[InstanceView]) -> String {
     let agents: Vec<(String, AgentState)> = views
         .iter()
-        .map(|view| (view.name.clone(), view.state.clone()))
+        .map(|view| (signed_name(view), view.state.clone()))
         .collect();
     state_tooltip(&agents)
 }
