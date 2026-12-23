@@ -22,6 +22,11 @@
 #
 # mysql2 (CVE-2026-139877): a MySQL client that Azurite loads only for MySQL-backed metadata.
 # The tests run the table service with in-memory persistence and never open a MySQL connection.
+#
+# axios (CVE-2026-139876): prototype pollution, fixed in 1.21.0. Azurite uses axios only in its
+# blob service, to copy a blob from a URL. The tests start the table service alone. 3.38.0 is
+# still the newest Azurite (checked 2026-12-23). Move to a newer Azurite as soon as one brings
+# axios 1.21.0 or later (TAG in tables_world.rs), and remove this entry then.
 vulnerabilities:
   - id: CVE-2026-140044
     purls:
@@ -65,4 +70,9 @@ vulnerabilities:
     purls:
       - "pkg:npm/mysql2@3.24.6"
     statement: MySQL client used only by Azurite's MySQL-backed metadata; the tests use the in-memory table service
+    expired_at: 2027-01-15
+  - id: CVE-2026-139876
+    purls:
+      - "pkg:npm/axios@1.20.0"
+    statement: axios is used only by Azurite's blob service (copy from a URL); the tests start the table service alone
     expired_at: 2027-01-15
