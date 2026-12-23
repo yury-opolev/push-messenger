@@ -277,7 +277,7 @@ impl<M: Messenger> Core<M> {
                 if mode == PermissionMode::BypassPermissions {
                     return self.bypass_is_on();
                 }
-                self.approvals.warned_session = None;
+                self.bypass_is_over();
             }
             BackendCommand::Fork => {
                 if let Some(id) = reply.session.clone() {

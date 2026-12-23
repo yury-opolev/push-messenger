@@ -74,7 +74,11 @@ impl<M: Messenger> Core<M> {
         );
         if !images.is_empty() {
             message.attachments = images;
+            let end = self.arriving.len();
             self.owner_images(message).await;
+            if self.arriving.len() > end {
+                self.arriving.insert(end, Arriving::Joint);
+            }
         }
     }
 

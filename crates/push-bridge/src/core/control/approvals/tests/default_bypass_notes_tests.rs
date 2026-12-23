@@ -1,6 +1,6 @@
 //! What the owner is told when `bypassPermissions` is the default.
 
-use push_sdk::{ContactState, InboundPolicy, UserId};
+use push_sdk::{ContactState, InboundPolicy, SdkError, UserId};
 
 use super::default_bypass_tests::{told, yolo};
 use super::ending_tests::asked_for_bypass;
@@ -28,6 +28,11 @@ async fn open_to_alice(h: &Harness) -> UserId {
 
 /// A bridge in yolo that starts with the stored session `s-9`.
 async fn resumed(is_noted: bool) -> Harness {
+    resumed_after(is_noted, |_| ()).await
+}
+
+/// The same; `prepare` changes something before the start.
+async fn resumed_after(is_noted: bool, prepare: fn(&Harness)) -> Harness {
     let mut h = Harness::named("Test");
     h.options = BridgeOptions {
         default_mode: PermissionMode::BypassPermissions,
@@ -44,6 +49,7 @@ async fn resumed(is_noted: bool) -> Harness {
         }
     };
     h.state.update(store).unwrap();
+    prepare(&h);
     h.start();
     h.backend.wait_for("start", 1).await;
     settle().await;
@@ -162,4 +168,60 @@ async fn an_agent_of_somebody_else_is_no_own_agent() {
     assert!(!reaches(&h, stranger, "one").await);
     assert!(reaches(&h, helper, "two").await);
     assert_eq!(told(&h, stranger), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_that_ran_in_yolo_alone_brings_no_warning() {
+    let every_contact = |h: &Harness| h.messenger.set_inbound(InboundPolicy::Contacts);
+    let h = resumed_after(false, every_contact).await;
+    assert_eq!(warnings(&h), 0, "nobody else could write");
+    assert!(h.state.get().outsider_sessions.is_empty());
+    owner_says(&h, "/mode default").await;
+    let noted = h.state.get().outsider_sessions;
+    assert_eq!(noted.into_iter().collect::<Vec<_>>(), ["s-9"]);
+    owner_says(&h, "/yolo").await;
+    assert_eq!(warnings(&h), 1, "somebody could write meanwhile");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_warning_that_was_not_sent_comes_again() {
+    let h = resumed_after(true, |h| {
+        h.messenger.fail_next("send_rich", SdkError::Offline)
+    })
+    .await;
+    assert_eq!(warnings(&h), 0);
+    owner_says(&h, "/resume s-9").await;
+    assert_eq!(warnings(&h), 1, "{:?}", h.replies());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_note_that_cannot_be_saved_still_brings_the_warning() {
+    let h = resumed(false).await;
+    let file = h.root.parent().unwrap().join("state.json");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    owner_says(&h, "/mode default").await;
+    let alice = open_to_alice(&h).await;
+    assert!(reaches(&h, alice, "one").await);
+    owner_says(&h, "/yolo").await;
+    assert_eq!(warnings(&h), 1, "{:?}", h.replies());
+}
+
+#[tokio::test(start_paused = true)]
+async fn another_session_brings_the_warning_after_resume_and_cd() {
+    let h = resumed(false).await;
+    let other = h.root.join("other");
+    let folder = crate::core::folder_key(&other);
+    let store = |state: &mut crate::state::State| {
+        state.sessions.insert(folder, "s-8".into());
+        for session in ["s-7", "s-8"] {
+            state.outsider_sessions.insert(session.into());
+        }
+    };
+    h.state.update(store).unwrap();
+    owner_says(&h, "/resume s-7").await;
+    assert_eq!(warnings(&h), 1, "{:?}", h.replies());
+    owner_says(&h, "/cd ../other").await;
+    assert!(said(&h, "resumed session s-8"), "{:?}", h.replies());
+    assert_eq!(warnings(&h), 2, "{:?}", h.replies());
 }

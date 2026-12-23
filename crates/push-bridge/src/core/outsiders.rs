@@ -8,13 +8,15 @@
 use push_sdk::{InboundPolicy, UserId};
 
 use super::Core;
+use crate::backend::PermissionMode;
 use crate::messenger::Messenger;
 
 impl<M: Messenger> Core<M> {
-    /// Notes the current session if every contact may write to it. Called when a session
-    /// or the policy is new.
+    /// Notes the current session if every contact may write to it. Called when a session,
+    /// the policy or the permission mode is new. In bypass no outsider can write.
     pub(super) fn note_outsiders(&mut self) {
-        if self.intake.messages == InboundPolicy::Contacts {
+        let is_open = self.approvals.mode != PermissionMode::BypassPermissions;
+        if is_open && self.intake.messages == InboundPolicy::Contacts {
             self.outsider_in_session();
         }
     }
@@ -40,14 +42,14 @@ impl<M: Messenger> Core<M> {
     /// counts as yes.
     pub(super) fn may_hear_outsiders(&self) -> bool {
         !self.contacts.is_policy_known
-            || self.contacts.is_outsider_unsaved
             || self.intake.messages == InboundPolicy::Contacts
             || self.session_may_hold_outsiders()
     }
 
     pub(super) fn session_may_hold_outsiders(&self) -> bool {
         let noted = self.state.get().outsider_sessions;
-        self.session.as_ref().is_none_or(|id| noted.contains(id))
+        self.contacts.is_outsider_unsaved
+            || self.session.as_ref().is_none_or(|id| noted.contains(id))
     }
 
     fn outsider_in_session(&mut self) {

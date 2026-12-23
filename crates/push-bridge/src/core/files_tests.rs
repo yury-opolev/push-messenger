@@ -184,6 +184,31 @@ async fn images_and_files_of_one_message_each_go_their_way() {
     assert!(last_prompt(&h).contains("[file from owner: a.txt → "));
 }
 
+/// The file is there first: it waits for the picture of the same message.
+#[tokio::test(start_paused = true)]
+async fn a_file_and_a_slow_picture_of_one_message_arrive_together() {
+    let h = Harness::started().await;
+    h.backend.set_accepts_images(true);
+    h.messenger.next_images_scan(ScanState::Pending);
+    let message = h.messenger.sends_mixed(
+        h.messenger.owner_id(),
+        "both",
+        &[("image/png", crate::images::tests::png())],
+        &[("a.txt", b"one", ScanState::None)],
+    );
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(inbox_file(&h, "a.txt").1, b"one");
+    assert_eq!(h.count("prompt"), 0, "the file waits for the picture");
+    for attachment in &message.attachments {
+        h.messenger.scanned(attachment.id, ScanState::Clean);
+    }
+    h.backend.wait_for("prompt", 1).await;
+    settle().await;
+    assert_eq!(h.count("prompt") + h.count("steer"), 1);
+    assert!(last_prompt(&h).contains("[file from owner: a.txt → "));
+    assert_eq!(h.backend.images().len(), 1);
+}
+
 #[tokio::test(start_paused = true)]
 async fn files_with_the_same_name_are_kept_under_numbered_names() {
     let h = Harness::started().await;
