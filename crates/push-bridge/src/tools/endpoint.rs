@@ -47,12 +47,20 @@ impl ActionSink {
         if !sent {
             return not_running();
         }
-        result.await.unwrap_or_else(|_| not_running())
+        result.await.unwrap_or_else(|_| not_known())
     }
 }
 
 fn not_running() -> ActionResult {
     ActionResult::new(ActionCode::Unavailable, "the bridge is not connected")
+}
+
+/// The bridge took the action and stopped before it answered.
+fn not_known() -> ActionResult {
+    ActionResult::new(
+        ActionCode::Unavailable,
+        "the bridge stopped before the result came: it is not known whether this was carried out",
+    )
 }
 
 /// Serves the tools endpoint with the run's `token`.
@@ -263,6 +271,28 @@ mod tests {
         for client in &mut clients {
             assert_eq!(client.next().await.unwrap()["result"]["code"], "done");
         }
+    }
+
+    /// The bridge took the action and stopped: it may have been carried out.
+    #[tokio::test]
+    async fn an_action_the_bridge_took_and_did_not_answer_is_not_known() {
+        let sink = ActionSink::new();
+        assert!(
+            !sink
+                .run(Action::Outgoing)
+                .await
+                .detail
+                .contains("not known"),
+            "no bridge took it"
+        );
+        let (events, mut receiver) = mpsc::unbounded_channel();
+        sink.attach(events);
+        let (result, taken) = tokio::join!(sink.run(Action::Outgoing), async {
+            receiver.recv().await.map(drop)
+        });
+        assert!(taken.is_some());
+        assert_eq!(result.code, ActionCode::Unavailable);
+        assert!(result.detail.contains("not known"), "{result:?}");
     }
 
     #[tokio::test]
