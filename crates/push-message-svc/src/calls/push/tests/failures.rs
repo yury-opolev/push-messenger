@@ -176,11 +176,7 @@ async fn a_service_that_asks_to_wait_holds_up_nobody_else() {
     })
     .await;
     let (alice, bob) = env.friends().await;
-    for number in 0..32 {
-        let device = env.device_of(bob.user).await;
-        env.subscribe(Party { device, ..bob }, &format!("busy-{number}"), ALL)
-            .await;
-    }
+    env.subscribe_many(bob, "busy", 32).await;
     let (carol, dave) = env.friends().await;
     env.subscribe(dave, "good", ALL).await;
     ring(&env.service, alice, bob).await;
@@ -192,6 +188,35 @@ async fn a_service_that_asks_to_wait_holds_up_nobody_else() {
 
     assert!(asked.elapsed() < Duration::from_secs(8), "{asked:?}");
     assert_eq!(name_of(&env.requests(33).await[32]), "good");
+}
+
+/// All places are taken when the pause is over, so the second try waits until one is free.
+#[tokio::test]
+async fn a_second_try_needs_a_place_too() {
+    const ANSWERS_AFTER: Duration = Duration::from_millis(4_500);
+    let tries = AtomicUsize::new(0);
+    let env = Env::with(Timing::default(), move |name| match name {
+        "busy" if tries.fetch_add(1, Ordering::SeqCst) == 0 => {
+            Reply::Head("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 3")
+        }
+        "busy" => CREATED,
+        _ => Reply::Slow(ANSWERS_AFTER, "HTTP/1.1 201 Created"),
+    })
+    .await;
+    let (alice, bob) = env.friends().await;
+    env.subscribe(bob, "busy", ALL).await;
+    let (carol, dave) = env.friends().await;
+    env.subscribe_many(dave, "slow", 32).await;
+    ring(&env.service, alice, bob).await;
+    env.arrived(1).await;
+    let all_are_free = Instant::now();
+
+    ring(&env.service, carol, dave).await;
+    env.arrived(34).await;
+
+    let waited = all_are_free.elapsed();
+    assert!(waited >= ANSWERS_AFTER, "{waited:?}");
+    assert_eq!(name_of(&env.requests(34).await[33]), "busy");
 }
 
 /// The first try did not arrive. After the end there is nothing to ring and nothing to take away.
