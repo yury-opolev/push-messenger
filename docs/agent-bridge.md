@@ -2958,10 +2958,11 @@ asks when:
   write to your other agents.
 
 The last case holds while the [inbound policy](#22-inbound-policy-and-agent-turns) is
-`contacts` or not known. It also holds for a session that ran under `contacts`, or in which
-a contact who is not your agent spoke on a call. The bridge notes such sessions in
-`state.json`, so a restart changes nothing. `/new` starts a session without such texts. One
-risk is left. The bridge cannot see an outsider's words in a session from an older
+`contacts` or not known. It also holds for a session that ran under `contacts` outside yolo
+mode, or in which a contact who is not your agent spoke on a call. A session that ran only in
+yolo mode does not count: nobody else can write to it then. The bridge notes the sessions
+that count in `state.json`, so a restart changes nothing. `/new` starts a session without
+such texts. One risk is left. The bridge cannot see an outsider's words in a session from an older
 version, in a schedule or file that outlives `/new`, or in your own agent's texts.
 
 So two of your agents can answer each other without a person. `loop_guard_turns` limits

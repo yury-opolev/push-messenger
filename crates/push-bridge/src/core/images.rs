@@ -67,12 +67,13 @@ fn ready_count(arriving: &VecDeque<Arriving>) -> usize {
     count
 }
 
-/// `inputs` as one: their texts as paragraphs, their images (at most
+/// `inputs` as one: their texts (those that have one) as paragraphs, their images (at most
 /// [`MAX_QUEUED_IMAGES`]) in order.
 pub(super) fn merged(inputs: Vec<Input>) -> Input {
     let text = inputs
         .iter()
         .map(|input| input.text.as_str())
+        .filter(|text| !text.trim().is_empty())
         .collect::<Vec<_>>()
         .join("\n\n");
     let seqs = inputs.iter().flat_map(|input| input.seqs.clone()).collect();

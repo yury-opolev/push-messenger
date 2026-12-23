@@ -210,6 +210,27 @@ async fn a_file_and_a_slow_picture_of_one_message_arrive_together() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_text_after_a_file_and_a_picture_follows_one_blank_line() {
+    let h = Harness::started().await;
+    h.backend.set_accepts_images(true);
+    h.messenger.next_images_scan(ScanState::Pending);
+    let message = h.messenger.sends_mixed(
+        h.messenger.owner_id(),
+        "both",
+        &[("image/png", crate::images::tests::png())],
+        &[("a.txt", b"one", ScanState::None)],
+    );
+    h.messenger.owner_says("what is it?");
+    settle().await;
+    for attachment in &message.attachments {
+        h.messenger.scanned(attachment.id, ScanState::Clean);
+    }
+    h.backend.wait_for("prompt", 1).await;
+    let prompt = last_prompt(&h);
+    assert!(prompt.contains("]\n\nwhat is it?"), "{prompt:?}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn files_with_the_same_name_are_kept_under_numbered_names() {
     let h = Harness::started().await;
     h.messenger.owner_sends_files(
