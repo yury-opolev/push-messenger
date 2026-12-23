@@ -44,6 +44,7 @@ mod server;
 mod sizes;
 mod templates;
 mod verify_stream;
+pub mod web_push;
 
 pub use attachments::{
     AttachmentSettings, AttachmentsApi, LinkKeys, UploadSessionsApi, attachment_routes,
