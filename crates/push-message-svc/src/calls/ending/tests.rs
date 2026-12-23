@@ -47,27 +47,29 @@ fn audited(end: &CallEnd) -> String {
     String::from_utf8(bytes).unwrap()
 }
 
-#[test]
-fn audits_who_called_whom_and_for_how_long() {
-    let line = audited(&end(Some(4_000), EndReason::Completed));
+/// The whole entry: the ids, the reason, the duration and whether somebody answered.
+fn assert_audited(end: &CallEnd, rest: &str) {
+    let line = audited(end);
+    let (_, entry) = line.split_once(" INFO security: ").expect("the target");
+    let ids = "call_id=00000000-0000-0000-0000-000000000001 \
+               caller=00000000-0000-0000-0000-000000000002 \
+               callee=00000000-0000-0000-0000-000000000003";
+    let expected = format!("a call ended event=\"call.ended\" {ids} {rest}\n");
+    assert_eq!(entry, expected);
+}
 
-    for part in [
-        "security",
-        "event=\"call.ended\"",
-        "call_id=00000000-0000-0000-0000-000000000001",
-        "caller=00000000-0000-0000-0000-000000000002",
-        "callee=00000000-0000-0000-0000-000000000003",
-        "reason=\"completed\"",
-        "duration_s=5",
-        "answered=true",
-    ] {
-        assert!(line.contains(part), "{part} is not in {line}");
-    }
+#[test]
+fn audits_who_called_whom_and_for_how_long_and_nothing_else() {
+    assert_audited(
+        &end(Some(4_000), EndReason::Completed),
+        "reason=\"completed\" duration_s=5 answered=true",
+    );
 }
 
 #[test]
 fn a_call_that_nobody_answered_took_no_time() {
-    let line = audited(&end(None, EndReason::Unreachable));
-
-    assert!(line.contains("duration_s=0 answered=false"), "{line}");
+    for reason in [EndReason::Missed, EndReason::Unreachable] {
+        let rest = format!("reason=\"{}\" duration_s=0 answered=false", reason.as_str());
+        assert_audited(&end(None, reason), &rest);
+    }
 }
