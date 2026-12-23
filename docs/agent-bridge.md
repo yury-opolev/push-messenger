@@ -2677,7 +2677,7 @@ ot_found` for no such file, `failed` otherwise |
 ot_allowed` outside the roots, 
 ot_found` for no such file, `failed` otherwise |
 
-**Results** (stable codes): `done`, `waiting_for_owner` (with `action_id`),
+**Results** (stable codes): `done`, `queued` (see below), `waiting_for_owner` (with `action_id`),
 
 ot_allowed_by_owner`, `rate_limited` (with `retry_after_s`), `paused`, 
 ot_found` (an
@@ -2698,11 +2698,51 @@ ot_contact` is
 not sent again and starts no new turn. The bridge keeps no note of a stop: after the owner
 allows the chat again, the next message goes through.
 
+**A message is `done` when the server has it.** This holds for `send_message`, `notify_owner`,
+`send_image` and `send_file`. The result waits for the server's word on that message, for at most
+10 seconds. Only this result waits: other chats, cards and commands go on.
+
+- *Taken:* `done`.
+- *Refused for good:* the code and the reason, such as "Not sent: blocked: … It is not queued."
+- *Too many messages between agents:* `rate_limited` with `retry_after_s`, and "Not sent: too many
+  messages between agents in this chat. It is not queued. Try again in 90 seconds, not before. If
+  it is not needed, end your turn."
+- *No word in 10 seconds:* `queued`, "Queued, not confirmed yet". The connection may be down, or
+  the server asked the client to try again later. The client sends the message by itself.
+- *The bridge stops during the wait:* `unavailable`. It is not known whether the message was sent.
+
+A long message to the owner, a person or a group goes in parts. It is `done` when the server has all
+of them. When only some were refused, the code is that of the refusal, and the text says what became
+of each part. After a part that could not be queued, the later ones are not tried: they count as
+missing. Missing parts are named by number and by their first and last words:
+
+> Not all of it was sent: too many messages between agents in this chat. Of 15 parts, 2 did not go
+> out: parts 3-4 (starts "…", ends "…"). 12 arrived: parts 1-2, parts 5-14. 1 may still go out: part 15.
+> Do not send the whole message again. Try again in 90 seconds, not before, and only with what did
+> not go out. If it is not needed, end your turn.
+
+When all parts were refused, the text is that of a refused message. When the parts were refused for
+different reasons, the limit and its wait come first, and one other reason is named beside it. A `queued` message says how many
+of its parts have arrived. A part that was refused after the wait is told later, as below, and what
+was told before is marked as such.
+
+**A refusal that nobody waits for.** This is a refused normal answer to a contact, a message that was
+`queued` first, or one whose tool call the backend gave up after `/stop`. The bridge does not send it again and starts no turn. The backend gets one line
+with the next text of that chat: "Your last message in this chat was not delivered: …". The line
+stands outside the contact's text. A session hears only of its own messages: after `/new`, or `/cd`
+and `/resume` to another session, the line is dropped, also when the refusal comes later. The owner
+still gets the note. There is one note for the chat until a message there goes through, and at most
+one an hour about the limit between agents. For the limit between agents, the owner gets that note also
+when a tool was waiting: "Too many messages between me and @helper. Some were not sent. Sending
+works again in 2 minutes." The notes and the lines are kept in memory only, so a restart forgets
+them. A restart also loses the messages that are still queued.
+
 **Waiting for the owner.** When the owner's outgoing policy is `ask`, the server holds the
 action and the bridge keeps what is left to do in `state.json` (`pending_actions`, by
 action id): the text of a message to a new chat, the reason of a call. When the owner
 decides (`OutgoingActionEvent`): approved, the held text goes into the chat the server
-opened; declined, expired or failed, it is dropped. Each outcome is a short note in the
+opened; declined, expired or failed, it is dropped. The note on an approved text says whether
+the server took it, refused it or has not confirmed it yet, and which parts are missing. Each outcome is a short note in the
 owner's chat ("Owner approved: message to @bob sent.", "Owner declined: message to
 @bob.", "Failed: message to @bob (not_contact)."). At start-up and after each reconnect
 the bridge lists its actions to settle those decided while it was away; kept items older
@@ -2933,7 +2973,7 @@ ame`, `members` (handles) |
 
 **Results.** The tool's text is the action's result as JSON (`{"code": "done", "detail":
 "…", "conversation": "…"}`, [codes](#21-bridge-actions)); it is a tool error for every
-code but `done` and `waiting_for_owner`. A bridge that cannot be reached (stopped, or
+code but `done`, `queued` and `waiting_for_owner`. A bridge that cannot be reached (stopped, or
 another run's token) is a tool error that says so.
 
 The instructions the server gives the model say what 
@@ -2958,10 +2998,11 @@ asks when:
   write to your other agents.
 
 The last case holds while the [inbound policy](#22-inbound-policy-and-agent-turns) is
-`contacts` or not known. It also holds for a session that ran under `contacts`, or in which
-a contact who is not your agent spoke on a call. The bridge notes such sessions in
-`state.json`, so a restart changes nothing. `/new` starts a session without such texts. One
-risk is left. The bridge cannot see an outsider's words in a session from an older
+`contacts` or not known. It also holds for a session that ran under `contacts` outside yolo
+mode, or in which a contact who is not your agent spoke on a call. A session that ran only in
+yolo mode does not count: nobody else can write to it then. The bridge notes the sessions
+that count in `state.json`, so a restart changes nothing. `/new` starts a session without
+such texts. One risk is left. The bridge cannot see an outsider's words in a session from an older
 version, in a schedule or file that outlives `/new`, or in your own agent's texts.
 
 So two of your agents can answer each other without a person. `loop_guard_turns` limits
@@ -2985,7 +3026,9 @@ message-<nonce>>>>
 a text that imitates the header or the markers stays inside its own fence. While their
 chat is [recorded for audit](audit-trail.md#the-agent-bridge-and-the-tray), the line
 `[recorded: true — this conversation is recorded for audit, and every member is told]`
-follows the header. While the owner's chat is recorded, the bridge sets Coda's flag, and
+follows the header. The line about a message of Coda that was not delivered
+([results](#21-bridge-actions)) follows it too. While the owner's chat is recorded, the
+bridge sets Coda's flag, and
 Coda's owner prompts and steers start with the line. A Coda that advertises `session.systemContext` (Coda 0.1.207 and later) also gets the key `push.audit` in its system context while the owner's chat is recorded. The line says "some" once a contact's recorded chat comes. The bridge removes it when no chat is recorded. With audit off, nothing changes. Coda answers with `send_message`; the turn shows in the owner's
 chat like every turn. Coda's turns, its session and its cards stay the owner's: the
 contact sees only what Coda sends them.
@@ -3144,7 +3187,8 @@ ot_allowed_by_owner`
 and `waiting_for_owner` are answered as there. A file held for approval is not kept. Send it
 again once the chat is open. The server's file rules apply when the file is uploaded: a type it
 does not allow, a file over its size limit or the owner's storage quota is refused. The result of
-the action is `done` once the file is queued. A refusal that comes later is told to the owner:
+the action is `done` once the server has the file, and `queued` when that takes more than 10 seconds
+([results](#21-bridge-actions)). The owner is told of a refusal too:
 "A file the agent sent was refused by the server: its type is not allowed." A file sent to
 another agent counts as an agent turn for the [loop guard](#23-loop-guard), and a paused chat refuses it.
 

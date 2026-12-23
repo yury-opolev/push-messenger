@@ -45,6 +45,7 @@ struct Script {
     prepare_holds: VecDeque<oneshot::Receiver<()>>,
     executable: Option<PathBuf>,
     prompts: VecDeque<Result<(), BackendError>>,
+    interrupts: VecDeque<BackendError>,
     steers: VecDeque<Result<SteerOutcome, BackendError>>,
     commands: VecDeque<Result<CommandReply, BackendError>>,
     /// The next commands wait for these before they return.
@@ -98,6 +99,7 @@ impl TestBackend {
                 prepare_holds: VecDeque::new(),
                 executable: None,
                 prompts: VecDeque::new(),
+                interrupts: VecDeque::new(),
                 steers: VecDeque::new(),
                 commands: VecDeque::new(),
                 command_holds: VecDeque::new(),
@@ -214,6 +216,11 @@ impl TestBackend {
 
     pub fn next_prompt(&self, result: Result<(), BackendError>) {
         self.lock().prompts.push_back(result);
+    }
+
+    pub fn fail_next_interrupt(&self) {
+        let failed = error("session/cancel", ErrorKind::Unsupported);
+        self.lock().interrupts.push_back(failed);
     }
 
     pub fn next_steer(&self, result: Result<SteerOutcome, BackendError>) {
@@ -529,7 +536,7 @@ impl Backend for TestBackend {
 
     async fn interrupt(&self) -> Result<(), BackendError> {
         self.record("interrupt".to_owned());
-        Ok(())
+        self.lock().interrupts.pop_front().map_or(Ok(()), Err)
     }
 
     async fn command(&self, command: BackendCommand) -> Result<CommandReply, BackendError> {

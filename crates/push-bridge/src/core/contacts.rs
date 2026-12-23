@@ -362,26 +362,11 @@ impl<M: Messenger> Core<M> {
                 return;
             }
         };
-        if self.is_agent(user) {
-            if self.loop_paused(conversation) {
-                tracing::info!(event = "loop_guard_reply_dropped");
-                return;
-            }
-            match self.messenger.send_text(conversation, text) {
-                Ok(_) => {
-                    let handle = self
-                        .known_peer(user)
-                        .map(|peer| peer.handle.clone())
-                        .unwrap_or_default();
-                    self.agent_turn(conversation, &handle);
-                }
-                Err(error) => tracing::warn!(event = "send_failed", code = error.code()),
-            }
+        if self.is_agent(user) && self.loop_paused(conversation) {
+            tracing::info!(event = "loop_guard_reply_dropped");
             return;
         }
-        for body in formatted_bodies(None, text, self.format) {
-            self.send_to(conversation, &body);
-        }
+        self.answer_contact(user, conversation, text);
     }
 
     /// The backend asks a contact: a question card in their conversation that only they

@@ -65,6 +65,7 @@ impl Fixture {
             agent: true,
             is_own_agent: true,
             recorded: false,
+            undelivered: None,
         };
         tokio::spawn(async move {
             let (id, taken) = (ContactId("u-1".into()), oneshot::channel().0);

@@ -8,7 +8,7 @@ use tokio::sync::oneshot;
 use super::{Input, acting, placing};
 use crate::actions::ActionResult;
 use crate::backend::{BackendCommand, BackendError, CommandReply, Prepared};
-use crate::state::PendingKind;
+use crate::state::PendingAction;
 use crate::voice::{phone::Line, session::SessionEvent};
 
 /// Results of backend calls the core does not wait for.
@@ -57,7 +57,7 @@ pub(super) enum Internal {
     },
     /// The chat of an approved waiting message was opened (or not).
     ApprovedChat {
-        kind: PendingKind,
+        pending: PendingAction,
         result: Result<ConversationId, SdkError>,
     },
     /// The agent's actions, listed to settle those decided while the bridge was away.

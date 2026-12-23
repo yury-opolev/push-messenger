@@ -32,6 +32,8 @@ pub(super) struct Contacts {
     pub(super) is_outsider_unsaved: bool,
     /// The messages to other agents that may need no card.
     pub(super) checks: super::own_agents::Checks,
+    /// The agent's messages the server has not decided on, to anybody.
+    pub(super) sends: super::agent_sends::AgentSends,
 }
 
 impl Default for Contacts {
@@ -48,6 +50,7 @@ impl Default for Contacts {
             is_policy_known: false,
             is_outsider_unsaved: false,
             checks: super::own_agents::Checks::default(),
+            sends: super::agent_sends::AgentSends::default(),
         }
     }
 }

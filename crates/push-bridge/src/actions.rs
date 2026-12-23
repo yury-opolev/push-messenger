@@ -178,8 +178,10 @@ impl ActionRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionCode {
-    /// Carried out.
+    /// Carried out; a message: the server took it.
     Done,
+    /// A message is on its way: the server has not taken or refused it yet.
+    Queued,
     /// The owner decides; the bridge finishes it on approval.
     WaitingForOwner,
     /// The owner's policy is `off`.
@@ -200,20 +202,34 @@ pub enum ActionCode {
     Failed,
 }
 
+/// Each code and its name, in the order of [`ActionCode`].
+const CODE_NAMES: [(ActionCode, &str); 11] = [
+    (ActionCode::Done, "done"),
+    (ActionCode::Queued, "queued"),
+    (ActionCode::WaitingForOwner, "waiting_for_owner"),
+    (ActionCode::NotAllowedByOwner, "not_allowed_by_owner"),
+    (ActionCode::RateLimited, "rate_limited"),
+    (ActionCode::Paused, "paused"),
+    (ActionCode::NotFound, "not_found"),
+    (ActionCode::NotContact, "not_contact"),
+    (ActionCode::NotAllowed, "not_allowed"),
+    (ActionCode::Unavailable, "unavailable"),
+    (ActionCode::Failed, "failed"),
+];
+
+/// Each code stands at its own place in [`CODE_NAMES`], so `as_str` always finds it.
+const _: () = {
+    assert!(CODE_NAMES.len() == ActionCode::Failed as usize + 1);
+    let mut place = 0;
+    while place < CODE_NAMES.len() {
+        assert!(CODE_NAMES[place].0 as usize == place);
+        place += 1;
+    }
+};
+
 impl ActionCode {
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Done => "done",
-            Self::WaitingForOwner => "waiting_for_owner",
-            Self::NotAllowedByOwner => "not_allowed_by_owner",
-            Self::RateLimited => "rate_limited",
-            Self::Paused => "paused",
-            Self::NotFound => "not_found",
-            Self::NotContact => "not_contact",
-            Self::NotAllowed => "not_allowed",
-            Self::Unavailable => "unavailable",
-            Self::Failed => "failed",
-        }
+        CODE_NAMES[self as usize].1
     }
 }
 

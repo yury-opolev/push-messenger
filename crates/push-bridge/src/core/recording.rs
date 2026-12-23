@@ -110,6 +110,9 @@ impl<M: Messenger> Core<M> {
             is_own_agent: peer.as_ref().is_some_and(|peer| self.is_own_agent(peer)),
             agent: peer.is_some_and(|peer| peer.agent),
             recorded: self.recorded(chat.direct().unwrap_or(self.conversation)),
+            undelivered: chat
+                .direct()
+                .and_then(|chat| self.contacts.sends.take_line(chat)),
         }
     }
 }

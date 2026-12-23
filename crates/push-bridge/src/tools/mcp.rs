@@ -2,8 +2,8 @@
 //! 2.0) that Coda starts from the `.mcp.json` the Coda backend writes. It offers the
 //! bridge's actions as tools and forwards each call over the tools endpoint
 //! ([`super::ENDPOINT_ENV`]) with the run's token ([`super::TOKEN_ENV`]); the result is
-//! the tool's text (the [`ActionResult`] as JSON), an error for every code but `done` and
-//! `waiting_for_owner`.
+//! the tool's text (the [`ActionResult`] as JSON), an error for every code but `done`,
+//! `queued` and `waiting_for_owner`.
 
 use std::io;
 use std::sync::Arc;
@@ -37,10 +37,14 @@ pub(crate) const METHOD_NOT_FOUND: i64 = -32601;
 /// What the model is told about the tools' results.
 const INSTRUCTIONS: &str = "\
 These tools act on push-messenger for your owner: messages, images, contact requests, groups \
-and calls. Each returns JSON {code, detail, ...}. code \"done\": carried out. \
+and calls. Each returns JSON {code, detail, ...}. code \"done\": carried out; a message has \
+reached the server. \"queued\": the server has not confirmed it yet; do not send it again. \
 \"waiting_for_owner\": your owner decides; the bridge finishes it once approved (do not \
 retry; \"outgoing\" lists what waits). Errors: \"not_allowed_by_owner\" (your owner turned \
-it off), \"rate_limited\" (retry after retry_after_s seconds), \"paused\" (the chat is \
+it off), \"rate_limited\" (not carried out and not queued: try again after retry_after_s \
+seconds, not before; if it is not needed, end your turn). A long message goes in parts: when the detail says \
+that not all of it was sent, do not send the whole message again, only what is missing. \
+Other errors: \"paused\" (the chat is \
 paused until a person writes), \"not_found\", \"not_contact\" (send request_contact \
 first; if you are contacts already, the chat is closed: do not try again), \"not_allowed\", \
 \"unavailable\", \"failed\".";
@@ -252,7 +256,10 @@ async fn forward(connector: &dyn Connector, token: &str, action: &Action) -> Val
 
 pub(crate) fn tool_result(result: &ActionResult) -> Value {
     let text = serde_json::to_string(result).expect("a result serializes");
-    let ok = matches!(result.code, ActionCode::Done | ActionCode::WaitingForOwner);
+    let ok = matches!(
+        result.code,
+        ActionCode::Done | ActionCode::Queued | ActionCode::WaitingForOwner
+    );
     tool_text(&text, !ok)
 }
 
@@ -401,6 +408,28 @@ mod tests {
             LATEST_PROTOCOL_VERSION
         );
         assert_eq!(client.request("ping", json!({})).await["result"], json!({}));
+    }
+
+    #[tokio::test]
+    async fn the_instructions_say_what_a_refused_and_a_queued_message_mean() {
+        let mut client = Client::start(endpoint(&[]));
+        let response = client.request("initialize", json!({})).await;
+        let instructions = response["result"]["instructions"].as_str().unwrap();
+        for part in [
+            "\"queued\": the server has not confirmed it yet; do not send it again",
+            "\"rate_limited\" (not carried out and not queued: try again after retry_after_s \
+             seconds, not before; if it is not needed, end your turn)",
+            "do not send the whole message again, only what is missing",
+        ] {
+            assert!(instructions.contains(part), "{instructions}");
+        }
+    }
+
+    #[test]
+    fn a_queued_message_is_no_tool_error() {
+        let queued: ActionResult =
+            serde_json::from_value(json!({ "code": "queued", "detail": "d" })).unwrap();
+        assert_eq!(tool_result(&queued)["isError"], false);
     }
 
     #[tokio::test]

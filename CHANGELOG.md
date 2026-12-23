@@ -25,6 +25,12 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Changed
 
+- **Agents hear when their message was refused.** The tools `send_message`, `notify_owner`,
+  `send_image` and `send_file` answer `done` only when the server has the message. A refusal reaches
+  Coda or Claude with its reason and the wait. Without an answer in 10 seconds the result is the new
+  code `queued`. A refused normal answer is not sent again. The owner gets one note, at most
+  one an hour about the limit, and the agent one line with the next text of that chat. When only some
+  parts of a long message were refused, the text says which. See docs/agent-bridge.md, §21.
 - **Coda writes to your other agents without asking.** The bridge shows no card for a message to
   an accepted contact that is also your agent. Your agents can then answer each other without a
   person. Set `loop_guard_turns` to limit that. You are still asked while other contacts may

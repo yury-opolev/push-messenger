@@ -118,11 +118,13 @@ pub(super) fn started(provenance: AgentProvenance) -> Event {
 
 /// A backend's action, noted when it starts, so its record has what it asked and how long
 /// it took when the server answers.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ActionNote {
     pub kind: &'static str,
+    /// The action's id in the trail, unless the server gave it one.
+    id: Uuid,
     arguments: Option<Value>,
-    pub(super) started: Instant,
+    pub(crate) started: Instant,
 }
 
 impl ActionNote {
@@ -130,6 +132,7 @@ impl ActionNote {
     pub fn of(action: &Action, image: Option<String>) -> Self {
         Self {
             kind: action.kind(),
+            id: Uuid::now_v7(),
             arguments: arguments_of(action, image),
             started: Instant::now(),
         }
@@ -189,7 +192,7 @@ pub(super) fn tool_call(note: ActionNote, result: &ActionResult) -> Event {
         .action_id
         .as_deref()
         .and_then(|id| id.parse().ok())
-        .unwrap_or_else(Uuid::now_v7);
+        .unwrap_or(note.id);
     let target = result
         .conversation
         .as_deref()
@@ -282,6 +285,7 @@ mod tests {
     fn the_outcome_table_follows_what_the_policy_did() {
         let cases = [
             (ActionCode::Done, AgentOutcome::Allowed, ""),
+            (ActionCode::Queued, AgentOutcome::Allowed, ""),
             (
                 ActionCode::WaitingForOwner,
                 AgentOutcome::Held,

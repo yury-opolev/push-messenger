@@ -3,7 +3,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::time::Duration;
 
-use push_sdk::{ClientMsgId, ContactState, ConversationId, Message, SdkError, UserId};
+use push_sdk::{ClientMsgId, ContactState, ConversationId, Event, Message, SdkError, UserId};
 
 use super::{Peer, Range, TestMessenger};
 
@@ -19,6 +19,10 @@ pub(super) struct Script {
     delay: Duration,
     /// Chats the server has and this device does not know yet.
     unstored: HashSet<ConversationId>,
+    /// The server's word on each send, while a test holds it back.
+    outcomes: Option<VecDeque<Event>>,
+    /// How long the client takes to say that a file or an image is queued.
+    queueing: Duration,
 }
 
 impl TestMessenger {
@@ -71,6 +75,51 @@ impl TestMessenger {
             return Err(SdkError::Invalid("no such conversation".to_owned()));
         }
         Ok(ClientMsgId::new())
+    }
+
+    /// From now on the server's word on a send comes when the test releases it.
+    pub fn hold_outcomes(&self) {
+        self.lock().script.outcomes = Some(VecDeque::new());
+    }
+
+    /// From now on a file or an image is queued `delay` before the core hears of it.
+    pub fn delay_queueing(&self, delay: Duration) {
+        self.lock().script.queueing = delay;
+    }
+
+    pub(super) async fn tell_queued(&self, id: ClientMsgId) -> Result<ClientMsgId, SdkError> {
+        let delay = self.lock().script.queueing;
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        Ok(id)
+    }
+
+    /// The oldest outcome held back reaches the core.
+    pub fn release_outcome(&self) {
+        let mut recorded = self.lock();
+        let held = recorded.script.outcomes.as_mut();
+        let event = held.and_then(VecDeque::pop_front).expect("an outcome");
+        drop(recorded);
+        self.inject(event);
+    }
+
+    /// Every outcome held back reaches the core.
+    pub fn release_outcomes(&self) {
+        let held = self.lock().script.outcomes.replace(VecDeque::new());
+        held.into_iter()
+            .flatten()
+            .for_each(|event| self.inject(event));
+    }
+
+    /// The server's word on a send.
+    pub(super) fn outcome(&self, event: Event) {
+        let mut recorded = self.lock();
+        if let Some(held) = recorded.script.outcomes.as_mut() {
+            return held.push_back(event);
+        }
+        drop(recorded);
+        self.inject(event);
     }
 
     async fn think(&self) {

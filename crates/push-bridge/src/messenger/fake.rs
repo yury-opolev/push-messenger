@@ -180,7 +180,7 @@ impl TestMessenger {
 
     /// The next call of `method` (`lookup`, `request_contact`, `open_direct`, `send_rich`,
     /// `create_group`, `add_members`, `outgoing_actions`, `agent_settings`) fails with
-    /// `error`.
+    /// `error`. `text`: the server refuses the next plain text after it was queued.
     pub fn fail_next(&self, method: &'static str, error: SdkError) {
         self.lock()
             .failures
@@ -489,7 +489,7 @@ impl TestMessenger {
         message.message_id = None;
         self.inject(Event::MessageAdded(message.clone()));
         match refusal {
-            Some(error) => self.inject(Event::SendFailed {
+            Some(error) => self.outcome(Event::SendFailed {
                 conversation_id: conversation,
                 client_msg_id: id,
                 kind: OutboxKind::Send,
@@ -502,7 +502,7 @@ impl TestMessenger {
                 if let Some(message_id) = message_id {
                     self.lock().stored.insert(id, message_id);
                 }
-                self.inject(Event::MessageSent(message));
+                self.outcome(Event::MessageSent(message));
             }
         }
     }

@@ -10,6 +10,7 @@ use push_sdk::{
 };
 use tokio::time::Instant;
 
+use super::inbound::Early;
 use super::{BridgeError, Core, Input, Internal, PRIVATE, retry_delay};
 use crate::backend::{
     Answer, BackendError, Capability, ErrorKind, STEERING_IMAGES_UNSUPPORTED, SteerOutcome,
@@ -246,6 +247,7 @@ impl<M: Messenger> Core<M> {
             }
             return self.owner_read(&input.seqs);
         }
+        let input = self.with_undelivered(input);
         self.send_input(input).await;
     }
 
@@ -456,9 +458,10 @@ impl<M: Messenger> Core<M> {
     /// The server refused a card: its request is declined.
     async fn send_failed(&mut self, id: ClientMsgId, error: &SdkError) {
         tracing::warn!(event = "send_refused", code = error.code());
-        if self.file_failed(id, error.code()) {
+        if self.send_refused(id, error) {
             return;
         }
+        self.keep_early(id, Early::Failed(error.clone()));
         let Some(index) = self
             .open
             .iter()

@@ -211,6 +211,14 @@ impl Trail {
         self.wake_if_full();
     }
 
+    /// A tool call recorded already ended otherwise: a second record of the same action. The
+    /// turn it belongs to may be over, so it names none.
+    pub fn tool_call_later(&self, note: ActionNote, result: &ActionResult, at_ms: i64) {
+        let event = events::tool_call(note, result);
+        self.lock().note(at_ms, None, event);
+        self.wake_if_full();
+    }
+
     /// A person answered a request of the backend, or it expired. `opened_ms`: when it was
     /// shown.
     pub fn permission(

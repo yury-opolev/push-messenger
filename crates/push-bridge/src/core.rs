@@ -3,6 +3,7 @@
 //! to push-messenger through a [`Messenger`].
 
 mod acting;
+mod agent_sends;
 mod calling;
 mod clock;
 mod contact_book;
@@ -602,15 +603,6 @@ impl<M: Messenger> Core<M> {
         }
     }
 
-    /// Sets the peek's state of `card` (if any).
-    fn peek_card(&self, card: Option<ClientMsgId>, state: CardState) {
-        if let Some(card) = card {
-            self.control.record(|ring| {
-                ring.card_state(card, state);
-            });
-        }
-    }
-
     /// Changes the state file; a failed save is logged.
     fn save(&self, change: impl FnOnce(&mut State)) {
         if self.state.update(change).is_err() {
@@ -692,7 +684,7 @@ impl<M: Messenger> Core<M> {
             Internal::Dialed { result } => self.dialed(result).await,
             Internal::Contact(done) => self.contact_done(done).await,
             Internal::Acted { note, reply, acted } => self.acted(note, reply, acted).await,
-            Internal::ApprovedChat { kind, result } => self.approved_send(kind, result),
+            Internal::ApprovedChat { pending, result } => self.approved_send(pending, result),
             Internal::Reconciled { result } => self.reconciled(result).await,
             Internal::Settings { result } => self.settings_read(result),
         }
@@ -702,6 +694,7 @@ impl<M: Messenger> Core<M> {
         self.poll_turn();
         self.expire_requests().await;
         self.expire_contact_requests();
+        self.expire_sends();
         self.note_unhandled();
         self.read_started();
         self.tell_lost();
@@ -742,6 +735,7 @@ impl<M: Messenger> Core<M> {
             self.reply("Declined: the bridge was stopped.");
         }
         self.close_contact_requests().await;
+        self.close_sends();
         self.update_activity(false).await;
         self.publish();
         self.backend.stop().await;

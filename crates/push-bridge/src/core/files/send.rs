@@ -6,11 +6,13 @@
 use std::path::{Path, PathBuf};
 
 use push_sdk::{
-    ClientMsgId, ConversationId, FileSource, MAX_FILE_BYTES, Message, OutgoingFile, UserId,
+    ClientMsgId, ConversationId, FileSource, MAX_FILE_BYTES, Message, OutgoingFile, SdkError,
+    UserId,
 };
 use tokio::sync::oneshot;
 
 use super::super::acting::Acted;
+use super::super::agent_sends::{Asked, Kind, SentTo};
 use super::super::inbound::Early;
 use super::super::recipient::find;
 use super::super::{Core, Internal};
@@ -20,17 +22,9 @@ use crate::files::text;
 use crate::messenger::Messenger;
 use crate::trail::ActionNote;
 
-/// Where a `send_file` goes: its conversation, how the result names it, and the handle of
-/// an agent it is.
-pub(in crate::core) struct Addressee {
-    conversation: ConversationId,
-    label: String,
-    agent: Option<String>,
-}
-
 /// The file is staged and the addressee found: the loop guard decides next.
 pub(in crate::core) struct Ready {
-    to: Addressee,
+    to: SentTo,
     file: OutgoingFile,
     caption: String,
 }
@@ -39,7 +33,7 @@ pub(in crate::core) struct Ready {
 pub(in crate::core) struct Sent {
     id: ClientMsgId,
     caption: String,
-    to: Addressee,
+    to: SentTo,
     staged: PathBuf,
 }
 
@@ -64,7 +58,7 @@ impl<M: Messenger> Core<M> {
         path: String,
         caption: Option<String>,
         to: Target,
-        (note, reply): (ActionNote, oneshot::Sender<ActionResult>),
+        (note, reply): Asked,
     ) {
         let job = Job {
             path,
@@ -100,8 +94,8 @@ impl<M: Messenger> Core<M> {
             return;
         }
         // Counted now, so that sends racing each other cannot overshoot the guard.
-        if let Some(handle) = &to.agent {
-            self.agent_turn(to.conversation, handle);
+        if to.kind == Kind::Agent {
+            self.agent_turn(to.conversation, &to.handle);
         }
         let messenger = self.messenger.clone();
         tokio::spawn(async move {
@@ -123,47 +117,52 @@ impl<M: Messenger> Core<M> {
         });
     }
 
-    /// The file was queued: it is told about if the server refuses it, it shows in the peek
-    /// when it is the owner's chat, and an agent's chat counts a turn.
-    pub(in crate::core) fn file_sent(&mut self, sent: Sent) -> ActionResult {
+    /// The file was queued: it shows in the peek when it is the owner's chat, and the tool is
+    /// answered once the server took or refused it.
+    pub(in crate::core) fn file_sent(&mut self, sent: Sent, asked: Asked) {
         let Sent {
             id,
             caption,
             to,
             staged,
         } = sent;
-        match self.intake.take_early(id) {
-            // The outcome came before this note did.
-            Some(early) => {
-                discard(&staged);
-                if let Early::Failed(code) = early {
-                    self.file_refused_by_server(&code);
-                }
-            }
-            None => {
-                self.intake.sent_files.insert(id, staged);
-            }
-        }
+        self.intake.sent_files.insert(id, staged);
         if to.conversation == self.conversation {
             let time = self.clock.now_ms();
             self.control
                 .record(|ring| ring.agent_text(time, Some(id), &text::peek_text(1, &caption)));
         }
-        ActionResult::done(format!("the file was sent to {}", to.label))
-            .with_conversation(to.conversation.to_string())
+        let done = format!("the file was sent to {}", to.name());
+        self.attachment_queued((to, id), true, &done, asked);
     }
 
-    /// The server refused message `id`: when it carried a file, its copy goes and the owner
-    /// is told, in plain words. Whether it did.
-    pub(in crate::core) fn file_failed(&mut self, id: ClientMsgId, code: &str) -> bool {
-        let Some(staged) = self.intake.sent_files.remove(&id) else {
-            self.intake
-                .early(id, Early::Failed(code.to_owned()), self.clock.now_ms());
-            return false;
-        };
-        discard(&staged);
-        self.file_refused_by_server(code);
-        true
+    /// The server refused message `id` for good. The copy of a file in it goes, and the owner
+    /// is told in plain words; of the limit between agents they get another note. Whether it
+    /// was a message of the backend.
+    pub(in crate::core) fn send_refused(&mut self, id: ClientMsgId, error: &SdkError) -> bool {
+        let is_file = self.discard_sent(id);
+        if is_file && error.code() != "rate_limited" {
+            self.file_refused_by_server(error.code());
+        }
+        self.send_decided(id, Some(error)) || is_file
+    }
+
+    /// The server stored message `id`. Whether it was a message of the backend.
+    pub(in crate::core) fn send_taken(&mut self, id: ClientMsgId) -> bool {
+        let is_file = self.discard_sent(id);
+        self.send_decided(id, None) || is_file
+    }
+
+    /// Deletes the copy of the file in message `id`, if it carries one.
+    fn discard_sent(&mut self, id: ClientMsgId) -> bool {
+        let staged = self.intake.sent_files.remove(&id);
+        staged.inspect(|staged| discard(staged)).is_some()
+    }
+
+    /// An outcome that nobody follows may be of a file or an image whose tool is not that
+    /// far yet: it is kept for a short while.
+    pub(in crate::core) fn keep_early(&mut self, id: ClientMsgId, outcome: Early) {
+        self.intake.early(id, outcome, self.clock.now_ms());
     }
 
     /// The owner is told that the server refused a file the agent sent.
@@ -172,12 +171,12 @@ impl<M: Messenger> Core<M> {
         self.reply(&text::not_sent(code));
     }
 
-    /// A message of the agent was stored: the copy of a file in it is not needed any more.
+    /// A message of the agent was stored.
     pub(in crate::core) fn message_sent(&mut self, message: &Message) {
         let id = message.client_msg_id;
-        match self.intake.sent_files.remove(&id) {
-            Some(staged) => discard(&staged),
-            None => self.intake.early(id, Early::Stored, self.clock.now_ms()),
+        self.contacts.sends.went_through(message.conversation_id);
+        if !self.send_taken(id) {
+            self.keep_early(id, Early::Stored);
         }
         self.cards.sent(message);
         self.left_told(message);
@@ -235,16 +234,11 @@ async fn addressee<M: Messenger + ?Sized>(
     owner: UserId,
     own: ConversationId,
     to: &Target,
-) -> Result<Addressee, ActionResult> {
-    let here = |conversation: ConversationId, label: &str| Addressee {
-        conversation,
-        label: label.to_owned(),
-        agent: None,
-    };
+) -> Result<SentTo, ActionResult> {
     match to {
-        Target::Owner => Ok(here(own, "the owner")),
+        Target::Owner => Ok(SentTo::owner(own)),
         Target::Group(group) => match messenger.is_group_member(*group).await {
-            Ok(true) => Ok(here(*group, &group_name(*group))),
+            Ok(true) => Ok(SentTo::group(*group)),
             Ok(false) => Err(ActionResult::new(
                 ActionCode::NotFound,
                 format!("not a member of {}", group_name(*group)),
@@ -254,14 +248,12 @@ async fn addressee<M: Messenger + ?Sized>(
         Target::Handle(handle) => {
             let peer = find(messenger, handle).await?;
             if peer.user_id == owner {
-                return Ok(here(own, "the owner"));
+                return Ok(SentTo::owner(own));
             }
             let opened = messenger.open_direct(peer.user_id).await;
             let conversation =
                 opened.map_err(|error| waiting_note(ActionResult::from_sdk(&error)))?;
-            let mut found = here(conversation, &format!("@{}", peer.handle));
-            found.agent = peer.agent.then_some(peer.handle);
-            Ok(found)
+            Ok(SentTo::user(conversation, peer.handle, peer.agent))
         }
     }
 }

@@ -1,8 +1,8 @@
 //! Bridge actions in the core (spec 2026-11-09 proactive agents §7.1, §7.3): a backend's
 //! [`BackendEvent::Action`](crate::backend::BackendEvent::Action) runs here, inside or
 //! outside a turn. Whatever needs the server runs in a task and comes back as
-//! [`Internal::Acted`]; the core then sends (the loop guard's place, see
-//! [`Core::loop_refusal`]), places a call or keeps what an approval still needs.
+//! [`Internal::Acted`]; the core then sends ([`super::agent_sends`]), places a call or keeps
+//! what an approval still needs.
 //!
 //! Actions waiting for the owner are kept in `state.json` (`pending_actions`) by their id
 //! and finished when the server reports the owner's decision
@@ -16,13 +16,13 @@ use push_sdk::{ClientMsgId, ConversationId, OutgoingAction, OutgoingState, SdkEr
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
+use super::agent_sends::{Asked, SentTo};
 use super::recipient::find;
 use super::{Core, Internal, calling::Purpose, contact_calls::Caller, contact_detail::requested};
 use crate::actions::{
     Action, ActionCode, ActionRequest, ActionResult, Target, group_name, parse_group,
 };
 use crate::messenger::{Messenger, Peer};
-use crate::render::formatted_bodies;
 use crate::state::{PendingAction, PendingKind};
 use crate::trail::ActionNote;
 
@@ -41,14 +41,8 @@ pub(super) enum Acted {
         result: ActionResult,
         pending: PendingKind,
     },
-    /// Send `text` into `conversation`: plain to an agent, a rich reply to a person or a
-    /// group; `to` names it in the result.
-    Deliver {
-        conversation: ConversationId,
-        to: String,
-        agent: bool,
-        text: String,
-    },
+    /// Send `text` to `to`: plain to an agent, a rich reply to a person or a group.
+    Deliver { to: SentTo, text: String },
     /// A message to the owner (a handle that turned out to be the owner's).
     ToOwner { text: String },
     /// A call to the owner.
@@ -68,7 +62,7 @@ impl<M: Messenger> Core<M> {
     pub(super) async fn start_action(&mut self, ActionRequest { action, reply }: ActionRequest) {
         let note = self.trail_note(&action);
         let acted = match action {
-            Action::NotifyOwner { text } => Acted::Finished(self.notify_owner(&text)),
+            Action::NotifyOwner { text } => return self.notify_owner(&text, (note, reply)),
             Action::SendMessage {
                 to: Target::Owner,
                 text,
@@ -119,16 +113,14 @@ impl<M: Messenger> Core<M> {
                 }
                 result
             }
-            Acted::Deliver {
-                conversation,
-                to,
-                agent,
-                text,
-            } => self.deliver_text(conversation, &to, agent, &text),
-            Acted::ToOwner { text } => self.send_to_owner(&text),
-            Acted::ImageSent { id, caption } => self.image_sent(id, &caption),
+            // Answered once the server took or refused the message.
+            Acted::Deliver { to, text } => return self.deliver_text(to, &text, (note, reply)),
+            Acted::ToOwner { text } => return self.send_to_owner(&text, (note, reply)),
+            Acted::ImageSent { id, caption } => {
+                return self.image_sent(id, &caption, (note, reply));
+            }
             Acted::FileReady(ready) => return self.file_ready(note, reply, *ready),
-            Acted::FileSent(sent) => self.file_sent(sent),
+            Acted::FileSent(sent) => return self.file_sent(sent, (note, reply)),
             Acted::CallOwner { reason } => self.call_owner_for_agent(reason).await,
             Acted::CallContact { peer, reason } => {
                 // Answered once the server took or refused the invite.
@@ -136,6 +128,11 @@ impl<M: Messenger> Core<M> {
                 return self.call_contact(peer, reason, caller).await;
             }
         };
+        self.finish_action((note, reply), result);
+    }
+
+    /// The action is done: its result goes into the trail and back to the backend.
+    pub(super) fn finish_action(&self, (note, reply): Asked, result: ActionResult) {
         tracing::info!(
             event = "agent_action",
             kind = note.kind,
@@ -143,46 +140,6 @@ impl<M: Messenger> Core<M> {
         );
         self.trail_action(note, &result);
         let _ = reply.send(result);
-    }
-
-    /// Sends the backend's `text` into `conversation`: plain text to an agent (a turn
-    /// for its backend, counted by the loop guard), a rich reply to a person or a group.
-    fn deliver_text(
-        &mut self,
-        conversation: ConversationId,
-        to: &str,
-        agent: bool,
-        text: &str,
-    ) -> ActionResult {
-        if let Some(refused) = self.loop_refusal(conversation) {
-            return refused;
-        }
-        let sent = if agent {
-            self.messenger
-                .send_text(conversation, text)
-                .map(|_| self.agent_turn(conversation, to.trim_start_matches('@')))
-                .map_err(|error| error.code().to_owned())
-        } else {
-            formatted_bodies(None, text, self.format)
-                .iter()
-                .try_for_each(|body| {
-                    self.messenger
-                        .send_rich(conversation, body)
-                        .map(drop)
-                        .map_err(|error| error.code().to_owned())
-                })
-        };
-        match sent {
-            Ok(()) => {
-                let conversation = if to.starts_with(crate::actions::GROUP_PREFIX) {
-                    to.to_owned()
-                } else {
-                    conversation.to_string()
-                };
-                ActionResult::done(format!("sent to {to}")).with_conversation(conversation)
-            }
-            Err(code) => ActionResult::failed(format!("the message could not be sent ({code})")),
-        }
     }
 
     /// `call` to the owner: dialed as for a request (one call at a time, voice ready, the
@@ -268,7 +225,7 @@ impl<M: Messenger> Core<M> {
         let what = pending.kind.describe();
         match action.state {
             OutgoingState::Approved => {
-                self.approved(pending.kind, action.conversation, action.resolved_at_ms)
+                self.approved(pending, action.conversation, action.resolved_at_ms)
                     .await;
             }
             OutgoingState::OwnerDeclined | OutgoingState::Expired => {
@@ -291,12 +248,16 @@ impl<M: Messenger> Core<M> {
     /// The owner approved (at `resolved_at_ms`, when known): what was held is done now.
     async fn approved(
         &mut self,
-        kind: PendingKind,
+        pending: PendingAction,
         conversation: Option<ConversationId>,
         resolved_at_ms: Option<i64>,
     ) {
-        match kind {
-            PendingKind::Send { .. } => self.open_approved_chat(kind),
+        let created_at_ms = pending.created_at_ms;
+        match pending.kind {
+            kind @ PendingKind::Send { .. } => self.open_approved_chat(PendingAction {
+                kind,
+                created_at_ms,
+            }),
             PendingKind::Call {
                 target,
                 handle,
@@ -347,62 +308,19 @@ impl<M: Messenger> Core<M> {
 
     /// Opens the approved chat, also when the server names it: the server opened it, but
     /// the client sends nothing into a chat that it did not ask for or list itself.
-    fn open_approved_chat(&mut self, kind: PendingKind) {
-        let PendingKind::Send { target, .. } = &kind else {
+    fn open_approved_chat(&mut self, pending: PendingAction) {
+        let PendingKind::Send { target, .. } = &pending.kind else {
             return;
         };
         let Ok(target) = target.parse::<UserId>() else {
-            return self.approved_send(kind, Err(SdkError::Invalid("target".into())));
+            return self.approved_send(pending, Err(SdkError::Invalid("target".into())));
         };
         let messenger = self.messenger.clone();
         let internal = self.internal.clone();
         tokio::spawn(async move {
             let result = messenger.open_direct(target).await;
-            let _ = internal.send(Internal::ApprovedChat { kind, result });
+            let _ = internal.send(Internal::ApprovedChat { pending, result });
         });
-    }
-
-    /// An approved chat is open (or could not be opened): the held text goes into it.
-    pub(super) fn approved_send(
-        &mut self,
-        kind: PendingKind,
-        conversation: Result<ConversationId, SdkError>,
-    ) {
-        let PendingKind::Send {
-            handle,
-            texts,
-            agent,
-            ..
-        } = kind
-        else {
-            return;
-        };
-        let to = format!("@{handle}");
-        let result = match conversation {
-            Ok(conversation) => texts
-                .iter()
-                .map(|text| self.deliver_text(conversation, &to, agent, text))
-                .find(|result| result.code != ActionCode::Done)
-                .unwrap_or_else(|| ActionResult::done(format!("sent to {to}"))),
-            Err(error) => ActionResult::from_sdk(&error),
-        };
-        tracing::info!(
-            event = "agent_action",
-            kind = "send_message",
-            code = result.code.as_str()
-        );
-        let what = match texts.len() {
-            1 => "message".to_owned(),
-            count => format!("{count} messages"),
-        };
-        if result.code == ActionCode::Done {
-            self.reply(&format!("Owner approved: {what} to @{handle} sent."));
-        } else {
-            self.reply(&format!(
-                "Owner approved the chat with @{handle}, but the message was not sent: {}.",
-                result.summary()
-            ));
-        }
     }
 
     /// At start-up and after a reconnect: kept actions older than 48 hours are dropped,
@@ -497,9 +415,7 @@ async fn run_checked<M: Messenger + ?Sized>(
             text,
         } => match messenger.is_group_member(group).await {
             Ok(true) => Acted::Deliver {
-                conversation: group,
-                to: group_name(group),
-                agent: false,
+                to: SentTo::group(group),
                 text,
             },
             Ok(false) => Acted::Finished(ActionResult::new(
@@ -583,9 +499,7 @@ async fn run_checked<M: Messenger + ?Sized>(
 async fn message_to<M: Messenger + ?Sized>(messenger: &M, peer: Peer, text: String) -> Acted {
     match messenger.open_direct(peer.user_id).await {
         Ok(conversation) => Acted::Deliver {
-            conversation,
-            to: format!("@{}", peer.handle),
-            agent: peer.agent,
+            to: SentTo::user(conversation, peer.handle, peer.agent),
             text,
         },
         Err(error) => refused(

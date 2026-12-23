@@ -31,8 +31,8 @@ pub(super) struct Intake {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Early {
     Stored,
-    /// Refused by the server with this code.
-    Failed(String),
+    /// Refused by the server for good.
+    Failed(SdkError),
 }
 
 /// How long an early outcome is kept, and how many.
@@ -181,12 +181,9 @@ mod tests {
     fn an_early_outcome_is_kept_once_for_a_while_and_in_small_number() {
         let mut intake = Intake::default();
         let (a, b) = (ClientMsgId::new(), ClientMsgId::new());
-        intake.early(a, Early::Failed("type_not_allowed".into()), 0);
+        intake.early(a, Early::Failed(SdkError::Offline), 0);
         intake.early(b, Early::Stored, 10_000);
-        assert_eq!(
-            intake.take_early(a),
-            Some(Early::Failed("type_not_allowed".into()))
-        );
+        assert_eq!(intake.take_early(a), Some(Early::Failed(SdkError::Offline)));
         assert_eq!(intake.take_early(a), None, "once");
         intake.early(a, Early::Stored, 20_000);
         intake.early(ClientMsgId::new(), Early::Stored, 45_000);
