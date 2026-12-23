@@ -2,6 +2,7 @@
 
 mod contact;
 mod process;
+mod system_context;
 
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
@@ -281,6 +282,9 @@ struct Session {
     /// Coda advertised `steering.images` at `initialize`: a steer may carry images (an
     /// engine without it ignores them and takes the text alone).
     steering_images: AtomicBool,
+    /// The session id once Coda advertised `session.systemContext` at `initialize`; held
+    /// across each update of the audit line, so the last one wins.
+    system_context: tokio::sync::Mutex<Option<String>>,
     /// Open requests from Coda, by local key: sending declines.
     requests: Mutex<HashMap<u64, oneshot::Sender<()>>>,
     next_request: AtomicU64,
@@ -310,6 +314,7 @@ impl Session {
             kill: Mutex::new(Some(spawned.kill)),
             tracker: Mutex::new(Tracker::default()),
             steering_images: AtomicBool::new(false),
+            system_context: tokio::sync::Mutex::new(None),
             requests: Mutex::new(HashMap::new()),
             next_request: AtomicU64::new(1),
             events,
@@ -996,9 +1001,9 @@ pub struct CodaBackend {
     tools_written: AtomicBool,
     /// The bridge's tools in that process, if no other server can have their names.
     own_tools: Mutex<Option<OwnTools>>,
-    /// The owner's chat is recorded for audit: Coda's serve protocol has no system context
-    /// to add to, so each owner prompt and steer starts with the recorded line.
-    recorded: AtomicBool,
+    /// The owner's chat is recorded for audit: each owner prompt and steer starts with the
+    /// recorded line, and a Coda with a system context gets it there too.
+    recorded: Arc<AtomicBool>,
     /// Each Coda process has a goal from its start.
     starts_with_goal: bool,
 }
@@ -1049,7 +1054,7 @@ impl CodaBackend {
             connections: None,
             tools_written: AtomicBool::new(false),
             own_tools: Mutex::default(),
-            recorded: AtomicBool::new(false),
+            recorded: Arc::new(AtomicBool::new(false)),
             starts_with_goal: false,
         }
     }
@@ -1141,13 +1146,7 @@ impl CodaBackend {
             other => other?,
         };
         let session_id = opened_id(&result)?;
-        if supported(&result, "state.turnEvents") {
-            lock(&session.tracker).state_events = true;
-        }
-        let steering_images = supported(&result, "steering.images");
-        session
-            .steering_images
-            .store(steering_images, Ordering::SeqCst);
+        session.note_capabilities(&result, &session_id).await;
         let version = version_text(&result);
         *lock(&session.version) = version.clone();
         if *lock(&session.mode) != Some(options.permission_mode) {
@@ -1289,6 +1288,7 @@ impl Backend for CodaBackend {
 
     fn set_recorded(&self, recorded: bool) {
         self.recorded.store(recorded, Ordering::SeqCst);
+        self.push_audit_line();
     }
 
     async fn prompt(&self, text: &str) -> Result<(), BackendError> {

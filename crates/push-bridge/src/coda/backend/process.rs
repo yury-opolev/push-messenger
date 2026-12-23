@@ -118,6 +118,7 @@ impl CodaBackend {
         if session.is_opened.swap(true, Ordering::SeqCst) {
             return;
         }
+        session.sync_audit_line(&self.recorded).await;
         let choice = std::mem::take(&mut *lock(&session.choice));
         if let Some(model) = choice.model {
             self.say_if_lost(Self::set_model(session, model.clone()).await, &model);
