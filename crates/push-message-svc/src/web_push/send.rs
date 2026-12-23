@@ -1,8 +1,9 @@
 //! The client that hands a message to a push service (RFC 8030).
 //!
-//! It speaks only HTTPS, connects only to public addresses, follows no redirect, uses no proxy
-//! and reads nothing of an answer but its status and headers. Its log names the service and
-//! what happened, and never the address, the keys or the message.
+//! It speaks only HTTPS, connects only to the public addresses of a name, follows no redirect,
+//! uses no proxy and reads nothing of an answer but its status and headers. An IP address in
+//! place of a name needs no lookup, so the client would not stop it: [`Endpoint::parse`] does.
+//! The log names the service and what happened, and never the address, the keys or the message.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,10 +19,14 @@ use tokio::time::Instant;
 use super::encrypt::{SubscriberKeys, seal};
 use super::endpoint::Endpoint;
 use super::resolver::{PublicResolver, SystemResolver};
+use super::tokens::Tokens;
 use super::vapid::Vapid;
 
 /// The longest that one try may take, from the name lookup to the answer.
 const TRY_TIMEOUT: Duration = Duration::from_secs(5);
+/// A message with less time left is not sent. Its TTL would be 0, which Apple refuses, and
+/// nobody could still act on it.
+const SHORTEST_TIME_TO_LIVE: Duration = Duration::from_secs(1);
 /// How long to wait before the second try when the service does not say.
 const DEFAULT_RETRY_DELAY: Duration = Duration::from_secs(1);
 /// The longest topic (RFC 8030, section 5.4).
@@ -70,7 +75,7 @@ pub enum Outcome {
     Rejected(StatusCode),
     /// No answer: no public address, no connection or no time left.
     Unreachable,
-    /// The deadline passed before a try could start.
+    /// The deadline passed, or the message lost its use, before a first try could start.
     TooLate,
     /// It could not be encrypted or signed, so nothing was sent.
     NotSealed,
@@ -116,7 +121,7 @@ impl Outcome {
 /// Sends messages to push services.
 pub struct PushClient {
     http: Client,
-    vapid: Vapid,
+    tokens: Tokens,
 }
 
 /// A request that is ready to go. A second try sends the same bytes.
@@ -138,7 +143,10 @@ impl PushClient {
     /// A client that signs with `vapid`. Fails when TLS cannot be set up.
     pub fn new(vapid: Vapid) -> reqwest::Result<Self> {
         let http = http_client(PublicResolver(SystemResolver)).build()?;
-        Ok(Self { http, vapid })
+        Ok(Self {
+            http,
+            tokens: Tokens::new(vapid),
+        })
     }
 
     /// Encrypts `message` for `subscriber` and hands it to the push service. Tries a second time
@@ -150,6 +158,9 @@ impl PushClient {
         message: &Message<'_>,
     ) -> Outcome {
         let outcome = self.deliver(endpoint, subscriber, message).await;
+        if outcome == Outcome::Accepted {
+            self.tokens.confirm(&endpoint.audience());
+        }
         tracing::info!(
             service = endpoint.service().name(),
             outcome = outcome.name(),
@@ -174,7 +185,10 @@ impl PushClient {
             return first.outcome;
         };
         tokio::time::sleep(delay).await;
-        self.try_once(&prepared).await.outcome
+        match self.try_once(&prepared).await.outcome {
+            Outcome::TooLate => first.outcome,
+            outcome => outcome,
+        }
     }
 
     fn prepare<'a>(
@@ -184,11 +198,8 @@ impl PushClient {
         message: &'a Message<'a>,
     ) -> Option<Prepared<'a>> {
         let authorization = self
-            .vapid
-            .authorization(&endpoint.audience(), Utc::now())
-            .ok()?;
-        let mut authorization = HeaderValue::from_str(&authorization).ok()?;
-        authorization.set_sensitive(true);
+            .tokens
+            .authorization(&endpoint.audience(), Utc::now())?;
         Some(Prepared {
             endpoint,
             message,
@@ -199,10 +210,12 @@ impl PushClient {
 
     async fn try_once(&self, prepared: &Prepared<'_>) -> Answer {
         let now = Instant::now();
-        let Some(timeout) = try_timeout(prepared.message.deadline, now) else {
+        let time_to_live = prepared.message.expires_at.saturating_duration_since(now);
+        let Some(timeout) = try_timeout(prepared.message.deadline, now)
+            .filter(|_| time_to_live >= SHORTEST_TIME_TO_LIVE)
+        else {
             return Answer::last(Outcome::TooLate);
         };
-        let time_to_live = prepared.message.expires_at.saturating_duration_since(now);
         let request = self
             .http
             .post(prepared.endpoint.as_str())
@@ -239,7 +252,8 @@ impl Answer {
     }
 }
 
-/// The rules for every connection. The names are looked up by `resolver` alone.
+/// The rules for every connection. Every name is looked up by `resolver` alone. The HTTP
+/// connector does not ask it about an IP address, so none may get here.
 fn http_client(resolver: impl Resolve + 'static) -> ClientBuilder {
     Client::builder()
         .https_only(true)

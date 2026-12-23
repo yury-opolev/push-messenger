@@ -6,14 +6,16 @@
 //! [`who`] tells the device who calls, in a form that only the device can read.
 //!
 //! A user chooses the address of a subscription, so this server could be made to call a
-//! machine it should not reach. [`endpoint`] takes only addresses of known push services, and
-//! the client in [`send`] connects only to public addresses.
+//! machine it should not reach. Two guards stand against that. [`endpoint`] takes only names of
+//! known push services and never an IP address. The client in [`send`] looks a name up and
+//! connects only to its public addresses.
 
 mod address;
 pub mod encrypt;
 pub mod endpoint;
 mod resolver;
 pub mod send;
+mod tokens;
 pub mod vapid;
 pub mod who;
 

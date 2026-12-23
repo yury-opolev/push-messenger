@@ -4,11 +4,10 @@ use std::sync::Mutex;
 
 use ring::agreement::{ECDH_P256, EphemeralPrivateKey};
 use ring::rand::SystemRandom;
-use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
 
 use self::server::{HOST, PushServer, Reply};
 use super::super::endpoint::{PushService, Services};
-use super::super::testing::FixedResolver;
+use super::super::testing::{FixedResolver, vapid};
 use super::*;
 
 const CREATED: Reply = Reply::Head("HTTP/1.1 201 Created");
@@ -17,12 +16,6 @@ const PAYLOAD: &[u8] = b"payload-of-the-test";
 const RANDOM_TOPIC: &str = "q83vEjRWeJCrze8SNFZ4kA";
 /// Set in the child process of the proxy test.
 const DEAD_PROXY: &str = "http://127.0.0.1:1";
-
-fn vapid() -> Vapid {
-    let random = SystemRandom::new();
-    let key = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &random).unwrap();
-    Vapid::new(key.as_ref(), "https://example.com").unwrap()
-}
 
 /// The product's client, except that it trusts the test server and finds it at every name.
 fn client(server: &PushServer) -> PushClient {
@@ -37,7 +30,7 @@ fn client_with(server: &PushServer, resolver: impl Resolve + 'static) -> PushCli
         .unwrap();
     PushClient {
         http,
-        vapid: vapid(),
+        tokens: Tokens::new(vapid()),
     }
 }
 
@@ -54,12 +47,17 @@ fn subscriber() -> SubscriberKeys {
 
 /// Sends one message that must be handed over within `time_left`.
 async fn send_within(client: &PushClient, time_left: Duration) -> Outcome {
+    send_useful_for(client, Duration::from_secs(60), time_left).await
+}
+
+/// Sends one message that is of use for `lifetime`.
+async fn send_useful_for(client: &PushClient, lifetime: Duration, time_left: Duration) -> Outcome {
     let topic = Topic::new(RANDOM_TOPIC).unwrap();
     let now = Instant::now();
     let message = Message {
         payload: PAYLOAD,
         topic: &topic,
-        expires_at: now + Duration::from_secs(60),
+        expires_at: now + lifetime,
         deadline: now + time_left,
     };
     client.send(&endpoint(), &subscriber(), &message).await
@@ -98,9 +96,8 @@ async fn hands_a_message_to_the_push_service() {
 #[tokio::test]
 async fn a_request_holds_only_the_headers_it_needs() {
     let server = PushServer::start(&[CREATED]).await;
-    let client = client(&server);
 
-    send(&client).await;
+    send(&client(&server)).await;
 
     let request = server.received().remove(0);
     let mut names: Vec<&str> = request.headers.iter().map(|(name, _)| &**name).collect();
@@ -122,8 +119,9 @@ async fn a_request_holds_only_the_headers_it_needs() {
     assert_eq!(request.header("accept"), "*/*");
     assert_eq!(request.header("content-type"), "application/octet-stream");
     let authorization = request.header("authorization");
-    assert!(authorization.starts_with("vapid t="));
-    assert!(authorization.ends_with(client.vapid.public_key()));
+    let (token, key) = authorization.split_once(", k=").unwrap();
+    assert!(token.starts_with("vapid t="));
+    assert_eq!(key.len(), 87, "a public key in base64url and nothing more");
 }
 
 #[tokio::test]
@@ -252,7 +250,7 @@ async fn does_not_talk_to_a_server_with_an_unknown_certificate() {
     let http = http_client(FixedResolver::new(&[&server.address.to_string()]));
     let client = PushClient {
         http: http.build().unwrap(),
-        vapid: vapid(),
+        tokens: Tokens::new(vapid()),
     };
 
     assert_eq!(send(&client).await, Outcome::Unreachable);
@@ -299,6 +297,68 @@ async fn sends_nothing_after_the_deadline() {
 
     assert_eq!(outcome, Outcome::TooLate);
     assert_eq!(server.connections(), 0);
+}
+
+/// A push service may refuse a TTL of 0, and nobody could still act on the message.
+#[tokio::test]
+async fn sends_nothing_in_the_last_second() {
+    let server = PushServer::start(&[CREATED]).await;
+
+    let outcome = send_useful_for(
+        &client(&server),
+        Duration::from_millis(900),
+        Duration::from_secs(20),
+    )
+    .await;
+
+    assert_eq!(outcome, Outcome::TooLate);
+    assert_eq!(server.connections(), 0);
+}
+
+#[tokio::test]
+async fn a_second_try_that_comes_too_late_leaves_the_first_answer() {
+    let busy = Reply::Head("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1");
+    let server = PushServer::start(&[busy, CREATED]).await;
+
+    let outcome = send_useful_for(
+        &client(&server),
+        Duration::from_millis(1900),
+        Duration::from_secs(20),
+    )
+    .await;
+
+    assert_eq!(outcome, Outcome::Busy(StatusCode::TOO_MANY_REQUESTS));
+    assert_eq!(server.received().len(), 1);
+}
+
+#[tokio::test]
+async fn messages_to_one_service_carry_the_same_token() {
+    let server = PushServer::start(&[CREATED, CREATED]).await;
+    let client = client(&server);
+
+    tokio::join!(send(&client), send(&client));
+
+    let requests = server.received();
+    assert_eq!(requests.len(), 2);
+    let tokens = [0, 1].map(|index: usize| requests[index].header("authorization"));
+    assert!(tokens[0] == tokens[1]);
+}
+
+/// A flood of invented hosts must not change the token of a service that took a message.
+#[tokio::test]
+async fn a_service_that_took_a_message_keeps_its_token() {
+    let server = PushServer::start(&[CREATED, CREATED]).await;
+    let client = client(&server);
+
+    send(&client).await;
+    for number in 0..1000 {
+        let invented = format!("https://invented-{number}.push.apple.com");
+        client.tokens.authorization(&invented, Utc::now()).unwrap();
+    }
+    send(&client).await;
+
+    let requests = server.received();
+    assert!(requests[0].header("authorization") == requests[1].header("authorization"));
 }
 
 #[tokio::test]
@@ -407,6 +467,8 @@ impl std::io::Write for Captured {
 
 #[tokio::test]
 async fn the_log_holds_no_address_key_or_payload() {
+    use tracing_subscriber::util::SubscriberInitExt as _;
+
     let buffer = Arc::new(Mutex::new(Vec::new()));
     let writer = Arc::clone(&buffer);
     let subscriber = tracing_subscriber::fmt()
@@ -418,7 +480,8 @@ async fn the_log_holds_no_address_key_or_payload() {
     // whether anybody wants it. The thread of another test has none, and its "never" would be
     // kept for all threads. A second subscriber makes tracing ask every one of them.
     let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
-    let _guard = tracing::subscriber::set_default(subscriber);
+    // Also takes what comes through the `log` crate, as the logging of the services does.
+    let _guard = subscriber.set_default();
     tracing::callsite::rebuild_interest_cache();
     let server = PushServer::start(&[CREATED, Reply::Head("HTTP/1.1 410 Gone")]).await;
     let client = client(&server);
@@ -435,12 +498,18 @@ async fn the_log_holds_no_address_key_or_payload() {
     ] {
         assert!(log.contains(expected), "{expected} is not in {log}");
     }
+    assert!(
+        log.contains("reqwest::connect"),
+        "the lines of reqwest are not in {log}"
+    );
+    let request = server.received().remove(0);
+    let (_, public_key) = request.header("authorization").split_once(", k=").unwrap();
     for secret in [
         "secret-token",
         "payload-of-the-test",
         "vapid",
         RANDOM_TOPIC,
-        client.vapid.public_key(),
+        public_key,
     ] {
         assert!(!log.contains(secret), "{secret} is in {log}");
     }
