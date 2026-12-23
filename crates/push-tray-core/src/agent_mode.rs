@@ -5,7 +5,7 @@
 mod tests;
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -74,6 +74,19 @@ pub fn read(dir: &Path) -> Option<ModeSetting> {
         mode: serde_json::from_value(mode.unwrap_or_else(|| "default".into())).ok()?,
         own_agents: config.get("own_agents_in_bypass") == Some(&Value::Bool(true)),
     })
+}
+
+/// `config.json` changed after the running bridge started, so the bridge does not use it yet.
+pub fn is_restart_due(view: &InstanceView) -> bool {
+    let started_at = match &view.status {
+        Some(status) if view.connected && status.started_at > 0 => status.started_at,
+        _ => return false,
+    };
+    std::fs::metadata(view.dir.join("config.json"))
+        .and_then(|file| file.modified())
+        .ok()
+        .and_then(|changed| changed.duration_since(UNIX_EPOCH).ok())
+        .is_some_and(|changed| changed.as_millis() > started_at.unsigned_abs().into())
 }
 
 /// The agent uses tools now and asks nobody, as its running bridge says. That can come from

@@ -53,7 +53,8 @@ pub struct Config {
     #[serde(default)]
     pub default_permission_mode: PermissionMode,
     /// In `bypassPermissions`, texts of the owner's own agents still reach the backend.
-    #[serde(default)]
+    /// Left out while off, so that an older bridge still reads the file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub own_agents_in_bypass: bool,
     pub backend: BackendKind,
     /// Required when `backend` is `coda`.

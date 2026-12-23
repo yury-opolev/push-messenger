@@ -109,3 +109,27 @@ fn an_agent_in_yolo_has_a_sign_everywhere_while_its_bridge_says_so() {
     coda.connected = false;
     assert_eq!(is_shown(&coda), [false; 4], "what it said last may be old");
 }
+
+#[test]
+fn a_restart_is_due_while_the_bridge_runs_with_an_older_configuration() {
+    let dir = TestDir::new();
+    let mut coda = view("coda", AgentState::Idle, true);
+    coda.dir = dir.path().to_path_buf();
+    let started = |started_at: i64| {
+        Some(push_bridge_control::Status {
+            started_at,
+            ..Default::default()
+        })
+    };
+    coda.status = started(1);
+    assert!(!is_restart_due(&coda), "there is no file");
+    std::fs::write(dir.path().join("config.json"), "{}").unwrap();
+    assert!(is_restart_due(&coda));
+    coda.connected = false;
+    assert!(!is_restart_due(&coda), "it is not known what runs");
+    coda.connected = true;
+    for other in [None, started(0), started(i64::MAX)] {
+        coda.status = other;
+        assert!(!is_restart_due(&coda));
+    }
+}

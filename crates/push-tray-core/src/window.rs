@@ -123,6 +123,8 @@ pub struct AgentSettings {
     pub config_path: String,
     /// How it asks before it uses a tool; `None`: not set by the bridge.
     pub default_mode: Option<ModeSetting>,
+    /// The running bridge does not use the changed config.json yet.
+    pub restart_due: bool,
     /// The agent uses tools now, whatever the default is, and asks nobody.
     pub yolo: bool,
 }
@@ -250,6 +252,7 @@ fn agent_settings(view: &InstanceView, instance: Option<&tray_config::Instance>)
         peek_messages: instance.map_or(PEEK_MESSAGES_DEFAULT, |instance| instance.peek_messages()),
         config_path: view.dir.join("config.json").display().to_string(),
         default_mode: agent_mode::read(&view.dir),
+        restart_due: agent_mode::is_restart_due(view),
         yolo: agent_mode::is_in_yolo(view),
     }
 }
@@ -718,6 +721,7 @@ mod tests {
                     .display()
                     .to_string(),
                 default_mode: None,
+                restart_due: false,
                 yolo: false,
             }
         );

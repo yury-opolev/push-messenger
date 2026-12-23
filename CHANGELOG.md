@@ -41,8 +41,9 @@ Notable changes for consumers of push-messenger. Newest first.
 
 - **Yolo as Coda's default mode.** The tray's Settings tab and the "Add agent…" form have a
   "Default mode". `default_permission_mode` may now be `bypassPermissions` for Coda. With
-  `own_agents_in_bypass`, your own agents can still write to it. Both are off by default and
-  can be changed only on the agent's computer. An own agent whose text is held back is now
+  "Who can message it in yolo mode" (`own_agents_in_bypass`), your own agents can still write to
+  it. Both are off by default and can be changed only on the agent's computer. With yolo chosen,
+  an older bridge does not start: choose another mode before you go back to one. An own agent whose text is held back is now
   told so. The tray marks an agent that is in yolo. See docs/agent-bridge.md, "Yolo as the
   default".
 - **Coda is told in its system context when its chat is recorded.** With Coda 0.1.207 or later,

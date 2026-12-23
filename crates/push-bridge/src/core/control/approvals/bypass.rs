@@ -1,12 +1,11 @@
 //! The mode `bypassPermissions`: when it is the default, and what the owner's own agents may
 //! do meanwhile. They may write to the backend when the owner chose that on the agent's
-//! computer, and only while no outsider's text may be in the session: an outsider could
-//! else use tools that nobody is asked about.
+//! computer. Nobody else may, whatever the inbound policy says.
 
-use push_sdk::UserId;
+use push_sdk::{InboundPolicy, UserId};
 use tokio::time::Instant;
 
-use super::Approvals;
+use super::{Approvals, ContactTexts};
 use crate::backend::{BackendCommand, PermissionMode};
 use crate::core::Core;
 use crate::core::contacts::ContactChat;
@@ -55,12 +54,41 @@ impl<M: Messenger> Core<M> {
         self.post_card(self.bypass_card(), None).await;
     }
 
-    pub(in crate::core) fn bypass_is_on(&self) {
-        self.reply(if self.is_bypass_default() {
-            "Approvals are off."
-        } else {
-            "Approvals are off until /new."
-        });
+    pub(in crate::core) fn bypass_is_on(&mut self) {
+        if self.is_bypass_default() {
+            self.reply("Approvals are off.");
+            return self.warn_in_bypass();
+        }
+        self.reply("Approvals are off until /new.");
+        // The card said it.
+        self.approvals.warned_session.clone_from(&self.session);
+    }
+
+    /// Approvals are off without a card, in a session that others may have written in: the
+    /// owner hears it once.
+    pub(in crate::core) fn warn_in_bypass(&mut self) {
+        let approvals = &self.approvals;
+        if approvals.mode != PermissionMode::BypassPermissions
+            || approvals.contact_texts == ContactTexts::Nothing
+            || approvals.warned_session == self.session
+            || !self.session_may_hold_outsiders()
+        {
+            return;
+        }
+        self.approvals.warned_session.clone_from(&self.session);
+        self.reply(&format!(
+            "Approvals are off, and this conversation may hold texts of other people. {} \
+             still reads them. Send /new to leave them out.",
+            self.name
+        ));
+    }
+
+    /// For the reply to `/new`.
+    pub(in crate::core) fn bypass_note(&self) -> &'static str {
+        match self.approvals.mode {
+            PermissionMode::BypassPermissions => " Approvals are off.",
+            _ => "",
+        }
     }
 
     /// Whether a text of `user` goes to the backend although nobody is asked about tools.
@@ -69,9 +97,7 @@ impl<M: Messenger> Core<M> {
     }
 
     fn lets_own_agents_in(&self) -> bool {
-        self.options.own_agents_in_bypass
-            && self.approvals.is_plain_bypass()
-            && !self.may_hear_outsiders()
+        self.options.own_agents_in_bypass && self.approvals.is_plain_bypass()
     }
 
     fn is_known_own_agent(&self, user: UserId) -> bool {
@@ -81,8 +107,22 @@ impl<M: Messenger> Core<M> {
 
     /// For `/status`.
     pub(super) fn exception_for_own_agents(&self) -> &'static str {
-        if self.lets_own_agents_in() {
+        if self.lets_own_agents_in() && !self.is_open_to_owner_alone() {
             ", except your own agents"
+        } else {
+            ""
+        }
+    }
+
+    fn is_open_to_owner_alone(&self) -> bool {
+        self.intake.messages == InboundPolicy::OwnerOnly
+    }
+
+    /// For `/status`: the inbound policy keeps out whom the setting for yolo would let in.
+    pub(super) fn why_own_agents_are_out(&self) -> &'static str {
+        if self.lets_own_agents_in() && self.is_open_to_owner_alone() {
+            " Your own agents are held back too, because \"Who can message it\" in the app is \
+             \"Only me\"."
         } else {
             ""
         }

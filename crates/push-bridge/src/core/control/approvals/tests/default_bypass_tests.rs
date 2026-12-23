@@ -10,7 +10,10 @@ use crate::core::own_agents::tests::add_own_agent;
 use crate::core::tests::{Harness, settle};
 
 /// A bridge with `default_mode`, open to the owner's agents, and one of them.
-async fn started(default_mode: PermissionMode, own_agents_in_bypass: bool) -> (Harness, UserId) {
+pub(super) async fn started(
+    default_mode: PermissionMode,
+    own_agents_in_bypass: bool,
+) -> (Harness, UserId) {
     let mut h = Harness::named("Test");
     h.options = BridgeOptions {
         default_mode,
@@ -26,12 +29,12 @@ async fn started(default_mode: PermissionMode, own_agents_in_bypass: bool) -> (H
     (h, helper)
 }
 
-async fn yolo(own_agents_in_bypass: bool) -> (Harness, UserId) {
+pub(super) async fn yolo(own_agents_in_bypass: bool) -> (Harness, UserId) {
     started(PermissionMode::BypassPermissions, own_agents_in_bypass).await
 }
 
 /// How often `user` was told that its text was not delivered.
-fn told(h: &Harness, user: UserId) -> usize {
+pub(super) fn told(h: &Harness, user: UserId) -> usize {
     let note = (
         h.messenger.conversation_with(user),
         NOT_DELIVERED.to_owned(),
@@ -93,26 +96,19 @@ async fn own_agents_stay_out_while_a_goal_is_set() {
     assert_eq!(told(&h, helper), 1);
 }
 
+/// The setting for yolo decides about own agents alone, and never lets others in.
 #[tokio::test(start_paused = true)]
-async fn own_agents_stay_out_while_an_outsider_may_be_heard() {
-    let (h, helper) = yolo(true).await;
-    let alice = h.messenger.add_user("alice", false);
-    h.messenger.set_contact(alice, ContactState::Accepted);
-    h.messenger.change_inbound(InboundPolicy::Contacts);
-    settle().await;
-    assert!(
-        !reaches(&h, alice, "one").await,
-        "an outsider never gets in"
-    );
-    assert!(!reaches(&h, helper, "two").await);
-    assert_eq!(told(&h, alice), 0, "it is not for outsiders to know");
-
-    h.messenger.change_inbound(InboundPolicy::OwnerAgents);
-    settle().await;
-    assert!(!reaches(&h, helper, "three").await, "the session is noted");
-    owner_says(&h, "/new").await;
-    h.reply_containing("New session").await;
-    assert!(reaches(&h, helper, "four").await);
+async fn own_agents_get_in_and_others_stay_out_when_every_contact_may_write() {
+    for own_agents in [true, false] {
+        let (h, helper) = yolo(own_agents).await;
+        let alice = h.messenger.add_user("alice", false);
+        h.messenger.set_contact(alice, ContactState::Accepted);
+        h.messenger.change_inbound(InboundPolicy::Contacts);
+        settle().await;
+        assert!(!reaches(&h, alice, "one").await);
+        assert_eq!(reaches(&h, helper, "two").await, own_agents);
+        assert_eq!(told(&h, alice), 0, "it is not for others to know");
+    }
 }
 
 #[tokio::test(start_paused = true)]

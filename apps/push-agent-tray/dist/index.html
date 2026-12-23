@@ -157,18 +157,18 @@
                 <option value="bypassPermissions">Yolo: never ask</option>
               </select>
             </label></p>
-            <p id="modeHint" class="hint">For each new session. In the chat, /mode changes only the current one.</p>
+            <p id="modeHint" class="hint">It applies from the agent's next start. In the chat, /mode changes it for the current session.</p>
             <p id="ownAgentsRow" hidden>
-              <label>In yolo mode, messages from
+              <label>Who can message it in yolo mode
                 <select id="setOwnAgents" aria-describedby="ownAgentsHint">
                   <option value="me">Only me</option>
                   <option value="agents">Me and my agents</option>
                 </select>
               </label>
-              <span id="ownAgentsHint" class="hint">It acts on them without asking you. Everybody else is held back. "Who can message it" in the web app applies first.</span>
+              <span id="ownAgentsHint" class="hint">It acts on these messages without asking you. Everybody else is held back. If "Who can message it" in the app is "Only me", your agents are held back too.</span>
             </p>
             <p id="yoloConfirm" class="notice" hidden>
-              <span>In yolo mode the agent runs every command without asking you, in each new session. Turn it on?</span>
+              <span>In yolo mode the agent runs every command without asking you. It also goes on with its last conversation. If other people wrote there, send /new first. Turn it on?</span>
               <button id="yoloYes" type="button">Turn on yolo</button>
               <button id="yoloNo" type="button">Cancel</button>
             </p>

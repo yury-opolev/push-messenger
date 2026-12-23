@@ -45,7 +45,7 @@ impl<M: Messenger> Core<M> {
             || self.session_may_hold_outsiders()
     }
 
-    fn session_may_hold_outsiders(&self) -> bool {
+    pub(super) fn session_may_hold_outsiders(&self) -> bool {
         let noted = self.state.get().outsider_sessions;
         self.session.as_ref().is_none_or(|id| noted.contains(id))
     }

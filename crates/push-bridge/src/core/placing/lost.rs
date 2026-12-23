@@ -101,7 +101,8 @@ impl<M: Messenger> Core<M> {
         self.reply(&format!(
             "Texts that did not reach {}: {}. The agent could not find out in time who wrote \
              or in what kind of chat, too many texts waited, or {} worked without your \
-             approval. Ask them to write again, once approvals are on again if they were off.",
+             approval. Ask them to write again. If approvals are off, end that first: /status \
+             says how.",
             self.name,
             parts.join(", "),
             self.name

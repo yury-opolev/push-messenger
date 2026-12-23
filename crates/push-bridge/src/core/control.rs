@@ -277,6 +277,7 @@ impl<M: Messenger> Core<M> {
                 if mode == PermissionMode::BypassPermissions {
                     return self.bypass_is_on();
                 }
+                self.approvals.warned_session = None;
             }
             BackendCommand::Fork => {
                 if let Some(id) = reply.session.clone() {
@@ -325,8 +326,9 @@ impl<M: Messenger> Core<M> {
                 self.cancel_bypass_request();
                 self.reply(&format!(
                     "New session {id} in {}. The goal, tasks and in-memory schedules of the \
-                     old one have ended.",
-                    self.folder.display()
+                     old one have ended.{}",
+                    self.folder.display(),
+                    self.bypass_note()
                 ));
             }
             Err(error) => self.start_failed(&error),
@@ -372,6 +374,7 @@ impl<M: Messenger> Core<M> {
                     "Folder {}; {how} session {id}.",
                     self.folder.display()
                 ));
+                self.warn_in_bypass();
             }
             Err(error) => self.start_failed(&error),
         }
@@ -397,6 +400,7 @@ impl<M: Messenger> Core<M> {
                 self.close_backend_requests("Declined: another session was resumed.");
                 self.cancel_bypass_request();
                 self.reply(&format!("Resumed session {id}."));
+                self.warn_in_bypass();
             }
             Err(error) if error.kind == ErrorKind::SessionNotFound => {
                 self.reply(&format!("No session {id} in this folder."));

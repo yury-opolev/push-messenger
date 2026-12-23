@@ -37,9 +37,9 @@ async function openSettings({ mode = "default", refusal = null } = {}) {
         if (command === "set_agent_mode" || command === "restart_agent") {
           window.calls.push({ command, args });
           if (refusal) return Promise.reject(refusal);
-          if (command === "restart_agent") return Promise.resolve(null);
-          found.settings.defaultMode = args.setting;
-          return Promise.resolve(true);
+          found.settings.restartDue = command === "set_agent_mode";
+          if (args.setting) found.settings.defaultMode = args.setting;
+          return Promise.resolve(null);
         }
         return Promise.resolve();
       },
@@ -76,6 +76,16 @@ test("a mode that asks is saved at once and a restart is offered", () => withPag
   ]);
 }));
 
+test("the offer to restart ends when the agent restarted in another way", () => withPage({}, async (page) => {
+  await page.locator("#setMode").selectOption("plan");
+  await page.locator("#modeRestart").waitFor();
+  await page.evaluate(() => {
+    window.agents[0].settings.restartDue = false;
+    window.dispatchEvent(new Event("focus"));
+  });
+  await page.locator("#modeRestart").waitFor({ state: "hidden" });
+}));
+
 test("yolo is saved only after a second yes", () => withPage({}, async (page) => {
   await page.locator("#setMode").selectOption(YOLO);
   await page.getByRole("button", { name: "Cancel" }).click();
@@ -92,7 +102,7 @@ test("yolo is saved only after a second yes", () => withPage({}, async (page) =>
 }));
 
 test("own agents are a choice of their own, and end with yolo", () => withPage({ mode: YOLO }, async (page) => {
-  await page.locator("#setOwnAgents").selectOption({ label: "Me and my agents" });
+  await page.getByLabel("Who can message it in yolo mode").selectOption({ label: "Me and my agents" });
   await page.locator("#modeRestart").waitFor();
   await page.locator("#setMode").selectOption("default");
   await page.locator("#ownAgentsRow").waitFor({ state: "hidden" });

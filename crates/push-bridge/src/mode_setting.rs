@@ -113,6 +113,8 @@ mod tests {
         assert_eq!(set(&dir, back), Ok(()));
         assert_eq!(config(&dir).default_permission_mode, PermissionMode::Plan);
         assert!(!config(&dir).own_agents_in_bypass);
+        let text = std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap();
+        assert!(!text.contains("own_agents"), "an older bridge reads it");
     }
 
     #[test]

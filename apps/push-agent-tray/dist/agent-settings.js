@@ -5,11 +5,10 @@
 (() => {
   const YOLO = "bypassPermissions";
   const byId = (id) => document.getElementById(id);
-  // The agent on the page, its saved mode, and the agents with a change they do not use yet.
+  // The agent on the page and its saved mode.
   let shown = null;
   let saved = null;
   let isBusy = false;
-  const waiting = new Set();
 
   function showSaved() {
     byId("setMode").value = saved.mode;
@@ -24,7 +23,7 @@
     shown = agent.id;
     saved = agent.settings && agent.settings.defaultMode;
     byId("modeSettings").hidden = !saved;
-    byId("modeRestart").hidden = !waiting.has(agent.id);
+    byId("modeRestart").hidden = !(saved && agent.settings.restartDue);
     if (isOther) byId("modeProblem").textContent = "";
     // A refresh must not take away what the person is choosing.
     const isInUse = ["setMode", "setOwnAgents"].includes(document.activeElement.id);
@@ -48,19 +47,17 @@
       const id = shown;
       isBusy = true;
       byId("yoloConfirm").hidden = true;
-      const isRunning = await call("modeProblem", "set_agent_mode", { id, setting });
+      const answer = await call("modeProblem", "set_agent_mode", { id, setting });
       isBusy = false;
-      if (isRunning === true) waiting.add(id);
-      if (isRunning !== undefined && id === shown) saved = setting;
+      if (answer !== undefined && id === shown) saved = setting;
       if (id === shown && saved) showSaved();
       await refreshAgent();
     };
     const restart = async () => {
       const id = shown;
       byId("restartNow").disabled = true;
-      const restarted = await call("modeProblem", "restart_agent", { id });
+      await call("modeProblem", "restart_agent", { id });
       byId("restartNow").disabled = false;
-      if (restarted !== undefined) waiting.delete(id);
       await refreshAgent();
     };
 

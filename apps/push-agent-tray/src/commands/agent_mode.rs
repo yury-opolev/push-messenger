@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use push_tray_core::agent_mode::{self, ModeSetting};
 use push_tray_core::menu::{AgentAction, enabled};
-use push_tray_core::supervisor::{self, Command, InstanceView};
+use push_tray_core::supervisor::{self, Command};
 use tauri::async_runtime::spawn_blocking;
 
 use super::{AppHandle, Manager, Shell, WebviewWindow, agent, main_only};
@@ -20,27 +20,21 @@ const STOP_POLLS: usize = 300;
 const GENERAL: &str = "The mode could not be changed. Try again.";
 const NOT_STOPPED: &str = "The agent did not stop in time. Start it again from Overview.";
 
-fn is_running(view: &InstanceView) -> bool {
-    enabled(view, AgentAction::Stop)
-}
-
-/// Saves the setting; whether the agent runs, and so still works in the earlier mode.
+/// Saves the setting. An agent that runs works in the earlier mode until it starts again.
 #[tauri::command]
 pub(super) async fn set_agent_mode(
     window: WebviewWindow,
     app: AppHandle,
     id: String,
     setting: ModeSetting,
-) -> Result<bool, String> {
+) -> Result<(), String> {
     main_only(&window)?;
     let view = agent(&app, &id)?;
-    let is_running = is_running(&view);
     let tray = std::env::current_exe().map_err(|_| GENERAL.to_owned())?;
     let bridge = supervisor::bridge_exe_next_to(&tray);
     spawn_blocking(move || agent_mode::set(&bridge, &view.dir, setting, SET_LIMIT))
         .await
-        .map_err(|_| GENERAL.to_owned())??;
-    Ok(is_running)
+        .map_err(|_| GENERAL.to_owned())?
 }
 
 /// Stops the agent's bridge and starts it again. It goes on when the window closes, so the
@@ -53,7 +47,7 @@ pub(super) async fn restart_agent(
 ) -> Result<(), String> {
     main_only(&window)?;
     let view = agent(&app, &id)?;
-    if is_running(&view) {
+    if enabled(&view, AgentAction::Stop) {
         app.state::<Shell>().send(Command::Stop(view.dir.clone()))?;
         wait_until_stopped(&app, &id).await?;
     }

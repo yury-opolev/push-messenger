@@ -74,6 +74,8 @@ pub(in crate::core) struct Approvals {
     contact_work: ContactWork,
     /// The own agents told that their text was held back, and when.
     told_held_back: HashMap<UserId, Instant>,
+    /// The session of which the owner heard, in this bypass, that it may hold others' texts.
+    pub(in crate::core) warned_session: Option<String>,
 }
 
 impl Approvals {
@@ -87,6 +89,7 @@ impl Approvals {
             contact_texts: ContactTexts::Nothing,
             contact_work: ContactWork::default(),
             told_held_back: HashMap::new(),
+            warned_session: None,
         }
     }
 
@@ -349,7 +352,7 @@ impl<M: Messenger> Core<M> {
             ContactTexts::Maybe => Some("may hold"),
             ContactTexts::Some => Some("holds"),
         };
-        cards::bypass_card(&self.name, holds)
+        cards::bypass_card(&self.name, holds, self.options.own_agents_in_bypass)
     }
 
     /// The permission mode's lines in `/status`.
@@ -365,10 +368,11 @@ impl<M: Messenger> Core<M> {
         if self.approvals.may_be_off() && self.backend.accepts_contacts() {
             return format!(
                 "Permission mode: {mode}\nContacts: held back{} ({} works, or may work, without \
-                 your approval). To end this, send {}.",
+                 your approval). To end this, send {}.{}",
                 self.exception_for_own_agents(),
                 self.name,
-                self.approvals.how_to_end()
+                self.approvals.how_to_end(),
+                self.why_own_agents_are_out()
             );
         }
         format!("Permission mode: {mode}")

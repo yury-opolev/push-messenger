@@ -334,6 +334,7 @@ impl<M: Messenger> Core<M> {
                         self.reply(&format!("{} started.", self.name));
                     }
                 }
+                self.warn_in_bypass();
                 self.send_queued();
                 Ok(())
             }
