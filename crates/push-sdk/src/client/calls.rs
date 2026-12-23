@@ -79,9 +79,9 @@ impl Calls {
     }
 
     /// Calls `peer` (an accepted contact, or the user's agent or owner) with the app's
-    /// SDP offer: their calls-capable devices ring. Returns the new call's id. The callee's
-    /// answer arrives as [`CallEvent::Accepted`]; a call that cannot ring ends at once
-    /// ([`CallEvent::Ended`], busy or unreachable).
+    /// SDP offer: their calls-capable devices ring, online or by web push. Returns the new
+    /// call's id. The callee's answer arrives as [`CallEvent::Accepted`]; a call that cannot
+    /// ring ends soon ([`CallEvent::Ended`], busy or unreachable).
     ///
     /// [`CallEvent::Accepted`]: crate::CallEvent::Accepted
     /// [`CallEvent::Ended`]: crate::CallEvent::Ended

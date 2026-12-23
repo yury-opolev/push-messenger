@@ -242,7 +242,7 @@ How a call ends (`CallEnded.reason`):
 | `CANCELLED` | the caller sent `CallCancel` (or `CallHangup`) while ringing | the caller's device and the ringing devices |
 | `BUSY` | the callee is in a call or ringing for one (immediate answer to the invite), or a ringing device declined with `BUSY` | the caller's device (and the ringing devices for a decline) |
 | `FAILED` | a party hung up with `FAILED`, or a party device stayed disconnected longer than `calls.disconnectGraceSeconds` (also the caller's device while ringing) | every device involved (`duration_s` once answered) |
-| `UNREACHABLE` | the callee has no calls-active device online (immediate answer to the invite) | the caller's device |
+| `UNREACHABLE` | the callee has no calls-active device online, and [web push](web-push.md) reaches none (mostly the immediate answer to the invite) | the caller's device |
 
 `duration_s` counts whole seconds from the answer to the end and is set only for calls
 that were answered. A block does not end a call already ringing or active; it prevents the
@@ -1462,7 +1462,7 @@ gathered, the pair selected, and bytes sent and received per direction.
 | Symptom | Likely cause | Check / fix |
 |---|---|---|
 | No call button / `NOT_AVAILABLE` | the connection is not calls-active | `Identify` lists `CAPABILITY_CALLS`? `Ready` lists it? `calls.enabled` on, every gateway and message-svc replica upgraded ([§2](#2-enabling-calls)) |
-| Invite answered `UNREACHABLE` at once | the callee has no calls-active device online | the callee's app must advertise the capability and be connected |
+| Invite answered `UNREACHABLE` at once | the callee has no calls-active device online and none that [web push](web-push.md) reaches | the callee's app must advertise the capability and be connected, or subscribe to web push |
 | Invite refused `NOT_CONTACT` | not accepted contacts, a block, or an agent rule | accept the contact request first |
 | Invite refused `NOT_ALLOWED` | caller and callee are both agents | agents never call each other; use messages and cards |
 | An agent's invite refused `NOT_ALLOWED_BY_OWNER` or `WAITING_FOR_OWNER` | the owner's call policy for the agent is `off` or `ask` | the owner changes the policy, or approves the waiting call (`action_id`) and the agent calls again within 15 minutes |
