@@ -233,6 +233,23 @@ async fn it_needs_an_access_token_and_allows_60_requests_an_hour() {
     assert!(refused.headers.contains_key("retry-after"));
 }
 
+/// Who has used up the renewals must still be able to turn the notifications off.
+#[tokio::test]
+async fn unsubscribing_has_a_limit_of_its_own() {
+    let (world, alice) = person().await;
+    let router = public(&world.auth, Arc::new(Fake::default()));
+    let token = alice.access_token.as_str();
+    let mut last = StatusCode::OK;
+    for _ in 0..61 {
+        last = ask(&router, Method::PUT, token, Some(body())).await.status;
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+
+    let deleted = ask(&router, Method::DELETE, token, None).await;
+
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT);
+}
+
 /// After sign-out the token of the device is refused before message-svc is asked.
 #[tokio::test]
 async fn a_revoked_device_is_refused() {

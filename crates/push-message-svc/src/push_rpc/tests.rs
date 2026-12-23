@@ -11,7 +11,7 @@ const PUBLIC_KEY: &str = "the-public-key-of-this-server";
 const ENDPOINT: &str = "https://fcm.googleapis.com/fcm/send/secret-part";
 const SWITCHES: PushSwitches = PushSwitches {
     calls: true,
-    missed_calls: true,
+    missed_calls: false,
     messages: false,
 };
 
@@ -111,6 +111,36 @@ async fn a_device_subscribes_reads_its_switches_and_unsubscribes() {
             .await
             .unwrap();
         assert_eq!(world.switches(&device).await, None);
+    }
+}
+
+/// Each switch turns on its own kind and no other, in the store and in the answer.
+#[tokio::test]
+async fn no_switch_is_taken_for_another() {
+    let world = world();
+    let device = world.device().await;
+    let user = parse_id(&device.user_id, "user_id", UserId).unwrap();
+    let kinds = [PushKind::Call, PushKind::MissedCall, PushKind::Message];
+    for (index, wanted) in kinds.into_iter().enumerate() {
+        let switches = PushSwitches {
+            calls: index == 0,
+            missed_calls: index == 1,
+            messages: index == 2,
+        };
+        let mut only_one = request(&device);
+        only_one.switches = Some(switches);
+        world.put(only_one).await.unwrap();
+
+        assert_eq!(world.switches(&device).await, Some(switches));
+        for kind in kinds {
+            let now = world.api.clock.now();
+            let found = world.store.push_subscriptions_for(user, kind, now).await;
+            assert_eq!(
+                found.unwrap().len(),
+                usize::from(kind == wanted),
+                "{kind:?}"
+            );
+        }
     }
 }
 

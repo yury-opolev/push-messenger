@@ -418,9 +418,7 @@ impl Tx for InMemoryTx {
         if !self.work.users.contains(&user) {
             return Err(missing("user"));
         }
-        let latest = self.work.password_resets.entry(user).or_insert(at);
-        *latest = (*latest).max(at);
-        Ok(*latest)
+        Ok(self.work.reset_password(user, at))
     }
 
     async fn insert_device(&mut self, device: DeviceId, user: UserId) -> DomainResult<bool> {

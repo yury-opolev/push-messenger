@@ -28,44 +28,69 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::AuthError;
 
-/// What is being limited.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Action {
-    Signup,
-    Login,
-    ResendVerification,
-    ForgotPassword,
+/// Declares the actions together with their names in a counter's key, so that none can be added
+/// without a name.
+macro_rules! actions {
+    ($($(#[$attribute:meta])* $action:ident => $name:literal,)+) => {
+        /// What is being limited.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum Action {
+            $($(#[$attribute])* $action,)+
+        }
+
+        impl Action {
+            #[cfg(test)]
+            const ALL: &[Self] = &[$(Self::$action,)+];
+
+            /// The name in a counter's key.
+            fn name(self) -> &'static str {
+                match self {
+                    $(Self::$action => $name,)+
+                }
+            }
+        }
+    };
+}
+
+actions! {
+    Signup => "signup",
+    Login => "login",
+    ResendVerification => "resend",
+    ForgotPassword => "forgot",
     /// Opening a verification or reset link.
-    OpenLink,
-    HandleLookup,
+    OpenLink => "link",
+    HandleLookup => "lookup",
     /// `POST /v1/auth/{provider}` (Entra ID, an OpenID provider, an agent's key or the
     /// external provider), counted per IP before the token is checked; every provider
     /// shares the count.
-    EntraSignIn,
+    EntraSignIn => "entra",
     /// `POST /v1/auth/{provider}`, counted per identity `(provider, issuer, subject)` once
     /// the token is accepted and admitted.
-    EntraAccount,
+    EntraAccount => "entra_account",
     /// `PATCH /v1/users/me` with a handle: per IP and per user.
-    HandleChange,
+    HandleChange => "handle_change",
     /// The admin API with the admin token, per IP.
-    Admin,
+    Admin => "admin",
     /// Calls of the admin API without the right token, per IP; counted apart from
     /// [`Action::Admin`], so they never lock the token's holder out.
-    AdminAuthFailure,
-    AgentManagement,
+    AdminAuthFailure => "admin_auth_failure",
+    AgentManagement => "agents",
     /// `POST /v1/templates`: per IP and per user.
-    TemplateSubmit,
+    TemplateSubmit => "template_submit",
     /// `GET /v1/templates`: per IP and per user.
-    TemplateCatalog,
+    TemplateCatalog => "template_catalog",
     /// `GET /v1/calls` and `DELETE /v1/calls/{call_id}`: per IP and per user.
-    CallHistory,
+    CallHistory => "call_history",
     /// `GET /v1/calls/ice-servers`: per IP and per user.
-    TurnCredentials,
+    TurnCredentials => "turn",
     /// The owner routes of an agent, `/v1/agents/{agent_id}/…` (spec 2026-11-06 agent
     /// connections): per IP and per user.
-    AgentOwner,
-    /// `/v1/devices/current/push`: per IP and per user.
-    PushSubscription,
+    AgentOwner => "agent_owner",
+    /// `GET` and `PUT /v1/devices/current/push`: per IP and per user.
+    PushSubscription => "push_subscription",
+    /// `DELETE /v1/devices/current/push`: per IP and per user. Counted apart, so that whoever
+    /// has used up the renewals can still turn the notifications off.
+    PushUnsubscribe => "push_unsubscribe",
 }
 
 /// Whom a limit counts.
@@ -103,47 +128,6 @@ const fn per(max: u32, seconds: u64) -> Limit {
 }
 
 impl Action {
-    /// The name in a counter's key: each action is in one of the two families.
-    fn name(self) -> &'static str {
-        self.sign_in_name()
-            .or_else(|| self.account_name())
-            .unwrap_or("other")
-    }
-
-    /// Before and during sign-in, and the admin token.
-    fn sign_in_name(self) -> Option<&'static str> {
-        let name = match self {
-            Self::Signup => "signup",
-            Self::Login => "login",
-            Self::ResendVerification => "resend",
-            Self::ForgotPassword => "forgot",
-            Self::OpenLink => "link",
-            Self::EntraSignIn => "entra",
-            Self::EntraAccount => "entra_account",
-            Self::Admin => "admin",
-            Self::AdminAuthFailure => "admin_auth_failure",
-            _ => return None,
-        };
-        Some(name)
-    }
-
-    /// With an access token.
-    fn account_name(self) -> Option<&'static str> {
-        let name = match self {
-            Self::HandleLookup => "lookup",
-            Self::HandleChange => "handle_change",
-            Self::AgentManagement => "agents",
-            Self::TemplateSubmit => "template_submit",
-            Self::TemplateCatalog => "template_catalog",
-            Self::CallHistory => "call_history",
-            Self::TurnCredentials => "turn",
-            Self::AgentOwner => "agent_owner",
-            Self::PushSubscription => "push_subscription",
-            _ => return None,
-        };
-        Some(name)
-    }
-
     /// The limits of the action, in the order they are counted. A refused request is not
     /// counted by the limits after the one that refused it, so a guesser stopped per
     /// account and IP does not use up the account's ceiling.
@@ -192,7 +176,8 @@ impl Action {
         const TURN: &[(Scope, Limit)] =
             &[(Scope::Ip, per(600, HOUR)), (Scope::Account, per(60, HOUR))];
         // An owner reads their agents' chats page by page; this bounds scraping with a
-        // stolen token (spec 2026-11-06 agent connections §5.3).
+        // stolen token (spec 2026-11-06 agent connections §5.3). Turning notifications off
+        // should always work, so the same high limit fits there.
         const AGENT_OWNER: &[(Scope, Limit)] = &[
             (Scope::Ip, per(1200, HOUR)),
             (Scope::Account, per(600, HOUR)),
@@ -213,7 +198,7 @@ impl Action {
             Self::TemplateCatalog => TEMPLATE_CATALOG,
             Self::CallHistory => CALL_HISTORY,
             Self::TurnCredentials | Self::PushSubscription => TURN,
-            Self::AgentOwner => AGENT_OWNER,
+            Self::AgentOwner | Self::PushUnsubscribe => AGENT_OWNER,
         }
     }
 }
@@ -579,30 +564,9 @@ mod tests {
 
     #[test]
     fn every_action_has_a_counter_of_its_own() {
-        let actions = [
-            Action::Signup,
-            Action::Login,
-            Action::ResendVerification,
-            Action::ForgotPassword,
-            Action::OpenLink,
-            Action::HandleLookup,
-            Action::EntraSignIn,
-            Action::EntraAccount,
-            Action::HandleChange,
-            Action::Admin,
-            Action::AdminAuthFailure,
-            Action::AgentManagement,
-            Action::TemplateSubmit,
-            Action::TemplateCatalog,
-            Action::CallHistory,
-            Action::TurnCredentials,
-            Action::AgentOwner,
-            Action::PushSubscription,
-        ];
         let names: std::collections::HashSet<_> =
-            actions.iter().map(|action| action.name()).collect();
-        assert_eq!(names.len(), actions.len());
-        assert!(!names.contains("other"));
+            Action::ALL.iter().map(|action| action.name()).collect();
+        assert_eq!(names.len(), Action::ALL.len());
     }
 
     #[test]

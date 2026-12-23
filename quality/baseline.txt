@@ -508,7 +508,7 @@ file-lines	crates/push-bridge/src/voice/adapter/link.rs	736
 file-lines	crates/push-bridge/src/voice/adapter/router.rs	911
 file-lines	crates/push-domain/src/calls/machine.rs	679
 file-lines	crates/push-domain/src/calls/tests/machine.rs (tests)	1545
-file-lines	crates/push-domain/src/memory.rs	1998
+file-lines	crates/push-domain/src/memory.rs	1996
 file-lines	crates/push-domain/src/model.rs	570
 file-lines	crates/push-domain/src/templates/definition.rs	820
 file-lines	crates/push-gateway/src/hub.rs	543
@@ -533,7 +533,7 @@ file-lines	crates/push-sdk/src/media/driver.rs	700
 file-lines	crates/push-sdk/src/owners.rs	632
 file-lines	crates/push-sdk/src/store.rs	859
 file-lines	crates/push-sdk/src/testing.rs	899
-file-lines	crates/push-store/src/store.rs	2099
+file-lines	crates/push-store/src/store.rs	2088
 file-lines	crates/push-testkit/src/scenarios/outgoing.rs (tests)	1035
 file-lines	crates/push-tray-core/src/glyph.rs	683
 file-lines	crates/push-tray-core/src/supervisor.rs	1206

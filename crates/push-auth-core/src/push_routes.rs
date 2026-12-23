@@ -12,8 +12,8 @@
 //! `who_key` is a secret of the device; message-svc's `web_push::who` describes its use.
 //!
 //! Every request answers `not_found` (404) while web push is off, and to an agent. While
-//! message-svc does not know a new device yet it answers `unavailable` (503), which is
-//! retryable.
+//! message-svc does not know a new device yet it answers `unavailable` (503), and a PUT does so
+//! for some seconds after a password reset. Both are retryable.
 
 use std::net::IpAddr;
 
@@ -43,13 +43,16 @@ pub(crate) fn push_routes() -> Router<Api> {
     )
 }
 
-/// The caller, once they are within the rate limit and known to be a person.
-async fn person(api: &Api, headers: &HeaderMap, ip: Option<IpAddr>) -> Result<Caller, AuthError> {
+/// The caller, once they are within the rate limit of `action` and known to be a person.
+async fn person(
+    api: &Api,
+    headers: &HeaderMap,
+    ip: Option<IpAddr>,
+    action: Action,
+) -> Result<Caller, AuthError> {
     let caller = caller(api, headers).await?;
     let user = caller.user_id.to_string();
-    api.limits
-        .check(Action::PushSubscription, ip, Some(&user))
-        .await?;
+    api.limits.check(action, ip, Some(&user)).await?;
     if !api.auth.is_person(caller.user_id).await? {
         return Err(AuthError::NotFound);
     }
@@ -75,7 +78,7 @@ async fn read(
     headers: HeaderMap,
     ClientIp(ip): ClientIp,
 ) -> Result<Json<Value>, AuthError> {
-    let caller = person(&api, &headers, ip).await?;
+    let caller = person(&api, &headers, ip, Action::PushSubscription).await?;
     let state = api.push_subscriptions.get(caller).await?;
     let switches = state.switches.unwrap_or_default();
     Ok(Json(json!({
@@ -109,7 +112,7 @@ async fn subscribe(
     ClientIp(ip): ClientIp,
     JsonBody(body): JsonBody<SubscriptionBody>,
 ) -> Result<Json<Value>, AuthError> {
-    let caller = person(&api, &headers, ip).await?;
+    let caller = person(&api, &headers, ip, Action::PushSubscription).await?;
     let subscription = NewPushSubscription {
         p256dh: decoded(&body.p256dh, P256DH)?,
         auth: decoded(&body.auth, AUTH)?,
@@ -125,7 +128,7 @@ async fn unsubscribe(
     headers: HeaderMap,
     ClientIp(ip): ClientIp,
 ) -> Result<StatusCode, AuthError> {
-    let caller = person(&api, &headers, ip).await?;
+    let caller = person(&api, &headers, ip, Action::PushUnsubscribe).await?;
     api.push_subscriptions.delete(caller).await?;
     Ok(StatusCode::NO_CONTENT)
 }

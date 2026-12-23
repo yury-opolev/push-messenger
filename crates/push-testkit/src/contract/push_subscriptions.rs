@@ -3,8 +3,8 @@
 
 use chrono::{DateTime, TimeDelta, Utc};
 use push_domain::{
-    DeviceId, DomainError, PushKind, PushKinds, PushSubscription, PushSubscriptionStore,
-    PushTarget, Store, Tx, UserId, WhoKey,
+    DeviceId, DomainError, PASSWORD_RESET_MARGIN, PushKind, PushKinds, PushSubscription,
+    PushSubscriptionStore, PushTarget, Store, Tx, UserId, WhoKey,
 };
 
 use super::start;
@@ -268,6 +268,59 @@ async fn deleting_an_account_deletes_its_subscriptions<B: Backend>(backend: &B) 
     assert_no_row_left(&store).await;
 }
 
+async fn reset_password<S: Store>(store: &S, user: UserId, at: DateTime<Utc>) {
+    let mut tx = store.begin().await.unwrap();
+    tx.lock_users(&[user]).await.unwrap();
+    tx.record_password_reset(user, at).await.unwrap();
+    tx.commit().await.unwrap();
+}
+
+/// Whoever had the old password may have stored an address of their own. The word of a reset can
+/// come late, after the user has signed in and subscribed again, and it can come twice.
+async fn a_password_reset_deletes_what_was_stored_before_it<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let (user, other) = (UserId::new(), UserId::new());
+    let reset = start() + TimeDelta::hours(1);
+    let under_way = reset + PASSWORD_RESET_MARGIN;
+    let signed_in_again = under_way + TimeDelta::seconds(1);
+    let newest = device_of(&store, user).await;
+    for (endpoint, renewed_at) in [("a", start()), ("b", reset), ("c", under_way)] {
+        let device = device_of(&store, user).await;
+        put(&store, &subscription(device, user, endpoint, 1), renewed_at).await;
+    }
+    let good = subscription(newest, user, "d", 1);
+    put(&store, &good, signed_in_again).await;
+    let others = device_of(&store, other).await;
+    put(&store, &subscription(others, other, "e", 1), start()).await;
+
+    for at in [reset, reset, start()] {
+        reset_password(&store, user, at).await;
+
+        assert_eq!(ringing(&store, user, signed_in_again).await, vec![newest]);
+        assert_eq!(ringing(&store, other, signed_in_again).await, vec![others]);
+    }
+    let much_later = start() + TimeDelta::days(365);
+    assert_eq!(store.purge_push_subscriptions(much_later).await, Ok(2));
+}
+
+/// A request that was allowed before the reset can arrive after it. The answer is retryable,
+/// because the user may also have signed in again very fast.
+async fn a_password_reset_refuses_what_was_under_way<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let user = UserId::new();
+    let device = device_of(&store, user).await;
+    let new = subscription(device, user, "a", 1);
+    reset_password(&store, user, start()).await;
+    let under_way = start() + PASSWORD_RESET_MARGIN;
+
+    for now in [start() - TimeDelta::seconds(1), start(), under_way] {
+        let refused = store.put_push_subscription(new.clone(), now).await;
+        assert_eq!(refused, Err(DomainError::DeviceNotKnownYet));
+    }
+    assert_no_row_left(&store).await;
+    put(&store, &new, under_way + TimeDelta::milliseconds(1)).await;
+}
+
 async fn thirty_days_without_renewal_end_a_subscription<B: Backend>(backend: &B) {
     let store = backend.store().await;
     let user = UserId::new();
@@ -302,6 +355,8 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
         deleting_is_repeatable,
         revoking_a_device_deletes_its_subscription,
         deleting_an_account_deletes_its_subscriptions,
+        a_password_reset_deletes_what_was_stored_before_it,
+        a_password_reset_refuses_what_was_under_way,
         thirty_days_without_renewal_end_a_subscription,
     ]
 }

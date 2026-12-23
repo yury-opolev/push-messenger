@@ -21,6 +21,7 @@ use crate::codes::{Code, decode, encode};
 use crate::error::store_error;
 use crate::locks;
 use crate::options::StoreOptions;
+use crate::password_reset;
 use crate::push_subscriptions;
 use crate::rows::{
     self, conversation_columns, entry_columns, member_columns, outgoing_columns, template_columns,
@@ -209,20 +210,7 @@ impl Tx for PgTx {
         user: UserId,
         at: DateTime<Utc>,
     ) -> DomainResult<DateTime<Utc>> {
-        // greatest() skips a NULL, so the first reset is recorded as is.
-        let kept: Option<DateTime<Utc>> = sqlx::query_scalar(
-            "UPDATE messaging.known_user \
-             SET password_reset_at = greatest(password_reset_at, $2) WHERE user_id = $1 \
-             RETURNING password_reset_at",
-        )
-        .bind(user.0)
-        .bind(at)
-        .fetch_optional(self.conn())
-        .await
-        .map_err(store_error)?;
-        kept.ok_or_else(|| {
-            DomainError::Store("foreign key violation: user does not exist".to_owned())
-        })
+        password_reset::record(self.conn(), user, at).await
     }
 
     async fn insert_device(&mut self, device: DeviceId, user: UserId) -> DomainResult<bool> {

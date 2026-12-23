@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use crate::error::store_error;
 use crate::locks;
+use crate::password_reset;
 use crate::store::PgStore;
 
 /// The live subscriptions of the user `$1` renewed after `$2`.
@@ -82,7 +83,8 @@ async fn require_active(
     }
 }
 
-/// Takes the endpoint away from every other device. Two devices that store the same endpoint
+/// Takes the endpoint away from every other device, without proof that the new one has the keys
+/// of the browser. The trait says why. Two devices that store the same endpoint
 /// wait for each other here, so the later one wins.
 async fn claim_endpoint(
     conn: &mut PgConnection,
@@ -183,6 +185,7 @@ impl PushSubscriptionStore for PgStore {
         let mut tx = self.begin().await?;
         tx.lock_users(&[subscription.user]).await?;
         require_active(tx.conn(), subscription.device, subscription.user).await?;
+        password_reset::require_after(tx.conn(), subscription.user, now).await?;
         let endpoint = &subscription.target.endpoint;
         claim_endpoint(tx.conn(), subscription.device, endpoint).await?;
         let key = upsert(tx.conn(), &subscription, now).await?;

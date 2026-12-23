@@ -1,16 +1,18 @@
 //! Storing a push subscription while the device is revoked, the account is deleted or another
 //! device stores the same endpoint.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use push_domain::{
-    DeviceId, DomainError, DomainResult, PushKind, PushSubscriptionStore, Store, Tx, UserId, WhoKey,
+    Clock, DeviceId, DomainError, DomainResult, PushKind, PushSubscriptionStore, Store, Tx, UserId,
+    WhoKey,
 };
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::contract::push_subscriptions::{device_of, subscription};
-use crate::{Backend, Case, case_list};
+use crate::{Backend, Case, World, case_list};
 
 fn now() -> DateTime<Utc> {
     DateTime::UNIX_EPOCH + TimeDelta::days(20_000)
@@ -66,6 +68,44 @@ async fn a_put_that_waits_for_a_deletion_stores_nothing<B: Backend>(backend: &B)
     assert_no_subscription(&store).await;
 }
 
+/// The request was allowed with the old password, so it must not outlive the reset.
+async fn a_put_that_waits_for_a_password_reset_stores_nothing<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let user = UserId::new();
+    let device = device_of(&store, user).await;
+    let mut reset = store.begin().await.unwrap();
+    reset.lock_users(&[user]).await.unwrap();
+    reset.record_password_reset(user, now()).await.unwrap();
+
+    let put = waiting_put(&store, device, user).await;
+    reset.commit().await.unwrap();
+
+    assert_eq!(put.await.unwrap(), Err(DomainError::DeviceNotKnownYet));
+    assert_no_subscription(&store).await;
+}
+
+/// A put that holds the lock is finished before the reset looks for rows.
+async fn a_password_reset_waits_for_the_lock_of_the_user<B: Backend>(backend: &B) {
+    let world = Arc::new(World::new(backend).await);
+    let alice = world.person().await;
+    let mut open = world.store.begin().await.unwrap();
+    open.lock_users(&[alice.user]).await.unwrap();
+
+    let resetting = Arc::clone(&world);
+    let reset_at = world.clock.now();
+    let reset = tokio::spawn(async move {
+        resetting
+            .svc
+            .password_reset(alice.user, Some(reset_at))
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!reset.is_finished(), "it waits for the lock of the user");
+    open.rollback().await.unwrap();
+
+    reset.await.unwrap().unwrap();
+}
+
 /// Many rounds, since each one decides at random who comes first. A revocation that ran beside
 /// a put leaves no row, whichever won.
 async fn a_revocation_beside_a_put_leaves_no_row<B: Backend>(backend: &B) {
@@ -116,6 +156,8 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
     case_list![
         a_put_that_waits_for_a_revocation_stores_nothing,
         a_put_that_waits_for_a_deletion_stores_nothing,
+        a_put_that_waits_for_a_password_reset_stores_nothing,
+        a_password_reset_waits_for_the_lock_of_the_user,
         a_revocation_beside_a_put_leaves_no_row,
         one_of_many_devices_gets_the_endpoint,
     ]

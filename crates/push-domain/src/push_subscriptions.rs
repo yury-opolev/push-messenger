@@ -16,6 +16,11 @@ use crate::ids::{DeviceId, UserId};
 /// app renews it at each start.
 pub const PUSH_SUBSCRIPTION_LIFETIME: TimeDelta = TimeDelta::days(30);
 
+/// How long after a password reset a subscription can still come from before it. The time of a
+/// reset is cut to whole seconds, and a request that auth-svc allowed just before takes up to
+/// five seconds to arrive. The rest is for clocks that differ a little.
+pub const PASSWORD_RESET_MARGIN: TimeDelta = TimeDelta::seconds(10);
+
 /// The key of the caller hashes in a device's notifications. Only the server and that device
 /// know it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -86,18 +91,33 @@ pub fn push_subscriptions_expire_before(now: DateTime<Utc>) -> DateTime<Utc> {
     now - PUSH_SUBSCRIPTION_LIFETIME
 }
 
+/// The end of what a password reset at `reset_at` takes away: subscriptions renewed up to this
+/// time go, and none with such a time is stored any more.
+pub fn push_subscriptions_reset_until(reset_at: DateTime<Utc>) -> DateTime<Utc> {
+    reset_at + PASSWORD_RESET_MARGIN
+}
+
 /// Push subscriptions. Every [`Store`](crate::Store) is one.
 ///
 /// [`Tx::revoke_device`](crate::Tx::revoke_device) deletes the subscription of the device, and
-/// [`Tx::mark_user_deleted`](crate::Tx::mark_user_deleted) those of the user. No read returns
-/// the subscription of a revoked device or one that has expired.
+/// [`Tx::mark_user_deleted`](crate::Tx::mark_user_deleted) those of the user.
+/// [`Tx::record_password_reset`](crate::Tx::record_password_reset) deletes those of the user from
+/// before the reset. No read returns the subscription of a revoked device or one that has
+/// expired.
 #[async_trait]
 pub trait PushSubscriptionStore: Send + Sync {
     /// Stores or renews the subscription of its device and returns the key that now counts: the
     /// stored one while the target stays the same, else the given one. Another device that has
     /// the same endpoint loses it: one browser reaches one person.
     ///
-    /// `DeviceNotKnownYet` for a device never heard of; `UnknownDevice` for one that is revoked
+    /// The new device needs no proof that it has the browser's keys. Whoever knows an endpoint,
+    /// which is a long secret, can so silence that browser until its app starts again. They
+    /// cannot read its notifications. To refuse a known endpoint with other keys would be worse:
+    /// a stranger who came first could then keep the real browser out.
+    ///
+    /// `DeviceNotKnownYet` for a device never heard of, and for a `now` no later than
+    /// [`push_subscriptions_reset_until`] the user's last password reset: the request may have
+    /// been allowed before it, and a later one passes. `UnknownDevice` for one that is revoked
     /// or belongs to another user, and for a deleted user.
     async fn put_push_subscription(
         &self,

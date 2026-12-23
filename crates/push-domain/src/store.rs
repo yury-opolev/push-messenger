@@ -152,7 +152,9 @@ pub trait Tx: AuditTx + AuditBackfillTx + ScanTx + StopTx + Send {
     async fn record_agent_owner(&mut self, agent: UserId, owner: UserId) -> DomainResult<bool>;
     async fn user_exists(&mut self, user: UserId) -> DomainResult<bool>;
     /// Records that `user`'s password was reset at `at`, keeping the latest time, and
-    /// returns the time kept. The user must exist.
+    /// returns the time kept. Also deletes the user's push subscriptions from before it
+    /// ([`push_subscriptions_reset_until`](crate::push_subscriptions_reset_until)), so the
+    /// caller holds the user's lock. The user must exist.
     async fn record_password_reset(
         &mut self,
         user: UserId,

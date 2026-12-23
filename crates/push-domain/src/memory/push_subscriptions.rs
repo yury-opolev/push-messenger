@@ -10,6 +10,7 @@ use crate::error::{DomainError, DomainResult};
 use crate::ids::{DeviceId, UserId};
 use crate::push_subscriptions::{
     PushKind, PushSubscription, PushSubscriptionStore, WhoKey, push_subscriptions_expire_before,
+    push_subscriptions_reset_until,
 };
 
 /// The subscription of each device and when it was last renewed.
@@ -30,6 +31,23 @@ impl State {
         let first = !self.deleted_users.contains_key(&user);
         self.deleted_users.entry(user).or_insert(at);
         first
+    }
+
+    /// See [`Tx::record_password_reset`](crate::Tx::record_password_reset).
+    pub(super) fn reset_password(&mut self, user: UserId, at: DateTime<Utc>) -> DateTime<Utc> {
+        let latest = self.password_resets.entry(user).or_insert(at);
+        *latest = (*latest).max(at);
+        let latest = *latest;
+        let end = push_subscriptions_reset_until(latest);
+        self.subscriptions
+            .retain(|_, (one, renewed_at)| one.user != user || *renewed_at > end);
+        latest
+    }
+
+    fn was_reset_after(&self, user: UserId, time: DateTime<Utc>) -> bool {
+        self.password_resets
+            .get(&user)
+            .is_some_and(|reset| time <= push_subscriptions_reset_until(*reset))
     }
 
     fn live_subscriptions(
@@ -75,6 +93,9 @@ impl PushSubscriptionStore for InMemoryStore {
         };
         if row.user != user || row.revoked || state.deleted_users.contains_key(&user) {
             return Err(DomainError::UnknownDevice);
+        }
+        if state.was_reset_after(user, now) {
+            return Err(DomainError::DeviceNotKnownYet);
         }
         Ok(state.put_subscription(subscription, now))
     }
