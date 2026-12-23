@@ -8,6 +8,7 @@ use std::time::Duration;
 use push_sdk::{AttachmentInfo, ClientMsgId};
 
 use super::acting::Acted;
+use super::agent_sends::{Asked, SentTo};
 use super::{Core, Input, Internal};
 use crate::actions::{ActionCode, ActionResult};
 use crate::backend::PromptImage;
@@ -148,15 +149,7 @@ impl<M: Messenger> Core<M> {
 
     /// `send_image`: the image at `path` is loaded and queued in the owner's chat in a
     /// task; `noted` is the action's note and the way its result goes back.
-    pub(super) fn send_image(
-        &self,
-        path: String,
-        caption: Option<String>,
-        (note, reply): (
-            crate::trail::ActionNote,
-            tokio::sync::oneshot::Sender<ActionResult>,
-        ),
-    ) {
+    pub(super) fn send_image(&self, path: String, caption: Option<String>, (note, reply): Asked) {
         let (folder, roots) = (self.folder.clone(), self.options.roots.clone());
         let messenger = self.messenger.clone();
         let internal = self.internal.clone();
@@ -214,12 +207,12 @@ impl<M: Messenger> Core<M> {
     }
 
     /// The backend's image was queued as message `id`: it shows in the peek.
-    pub(super) fn image_sent(&self, id: ClientMsgId, caption: &str) -> ActionResult {
+    pub(super) fn image_sent(&mut self, id: ClientMsgId, caption: &str, asked: Asked) {
         let time = self.clock.now_ms();
         self.control
             .record(|ring| ring.agent_text(time, Some(id), &images::peek_text(1, caption)));
-        ActionResult::done("the image was sent to the owner")
-            .with_conversation(self.conversation.to_string())
+        let to = SentTo::owner(self.conversation);
+        self.attachment_queued((to, id), false, "the image was sent to the owner", asked);
     }
 }
 

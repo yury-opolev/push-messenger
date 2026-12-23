@@ -152,6 +152,12 @@ impl<M: Messenger> Core<M> {
         self.trail().tool_call(note, result, self.clock.now_ms());
     }
 
+    /// The server refused, with `result`, what the backend was told is queued.
+    pub(super) fn trail_action_later(&self, note: ActionNote, result: &ActionResult) {
+        let now = self.clock.now_ms();
+        self.trail().tool_call_later(note, result, now);
+    }
+
     /// A request of the backend closed: a person answered it, it expired, or it was
     /// declined with the turn.
     pub(super) fn trail_request_closed(

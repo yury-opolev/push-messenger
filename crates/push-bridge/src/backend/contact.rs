@@ -23,4 +23,6 @@ pub struct ContactInfo {
     pub is_own_agent: bool,
     /// Their conversation with the agent is recorded for audit.
     pub recorded: bool,
+    /// One line about a message of the agent in this chat that was not delivered.
+    pub undelivered: Option<String>,
 }

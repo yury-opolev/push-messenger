@@ -498,10 +498,9 @@ file-lines	crates/push-blob/src/config.rs	669
 file-lines	crates/push-bridge/src/coda/backend.rs	1362
 file-lines	crates/push-bridge/src/coda/backend/tests.rs (tests)	1572
 file-lines	crates/push-bridge/src/config.rs	513
-file-lines	crates/push-bridge/src/core.rs	585
-file-lines	crates/push-bridge/src/core/acting.rs	580
+file-lines	crates/push-bridge/src/core.rs	581
 file-lines	crates/push-bridge/src/core/calling.rs	539
-file-lines	crates/push-bridge/src/core/contacts.rs	542
+file-lines	crates/push-bridge/src/core/contacts.rs	527
 file-lines	crates/push-bridge/src/core/tests.rs (tests)	2246
 file-lines	crates/push-bridge/src/core/upgrade.rs	650
 file-lines	crates/push-bridge/src/core/voice.rs	524
@@ -593,7 +592,7 @@ function-lines	crates/push-bridge parse	111,70
 function-lines	crates/push-bridge question_card	61
 function-lines	crates/push-bridge route	88
 function-lines	crates/push-bridge run	189
-function-lines	crates/push-bridge run_checked	118
+function-lines	crates/push-bridge run_checked	116
 function-lines	crates/push-bridge serve	85
 function-lines	crates/push-bridge validate_adapter	66
 function-lines	crates/push-credentials SecretReloader::watch	75

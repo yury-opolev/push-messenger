@@ -2,7 +2,7 @@
 //! and their deadlines.
 
 use push_bridge_control::{CardState, PeekKind};
-use push_sdk::OpenCard;
+use push_sdk::{ClientMsgId, OpenCard};
 use tokio::time::Instant;
 
 use super::trail_hooks::decision_of;
@@ -13,6 +13,15 @@ use crate::messenger::Messenger;
 use crate::trail::Decision;
 
 impl<M: Messenger> Core<M> {
+    /// Sets the peek's state of `card` (if any).
+    pub(super) fn peek_card(&self, card: Option<ClientMsgId>, state: CardState) {
+        if let Some(card) = card {
+            self.control.record(|ring| {
+                ring.card_state(card, state);
+            });
+        }
+    }
+
     /// Shows the backend's request to the owner.
     pub(super) async fn ask_owner(&mut self, request: BackendRequest) {
         let BackendRequest { kind, responder } = request;

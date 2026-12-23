@@ -324,6 +324,7 @@ impl<M: Messenger> Core<M> {
                 self.adopt(self.folder.clone(), started).await;
                 self.close_backend_requests("Declined: a new session started.");
                 self.cancel_bypass_request();
+                self.contacts.sends.forget_lines();
                 self.reply(&format!(
                     "New session {id} in {}. The goal, tasks and in-memory schedules of the \
                      old one have ended.{}",

@@ -89,7 +89,8 @@ impl Messenger for TestMessenger {
             id,
             text: text.to_owned(),
         });
-        self.stored(conversation, id, MessageKind::Text, text, None);
+        let refusal = self.failure("text");
+        self.stored(conversation, id, MessageKind::Text, text, refusal);
         Ok(id)
     }
 

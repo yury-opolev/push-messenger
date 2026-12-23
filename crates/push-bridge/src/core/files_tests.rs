@@ -209,6 +209,7 @@ async fn a_file_and_a_slow_picture_of_one_message_arrive_together() {
     assert_eq!(h.backend.images().len(), 1);
 }
 
+/// The picture has no text of its own: what follows is one blank line away.
 #[tokio::test(start_paused = true)]
 async fn a_text_after_a_file_and_a_picture_follows_one_blank_line() {
     let h = Harness::started().await;
@@ -549,11 +550,12 @@ async fn the_server_s_refusal_of_a_sent_file_is_told_to_the_owner() {
     h.messenger
         .fail_next("upload", server_error("type_not_allowed"));
     let result = act(&h, send_file("tool.exe", Target::Owner)).await;
-    assert_eq!(result.code, ActionCode::Done, "{result:?}");
+    assert_eq!(result.code, ActionCode::Failed, "{result:?}");
+    assert!(result.detail.contains("type_not_allowed"), "{result:?}");
     h.reply_containing("refused by the server: its type is not allowed")
         .await;
-    let failed = act(&h, send_file("tool.exe", Target::Owner)).await;
-    assert_eq!(failed.code, ActionCode::Done);
+    let next = act(&h, send_file("tool.exe", Target::Owner)).await;
+    assert_eq!(next.code, ActionCode::Done);
 }
 
 #[tokio::test(start_paused = true)]
@@ -648,7 +650,7 @@ async fn the_copy_goes_when_the_message_is_stored_refused_or_never_queued() {
         .fail_next("upload", server_error("type_not_allowed"));
     assert_eq!(
         act(&h, send_file("out.log", Target::Owner)).await.code,
-        ActionCode::Done
+        ActionCode::Failed
     );
     h.reply_containing("refused by the server").await;
     assert!(staged(&h).is_empty());
