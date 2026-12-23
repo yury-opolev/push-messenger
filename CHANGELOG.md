@@ -507,6 +507,9 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Fixed
 
+- **A declined call no longer ends as an error in the calls example.** `CALL_NOT_FOUND` can
+  overtake `CallEnded`. `docs/examples/calls/calls.js` now releases the media and waits up to
+  2 seconds for the reason. If you copied this client, take the change. See docs/calls.md, §7.
 - **A picture and a file of one message reach the agent together.** When the file was ready
   before the picture, for example while the picture was still scanned, the agent got two
   messages and could begin with the file alone.

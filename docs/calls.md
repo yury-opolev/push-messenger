@@ -53,7 +53,8 @@ short, a browser client:
 4. trickles candidates with `CallIce`, queueing the peer's until the remote description is
    set ([§7](#7-client-rules));
 5. reads `CallSync` after every reconnect and restarts ICE for its active call;
-6. releases media on `CallEnded`, `CallTaken` or `CALL_NOT_FOUND`.
+6. releases media on `CallEnded`, `CallTaken` or `CALL_NOT_FOUND` (which can overtake
+   `CallEnded`, see [§7](#7-client-rules)).
 
 [`docs/examples/calls/calls.js`](examples/calls/calls.js) does all of this in about 500
 lines ([§14](#14-browser-recipe)).
@@ -185,7 +186,7 @@ group calls) without breaking older clients.
 | Code | # | When | Retryable |
 |---|---|---|---|
 | `ERROR_CODE_ALREADY_ANSWERED` | 27 | `CallAccept` or `CallCancel` after a callee device answered | no |
-| `ERROR_CODE_CALL_NOT_FOUND` | 28 | no such call for this device in this role: unknown, ended, another user's, or a frame the device may not send (for example `CallRenegotiate` while ringing, `CallIce` from a callee device before its accept). One answer for all: drop the call locally | no |
+| `ERROR_CODE_CALL_NOT_FOUND` | 28 | no such call for this device in this role: unknown, ended, another user's, or a frame the device may not send (for example `CallRenegotiate` while ringing, `CallIce` from a callee device before its accept). One answer for all: drop the call. It can overtake `CallEnded`: release the media, then wait briefly for the reason ([§7](#7-client-rules)) | no |
 | `ERROR_CODE_IN_CALL` | 29 | the caller already has a call, ringing or active, on any of their devices | no |
 | `ERROR_CODE_CALL_LIMIT` | 30 | the call's cap of `CallIce` or `CallRenegotiate` frames is reached ([§8](#8-limits)) | no |
 | `ERROR_CODE_NOT_CONTACT` | 6 | not an accepted contact, a block either way, an agent rule, or no such user: indistinguishable | no |
@@ -453,7 +454,9 @@ sequenceDiagram
   grace ends the call `FAILED`.
 - **`CallCancel` answered `ALREADY_ANSWERED`** means the call connected: send
   `CallHangup` to end it.
-- **`CALL_NOT_FOUND`**: the call is gone for this device; release its media.
+- **`CALL_NOT_FOUND`**: the call is gone for this device; release its media at once. It can
+  overtake `CallEnded`, so wait up to 2 seconds for `CallEnded` or `CallTaken` and show that
+  reason. Send `CallHangup` if a `CallSync` in that time still lists the call.
 - On `CallEnded`, release the call's media and close the peer connection.
 - **Offer/answer roles in short**: the initial offer is the caller's (`CallInvite`), the
   initial answer the callee's (`CallAccept`); never send `CallRenegotiate` before the call
@@ -1332,7 +1335,8 @@ API sends no CORS headers). Browsers give microphone access only to secure conte
 | Renegotiation: `negotiationneeded` (only once active) → `CallRenegotiate` offer; `peer_call_renegotiate` → perfect negotiation, callee polite | `onnegotiationneeded`, `renegotiate()` |
 | `CallSync` after `Ready`: drop unlisted calls, add listed ringing incoming ones, end ones answered on another device, ICE restart for the active one (or `CallHangup FAILED` if this page lost its media, e.g. after a reload) | `sync()`, `restartIce()` |
 | `connectionState` `failed` → ICE restart with fresh ICE servers (`setConfiguration`, then `createOffer({iceRestart: true})`) | `peerConnection()`, `restartIce()` |
-| `CallEnded`, `CallTaken`, `CALL_NOT_FOUND` and other final `CallError`s → stop tracks, close the peer connection | `end()`, `callError()` |
+| `CallEnded`, `CallTaken` and final `CallError`s → stop tracks, close the peer connection | `end()`, `callError()` |
+| `CALL_NOT_FOUND` can overtake `CallEnded` → release the media, wait up to 2 s for the reason; a `CallSync` that still lists the call → `CallHangup` | `awaitEndReason()`, `sync()` |
 | `ALREADY_ANSWERED` for a cancel → `CallHangup` | `callError()` |
 
 Left to the app on purpose: sign-in and token refresh (`AuthExpiring` → `ReAuth`), the
@@ -1358,6 +1362,11 @@ suite checks, for each TURN mode:
   listed), restarts ICE through `CallRenegotiate`, audio keeps flowing, and the call ends
   `COMPLETED`;
 - a declined call ends `DECLINED` on both sides.
+
+[`call-not-found.spec.mjs`](examples/calls/tests/call-not-found.spec.mjs) runs in the same
+suite. It forces `CALL_NOT_FOUND` to arrive before `CallEnded` with a fake WebSocket, so
+it also runs without the stack:
+`npx playwright test call-not-found.spec.mjs` in `docs/examples/calls/tests`.
 
 | Test | TURN mode | ICE |
 |---|---|---|
