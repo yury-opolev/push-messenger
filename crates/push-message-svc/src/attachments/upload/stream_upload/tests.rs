@@ -203,7 +203,8 @@ impl World {
     }
 
     async fn leftovers(&self) -> usize {
-        let later = self.clock.now() + TimeDelta::days(1);
+        // The store notes the real time, not the one of `clock`.
+        let later = Utc::now() + TimeDelta::hours(1);
         self.objects.list(later, None).await.unwrap().ids.len()
     }
 }
