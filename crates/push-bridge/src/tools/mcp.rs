@@ -673,4 +673,87 @@ mod tests {
         assert_eq!(client.next().await["error"]["code"], PARSE_ERROR);
         assert!(fake.seen.lock().unwrap().is_empty(), "nothing forwarded");
     }
+
+    #[tokio::test]
+    async fn a_protocol_error_names_a_missing_tool_and_arguments_that_are_no_object() {
+        let mut client = Client::start(endpoint(&[]));
+        let nameless = client.request("tools/call", json!({})).await;
+        assert_eq!(nameless["error"]["code"], INVALID_PARAMS);
+        let params = json!({"name": "outgoing", "arguments": "text"});
+        let text = client.request("tools/call", params).await;
+        let message = text["error"]["message"].as_str().unwrap();
+        assert!(message.contains("must be an object"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn a_call_without_arguments_runs_and_the_bridge_refusals_are_tool_errors() {
+        let refusals = [
+            (json!({"error": "unauthorized"}), "unauthorized"),
+            (json!({"error": "invalid"}), "did not accept"),
+        ];
+        for (reply, expected) in refusals {
+            let mut client = Client::start(endpoint(&[reply]));
+            let params = json!({"name": "outgoing", "arguments": null});
+            let response = client.request("tools/call", params).await;
+            assert_eq!(response["result"]["isError"], true);
+            let text = response["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains(expected), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_answer_or_none_is_a_tool_error() {
+        struct Silent(&'static [u8]);
+
+        #[async_trait::async_trait]
+        impl Connector for Silent {
+            async fn connect(&self) -> io::Result<Stream> {
+                let (client, mut server) = tokio::io::duplex(1 << 10);
+                let answer = self.0;
+                tokio::spawn(async move {
+                    let mut line = String::new();
+                    let _ = BufReader::new(&mut server).read_line(&mut line).await;
+                    let _ = server.write_all(answer).await;
+                });
+                Ok(Box::new(client))
+            }
+        }
+
+        for (answer, expected) in [(&b"{\n"[..], "unreadable"), (&b""[..], "without an answer")] {
+            let action = Action::Outgoing;
+            let result = forward(&Silent(answer), "tok", &action).await;
+            let text = result["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains(expected), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn without_an_endpoint_every_call_fails_saying_so() {
+        let failure = NoEndpoint.connect().await.err().expect("a failure");
+        assert!(failure.to_string().contains(ENDPOINT_ENV));
+    }
+
+    #[tokio::test]
+    async fn serving_ends_when_the_input_ends_or_a_line_is_too_long() {
+        let (client, server) = tokio::io::duplex(1 << 16);
+        let (input, output) = tokio::io::split(server);
+        let serving = tokio::spawn(serve(input, output, endpoint(&[]), "tok"));
+        drop(client);
+        assert!(serving.await.unwrap().is_ok());
+
+        let (client, server) = tokio::io::duplex(1 << 16);
+        let (input, output) = tokio::io::split(server);
+        let serving = tokio::spawn(serve(input, output, endpoint(&[]), "tok"));
+        let (reader, mut writer) = tokio::io::split(client);
+        let long = vec![b'x'; MAX_INPUT + 1];
+        let sending = tokio::spawn(async move {
+            let _ = writer.write_all(&long).await;
+        });
+        let mut lines = BufReader::new(reader).lines();
+        let line = tokio::time::timeout(WAIT, lines.next_line()).await;
+        let answer: Value = serde_json::from_str(&line.unwrap().unwrap().unwrap()).unwrap();
+        assert_eq!(answer["error"]["code"], PARSE_ERROR);
+        assert!(serving.await.unwrap().is_ok());
+        sending.abort();
+    }
 }
