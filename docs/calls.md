@@ -456,7 +456,8 @@ sequenceDiagram
   `CallHangup` to end it.
 - **`CALL_NOT_FOUND`**: the call is gone for this device; release its media at once. It can
   overtake `CallEnded`, so wait up to 2 seconds for `CallEnded` or `CallTaken` and show that
-  reason. Send `CallHangup` if a `CallSync` in that time still lists the call.
+  reason. If a `CallSync` in that time lists the call as outgoing or active on this device,
+  send `CallHangup`. A listed ringing incoming call rings again: a hang-up would decline it.
 - On `CallEnded`, release the call's media and close the peer connection.
 - **Offer/answer roles in short**: the initial offer is the caller's (`CallInvite`), the
   initial answer the callee's (`CallAccept`); never send `CallRenegotiate` before the call
@@ -1336,7 +1337,8 @@ API sends no CORS headers). Browsers give microphone access only to secure conte
 | `CallSync` after `Ready`: drop unlisted calls, add listed ringing incoming ones, end ones answered on another device, ICE restart for the active one (or `CallHangup FAILED` if this page lost its media, e.g. after a reload) | `sync()`, `restartIce()` |
 | `connectionState` `failed` → ICE restart with fresh ICE servers (`setConfiguration`, then `createOffer({iceRestart: true})`) | `peerConnection()`, `restartIce()` |
 | `CallEnded`, `CallTaken` and final `CallError`s → stop tracks, close the peer connection | `end()`, `callError()` |
-| `CALL_NOT_FOUND` can overtake `CallEnded` → release the media, wait up to 2 s for the reason; a `CallSync` that still lists the call → `CallHangup` | `awaitEndReason()`, `sync()` |
+| `CALL_NOT_FOUND` can overtake `CallEnded` → release the media, wait up to 2 s for the reason; a `CallSync` that lists it as outgoing or active → `CallHangup` | `awaitEndReason()`, `sync()` |
+| A call without its media here: a late `CallAccepted` → `CallHangup`; a listed outgoing ringing one → `CallCancel` | `onFrame()`, `sync()` |
 | `ALREADY_ANSWERED` for a cancel → `CallHangup` | `callError()` |
 
 Left to the app on purpose: sign-in and token refresh (`AuthExpiring` → `ReAuth`), the

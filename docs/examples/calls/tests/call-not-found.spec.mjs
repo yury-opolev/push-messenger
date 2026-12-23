@@ -59,6 +59,7 @@ test.beforeEach(async ({ page }) => {
     window.uuidToBytes = uuidToBytes;
     window.sent = [];
     window.ends = [];
+    window.logs = [];
     window.ready = {
       user_id: uuidToBytes("00000000-0000-7000-8000-000000000001"),
       device_id: uuidToBytes("00000000-0000-7000-8000-000000000003"),
@@ -68,8 +69,9 @@ test.beforeEach(async ({ page }) => {
       apiBase: base,
       token: "token",
       protoUrl: "frame.proto",
-      onEvent: (kind, call) => {
-        if (kind === "call" && call.status === "ended") window.ends.push(call.endReason);
+      onEvent: (kind, value) => {
+        if (kind === "log") window.logs.push(value);
+        if (kind === "call" && value.status === "ended") window.ends.push(value.endReason);
       },
     });
     await window.client.connect();
@@ -146,7 +148,6 @@ test("no frame for the call goes out by itself during the wait", async ({ page }
     const { call } = window.kept;
     window.client.localCandidate(call, { candidate: "candidate:1 1 udp 1 192.0.2.1 9 typ host" });
   });
-  await deliver(page, "call_accepted", id, { answer_sdp: "late" });
   expect(await sentBodies(page)).toEqual([]);
   expect(await page.evaluate(() => window.kept.call.status)).toBe("ending");
 });
@@ -158,6 +159,78 @@ test("a CallSync that still lists the call hangs it up", async ({ page }) => {
   expect(await sentBodies(page)).toEqual(["call_hangup"]);
   await ended(page, id);
   expect(await ends(page)).toEqual(["DECLINED"]);
+});
+
+// An incoming call rings here; CALL_NOT_FOUND then makes it wait.
+async function ringingIncoming(page) {
+  await deliver(page, "call_incoming", incomingId, {
+    caller_user_id: Array.from({ length: 16 }, () => 2),
+    offer_sdp: "offer",
+    expires_in_ms: 45_000,
+  });
+}
+
+const statuses = (page) => page.evaluate(() => [...window.client.calls.values()].map((call) => call.status));
+const listedIncoming = {
+  status: "CALL_STATUS_RINGING",
+  direction: "CALL_DIRECTION_IN",
+  peer_user_id: Array.from({ length: 16 }, () => 2),
+  offer_sdp: "offer",
+  expires_in_ms: 40_000,
+};
+
+test("a CallSync with a ringing incoming call rings it again instead of declining it", async ({ page }) => {
+  await ringingIncoming(page);
+  await notFound(page, incomingId);
+  await sync(page, incomingId, listedIncoming);
+  expect(await sentBodies(page)).toEqual([]);
+  expect(await statuses(page)).toEqual(["incoming"]);
+  // The old wait is over: its timer does not end the call that rings again.
+  await page.clock.runFor(5000);
+  expect(await statuses(page)).toEqual(["incoming"]);
+});
+
+test("a CallSync with the call active on this device hangs it up", async ({ page }) => {
+  const id = await ringingCall(page);
+  await notFound(page, id);
+  await sync(page, id, { status: "CALL_STATUS_ACTIVE", direction: "CALL_DIRECTION_OUT", this_device: true });
+  expect(await sentBodies(page)).toEqual(["call_hangup"]);
+});
+
+test("a late CallAccepted for a call without media here is hung up", async ({ page }) => {
+  const id = await ringingCall(page);
+  await notFound(page, id);
+  await deliver(page, "call_accepted", id, { answer_sdp: "late" });
+  expect(await sentBodies(page)).toEqual(["call_hangup"]);
+  await page.clock.runFor(2000);
+  await deliver(page, "call_accepted", id, { answer_sdp: "late" });
+  expect(await sentBodies(page)).toEqual(["call_hangup", "call_hangup"]);
+});
+
+test("a CallSync with an outgoing ringing call this client no longer has cancels it", async ({ page }) => {
+  const listed = { status: "CALL_STATUS_RINGING", direction: "CALL_DIRECTION_OUT" };
+  await sync(page, incomingId, { ...listed, this_device: false });
+  expect(await sentBodies(page)).toEqual([]);
+  await sync(page, incomingId, { ...listed, this_device: true });
+  expect(await sentBodies(page)).toEqual(["call_cancel"]);
+});
+
+test("an offer made as CALL_NOT_FOUND arrives is not sent", async ({ page }) => {
+  const id = await ringingCall(page);
+  await page.evaluate(async (callId) => {
+    const { call, pc } = window.kept;
+    const apply = pc.setLocalDescription.bind(pc);
+    pc.setLocalDescription = async (description) => {
+      await apply(description);
+      window.sent.length = 0;
+      window.socket.deliver({
+        call_error: { call_id: window.uuidToBytes(callId), code: "ERROR_CODE_CALL_NOT_FOUND" },
+      });
+    };
+    await window.client.restartIce(call);
+  }, id);
+  expect(await sentBodies(page)).toEqual([]);
+  expect(await page.evaluate(() => window.logs.filter((line) => line.includes("failed")))).toEqual([]);
 });
 
 test("a CallSync with the call answered on another device sends nothing", async ({ page }) => {

@@ -460,7 +460,9 @@ export class CallClient {
         this.incoming(body);
         break;
       case "call_accepted":
-        if (call) this.accepted(call, body);
+        // Without its media here the call cannot go on: hang up, so the callee is not alone.
+        if (call && !isOver(call)) this.accepted(call, body);
+        else this.send({ call_hangup: { call_id: body.call_id, reason: "CALL_END_REASON_FAILED" } });
         break;
       case "call_taken":
         // Another device of ours answered: stop ringing here.
@@ -514,7 +516,7 @@ export class CallClient {
   }
 
   async accepted(call, body) {
-    if (call.status === "active" || isOver(call)) return; // resent, or too late
+    if (call.status === "active") return; // a resent CallAccepted
     call.status = "active";
     this.changed(call);
     await call.pc.setRemoteDescription({ type: "answer", sdp: body.answer_sdp });
@@ -578,8 +580,13 @@ export class CallClient {
     }
     for (const state of states) {
       const id = bytesToUuid(state.call_id);
-      const call = this.calls.get(id);
+      let call = this.calls.get(id);
       const ringingIn = state.direction === "CALL_DIRECTION_IN" && state.status === "CALL_STATUS_RINGING";
+      // Still ringing: a hang-up would decline it on every device, so it rings here again.
+      if (ringingIn && call?.status === "ending") {
+        this.end(call, "ERROR CALL_NOT_FOUND");
+        call = undefined;
+      }
       const answeredElsewhere = state.status === "CALL_STATUS_ACTIVE" && !state.this_device;
       if (call?.status === "ending" && !answeredElsewhere) {
         // The server still has it: hang it up, so the other side is not left alone.
@@ -589,6 +596,9 @@ export class CallClient {
       } else if (answeredElsewhere) {
         // Answered on another device while this one was away.
         if (call) this.end(call, "TAKEN (answered on another device)");
+      } else if (state.status === "CALL_STATUS_RINGING" && state.this_device && !call) {
+        // An outgoing call this client gave up: stop the callee ringing.
+        this.send({ call_cancel: { call_id: state.call_id } });
       } else if (state.status === "CALL_STATUS_ACTIVE" && state.this_device) {
         if (call && call.pc) {
           // A caller that missed CallAccepted while away: the call is active now, and

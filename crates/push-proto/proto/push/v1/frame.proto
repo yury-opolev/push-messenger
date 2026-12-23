@@ -1166,7 +1166,8 @@ enum ErrorCode {
   ERROR_CODE_ALREADY_ANSWERED = 27;
   // Calls: no such call for this device in this role: unknown, ended, another user's, or
   // a frame the device may not send for it (for example CallRenegotiate while ringing).
-  // One answer for all, so it reveals nothing. Drop the call locally.
+  // One answer for all, so it reveals nothing. Drop the call. It can overtake CallEnded:
+  // release the media at once, then wait briefly for the reason (docs/calls.md, section 7).
   ERROR_CODE_CALL_NOT_FOUND = 28;
   // Calls: the caller already has a call, ringing or active, on any of their devices.
   ERROR_CODE_IN_CALL = 29;
