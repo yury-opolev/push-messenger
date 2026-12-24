@@ -639,6 +639,7 @@ fn call(user: Uuid, body: request::Body) -> RequestCall {
             request_id: 1,
             body: Some(body),
         }),
+        ..Default::default()
     }
 }
 

@@ -616,6 +616,9 @@ message ReadUpToResponse {
 message RequestCall {
   bytes user_id = 1;
   push.v1.Request request = 2;
+  // The client shows unseen reactions (CAPABILITY_REACTIONS_SEEN). Without this,
+  // message-svc does not look for them.
+  bool shows_unseen_reactions = 3;
 }
 
 message ActivityRequest {

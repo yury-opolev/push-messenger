@@ -103,6 +103,30 @@ pub(crate) async fn request<S: Store, C: Clock, N: Notifier>(
     }
 }
 
+/// Adds to each chat of a list its unseen reaction. Any other answer stays as it is.
+pub(crate) async fn add_unseen<S: Store, C: Clock, N: Notifier>(
+    messaging: &Messaging<S, C, N>,
+    user: UserId,
+    answer: &mut response::Body,
+) -> Result<(), Status> {
+    let response::Body::Conversations(list) = answer else {
+        return Ok(());
+    };
+    let ids = list
+        .conversations
+        .iter()
+        .map(|one| parse_id(&one.conversation_id, "conversation_id", ConversationId))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut unseen = messaging
+        .unseen_reactions(user, &ids)
+        .await
+        .map_err(domain_error)?;
+    for (one, id) in list.conversations.iter_mut().zip(&ids) {
+        one.unseen_reaction = unseen.remove(id).map(event);
+    }
+    Ok(())
+}
+
 async fn changes<S: Store, C: Clock, N: Notifier>(
     messaging: &Messaging<S, C, N>,
     user: UserId,

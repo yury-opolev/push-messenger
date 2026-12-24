@@ -101,6 +101,7 @@ impl World {
                 request_id: 7,
                 body: Some(body),
             }),
+            ..Default::default()
         };
         let response = self.api.request(Request::new(call)).await?.into_inner();
         Ok(response.body.unwrap())

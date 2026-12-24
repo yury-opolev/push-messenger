@@ -156,16 +156,17 @@ impl ReactionTx for PgTx {
     async fn put_reaction(&mut self, reaction: &Reaction) -> DomainResult<()> {
         sqlx::query(
             "INSERT INTO messaging.message_reaction \
-                 (conversation_id, seq, user_id, emoji, rev) \
-             VALUES ($1, $2, $3, $4, $5) \
-             ON CONFLICT (conversation_id, seq, user_id) \
-             DO UPDATE SET emoji = excluded.emoji, rev = excluded.rev",
+                 (conversation_id, seq, user_id, emoji, rev, author_id) \
+             VALUES ($1, $2, $3, $4, $5, $6) \
+             ON CONFLICT (conversation_id, seq, user_id) DO UPDATE \
+             SET emoji = excluded.emoji, rev = excluded.rev, author_id = excluded.author_id",
         )
         .bind(reaction.conversation.0)
         .bind(reaction.target_seq)
         .bind(reaction.user.0)
         .bind(&reaction.emoji)
         .bind(reaction.rev)
+        .bind(reaction.target_sender.0)
         .execute(self.conn())
         .await
         .map(drop)
@@ -233,12 +234,13 @@ impl ReactionTx for PgTx {
         conversations: &[ConversationId],
     ) -> DomainResult<Vec<Reaction>> {
         let ids: Vec<Uuid> = conversations.iter().map(|id| id.0).collect();
+        // The conditions of the index message_reaction_by_author, word for word.
         let sql = format!(
             "SELECT latest.* FROM messaging.conversation_member me \
              LEFT JOIN messaging.reaction_seen s USING (conversation_id, user_id) \
              CROSS JOIN LATERAL ({LIVE} AND r.conversation_id = me.conversation_id \
                  AND r.rev > coalesce(s.seen_rev, 0) AND r.seq >= me.visible_from_seq \
-                 AND m.sender_id = me.user_id AND r.user_id <> me.user_id \
+                 AND r.author_id = me.user_id AND r.user_id <> r.author_id \
                  AND r.emoji IS NOT NULL ORDER BY r.rev DESC LIMIT 1) latest \
              WHERE me.user_id = $1 AND me.left_at_seq IS NULL AND me.conversation_id = ANY($2)"
         );

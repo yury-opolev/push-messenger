@@ -36,7 +36,8 @@ const AFTER: &str = "
     UPDATE messaging.reaction_rev SET last_rev = 2;
     INSERT INTO messaging.message_reaction VALUES
         ('00000000-0000-0000-0000-0000000000c1', 2,
-         '00000000-0000-0000-0000-000000000002', 'x', 2);";
+         '00000000-0000-0000-0000-000000000002', 'x', 2,
+         '00000000-0000-0000-0000-000000000001');";
 
 #[derive(Clone)]
 struct OneDatabase(PgPool);
@@ -80,6 +81,12 @@ async fn only_reactions_from_after_the_migration_are_unseen() {
             .unseen_reactions(alice, std::slice::from_ref(&chat))
     };
     assert!(unseen().await.unwrap().is_empty());
+    let authors: Vec<Option<Uuid>> =
+        sqlx::query_scalar("SELECT author_id FROM messaging.message_reaction")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(authors, [Some(alice.0)]);
     sqlx::raw_sql(AFTER).execute(&pool).await.unwrap();
     assert_eq!(unseen().await.unwrap()[&chat].rev, 2);
 }

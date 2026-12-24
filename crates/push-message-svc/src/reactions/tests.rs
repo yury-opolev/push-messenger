@@ -68,7 +68,18 @@ impl World {
     }
 
     async fn ask(&self, user: UserId, body: request::Body) -> Result<response::Body, Status> {
+        self.ask_as(user, body, true).await
+    }
+
+    /// Asks as a client that shows unseen reactions, or as one that does not.
+    async fn ask_as(
+        &self,
+        user: UserId,
+        body: request::Body,
+        shows_unseen_reactions: bool,
+    ) -> Result<response::Body, Status> {
         let call = RequestCall {
+            shows_unseen_reactions,
             user_id: id_bytes(user.0),
             request: Some(v1::Request {
                 request_id: 7,
@@ -96,8 +107,12 @@ impl World {
     }
 
     async fn unseen(&self, user: UserId) -> Option<ReactionEvent> {
+        self.unseen_as(user, true).await
+    }
+
+    async fn unseen_as(&self, user: UserId, shows_unseen: bool) -> Option<ReactionEvent> {
         let list = request::Body::ListConversations(v1::ListConversations::default());
-        let answer = self.ask(user, list).await.unwrap();
+        let answer = self.ask_as(user, list, shows_unseen).await.unwrap();
         let response::Body::Conversations(list) = answer else {
             panic!("not conversations: {answer:?}");
         };
@@ -208,6 +223,7 @@ async fn an_unseen_reaction_is_listed_until_it_is_seen_and_the_own_devices_are_t
     let reaction = world.react(&message, THUMB).await.unwrap();
     assert_eq!(world.unseen(world.alice.0).await, Some(reaction.clone()));
     assert_eq!(world.unseen(world.bob.0).await, None);
+    assert_eq!(world.unseen_as(world.alice.0, false).await, None);
     world.notifier.take();
 
     let see = |conversation_id| {

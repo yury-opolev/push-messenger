@@ -130,7 +130,11 @@ pub(crate) async fn request<S: Store, C: Clock, N: Notifier>(
         let body = request
             .body
             .ok_or_else(|| invalid("the request has no body"))?;
-        answer(messaging, presence, attachments, user, body).await
+        let mut body = answer(messaging, presence, attachments, user, body).await?;
+        if call.shows_unseen_reactions {
+            reactions::add_unseen(messaging, user, &mut body).await?;
+        }
+        Ok(body)
     }
     .await;
     match answered {

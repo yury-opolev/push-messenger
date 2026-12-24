@@ -181,6 +181,7 @@ impl World {
                 request_id: 42,
                 body: Some(body),
             }),
+            ..Default::default()
         };
         let response = self.api.request(Request::new(call)).await?.into_inner();
         assert_eq!(response.request_id, 42);
@@ -506,6 +507,7 @@ async fn a_failed_request_carries_its_request_id() {
             request_id: 42,
             body: None,
         }),
+        ..Default::default()
     };
     let status = world.api.request(Request::new(empty)).await.unwrap_err();
     assert_eq!(failure(&status), (ErrorCode::Invalid, true));

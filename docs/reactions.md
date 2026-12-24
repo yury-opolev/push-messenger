@@ -81,6 +81,8 @@ heart in the chat list. This needs `CAPABILITY_REACTIONS_SEEN` (7) together with
 - When the shown reaction is removed, or its message is deleted, an older one may still be unseen.
   List the chats again to learn of it.
 - Send `SeeReactions` when the person looks at the chat, with the highest `rev` shown to them.
+  Wait a moment between two of them, and send only the highest `rev`. They share the limit of
+  `SetReaction`, so one for each reaction could use up the person's own.
 - `ReactionsSeen` can arrive out of order. Keep the highest `rev`, and drop the sign when it reaches
   the `rev` of the reaction shown.
 
@@ -141,13 +143,21 @@ know migration 37. To go back, do one of these:
   the top of the migration file.
 
 Migration `0038_reactions_seen.sql` adds one table for the marks. Everybody starts at the latest
-change, so nobody is told of older reactions. The same ways lead back from it. Its file has its
-statements. To go back past both migrations, reverse 38 first.
+change, so nobody is told of older reactions. It also stores the author of the message with each
+reaction, and an index on it. So a chat list takes no longer in a busy group where nobody reacts
+to the person.
+
+- Writes wait while the migration fills both. This took about 6 seconds for 200,000 marks in a test.
+  Upgrade a large server at a quiet time.
+- A reaction that a previous message-svc stores after the migration is never listed as unseen.
+- The same ways lead back from it. Its file has its statements. To go back past both migrations,
+  reverse 38 first.
 
 Reactions stay as long as their message does:
 
 - Deleting a message deletes its reactions.
 - Deleting an account keeps its reactions, as it keeps its messages.
+- The mark of what a person saw stays when they leave the chat or their account is deleted.
 - The audit trail does not record reactions. It records sent, edited and deleted messages.
 
 During an upgrade an old message-svc answers `SetReaction` with an error, and a new gateway lists

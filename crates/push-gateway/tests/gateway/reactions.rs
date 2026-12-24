@@ -82,13 +82,13 @@ async fn a_reaction_reaches_the_clients_that_show_reactions_and_no_other() {
 }
 
 #[tokio::test]
-async fn seeing_a_reaction_is_told_to_the_person_who_saw_it() {
+async fn seeing_a_reaction_is_told_only_to_the_person_who_saw_it() {
     let stack = stack().await;
     let (alice, bob) = (person(&stack).await, person(&stack).await);
     let conversation_id = direct_chat(&stack, alice.0, bob.0).await;
     let both = [Capability::Reactions, Capability::ReactionsSeen];
     let mut hers = ready_with(&stack, alice, &both).await;
-    let mut his = ready_with(&stack, bob, &both[..1]).await;
+    let mut his = ready_with(&stack, bob, &both).await;
     say_hello(&mut hers, &conversation_id).await;
     react_to_the_next(&mut his).await;
     wait_for(&mut hers, |frame| matches!(frame, Body::ReactionEvent(_))).await;
@@ -105,4 +105,40 @@ async fn seeing_a_reaction_is_told_to_the_person_who_saw_it() {
         rev: 1,
     };
     assert_eq!(seen, Body::ReactionsSeen(expected));
+
+    // He hears nothing of it before the next Pong.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    send(&mut his, Body::Ping(Ping {})).await;
+    let not_before = |frame: &Body| matches!(frame, Body::Pong(_) | Body::ReactionsSeen(_));
+    assert_eq!(wait_for(&mut his, not_before).await, Body::Pong(Pong {}));
+}
+
+/// The list of a client that shows unseen reactions carries them.
+#[tokio::test]
+async fn the_chat_list_carries_an_unseen_reaction_for_a_client_that_shows_it() {
+    let stack = stack().await;
+    let (alice, bob) = (person(&stack).await, person(&stack).await);
+    let conversation = direct_chat(&stack, alice.0, bob.0).await;
+    let both = [Capability::Reactions, Capability::ReactionsSeen];
+    let mut hers = ready_with(&stack, alice, &both).await;
+    let mut his = ready_with(&stack, bob, &both).await;
+    say_hello(&mut hers, &conversation).await;
+    react_to_the_next(&mut his).await;
+    wait_for(&mut hers, |frame| matches!(frame, Body::ReactionEvent(_))).await;
+
+    let list = request::Body::ListConversations(ListConversations::default());
+    ask(&mut hers, list).await;
+    let listed = |frame: &Body| match frame {
+        Body::Response(answer) => matches!(answer.body, Some(response::Body::Conversations(_))),
+        _ => false,
+    };
+    let Body::Response(v1::Response {
+        body: Some(response::Body::Conversations(list)),
+        ..
+    }) = wait_for(&mut hers, listed).await
+    else {
+        unreachable!("only the list ends the wait");
+    };
+    let unseen = list.conversations[0].unseen_reaction.as_ref().unwrap();
+    assert_eq!((unseen.user_id.clone(), unseen.rev), (id_bytes(bob.0), 1));
 }

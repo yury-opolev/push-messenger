@@ -1099,6 +1099,7 @@ impl Connected {
                 let call = RequestCall {
                     user_id: id_bytes(self.user),
                     request: Some(request),
+                    shows_unseen_reactions: self.shown.reactions_seen,
                 };
                 let body = match self.messaging.request(call).await {
                     Ok(response) => self.shown(Body::Response(response.into_inner())),
