@@ -35,8 +35,7 @@ use tokio_stream::StreamExt;
 use tokio_util::sync::CancellationToken;
 use tonic::Request;
 use tonic::metadata::MetadataValue;
-use tonic::service::Interceptor;
-use tonic::service::interceptor::InterceptedService;
+use tonic::service::{Interceptor, interceptor::InterceptedService};
 use tonic::transport::Channel;
 use uuid::Uuid;
 
@@ -120,6 +119,7 @@ async fn start_with(adjust: impl FnOnce(&mut Config)) -> Running {
             refusal_min: Duration::ZERO,
             refusal_max: Duration::from_secs(1),
             sweep: Duration::from_secs(1),
+            ..AgentsConfig::default()
         },
         attachments: AttachmentsConfig::default(),
         reload: None,

@@ -10,6 +10,7 @@
 //! docs/superpowers/specs/2026-11-03-voice-calls-design.md).
 
 mod agent_actions;
+mod agent_chats;
 mod attachment_bytes;
 mod attachment_ops;
 mod attachment_settings;

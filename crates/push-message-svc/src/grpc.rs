@@ -30,7 +30,7 @@ use crate::convert::{
 use crate::presence::{self, OfflinePresence, PresenceStates};
 use crate::requests;
 use crate::sizes::{SYNC_BUDGET, oldest_within};
-use crate::{correlation, disclosure};
+use crate::{agent_chats, correlation, disclosure};
 
 mod accounts;
 pub use accounts::AccountsApi;
@@ -128,11 +128,7 @@ where
                 .map(|reference| parse_id(&reference.attachment_id, "attachment_id", AttachmentId))
                 .collect::<Result<_, _>>()?,
         };
-        let receipt = self
-            .messaging
-            .send_message(command)
-            .await
-            .map_err(domain_error)?;
+        let receipt = agent_chats::send(&self.messaging, command).await?;
         Ok(Response::new(send_ack(&receipt)))
     }
 

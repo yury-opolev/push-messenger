@@ -7,6 +7,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use push_credentials::{AzureConfig, ConfigProblem, RedisTarget, Rejected, azure_for};
+use push_domain::AgentChatLimits;
 use push_store::{DatabaseTarget, DatabaseVars, StoreOptions, postgres_auth};
 
 /// How the service runs. Read from the environment by [`Config::from_env`]:
@@ -39,6 +40,8 @@ use push_store::{DatabaseTarget, DatabaseVars, StoreOptions, postgres_auth};
 /// | `PUSH_CALLS_HISTORY_DAYS` | how many days call history is kept, 1 to 3650; applies whether calls are enabled or not | `90` |
 /// | `PUSH_AGENT_REFUSAL_MIN_S`, `PUSH_AGENT_REFUSAL_MAX_S` | a request an agent's policy refused stays pending a random time between these, in seconds (0 to 604800, min ≤ max), then ends like a decline | `600`, `21600` |
 /// | `PUSH_AGENT_SWEEP_SECONDS` | how often due refusals are released, 1 to 300 | `30` |
+/// | `PUSH_AGENT_CHAT_MESSAGES_PER_5_MIN` | the most messages in 5 minutes in a chat whose members are all agents, over all of them, 0 to 1000; more are refused `RATE_LIMITED` and not retryable; `0`: no limit | `30` |
+/// | `PUSH_AGENT_CHAT_MESSAGES_PER_HOUR` | the same for an hour, 0 to 1000 | `120` |
 /// | `PUSH_WEB_PUSH_ENABLED` and the other `PUSH_WEB_PUSH_*` | calls that ring on devices where the app is closed; the full table is in [`WebPushConfig`] | off |
 /// | `PUSH_ATTACHMENTS_ENABLED` | `true` or `false`: serve image attachments (uploads, sends with attachments, links and downloads; docs/attachments.md) | `false` |
 /// | `PUSH_ATTACHMENT_MAX_BYTES` | the largest upload in bytes, 1 to 104857600 | `10485760` |
@@ -133,7 +136,16 @@ pub struct AgentsConfig {
     pub refusal_max: Duration,
     /// How often due refusals are released (`PUSH_AGENT_SWEEP_SECONDS`).
     pub sweep: Duration,
+    /// The most messages in a chat between agents (`PUSH_AGENT_CHAT_MESSAGES_PER_5_MIN` and
+    /// `PUSH_AGENT_CHAT_MESSAGES_PER_HOUR`); 0 is no limit.
+    pub chat_limits: AgentChatLimits,
 }
+
+/// A loop between agents costs model usage, so the limits are on unless set to 0.
+const CHAT_LIMITS: AgentChatLimits = AgentChatLimits {
+    per_5_minutes: 30,
+    per_hour: 120,
+};
 
 impl Default for AgentsConfig {
     fn default() -> Self {
@@ -141,6 +153,7 @@ impl Default for AgentsConfig {
             refusal_min: Duration::from_secs(600),
             refusal_max: Duration::from_secs(21600),
             sweep: Duration::from_secs(30),
+            chat_limits: CHAT_LIMITS,
         }
     }
 }
@@ -160,8 +173,21 @@ impl AgentsConfig {
             refusal_min,
             refusal_max,
             sweep: seconds_in(lookup, "PUSH_AGENT_SWEEP_SECONDS", 30, 1..=300)?,
+            chat_limits: chat_limits(lookup)?,
         })
     }
+}
+
+/// The two limits of a chat between agents: 0 to 1000 each.
+fn chat_limits(lookup: &impl Fn(&str) -> Option<String>) -> Result<AgentChatLimits, ConfigError> {
+    let limit = |name, default| number_in(lookup, name, default, 0..=1000);
+    Ok(AgentChatLimits {
+        per_5_minutes: limit(
+            "PUSH_AGENT_CHAT_MESSAGES_PER_5_MIN",
+            CHAT_LIMITS.per_5_minutes,
+        )?,
+        per_hour: limit("PUSH_AGENT_CHAT_MESSAGES_PER_HOUR", CHAT_LIMITS.per_hour)?,
+    })
 }
 
 /// The call engine's settings (spec §12).
@@ -669,6 +695,40 @@ mod tests {
         assert!(!entra.run_migrations);
         let defaults = config(&REQUIRED).unwrap();
         assert!(defaults.run_migrations && defaults.azure.is_none());
+    }
+
+    #[test]
+    fn the_limits_between_agents_are_on_by_default_and_zero_is_allowed() {
+        let limits = |per_5_minutes, per_hour| AgentChatLimits {
+            per_5_minutes,
+            per_hour,
+        };
+        let defaults = config(&REQUIRED).unwrap().agents;
+        assert_eq!(defaults, AgentsConfig::default());
+        assert_eq!(defaults.chat_limits, limits(30, 120));
+        let set = |five: &str, hour: &str| {
+            let variables = [
+                ("PUSH_AGENT_CHAT_MESSAGES_PER_5_MIN", five),
+                ("PUSH_AGENT_CHAT_MESSAGES_PER_HOUR", hour),
+            ];
+            config(&[&REQUIRED[..], &variables].concat())
+        };
+        for (five, hour, expected) in [
+            ("", "", limits(30, 120)),
+            ("0", "1000", limits(0, 1000)),
+            ("1000", "0", limits(1000, 0)),
+        ] {
+            assert_eq!(set(five, hour).unwrap().agents.chat_limits, expected);
+        }
+        for wrong in ["-1", "1001", "many", "1.5"] {
+            for (five, hour, named) in [
+                (wrong, "1", "PUSH_AGENT_CHAT_MESSAGES_PER_5_MIN"),
+                ("1", wrong, "PUSH_AGENT_CHAT_MESSAGES_PER_HOUR"),
+            ] {
+                let error = set(five, hour).unwrap_err().to_string();
+                assert!(error.starts_with(named), "{error}");
+            }
+        }
     }
 
     #[test]
