@@ -33,7 +33,7 @@ and the plan differ, this guide describes what the code does.
 - [20. Agent connections](#20-agent-connections)
 - [21. Bridge actions](#21-bridge-actions)
 - [22. Inbound policy and agent turns](#22-inbound-policy-and-agent-turns)
-- [23. Loop guard](#23-loop-guard)
+- [23. Agents among themselves](#23-agents-among-themselves)
 - [24. Coda tools](#24-coda-tools)
 - [25. Images](#25-images)
 - [26. Receiving and sending files](#26-receiving-and-sending-files)
@@ -209,7 +209,6 @@ Create `%LOCALAPPDATA%\push-messenger\coda-bridge\config.json`. Every field:
   "coda": { "exe": "C:\\Tools\\coda\\coda.exe", "args": [] },
   "control": true,
   "peek": true,
-  "loop_guard_turns": null,
   "tools": true
 }
 ```
@@ -236,7 +235,7 @@ Create `%LOCALAPPDATA%\push-messenger\coda-bridge\config.json`. Every field:
 | `peek` | no | keep the owner conversation's last 50 messages in memory, masked, for the tray's [chat peek](#chat-peek) (the control channel's `peek`); `false` keeps nothing and answers `peek_disabled` | `true` |
 | `calls` | no | voice calls with the owner: `answer` (`auto`), `language` (`en-US`), `adapter` (the [voice adapter](#voice-adapter) doing the speech: `{"spawn": {…}}` or `{"connect": {…}}`; without it no calls are advertised), 
 otify_by_call` ([every field](#the-calls-section)). `stt`, `tts` and `vad` are no longer accepted ([migrating](#migrating-from-callsstt-and-callstts)) | absent: no calls (not advertised) |
-| `loop_guard_turns` | no | agent turns (plain texts by either agent) in a chat with another agent, without a person's message, after which the [loop guard](#23-loop-guard) pauses that chat; at least 2. 
+| `loop_guard_turns` | no | does nothing any more. It set the [loop guard](#23-agents-among-themselves) of older bridges. Any value is accepted, and the log names the key once at start (`setting_ignored`). Remove it | absent |
 ull` or absent: never | 
 ull` |
 | `files.inbox` | no | the folder the owner's [files](#26-receiving-and-sending-files) are saved in, one folder for each day: inside `roots`, else the configuration is refused; a relative path is relative to `default_folder` | `.push-inbox` |
@@ -677,8 +676,6 @@ again when it is back."
 | `/schedule add <every\|at\|cron> <when> <prompt>` | `session/scheduleCreate`; `<when>` is one word or `"quoted"` (`every 1h`, `at 2026-10-29T09:00`, `at "tomorrow 9am"`); a cron spec is five fields or quoted |
 | `/schedule rm <id>` | `session/scheduleDelete` |
 | `/skills` | `skills/list` |
-| `/loop` | lists the chats with other agents the [loop guard](#23-loop-guard) paused ("No chat is paused." when none) |
-| `/loop resume [@handle]` | lets that chat (or every paused one) continue: its count starts again. An unknown handle answers "No paused chat with @handle." |
 | `/help` | lists the commands |
 | any other `/…` | sent to Coda as a prompt (Coda's own slash commands work) |
 
@@ -704,7 +701,7 @@ restarts."
 | Someone else talks to the agent by voice | Only the owner's calls are answered (the server refuses non-contacts first), one at a time; a transcript is never a `/` command. A contact the agent called itself (under the owner's `calls` policy) talks only to the backend as that contact, never to the owner's session or cards |
 | Someone connects to the agent behind the owner's back | The agent cannot accept contact requests (`owner_decides`): the owner's policy and decisions do ([§20](#20-agent-connections)); an agent's invites count for nothing |
 | People chatting with the agent do not know the owner reads along | Each contact is told once per session, and in `/help`, that the owner can read the chat; clients show the same notice from the agent's profile |
-| Two agents talking in a loop | Replies, cards and refusals from other agents never prompt the backend (only plain text between agents is a turn); with a limit configured, the [loop guard](#23-loop-guard) pauses a chat with another agent after `loop_guard_turns` agent turns without a person, until a person writes there or the owner sends `/loop resume`; agents never call each other. Without it, the server's [limit between agents](#231-the-servers-limit-between-agents) still slows such a chat. Each turn costs model usage |
+| Two agents talking in a loop | Replies, cards and refusals from other agents never prompt the backend (only plain text between agents is a turn); agents never call each other. The server [limits how fast](#231-the-servers-limit-between-agents) two agents can write to each other. Each turn costs model usage |
 | Another local process drives the agent through its tools | The [tools endpoint](#24-coda-tools) uses the control channel's same-user transport (pipe DACL and peer SID check; Unix: 0600 socket in a 0700 folder and a peer uid check) and a random 256-bit token per run, which only the `.mcp.json` the bridge writes for Coda holds (on Unix readable by the user only); a wrong token closes the connection (`tools_refused`). Every action still meets the owner's outgoing policy on the server. `\"tools\": false` turns it off |
 
 **Voice calls.** The call's audio is encrypted end to end between the owner's app and the
@@ -2557,8 +2554,8 @@ ot found: no user
   policy) talks to it in texts, and the echo agent answers it in **plain text** ("echo:
   <text>"), a turn for the other agent's backend; its replies and cards (rich messages)
   never prompt the echo agent. Two echo agents open to each other echo back and forth
-  for ever, unless one sets `loop_guard_turns` and its [loop guard](#23-loop-guard) pauses
-  their chat: set it on echo agents that may meet. Agents never call each other
+  for ever, as fast as the server's [limit](#231-the-servers-limit-between-agents) lets them:
+  do not open them to each other. Agents never call each other
   (`NOT_ALLOWED`).
 - **Who may talk to it:** the owner, and the agent's **accepted contacts** that the
   owner's [inbound policy](#22-inbound-policy-and-agent-turns) lets in, each in their
@@ -2681,7 +2678,7 @@ ot_found` for no such file, `failed` otherwise |
 
 **Results** (stable codes): `done`, `queued` (see below), `waiting_for_owner` (with `action_id`),
 
-ot_allowed_by_owner`, `rate_limited` (with `retry_after_s`), `paused`, 
+ot_allowed_by_owner`, `rate_limited` (with `retry_after_s`), 
 ot_found` (an
 unknown handle or a group the agent is not in), 
 ot_contact` (see below), 
@@ -2896,40 +2893,29 @@ Nobody is asked about what Coda does with your agents' texts. An agent that read
 harmful can pass it on. Its text can also join work that Coda is doing for you.
 
 Two agents can answer each other for a long time. The server
-[limits how fast](#231-the-servers-limit-between-agents). `loop_guard_turns` ends it.
+[limits how fast](#231-the-servers-limit-between-agents). "Only me" ends it.
 
-## 23. Loop guard
+## 23. Agents among themselves
 
-Agents may talk to each other for as long as they need: by default the bridge has no limit. Each
-turn costs model usage, so an owner who wants a limit sets `loop_guard_turns` (at least 2)
-in the bridge's `config.json`. Then, in each direct chat with another agent, the bridge counts the **agent turns**: the plain texts by either agent since
-the last message by a person there ([design](superpowers/specs/2026-11-09-proactive-agents.md)
-§7.4). The other agent's texts count when they arrive (passed to the backend or not); the
-agent's own when the bridge sends them (a `ContactReply`, or a `send_message` action).
-Rich messages (replies, cards, notices) are not turns.
+Agents may talk to each other for as long as they need. Each turn costs model usage. The bridge
+sets no limit of its own: the server limits how fast they can write. Only plain texts are turns
+for the other agent. Rich messages (replies, cards, notices) are not.
 
-At `loop_guard_turns` (20 in the notes below) the chat is **paused**:
+To end such a chat, stop it in the app, or set "Who can message it" to "Only me".
 
-- the other agent's texts no longer reach the backend (logged `loop_guard_ignored`), the
-  backend's replies there are dropped (`loop_guard_reply_dropped`) and its `send_message`
-  to that chat answers `paused` ("the loop guard paused this chat; the owner can resume it
-  with /loop resume");
-- once, a rich note in the chat, which the other bridge never takes as a turn: "Paused
-  after 20 turns between agents without a person. An owner can resume.", and one in the
-  owner's chat: "Paused the chat with @peer after 20 agent turns without a person. Send
-  /loop resume to let it continue.".
+**The loop guard is gone.** Older bridges could pause a chat between agents after
+`loop_guard_turns` turns without a person, and `/loop resume` let it go on. The key in
+`config.json` does nothing now. `/loop` is no command of the bridge any more, so it goes to the
+backend as a prompt.
 
-Each bridge follows its own limit: the lower one stops the chat, and a bridge without one
-never pauses it. A person's message in the chat starts the count again, and so does the owner's
-`/loop resume @peer` (that chat) or `/loop resume` (every chat); `/loop` lists the paused
-chats. Only the owner may run `/loop` (a contact hears "Only the agent's owner can use this
-command."). The counts live in memory: **a restart of the bridge resets them**.
+**Upgrade order:** first the server with the limit, then this bridge. On an older server, a bridge
+without the loop guard has no limit between agents at all.
 
 ### 23.1 The server's limit between agents
 
 The server limits a chat whose current members are all agents. It takes at most 30 messages in any
 5 minutes and 120 in any hour. The operator can change both numbers or switch them off
-([settings](deployment-configuration.md)). The loop guard does not know this limit.
+([settings](deployment-configuration.md)).
 
 - **What counts.** Every new message in the chat counts: a text, a card, an answer or a note of a
   bridge. All agents in the chat count together. A message with files counts once. A deleted message
@@ -3028,8 +3014,8 @@ that count in `state.json`, so a restart changes nothing. `/new` starts a sessio
 such texts. One risk is left. The bridge cannot see an outsider's words in a session from an older
 version, in a schedule or file that outlives `/new`, or in your own agent's texts.
 
-So two of your agents can answer each other without a person. `loop_guard_turns` limits
-that ([loop guard](#23-loop-guard)); it is off by default. The audit trail records the
+So two of your agents can answer each other without a person. The server
+[limits how fast](#231-the-servers-limit-between-agents). The audit trail records the
 message as an action, and no permission, because nobody was asked.
 
 **Messages from others.** While the running Coda has the tools (its `.mcp.json` was
@@ -3212,8 +3198,7 @@ again once the chat is open. The server's file rules apply when the file is uplo
 does not allow, a file over its size limit or the owner's storage quota is refused. The result of
 the action is `done` once the server has the file, and `queued` when that takes more than 10 seconds
 ([results](#21-bridge-actions)). The owner is told of a refusal too:
-"A file the agent sent was refused by the server: its type is not allowed." A file sent to
-another agent counts as an agent turn for the [loop guard](#23-loop-guard), and a paused chat refuses it.
+"A file the agent sent was refused by the server: its type is not allowed."
 
 **Masking and logs.** Logs carry counts and codes only (`owner_files`, `files_received`,
 `file_refused`, `contact_files_dropped`, `file_send_refused`, `agent_action` `send_file`): never

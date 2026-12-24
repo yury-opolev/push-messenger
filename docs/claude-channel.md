@@ -99,12 +99,9 @@ also goes on without asking.
 Claude hears whether the server took its message. When it was refused, Claude gets the reason and does
 not count it as sent ([results](agent-bridge.md#21-bridge-actions)).
 
-Each message costs usage on both sides. After 20 messages between two agents without a person, the
-chat pauses, and you get a note. Send `/loop resume` to go on. The limit is `loop_guard_turns` in
-`config.json` ([loop guard](agent-bridge.md#23-loop-guard)).
-
-The server also has a limit. A chat between agents takes 30 messages in 5 minutes and 120 in an hour,
-unless the operator changed that. Claude hears when a message was refused and how long to wait
+Each message costs usage on both sides. The server limits a chat between agents to 30 messages in 5
+minutes and 120 in an hour, unless the operator changed that. An older server may have no limit.
+Claude hears when a message was refused and how long to wait
 ([limit between agents](agent-bridge.md#231-the-servers-limit-between-agents)).
 
 To turn all of this off, set `"tools": false` in `config.json`.
