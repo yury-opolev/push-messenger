@@ -2,6 +2,11 @@ use super::super::test_directory::TestDirectory;
 use super::*;
 use push_mcp_connections::runtime::diagnostics::{Details, connection_hash};
 use serde_json::json;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+/// How long a test waits for a file that something else holds.
+const HELD_LIMIT: Duration = Duration::from_secs(5);
 
 fn record(connection: &str, epoch: u64) -> Record {
     serde_json::from_value(json!({
@@ -18,6 +23,31 @@ fn record(connection: &str, epoch: u64) -> Record {
     .unwrap()
 }
 
+/// Repeats `attempt` while it fails with `held`. The diagnostics try a file only once. On Windows
+/// something else, such as a virus scanner, can hold the file that was written a moment ago. Then
+/// it can be neither replaced nor deleted for about 50 ms.
+fn while_held<T>(held: &str, attempt: impl Fn() -> Result<T, String>) -> T {
+    let start = Instant::now();
+    let mut result = attempt();
+    while result.as_ref().is_err_and(|error| error == held) && start.elapsed() < HELD_LIMIT {
+        std::thread::sleep(Duration::from_millis(20));
+        result = attempt();
+    }
+    result.unwrap()
+}
+
+/// Writes `record`. After a failure the files are as before, or the rotated one is already whole.
+fn write_record(handle: &Handle, record: &Record) {
+    let held = "encrypted credential file write failed (OS error 5)";
+    while_held(held, || handle.record(record));
+}
+
+/// Turns the diagnostics off, which deletes the files.
+fn turn_off(handle: &Handle) {
+    let held = "encrypted credential file deletion failed (OS error 32)";
+    while_held(held, || handle.configure(None));
+}
+
 fn config(until: u64) -> Config {
     Config {
         level: super::super::Level::Verbose,
@@ -32,9 +62,9 @@ fn verbose_records_are_private_rotated_and_copied_per_connection() {
     let handle = Handle::open_with(&root, 1100, || 100, None).unwrap();
     handle.configure(Some(config(200))).unwrap();
     for epoch in 0..6 {
-        handle.record(&record("CONNECTION_SECRET", epoch)).unwrap();
+        write_record(&handle, &record("CONNECTION_SECRET", epoch));
     }
-    handle.record(&record("other", 99)).unwrap();
+    write_record(&handle, &record("other", 99));
     let text = handle.copy("CONNECTION_SECRET", 2).unwrap();
     assert_eq!(text.lines().count(), 2);
     assert!(text.contains("\"epoch\":5"));
@@ -52,12 +82,12 @@ fn disable_and_expiry_delete_both_files_and_stop_new_writes() {
     let handle = Handle::open_with(&root, 1100, || 100, None).unwrap();
     handle.configure(Some(config(200))).unwrap();
     for epoch in 0..6 {
-        handle.record(&record("one", epoch)).unwrap();
+        write_record(&handle, &record("one", epoch));
     }
     assert!(root.join("connections.jsonl").exists());
     assert!(root.join("connections.1.jsonl").exists());
-    handle.configure(None).unwrap();
-    handle.record(&record("one", 2)).unwrap();
+    turn_off(&handle);
+    write_record(&handle, &record("one", 2));
     assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
     handle.configure(Some(config(99))).unwrap();
     assert!(!handle.status().unwrap().enabled);
@@ -99,40 +129,42 @@ fn invalid_numeric_and_identity_fields_are_never_written() {
     handle.configure(Some(config(200))).unwrap();
     let mut invalid = record("one", 1);
     invalid.detail.http_status = Some(999);
-    handle.record(&invalid).unwrap();
+    write_record(&handle, &invalid);
     invalid.detail = Details::default();
     invalid.identity.connection = "CONNECTION_SECRET".into();
-    handle.record(&invalid).unwrap();
+    write_record(&handle, &invalid);
     assert!(handle.copy("one", 10).unwrap().is_empty());
 }
 
+/// The test moves the clock, so the deadline cannot pass before the files are there.
 #[test]
 fn idle_expiration_task_removes_files_without_events_or_status_calls() {
+    static NOW: AtomicU64 = AtomicU64::new(100);
     let dir = TestDirectory::new();
     let root = dir.path().join("diagnostics");
-    let handle = Handle::open(&root, None).unwrap();
-    handle
-        .configure(Some(config(push_mcp_connections::runtime::now() + 1)))
-        .unwrap();
-    handle.record(&record("one", 1)).unwrap();
+    let clock = || NOW.load(Ordering::SeqCst);
+    let handle = Handle::open_with(&root, 4096, clock, Some(config(200))).unwrap();
+    handle.start_expiration_task().unwrap();
+    write_record(&handle, &record("one", 1));
     handle
         .lock()
         .directory
         .write("connections.1.jsonl", b"{}\n")
         .unwrap();
-    assert!(root.join("connections.jsonl").exists());
-    let interrupted = interrupted_write(&root, "connections.AAAAAAAAAAAAAAAAAAAAAA.tmp");
-    let timeout = std::time::Instant::now() + std::time::Duration::from_secs(4);
-    while (root.join("connections.jsonl").exists()
-        || root.join("connections.1.jsonl").exists()
-        || interrupted.exists())
-        && std::time::Instant::now() < timeout
-    {
-        std::thread::sleep(std::time::Duration::from_millis(50));
+    let files = [
+        root.join("connections.jsonl"),
+        root.join("connections.1.jsonl"),
+        interrupted_write(&root, "connections.AAAAAAAAAAAAAAAAAAAAAA.tmp"),
+    ];
+    assert!(files.iter().all(|file| file.exists()));
+
+    NOW.store(200, Ordering::SeqCst);
+
+    let start = Instant::now();
+    while files.iter().any(|file| file.exists()) && start.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(!root.join("connections.jsonl").exists());
-    assert!(!root.join("connections.1.jsonl").exists());
-    assert!(!interrupted.exists());
+    assert!(files.iter().all(|file| !file.exists()));
 }
 
 #[test]
@@ -148,7 +180,7 @@ fn production_size_rotates_before_exceeding_five_mebibytes() {
         .directory
         .write("connections.jsonl", bytes.as_bytes())
         .unwrap();
-    handle.record(&record("one", 2)).unwrap();
+    write_record(&handle, &record("one", 2));
     assert_eq!(
         std::fs::metadata(root.join("connections.1.jsonl"))
             .unwrap()
@@ -174,7 +206,7 @@ fn record_and_copy_reject_stage_irrelevant_fields_including_false_timeout() {
     handle.configure(Some(config(200))).unwrap();
     let mut unrelated = record("one", 1);
     unrelated.stage = push_mcp_connections::runtime::diagnostics::Stage::FileWrite;
-    handle.record(&unrelated).unwrap();
+    write_record(&handle, &unrelated);
     assert!(handle.copy("one", 10).unwrap().is_empty());
     unrelated.detail = Details {
         timed_out: Some(false),
@@ -195,7 +227,7 @@ fn unexpired_committed_history_survives_restarting_with_the_effective_config() {
     let root = dir.path().join("diagnostics");
     let handle = Handle::open_with(&root, 1100, || 100, Some(config(200))).unwrap();
     for epoch in 0..6 {
-        handle.record(&record("one", epoch)).unwrap();
+        write_record(&handle, &record("one", epoch));
     }
     let current = std::fs::read(root.join("connections.jsonl")).unwrap();
     let previous = std::fs::read(root.join("connections.1.jsonl")).unwrap();
@@ -247,7 +279,7 @@ fn disable_removes_owned_temporary_history_without_broad_deletion() {
     let current = interrupted_write(&root, "connections.AAAAAAAAAAAAAAAAAAAAAA.tmp");
     let previous = interrupted_write(&root, "connections.1.AAAAAAAAAAAAAAAAAAAAAA.tmp");
     let unrelated = interrupted_write(&root, "notes.AAAAAAAAAAAAAAAAAAAAAA.tmp");
-    handle.configure(None).unwrap();
+    turn_off(&handle);
     assert!(!current.exists() && !previous.exists());
     assert!(unrelated.exists());
 }

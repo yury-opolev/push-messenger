@@ -135,10 +135,10 @@ impl Running {
         answer.unwrap_err().code()
     }
 
-    async fn subscribe(&self, party: Party) {
+    async fn subscribe(&self, party: Party, endpoint: &str) -> Result<(), Status> {
         let mut request = Request::new(PutPushSubscriptionRequest {
             device: Some(party.push_device()),
-            endpoint: NOWHERE.to_owned(),
+            endpoint: endpoint.to_owned(),
             p256dh: KeyPair::generate().unwrap().public_key_raw().to_vec(),
             auth: vec![7; 16],
             switches: Some(PushSwitches {
@@ -148,7 +148,7 @@ impl Running {
         });
         authorize(&mut request, DIRECTORY_TOKEN);
         let client = PushSubscriptionsClient::connect(self.directory.clone()).await;
-        client.unwrap().put(request).await.unwrap();
+        client.unwrap().put(request).await.map(drop)
     }
 
     /// Calls `callee`; the reason when it does not ring.
@@ -251,8 +251,25 @@ async fn with_a_key_a_device_subscribes_and_a_closed_app_rings() {
         running.call(alice, bob).await,
         Some(CallEndReason::Unreachable)
     );
-    running.subscribe(bob).await;
+    running.subscribe(bob, NOWHERE).await.unwrap();
     assert_eq!(running.call(alice, bob).await, None);
+
+    running.stop().await;
+}
+
+/// Google is a known service, but this server does not use it. A device there would never ring.
+#[tokio::test]
+async fn a_device_subscribes_only_at_a_service_that_is_switched_on() {
+    let key = KeyPair::generate().unwrap().serialize_pem();
+    let mut settings = WEB_PUSH.to_vec();
+    settings.push(("PUSH_WEB_PUSH_PRIVATE_KEY", &key));
+    settings.push(("PUSH_WEB_PUSH_SERVICES", "apple"));
+    let running = Running::start(&settings).await;
+    let [_, bob] = friends(&running.database).await;
+
+    let at_google = running.subscribe(bob, "https://fcm.googleapis.com/fcm/send/x");
+    assert_eq!(at_google.await.unwrap_err().code(), Code::InvalidArgument);
+    running.subscribe(bob, NOWHERE).await.unwrap();
 
     running.stop().await;
 }

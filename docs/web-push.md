@@ -27,9 +27,10 @@ Microsoft for Edge, Mozilla for Firefox. The message is encrypted for the one br
 | a random value, the same for the ring and the end of one call on this browser | who calls |
 | how long to keep the message, and its size, which is always the same | what the message says |
 
-The service can guess that an urgent push is a call. It can also tell a missed call from other
-ends, because it keeps that message longer. Both cannot be prevented. A person can turn
-the notifications off for each device.
+The service can guess that an urgent push is a call. That cannot be prevented. It can also tell a
+missed call from other ends, because it keeps that message longer. We accept that, so that a
+phone that was off still shows a missed call and no old "call ended". A person can turn the
+notifications off for each device.
 
 The contact address is for the people who run the push service. They use it when your server
 causes trouble. **Use the `https:` address of your site.** A `mailto:` address works too, but
@@ -76,6 +77,9 @@ So an upgrade and a rollback leave the key alone, and a rollback does not bring 
 no cluster to ask, so it checks nothing. The pod of message-svc then does not start without the
 key, and its events name the key and the Secret.
 
+**Never put the key in the values.** Helm stores the values with each release, so the key would
+stay in its history. The chart refuses a field below `secrets` that it does not know.
+
 Then set:
 
 ```yaml
@@ -110,6 +114,11 @@ with a clear text:
 A NetworkPolicy knows addresses, not names, so `webPushCidrs` needs the ranges that the push
 services publish. They change from time to time. When a range is missing, the pushes to that
 service count as `unreachable` ([§7](#7-metrics)).
+
+Use `webPushCidrs`, not a wide `networkPolicy.egress.httpsCidrs`. The chart also accepts web push
+with `httpsCidrs` or `extra` alone, but then it does not check the ranges. `httpsCidrs` also opens
+them for the other application pods. With `egress.enabled: false`, the default, no pod has a limit.
+message-svc checks each address itself in every case.
 
 | Service | Host names |
 |---|---|
@@ -195,7 +204,8 @@ All requests go to `/v1/devices/current/push` on auth-svc with the access token 
 - Call `DELETE` at sign-out. The server also deletes the subscription when the device is revoked.
 - `calls` and `missed_calls` are the person's choices. `messages` is stored for later and sends
   nothing yet.
-- After a password reset a `PUT` answers `503 unavailable` for some seconds. Try again.
+- A `PUT` can answer `503 unavailable` for up to 30 seconds after a password reset. A new device can
+  get it too, until the server has passed the device on. Try again for about 35 seconds.
 
 ### The payload
 

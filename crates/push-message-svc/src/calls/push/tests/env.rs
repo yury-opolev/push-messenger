@@ -186,6 +186,15 @@ impl Env {
         }
     }
 
+    /// Subscribes `count` new devices of `party`, at endpoints that start with `name`.
+    pub(super) async fn subscribe_many(&self, party: Party, name: &str, count: usize) {
+        for number in 0..count {
+            let device = self.device_of(party.user).await;
+            self.subscribe(Party { device, ..party }, &format!("{name}-{number}"), ALL)
+                .await;
+        }
+    }
+
     pub(super) async fn is_subscribed(&self, party: Party) -> bool {
         let stored = self
             .store
