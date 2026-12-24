@@ -80,7 +80,7 @@ async fn a_sweep_holds_every_version_of_every_day_and_leaves_the_probe() {
     let held = fake.held_versions();
     assert_eq!(held.len(), 7);
     assert!(held.iter().all(|(name, _)| !name.starts_with("lock-probe")));
-    assert_eq!(progress.state, Some((true, Some(day("2026-12-20")))));
+    assert_eq!(progress.state, Some((true, Some(ALL_DAYS))));
 }
 
 #[tokio::test]
@@ -123,6 +123,52 @@ async fn turning_the_hold_off_clears_every_hold_and_never_held_archives_are_not_
             ..Swept::default()
         }
     );
+}
+
+/// Runs three passes and checks that none asks the archive for anything.
+async fn three_idle_passes(
+    progress: &mut Memory,
+    (store, fake): &(TrailStore, Arc<FakeVersionedBucket>),
+    held: bool,
+) {
+    let before = fake.lists();
+    for _ in 0..3 {
+        let swept = sweep(progress, store, held, 1_000).await.unwrap();
+        assert_eq!((swept.versions, swept.complete), (0, true));
+    }
+    assert_eq!(fake.lists(), before);
+}
+
+#[tokio::test]
+async fn passes_with_no_hold_ever_set_do_not_ask_the_archive() {
+    let mut progress = Memory::default();
+    three_idle_passes(&mut progress, &archive().await, false).await;
+    assert_eq!(progress.state, None);
+}
+
+#[tokio::test]
+async fn a_finished_sweep_does_not_start_over() {
+    let archive = archive().await;
+    let mut progress = Memory::default();
+    for held in [true, false, true] {
+        let swept = sweep(&mut progress, &archive.0, held, 1_000).await.unwrap();
+        assert_eq!((swept.versions, swept.complete), (7, true));
+        three_idle_passes(&mut progress, &archive, held).await;
+    }
+    assert_eq!(archive.1.held_versions().len(), 7);
+}
+
+#[tokio::test]
+async fn a_state_that_an_earlier_version_left_is_swept_once() {
+    let archive = archive().await;
+    let mut progress = Memory {
+        state: Some((false, None)),
+    };
+    let swept = sweep(&mut progress, &archive.0, false, 1_000)
+        .await
+        .unwrap();
+    assert_eq!((swept.versions, swept.complete), (7, true));
+    three_idle_passes(&mut progress, &archive, false).await;
 }
 
 #[tokio::test]
