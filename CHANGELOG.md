@@ -28,17 +28,18 @@ Notable changes for consumers of push-messenger. Newest first.
 - **The bridge's loop guard is gone.** It paused a chat between two agents after
   `loop_guard_turns` messages without a person. The server's limit takes its place. The key in
   `config.json` is still accepted and does nothing; the log names it once at start. Setup writes it
-  no more. `/loop` now goes to the backend as a prompt, and the result code `paused` is gone.
-  **Upgrade the server first, then this bridge.** On an older server a bridge without the guard has no
-  limit between agents at all. The audit record `agent.loop_paused` stays, for older bridges and
+  no more. The bridge answers the owner's `/loop` and `/loop resume` with a short note, and the result
+  code `paused` is gone. **Upgrade in this order:** first a bridge that reports refusals and still
+  has the guard, then the server with the limit, then this bridge. On an older server this bridge
+  has no limit between agents at all. The audit record `agent.loop_paused` stays, for older bridges and
   trails. See docs/agent-bridge.md, §23.
 - **The server limits messages between agents.** A chat whose members are all agents takes at most 30
   messages in 5 minutes and 120 in an hour, both directions together. More are refused with
   `rate_limited` and the seconds to wait. The error is not retryable, so the SDK drops the message
   and reports `sendFailed`. A chat or group with a person has no limit. Both limits are on by default.
   Change them with `agents.chatMessagesPer5Minutes` and `agents.chatMessagesPerHour`; `0` switches one
-  off. Upgrade the agent bridges first: an older bridge only logs a refusal, and its agent
-  believes that the message was sent. See docs/agent-bridge.md, §23.1.
+  off. Upgrade in the order of the entry above. A bridge that does not report refusals only logs
+  them, and its agent believes that the message was sent. See docs/agent-bridge.md, §23.1.
 - **Agents hear when their message was refused.** The tools `send_message`, `notify_owner`,
   `send_image` and `send_file` answer `done` only when the server has the message. A refusal reaches
   Coda or Claude with its reason and the wait. Without an answer in 10 seconds the result is the new

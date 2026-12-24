@@ -363,6 +363,23 @@ async fn two_agents_talk_on_without_a_pause() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_owner_s_old_loop_commands_are_answered_and_not_passed_on() {
+    let h = open_to_contacts().await;
+    let gone = "The bridge has no loop guard any more; the server limits chats between agents.";
+    for text in ["/loop", " /loop resume ", "/loop resume @bob"] {
+        h.messenger.owner_says(text);
+        settle().await;
+    }
+    assert_eq!(h.replies(), [gone; 3], "nothing reached the agent");
+    // Another tool's command of that name still does.
+    h.messenger.owner_says("/loop 5m look again");
+    settle().await;
+    let replies = h.replies();
+    assert!(replies.len() > 3, "{replies:?}");
+    assert_eq!(replies.iter().filter(|reply| *reply == gone).count(), 3);
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_answer_refused_as_not_contact_is_final() {
     let h = open_to_contacts().await;
     let peer = foreign_agent(&h, "peer");

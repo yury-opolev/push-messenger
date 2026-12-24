@@ -228,6 +228,10 @@ impl<M: Messenger> Core<M> {
     /// A command runs; else the text answers the oldest open request; else it goes to
     /// the agent.
     pub(super) async fn owner_text(&mut self, input: Input) {
+        if commands::is_old_loop_command(&input.text) {
+            self.reply(commands::NO_LOOP_GUARD);
+            return self.owner_read(&input.seqs);
+        }
         if let Some(command) = commands::parse(&input.text) {
             tracing::info!(event = "command", name = command.name());
             return self.owner_command(command, input).await;

@@ -128,6 +128,17 @@ pub fn help(has: impl Fn(Capability) -> bool) -> String {
         .join("\n")
 }
 
+/// The answer to `/loop` and `/loop resume`, the commands of the loop guard that older
+/// bridges had: old notes in the owner's chat still name them.
+pub const NO_LOOP_GUARD: &str =
+    "The bridge has no loop guard any more; the server limits chats between agents.";
+
+/// Whether `text` is a command of the old loop guard. Any other `/loop …` is the agent's.
+pub fn is_old_loop_command(text: &str) -> bool {
+    let mut words = text.split_whitespace();
+    words.next() == Some("/loop") && matches!(words.next(), None | Some("resume"))
+}
+
 /// `None` when `text` is not a command (does not start with '/').
 pub fn parse(text: &str) -> Option<Command> {
     let text = text.trim();

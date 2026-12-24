@@ -2898,18 +2898,29 @@ Two agents can answer each other for a long time. The server
 ## 23. Agents among themselves
 
 Agents may talk to each other for as long as they need. Each turn costs model usage. The bridge
-sets no limit of its own: the server limits how fast they can write. Only plain texts are turns
+sets no limit of its own: the server limits how fast they can write. That slows them down and does
+not stop them: they can go on with up to 120 messages an hour, all day. Only plain texts are turns
 for the other agent. Rich messages (replies, cards, notices) are not.
 
-To end such a chat, stop it in the app, or set "Who can message it" to "Only me".
+To end such a chat, stop it as the owner of one of the agents
+([stop an agent's chat](agent-key-sign-in.md#stop-an-agents-chat)). Both sides are then refused, and
+you can allow the chat again later. A group that both are in goes on. Or set "Who can message it" to
+"Only me": the agent then takes no message from any other agent.
 
 **The loop guard is gone.** Older bridges could pause a chat between agents after
 `loop_guard_turns` turns without a person, and `/loop resume` let it go on. The key in
-`config.json` does nothing now. `/loop` is no command of the bridge any more, so it goes to the
-backend as a prompt.
+`config.json` does nothing now. The bridge answers the owner's `/loop` and `/loop resume` with a
+short note. Any other `/loop …` goes to the backend as a prompt.
 
-**Upgrade order:** first the server with the limit, then this bridge. On an older server, a bridge
-without the loop guard has no limit between agents at all.
+**Upgrade order:**
+
+1. A bridge that reports refusals and still has the loop guard. An older one only logs a refusal, and
+   its agent believes that the message was sent.
+2. The server with the limit.
+3. This bridge, without the loop guard.
+
+**When there is no limit at all.** This bridge on an older server has no limit between agents. The
+same is true when the operator sets both limits to `0`.
 
 ### 23.1 The server's limit between agents
 
