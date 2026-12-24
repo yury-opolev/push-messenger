@@ -59,7 +59,7 @@ impl ReactionTx for PgTx {
     async fn log_reaction_change(
         &mut self,
         conversation: ConversationId,
-        (user, change): (UserId, ReactionChangeId),
+        (user, change, message): (UserId, ReactionChangeId, MessageId),
         at: DateTime<Utc>,
         forget: DateTime<Utc>,
     ) -> DomainResult<bool> {
@@ -74,17 +74,35 @@ impl ReactionTx for PgTx {
         .map_err(store_error)?;
         let inserted = sqlx::query(
             "INSERT INTO messaging.reaction_change \
-                 (conversation_id, user_id, change_id, changed_at) \
-             VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+                 (conversation_id, user_id, change_id, message_id, changed_at) \
+             VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
         )
         .bind(conversation.0)
         .bind(user.0)
         .bind(change.0)
+        .bind(message.0)
         .bind(at)
         .execute(self.conn())
         .await
         .map_err(store_error)?;
-        Ok(inserted.rows_affected() == 1)
+        if inserted.rows_affected() == 1 {
+            return Ok(true);
+        }
+        let is_retry: bool = sqlx::query_scalar(
+            "SELECT message_id = $4 FROM messaging.reaction_change \
+             WHERE conversation_id = $1 AND user_id = $2 AND change_id = $3",
+        )
+        .bind(conversation.0)
+        .bind(user.0)
+        .bind(change.0)
+        .bind(message.0)
+        .fetch_one(self.conn())
+        .await
+        .map_err(store_error)?;
+        match is_retry {
+            true => Ok(false),
+            false => Err(DomainError::ClientIdConflict),
+        }
     }
 
     async fn reaction_change_times(

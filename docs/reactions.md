@@ -35,7 +35,8 @@ before reactions existed.
 
 `change_id` is a UUIDv7 that the client makes once and sends again on every retry. The server
 remembers it for 7 days. A retry changes nothing and gets the state now, even when another device
-changed it since. Setting what is already there changes nothing either.
+changed it since. Setting what is already there changes nothing either. An id that was used for
+another message is refused.
 
 ### Order
 
@@ -66,6 +67,7 @@ answer.
 | `INVALID` | not exactly one emoji, or a bad id |
 | `TARGET_NOT_FOUND` | no such message, a system entry, or a message from before the person joined |
 | `ALREADY_DELETED` | the message is deleted |
+| `CLIENT_ID_CONFLICT` | this `change_id` was used for another message |
 | `NOT_MEMBER`, `NOT_CONTACT` | the person may not write here |
 | `RATE_LIMITED` | too many reactions by this person or between agents; `retry_after_s` says how long to wait |
 
@@ -123,5 +125,7 @@ Set `Config::reactions` (`reactions: true` in Node). Then:
 - `reactions(message)` (`reactions`) reads the current ones from the local data.
 - `Event::ReactionChanged` (`reactionChanged`) tells of a change.
 
-The SDK stores the reactions and does the catch-up itself. The C binding does not have the two calls
+The SDK stores the reactions and does the catch-up itself. When the server refuses a catch-up, the
+SDK does not send it again at once. It asks again after the next change in that chat or the next
+connection, and nothing is lost. The C binding does not have the two calls
 yet.

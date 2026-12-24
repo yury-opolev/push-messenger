@@ -80,11 +80,12 @@ pub trait ReactionTx: Send {
     /// there is none.
     async fn lock_conversation(&mut self, conversation: ConversationId) -> DomainResult<()>;
     /// Remembers a change made at `at`, and forgets those of the conversation from before
-    /// `forget`. Returns whether it is new. The caller holds the conversation lock.
+    /// `forget`. Returns whether it is new. Fails with `ClientIdConflict` when the user made
+    /// it to another message. The caller holds the conversation lock.
     async fn log_reaction_change(
         &mut self,
         conversation: ConversationId,
-        by: (UserId, ReactionChangeId),
+        by: (UserId, ReactionChangeId, MessageId),
         at: DateTime<Utc>,
         forget: DateTime<Utc>,
     ) -> DomainResult<bool>;
@@ -161,7 +162,7 @@ where
             .find(|member| member.user_id == command.user)
             .cloned()
             .ok_or(DomainError::NotMember)?;
-        let by = (command.user, command.change);
+        let by = (command.user, command.change, command.message);
         let forget = now - REACTION_CHANGE_KEPT;
         let is_new = tx
             .log_reaction_change(conversation.id, by, now, forget)

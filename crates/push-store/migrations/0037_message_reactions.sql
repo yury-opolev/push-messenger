@@ -34,6 +34,8 @@ CREATE TABLE messaging.reaction_change (
     conversation_id uuid NOT NULL REFERENCES messaging.conversation (conversation_id),
     user_id uuid NOT NULL REFERENCES messaging.known_user (user_id),
     change_id uuid NOT NULL,
+    -- The message the change was made to: the same id with another one is no retry.
+    message_id uuid NOT NULL,
     changed_at timestamptz NOT NULL,
     PRIMARY KEY (conversation_id, user_id, change_id)
 );

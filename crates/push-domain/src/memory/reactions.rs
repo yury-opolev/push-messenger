@@ -14,7 +14,7 @@ use crate::reactions::{Reaction, ReactionCursor, ReactionTx};
 pub(super) struct ReactionState {
     rows: BTreeMap<(ConversationId, i64, UserId), Reaction>,
     revs: HashMap<ConversationId, i64>,
-    changes: BTreeMap<(ConversationId, UserId, ReactionChangeId), DateTime<Utc>>,
+    changes: BTreeMap<(ConversationId, UserId, ReactionChangeId), (MessageId, DateTime<Utc>)>,
 }
 
 impl State {
@@ -48,16 +48,21 @@ impl ReactionTx for InMemoryTx {
     async fn log_reaction_change(
         &mut self,
         conversation: ConversationId,
-        (user, change): (UserId, ReactionChangeId),
+        (user, change, message): (UserId, ReactionChangeId, MessageId),
         at: DateTime<Utc>,
         forget: DateTime<Utc>,
     ) -> DomainResult<bool> {
         let changes = &mut self.work.reactions.changes;
-        changes.retain(|(chat, ..), made| *chat != conversation || *made >= forget);
+        changes.retain(|(chat, ..), (_, made)| *chat != conversation || *made >= forget);
         let key = (conversation, user, change);
-        let is_new = !changes.contains_key(&key);
-        changes.entry(key).or_insert(at);
-        Ok(is_new)
+        match changes.get(&key) {
+            Some((made_to, _)) if *made_to != message => Err(DomainError::ClientIdConflict),
+            Some(_) => Ok(false),
+            None => {
+                changes.insert(key, (message, at));
+                Ok(true)
+            }
+        }
     }
 
     async fn reaction_change_times(
@@ -68,7 +73,7 @@ impl ReactionTx for InMemoryTx {
         let changes = self.work.reactions.changes.iter();
         let mut times: Vec<_> = changes
             .filter(|((chat, ..), _)| *chat == conversation)
-            .map(|(_, at)| *at)
+            .map(|(_, (_, at))| *at)
             .collect();
         times.sort_by_key(|at| std::cmp::Reverse(*at));
         times.truncate(limit as usize);

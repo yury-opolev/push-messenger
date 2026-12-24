@@ -149,7 +149,16 @@ async fn a_retry_changes_nothing_and_gets_the_state_of_now<B: Backend>(backend: 
     // Another device of the person changed it since: the retry does not take that back.
     let later = chat.react(&chat.bob, HEART).await;
     chat.world.notifier.take();
-    assert_eq!(svc.set_reaction(first).await, Ok(later));
+    assert_eq!(svc.set_reaction(first.clone()).await, Ok(later));
+    // The id belongs to that message. With another one it is a mistake, not a retry.
+    let other = chat.world.send(&chat.alice, chat.id, "again").await;
+    chat.world.notifier.take();
+    let mistaken = SetReaction {
+        message: other.message_id,
+        ..first
+    };
+    let refused = Err(DomainError::ClientIdConflict);
+    assert_eq!(svc.set_reaction(mistaken).await, refused);
     assert_eq!(chat.world.notifier.take(), []);
 }
 
