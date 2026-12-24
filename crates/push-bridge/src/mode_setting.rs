@@ -105,6 +105,8 @@ mod tests {
     fn the_mode_changes_and_everything_else_stays() {
         let dir = folder("coda");
         let mut expected = config(&dir);
+        // A key that does nothing any more is not written again.
+        expected.loop_guard_turns = None;
         assert_eq!(set(&dir, YOLO), Ok(()));
         expected.default_permission_mode = PermissionMode::BypassPermissions;
         expected.own_agents_in_bypass = true;

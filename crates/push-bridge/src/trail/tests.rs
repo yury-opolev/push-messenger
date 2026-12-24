@@ -197,7 +197,7 @@ fn refused_held_and_blocked_actions_keep_their_reason() {
     for code in [
         ActionCode::NotAllowedByOwner,
         ActionCode::WaitingForOwner,
-        ActionCode::Paused,
+        ActionCode::RateLimited,
     ] {
         trail.tool_call(
             ActionNote::of(&action, None),
@@ -223,7 +223,7 @@ fn refused_held_and_blocked_actions_keep_their_reason() {
                 "not_allowed_by_owner".to_owned()
             ),
             (AgentOutcome::Held.into(), "waiting_for_owner".to_owned()),
-            (AgentOutcome::Blocked.into(), "paused".to_owned()),
+            (AgentOutcome::Blocked.into(), "rate_limited".to_owned()),
         ]
     );
 }
@@ -259,22 +259,10 @@ fn a_permission_decision_names_the_owner_and_when_it_opened() {
 }
 
 #[test]
-fn a_loop_pause_names_the_chat_it_paused() {
-    let trail = Trail::new();
-    let paused = chat();
-
-    trail.loop_paused(paused, "turn_limit", 7);
-
-    let kept = trail.buffered();
-    assert_eq!(kept[0].conversation_id, paused.0.as_bytes());
-    assert!(matches!(&kept[0].event, Some(Event::LoopPaused(p)) if p.reason == "turn_limit"));
-}
-
-#[test]
 fn a_flood_of_actions_is_bounded() {
     let trail = Trail::new();
     for _ in 0..(buffer::CAPACITY + 10) {
-        trail.loop_paused(chat(), "turn_limit", 1);
+        trail.permission("permission", Decision::Expired, None, 1, 1);
     }
 
     assert_eq!(trail.buffered().len(), buffer::CAPACITY);

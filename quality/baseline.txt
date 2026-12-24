@@ -58,7 +58,7 @@ cognitive	crates/push-bridge fence_after	17
 cognitive	crates/push-bridge match_answer	14
 cognitive	crates/push-bridge monitor	16
 cognitive	crates/push-bridge next_line	14
-cognitive	crates/push-bridge parse	43,25
+cognitive	crates/push-bridge parse	43,16
 cognitive	crates/push-bridge question_card	12
 cognitive	crates/push-bridge raw_page_break	11
 cognitive	crates/push-bridge read_lines	17
@@ -253,11 +253,11 @@ cyclomatic	crates/push-bridge <ManualStarter as Starter>::start (tests)	13
 cyclomatic	crates/push-bridge ActionResult::from_sdk	12
 cyclomatic	crates/push-bridge Bridge::run	14
 cyclomatic	crates/push-bridge CallsConfig::validate	11
-cyclomatic	crates/push-bridge Command::name	24
+cyclomatic	crates/push-bridge Command::name	22
 cyclomatic	crates/push-bridge Config::validate	19
 cyclomatic	crates/push-bridge Core::call_owner_if_due	11
 cyclomatic	crates/push-bridge Core::call_unanswered	19
-cyclomatic	crates/push-bridge Core::command	38
+cyclomatic	crates/push-bridge Core::command	36
 cyclomatic	crates/push-bridge Core::commanded	12
 cyclomatic	crates/push-bridge Core::dialed	12
 cyclomatic	crates/push-bridge Core::greet_owner_called	11
@@ -283,7 +283,7 @@ cyclomatic	crates/push-bridge help_needs	12
 cyclomatic	crates/push-bridge mask_run	13
 cyclomatic	crates/push-bridge match_answer	17
 cyclomatic	crates/push-bridge needs	12
-cyclomatic	crates/push-bridge parse	39,30
+cyclomatic	crates/push-bridge parse	33,30
 cyclomatic	crates/push-bridge reply_body_in	12
 cyclomatic	crates/push-bridge route	22
 cyclomatic	crates/push-bridge run	33
@@ -421,7 +421,6 @@ depth	crates/push-blob hkdf_and_segment_format_known_answers_and_domain_separati
 depth	crates/push-bridge TurnRenderer::finish	4
 depth	crates/push-bridge advertise	4
 depth	crates/push-bridge monitor	4
-depth	crates/push-bridge parse	4
 depth	crates/push-bridge parse_days	4
 depth	crates/push-bridge the_removed_speech_fields_point_to_the_adapter (tests)	4
 depth	crates/push-credentials refresh	4
@@ -493,10 +492,10 @@ file-lines	crates/push-auth-core/src/tests/agents.rs (tests)	1569
 file-lines	crates/push-blob/src/config.rs	669
 file-lines	crates/push-bridge/src/coda/backend.rs	1362
 file-lines	crates/push-bridge/src/coda/backend/tests.rs (tests)	1572
-file-lines	crates/push-bridge/src/config.rs	513
-file-lines	crates/push-bridge/src/core.rs	581
+file-lines	crates/push-bridge/src/config.rs	510
+file-lines	crates/push-bridge/src/core.rs	577
 file-lines	crates/push-bridge/src/core/calling.rs	539
-file-lines	crates/push-bridge/src/core/contacts.rs	527
+file-lines	crates/push-bridge/src/core/contacts.rs	523
 file-lines	crates/push-bridge/src/core/tests.rs (tests)	2246
 file-lines	crates/push-bridge/src/core/upgrade.rs	650
 file-lines	crates/push-bridge/src/core/voice.rs	524
@@ -518,7 +517,7 @@ file-lines	crates/push-load/src/calls.rs (tests)	1241
 file-lines	crates/push-mcp-connections/src/runtime.rs	817
 file-lines	crates/push-mcp-connections/src/runtime/tests.rs (tests)	1935
 file-lines	crates/push-message-svc/src/attachments/tests.rs (tests)	1412
-file-lines	crates/push-message-svc/src/grpc.rs	512
+file-lines	crates/push-message-svc/src/grpc.rs	508
 file-lines	crates/push-message-svc/src/requests/tests.rs (tests)	1476
 file-lines	crates/push-message-svc/tests/calls_service.rs (tests)	1270
 file-lines	crates/push-message-svc/tests/service.rs (tests)	1097
@@ -570,10 +569,9 @@ function-lines	crates/push-blob ObjectBlobStore::page_objects	84
 function-lines	crates/push-blob build	65
 function-lines	crates/push-bridge <CodaBackend as Backend>::command	117
 function-lines	crates/push-bridge Bridge::run	86
-function-lines	crates/push-bridge Core::command	70
-function-lines	crates/push-bridge Core::new	83
+function-lines	crates/push-bridge Core::command	68
+function-lines	crates/push-bridge Core::new	82
 function-lines	crates/push-bridge Core::on_backend	71
-function-lines	crates/push-bridge Core::open_contact_request	70
 function-lines	crates/push-bridge Core::post_card	63
 function-lines	crates/push-bridge Link::open	83
 function-lines	crates/push-bridge Router::pump	80
@@ -582,7 +580,7 @@ function-lines	crates/push-bridge Session::on_request	61
 function-lines	crates/push-bridge announcement	74
 function-lines	crates/push-bridge await_hello	69
 function-lines	crates/push-bridge derive	70
-function-lines	crates/push-bridge parse	111,70
+function-lines	crates/push-bridge parse	111
 function-lines	crates/push-bridge question_card	61
 function-lines	crates/push-bridge route	88
 function-lines	crates/push-bridge run	189

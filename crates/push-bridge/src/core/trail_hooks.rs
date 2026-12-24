@@ -1,8 +1,8 @@
 //! What the core tells the audit trail (see [`crate::trail`]): turns, the backend's
-//! actions, the requests a person answers and the loop guard's pauses. Each hook is one
+//! actions and the requests a person answers. Each hook is one
 //! call from where the core already reports the same thing to the control channel.
 
-use push_sdk::{ConversationId, Message};
+use push_sdk::Message;
 
 use super::contacts::ContactChat;
 use super::{Core, OpenRequest};
@@ -174,12 +174,6 @@ impl<M: Messenger> Core<M> {
         let approver = (outcome == "answered").then_some(self.owner);
         self.trail()
             .permission(name, decision, approver, now.saturating_sub(waited), now);
-    }
-
-    /// The loop guard paused the chat `conversation`.
-    pub(super) fn trail_loop_paused(&self, conversation: ConversationId) {
-        self.trail()
-            .loop_paused(conversation, "turn_limit", self.clock.now_ms());
     }
 
     /// The bridge stops: what the trail still holds is sent, for a moment.

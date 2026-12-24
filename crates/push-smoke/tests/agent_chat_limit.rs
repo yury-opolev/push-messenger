@@ -119,7 +119,6 @@ impl RunningBridge {
             default_folder: folders::resolve("root/work", dir, &scratch).unwrap(),
             default_mode: PermissionMode::Default,
             own_agents_in_bypass: false,
-            loop_guard_turns: None,
             files: None,
         };
         let bridge = Bridge::new(

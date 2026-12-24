@@ -99,10 +99,9 @@ mod tests {
 
     use push_proto::v1::agent_action::Event;
     use push_sdk::agent_actions::AgentAction;
-    use uuid::Uuid;
 
     use super::*;
-    use crate::trail::{End, TurnKey};
+    use crate::trail::{Decision, End, TurnKey};
 
     /// A connection that answers as told and keeps what it was sent.
     struct Fake {
@@ -166,8 +165,9 @@ mod tests {
         Link::Offered(AgentActionsOffer { arguments })
     }
 
-    fn loop_paused(trail: &Trail) {
-        trail.loop_paused(push_sdk::ConversationId(Uuid::now_v7()), "turn_limit", 1);
+    /// Some action of the agent.
+    fn an_action(trail: &Trail) {
+        trail.permission("permission", Decision::Expired, None, 1, 1);
     }
 
     #[tokio::test]
@@ -199,11 +199,11 @@ mod tests {
         let trail = Trail::new();
         let fake = Fake::new(offered(true));
         flush_once(&trail, fake.as_ref()).await;
-        loop_paused(&trail);
+        an_action(&trail);
         fake.answer(Err(SdkError::Disconnected));
 
         flush_once(&trail, fake.as_ref()).await;
-        loop_paused(&trail);
+        an_action(&trail);
         tokio::time::advance(Duration::from_secs(3)).await;
         flush_once(&trail, fake.as_ref()).await;
 
@@ -222,11 +222,11 @@ mod tests {
     async fn the_server_saying_not_available_clears_the_buffer_and_stops_the_bridge() {
         let trail = Trail::new();
         let fake = Fake::new(offered(true));
-        loop_paused(&trail);
+        an_action(&trail);
         fake.answer(Err(refusal("not_available", false)));
 
         flush_once(&trail, fake.as_ref()).await;
-        loop_paused(&trail);
+        an_action(&trail);
         flush_once(&trail, fake.as_ref()).await;
 
         assert_eq!(fake.sent().len(), 1);
@@ -237,15 +237,15 @@ mod tests {
     async fn a_connection_that_does_not_offer_stops_the_bridge_until_it_does() {
         let trail = Trail::new();
         let fake = Fake::new(Link::Declined);
-        loop_paused(&trail);
+        an_action(&trail);
 
         flush_once(&trail, fake.as_ref()).await;
-        loop_paused(&trail);
+        an_action(&trail);
         assert!(trail.buffered().is_empty());
 
         *fake.link.lock().unwrap() = offered(true);
         flush_once(&trail, fake.as_ref()).await;
-        loop_paused(&trail);
+        an_action(&trail);
         assert_eq!(trail.buffered().len(), 1);
     }
 
@@ -253,7 +253,7 @@ mod tests {
     async fn actions_wait_while_offline() {
         let trail = Trail::new();
         let fake = Fake::new(Link::Offline);
-        loop_paused(&trail);
+        an_action(&trail);
 
         flush_once(&trail, fake.as_ref()).await;
 
@@ -266,8 +266,8 @@ mod tests {
         let trail = Trail::new();
         let fake = Fake::new(offered(true));
         flush_once(&trail, fake.as_ref()).await;
-        loop_paused(&trail);
-        loop_paused(&trail);
+        an_action(&trail);
+        an_action(&trail);
         fake.answer(Err(refusal("invalid", false)));
 
         flush_once(&trail, fake.as_ref()).await;
@@ -310,7 +310,7 @@ mod tests {
         ));
         trail.set_sink(fake.clone());
         tokio::task::yield_now().await;
-        loop_paused(&trail);
+        an_action(&trail);
 
         tokio::time::sleep(Duration::from_millis(1_900)).await;
         assert!(fake.sent().is_empty());
@@ -318,7 +318,7 @@ mod tests {
         assert_eq!(fake.sent().len(), 1);
 
         for _ in 0..crate::trail::buffer::BATCH_ACTIONS {
-            loop_paused(&trail);
+            an_action(&trail);
         }
         tokio::task::yield_now().await;
         tokio::task::yield_now().await;
@@ -356,11 +356,11 @@ mod tests {
     async fn a_refused_batch_does_not_make_the_versions_go_out_again() {
         let trail = Trail::new();
         let fake = Fake::new(offered(true));
-        loop_paused(&trail);
+        an_action(&trail);
         fake.answer(Err(refusal("invalid", false)));
 
         flush_once(&trail, fake.as_ref()).await;
-        loop_paused(&trail);
+        an_action(&trail);
         flush_once(&trail, fake.as_ref()).await;
 
         let sent = fake.sent();
@@ -376,7 +376,7 @@ mod tests {
     async fn a_failed_batch_waits_longer_each_time_and_honors_retry_after() {
         let trail = Trail::new();
         let fake = Fake::new(offered(true));
-        loop_paused(&trail);
+        an_action(&trail);
         fake.answer(Err(SdkError::Disconnected));
         fake.answer(Err(SdkError::Disconnected));
 
@@ -399,7 +399,7 @@ mod tests {
             retry_after_s: Some(30),
             action_id: None,
         }));
-        loop_paused(&trail);
+        an_action(&trail);
         tokio::time::advance(Duration::from_secs(60)).await;
         flush_once(&trail, fake.as_ref()).await;
         let before = fake.sent().len();
@@ -413,10 +413,10 @@ mod tests {
     #[test]
     fn the_actions_kept_are_the_protocols_own_messages() {
         let trail = Trail::new();
-        loop_paused(&trail);
+        an_action(&trail);
 
         let kept: Vec<AgentAction> = trail.buffered();
 
-        assert!(matches!(kept[0].event, Some(Event::LoopPaused(_))));
+        assert!(matches!(kept[0].event, Some(Event::Permission(_))));
     }
 }

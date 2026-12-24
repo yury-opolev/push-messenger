@@ -43,7 +43,6 @@ pub(super) struct Harness {
     pub(super) voice: Option<crate::voice::VoiceSetup>,
     /// Set while a call is in progress (see `voice_tests`).
     pub(super) call_flag: Option<CallFlag>,
-    /// The loop guard's limit (`loop_guard_turns`).
     /// The mode of new sessions and what own agents may do in it.
     pub(super) options: BridgeOptions,
     /// Runs instead of `backend` (see [`Harness::echo`]).

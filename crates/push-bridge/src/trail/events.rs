@@ -1,12 +1,11 @@
 //! The events the bridge records, built as the protocol's own messages: turns, tool calls
-//! with what the policy did, permission decisions, loop pauses and MCP calls.
+//! with what the policy did, permission decisions and MCP calls.
 
 use push_audit::Arguments;
 use push_bridge_control::{McpOutcome, McpRecord};
 use push_sdk::agent_actions::{
-    AgentLoopPaused, AgentMcpCall, AgentMcpStatus, AgentOutcome, AgentPermission,
-    AgentPermissionDecision, AgentProvenance, AgentToolCall, AgentTurn, AgentTurnPhase,
-    agent_action::Event,
+    AgentMcpCall, AgentMcpStatus, AgentOutcome, AgentPermission, AgentPermissionDecision,
+    AgentProvenance, AgentToolCall, AgentTurn, AgentTurnPhase, agent_action::Event,
 };
 use push_sdk::{ConversationId, UserId};
 use serde_json::{Value, json};
@@ -176,7 +175,7 @@ fn outcome_of(code: ActionCode) -> (AgentOutcome, &'static str) {
         ActionCode::NotAllowedByOwner | ActionCode::NotAllowed => {
             (AgentOutcome::Refused, code.as_str())
         }
-        ActionCode::RateLimited | ActionCode::Paused => (AgentOutcome::Blocked, code.as_str()),
+        ActionCode::RateLimited => (AgentOutcome::Blocked, code.as_str()),
         _ => (AgentOutcome::Allowed, ""),
     }
 }
@@ -223,12 +222,6 @@ pub(super) fn permission(
         decision: AgentPermissionDecision::from(decision).into(),
         approver: bytes_of(approver.map(|user| user.0)),
         opened_ts: Some(opened_ms.saturating_mul(1_000)),
-    })
-}
-
-pub(super) fn loop_paused(reason: &str) -> Event {
-    Event::LoopPaused(AgentLoopPaused {
-        reason: reason.to_owned(),
     })
 }
 
@@ -302,7 +295,6 @@ mod tests {
                 AgentOutcome::Blocked,
                 "rate_limited",
             ),
-            (ActionCode::Paused, AgentOutcome::Blocked, "paused"),
             (ActionCode::NotFound, AgentOutcome::Allowed, ""),
             (ActionCode::Failed, AgentOutcome::Allowed, ""),
         ];

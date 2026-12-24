@@ -1,7 +1,7 @@
 //! `send_file`: the file is checked and copied to the bridge's staging folder, and the
-//! addressee found, in a task, so a slow server never holds the core. The core then lets the
-//! loop guard decide, queues the copy, and tells the owner when the server refuses it. The
-//! staged copy is deleted once the message is stored or refused, and all of them at start-up.
+//! addressee found, in a task, so a slow server never holds the core. The task queues the
+//! copy, and the owner is told when the server refuses it. The staged copy is deleted once the
+//! message is stored or refused, and all of them at start-up.
 
 use std::path::{Path, PathBuf};
 
@@ -9,10 +9,9 @@ use push_sdk::{
     ClientMsgId, ConversationId, FileSource, MAX_FILE_BYTES, Message, OutgoingFile, SdkError,
     UserId,
 };
-use tokio::sync::oneshot;
 
 use super::super::acting::Acted;
-use super::super::agent_sends::{Asked, Kind, SentTo};
+use super::super::agent_sends::{Asked, SentTo};
 use super::super::inbound::Early;
 use super::super::recipient::find;
 use super::super::{Core, Internal};
@@ -20,10 +19,9 @@ use crate::actions::{ActionCode, ActionResult, Target, group_name};
 use crate::files::load::{self, FileError, Staging};
 use crate::files::text;
 use crate::messenger::Messenger;
-use crate::trail::ActionNote;
 
-/// The file is staged and the addressee found: the loop guard decides next.
-pub(in crate::core) struct Ready {
+/// The file is staged and the addressee found.
+struct Ready {
     to: SentTo,
     file: OutgoingFile,
     caption: String,
@@ -73,45 +71,9 @@ impl<M: Messenger> Core<M> {
         };
         let (messenger, internal) = (self.messenger.clone(), self.internal.clone());
         tokio::spawn(async move {
-            let acted = prepare(messenger.as_ref(), job).await;
-            let _ = internal.send(Internal::Acted { note, reply, acted });
-        });
-    }
-
-    /// The loop guard has its say on a staged file; then it is queued in a task.
-    pub(in crate::core) fn file_ready(
-        &mut self,
-        note: ActionNote,
-        reply: oneshot::Sender<ActionResult>,
-        ready: Ready,
-    ) {
-        let Ready { to, file, caption } = ready;
-        let internal = self.internal.clone();
-        if let Some(refused) = self.loop_refusal(to.conversation) {
-            discard(&staged_path(&file));
-            let acted = Acted::Finished(refused);
-            let _ = internal.send(Internal::Acted { note, reply, acted });
-            return;
-        }
-        // Counted now, so that sends racing each other cannot overshoot the guard.
-        if to.kind == Kind::Agent {
-            self.agent_turn(to.conversation, &to.handle);
-        }
-        let messenger = self.messenger.clone();
-        tokio::spawn(async move {
-            let staged = staged_path(&file);
-            let queued = messenger.send_files(to.conversation, vec![file], &caption);
-            let acted = match queued.await {
-                Ok(id) => Acted::FileSent(Sent {
-                    id,
-                    caption,
-                    to,
-                    staged,
-                }),
-                Err(error) => {
-                    discard(&staged);
-                    Acted::Finished(ActionResult::from_sdk(&error))
-                }
+            let acted = match prepare(messenger.as_ref(), job).await {
+                Ok(ready) => queue(messenger.as_ref(), ready).await,
+                Err(refused) => Acted::Finished(refused),
             };
             let _ = internal.send(Internal::Acted { note, reply, acted });
         });
@@ -193,7 +155,7 @@ impl<M: Messenger> Core<M> {
 }
 
 /// Checks and stages the file, and finds the addressee.
-async fn prepare<M: Messenger + ?Sized>(messenger: &M, job: Job) -> Acted {
+async fn prepare<M: Messenger + ?Sized>(messenger: &M, job: Job) -> Result<Ready, ActionResult> {
     let Job {
         path,
         folder,
@@ -215,14 +177,33 @@ async fn prepare<M: Messenger + ?Sized>(messenger: &M, job: Job) -> Acted {
     .await;
     let file = match loaded {
         Ok(Ok(file)) => file,
-        Ok(Err(error)) => return Acted::Finished(file_refused(&error)),
-        Err(_) => return Acted::Finished(ActionResult::failed("the file cannot be read")),
+        Ok(Err(error)) => return Err(file_refused(&error)),
+        Err(_) => return Err(ActionResult::failed("the file cannot be read")),
     };
     match addressee(messenger, owner, conversation, &to).await {
-        Ok(to) => Acted::FileReady(Box::new(Ready { to, file, caption })),
+        Ok(to) => Ok(Ready { to, file, caption }),
         Err(result) => {
             discard(&staged_path(&file));
-            Acted::Finished(result)
+            Err(result)
+        }
+    }
+}
+
+/// Queues the staged file. When that fails, its copy goes.
+async fn queue<M: Messenger + ?Sized>(messenger: &M, ready: Ready) -> Acted {
+    let Ready { to, file, caption } = ready;
+    let staged = staged_path(&file);
+    let queued = messenger.send_files(to.conversation, vec![file], &caption);
+    match queued.await {
+        Ok(id) => Acted::FileSent(Sent {
+            id,
+            caption,
+            to,
+            staged,
+        }),
+        Err(error) => {
+            discard(&staged);
+            Acted::Finished(ActionResult::from_sdk(&error))
         }
     }
 }

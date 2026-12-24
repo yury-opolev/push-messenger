@@ -181,12 +181,9 @@ impl AgentSends {
 }
 
 impl<M: Messenger> Core<M> {
-    /// Sends the backend's `text` to `to`, unless the loop guard paused the chat; the tool
-    /// is answered once the server took or refused it.
+    /// Sends the backend's `text` to `to`; the tool is answered once the server took or
+    /// refused it.
     pub(super) fn deliver_text(&mut self, to: SentTo, text: &str, asked: Asked) {
-        if let Some(refused) = self.loop_refusal(to.conversation) {
-            return self.finish_action(asked, refused);
-        }
         let done = ActionResult::done(format!("sent to {}", to.name()));
         let mut queued = Queued::new(to, self.asked_ms(&asked));
         self.queue_text(&mut queued, text);
@@ -285,20 +282,14 @@ impl<M: Messenger> Core<M> {
         self.track(queued, Waiter::Owner { what });
     }
 
-    /// Queues `text`: plain to an agent (a turn for its backend, counted by the loop
-    /// guard), in rich parts to a person or a group. After a part that fails, no other is
-    /// tried.
-    fn queue_text(&mut self, queued: &mut Queued, text: &str) {
-        if queued.about.to.kind != Kind::Agent {
-            for body in formatted_bodies(None, text, self.format) {
-                self.queue_part(queued, &text_of(&body), &body);
-            }
-            return;
+    /// Queues `text`: plain to an agent (a turn for its backend), in rich parts to a person
+    /// or a group. After a part that fails, no other is tried.
+    fn queue_text(&self, queued: &mut Queued, text: &str) {
+        if queued.about.to.kind == Kind::Agent {
+            return self.queue_part(queued, text, text);
         }
-        self.queue_part(queued, text, text);
-        if queued.refusal.is_none() {
-            let to = &queued.about.to;
-            self.agent_turn(to.conversation, &to.handle);
+        for body in formatted_bodies(None, text, self.format) {
+            self.queue_part(queued, &text_of(&body), &body);
         }
     }
 
@@ -308,9 +299,6 @@ impl<M: Messenger> Core<M> {
             return queued.parts.add(text, Fate::Untried);
         }
         let conversation = queued.about.to.conversation;
-        if let Some(paused) = self.loop_refusal(conversation) {
-            return queued.add(text, Err(paused.detail));
-        }
         let sent = match queued.about.to.kind {
             Kind::Agent => self.messenger.send_text(conversation, body),
             _ => self.messenger.send_rich(conversation, body),

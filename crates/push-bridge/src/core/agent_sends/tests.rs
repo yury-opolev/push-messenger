@@ -801,9 +801,8 @@ async fn a_lost_connection_in_the_wait_changes_nothing() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_approved_chat_the_loop_guard_pauses_gets_no_more() {
+async fn an_approved_message_refused_in_part_names_the_part() {
     let mut h = Harness::named("Test");
-    h.options.loop_guard_turns = Some(2);
     h.start();
     settle().await;
     let peer = h.messenger.add_agent("new", h.messenger.owner_id());
@@ -815,11 +814,11 @@ async fn an_approved_chat_the_loop_guard_pauses_gets_no_more() {
     for text in ["one", "two", "three", "four"] {
         act(&h, message("@new", text)).await;
     }
+    h.messenger.fail_next("text", limited(Some(90)));
     approve(&h, peer).await;
-    assert_eq!(h.messenger.texts().len(), 2);
-    let note = "Owner approved the chat with @new, but not all of it was sent: the loop guard";
+    let note = "Owner approved the chat with @new, but not all of it was sent: too many";
     assert_eq!(notes(&h, note), 1, "{:?}", h.replies());
-    let parts = "Of 4 parts, 2 did not go out: parts 3-4. 2 arrived: parts 1-2.";
+    let parts = "Of 4 parts, 1 did not go out: part 1. 3 arrived: parts 2-4.";
     assert_eq!(notes(&h, parts), 1, "{:?}", h.replies());
 }
 

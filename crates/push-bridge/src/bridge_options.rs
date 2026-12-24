@@ -12,6 +12,9 @@ pub fn bridge_options(
     dir: &Path,
     folders: (Vec<PathBuf>, PathBuf),
 ) -> BridgeOptions {
+    if config.loop_guard_turns.is_some() {
+        tracing::info!(event = "setting_ignored", name = "loop_guard_turns");
+    }
     let (roots, default_folder) = folders;
     BridgeOptions {
         files: Some(
@@ -23,7 +26,6 @@ pub fn bridge_options(
         default_folder,
         default_mode: config.default_permission_mode,
         own_agents_in_bypass: config.own_agents_in_bypass,
-        loop_guard_turns: config.loop_guard_turns,
     }
 }
 
@@ -66,6 +68,19 @@ mod tests {
                 .ends_with(Path::new("work").join("in").join("box"))
         );
         assert_eq!(files.max_bytes, 5_000);
+    }
+
+    #[test]
+    fn the_old_loop_guard_key_is_named_in_the_log_once() {
+        let dir = TestDir::new();
+        dir.mkdir("root/work");
+        let mut config = config(&dir, serde_json::json!({}));
+        let logs = crate::test_logs::CapturedLogs::start("info");
+        options(&config, &dir);
+        assert!(!logs.text().contains("loop_guard_turns"), "{}", logs.text());
+        config.loop_guard_turns = serde_json::from_str("20").unwrap();
+        options(&config, &dir);
+        assert_eq!(logs.text().matches("loop_guard_turns").count(), 1);
     }
 
     #[test]

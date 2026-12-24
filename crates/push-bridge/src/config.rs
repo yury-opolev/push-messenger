@@ -77,11 +77,10 @@ pub struct Config {
     /// Voice calls with the owner; absent, calls are declined.
     #[serde(default)]
     pub calls: Option<CallsConfig>,
-    /// Agent turns (texts by either agent) in a chat with another agent, without a
-    /// person's message, after which the loop guard pauses the chat; at least 2. Absent
-    /// or null: never.
-    #[serde(default)]
-    pub loop_guard_turns: Option<u32>,
+    /// Of the loop guard that older versions had: taken, whatever it says, and not used or
+    /// written any more. The server limits the messages between agents.
+    #[serde(default, skip_serializing)]
+    pub loop_guard_turns: Option<serde_json::Value>,
     /// With the Coda backend, serves the bridge's actions to Coda as MCP tools through a
     /// private tools endpoint, and lets Coda take texts from the agent's contacts;
     /// `false` turns both off.
@@ -605,13 +604,9 @@ impl Config {
         Some((self.roots.clone(), folder))
     }
 
-    /// The checks after the folders': the loop guard, the calls section and the
-    /// backend's section.
+    /// The checks after the folders': the calls section and the backend's section.
     fn validate_rest(&self) -> Result<(), ConfigError> {
         let invalid = |message: &str| Err(ConfigError::Invalid(message.to_owned()));
-        if self.loop_guard_turns.is_some_and(|turns| turns < 2) {
-            return invalid("loop_guard_turns must be at least 2");
-        }
         if let Some(calls) = &self.calls {
             calls.validate().map_err(ConfigError::Invalid)?;
         }
@@ -876,37 +871,18 @@ mod tests {
     }
 
     #[test]
-    fn the_loop_guard_is_off_unless_configured() {
+    fn the_old_loop_guard_key_is_taken_and_does_nothing() {
         let fixture = fixture();
         let mut config = minimal(&fixture);
-        for config in [config.clone(), {
-            config["loop_guard_turns"] = json!(null);
-            config
-        }] {
+        let without = load(&fixture, &config).unwrap();
+        for old in [json!(null), json!(20), json!(0), json!(-1), json!("20")] {
+            config["loop_guard_turns"] = old.clone();
             let loaded = load(&fixture, &config).unwrap();
-            assert_eq!(loaded.loop_guard_turns, None);
             loaded.validate().unwrap();
-        }
-    }
-
-    #[test]
-    fn the_loop_guard_takes_at_least_two_turns() {
-        let fixture = fixture();
-        let mut config = minimal(&fixture);
-        for (turns, ok) in [(2, true), (100, true), (1, false), (0, false)] {
-            config["loop_guard_turns"] = json!(turns);
-            let loaded = load(&fixture, &config).unwrap();
-            assert_eq!(loaded.loop_guard_turns, Some(turns));
-            match loaded.validate() {
-                Ok(()) => assert!(ok, "{turns}"),
-                Err(error) => {
-                    assert!(!ok, "{turns}: {error}");
-                    assert_eq!(
-                        error.to_string(),
-                        "invalid configuration: loop_guard_turns must be at least 2"
-                    );
-                }
-            }
+            assert_eq!(loaded.loop_guard_turns.is_some(), !old.is_null(), "{old}");
+            let written = serde_json::to_value(&loaded).unwrap();
+            assert_eq!(written, serde_json::to_value(&without).unwrap(), "{old}");
+            assert!(written.get("loop_guard_turns").is_none(), "{written}");
         }
     }
 

@@ -178,9 +178,12 @@ mod tests {
             serde_json::json!({"error": "unauthorized"})
         );
         assert_eq!(
-            serde_json::to_value(Reply::Result(ActionResult::new(ActionCode::Paused, "p")))
-                .unwrap(),
-            serde_json::json!({"result": {"code": "paused", "detail": "p"}})
+            serde_json::to_value(Reply::Result(ActionResult::new(
+                ActionCode::Unavailable,
+                "p"
+            )))
+            .unwrap(),
+            serde_json::json!({"result": {"code": "unavailable", "detail": "p"}})
         );
     }
 

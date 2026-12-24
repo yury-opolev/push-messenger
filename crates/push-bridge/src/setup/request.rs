@@ -16,10 +16,6 @@ use crate::folders;
 /// The most that is read from standard input.
 const MAX_REQUEST_BYTES: usize = 16 * 1024;
 
-/// Two sessions that write to each other pause after this many messages without a person:
-/// each one costs the owner's usage.
-const CLAUDE_LOOP_GUARD: u32 = 20;
-
 /// The longest name.
 const MAX_NAME_BYTES: usize = 32;
 
@@ -105,7 +101,7 @@ impl SetupRequest {
             control: true,
             peek: true,
             calls: None,
-            loop_guard_turns: (self.backend == BackendKind::Claude).then_some(CLAUDE_LOOP_GUARD),
+            loop_guard_turns: None,
             files: Default::default(),
             tools: true,
             connections: push_mcp_connections::Selection::default(),

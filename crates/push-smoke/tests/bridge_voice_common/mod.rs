@@ -518,7 +518,6 @@ impl Agent {
                 default_folder: work,
                 default_mode: push_bridge::backend::PermissionMode::Default,
                 own_agents_in_bypass: false,
-                loop_guard_turns: None,
                 files: None,
             },
         );

@@ -114,18 +114,11 @@ impl<M: Messenger> Core<M> {
         self.direct_text(message).await;
     }
 
-    /// A text of an accepted contact in their direct chat: the loop guard and the inbound
-    /// policy decide on it.
+    /// A text of an accepted contact in their direct chat: the inbound policy decides
+    /// on it.
     async fn direct_text(&mut self, message: Message) {
         let (user, conversation) = (message.sender_id, message.conversation_id);
         let peer = self.known_peer(user).cloned();
-        if let Some(agent) = peer.as_ref().filter(|peer| peer.agent) {
-            self.agent_turn(conversation, &agent.handle);
-            if self.loop_paused(conversation) {
-                tracing::debug!(event = "loop_guard_ignored");
-                return;
-            }
-        }
         if !self.inbound_allows(peer.as_ref()) {
             tracing::info!(
                 event = "contact_not_allowed",
@@ -364,10 +357,6 @@ impl<M: Messenger> Core<M> {
                 return;
             }
         };
-        if self.is_agent(user) && self.loop_paused(conversation) {
-            tracing::info!(event = "loop_guard_reply_dropped");
-            return;
-        }
         self.answer_contact(user, conversation, text);
     }
 
