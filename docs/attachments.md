@@ -935,7 +935,7 @@ until every client is new.
 | `PUSH_ATTACHMENT_STORAGE_PER_USER_BYTES` | bytes of images and files one user stores; 0 is unlimited. A refused upload is `413` `quota_exceeded` with the bytes left | `2147483648` (2 GiB) |
 | `PUSH_ATTACHMENT_FILE_BYTES_PER_DAY` | file bytes received per user per rolling 24 hours, at least `PUSH_ATTACHMENT_MAX_FILE_BYTES` | four times the largest file |
 | `PUSH_ATTACHMENT_REQUIRE_UPLOAD_DIGEST` | `true` or `false`: a file upload must carry its SHA-256 | `true` |
-| `PUSH_ATTACHMENT_HASH_BLOCKLIST_FILE` | a file of SHA-256 digests in hex, one per line, `#` starts a comment; a listed file is refused and not served | none |
+| `PUSH_ATTACHMENT_HASH_BLOCKLIST_FILE` | a file of SHA-256 digests in hex, one per line, `#` starts a comment; a listed file is refused and not served. Replace the file in one step: write a new file beside it, then rename it. A half-written list can be used as it is until the next read. A mounted ConfigMap does this by itself | none |
 | `PUSH_ATTACHMENT_HASH_BLOCKLIST_RELOAD_SECONDS` | how often the blocklist file is read again, 1 to 3600; a bad edit keeps the previous list | `30` |
 | `PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS` | file uploads taken at once by this process, 1 to 64. Each streams in bounded buffers, or is buffered up to 100 MiB when it has no length | `2` |
 | `PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE` | files one message carries, 1 to 20. A message always carries at most 4 images | `10` |

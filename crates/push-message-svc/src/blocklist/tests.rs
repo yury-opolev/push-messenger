@@ -1,7 +1,12 @@
+use std::time::Instant;
+
 use super::*;
 
 const FIRST: &str = "aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11";
 const SECOND: &str = "bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22";
+
+/// How long a file may be held by something that reads it.
+const HELD_LIMIT: Duration = Duration::from_secs(5);
 
 fn digest(hex: &str) -> Vec<u8> {
     parse(hex).unwrap().to_vec()
@@ -9,6 +14,19 @@ fn digest(hex: &str) -> Vec<u8> {
 
 fn write(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
+}
+
+/// Replaces the file in one step, so a watcher never reads it empty or half written. On Windows
+/// the file cannot be replaced while something reads it: then it tries again.
+fn replace(path: &Path, text: &str) {
+    let whole = path.with_extension("new");
+    write(&whole, text);
+    let start = Instant::now();
+    while let Err(error) = std::fs::rename(&whole, path) {
+        let is_held = cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32));
+        assert!(is_held && start.elapsed() < HELD_LIMIT, "{error}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 #[test]
@@ -104,14 +122,14 @@ async fn the_watcher_follows_the_file_until_shutdown() {
     let task = list
         .spawn(Duration::from_millis(20), shutdown.clone())
         .unwrap();
-    write(&path, FIRST);
+    replace(&path, FIRST);
     let mut waited = 0;
     while !list.contains(&digest(FIRST)) {
         assert!(waited < 500, "the blocklist was not reloaded");
         tokio::time::sleep(Duration::from_millis(20)).await;
         waited += 1;
     }
-    write(&path, "bad line");
+    replace(&path, "bad line");
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(list.contains(&digest(FIRST)));
     shutdown.cancel();
