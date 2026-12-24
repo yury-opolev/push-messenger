@@ -194,6 +194,7 @@ def refusals():
         yield egress(APPLE, value), private
     for value, other in (("10.1.2.0/24", "10.0.0.0/8"), ("fd00::/8", "fc00::/7")):
         yield egress(*MANY, value), f"{private}: {value} and {other} overlap"
+        yield egress(value, *MANY), f"{private}: {value} and {other} overlap"
 
 
 checks = [
