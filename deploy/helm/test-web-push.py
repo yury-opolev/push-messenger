@@ -175,6 +175,7 @@ def refusals():
     volume = {"existingSecret": "", "volume": {"secret": {"secretName": "keys"}}, "files": {KEY: ""}}
     yield {"secrets": volume}, "secrets.files.web-push-private-key needs a filename"
     yield {"secrets": {"webPushPrivateKey": "x"}}, 'secrets: unknown field "webPushPrivateKey"'
+    yield {"secrets": {"webPushPrivateKey": None}}, 'unknown field "webPushPrivateKey": remove it'
     yield egress(), "message-svc must reach the push services"
     yield {"networkPolicy": {"egress": {"enabled": True, "webPushCidrs": APPLE}}}, cidrs + " be a list"
     for value in ("fcm.googleapis.com", "17.0.0.0", "17.0.0.1/8", "17.0.0.0/33", 7):

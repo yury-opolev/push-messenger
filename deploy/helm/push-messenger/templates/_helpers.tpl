@@ -97,7 +97,7 @@ values would be silently ignored, so they are refused by name, never by value.
 {{- $secrets := .Values.secrets -}}
 {{- range keys $secrets | sortAlpha -}}
 {{- if not (has . (list "existingSecret" "volume" "mountPath" "overlap" "reload" "reloadIntervalSeconds" "files")) -}}
-{{- fail (printf "secrets: unknown field %q. A secret never belongs in the values: helm stores them with each release" .) -}}
+{{- fail (printf "secrets: unknown field %q: remove it, also when it is null. A secret never belongs in the values: helm stores them with each release" .) -}}
 {{- end -}}
 {{- end -}}
 {{- if not (kindIs "map" $secrets.volume) -}}
