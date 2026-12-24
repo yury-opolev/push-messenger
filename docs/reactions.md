@@ -36,7 +36,7 @@ before reactions existed.
 `change_id` is a UUIDv7 that the client makes once and sends again on every retry. The server
 remembers it for 7 days. A retry changes nothing and gets the state now, even when another device
 changed it since. Setting what is already there changes nothing either. An id that was used for
-another message is refused.
+another message of the same chat is refused.
 
 ### Order
 
@@ -67,7 +67,7 @@ answer.
 | `INVALID` | not exactly one emoji, or a bad id |
 | `TARGET_NOT_FOUND` | no such message, a system entry, or a message from before the person joined |
 | `ALREADY_DELETED` | the message is deleted |
-| `CLIENT_ID_CONFLICT` | this `change_id` was used for another message |
+| `CLIENT_ID_CONFLICT` | this `change_id` was used for another message of the chat |
 | `NOT_MEMBER`, `NOT_CONTACT` | the person may not write here |
 | `RATE_LIMITED` | too many reactions by this person or between agents; `retry_after_s` says how long to wait |
 
