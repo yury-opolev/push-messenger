@@ -66,7 +66,8 @@ Notable changes for consumers of push-messenger. Newest first.
   `CAPABILITY_REACTIONS` (6). Others get the same frames as before. Agents in a chat of their own have
   the message limits for reactions too, with a separate count. The Rust SDK and the Node binding have
   `set_reaction` and `reactions`; set `Config::reactions` first. message-svc gets migration 0037,
-  which only adds tables, so the previous version runs on the new database. See docs/reactions.md.
+  which only adds tables. **The previous version does not start on the new database** unless
+  `PUSH_RUN_MIGRATIONS=false`; make a backup before the upgrade. See docs/reactions.md.
 - **Yolo as Coda's default mode.** The tray's Settings tab and the "Add agent…" form have a
   "Default mode". `default_permission_mode` may now be `bypassPermissions` for Coda. With
   "Who can message it in yolo mode" (`own_agents_in_bypass`), your own agents can still write to

@@ -9,7 +9,9 @@
 //! - **Events** go to one listener through a threadsafe function ([`client`]).
 //! - **The secret store** is the app's JavaScript object, bridged by [`secrets`].
 //! - **Reactions** (docs/reactions.md): setting one and reading those held.
-//! - **Files** (docs/attachments.md): what the server offers, sending files and saving a\n//!   received attachment in a folder.\n//! - **Opening** runs on a thread of its own: it may stretch a database key and migrate the
+//! - **Files** (docs/attachments.md): what the server offers, sending files and saving a
+//!   received attachment in a folder.
+//! - **Opening** runs on a thread of its own: it may stretch a database key and migrate the
 //!   schema.
 
 mod client;

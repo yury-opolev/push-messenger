@@ -4,10 +4,13 @@
 -- the seq of the log. reaction_change remembers the changes made lately: it answers a retry
 -- and counts the reactions between agents. Rows older than 7 days are deleted by the next
 -- change in the same conversation.
--- New tables only; existing data does not change, and the previous version runs on this
--- schema. A message it deletes keeps its rows here, so every read skips deleted messages.
--- To reverse:
+-- New tables only; existing data does not change. The previous version works with this schema,
+-- but it does not start on it unless PUSH_RUN_MIGRATIONS=false: it does not know migration 37.
+-- A message it deletes keeps its rows here, so every read skips deleted messages.
+-- To reverse, run both, or the previous version does not start and a later upgrade does not
+-- make the tables again. All reactions are lost:
 --   DROP TABLE messaging.reaction_change, messaging.message_reaction, messaging.reaction_rev;
+--   DELETE FROM public._sqlx_migrations WHERE version = 37;
 SET LOCAL lock_timeout = '5s';
 
 CREATE TABLE messaging.reaction_rev (

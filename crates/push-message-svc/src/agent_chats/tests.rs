@@ -4,8 +4,8 @@ use push_domain::{
     AgentChatLimits, AgentPolicy, ClientMsgId, ContentType, DeviceId, InMemoryStore, NoopNotifier,
     OutgoingPolicy, OutgoingPolicyChange, SystemClock, UserId,
 };
-use push_proto::error_from_status;
-use push_proto::v1::ErrorCode;
+use push_proto::v1::{ErrorCode, SetReaction, request};
+use push_proto::{error_from_status, id_bytes};
 use tonic::Code;
 
 use super::*;
@@ -119,7 +119,7 @@ async fn a_refusal_is_final_counted_and_logged_without_the_content() {
     tracing::callsite::rebuild_interest_cache();
 
     let before = counted();
-    send(&service, message()).await.unwrap();
+    let sent = send(&service, message()).await.unwrap();
     assert_eq!(counted(), before);
     let status = send(&service, message()).await.unwrap_err();
 
@@ -135,4 +135,22 @@ async fn a_refusal_is_final_counted_and_logged_without_the_content() {
     assert_eq!(log.matches("agent.chat.limited").count(), 1, "{log}");
     assert!(log.contains(&conversation.0.to_string()), "{log}");
     assert!(!log.contains("secret"), "{log}");
+
+    let react = |emoji: &str| {
+        let set = SetReaction {
+            change_id: id_bytes(ClientMsgId::new().0),
+            conversation_id: id_bytes(conversation.0),
+            message_id: id_bytes(sent.message_id.0),
+            emoji: emoji.to_owned(),
+        };
+        let body = request::Body::SetReaction(set);
+        crate::reactions::request(&service, message().sender, body)
+    };
+    react("\u{1f44d}").await.unwrap();
+    assert_eq!(counted(), before + 1);
+    let status = react("").await.unwrap_err();
+    assert_eq!(status.code(), Code::ResourceExhausted);
+    assert_eq!(counted(), before + 2);
+    let log = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(log.matches("agent.chat.limited").count(), 2, "{log}");
 }

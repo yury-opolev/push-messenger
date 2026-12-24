@@ -12,7 +12,7 @@ use crate::conversations::require_conversation;
 use crate::edit::{MessageRef, resolve_target};
 use crate::error::{DomainError, DomainResult};
 use crate::ids::{ConversationId, MessageId, ReactionChangeId, UserId};
-use crate::model::{Entry, EntryKind, Member};
+use crate::model::{Conversation, Entry, EntryKind, Member};
 use crate::notify::{Event, Notifier};
 use crate::send::require_contacts;
 use crate::service::{Messaging, current_member_ids};
@@ -75,8 +75,9 @@ pub struct ReactionChanges {
 /// What reactions need of a [`Tx`]. A reaction to a deleted message is never returned.
 #[async_trait]
 pub trait ReactionTx: Send {
-    /// Locks the conversation as [`Tx::next_seq`] does, and changes nothing. Fails with
-    /// `ConversationNotFound` when there is none.
+    /// Locks the conversation as [`Tx::next_seq`] does, and changes nothing. No stronger: a
+    /// new device of a member must not wait for it. Fails with `ConversationNotFound` when
+    /// there is none.
     async fn lock_conversation(&mut self, conversation: ConversationId) -> DomainResult<()>;
     /// Remembers a change made at `at`, and forgets those of the conversation from before
     /// `forget`. Returns whether it is new. The caller holds the conversation lock.
@@ -152,20 +153,32 @@ where
         let now = self.clock.now();
         let mut tx = self.store.begin().await?;
         tx.lock_conversation(command.conversation).await?;
-        let (members, member) = reacting_member(&mut tx, &command).await?;
-        let target = resolve_target(&mut tx, &member, MessageRef::Id(command.message)).await?;
-        if target.deleted_at.is_some() {
-            return Err(DomainError::AlreadyDeleted);
-        }
-        let current = current_reaction(&mut tx, &target, command.user).await?;
+        let conversation = require_conversation(&mut tx, command.conversation).await?;
+        tx.lock_users(&[command.user]).await?;
+        let members = tx.members(conversation.id).await?;
+        let member = members
+            .iter()
+            .find(|member| member.user_id == command.user)
+            .cloned()
+            .ok_or(DomainError::NotMember)?;
         let by = (command.user, command.change);
         let forget = now - REACTION_CHANGE_KEPT;
         let is_new = tx
-            .log_reaction_change(command.conversation, by, now, forget)
+            .log_reaction_change(conversation.id, by, now, forget)
             .await?;
+        // As for a send, a retry is answered even when the user has since lost the right to
+        // react, or the message is deleted by now.
+        if is_new {
+            require_right(&mut tx, &conversation, &members, &member).await?;
+        }
+        let target = resolve_target(&mut tx, &member, MessageRef::Id(command.message)).await?;
+        let current = current_reaction(&mut tx, &target, command.user).await?;
         if !is_new {
             tx.rollback().await?;
             return Ok(current);
+        }
+        if target.deleted_at.is_some() {
+            return Err(DomainError::AlreadyDeleted);
         }
         self.agent_chat_limits
             .check_reactions(&mut tx, &members, &member, now)
@@ -245,25 +258,21 @@ where
     }
 }
 
-/// The members, and the row of the user, who may write in the conversation now. The caller
-/// holds the conversation lock.
-async fn reacting_member<T: Tx>(
+/// Fails unless `member` may write in the conversation now. The caller holds the conversation
+/// lock and the user's.
+async fn require_right<T: Tx>(
     tx: &mut T,
-    command: &SetReaction,
-) -> DomainResult<(Vec<Member>, Member)> {
-    let conversation = require_conversation(tx, command.conversation).await?;
-    tx.lock_users(&[command.user]).await?;
-    if tx.is_user_deleted(command.user).await? {
+    conversation: &Conversation,
+    members: &[Member],
+    member: &Member,
+) -> DomainResult<()> {
+    if tx.is_user_deleted(member.user_id).await? {
         return Err(DomainError::NotAllowed);
     }
-    let members = tx.members(conversation.id).await?;
-    let member = members
-        .iter()
-        .find(|member| member.user_id == command.user && member.is_current())
-        .cloned()
-        .ok_or(DomainError::NotMember)?;
-    require_contacts(tx, &conversation, &members, command.user).await?;
-    Ok((members, member))
+    if !member.is_current() {
+        return Err(DomainError::NotMember);
+    }
+    require_contacts(tx, conversation, members, member.user_id).await
 }
 
 /// Adds the changes after `cursor` to `answer`, as far as it has room. `end` is the last rev of

@@ -19,8 +19,10 @@ const MAX_CURSORS: usize = 500;
 pub(super) struct Reactions {
     /// Both sides list the capability.
     served: bool,
-    /// The conversations that each request without an answer yet names.
-    asked: HashMap<u64, Vec<Vec<u8>>>,
+    /// The cursors that each request without an answer yet names.
+    asked: HashMap<u64, Vec<ReactionCursor>>,
+    /// Conversations where a change was found missing while a request named them.
+    waiting: HashSet<Vec<u8>>,
 }
 
 impl Reactions {
@@ -30,6 +32,7 @@ impl Reactions {
 
     pub(super) fn restart(&mut self) {
         self.asked.clear();
+        self.waiting.clear();
     }
 }
 
@@ -80,21 +83,27 @@ impl Engine {
         // A question that failed is no longer open. An open one's answer is checked against
         // what is known by then.
         let internal = &self.internal;
-        let asked = &mut self.reactions.asked;
+        let Reactions { asked, waiting, .. } = &mut self.reactions;
         asked.retain(|request, _| internal.contains_key(request));
-        let open: HashSet<&Vec<u8>> = asked.values().flatten().collect();
-        cursors.retain(|cursor| !open.contains(&cursor.conversation_id));
+        let named = asked.values().flatten();
+        let open: HashSet<&Vec<u8>> = named.map(|cursor| &cursor.conversation_id).collect();
+        cursors.retain(|cursor| {
+            let is_open = open.contains(&cursor.conversation_id);
+            if is_open {
+                waiting.insert(cursor.conversation_id.clone());
+            }
+            !is_open
+        });
         for part in cursors.chunks(MAX_CURSORS) {
-            let named = part.iter().map(|cursor| cursor.conversation_id.clone());
-            let named = named.collect();
             let sync = v1::SyncReactions {
                 cursors: part.to_vec(),
             };
             let body = request::Body::SyncReactions(sync);
             let request_id = self.request(Internal::Reactions, body, out);
-            self.reactions.asked.insert(request_id, named);
+            self.reactions.asked.insert(request_id, part.to_vec());
         }
     }
+
     /// Takes a reaction; any other frame is handed back.
     pub(super) fn on_reaction_frame(&mut self, body: Body, out: &mut Vec<Body>) -> Option<Body> {
         let Body::ReactionEvent(event) = body else {
@@ -119,13 +128,15 @@ impl Engine {
     }
 
     /// The missed changes arrived: stores them, then the cursors, and asks on where more wait.
+    /// A server restored from a backup may never reach a change that is held here. So an answer
+    /// that brought nothing new asks again only when a change came in meanwhile.
     pub(super) fn on_reaction_changes(
         &mut self,
         request_id: u64,
         missed: &ReactionChanges,
         out: &mut Vec<Body>,
     ) {
-        self.reactions.asked.remove(&request_id);
+        let asked = self.reactions.asked.remove(&request_id).unwrap_or_default();
         for change in &missed.changes {
             if let Err(error) = self.shared.learn_reaction(change) {
                 // The cursors stay: the next connection asks for these changes again.
@@ -135,9 +146,16 @@ impl Engine {
         }
         let mut again = Vec::new();
         for cursor in &missed.cursors {
+            let id = &cursor.conversation_id;
+            let mut from = asked.iter().filter(|asked| asked.conversation_id == *id);
+            let is_news = from.all(|asked| cursor.rev > asked.rev);
+            let is_worth_asking = self.reactions.waiting.remove(id) || is_news;
             let missing = self.shared.store().reach_reactions(cursor);
             match missing {
-                Ok(missing) => again.extend(missing.or(missed.has_more.then(|| cursor.clone()))),
+                Ok(missing) => {
+                    let missing = missing.filter(|_| is_worth_asking);
+                    again.extend(missing.or(missed.has_more.then(|| cursor.clone())));
+                }
                 Err(error) => {
                     tracing::warn!(code = error.code(), "could not store a reaction cursor");
                 }
@@ -269,6 +287,37 @@ mod tests {
         let (_, out) = f.frame(answer(requests[0].0, body));
         assert!(asked(&out).is_empty());
         assert_eq!(f.shared.store().reactions(second).unwrap().len(), 1);
+    }
+
+    /// The server was restored from a backup and knows less than this device.
+    #[test]
+    fn a_change_the_server_never_reaches_is_not_asked_for_without_end() {
+        let mut f = served();
+        let end = |f: &Fixture, rev| {
+            response::Body::ReactionChanges(ReactionChanges {
+                changes: Vec::new(),
+                cursors: vec![at(f.conversation, rev)],
+                has_more: false,
+            })
+        };
+        let message = MessageId::new();
+        let event = change(&f, message, THUMB, 8);
+        let (_, out) = f.frame(Body::ReactionEvent(event));
+        let body = end(&f, 4);
+        let (_, out) = f.frame(answer(asked(&out)[0].0, body));
+        let requests = asked(&out);
+        assert_eq!(requests[0].1, [at(f.conversation, 4)]);
+        // A change that comes while the question is open is worth one more.
+        let event = change(&f, message, "", 9);
+        let (_, out) = f.frame(Body::ReactionEvent(event));
+        assert!(asked(&out).is_empty());
+        let body = end(&f, 4);
+        let (_, out) = f.frame(answer(requests[0].0, body));
+        let requests = asked(&out);
+        assert_eq!(requests.len(), 1);
+        let body = end(&f, 4);
+        let (_, out) = f.frame(answer(requests[0].0, body));
+        assert!(asked(&out).is_empty());
     }
 
     #[test]

@@ -10,6 +10,7 @@ use push_proto::internal::v1::notification::Kind;
 use push_proto::v1::{self, ReactionChanges, ReactionEvent, SyncReactions, request, response};
 use tonic::Status;
 
+use crate::agent_chats;
 use crate::convert::{domain_error, invalid, parse_id};
 use crate::notify::message;
 
@@ -71,10 +72,11 @@ pub(crate) async fn request<S: Store, C: Clock, N: Notifier>(
                 message: parse_id(&set.message_id, "message_id", MessageId)?,
                 emoji: Some(set.emoji).filter(|emoji| !emoji.is_empty()),
             };
-            let reaction = messaging
-                .set_reaction(command)
-                .await
-                .map_err(domain_error)?;
+            let conversation = command.conversation;
+            let reaction = messaging.set_reaction(command).await.map_err(|error| {
+                agent_chats::note(conversation, &error);
+                domain_error(error)
+            })?;
             Ok(response::Body::Reaction(event(reaction)))
         }
         request::Body::SyncReactions(sync) => changes(messaging, user, sync).await,

@@ -13,6 +13,8 @@ and others' messages, in direct chats and in groups, at any time.
 - A reaction is not a message. It is never unread, rings nobody, changes no preview and no order
   of the chats, and moves no read position.
 - Deleting a message deletes its reactions.
+- Someone who left a group can still read its old messages. They hear of no change, but the history
+  shows them the reactions of now, new ones too. Edited texts work the same way.
 - A reaction is exactly one emoji of the Unicode list, at most 64 bytes. Flags, skin tones, keycaps
   and joined emoji count as one. The server refuses anything else with `INVALID`. It stores the
   full form, so a heart sent without its variation selector comes back with it.
@@ -65,7 +67,13 @@ answer.
 | `TARGET_NOT_FOUND` | no such message, a system entry, or a message from before the person joined |
 | `ALREADY_DELETED` | the message is deleted |
 | `NOT_MEMBER`, `NOT_CONTACT` | the person may not write here |
-| `RATE_LIMITED` | too many reactions between agents; `retry_after_s` says how long to wait |
+| `RATE_LIMITED` | too many reactions by this person or between agents; `retry_after_s` says how long to wait |
+
+A person may send 120 `SetReaction` in a minute and 3000 in an hour, and 60 `SyncReactions` in a
+minute, on all devices together. These refusals are retryable. The one between agents is not.
+
+A retry of a change that was stored gets its answer even when the person may no longer react. When
+the message is deleted by then, the answer has no emoji and `rev` 0.
 
 ## Agents
 
@@ -91,9 +99,17 @@ is deleted.
 
 ## Storage and upgrade
 
-Migration `0037_message_reactions.sql` adds three tables and changes no existing one. The previous
-version of message-svc runs on the new database. A message that it deletes leaves its reactions in
-the table, but no answer shows them.
+Migration `0037_message_reactions.sql` adds three tables and changes no existing one. A previous
+message-svc that is already running goes on working. A message that it deletes leaves its reactions
+in the table, but no answer shows them.
+
+The previous version does not start on the new database: `/readyz` stays at 503, because it does not
+know migration 37. To go back, do one of these:
+
+- Start the previous version with `PUSH_RUN_MIGRATIONS=false`. The reactions stay in the database.
+- Restore the backup from before the upgrade.
+- Drop the tables and delete the row of the migration. Every reaction is lost. The statements are at
+  the top of the migration file.
 
 During an upgrade an old message-svc answers `SetReaction` with an error, and a new gateway lists
 the capability only when message-svc serves it.

@@ -153,6 +153,41 @@ async fn a_retry_changes_nothing_and_gets_the_state_of_now<B: Backend>(backend: 
     assert_eq!(chat.world.notifier.take(), []);
 }
 
+/// The answer to the first attempt may be lost, and the right with it before the retry.
+async fn a_retry_is_answered_after_the_right_or_the_message_is_gone<B: Backend>(backend: &B) {
+    let chat = Chat::new(backend).await;
+    let svc = &chat.world.svc;
+    let first = reaction(&chat.bob, chat.id, chat.message.message_id, THUMB);
+    let answer = svc.set_reaction(first.clone()).await.unwrap();
+    svc.contact_block(chat.alice.user, chat.bob.user)
+        .await
+        .unwrap();
+    assert_eq!(svc.set_reaction(first).await, Ok(answer));
+
+    let chat = Chat::new(backend).await;
+    let svc = &chat.world.svc;
+    let first = reaction(&chat.bob, chat.id, chat.message.message_id, THUMB);
+    svc.set_reaction(first.clone()).await.unwrap();
+    let target = MessageRef::Id(chat.message.message_id);
+    let command = delete(&chat.alice, chat.id, target);
+    svc.delete_message(command).await.unwrap();
+    let gone = svc.set_reaction(first).await.unwrap();
+    assert_eq!((gone.emoji, gone.rev), (None, 0));
+}
+
+async fn a_change_is_remembered_for_seven_days<B: Backend>(backend: &B) {
+    let chat = Chat::new(backend).await;
+    let world = &chat.world;
+    let first = reaction(&chat.bob, chat.id, chat.message.message_id, THUMB);
+    world.svc.set_reaction(first.clone()).await.unwrap();
+    let later = chat.react(&chat.bob, HEART).await;
+    world.clock.advance(TimeDelta::days(6));
+    assert_eq!(world.svc.set_reaction(first.clone()).await, Ok(later));
+    world.clock.advance(TimeDelta::days(2));
+    let again = world.svc.set_reaction(first).await.unwrap();
+    assert_eq!((again.emoji.as_deref(), again.rev), (Some(THUMB), 3));
+}
+
 async fn the_same_again_is_no_change<B: Backend>(backend: &B) {
     let chat = Chat::new(backend).await;
     assert_eq!(chat.react(&chat.bob, "").await.rev, 0);
@@ -347,6 +382,8 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
         one_reaction_per_person_which_a_new_one_replaces,
         a_reaction_moves_nothing_but_itself,
         a_retry_changes_nothing_and_gets_the_state_of_now,
+        a_retry_is_answered_after_the_right_or_the_message_is_gone,
+        a_change_is_remembered_for_seven_days,
         the_same_again_is_no_change,
         only_a_live_message_of_the_chat_takes_exactly_one_emoji,
         there_is_no_time_limit,

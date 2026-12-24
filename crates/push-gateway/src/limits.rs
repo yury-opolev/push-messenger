@@ -1,7 +1,7 @@
 //! Rate limits of the gateway: the requests that let someone guess or probe (redeeming
 //! invites, contact requests, creating invites, presence reads), `Identify` per device
-//! (spec §7.3), writes (`Send`, `Edit`, `Delete`) per user, `CallInvite` per user, and
-//! frames per connection.
+//! (spec §7.3), writes (`Send`, `Edit`, `Delete`) and reactions per user, `CallInvite` per user,
+//! and frames per connection.
 //!
 //! Request limits are fixed windows in Redis (`INCR`, then `EXPIRE … NX`), keyed by a
 //! hash of the subject, so no user id or IP is stored in Redis; they count across every
@@ -49,6 +49,10 @@ pub enum Action {
     /// RecordAgentActions, per user: a bridge batches every two seconds, so this is far above
     /// normal and below a flood of records.
     AgentActions,
+    /// `SetReaction`, per user: each one goes to every member of the chat.
+    Reaction,
+    /// `SyncReactions`, per user: one may read up to 500 chats.
+    ReactionSync,
 }
 
 /// Whom a limit counts.
@@ -91,6 +95,8 @@ impl Action {
             request::Body::CreateInvite(_) => Some(Self::CreateInvite),
             request::Body::GetPresence(_) => Some(Self::Presence),
             request::Body::RecordAgentActions(_) => Some(Self::AgentActions),
+            request::Body::SetReaction(_) => Some(Self::Reaction),
+            request::Body::SyncReactions(_) => Some(Self::ReactionSync),
             _ => None,
         }
     }
@@ -105,6 +111,8 @@ impl Action {
             Self::Presence => "presence",
             Self::CallInvite => "call",
             Self::AgentActions => "agent_actions",
+            Self::Reaction => "reaction",
+            Self::ReactionSync => "reaction_sync",
         }
     }
 
@@ -131,13 +139,18 @@ impl Action {
         // reconnects, then hears changes pushed.
         const PRESENCE: &[(Scope, Limit)] = &[(Scope::User, per(120, MINUTE))];
         const AGENT_ACTIONS: &[(Scope, Limit)] = &[(Scope::User, per(120, MINUTE))];
+        // One a second: a client asks after a connect and when a change is missing, and a
+        // long absence comes in parts of 500 changes.
+        const REACTION_SYNC: &[(Scope, Limit)] = &[(Scope::User, per(60, MINUTE))];
         const CALL: &[(Scope, Limit)] = &[(Scope::User, per(DEFAULT_CALL_ATTEMPTS, HOUR))];
         match self {
             Self::RedeemInvite => REDEEM,
             Self::ContactRequest => CONTACT,
             Self::CreateInvite => INVITE,
             Self::Identify => IDENTIFY,
-            Self::Write => WRITE,
+            // Reactions have the limits of writes, with a count of their own.
+            Self::Write | Self::Reaction => WRITE,
+            Self::ReactionSync => REACTION_SYNC,
             Self::Presence => PRESENCE,
             Self::CallInvite => CALL,
             Self::AgentActions => AGENT_ACTIONS,
@@ -394,7 +407,7 @@ mod tests {
 
     use push_proto::v1::{
         ContactRequest, CreateInvite, GetPresence, ListContacts, PreviewInvite, RecordAgentActions,
-        RedeemInvite,
+        RedeemInvite, SetReaction, SyncReactions,
     };
 
     use super::*;
@@ -488,6 +501,28 @@ mod tests {
             ..agent
         };
         limits.check(Action::AgentActions, other).await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reactions_and_their_syncs_are_counted_per_user_apart_from_writes() {
+        let set = request::Body::SetReaction(SetReaction::default());
+        let sync = request::Body::SyncReactions(SyncReactions::default());
+        let limits = memory();
+        let user = Subject {
+            user: Some(Uuid::now_v7()),
+            ..Subject::default()
+        };
+        for (body, most) in [(set, 120), (sync, 60)] {
+            let action = Action::of(&body).expect("it is limited");
+            for _ in 0..most {
+                limits.check(action, user).await.unwrap();
+            }
+            assert!(matches!(
+                limits.check(action, user).await,
+                Err(Refused::Limited { retry_after_s }) if retry_after_s <= 60
+            ));
+        }
+        limits.check(Action::Write, user).await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]

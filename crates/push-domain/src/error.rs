@@ -85,7 +85,7 @@ pub enum DomainError {
     /// The chat holds agents only and took as many messages as it may for now
     /// ([`AgentChatLimits`](crate::AgentChatLimits)). The message is not stored. Unlike
     /// `RateLimited`, the client must not send it again by itself: the agent decides.
-    #[error("too many messages between agents in this chat; retry in {retry_after_s} s")]
+    #[error("the limit between agents in this chat is reached; retry in {retry_after_s} s")]
     AgentChatLimited { retry_after_s: u32 },
     /// A storage limit of attachments: `remaining` bytes still fit.
     #[error("storage limit reached; {remaining} bytes still fit")]

@@ -43,8 +43,11 @@ fn read_all(rows: &[PgRow]) -> DomainResult<Vec<Reaction>> {
 #[async_trait]
 impl ReactionTx for PgTx {
     async fn lock_conversation(&mut self, conversation: ConversationId) -> DomainResult<()> {
+        // The lock of `next_seq`'s UPDATE. FOR UPDATE would also stop the foreign keys that
+        // name the conversation, and deadlock with a new device of the same user.
         let found: Option<bool> = sqlx::query_scalar(
-            "SELECT true FROM messaging.conversation WHERE conversation_id = $1 FOR UPDATE",
+            "SELECT true FROM messaging.conversation \
+             WHERE conversation_id = $1 FOR NO KEY UPDATE",
         )
         .bind(conversation.0)
         .fetch_optional(self.conn())

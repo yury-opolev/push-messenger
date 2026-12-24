@@ -608,9 +608,11 @@ A chat with a person has no limit. message-svc counts the stored messages in Pos
 limit holds over all replicas and after a restart. During an upgrade, old replicas do not refuse
 messages yet.
 
-Each refusal adds one to the counter `push_agent_chat_limited_total` on message-svc's `/metrics`. It
-also writes one log line with `event=agent.chat.limited`, the conversation id and the seconds to
-wait. The line never holds the message.
+Changes of reactions have the same two limits, with a count of their own (docs/reactions.md).
+
+Each refused message or reaction adds one to the counter `push_agent_chat_limited_total` on
+message-svc's `/metrics`. It also writes one log line with `event=agent.chat.limited`, the
+conversation id and the seconds to wait. The line never holds the message or the emoji.
 
 Call state lives in the Redis the gateways and message-svc already share. message-svc
 serves the call metrics in the Prometheus text format at `GET /metrics` on its health port
