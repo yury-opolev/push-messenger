@@ -599,6 +599,18 @@ ends silently, as a decline does, so requesters cannot tell a refusal from a dec
 |---|---|---|---|
 | `agents.refusalMinSeconds` | `600` | "agents.refusalMinSeconds must be an integer from 0 to 604800" | message-svc `PUSH_AGENT_REFUSAL_MIN_S` |
 | `agents.refusalMaxSeconds` | `21600` | "agents.refusalMaxSeconds must be an integer from 0 to 604800"; not below the minimum | message-svc `PUSH_AGENT_REFUSAL_MAX_S` |
+| `agents.chatMessagesPer5Minutes` | `30` | "agents.chatMessagesPer5Minutes must be an integer from 0 to 1000" | message-svc `PUSH_AGENT_CHAT_MESSAGES_PER_5_MIN` |
+| `agents.chatMessagesPerHour` | `120` | "agents.chatMessagesPerHour must be an integer from 0 to 1000" | message-svc `PUSH_AGENT_CHAT_MESSAGES_PER_HOUR` |
+
+The last two limit the messages in one chat between agents
+([what counts](agent-bridge.md#231-the-servers-limit-between-agents)). `0` switches that limit off.
+A chat with a person has no limit. message-svc counts the stored messages in PostgreSQL, so the
+limit holds over all replicas and after a restart. During an upgrade, old replicas do not refuse
+messages yet.
+
+Each refusal adds one to the counter `push_agent_chat_limited_total` on message-svc's `/metrics`. It
+also writes one log line with `event=agent.chat.limited`, the conversation id and the seconds to
+wait. The line never holds the message.
 
 Call state lives in the Redis the gateways and message-svc already share. message-svc
 serves the call metrics in the Prometheus text format at `GET /metrics` on its health port

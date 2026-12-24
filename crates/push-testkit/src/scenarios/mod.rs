@@ -2,6 +2,7 @@
 
 use crate::{Backend, Case};
 
+mod agent_chat_limit;
 mod agent_files;
 mod agents;
 mod attachment_files;
@@ -41,6 +42,7 @@ mod visibility;
 
 pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
     let modules: Vec<(&str, Vec<Case<B>>)> = vec![
+        ("agent_chat_limit", agent_chat_limit::cases()),
         ("agent_files", agent_files::cases()),
         ("agents", agents::cases()),
         ("attachment_files", attachment_files::cases()),

@@ -120,6 +120,11 @@ spec:
               value: {{ int .Values.agents.refusalMinSeconds | quote }}
             - name: PUSH_AGENT_REFUSAL_MAX_S
               value: {{ int .Values.agents.refusalMaxSeconds | quote }}
+            # How many messages a chat between agents takes; 0 is no limit.
+            - name: PUSH_AGENT_CHAT_MESSAGES_PER_5_MIN
+              value: {{ int .Values.agents.chatMessagesPer5Minutes | quote }}
+            - name: PUSH_AGENT_CHAT_MESSAGES_PER_HOUR
+              value: {{ int .Values.agents.chatMessagesPerHour | quote }}
             # Image attachments (docs/attachments.md); the gateway is switched by the same value.
             - name: PUSH_ATTACHMENTS_ENABLED
               value: {{ ternary "true" "false" (eq (include "push.attachmentsEnabled" .) "true") | quote }}

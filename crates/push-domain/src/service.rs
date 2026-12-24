@@ -38,6 +38,8 @@ pub struct Messaging<S, C, N> {
     pub(crate) policy: Policy,
     /// How long a refused request to an agent stays pending before it disappears.
     pub(crate) refusal_delay: crate::agents::RefusalDelay,
+    /// How many messages a chat between agents takes; no limit by default.
+    pub(crate) agent_chat_limits: crate::agent_chat_limit::AgentChatLimits,
     /// Whether sends may carry attachments; off by default.
     pub(crate) attachments_enabled: bool,
     /// The most files one message may carry besides its images; none by default.
@@ -64,6 +66,7 @@ where
             notifier,
             policy,
             refusal_delay: crate::agents::RefusalDelay::default(),
+            agent_chat_limits: crate::agent_chat_limit::AgentChatLimits::default(),
             attachments_enabled: false,
             max_files_per_message: 0,
             audit: None,
@@ -103,6 +106,16 @@ where
     /// delay between `min` and `max` (spec 2026-11-06 agent connections §3.2).
     pub fn with_refusal_delay(mut self, min: TimeDelta, max: TimeDelta) -> Self {
         self.refusal_delay = crate::agents::RefusalDelay::new(min, max);
+        self
+    }
+
+    /// The same service, refusing messages between agents above `limits` with
+    /// [`DomainError::AgentChatLimited`].
+    pub fn with_agent_chat_limits(
+        mut self,
+        limits: crate::agent_chat_limit::AgentChatLimits,
+    ) -> Self {
+        self.agent_chat_limits = limits;
         self
     }
 

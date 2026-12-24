@@ -737,6 +737,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         a_stop_that_waits_for_a_deletion_stores_nothing,
     ]
     .into_iter()
+    .chain(crate::concurrency_agent_chats::cases())
     .chain(crate::concurrency_audit::cases())
     .chain(crate::concurrency_push::cases())
     .chain(crate::concurrency_stops::cases())

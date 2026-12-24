@@ -1153,7 +1153,8 @@ enum ErrorCode {
   ERROR_CODE_NOT_ADMIN = 21;
   // A group must keep at least one admin.
   ERROR_CODE_LAST_ADMIN = 22;
-  // Too many requests of this kind; retry after retry_after_s seconds.
+  // Too many requests of this kind; retry after retry_after_s seconds. A Send into a chat
+  // between agents that is full has retryable false: do not send it again by itself.
   ERROR_CODE_RATE_LIMITED = 23;
   // This server does not offer the feature (groups, in the first release).
   ERROR_CODE_NOT_AVAILABLE = 24;

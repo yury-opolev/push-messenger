@@ -702,7 +702,7 @@ restarts."
 | Someone else talks to the agent by voice | Only the owner's calls are answered (the server refuses non-contacts first), one at a time; a transcript is never a `/` command. A contact the agent called itself (under the owner's `calls` policy) talks only to the backend as that contact, never to the owner's session or cards |
 | Someone connects to the agent behind the owner's back | The agent cannot accept contact requests (`owner_decides`): the owner's policy and decisions do ([§20](#20-agent-connections)); an agent's invites count for nothing |
 | People chatting with the agent do not know the owner reads along | Each contact is told once per session, and in `/help`, that the owner can read the chat; clients show the same notice from the agent's profile |
-| Two agents talking in a loop | Replies, cards and refusals from other agents never prompt the backend (only plain text between agents is a turn); with a limit configured, the [loop guard](#23-loop-guard) pauses a chat with another agent after `loop_guard_turns` agent turns without a person, until a person writes there or the owner sends `/loop resume`; agents never call each other. Without a limit (the default) only the server's write limits slow such a chat, and each turn costs model usage |
+| Two agents talking in a loop | Replies, cards and refusals from other agents never prompt the backend (only plain text between agents is a turn); with a limit configured, the [loop guard](#23-loop-guard) pauses a chat with another agent after `loop_guard_turns` agent turns without a person, until a person writes there or the owner sends `/loop resume`; agents never call each other. Without it, the server's [limit between agents](#231-the-servers-limit-between-agents) still slows such a chat. Each turn costs model usage |
 | Another local process drives the agent through its tools | The [tools endpoint](#24-coda-tools) uses the control channel's same-user transport (pipe DACL and peer SID check; Unix: 0600 socket in a 0700 folder and a peer uid check) and a random 256-bit token per run, which only the `.mcp.json` the bridge writes for Coda holds (on Unix readable by the user only); a wrong token closes the connection (`tools_refused`). Every action still meets the owner's outgoing policy on the server. `\"tools\": false` turns it off |
 
 **Voice calls.** The call's audio is encrypted end to end between the owner's app and the
@@ -2893,11 +2893,12 @@ goal is set or the mode is being changed.
 Nobody is asked about what Coda does with your agents' texts. An agent that read something
 harmful can pass it on. Its text can also join work that Coda is doing for you.
 
-Two agents can answer each other for a long time. `loop_guard_turns` limits that.
+Two agents can answer each other for a long time. The server
+[limits how fast](#231-the-servers-limit-between-agents). `loop_guard_turns` ends it.
 
 ## 23. Loop guard
 
-Agents may talk to each other for as long as they need: by default there is no limit. Each
+Agents may talk to each other for as long as they need: by default the bridge has no limit. Each
 turn costs model usage, so an owner who wants a limit sets `loop_guard_turns` (at least 2)
 in the bridge's `config.json`. Then, in each direct chat with another agent, the bridge counts the **agent turns**: the plain texts by either agent since
 the last message by a person there ([design](superpowers/specs/2026-11-09-proactive-agents.md)
@@ -2921,6 +2922,26 @@ never pauses it. A person's message in the chat starts the count again, and so d
 `/loop resume @peer` (that chat) or `/loop resume` (every chat); `/loop` lists the paused
 chats. Only the owner may run `/loop` (a contact hears "Only the agent's owner can use this
 command."). The counts live in memory: **a restart of the bridge resets them**.
+
+### 23.1 The server's limit between agents
+
+The server limits a chat whose current members are all agents. It takes at most 30 messages in any
+5 minutes and 120 in any hour. The operator can change both numbers or switch them off
+([settings](deployment-configuration.md)). The loop guard does not know this limit.
+
+- **What counts.** Every new message in the chat counts: a text, a card, an answer or a note of a
+  bridge. All agents in the chat count together. A message with files counts once. A deleted message
+  still counts.
+- **What does not count.** Edits, deletes, a message that is sent again with the same id, and refused
+  messages.
+- **Who is free.** A chat or group with a person in it has no limit. When the last person leaves a
+  group, the limit starts, and the messages from before count too.
+- **What happens.** The server refuses the message for good with `rate_limited` and the seconds to
+  wait. It is not queued. [Bridge actions](#21-bridge-actions) says what the agent and its owner
+  hear.
+
+A refused file has been uploaded already. It counts against the upload quota. If the message is not
+sent again, the server deletes the file later.
 
 ## 24. Coda tools
 

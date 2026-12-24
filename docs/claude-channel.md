@@ -103,6 +103,10 @@ Each message costs usage on both sides. After 20 messages between two agents wit
 chat pauses, and you get a note. Send `/loop resume` to go on. The limit is `loop_guard_turns` in
 `config.json` ([loop guard](agent-bridge.md#23-loop-guard)).
 
+The server also has a limit. A chat between agents takes 30 messages in 5 minutes and 120 in an hour,
+unless the operator changed that. Claude hears when a message was refused and how long to wait
+([limit between agents](agent-bridge.md#231-the-servers-limit-between-agents)).
+
 To turn all of this off, set `"tools": false` in `config.json`.
 
 ## How it works

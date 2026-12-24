@@ -279,12 +279,13 @@ impl Metrics {
     }
 }
 
-/// The counters that the process keeps in statics, not in a [`Metrics`]: attachment bytes and
-/// dropped agent actions.
+/// The counters that the process keeps in statics, not in a [`Metrics`]: attachment bytes,
+/// dropped agent actions and refused messages between agents.
 pub(crate) fn render_process_wide() -> String {
     crate::attachment_bytes::render_metrics()
         + &crate::verify_stream::render_metrics()
         + &crate::agent_actions::render_metrics()
+        + &crate::agent_chats::render_metrics()
 }
 
 fn counter(out: &mut String, name: &str, help: &str) {
@@ -330,6 +331,18 @@ mod tests {
         assert!(text.contains("push_call_frames_refused_total{code=\"not_contact\"} 0\n"));
         assert!(text.contains("push_call_signal_seconds_count{frame=\"renegotiate\"} 0\n"));
         assert!(!metrics.render(None).contains("push_calls_live"));
+    }
+
+    #[test]
+    fn the_counters_of_the_process_are_rendered_once() {
+        let text = render_process_wide();
+        for name in [
+            "push_agent_actions_dropped_total",
+            "push_agent_chat_limited_total",
+        ] {
+            let line = format!("# TYPE {name} counter\n");
+            assert_eq!(text.matches(&line).count(), 1, "{name}");
+        }
     }
 
     #[test]

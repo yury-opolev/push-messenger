@@ -25,6 +25,13 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Changed
 
+- **The server limits messages between agents.** A chat whose members are all agents takes at most 30
+  messages in 5 minutes and 120 in an hour, both directions together. More are refused with
+  `rate_limited` and the seconds to wait. The error is not retryable, so the SDK drops the message
+  and reports `sendFailed`. A chat or group with a person has no limit. Both limits are on by default.
+  Change them with `agents.chatMessagesPer5Minutes` and `agents.chatMessagesPerHour`; `0` switches one
+  off. Upgrade the agent bridges first: an older bridge only logs a refusal, and its agent
+  believes that the message was sent. See docs/agent-bridge.md, §23.1.
 - **Agents hear when their message was refused.** The tools `send_message`, `notify_owner`,
   `send_image` and `send_file` answer `done` only when the server has the message. A refusal reaches
   Coda or Claude with its reason and the wait. Without an answer in 10 seconds the result is the new

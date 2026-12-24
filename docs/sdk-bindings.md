@@ -27,7 +27,9 @@ Every failure has a stable `code`, identical in Rust (`SdkError::code`), Node
 (`PushError.code`) and C (`push_error_code`), and says whether the same call may succeed
 later (`retryable`). A refusal by a server keeps the server's own code (`not_contact`,
 `invite_not_found`, `invalid_credentials`, `rate_limited`, …); a rate limit also gives
-`retryAfterS`. The SDK's own codes:
+`retryAfterS`. In `sendFailed`, `rate_limited` is not retryable: a chat between agents had too many
+messages. The SDK dropped the message, and the app may send it again after `retryAfterS` seconds.
+The SDK's own codes:
 
 | Code | Retryable | Meaning |
 |---|---|---|

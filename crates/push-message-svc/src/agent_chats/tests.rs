@@ -1,0 +1,118 @@
+use std::sync::{Arc, Mutex};
+
+use push_domain::{
+    AgentChatLimits, AgentPolicy, ClientMsgId, ContentType, DeviceId, InMemoryStore, NoopNotifier,
+    OutgoingPolicy, OutgoingPolicyChange, SystemClock, UserId,
+};
+use push_proto::error_from_status;
+use push_proto::v1::ErrorCode;
+use tonic::Code;
+
+use super::*;
+
+type Service = Messaging<InMemoryStore, SystemClock, NoopNotifier>;
+
+/// The log lines of one test.
+#[derive(Clone, Default)]
+struct Lines(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Lines {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+async fn user(service: &Service) -> (UserId, DeviceId) {
+    let (user, device) = (UserId::new(), DeviceId::new());
+    service.register_user(user).await.unwrap();
+    service.register_device(device, user).await.unwrap();
+    (user, device)
+}
+
+/// An agent of `owner` that starts chats, and that other agents of `owner` may write to.
+async fn agent(service: &Service, owner: UserId) -> (UserId, DeviceId) {
+    let agent = user(service).await;
+    service.enroll_agent(owner, agent.0).await.unwrap();
+    let free = OutgoingPolicyChange {
+        requests: Some(OutgoingPolicy::Allowed),
+        chats: Some(OutgoingPolicy::Allowed),
+        ..OutgoingPolicyChange::default()
+    };
+    service
+        .set_outgoing_policy(owner, agent.0, free)
+        .await
+        .unwrap();
+    service
+        .set_agent_policy(owner, agent.0, AgentPolicy::AutoOwn)
+        .await
+        .unwrap();
+    agent
+}
+
+fn counted() -> u64 {
+    let text = render_metrics();
+    let line = text.lines().last().unwrap();
+    let (name, count) = line.split_once(' ').unwrap();
+    assert_eq!(name, "push_agent_chat_limited_total");
+    count.parse().unwrap()
+}
+
+#[tokio::test]
+async fn a_refusal_is_final_counted_and_logged_without_the_content() {
+    let service = Messaging::new(InMemoryStore::default(), SystemClock, NoopNotifier)
+        .with_agent_chat_limits(AgentChatLimits {
+            per_5_minutes: 1,
+            per_hour: 0,
+        });
+    let (owner, _) = user(&service).await;
+    let (one, device) = agent(&service, owner).await;
+    let (two, _) = agent(&service, owner).await;
+    service.contact_request(one, two).await.unwrap();
+    let conversation = service.open_direct(one, two).await.unwrap();
+    let message = || SendMessage {
+        sender: one,
+        device,
+        conversation,
+        client_msg_id: ClientMsgId::new(),
+        content_type: ContentType::Text,
+        body: b"the secret plan".to_vec(),
+        client_ts: None,
+        attachments: Vec::new(),
+        files_allowed: false,
+        correlation: None,
+    };
+
+    let lines = Lines::default();
+    let writer = lines.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    // See `calls::ending`: a second subscriber keeps tracing from asking another thread only.
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let _guard = tracing::subscriber::set_default(subscriber);
+    tracing::callsite::rebuild_interest_cache();
+
+    let before = counted();
+    send(&service, message()).await.unwrap();
+    assert_eq!(counted(), before);
+    let status = send(&service, message()).await.unwrap_err();
+
+    assert_eq!(status.code(), Code::ResourceExhausted);
+    let error = error_from_status(&status);
+    assert_eq!(
+        (error.code(), error.retryable),
+        (ErrorCode::RateLimited, false)
+    );
+    assert!(matches!(error.retry_after_s, Some(299..=300)), "{error:?}");
+    assert_eq!(counted(), before + 1);
+    let log = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(log.matches("agent.chat.limited").count(), 1, "{log}");
+    assert!(log.contains(&conversation.0.to_string()), "{log}");
+    assert!(!log.contains("secret"), "{log}");
+}

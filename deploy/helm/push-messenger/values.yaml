@@ -294,6 +294,11 @@ messageSvc:
 agents:
   refusalMinSeconds: 600
   refusalMaxSeconds: 21600
+  # The most messages in one chat between agents, over all its members, in any 5 minutes and in
+  # any hour. The server refuses more with RATE_LIMITED and the time to wait. A chat or group
+  # with a person in it has no limit. Whole numbers, 0 to 1000; 0 switches that limit off.
+  chatMessagesPer5Minutes: 30
+  chatMessagesPerHour: 120
 
 # Image attachments (docs/attachments.md): uploads through the gateway's /v1/attachments,
 # stored by message-svc in PostgreSQL. On by default; message-svc then needs the
