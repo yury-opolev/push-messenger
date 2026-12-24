@@ -31,6 +31,9 @@ async fn answer(
     headers: HeaderMap,
     body: Bytes,
 ) -> (Status, HeaderMap, String) {
+    if method == AxumMethod::POST && !headers.contains_key("content-length") {
+        return (Status::LENGTH_REQUIRED, HeaderMap::new(), String::new());
+    }
     let request = format!("{method} {uri}");
     server.seen.lock().unwrap().push((request, headers, body));
     let (status, canned, body) = server.answers.lock().unwrap().pop_front().unwrap();

@@ -83,6 +83,8 @@ pub(super) struct State {
     /// The tier of each version that is not hot, and the requests to bring one back.
     tiers: Mutex<BTreeMap<(String, String), Tier>>,
     rehydrations: Mutex<Vec<(String, String)>>,
+    /// How often the versions were listed.
+    lists: Mutex<u64>,
 }
 
 impl State {
@@ -153,6 +155,11 @@ impl FakeVersionedBucket {
     /// The requests to bring a version back, as name and version, in order.
     pub fn rehydrations(&self) -> Vec<(String, String)> {
         self.state.rehydrations.lock().unwrap().clone()
+    }
+
+    /// How often the versions were listed.
+    pub fn lists(&self) -> u64 {
+        *self.state.lists.lock().unwrap()
     }
 
     fn tier_of(&self, name: &str, version: &str) -> Option<Tier> {
@@ -330,6 +337,7 @@ impl ObjectStore for FakeVersionedBucket {
 #[async_trait::async_trait]
 impl VersionedBucket for FakeVersionedBucket {
     async fn versions(&self, prefix: &str) -> Result<Vec<ObjectVersion>, SinkError> {
+        *self.state.lists.lock().unwrap() += 1;
         let versions = self.state.versions.lock().unwrap();
         let own = versions.iter().filter(|(name, _)| name.starts_with(prefix));
         let all = own.flat_map(|(name, own)| {

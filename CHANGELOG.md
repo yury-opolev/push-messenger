@@ -4,6 +4,15 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+### Fixed
+
+- **The audit retention pass works on an Azure archive.** It failed each hour with HTTP 411, so
+  the hot rows of deleted accounts did not expire and no day was marked for the lifecycle rule.
+  Legal holds, longer locks and the return of archived objects had the same fault. Their requests
+  now say that they have no body. A finished sweep of the legal hold no longer starts over each hour.
+  After the upgrade, an existing archive is swept one last time, which can take several passes.
+  There is no migration.
+
 ### Security
 
 - **The chart's TURN relay opens no TCP connection to peers.** Before, a signed-in person could

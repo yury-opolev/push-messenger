@@ -15,6 +15,11 @@ use object_store::StaticCredentialProvider;
 
 use super::*;
 
+/// Whether Azure refuses the request with 411: a write without a body has to say so.
+fn needs_length(method: &AxumMethod, headers: &HeaderMap) -> bool {
+    *method == AxumMethod::PUT && !headers.contains_key("content-length")
+}
+
 /// One answer: status, headers and body.
 pub(in crate::sink) type Canned = (u16, Vec<(&'static str, &'static str)>, &'static str);
 
@@ -32,6 +37,9 @@ async fn answer(
     headers: HeaderMap,
     body: Bytes,
 ) -> (Status, HeaderMap, &'static str) {
+    if needs_length(&method, &headers) {
+        return (Status::LENGTH_REQUIRED, HeaderMap::new(), "");
+    }
     let request = format!("{method} {uri}");
     server.seen.lock().unwrap().push((request, headers, body));
     let canned = server.answers.lock().unwrap().pop_front();
