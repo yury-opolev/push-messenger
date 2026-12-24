@@ -580,11 +580,13 @@ async fn accounts_are_served_only_with_the_workers_token() {
         .await
         .unwrap()
         .into_inner();
-    // Calls are enabled in these tests: message-svc offers them.
-    assert_eq!(
-        identified.capabilities,
-        [push_proto::v1::Capability::Calls as i32]
-    );
+    // Calls are enabled in these tests: message-svc offers them, and reactions always.
+    let offered = [
+        push_proto::v1::Capability::Reactions,
+        push_proto::v1::Capability::Calls,
+    ]
+    .map(i32::from);
+    assert_eq!(identified.capabilities, offered);
 
     // A revocation kicks the device through its Redis channel.
     let mut bell = redis::Client::open(running.redis_url.as_str())

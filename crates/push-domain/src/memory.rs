@@ -36,6 +36,7 @@ mod call_history;
 mod constraints;
 mod files;
 mod push_subscriptions;
+mod reactions;
 pub(crate) mod stops;
 mod upload_sessions;
 mod views;
@@ -102,6 +103,7 @@ struct State {
     scans: files::ScanBook,
     sessions: upload_sessions::Sessions,
     subscriptions: push_subscriptions::Subscriptions,
+    reactions: reactions::ReactionState,
     audit: audit::AuditState,
 }
 

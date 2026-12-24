@@ -14,6 +14,7 @@ pub(crate) fn notifications(event: &Event) -> Vec<(String, Vec<u8>)> {
         to,
         entry,
         attachments,
+        reactions,
     } = event
     else {
         return Vec::new();
@@ -22,6 +23,7 @@ pub(crate) fn notifications(event: &Event) -> Vec<(String, Vec<u8>)> {
     shown.attachments = (attachments.iter().cloned())
         .map(|attachment| wire::attachment(attachment, None))
         .collect();
+    shown.reactions = crate::reactions::listed(reactions.clone());
     to.iter()
         .map(|user| message(user.0, Kind::EntryUpdated(shown.clone())))
         .collect()
@@ -33,7 +35,7 @@ mod tests {
     use prost::Message;
     use push_domain::{
         Attachment, AttachmentId, AttachmentKind, ClientMsgId, ContentType, ConversationId, Entry,
-        EntryKind, FileMeta, MessageId, ScanState, UserId,
+        EntryKind, FileMeta, MessageId, Reaction, ScanState, UserId,
     };
     use push_proto::internal::v1::Notification;
     use push_proto::notify_channel;
@@ -91,10 +93,20 @@ mod tests {
         let (alice, bob) = (UserId::new(), UserId::new());
         let entry = entry();
         let seq = entry.seq;
+        let reaction = Reaction {
+            conversation: entry.conversation_id,
+            message: entry.message_id,
+            target_seq: seq,
+            target_sender: entry.sender_id,
+            user: bob,
+            emoji: Some("\u{1f44d}".to_owned()),
+            rev: 3,
+        };
         let event = Event::EntryUpdated {
             to: vec![alice, bob],
             entry: Box::new(entry),
             attachments: vec![file(ScanState::Quarantined)],
+            reactions: vec![reaction],
         };
 
         let sent = notifications(&event);
@@ -113,6 +125,7 @@ mod tests {
                 v1::ScanState::Quarantined
             );
             assert_eq!(deliver.attachments[0].file_name, "report.pdf");
+            assert_eq!(deliver.reactions[0].rev, 3);
         }
     }
 

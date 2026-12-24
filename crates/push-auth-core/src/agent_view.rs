@@ -271,6 +271,11 @@ fn entry_json(entry: &Deliver) -> Result<Value, AuthError> {
             }))
         })
         .collect::<Result<Vec<_>, AuthError>>()?;
+    let reactions = entry
+        .reactions
+        .iter()
+        .map(|reaction| Ok(json!({ "user_id": user(&reaction.user_id)?, "emoji": reaction.emoji })))
+        .collect::<Result<Vec<_>, AuthError>>()?;
     Ok(json!({
         "seq": entry.seq,
         "message_id": user(&entry.message_id)?,
@@ -288,6 +293,7 @@ fn entry_json(entry: &Deliver) -> Result<Value, AuthError> {
         "edit_seq": entry.edit_seq,
         "attachments": entry.attachments.len(),
         "attachment_metadata": attachments,
+        "reactions": reactions,
     }))
 }
 
@@ -326,6 +332,28 @@ mod tests {
     use super::*;
     use push_proto::id_bytes;
     use push_proto::v1;
+
+    #[test]
+    fn owner_history_lists_the_reactions_of_a_message() {
+        let reader = Uuid::new_v4();
+        let entry = Deliver {
+            message_id: id_bytes(Uuid::new_v4()),
+            client_msg_id: id_bytes(Uuid::new_v4()),
+            sender_id: id_bytes(Uuid::new_v4()),
+            kind: EntryKind::Message.into(),
+            content_type: ContentType::Text.into(),
+            reactions: vec![v1::Reaction {
+                user_id: id_bytes(reader),
+                emoji: "\u{1f44d}".to_owned(),
+                rev: 4,
+            }],
+            ..Deliver::default()
+        };
+        assert_eq!(
+            entry_json(&entry).unwrap()["reactions"],
+            json!([{ "user_id": reader, "emoji": "\u{1f44d}" }])
+        );
+    }
 
     #[test]
     fn owner_history_exposes_deliver_metadata_without_changing_caption_fallback() {

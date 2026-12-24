@@ -1,0 +1,119 @@
+//! Reactions on the wire (docs/reactions.md): the two requests, the live event, and the
+//! reactions on a `Deliver`.
+
+use push_domain::{
+    Clock, ConversationId, Event, MessageId, Messaging, Notifier, Reaction, ReactionChangeId,
+    ReactionCursor, SetReaction, Store, UserId,
+};
+use push_proto::id_bytes;
+use push_proto::internal::v1::notification::Kind;
+use push_proto::v1::{self, ReactionChanges, ReactionEvent, SyncReactions, request, response};
+use tonic::Status;
+
+use crate::convert::{domain_error, invalid, parse_id};
+use crate::notify::message;
+
+/// The most reactions a `Deliver` lists, the latest ones. A group has at most 100 members, so
+/// only the reactions of people who left can pass it. It keeps the largest message in a frame.
+const MAX_LISTED: usize = 200;
+
+/// The current reactions, sorted by rev, as a `Deliver` lists them.
+pub(crate) fn listed(reactions: Vec<Reaction>) -> Vec<v1::Reaction> {
+    let older = reactions.len().saturating_sub(MAX_LISTED);
+    reactions
+        .into_iter()
+        .skip(older)
+        .filter_map(|reaction| {
+            Some(v1::Reaction {
+                user_id: id_bytes(reaction.user.0),
+                emoji: reaction.emoji?,
+                rev: reaction.rev,
+            })
+        })
+        .collect()
+}
+
+fn event(reaction: Reaction) -> ReactionEvent {
+    ReactionEvent {
+        conversation_id: id_bytes(reaction.conversation.0),
+        message_id: id_bytes(reaction.message.0),
+        target_seq: reaction.target_seq,
+        user_id: id_bytes(reaction.user.0),
+        emoji: reaction.emoji.unwrap_or_default(),
+        rev: reaction.rev,
+        target_sender_id: id_bytes(reaction.target_sender.0),
+    }
+}
+
+/// The notifications of a changed reaction; none for any other event.
+pub(crate) fn notifications(event_of: &Event) -> Vec<(String, Vec<u8>)> {
+    let Event::ReactionChanged { to, reaction } = event_of else {
+        return Vec::new();
+    };
+    let shown = event(reaction.clone());
+    to.iter()
+        .map(|user| message(user.0, Kind::ReactionChanged(shown.clone())))
+        .collect()
+}
+
+/// Answers `SetReaction` and `SyncReactions`.
+pub(crate) async fn request<S: Store, C: Clock, N: Notifier>(
+    messaging: &Messaging<S, C, N>,
+    user: UserId,
+    body: request::Body,
+) -> Result<response::Body, Status> {
+    match body {
+        request::Body::SetReaction(set) => {
+            let command = SetReaction {
+                user,
+                change: parse_id(&set.change_id, "change_id", ReactionChangeId)?,
+                conversation: parse_id(&set.conversation_id, "conversation_id", ConversationId)?,
+                message: parse_id(&set.message_id, "message_id", MessageId)?,
+                emoji: Some(set.emoji).filter(|emoji| !emoji.is_empty()),
+            };
+            let reaction = messaging
+                .set_reaction(command)
+                .await
+                .map_err(domain_error)?;
+            Ok(response::Body::Reaction(event(reaction)))
+        }
+        request::Body::SyncReactions(sync) => changes(messaging, user, sync).await,
+        _ => Err(invalid("not a request about reactions")),
+    }
+}
+
+async fn changes<S: Store, C: Clock, N: Notifier>(
+    messaging: &Messaging<S, C, N>,
+    user: UserId,
+    sync: SyncReactions,
+) -> Result<response::Body, Status> {
+    let cursors = sync
+        .cursors
+        .iter()
+        .map(|cursor| {
+            Ok(ReactionCursor {
+                conversation: parse_id(&cursor.conversation_id, "conversation_id", ConversationId)?,
+                rev: cursor.rev,
+            })
+        })
+        .collect::<Result<Vec<_>, Status>>()?;
+    let missed = messaging
+        .sync_reactions(user, &cursors)
+        .await
+        .map_err(domain_error)?;
+    Ok(response::Body::ReactionChanges(ReactionChanges {
+        changes: missed.changes.into_iter().map(event).collect(),
+        cursors: missed
+            .cursors
+            .into_iter()
+            .map(|cursor| v1::ReactionCursor {
+                conversation_id: id_bytes(cursor.conversation.0),
+                rev: cursor.rev,
+            })
+            .collect(),
+        has_more: missed.more,
+    }))
+}
+
+#[cfg(test)]
+mod tests;

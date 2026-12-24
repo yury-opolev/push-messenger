@@ -6,7 +6,7 @@
 //! engine asks for.
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use push_domain::{CallId, ClientMsgId, ConversationId, DeviceId, UserId};
@@ -29,6 +29,7 @@ use crate::store::{Applied, Store, bytes};
 
 mod audit;
 mod presence;
+mod reactions;
 mod uploads;
 /// How many events wait for the app at most. An app that stops reading loses the newer
 /// ones and is told so with [`Event::EventsLost`]; the store holds everything anyway.
@@ -49,6 +50,8 @@ pub(crate) struct Shared {
     pub files: FileLimits,
     /// What the serving connection offers of agent actions.
     pub agent_actions: OfferSlot,
+    /// Whether the serving connection offers reactions.
+    pub reactions: AtomicBool,
     /// The calls this client knows to be live, for [`CallEvent::Synced`]'s `gone`.
     live_calls: Mutex<LiveCalls>,
 }
@@ -96,6 +99,7 @@ impl Shared {
             attachment_max_bytes: AtomicU64::new(0),
             files: FileLimits::new(),
             agent_actions: OfferSlot::default(),
+            reactions: AtomicBool::new(false),
             live_calls: Mutex::new(LiveCalls::default()),
         }
     }
@@ -293,6 +297,7 @@ pub(crate) const INTERNAL_REQUESTS: u64 = 1 << 63;
 enum Internal {
     Conversations,
     Contacts,
+    Reactions,
 }
 
 pub(crate) struct Engine {
@@ -318,6 +323,7 @@ pub(crate) struct Engine {
     /// Outbox rows whose uploads were refused by a send and uploaded again: once only.
     reuploaded: BTreeSet<ClientMsgId>,
     audit: audit::AuditOrder,
+    reactions: reactions::Reactions,
 }
 
 impl Engine {
@@ -337,6 +343,7 @@ impl Engine {
             upload_failures: HashMap::new(),
             reuploaded: BTreeSet::new(),
             audit: audit::AuditOrder::default(),
+            reactions: reactions::Reactions::default(),
         }
     }
 
@@ -371,6 +378,7 @@ impl Engine {
         self.reads_sent.clear();
         self.internal.clear();
         self.audit.restart();
+        self.reactions.restart();
         self.relist = false;
         self.broken = false;
         self.backlog = false;
@@ -515,10 +523,6 @@ impl Engine {
     }
 
     fn ask(&mut self, what: Internal, out: &mut Vec<Body>) {
-        let request_id = self.next_internal;
-        self.next_internal += 1;
-        self.internal.insert(request_id, what);
-        self.audit.ask(request_id);
         let body = match what {
             // Hidden ones too: the store keeps the flag, and the app decides.
             Internal::Conversations => request::Body::ListConversations(ListConversations {
@@ -526,11 +530,22 @@ impl Engine {
                 include_hidden: true,
             }),
             Internal::Contacts => request::Body::ListContacts(ListContacts {}),
+            Internal::Reactions => return self.catch_up_reactions(out),
         };
+        let request_id = self.request(what, body, out);
+        self.audit.ask(request_id);
+    }
+
+    /// Sends a request of the engine's own; its id.
+    fn request(&mut self, what: Internal, body: request::Body, out: &mut Vec<Body>) -> u64 {
+        let request_id = self.next_internal;
+        self.next_internal += 1;
+        self.internal.insert(request_id, what);
         out.push(Body::Request(v1::Request {
             request_id,
             body: Some(body),
         }));
+        request_id
     }
 
     /// Lists the conversations again, once the listing in flight is answered.
@@ -574,6 +589,7 @@ impl Engine {
                 self.on_listing(answer.request_id, answer.body, out);
             }
             Body::Receipt(receipt) => self.on_receipt(&receipt),
+            Body::ReactionEvent(event) => self.on_reaction(&event, out),
             Body::ReadPosition(position) => self.on_read_position(&position),
             Body::ContactEvent(event) => self.on_contact_event(&event, out),
             Body::ActivityEvent(event) => self.on_activity_event(&event, now_ms),
@@ -643,6 +659,7 @@ impl Engine {
             Applied::Deleted(message) => self.shared.emit(Event::MessageDeleted(message)),
             Applied::Duplicate | Applied::Skipped => {}
         }
+        self.shared.learn_reactions_of(entry);
         // The answer closed its card: the card shows as answered now.
         if let Some(card) = card {
             self.shared.emit(Event::MessageEdited(card));
@@ -777,6 +794,10 @@ impl Engine {
                 if std::mem::take(&mut self.relist) {
                     self.ask(Internal::Conversations, out);
                 }
+                self.ask(Internal::Reactions, out);
+            }
+            (Some(Internal::Reactions), Some(response::Body::ReactionChanges(missed))) => {
+                self.on_reaction_changes(request_id, &missed, out);
             }
             (Some(Internal::Contacts), Some(response::Body::Contacts(list))) => {
                 let listed: Vec<Contact> = list

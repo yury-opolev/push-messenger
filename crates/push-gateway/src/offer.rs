@@ -22,6 +22,9 @@ pub(crate) struct Offer {
     pub(crate) files_active: bool,
     /// The client shows audit disclosure; otherwise audit entries go through the fallback.
     pub(crate) audit_active: bool,
+    /// Reactions are served and the client advertised them; otherwise nothing of them
+    /// reaches it.
+    pub(crate) reactions_active: bool,
     /// The user's audit status for `Ready`, while message-svc records for the audit trail.
     pub(crate) audit: Option<AuditSelf>,
     /// The file size limit and the user's storage left, for Ready when files are offered.
@@ -54,18 +57,22 @@ pub(crate) fn offer(
         && active(true, Capability::FileAttachments)
         && attachments_active;
     active(true, Capability::AuditDisclosure);
-    // Only agents send actions, so Ready lists the feature for a client that advertised it.
-    if served(true, Capability::AgentActions)
-        && advertised.contains(&i32::from(Capability::AgentActions))
-    {
-        capabilities.push(Capability::AgentActions);
-    }
+    // Only agents send actions, and a client from before reactions gets the frames it always
+    // got, so Ready lists both only for a client that advertised them.
+    let mut asked = |capability: Capability| {
+        let both = served(true, capability) && advertised.contains(&i32::from(capability));
+        capabilities.extend(both.then_some(capability));
+        both
+    };
+    asked(Capability::AgentActions);
+    let reactions_active = asked(Capability::Reactions);
     Offer {
         capabilities,
         calls_active,
         attachments_active,
         files_active,
         audit_active: advertised.contains(&i32::from(Capability::AuditDisclosure)),
+        reactions_active,
         audit: response.audit,
         file_limits: (
             response.attachment_max_file_bytes,
@@ -81,6 +88,7 @@ impl Offer {
             attachments: self.attachments_active,
             files: self.files_active,
             audit: self.audit_active,
+            reactions: self.reactions_active,
         }
     }
 
@@ -238,6 +246,24 @@ mod tests {
         );
         assert!(offered(&serving, &[]).is_empty());
         assert!(offered(&IdentifyResponse::default(), &[actions]).is_empty());
+    }
+
+    #[test]
+    fn reactions_are_offered_and_shown_only_when_served_and_advertised() {
+        let reactions = i32::from(Capability::Reactions);
+        let serving = IdentifyResponse {
+            capabilities: vec![reactions],
+            ..IdentifyResponse::default()
+        };
+        let new = offer(false, false, &serving, &[reactions]);
+        assert_eq!(new.capabilities, [Capability::Reactions]);
+        assert!(new.shown().reactions);
+        for old in [
+            offer(false, false, &serving, &[]),
+            offer(false, false, &IdentifyResponse::default(), &[reactions]),
+        ] {
+            assert!(old.capabilities.is_empty() && !old.shown().reactions);
+        }
     }
 
     #[test]

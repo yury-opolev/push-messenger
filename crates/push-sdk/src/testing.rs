@@ -766,6 +766,7 @@ fn on_send(
     let (seq, _) = append(log, conversation);
     let stored_ack = SendAck { seq, ..stored_ack };
     let own = Deliver {
+        reactions: Vec::new(),
         conversation_id: send.conversation_id.clone(),
         seq,
         message_id: stored_ack.message_id.clone(),
@@ -802,6 +803,7 @@ fn on_send(
     if send.content_type() != ContentType::Answer {
         let (reply_seq, peer) = append(log, conversation);
         let echo = Deliver {
+            reactions: Vec::new(),
             conversation_id: send.conversation_id,
             seq: reply_seq,
             message_id: id_bytes(Uuid::now_v7()),
@@ -990,6 +992,7 @@ fn answer(request: Request, log: &Mutex<Log>, attachments: &FakeAttachments) -> 
             response::Body::History(push_proto::v1::HistoryPage {
                 entries: older[skip..].iter().map(|entry| (*entry).clone()).collect(),
                 has_more: skip > 0,
+                reaction_rev: None,
             })
         }
         Some(request::Body::AttachmentLink(link)) => {

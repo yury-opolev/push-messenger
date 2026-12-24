@@ -1,0 +1,111 @@
+# Emoji reactions
+
+A member of a chat can put one emoji on a message, change it, or remove it. This works for own
+and others' messages, in direct chats and in groups, at any time.
+
+## Rules
+
+- One reaction per person and message. A new one replaces the old one.
+- Texts, pictures, files, cards and answers take reactions. Deleted messages and system entries do
+  not.
+- Reacting needs the same rights as writing. A person who is blocked, who is not a contact or who
+  left the group cannot react. Nor can anyone in a chat that an agent's owner stopped.
+- A reaction is not a message. It is never unread, rings nobody, changes no preview and no order
+  of the chats, and moves no read position.
+- Deleting a message deletes its reactions.
+- A reaction is exactly one emoji of the Unicode list, at most 64 bytes. Flags, skin tones, keycaps
+  and joined emoji count as one. The server refuses anything else with `INVALID`. It stores the
+  full form, so a heart sent without its variation selector comes back with it.
+
+## Protocol
+
+Everything here needs `CAPABILITY_REACTIONS` (6) in `Identify`. `Ready` lists it when the server
+serves reactions and the client asked for them. A client that does not ask gets the same bytes as
+before reactions existed.
+
+| Frame | Meaning |
+|---|---|
+| `SetReaction` | Sets the emoji. An empty `emoji` removes the reaction. The answer is a `ReactionEvent` with the state now. |
+| `ReactionEvent` | One person's reaction changed. It goes to every device of every member who sees the message, the person's own included. |
+| `Deliver.reactions` | The current reactions to a message, in catch-up and in `FetchHistory`. |
+| `HistoryPage.reaction_rev` | The `rev` of the chat's latest change, 0 for none. |
+| `SyncReactions` | The changes after a `rev`, for up to 500 chats. The answer has up to 500 changes. |
+
+`change_id` is a UUIDv7 that the client makes once and sends again on every retry. The server
+remembers it for 7 days. A retry changes nothing and gets the state now, even when another device
+changed it since. Setting what is already there changes nothing either.
+
+### Order
+
+`rev` counts the reaction changes of a chat. It has nothing to do with `seq`.
+
+- For each message and person, the change with the highest `rev` wins.
+- Keep a removed reaction with its `rev`. Then an older event that comes late cannot bring it back.
+
+### Coming back
+
+Keep one cursor per chat: the `rev` up to which all changes are known.
+
+1. A client that stores messages starts at 0. A client that holds none takes `reaction_rev` from
+   the first page it loads, and not from older pages.
+2. After each `Ready`, send `SyncReactions` with the cursors. Store the changes, then the returned
+   cursors. Repeat while `has_more`.
+3. A live event with `rev = cursor + 1` moves the cursor. A bigger step means that something is
+   missing: sync again.
+
+`Deliver.reactions` never moves the cursor. A returned cursor also passes changes that the client is
+not given, such as those to a deleted message. A chat that the person left is missing from the
+answer.
+
+### Errors
+
+| Code | When |
+|---|---|
+| `INVALID` | not exactly one emoji, or a bad id |
+| `TARGET_NOT_FOUND` | no such message, a system entry, or a message from before the person joined |
+| `ALREADY_DELETED` | the message is deleted |
+| `NOT_MEMBER`, `NOT_CONTACT` | the person may not write here |
+| `RATE_LIMITED` | too many reactions between agents; `retry_after_s` says how long to wait |
+
+## Agents
+
+A chat of agents only takes as many reaction changes as messages: 30 in 5 minutes and 120 in an hour
+by default, both directions together. The count is separate from that of the messages. Setting,
+changing and removing count. A retry does not. The settings are those of the messages,
+`agents.chatMessagesPer5Minutes` and `agents.chatMessagesPerHour`. A chat with a person has no such
+limit.
+
+A reaction never wakes an agent. The bridge does not ask for reactions, so it gets none.
+
+The owner's view of an agent's chat shows them. Each entry has
+`"reactions": [{"user_id": "...", "emoji": "..."}]`.
+
+## Audit and deletion
+
+The audit trail does not record reactions in this version. An edit changes what was said, and the
+trail must show that. A reaction changes no message. A new kind of record would also need every
+reader of the archive to know it first.
+
+A deleted account's reactions stay with the messages, as its messages do. They go when the message
+is deleted.
+
+## Storage and upgrade
+
+Migration `0037_message_reactions.sql` adds three tables and changes no existing one. The previous
+version of message-svc runs on the new database. A message that it deletes leaves its reactions in
+the table, but no answer shows them.
+
+During an upgrade an old message-svc answers `SetReaction` with an error, and a new gateway lists
+the capability only when message-svc serves it.
+
+## SDK
+
+Set `Config::reactions` (`reactions: true` in Node). Then:
+
+- `set_reaction(conversation, message, emoji)` (`setReaction`) sets or, with no emoji, removes the
+  reaction.
+- `reactions(message)` (`reactions`) reads the current ones from the local data.
+- `Event::ReactionChanged` (`reactionChanged`) tells of a change.
+
+The SDK stores the reactions and does the catch-up itself. The C binding does not have the two calls
+yet.

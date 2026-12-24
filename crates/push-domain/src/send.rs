@@ -349,7 +349,7 @@ where
 
 /// In a direct conversation, the sender and the other member may talk to each other
 /// (`NotContact`); a group asks nothing.
-async fn require_contacts<T: Tx>(
+pub(crate) async fn require_contacts<T: Tx>(
     tx: &mut T,
     conversation: &Conversation,
     members: &[Member],

@@ -21,6 +21,7 @@ mod concurrency;
 mod concurrency_agent_chats;
 mod concurrency_audit;
 mod concurrency_push;
+mod concurrency_reactions;
 mod concurrency_stops;
 mod contract;
 mod scenarios;

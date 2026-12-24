@@ -467,15 +467,21 @@ where
         .attachments_for_entries(&entries)
         .await
         .map_err(domain_error)?;
+    let mut reactions = messaging
+        .reactions_for_entries(&entries)
+        .await
+        .map_err(domain_error)?;
     Ok(entries
         .into_iter()
         .map(|entry| {
+            let reacted = reactions.remove(&entry.message_id).unwrap_or_default();
             let found = attachments.remove(&entry.message_id).unwrap_or_default();
             let mut delivered = deliver(entry);
             delivered.attachments = found
                 .into_iter()
                 .map(|attachment| wire::attachment(attachment, blocklist))
                 .collect();
+            delivered.reactions = crate::reactions::listed(reacted);
             delivered
         })
         .collect())

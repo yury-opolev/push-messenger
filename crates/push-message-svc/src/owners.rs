@@ -296,6 +296,7 @@ where
         Ok(Response::new(HistoryPage {
             entries,
             has_more: page.has_more || cut,
+            reaction_rev: Some(page.reaction_rev),
         }))
     }
 

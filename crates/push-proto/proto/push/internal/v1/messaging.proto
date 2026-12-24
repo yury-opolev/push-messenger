@@ -725,6 +725,9 @@ message Notification {
     // entry they hold by its seq; a device that was offline gets the current entry on sync.
     // Unlike the others it carries the message, so it stays on the cluster's own Redis.
     push.v1.Deliver entry_updated = 12;
+    // A person's reaction to a message changed; sent to the connections of the user that
+    // listed CAPABILITY_REACTIONS as reaction_event. A lost one is read with SyncReactions.
+    push.v1.ReactionEvent reaction_changed = 13;
   }
 }
 

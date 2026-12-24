@@ -13,6 +13,7 @@ mod calls;
 mod files;
 mod owners;
 mod presence;
+mod reactions;
 mod requests;
 mod sending;
 mod views;
@@ -83,6 +84,9 @@ pub struct Config {
     /// Advertises that this app, an agent's bridge, records its actions for the audit trail
     /// ([Client::agent_actions]). Off by default.
     pub agent_actions: bool,
+    /// Advertises that this app shows emoji reactions (docs/reactions.md). Off by default:
+    /// the server then sends none, and [`Client::set_reaction`] fails with `not_available`.
+    pub reactions: bool,
 }
 
 impl Config {
@@ -99,6 +103,7 @@ impl Config {
             attachments: false,
             files: false,
             agent_actions: false,
+            reactions: false,
         }
     }
 

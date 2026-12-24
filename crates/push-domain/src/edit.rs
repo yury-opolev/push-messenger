@@ -6,6 +6,7 @@ use crate::error::{DomainError, DomainResult};
 use crate::ids::{ClientMsgId, ConversationId, DeviceId, MessageId, UserId};
 use crate::model::{ContentType, Entry, EntryKind, Member, SendReceipt};
 use crate::notify::{Event, Notifier};
+use crate::reactions::ReactionTx;
 use crate::read::group_receipt;
 use crate::rich::check_rich;
 use crate::send::{Append, Prepared};
@@ -130,7 +131,7 @@ where
     ///
     /// The delete is a log entry of its own. In the same transaction the message row is
     /// marked deleted and its text, and the text of every edit entry targeting it, is
-    /// erased, and its attachments are deleted with their bytes. A retry with the same
+    /// erased. Its reactions and its attachments with their bytes are deleted. A retry with the same
     /// `client_msg_id` returns the original receipt; a new
     /// delete of a deleted message fails with `AlreadyDeleted`. If the deleted message held
     /// a group's group-wide positions back, its members get the new ones.
@@ -216,7 +217,7 @@ where
         }
 
         // An edit stores the new text; a delete stores none.
-        let target_message = target.message_id;
+        let (target_message, target_seq) = (target.message_id, target.seq);
         target.body = body;
         if kind == EntryKind::Edit {
             target.edited_at = Some(now);
@@ -227,6 +228,7 @@ where
         tx.update_entry(target).await?;
         if kind == EntryKind::Delete {
             tx.delete_message_attachments(target_message).await?;
+            tx.delete_reactions(conversation.id, target_seq).await?;
         }
         let group = group_receipt(&mut tx, &conversation, seq, group_before).await?;
         tx.commit().await?;
@@ -241,7 +243,7 @@ where
 }
 
 /// The message `target` refers to, if it is a message the caller may see.
-async fn resolve_target<T: Tx>(
+pub(crate) async fn resolve_target<T: Tx>(
     tx: &mut T,
     caller: &Member,
     target: MessageRef,

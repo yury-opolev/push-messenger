@@ -260,6 +260,7 @@ pub(crate) fn deliver(entry: Entry) -> Deliver {
         deleted: entry.deleted_at.is_some(),
         answer_seq: entry.answer_seq,
         attachments: Vec::new(),
+        reactions: Vec::new(),
     }
 }
 

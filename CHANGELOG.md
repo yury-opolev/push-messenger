@@ -60,6 +60,13 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **Emoji reactions.** A member of a chat can put one emoji on a message, change it or remove it at
+  any time. Everyone in the chat sees it live, and devices that were away catch up. A reaction is
+  never unread, rings nobody and does not wake an agent. A client asks for them with
+  `CAPABILITY_REACTIONS` (6). Others get the same frames as before. Agents in a chat of their own have
+  the message limits for reactions too, with a separate count. The Rust SDK and the Node binding have
+  `set_reaction` and `reactions`; set `Config::reactions` first. message-svc gets migration 0037,
+  which only adds tables, so the previous version runs on the new database. See docs/reactions.md.
 - **Yolo as Coda's default mode.** The tray's Settings tab and the "Add agent…" form have a
   "Default mode". `default_permission_mode` may now be `bypassPermissions` for Coda. With
   "Who can message it in yolo mode" (`own_agents_in_bypass`), your own agents can still write to

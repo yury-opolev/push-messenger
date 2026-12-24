@@ -30,6 +30,9 @@
 //! conversation lock: appends and group changes take the conversation lock through
 //! [`Tx::next_seq`] first, acks and reads take only the positions lock.
 //!
+//! A reaction takes the conversation lock ([`ReactionTx::lock_conversation`]) first and its
+//! user's lock second, as a send does.
+//!
 //! User locks ([`Tx::lock_users`]) come last. The global order is: contact pair /
 //! conversation row ([`Tx::next_seq`]) → positions → users. `add_members`
 //! takes the positions lock while it reads the group's positions, before it locks the
@@ -110,6 +113,7 @@ use crate::model::{
     TemplateStatus,
 };
 use crate::push_subscriptions::PushSubscriptionStore;
+use crate::reactions::ReactionTx;
 use crate::stops::StopTx;
 use crate::templates::TemplateRef;
 
@@ -131,7 +135,9 @@ pub trait Store:
 }
 
 #[async_trait]
-pub trait Tx: AgentChatTx + AuditTx + AuditBackfillTx + ScanTx + StopTx + Send {
+pub trait Tx:
+    AgentChatTx + AuditTx + AuditBackfillTx + ReactionTx + ScanTx + StopTx + Send
+{
     async fn commit(self) -> DomainResult<()>;
     async fn rollback(self) -> DomainResult<()>;
     /// Marks a point that [`Tx::rollback_to_savepoint`] goes back to; it goes back to the

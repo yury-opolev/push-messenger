@@ -54,7 +54,7 @@ pub(crate) async fn identified<S: Store, C: Clock, N: Notifier>(
     user: UserId,
 ) -> Result<IdentifyResponse, Status> {
     let messaging = &api.messaging;
-    let mut capabilities = Vec::new();
+    let mut capabilities = vec![Capability::Reactions.into()];
     if api.calls.is_some() {
         capabilities.push(Capability::Calls.into());
     }

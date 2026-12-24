@@ -28,6 +28,7 @@ use crate::convert::{
 };
 use crate::disclosure;
 use crate::presence::{self, PresenceRead, PresenceStates, PresenceUnavailable};
+use crate::reactions;
 use crate::sizes::{HISTORY_BUDGET, newest_within};
 
 /// `Edit`: the edit entry's receipt, after commit.
@@ -166,6 +167,7 @@ async fn history_page<S: Store, C: Clock, N: Notifier>(
     Ok(HistoryPage {
         entries,
         has_more: page.has_more || cut,
+        reaction_rev: Some(page.reaction_rev),
     })
 }
 
@@ -323,6 +325,9 @@ async fn answer<S: Store, C: Clock, N: Notifier>(
                 .await
                 .map_err(domain_error)?;
             response::Body::AttachmentLink(settings.link(target.id, user, messaging.now()))
+        }
+        reaction @ (request::Body::SetReaction(_) | request::Body::SyncReactions(_)) => {
+            reactions::request(messaging, user, reaction).await?
         }
         audit @ (request::Body::SetAuditOptOut(_)
         | request::Body::PreviewInvite(_)

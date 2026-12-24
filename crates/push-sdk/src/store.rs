@@ -31,17 +31,20 @@ mod correlation;
 mod files;
 mod migrate;
 pub(crate) mod outbox;
+mod reactions;
 
 pub(crate) use audit::Flagged;
 use audit::SCHEMA_V6;
 use correlation::SCHEMA_V7;
 use files::SCHEMA_V8;
 use migrate::migrate;
+use reactions::SCHEMA_V9;
 
 /// The schema steps: `SCHEMA_STEPS[n]` brings a database from version `n` to `n + 1`.
 /// Each runs in one transaction with the version bump, so a crash leaves the old version.
 const SCHEMA_STEPS: &[&str] = &[
     SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8,
+    SCHEMA_V9,
 ];
 
 const SCHEMA_V1: &str = "
@@ -1082,6 +1085,7 @@ pub(crate) mod tests {
             deleted: false,
             answer_seq: None,
             attachments: Vec::new(),
+            reactions: Vec::new(),
         }
     }
 

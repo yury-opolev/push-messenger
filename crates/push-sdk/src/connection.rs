@@ -701,6 +701,7 @@ impl Connection {
     fn end(&mut self, live: &mut Live) {
         self.shared.set_calls_offered(None);
         self.shared.agent_actions.set(None);
+        self.shared.reactions.store(false, Ordering::SeqCst);
         self.shared
             .attachment_max_bytes
             .store(0, std::sync::atomic::Ordering::SeqCst);

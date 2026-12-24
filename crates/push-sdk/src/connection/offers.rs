@@ -16,6 +16,7 @@ pub(super) struct Advertise {
     pub attachments: bool,
     pub files: bool,
     pub agent_actions: bool,
+    pub reactions: bool,
 }
 
 /// The features the app asked for in its [`crate::Config`], other than calls.
@@ -24,6 +25,7 @@ pub(crate) struct Features {
     pub attachments: bool,
     pub files: bool,
     pub agent_actions: bool,
+    pub reactions: bool,
 }
 
 impl Features {
@@ -32,15 +34,17 @@ impl Features {
             attachments: config.attachments,
             files: config.files,
             agent_actions: config.agent_actions,
+            reactions: config.reactions,
         }
     }
 }
 
-/// What the serving connection takes of attachments and files: both sides list it.
+/// What the serving connection takes of attachments, files and reactions: both sides list it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Offered {
     pub attachments: bool,
     pub files: bool,
+    pub reactions: bool,
 }
 
 pub(super) fn capabilities(advertise: Advertise) -> Vec<i32> {
@@ -50,6 +54,7 @@ pub(super) fn capabilities(advertise: Advertise) -> Vec<i32> {
         (advertise.attachments, Capability::Attachments),
         (advertise.files, Capability::FileAttachments),
         (advertise.agent_actions, Capability::AgentActions),
+        (advertise.reactions, Capability::Reactions),
     ];
     capabilities.extend(
         optional
@@ -67,6 +72,7 @@ impl Connection {
             attachments: self.features.attachments,
             files: self.features.files,
             agent_actions: self.features.agent_actions,
+            reactions: self.features.reactions,
         }
     }
 
@@ -89,9 +95,12 @@ impl Connection {
         self.shared.take_audit_status(ready.audit.as_ref());
         let offer = agent_actions::offered(self.features.agent_actions, ready);
         self.shared.agent_actions.set(offer);
+        let reactions = self.features.reactions && offers(Capability::Reactions);
+        self.shared.reactions.store(reactions, Ordering::SeqCst);
         Offered {
             attachments: self.features.attachments && attachments,
             files,
+            reactions,
         }
     }
 }
@@ -107,12 +116,14 @@ mod tests {
             attachments: false,
             files: false,
             agent_actions: false,
+            reactions: false,
         };
         let all = Advertise {
             calls: true,
             attachments: true,
             files: true,
             agent_actions: true,
+            reactions: true,
         };
         let audit = i32::from(Capability::AuditDisclosure);
 
@@ -124,7 +135,8 @@ mod tests {
                 Capability::Calls.into(),
                 Capability::Attachments.into(),
                 Capability::FileAttachments.into(),
-                Capability::AgentActions.into()
+                Capability::AgentActions.into(),
+                Capability::Reactions.into()
             ]
         );
         let only_actions = Advertise {

@@ -633,6 +633,7 @@ async fn the_owner_view_shows_the_agents_chats_and_has_no_write_path() {
             },
         }],
         page: HistoryPage {
+            reaction_rev: None,
             entries: vec![
                 Deliver {
                     conversation_id: id_bytes(chat),

@@ -31,6 +31,7 @@ use serde_json::{Value, json};
 mod audit;
 mod calls;
 mod files;
+mod reactions;
 
 pub use audit::{
     audit_changed, audit_disclosure, audit_self, audit_status_changed, invite_notice,
@@ -38,6 +39,7 @@ pub use audit::{
 };
 pub use calls::{call_event, call_state, ice_candidate};
 pub use files::{attachment, files, outgoing_file};
+pub use reactions::{reaction, reaction_changed};
 
 /// An error: `{"code", "message", "retryable", "retryAfterS"}`. `code` is
 /// [`SdkError::code`], identical in Rust, Node and C. `audit_notice_changed` adds
@@ -373,10 +375,10 @@ pub fn event(event: &Event) -> Value {
             audit,
         } => audit_changed(conversation_id, audit),
         Event::AuditStatusChanged(status) => audit_status_changed(status.as_ref()),
-        Event::SignedOut => json!({"type": "signedOut"}),
-        Event::DeviceRemoved => json!({"type": "deviceRemoved"}),
-        Event::OpenedElsewhere => json!({"type": "openedElsewhere"}),
-        Event::EventsLost => json!({"type": "eventsLost"}),
+        Event::ReactionChanged(changed) => reaction_changed(changed),
+        Event::SignedOut | Event::DeviceRemoved | Event::OpenedElsewhere | Event::EventsLost => {
+            json!({"type": bare_name(event)})
+        }
         Event::ActivityChanged(changed) => {
             json!({"type": "activityChanged", "activity": activity(changed)})
         }
@@ -403,6 +405,16 @@ pub fn event(event: &Event) -> Value {
             "type": "outgoingActionChanged",
             "action": outgoing_action(action),
         }),
+    }
+}
+
+/// The type of an event that has no other field.
+fn bare_name(event: &Event) -> &'static str {
+    match event {
+        Event::SignedOut => "signedOut",
+        Event::DeviceRemoved => "deviceRemoved",
+        Event::OpenedElsewhere => "openedElsewhere",
+        _ => "eventsLost",
     }
 }
 
@@ -505,11 +517,13 @@ struct ConfigFields {
     attachments: bool,
     #[serde(default)]
     files: bool,
+    #[serde(default)]
+    reactions: bool,
 }
 
 /// A [`push_sdk::Config`] from `{"authUrl", "socketUrl", "databasePath", "host"?,
-/// "requestTimeoutMs"?, "allowInsecureTransport"?, "attachments"?, "files"?}` and, apart from the
-/// JSON so it never sits in a string, the database key's 32 bytes. An unknown field is
+/// "requestTimeoutMs"?, "allowInsecureTransport"?, "attachments"?, "files"?, "reactions"?}` and,
+/// apart from the JSON so it never sits in a string, the database key's 32 bytes. An unknown field is
 /// refused, so a misspelt setting is not silently dropped.
 pub fn config(value: Value, database_key: Option<&[u8]>) -> Result<push_sdk::Config, SdkError> {
     let fields: ConfigFields = serde_json::from_value(value)
@@ -523,6 +537,7 @@ pub fn config(value: Value, database_key: Option<&[u8]>) -> Result<push_sdk::Con
     config.allow_insecure_transport = fields.allow_insecure_transport;
     config.attachments = fields.attachments;
     config.files = fields.files;
+    config.reactions = fields.reactions;
     config.database_key = database_key.map(DatabaseKey::from_bytes).transpose()?;
     Ok(config)
 }

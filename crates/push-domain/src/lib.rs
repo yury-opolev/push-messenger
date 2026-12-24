@@ -29,6 +29,7 @@ pub mod notify;
 mod outgoing;
 mod presence;
 mod push_subscriptions;
+mod reactions;
 mod read;
 mod registry;
 mod rich;
@@ -69,7 +70,8 @@ pub use edit::{DeleteMessage, EditText, MessageRef};
 pub use error::{DomainError, DomainResult};
 pub use history::HistoryPage;
 pub use ids::{
-    AttachmentId, CallId, ClientMsgId, ConversationId, DeviceId, MessageId, UploadSessionId, UserId,
+    AttachmentId, CallId, ClientMsgId, ConversationId, DeviceId, MessageId, ReactionChangeId,
+    UploadSessionId, UserId,
 };
 pub use invites::Redeem;
 pub use memory::InMemoryStore;
@@ -91,6 +93,10 @@ pub use push_subscriptions::{
     PASSWORD_RESET_MARGIN, PUSH_SUBSCRIPTION_LIFETIME, PushKind, PushKinds, PushSubscription,
     PushSubscriptionStore, PushTarget, WhoKey, push_subscriptions_expire_before,
     push_subscriptions_reset_until,
+};
+pub use reactions::{
+    MAX_EMOJI_BYTES, MAX_REACTION_CHANGES, MAX_REACTION_CURSORS, REACTION_CHANGE_KEPT, Reaction,
+    ReactionChanges, ReactionCursor, ReactionTx, SetReaction, validate_emoji,
 };
 pub use registry::{Catalog, MAX_CATALOG_PAGE, MAX_PENDING_PER_USER, ReviewAction, ReviewCommand};
 pub use send::{SendMessage, SendText};

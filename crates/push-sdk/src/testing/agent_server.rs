@@ -230,6 +230,7 @@ impl World {
         response::Body::History(v1::HistoryPage {
             entries,
             has_more: false,
+            reaction_rev: None,
         })
     }
 

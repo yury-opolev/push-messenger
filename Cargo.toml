@@ -55,6 +55,7 @@ base64 = "0.22"
 bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 color_quant = "1.1"
+emojis = "0.9.1"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 hmac = "0.12"
 image = { version = "=0.25.9", default-features = false, features = ["gif", "jpeg", "png", "webp"] }

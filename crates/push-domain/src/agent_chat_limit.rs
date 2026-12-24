@@ -64,10 +64,38 @@ impl AgentChatLimits {
                 .await?;
             retry_after_s = retry_after_s.max(oldest.map_or(0, |at| wait_s(at, span, now)));
         }
-        match retry_after_s {
-            0 => Ok(()),
-            _ => Err(DomainError::AgentChatLimited { retry_after_s }),
+        refuse(retry_after_s)
+    }
+
+    /// Refuses a change of a reaction as [`Self::check`] refuses a message. Reactions have a
+    /// count of their own, with the same limits. The change is stored already in this
+    /// transaction, so it counts itself. The caller holds the conversation lock.
+    pub(crate) async fn check_reactions<T: Tx>(
+        self,
+        tx: &mut T,
+        members: &[Member],
+        by: &Member,
+        now: DateTime<Utc>,
+    ) -> DomainResult<()> {
+        let most = self.per_5_minutes.max(self.per_hour);
+        if most == 0 || !only_agents(tx, members, by.user_id).await? {
+            return Ok(());
         }
+        let times = tx
+            .reaction_change_times(by.conversation_id, most.saturating_add(1))
+            .await?;
+        let waits = self.active().filter_map(|(limit, span)| {
+            let oldest = times.get(limit.get() as usize)?;
+            Some(wait_s(*oldest, span, now))
+        });
+        refuse(waits.max().unwrap_or(0))
+    }
+}
+
+fn refuse(retry_after_s: u32) -> DomainResult<()> {
+    match retry_after_s {
+        0 => Ok(()),
+        _ => Err(DomainError::AgentChatLimited { retry_after_s }),
     }
 }
 

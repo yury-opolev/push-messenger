@@ -163,6 +163,7 @@ One ordered stream per client, each event an object with a `type`:
 | `messageDeleted` | `message`, its `body` gone |
 | `sendFailed` | `conversationId`, `clientMsgId`, `kind` (`send`, `edit`, `delete`), `error` |
 | `receiptChanged` | `conversationId`, `peerDeliveredSeq`, `peerReadSeq` |
+| `reactionChanged` | `reaction`: `{conversationId, messageId, userId, emoji}`, `emoji` `null` once removed ([reactions](reactions.md)) |
 | `conversationChanged` | `conversation` |
 | `contactChanged` | `contact` |
 | `auditChanged` | `conversationId`, `audit`: a conversation's audit state changed, or the user joined a recorded one; show the notice |

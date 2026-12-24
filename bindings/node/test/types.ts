@@ -56,6 +56,9 @@ async function app(): Promise<void> {
       case 'presenceChanged':
         if (event.presence.state === 'offline') console.log(event.presence.lastSeenMs);
         break;
+      case 'reactionChanged':
+        console.log(event.reaction.userId, event.reaction.emoji ?? 'removed');
+        break;
       case 'auditChanged':
         if (event.audit.recorded) console.log(event.conversationId, event.audit.retentionDays);
         break;

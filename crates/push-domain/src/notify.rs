@@ -36,6 +36,7 @@ use crate::audit::AuditDisclosure;
 use crate::ids::{ConversationId, DeviceId, UserId};
 use crate::model::{AgentSettings, ContactState, Entry, OutgoingAction};
 use crate::presence::PresenceView;
+use crate::reactions::Reaction;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -68,7 +69,11 @@ pub enum Event {
         to: Vec<UserId>,
         entry: Box<Entry>,
         attachments: Vec<Attachment>,
+        reactions: Vec<Reaction>,
     },
+    /// A person's reaction to a message changed; push it to `to` (sorted), the person
+    /// included. A lost one is read back through `sync_reactions`.
+    ReactionChanged { to: Vec<UserId>, reaction: Reaction },
     /// These devices must be disconnected at once (spec §5.3, §5.4). Published to the
     /// devices, not to their users. Repeating a kick is harmless.
     Kick {

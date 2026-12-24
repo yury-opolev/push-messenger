@@ -35,6 +35,7 @@ mod locks;
 mod options;
 mod password_reset;
 mod push_subscriptions;
+mod reactions;
 mod rows;
 mod stops;
 mod store;
