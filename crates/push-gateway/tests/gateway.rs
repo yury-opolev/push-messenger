@@ -402,17 +402,18 @@ async fn a_message_reaches_the_other_device_and_the_sender_gets_its_ack() {
     )
     .await;
     let ack = loop {
-        // Alice's own device is also told about her message.
+        // Alice's own device is also told about her message, and Bob's coming online may arrive
+        // late.
         match next(&mut alice_socket).await {
             Body::SendAck(ack) => break ack,
-            Body::Deliver(_) => {}
+            Body::Deliver(_) | Body::PresenceEvent(_) => {}
             other => panic!("expected SendAck, got {other:?}"),
         }
     };
     assert_eq!(ack.client_msg_id, client_msg_id);
     assert_eq!(ack.seq, 1);
 
-    // Alice's coming online may arrive first.
+    // Alice's coming online may arrive at any time.
     let not_presence = |frame: &Body| !matches!(frame, Body::PresenceEvent(_));
     let Body::Deliver(entry) = wait_for(&mut bob_socket, not_presence).await else {
         panic!("expected Deliver");
@@ -432,7 +433,8 @@ async fn a_message_reaches_the_other_device_and_the_sender_gets_its_ack() {
     .await;
     // Frames are handled in order: a Pong after the Ack means the Ack succeeded.
     send(&mut bob_socket, Body::Ping(Ping {})).await;
-    assert_eq!(next(&mut bob_socket).await, Body::Pong(Pong {}));
+    let pong = wait_for(&mut bob_socket, not_presence).await;
+    assert_eq!(pong, Body::Pong(Pong {}));
 }
 
 #[tokio::test]
