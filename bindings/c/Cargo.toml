@@ -20,7 +20,7 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["sync", "time"] }
 
 [dev-dependencies]
-# Generates include/push_sdk.h; tests/header.rs fails when the checked-in header is stale.
+# Generates include/push_sdk.h; src/tests/header.rs fails when the checked-in header is stale.
 cbindgen = { version = "0.29", default-features = false }
 # Compiles and links the C test program (MSVC on Windows, cc elsewhere).
 cc = "1"
