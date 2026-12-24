@@ -231,4 +231,44 @@ mod tests {
         });
         assert!(failed);
     }
+
+    /// The answer to a message between agents above the limit: a rate limit with a wait that
+    /// the server calls final. The app decides whether it sends the message again.
+    #[test]
+    fn a_rate_limit_that_is_final_takes_the_message_out_of_the_queue() {
+        let mut f = fixture();
+        let id = ClientMsgId::new();
+        let queued = f.shared.store().queue_send(f.conversation, id, "hi", 1);
+        queued.unwrap();
+        let mut out = Vec::new();
+        f.engine.start(0, &mut out);
+        assert!(out.iter().any(|body| matches!(body, Body::Send(_))));
+
+        let (_, out) = f.frame(Body::Error(v1::Error {
+            code: v1::ErrorCode::RateLimited.into(),
+            message: "too many messages".to_owned(),
+            retryable: false,
+            retry_after_s: Some(90),
+            client_msg_id: Some(id.0.as_bytes().to_vec()),
+            ..Default::default()
+        }));
+
+        assert_eq!(out, []);
+        assert!(f.shared.store().outbox_row(id).unwrap().is_none());
+        assert_eq!(f.engine.retry_due(0), None);
+        let events = f.events();
+        let [Event::SendFailed { error, .. }] = &events[..] else {
+            panic!("one SendFailed, not {events:?}");
+        };
+        let SdkError::Server {
+            retryable,
+            retry_after_s,
+            ..
+        } = error
+        else {
+            panic!("the server's error, not {error:?}");
+        };
+        assert_eq!(error.code(), "rate_limited");
+        assert_eq!((*retryable, *retry_after_s), (false, Some(90)));
+    }
 }
