@@ -113,7 +113,9 @@ addresses; this rule is the second lock, so no range of it may reach a private a
 {{- $private := list -}}
 {{- range splitList "\n" (.Files.Get "files/coturn/denied-peers.txt") -}}
 {{- $line := trim . -}}
-{{- if and $line (not (hasPrefix "#" $line)) -}}{{- $private = append $private $line -}}{{- end -}}
+{{- if and $line (not (hasPrefix "#" $line)) -}}
+{{- $private = append $private (dict "range" $line "bits" (include "push.cidrBits" $line)) -}}
+{{- end -}}
 {{- end -}}
 {{- range $cidr := $cidrs -}}
 {{- if not (include "push.cidrRange" $cidr) -}}
@@ -121,9 +123,8 @@ addresses; this rule is the second lock, so no range of it may reach a private a
 {{- end -}}
 {{- $bits := include "push.cidrBits" $cidr -}}
 {{- range $private -}}
-{{- $other := include "push.cidrBits" . -}}
-{{- if or (hasPrefix $bits $other) (hasPrefix $other $bits) -}}
-{{- fail (printf "networkPolicy.egress.webPushCidrs must hold public ranges only: %s and %s overlap" $cidr .) -}}
+{{- if or (hasPrefix $bits .bits) (hasPrefix .bits $bits) -}}
+{{- fail (printf "networkPolicy.egress.webPushCidrs must hold public ranges only: %s and %s overlap" $cidr .range) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -140,11 +141,12 @@ one of these texts starts with the other.
 {{- define "push.cidrBits" -}}
 {{- $parts := splitList "/" . -}}
 {{- $address := index $parts 0 -}}
+{{- $family := include "push.ipFamily" $address -}}
 {{- $bits := "" -}}
-{{- if eq (include "push.ipFamily" $address) "4" -}}
+{{- if eq $family "4" -}}
 {{- range splitList "." $address -}}{{- $bits = printf "%s%08b" $bits (int64 .) -}}{{- end -}}
 {{- else -}}
 {{- range splitList "," (include "push.ipv6Groups" $address) -}}{{- $bits = printf "%s%016b" $bits (int64 .) -}}{{- end -}}
 {{- end -}}
-{{- include "push.ipFamily" $address }}:{{ trunc (int (index $parts 1)) $bits -}}
+{{- $family }}:{{ trunc (int (index $parts 1)) $bits -}}
 {{- end -}}

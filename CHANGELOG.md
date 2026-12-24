@@ -69,7 +69,8 @@ Notable changes for consumers of push-messenger. Newest first.
   - *Chart.* `webPush`, `networkPolicy.egress.webPushCidrs` and
     `secrets.files.web-push-private-key`. Google, Apple and Microsoft are on by default, and
     Mozilla when you name it. The chart now refuses a field below `secrets` that it does not
-    know, so a key put there by mistake does not end up in the history of helm.
+    know, so a key put there by mistake does not end up in the history of helm. A list of
+    hundreds of `webPushCidrs` no longer slows down the render.
   - *Upgrade.* Migration 0036 adds a table. An older message-svc does not start after it; the
     guide says how to take it back.
 - **Coda is told in its system context when its chat is recorded.** With Coda 0.1.207 or later,

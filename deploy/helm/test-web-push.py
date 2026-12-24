@@ -19,6 +19,8 @@ import yaml
 CHART = Path(__file__).resolve().parent / "push-messenger"
 APPLE = "17.0.0.0/8"
 GOOGLE = "2001:4860::/32"
+MANY = [f"17.0.{number}.0/24" for number in range(150)] + [
+    f"2001:4860:{number:x}::/48" for number in range(1, 151)]
 KEY = "web-push-private-key"
 ON = {
     "calls": {"enabled": True, "turn": {"mode": "stun-only", "stunUrls": ["stun:stun.example.com"]}},
@@ -157,6 +159,12 @@ def only_message_svc_gets_a_way_out():
         render(merge(ON, egress(**more)))
 
 
+def a_long_list_gets_a_way_out():
+    docs = render(merge(ON, egress(*MANY)))
+    for cidr in MANY:
+        assert ways_out(docs, cidr) == [("web-message-svc", [443])], ways_out(docs, cidr)
+
+
 def refusals():
     push = lambda **settings: {"webPush": settings}
     subject = "webPush.subject must be an https: or a mailto: address"
@@ -184,12 +192,15 @@ def refusals():
                   "169.254.169.254/32", "0.0.0.0/0", "8.0.0.0/5", "::/0", "::1/128", "fd00::/8",
                   "fe80::/64", "::ffff:0:0/96"):
         yield egress(APPLE, value), private
+    for value, other in (("10.1.2.0/24", "10.0.0.0/8"), ("fd00::/8", "fc00::/7")):
+        yield egress(*MANY, value), f"{private}: {value} and {other} overlap"
+        yield egress(value, *MANY), f"{private}: {value} and {other} overlap"
 
 
 checks = [
     off_renders_nothing, only_message_svc_gets_the_settings, the_settings_reach_the_service,
     the_key_can_be_a_file, the_own_secret_of_the_chart_is_enough,
-    only_message_svc_gets_a_way_out,
+    only_message_svc_gets_a_way_out, a_long_list_gets_a_way_out,
 ]
 failures = []
 with ThreadPoolExecutor(max_workers=4) as pool:
