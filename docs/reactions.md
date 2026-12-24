@@ -147,9 +147,10 @@ change, so nobody is told of older reactions. It also stores the author of the m
 reaction, and an index on it. So a chat list takes no longer in a busy group where nobody reacts
 to the person.
 
-- Writes wait while the migration fills both. This took about 6 seconds for 200,000 marks in a test.
-  Upgrade a large server at a quiet time.
-- A reaction that a previous message-svc stores after the migration is never listed as unseen.
+- Writes, and reads of reactions, wait while the migration fills both. A request that waits too
+  long fails with `Conflict`. In tests, 200,000 marks took about 6 seconds and 300,000 reactions
+  about 2 seconds. Upgrade a large server at a quiet time.
+- A new reaction that a previous message-svc stores after the migration is not listed as unseen.
 - The same ways lead back from it. Its file has its statements. To go back past both migrations,
   reverse 38 first.
 

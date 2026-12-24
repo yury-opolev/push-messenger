@@ -4,9 +4,10 @@
 -- this migration.
 -- author_id is the sender of the message, kept with the reaction so that the index finds the
 -- reactions to one person's messages without reading those to everybody else's. The previous
--- version works with this schema and leaves author_id null: such a reaction is never listed as
--- unseen. It does not start on the schema unless PUSH_RUN_MIGRATIONS=false: it does not know
--- migration 38.
+-- version works with this schema and leaves author_id null in a new reaction, which is then not
+-- listed as unseen. It does not start on the schema unless PUSH_RUN_MIGRATIONS=false: it does
+-- not know migration 38.
+-- ALTER TABLE locks message_reaction to the end, so reads of reactions wait too.
 -- To reverse, run all three:
 --   DROP TABLE messaging.reaction_seen;
 --   ALTER TABLE messaging.message_reaction DROP COLUMN author_id;
