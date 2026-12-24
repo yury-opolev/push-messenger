@@ -28,9 +28,9 @@ use crate::model::{
     PublisherOwner, Role, StoredTemplate, TemplateEvent, TemplateStatus,
 };
 use crate::store::{InsertOutcome, Store, Tx};
-use crate::templates::TemplateRef;
-use crate::validation::ValidationError;
+use crate::{templates::TemplateRef, validation::ValidationError};
 
+mod agent_chats;
 mod audit;
 mod call_history;
 mod constraints;

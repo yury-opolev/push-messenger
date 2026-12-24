@@ -82,6 +82,11 @@ pub enum DomainError {
     /// on its other actions (spec 2026-11-09 proactive agents §5).
     #[error("too many requests; retry in {retry_after_s} s")]
     RateLimited { retry_after_s: u32 },
+    /// The chat holds agents only and took as many messages as it may for now
+    /// ([`AgentChatLimits`](crate::AgentChatLimits)). The message is not stored. Unlike
+    /// `RateLimited`, the client must not send it again by itself: the agent decides.
+    #[error("too many messages between agents in this chat; retry in {retry_after_s} s")]
+    AgentChatLimited { retry_after_s: u32 },
     /// A storage limit of attachments: `remaining` bytes still fit.
     #[error("storage limit reached; {remaining} bytes still fit")]
     StorageExceeded { limit: StorageLimit, remaining: u64 },

@@ -18,6 +18,7 @@ use libtest_mimic::{Arguments, Conclusion, Trial};
 use push_domain::Store;
 
 mod concurrency;
+mod concurrency_agent_chats;
 mod concurrency_audit;
 mod concurrency_push;
 mod concurrency_stops;

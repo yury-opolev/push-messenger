@@ -11,6 +11,7 @@ use push_domain::{
 
 use crate::{Backend, Case};
 
+mod agent_chats;
 mod agents;
 mod attachment_files;
 mod attachment_scans;
@@ -43,6 +44,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         ("contract::templates", templates::cases()),
         ("contract::call_history", call_history::cases()),
         ("contract::conversation_view", conversation_view::cases()),
+        ("contract::agent_chats", agent_chats::cases()),
         ("contract::agents", agents::cases()),
         ("contract::stops", stops::cases()),
         ("contract::attachments", attachments::cases()),

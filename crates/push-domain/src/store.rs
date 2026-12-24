@@ -95,6 +95,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::agent_chat_limit::AgentChatTx;
 use crate::attachments::files::{AttachmentFileStore, ScanTx};
 use crate::attachments::upload_sessions::UploadSessionStore;
 use crate::attachments::{Attachment, AttachmentStore};
@@ -130,7 +131,7 @@ pub trait Store:
 }
 
 #[async_trait]
-pub trait Tx: AuditTx + AuditBackfillTx + ScanTx + StopTx + Send {
+pub trait Tx: AgentChatTx + AuditTx + AuditBackfillTx + ScanTx + StopTx + Send {
     async fn commit(self) -> DomainResult<()>;
     async fn rollback(self) -> DomainResult<()>;
     /// Marks a point that [`Tx::rollback_to_savepoint`] goes back to; it goes back to the

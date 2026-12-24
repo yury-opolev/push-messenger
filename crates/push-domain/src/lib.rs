@@ -5,6 +5,7 @@
 //! the `Store` and `Tx` traits.
 
 mod activity;
+mod agent_chat_limit;
 mod agents;
 pub mod attachments;
 pub mod audit;
@@ -45,6 +46,7 @@ mod testing;
 pub mod validation;
 
 pub use activity::{ACTIVITY_TTL, ActivityState, MAX_ACTIVITY_LABEL_CHARS, validate_label};
+pub use agent_chat_limit::{AgentChatLimits, AgentChatTx};
 pub use agents::{
     AGENT_PENDING_OUT_MAX, AGENT_REQUESTS_PER_DAY, AGENT_REQUESTS_PER_HOUR, AGENT_WAITING_IN_MAX,
     AGENT_WAITING_OUT_MAX, AgentConversation, OwnerAction, RefusalDelay,

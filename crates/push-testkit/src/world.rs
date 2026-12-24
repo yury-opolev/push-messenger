@@ -5,10 +5,10 @@ use std::sync::Arc;
 
 use chrono::{TimeZone, Utc};
 use push_domain::{
-    ClientMsgId, Clock, ContentType, Conversation, ConversationId, DeleteMessage, DeviceId,
-    DomainResult, EditText, Entry, Event, ManualClock, Member, MessageId, MessageRef, Messaging,
-    OutgoingPolicy, OutgoingPolicyChange, Policy, RecordingNotifier, SendMessage, SendReceipt,
-    SendText, Store, SystemEvent, Tx, UserId,
+    AgentPolicy, ClientMsgId, Clock, ContentType, Conversation, ConversationId, DeleteMessage,
+    DeviceId, DomainResult, EditText, Entry, Event, ManualClock, Member, MessageId, MessageRef,
+    Messaging, OutgoingPolicy, OutgoingPolicyChange, Policy, RecordingNotifier, SendMessage,
+    SendReceipt, SendText, Store, SystemEvent, Tx, UserId,
 };
 
 use crate::Backend;
@@ -179,6 +179,34 @@ impl<S: Store + Clone> World<S> {
     pub async fn direct_chat(&self, a: &Person, b: &Person) -> ConversationId {
         self.befriend(a, b).await;
         self.svc.open_direct(a.user, b.user).await.unwrap()
+    }
+
+    /// Two agents of `owner` in a direct chat.
+    pub async fn agents_chat(&self, owner: &Person) -> (Person, Person, ConversationId) {
+        let one = self.free_agent(owner).await;
+        let two = self.open_agent(owner).await;
+        let chat = self.chat_with_open_agent(&one, &two).await;
+        (one, two, chat)
+    }
+
+    /// [`Self::free_agent`], which other agents of `owner` become contacts of by asking.
+    pub async fn open_agent(&self, owner: &Person) -> Person {
+        let agent = self.free_agent(owner).await;
+        self.svc
+            .set_agent_policy(owner.user, agent.user, AgentPolicy::AutoOwn)
+            .await
+            .unwrap();
+        agent
+    }
+
+    /// Makes `from` a contact of an [`Self::open_agent`] of the same owner and opens their
+    /// direct conversation.
+    pub async fn chat_with_open_agent(&self, from: &Person, agent: &Person) -> ConversationId {
+        self.svc
+            .contact_request(from.user, agent.user)
+            .await
+            .unwrap();
+        self.svc.open_direct(from.user, agent.user).await.unwrap()
     }
 
     /// Makes `admin` a contact of every other member and creates a group titled "Group".

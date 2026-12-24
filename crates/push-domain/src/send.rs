@@ -264,7 +264,8 @@ where
 
     /// The common start of every append (spec §4.2): checks the device, locks the
     /// conversation and takes the next `seq`, answers a retry with its original receipt,
-    /// then checks that the sender may write. `content_type` is the content type a send
+    /// then checks that the sender may write and that a chat between agents still takes a
+    /// message ([`AgentChatLimits`](crate::AgentChatLimits)). `content_type` is the content type a send
     /// appends, which its retry must match; `None` for an edit or delete.
     pub(crate) async fn prepare_append(
         &self,
@@ -306,12 +307,11 @@ where
             .find(|member| member.user_id == sender && member.is_current())
             .cloned()
             .ok_or(DomainError::NotMember)?;
-        if conversation.kind == ConversationKind::Direct {
-            for peer in members.iter().filter(|member| member.user_id != sender) {
-                if !may_talk(&mut tx, sender, peer.user_id).await? {
-                    return Err(DomainError::NotContact);
-                }
-            }
+        require_contacts(&mut tx, &conversation, &members, sender).await?;
+        if kind == EntryKind::Message {
+            self.agent_chat_limits
+                .check(&mut tx, &members, &member, now)
+                .await?;
         }
         let group_before = group_positions_before(&mut tx, &conversation, seq - 1).await?;
         Ok(Prepared::Ready(Box::new(Append {
@@ -345,6 +345,25 @@ where
         tx.rollback().await?;
         receipt_for(&original, sender, kind, content_type)
     }
+}
+
+/// In a direct conversation, the sender and the other member may talk to each other
+/// (`NotContact`); a group asks nothing.
+async fn require_contacts<T: Tx>(
+    tx: &mut T,
+    conversation: &Conversation,
+    members: &[Member],
+    sender: UserId,
+) -> DomainResult<()> {
+    if conversation.kind != ConversationKind::Direct {
+        return Ok(());
+    }
+    for peer in members.iter().filter(|member| member.user_id != sender) {
+        if !may_talk(tx, sender, peer.user_id).await? {
+            return Err(DomainError::NotContact);
+        }
+    }
+    Ok(())
 }
 
 /// A new message shows a hidden direct conversation again to everyone who hid it. Returns

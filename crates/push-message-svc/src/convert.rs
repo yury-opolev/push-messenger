@@ -171,7 +171,9 @@ pub(crate) fn domain_error(error: DomainError) -> Status {
         DomainError::TemplateConflict(_) => (Code::FailedPrecondition, ErrorCode::Rejected),
         DomainError::NotAllowed => (Code::FailedPrecondition, ErrorCode::NotAllowed),
         DomainError::OwnerDecides => (Code::FailedPrecondition, ErrorCode::OwnerDecides),
-        DomainError::RateLimited { .. } => (Code::ResourceExhausted, ErrorCode::RateLimited),
+        DomainError::RateLimited { .. } | DomainError::AgentChatLimited { .. } => {
+            (Code::ResourceExhausted, ErrorCode::RateLimited)
+        }
         DomainError::StorageExceeded { .. } | DomainError::AttachmentBlocked => {
             attachment_codes(&error)
         }
@@ -215,7 +217,8 @@ fn wire_error(code: Code, error_code: ErrorCode, error: DomainError) -> Status {
                         }
                 ),
             retry_after_s: match error {
-                DomainError::RateLimited { retry_after_s } => Some(retry_after_s),
+                DomainError::RateLimited { retry_after_s }
+                | DomainError::AgentChatLimited { retry_after_s } => Some(retry_after_s),
                 DomainError::StorageExceeded {
                     limit: StorageLimit::FileDay,
                     ..
@@ -756,6 +759,11 @@ mod tests {
                 ErrorCode::RateLimited,
             ),
             (
+                DomainError::AgentChatLimited { retry_after_s: 90 },
+                Code::ResourceExhausted,
+                ErrorCode::RateLimited,
+            ),
+            (
                 DomainError::AgentNotFound,
                 Code::NotFound,
                 ErrorCode::UserNotFound,
@@ -818,7 +826,8 @@ mod tests {
             assert_eq!(error.retryable, retryable, "{message}");
             client_codes.insert(error_code);
         }
-        // Only the retryable errors, the template errors, an unknown agent (as an unknown
+        // Only the retryable errors, the limit between agents (as a rate limit), the template
+        // errors, an unknown agent (as an unknown
         // user) and an action that does not wait (as a missing target) share a client code.
         assert_eq!(client_codes.len(), 30);
         let limited = error_from_status(&domain_error(DomainError::RateLimited {
@@ -826,6 +835,11 @@ mod tests {
         }));
         assert_eq!(limited.retry_after_s, Some(42));
         assert_eq!(limited.action_id, None);
+        // The same code with a wait, but final: the SDK takes the message out of its queue.
+        let full = error_from_status(&domain_error(DomainError::AgentChatLimited {
+            retry_after_s: 90,
+        }));
+        assert_eq!((full.retry_after_s, full.retryable), (Some(90), false));
         let action_id = Uuid::now_v7();
         let waiting = error_from_status(&domain_error(DomainError::WaitingForOwner { action_id }));
         assert_eq!(waiting.action_id, Some(id_bytes(action_id)));
