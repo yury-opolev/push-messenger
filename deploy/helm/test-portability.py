@@ -4,7 +4,7 @@ references, controller-neutral Ingress and immutable image references.
 Renders without a kubeconfig, parses complete resources and never prints rendered
 output (a chart-managed render contains credentials). Synthetic values only.
 
-    python deploy/helm/test-portability.py [--case secrets|mounted|email|ingress|images|storage|numbers|audit|audit-service|audit-tables|audit-forward|audit-bundled|attachment-files]
+    python deploy/helm/test-portability.py [--case secrets|mounted|email|ingress|images|storage|numbers|audit|audit-service|audit-tables|audit-forward|audit-bundled|attachment-files|web-push]
 """
 
 import argparse
@@ -19,7 +19,8 @@ import yaml
 CHART = Path(__file__).resolve().parent / "push-messenger"
 parser = argparse.ArgumentParser()
 parser.add_argument("--case", choices=["secrets", "mounted", "email", "ingress", "images", "storage",
-                                       "numbers", "audit", "audit-service", "audit-tables", "audit-forward", "audit-bundled", "attachment-files"])
+                                       "numbers", "audit", "audit-service", "audit-tables", "audit-forward", "audit-bundled", "attachment-files",
+                                       "web-push"])
 args = parser.parse_args()
 
 
@@ -635,10 +636,15 @@ def attachment_files():
     runpy.run_path(str(Path(__file__).with_name("test-attachment-files.py")), run_name="__main__")
 
 
+def web_push():
+    """Web push: its key, its settings and its way out (test-web-push.py)."""
+    runpy.run_path(str(Path(__file__).with_name("test-web-push.py")), run_name="__main__")
+
+
 tests = {"secrets": secrets, "mounted": mounted, "email": email, "ingress": ingress, "images": images,
          "storage": storage, "numbers": numbers, "audit": audit, "audit-service": audit_service,
          "audit-tables": audit_tables, "audit-forward": audit_forward, "audit-bundled": audit_bundled,
-         "attachment-files": attachment_files}
+         "attachment-files": attachment_files, "web-push": web_push}
 for name, test in tests.items():
     if args.case is None or args.case == name:
         test()

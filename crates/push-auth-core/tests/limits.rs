@@ -64,7 +64,7 @@ async fn redis_never_sees_an_email_or_an_ip() {
     let limits = Limits::new(Arc::new(counter));
     let ip: IpAddr = "203.0.113.7".parse().unwrap();
     limits
-        .check(Action::Login, Some(ip), Some("alice@example.com"))
+        .check(Action::LOGIN, Some(ip), Some("alice@example.com"))
         .await
         .unwrap();
     let mut connection = redis::Client::open(url.as_str())
@@ -97,7 +97,7 @@ async fn without_redis_requests_are_refused_quickly_and_may_be_retried() {
     let limits = Limits::new(Arc::new(counter));
     let started = Instant::now();
     let refused = limits
-        .check(Action::Login, None, Some("alice@example.com"))
+        .check(Action::LOGIN, None, Some("alice@example.com"))
         .await;
     assert_eq!(refused, Err(AuthError::Unavailable));
     assert!(refused.unwrap_err().retryable());

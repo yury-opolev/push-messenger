@@ -992,3 +992,61 @@ message HideCallRequest {
 }
 
 message HideCallResponse {}
+
+// The web push subscription of one signed-in device, for auth-svc's
+// /v1/devices/current/push. Served on the Directory listener with auth-svc's internal token;
+// without it the call is UNAUTHENTICATED. auth-svc takes the device from the access token.
+// While web push is off every call is UNIMPLEMENTED, as it is in a version without this
+// service. Malformed ids are INVALID_ARGUMENT.
+service PushSubscriptions {
+  // The server's public key, and the switches of the device when it is subscribed.
+  rpc Get(PushDevice) returns (PushSubscriptionState);
+  // Subscribes the device or renews its subscription; the app calls it at each start, since
+  // one that is not renewed for 30 days ends. Another device with the same endpoint loses it.
+  // INVALID_ARGUMENT starts its message with the wrong field: "endpoint: ", "p256dh: " or
+  // "auth: ". UNAVAILABLE (DEVICE_NOT_READY) while the worker has not relayed the device yet, and
+  // for 30 seconds after a password reset, since the call may have been allowed before it;
+  // PERMISSION_DENIED for a revoked device or one of another user.
+  rpc Put(PutPushSubscriptionRequest) returns (PutPushSubscriptionReply);
+  // Removes the subscription. Repeatable.
+  rpc Delete(PushDevice) returns (DeletePushSubscriptionReply);
+}
+
+message PushDevice {
+  bytes user_id = 1;
+  bytes device_id = 2;
+}
+
+// What the device wants to be told about.
+message PushSwitches {
+  bool calls = 1;
+  bool missed_calls = 2;
+  bool messages = 3;
+}
+
+message PushSubscriptionState {
+  // The VAPID public key that the browser subscribes with, in base64url.
+  string public_key = 1;
+  // Absent while the device is not subscribed.
+  PushSwitches switches = 2;
+}
+
+// The endpoint and the keys are secrets of the device: its Debug output leaves them out.
+message PutPushSubscriptionRequest {
+  PushDevice device = 1;
+  // The https address that the browser got from its push service.
+  string endpoint = 2;
+  // The browser's public key: an uncompressed P-256 point, 65 bytes.
+  bytes p256dh = 3;
+  // The browser's authentication secret, 16 bytes.
+  bytes auth = 4;
+  PushSwitches switches = 5;
+}
+
+message PutPushSubscriptionReply {
+  // The key of the caller hashes in this device's notifications, 32 bytes. The same until the
+  // subscription changes. Secret: its Debug output leaves it out.
+  bytes who_key = 1;
+}
+
+message DeletePushSubscriptionReply {}

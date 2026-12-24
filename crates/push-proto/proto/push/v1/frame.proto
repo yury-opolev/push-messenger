@@ -1260,7 +1260,8 @@ enum CallEndReason {
   // The call broke: a party hung up reporting a failure, or a party's device stayed
   // disconnected longer than the grace period (30 s by default).
   CALL_END_REASON_FAILED = 6;
-  // The callee has no calls-capable device online.
+  // The callee has no calls-capable device online, and web push reaches none of their devices.
+  // Mostly at once. After a short ringing when the push services refused every push.
   CALL_END_REASON_UNREACHABLE = 7;
 }
 
@@ -1290,7 +1291,8 @@ enum CallStatus {
   CALL_STATUS_ACTIVE = 2;
 }
 
-// Calls a contact: their calls-capable online devices ring. Answered by nothing when it
+// Calls a contact: their calls-capable online devices ring. With web push on, their devices
+// that subscribed ring too, also when none is online. Answered by nothing when it
 // rings (the callee's CallAccepted, or a CallEnded, follows), by CallEnded BUSY or
 // UNREACHABLE when it cannot ring, or by CallError: NOT_CONTACT (not an accepted contact,
 // a block either way, an agent rule, or no such user, indistinguishable), INVALID,
@@ -1377,7 +1379,8 @@ message CallRenegotiate {
   CallSdpType type = 3;
 }
 
-// A call rings. Sent to every calls-capable online device of the callee. Ring for
+// A call rings. Sent to every calls-capable online device of the callee. A device that comes
+// online while the call rings, for example after a web push, gets it in CallSync. Ring for
 // expires_in_ms from receipt; stop on CallTaken or CallEnded.
 message CallIncoming {
   bytes call_id = 1;

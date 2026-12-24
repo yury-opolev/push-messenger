@@ -52,7 +52,7 @@ pub(crate) async fn identify(
     } = state;
     let provider = authenticator.provider();
     let ip = client_ip(&api, request.headers(), request.extensions());
-    api.limits.check(Action::EntraSignIn, ip, None).await?;
+    api.limits.check(Action::ENTRA_SIGN_IN, ip, None).await?;
     let (parts, body) = request.into_parts();
     let bytes = to_bytes(body, MAX_BODY_BYTES)
         .await
@@ -109,7 +109,7 @@ pub(crate) async fn identify(
     let mut request = Request::from_parts(parts, Body::from(bytes));
     request.extensions_mut().insert(principal);
     api.limits
-        .check(Action::EntraAccount, None, Some(&account))
+        .check(Action::ENTRA_ACCOUNT, None, Some(&account))
         .await?;
     Ok(next.run(request).await)
 }

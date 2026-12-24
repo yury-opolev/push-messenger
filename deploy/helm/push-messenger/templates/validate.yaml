@@ -6,6 +6,7 @@
 {{- include "push.checkIngress" . -}}
 {{- include "push.checkDatastores" . -}}
 {{- include "push.checkCalls" . -}}
+{{- include "push.checkWebPush" . -}}
 {{- include "push.checkAgents" . -}}
 {{- include "push.checkAttachments" . -}}
 {{- include "push.checkAudit" . -}}

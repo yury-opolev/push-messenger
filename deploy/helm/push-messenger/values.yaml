@@ -546,6 +546,19 @@ calls:
         # The key with its auth token (default turn-twilio-token).
         authTokenSecret: ""
 
+# Web push (docs/web-push.md): a call also rings on devices where the web app is closed. Off by
+# default. Needs calls.enabled and the application secret web-push-private-key, which only
+# message-svc gets. The chart never generates it. Add it to the Secret first, also to the one
+# that the chart makes (push-secrets), and then turn web push on.
+webPush:
+  enabled: false
+  # An https: or a mailto: address at which a push service can reach you. Required. The push
+  # services see it, so use the address of your site rather than one of a person.
+  subject: ""
+  # The push services to use: google (Chrome), apple (Safari), microsoft (Edge), mozilla
+  # (Firefox). A browser of another one cannot subscribe.
+  services: [google, apple, microsoft]
+
 # Audit trail (docs/audit-trail.md). Off by default: nothing is recorded and deletes erase.
 # Change it through a reviewed deploy. The chart refuses the settings push-audit refuses.
 # Only with auditService.enabled do push-audit and message-svc read them.
@@ -905,6 +918,8 @@ secrets:
     turn-twilio-token: turn-twilio-token
     # message-svc only, with attachments.enabled.
     attachment-link-key: attachment-link-key
+    # message-svc only, with webPush.enabled.
+    web-push-private-key: web-push-private-key
     # Filenames inside attachments.storageSecrets.volume, NOT secrets.volume.
     attachment-kek: attachment-kek
     attachment-kek-secondary: attachment-kek-secondary
@@ -959,6 +974,9 @@ networkPolicy:
     # CIDRs auth-svc alone may reach on 443 to fetch the keys of the OpenID providers
     # (auth.signIn.oidc.providers): the ranges of each jwksUrl's host.
     oidcCidrs: []
+    # CIDRs message-svc alone may reach on 443 to hand pushes to the push services
+    # (webPush.enabled): their public ranges. A range that holds a private address is refused.
+    webPushCidrs: []
     # Raw NetworkPolicyEgressRule objects added to every application policy.
     # Use httpsCidrs for attachment storage, KMS/Key Vault and identity endpoints on 443;
     # use extra for non-443 endpoints (e.g. development MinIO or IMDS).

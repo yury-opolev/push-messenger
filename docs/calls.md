@@ -60,9 +60,11 @@ short, a browser client:
 lines ([§14](#14-browser-recipe)).
 
 Clients get their ICE servers (STUN and TURN, with short-lived credentials) from
-`GET /v1/calls/ice-servers` ([§13.1](#131-the-api)). Video, group calls,
-ringing through push notifications and recording are not available; the wire leaves room
-for them (spec §4.8).
+`GET /v1/calls/ice-servers` ([§13.1](#131-the-api)). Video, group calls and recording are
+not available; the wire leaves room for them (spec §4.8).
+
+A call can also ring in a browser whose web app is closed. That is web push, it is off by
+default, and [web-push.md](web-push.md) describes it.
 
 ## 2. Enabling calls
 
@@ -86,7 +88,8 @@ See [§10](#10-configuration) for the other values.
   `CallError NOT_AVAILABLE`.
 - Right after `Ready`, every calls-active connection receives one `CallSync`.
 - A callee with no calls-active device online cannot ring: the invite is answered at once
-  with `CallEnded UNREACHABLE`.
+  with `CallEnded UNREACHABLE`. With [web push](web-push.md) on, a device that subscribed
+  rings without a connection.
 - Old clients never receive call frames: they do not advertise the capability.
 
 ## 4. Wire frames
@@ -239,7 +242,7 @@ How a call ends (`CallEnded.reason`):
 | `CANCELLED` | the caller sent `CallCancel` (or `CallHangup`) while ringing | the caller's device and the ringing devices |
 | `BUSY` | the callee is in a call or ringing for one (immediate answer to the invite), or a ringing device declined with `BUSY` | the caller's device (and the ringing devices for a decline) |
 | `FAILED` | a party hung up with `FAILED`, or a party device stayed disconnected longer than `calls.disconnectGraceSeconds` (also the caller's device while ringing) | every device involved (`duration_s` once answered) |
-| `UNREACHABLE` | the callee has no calls-active device online (immediate answer to the invite) | the caller's device |
+| `UNREACHABLE` | the callee has no calls-active device online, and [web push](web-push.md) reaches none (mostly the immediate answer to the invite) | the caller's device |
 
 `duration_s` counts whole seconds from the answer to the end and is set only for calls
 that were answered. A block does not end a call already ringing or active; it prevents the
@@ -332,6 +335,8 @@ sequenceDiagram
 
 **Unreachable.** No device of the callee is calls-active (offline, or only clients without
 call support): the invite is answered at once. The callee gets no history row for it.
+With [web push](web-push.md) on, a subscribed device rings instead. The caller gets
+`UNREACHABLE` some seconds later when no push could be handed over.
 
 ```mermaid
 sequenceDiagram
@@ -540,6 +545,7 @@ Chart values (validated by the chart and by the services at start):
 | `calls.attemptsPerHour` | `30` | integer 1–1000 | `PUSH_CALLS_ATTEMPTS_PER_HOUR` (gateway) |
 | `calls.historyDays` | `90` | integer 1–3650 | `PUSH_CALLS_HISTORY_DAYS` (message-svc): call history retention, applied whether calls are enabled or not |
 | `calls.turn.*` | `mode: internal` | see [§13.3](#133-chart-values) | `PUSH_TURN_*` (auth-svc), the coturn objects |
+| `webPush.*` | `enabled: false` | see [web-push.md](web-push.md#2-set-up) | `PUSH_WEB_PUSH_*` (message-svc) |
 
 The chart refuses an invalid value naming it, for example `"calls.historyDays must be an integer from 1 to 3650"`; the services refuse it at start naming the variable.
 
@@ -600,7 +606,7 @@ Labels are reasons, codes and frame kinds only, never call content.
 | `push_call_history_write_failures_total` | counter | — (ended calls whose history rows could not be stored after 3 attempts; also with calls disabled) |
 
 Rate-limited invites are refused by the gateway before they reach message-svc and are not
-counted here.
+counted here. Web push has a metric of its own ([web-push.md](web-push.md#7-metrics)).
 
 auth-svc serves its TURN credential counters the same way, at `GET /metrics` on its
 health port (8081; empty without TURN settings), labelled by `mode` (`internal`,
@@ -1456,7 +1462,7 @@ gathered, the pair selected, and bytes sent and received per direction.
 | Symptom | Likely cause | Check / fix |
 |---|---|---|
 | No call button / `NOT_AVAILABLE` | the connection is not calls-active | `Identify` lists `CAPABILITY_CALLS`? `Ready` lists it? `calls.enabled` on, every gateway and message-svc replica upgraded ([§2](#2-enabling-calls)) |
-| Invite answered `UNREACHABLE` at once | the callee has no calls-active device online | the callee's app must advertise the capability and be connected |
+| Invite answered `UNREACHABLE` at once | the callee has no calls-active device online and none that [web push](web-push.md) reaches | the callee's app must advertise the capability and be connected, or subscribe to web push |
 | Invite refused `NOT_CONTACT` | not accepted contacts, a block, or an agent rule | accept the contact request first |
 | Invite refused `NOT_ALLOWED` | caller and callee are both agents | agents never call each other; use messages and cards |
 | An agent's invite refused `NOT_ALLOWED_BY_OWNER` or `WAITING_FOR_OWNER` | the owner's call policy for the agent is `off` or `ask` | the owner changes the policy, or approves the waiting call (`action_id`) and the agent calls again within 15 minutes |

@@ -108,6 +108,7 @@ use crate::model::{
     OutgoingError, OutgoingKind, OutgoingState, PublisherOwner, StoredTemplate, TemplateEvent,
     TemplateStatus,
 };
+use crate::push_subscriptions::PushSubscriptionStore;
 use crate::stops::StopTx;
 use crate::templates::TemplateRef;
 
@@ -120,7 +121,9 @@ pub enum InsertOutcome {
 }
 
 #[async_trait]
-pub trait Store: AttachmentStore + AttachmentFileStore + UploadSessionStore + Send + Sync {
+pub trait Store:
+    AttachmentStore + AttachmentFileStore + UploadSessionStore + PushSubscriptionStore + Send + Sync
+{
     type Tx: Tx;
 
     async fn begin(&self) -> DomainResult<Self::Tx>;
@@ -149,7 +152,9 @@ pub trait Tx: AuditTx + AuditBackfillTx + ScanTx + StopTx + Send {
     async fn record_agent_owner(&mut self, agent: UserId, owner: UserId) -> DomainResult<bool>;
     async fn user_exists(&mut self, user: UserId) -> DomainResult<bool>;
     /// Records that `user`'s password was reset at `at`, keeping the latest time, and
-    /// returns the time kept. The user must exist.
+    /// returns the time kept. Also deletes the user's push subscriptions from before it
+    /// ([`push_subscriptions_reset_until`](crate::push_subscriptions_reset_until)), so the
+    /// caller holds the user's lock. The user must exist.
     async fn record_password_reset(
         &mut self,
         user: UserId,
@@ -162,7 +167,7 @@ pub trait Tx: AuditTx + AuditBackfillTx + ScanTx + StopTx + Send {
     /// different users. Fails with `DomainError::Store` if the device is new and the user
     /// is not known.
     async fn insert_device(&mut self, device: DeviceId, user: UserId) -> DomainResult<bool>;
-    /// Marks a device revoked. A no-op for an unknown device.
+    /// Marks a device revoked and deletes its push subscription. A no-op for an unknown device.
     async fn revoke_device(&mut self, device: DeviceId) -> DomainResult<()>;
     /// The owner of a device, active or revoked; `None` if the device is unknown.
     async fn device_user(&mut self, device: DeviceId) -> DomainResult<Option<UserId>>;
@@ -497,7 +502,8 @@ pub trait Tx: AuditTx + AuditBackfillTx + ScanTx + StopTx + Send {
     /// Group `peer_deleted` is always false. `changed_at` is the later of the last view
     /// change and the direct peer's deletion. The order is unspecified.
     async fn conversation_flags(&mut self, user: UserId) -> DomainResult<Vec<ConversationFlags>>;
-    /// Records that `user`'s account was deleted at `at`. Returns whether it was recorded
+    /// Records that `user`'s account was deleted at `at` and deletes their push
+    /// subscriptions. The caller holds the user's lock. Returns whether it was recorded
     /// now: a repeated call keeps the first time and returns `false`. Fails with
     /// `DomainError::Store` when `user` is not known.
     async fn mark_user_deleted(&mut self, user: UserId, at: DateTime<Utc>) -> DomainResult<bool>;

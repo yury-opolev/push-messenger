@@ -223,7 +223,11 @@ pub(super) fn with_owners(auth: Auth, owners: Arc<Stub>) -> Router {
     with_owners_hiding(auth, owners, Vec::new())
 }
 
-fn with_owners_hiding(auth: Auth, owners: Arc<Stub>, hidden: Vec<Uuid>) -> Router {
+fn with_owners_hiding(
+    auth: Auth,
+    owners: Arc<dyn crate::AgentOwnerApi>,
+    hidden: Vec<Uuid>,
+) -> Router {
     router(Api {
         auth,
         limits: Limits::new(Arc::new(MemoryCounter::default())),
@@ -232,6 +236,7 @@ fn with_owners_hiding(auth: Auth, owners: Arc<Stub>, hidden: Vec<Uuid>) -> Route
         templates: Arc::new(crate::templates::NoTemplates),
         call_history: Arc::new(crate::calls::NoCalls),
         agent_owners: owners,
+        push_subscriptions: Arc::new(crate::NoPushSubscriptions),
         turn: Arc::new(crate::turn::Turn::disabled()),
     })
 }
@@ -468,7 +473,7 @@ async fn the_owner_reads_and_sets_the_policy_and_acts_on_requests() {
     });
     // The agent asked `unseen`, who never answered: the agent may not see their profile,
     // so neither may its owner.
-    let api = with_owners_hiding(auth.clone(), Arc::clone(&stub), vec![unseen.user_id]);
+    let api = with_owners_hiding(auth.clone(), stub.clone(), vec![unseen.user_id]);
     let token = owner.access_token.as_str();
     let base = format!("/v1/agents/{agent}");
 
@@ -827,7 +832,7 @@ async fn the_owner_lists_approves_and_declines_the_agents_waiting_actions() {
     let unseen = super::password_user(&auth, &world.pool, "unseen", 1)
         .await
         .remove(0);
-    let api = with_owners_hiding(auth.clone(), Arc::clone(&stub), vec![unseen.user_id]);
+    let api = with_owners_hiding(auth.clone(), stub.clone(), vec![unseen.user_id]);
     let waiting =
         |action_id, kind, target: Option<Uuid>, title: Option<&str>, members| OutgoingAction {
             action_id,
@@ -985,6 +990,7 @@ async fn an_approval_answers_even_when_profiles_cannot_be_read() {
         templates: Arc::new(crate::templates::NoTemplates),
         call_history: Arc::new(crate::calls::NoCalls),
         agent_owners: stub,
+        push_subscriptions: Arc::new(crate::NoPushSubscriptions),
         turn: Arc::new(crate::turn::Turn::disabled()),
     });
     let (status, approved) = call(
@@ -1029,16 +1035,7 @@ async fn the_new_owner_routes_are_unavailable_without_message_svc() {
     )
     .await;
     let agent = reservation["user_id"].as_str().unwrap().to_owned();
-    let api = router(Api {
-        auth,
-        limits: Limits::new(Arc::new(MemoryCounter::default())),
-        client_ip_header: None,
-        directory: Arc::new(AllBut(Vec::new())),
-        templates: Arc::new(crate::templates::NoTemplates),
-        call_history: Arc::new(crate::calls::NoCalls),
-        agent_owners: Arc::new(crate::owners::NoAgentOwners),
-        turn: Arc::new(crate::turn::Turn::disabled()),
-    });
+    let api = with_owners_hiding(auth, Arc::new(crate::owners::NoAgentOwners), Vec::new());
     let action = Uuid::now_v7().to_string();
     for (method, path, body) in routes(&agent, &action).into_iter().skip(11) {
         let (status, answer) = call(&api, method, &path, &owner.access_token, body).await;

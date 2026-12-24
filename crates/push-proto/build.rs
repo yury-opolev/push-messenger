@@ -9,6 +9,11 @@ fn main() -> io::Result<()> {
     config.protoc_executable(protoc);
     // Download chunks are slices of the loaded attachment, not copies.
     config.bytes([".push.internal.v1.DownloadPart.chunk"]);
+    // They hold secrets; `src/secret_debug.rs` writes their `Debug`.
+    config.skip_debug([
+        ".push.internal.v1.PutPushSubscriptionRequest",
+        ".push.internal.v1.PutPushSubscriptionReply",
+    ]);
     tonic_prost_build::configure().compile_with_config(
         config,
         &[

@@ -119,7 +119,7 @@ pub enum CallEndReason {
     /// The call broke: a party reported a failure, or a party's device went away. Also
     /// any reason this client does not know.
     Failed,
-    /// The callee has no calls-capable device online.
+    /// The callee has no calls-capable device online, and web push reaches none of them.
     Unreachable,
 }
 

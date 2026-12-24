@@ -112,6 +112,9 @@ spec:
             # Call history retention, also with calls disabled.
             - name: PUSH_CALLS_HISTORY_DAYS
               value: {{ int .Values.calls.historyDays | quote }}
+            {{- with include "push.webPushEnv" . }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
             # How long a refused request to an agent stays pending (agent connections).
             - name: PUSH_AGENT_REFUSAL_MIN_S
               value: {{ int .Values.agents.refusalMinSeconds | quote }}

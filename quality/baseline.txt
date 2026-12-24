@@ -18,7 +18,7 @@ cognitive	crates/push-auth-core claims	23
 cognitive	crates/push-auth-core deletion_serializes_with_registration_refresh_and_reauthentication (tests)	13
 cognitive	crates/push-auth-core recheck	11
 cognitive	crates/push-auth-core request_headers	13
-cognitive	crates/push-auth-core serve_with	30
+cognitive	crates/push-auth-core serve_with	29
 cognitive	crates/push-auth-core usable	11
 cognitive	crates/push-auth-core validate	11
 cognitive	crates/push-auth-core verify	12
@@ -148,7 +148,6 @@ cognitive	crates/push-media jpeg	12
 cognitive	crates/push-media strip	20
 cognitive	crates/push-message-svc AttachmentBytes::repair	13
 cognitive	crates/push-message-svc ByteConfig::from_lookup	12
-cognitive	crates/push-message-svc CallService::invite	18
 cognitive	crates/push-message-svc attachment_operation	12
 cognitive	crates/push-message-svc chart_rendered_object_store_environment_parses (tests)	12
 cognitive	crates/push-message-svc each_listener_serves_only_its_own_api (tests)	11
@@ -218,8 +217,6 @@ cyclomatic	apps/push-agent-tray peek	11
 cyclomatic	apps/push-agent-tray refresher	21
 cyclomatic	bindings/ffi event	22
 cyclomatic	crates/push-agent-key status_name	21
-cyclomatic	crates/push-auth-core Action::limits	16
-cyclomatic	crates/push-auth-core Action::name	17
 cyclomatic	crates/push-auth-core Auth::refresh	12
 cyclomatic	crates/push-auth-core Auth::reserve_agent	11
 cyclomatic	crates/push-auth-core EntraSignIn::verified	15
@@ -236,7 +233,7 @@ cyclomatic	crates/push-auth-core deletion_serializes_with_registration_refresh_a
 cyclomatic	crates/push-auth-core email	11
 cyclomatic	crates/push-auth-core identify	14
 cyclomatic	crates/push-auth-core recheck	16
-cyclomatic	crates/push-auth-core serve_with	24
+cyclomatic	crates/push-auth-core serve_with	23
 cyclomatic	crates/push-auth-core validate	12
 cyclomatic	crates/push-auth-core verify	13
 cyclomatic	crates/push-blob <ObjectBlobStore as BlobStore>::get	11
@@ -357,7 +354,6 @@ cyclomatic	crates/push-mcp-connections validate	20
 cyclomatic	crates/push-mcp-connections write_tree	15
 cyclomatic	crates/push-media strip	13
 cyclomatic	crates/push-message-svc ByteConfig::from_lookup	11
-cyclomatic	crates/push-message-svc CallService::invite	14
 cyclomatic	crates/push-message-svc RedisCalls::apply	11
 cyclomatic	crates/push-message-svc answer	27
 cyclomatic	crates/push-message-svc domain_error	39
@@ -489,11 +485,11 @@ file-lines	apps/push-agent-tray/src/commands.rs	528
 file-lines	bindings/c/src/client.rs	892
 file-lines	bindings/c/src/lib.rs	504
 file-lines	bindings/node/src/client.rs	653
-file-lines	crates/push-auth-core/src/api.rs	912
+file-lines	crates/push-auth-core/src/api.rs	829
 file-lines	crates/push-auth-core/src/devices.rs	534
 file-lines	crates/push-auth-core/src/entra/mod.rs (tests)	1073
 file-lines	crates/push-auth-core/src/owners.rs	1154
-file-lines	crates/push-auth-core/src/tests/agents.rs (tests)	1593
+file-lines	crates/push-auth-core/src/tests/agents.rs (tests)	1569
 file-lines	crates/push-blob/src/config.rs	669
 file-lines	crates/push-bridge/src/coda/backend.rs	1362
 file-lines	crates/push-bridge/src/coda/backend/tests.rs (tests)	1572
@@ -511,7 +507,7 @@ file-lines	crates/push-bridge/src/voice/adapter/link.rs	736
 file-lines	crates/push-bridge/src/voice/adapter/router.rs	911
 file-lines	crates/push-domain/src/calls/machine.rs	679
 file-lines	crates/push-domain/src/calls/tests/machine.rs (tests)	1545
-file-lines	crates/push-domain/src/memory.rs	2002
+file-lines	crates/push-domain/src/memory.rs	1996
 file-lines	crates/push-domain/src/model.rs	570
 file-lines	crates/push-domain/src/templates/definition.rs	820
 file-lines	crates/push-gateway/src/hub.rs	543
@@ -522,12 +518,10 @@ file-lines	crates/push-load/src/calls.rs (tests)	1241
 file-lines	crates/push-mcp-connections/src/runtime.rs	817
 file-lines	crates/push-mcp-connections/src/runtime/tests.rs (tests)	1935
 file-lines	crates/push-message-svc/src/attachments/tests.rs (tests)	1412
-file-lines	crates/push-message-svc/src/calls/mod.rs	678
 file-lines	crates/push-message-svc/src/grpc.rs	512
 file-lines	crates/push-message-svc/src/requests/tests.rs (tests)	1476
-file-lines	crates/push-message-svc/src/server.rs	525
 file-lines	crates/push-message-svc/tests/calls_service.rs (tests)	1270
-file-lines	crates/push-message-svc/tests/service.rs (tests)	1115
+file-lines	crates/push-message-svc/tests/service.rs (tests)	1097
 file-lines	crates/push-sdk/src/auth.rs	621
 file-lines	crates/push-sdk/src/client.rs	650
 file-lines	crates/push-sdk/src/connection.rs	683
@@ -537,7 +531,7 @@ file-lines	crates/push-sdk/src/media/driver.rs	700
 file-lines	crates/push-sdk/src/owners.rs	632
 file-lines	crates/push-sdk/src/store.rs	859
 file-lines	crates/push-sdk/src/testing.rs	899
-file-lines	crates/push-store/src/store.rs	2105
+file-lines	crates/push-store/src/store.rs	2088
 file-lines	crates/push-testkit/src/scenarios/outgoing.rs (tests)	1035
 file-lines	crates/push-tray-core/src/glyph.rs	683
 file-lines	crates/push-tray-core/src/supervisor.rs	1206
@@ -563,7 +557,7 @@ function-lines	crates/push-auth-core TurnSettings::from_lookup	93
 function-lines	crates/push-auth-core ValidatorSettings::from_lookup	122
 function-lines	crates/push-auth-core check_overrides	62
 function-lines	crates/push-auth-core identify	71
-function-lines	crates/push-auth-core serve_with	247
+function-lines	crates/push-auth-core serve_with	223
 function-lines	crates/push-auth-core validate	82
 function-lines	crates/push-auth-core verify	64
 function-lines	crates/push-blob <ObjectBlobStore as BlobStore>::put	97
@@ -624,16 +618,14 @@ function-lines	crates/push-mcp-connections parse_callback	70
 function-lines	crates/push-mcp-connections private_redirect	81
 function-lines	crates/push-mcp-connections store_worker	68
 function-lines	crates/push-mcp-connections validate	65
-function-lines	crates/push-message-svc CallService::commit	75
-function-lines	crates/push-message-svc CallService::invite	105
-function-lines	crates/push-message-svc Config::from_lookup	107
+function-lines	crates/push-message-svc Config::from_lookup	101
 function-lines	crates/push-message-svc Metrics::render	66
 function-lines	crates/push-message-svc answer	161
 function-lines	crates/push-message-svc attachment_operation	66
 function-lines	crates/push-message-svc frame_event	73
 function-lines	crates/push-message-svc get_presence	68
 function-lines	crates/push-message-svc notifications	146
-function-lines	crates/push-message-svc serve	315
+function-lines	crates/push-message-svc serve	289
 function-lines	crates/push-message-svc signal	84
 function-lines	crates/push-sdk <CallEvent as Debug>::fmt	70
 function-lines	crates/push-sdk AuthApi::agent_history	66
@@ -690,8 +682,6 @@ parameters	crates/push-load refresh_all (tests)	6
 parameters	crates/push-mcp-connections consume	6
 parameters	crates/push-mcp-connections token_response	6
 parameters	crates/push-message-svc AttachmentBytes::new	6
-parameters	crates/push-message-svc CallService::not_ringing	6
-parameters	crates/push-message-svc audit_end	6
 parameters	crates/push-sdk Connection::new	7
 parameters	crates/push-sdk Store::queue_change	7
 parameters	crates/push-sdk Store::queue_content	6
@@ -741,7 +731,7 @@ statements	apps/push-agent-tray refresher	49
 statements	apps/push-agent-tray switch_over	47
 statements	crates/push-auth-core Auth::refresh	43
 statements	crates/push-auth-core Config::from_lookup	44
-statements	crates/push-auth-core serve_with	84
+statements	crates/push-auth-core serve_with	80
 statements	crates/push-blob EncryptedBlobStore::get_at	51
 statements	crates/push-bridge <CodaBackend as Backend>::command	52
 statements	crates/push-bridge Router::on_audio	42
@@ -756,7 +746,7 @@ statements	crates/push-gateway serve	49
 statements	crates/push-mcp-connections Manager::sign_in	48
 statements	crates/push-mcp-connections consume	41
 statements	crates/push-mcp-connections validate	43
-statements	crates/push-message-svc serve	117
+statements	crates/push-message-svc serve	113
 statements	crates/push-sdk Connection::run	55
 statements	crates/push-sdk FakeAuth::start	107
 statements	crates/push-tray-core PathParser::run	49

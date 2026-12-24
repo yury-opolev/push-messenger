@@ -180,6 +180,9 @@ where
     /// keep a device signed in. `reset_at` is auth-svc's time, the clock of the tokens'
     /// `iat`; an event from before auth-svc sent it (`None`) takes message-svc's clock.
     ///
+    /// The user's push subscriptions from before the reset go: whoever knew the old password
+    /// may have stored an address of their own.
+    ///
     /// The devices stay registered. Idempotent and correct in any order: the user is
     /// recorded if message-svc has not heard of them yet, the latest reset is kept, so a
     /// redelivered or older event moves nothing (except one without `reset_at`, which
@@ -193,6 +196,7 @@ where
         let reset_at = reset_at.unwrap_or_else(|| self.clock.now());
         let mut tx = self.store.begin().await?;
         tx.insert_user(user).await?;
+        tx.lock_users(&[user]).await?;
         let reset_at = tx.record_password_reset(user, reset_at).await?;
         let mut devices = tx.devices_of_user(user).await?;
         tx.commit().await?;

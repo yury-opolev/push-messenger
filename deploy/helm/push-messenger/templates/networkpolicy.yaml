@@ -113,7 +113,7 @@ datastores (bundled: their pods; external: their CIDRs), HTTPS and extra rules. 
 {{- end -}}
 {{- $egressOf = dict
   "auth" (concat (list (dict "peer" "message-svc" "port" 50053)) $postgresTo $redisTo $https $signIn)
-  "message-svc" (concat $postgresTo $redisTo $https)
+  "message-svc" (concat $postgresTo $redisTo $https (include "push.webPushEgress" . | fromJsonArray))
   "gateway" (concat (list (dict "peer" "auth" "port" 8080) (dict "peer" "message-svc" "port" 50051)) $redisTo $https)
   "worker" (concat (list (dict "peer" "message-svc" "port" 50052)) $postgresTo $https)
   "migrate" (concat $postgresTo $https)

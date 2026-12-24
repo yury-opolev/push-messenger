@@ -26,6 +26,7 @@ mod operator_accounts;
 mod operator_people_audit;
 mod owner_policies;
 mod owners;
+mod push;
 mod stops;
 mod switch;
 mod templates;
@@ -158,6 +159,7 @@ fn routes(auth: &Auth) -> Router {
         templates: Arc::new(crate::templates::NoTemplates),
         call_history: Arc::new(crate::calls::NoCalls),
         agent_owners: Arc::new(crate::owners::NoAgentOwners),
+        push_subscriptions: Arc::new(crate::NoPushSubscriptions),
         turn: Arc::new(crate::turn::Turn::disabled()),
     })
 }

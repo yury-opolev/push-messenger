@@ -818,7 +818,7 @@ pub(crate) async fn owner_of(
     let caller = caller(api, headers).await?;
     audit.owner = Some(caller.user_id);
     api.limits
-        .check(Action::AgentOwner, ip, Some(&caller.user_id.to_string()))
+        .check(Action::AGENT_OWNER, ip, Some(&caller.user_id.to_string()))
         .await?;
     let agent: Uuid = agent_id.parse().map_err(|_| AuthError::NotFound)?;
     // Logged on a refusal too, so probing shows which ids were tried.

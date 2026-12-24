@@ -312,6 +312,7 @@ async fn deleting_an_agent_logs_to_the_log_crate_without_a_subscriber() {
         templates: Arc::new(NoTemplates),
         call_history: Arc::new(NoCalls),
         agent_owners: Arc::new(NoAgentOwners),
+        push_subscriptions: Arc::new(push_auth_core::NoPushSubscriptions),
         turn: Arc::new(Turn::disabled()),
     });
     let token = admin_token(&world).await;

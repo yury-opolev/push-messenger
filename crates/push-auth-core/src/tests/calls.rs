@@ -95,6 +95,7 @@ fn public(world: &World, call_history: Arc<dyn CallLog>) -> Router {
         templates: Arc::new(NoTemplates),
         call_history,
         agent_owners: Arc::new(crate::owners::NoAgentOwners),
+        push_subscriptions: Arc::new(crate::NoPushSubscriptions),
         turn: Arc::new(crate::turn::Turn::disabled()),
     })
 }

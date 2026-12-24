@@ -13,13 +13,9 @@ use push_credentials::startup::{redis_permanent, retry};
 use push_credentials::{
     AuthMode, AzureConfig, RedisConnector, Rejected, ReloadableSecret, SecretReloader,
 };
-use push_domain::DomainError;
+use push_domain::{DomainError, SystemClock};
 use push_proto::internal::v1::accounts_server::AccountsServer;
-use push_proto::internal::v1::agent_owners_server::AgentOwnersServer;
-use push_proto::internal::v1::calls_server::CallsServer;
-use push_proto::internal::v1::directory_server::DirectoryServer;
 use push_proto::internal::v1::messaging_server::MessagingServer;
-use push_proto::internal::v1::templates_server::TemplatesServer;
 use push_store::{Connector, PgStore, is_permanent_startup, tokens_for};
 use tokio::task::JoinSet;
 use tokio_stream::wrappers::TcpListenerStream;
@@ -29,13 +25,17 @@ use crate::Listeners;
 use crate::attachment_settings::attachment_settings;
 use crate::attachment_tasks::spawn_attachment_tasks;
 use crate::attachments::{AttachmentsApi, attachment_routes};
-use crate::calls::{CallHistory, CallHistoryApi, CallService, CallsApi, RedisCalls};
+use crate::call_engine::{CallParts, subscription_settings};
+use crate::calls::{CallHistory, CallsApi, RedisCalls};
 use crate::config::{Config, token_pair};
-use crate::grpc::{AccountsApi, DirectoryApi, InternalToken, InternalTokens, MessagingApi};
+use crate::directory_server::DirectoryApis;
+use crate::grpc::{AccountsApi, InternalToken, InternalTokens, MessagingApi};
 use crate::metrics::Metrics;
 use crate::notify::RedisNotifier;
 use crate::owners::{AgentOwnersApi, run_refusal_sweeper};
-use crate::templates::{TemplatesApi, seeding_is_permanent};
+use crate::push_retention::spawn_push_retention;
+use crate::push_rpc::PushSubscriptionsApi;
+use crate::templates::seeding_is_permanent;
 
 /// How long to wait before trying an unreachable dependency again.
 const RETRY_DELAY: Duration = Duration::from_secs(2);
@@ -217,21 +217,13 @@ pub async fn serve(
         call_notifier.clone(),
         Arc::clone(&ready.metrics),
     ));
-    let calls = ready.calls.as_ref().map(|redis| {
-        let _ = redis.set(call_notifier.calls());
-        tracing::info!(
-            ring_s = config.calls.ring.as_secs(),
-            grace_s = config.calls.grace.as_secs(),
-            "calls are enabled"
-        );
-        Arc::new(CallService::new(
-            Arc::clone(&messaging),
-            call_notifier.calls(),
-            call_notifier.clone(),
-            config.calls.timing(),
-            Arc::clone(&ready.metrics),
-        ))
-    });
+    let calls = CallParts {
+        messaging: &messaging,
+        store: &store,
+        notifier: &call_notifier,
+        metrics: &ready.metrics,
+    }
+    .start(&config, ready.calls.as_deref())?;
     let mut messaging_api = MessagingApi::with_presence(Arc::clone(&messaging), presence);
     if let Some(calls) = &calls {
         messaging_api = messaging_api.with_calls(Arc::clone(calls) as Arc<dyn CallsApi>);
@@ -316,7 +308,10 @@ pub async fn serve(
                 shutdown.clone().cancelled_owned(),
             ),
     );
-    tracing::info!(addr = %config.directory_grpc_addr, "serving Directory, Templates, Calls and AgentOwners gRPC");
+    tracing::info!(addr = %config.directory_grpc_addr, "serving Directory, Templates, Calls, AgentOwners and PushSubscriptions gRPC");
+    let push_settings = subscription_settings(config.web_push.as_ref());
+    let push = PushSubscriptionsApi::new(store.clone(), SystemClock, push_settings);
+    let auth_apis = DirectoryApis::new(&messaging, &history, owners_api, push);
     let directory_token = with_tokens(
         InternalToken::directory(config.directory_token)
             .with_secondary(config.directory_token_secondary),
@@ -324,35 +319,14 @@ pub async fn serve(
     );
     servers.spawn(
         tonic::transport::Server::builder()
-            .add_service(DirectoryServer::with_interceptor(
-                DirectoryApi::new(Arc::clone(&messaging)),
-                directory_token.clone(),
-            ))
-            .add_service(TemplatesServer::with_interceptor(
-                TemplatesApi::new(Arc::clone(&messaging)),
-                directory_token.clone(),
-            ))
-            .add_service(AgentOwnersServer::with_interceptor(
-                owners_api,
-                directory_token.clone(),
-            ))
-            .add_service(CallsServer::with_interceptor(
-                CallHistoryApi::new(Arc::clone(&history)),
-                directory_token,
-            ))
+            .add_routes(auth_apis.routes(directory_token))
             .serve_with_incoming_shutdown(
                 TcpListenerStream::new(directory),
                 shutdown.clone().cancelled_owned(),
             ),
     );
-    {
-        let shutdown = shutdown.clone();
-        let days = config.calls.history_days;
-        servers.spawn(async move {
-            history.run_retention(days, shutdown).await;
-            Ok(())
-        });
-    }
+    history.spawn_retention(&mut servers, config.calls.history_days, shutdown.clone());
+    spawn_push_retention(&mut servers, store.clone(), SystemClock, shutdown.clone());
     spawn_attachment_tasks(&mut servers, &messaging, scan, &shutdown);
     {
         let shutdown = shutdown.clone();

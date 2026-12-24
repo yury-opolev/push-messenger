@@ -52,6 +52,18 @@ Notable changes for consumers of push-messenger. Newest first.
   an older bridge does not start: choose another mode before you go back to one. An own agent whose text is held back is now
   told so. The tray marks an agent that is in yolo. See docs/agent-bridge.md, "Yolo as the
   default".
+- **Calls ring while the web app is closed (docs/web-push.md).** With web push on, a call reaches
+  a browser that is not open. It is off by default. `webPush.enabled` needs calls, a contact
+  address and a private key that you make (`web-push-private-key`). Add the key to the Secret
+  first, also to the one that the chart makes. Only message-svc gets it.
+  - *Private.* The message is encrypted. It holds no name, no handle and no id of a person or a
+    call. The push service sees a random value, the time and your contact address.
+  - *API.* `GET`, `PUT` and `DELETE /v1/devices/current/push` on auth-svc.
+  - *Chart.* `webPush`, `networkPolicy.egress.webPushCidrs` and
+    `secrets.files.web-push-private-key`. Google, Apple and Microsoft are on by default, and
+    Mozilla when you name it.
+  - *Upgrade.* Migration 0036 adds a table. An older message-svc does not start after it; the
+    guide says how to take it back.
 - **Coda is told in its system context when its chat is recorded.** With Coda 0.1.207 or later,
   the bridge sets the `push.audit` line while the owner's chat is recorded for audit. The line
   says "some" once a contact's recorded chat comes. It is removed when the chat is not recorded.

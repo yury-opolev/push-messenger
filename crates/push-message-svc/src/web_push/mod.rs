@@ -1,0 +1,24 @@
+//! Web Push: messages that reach a browser while the web app is closed.
+//!
+//! [`encrypt`] seals a message so that only the subscribed browser can read it (RFC 8291),
+//! and [`vapid`] signs the header that names this server to the push service (RFC 8292).
+//!
+//! [`who`] tells the device who calls, in a form that only the device can read.
+//!
+//! A user chooses the address of a subscription, so this server could be made to call a
+//! machine it should not reach. Two guards stand against that. [`endpoint`] takes only names of
+//! known push services and never an IP address. The client in [`send`] looks a name up and
+//! connects only to its public addresses.
+
+mod address;
+pub(crate) mod counters;
+pub mod encrypt;
+pub mod endpoint;
+mod resolver;
+pub mod send;
+mod tokens;
+pub mod vapid;
+pub mod who;
+
+#[cfg(test)]
+pub(crate) mod testing;

@@ -468,6 +468,7 @@ jobs:
   # coturn is the image built here from deploy/docker/coturn.Dockerfile (pushed to the kind
   # registry and pinned by its digest), installed without the copy init container
   # (copyBinary false); the upgrade switches to the init container path.
+  # test-web-push-cluster.ps1 then checks the hand-made web push key in the chart's Secret.
   chart-cluster:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -511,6 +512,8 @@ jobs:
           echo "ref=kind-registry:5000/push-coturn:ci@$digest" >> "$GITHUB_OUTPUT"
       - shell: pwsh
         run: ./deploy/helm/test-chart-cluster.ps1 -Context kind-push-chart -CoturnImage '${{ steps.coturn.outputs.ref }}' -CopyBinary $false
+      - shell: pwsh
+        run: ./deploy/helm/test-web-push-cluster.ps1 -Context kind-push-chart
 
   # The coturn image consumers build from deploy/docker/coturn.Dockerfile: the build checks
   # brotli-libs and the capability-free /opt/coturn/bin/turnserver; it runs as coturn's user

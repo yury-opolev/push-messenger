@@ -31,6 +31,7 @@ fn public(world: &World, turn: impl Into<Arc<Turn>>) -> Router {
         templates: Arc::new(NoTemplates),
         call_history: Arc::new(crate::calls::NoCalls),
         agent_owners: Arc::new(crate::owners::NoAgentOwners),
+        push_subscriptions: Arc::new(crate::NoPushSubscriptions),
         turn: turn.into(),
     })
 }

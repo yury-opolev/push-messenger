@@ -262,6 +262,7 @@ fn router_over(auth: &Auth, stub: &Arc<Recording>) -> Router {
         templates: Arc::new(crate::templates::NoTemplates),
         call_history: Arc::new(crate::calls::NoCalls),
         agent_owners: Arc::clone(stub) as Arc<dyn AgentOwnerApi>,
+        push_subscriptions: Arc::new(crate::NoPushSubscriptions),
         turn: Arc::new(crate::turn::Turn::disabled()),
     })
 }

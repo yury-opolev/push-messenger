@@ -289,18 +289,11 @@ async fn enrollment_preserves_admission_and_management_is_rate_limited_without_e
         "exact 600-second database TTL"
     );
     assert_eq!(stored.2, owner.device_id);
-    let denied = router(Api {
-        auth: auth
-            .clone()
+    let denied = setup_router(
+        auth.clone()
             .with_admission(super::RequireGroup::new("not-present")),
-        limits: Limits::new(Arc::new(MemoryCounter::default())),
-        client_ip_header: None,
-        directory: Arc::new(NoDirectory),
-        templates: Arc::new(crate::templates::NoTemplates),
-        call_history: Arc::new(crate::calls::NoCalls),
-        agent_owners: Arc::new(crate::owners::NoAgentOwners),
-        turn: Arc::new(crate::turn::Turn::disabled()),
-    });
+        Arc::new(NoDirectory),
+    );
     let token = app_token(&world, TENANT, Uuid::new_v4());
     let (status, _) = call(
         &denied,
@@ -387,16 +380,7 @@ async fn agent_limit_overrides_effective_limits_and_owner_response() {
         .await
         .unwrap();
     let disabled = auth.clone().with_agents_per_user(0);
-    let disabled_routes = router(Api {
-        auth: disabled.clone(),
-        limits: Limits::new(Arc::new(MemoryCounter::default())),
-        client_ip_header: None,
-        directory: Arc::new(NoDirectory),
-        templates: Arc::new(crate::templates::NoTemplates),
-        call_history: Arc::new(crate::calls::NoCalls),
-        agent_owners: Arc::new(crate::owners::NoAgentOwners),
-        turn: Arc::new(crate::turn::Turn::disabled()),
-    });
+    let disabled_routes = setup_router(disabled.clone(), Arc::new(NoDirectory));
     let (status, list) = call(
         &disabled_routes,
         "GET",
@@ -555,16 +539,7 @@ pub(super) async fn setup_with(
     let owner = password_user(&auth, &world.pool, "owner", 1)
         .await
         .remove(0);
-    let router = router(Api {
-        auth: auth.clone(),
-        limits: Limits::new(Arc::new(MemoryCounter::default())),
-        client_ip_header: None,
-        directory,
-        templates: Arc::new(crate::templates::NoTemplates),
-        call_history: Arc::new(crate::calls::NoCalls),
-        agent_owners: Arc::new(crate::owners::NoAgentOwners),
-        turn: Arc::new(crate::turn::Turn::disabled()),
-    });
+    let router = setup_router(auth.clone(), directory);
     (world, auth, router, owner)
 }
 
@@ -1648,6 +1623,7 @@ fn setup_router(auth: Auth, directory: Arc<dyn crate::Directory>) -> Router {
         templates: Arc::new(crate::templates::NoTemplates),
         call_history: Arc::new(crate::calls::NoCalls),
         agent_owners: Arc::new(crate::owners::NoAgentOwners),
+        push_subscriptions: Arc::new(crate::NoPushSubscriptions),
         turn: Arc::new(crate::turn::Turn::disabled()),
     })
 }
