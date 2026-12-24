@@ -703,7 +703,7 @@ async fn the_owner_view_shows_the_agents_chats_and_has_no_write_path() {
                "sender_id": peer.user_id, "content_type": "text", "body": "secret words",
                "deleted": false, "target_seq": null, "answer_seq": null, "client_ts": null,
                "server_ts": "2026-09-21T14:13:20.000Z", "edited_at": null, "edit_seq": null,
-               "attachments": 0, "attachment_metadata": []})
+               "attachments": 0, "attachment_metadata": [], "reactions": []})
     );
     assert_eq!(
         page["entries"][1]["body"], "[2 images]",

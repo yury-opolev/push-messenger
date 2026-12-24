@@ -231,6 +231,15 @@ fn time(micros: i64) -> Result<String, AuthError> {
         .ok_or_else(|| malformed("a time"))
 }
 
+/// The current reactions to a message, as the owner view lists them.
+fn reactions_json(entry: &Deliver) -> Result<Vec<Value>, AuthError> {
+    entry
+        .reactions
+        .iter()
+        .map(|reaction| Ok(json!({ "user_id": user(&reaction.user_id)?, "emoji": reaction.emoji })))
+        .collect::<Result<Vec<_>, AuthError>>()
+}
+
 /// One history entry as the owner view shows it: what the agent's client gets, with the
 /// body as text (every body is UTF-8: text, a card, an answer or a system event).
 /// The fallback body and attachment count are retained alongside Deliver metadata.
@@ -271,11 +280,6 @@ fn entry_json(entry: &Deliver) -> Result<Value, AuthError> {
             }))
         })
         .collect::<Result<Vec<_>, AuthError>>()?;
-    let reactions = entry
-        .reactions
-        .iter()
-        .map(|reaction| Ok(json!({ "user_id": user(&reaction.user_id)?, "emoji": reaction.emoji })))
-        .collect::<Result<Vec<_>, AuthError>>()?;
     Ok(json!({
         "seq": entry.seq,
         "message_id": user(&entry.message_id)?,
@@ -293,7 +297,7 @@ fn entry_json(entry: &Deliver) -> Result<Value, AuthError> {
         "edit_seq": entry.edit_seq,
         "attachments": entry.attachments.len(),
         "attachment_metadata": attachments,
-        "reactions": reactions,
+        "reactions": reactions_json(entry)?,
     }))
 }
 

@@ -179,27 +179,6 @@ impl State {
         Ok(())
     }
 
-    fn first_live_message(
-        &self,
-        conversation: ConversationId,
-        after: i64,
-        up_to: i64,
-        not_from: Option<UserId>,
-    ) -> Option<i64> {
-        if after >= up_to {
-            return None;
-        }
-        self.entries
-            .range((conversation, after + 1)..=(conversation, up_to))
-            .map(|(_, entry)| entry)
-            .find(|entry| {
-                entry.kind == EntryKind::Message
-                    && entry.deleted_at.is_none()
-                    && not_from.is_none_or(|user| entry.sender_id != user)
-            })
-            .map(|entry| entry.seq)
-    }
-
     fn delivered_seq(&self, conversation: ConversationId, user: UserId) -> i64 {
         self.cursors
             .iter()

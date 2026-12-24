@@ -37,6 +37,8 @@ use tonic::service::interceptor::InterceptedService;
 use tonic::transport::{Channel, Endpoint};
 use uuid::Uuid;
 
+mod shown;
+
 use crate::activity::ActivityLimiter;
 use crate::attachments::{Apis, Attachments, DOWNLOADS_PER_USER, UserDownloads};
 use crate::config::{Config, messaging_token};
@@ -992,15 +994,6 @@ struct Connected {
 }
 
 impl Connected {
-    /// `body` as this connection may see it: without what its client does not show.
-    fn shown(&self, body: Body) -> Body {
-        self.shown.apply(body)
-    }
-
-    fn takes(&self, body: &Body) -> bool {
-        self.session.forwards(body) && self.shown.takes(body)
-    }
-
     /// Does what the session asked for a client frame.
     async fn run(&mut self, step: Step) -> Result<(), Closed> {
         match step {

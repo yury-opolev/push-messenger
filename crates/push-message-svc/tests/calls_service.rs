@@ -711,8 +711,7 @@ async fn identify_offers_calls_only_with_the_engine() {
     let calls: Arc<dyn CallsApi> = env.service.clone();
     let api = MessagingApi::new(Arc::clone(&env.messaging)).with_calls(calls);
     let answer = api.identify(identify()).await.unwrap().into_inner();
-    let offered = [Capability::Reactions, Capability::Calls].map(i32::from);
-    assert_eq!(answer.capabilities, offered);
+    assert_eq!(answer.capabilities, [6, 1], "reactions and calls");
     let status = api.call(Request::new(request)).await.unwrap_err();
     assert_eq!(code(&status), ErrorCode::Invalid, "a frame is required");
     let sync = api

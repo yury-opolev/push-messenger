@@ -702,9 +702,8 @@ impl Connection {
         self.shared.set_calls_offered(None);
         self.shared.agent_actions.set(None);
         self.shared.reactions.store(false, Ordering::SeqCst);
-        self.shared
-            .attachment_max_bytes
-            .store(0, std::sync::atomic::Ordering::SeqCst);
+        let limit = &self.shared.attachment_max_bytes;
+        limit.store(0, Ordering::SeqCst);
         self.shared.files.clear();
         self.engine.stop();
         for (_, reply) in live.pending.drain() {

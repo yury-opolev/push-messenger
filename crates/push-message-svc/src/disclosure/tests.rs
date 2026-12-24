@@ -166,11 +166,12 @@ async fn audit_off_answers_are_the_bytes_of_a_server_without_audit() {
     let off = world(None);
     let (alice, bob) = (off.person().await, off.person().await);
     let identified = off.identify(&alice).await;
-    assert_eq!(
-        identified.encode_to_vec(),
-        b"",
-        "no capability and no status"
-    );
+    // The gateway passes reactions on only to a client that lists them.
+    let reactions_only = push_proto::internal::v1::IdentifyResponse {
+        capabilities: vec![v1::Capability::Reactions.into()],
+        ..Default::default()
+    };
+    assert_eq!(identified, reactions_only, "no audit and no status");
     let answers = [
         off.contact_request(&alice, &bob).await,
         off.ask(&bob, contacts()).await,

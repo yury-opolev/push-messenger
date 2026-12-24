@@ -95,7 +95,16 @@ impl Engine {
             self.reactions.asked.insert(request_id, named);
         }
     }
-    pub(super) fn on_reaction(&mut self, event: &ReactionEvent, out: &mut Vec<Body>) {
+    /// Takes a reaction; any other frame is handed back.
+    pub(super) fn on_reaction_frame(&mut self, body: Body, out: &mut Vec<Body>) -> Option<Body> {
+        let Body::ReactionEvent(event) = body else {
+            return Some(body);
+        };
+        self.on_reaction(&event, out);
+        None
+    }
+
+    fn on_reaction(&mut self, event: &ReactionEvent, out: &mut Vec<Body>) {
         let missing = self.shared.learn_reaction(event).and_then(|()| {
             let Some(new) = Revised::from_event(event) else {
                 return Ok(None);

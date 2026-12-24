@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use push_domain::{CallId, ClientMsgId, ConversationId, DeviceId, UserId};
 use push_proto::v1::frame::Body;
-use push_proto::v1::{self, ListContacts, ListConversations, ReadUpTo, request, response};
+use push_proto::v1::{self, ReadUpTo, response};
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::time::Instant;
@@ -30,6 +30,7 @@ use crate::store::{Applied, Store, bytes};
 mod audit;
 mod presence;
 mod reactions;
+mod requests;
 mod uploads;
 /// How many events wait for the app at most. An app that stops reading loses the newer
 /// ones and is told so with [`Event::EventsLost`]; the store holds everything anyway.
@@ -522,45 +523,6 @@ impl Engine {
         }
     }
 
-    fn ask(&mut self, what: Internal, out: &mut Vec<Body>) {
-        let body = match what {
-            // Hidden ones too: the store keeps the flag, and the app decides.
-            Internal::Conversations => request::Body::ListConversations(ListConversations {
-                changed_since: None,
-                include_hidden: true,
-            }),
-            Internal::Contacts => request::Body::ListContacts(ListContacts {}),
-            Internal::Reactions => return self.catch_up_reactions(out),
-        };
-        let request_id = self.request(what, body, out);
-        self.audit.ask(request_id);
-    }
-
-    /// Sends a request of the engine's own; its id.
-    fn request(&mut self, what: Internal, body: request::Body, out: &mut Vec<Body>) -> u64 {
-        let request_id = self.next_internal;
-        self.next_internal += 1;
-        self.internal.insert(request_id, what);
-        out.push(Body::Request(v1::Request {
-            request_id,
-            body: Some(body),
-        }));
-        request_id
-    }
-
-    /// Lists the conversations again, once the listing in flight is answered.
-    fn relist(&mut self, out: &mut Vec<Body>) {
-        if self
-            .internal
-            .values()
-            .any(|what| *what == Internal::Conversations)
-        {
-            self.relist = true;
-        } else {
-            self.ask(Internal::Conversations, out);
-        }
-    }
-
     /// Handles a frame from the gateway. Frames that are the connection's business
     /// (answers to the app's requests, `AuthExpiring`, `Pong`, errors that name no outbox
     /// row) are handed back.
@@ -589,7 +551,6 @@ impl Engine {
                 self.on_listing(answer.request_id, answer.body, out);
             }
             Body::Receipt(receipt) => self.on_receipt(&receipt),
-            Body::ReactionEvent(event) => self.on_reaction(&event, out),
             Body::ReadPosition(position) => self.on_read_position(&position),
             Body::ContactEvent(event) => self.on_contact_event(&event, out),
             Body::ActivityEvent(event) => self.on_activity_event(&event, now_ms),
@@ -610,7 +571,7 @@ impl Engine {
                 Some(event) => self.shared.emit(Event::Call(event)),
                 None => tracing::debug!("dropped a call frame with an unreadable id or kind"),
             },
-            other => return Some(other),
+            other => return self.on_reaction_frame(other, out),
         }
         None
     }
@@ -1032,7 +993,7 @@ impl Engine {
 #[cfg(test)]
 pub(crate) mod tests {
     use push_domain::{MessageId, UserId};
-    use push_proto::v1::{EntryKind, ErrorCode};
+    use push_proto::v1::{EntryKind, ErrorCode, request};
 
     use super::*;
     use crate::calls::{CallDirection, CallStatus};

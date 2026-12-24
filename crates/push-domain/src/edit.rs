@@ -6,7 +6,6 @@ use crate::error::{DomainError, DomainResult};
 use crate::ids::{ClientMsgId, ConversationId, DeviceId, MessageId, UserId};
 use crate::model::{ContentType, Entry, EntryKind, Member, SendReceipt};
 use crate::notify::{Event, Notifier};
-use crate::reactions::ReactionTx;
 use crate::read::group_receipt;
 use crate::rich::check_rich;
 use crate::send::{Append, Prepared};
@@ -217,7 +216,6 @@ where
         }
 
         // An edit stores the new text; a delete stores none.
-        let (target_message, target_seq) = (target.message_id, target.seq);
         target.body = body;
         if kind == EntryKind::Edit {
             target.edited_at = Some(now);
@@ -225,11 +223,7 @@ where
         } else {
             target.deleted_at = Some(now);
         }
-        tx.update_entry(target).await?;
-        if kind == EntryKind::Delete {
-            tx.delete_message_attachments(target_message).await?;
-            tx.delete_reactions(conversation.id, target_seq).await?;
-        }
+        store_change(&mut tx, target).await?;
         let group = group_receipt(&mut tx, &conversation, seq, group_before).await?;
         tx.commit().await?;
 
@@ -240,6 +234,18 @@ where
         self.publish(events).await;
         Ok(receipt)
     }
+}
+
+/// Stores the changed message. A deleted one loses its attachments and its reactions.
+async fn store_change<T: Tx>(tx: &mut T, target: Entry) -> DomainResult<()> {
+    let (conversation, seq) = (target.conversation_id, target.seq);
+    let (message, deleted) = (target.message_id, target.deleted_at.is_some());
+    tx.update_entry(target).await?;
+    if deleted {
+        tx.delete_message_attachments(message).await?;
+        tx.delete_reactions(conversation, seq).await?;
+    }
+    Ok(())
 }
 
 /// The message `target` refers to, if it is a message the caller may see.

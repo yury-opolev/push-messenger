@@ -23,10 +23,10 @@ use push_proto::internal::v1::{
 use push_proto::v1;
 use push_proto::v1::frame::Body;
 use push_proto::v1::{
-    Ack, AuthExpiring, Capability, Contact, ContactAccept, ContactEvent, ContactRequest,
-    ContactState, ContentType, CreateGroup, Delete, DirectReceipt, Edit, ErrorCode, Identify,
-    ListContacts, ListConversations, OpenDirect, Ping, Pong, ReAuth, ReadPosition, ReadUpTo,
-    Receipt, RedeemInvite, Send, SendAck, SetReaction, delete, edit, receipt, request, response,
+    Ack, AuthExpiring, Contact, ContactAccept, ContactEvent, ContactRequest, ContactState,
+    ContentType, CreateGroup, Delete, DirectReceipt, Edit, ErrorCode, Identify, ListContacts,
+    ListConversations, OpenDirect, Ping, Pong, ReAuth, ReadPosition, ReadUpTo, Receipt,
+    RedeemInvite, Send, SendAck, delete, edit, receipt, request, response,
 };
 use push_proto::{MAX_FRAME_BYTES, decode_frame, encode_frame, id, id_bytes};
 use testcontainers_modules::redis::Redis;
@@ -373,66 +373,6 @@ async fn close_code(socket: &mut Socket) -> u16 {
 }
 
 #[tokio::test]
-async fn a_reloaded_messaging_token_is_sent_without_a_restart() {
-    let directory = std::path::PathBuf::from("target")
-        .join(format!("gateway-token-reload-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
-    let file = directory.join("messaging-token");
-    std::fs::write(&file, format!("{MESSAGING_TOKEN}\n")).unwrap();
-    let stack = stack_from(0, Duration::from_secs(30), Some(file.clone())).await;
-    let (user, device) = person(&stack).await;
-    let presented = || stack.presented.lock().unwrap().clone();
-    drop(ready(&stack, user, device).await);
-    let before = presented();
-
-    let staged = directory.join("staged");
-    std::fs::write(&staged, ROTATED_TOKEN).unwrap();
-    std::fs::rename(&staged, &file).unwrap();
-    let rotated = Some(format!("Bearer {ROTATED_TOKEN}"));
-    let mut after = None;
-    for _ in 0..50 {
-        let (user, device) = person(&stack).await;
-        drop(ready(&stack, user, device).await);
-        after = presented();
-        if after == rotated {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    let metrics = reqwest::get(format!("http://{}/metrics", stack.health))
-        .await
-        .unwrap();
-    let content_type = metrics.headers()[reqwest::header::CONTENT_TYPE].clone();
-    let metrics = metrics.text().await.unwrap();
-
-    stack.shutdown.cancel();
-    stack.server.await.unwrap().unwrap();
-    std::fs::remove_dir_all(&directory).unwrap();
-    assert_eq!(before, Some(format!("Bearer {MESSAGING_TOKEN}")));
-    assert_eq!(after, rotated, "the gateway never sent the reloaded token");
-    assert_eq!(content_type, "text/plain; version=0.0.4; charset=utf-8");
-    assert!(
-        metrics.contains(
-            "push_secret_reload_total{secret=\"PUSH_MESSAGING_TOKEN\",result=\"changed\"} 1\n"
-        ),
-        "{metrics}"
-    );
-    assert!(!metrics.contains(MESSAGING_TOKEN) && !metrics.contains(ROTATED_TOKEN));
-}
-
-#[tokio::test]
-async fn without_reload_the_health_listener_serves_no_metrics() {
-    let stack = stack().await;
-    let status = reqwest::get(format!("http://{}/metrics", stack.health))
-        .await
-        .unwrap()
-        .status();
-    stack.shutdown.cancel();
-    stack.server.await.unwrap().unwrap();
-    assert_eq!(status, reqwest::StatusCode::NOT_FOUND);
-}
-
-#[tokio::test]
 async fn a_message_reaches_the_other_device_and_the_sender_gets_its_ack() {
     let stack = stack().await;
     let (alice, alice_device) = person(&stack).await;
@@ -493,72 +433,6 @@ async fn a_message_reaches_the_other_device_and_the_sender_gets_its_ack() {
     // Frames are handled in order: a Pong after the Ack means the Ack succeeded.
     send(&mut bob_socket, Body::Ping(Ping {})).await;
     assert_eq!(next(&mut bob_socket).await, Body::Pong(Pong {}));
-}
-
-/// Connects as a client that shows reactions.
-async fn ready_with_reactions(stack: &Stack, user: Uuid, device: Uuid) -> Socket {
-    let offered = i32::from(Capability::Reactions);
-    let mut socket = connect(stack).await;
-    let token = stack.issuer.issue(user, device, now()).0;
-    let capabilities = vec![offered];
-    let identify = Identify {
-        token,
-        capabilities,
-    };
-    send(&mut socket, Body::Identify(identify)).await;
-    let Body::Ready(ready) = next(&mut socket).await else {
-        panic!("expected Ready");
-    };
-    assert_eq!(ready.capabilities, [offered]);
-    socket
-}
-
-#[tokio::test]
-async fn a_reaction_reaches_the_clients_that_show_reactions_and_no_other() {
-    let stack = stack().await;
-    let (alice, alice_device) = person(&stack).await;
-    let (bob, bob_device) = person(&stack).await;
-    let conversation = direct_chat(&stack, alice, bob).await;
-    let mut old = ready(&stack, alice, alice_device).await;
-    let mut new = ready_with_reactions(&stack, bob, bob_device).await;
-    let message = Body::Send(Send {
-        client_msg_id: id_bytes(Uuid::now_v7()),
-        conversation_id: conversation.clone(),
-        content_type: ContentType::Text.into(),
-        body: b"hello Bob".to_vec(),
-        ..Default::default()
-    });
-    send(&mut old, message).await;
-    let deliver = |frame: &Body| matches!(frame, Body::Deliver(_));
-    let Body::Deliver(entry) = wait_for(&mut new, deliver).await else {
-        unreachable!("only a Deliver ends the wait");
-    };
-    wait_for(&mut old, deliver).await;
-
-    let set = SetReaction {
-        change_id: id_bytes(Uuid::now_v7()),
-        conversation_id: conversation,
-        message_id: entry.message_id,
-        emoji: "\u{1f44d}".to_owned(),
-    };
-    let request = v1::Request {
-        request_id: 9,
-        body: Some(request::Body::SetReaction(set)),
-    };
-    send(&mut new, Body::Request(request)).await;
-    let reaction = |frame: &Body| matches!(frame, Body::ReactionEvent(_));
-    let Body::ReactionEvent(event) = wait_for(&mut new, reaction).await else {
-        unreachable!("only a ReactionEvent ends the wait");
-    };
-    assert_eq!(event.user_id, id_bytes(bob));
-    assert_eq!(event.target_sender_id, id_bytes(alice));
-    assert_eq!((event.emoji.as_str(), event.rev), ("\u{1f44d}", 1));
-
-    // The reaction was published to both; the old client hears nothing before the next Pong.
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    send(&mut old, Body::Ping(Ping {})).await;
-    let not_before = |frame: &Body| matches!(frame, Body::Pong(_) | Body::ReactionEvent(_));
-    assert_eq!(wait_for(&mut old, not_before).await, Body::Pong(Pong {}));
 }
 
 #[tokio::test]
@@ -1822,3 +1696,8 @@ async fn a_blocked_contact_sees_unknown() {
         [unknown(alice)]
     );
 }
+
+#[path = "gateway/reactions.rs"]
+mod reactions;
+#[path = "gateway/reload.rs"]
+mod reload;
