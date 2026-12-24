@@ -268,11 +268,11 @@ mod tests {
         store.set_audit_status(None).unwrap();
         drop(store);
         let mut conn = Connection::open(scratch.database()).unwrap();
-        let older = migrate(&mut conn, &SCHEMA_STEPS[..7]);
+        let older = migrate(&mut conn, &SCHEMA_STEPS[..8]);
         let Err(SdkError::Storage(refused)) = older else {
-            panic!("an SDK with schema 7 opened schema 8: {older:?}");
+            panic!("an SDK with schema 8 opened schema 9: {older:?}");
         };
-        assert!(refused.contains("newer SDK (schema 8)"), "{refused}");
+        assert!(refused.contains("newer SDK (schema 9)"), "{refused}");
     }
 
     fn live_flags(

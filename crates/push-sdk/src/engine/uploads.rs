@@ -17,11 +17,12 @@ use crate::store::outbox::PendingImage;
 use crate::upload::UploadOutcome;
 
 impl Engine {
-    /// What the connection about to start serves of attachments and files; set before
+    /// What the connection about to start serves of attachments, files and reactions; set before
     /// [`Engine::start`].
     pub fn set_offers(&mut self, offered: Offered) {
         self.attachments = offered.attachments;
         self.files = offered.files;
+        self.reactions.serve(offered.reactions);
     }
 
     /// Whether every attachment of an outbox row can go on this connection.
@@ -196,11 +197,13 @@ mod tests {
         f.engine.set_offers(Offered {
             attachments: true,
             files: false,
+            reactions: false,
         });
         assert!(f.engine.takes(&rows(false)) && !f.engine.takes(&rows(true)));
         f.engine.set_offers(Offered {
             attachments: false,
             files: true,
+            reactions: false,
         });
         assert!(!f.engine.takes(&rows(false)) && f.engine.takes(&rows(true)));
     }
@@ -222,6 +225,7 @@ mod tests {
         f.engine.set_offers(Offered {
             attachments: true,
             files: false,
+            reactions: false,
         });
         let mut out = Vec::new();
         f.engine.start(0, &mut out);

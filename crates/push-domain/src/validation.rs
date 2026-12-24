@@ -57,6 +57,10 @@ pub enum ValidationError {
     ActivityState,
     #[error("a presence read names 1 to 100 users")]
     PresenceBatch,
+    #[error("a reaction is exactly one emoji")]
+    Emoji,
+    #[error("a reaction sync names at most 500 conversations")]
+    ReactionCursors,
     #[error("only a direct conversation can be hidden")]
     NotDirect,
     /// An attachment of a send was refused; the message names the problem.

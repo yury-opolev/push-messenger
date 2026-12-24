@@ -71,10 +71,12 @@ async fn updated_entry<T: Tx>(
     let mut members = tx.members(conversation).await?;
     members.retain(|member| member.visible_from_seq <= entry.seq);
     let attachments: Vec<Attachment> = tx.attachments_of(&[message]).await?;
+    let reactions = tx.reactions_to(&[message]).await?;
     Ok(Some(Event::EntryUpdated {
         to: current_member_ids(&members),
         entry: Box::new(entry),
         attachments,
+        reactions,
     }))
 }
 #[cfg(test)]
@@ -131,6 +133,7 @@ mod tests {
                     to,
                     entry,
                     attachments,
+                    ..
                 },
             ] = events.as_slice()
             else {

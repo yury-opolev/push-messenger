@@ -155,8 +155,9 @@ mod tests {
     #[test]
     fn debug_output_shows_no_address_and_no_key() {
         let subscription = PushSubscription {
-            device: DeviceId::new(),
-            user: UserId::new(),
+            // Fixed: a random id can hold the digits of a secret.
+            device: DeviceId(uuid::Uuid::nil()),
+            user: UserId(uuid::Uuid::nil()),
             target: PushTarget {
                 endpoint: "https://push.example/secret".to_owned(),
                 p256dh: vec![211; 65],

@@ -34,6 +34,7 @@ use uuid::Uuid;
 mod agent_server;
 mod audit;
 pub mod files;
+mod history;
 mod profiles;
 mod stored_wire;
 
@@ -777,11 +778,8 @@ fn on_send(
         body: Some(send.body.clone()),
         client_ts: send.client_ts,
         server_ts: stored_ack.server_ts,
-        edited_at: None,
-        edit_seq: None,
-        deleted: false,
-        answer_seq: None,
         attachments: carried.clone(),
+        ..Deliver::default()
     };
     {
         let mut log = log.lock().unwrap();
@@ -813,11 +811,8 @@ fn on_send(
             body: Some(send.body),
             client_ts: None,
             server_ts: now_us(),
-            edited_at: None,
-            edit_seq: None,
-            deleted: false,
-            answer_seq: None,
             attachments: carried,
+            ..Deliver::default()
         };
         log.lock()
             .unwrap()
@@ -974,23 +969,7 @@ fn answer(request: Request, log: &Mutex<Log>, attachments: &FakeAttachments) -> 
             })
         }
         Some(request::Body::FetchHistory(fetch)) => {
-            let conversation = conversation_of(&fetch.conversation_id);
-            let log = log.lock().unwrap();
-            let before = fetch.before_seq.unwrap_or(i64::MAX);
-            let older: Vec<&Deliver> = log
-                .entries
-                .get(&conversation)
-                .map(|entries| entries.iter().filter(|entry| entry.seq < before).collect())
-                .unwrap_or_default();
-            let limit = match fetch.limit {
-                0 => 100,
-                limit => limit.min(100) as usize,
-            };
-            let skip = older.len().saturating_sub(limit);
-            response::Body::History(push_proto::v1::HistoryPage {
-                entries: older[skip..].iter().map(|entry| (*entry).clone()).collect(),
-                has_more: skip > 0,
-            })
+            response::Body::History(history::page(&log.lock().unwrap(), &fetch))
         }
         Some(request::Body::AttachmentLink(link)) => {
             let message = Uuid::from_slice(&link.message_id).unwrap_or_default();

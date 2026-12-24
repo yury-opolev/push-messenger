@@ -8,7 +8,10 @@
 //!   stable `code`.
 //! - **Events** go to one listener through a threadsafe function ([`client`]).
 //! - **The secret store** is the app's JavaScript object, bridged by [`secrets`].
-//! - **Files** (docs/attachments.md): what the server offers, sending files and saving a\n//!   received attachment in a folder.\n//! - **Opening** runs on a thread of its own: it may stretch a database key and migrate the
+//! - **Reactions** (docs/reactions.md): setting one and reading those held.
+//! - **Files** (docs/attachments.md): what the server offers, sending files and saving a
+//!   received attachment in a folder.
+//! - **Opening** runs on a thread of its own: it may stretch a database key and migrate the
 //!   schema.
 
 mod client;
@@ -152,6 +155,36 @@ impl NativeClient {
                 .save_attachment(message, attachment, std::path::Path::new(&directory))
                 .await?;
             Ok(Value::String(path.to_string_lossy().into_owned()))
+        })
+    }
+}
+
+/// Emoji reactions (docs/reactions.md).
+#[napi]
+impl NativeClient {
+    /// Sets or, without an emoji, removes the user's reaction; resolves to it as it is now.
+    #[napi(catch_unwind)]
+    pub fn set_reaction<'env>(
+        &self,
+        env: &'env Env,
+        conversation: String,
+        message: String,
+        emoji: Option<String>,
+    ) -> napi::Result<Object<'env>> {
+        self.promise(env, |client| async move {
+            let conversation = json::id(&conversation, "conversationId")?;
+            let message = json::id(&message, "messageId")?;
+            let reaction = client.set_reaction(conversation, message, emoji.as_deref());
+            Ok(json::reaction(&reaction.await?))
+        })
+    }
+
+    /// The current reactions to a message.
+    #[napi(catch_unwind)]
+    pub fn reactions<'env>(&self, env: &'env Env, message: String) -> napi::Result<Object<'env>> {
+        self.promise(env, |client| async move {
+            let reactions = client.reactions(json::id(&message, "messageId")?)?;
+            Ok(json::list(&reactions, json::reaction))
         })
     }
 }

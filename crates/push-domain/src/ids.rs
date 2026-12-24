@@ -73,6 +73,10 @@ id_type!(
     ClientMsgId
 );
 id_type!(
+    /// One change of a reaction, chosen by the client before the first attempt.
+    ReactionChangeId
+);
+id_type!(
     /// A 1:1 call; the caller chooses its id (UUIDv7: `CallId::new()`).
     CallId
 );

@@ -16,8 +16,8 @@ use push_proto::internal::v1::{
 };
 use push_proto::v1::{
     self, DirectReceipts, Done, FetchHistory, GetAgentSettings, GroupCreated, GroupReceipts,
-    HistoryPage, Invite, ListContacts, ListOutgoingActions, OutgoingActionList, PresenceList,
-    PresenceSharing, SendAck, conversation_summary, delete, edit, request, response,
+    HistoryPage, Invite, ListContacts, OutgoingActionList, PresenceList, PresenceSharing, SendAck,
+    conversation_summary, delete, edit, request, response,
 };
 use push_proto::{error_from_status, error_status, id_bytes};
 use tonic::Status;
@@ -28,6 +28,7 @@ use crate::convert::{
 };
 use crate::disclosure;
 use crate::presence::{self, PresenceRead, PresenceStates, PresenceUnavailable};
+use crate::reactions;
 use crate::sizes::{HISTORY_BUDGET, newest_within};
 
 /// `Edit`: the edit entry's receipt, after commit.
@@ -166,6 +167,7 @@ async fn history_page<S: Store, C: Clock, N: Notifier>(
     Ok(HistoryPage {
         entries,
         has_more: page.has_more || cut,
+        reaction_rev: Some(page.reaction_rev),
     })
 }
 
@@ -293,25 +295,6 @@ async fn answer<S: Store, C: Clock, N: Notifier>(
                 share: share.map_err(domain_error)?,
             })
         }
-        request::Body::GetAgentSettings(GetAgentSettings {}) => {
-            let settings = messaging
-                .own_agent_settings(user)
-                .await
-                .map_err(domain_error)?;
-            response::Body::AgentSettings(convert::agent_settings(&settings))
-        }
-        request::Body::ListOutgoingActions(ListOutgoingActions {}) => {
-            let actions = messaging
-                .own_outgoing_actions(user)
-                .await
-                .map_err(domain_error)?;
-            response::Body::OutgoingActions(OutgoingActionList {
-                actions: actions
-                    .iter()
-                    .map(|action| convert::outgoing_action(action, Viewer::Agent))
-                    .collect(),
-            })
-        }
         request::Body::AttachmentLink(link) => {
             let message = parse_id(&link.message_id, "message_id", MessageId)?;
             let attachment = parse_id(&link.attachment_id, "attachment_id", AttachmentId)?;
@@ -324,12 +307,42 @@ async fn answer<S: Store, C: Clock, N: Notifier>(
                 .map_err(domain_error)?;
             response::Body::AttachmentLink(settings.link(target.id, user, messaging.now()))
         }
+        agent @ (request::Body::GetAgentSettings(_) | request::Body::ListOutgoingActions(_)) => {
+            agents_own(messaging, user, agent).await?
+        }
+        reaction @ (request::Body::SetReaction(_) | request::Body::SyncReactions(_)) => {
+            reactions::request(messaging, user, reaction).await?
+        }
         audit @ (request::Body::SetAuditOptOut(_)
         | request::Body::PreviewInvite(_)
         | request::Body::RecordAgentActions(_)) => {
             disclosure::audit_request(messaging, user, audit).await?
         }
     })
+}
+
+/// What an agent asks about itself: its settings, or its own actions.
+async fn agents_own<S: Store, C: Clock, N: Notifier>(
+    messaging: &Messaging<S, C, N>,
+    user: UserId,
+    body: request::Body,
+) -> Result<response::Body, Status> {
+    if let request::Body::GetAgentSettings(GetAgentSettings {}) = body {
+        let settings = messaging.own_agent_settings(user).await;
+        let settings = settings.map_err(domain_error)?;
+        return Ok(response::Body::AgentSettings(convert::agent_settings(
+            &settings,
+        )));
+    }
+    let actions = messaging.own_outgoing_actions(user).await;
+    let actions = actions
+        .map_err(domain_error)?
+        .iter()
+        .map(|action| convert::outgoing_action(action, Viewer::Agent))
+        .collect();
+    Ok(response::Body::OutgoingActions(OutgoingActionList {
+        actions,
+    }))
 }
 
 /// The role a `SetRole` gives.

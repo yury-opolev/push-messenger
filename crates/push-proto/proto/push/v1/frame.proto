@@ -81,8 +81,10 @@ message Frame {
     // owner and when one is resolved, and to the agent when one of its actions is
     // resolved (spec 2026-11-09 proactive agents).
     OutgoingActionEvent outgoing_action_event = 56;
+    // A reaction changed. Only connections that listed CAPABILITY_REACTIONS receive it.
+    ReactionEvent reaction_event = 57;
   }
-  // 18-31 are free for later client frames, 57-63 for later server frames.
+  // 18-31 are free for later client frames, 58-63 for later server frames.
 }
 
 // Must be the first frame, within 5 seconds of connecting. The gateway learns the user
@@ -180,6 +182,10 @@ enum Capability {
   // on Deliver. In Ready: the server takes and serves files. Without it on either side the
   // client receives each file as the text fallback [file: name, size] with no link.
   CAPABILITY_FILE_ATTACHMENTS = 5;
+  // Emoji reactions (docs/reactions.md). In Identify: the client shows reactions. In Ready:
+  // the server takes SetReaction and SyncReactions. Unless the client lists it, it receives
+  // no ReactionEvent and no reactions on Deliver.
+  CAPABILITY_REACTIONS = 6;
 }
 
 // A fresh access token for an identified connection (spec §7.3), sent after
@@ -400,6 +406,8 @@ message Deliver {
   // attachments of the message the edit changes, unchanged by it (so the fallback labels
   // the edit like the message).
   repeated Attachment attachments = 18;
+  // The current reactions, on message entries only. Never holds a removed one.
+  repeated Reaction reactions = 20;
 }
 
 // What an attachment is. Old servers never set it: UNSPECIFIED means IMAGE.
@@ -519,6 +527,10 @@ message Request {
     PreviewInvite preview_invite = 28;
     // An agent's turns, tool calls and MCP calls for the audit trail. Answered with done.
     RecordAgentActions record_agent_actions = 29;
+    // Sets, changes or removes the caller's reaction to a message.
+    SetReaction set_reaction = 30;
+    // Reaction changes the device missed.
+    SyncReactions sync_reactions = 31;
   }
 }
 
@@ -549,6 +561,10 @@ message Response {
     AuditSelf audit_opt_out = 16;
     // PreviewInvite.
     InvitePreview invite_preview = 17;
+    // SetReaction: the caller's reaction as it is now.
+    ReactionEvent reaction = 18;
+    // SyncReactions.
+    ReactionChanges reaction_changes = 19;
   }
 }
 
@@ -939,6 +955,70 @@ message HistoryPage {
   repeated Deliver entries = 1;
   // Older entries exist before this page.
   bool has_more = 2;
+  // The rev of the conversation's latest reaction change, 0 for none. A client that holds no
+  // messages takes it from the first page as its ReactionCursor. Absent on a connection
+  // without CAPABILITY_REACTIONS.
+  optional int64 reaction_rev = 3;
+}
+
+// One person's reaction to a message.
+message Reaction {
+  bytes user_id = 1;
+  string emoji = 2;
+  // See ReactionEvent.rev.
+  int64 rev = 3;
+}
+
+// Sets the caller's reaction to a message, replacing an earlier one. There is no time
+// limit. It needs the same rights as Send. Errors: INVALID (not exactly one emoji, or over
+// 64 bytes), TARGET_NOT_FOUND (also for system entries), ALREADY_DELETED, RATE_LIMITED, and
+// those of Send.
+message SetReaction {
+  // A UUIDv7 chosen before the first attempt and reused on every retry. A retry changes
+  // nothing and is answered with the reaction as it is now.
+  bytes change_id = 1;
+  bytes conversation_id = 2;
+  bytes message_id = 3;
+  // Exactly one emoji. Empty removes the reaction.
+  string emoji = 4;
+}
+
+// The state of one person's reaction to one message. It replaces what the client holds for
+// the same message and user, unless the client holds a higher rev.
+message ReactionEvent {
+  bytes conversation_id = 1;
+  bytes message_id = 2;
+  // The seq of the message.
+  int64 target_seq = 3;
+  bytes user_id = 4;
+  // Empty: the reaction was removed.
+  string emoji = 5;
+  // Counts the reaction changes of the conversation. It has nothing to do with seq.
+  int64 rev = 6;
+  // Who wrote the message.
+  bytes target_sender_id = 7;
+}
+
+// How far a device knows the reaction changes of a conversation. 0 means none.
+message ReactionCursor {
+  bytes conversation_id = 1;
+  int64 rev = 2;
+}
+
+// Asks for the changes after each cursor. Send it after Ready, and when an event's rev is
+// more than one above the cursor. At most 500 cursors. A conversation the caller cannot
+// read is left out of the answer.
+message SyncReactions {
+  repeated ReactionCursor cursors = 1;
+}
+
+message ReactionChanges {
+  // The latest state of each changed reaction, removed ones included.
+  repeated ReactionEvent changes = 1;
+  // The new cursors to store, once the changes are stored.
+  repeated ReactionCursor cursors = 2;
+  // More changes wait: ask again with the new cursors.
+  bool has_more = 3;
 }
 
 // The direct conversation with an accepted contact, created the first time it is opened.

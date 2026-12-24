@@ -130,7 +130,7 @@ where
     ///
     /// The delete is a log entry of its own. In the same transaction the message row is
     /// marked deleted and its text, and the text of every edit entry targeting it, is
-    /// erased, and its attachments are deleted with their bytes. A retry with the same
+    /// erased. Its reactions and its attachments with their bytes are deleted. A retry with the same
     /// `client_msg_id` returns the original receipt; a new
     /// delete of a deleted message fails with `AlreadyDeleted`. If the deleted message held
     /// a group's group-wide positions back, its members get the new ones.
@@ -216,7 +216,6 @@ where
         }
 
         // An edit stores the new text; a delete stores none.
-        let target_message = target.message_id;
         target.body = body;
         if kind == EntryKind::Edit {
             target.edited_at = Some(now);
@@ -224,10 +223,7 @@ where
         } else {
             target.deleted_at = Some(now);
         }
-        tx.update_entry(target).await?;
-        if kind == EntryKind::Delete {
-            tx.delete_message_attachments(target_message).await?;
-        }
+        store_change(&mut tx, target).await?;
         let group = group_receipt(&mut tx, &conversation, seq, group_before).await?;
         tx.commit().await?;
 
@@ -240,8 +236,20 @@ where
     }
 }
 
+/// Stores the changed message. A deleted one loses its attachments and its reactions.
+async fn store_change<T: Tx>(tx: &mut T, target: Entry) -> DomainResult<()> {
+    let (conversation, seq) = (target.conversation_id, target.seq);
+    let (message, deleted) = (target.message_id, target.deleted_at.is_some());
+    tx.update_entry(target).await?;
+    if deleted {
+        tx.delete_message_attachments(message).await?;
+        tx.delete_reactions(conversation, seq).await?;
+    }
+    Ok(())
+}
+
 /// The message `target` refers to, if it is a message the caller may see.
-async fn resolve_target<T: Tx>(
+pub(crate) async fn resolve_target<T: Tx>(
     tx: &mut T,
     caller: &Member,
     target: MessageRef,

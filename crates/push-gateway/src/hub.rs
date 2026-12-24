@@ -362,9 +362,11 @@ impl Hub {
 /// The server frame a notification becomes, if any.
 fn server_frame(kind: Kind) -> Option<Body> {
     Some(match kind {
-        Kind::EntriesAvailable(_) => return None,
+        // Call frames target devices, not every connection of the user: `forward_call`.
+        Kind::EntriesAvailable(_) | Kind::Call(_) => return None,
         Kind::ReceiptChanged(changed) => receipts::frame(changed)?,
         Kind::EntryUpdated(deliver) => Body::Deliver(deliver),
+        Kind::ReactionChanged(event) => Body::ReactionEvent(event),
         Kind::ContactChanged(ContactChanged { peer_id, state }) => {
             Body::ContactEvent(ContactEvent {
                 user_id: peer_id,
@@ -386,8 +388,6 @@ fn server_frame(kind: Kind) -> Option<Body> {
         Kind::AgentContactChanged(event) => Body::AgentContactEvent(event),
         Kind::AgentSettingsChanged(event) => Body::AgentSettingsEvent(event),
         Kind::OutgoingActionChanged(event) => Body::OutgoingActionEvent(event),
-        // Call frames target devices, not every connection of the user: `forward_call`.
-        Kind::Call(_) => return None,
     })
 }
 

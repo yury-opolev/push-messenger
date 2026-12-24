@@ -15,6 +15,7 @@ use crate::attachments::AttachmentInfo;
 use crate::audit::{AuditDisclosure, AuditSelf};
 use crate::calls::CallEvent;
 use crate::outgoing::{AgentSettings, OutgoingAction};
+use crate::reactions::Reaction;
 
 /// What kind of conversation it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -493,6 +494,8 @@ pub enum Event {
     MessageEdited(Message),
     /// A message was deleted: its body is gone.
     MessageDeleted(Message),
+    /// A person set, changed or removed a reaction. Read all of a message with `reactions`.
+    ReactionChanged(Reaction),
     /// The server refused a send, edit or delete for good (not a contact, the time
     /// window passed, …). It left the outbox; a refused message's local echo is removed.
     SendFailed {

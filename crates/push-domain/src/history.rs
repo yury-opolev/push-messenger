@@ -4,6 +4,7 @@ use crate::error::DomainResult;
 use crate::ids::{ConversationId, UserId};
 use crate::model::Entry;
 use crate::notify::Notifier;
+use crate::reactions::ReactionTx;
 use crate::service::Messaging;
 use crate::store::{Store, Tx};
 use crate::validation::MAX_HISTORY_PAGE;
@@ -16,6 +17,8 @@ pub struct HistoryPage {
     pub entries: Vec<Entry>,
     /// Older entries visible to the caller exist before this page.
     pub has_more: bool,
+    /// The rev of the conversation's latest reaction change; 0 for none.
+    pub reaction_rev: i64,
 }
 
 impl<S, C, N> Messaging<S, C, N>
@@ -40,6 +43,9 @@ where
 
         let end = member.visible_upper(found.last_seq) + 1;
         let before = before_seq.map_or(end, |seq| seq.min(end));
+        // Read before the entries: a change that commits in between is told again, never lost.
+        let revs = tx.last_reaction_revs(&[conversation]).await?;
+        let reaction_rev = revs.get(&conversation).copied().unwrap_or(0);
         // One entry beyond the page tells whether older ones exist.
         let mut entries = tx
             .messages_before(conversation, member.visible_from_seq, before, limit + 1)
@@ -49,6 +55,10 @@ where
         if has_more {
             entries.remove(0);
         }
-        Ok(HistoryPage { entries, has_more })
+        Ok(HistoryPage {
+            entries,
+            has_more,
+            reaction_rev,
+        })
     }
 }

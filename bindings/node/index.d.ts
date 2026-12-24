@@ -31,6 +31,11 @@ export interface Config {
    * then sends `[file: name, size]` text in place of files and `sendFiles` fails with `not_available`.
    */
   files?: boolean;
+  /**
+   * Advertise that this app shows emoji reactions. Off by default: the server then sends none
+   * and `setReaction` fails with `not_available`.
+   */
+  reactions?: boolean;
   /** 32 bytes that encrypt the whole database; never stored or logged by the SDK. */
   databaseKey?: Uint8Array;
 }
@@ -288,6 +293,14 @@ export interface OutgoingAction {
   resolvedAtMs: number | null;
 }
 
+/** One person's reaction to a message; `emoji` is null once removed. */
+export interface Reaction {
+  conversationId: string;
+  messageId: string;
+  userId: string;
+  emoji: string | null;
+}
+
 export type PushEvent =
   | ({ type: 'connectionStateChanged' } & ConnectionState)
   | { type: 'messageAdded' | 'messageSent' | 'messageEdited' | 'messageDeleted'; message: Message }
@@ -299,6 +312,7 @@ export type PushEvent =
       error: ErrorDetail;
     }
   | { type: 'receiptChanged'; conversationId: string; peerDeliveredSeq: number; peerReadSeq: number }
+  | { type: 'reactionChanged'; reaction: Reaction }
   | { type: 'conversationChanged'; conversation: Conversation }
   | { type: 'contactChanged'; contact: Contact }
   | { type: 'auditChanged'; conversationId: string; audit: AuditDisclosure }
@@ -422,6 +436,10 @@ export class Client {
   edit(conversationId: string, clientMsgId: string, text: string): Promise<string>;
   delete(conversationId: string, clientMsgId: string): Promise<string>;
   cancel(conversationId: string, clientMsgId: string): Promise<boolean>;
+  /** Sets the user's reaction to a message to exactly one emoji; null removes it. */
+  setReaction(conversationId: string, messageId: string, emoji: string | null): Promise<Reaction>;
+  /** The current reactions to a message, from the local data. */
+  reactions(messageId: string): Promise<Reaction[]>;
   markRead(conversationId: string, seq: number): Promise<void>;
 
   listConversations(): Promise<Conversation[]>;

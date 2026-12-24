@@ -1,5 +1,5 @@
 /*
- * A C app on push-sdk's C API, run by tests/c_program.rs against the SDK's fake auth-svc and
+ * A C app on push-sdk's C API, run by src/tests/c_program.rs against the SDK's fake auth-svc and
  * gateway: usage `flow <authUrl> <socketUrl> <scratch directory>`. Prints one line per
  * step and "c flow: PASS" at the end; exits 1 at the first failure.
  */

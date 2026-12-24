@@ -139,6 +139,7 @@ impl AgentOwnerApi for Recording {
             return Ok(HistoryPage::default());
         }
         Ok(HistoryPage {
+            reaction_rev: None,
             entries: vec![Deliver {
                 conversation_id: id_bytes(conversation),
                 seq: 3,

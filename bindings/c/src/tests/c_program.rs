@@ -16,7 +16,7 @@ struct Library {
     dir: PathBuf,
 }
 
-/// Builds the shared library (cargo builds only the Rust library for integration tests),
+/// Builds the shared library (cargo builds only the test program for unit tests),
 /// with the profile these tests were built with, and asks cargo where it put it: the test's
 /// own path says nothing reliable about where the artifacts are (build-dir layouts differ).
 fn build_library() -> Library {
@@ -32,6 +32,7 @@ fn build_library() -> Library {
     if !cfg!(debug_assertions) {
         command.arg("--release");
     }
+    leave_out_of_coverage(&mut command);
     let built = command
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
@@ -84,6 +85,21 @@ fn build_library() -> Library {
     }
 }
 
+/// Builds the shared library without coverage counters while `cargo llvm-cov` measures. Its
+/// functions have the same names as those in the unit test program, but other hashes.
+/// `llvm-cov` keeps only one function of each name, so the counts of the unit tests got lost.
+/// For the same reason this crate has no integration tests: cargo would build a measured
+/// shared library for them.
+/// The build has its own folder, because cargo would reuse the measured files.
+fn leave_out_of_coverage(command: &mut Command) {
+    if std::env::var_os("CARGO_LLVM_COV").is_some() {
+        command
+            .env_remove("RUSTC_WRAPPER")
+            .arg("--target-dir")
+            .arg(Path::new(env!("OUT_DIR")).join("push-sdk-c-library"));
+    }
+}
+
 fn compile(scratch: &Path, library: &Library) -> PathBuf {
     let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let target = env!("PUSH_SDK_C_TARGET");
@@ -133,7 +149,7 @@ fn compile(scratch: &Path, library: &Library) -> PathBuf {
 
 #[test]
 fn a_c_program_signs_in_sends_and_reads_events() {
-    let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("push-sdk-c-flow");
+    let scratch = PathBuf::from(env!("OUT_DIR")).join("push-sdk-c-flow");
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir_all(&scratch).unwrap();
     let library = build_library();

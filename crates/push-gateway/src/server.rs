@@ -37,6 +37,8 @@ use tonic::service::interceptor::InterceptedService;
 use tonic::transport::{Channel, Endpoint};
 use uuid::Uuid;
 
+mod shown;
+
 use crate::activity::ActivityLimiter;
 use crate::attachments::{Apis, Attachments, DOWNLOADS_PER_USER, UserDownloads};
 use crate::config::{Config, messaging_token};
@@ -517,11 +519,11 @@ async fn converse(
             signal = membership.next() => {
                 let done = match signal {
                     Signal::Ring => connected.deliver().await,
-                    Signal::Frame(frame) if connected.session.forwards(&frame) => {
+                    Signal::Frame(frame) if connected.takes(&frame) => {
                         let frame = connected.shown(*frame);
                         send(&mut connected.socket, frame).await
                     }
-                    // A call frame for a connection that does not serve calls.
+                    // A frame of a feature that the connection does not serve.
                     Signal::Frame(_) => Ok(()),
                     Signal::Kick(reason) => {
                         let (code, why) = kick_close(reason);
@@ -992,11 +994,6 @@ struct Connected {
 }
 
 impl Connected {
-    /// `body` as this connection may see it: without what its client does not show.
-    fn shown(&self, body: Body) -> Body {
-        self.shown.apply(body)
-    }
-
     /// Does what the session asked for a client frame.
     async fn run(&mut self, step: Step) -> Result<(), Closed> {
         match step {

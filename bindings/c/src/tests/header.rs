@@ -24,6 +24,6 @@ fn the_checked_in_header_matches_the_code() {
     let checked_in = std::fs::read_to_string(&path).unwrap_or_default();
     assert!(
         checked_in == generated,
-        "include/push_sdk.h is stale: regenerate it with PUSH_SDK_BLESS_HEADER=1 cargo test -p push-sdk-c --test header"
+        "include/push_sdk.h is stale: regenerate it with PUSH_SDK_BLESS_HEADER=1 cargo test -p push-sdk-c header"
     );
 }

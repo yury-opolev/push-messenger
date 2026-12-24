@@ -149,7 +149,6 @@ impl Azure {
             .decode(key["n"].as_str().ok_or_else(key_error)?)
             .map_err(|_| key_error())?;
         let modulus = modulus
-            .as_slice()
             .split_at(modulus.iter().take_while(|&&v| v == 0).count())
             .1;
         let bits = modulus.first().map_or(0, |first| {

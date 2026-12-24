@@ -150,7 +150,11 @@ impl Client {
         let response::Body::History(page) = self.request(body).await? else {
             return Err(unexpected());
         };
-        self.inner.shared.store().store_history(&page.entries)
+        let messages = self.inner.shared.store().store_history(&page.entries)?;
+        for entry in &page.entries {
+            self.inner.shared.learn_reactions_of(entry);
+        }
+        Ok(messages)
     }
 
     /// The direct conversation with an accepted contact, created the first time.

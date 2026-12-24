@@ -31,6 +31,7 @@ mod invites;
 mod listings;
 mod membership;
 mod outgoing;
+mod reactions;
 mod read_state;
 mod receipts;
 mod rich;
@@ -71,6 +72,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         ("listings", listings::cases()),
         ("membership", membership::cases()),
         ("outgoing", outgoing::cases()),
+        ("reactions", reactions::cases()),
         ("read_state", read_state::cases()),
         ("receipts", receipts::cases()),
         ("rich", rich::cases()),

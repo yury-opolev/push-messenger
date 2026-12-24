@@ -43,6 +43,7 @@ mod owners;
 mod presence;
 mod push_retention;
 mod push_rpc;
+mod reactions;
 mod requests;
 mod scan;
 mod server;

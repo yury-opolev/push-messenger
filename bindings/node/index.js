@@ -388,6 +388,16 @@ class Client {
     return settled(() => this.#native.cancel(conversationId, clientMsgId));
   }
 
+  /** Sets the user's reaction to a message to one emoji; null removes it. Needs `reactions: true`. */
+  setReaction(conversationId, messageId, emoji) {
+    return settled(() => this.#native.setReaction(conversationId, messageId, emoji ?? null));
+  }
+
+  /** The current reactions to a message, from the local data. */
+  reactions(messageId) {
+    return settled(() => this.#native.reactions(messageId));
+  }
+
   markRead(conversationId, seq) {
     return settled(() => this.#native.markRead(conversationId, seq));
   }

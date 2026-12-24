@@ -132,6 +132,7 @@ mod tests {
         let frame = encode_frame(Body::Response(Response {
             request_id: u64::MAX,
             body: Some(response::Body::History(HistoryPage {
+                reaction_rev: None,
                 entries: kept,
                 has_more: true,
             })),

@@ -19,6 +19,8 @@ pub struct Shown {
     /// Files are shown as cards; without it, a file reaches the client as text.
     pub files: bool,
     pub audit: bool,
+    /// Without it, the client gets every frame as it was before reactions.
+    pub reactions: bool,
 }
 
 impl Shown {
@@ -38,12 +40,18 @@ impl Shown {
         })
     }
 
+    /// Whether `body` goes to this client at all.
+    pub fn takes(self, body: &Body) -> bool {
+        self.reactions || !matches!(body, Body::ReactionEvent(_))
+    }
+
     /// `body` as this client may see it.
     pub fn apply(self, mut body: Body) -> Body {
         match &mut body {
             Body::Deliver(deliver) => self.rewrite(deliver),
             Body::Response(response) => {
                 if let Some(response::Body::History(history)) = response.body.as_mut() {
+                    history.reaction_rev = history.reaction_rev.filter(|_| self.reactions);
                     history
                         .entries
                         .iter_mut()
@@ -63,6 +71,9 @@ impl Shown {
         }
         if !self.audit {
             rewrite_audit(deliver);
+        }
+        if !self.reactions {
+            deliver.reactions.clear();
         }
     }
 }
@@ -140,7 +151,8 @@ pub fn rewrite_files(deliver: &mut Deliver) {
 #[cfg(test)]
 mod tests {
     use push_proto::v1::{
-        Attachment, AttachmentKind, AttachmentRef, EntryKind, HistoryPage, Response,
+        Attachment, AttachmentKind, AttachmentRef, EntryKind, HistoryPage, Reaction, ReactionEvent,
+        Response,
     };
 
     use super::*;
@@ -208,6 +220,7 @@ mod tests {
             attachments,
             files,
             audit: true,
+            reactions: true,
         };
         let Body::Deliver(deliver) = shown.apply(Body::Deliver(deliver)) else {
             panic!("still a deliver");
@@ -252,6 +265,7 @@ mod tests {
             attachments,
             files: false,
             audit: true,
+            reactions: true,
         };
         let send = |count: usize| SendFrame {
             client_msg_id: vec![9; 16],
@@ -310,6 +324,12 @@ mod tests {
             file_name: "n".repeat(255),
             ..file("", 0)
         };
+        let reaction = Reaction {
+            user_id: vec![6; 16],
+            emoji: "x".repeat(push_domain::MAX_EMOJI_BYTES),
+            rev: i64::MAX,
+        };
+        deliver.reactions = vec![reaction; 200];
         deliver.attachments = vec![largest_image; push_domain::MAX_ATTACHMENTS_PER_MESSAGE];
         deliver
             .attachments
@@ -350,6 +370,7 @@ mod tests {
             attachments: false,
             files: false,
             audit: true,
+            reactions: true,
         };
         let Body::Response(page) = shown.apply(Body::Response(page)) else {
             panic!("still a response");
@@ -374,6 +395,47 @@ mod tests {
         );
     }
 
+    fn reacted(reactions: Vec<Reaction>, reaction_rev: Option<i64>) -> [Body; 2] {
+        let entry = Deliver {
+            reactions,
+            ..entry(Some("hi"), 0)
+        };
+        let page = Response {
+            request_id: 4,
+            body: Some(response::Body::History(HistoryPage {
+                entries: vec![entry.clone()],
+                has_more: true,
+                reaction_rev,
+            })),
+        };
+        [Body::Deliver(entry), Body::Response(page)]
+    }
+
+    #[test]
+    fn a_client_without_reactions_gets_the_same_bytes_as_before_them() {
+        let reaction = Reaction {
+            user_id: vec![6; 16],
+            emoji: "\u{1f44d}".to_owned(),
+            rev: 3,
+        };
+        let with = reacted(vec![reaction], Some(3));
+        let before = reacted(Vec::new(), None);
+        let client = |reactions: bool| Shown {
+            attachments: true,
+            files: true,
+            audit: true,
+            reactions,
+        };
+        for (body, before) in with.iter().zip(before) {
+            let old = push_proto::encode_frame(client(false).apply(body.clone()));
+            assert_eq!(old, push_proto::encode_frame(before));
+            assert_eq!(client(true).apply(body.clone()), *body);
+        }
+        let event = Body::ReactionEvent(ReactionEvent::default());
+        assert!(client(true).takes(&event) && !client(false).takes(&event));
+        assert!(client(false).takes(&with[0]));
+    }
+
     const RECORDED: &str = concat!(
         r#"{"v":1,"type":"audit_recording","actor":"00000000-0000-0000-0000-000000000000","#,
         r#""recorded":true,"retention_days":30,"reason":"member_audited"}"#
@@ -395,6 +457,7 @@ mod tests {
             attachments: true,
             files: true,
             audit: false,
+            reactions: true,
         };
         let Body::Deliver(text) = old.apply(Body::Deliver(system(RECORDED))) else {
             panic!("still a deliver");
@@ -417,6 +480,7 @@ mod tests {
             attachments: true,
             files: true,
             audit: true,
+            reactions: true,
         };
         let original = Body::Deliver(system(RECORDED));
         assert_eq!(new.apply(original.clone()), original);

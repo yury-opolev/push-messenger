@@ -689,6 +689,9 @@ pub unsafe extern "C" fn push_new_salt(salt: *mut u8) -> i32 {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    mod c_program;
+    mod header;
+
     use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 
     use push_sdk::testing::{AutoGateway, FakeAuth};

@@ -44,6 +44,7 @@ mod model;
 mod outgoing;
 mod owners;
 mod policy;
+mod reactions;
 mod resumable;
 mod secrets;
 mod store;
@@ -87,6 +88,7 @@ pub use owners::{
 pub use push_domain::{
     AttachmentId, CallId, ClientMsgId, ConversationId, DeviceId, MessageId, SendCorrelation, UserId,
 };
+pub use reactions::Reaction;
 pub use secrets::{MemorySecretStore, SECRET_KEYS, SecretError, SecretStore};
 
 #[cfg(test)]

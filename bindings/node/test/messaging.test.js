@@ -69,6 +69,14 @@ test('sends a message: the local echo, messageSent, the answer, the stored histo
   await client.close();
 });
 
+test('reactions: refused without an offer, and none held', async (t) => {
+  const { client } = await connected(t, { reactions: true });
+  const conversation = await client.openDirect(PEER);
+  await assert.rejects(client.setReaction(conversation.id, PEER, '\u{1f44d}'), code('not_available'));
+  await assert.rejects(client.setReaction(conversation.id, 'x', null), code('invalid'));
+  assert.deepEqual(await client.reactions(PEER), []);
+});
+
 test('audit: the status, the opt-out, and an invite redeemed with the notice shown', async (t) => {
   const audited = await startFakes(['--audit']);
   t.after(() => audited.stop());
