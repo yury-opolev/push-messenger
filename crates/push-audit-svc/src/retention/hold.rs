@@ -4,7 +4,7 @@
 //! Objects written while the hold is on are held as they are written
 //! ([`TrailStore::holding_new`]). The sweep reaches the ones that were there before. Its
 //! progress is the last day done, in `messaging.audit_hold_state`, so a sweep that stops goes
-//! on from there.
+//! on from there. A sweep that reached the end is marked as finished and does not run again.
 
 use std::collections::BTreeMap;
 
@@ -19,6 +19,9 @@ use crate::sink::bucket::ObjectVersion;
 /// The folders of the archive that hold days. All but `attachments` are named
 /// `<folder>/<shard>/<day>...`; a copy of attachment bytes is `attachments/<day>/<id>`.
 const FOLDERS: [&str; 4] = ["days", "manifests", "committed", "attachments"];
+
+/// The mark of a finished sweep, in place of its last day: later than every day of an archive.
+const ALL_DAYS: Day = Day(NaiveDate::from_ymd_opt(9999, 12, 31).unwrap());
 
 const STATE: &str = "SELECT held, swept_through FROM messaging.audit_hold_state";
 const START: &str = "INSERT INTO messaging.audit_hold_state (held, swept_through, updated_at) \
@@ -37,7 +40,7 @@ pub trait HoldProgress: Send {
     /// Starts a sweep for `held` from the first day.
     async fn start(&mut self, held: bool) -> Result<(), sqlx::Error>;
 
-    /// Records that `day` is done.
+    /// Records that `day` is done, or with [`ALL_DAYS`] that the sweep is finished.
     async fn done(&mut self, day: Day) -> Result<(), sqlx::Error>;
 }
 
@@ -76,7 +79,8 @@ pub struct Swept {
 
 /// Sets (`held`) or clears the hold on the versions of the archive that the last sweep did not
 /// reach, and records its progress. It stops once it has passed `limit` versions, at the end
-/// of a day, and a later call goes on from there.
+/// of a day, and a later call goes on from there. After a finished sweep, and when no hold was
+/// ever set and none is wanted, it does not ask the archive.
 pub async fn sweep(
     progress: &mut dyn HoldProgress,
     archive: &TrailStore,
@@ -115,25 +119,26 @@ pub async fn sweep(
         swept.through = Some(day);
         progress.done(day).await?;
     }
+    progress.done(ALL_DAYS).await?;
     swept.complete = true;
     Ok(swept)
 }
 
 /// Where the sweep for the hold `held` goes on: after the last day swept, or from the start
-/// when the sweep was for the other state. `None` when no hold was ever set and none is wanted:
-/// there is nothing to clear.
+/// when the sweep was for the other state. `None` when there is nothing to do: the sweep is
+/// finished, or no hold was ever set and none is wanted.
 async fn resume(
     progress: &mut dyn HoldProgress,
     held: bool,
 ) -> Result<Option<Option<Day>>, sqlx::Error> {
-    let state = progress.state().await?;
-    if let Some((was, through)) = state
-        && was == held
-    {
-        return Ok(Some(through));
+    match progress.state().await? {
+        None if !held => Ok(None),
+        Some((was, through)) if was == held => Ok((through != Some(ALL_DAYS)).then_some(through)),
+        _ => {
+            progress.start(held).await?;
+            Ok(Some(None))
+        }
     }
-    progress.start(held).await?;
-    Ok((held || state.is_some()).then_some(None))
 }
 
 /// The versions of the days after `after`, oldest day first. A delete marker has no version

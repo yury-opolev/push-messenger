@@ -6,7 +6,7 @@
 
 use chrono::{DateTime, Utc};
 use object_store::azure::{AzureCredential, AzureCredentialProvider};
-use reqwest::header::AUTHORIZATION;
+use reqwest::header::{AUTHORIZATION, CONTENT_LENGTH};
 use reqwest::{Method, StatusCode};
 use url::Url;
 
@@ -91,6 +91,7 @@ impl AzureContainer {
                 "the archive's Azure credential is not an Entra ID token".into(),
             ));
         };
+        let writes = request.method == Method::PUT;
         let mut built = self
             .client
             .request(request.method, url)
@@ -99,6 +100,10 @@ impl AzureContainer {
             .header("x-ms-date", http_date(Utc::now()));
         for (name, value) in request.headers {
             built = built.header(*name, value);
+        }
+        if writes {
+            // The client leaves the length out when there is no body, and Azure answers 411.
+            built = built.header(CONTENT_LENGTH, request.body.len());
         }
         rest::send(built.body(request.body)).await
     }

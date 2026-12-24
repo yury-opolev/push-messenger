@@ -875,7 +875,7 @@ push-audit never deletes an archive object. At `lock_days` after the day, the lo
 
 - At start, the lock probe sets a hold on the probe blob and reads it back. A store that ignores the hold stops push-audit. The probe is then released, because it holds no record.
 - Each object that push-audit writes while the hold is on is held at once.
-- A sweep holds the objects that were there before: the days, the manifests and the copies of attachment bytes. It goes day by day and keeps its progress in `messaging.audit_hold_state`, so a sweep that stops goes on from its last day. Turning the hold off clears every hold the same way.
+- A sweep holds the objects that were there before: the days, the manifests and the copies of attachment bytes. It goes day by day and keeps its progress in `messaging.audit_hold_state`, so a sweep that stops goes on from its last day. Turning the hold off clears every hold the same way. A finished sweep is stored with the day 9999-12-31, and later passes do not ask the archive again. With the hold off and never set, there is no sweep.
 - Erasure and expiry are refused while the hold is on.
 
 push-audit needs the role Storage Blob Data Contributor on the archive container to set a hold. It holds the RBAC action `Microsoft.Storage/storageAccounts/blobServices/containers/write`. The tests use a stand-in server and cannot prove Azure's WORM storage. Rehearse a hold once against a real container before you rely on it.
