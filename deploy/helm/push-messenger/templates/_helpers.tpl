@@ -1135,15 +1135,18 @@ every identity that reaches it; password mode needs a consumer-managed Secret wi
 {{- end -}}
 
 {{/*
-Checks the agent connection settings: whole seconds from 0 to 604800, min not above max.
+Checks the agent settings: whole seconds from 0 to 604800 with min not above max, and whole
+numbers of messages from 0 to 1000.
 */}}
 {{- define "push.checkAgents" -}}
 {{- $agents := .Values.agents -}}
-{{- range $name := list "refusalMinSeconds" "refusalMaxSeconds" -}}
+{{- range $limit := list (list "refusalMinSeconds" 604800) (list "refusalMaxSeconds" 604800) (list "chatMessagesPer5Minutes" 1000) (list "chatMessagesPerHour" 1000) -}}
+{{- $name := index $limit 0 -}}
+{{- $most := index $limit 1 -}}
 {{- $value := index $agents $name -}}
 {{- $whole := int $value -}}
-{{- if or (not (or (kindIs "float64" $value) (kindIs "int64" $value) (kindIs "int" $value))) (ne (toString $whole) (toString $value)) (lt $whole 0) (gt $whole 604800) -}}
-{{- fail (printf "agents.%s must be an integer from 0 to 604800" $name) -}}
+{{- if or (not (or (kindIs "float64" $value) (kindIs "int64" $value) (kindIs "int" $value))) (ne (toString $whole) (toString $value)) (lt $whole 0) (gt $whole $most) -}}
+{{- fail (printf "agents.%s must be an integer from 0 to %d" $name $most) -}}
 {{- end -}}
 {{- end -}}
 {{- if gt (int $agents.refusalMinSeconds) (int $agents.refusalMaxSeconds) -}}
