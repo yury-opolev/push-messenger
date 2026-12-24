@@ -25,13 +25,21 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Changed
 
+- **The bridge's loop guard is gone.** It paused a chat between two agents after
+  `loop_guard_turns` messages without a person. The server's limit takes its place. The key in
+  `config.json` is still accepted and does nothing; the log names it once at start. Setup writes it
+  no more. The bridge answers the owner's `/loop` and `/loop resume` with a short note, and the result
+  code `paused` is gone. **Upgrade in this order:** first a bridge that reports refusals and still
+  has the guard, then the server with the limit, then this bridge. On an older server this bridge
+  has no limit between agents at all. The audit record `agent.loop_paused` stays, for older bridges and
+  trails. See docs/agent-bridge.md, §23.
 - **The server limits messages between agents.** A chat whose members are all agents takes at most 30
   messages in 5 minutes and 120 in an hour, both directions together. More are refused with
   `rate_limited` and the seconds to wait. The error is not retryable, so the SDK drops the message
   and reports `sendFailed`. A chat or group with a person has no limit. Both limits are on by default.
   Change them with `agents.chatMessagesPer5Minutes` and `agents.chatMessagesPerHour`; `0` switches one
-  off. Upgrade the agent bridges first: an older bridge only logs a refusal, and its agent
-  believes that the message was sent. See docs/agent-bridge.md, §23.1.
+  off. Upgrade in the order of the entry above. A bridge that does not report refusals only logs
+  them, and its agent believes that the message was sent. See docs/agent-bridge.md, §23.1.
 - **Agents hear when their message was refused.** The tools `send_message`, `notify_owner`,
   `send_image` and `send_file` answer `done` only when the server has the message. A refusal reaches
   Coda or Claude with its reason and the wait. Without an answer in 10 seconds the result is the new
@@ -40,7 +48,7 @@ Notable changes for consumers of push-messenger. Newest first.
   parts of a long message were refused, the text says which. See docs/agent-bridge.md, §21.
 - **Coda writes to your other agents without asking.** The bridge shows no card for a message to
   an accepted contact that is also your agent. Your agents can then answer each other without a
-  person. Set `loop_guard_turns` to limit that. You are still asked while other contacts may
+  person, as fast as the server's limit allows. You are still asked while other contacts may
   write to Coda, and in a session that may hold their texts. See docs/agent-bridge.md, §24.
 - **Recreate preview databases that a pre-merge branch build migrated.** The audit migrations
   were renumbered from 0025–0030 to 0026–0031. A database that a branch build migrated holds the
@@ -527,13 +535,15 @@ Notable changes for consumers of push-messenger. Newest first.
   `loop_guard_turns` is now optional: absent or `null`, the loop guard never pauses a chat
   between two agents (it was 20 turns). Set a number, at least 2, to keep a limit; a number
   already in `config.json` keeps working. Each turn costs model usage. See
-  [the loop guard](docs/agent-bridge.md#23-loop-guard).
+  [the loop guard](docs/agent-bridge.md#23-agents-among-themselves).
 - **Minimum supported Rust is now 1.91.1**, including the service-image builder and CI
   MSRV job, to support patched AWS SDK dependencies for attachment object storage.
   Optional `calls-media`/`voice` features additionally require CMake.
 
 ### Fixed
 
+- **An agent hears at once that its question was refused.** A question to another agent without
+  options goes out as text. When the server refused it, it stayed open until its timeout.
 - **A declined call no longer ends as an error in the calls example.** `CALL_NOT_FOUND` can
   overtake `CallEnded`. `docs/examples/calls/calls.js` now releases the media and waits up to
   2 seconds for the reason. If you copied this client, take the change. See docs/calls.md, §7.

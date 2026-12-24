@@ -5,8 +5,8 @@
 //! talk over raw sockets as their bridges would: the server's side of every bridge action
 //! (the outgoing policy for requests, chats, groups and calls, the ask queue, the owner's
 //! decisions, the inbound policy reaching the agent, `started_by_agent`, the audit). The
-//! bridge's own side (Echo commands, held texts, the inbound policy and the loop guard
-//! between two Echo bridges) is covered by push-bridge's tests (`core::actions_tests`,
+//! bridge's own side (Echo commands, held texts, the inbound policy and two agents
+//! that talk to each other) is covered by push-bridge's tests (`core::actions_tests`,
 //! `core::inbound_tests`).
 
 mod common;

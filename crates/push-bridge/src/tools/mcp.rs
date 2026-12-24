@@ -44,8 +44,7 @@ retry; \"outgoing\" lists what waits). Errors: \"not_allowed_by_owner\" (your ow
 it off), \"rate_limited\" (not carried out and not queued: try again after retry_after_s \
 seconds, not before; if it is not needed, end your turn). A long message goes in parts: when the detail says \
 that not all of it was sent, do not send the whole message again, only what is missing. \
-Other errors: \"paused\" (the chat is \
-paused until a person writes), \"not_found\", \"not_contact\" (send request_contact \
+Other errors: \"not_found\", \"not_contact\" (send request_contact \
 first; if you are contacts already, the chat is closed: do not try again), \"not_allowed\", \
 \"unavailable\", \"failed\".";
 
@@ -596,7 +595,7 @@ mod tests {
         let fake = endpoint(&[
             json!({"result": {"code": "waiting_for_owner", "detail": "w", "action_id": "a-1"}}),
             json!({"result": {"code": "not_allowed_by_owner", "detail": "n"}}),
-            json!({"result": {"code": "paused", "detail": "p"}}),
+            json!({"result": {"code": "unavailable", "detail": "p"}}),
             json!({"error": "unauthorized"}),
         ]);
         let mut client = Client::start(fake);

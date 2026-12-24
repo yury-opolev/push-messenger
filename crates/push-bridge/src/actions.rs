@@ -188,8 +188,6 @@ pub enum ActionCode {
     NotAllowedByOwner,
     /// A limit; `retry_after_s` says when to try again.
     RateLimited,
-    /// The loop guard paused that conversation.
-    Paused,
     /// Unknown handle or group.
     NotFound,
     /// Not an accepted contact.
@@ -203,13 +201,12 @@ pub enum ActionCode {
 }
 
 /// Each code and its name, in the order of [`ActionCode`].
-const CODE_NAMES: [(ActionCode, &str); 11] = [
+const CODE_NAMES: [(ActionCode, &str); 10] = [
     (ActionCode::Done, "done"),
     (ActionCode::Queued, "queued"),
     (ActionCode::WaitingForOwner, "waiting_for_owner"),
     (ActionCode::NotAllowedByOwner, "not_allowed_by_owner"),
     (ActionCode::RateLimited, "rate_limited"),
-    (ActionCode::Paused, "paused"),
     (ActionCode::NotFound, "not_found"),
     (ActionCode::NotContact, "not_contact"),
     (ActionCode::NotAllowed, "not_allowed"),

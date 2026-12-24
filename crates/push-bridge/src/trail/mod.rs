@@ -237,16 +237,6 @@ impl Trail {
         self.wake_if_full();
     }
 
-    /// The loop guard paused the chat `conversation`.
-    pub fn loop_paused(&self, conversation: ConversationId, reason: &str, at_ms: i64) {
-        let event = events::loop_paused(reason);
-        let mut state = self.lock();
-        let scope = state.current_scope();
-        state.note_in(at_ms, scope, Some(conversation), event);
-        drop(state);
-        self.wake_if_full();
-    }
-
     /// The ids of the only running turn, as the sends of the agent carry them.
     pub fn correlation(&self) -> Option<SendCorrelation> {
         self.lock().ids.correlation()
@@ -316,16 +306,6 @@ impl State {
     /// Keeps an action of the turn `scope`, if the server takes agent actions.
     fn note(&mut self, at_ms: i64, scope: Option<(TurnIds, Option<ConversationId>)>, event: Event) {
         let conversation = scope.and_then(|(_, conversation)| conversation);
-        self.note_in(at_ms, scope, conversation, event);
-    }
-
-    fn note_in(
-        &mut self,
-        at_ms: i64,
-        scope: Option<(TurnIds, Option<ConversationId>)>,
-        conversation: Option<ConversationId>,
-        event: Event,
-    ) {
         if self.stopped {
             return;
         }

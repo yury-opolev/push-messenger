@@ -19,7 +19,7 @@ use crate::files::{self, text};
 use crate::messenger::Messenger;
 
 mod send;
-pub(super) use send::{Ready, Sent};
+pub(super) use send::Sent;
 
 /// The longest the files of one message may take to arrive: the owner's later messages for
 /// the backend wait for them.

@@ -8,7 +8,7 @@
 //! contact itself: [`super::contact_calls`]).
 
 use push_sdk::{
-    ActivityState, ClientMsgId, ContactState, ConversationId, Message, OpenCard, UserId,
+    ActivityState, ClientMsgId, ContactState, ConversationId, Message, OpenCard, SdkError, UserId,
 };
 use tokio::time::{Duration, Instant};
 
@@ -89,6 +89,8 @@ pub(super) struct ContactRequest {
     responder: Option<Responder>,
     /// The card; `None` for a question shown as text only.
     card: Option<ClientMsgId>,
+    /// The question cannot be answered without them: the card, or each page of the text.
+    messages: Vec<ClientMsgId>,
     deadline: Instant,
 }
 
@@ -112,18 +114,11 @@ impl<M: Messenger> Core<M> {
         self.direct_text(message).await;
     }
 
-    /// A text of an accepted contact in their direct chat: the loop guard and the inbound
-    /// policy decide on it.
+    /// A text of an accepted contact in their direct chat: the inbound policy decides
+    /// on it.
     async fn direct_text(&mut self, message: Message) {
         let (user, conversation) = (message.sender_id, message.conversation_id);
         let peer = self.known_peer(user).cloned();
-        if let Some(agent) = peer.as_ref().filter(|peer| peer.agent) {
-            self.agent_turn(conversation, &agent.handle);
-            if self.loop_paused(conversation) {
-                tracing::debug!(event = "loop_guard_ignored");
-                return;
-            }
-        }
         if !self.inbound_allows(peer.as_ref()) {
             tracing::info!(
                 event = "contact_not_allowed",
@@ -362,10 +357,6 @@ impl<M: Messenger> Core<M> {
                 return;
             }
         };
-        if self.is_agent(user) && self.loop_paused(conversation) {
-            tracing::info!(event = "loop_guard_reply_dropped");
-            return;
-        }
         self.answer_contact(user, conversation, text);
     }
 
@@ -398,26 +389,15 @@ impl<M: Messenger> Core<M> {
         };
         let plan = cards::question_card(question, options, *multi_select, *allow_free_text);
         tracing::info!(event = "contact_request_opened", kind = ?plan.kind);
-        let card = match &plan.card {
-            Some(body) => match self.messenger.send_rich(conversation, body) {
-                Ok(id) => Some(id),
-                Err(error) => {
-                    tracing::warn!(event = "card_refused", code = error.code());
-                    responder.answer(Answer::Decline);
-                    return self.contact_reply(
-                        conversation,
-                        &format!(
-                            "Could not show the card ({}); the request was declined.",
-                            error.code()
-                        ),
-                    );
-                }
-            },
-            None => None,
+        let messages = match self.post_question(conversation, &plan) {
+            Ok(messages) => messages,
+            Err(error) => {
+                tracing::warn!(event = "card_refused", code = error.code());
+                responder.answer(Answer::Decline);
+                return self.not_shown(conversation, plan.card.is_some(), error.code());
+            }
         };
-        for body in &plan.follow_ups {
-            self.send_to(conversation, body);
-        }
+        let card = plan.card.as_ref().and(messages.first().copied());
         if let Some(id) = card {
             let timeout_ms = i64::try_from(self.answer_timeout.as_millis()).unwrap_or(i64::MAX);
             self.cards.open(OpenCard {
@@ -436,6 +416,7 @@ impl<M: Messenger> Core<M> {
             kind: plan.kind,
             responder: Some(responder),
             card,
+            messages,
             deadline: Instant::now() + self.answer_timeout,
         });
         let label = self.labels.question.clone();
@@ -478,29 +459,48 @@ impl<M: Messenger> Core<M> {
             .await;
     }
 
-    /// The server refused a contact's card: its request is declined. `false` when `id`
-    /// is not a contact's card.
-    pub(super) fn contact_card_refused(&mut self, id: ClientMsgId, code: &str) -> bool {
-        let Some(index) = self
-            .contacts
-            .open
-            .iter()
-            .position(|request| request.card == Some(id))
-        else {
-            return false;
+    /// Sends the question: its card, or its text in pages. The messages it needs.
+    fn post_question(
+        &self,
+        conversation: ConversationId,
+        plan: &cards::CardPlan,
+    ) -> Result<Vec<ClientMsgId>, SdkError> {
+        let send = |body: &String| self.messenger.send_rich(conversation, body);
+        let Some(card) = &plan.card else {
+            return plan.follow_ups.iter().map(send).collect();
+        };
+        let id = send(card)?;
+        for body in &plan.follow_ups {
+            self.send_to(conversation, body);
+        }
+        Ok(vec![id])
+    }
+
+    fn not_shown(&self, conversation: ConversationId, is_card: bool, code: &str) {
+        let what = if is_card { "card" } else { "question" };
+        self.contact_reply(
+            conversation,
+            &format!("Could not show the {what} ({code}); the request was declined."),
+        );
+    }
+
+    /// The server refused a contact's card, or a page of a question in text: its request is
+    /// declined.
+    pub(super) fn contact_question_refused(&mut self, id: ClientMsgId, code: &str) {
+        let is_it = |request: &ContactRequest| request.messages.contains(&id);
+        let Some(index) = self.contacts.open.iter().position(is_it) else {
+            return;
         };
         let request = self.contacts.open.remove(index);
-        self.cards.close(id);
+        if let Some(card) = request.card {
+            self.cards.close(card);
+        }
         if let Some(responder) = request.responder {
             responder.answer(Answer::Decline);
         }
         if code != "not_contact" {
-            self.contact_reply(
-                request.conversation,
-                &format!("Could not show the card ({code}); the request was declined."),
-            );
+            self.not_shown(request.conversation, request.card.is_some(), code);
         }
-        true
     }
 
     /// Contacts' questions past their deadline get their timeout answer and "No answer;
@@ -629,3 +629,6 @@ impl<M: Messenger> Core<M> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

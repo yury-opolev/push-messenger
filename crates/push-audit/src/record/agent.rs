@@ -151,7 +151,7 @@ pub struct PermissionDecided {
     pub opened_at: Option<Timestamp>,
 }
 
-/// The loop guard paused an agent.
+/// The loop guard of an older bridge paused a chat between agents.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoopPaused {
     pub reason: Label,

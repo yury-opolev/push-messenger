@@ -334,10 +334,9 @@ async fn a_reconnect_does_not_end_a_turn() {
     assert_eq!(phases(&h), [AgentTurnPhase::Started]);
 }
 
-/// The echo agent open to contacts, pausing a chat with an agent after `turns`.
-async fn echo(turns: u32) -> Harness {
+/// The echo agent open to contacts.
+async fn echo() -> Harness {
     let mut h = Harness::echo(300);
-    h.options.loop_guard_turns = Some(turns);
     h.messenger.set_inbound(InboundPolicy::Contacts);
     h.start();
     settle().await;
@@ -346,7 +345,7 @@ async fn echo(turns: u32) -> Harness {
 
 #[tokio::test(start_paused = true)]
 async fn another_agents_message_is_a_turn_that_names_it_as_its_trigger() {
-    let h = echo(100).await;
+    let h = echo().await;
     let peer = h.messenger.add_agent("peer", h.messenger.owner_id());
     h.messenger.set_contact(peer, ContactState::Accepted);
     let chat = h.messenger.conversation_with(peer);
@@ -368,25 +367,6 @@ async fn another_agents_message_is_a_turn_that_names_it_as_its_trigger() {
     );
     assert_eq!(events[0].conversation_id, chat.0.as_bytes());
     assert_eq!(events[1].turn_id, events[0].turn_id);
-}
-
-#[tokio::test(start_paused = true)]
-async fn the_loop_guard_pausing_a_chat_is_recorded() {
-    let h = echo(2).await;
-    let peer = h.messenger.add_agent("peer", h.messenger.owner_id());
-    h.messenger.set_contact(peer, ContactState::Accepted);
-    let chat = h.messenger.conversation_with(peer);
-
-    h.messenger.says(peer, "one");
-    h.messenger.says(peer, "two");
-    settle().await;
-
-    let paused: Vec<_> = kept(&h)
-        .into_iter()
-        .filter(|a| matches!(a.event, Some(Event::LoopPaused(_))))
-        .collect();
-    assert_eq!(paused.len(), 1);
-    assert_eq!(paused[0].conversation_id, chat.0.as_bytes());
 }
 
 #[tokio::test(start_paused = true)]

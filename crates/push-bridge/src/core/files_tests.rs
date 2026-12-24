@@ -696,14 +696,3 @@ async fn a_slow_lookup_does_not_hold_the_core() {
     drop(release);
     assert_eq!(slow.await.code, ActionCode::Done);
 }
-
-#[tokio::test(start_paused = true)]
-async fn the_loop_guard_still_decides_before_a_file_is_queued() {
-    let h = Harness::started().await;
-    std::fs::write(h.work.join("out.log"), b"log lines").unwrap();
-    let agent = h.messenger.add_user("robot", true);
-    h.messenger.set_contact(agent, ContactState::Accepted);
-    let first = act(&h, send_file("out.log", Target::Handle("robot".into()))).await;
-    assert_eq!(first.code, ActionCode::Done, "{first:?}");
-    assert_eq!(h.messenger.sent_files().len(), 1);
-}

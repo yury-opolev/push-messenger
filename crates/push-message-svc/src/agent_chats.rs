@@ -48,4 +48,4 @@ fn note(conversation: ConversationId, error: &DomainError) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

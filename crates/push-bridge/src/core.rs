@@ -16,7 +16,6 @@ mod files;
 mod images;
 mod inbound;
 mod internal;
-mod loop_guard;
 mod outsiders;
 mod own_agents;
 mod placing;
@@ -122,9 +121,6 @@ pub struct BridgeOptions {
     pub default_mode: PermissionMode,
     /// While approvals are off, texts of the owner's own agents still go to the backend.
     pub own_agents_in_bypass: bool,
-    /// Agent turns without a person after which a chat with another agent is paused
-    /// (the loop guard; at least 2); `None`: never.
-    pub loop_guard_turns: Option<u32>,
     /// Where the owner's files are saved; None: .push-inbox in the default folder.
     pub files: Option<crate::files::config::FilesSetup>,
 }
@@ -380,8 +376,6 @@ struct Core<M: Messenger> {
     skip_before_us: Option<i64>,
     /// What reaches the backend besides the owner's texts (the owner's settings).
     intake: inbound::Intake,
-    /// Chats with other agents and their turns (see [`loop_guard`]).
-    loops: loop_guard::LoopGuard,
     /// The accepted contacts' conversations and questions.
     contacts: contacts::Contacts,
     state: Arc<StateFile>,
@@ -511,7 +505,6 @@ impl<M: Messenger> Core<M> {
             answer_timeout,
             skip_before_us,
             intake: inbound::Intake::default(),
-            loops: loop_guard::LoopGuard::new(options.loop_guard_turns),
             contacts: contacts::Contacts::default(),
             state,
             folder: options.default_folder.clone(),

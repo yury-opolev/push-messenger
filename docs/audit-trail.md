@@ -320,7 +320,7 @@ push-bridge keeps its events in a buffer in memory. It sends a batch every two s
 - A tool call records what the policy did: `allowed`, `held`, `refused` or `blocked`, with the reason code. The `action_id` of a held action is the id of its `held_action.decided` record. Arguments leave out texts that are recorded as messages already. A path outside the allowed roots is not recorded.
 - The result of a message is what the server said: `done`, or the code of the refusal. A message without an answer after 10 seconds is recorded as `queued`. One message can have several records with the same `action_id`. If the server refuses it, or another part of it, after the first record, a further record has that refusal. So the first record can be `queued` or already a refusal, and two records can have the same code. The further records name no turn. To count tool calls, count each `action_id` once.
 - A permission prompt records one `permission.decided` record when a person answers it, with the time it opened. The server names the agent's owner as the approver of an allowed or denied prompt. The bridge is the agent's own code, so a record that names another approver is refused and counted in `agent.actions_dropped` as `not_member`. A prompt that expires, or that is declined with its turn, is recorded too, without an approver.
-- The loop guard records `agent.loop_paused` for the chat that it paused.
+- `agent.loop_paused` comes only from older bridges, whose loop guard paused a chat between agents. The server still accepts and shows it.
 
 ### Ids
 

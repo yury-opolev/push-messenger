@@ -51,8 +51,6 @@ pub(super) enum Acted {
     CallContact { peer: Peer, reason: Option<String> },
     /// The backend's image was queued as message `id` in the owner's chat.
     ImageSent { id: ClientMsgId, caption: String },
-    /// A file to send is staged and its addressee found: the loop guard decides.
-    FileReady(Box<super::files::Ready>),
     /// The file was queued in the addressee's conversation.
     FileSent(super::files::Sent),
 }
@@ -119,7 +117,6 @@ impl<M: Messenger> Core<M> {
             Acted::ImageSent { id, caption } => {
                 return self.image_sent(id, &caption, (note, reply));
             }
-            Acted::FileReady(ready) => return self.file_ready(note, reply, *ready),
             Acted::FileSent(sent) => return self.file_sent(sent, (note, reply)),
             Acted::CallOwner { reason } => self.call_owner_for_agent(reason).await,
             Acted::CallContact { peer, reason } => {

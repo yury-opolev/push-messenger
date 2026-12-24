@@ -112,6 +112,22 @@ impl TestMessenger {
             .for_each(|event| self.inject(event));
     }
 
+    /// The newest outcome held back becomes a refusal with `error`.
+    pub fn refuse_last(&self, error: SdkError) {
+        let mut recorded = self.lock();
+        let held = recorded.script.outcomes.as_mut();
+        let last = held.and_then(VecDeque::back_mut).expect("an outcome");
+        let Event::MessageSent(message) = &*last else {
+            panic!("refused already");
+        };
+        *last = Event::SendFailed {
+            conversation_id: message.conversation_id,
+            client_msg_id: message.client_msg_id,
+            kind: push_sdk::OutboxKind::Send,
+            error,
+        };
+    }
+
     /// The server's word on a send.
     pub(super) fn outcome(&self, event: Event) {
         let mut recorded = self.lock();

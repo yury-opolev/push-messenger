@@ -91,7 +91,6 @@ impl<M: Messenger> Core<M> {
             return;
         }
         self.trail_inbound(&message);
-        self.loop_message(message.conversation_id, message.sender_id);
         match message.kind {
             MessageKind::Answer => self.on_answer(&message).await,
             // Another bridge's refusal never gets one back.
@@ -229,6 +228,10 @@ impl<M: Messenger> Core<M> {
     /// A command runs; else the text answers the oldest open request; else it goes to
     /// the agent.
     pub(super) async fn owner_text(&mut self, input: Input) {
+        if commands::is_old_loop_command(&input.text) {
+            self.reply(commands::NO_LOOP_GUARD);
+            return self.owner_read(&input.seqs);
+        }
         if let Some(command) = commands::parse(&input.text) {
             tracing::info!(event = "command", name = command.name());
             return self.owner_command(command, input).await;
@@ -467,7 +470,7 @@ impl<M: Messenger> Core<M> {
             .iter()
             .position(|request| request.card == Some(id))
         else {
-            self.contact_card_refused(id, error.code());
+            self.contact_question_refused(id, error.code());
             return;
         };
         let request = self.open.remove(index);
