@@ -507,4 +507,6 @@ fn users(users: &[UserId]) -> Vec<Vec<u8>> {
 }
 
 #[cfg(test)]
+pub(crate) mod test_calls;
+#[cfg(test)]
 mod tests;

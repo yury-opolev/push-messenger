@@ -12,7 +12,7 @@ use push_domain::{
 };
 use push_proto::internal::v1::messaging_server::Messaging as MessagingRpc;
 use push_proto::internal::v1::notification::Kind;
-use push_proto::internal::v1::{IdentifyRequest, IdentifyResponse, Notification, RequestCall};
+use push_proto::internal::v1::{IdentifyRequest, IdentifyResponse, Notification};
 use push_proto::v1::{
     self, ContactRequest, ContactState, CreateInvite, ErrorCode, ListContacts, ListConversations,
     OpenDirect, PreviewInvite, RedeemInvite, SetAuditOptOut, request, response,
@@ -22,6 +22,7 @@ use tonic::{Request, Status};
 
 use crate::grpc::MessagingApi;
 use crate::notify::notifications;
+use crate::requests::test_calls::request_call;
 
 type Svc = Messaging<InMemoryStore, Arc<ManualClock>, Arc<RecordingNotifier>>;
 
@@ -95,14 +96,7 @@ impl World {
     }
 
     async fn request(&self, from: &Person, body: request::Body) -> Result<response::Body, Status> {
-        let call = RequestCall {
-            user_id: id_bytes(from.user.0),
-            request: Some(v1::Request {
-                request_id: 7,
-                body: Some(body),
-            }),
-            ..Default::default()
-        };
+        let call = request_call(from.user, 7, Some(body));
         let response = self.api.request(Request::new(call)).await?.into_inner();
         Ok(response.body.unwrap())
     }
