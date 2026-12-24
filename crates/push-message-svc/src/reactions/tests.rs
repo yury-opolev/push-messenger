@@ -11,8 +11,8 @@ use push_proto::internal::v1::messaging_server::Messaging as MessagingRpc;
 use push_proto::internal::v1::notification::Kind;
 use push_proto::internal::v1::{IdentifyRequest, Notification, RequestCall, SyncRequest};
 use push_proto::v1::{
-    self, Capability, ErrorCode, FetchHistory, ReactionCursor, ReactionEvent, SetReaction,
-    SyncReactions, request, response,
+    self, Capability, ErrorCode, FetchHistory, ReactionCursor, ReactionEvent, ReactionsSeen,
+    SeeReactions, SetReaction, SyncReactions, request, response,
 };
 use push_proto::{MAX_FRAME_BYTES, error_from_status, id_bytes, notify_channel};
 use tonic::{Request, Status};
@@ -93,6 +93,15 @@ impl World {
             panic!("not a reaction: {answer:?}");
         };
         Ok(reaction)
+    }
+
+    async fn unseen(&self, user: UserId) -> Option<ReactionEvent> {
+        let list = request::Body::ListConversations(v1::ListConversations::default());
+        let answer = self.ask(user, list).await.unwrap();
+        let response::Body::Conversations(list) = answer else {
+            panic!("not conversations: {answer:?}");
+        };
+        list.conversations[0].unseen_reaction.clone()
     }
 
     async fn sync(&self, rev: i64) -> v1::ReactionChanges {
@@ -193,6 +202,41 @@ async fn a_removed_reaction_is_an_empty_emoji_and_a_missed_one_comes_with_the_sy
 }
 
 #[tokio::test]
+async fn an_unseen_reaction_is_listed_until_it_is_seen_and_the_own_devices_are_told() {
+    let world = World::new().await;
+    let message = world.message().await;
+    let reaction = world.react(&message, THUMB).await.unwrap();
+    assert_eq!(world.unseen(world.alice.0).await, Some(reaction.clone()));
+    assert_eq!(world.unseen(world.bob.0).await, None);
+    world.notifier.take();
+
+    let see = |conversation_id| {
+        let see = SeeReactions {
+            conversation_id,
+            rev: reaction.rev,
+        };
+        world.ask(world.alice.0, request::Body::SeeReactions(see))
+    };
+    let chat = id_bytes(world.chat.0);
+    let answer = see(chat.clone()).await.unwrap();
+    assert_eq!(answer, response::Body::Done(v1::Done {}));
+
+    assert_eq!(world.unseen(world.alice.0).await, None);
+    let sent = notifications(&world.notifier.take()[0]);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, notify_channel(world.alice.0.0));
+    let told = Notification::decode(sent[0].1.as_slice()).unwrap();
+    let seen = ReactionsSeen {
+        conversation_id: chat,
+        rev: reaction.rev,
+    };
+    assert_eq!(told.kind, Some(Kind::ReactionsSeen(seen)));
+
+    let refused = error_from_status(&see(id_bytes(Uuid::now_v7())).await.unwrap_err());
+    assert_eq!(refused.code(), ErrorCode::NotMember);
+}
+
+#[tokio::test]
 async fn refusals_carry_the_request_id_and_their_code() {
     let world = World::new().await;
     let message = world.message().await;
@@ -261,8 +305,8 @@ async fn the_service_offers_reactions() {
         issued_at: chrono::Utc::now().timestamp(),
     };
     let answer = world.api.identify(Request::new(request)).await.unwrap();
-    let offered = i32::from(Capability::Reactions);
-    assert!(answer.into_inner().capabilities.contains(&offered));
+    let offered = [Capability::Reactions, Capability::ReactionsSeen].map(i32::from);
+    assert_eq!(answer.into_inner().capabilities, offered);
 }
 
 #[test]

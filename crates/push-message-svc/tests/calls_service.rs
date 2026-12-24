@@ -20,7 +20,7 @@ use push_proto::internal::v1::{
     CallRequest, CallSignal, HideCallRequest, IdentifyRequest, Notification, call_request,
     call_signal, notification::Kind,
 };
-use push_proto::v1::{self, CallEndReason, CallMedia, Capability, ErrorCode};
+use push_proto::v1::{self, CallEndReason, CallMedia, ErrorCode};
 use push_proto::{error_from_status, id_bytes, notify_channel, presence_conns_key};
 use redis::aio::{MultiplexedConnection, PubSub};
 use testcontainers_modules::redis::Redis;
@@ -696,7 +696,7 @@ async fn identify_offers_calls_only_with_the_engine() {
     };
     let plain = MessagingApi::new(Arc::clone(&env.messaging));
     let answer = plain.identify(identify()).await.unwrap().into_inner();
-    assert_eq!(answer.capabilities, [i32::from(Capability::Reactions)]);
+    assert_eq!(answer.capabilities, [6, 7], "reactions");
     let request = CallRequest {
         user_id: id_bytes(alice.user.0),
         device_id: id_bytes(alice.device.0),
@@ -711,7 +711,7 @@ async fn identify_offers_calls_only_with_the_engine() {
     let calls: Arc<dyn CallsApi> = env.service.clone();
     let api = MessagingApi::new(Arc::clone(&env.messaging)).with_calls(calls);
     let answer = api.identify(identify()).await.unwrap().into_inner();
-    assert_eq!(answer.capabilities, [6, 1], "reactions and calls");
+    assert_eq!(answer.capabilities, [6, 7, 1], "reactions and calls");
     let status = api.call(Request::new(request)).await.unwrap_err();
     assert_eq!(code(&status), ErrorCode::Invalid, "a frame is required");
     let sync = api

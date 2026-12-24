@@ -121,6 +121,20 @@ pub trait ReactionTx: Send {
         visible_from: i64,
         limit: u32,
     ) -> DomainResult<Vec<Reaction>>;
+    /// The latest unseen reaction of each of these conversations that `user` is a current
+    /// member of: set by somebody else, on a message of `user`'s that they may see.
+    async fn unseen_reactions(
+        &mut self,
+        user: UserId,
+        conversations: &[ConversationId],
+    ) -> DomainResult<Vec<Reaction>>;
+    /// Moves the user's mark forward to `rev`. Returns whether it moved.
+    async fn mark_reactions_seen(
+        &mut self,
+        user: UserId,
+        conversation: ConversationId,
+        rev: i64,
+    ) -> DomainResult<bool>;
     /// Deletes every reaction to the message at `seq`.
     async fn delete_reactions(
         &mut self,

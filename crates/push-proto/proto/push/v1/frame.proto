@@ -83,8 +83,11 @@ message Frame {
     OutgoingActionEvent outgoing_action_event = 56;
     // A reaction changed. Only connections that listed CAPABILITY_REACTIONS receive it.
     ReactionEvent reaction_event = 57;
+    // The caller saw reactions, on this device or another. Only connections that listed
+    // CAPABILITY_REACTIONS_SEEN receive it.
+    ReactionsSeen reactions_seen = 58;
   }
-  // 18-31 are free for later client frames, 58-63 for later server frames.
+  // 18-31 are free for later client frames, 59-63 for later server frames.
 }
 
 // Must be the first frame, within 5 seconds of connecting. The gateway learns the user
@@ -186,6 +189,10 @@ enum Capability {
   // the server takes SetReaction and SyncReactions. Unless the client lists it, it receives
   // no ReactionEvent and no reactions on Deliver.
   CAPABILITY_REACTIONS = 6;
+  // Unseen reactions (docs/reactions.md), only together with CAPABILITY_REACTIONS. In
+  // Identify: the client shows them. In Ready: the server takes SeeReactions. Unless the
+  // client lists it, it receives no ReactionsSeen and no unseen_reaction.
+  CAPABILITY_REACTIONS_SEEN = 7;
 }
 
 // A fresh access token for an identified connection (spec §7.3), sent after
@@ -531,6 +538,8 @@ message Request {
     SetReaction set_reaction = 30;
     // Reaction changes the device missed.
     SyncReactions sync_reactions = 31;
+    // The caller saw the reactions of a conversation. Answered with Done.
+    SeeReactions see_reactions = 32;
   }
 }
 
@@ -901,6 +910,10 @@ message ConversationSummary {
   // Set while audit is on: whether the conversation is recorded. Absent for a group the
   // caller left.
   AuditDisclosure audit = 15;
+  // The latest current reaction by somebody else to a message of the caller's that the
+  // caller has not seen. Absent when there is none. A reaction does not count as a change for
+  // changed_since: list without it to learn of every one.
+  optional ReactionEvent unseen_reaction = 16;
 }
 
 // Hides a direct conversation from the caller's own listings, on all of the caller's
@@ -1019,6 +1032,20 @@ message ReactionChanges {
   repeated ReactionCursor cursors = 2;
   // More changes wait: ask again with the new cursors.
   bool has_more = 3;
+}
+
+// The caller saw the reactions of the conversation up to rev, the highest one shown to them.
+// It moves only forward, and never past the latest change. NOT_MEMBER unless the caller is
+// in the conversation now.
+message SeeReactions {
+  bytes conversation_id = 1;
+  int64 rev = 2;
+}
+
+// Up to where the caller saw the reactions of a conversation. Keep the highest rev.
+message ReactionsSeen {
+  bytes conversation_id = 1;
+  int64 rev = 2;
 }
 
 // The direct conversation with an accepted contact, created the first time it is opened.

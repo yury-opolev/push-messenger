@@ -168,7 +168,10 @@ async fn audit_off_answers_are_the_bytes_of_a_server_without_audit() {
     let identified = off.identify(&alice).await;
     // The gateway passes reactions on only to a client that lists them.
     let reactions_only = push_proto::internal::v1::IdentifyResponse {
-        capabilities: vec![v1::Capability::Reactions.into()],
+        capabilities: vec![
+            v1::Capability::Reactions.into(),
+            v1::Capability::ReactionsSeen.into(),
+        ],
         ..Default::default()
     };
     assert_eq!(identified, reactions_only, "no audit and no status");

@@ -728,6 +728,9 @@ message Notification {
     // A person's reaction to a message changed; sent to the connections of the user that
     // listed CAPABILITY_REACTIONS as reaction_event. A lost one is read with SyncReactions.
     push.v1.ReactionEvent reaction_changed = 13;
+    // The user saw reactions; sent to the connections of the user that listed
+    // CAPABILITY_REACTIONS_SEEN as reactions_seen.
+    push.v1.ReactionsSeen reactions_seen = 14;
   }
 }
 

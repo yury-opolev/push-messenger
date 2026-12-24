@@ -260,11 +260,8 @@ async fn answer<S: Store, C: Clock, N: Notifier>(
         }
         request::Body::RemoveMember(remove) => {
             let group = group(&remove.conversation_id)?;
-            done(
-                messaging
-                    .remove_member(user, group, other(&remove.user_id)?)
-                    .await,
-            )?
+            let member = other(&remove.user_id)?;
+            done(messaging.remove_member(user, group, member).await)?
         }
         request::Body::LeaveGroup(leave) => done(
             messaging
@@ -310,9 +307,9 @@ async fn answer<S: Store, C: Clock, N: Notifier>(
         agent @ (request::Body::GetAgentSettings(_) | request::Body::ListOutgoingActions(_)) => {
             agents_own(messaging, user, agent).await?
         }
-        reaction @ (request::Body::SetReaction(_) | request::Body::SyncReactions(_)) => {
-            reactions::request(messaging, user, reaction).await?
-        }
+        reaction @ (request::Body::SetReaction(_)
+        | request::Body::SyncReactions(_)
+        | request::Body::SeeReactions(_)) => reactions::request(messaging, user, reaction).await?,
         audit @ (request::Body::SetAuditOptOut(_)
         | request::Body::PreviewInvite(_)
         | request::Body::RecordAgentActions(_)) => {
@@ -497,6 +494,7 @@ pub(crate) fn summary(summary: ConversationSummary) -> v1::ConversationSummary {
         peer_deleted: summary.peer_deleted,
         started_by_agent: summary.started_by_agent,
         audit: None,
+        unseen_reaction: None,
     }
 }
 

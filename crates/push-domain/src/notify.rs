@@ -74,6 +74,13 @@ pub enum Event {
     /// A person's reaction to a message changed; push it to `to` (sorted), the person
     /// included. A lost one is read back through `sync_reactions`.
     ReactionChanged { to: Vec<UserId>, reaction: Reaction },
+    /// `user` saw the reactions of the conversation up to `rev`, on any device. Published to
+    /// `user` only. A lost one is read back through `unseen_reactions`.
+    ReactionsSeen {
+        user: UserId,
+        conversation: ConversationId,
+        rev: i64,
+    },
     /// These devices must be disconnected at once (spec §5.3, §5.4). Published to the
     /// devices, not to their users. Repeating a kick is harmless.
     Kick {

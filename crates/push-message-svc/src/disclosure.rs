@@ -20,6 +20,7 @@ use crate::agent_actions;
 use crate::convert::{contact_state, domain_error, from_micros, invalid, parse_id};
 use crate::grpc::MessagingApi;
 use crate::notify::message;
+use crate::reactions;
 use crate::requests::summary;
 
 /// A conversation's disclosure as the protocol carries it.
@@ -54,7 +55,10 @@ pub(crate) async fn identified<S: Store, C: Clock, N: Notifier>(
     user: UserId,
 ) -> Result<IdentifyResponse, Status> {
     let messaging = &api.messaging;
-    let mut capabilities = vec![Capability::Reactions.into()];
+    let mut capabilities = vec![
+        Capability::Reactions.into(),
+        Capability::ReactionsSeen.into(),
+    ];
     if api.calls.is_some() {
         capabilities.push(Capability::Calls.into());
     }
@@ -93,7 +97,8 @@ pub(crate) async fn identified<S: Store, C: Clock, N: Notifier>(
     })
 }
 
-/// `ListConversations`: the summaries, each with its disclosure while audit is on.
+/// `ListConversations`: the summaries, each with its unseen reaction, and with its
+/// disclosure while audit is on.
 pub(crate) async fn conversations<S: Store, C: Clock, N: Notifier>(
     messaging: &Messaging<S, C, N>,
     user: UserId,
@@ -109,12 +114,18 @@ pub(crate) async fn conversations<S: Store, C: Clock, N: Notifier>(
         .audit_disclosures(user, &ids)
         .await
         .map_err(domain_error)?;
+    let mut unseen = messaging
+        .unseen_reactions(user, &ids)
+        .await
+        .map_err(domain_error)?;
     let conversations = summaries
         .into_iter()
         .map(|one| {
             let audit = disclosed.get(&one.conversation_id).map(wire);
+            let unseen = unseen.remove(&one.conversation_id);
             v1::ConversationSummary {
                 audit,
+                unseen_reaction: unseen.map(reactions::event),
                 ..summary(one)
             }
         })
