@@ -133,3 +133,17 @@ async fn the_core_records_nothing_without_audit_settings() {
     );
     tx.rollback().await.unwrap();
 }
+
+/// The operator's limits between agents reach the core that serves the messages.
+#[tokio::test]
+async fn the_core_takes_the_limits_between_agents_of_the_configuration() {
+    let agents = AgentsConfig {
+        chat_limits: push_domain::AgentChatLimits {
+            per_5_minutes: 1,
+            per_hour: 0,
+        },
+        ..AgentsConfig::default()
+    };
+    let service = messaging(InMemoryStore::default(), NoopNotifier, &agents, None).unwrap();
+    crate::agent_chats::tests::takes_one_message_in_5_minutes(&service).await;
+}

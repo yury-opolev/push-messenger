@@ -62,19 +62,14 @@ fn counted() -> u64 {
     count.parse().unwrap()
 }
 
-#[tokio::test]
-async fn a_refusal_is_final_counted_and_logged_without_the_content() {
-    let service = Messaging::new(InMemoryStore::default(), SystemClock, NoopNotifier)
-        .with_agent_chat_limits(AgentChatLimits {
-            per_5_minutes: 1,
-            per_hour: 0,
-        });
-    let (owner, _) = user(&service).await;
-    let (one, device) = agent(&service, owner).await;
-    let (two, _) = agent(&service, owner).await;
+/// A chat of two agents, and the messages of one of them.
+async fn agents_chat(service: &Service) -> (ConversationId, impl Fn() -> SendMessage + use<>) {
+    let (owner, _) = user(service).await;
+    let (one, device) = agent(service, owner).await;
+    let (two, _) = agent(service, owner).await;
     service.contact_request(one, two).await.unwrap();
     let conversation = service.open_direct(one, two).await.unwrap();
-    let message = || SendMessage {
+    let message = move || SendMessage {
         sender: one,
         device,
         conversation,
@@ -86,6 +81,31 @@ async fn a_refusal_is_final_counted_and_logged_without_the_content() {
         files_allowed: false,
         correlation: None,
     };
+    (conversation, message)
+}
+
+/// `service` has a limit of one message in 5 minutes between agents.
+pub(crate) async fn takes_one_message_in_5_minutes(service: &Service) {
+    let (_, message) = agents_chat(service).await;
+    service.send_message(message()).await.unwrap();
+    let refused = service.send_message(message()).await;
+    assert!(
+        matches!(
+            refused,
+            Err(push_domain::DomainError::AgentChatLimited { .. })
+        ),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_refusal_is_final_counted_and_logged_without_the_content() {
+    let service = Messaging::new(InMemoryStore::default(), SystemClock, NoopNotifier)
+        .with_agent_chat_limits(AgentChatLimits {
+            per_5_minutes: 1,
+            per_hour: 0,
+        });
+    let (conversation, message) = agents_chat(&service).await;
 
     let lines = Lines::default();
     let writer = lines.clone();
