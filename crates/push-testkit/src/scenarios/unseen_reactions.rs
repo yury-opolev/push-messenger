@@ -1,0 +1,160 @@
+//! The unseen reaction of a chat: what counts, how it is seen, and who hears of that.
+
+use push_domain::{
+    ConversationId, DomainError, Event, MessageId, MessageRef, Reaction, ReactionChangeId,
+    SetReaction, Store, UserId,
+};
+
+use crate::{Backend, Case, Person, World, case_list, delete};
+
+const THUMB: &str = "\u{1f44d}";
+const HEART: &str = "\u{2764}\u{fe0f}";
+
+/// Sets the reaction of `by`; an empty `emoji` removes it.
+async fn react<S: Store + Clone>(
+    world: &World<S>,
+    by: &Person,
+    (chat, message): (ConversationId, MessageId),
+    emoji: &str,
+) -> Reaction {
+    let command = SetReaction {
+        user: by.user,
+        change: ReactionChangeId::new(),
+        conversation: chat,
+        message,
+        emoji: Some(emoji.to_owned()).filter(|emoji| !emoji.is_empty()),
+    };
+    world.svc.set_reaction(command).await.unwrap()
+}
+
+async fn unseen<S: Store + Clone>(
+    world: &World<S>,
+    user: UserId,
+    chat: ConversationId,
+) -> Option<Reaction> {
+    let found = world.svc.unseen_reactions(user, &[chat]).await;
+    found.unwrap().remove(&chat)
+}
+
+/// Alice and Bob, their chat, and a message of Alice's in it.
+async fn chat<B: Backend>(
+    backend: &B,
+) -> (World<B::Store>, Person, Person, (ConversationId, MessageId)) {
+    let world = World::new(backend).await;
+    let (alice, bob) = (world.person().await, world.person().await);
+    let id = world.direct_chat(&alice, &bob).await;
+    let message = world.send(&alice, id, "hi").await.message_id;
+    world.notifier.take();
+    (world, alice, bob, (id, message))
+}
+
+async fn the_latest_reaction_of_others_to_an_own_message_is_unseen<B: Backend>(backend: &B) {
+    let (world, alice, bob, target) = chat(backend).await;
+    let id = target.0;
+    assert_eq!(unseen(&world, alice.user, id).await, None);
+    let first = react(&world, &bob, target, THUMB).await;
+    assert_eq!(unseen(&world, alice.user, id).await, Some(first.clone()));
+    // Neither the own reaction nor one to a message of somebody else counts.
+    react(&world, &alice, target, HEART).await;
+    assert_eq!(unseen(&world, alice.user, id).await, Some(first));
+    assert_eq!(unseen(&world, bob.user, id).await, None);
+
+    let second = world.send(&alice, id, "again").await.message_id;
+    let later = react(&world, &bob, (id, second), HEART).await;
+    assert_eq!(unseen(&world, alice.user, id).await, Some(later));
+}
+
+async fn a_removed_reaction_and_a_deleted_message_leave_nothing_unseen<B: Backend>(backend: &B) {
+    let (world, alice, bob, target) = chat(backend).await;
+    let id = target.0;
+    let first = react(&world, &bob, target, THUMB).await;
+    let second = world.send(&alice, id, "again").await.message_id;
+    react(&world, &bob, (id, second), HEART).await;
+    react(&world, &bob, (id, second), "").await;
+    assert_eq!(unseen(&world, alice.user, id).await, Some(first));
+
+    let command = delete(&alice, id, MessageRef::Id(target.1));
+    world.svc.delete_message(command).await.unwrap();
+    assert_eq!(unseen(&world, alice.user, id).await, None);
+}
+
+async fn seeing_moves_forward_only_and_tells_the_own_devices<B: Backend>(backend: &B) {
+    let (world, alice, bob, target) = chat(backend).await;
+    let id = target.0;
+    let first = react(&world, &bob, target, THUMB).await;
+    let second = react(&world, &bob, target, HEART).await;
+    world.notifier.take();
+    let see = |rev| world.svc.see_reactions(alice.user, id, rev);
+    let told = |rev| Event::ReactionsSeen {
+        user: alice.user,
+        conversation: id,
+        rev,
+    };
+
+    see(first.rev).await.unwrap();
+    assert_eq!(world.notifier.take(), [told(first.rev)]);
+    assert_eq!(unseen(&world, alice.user, id).await, Some(second.clone()));
+    see(second.rev).await.unwrap();
+    assert_eq!(world.notifier.take(), [told(second.rev)]);
+    assert_eq!(unseen(&world, alice.user, id).await, None);
+    // The same again, an older one and nonsense move nothing.
+    for rev in [second.rev, first.rev, 0, -1] {
+        see(rev).await.unwrap();
+    }
+    assert_eq!(world.notifier.take(), []);
+    assert_eq!(unseen(&world, alice.user, id).await, None);
+}
+
+/// A rev from the future must not hide the reactions that are still to come.
+async fn nothing_is_seen_before_it_happened<B: Backend>(backend: &B) {
+    let (world, alice, bob, target) = chat(backend).await;
+    let id = target.0;
+    world
+        .svc
+        .see_reactions(alice.user, id, i64::MAX)
+        .await
+        .unwrap();
+    assert_eq!(world.notifier.take(), []);
+    react(&world, &bob, target, THUMB).await;
+    world
+        .svc
+        .see_reactions(alice.user, id, i64::MAX)
+        .await
+        .unwrap();
+    let next = react(&world, &bob, target, HEART).await;
+    assert_eq!(unseen(&world, alice.user, id).await, Some(next));
+}
+
+async fn only_a_current_member_sees_reactions<B: Backend>(backend: &B) {
+    let world = World::new(backend).await;
+    let (ann, ben) = (world.person().await, world.person().await);
+    let group = world.group(&ann, &[&ben]).await;
+    let message = world.send(&ben, group, "hi").await.message_id;
+    let reaction = react(&world, &ann, (group, message), THUMB).await;
+    assert_eq!(
+        unseen(&world, ben.user, group).await,
+        Some(reaction.clone())
+    );
+    world.svc.leave_group(ben.user, group).await.unwrap();
+    assert_eq!(unseen(&world, ben.user, group).await, None);
+
+    let stranger = world.person().await;
+    for user in [ben.user, stranger.user] {
+        let refused = world.svc.see_reactions(user, group, reaction.rev).await;
+        assert_eq!(refused, Err(DomainError::NotMember));
+    }
+    // Back in the group, the person does not see the old message, so nothing is unseen.
+    let added = world.svc.add_members(ann.user, group, &[ben.user]).await;
+    added.unwrap();
+    assert_eq!(unseen(&world, ben.user, group).await, None);
+}
+
+pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
+    case_list![
+        the_latest_reaction_of_others_to_an_own_message_is_unseen,
+        a_removed_reaction_and_a_deleted_message_leave_nothing_unseen,
+        seeing_moves_forward_only_and_tells_the_own_devices,
+        nothing_is_seen_before_it_happened,
+        only_a_current_member_sees_reactions,
+    ]
+}

@@ -366,7 +366,7 @@ fn server_frame(kind: Kind) -> Option<Body> {
         Kind::EntriesAvailable(_) | Kind::Call(_) => return None,
         Kind::ReceiptChanged(changed) => receipts::frame(changed)?,
         Kind::EntryUpdated(deliver) => Body::Deliver(deliver),
-        Kind::ReactionChanged(event) => Body::ReactionEvent(event),
+        Kind::ReactionChanged(_) | Kind::ReactionsSeen(_) => crate::reactions::frame(kind)?,
         Kind::ContactChanged(ContactChanged { peer_id, state }) => {
             Body::ContactEvent(ContactEvent {
                 user_id: peer_id,

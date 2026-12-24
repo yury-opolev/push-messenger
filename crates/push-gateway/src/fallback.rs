@@ -21,6 +21,8 @@ pub struct Shown {
     pub audit: bool,
     /// Without it, the client gets every frame as it was before reactions.
     pub reactions: bool,
+    /// The same for which reactions the person has seen.
+    pub reactions_seen: bool,
 }
 
 impl Shown {
@@ -42,25 +44,39 @@ impl Shown {
 
     /// Whether `body` goes to this client at all.
     pub fn takes(self, body: &Body) -> bool {
-        self.reactions || !matches!(body, Body::ReactionEvent(_))
+        match body {
+            Body::ReactionEvent(_) => self.reactions,
+            Body::ReactionsSeen(_) => self.reactions_seen,
+            _ => true,
+        }
     }
 
     /// `body` as this client may see it.
     pub fn apply(self, mut body: Body) -> Body {
         match &mut body {
             Body::Deliver(deliver) => self.rewrite(deliver),
-            Body::Response(response) => {
-                if let Some(response::Body::History(history)) = response.body.as_mut() {
-                    history.reaction_rev = history.reaction_rev.filter(|_| self.reactions);
-                    history
-                        .entries
-                        .iter_mut()
-                        .for_each(|entry| self.rewrite(entry));
+            Body::Response(response) => self.rewrite_answer(response.body.as_mut()),
+            _ => {}
+        }
+        body
+    }
+
+    fn rewrite_answer(self, answer: Option<&mut response::Body>) {
+        match answer {
+            Some(response::Body::History(history)) => {
+                history.reaction_rev = history.reaction_rev.filter(|_| self.reactions);
+                history
+                    .entries
+                    .iter_mut()
+                    .for_each(|entry| self.rewrite(entry));
+            }
+            Some(response::Body::Conversations(list)) if !self.reactions_seen => {
+                for one in &mut list.conversations {
+                    one.unseen_reaction = None;
                 }
             }
             _ => {}
         }
-        body
     }
 
     fn rewrite(self, deliver: &mut Deliver) {
@@ -151,8 +167,8 @@ pub fn rewrite_files(deliver: &mut Deliver) {
 #[cfg(test)]
 mod tests {
     use push_proto::v1::{
-        Attachment, AttachmentKind, AttachmentRef, EntryKind, HistoryPage, Reaction, ReactionEvent,
-        Response,
+        Attachment, AttachmentKind, AttachmentRef, ConversationList, ConversationSummary,
+        EntryKind, HistoryPage, Reaction, ReactionEvent, ReactionsSeen, Response,
     };
 
     use super::*;
@@ -221,6 +237,7 @@ mod tests {
             files,
             audit: true,
             reactions: true,
+            reactions_seen: true,
         };
         let Body::Deliver(deliver) = shown.apply(Body::Deliver(deliver)) else {
             panic!("still a deliver");
@@ -266,6 +283,7 @@ mod tests {
             files: false,
             audit: true,
             reactions: true,
+            reactions_seen: true,
         };
         let send = |count: usize| SendFrame {
             client_msg_id: vec![9; 16],
@@ -371,6 +389,7 @@ mod tests {
             files: false,
             audit: true,
             reactions: true,
+            reactions_seen: true,
         };
         let Body::Response(page) = shown.apply(Body::Response(page)) else {
             panic!("still a response");
@@ -425,6 +444,7 @@ mod tests {
             files: true,
             audit: true,
             reactions,
+            reactions_seen: reactions,
         };
         for (body, before) in with.iter().zip(before) {
             let old = push_proto::encode_frame(client(false).apply(body.clone()));
@@ -434,6 +454,36 @@ mod tests {
         let event = Body::ReactionEvent(ReactionEvent::default());
         assert!(client(true).takes(&event) && !client(false).takes(&event));
         assert!(client(false).takes(&with[0]));
+    }
+
+    #[test]
+    fn a_client_without_unseen_reactions_gets_the_same_bytes_as_before_them() {
+        let list = |unseen_reaction| {
+            let chat = ConversationSummary {
+                conversation_id: vec![5; 16],
+                unseen_reaction,
+                ..ConversationSummary::default()
+            };
+            Body::Response(Response {
+                request_id: 4,
+                body: Some(response::Body::Conversations(ConversationList {
+                    conversations: vec![chat],
+                })),
+            })
+        };
+        let client = |reactions_seen: bool| Shown {
+            attachments: true,
+            files: true,
+            audit: true,
+            reactions: true,
+            reactions_seen,
+        };
+        let with = list(Some(ReactionEvent::default()));
+        let old = push_proto::encode_frame(client(false).apply(with.clone()));
+        assert_eq!(old, push_proto::encode_frame(list(None)));
+        assert_eq!(client(true).apply(with.clone()), with);
+        let seen = Body::ReactionsSeen(ReactionsSeen::default());
+        assert!(client(true).takes(&seen) && !client(false).takes(&seen));
     }
 
     const RECORDED: &str = concat!(
@@ -458,6 +508,7 @@ mod tests {
             files: true,
             audit: false,
             reactions: true,
+            reactions_seen: true,
         };
         let Body::Deliver(text) = old.apply(Body::Deliver(system(RECORDED))) else {
             panic!("still a deliver");
@@ -481,6 +532,7 @@ mod tests {
             files: true,
             audit: true,
             reactions: true,
+            reactions_seen: true,
         };
         let original = Body::Deliver(system(RECORDED));
         assert_eq!(new.apply(original.clone()), original);

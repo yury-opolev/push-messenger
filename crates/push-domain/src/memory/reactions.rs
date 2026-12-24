@@ -15,6 +15,7 @@ pub(super) struct ReactionState {
     rows: BTreeMap<(ConversationId, i64, UserId), Reaction>,
     revs: HashMap<ConversationId, i64>,
     changes: BTreeMap<(ConversationId, UserId, ReactionChangeId), (MessageId, DateTime<Utc>)>,
+    seen: HashMap<(UserId, ConversationId), i64>,
 }
 
 impl State {
@@ -135,6 +136,44 @@ impl ReactionTx for InMemoryTx {
         });
         found.truncate(limit as usize);
         Ok(found)
+    }
+
+    async fn unseen_reactions(
+        &mut self,
+        user: UserId,
+        conversations: &[ConversationId],
+    ) -> DomainResult<Vec<Reaction>> {
+        let work = &self.work;
+        let mut latest = Vec::new();
+        for chat in conversations {
+            let Some(member) = work.members.get(&(*chat, user)).filter(|m| m.is_current()) else {
+                continue;
+            };
+            let seen = work.reactions.seen.get(&(user, *chat)).copied();
+            let mut unseen = work.live_reactions(|row| {
+                row.conversation == *chat
+                    && row.rev > seen.unwrap_or(0)
+                    && row.target_seq >= member.visible_from_seq
+                    && row.target_sender == user
+                    && row.user != user
+                    && row.emoji.is_some()
+            });
+            latest.extend(unseen.pop());
+        }
+        Ok(latest)
+    }
+
+    async fn mark_reactions_seen(
+        &mut self,
+        user: UserId,
+        conversation: ConversationId,
+        rev: i64,
+    ) -> DomainResult<bool> {
+        let marks = &mut self.work.reactions.seen;
+        let mark = marks.entry((user, conversation)).or_insert(0);
+        let moved = rev > *mark;
+        *mark = rev.max(*mark);
+        Ok(moved)
     }
 
     async fn delete_reactions(

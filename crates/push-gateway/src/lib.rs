@@ -11,6 +11,7 @@ mod hub;
 mod limits;
 mod offer;
 mod presence;
+mod reactions;
 mod receipts;
 mod server;
 mod session;

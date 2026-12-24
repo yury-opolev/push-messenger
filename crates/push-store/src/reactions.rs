@@ -1,4 +1,4 @@
-//! Emoji reactions in PostgreSQL (migration 0037). Every read joins the message and skips
+//! Emoji reactions in PostgreSQL (migrations 0037 and 0038). Every read joins the message and skips
 //! deleted ones: an older version of the service deletes a message and leaves its reactions.
 
 use std::collections::HashMap;
@@ -156,16 +156,17 @@ impl ReactionTx for PgTx {
     async fn put_reaction(&mut self, reaction: &Reaction) -> DomainResult<()> {
         sqlx::query(
             "INSERT INTO messaging.message_reaction \
-                 (conversation_id, seq, user_id, emoji, rev) \
-             VALUES ($1, $2, $3, $4, $5) \
-             ON CONFLICT (conversation_id, seq, user_id) \
-             DO UPDATE SET emoji = excluded.emoji, rev = excluded.rev",
+                 (conversation_id, seq, user_id, emoji, rev, author_id) \
+             VALUES ($1, $2, $3, $4, $5, $6) \
+             ON CONFLICT (conversation_id, seq, user_id) DO UPDATE \
+             SET emoji = excluded.emoji, rev = excluded.rev, author_id = excluded.author_id",
         )
         .bind(reaction.conversation.0)
         .bind(reaction.target_seq)
         .bind(reaction.user.0)
         .bind(&reaction.emoji)
         .bind(reaction.rev)
+        .bind(reaction.target_sender.0)
         .execute(self.conn())
         .await
         .map(drop)
@@ -225,6 +226,52 @@ impl ReactionTx for PgTx {
             .await
             .map_err(store_error)?;
         read_all(&rows)
+    }
+
+    async fn unseen_reactions(
+        &mut self,
+        user: UserId,
+        conversations: &[ConversationId],
+    ) -> DomainResult<Vec<Reaction>> {
+        let ids: Vec<Uuid> = conversations.iter().map(|id| id.0).collect();
+        // The conditions of the index message_reaction_by_author, word for word.
+        let sql = format!(
+            "SELECT latest.* FROM messaging.conversation_member me \
+             LEFT JOIN messaging.reaction_seen s USING (conversation_id, user_id) \
+             CROSS JOIN LATERAL ({LIVE} AND r.conversation_id = me.conversation_id \
+                 AND r.rev > coalesce(s.seen_rev, 0) AND r.seq >= me.visible_from_seq \
+                 AND r.author_id = me.user_id AND r.user_id <> r.author_id \
+                 AND r.emoji IS NOT NULL ORDER BY r.rev DESC LIMIT 1) latest \
+             WHERE me.user_id = $1 AND me.left_at_seq IS NULL AND me.conversation_id = ANY($2)"
+        );
+        let rows = sqlx::query(&sql)
+            .bind(user.0)
+            .bind(ids)
+            .fetch_all(self.conn())
+            .await
+            .map_err(store_error)?;
+        read_all(&rows)
+    }
+
+    async fn mark_reactions_seen(
+        &mut self,
+        user: UserId,
+        conversation: ConversationId,
+        rev: i64,
+    ) -> DomainResult<bool> {
+        let moved = sqlx::query(
+            "INSERT INTO messaging.reaction_seen AS s (conversation_id, user_id, seen_rev) \
+             VALUES ($1, $2, $3) \
+             ON CONFLICT (conversation_id, user_id) \
+             DO UPDATE SET seen_rev = excluded.seen_rev WHERE s.seen_rev < excluded.seen_rev",
+        )
+        .bind(conversation.0)
+        .bind(user.0)
+        .bind(rev)
+        .execute(self.conn())
+        .await
+        .map_err(store_error)?;
+        Ok(moved.rows_affected() == 1)
     }
 
     async fn delete_reactions(

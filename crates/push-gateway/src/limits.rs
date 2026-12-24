@@ -49,7 +49,8 @@ pub enum Action {
     /// RecordAgentActions, per user: a bridge batches every two seconds, so this is far above
     /// normal and below a flood of records.
     AgentActions,
-    /// `SetReaction`, per user: each one goes to every member of the chat.
+    /// `SetReaction` and `SeeReactions`, per user: each one writes and is told to others or to
+    /// the user's own devices.
     Reaction,
     /// `SyncReactions`, per user: one may read up to 500 chats.
     ReactionSync,
@@ -95,7 +96,7 @@ impl Action {
             request::Body::CreateInvite(_) => Some(Self::CreateInvite),
             request::Body::GetPresence(_) => Some(Self::Presence),
             request::Body::RecordAgentActions(_) => Some(Self::AgentActions),
-            request::Body::SetReaction(_) => Some(Self::Reaction),
+            request::Body::SetReaction(_) | request::Body::SeeReactions(_) => Some(Self::Reaction),
             request::Body::SyncReactions(_) => Some(Self::ReactionSync),
             _ => None,
         }
@@ -407,7 +408,7 @@ mod tests {
 
     use push_proto::v1::{
         ContactRequest, CreateInvite, GetPresence, ListContacts, PreviewInvite, RecordAgentActions,
-        RedeemInvite, SetReaction, SyncReactions,
+        RedeemInvite, SeeReactions, SetReaction, SyncReactions,
     };
 
     use super::*;
@@ -512,6 +513,8 @@ mod tests {
             user: Some(Uuid::now_v7()),
             ..Subject::default()
         };
+        let see = request::Body::SeeReactions(SeeReactions::default());
+        assert_eq!(Action::of(&see), Action::of(&set));
         for (body, most) in [(set, 120), (sync, 60)] {
             let action = Action::of(&body).expect("it is limited");
             for _ in 0..most {

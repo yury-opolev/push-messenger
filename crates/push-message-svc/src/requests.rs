@@ -130,7 +130,11 @@ pub(crate) async fn request<S: Store, C: Clock, N: Notifier>(
         let body = request
             .body
             .ok_or_else(|| invalid("the request has no body"))?;
-        answer(messaging, presence, attachments, user, body).await
+        let mut body = answer(messaging, presence, attachments, user, body).await?;
+        if call.shows_unseen_reactions {
+            reactions::add_unseen(messaging, user, &mut body).await?;
+        }
+        Ok(body)
     }
     .await;
     match answered {
@@ -260,11 +264,8 @@ async fn answer<S: Store, C: Clock, N: Notifier>(
         }
         request::Body::RemoveMember(remove) => {
             let group = group(&remove.conversation_id)?;
-            done(
-                messaging
-                    .remove_member(user, group, other(&remove.user_id)?)
-                    .await,
-            )?
+            let member = other(&remove.user_id)?;
+            done(messaging.remove_member(user, group, member).await)?
         }
         request::Body::LeaveGroup(leave) => done(
             messaging
@@ -310,9 +311,9 @@ async fn answer<S: Store, C: Clock, N: Notifier>(
         agent @ (request::Body::GetAgentSettings(_) | request::Body::ListOutgoingActions(_)) => {
             agents_own(messaging, user, agent).await?
         }
-        reaction @ (request::Body::SetReaction(_) | request::Body::SyncReactions(_)) => {
-            reactions::request(messaging, user, reaction).await?
-        }
+        reaction @ (request::Body::SetReaction(_)
+        | request::Body::SyncReactions(_)
+        | request::Body::SeeReactions(_)) => reactions::request(messaging, user, reaction).await?,
         audit @ (request::Body::SetAuditOptOut(_)
         | request::Body::PreviewInvite(_)
         | request::Body::RecordAgentActions(_)) => {
@@ -497,6 +498,7 @@ pub(crate) fn summary(summary: ConversationSummary) -> v1::ConversationSummary {
         peer_deleted: summary.peer_deleted,
         started_by_agent: summary.started_by_agent,
         audit: None,
+        unseen_reaction: None,
     }
 }
 
@@ -504,5 +506,7 @@ fn users(users: &[UserId]) -> Vec<Vec<u8>> {
     users.iter().map(|user| id_bytes(user.0)).collect()
 }
 
+#[cfg(test)]
+pub(crate) mod test_calls;
 #[cfg(test)]
 mod tests;

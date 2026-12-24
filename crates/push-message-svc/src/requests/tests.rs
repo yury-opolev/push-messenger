@@ -10,7 +10,7 @@ use push_domain::{
 };
 use push_proto::internal::v1::messaging_server::Messaging as MessagingRpc;
 use push_proto::internal::v1::{
-    AnnouncePresenceRequest, DeleteRequest, EditRequest, ReadUpToRequest, RequestCall, SendRequest,
+    AnnouncePresenceRequest, DeleteRequest, EditRequest, ReadUpToRequest, SendRequest,
 };
 use push_proto::v1::{
     self, AddMembers, Contact, ContactAccept, ContactBlock, ContactRequest, ContactState,
@@ -26,6 +26,7 @@ use tonic::{Code, Request, Status};
 
 use crate::grpc::MessagingApi;
 use crate::presence::{FixedPresence, PresenceRead, PresenceStates, PresenceUnavailable};
+use crate::requests::test_calls::request_call;
 
 type Svc = Messaging<InMemoryStore, Arc<ManualClock>, Arc<RecordingNotifier>>;
 
@@ -175,13 +176,7 @@ impl World {
 
     /// Sends a request frame as `from`, numbered 42.
     async fn request(&self, from: &Person, body: request::Body) -> Result<response::Body, Status> {
-        let call = RequestCall {
-            user_id: id_bytes(from.user.0),
-            request: Some(v1::Request {
-                request_id: 42,
-                body: Some(body),
-            }),
-        };
+        let call = request_call(from.user, 42, Some(body));
         let response = self.api.request(Request::new(call)).await?.into_inner();
         assert_eq!(response.request_id, 42);
         Ok(response.body.unwrap())
@@ -500,13 +495,7 @@ async fn a_failed_request_carries_its_request_id() {
     let status = world.request(&alice, malformed).await.unwrap_err();
     assert_eq!(failure(&status), (ErrorCode::Invalid, true));
 
-    let empty = RequestCall {
-        user_id: id_bytes(alice.user.0),
-        request: Some(v1::Request {
-            request_id: 42,
-            body: None,
-        }),
-    };
+    let empty = request_call(alice.user, 42, None);
     let status = world.api.request(Request::new(empty)).await.unwrap_err();
     assert_eq!(failure(&status), (ErrorCode::Invalid, true));
 }

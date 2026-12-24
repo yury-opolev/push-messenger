@@ -12,7 +12,7 @@ use push_domain::{
 };
 use push_proto::internal::v1::messaging_server::Messaging as MessagingRpc;
 use push_proto::internal::v1::notification::Kind;
-use push_proto::internal::v1::{IdentifyRequest, IdentifyResponse, Notification, RequestCall};
+use push_proto::internal::v1::{IdentifyRequest, IdentifyResponse, Notification};
 use push_proto::v1::{
     self, ContactRequest, ContactState, CreateInvite, ErrorCode, ListContacts, ListConversations,
     OpenDirect, PreviewInvite, RedeemInvite, SetAuditOptOut, request, response,
@@ -22,6 +22,7 @@ use tonic::{Request, Status};
 
 use crate::grpc::MessagingApi;
 use crate::notify::notifications;
+use crate::requests::test_calls::request_call;
 
 type Svc = Messaging<InMemoryStore, Arc<ManualClock>, Arc<RecordingNotifier>>;
 
@@ -95,13 +96,7 @@ impl World {
     }
 
     async fn request(&self, from: &Person, body: request::Body) -> Result<response::Body, Status> {
-        let call = RequestCall {
-            user_id: id_bytes(from.user.0),
-            request: Some(v1::Request {
-                request_id: 7,
-                body: Some(body),
-            }),
-        };
+        let call = request_call(from.user, 7, Some(body));
         let response = self.api.request(Request::new(call)).await?.into_inner();
         Ok(response.body.unwrap())
     }
@@ -168,7 +163,10 @@ async fn audit_off_answers_are_the_bytes_of_a_server_without_audit() {
     let identified = off.identify(&alice).await;
     // The gateway passes reactions on only to a client that lists them.
     let reactions_only = push_proto::internal::v1::IdentifyResponse {
-        capabilities: vec![v1::Capability::Reactions.into()],
+        capabilities: vec![
+            v1::Capability::Reactions.into(),
+            v1::Capability::ReactionsSeen.into(),
+        ],
         ..Default::default()
     };
     assert_eq!(identified, reactions_only, "no audit and no status");

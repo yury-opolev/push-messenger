@@ -581,7 +581,7 @@ async fn accounts_are_served_only_with_the_workers_token() {
         .unwrap()
         .into_inner();
     // Calls are enabled in these tests: message-svc offers them, and reactions always.
-    assert_eq!(identified.capabilities, [6, 1], "reactions and calls");
+    assert_eq!(identified.capabilities, [6, 7, 1], "reactions and calls");
 
     // A revocation kicks the device through its Redis channel.
     let mut bell = redis::Client::open(running.redis_url.as_str())
@@ -639,6 +639,7 @@ fn call(user: Uuid, body: request::Body) -> RequestCall {
             request_id: 1,
             body: Some(body),
         }),
+        ..Default::default()
     }
 }
 

@@ -39,6 +39,7 @@ mod send;
 mod stops;
 mod sync;
 mod templates;
+mod unseen_reactions;
 mod visibility;
 
 pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
@@ -80,6 +81,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         ("stops", stops::cases()),
         ("sync", sync::cases()),
         ("templates", templates::cases()),
+        ("unseen_reactions", unseen_reactions::cases()),
         ("visibility", visibility::cases()),
     ];
     modules

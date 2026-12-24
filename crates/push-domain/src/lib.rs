@@ -44,6 +44,7 @@ pub mod system;
 pub mod templates;
 #[cfg(test)]
 mod testing;
+mod unseen_reactions;
 pub mod validation;
 
 pub use activity::{ACTIVITY_TTL, ActivityState, MAX_ACTIVITY_LABEL_CHARS, validate_label};

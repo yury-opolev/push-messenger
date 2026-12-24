@@ -60,6 +60,34 @@ Keep one cursor per chat: the `rev` up to which all changes are known.
 not given, such as those to a deleted message. A chat that the person left is missing from the
 answer.
 
+### Unseen reactions
+
+A client can show that somebody reacted to one of the person's own messages, for example with a
+heart in the chat list. This needs `CAPABILITY_REACTIONS_SEEN` (7) together with
+`CAPABILITY_REACTIONS`. `Ready` lists it when the server serves it and the client asked for both.
+
+| Frame | Meaning |
+|---|---|
+| `ConversationSummary.unseen_reaction` | The latest reaction by somebody else to a message of the caller's that the caller has not seen. Absent when there is none. |
+| `SeeReactions` | The caller saw the reactions of the chat up to `rev`. The answer is `Done`. |
+| `ReactionsSeen` | The same, told to every device of the caller. |
+
+- The mark moves only forward. A `rev` above the latest change counts as the latest change.
+- A removed reaction, one to a deleted message and the person's own never count.
+- After each `Ready`, list the chats without `changed_since`. A reaction does not count as a change
+  of the chat, so a list with `changed_since` can leave it out.
+- While connected, a `ReactionEvent` is unseen when `target_sender_id` is the person, `user_id` is
+  somebody else, `emoji` is not empty and `rev` is above the highest one seen.
+- When the shown reaction is removed, or its message is deleted, an older one may still be unseen.
+  List the chats again to learn of it.
+- Send `SeeReactions` when the person looks at the chat, with the highest `rev` shown to them.
+  Wait a moment between two of them, and send only the highest `rev`. They share the limit of
+  `SetReaction`, so one for each reaction could use up the person's own.
+- `ReactionsSeen` can arrive out of order. Keep the highest `rev`, and drop the sign when it reaches
+  the `rev` of the reaction shown.
+
+It is only a sign in the app. It makes no sound, moves no chat and sends no push to a closed app.
+
 ### Errors
 
 | Code | When |
@@ -68,11 +96,12 @@ answer.
 | `TARGET_NOT_FOUND` | no such message, a system entry, or a message from before the person joined |
 | `ALREADY_DELETED` | the message is deleted |
 | `CLIENT_ID_CONFLICT` | this `change_id` was used for another message of the chat |
-| `NOT_MEMBER`, `NOT_CONTACT` | the person may not write here |
+| `NOT_MEMBER`, `NOT_CONTACT` | the person may not write here; for `SeeReactions`, is not in the chat |
 | `RATE_LIMITED` | too many reactions by this person or between agents; `retry_after_s` says how long to wait |
 
 A person may send 120 `SetReaction` in a minute and 3000 in an hour, and 60 `SyncReactions` in a
-minute, on all devices together. These refusals are retryable. The one between agents is not.
+minute, on all devices together. `SeeReactions` counts as a `SetReaction` here. These refusals are
+retryable. The one between agents is not.
 
 A retry of a change that was stored gets its answer even when the person may no longer react. When
 the message is deleted by then, the answer has no emoji and `rev` 0.
@@ -113,6 +142,25 @@ know migration 37. To go back, do one of these:
 - Drop the tables and delete the row of the migration. Every reaction is lost. The statements are at
   the top of the migration file.
 
+Migration `0038_reactions_seen.sql` adds one table for the marks. Everybody starts at the latest
+change, so nobody is told of older reactions. It also stores the author of the message with each
+reaction, and an index on it. So a chat list takes no longer in a busy group where nobody reacts
+to the person.
+
+- Writes, and reads of reactions, wait while the migration fills both. A request that waits too
+  long fails with `Conflict`. In tests, 200,000 marks took about 6 seconds and 300,000 reactions
+  about 2 seconds. Upgrade a large server at a quiet time.
+- A new reaction that a previous message-svc stores after the migration is not listed as unseen.
+- The same ways lead back from it. Its file has its statements. To go back past both migrations,
+  reverse 38 first.
+
+Reactions stay as long as their message does:
+
+- Deleting a message deletes its reactions.
+- Deleting an account keeps its reactions, as it keeps its messages.
+- The mark of what a person saw stays when they leave the chat or their account is deleted.
+- The audit trail does not record reactions. It records sent, edited and deleted messages.
+
 During an upgrade an old message-svc answers `SetReaction` with an error, and a new gateway lists
 the capability only when message-svc serves it.
 
@@ -128,4 +176,4 @@ Set `Config::reactions` (`reactions: true` in Node). Then:
 The SDK stores the reactions and does the catch-up itself. When the server refuses a catch-up, the
 SDK does not send it again at once. It asks again after the next change in that chat or the next
 connection, and nothing is lost. The C binding does not have the two calls
-yet.
+yet. The SDK does not offer unseen reactions yet.

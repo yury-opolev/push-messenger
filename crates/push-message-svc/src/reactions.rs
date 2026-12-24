@@ -34,7 +34,7 @@ pub(crate) fn listed(reactions: Vec<Reaction>) -> Vec<v1::Reaction> {
         .collect()
 }
 
-fn event(reaction: Reaction) -> ReactionEvent {
+pub(crate) fn event(reaction: Reaction) -> ReactionEvent {
     ReactionEvent {
         conversation_id: id_bytes(reaction.conversation.0),
         message_id: id_bytes(reaction.message.0),
@@ -46,18 +46,31 @@ fn event(reaction: Reaction) -> ReactionEvent {
     }
 }
 
-/// The notifications of a changed reaction; none for any other event.
+/// The notifications of a changed or seen reaction; none for any other event.
 pub(crate) fn notifications(event_of: &Event) -> Vec<(String, Vec<u8>)> {
-    let Event::ReactionChanged { to, reaction } = event_of else {
-        return Vec::new();
-    };
-    let shown = event(reaction.clone());
-    to.iter()
-        .map(|user| message(user.0, Kind::ReactionChanged(shown.clone())))
-        .collect()
+    match event_of {
+        Event::ReactionChanged { to, reaction } => {
+            let shown = event(reaction.clone());
+            to.iter()
+                .map(|user| message(user.0, Kind::ReactionChanged(shown.clone())))
+                .collect()
+        }
+        Event::ReactionsSeen {
+            user,
+            conversation,
+            rev,
+        } => {
+            let seen = v1::ReactionsSeen {
+                conversation_id: id_bytes(conversation.0),
+                rev: *rev,
+            };
+            vec![message(user.0, Kind::ReactionsSeen(seen))]
+        }
+        _ => Vec::new(),
+    }
 }
 
-/// Answers `SetReaction` and `SyncReactions`.
+/// Answers `SetReaction`, `SyncReactions` and `SeeReactions`.
 pub(crate) async fn request<S: Store, C: Clock, N: Notifier>(
     messaging: &Messaging<S, C, N>,
     user: UserId,
@@ -80,8 +93,38 @@ pub(crate) async fn request<S: Store, C: Clock, N: Notifier>(
             Ok(response::Body::Reaction(event(reaction)))
         }
         request::Body::SyncReactions(sync) => changes(messaging, user, sync).await,
+        request::Body::SeeReactions(see) => {
+            let conversation = parse_id(&see.conversation_id, "conversation_id", ConversationId)?;
+            let seen = messaging.see_reactions(user, conversation, see.rev).await;
+            seen.map_err(domain_error)?;
+            Ok(response::Body::Done(v1::Done {}))
+        }
         _ => Err(invalid("not a request about reactions")),
     }
+}
+
+/// Adds to each chat of a list its unseen reaction. Any other answer stays as it is.
+pub(crate) async fn add_unseen<S: Store, C: Clock, N: Notifier>(
+    messaging: &Messaging<S, C, N>,
+    user: UserId,
+    answer: &mut response::Body,
+) -> Result<(), Status> {
+    let response::Body::Conversations(list) = answer else {
+        return Ok(());
+    };
+    let ids = list
+        .conversations
+        .iter()
+        .map(|one| parse_id(&one.conversation_id, "conversation_id", ConversationId))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut unseen = messaging
+        .unseen_reactions(user, &ids)
+        .await
+        .map_err(domain_error)?;
+    for (one, id) in list.conversations.iter_mut().zip(&ids) {
+        one.unseen_reaction = unseen.remove(id).map(event);
+    }
+    Ok(())
 }
 
 async fn changes<S: Store, C: Clock, N: Notifier>(

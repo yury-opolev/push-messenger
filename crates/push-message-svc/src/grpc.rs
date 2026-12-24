@@ -680,6 +680,7 @@ mod tests {
                     request_id: 1,
                     body: Some(body),
                 }),
+                ..Default::default()
             })
         };
         let ask = request::Body::ContactRequest(ContactRequest {
@@ -960,6 +961,7 @@ mod tests {
                     peer_user_id: id_bytes(agent.user.0),
                 })),
             }),
+            ..Default::default()
         });
         let Some(response::Body::DirectOpened(opened)) =
             world.api.request(open).await.unwrap().into_inner().body

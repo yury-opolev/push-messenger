@@ -236,6 +236,7 @@ async fn presence_reads_without_redis_answer_offline_and_push_nothing() {
             request_id: 7,
             body: Some(get),
         }),
+        ..Default::default()
     };
     let answered = tokio::time::timeout(Duration::from_secs(30), api.request(Request::new(call)))
         .await

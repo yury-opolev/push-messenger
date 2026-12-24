@@ -14,8 +14,8 @@ use push_domain::{
 use push_proto::internal::v1::attachments_server::Attachments as AttachmentsRpc;
 use push_proto::internal::v1::messaging_server::Messaging as MessagingRpc;
 use push_proto::internal::v1::{
-    DeleteRequest, DownloadHead, DownloadRequest, EditRequest, IdentifyRequest, RequestCall,
-    SendRequest, SyncRequest, UploadPart, UploadReply, UploadStart, download_part, upload_part,
+    DeleteRequest, DownloadHead, DownloadRequest, EditRequest, IdentifyRequest, SendRequest,
+    SyncRequest, UploadPart, UploadReply, UploadStart, download_part, upload_part,
 };
 use push_proto::v1::{
     self, AttachmentLink, AttachmentLinkReply, AttachmentRef, Capability, ContentType, Deliver,
@@ -29,6 +29,7 @@ use uuid::Uuid;
 use super::*;
 use crate::grpc::MessagingApi;
 use crate::owners::AgentOwnersApi;
+use crate::requests::test_calls::request_call;
 use push_proto::internal::v1::agent_owners_server::AgentOwners as _;
 use push_proto::internal::v1::{AgentAttachmentLinkRequest, AgentHistoryRequest, AgentRef};
 
@@ -195,13 +196,7 @@ impl World {
     }
 
     async fn request(&self, from: &Person, body: request::Body) -> Result<response::Body, Status> {
-        let call = RequestCall {
-            user_id: id_bytes(from.user.0),
-            request: Some(v1::Request {
-                request_id: 7,
-                body: Some(body),
-            }),
-        };
+        let call = request_call(from.user, 7, Some(body));
         let response = self.api.request(Request::new(call)).await?.into_inner();
         Ok(response.body.unwrap())
     }

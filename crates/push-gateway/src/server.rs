@@ -20,8 +20,7 @@ use push_credentials::{
 use push_proto::internal::v1::messaging_client::MessagingClient;
 use push_proto::internal::v1::{
     AckRequest, ActivityRequest, CallDeviceRequest, CallRequest, DeleteRequest, EditRequest,
-    IdentifyRequest, IdentifyResponse, Kick, KickReason, ReadUpToRequest, RequestCall, SendRequest,
-    SyncRequest,
+    IdentifyRequest, IdentifyResponse, Kick, KickReason, ReadUpToRequest, SendRequest, SyncRequest,
 };
 use push_proto::v1::frame::Body;
 use push_proto::v1::{Activity, ActivityState, AuthExpiring, CallError, Error, ErrorCode, SendAck};
@@ -1096,10 +1095,7 @@ impl Connected {
                         return send(&mut self.socket, Body::Error(error)).await;
                     }
                 }
-                let call = RequestCall {
-                    user_id: id_bytes(self.user),
-                    request: Some(request),
-                };
+                let call = self.request_call(request);
                 let body = match self.messaging.request(call).await {
                     Ok(response) => self.shown(Body::Response(response.into_inner())),
                     Err(status) => {
