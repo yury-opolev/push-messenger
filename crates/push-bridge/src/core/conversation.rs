@@ -467,7 +467,7 @@ impl<M: Messenger> Core<M> {
             .iter()
             .position(|request| request.card == Some(id))
         else {
-            self.contact_card_refused(id, error.code());
+            self.contact_question_refused(id, error.code());
             return;
         };
         let request = self.open.remove(index);
