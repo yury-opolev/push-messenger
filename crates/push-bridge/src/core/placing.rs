@@ -160,6 +160,8 @@ pub(super) enum ContactDone {
         id: u64,
         recipient: Option<Recipient>,
     },
+    /// Whether a sender is still the owner's own agent.
+    OwnAgentChecked(super::own_agents::turn::Checked),
 }
 
 impl<M: Messenger> Core<M> {
@@ -177,6 +179,7 @@ impl<M: Messenger> Core<M> {
             ContactDone::Left(conversation, texts) => self.left_read(conversation, texts).await,
             ContactDone::Named(lost) => self.lost_named(lost),
             ContactDone::Files(arrived) => self.files_arrived(arrived).await,
+            ContactDone::OwnAgentChecked(checked) => self.own_agent_checked(checked),
             ContactDone::RecipientChecked { id, recipient } => {
                 self.recipient_checked(id, recipient).await;
             }

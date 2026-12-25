@@ -8,7 +8,7 @@ use url::{Host, Url};
 
 use super::{SetupProblem, failed};
 use crate::backend::PermissionMode;
-use crate::config::{BackendKind, CodaConfig, Config, KeyConfig, KeyStorage};
+use crate::config::{BackendKind, CodaConfig, Config, KeyConfig, KeyStorage, OwnAgentTools};
 use crate::enroll_code::{checked, without_mark};
 use crate::exe::{Probe, probe};
 use crate::folders;
@@ -95,6 +95,7 @@ impl SetupRequest {
             default_folder: work_folder.unwrap_or_default(),
             default_permission_mode: self.default_permission_mode,
             own_agents_in_bypass: self.own_agents_in_bypass,
+            own_agent_tools: OwnAgentTools::default(),
             backend: self.backend,
             coda,
             echo: None,

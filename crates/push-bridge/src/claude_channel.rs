@@ -74,9 +74,13 @@ async fn lock(dir: &Path) -> Result<File, Failure> {
     }
 }
 
-/// The Claude backend runs inside a session, and only that backend does.
-pub fn check_backend(backend: BackendKind, in_session: bool) -> Result<(), Failure> {
-    match (backend == BackendKind::Claude, in_session) {
+/// The Claude backend runs inside a session, and only that backend does. The session takes
+/// its rule for the owner's own agents from `config` here, once.
+pub fn prepare(config: &Config, session: Option<&Channel>) -> Result<(), Failure> {
+    if let Some(channel) = session {
+        channel.set_own_agent_tools(config.own_agent_tools);
+    }
+    match (config.backend == BackendKind::Claude, session.is_some()) {
         (true, false) => Err(Failure::general(
             "Claude Code starts this agent's bridge: start Claude with claude-push.",
         )),

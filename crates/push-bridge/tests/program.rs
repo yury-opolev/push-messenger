@@ -113,3 +113,28 @@ fn set_mode_writes_the_mode_or_says_why_not() {
     assert_eq!(written["own_agents_in_bypass"], true);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn set_own_agent_tools_writes_the_setting_and_warns_about_session() {
+    let dir = new_folder();
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = serde_json::json!({ "api_url": "https://push.example", "backend": "claude" });
+    std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
+    let folder = dir.to_str().unwrap();
+    for (setting, warns) in [("session", true), ("ask", false)] {
+        let request = serde_json::json!({ "own_agent_tools": setting }).to_string();
+        let done = run(&["--dir", folder, "set-own-agent-tools"], &request);
+        assert_eq!(done.status.code(), Some(0));
+        let line = String::from_utf8(done.stdout).unwrap();
+        assert_eq!(line.trim_end(), r#"{"ok":true}"#);
+        let warning = String::from_utf8(done.stderr).unwrap();
+        assert_eq!(warning.contains("Warning:"), warns, "{warning}");
+        let written = std::fs::read_to_string(dir.join("config.json")).unwrap();
+        assert_eq!(written.contains("own_agent_tools"), warns, "{written}");
+    }
+    let refused = run(&["--dir", folder, "set-own-agent-tools"], "{}");
+    assert_eq!(refused.status.code(), Some(1));
+    let line = String::from_utf8(refused.stdout).unwrap();
+    assert_eq!(line.trim_end(), r#"{"code":"bad_request","ok":false}"#);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

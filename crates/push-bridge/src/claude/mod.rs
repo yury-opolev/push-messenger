@@ -10,6 +10,7 @@
 //! - [`channel`]: the server on standard input and output.
 //! - [`backend`]: [`ClaudeBackend`], the owner's texts in and Claude's replies out.
 //! - [`gate`]: what Claude may do for a message of another agent or person.
+//! - `work`: whose message Claude works on.
 //!
 //! Claude Code marks a message that arrives while Claude works as untrusted, and Claude
 //! does not act on it. So the backend holds the owner's text until Claude is idle.
@@ -18,6 +19,7 @@ pub mod backend;
 pub mod channel;
 pub mod gate;
 pub mod messages;
+mod work;
 
 pub use backend::ClaudeBackend;
 pub use channel::{Channel, FromClaude, PermissionQuestion};

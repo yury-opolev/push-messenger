@@ -21,6 +21,9 @@ commands:
   set-mode               change how Coda asks before it uses a tool, from one JSON object
                          on standard input (default_permission_mode,
                          own_agents_in_bypass); print one line of JSON
+  set-own-agent-tools    choose who decides about Claude's tools for messages of your own
+                         agents, from one JSON object on standard input
+                         (own_agent_tools: ask or session); print one line of JSON
   run                    run the bridge (what the scheduled task runs)
   status                 print the configuration path, the key, the device, the folder
                          and the sessions (no secrets)
@@ -47,10 +50,8 @@ pub enum Command {
     Enroll {
         code: CodeSource,
     },
-    /// Sets a new agent up from the JSON object on standard input.
-    Setup,
-    /// Changes the default mode from the JSON object on standard input.
-    SetMode,
+    /// Takes one JSON object on standard input.
+    Json(JsonCommand),
     Run,
     Status,
     /// Pauses the running bridge's backend for an upgrade.
@@ -71,6 +72,17 @@ pub enum Command {
         name: String,
     },
     Help,
+}
+
+/// The commands that take one JSON object and print one line of JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsonCommand {
+    /// Sets a new agent up.
+    Setup,
+    /// Changes the default mode.
+    SetMode,
+    /// Changes who decides about Claude's tools for the owner's own agents.
+    SetOwnAgentTools,
 }
 
 /// A parsed command line.
@@ -97,9 +109,19 @@ fn command_named(
             reason: reason.take(),
             drain_timeout: drain_timeout.take(),
         },
-        "set-mode" => Command::SetMode,
-        _ => return plain_command(word),
+        _ => return json_command(word).map_or_else(|| plain_command(word), Ok),
     })
+}
+
+/// The command that a word names, when it takes one JSON object.
+fn json_command(word: &str) -> Option<Command> {
+    let command = match word {
+        "setup" => JsonCommand::Setup,
+        "set-mode" => JsonCommand::SetMode,
+        "set-own-agent-tools" => JsonCommand::SetOwnAgentTools,
+        _ => return None,
+    };
+    Some(Command::Json(command))
 }
 
 /// The command without options that a word names.
@@ -107,7 +129,6 @@ fn plain_command(word: &str) -> Result<Command, String> {
     Ok(match word {
         "keygen" => Command::Keygen,
         "thumbprint" => Command::Thumbprint,
-        "setup" => Command::Setup,
         "run" => Command::Run,
         "status" => Command::Status,
         "resume" => Command::Resume,
@@ -261,8 +282,13 @@ mod tests {
     fn commands_parse() {
         assert_eq!(command(&["keygen"]), Command::Keygen);
         assert_eq!(command(&["thumbprint"]), Command::Thumbprint);
-        assert_eq!(command(&["setup"]), Command::Setup);
-        assert_eq!(command(&["set-mode"]), Command::SetMode);
+        for (word, json) in [
+            ("setup", JsonCommand::Setup),
+            ("set-mode", JsonCommand::SetMode),
+            ("set-own-agent-tools", JsonCommand::SetOwnAgentTools),
+        ] {
+            assert_eq!(command(&[word]), Command::Json(json));
+        }
         assert_eq!(command(&["run"]), Command::Run);
         assert_eq!(command(&["status"]), Command::Status);
         for help in ["help", "--help", "-h"] {
