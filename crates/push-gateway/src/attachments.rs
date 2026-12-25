@@ -4,13 +4,14 @@
 //! - `POST /v1/attachments` streams an image to message-svc's `Attachments/Upload` on
 //!   behalf of the device of a bearer access token, and answers
 //!   `201 {"attachment_id", "expires_at"}`.
-//! - `GET /v1/attachments/{id}?exp&u&sig` streams an attachment back from
-//!   `Attachments/Download`. It takes no token: message-svc checks the link's signature.
-//!   The body must be sent within what is left of the link, from 1 to 10 minutes.
+//! - `GET /v1/attachments/{id}` streams an attachment back from `Attachments/Download`, for
+//!   the device of a bearer access token. With `?exp&u&sig` it takes no token: message-svc
+//!   checks the link's signature. The body must be sent within what is left of the link, from
+//!   1 to 10 minutes; a token gets the time of a new link.
 //!
 //! At most `PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS` requests are served at once, each
 //! until its response body is sent; one more is answered 503 with `Retry-After: 1`. A
-//! link's user streams at most [`DOWNLOADS_PER_USER`] downloads at once; one more is
+//! user streams at most [`DOWNLOADS_PER_USER`] downloads at once; one more is
 //! answered 429 with `Retry-After: 1`.
 //!
 //! Errors are JSON `{"error": "<code>", "message": "...", "retryable": false}`.
@@ -44,6 +45,7 @@ use tonic::transport::Channel;
 use uuid::Uuid;
 
 mod body;
+mod download_access;
 mod download_headers;
 mod download_refused;
 mod resumable;
@@ -52,6 +54,7 @@ mod upload_file;
 use crate::server::{BearerToken, verify};
 use crate::tokens::{Claims, TokenError, Verifier};
 use body::{driven, pump, upload_chunk};
+use download_access::{Access, for_the_caller_only};
 use download_headers::{download_headers, download_status, requested_range, unsatisfiable};
 use download_refused::download_refused;
 use upload_file::UploadRequest;
@@ -401,14 +404,6 @@ fn not_found() -> Response {
     refusal(StatusCode::NOT_FOUND, "not_found", "no such attachment")
 }
 
-/// The parts of a link's query, if they are all there and well formed.
-fn link_parts(query: &HashMap<String, String>) -> Option<(i64, Uuid, String)> {
-    let expires_at = query.get("exp")?.parse().ok()?;
-    let user = Uuid::parse_str(query.get("u")?).ok()?;
-    let signature = query.get("sig").filter(|sig| !sig.is_empty())?;
-    Some((expires_at, user, signature.clone()))
-}
-
 async fn download(
     State(attachments): State<Attachments>,
     method: Method,
@@ -419,27 +414,39 @@ async fn download(
     let Ok(attachment) = Uuid::parse_str(&attachment) else {
         return not_found();
     };
-    let Some((expires_at, user, signature)) =
-        query.ok().and_then(|Query(query)| link_parts(&query))
-    else {
-        return forbidden();
+    let query = query.ok().map(|Query(query)| query);
+    let access = match Access::read(&attachments.verifier, &headers, query).await {
+        Ok(access) => access,
+        Err(response) => return *response,
     };
     let request = DownloadRequest {
         attachment_id: id_bytes(attachment),
-        expires_at,
-        user_id: id_bytes(user),
-        signature,
         head_only: method == Method::HEAD,
         range: requested_range(&headers),
+        ..DownloadRequest::default()
     };
-    let (head, parts) = match opened(&attachments, request).await {
+    if access.is_token() {
+        for_the_caller_only(downloaded(&attachments, access, request).await)
+    } else {
+        downloaded(&attachments, access, request).await
+    }
+}
+
+/// The answer to `request` of whoever `access` names.
+async fn downloaded(
+    attachments: &Attachments,
+    access: Access,
+    request: DownloadRequest,
+) -> Response {
+    let user = access.user();
+    let (head, parts) = match opened(attachments, access.authorize(request)).await {
         Ok(opened) => opened,
         Err(response) => return *response,
     };
     if head.range_unsatisfiable {
         return unsatisfiable(head.total_size);
     }
-    // Counted once message-svc has verified the link, so a forged `u` takes no one's place.
+    // Counted once message-svc has let the user in, so a forged `u` takes no one's place.
     let Some(place) = attachments.downloads.try_hold(user) else {
         return too_many_downloads();
     };

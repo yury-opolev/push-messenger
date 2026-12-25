@@ -3,8 +3,8 @@
 Messages can carry up to four images and up to ten files. A client uploads each one over
 HTTPS, then sends a text message (the caption, which may be empty) that references the
 uploads. Every recipient gets the metadata of each with the message. An image also has a
-small inline thumbnail. The full image or file loads on demand through a short-lived signed
-link. Design:
+small inline thumbnail. The full image or file loads on demand, with the access token or
+through a short-lived signed link. Design:
 [spec 2026-12-09](superpowers/specs/2026-12-09-image-attachments-design.md). Where this
 guide and the spec differ, this guide describes what the code does.
 
@@ -66,12 +66,11 @@ are everything else a policy allows. They are stored as sent.
    `Attachment`s: type, size, dimensions, SHA-256 and the thumbnail bytes
    ([§4.3](#43-deliver-history-edits-and-deletes)). A client draws the thumbnails with no
    further request.
-4. **Link.** To show the full image, the client asks for a link with an `AttachmentLink`
-   request ([§4.4](#44-attachmentlink)). The answer is a relative URL, signed for this user
-   and valid for 5 minutes by default.
-5. **Download.** The client resolves the URL against the gateway's HTTP origin and fetches
-   it with no token ([§3.2](#32-get-v1attachmentsid)). After the link expires, the client
-   asks for a new one.
+4. **Download.** To get the full image, the client fetches `/v1/attachments/<id>` with its
+   access token ([§3.2](#32-get-v1attachmentsid)).
+5. **Link.** An `<img src>` cannot send a token. For that, the client asks for a link with an
+   `AttachmentLink` request ([§4.4](#44-attachmentlink)). The answer is a relative URL, signed
+   for this user and valid for 5 minutes by default. After that, the client asks for a new one.
 
 ## 3. HTTP API
 
@@ -237,6 +236,34 @@ The other refusals of [`POST /v1/attachments`](#31-post-v1attachments) apply at 
 
 ### 3.2 `GET /v1/attachments/{id}`
 
+There are two ways to ask. Both check the same rights and give the same bytes.
+
+| | Access token | Signed link |
+|---|---|---|
+| Request | `/v1/attachments/<uuid>` with `Authorization: Bearer <access token>` | the URL from `AttachmentLinkReply.url`, with no token |
+| Use it for | code that fetches the bytes, such as an app that checks digests | what the browser loads by itself, such as `<img src>` |
+| In the URL | no credential | a credential that works until the link expires |
+
+**Use the access token where you can.** A proxy, a CDN or a firewall in front of the gateway often
+logs whole URLs. Who reads such a log can fetch the file of a link until the link expires.
+
+A request with a token and any of `exp`, `u` and `sig` is refused with `400`, so it is always clear
+which one counts.
+
+#### With an access token
+
+The token is the one that uploads and `Identify` take, and the device is checked in the same way. The
+user gets an attachment in two cases:
+
+- They can still see a message that holds it.
+- They own an agent that can still see such a message. A link of the owner view
+  ([§3.3](#33-agent-owner-message-attachments)) is not needed.
+
+A server that is older than this answers `403` `forbidden`. Then ask for a link. The SDK does this by
+itself.
+
+#### With a signed link
+
 The link from `AttachmentLinkReply.url` ([§4.4](#44-attachmentlink)) is a relative
 reference:
 
@@ -248,13 +275,14 @@ Resolve it against the gateway's HTTP origin (the host serving `/v1/socket`, wit
 for `wss`), for example `new URL(url, "https://chat.example.com")`. Use it as it is: do not
 rebuild or reorder the query. `exp` is the expiry in microseconds, `u` the user the link
 was issued to and `sig` the HMAC-SHA256 signature over the attachment id, `exp` and `u`
-(base64url without padding). The signature is what authorizes the request: the download
-takes no `Authorization` header and no cookie. Anyone who holds the URL can fetch the
-image until it expires, so do not log or share links. Owner-view links
+(base64url without padding). The signature alone authorizes the request. Anyone who holds the
+URL can fetch the image until it expires, so do not log or share links. Owner-view links
 ([§3.3](#33-agent-owner-message-attachments)) use an opaque
 `sig=owner.<owner UUID>.<MAC>` and `u=<agent UUID>` instead: the signature binds both
 identities and downloads re-check current ownership and the agent's message visibility.
 Do not parse or construct either form of signature in clients.
+
+#### The answer
 
 Success is `200 OK`, the bytes streamed with these headers:
 
@@ -269,6 +297,9 @@ Success is `200 OK`, the bytes streamed with these headers:
 | `Content-Digest`, `Repr-Digest` | `sha-256=:<base64>:` | the same |
 | `Accept-Ranges` | none | `bytes` |
 | `Cross-Origin-Resource-Policy` | `same-site` | `same-site` |
+
+A download with an access token has the same headers, except these two: `Cache-Control` is
+`private, no-store` for images too, and `Vary` is `Authorization`.
 
 The bytes hash to `Attachment.sha256`. A file downloads under its cleaned name, ending in the
 extension that fits its stored type: `invoice.pdf.hta` stored as text downloads as
@@ -287,19 +318,25 @@ ignores a `Range` it cannot read, several ranges, `If-Range`, and any `Range` on
 `HEAD` with a range gets the headers of the `206`. Each ranged `GET` records `attachment.accessed`.
 
 The body must be sent within what is left of the
-link's lifetime, at least 60 seconds and at most 10 minutes; a body still streaming then
+link's lifetime (with a token, the lifetime of a new link), at least 60 seconds and at most 10 minutes; a body still streaming then
 is cut off (the response ends with an error rather than short).
 
 Errors:
 
 | Status | `error` | When |
 |---|---|---|
+| `400` | `bad_request` | an access token came with a part of a link: send one of them |
+| `401` | `unauthenticated` | neither an access token nor a link came |
+| `401` | `invalid_token`, `token_expired` | the access token does not verify, or has expired: refresh it and retry |
+| `401` | another `ERROR_CODE_*` name in snake case, such as `password_changed` | the sign-in of the token's device was refused (as `Identify` would) |
+| `403` | `unknown_device` | the token's device was refused (as `Identify` would) |
 | `403` | `forbidden` | the signature is wrong, the link has expired, or a query parameter is missing or malformed: ask for a new link |
 | `403` | `blocked_content` | the SHA-256 is on the hash blocklist, or a scan quarantined the file. A hash added after the upload blocks the download |
 | `409` | `scan_pending` | the file waits for its scan. Try again shortly; the entry is delivered again when the verdict comes ([§8.4](#84-content-scans-message-svc-only)) |
-| `404` | `not_found` | the path is not a UUID, the attachment does not exist or was deleted, its message was deleted, or the link's user can no longer see the message |
-| `429` | `rate_limited` | the link's user already has 4 downloads streaming from this gateway; `Retry-After: 1` |
-| `503` | `unavailable` | too many attachment requests at once, or message-svc is unreachable; `Retry-After: 1` |
+| `404` | `not_found` | the path is not a UUID, the attachment does not exist or was deleted, its message was deleted, or the user can no longer see the message. With a token, the same answer for every attachment that is not the user's to see |
+| `429` | `rate_limited` | the user already has 4 downloads streaming from this gateway; `Retry-After: 1` |
+| `503` | `unavailable` | too many attachment requests at once, the token keys cannot be checked now, or message-svc is unreachable; `Retry-After: 1` |
+| `503` | `device_not_ready` | the token's device was just registered and is not ready yet; `Retry-After: 1` |
 
 ### 3.3 Agent-owner message attachments
 
@@ -312,12 +349,17 @@ Its additive `attachment_metadata` array exposes each image's `attachment_id`,
 The existing numeric `attachments` field is unchanged.
 Deleted entries have an empty `attachment_metadata` array.
 
-To open one image, the owner uses the authenticated REST route:
+To open one image, the owner fetches `/v1/attachments/<attachment_id>` with their own access token
+([§3.2](#32-get-v1attachmentsid)). For an `<img src>`, the owner asks for a link:
 
 ```
 GET /v1/agents/{agent_id}/conversations/{conversation_id}/messages/{message_id}/attachments/{attachment_id}/link
 Authorization: Bearer <owner access token>
 ```
+
+auth-svc logs each such request as `agent.view.attachment_link`. A download with the owner's token has
+no such line, because it asks auth-svc for nothing. With the audit trail on, both forms record
+`attachment.accessed` with the owner as the reader.
 
 Like the other agent-management routes, this is served by auth-svc; the resulting
 download URL is served by the gateway.
@@ -508,6 +550,8 @@ after `expires_at` or on a `403`. Errors (an `Error` frame with the `request_id`
 | `ERROR_CODE_CONVERSATION_NOT_FOUND` | the conversation does not exist |
 | `ERROR_CODE_NOT_AVAILABLE` | message-svc does not have attachments enabled |
 | `ERROR_CODE_INVALID` | an id that is not 16 bytes |
+
+Code that fetches the bytes itself needs no link: see [§3.2](#32-get-v1attachmentsid).
 
 The download re-checks what the link was issued for: the attachment is still claimed, its
 message is not deleted, and the link's user may still see it.
@@ -1117,14 +1161,37 @@ function renderAttachments(deliver, container) {
     img.src = `data:image/webp;base64,${base64(attachment.thumbnail)}`;
     img.width = Math.min(160, attachment.width);
     img.alt = "image";
-    img.onclick = () => openFull(deliver.message_id, attachment);
+    img.onclick = () => openFull(attachment);
     container.append(img);
   }
 }
 ```
 
-Request a link when the user opens an image, resolve it against the gateway's origin, and
-ask for a new one when it has expired or the download answers `403`:
+Fetch the full image with the access token when the user opens it. The URL holds no credential, so no
+log on the way can leak one:
+
+```js
+async function fetchFull(attachment) {
+  const id = bytesToUuid(attachment.attachment_id);
+  const response = await fetch(`${apiBase}/v1/attachments/${id}`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!response.ok) throw new Error(`download failed (${response.status})`);
+  return response.blob();
+}
+
+async function openFull(attachment) {
+  const blob = await fetchFull(attachment);
+  window.open(URL.createObjectURL(blob), "_blank");
+}
+```
+
+On `401` refresh the access token and retry. A `404` means the image is gone (its message was
+deleted): remove it from the view. Optionally compare the SHA-256 of the blob
+(`crypto.subtle.digest("SHA-256", await blob.arrayBuffer())`) with `attachment.sha256`.
+
+An `<img src>` cannot send a token. For that, ask for a link and resolve it against the gateway's
+origin. A `403` shows only as an `error` event, so ask for a new link on `error` before giving up:
 
 ```js
 let nextRequestId = 1;
@@ -1156,38 +1223,7 @@ async function attachmentLink(messageId, attachmentId) {
   const { url, expires_at } = response.attachment_link;
   return { url: new URL(url, apiBase).href, expiresAt: expires_at };
 }
-
-const links = new Map(); // attachment uuid -> { url, expiresAt }
-
-async function fetchFull(messageId, attachment) {
-  const key = bytesToUuid(attachment.attachment_id);
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    let link = links.get(key);
-    // expires_at is µs by the server's clock; renew a little early.
-    if (!link || link.expiresAt / 1000 < Date.now() + 10_000) {
-      link = await attachmentLink(messageId, attachment.attachment_id);
-      links.set(key, link);
-    }
-    const response = await fetch(link.url);
-    if (response.ok) return response.blob();
-    links.delete(key);
-    if (response.status !== 403) throw new Error(`download failed (${response.status})`);
-  }
-  throw new Error("download refused");
-}
-
-async function openFull(messageId, attachment) {
-  const blob = await fetchFull(messageId, attachment);
-  window.open(URL.createObjectURL(blob), "_blank");
-}
 ```
-
-A `404` means the image is gone (its message was deleted): remove it from the view.
-Optionally compare the SHA-256 of the blob
-(`crypto.subtle.digest("SHA-256", await blob.arrayBuffer())`) with `attachment.sha256`.
-The link URL can also be used directly as an `<img src>` on a page of the same site, but
-then a `403` shows only as an `error` event, so renew the link on `error` before giving
-up.
 
 ### 9.2 Browser: files
 
@@ -1258,17 +1294,17 @@ async function uploadInChunks(file) {
 }
 ```
 
-A file with a scan pending shows as waiting: its link answers `409` `scan_pending`, and the
+A file with a scan pending shows as waiting: its download answers `409` `scan_pending`, and the
 `Deliver` that follows the verdict has the new `scan_state`. A `quarantined` file is never
 downloadable (`403` `blocked_content`).
 
-Download with the link of [§9.1](#91-browser) and check the digest the server sends. The
+Download with `fetchFull` of [§9.1](#91-browser) and check the digest the server sends. The
 response has `Content-Digest` of its bytes. Compare it with the SHA-256 the message carries,
 which the server cannot change after the fact:
 
 ```js
-async function downloadFile(messageId, attachment) {
-  const blob = await fetchFull(messageId, attachment);
+async function downloadFile(attachment) {
+  const blob = await fetchFull(attachment);
   const hash = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
   const same = new Uint8Array(hash).every((byte, i) => byte === attachment.sha256[i]);
   if (!same) throw new Error("the file does not match its SHA-256: do not open it");

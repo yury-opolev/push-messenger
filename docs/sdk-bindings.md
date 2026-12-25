@@ -347,8 +347,9 @@ text fallback in the body instead of attachments, and `send_images` fails at onc
   signed URL that works with no token until it expires (5 minutes by default).
   `download_attachment(message_id, attachment_id)` (`downloadAttachment`, which resolves to
   a Buffer; `push_client_download_attachment`, which hands over the bytes and their length,
-  freed with `push_bytes_free`) fetches the image through a new link,
-  renewing it once on a 403, and checks it against the stored size and SHA-256.
+  freed with `push_bytes_free`) fetches the image with the access token and checks it against
+  the stored size and SHA-256. No URL carries a credential, so use this and not the link where
+  you can. A server that does not take a token for downloads gets a link instead.
 
 ### File attachments
 

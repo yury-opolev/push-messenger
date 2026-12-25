@@ -18,6 +18,12 @@ Notable changes for consumers of push-messenger. Newest first.
   with a fixed reason, and an id that joins its lines. An app can send a random id for a visit in the
   new optional field `Identify.session_id`; it is for the log only. The line "too many frames" is gone:
   the end line has it, with the frames by kind. See [connection logs](docs/connection-logs.md).
+- **Downloads take the access token.** `GET` and `HEAD /v1/attachments/<id>` accept
+  `Authorization: Bearer`, as uploads do, so a download needs no credential in its URL. An owner's
+  token also opens the attachments of their agents. The SDK, the bindings and the agent bridge use it,
+  and ask an older server for a link. Signed links work as before, but a request with both is refused
+  with 400, and one with neither with 401. See
+  [attachments](docs/attachments.md#32-get-v1attachmentsid).
 
 ### Fixed
 

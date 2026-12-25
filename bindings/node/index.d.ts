@@ -428,8 +428,8 @@ export class Client {
   /** A short-lived link to the full image of an attachment (5 minutes by default); ask again once it expired. */
   attachmentLink(messageId: string, attachmentId: string): Promise<AttachmentLink>;
   /**
-   * The full image (a Buffer), through a new link, checked against its size and SHA-256. Rejects
-   * with `not_found` once its message was deleted.
+   * The full image (a Buffer), fetched with the access token, so no URL carries a credential, and
+   * checked against its size and SHA-256. Rejects with `not_found` once its message was deleted.
    */
   downloadAttachment(messageId: string, attachmentId: string): Promise<Uint8Array>;
   /** Changes a text, or a card's whole RICH body (not an answer, nor an answered card). */

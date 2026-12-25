@@ -33,6 +33,7 @@ use uuid::Uuid;
 
 mod agent_server;
 mod audit;
+pub mod downloads;
 pub mod files;
 mod history;
 pub mod profiles;
@@ -468,7 +469,9 @@ pub struct FakeAttachments {
     pub send_failures: Mutex<std::collections::VecDeque<(ErrorCode, String)>>,
     /// The file side: capability, limits, chunk and session knobs and counters.
     pub files: files::FakeFiles,
-    /// Downloads answered `403 forbidden`.
+    /// How downloads ask, and what else a test asks of them.
+    pub gets: downloads::FakeDownloads,
+    /// Downloads by link answered `403 forbidden`.
     pub forbid_downloads_next: AtomicUsize,
     /// Downloads answered with the image's bytes altered (its last byte flipped).
     pub corrupt_downloads_next: AtomicUsize,
@@ -629,7 +632,6 @@ fn attachment_error(status: StatusCode, code: &str) -> axum::response::Response 
 
 fn attachment_routes(attachments: Arc<FakeAttachments>) -> Router {
     use axum::body::Bytes;
-    use axum::extract::Path;
     use axum::http::HeaderMap;
     use axum::routing::get;
 
@@ -644,31 +646,9 @@ fn attachment_routes(attachments: Arc<FakeAttachments>) -> Router {
         )
         .route(
             "/v1/attachments/{id}",
-            get(move |Path(id): Path<String>| {
+            get(move |request: downloads::Asked| {
                 let attachments = attachments.clone();
-                async move {
-                    if FakeAttachments::take(&attachments.forbid_downloads_next) {
-                        return attachment_error(StatusCode::FORBIDDEN, "forbidden");
-                    }
-                    let stored = attachments.stored.lock().unwrap();
-                    let upload = Uuid::parse_str(&id)
-                        .ok()
-                        .and_then(|id| stored.get(&id))
-                        .filter(|upload| upload.message.is_some());
-                    let Some(upload) = upload else {
-                        return attachment_error(StatusCode::NOT_FOUND, "not_found");
-                    };
-                    attachments.downloads.fetch_add(1, Ordering::SeqCst);
-                    let content_type = [("content-type", upload.media_type.clone())];
-                    let mut bytes = upload.bytes.clone();
-                    if FakeAttachments::take(&attachments.corrupt_downloads_next)
-                        && let Some(last) = bytes.last_mut()
-                    {
-                        *last ^= 0xff;
-                    }
-                    let headers = files::download_headers(upload);
-                    (StatusCode::OK, content_type, headers, bytes).into_response()
-                }
+                async move { downloads::answer(&attachments, request) }
             }),
         )
         .layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024))

@@ -10,6 +10,7 @@ mod agent_actions;
 mod attachments;
 mod audit;
 mod calls;
+mod downloads;
 mod files;
 mod owners;
 mod presence;

@@ -417,8 +417,8 @@ int32_t push_client_attachment_link(const PushClient *client,
                                     char **link_json,
                                     PushError **error);
 
-// Downloads the full image of an attachment on a message (through a new link, renewed
-// once if refused), checked against its stored size and SHA-256. `*data` gets the bytes
+// Downloads the full image of an attachment on a message (with the access token, so no URL
+// carries a credential), checked against its stored size and SHA-256. `*data` gets the bytes
 // and `*data_len` their length; free them with `push_bytes_free(data, data_len)`.
 // `not_found`: the image is gone (its message was deleted).
 int32_t push_client_download_attachment(const PushClient *client,

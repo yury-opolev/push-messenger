@@ -1,10 +1,12 @@
-//! The messages that the limit between agents counts, in `messaging.message`.
+//! The messages that the limit between agents counts, in `messaging.message`, and the agents
+//! of an owner in a chat.
 
 use std::num::NonZeroU32;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use push_domain::{AgentChatTx, ConversationId, DomainResult};
+use push_domain::{AgentChatTx, ConversationId, DomainResult, UserId};
+use uuid::Uuid;
 
 use crate::error::store_error;
 use crate::store::PgTx;
@@ -27,5 +29,24 @@ impl AgentChatTx for PgTx {
         .fetch_optional(self.conn())
         .await
         .map_err(store_error)
+    }
+
+    async fn owned_agents_in(
+        &mut self,
+        conversation: ConversationId,
+        owner: UserId,
+    ) -> DomainResult<Vec<UserId>> {
+        let agents: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT member.user_id FROM messaging.conversation_member member \
+             JOIN messaging.agent_owner agent ON agent.agent_user_id = member.user_id \
+             WHERE member.conversation_id = $1 AND agent.owner_user_id = $2 \
+             ORDER BY member.user_id",
+        )
+        .bind(conversation.0)
+        .bind(owner.0)
+        .fetch_all(self.conn())
+        .await
+        .map_err(store_error)?;
+        Ok(agents.into_iter().map(UserId).collect())
     }
 }

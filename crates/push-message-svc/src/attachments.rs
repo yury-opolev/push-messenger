@@ -5,7 +5,8 @@
 //! A link is `/v1/attachments/<uuid>?exp=<µs>&u=<user uuid>&sig=<base64url>`, where `sig`
 //! is the HMAC-SHA256 of `"<uuid>|<exp µs>|<user uuid>"` under the link key. Only
 //! message-svc holds the key: it issues links (`AttachmentLink`) and verifies them on
-//! download, so the download needs no bearer token.
+//! download, so a download by link needs no bearer token. A download by access token has no
+//! link: the gateway names its caller.
 //! Owner links use `sig=owner.<owner uuid>.<mac>`, authenticating the same fields plus
 //! `|owner|<owner uuid>`; downloads also recheck that ownership.
 

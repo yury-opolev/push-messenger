@@ -6,14 +6,30 @@ use push_proto::error_from_status;
 use push_proto::v1::ErrorCode;
 use tonic::Code;
 
-use super::{forbidden, not_found, refusal, unavailable};
+use super::{forbidden, not_found, refusal, retry_later, snake, unavailable};
 
 /// The answer for `status`: a link that does not hold is 403, an unknown attachment 404, a
 /// file whose scan is not done 409 `scan_pending` (a later try may find it cleared), and
-/// blocked content (quarantined, or on the blocklist) 403 `blocked_content`.
+/// blocked content (quarantined, or on the blocklist) 403 `blocked_content`. The device of an
+/// access token is refused as for an upload.
 pub(super) fn download_refused(status: &tonic::Status) -> Response {
+    let error = error_from_status(status);
     match status.code() {
+        Code::PermissionDenied if error.code() == ErrorCode::UnknownDevice => {
+            refusal(StatusCode::FORBIDDEN, &snake(error.code()), &error.message)
+        }
         Code::PermissionDenied => forbidden(),
+        Code::Unauthenticated => refusal(
+            StatusCode::UNAUTHORIZED,
+            &snake(error.code()),
+            &error.message,
+        ),
+        Code::Unavailable if error.code() == ErrorCode::DeviceNotReady => retry_later(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "device_not_ready",
+            "the device is not ready yet; retry shortly",
+            1,
+        ),
         Code::NotFound => not_found(),
         Code::FailedPrecondition => precondition_failed(status),
         other => {
@@ -60,6 +76,9 @@ mod tests {
     fn each_refusal_has_its_own_status() {
         let table = [
             (Code::PermissionDenied, ErrorCode::Rejected, "", 403),
+            (Code::PermissionDenied, ErrorCode::UnknownDevice, "", 403),
+            (Code::Unauthenticated, ErrorCode::PasswordChanged, "", 401),
+            (Code::Unavailable, ErrorCode::DeviceNotReady, "", 503),
             (Code::NotFound, ErrorCode::TargetNotFound, "", 404),
             (
                 Code::FailedPrecondition,

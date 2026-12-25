@@ -2,7 +2,6 @@
 //! outbox has uploaded them (whole when small, in resumable chunks when large); a received
 //! file is downloaded into memory or into a directory, checked against its SHA-256.
 
-use std::future::Future;
 use std::path::{Path, PathBuf};
 
 use push_domain::{AttachmentId, ClientMsgId, ConversationId, MessageId, validate_text};
@@ -11,7 +10,7 @@ use super::{Client, blocking};
 use crate::SdkError;
 use crate::attachments::AttachmentInfo;
 use crate::connection::unix_ms;
-use crate::download::{Destination, Fetch, Known, fetch_file};
+use crate::download::{Destination, fetch_file};
 use crate::engine::attachments_not_available;
 use crate::file_name::{disk_name, download_file_name};
 use crate::file_types::stored_extension;
@@ -90,7 +89,7 @@ impl Client {
             directory: directory.to_owned(),
             name,
         };
-        let fetch = move |api, url, known| fetch_file(api, url, known, destination.clone());
+        let fetch = move |api, source, known| fetch_file(api, source, known, destination.clone());
         self.download_with(message, attachment, fetch).await
     }
 
@@ -155,48 +154,10 @@ impl Client {
         self.wake();
         Ok(message)
     }
-
-    /// Downloads an attachment with `fetch` through a new link, renewed once when the
-    /// download is refused with 403 (the link expired, or the key that signed it was
-    /// rotated; a blocked file is refused with 403 too, and not retried).
-    pub(super) async fn download_with<T, Fut>(
-        &self,
-        message: MessageId,
-        attachment: AttachmentId,
-        fetch: impl Fn(crate::attachments::AttachmentApi, String, Known) -> Fut,
-    ) -> Result<T, SdkError>
-    where
-        T: Send + 'static,
-        Fut: Future<Output = Result<T, Fetch>> + Send + 'static,
-    {
-        let held = self.inner.shared.store().attachment(message, attachment)?;
-        let known = Known {
-            size: held.as_ref().map(|held| held.size),
-            sha256: held.map(|held| held.sha256),
-        };
-        let mut renewed = false;
-        loop {
-            let link = self.attachment_link(message, attachment).await?;
-            let api = self.inner.attachments.clone();
-            let download = fetch(api, link.url, known.clone());
-            match self.run(async move { Ok(download.await) }).await? {
-                Ok(downloaded) => return Ok(downloaded),
-                Err(Fetch::Failed(error)) => return Err(error),
-                Err(Fetch::Refused(failure))
-                    if failure.status() == Some(403)
-                        && failure.code() != "blocked_content"
-                        && !renewed =>
-                {
-                    renewed = true;
-                }
-                Err(Fetch::Refused(failure)) => return Err(failure.into_error()),
-            }
-        }
-    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::atomic::Ordering;
 
     use sha2::{Digest, Sha256};
@@ -207,7 +168,7 @@ mod tests {
     use crate::client::attachments::tests::{Auto, until};
     use crate::files::{AttachmentKind, FileSource, ScanState};
 
-    fn bytes_file(name: &str, bytes: Vec<u8>) -> OutgoingFile {
+    pub(in crate::client) fn bytes_file(name: &str, bytes: Vec<u8>) -> OutgoingFile {
         OutgoingFile {
             name: name.to_owned(),
             source: FileSource::Bytes(bytes),
@@ -215,20 +176,20 @@ mod tests {
     }
 
     /// Bytes that differ from block to block, so a chunk in the wrong place is noticed.
-    fn pattern(length: usize) -> Vec<u8> {
+    pub(in crate::client) fn pattern(length: usize) -> Vec<u8> {
         (0..length)
             .map(|at| ((at * 31 + at / 4093) % 251) as u8)
             .collect()
     }
 
-    fn scratch_directory() -> PathBuf {
+    pub(in crate::client) fn scratch_directory() -> PathBuf {
         let directory = std::env::temp_dir().join(format!("push-sdk-{}", Uuid::now_v7()));
         std::fs::create_dir(&directory).unwrap();
         directory
     }
 
     /// Sends `files`, waits until the message is sent and its attachments are held.
-    async fn sent_with_files(
+    pub(in crate::client) async fn sent_with_files(
         f: &mut Auto,
         conversation: ConversationId,
         files: Vec<OutgoingFile>,

@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 
 use crate::SdkError;
 use crate::attachments::{AttachmentApi, Failure, refusal_within};
+use crate::download::Source;
 
 /// The most a download may bring when the file's size is not known: the largest file a
 /// gateway can be configured to take.
@@ -89,11 +90,14 @@ impl Transfer {
 }
 
 impl AttachmentApi {
-    /// Starts fetching a link's file: at most `max` bytes, or [`MAX_DOWNLOAD_BYTES`].
-    pub async fn download(&self, url: &str, max: Option<u64>) -> Result<Transfer, Failure> {
+    /// Starts fetching the file of `source`: at most `max` bytes, or [`MAX_DOWNLOAD_BYTES`].
+    pub async fn download(&self, source: &Source, max: Option<u64>) -> Result<Transfer, Failure> {
         let max = max.unwrap_or(MAX_DOWNLOAD_BYTES);
-        let sent = self.stream_request(reqwest::Method::GET, url).send();
-        let response = tokio::time::timeout(self.idle(), sent)
+        let mut request = self.stream_request(reqwest::Method::GET, &source.url);
+        if let Some(token) = &source.token {
+            request = request.bearer_auth(token);
+        }
+        let response = tokio::time::timeout(self.idle(), request.send())
             .await
             .map_err(|_| stalled())?
             .map_err(Failure::network)?;

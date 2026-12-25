@@ -645,9 +645,10 @@ The push services see `webPush.subject`. Use the `https:` address of your site.
 
 ### Image attachments
 
-Image attachments ([attachments.md](attachments.md)) are **on by default**: clients
-upload images to the gateway's `POST /v1/attachments`, message-svc checks and stores them,
-and recipients download them through short-lived signed links (`GET /v1/attachments/{id}`).
+Image attachments ([attachments.md](attachments.md)) are **on by default**. Clients
+upload images to the gateway's `POST /v1/attachments`, and message-svc checks and stores them.
+Recipients download them from `GET /v1/attachments/{id}`, with their access token or through a
+short-lived signed link.
 Out-of-range values fail the render with the message shown (they are checked also with
 attachments off) and stop the service at start-up.
 

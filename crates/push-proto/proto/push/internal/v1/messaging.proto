@@ -125,7 +125,16 @@ message UploadReply {
   uint64 size = 4;
 }
 
-// The parts of a link that `Response.attachment_link` issued.
+// Who downloads, as the gateway verified from the bearer token.
+message DownloadCaller {
+  bytes user_id = 1;
+  bytes device_id = 2;
+  // The access token's `iat`, in seconds since the Unix epoch.
+  int64 issued_at = 3;
+}
+
+// The parts of a link that `Response.attachment_link` issued, or the caller of a download
+// without a link.
 message DownloadRequest {
   // 16 bytes, from the path.
   bytes attachment_id = 1;
@@ -140,6 +149,9 @@ message DownloadRequest {
   // The `Range` header of a file download, as sent (`bytes=0-99`); empty when it sent none. A
   // range that is not a single valid byte range, or that covers the whole file, is ignored.
   string range = 6;
+  // Set when an access token authorizes the download. `expires_at`, `user_id` and
+  // `signature` are then empty, so a message-svc that does not know this field refuses it.
+  DownloadCaller caller = 7;
 }
 
 message DownloadHead {
@@ -147,7 +159,8 @@ message DownloadHead {
   string media_type = 1;
   // Bytes to follow: the response's Content-Length.
   uint64 size = 2;
-  // The link's expiry, microseconds, for Cache-Control.
+  // The link's expiry, microseconds, for Cache-Control and the time the body gets. Without a
+  // link, when one issued now would expire.
   int64 link_expires_at = 3;
   // What the attachment is; anything but IMAGE is served as a file.
   push.v1.AttachmentKind kind = 4;

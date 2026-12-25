@@ -1065,3 +1065,5 @@ mod downloads;
 mod resumable;
 #[path = "attachments/scans.rs"]
 mod scans;
+#[path = "attachments/token_downloads.rs"]
+mod token_downloads;
