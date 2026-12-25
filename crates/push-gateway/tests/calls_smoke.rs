@@ -230,6 +230,7 @@ async fn calls_ready(stack: &Stack, user: Uuid, device: Uuid) -> Socket {
         Body::Identify(Identify {
             token,
             capabilities: vec![Capability::Calls.into()],
+            ..Identify::default()
         }),
     )
     .await;

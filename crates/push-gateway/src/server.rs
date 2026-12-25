@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use axum::Router;
-use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
@@ -24,7 +24,7 @@ use push_proto::internal::v1::{
 };
 use push_proto::v1::frame::Body;
 use push_proto::v1::{Activity, ActivityState, AuthExpiring, CallError, Error, ErrorCode, SendAck};
-use push_proto::{MAX_FRAME_BYTES, close, encode_frame, error_from_status, id_bytes, kick_channel};
+use push_proto::{MAX_FRAME_BYTES, close, error_from_status, id_bytes, kick_channel};
 use redis::aio::{ConnectionManager, ConnectionManagerConfig};
 use tokio::net::TcpListener;
 use tokio::time::Instant;
@@ -34,6 +34,7 @@ use tonic::metadata::{Ascii, MetadataValue};
 use tonic::service::Interceptor;
 use tonic::service::interceptor::InterceptedService;
 use tonic::transport::{Channel, Endpoint};
+use tracing::Instrument;
 use uuid::Uuid;
 
 mod shown;
@@ -41,6 +42,7 @@ mod shown;
 use crate::activity::ActivityLimiter;
 use crate::attachments::{Apis, Attachments, DOWNLOADS_PER_USER, UserDownloads};
 use crate::config::{Config, messaging_token};
+use crate::connection_log::{ConnectionLog, EndReason, EndedBy, StrangerLines};
 use crate::drain::Drain;
 use crate::fallback::Shown;
 use crate::hub::{Hub, Membership, Signal};
@@ -48,6 +50,9 @@ use crate::limits::{Action, FrameBudget, Limits, RedisCounter, Refused, Subject}
 use crate::offer::{Offer, offer};
 use crate::presence::{self, PresenceContext};
 use crate::session::{CallFrame, RetryDelay, Session, Step, error_frame};
+use crate::socket::{
+    ClientSocket, Close, Closed, Incoming, Received, SHUTTING_DOWN, close_with, send,
+};
 use crate::tokens::{Claims, TokenError, Verifier};
 
 /// The first frame must be `Identify`, within this time (spec §7.1).
@@ -65,11 +70,6 @@ const KEYS_REFRESH: Duration = Duration::from_secs(300);
 const KEYS_RETRY: Duration = Duration::from_secs(2);
 /// How long a Redis command (other than the subscriber's) may take.
 const REDIS_TIMEOUT: Duration = Duration::from_millis(500);
-/// How long sending one frame may take; a client that does not read is cut off.
-const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long closing a connection may take: sending the close frame and hearing the
-/// client's answer.
-const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Every connection syncs this often even without a ring, so entries arrive while Redis
 /// is lost or a notification was (spec §12, test 4).
 const SWEEP_INTERVAL: Duration = Duration::from_secs(300);
@@ -125,11 +125,9 @@ struct App {
     presence: PresenceContext,
     sessions: TaskTracker,
     drain: Arc<Drain>,
+    strangers: StrangerLines,
     shutdown: CancellationToken,
 }
-
-/// The connection was closed, or must be.
-struct Closed;
 
 /// Runs the gateway until `shutdown` is cancelled. Then it stops accepting connections,
 /// closes every open one with 4005, and waits up to 10 s for them to finish.
@@ -217,7 +215,6 @@ pub async fn serve(
         sessions.clone(),
     );
     let listen_addr = config.listen_addr;
-    let call_attempts = config.call_attempts_per_hour;
     let attachments = config.attachments.then(|| Attachments {
         api: attachments_api,
         verifier: verifier.clone(),
@@ -226,19 +223,20 @@ pub async fn serve(
         downloads: UserDownloads::new(DOWNLOADS_PER_USER),
     });
     let app = App {
-        config: Arc::new(config),
-        messaging,
-        verifier: verifier.clone(),
-        hub: hub.clone(),
         limits: Limits::new(Arc::new(RedisCounter::new(
             publisher.clone(),
             shutdown.clone(),
         )))
-        .with_call_attempts(call_attempts),
+        .with_call_attempts(config.call_attempts_per_hour),
+        config: Arc::new(config),
+        messaging,
+        verifier: verifier.clone(),
+        hub: hub.clone(),
         redis: publisher,
         presence,
         sessions: sessions.clone(),
         drain: Arc::default(),
+        strangers: StrangerLines::default(),
         shutdown: shutdown.clone(),
     };
 
@@ -396,7 +394,12 @@ async fn upgrade(
     upgrade
         .max_message_size(MAX_FRAME_BYTES)
         .max_frame_size(MAX_WEBSOCKET_FRAME)
-        .on_upgrade(move |socket| sessions.track_future(connection(socket, app, ip)))
+        .on_upgrade(move |socket| {
+            let log = ConnectionLog::open(app.strangers.clone());
+            let span = log.span();
+            let socket = ClientSocket::new(socket, log);
+            sessions.track_future(connection(socket, app, ip).instrument(span))
+        })
 }
 
 /// The client's IP: the last entry of the last line of the configured header, which the
@@ -415,7 +418,7 @@ fn client_ip(
 }
 
 /// One client connection, from `Identify` to close.
-async fn connection(mut socket: WebSocket, app: App, ip: IpAddr) {
+async fn connection(mut socket: ClientSocket, app: App, ip: IpAddr) {
     let mut session = Session::new(app.config.groups);
     let Some(admitted) = identify(&mut socket, &mut session, &app, ip).await else {
         return;
@@ -432,6 +435,9 @@ async fn connection(mut socket: WebSocket, app: App, ip: IpAddr) {
         &offer.capabilities,
         offer.calls_active,
     ) else {
+        socket
+            .log
+            .end(EndedBy::Server, EndReason::PROTOCOL_ERROR, None);
         return;
     };
     offer.complete(&mut ready, app.config.attachment_max_bytes);
@@ -486,7 +492,6 @@ async fn converse(
     if connected.session.calls_active() && connected.attach().await.is_err() {
         return None;
     }
-    // Clients ping every heartbeat; one silent for two and a half is gone.
     let idle = app.config.heartbeat * 5 / 2;
     let mut idle_at = Instant::now() + idle;
     let mut sweep_at = Instant::now() + first_sweep(membership.connection());
@@ -502,11 +507,11 @@ async fn converse(
         tokio::select! {
             () = app.shutdown.cancelled() => {
                 tokio::time::sleep(app.drain.next_delay()).await;
-                close_with(&mut connected.socket, close::SHUTTING_DOWN, "server shutting down").await;
+                close_with(&mut connected.socket, SHUTTING_DOWN).await;
                 return None;
             }
             () = tokio::time::sleep_until(idle_at) => {
-                close_with(&mut connected.socket, close::POLICY_VIOLATION, "no frame within two and a half heartbeats").await;
+                close_with(&mut connected.socket, IDLE).await;
                 return None;
             }
             () = tokio::time::sleep_until(sweep_at) => {
@@ -525,9 +530,8 @@ async fn converse(
                     // A frame of a feature that the connection does not serve.
                     Signal::Frame(_) => Ok(()),
                     Signal::Kick(reason) => {
-                        let (code, why) = kick_close(reason);
                         tracing::info!(device = %connected.device, ?reason, "connection kicked");
-                        close_with(&mut connected.socket, code, why).await;
+                        close_with(&mut connected.socket, kick_close(reason)).await;
                         return Some(reason);
                     }
                 };
@@ -561,30 +565,12 @@ async fn converse(
                 }
             }
             () = tokio::time::sleep_until(deadline) => {
-                close_with(&mut connected.socket, close::REAUTH_REQUIRED, "the access token expired; send ReAuth in time").await;
+                close_with(&mut connected.socket, NOT_RENEWED).await;
                 return None;
             }
             message = connected.socket.recv() => {
                 idle_at = Instant::now() + idle;
-                if matches!(message, Some(Ok(Message::Binary(_) | Message::Text(_))))
-                    && !connected.budget.spend()
-                {
-                    tracing::info!(device = %connected.device, "too many frames");
-                    close_with(&mut connected.socket, close::RATE_LIMITED, "too many frames; slow down").await;
-                    return None;
-                }
-                let step = match message {
-                    Some(Ok(Message::Binary(bytes))) => connected.session.on_binary(&bytes),
-                    Some(Ok(Message::Text(_))) => connected.session.on_text(),
-                    // WebSocket pings are answered by the library.
-                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
-                    Some(Err(error)) => {
-                        refuse_oversized(&mut connected.socket, error).await;
-                        return None;
-                    }
-                    Some(Ok(Message::Close(_))) | None => return None,
-                };
-                if connected.run(step).await.is_err() {
+                if connected.receive(message).await.is_err() {
                     return None;
                 }
                 membership.renewed(connected.issued_at);
@@ -593,18 +579,27 @@ async fn converse(
     }
 }
 
-/// A message over the WebSocket limit ([`MAX_FRAME_BYTES`]) ends the connection with 1009
-/// (RFC 6455: message too big); other read errors end it without a word, the peer being
-/// gone or broken.
-async fn refuse_oversized(socket: &mut WebSocket, error: axum::Error) {
-    let oversized = error
-        .into_inner()
-        .downcast::<tokio_tungstenite::tungstenite::Error>()
-        .is_ok_and(|error| matches!(*error, tokio_tungstenite::tungstenite::Error::Capacity(_)));
-    if oversized {
-        close_with(socket, close::MESSAGE_TOO_BIG, "a frame is at most 128 KiB").await;
-    }
-}
+/// Clients ping every heartbeat; one silent for two and a half is gone.
+const IDLE: Close = Close::new(
+    EndReason::IDLE,
+    close::POLICY_VIOLATION,
+    "no frame within two and a half heartbeats",
+);
+const NOT_RENEWED: Close = Close::new(
+    EndReason::TOKEN_EXPIRED,
+    close::REAUTH_REQUIRED,
+    "the access token expired; send ReAuth in time",
+);
+const NO_IDENTIFY: Close = Close::new(
+    EndReason::IDENTIFY_TIMEOUT,
+    close::PROTOCOL_ERROR,
+    "Identify must come within 5 s",
+);
+const TOO_MANY_FRAMES: Close = Close::new(
+    EndReason::TOO_MANY_FRAMES,
+    close::RATE_LIMITED,
+    "too many frames; slow down",
+);
 
 /// When a connection first sweeps: somewhere in the first five minutes, from its id, so
 /// connections that came together do not sweep together.
@@ -629,7 +624,7 @@ struct Admitted {
 /// answers, so a revocation or password reset committed after the answer still reaches
 /// it. `None` once the connection is closed.
 async fn identify(
-    socket: &mut WebSocket,
+    socket: &mut ClientSocket,
     session: &mut Session,
     app: &App,
     ip: IpAddr,
@@ -639,22 +634,17 @@ async fn identify(
     let step = loop {
         tokio::select! {
             () = &mut deadline => {
-                close_with(socket, close::PROTOCOL_ERROR, "Identify must come within 5 s").await;
+                close_with(socket, NO_IDENTIFY).await;
                 return None;
             }
             () = app.shutdown.cancelled() => {
-                close_with(socket, close::SHUTTING_DOWN, "server shutting down").await;
+                close_with(socket, SHUTTING_DOWN).await;
                 return None;
             }
-            message = socket.recv() => match message {
-                Some(Ok(Message::Binary(bytes))) => break session.on_binary(&bytes),
-                Some(Ok(Message::Text(_))) => break session.on_text(),
-                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-                Some(Err(error)) => {
-                    refuse_oversized(socket, error).await;
-                    return None;
-                }
-                Some(Ok(Message::Close(_))) | None => return None,
+            message = socket.recv() => match socket.take(message).await.ok()? {
+                Some(Received::Frame(frame)) => break session.on_binary(*frame),
+                Some(Received::Text) => break session.on_text(),
+                None => {}
             },
         }
     };
@@ -663,39 +653,37 @@ async fn identify(
             token,
             capabilities,
         } => (token, capabilities),
-        Step::Close(code, reason) => {
-            close_with(socket, code, reason).await;
+        Step::Close(code, text) => {
+            close_with(socket, Close::new(EndReason::NOT_IDENTIFY, code, text)).await;
             return None;
         }
         // Before Ready the session only asks to identify or to close.
         _ => {
-            close_with(
-                socket,
-                close::PROTOCOL_ERROR,
-                "the first frame must be Identify",
-            )
-            .await;
+            let text = "the first frame must be Identify";
+            let close = Close::new(EndReason::NOT_IDENTIFY, close::PROTOCOL_ERROR, text);
+            close_with(socket, close).await;
             return None;
         }
     };
     let claims = match verify(&app.verifier, &token).await {
         Ok(claims) => claims,
         Err(error) => {
-            let (code, reason) = token_refusal(error);
+            let close = token_refusal(error);
             if error != TokenError::KeysUnavailable {
                 tracing::warn!(
                     target: "security",
                     event = "gateway.identify.refused",
                     %ip,
-                    close_code = code,
-                    reason,
+                    close_code = close.code,
+                    reason = close.text,
                     "a connection was refused"
                 );
             }
-            close_with(socket, code, reason).await;
+            close_with(socket, close).await;
             return None;
         }
     };
+    socket.log.identified(claims.user, claims.device);
     let device = Subject {
         device: Some(claims.device),
         ..Subject::default()
@@ -710,12 +698,9 @@ async fn identify(
             device_id = %claims.device,
             "a device connects too often"
         );
-        close_with(
-            socket,
-            close::RATE_LIMITED,
-            "too many connections; back off",
-        )
-        .await;
+        let text = "too many connections; back off";
+        let close = Close::new(EndReason::TOO_MANY_CONNECTIONS, close::RATE_LIMITED, text);
+        close_with(socket, close).await;
         return None;
     }
     // Taken now, not when the socket opened: a connection that starts watching later is the
@@ -733,13 +718,9 @@ async fn identify(
                 &response,
                 &advertised,
             );
-            tracing::info!(
-                user = %claims.user,
-                device = %claims.device,
-                calls_active = offer.calls_active,
-                attachments_active = offer.attachments_active,
-                "device connected"
-            );
+            socket
+                .log
+                .connected(offer.calls_active, offer.attachments_active);
             Some(Admitted {
                 claims,
                 membership,
@@ -747,22 +728,20 @@ async fn identify(
             })
         }
         Err(refusal) => {
-            let (code, reason) = refusal.close();
-            if let Refusal::Close(code, reason) = refusal
-                && code != close::NOT_READY_YET
-            {
+            let close = refusal.close();
+            if refusal != Refusal::Unavailable && close.code != close::NOT_READY_YET {
                 tracing::warn!(
                     target: "security",
                     event = "gateway.identify.refused",
                     %ip,
                     user_id = %claims.user,
                     device_id = %claims.device,
-                    close_code = code,
-                    reason,
+                    close_code = close.code,
+                    reason = close.text,
                     "a connection was refused"
                 );
             }
-            close_with(socket, code, reason).await;
+            close_with(socket, close).await;
             None
         }
     }
@@ -832,27 +811,45 @@ async fn take_over(app: &App, device: Uuid, connection_id: Uuid) {
     }
 }
 
-/// The close code and reason for a kick.
-fn kick_close(reason: KickReason) -> (u16, &'static str) {
+const PASSWORD_CHANGED: Close = Close::new(
+    EndReason::PASSWORD_RESET,
+    close::INVALID_IDENTITY,
+    "the password was changed; sign in again",
+);
+const DEVICE_REVOKED: Close = Close::new(
+    EndReason::DEVICE_REVOKED,
+    close::DEVICE_REMOVED,
+    "the device was revoked",
+);
+
+/// How a kick closes the connection.
+fn kick_close(reason: KickReason) -> Close {
     match reason {
-        KickReason::PasswordReset => (
-            close::INVALID_IDENTITY,
-            "the password was changed; sign in again",
-        ),
-        KickReason::DeviceRevoked => (close::DEVICE_REMOVED, "the device was revoked"),
-        KickReason::TakenOver | KickReason::Unspecified => (
+        KickReason::PasswordReset => PASSWORD_CHANGED,
+        KickReason::DeviceRevoked => DEVICE_REVOKED,
+        KickReason::TakenOver | KickReason::Unspecified => Close::new(
+            EndReason::TAKEN_OVER,
             close::OPENED_ELSEWHERE,
             "another connection of this device took over",
         ),
     }
 }
 
-/// The close code and reason for a token that did not pass.
-fn token_refusal(error: TokenError) -> (u16, &'static str) {
+/// How a token that did not pass closes the connection.
+fn token_refusal(error: TokenError) -> Close {
     match error {
-        TokenError::Invalid => (close::INVALID_IDENTITY, "the access token is not valid"),
-        TokenError::Expired => (close::REAUTH_REQUIRED, "the access token has expired"),
-        TokenError::KeysUnavailable => (
+        TokenError::Invalid => Close::new(
+            EndReason::BAD_TOKEN,
+            close::INVALID_IDENTITY,
+            "the access token is not valid",
+        ),
+        TokenError::Expired => Close::new(
+            EndReason::TOKEN_EXPIRED,
+            close::REAUTH_REQUIRED,
+            "the access token has expired",
+        ),
+        TokenError::KeysUnavailable => Close::new(
+            EndReason::TOKEN_KEYS_UNAVAILABLE,
             close::INTERNAL_ERROR,
             "access tokens cannot be checked now; retry",
         ),
@@ -862,31 +859,32 @@ fn token_refusal(error: TokenError) -> (u16, &'static str) {
 /// Why message-svc did not admit a device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Refusal {
-    /// Close with this code and reason.
+    /// Close with this code and text.
     Close(u16, &'static str),
     /// message-svc could not answer: retry later.
     Unavailable,
 }
 
 impl Refusal {
-    fn close(self) -> (u16, &'static str) {
+    fn close(self) -> Close {
         match self {
-            Self::Close(code, reason) => (code, reason),
-            Self::Unavailable => (close::INTERNAL_ERROR, "the message service is unavailable"),
+            Self::Close(code, text) => Close::new(EndReason::REFUSED_BY_MESSAGING, code, text),
+            Self::Unavailable => Close::new(
+                EndReason::MESSAGING_UNAVAILABLE,
+                close::INTERNAL_ERROR,
+                "the message service is unavailable",
+            ),
         }
     }
 }
 
-/// The close code and reason when message-svc refused a call because the connection's
-/// device was revoked or its user's password changed: the session is over, even if the
-/// kick that should have ended it was lost.
-fn session_ended(status: &tonic::Status) -> Option<(u16, &'static str)> {
+/// How to close when message-svc refused a call because the connection's device was revoked
+/// or its user's password changed: the session is over, even if the kick that should have
+/// ended it was lost.
+fn session_ended(status: &tonic::Status) -> Option<Close> {
     match error_from_status(status).code() {
-        ErrorCode::PasswordChanged => Some((
-            close::INVALID_IDENTITY,
-            "the password was changed; sign in again",
-        )),
-        ErrorCode::UnknownDevice => Some((close::DEVICE_REMOVED, "the device was revoked")),
+        ErrorCode::PasswordChanged => Some(PASSWORD_CHANGED),
+        ErrorCode::UnknownDevice => Some(DEVICE_REVOKED),
         _ => None,
     }
 }
@@ -904,8 +902,8 @@ async fn admit(messaging: &mut MessagingApi, claims: &Claims) -> Result<Identify
         Ok(response) => return Ok(response.into_inner()),
         Err(status) => status,
     };
-    if let Some((code, reason)) = session_ended(&status) {
-        return Err(Refusal::Close(code, reason));
+    if let Some(close) = session_ended(&status) {
+        return Err(Refusal::Close(close.code, close.text));
     }
     match error_from_status(&status).code() {
         ErrorCode::DeviceNotReady => {
@@ -963,7 +961,7 @@ fn unix_now() -> i64 {
 
 /// An identified connection.
 struct Connected {
-    socket: WebSocket,
+    socket: ClientSocket,
     session: Session,
     messaging: MessagingApi,
     verifier: Verifier,
@@ -993,6 +991,22 @@ struct Connected {
 }
 
 impl Connected {
+    /// Takes one message from the client, within its frame budget.
+    async fn receive(&mut self, message: Incoming) -> Result<(), Closed> {
+        let Some(received) = self.socket.take(message).await? else {
+            return Ok(());
+        };
+        if !self.budget.spend() {
+            close_with(&mut self.socket, TOO_MANY_FRAMES).await;
+            return Err(Closed);
+        }
+        let step = match received {
+            Received::Frame(frame) => self.session.on_binary(*frame),
+            Received::Text => self.session.on_text(),
+        };
+        self.run(step).await
+    }
+
     /// Does what the session asked for a client frame.
     async fn run(&mut self, step: Step) -> Result<(), Closed> {
         match step {
@@ -1111,16 +1125,19 @@ impl Connected {
                 Some(activity) => self.publish_activity(activity).await,
                 None => Ok(()),
             },
-            Step::Close(code, reason) => {
-                close_with(&mut self.socket, code, reason).await;
-                Err(Closed)
-            }
+            Step::Close(code, text) => self.broke_protocol(code, text).await,
             Step::Identify { .. } => {
                 let error = error_frame(ErrorCode::BadFrame, "already identified");
                 send(&mut self.socket, error).await
             }
             Step::Call(frame) => self.call(frame).await,
         }
+    }
+
+    async fn broke_protocol(&mut self, code: u16, text: &'static str) -> Result<(), Closed> {
+        let close = Close::new(EndReason::PROTOCOL_ERROR, code, text);
+        close_with(&mut self.socket, close).await;
+        Err(Closed)
     }
 
     /// Forwards a call frame to message-svc. A `CallInvite` is counted against the user's
@@ -1231,12 +1248,13 @@ impl Connected {
         let request = self.call_device();
         let mut messaging = self.messaging.clone();
         let device = self.device;
-        app.sessions.spawn(async move {
+        let task = async move {
             let call = messaging.call_detach(request);
             if !matches!(tokio::time::timeout(DETACH_TIMEOUT, call).await, Ok(Ok(_))) {
                 tracing::warn!(%device, "could not detach a closed connection from calls");
             }
-        });
+        };
+        app.sessions.spawn(task.in_current_span());
     }
 
     /// Counts a write (`Send`, `Edit`, `Delete`) against the user's quota. Over it, the
@@ -1294,8 +1312,8 @@ impl Connected {
     /// ([`session_ended`]); otherwise lets the caller answer the error.
     async fn end_if_over(&mut self, status: &tonic::Status) -> Result<(), Closed> {
         match session_ended(status) {
-            Some((code, reason)) => {
-                close_with(&mut self.socket, code, reason).await;
+            Some(close) => {
+                close_with(&mut self.socket, close).await;
                 Err(Closed)
             }
             None => Ok(()),
@@ -1343,7 +1361,7 @@ impl Connected {
             };
             let mut messaging = self.messaging.clone();
             let device = self.device;
-            app.sessions.spawn(async move {
+            let task = async move {
                 let call = messaging.activity(request);
                 if !matches!(
                     tokio::time::timeout(IDLE_ON_CLOSE_TIMEOUT, call).await,
@@ -1351,7 +1369,8 @@ impl Connected {
                 ) {
                     tracing::warn!(%device, "could not announce idle for a closed connection");
                 }
-            });
+            };
+            app.sessions.spawn(task.in_current_span());
         }
     }
 
@@ -1373,8 +1392,7 @@ impl Connected {
             Ok(claims) => claims,
             Err(TokenError::KeysUnavailable) => return self.retry_reauth().await,
             Err(error) => {
-                let (code, reason) = token_refusal(error);
-                close_with(&mut self.socket, code, reason).await;
+                close_with(&mut self.socket, token_refusal(error)).await;
                 return Err(Closed);
             }
         };
@@ -1387,12 +1405,9 @@ impl Connected {
                 device_id = %self.device,
                 "a ReAuth token named another device"
             );
-            close_with(
-                &mut self.socket,
-                close::INVALID_IDENTITY,
-                "the token names another device",
-            )
-            .await;
+            let text = "the token names another device";
+            let close = Close::new(EndReason::BAD_TOKEN, close::INVALID_IDENTITY, text);
+            close_with(&mut self.socket, close).await;
             return Err(Closed);
         }
         // The connection's capabilities were settled at Identify.
@@ -1403,8 +1418,8 @@ impl Connected {
                 Ok(())
             }
             Err(Refusal::Unavailable) => self.retry_reauth().await,
-            Err(Refusal::Close(code, reason)) => {
-                close_with(&mut self.socket, code, reason).await;
+            Err(refusal) => {
+                close_with(&mut self.socket, refusal.close()).await;
                 Err(Closed)
             }
         }
@@ -1489,37 +1504,6 @@ fn call_error(call_id: Vec<u8>, status: &tonic::Status) -> CallError {
         retry_after_s: error.retry_after_s,
         action_id: error.action_id,
     }
-}
-
-/// Sends one frame. A client that does not take it within 10 s is cut off.
-async fn send(socket: &mut WebSocket, body: Body) -> Result<(), Closed> {
-    let message = Message::Binary(encode_frame(body).into());
-    match tokio::time::timeout(WRITE_TIMEOUT, socket.send(message)).await {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(_)) | Err(_) => Err(Closed),
-    }
-}
-
-/// Closes the connection (RFC 6455 §7.1.2): sends the close frame, then reads until the
-/// client answers it, so the client receives the frame before the connection is dropped;
-/// dropping it first can reset the connection and lose the frame. Both together take at
-/// most [`CLOSE_TIMEOUT`].
-async fn close_with(socket: &mut WebSocket, code: u16, reason: &'static str) {
-    let frame = CloseFrame {
-        code,
-        reason: reason.into(),
-    };
-    let handshake = async {
-        if socket.send(Message::Close(Some(frame))).await.is_err() {
-            return;
-        }
-        while let Some(Ok(message)) = socket.recv().await {
-            if matches!(message, Message::Close(_)) {
-                return;
-            }
-        }
-    };
-    let _ = tokio::time::timeout(CLOSE_TIMEOUT, handshake).await;
 }
 
 /// Structured JSON logs on stdout. The level comes from `RUST_LOG` (default `info`),

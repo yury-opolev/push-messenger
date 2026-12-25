@@ -12,6 +12,7 @@ async fn ready_with(stack: &Stack, (user, device): (Uuid, Uuid), offered: &[Capa
     let identify = Identify {
         token,
         capabilities: capabilities.clone(),
+        ..Identify::default()
     };
     send(&mut socket, Body::Identify(identify)).await;
     let Body::Ready(ready) = next(&mut socket).await else {

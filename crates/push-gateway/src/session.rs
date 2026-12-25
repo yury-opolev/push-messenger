@@ -13,7 +13,7 @@ use push_proto::v1::{
     CallRenegotiate, Capability, Delete, Deliver, Edit, Error, ErrorCode, Pong, ReadUpTo, Ready,
     Request, Send, request,
 };
-use push_proto::{FrameError, decode_frame, id_bytes};
+use push_proto::{FrameError, id_bytes};
 use uuid::Uuid;
 
 use crate::tokens::Claims;
@@ -207,9 +207,9 @@ impl Session {
         self.calls_active || !is_call_body(body)
     }
 
-    /// What to do with a binary message from the client.
-    pub fn on_binary(&mut self, bytes: &[u8]) -> Step {
-        let body = match (decode_frame(bytes), self.state) {
+    /// What to do with a binary message from the client, `decoded` as a frame.
+    pub fn on_binary(&mut self, decoded: Result<Body, FrameError>) -> Step {
+        let body = match (decoded, self.state) {
             (Ok(body), _) => body,
             (Err(_), State::New | State::Identifying) => {
                 return Step::Close(close::PROTOCOL_ERROR, "the first frame must be Identify");
@@ -409,14 +409,14 @@ mod tests {
         CallSync, CallTaken, CreateGroup, Identify, LeaveGroup, ListContacts, Ping, ReAuth,
         RemoveMember, RenameGroup, SetRole,
     };
-    use push_proto::{MAX_FRAME_BYTES, encode_frame};
+    use push_proto::{MAX_FRAME_BYTES, decode_frame, encode_frame};
 
     use super::*;
 
     fn identify(token: &str) -> Vec<u8> {
         encode_frame(Body::Identify(Identify {
             token: token.to_owned(),
-            capabilities: Vec::new(),
+            ..Identify::default()
         }))
     }
 
@@ -439,7 +439,7 @@ mod tests {
     fn ready_session() -> (Session, Uuid) {
         let mut session = Session::new(false);
         assert_eq!(
-            session.on_binary(&identify("token")),
+            session.on_binary(decode_frame(&identify("token"))),
             identify_step("token")
         );
         let claims = claims();
@@ -468,7 +468,7 @@ mod tests {
     fn identify_hands_over_its_token_and_ready_names_the_tokens_device() {
         let mut session = Session::new(false);
         assert_eq!(
-            session.on_binary(&identify("a.b.c")),
+            session.on_binary(decode_frame(&identify("a.b.c"))),
             identify_step("a.b.c")
         );
         assert_eq!(session.device(), None);
@@ -508,7 +508,7 @@ mod tests {
         for bytes in [ping.as_slice(), &[0xff, 0xff], &[]] {
             let mut session = Session::new(false);
             assert_eq!(
-                session.on_binary(bytes),
+                session.on_binary(decode_frame(bytes)),
                 Step::Close(1002, "the first frame must be Identify")
             );
         }
@@ -525,11 +525,11 @@ mod tests {
         for bytes in [ping.as_slice(), second.as_slice()] {
             let mut session = Session::new(false);
             assert_eq!(
-                session.on_binary(&identify("token")),
+                session.on_binary(decode_frame(&identify("token"))),
                 identify_step("token")
             );
             assert_eq!(
-                session.on_binary(bytes),
+                session.on_binary(decode_frame(bytes)),
                 Step::Close(1002, "the first frame must be Identify")
             );
             assert_eq!(session.device(), None);
@@ -542,23 +542,26 @@ mod tests {
             token: "fresh".to_owned(),
         }));
         assert_eq!(
-            Session::new(false).on_binary(&reauth),
+            Session::new(false).on_binary(decode_frame(&reauth)),
             Step::Close(1002, "the first frame must be Identify")
         );
         let (mut session, _) = ready_session();
-        assert_eq!(session.on_binary(&reauth), Step::ReAuth("fresh".to_owned()));
+        assert_eq!(
+            session.on_binary(decode_frame(&reauth)),
+            Step::ReAuth("fresh".to_owned())
+        );
     }
 
     #[test]
     fn an_oversized_frame_closes_before_identify_and_errors_once_ready() {
         let oversized = vec![0u8; MAX_FRAME_BYTES + 1];
         assert_eq!(
-            Session::new(false).on_binary(&oversized),
+            Session::new(false).on_binary(decode_frame(&oversized)),
             Step::Close(1002, "the first frame must be Identify")
         );
         let (mut session, _) = ready_session();
         assert_eq!(
-            session.on_binary(&oversized),
+            session.on_binary(decode_frame(&oversized)),
             Step::Reply(error_frame(ErrorCode::BadFrame, "the frame is too large"))
         );
         assert!(session.device().is_some());
@@ -567,7 +570,7 @@ mod tests {
     fn once_ready_frames_become_steps() {
         let (mut session, _) = ready_session();
         assert_eq!(
-            session.on_binary(&encode_frame(Body::Ping(Ping {}))),
+            session.on_binary(decode_frame(&encode_frame(Body::Ping(Ping {})))),
             Step::Reply(Body::Pong(Pong {}))
         );
         let send = Send {
@@ -575,7 +578,7 @@ mod tests {
             ..Send::default()
         };
         assert_eq!(
-            session.on_binary(&encode_frame(Body::Send(send.clone()))),
+            session.on_binary(decode_frame(&encode_frame(Body::Send(send.clone())))),
             Step::Send(send)
         );
         let ack = Ack {
@@ -583,7 +586,7 @@ mod tests {
             seq: 3,
         };
         assert_eq!(
-            session.on_binary(&encode_frame(Body::Ack(ack.clone()))),
+            session.on_binary(decode_frame(&encode_frame(Body::Ack(ack.clone())))),
             Step::Ack(ack)
         );
     }
@@ -592,13 +595,19 @@ mod tests {
     fn once_ready_bad_frames_get_errors_but_keep_the_connection() {
         let (mut session, _) = ready_session();
         let again = identify("again");
-        assert_eq!(error_code(session.on_binary(&again)), ErrorCode::BadFrame);
         assert_eq!(
-            error_code(session.on_binary(&[0xff, 0xff])),
+            error_code(session.on_binary(decode_frame(&again))),
+            ErrorCode::BadFrame
+        );
+        assert_eq!(
+            error_code(session.on_binary(decode_frame(&[0xff, 0xff]))),
             ErrorCode::BadFrame
         );
         let pong = encode_frame(Body::Pong(Pong {}));
-        assert_eq!(error_code(session.on_binary(&pong)), ErrorCode::BadFrame);
+        assert_eq!(
+            error_code(session.on_binary(decode_frame(&pong))),
+            ErrorCode::BadFrame
+        );
         assert_eq!(error_code(session.on_text()), ErrorCode::BadFrame);
         assert!(session.device().is_some());
     }
@@ -611,7 +620,7 @@ mod tests {
             ..Edit::default()
         };
         assert_eq!(
-            session.on_binary(&encode_frame(Body::Edit(edit.clone()))),
+            session.on_binary(decode_frame(&encode_frame(Body::Edit(edit.clone())))),
             Step::Edit(edit)
         );
         let delete = Delete {
@@ -619,7 +628,7 @@ mod tests {
             ..Delete::default()
         };
         assert_eq!(
-            session.on_binary(&encode_frame(Body::Delete(delete.clone()))),
+            session.on_binary(decode_frame(&encode_frame(Body::Delete(delete.clone())))),
             Step::Delete(delete)
         );
         let read = ReadUpTo {
@@ -627,7 +636,7 @@ mod tests {
             seq: 4,
         };
         assert_eq!(
-            session.on_binary(&encode_frame(Body::ReadUpTo(read.clone()))),
+            session.on_binary(decode_frame(&encode_frame(Body::ReadUpTo(read.clone())))),
             Step::ReadUpTo(read)
         );
         let list = Request {
@@ -635,7 +644,7 @@ mod tests {
             body: Some(request::Body::ListContacts(ListContacts {})),
         };
         assert_eq!(
-            session.on_binary(&encode_frame(Body::Request(list.clone()))),
+            session.on_binary(decode_frame(&encode_frame(Body::Request(list.clone())))),
             Step::Request(list)
         );
     }
@@ -649,11 +658,14 @@ mod tests {
         };
         let frame = encode_frame(Body::Activity(activity.clone()));
         assert_eq!(
-            Session::new(false).on_binary(&frame),
+            Session::new(false).on_binary(decode_frame(&frame)),
             Step::Close(1002, "the first frame must be Identify")
         );
         let (mut session, _) = ready_session();
-        assert_eq!(session.on_binary(&frame), Step::Activity(activity));
+        assert_eq!(
+            session.on_binary(decode_frame(&frame)),
+            Step::Activity(activity)
+        );
     }
 
     fn group_requests() -> Vec<request::Body> {
@@ -677,7 +689,7 @@ mod tests {
                 body: Some(body),
             };
             let Step::Reply(Body::Error(error)) =
-                session.on_binary(&encode_frame(Body::Request(request)))
+                session.on_binary(decode_frame(&encode_frame(Body::Request(request))))
             else {
                 panic!("a group request was not refused");
             };
@@ -687,7 +699,7 @@ mod tests {
         }
 
         let mut session = Session::new(true);
-        session.on_binary(&identify("token"));
+        session.on_binary(decode_frame(&identify("token")));
         session.identified(&claims(), Duration::from_secs(30), &[], false);
         for body in group_requests() {
             let request = Request {
@@ -695,7 +707,7 @@ mod tests {
                 body: Some(body),
             };
             assert_eq!(
-                session.on_binary(&encode_frame(Body::Request(request.clone()))),
+                session.on_binary(decode_frame(&encode_frame(Body::Request(request.clone())))),
                 Step::Request(request)
             );
         }
@@ -739,9 +751,10 @@ mod tests {
         let hello = encode_frame(Body::Identify(Identify {
             token: "token".to_owned(),
             capabilities: vec![Capability::Calls.into()],
+            ..Identify::default()
         }));
         assert_eq!(
-            session.on_binary(&hello),
+            session.on_binary(decode_frame(&hello)),
             Step::Identify {
                 token: "token".to_owned(),
                 capabilities: vec![Capability::Calls.into()],
@@ -796,7 +809,7 @@ mod tests {
         let (mut session, _) = calls_session(&[Capability::Calls], true);
         for body in call_frames() {
             let expected = call_frame(body.clone()).unwrap();
-            let step = session.on_binary(&encode_frame(body));
+            let step = session.on_binary(decode_frame(&encode_frame(body)));
             assert_eq!(step, Step::Call(expected.clone()));
             let Step::Call(frame) = step else {
                 unreachable!();
@@ -814,7 +827,7 @@ mod tests {
             for body in call_frames() {
                 let call_id = call_frame(body.clone()).unwrap().call_id().to_vec();
                 assert_eq!(
-                    session.on_binary(&encode_frame(body)),
+                    session.on_binary(decode_frame(&encode_frame(body))),
                     Step::Reply(Body::CallError(CallError {
                         call_id,
                         code: ErrorCode::NotAvailable.into(),
@@ -843,7 +856,7 @@ mod tests {
             Body::CallHistoryChanged(CallHistoryChanged::default()),
         ] {
             assert_eq!(
-                error_code(session.on_binary(&encode_frame(body))),
+                error_code(session.on_binary(decode_frame(&encode_frame(body)))),
                 ErrorCode::BadFrame
             );
         }

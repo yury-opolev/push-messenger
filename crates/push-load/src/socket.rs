@@ -98,6 +98,7 @@ pub async fn open(
     let identify = Body::Identify(Identify {
         token: access_token.to_owned(),
         capabilities: capabilities.iter().copied().map(i32::from).collect(),
+        ..Identify::default()
     });
     send(&mut socket, identify).await?;
     let deadline = Instant::now() + ANSWER_TIMEOUT;

@@ -157,6 +157,7 @@ async fn ready(url: &str, token: &str) -> Socket {
                 Body::Identify(Identify {
                     token,
                     capabilities,
+                    ..Identify::default()
                 }),
             )
             .await;

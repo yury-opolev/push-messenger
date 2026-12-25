@@ -22,6 +22,7 @@ pub mod internal {
 mod codec;
 mod fallback;
 mod file_fallback;
+mod identify;
 mod requests;
 mod secret_debug;
 mod storage_left;

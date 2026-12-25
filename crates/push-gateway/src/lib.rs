@@ -5,6 +5,7 @@
 mod activity;
 mod attachments;
 mod config;
+mod connection_log;
 mod drain;
 mod fallback;
 mod hub;
@@ -15,6 +16,7 @@ mod reactions;
 mod receipts;
 mod server;
 mod session;
+mod socket;
 mod tokens;
 
 pub use activity::{ACTIVITY_TTL, ActivityLimiter};

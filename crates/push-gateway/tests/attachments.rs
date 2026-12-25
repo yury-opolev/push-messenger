@@ -264,6 +264,7 @@ async fn connect(
     let identify = Identify {
         token: stack.token(user, device),
         capabilities: capabilities.iter().map(|&c| c.into()).collect(),
+        ..Identify::default()
     };
     send(&mut socket, Body::Identify(identify)).await;
     let Body::Ready(ready) = next(&mut socket).await else {

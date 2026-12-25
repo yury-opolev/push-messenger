@@ -145,6 +145,7 @@ struct Stack {
     /// auth-svc's token issuer, whose key set the gateway fetches.
     issuer: AccessTokens,
     gateway: SocketAddr,
+    config: Config,
     /// The gateway's health listener.
     health: SocketAddr,
     /// The `authorization` of the last call message-svc received.
@@ -264,13 +265,14 @@ async fn stack_from(
     };
     let health_addr = config.health_addr;
     let shutdown = CancellationToken::new();
-    let server = tokio::spawn(serve(config, listener, health, shutdown.clone()));
+    let server = tokio::spawn(serve(config.clone(), listener, health, shutdown.clone()));
     Stack {
         _redis: redis,
         messaging,
         message_svc,
         issuer,
         gateway,
+        config,
         health: health_addr,
         presented,
         shutdown,
@@ -330,7 +332,7 @@ fn identify_issued(stack: &Stack, user: Uuid, device: Uuid, issued_at: i64) -> B
     let (token, _) = stack.issuer.issue(user, device, issued_at);
     Body::Identify(Identify {
         token,
-        capabilities: Vec::new(),
+        ..Identify::default()
     })
 }
 
@@ -453,7 +455,7 @@ async fn an_invalid_token_is_closed_with_4001_and_an_expired_one_with_4002() {
             &mut socket,
             Body::Identify(Identify {
                 token,
-                capabilities: Vec::new(),
+                ..Identify::default()
             }),
         )
         .await;
@@ -467,7 +469,7 @@ async fn an_invalid_token_is_closed_with_4001_and_an_expired_one_with_4002() {
         &mut socket,
         Body::Identify(Identify {
             token,
-            capabilities: Vec::new(),
+            ..Identify::default()
         }),
     )
     .await;
@@ -1699,6 +1701,8 @@ async fn a_blocked_contact_sees_unknown() {
     );
 }
 
+#[path = "gateway/connection_logs.rs"]
+mod connection_logs;
 #[path = "gateway/reactions.rs"]
 mod reactions;
 #[path = "gateway/reload.rs"]
