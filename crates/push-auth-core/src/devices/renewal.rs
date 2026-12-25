@@ -188,6 +188,15 @@ impl Auth {
         .bind(salt.as_ref().map(<[u8; 32]>::as_slice))
         .execute(&mut *tx)
         .await?;
+        // The presented token is used now, so the request that gave it cannot be repeated.
+        sqlx::query(
+            "UPDATE auth.refresh_token SET rotation_request_id = NULL, rotation_salt = NULL \
+             WHERE device_id = $1 AND rotated_to = $2",
+        )
+        .bind(session.device_id)
+        .bind(presented.hash.as_slice())
+        .execute(&mut *tx)
+        .await?;
         Ok(tokens)
     }
 

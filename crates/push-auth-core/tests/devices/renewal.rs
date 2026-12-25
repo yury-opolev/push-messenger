@@ -106,6 +106,26 @@ async fn once_the_successor_is_used_a_repeat_is_reuse() {
     assert_signed_out(&world, &[&third]).await;
 }
 
+#[tokio::test]
+async fn using_the_successor_clears_what_the_repeat_needed() {
+    let world = world().await;
+    let (first, id) = (phone(&world).await, Some(Uuid::new_v4()));
+    let second = world.auth.renew(&first.refresh_token, id).await.unwrap();
+    let next = Some(Uuid::new_v4());
+    world.auth.renew(&second.refresh_token, next).await.unwrap();
+    for (tokens, kept) in [(&first, None), (&second, next)] {
+        let row: (Option<Uuid>, bool) = sqlx::query_as(
+            "SELECT rotation_request_id, rotation_salt IS NOT NULL FROM auth.refresh_token \
+             WHERE token_hash = $1",
+        )
+        .bind(refresh_hash(&tokens.refresh_token).as_slice())
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+        assert_eq!(row, (kept, kept.is_some()));
+    }
+}
+
 /// Without the id of the rotation the rule of 30 seconds holds, whichever of the two
 /// requests had none.
 #[tokio::test]

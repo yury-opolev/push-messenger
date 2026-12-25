@@ -28,18 +28,27 @@ The first two rows hold only while nobody has used the new refresh token. As soo
 token is dead. Who sends the old one again then ends the session of the device: the server takes it for a
 stolen token.
 
+Only the `request_id` of the first request can be repeated for 24 hours. When another request got a new pair
+within the 30 seconds, neither of the two can be repeated after them.
+
 The account, the device and the end of the session are checked for each repeat too.
 
 ## Advice for authors of apps
 
 - Make one random UUID for each refresh token, when you first want to renew it.
-- Keep it in memory beside the token.
+- Keep it where you keep the token. An app that saves its token saves the UUID with it, before it sends the request.
 - Send the same UUID with every repeat for that token.
 - Make a new UUID for the next token.
 - Send one renewal at a time.
 
 Older servers ignore the field, so you can send it to all of them. The SDK and the agent bridge do not
 send it yet. For them the 30 seconds hold.
+
+## Upgrading the server
+
+Migration 0014 adds two empty columns. Processes of the version before that already run keep working. A
+process of that version that starts later and runs migrations refuses the newer database, as with every
+migration.
 
 ## What this means for security
 
