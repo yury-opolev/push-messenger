@@ -145,7 +145,12 @@ async fn an_own_agent_is_checked_again_when_its_turn_begins() {
             h.messenger.fail_next_profile(SdkError::Offline);
         }
     });
-    for verdict in [closed.await, removed.await, unreadable.await] {
+    // Longer than the backend waits: the answer comes too late.
+    let slow = verdict_after(async |h, _| {
+        tokio::time::sleep(LONG).await;
+        h.messenger.delay_answers(Duration::from_secs(15));
+    });
+    for verdict in [closed.await, removed.await, unreadable.await, slow.await] {
         assert!(verdict.contains("\"ask\""), "{verdict}");
     }
 }

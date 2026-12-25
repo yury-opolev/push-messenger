@@ -6,12 +6,11 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use push_sdk::{AgentSettings, ClientMsgId, ContactState, InboundPolicy, SdkError, UserId};
+use push_sdk::{AgentSettings, ClientMsgId, InboundPolicy, SdkError, UserId};
 use tokio::time::Instant;
 
 use super::contacts::CONTACT_FRESH;
 use super::{Core, Internal};
-use crate::backend::ContactId;
 use crate::messenger::{Messenger, Peer};
 
 /// What the owner's settings let reach the backend besides the owner's own texts.
@@ -141,50 +140,23 @@ impl<M: Messenger> Core<M> {
         peer.agent && peer.owner == Some(self.owner)
     }
 
-    /// Whether `contact` is an accepted contact, an agent of this agent's owner, and let in by
-    /// the inbound policy, all of it now. What the server does not say counts as no.
-    pub(super) async fn confirms_own_agent(&mut self, contact: &ContactId) -> bool {
-        let Some((user, _)) = self.contact_of(contact) else {
-            return false;
-        };
-        let state = match self.contacts.fresh_state(user) {
-            Some((state, _)) => Some(state),
-            None => self.messenger.contact_state(user).await.ok(),
-        };
-        let peer = self.current_peer(user).await.ok().flatten();
-        let is_own = peer.as_ref().is_some_and(|peer| self.is_own_agent(peer));
-        let is_confirmed =
-            is_own && state == Some(ContactState::Accepted) && self.inbound_allows(peer.as_ref());
-        tracing::info!(event = "own_agent_turn", is_confirmed);
-        is_confirmed
-    }
-
-    /// `user`'s profile (`None` when the agent may not see it), kept for a while. When it
-    /// cannot be read, the last one known, however old.
+    /// `user`'s profile (`None` when the agent may not see it), kept for a while.
     pub(super) async fn peer(&mut self, user: UserId) -> Option<Peer> {
-        match self.current_peer(user).await {
-            Ok(peer) => peer,
-            Err(_) => self.known_peer(user).cloned(),
-        }
-    }
-
-    /// `user`'s profile, read a short while ago at most.
-    async fn current_peer(&mut self, user: UserId) -> Result<Option<Peer>, SdkError> {
         let now = Instant::now();
         if let Some((peer, at)) = self.contacts.peers.get(&user)
             && now.saturating_duration_since(*at) < CONTACT_FRESH
         {
-            return Ok(peer.clone());
+            return peer.clone();
         }
         let peer = match self.messenger.peers(vec![user]).await {
             Ok(peers) => peers.into_iter().find(|peer| peer.user_id == user),
             Err(error) => {
                 tracing::warn!(event = "profile_failed", code = error.code());
-                return Err(error);
+                return self.known_peer(user).cloned();
             }
         };
         self.contacts.peers.insert(user, (peer.clone(), now));
-        Ok(peer)
+        peer
     }
 
     /// `user`'s profile as last read, however old.

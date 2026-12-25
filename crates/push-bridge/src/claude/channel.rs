@@ -197,6 +197,11 @@ impl Channel {
         }
     }
 
+    /// Whether Claude takes a message at this moment.
+    pub fn is_idle(&self) -> bool {
+        *self.0.phase.borrow() == Phase::Idle
+    }
+
     /// Gives Claude the owner's text; Claude is busy from now on.
     pub fn push_owner_text(&self, text: &str, recorded: bool) {
         self.set_busy();

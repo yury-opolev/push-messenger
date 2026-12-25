@@ -20,7 +20,7 @@ struct Pushed {
 /// What the last hook said.
 #[derive(Debug, Default)]
 enum Now {
-    /// No hook spoke since this process started: a turn may be running.
+    /// No hook named a prompt since this process started: a turn may be running.
     #[default]
     Unknown,
     /// Claude works, and no contact's message is part of it.
@@ -40,6 +40,11 @@ pub(super) struct Work {
     /// The message whose turn the bridge waits for.
     open: Option<String>,
     now: Now,
+}
+
+/// The hook brought no prompt: it is empty, or still the hook's placeholder.
+fn is_unnamed(prompt: &str) -> bool {
+    prompt.trim().is_empty() || prompt.starts_with("${")
 }
 
 /// Of two guests, the one that may do less.
@@ -112,7 +117,7 @@ impl Work {
                 Now::Contact { guest, mark }
             }
             // A contact's message from before this process, or a hook that says nothing.
-            None if frames > 0 || prompt.starts_with("${") => Now::Contact {
+            None if frames > 0 || is_unnamed(prompt) => Now::Contact {
                 guest: Guest::unknown(),
                 mark: None,
             },
@@ -127,7 +132,9 @@ impl Work {
         self.now = match std::mem::take(&mut self.now) {
             Now::Contact { guest, .. } => Now::Rest(Some(guest)),
             Now::Rest(guest) => Now::Rest(guest),
-            Now::Unknown | Now::Owner => Now::Rest(None),
+            // A stop says nothing about what this process has not seen.
+            Now::Unknown => Now::Rest(Some(Guest::unknown())),
+            Now::Owner => Now::Rest(None),
         };
         self.pushed.retain(|pushed| !pushed.has_begun);
         self.waiting().map(|pushed| pushed.mark.clone())
@@ -151,7 +158,8 @@ impl Work {
             Now::Unknown => (Some(Guest::UNKNOWN), OwnAgentTools::Ask),
             Now::Owner => (None, own_agents),
             Now::Contact { guest, mark } => {
-                let is_certain = mark.is_some();
+                // Somebody else's message may still join this turn.
+                let is_certain = mark.is_some() && !self.has_stranger_waiting();
                 let rule = if is_certain {
                     own_agents
                 } else {
@@ -165,6 +173,11 @@ impl Work {
                 (guest.as_ref().or(next), OwnAgentTools::Ask)
             }
         }
+    }
+
+    fn has_stranger_waiting(&self) -> bool {
+        let mut pushed = self.pushed.iter();
+        pushed.any(|pushed| !pushed.has_begun && !pushed.guest.is_own_agent)
     }
 
     /// The contact whose message Claude works on, if the bridge knows them.

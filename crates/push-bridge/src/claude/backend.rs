@@ -95,16 +95,24 @@ impl ClaudeBackend {
     }
 
     /// Runs the turn that `begin` starts with what `prepare` gives, once Claude is idle; `Err`
-    /// when the bridge stops.
-    async fn take_turn<T>(
+    /// when the bridge stops. It prepares again when Claude began something else meanwhile.
+    async fn take_turn<T, F>(
         &self,
-        prepare: impl Future<Output = Result<T, BackendError>>,
+        prepare: impl Fn() -> F,
         begin: impl FnOnce(&Shared, T) -> oneshot::Receiver<()>,
-    ) -> Result<(), BackendError> {
+    ) -> Result<(), BackendError>
+    where
+        F: Future<Output = Result<T, BackendError>>,
+    {
         let next = async {
             let order = self.order.lock().await;
-            self.shared.channel.idle().await;
-            (order, prepare.await)
+            loop {
+                self.shared.channel.idle().await;
+                let prepared = prepare().await;
+                if prepared.is_err() || self.shared.channel.is_idle() {
+                    return (order, prepared);
+                }
+            }
         };
         let (_order, prepared) = tokio::select! {
             biased;
@@ -176,6 +184,16 @@ impl Shared {
         let ended = self.open_turn(TurnSource::Engine, Some(title));
         self.channel.push_contact_text(&framed, &mark, guest);
         ended
+    }
+
+    /// Whether the message of `contact` gets an own agent's rule; `Err` when the session takes
+    /// no more messages.
+    async fn admit(&self, contact: &ContactId, info: &ContactInfo) -> Result<bool, BackendError> {
+        if self.channel.is_full() {
+            tracing::warn!(event = "claude_contacts_full");
+            return Err(full());
+        }
+        Ok(self.confirms(contact.clone(), info).await)
     }
 
     /// Whether the core still knows `contact` as the owner's own agent. Asked only when it
@@ -315,13 +333,7 @@ impl Backend for ClaudeBackend {
         text: &str,
         taken: Taken,
     ) -> Result<(), BackendError> {
-        let confirmed = async {
-            if self.shared.channel.is_full() {
-                tracing::warn!(event = "claude_contacts_full");
-                return Err(full());
-            }
-            Ok(self.shared.confirms(contact, &info).await)
-        };
+        let confirmed = || self.shared.admit(&contact, &info);
         self.take_turn(confirmed, |shared, is_confirmed| {
             let ended = shared.begin_contact(&info, text, is_confirmed);
             drop(taken);
@@ -369,8 +381,11 @@ impl Backend for ClaudeBackend {
 
     async fn prompt(&self, text: &str) -> Result<(), BackendError> {
         let recorded = self.recorded.load(Ordering::Relaxed);
-        self.take_turn(async { Ok(()) }, |shared, ()| shared.begin(text, recorded))
-            .await
+        self.take_turn(
+            || async { Ok(()) },
+            |shared, ()| shared.begin(text, recorded),
+        )
+        .await
     }
 
     async fn steer(&self, _text: &str) -> Result<SteerOutcome, BackendError> {

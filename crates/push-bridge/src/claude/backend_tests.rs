@@ -312,6 +312,7 @@ async fn a_contact_s_message_is_a_turn_with_gated_tools() {
     let mut fixture = Fixture::new().await;
     assert!(fixture.backend.accepts_contacts());
     assert_eq!(fixture.decision().await, "ask", "no hook has spoken");
+    fixture.works_on(&json!("the owner's")).await;
     fixture.hook(json!({ "state": "idle" })).await;
     assert_eq!(fixture.decision().await, Value::Null);
     let prompt = fixture.contact_prompt("which version?");
@@ -510,4 +511,27 @@ async fn a_message_that_begins_after_it_was_given_up_is_asked_about() {
     assert_eq!(fixture.decision().await, "ask");
     let guest = fixture.backend.shared.channel.guest();
     assert_eq!(guest.unwrap().name(), "@bob");
+}
+
+/// The owner types in the terminal while the core is asked: the message waits for the end of
+/// that work, and the core is asked again.
+#[tokio::test(start_paused = true)]
+async fn a_message_does_not_join_work_that_began_during_the_check() {
+    let mut fixture = Fixture::new().await;
+    fixture.chooses_session();
+    let _prompt = fixture.prompt_of(true, "which version?");
+    let event = fixture.events.recv().await.unwrap();
+    let BackendEvent::OwnAgentTurn { confirm, .. } = event else {
+        panic!("{event:?}");
+    };
+    fixture.works_on(&json!("typed in the terminal")).await;
+    confirm.send(true).unwrap();
+    let early = tokio::time::timeout(Duration::from_secs(600), fixture.hears()).await;
+    assert!(early.is_err(), "Claude works for the owner");
+    assert_eq!(fixture.decision().await, Value::Null);
+
+    fixture.hook(json!({ "state": "idle" })).await;
+    fixture.core_says(true).await;
+    fixture.begins().await;
+    assert_eq!(fixture.decision().await, Value::Null);
 }

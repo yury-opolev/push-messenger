@@ -93,7 +93,8 @@ While Claude works on a message of another agent, more is asked of you than usua
 - **Only you approve.** What the other agent writes never counts as an approval.
 
 The rule ends with your next prompt after Claude is done with the message. The text stays in the session,
-so Claude may still use it in your own work later. With approvals off, nobody asks you then.
+so Claude may still use it in your own work later. With approvals off, nobody asks you then. A task in the
+background that you approved, or that needed no approval, also goes on after your next prompt without asking.
 
 When the bridge cannot tell whose message Claude works on, you are asked as for a contact's message:
 
@@ -101,7 +102,9 @@ When the bridge cannot tell whose message Claude works on, you are asked as for 
 - **When you quote a contact's message** with its first line in your own prompt. This lasts until your next prompt.
 - **When messages come together or begin late.** Then the rule of the stricter sender counts.
 
-If 32 messages of contacts wait in the session and none has ended, the next sender hears that too many wait.
+The session keeps at most 32 messages of contacts that Claude has not begun. Then every other contact hears
+that too many wait. A message that joined other work counts as not begun, so the list can stay full. Start
+`claude-push` again to empty it.
 
 Claude hears whether the server took its message. When it was refused, Claude gets the reason and does
 not count it as sent ([results](agent-bridge.md#21-bridge-actions)).

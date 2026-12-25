@@ -31,6 +31,7 @@ fn text(handle: &str, is_own_agent: bool) -> Text {
 /// A process that knows that Claude rests.
 fn at_rest() -> Work {
     let mut work = Work::default();
+    work.begin("the owner's first prompt");
     work.stop();
     work
 }
@@ -119,12 +120,43 @@ fn an_unknown_message_and_a_quoted_one_get_the_strict_rule() {
 }
 
 #[test]
-fn a_new_process_is_strict_until_a_hook_speaks() {
+fn a_new_process_is_strict_until_a_hook_names_its_prompt() {
     let mut work = Work::default();
-    assert_eq!(told(&work), (Some("a contact"), false));
+    let strict = (Some("a contact"), false);
+    assert_eq!(told(&work), strict);
+    work.stop();
+    assert_eq!(told(&work), strict, "a stop says nothing about the prompt");
+    for unnamed in ["", " \n", "${prompt}"] {
+        work.begin(unnamed);
+        assert_eq!(told(&work), strict, "{unnamed:?}");
+        work.stop();
+    }
     work.begin("the owner's next prompt");
     assert_eq!(told(&work), (None, true));
-    assert_eq!(told(&at_rest()), (None, true));
+}
+
+/// Also in a process that knew what Claude did.
+#[test]
+fn a_prompt_that_is_not_named_gets_the_strict_rule() {
+    let mut work = at_rest();
+    work.begin("");
+    assert_eq!(told(&work), (Some("a contact"), false));
+}
+
+#[test]
+fn an_own_agent_s_rule_waits_for_a_stranger_s_message_to_begin() {
+    let (mut work, bob, own) = (at_rest(), text("bob", false), text("own", true));
+    give_up(&mut work, &bob);
+    work.push(&own.mark, own.guest.clone());
+    work.begin(&own.prompt);
+    assert_eq!(told(&work), (Some("@own"), false));
+    work.stop();
+    work.begin(&bob.prompt);
+    work.stop();
+    let next = text("own", true);
+    work.push(&next.mark, next.guest.clone());
+    work.begin(&next.prompt);
+    assert_eq!(told(&work), (Some("@own"), true));
 }
 
 /// An end that is reported late or twice does not free what still runs.

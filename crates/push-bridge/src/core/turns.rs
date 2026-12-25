@@ -101,7 +101,7 @@ impl<M: Messenger> Core<M> {
                 self.open_contact_request(&contact, request).await;
             }
             BackendEvent::OwnAgentTurn { contact, confirm } => {
-                let _ = confirm.send(self.confirms_own_agent(&contact).await);
+                self.check_own_agent(&contact, confirm);
             }
             _ => {}
         }
