@@ -16,7 +16,8 @@ pub const WARNING: &str = "\
 Warning: from the next start on, nobody asks you before Claude uses a tool for a message of
 your own agents, unless the session's permission mode asks. With approvals off
 (bypassPermissions), text from another computer can run commands on this one. If the other
-agent is tricked, for example by a web page, this computer is exposed too.";
+agent is tricked, for example by a web page, this computer is exposed too. With approvals off,
+Claude can also change these rules and files, for everybody and for good.";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

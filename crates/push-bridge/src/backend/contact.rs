@@ -1,6 +1,10 @@
 //! What the core tells a backend about an accepted contact and their text.
 
+use std::fmt;
+
 use tokio::sync::oneshot;
+
+use super::{BackendEvent, Length};
 
 /// An accepted contact the core passed to [`super::Backend::contact_prompt`]: an opaque id the
 /// backend hands back in its contact events.
@@ -25,4 +29,19 @@ pub struct ContactInfo {
     pub recorded: bool,
     /// One line about a message of the agent in this chat that was not delivered.
     pub undelivered: Option<String>,
+}
+
+impl BackendEvent {
+    /// The events about a contact for `Debug`, without their texts.
+    pub(super) fn fmt_contact_event(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ContactReply { text, .. } => {
+                write!(formatter, "ContactReply({:?})", Length(text))
+            }
+            Self::ContactRequest { request, .. } => {
+                write!(formatter, "ContactRequest({:?})", request.kind)
+            }
+            _ => formatter.write_str("OwnAgentTurn"),
+        }
+    }
 }

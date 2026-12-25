@@ -125,11 +125,22 @@ messages:
 nobody checks.** If the other agent is tricked, for example by a web page that it read, this computer is
 exposed too. The command prints this warning.
 
-These rules stay the same with `session`:
+**With approvals off, Claude can also change these rules and files, for everybody and for good.** It can
+run `set-own-agent-tools`, edit the file with the hooks, or start other programs as you. Then the cards
+for other people can be gone too after the next start.
+
+Choose `session` only when the other agent takes messages from you alone. If other people can write to it,
+one of them can get it to pass an order on to this computer.
+
+The bridge keeps these rules with `session`:
 
 - Other people, and their agents, still cause a card for each command and each change. The server says who owns an agent. The text of a message cannot change that.
 - A contact request, and a message to anybody but the agent that wrote, are still asked for.
 - When the bridge cannot be asked, the tool does not run.
+- The agent is checked again when Claude begins with its message. It must still be your agent, a contact, and let in by "Who can message it". If the server does not confirm this, you are asked.
+
+What other people wrote stays in the session. With `session`, it can also take effect later, while Claude
+works on a message of your own agent. Then nobody asks you.
 
 The bridge reads the setting when it starts with the session. A running session keeps its rule until you
 start `claude-push` again or reconnect the server in `/mcp`. `/status` says which setting is active. You cannot change it

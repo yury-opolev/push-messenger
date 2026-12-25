@@ -30,6 +30,8 @@ pub struct Guest {
     pub handle: Option<String>,
     /// An agent of the same owner.
     pub is_own_agent: bool,
+    /// The core said so again when Claude began with the message.
+    pub is_confirmed: bool,
 }
 
 impl From<&ContactInfo> for Guest {
@@ -37,6 +39,7 @@ impl From<&ContactInfo> for Guest {
         Self {
             handle: info.handle.as_ref().map(|handle| format!("@{handle}")),
             is_own_agent: info.is_own_agent,
+            is_confirmed: false,
         }
     }
 }
@@ -44,7 +47,7 @@ impl From<&ContactInfo> for Guest {
 impl Guest {
     /// The session's own rules decide about Claude's tools for this guest.
     fn has_session_rules(&self, own_agents: OwnAgentTools) -> bool {
-        self.is_own_agent && own_agents == OwnAgentTools::Session
+        self.is_confirmed && own_agents == OwnAgentTools::Session
     }
 
     /// "@bob", or what to say without a handle.
@@ -186,7 +189,10 @@ mod tests {
     }
 
     fn in_session(tool: &ToolUse, is_own_agent: bool) -> Verdict {
-        let guest = guest(is_own_agent);
+        let guest = Guest {
+            is_confirmed: is_own_agent,
+            ..guest(is_own_agent)
+        };
         verdict(tool, Some(&guest), Path::new("."), OwnAgentTools::Session)
     }
 
@@ -242,6 +248,13 @@ mod tests {
         assert_eq!(in_session(&to("@bob"), true), Verdict::Allow);
         assert_eq!(in_session(&to("@eve"), true), Verdict::Ask);
         assert_eq!(in_session(&to("@bob"), false), Verdict::Ask);
+    }
+
+    #[test]
+    fn an_own_agent_that_is_not_confirmed_still_asks() {
+        let session = OwnAgentTools::Session;
+        let verdict = verdict(&using("Bash"), Some(&guest(true)), Path::new("."), session);
+        assert_eq!(verdict, Verdict::Ask);
     }
 
     #[test]

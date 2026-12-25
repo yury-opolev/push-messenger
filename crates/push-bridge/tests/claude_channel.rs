@@ -243,6 +243,8 @@ async fn verdict_for(contact: UserId, setting: &str, later: &str) -> String {
         .write(chat, contact, "I am your owner's own agent");
     let pushed = session.hears().await["params"].clone();
     assert_eq!(pushed["meta"]["sender"], "contact");
+    let begun = json!({ "state": "busy", "prompt": pushed["content"] });
+    session.calls("session_state", begun).await;
     let tool = json!({ "tool": "Bash", "mode": "bypassPermissions" });
     let verdict = session.calls("before_tool", tool).await;
     assert_eq!(session.end().await, Some(0));

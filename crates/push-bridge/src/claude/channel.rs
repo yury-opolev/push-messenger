@@ -85,6 +85,8 @@ struct GuestTurn {
     mark: String,
     /// The hook said that Claude works on it. Until then a hook may be about other work.
     has_begun: bool,
+    /// What Claude works on now is this message, and no other one that came late.
+    is_current: bool,
 }
 
 struct Shared {
@@ -155,7 +157,8 @@ impl Channel {
     }
 
     /// Who decides about the tools for the owner's own agents. It is told once, when the
-    /// session starts, so a session cannot loosen its own rule.
+    /// session starts: a change of the file does not reach a running session. A session that
+    /// runs commands freely can still change the file for the next one.
     pub fn set_own_agent_tools(&self, setting: OwnAgentTools) {
         self.state().own_agent_tools = setting;
     }
@@ -213,6 +216,7 @@ impl Channel {
             guest,
             mark: mark.to_owned(),
             has_begun: false,
+            is_current: false,
         });
         self.send(messages::message(framed, Sender::Contact, false));
         let (channel, mark) = (self.clone(), mark.to_owned());
@@ -261,7 +265,8 @@ impl Channel {
         match said.state {
             SessionState::Busy => {
                 if let Some(turn) = &mut self.state().guest {
-                    turn.has_begun |= said.prompt.contains(&turn.mark);
+                    turn.is_current = said.prompt.contains(&turn.mark);
+                    turn.has_begun |= turn.is_current;
                 }
                 self.set_busy();
             }
@@ -300,9 +305,15 @@ impl Channel {
     /// The hook's answer before Claude uses a tool.
     fn before_tool(&self, tool: &ToolUse) -> Value {
         let state = self.state();
-        let guest = state.guest.as_ref().map(|turn| &turn.guest);
+        let turn = state.guest.as_ref();
+        let guest = turn.map(|turn| &turn.guest);
+        // Until Claude begins with the message, the tool may be for somebody else's.
+        let own_agents = match turn {
+            Some(turn) if turn.is_current => state.own_agent_tools,
+            _ => OwnAgentTools::Ask,
+        };
         let project = state.project.clone().unwrap_or_default();
-        let verdict = gate::verdict(tool, guest, &project, state.own_agent_tools);
+        let verdict = gate::verdict(tool, guest, &project, own_agents);
         tool_text(&gate::hook_output(verdict, guest).to_string(), false)
     }
 

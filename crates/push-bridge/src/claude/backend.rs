@@ -18,9 +18,12 @@ use crate::backend::{
     unsupported,
 };
 use crate::coda::frame::marked_frame;
+use crate::config::OwnAgentTools;
 
 /// How long a card waits. The question is open in the terminal too, so there is no hurry.
 pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+/// How long the core may take to say that a contact is still the owner's own agent.
+const CONFIRM_WAIT: Duration = Duration::from_secs(10);
 /// What the owner reads when Claude finished and wrote nothing at all.
 pub const NO_REPLY: &str = "(Claude finished without a reply here. Its terminal shows more.)";
 /// Claude's lines in the owner's `/help`.
@@ -91,22 +94,24 @@ impl ClaudeBackend {
         }
     }
 
-    /// Runs the turn that `begin` starts, once Claude is idle; `Err` when the bridge stops.
-    async fn take_turn(
+    /// Runs the turn that `begin` starts with what `prepare` gives, once Claude is idle; `Err`
+    /// when the bridge stops.
+    async fn take_turn<T>(
         &self,
-        begin: impl FnOnce(&Shared) -> oneshot::Receiver<()>,
+        prepare: impl Future<Output = T>,
+        begin: impl FnOnce(&Shared, T) -> oneshot::Receiver<()>,
     ) -> Result<(), BackendError> {
         let next = async {
             let order = self.order.lock().await;
             self.shared.channel.idle().await;
-            order
+            (order, prepare.await)
         };
-        let _order = tokio::select! {
+        let (_order, prepared) = tokio::select! {
             biased;
             () = self.stopped() => return Err(not_running()),
-            order = next => order,
+            next = next => next,
         };
-        let _ = begin(&self.shared).await;
+        let _ = begin(&self.shared, prepared).await;
         Ok(())
     }
 
@@ -156,13 +161,33 @@ impl Shared {
 
     /// Starts the turn of a contact's text. The owner sees whose it is, and what Claude
     /// says about it.
-    fn begin_contact(&self, info: &ContactInfo, text: &str) -> oneshot::Receiver<()> {
+    fn begin_contact(
+        &self,
+        info: &ContactInfo,
+        text: &str,
+        is_confirmed: bool,
+    ) -> oneshot::Receiver<()> {
         let (framed, mark) = marked_frame(info, text);
-        let guest = Guest::from(info);
+        let guest = Guest {
+            is_confirmed,
+            ..Guest::from(info)
+        };
         let title = format!("Message from {}", guest.name());
         let ended = self.open_turn(TurnSource::Engine, Some(title));
         self.channel.push_contact_text(&framed, &mark, guest);
         ended
+    }
+
+    /// Whether the core still knows `contact` as the owner's own agent. Asked only when it
+    /// makes a difference.
+    async fn confirms(&self, contact: ContactId, info: &ContactInfo) -> bool {
+        if !info.is_own_agent || self.channel.own_agent_tools() == OwnAgentTools::Ask {
+            return false;
+        }
+        let (confirm, answer) = oneshot::channel();
+        self.emit(BackendEvent::OwnAgentTurn { contact, confirm });
+        let answer = tokio::time::timeout(CONFIRM_WAIT, answer).await;
+        matches!(answer, Ok(Ok(true)))
     }
 
     fn open_turn(&self, source: TurnSource, title: Option<String>) -> oneshot::Receiver<()> {
@@ -276,13 +301,14 @@ impl Backend for ClaudeBackend {
 
     async fn contact_prompt(
         &self,
-        _contact: ContactId,
+        contact: ContactId,
         info: ContactInfo,
         text: &str,
         taken: Taken,
     ) -> Result<(), BackendError> {
-        self.take_turn(|shared| {
-            let ended = shared.begin_contact(&info, text);
+        let confirmed = self.shared.confirms(contact, &info);
+        self.take_turn(confirmed, |shared, is_confirmed| {
+            let ended = shared.begin_contact(&info, text, is_confirmed);
             drop(taken);
             ended
         })
@@ -311,6 +337,7 @@ impl Backend for ClaudeBackend {
     /// Claude Code started the bridge, so there is nothing to start.
     async fn start(&self, options: StartOptions) -> Result<Started, BackendError> {
         self.set_recorded(options.recorded);
+        tracing::info!(event = "claude_rules", own_agent_tools = ?self.shared.channel.own_agent_tools());
         self.running.send_replace(true);
         Ok(Started {
             session_id: SESSION.to_owned(),
@@ -327,7 +354,8 @@ impl Backend for ClaudeBackend {
 
     async fn prompt(&self, text: &str) -> Result<(), BackendError> {
         let recorded = self.recorded.load(Ordering::Relaxed);
-        self.take_turn(|shared| shared.begin(text, recorded)).await
+        self.take_turn(async {}, |shared, ()| shared.begin(text, recorded))
+            .await
     }
 
     async fn steer(&self, _text: &str) -> Result<SteerOutcome, BackendError> {

@@ -14,14 +14,15 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::actions::ActionRequest;
 pub use crate::commands::ScheduleWhen;
-use crate::config::OwnAgentTools;
 pub use contact::{ContactId, ContactInfo, Taken};
 pub use responder::{BackendRequest, Responder};
 pub use restart::{NotRestored, PrepareOptions, Prepared, Restored};
+pub use status::BackendStatus;
 
 mod contact;
 mod responder;
 mod restart;
+mod status;
 
 /// How a backend writes the text of its turns and background messages.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -263,6 +264,12 @@ pub enum BackendEvent {
         contact: ContactId,
         request: BackendRequest,
     },
+    /// The backend begins with a text of `contact`, whom it knows as the owner's own agent. Is
+    /// that still so? Without a clear yes, the owner is asked about each tool.
+    OwnAgentTurn {
+        contact: ContactId,
+        confirm: tokio::sync::oneshot::Sender<bool>,
+    },
     /// An action the backend starts on its own (spec 2026-11-09 proactive agents §7.1),
     /// inside or outside a turn; the core answers on the request's oneshot.
     Action(ActionRequest),
@@ -298,16 +305,6 @@ pub struct CommandReply {
     pub text: String,
     /// A new session id (fork).
     pub session: Option<String>,
-}
-
-/// What `/status` shows about the backend; `None` when the backend cannot tell.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct BackendStatus {
-    pub model: Option<String>,
-    pub version: Option<String>,
-    pub running_tasks: Option<usize>,
-    /// Who decides about tools for the owner's own agents, where that can be chosen.
-    pub own_agent_tools: Option<OwnAgentTools>,
 }
 
 /// Background messages fetched again.
@@ -609,13 +606,8 @@ impl fmt::Debug for BackendEvent {
             Self::Error(message) => write!(formatter, "Error({:?})", Length(message)),
             Self::TurnEnded { interrupted } => write!(formatter, "TurnEnded({interrupted})"),
             Self::Exited { reason } => write!(formatter, "Exited({:?})", Length(reason)),
-            Self::ContactReply { text, .. } => {
-                write!(formatter, "ContactReply({:?})", Length(text))
-            }
-            Self::ContactRequest { request, .. } => {
-                write!(formatter, "ContactRequest({:?})", request.kind)
-            }
             Self::Action(request) => write!(formatter, "Action({})", request.action.kind()),
+            _ => self.fmt_contact_event(formatter),
         }
     }
 }

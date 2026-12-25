@@ -403,18 +403,84 @@ async fn claude_writes_to_others_through_the_bridge() {
     assert_eq!(fixture.hears().await["result"]["isError"], true);
 }
 
+impl Fixture {
+    fn chooses_session(&self) {
+        let channel = &self.backend.shared.channel;
+        channel.set_own_agent_tools(OwnAgentTools::Session);
+    }
+
+    /// The core's answer when a turn of an own agent begins.
+    async fn core_says(&mut self, is_confirmed: bool) {
+        loop {
+            let event = self.events.recv().await.unwrap();
+            if let BackendEvent::OwnAgentTurn { confirm, .. } = event {
+                return confirm.send(is_confirmed).unwrap();
+            }
+        }
+    }
+
+    /// Claude begins with the text that was pushed; the text.
+    async fn begins(&mut self) -> Value {
+        let content = self.hears().await["params"]["content"].clone();
+        self.works_on(&content).await;
+        content
+    }
+
+    async fn works_on(&mut self, content: &Value) {
+        self.hook(json!({ "state": "busy", "prompt": content }))
+            .await;
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn with_session_each_guest_still_has_its_own_rule() {
     let mut fixture = Fixture::new().await;
-    let channel = &fixture.backend.shared.channel;
-    channel.set_own_agent_tools(OwnAgentTools::Session);
-    for (is_own_agent, decision) in [(true, Value::Null), (false, json!("ask"))] {
+    fixture.chooses_session();
+    for (is_own_agent, is_confirmed, decision) in [
+        (true, true, Value::Null),
+        (true, false, json!("ask")),
+        (false, false, json!("ask")),
+    ] {
         let prompt = fixture.prompt_of(is_own_agent, "which version?");
-        let content = fixture.hears().await["params"]["content"].clone();
-        let begun = json!({ "state": "busy", "prompt": content });
-        fixture.hook(begun).await;
+        if is_own_agent {
+            fixture.core_says(is_confirmed).await;
+        }
+        fixture.begins().await;
         assert_eq!(fixture.decision().await, decision);
         fixture.hook(json!({ "state": "idle" })).await;
         prompt.await.unwrap().unwrap();
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_an_answer_of_the_core_an_own_agent_s_tools_ask() {
+    let mut fixture = Fixture::new().await;
+    fixture.chooses_session();
+    let _prompt = fixture.prompt_of(true, "which version?");
+    fixture.begins().await;
+    assert_eq!(fixture.decision().await, "ask");
+}
+
+/// Claude begins late with a message that the bridge gave up. It must not get the rule of
+/// the own agent whose message was pushed since.
+#[tokio::test(start_paused = true)]
+async fn an_own_agent_s_rule_is_only_for_its_own_message() {
+    let mut fixture = Fixture::new().await;
+    fixture.chooses_session();
+    fixture.hook(json!({ "state": "idle" })).await;
+    let given_up = fixture.prompt_of(false, "from somebody else");
+    let others = fixture.hears().await["params"]["content"].clone();
+    fixture.hook(json!({ "state": "idle" })).await;
+    given_up.await.unwrap().unwrap();
+
+    let _own = fixture.prompt_of(true, "from an own agent");
+    fixture.core_says(true).await;
+    let own = fixture.hears().await["params"]["content"].clone();
+    assert_eq!(fixture.decision().await, "ask", "nothing has begun");
+    fixture.works_on(&others).await;
+    assert_eq!(fixture.decision().await, "ask");
+    fixture.works_on(&own).await;
+    assert_eq!(fixture.decision().await, Value::Null);
+    fixture.works_on(&others).await;
+    assert_eq!(fixture.decision().await, "ask");
 }

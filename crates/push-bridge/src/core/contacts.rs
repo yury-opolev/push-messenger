@@ -321,7 +321,7 @@ impl<M: Messenger> Core<M> {
 
     /// The contact the backend names, with where to post to them: their direct chat, or
     /// for the contact on a call the agent placed, the call's chat.
-    fn contact_of(&self, contact: &ContactId) -> Option<(UserId, ContactChat)> {
+    pub(super) fn contact_of(&self, contact: &ContactId) -> Option<(UserId, ContactChat)> {
         if let Some((user, conversation)) = self
             .contacts
             .conversations

@@ -84,13 +84,26 @@ impl<M: Messenger> Core<M> {
                 self.end_turn(interrupted).await;
             }
             BackendEvent::Exited { .. } => self.exited().await,
+            event @ (BackendEvent::ContactReply { .. }
+            | BackendEvent::ContactRequest { .. }
+            | BackendEvent::OwnAgentTurn { .. }) => self.on_contact_event(event).await,
+            BackendEvent::Action(request) => self.start_action(request).await,
+        }
+    }
+
+    /// What the backend reports about a contact.
+    async fn on_contact_event(&mut self, event: BackendEvent) {
+        match event {
             BackendEvent::ContactReply { contact, text } => {
                 self.contact_backend_reply(&contact, &text);
             }
             BackendEvent::ContactRequest { contact, request } => {
                 self.open_contact_request(&contact, request).await;
             }
-            BackendEvent::Action(request) => self.start_action(request).await,
+            BackendEvent::OwnAgentTurn { contact, confirm } => {
+                let _ = confirm.send(self.confirms_own_agent(&contact).await);
+            }
+            _ => {}
         }
     }
 
