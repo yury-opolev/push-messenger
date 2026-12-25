@@ -4,6 +4,12 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+### Added
+
+- **The chat list says how many reactions the person has not seen.** `ConversationSummary` has the new
+  field `unseen_reactions`, at most 100, for clients with `CAPABILITY_REACTIONS_SEEN`. `unread` still
+  counts messages only. There is no migration. See [reactions](docs/reactions.md#unseen-reactions).
+
 ### Fixed
 
 - **The audit retention pass works on an Azure archive.** It failed each hour with HTTP 411, so

@@ -1,8 +1,8 @@
 //! The unseen reaction of a chat: what counts, how it is seen, and who hears of that.
 
 use push_domain::{
-    ConversationId, DomainError, Event, MessageId, MessageRef, Reaction, ReactionChangeId,
-    SetReaction, Store, UserId,
+    ConversationId, DomainError, Event, MAX_UNSEEN_REACTIONS, MessageId, MessageRef, Reaction,
+    ReactionChangeId, SetReaction, Store, UserId,
 };
 
 use crate::{Backend, Case, Person, World, case_list, delete};
@@ -33,7 +33,17 @@ async fn unseen<S: Store + Clone>(
     chat: ConversationId,
 ) -> Option<Reaction> {
     let found = world.svc.unseen_reactions(user, &[chat]).await;
-    found.unwrap().remove(&chat)
+    found.unwrap().remove(&chat).map(|unseen| unseen.latest)
+}
+
+/// How many reactions `user` has not seen in `chat`; 0 when none is listed.
+async fn count<S: Store + Clone>(world: &World<S>, user: UserId, chat: ConversationId) -> u32 {
+    let found = world.svc.unseen_reactions(user, &[chat]).await;
+    let unseen = found.unwrap().remove(&chat);
+    unseen.map_or(0, |unseen| {
+        assert!(unseen.count > 0, "a listed chat has one");
+        unseen.count
+    })
 }
 
 /// Alice and Bob, their chat, and a message of Alice's in it.
@@ -149,6 +159,67 @@ async fn only_a_current_member_sees_reactions<B: Backend>(backend: &B) {
     assert_eq!(unseen(&world, ben.user, group).await, None);
 }
 
+async fn each_person_and_message_counts_once<B: Backend>(backend: &B) {
+    let world = World::new(backend).await;
+    let (ann, ben, cem, dia) = (
+        world.person().await,
+        world.person().await,
+        world.person().await,
+        world.person().await,
+    );
+    let group = world.group(&ann, &[&ben, &cem, &dia]).await;
+    let first = world.send(&ann, group, "one").await.message_id;
+    assert_eq!(count(&world, ann.user, group).await, 0);
+    for (by, expected) in [(&ben, 1), (&cem, 2), (&dia, 3)] {
+        react(&world, by, (group, first), THUMB).await;
+        assert_eq!(count(&world, ann.user, group).await, expected);
+    }
+    // Neither a changed emoji nor the own reaction adds one.
+    react(&world, &ben, (group, first), HEART).await;
+    react(&world, &ann, (group, first), HEART).await;
+    assert_eq!(count(&world, ann.user, group).await, 3);
+    // One person on several messages.
+    for (text, expected) in [("two", 4), ("three", 5)] {
+        let next = world.send(&ann, group, text).await.message_id;
+        react(&world, &ben, (group, next), THUMB).await;
+        assert_eq!(count(&world, ann.user, group).await, expected);
+    }
+    assert_eq!(count(&world, ben.user, group).await, 0);
+    react(&world, &cem, (group, first), "").await;
+    assert_eq!(count(&world, ann.user, group).await, 4);
+    let command = delete(&ann, group, MessageRef::Id(first));
+    world.svc.delete_message(command).await.unwrap();
+    assert_eq!(count(&world, ann.user, group).await, 2);
+}
+
+async fn what_is_seen_counts_no_more_until_it_changes<B: Backend>(backend: &B) {
+    let (world, alice, bob, target) = chat(backend).await;
+    let id = target.0;
+    let first = react(&world, &bob, target, THUMB).await;
+    let second = world.send(&alice, id, "again").await.message_id;
+    let last = react(&world, &bob, (id, second), THUMB).await;
+    assert_eq!(count(&world, alice.user, id).await, 2);
+    for (rev, left) in [(first.rev, 1), (last.rev, 0)] {
+        let seen = world.svc.see_reactions(alice.user, id, rev).await;
+        seen.unwrap();
+        assert_eq!(count(&world, alice.user, id).await, left);
+    }
+    react(&world, &bob, target, HEART).await;
+    assert_eq!(count(&world, alice.user, id).await, 1);
+}
+
+async fn more_than_a_hundred_count_as_a_hundred<B: Backend>(backend: &B) {
+    let (world, alice, bob, target) = chat(backend).await;
+    let id = target.0;
+    let mut latest = react(&world, &bob, target, THUMB).await;
+    for _ in 0..MAX_UNSEEN_REACTIONS {
+        let next = world.send(&alice, id, "again").await.message_id;
+        latest = react(&world, &bob, (id, next), THUMB).await;
+    }
+    assert_eq!(count(&world, alice.user, id).await, MAX_UNSEEN_REACTIONS);
+    assert_eq!(unseen(&world, alice.user, id).await, Some(latest));
+}
+
 pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
     case_list![
         the_latest_reaction_of_others_to_an_own_message_is_unseen,
@@ -156,5 +227,8 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
         seeing_moves_forward_only_and_tells_the_own_devices,
         nothing_is_seen_before_it_happened,
         only_a_current_member_sees_reactions,
+        each_person_and_message_counts_once,
+        what_is_seen_counts_no_more_until_it_changes,
+        more_than_a_hundred_count_as_a_hundred,
     ]
 }

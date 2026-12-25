@@ -103,7 +103,7 @@ pub(crate) async fn request<S: Store, C: Clock, N: Notifier>(
     }
 }
 
-/// Adds to each chat of a list its unseen reaction. Any other answer stays as it is.
+/// Adds to each chat of a list its unseen reactions: the latest and their number. Any other answer stays as it is.
 pub(crate) async fn add_unseen<S: Store, C: Clock, N: Notifier>(
     messaging: &Messaging<S, C, N>,
     user: UserId,
@@ -122,7 +122,10 @@ pub(crate) async fn add_unseen<S: Store, C: Clock, N: Notifier>(
         .await
         .map_err(domain_error)?;
     for (one, id) in list.conversations.iter_mut().zip(&ids) {
-        one.unseen_reaction = unseen.remove(id).map(event);
+        if let Some(unseen) = unseen.remove(id) {
+            one.unseen_reaction = Some(event(unseen.latest));
+            one.unseen_reactions = unseen.count;
+        }
     }
     Ok(())
 }

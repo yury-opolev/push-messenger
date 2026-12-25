@@ -116,7 +116,12 @@ impl World {
         let response::Body::Conversations(list) = answer else {
             panic!("not conversations: {answer:?}");
         };
-        list.conversations[0].unseen_reaction.clone()
+        let one = &list.conversations[0];
+        assert_eq!(
+            one.unseen_reactions,
+            u32::from(one.unseen_reaction.is_some())
+        );
+        one.unseen_reaction.clone()
     }
 
     async fn sync(&self, rev: i64) -> v1::ReactionChanges {

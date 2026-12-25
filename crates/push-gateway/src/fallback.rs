@@ -73,6 +73,7 @@ impl Shown {
             Some(response::Body::Conversations(list)) if !self.reactions_seen => {
                 for one in &mut list.conversations {
                     one.unseen_reaction = None;
+                    one.unseen_reactions = 0;
                 }
             }
             _ => {}
@@ -458,10 +459,11 @@ mod tests {
 
     #[test]
     fn a_client_without_unseen_reactions_gets_the_same_bytes_as_before_them() {
-        let list = |unseen_reaction| {
+        let list = |unseen_reaction, unseen_reactions| {
             let chat = ConversationSummary {
                 conversation_id: vec![5; 16],
                 unseen_reaction,
+                unseen_reactions,
                 ..ConversationSummary::default()
             };
             Body::Response(Response {
@@ -478,9 +480,9 @@ mod tests {
             reactions: true,
             reactions_seen,
         };
-        let with = list(Some(ReactionEvent::default()));
+        let with = list(Some(ReactionEvent::default()), 3);
         let old = push_proto::encode_frame(client(false).apply(with.clone()));
-        assert_eq!(old, push_proto::encode_frame(list(None)));
+        assert_eq!(old, push_proto::encode_frame(list(None, 0)));
         assert_eq!(client(true).apply(with.clone()), with);
         let seen = Body::ReactionsSeen(ReactionsSeen::default());
         assert!(client(true).takes(&seen) && !client(false).takes(&seen));

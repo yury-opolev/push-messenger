@@ -96,8 +96,9 @@ pub use push_subscriptions::{
     push_subscriptions_reset_until,
 };
 pub use reactions::{
-    MAX_EMOJI_BYTES, MAX_REACTION_CHANGES, MAX_REACTION_CURSORS, REACTION_CHANGE_KEPT, Reaction,
-    ReactionChanges, ReactionCursor, ReactionTx, SetReaction, validate_emoji,
+    MAX_EMOJI_BYTES, MAX_REACTION_CHANGES, MAX_REACTION_CURSORS, MAX_UNSEEN_REACTIONS,
+    REACTION_CHANGE_KEPT, Reaction, ReactionChanges, ReactionCursor, ReactionTx, SetReaction,
+    Unseen, validate_emoji,
 };
 pub use registry::{Catalog, MAX_CATALOG_PAGE, MAX_PENDING_PER_USER, ReviewAction, ReviewCommand};
 pub use send::{SendMessage, SendText};

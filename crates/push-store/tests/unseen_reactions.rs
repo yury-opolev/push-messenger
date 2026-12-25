@@ -88,5 +88,6 @@ async fn only_reactions_from_after_the_migration_are_unseen() {
             .unwrap();
     assert_eq!(authors, [Some(alice.0)]);
     sqlx::raw_sql(AFTER).execute(&pool).await.unwrap();
-    assert_eq!(unseen().await.unwrap()[&chat].rev, 2);
+    let unseen = unseen().await.unwrap().remove(&chat).unwrap();
+    assert_eq!((unseen.latest.rev, unseen.count), (2, 1));
 }

@@ -9,7 +9,7 @@ use crate::conversations::require_member;
 use crate::error::{DomainError, DomainResult};
 use crate::ids::{ConversationId, UserId};
 use crate::notify::{Event, Notifier};
-use crate::reactions::{Reaction, ReactionTx};
+use crate::reactions::{ReactionTx, Unseen};
 use crate::service::Messaging;
 use crate::store::{Store, Tx};
 
@@ -19,13 +19,13 @@ where
     C: Clock,
     N: Notifier,
 {
-    /// For each of these conversations that has one: the latest current reaction by somebody
-    /// else to a message of the user's that the user has not seen.
+    /// For each of these conversations that has one: the current reactions by somebody else to
+    /// messages of the user's that the user has not seen, as the latest one and their number.
     pub async fn unseen_reactions(
         &self,
         user: UserId,
         conversations: &[ConversationId],
-    ) -> DomainResult<HashMap<ConversationId, Reaction>> {
+    ) -> DomainResult<HashMap<ConversationId, Unseen>> {
         if conversations.is_empty() {
             return Ok(HashMap::new());
         }
@@ -34,7 +34,7 @@ where
         tx.rollback().await?;
         Ok(found
             .into_iter()
-            .map(|reaction| (reaction.conversation, reaction))
+            .map(|unseen| (unseen.latest.conversation, unseen))
             .collect())
     }
 

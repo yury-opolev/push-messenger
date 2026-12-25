@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use super::{InMemoryTx, State};
 use crate::error::{DomainError, DomainResult};
 use crate::ids::{ConversationId, MessageId, ReactionChangeId, UserId};
-use crate::reactions::{Reaction, ReactionCursor, ReactionTx};
+use crate::reactions::{MAX_UNSEEN_REACTIONS, Reaction, ReactionCursor, ReactionTx, Unseen};
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct ReactionState {
@@ -142,9 +142,9 @@ impl ReactionTx for InMemoryTx {
         &mut self,
         user: UserId,
         conversations: &[ConversationId],
-    ) -> DomainResult<Vec<Reaction>> {
+    ) -> DomainResult<Vec<Unseen>> {
         let work = &self.work;
-        let mut latest = Vec::new();
+        let mut found = Vec::new();
         for chat in conversations {
             let Some(member) = work.members.get(&(*chat, user)).filter(|m| m.is_current()) else {
                 continue;
@@ -158,9 +158,13 @@ impl ReactionTx for InMemoryTx {
                     && row.user != user
                     && row.emoji.is_some()
             });
-            latest.extend(unseen.pop());
+            let count = u32::try_from(unseen.len()).unwrap_or(u32::MAX);
+            found.extend(unseen.pop().map(|latest| Unseen {
+                latest,
+                count: count.min(MAX_UNSEEN_REACTIONS),
+            }));
         }
-        Ok(latest)
+        Ok(found)
     }
 
     async fn mark_reactions_seen(

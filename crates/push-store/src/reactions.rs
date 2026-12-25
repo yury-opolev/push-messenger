@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use push_domain::{
-    ConversationId, DomainError, DomainResult, MessageId, Reaction, ReactionChangeId,
-    ReactionCursor, ReactionTx, UserId,
+    ConversationId, DomainError, DomainResult, MAX_UNSEEN_REACTIONS, MessageId, Reaction,
+    ReactionChangeId, ReactionCursor, ReactionTx, Unseen, UserId,
 };
 use sqlx::Row;
 use sqlx::postgres::PgRow;
@@ -30,6 +30,14 @@ fn read_reaction(row: &PgRow) -> Result<Reaction, sqlx::Error> {
         user: UserId(row.try_get("user_id")?),
         emoji: row.try_get("emoji")?,
         rev: row.try_get("rev")?,
+    })
+}
+
+fn read_unseen(row: &PgRow) -> Result<Unseen, sqlx::Error> {
+    let count: i64 = row.try_get("unseen")?;
+    Ok(Unseen {
+        latest: read_reaction(row)?,
+        count: u32::try_from(count).unwrap_or(MAX_UNSEEN_REACTIONS),
     })
 }
 
@@ -232,25 +240,32 @@ impl ReactionTx for PgTx {
         &mut self,
         user: UserId,
         conversations: &[ConversationId],
-    ) -> DomainResult<Vec<Reaction>> {
+    ) -> DomainResult<Vec<Unseen>> {
         let ids: Vec<Uuid> = conversations.iter().map(|id| id.0).collect();
-        // The conditions of the index message_reaction_by_author, word for word.
+        // The conditions of the index message_reaction_by_author, word for word. The number is
+        // counted over the same rows that the latest one is taken from.
         let sql = format!(
             "SELECT latest.* FROM messaging.conversation_member me \
              LEFT JOIN messaging.reaction_seen s USING (conversation_id, user_id) \
-             CROSS JOIN LATERAL ({LIVE} AND r.conversation_id = me.conversation_id \
+             CROSS JOIN LATERAL (SELECT page.*, count(*) OVER () AS unseen \
+                 FROM ({LIVE} AND r.conversation_id = me.conversation_id \
                  AND r.rev > coalesce(s.seen_rev, 0) AND r.seq >= me.visible_from_seq \
                  AND r.author_id = me.user_id AND r.user_id <> r.author_id \
-                 AND r.emoji IS NOT NULL ORDER BY r.rev DESC LIMIT 1) latest \
+                 AND r.emoji IS NOT NULL ORDER BY r.rev DESC LIMIT $3) page \
+                 ORDER BY page.rev DESC LIMIT 1) latest \
              WHERE me.user_id = $1 AND me.left_at_seq IS NULL AND me.conversation_id = ANY($2)"
         );
         let rows = sqlx::query(&sql)
             .bind(user.0)
             .bind(ids)
+            .bind(i64::from(MAX_UNSEEN_REACTIONS))
             .fetch_all(self.conn())
             .await
             .map_err(store_error)?;
-        read_all(&rows)
+        rows.iter()
+            .map(read_unseen)
+            .collect::<Result<_, _>>()
+            .map_err(store_error)
     }
 
     async fn mark_reactions_seen(
