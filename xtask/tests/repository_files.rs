@@ -8,6 +8,7 @@ use std::process::{Command, Output};
 
 use tempfile::TempDir;
 use xtask::git::{git_command, run_git};
+use xtask::versions::{find_version_problems, read_workspace_version};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -30,6 +31,14 @@ fn job(name: &str) -> String {
         .take_while(|line| !line.starts_with("  ") || line.starts_with("   ") || line.is_empty())
         .collect();
     body.join("\n")
+}
+
+/// A deployment reads the version from `Cargo.toml`, and the check has nothing to compare
+/// without it.
+#[test]
+fn has_a_version_and_the_same_one_in_every_place() {
+    assert!(read_workspace_version(&root()).is_some());
+    assert_eq!(find_version_problems(&root()).unwrap(), [""; 0]);
 }
 
 #[test]

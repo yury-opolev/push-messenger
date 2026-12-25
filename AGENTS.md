@@ -22,6 +22,14 @@ The rules below are checked by `cargo xtask check`. The full explanation is in `
 - `cargo xtask hook`: run the quick check before each push.
 - `cargo test --workspace`: the tests. They start Docker containers.
 
+## Version
+
+- A pull request that changes what the server, the bridge or the tray does raises the last digit of the version by one: 0.1.1 becomes 0.1.2.
+- Only the owner raises the middle digit, for a major new feature.
+- A pull request with only documents, tests or CI does not raise it.
+- The version stands in several files. `cargo xtask check --quick` names each place that differs from `Cargo.toml`.
+- Write the change in `CHANGELOG.md` under the new version.
+
 ## Do not touch
 
 - `.github/copilot/` belongs to someone else. Do not change it or commit it.

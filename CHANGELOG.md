@@ -4,8 +4,12 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+## 0.1.1
+
 ### Added
 
+- **The version says that a server is newer.** From now on, each change of the server, the bridge or
+  the tray raises its last digit. Before, it was always 0.1.0, and only the build told two apart.
 - **A renewal that is sent twice gives the same refresh token.** `POST /v1/auth/refresh` takes an
   optional `request_id`. An app that lost the answer sends the same request again within 24 hours and
   stays signed in. Without the field, the rule of 30 seconds holds as before. Migration 0014 adds two

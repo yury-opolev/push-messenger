@@ -19,6 +19,7 @@ use crate::quality_page::read_page_problems;
 use crate::renames::{describe_old_paths, follow_renames, read_renames};
 use crate::silenced::find_silenced;
 use crate::sources::{RustFile, read_rust_files};
+use crate::versions::find_version_problems;
 use crate::workspace_lints::find_weakened_lints;
 
 /// Every value over a limit that is kept in the list of old problems: code, silenced rules,
@@ -59,6 +60,7 @@ pub fn run_static(root: &Path, base: Option<&str>) -> Result<Vec<String>> {
     problems.extend(find_weakened_lints(root, &commit, &renames)?);
     problems.extend(head.judge(&findings));
     problems.extend(find_too_many_copies(&files)?);
+    problems.extend(find_version_problems(root)?);
     problems.extend(read_page_problems(root)?);
     let lists = Lists {
         head: &head,
@@ -319,6 +321,16 @@ mod tests {
         let found = problems(&repository, &base);
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].contains("unsafe_code"), "{found:?}");
+    }
+
+    #[test]
+    fn reports_a_place_with_another_version() {
+        let (repository, base) = committed(FINE, "");
+        let manifest = "[workspace.package]\nversion = \"0.1.2\"\n";
+        repository.track("Cargo.toml", manifest);
+        repository.track("deploy/helm/push-messenger/Chart.yaml", "version: 0.1.1\n");
+        let found = problems(&repository, &base).join("\n");
+        assert!(found.contains("Chart.yaml: version is 0.1.1"), "{found}");
     }
 
     #[test]
