@@ -64,7 +64,9 @@ pub use config::{Config, ConfigError, MigrateConfig};
 pub use db::{
     MIGRATOR, grant_worker_access, grant_worker_access_on, is_role_name, migrate_database,
 };
-pub use devices::{Caller, DeviceInfo, MAX_ACTIVE_DEVICES, REFRESH_GRACE, Tokens};
+pub use devices::{
+    Caller, DeviceInfo, MAX_ACTIVE_DEVICES, REFRESH_GRACE, REFRESH_REPEAT_WINDOW, Tokens,
+};
 pub use directory::{Directory, GrpcDirectory, NoDirectory};
 pub use error::AuthError;
 pub use external::{EntraRegistration, ExternalRegistration, NewAccount};

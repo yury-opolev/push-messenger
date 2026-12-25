@@ -6,7 +6,6 @@ cognitive	apps/push-agent-tray switch_over	11
 cognitive	bindings/c push_client_next_event	11
 cognitive	bindings/c push_client_set_event_callback	19
 cognitive	bindings/node ask	13
-cognitive	crates/push-auth-core Auth::refresh	11
 cognitive	crates/push-auth-core EntraSignIn::verified	16
 cognitive	crates/push-auth-core Tenants::parse	11
 cognitive	crates/push-auth-core TurnSettings::from_lookup	15
@@ -217,7 +216,6 @@ cyclomatic	apps/push-agent-tray peek	11
 cyclomatic	apps/push-agent-tray refresher	21
 cyclomatic	bindings/ffi event	22
 cyclomatic	crates/push-agent-key status_name	21
-cyclomatic	crates/push-auth-core Auth::refresh	12
 cyclomatic	crates/push-auth-core Auth::reserve_agent	11
 cyclomatic	crates/push-auth-core EntraSignIn::verified	15
 cyclomatic	crates/push-auth-core Providers::parse	13
@@ -485,7 +483,6 @@ file-lines	bindings/c/src/client.rs	892
 file-lines	bindings/c/src/lib.rs	504
 file-lines	bindings/node/src/client.rs	653
 file-lines	crates/push-auth-core/src/api.rs	829
-file-lines	crates/push-auth-core/src/devices.rs	534
 file-lines	crates/push-auth-core/src/entra/mod.rs (tests)	1073
 file-lines	crates/push-auth-core/src/owners.rs	1154
 file-lines	crates/push-auth-core/src/tests/agents.rs (tests)	1569
@@ -544,7 +541,6 @@ function-lines	apps/push-agent-tray switch_over	87
 function-lines	bindings/ffi call_event	72
 function-lines	bindings/ffi event	74
 function-lines	crates/push-auth-core Auth::enroll_agent	105
-function-lines	crates/push-auth-core Auth::refresh	110
 function-lines	crates/push-auth-core Auth::register_device	81
 function-lines	crates/push-auth-core Auth::reserve_agent	73
 function-lines	crates/push-auth-core Auth::reset_password	71
@@ -726,7 +722,6 @@ silenced	crates/push-voice-adapter-proto missing lints.workspace (test, file)	1
 silenced	crates/push-voice-adapter-proto missing workspace.lints (test, file)	1
 statements	apps/push-agent-tray refresher	49
 statements	apps/push-agent-tray switch_over	47
-statements	crates/push-auth-core Auth::refresh	43
 statements	crates/push-auth-core Config::from_lookup	44
 statements	crates/push-auth-core serve_with	80
 statements	crates/push-blob EncryptedBlobStore::get_at	51

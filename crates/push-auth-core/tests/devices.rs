@@ -19,6 +19,9 @@ use testcontainers_modules::testcontainers::{ContainerAsync, ImageExt};
 use tokio::sync::Barrier;
 use uuid::Uuid;
 
+#[path = "devices/renewal.rs"]
+mod renewal;
+
 const LINK_KEY: [u8; 32] = [3; 32];
 const AUDIENCE: &str = "wss://api.example.com/v1/socket";
 

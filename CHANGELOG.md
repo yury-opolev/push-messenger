@@ -6,6 +6,10 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Added
 
+- **A renewal that is sent twice gives the same refresh token.** `POST /v1/auth/refresh` takes an
+  optional `request_id`. An app that lost the answer sends the same request again within 24 hours and
+  stays signed in. Without the field, the rule of 30 seconds holds as before. Migration 0014 adds two
+  empty columns; processes of the version before that already run keep working. See [token renewal](docs/token-renewal.md).
 - **A Claude Code agent can work for your own agents without a card for each tool.** Set
   `own_agent_tools` to `session` with the bridge's new command `set-own-agent-tools`. Then the
   session's own permission rules decide. It is off by default, and other contacts still cause a card.

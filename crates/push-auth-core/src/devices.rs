@@ -26,6 +26,11 @@ const SWEEP_RETRY: Duration = Duration::from_millis(250);
 /// Most active devices per account (spec §5.3).
 pub const MAX_ACTIVE_DEVICES: i64 = 10;
 
+mod renewal;
+
+pub use renewal::REFRESH_REPEAT_WINDOW;
+pub(crate) use renewal::RefreshBody;
+
 /// How long after its rotation the refresh token rotated last may be presented again
 /// (spec §5.3), for a client whose refresh answer was lost.
 pub const REFRESH_GRACE: Duration = Duration::from_secs(30);
@@ -88,7 +93,19 @@ impl Auth {
         device_id: Uuid,
         session_expires_at: Option<i64>,
     ) -> Result<Tokens, AuthError> {
-        let refresh_token = new_refresh_token();
+        let holder = (user_id, device_id);
+        self.issue_as(connection, holder, session_expires_at, new_refresh_token())
+            .await
+    }
+
+    /// As [`Auth::issue`], with `refresh_token` as the new refresh token.
+    async fn issue_as(
+        &self,
+        connection: &mut PgConnection,
+        (user_id, device_id): (Uuid, Uuid),
+        session_expires_at: Option<i64>,
+        refresh_token: String,
+    ) -> Result<Tokens, AuthError> {
         let full = REFRESH_TOKEN_TTL.as_secs() as i64;
         // A refresh token never outlives the device's session (spec D8).
         let refresh_seconds =
@@ -238,137 +255,6 @@ impl Auth {
         }
         revoke_refresh_tokens(&mut tx, device_id).await?;
         let tokens = self.issue(&mut tx, user_id, device_id, None).await?;
-        tx.commit().await?;
-        Ok(tokens)
-    }
-
-    /// `POST /v1/auth/refresh`: exchanges a refresh token for new tokens and retires it
-    /// (rotation). Presenting a retired token again means it was copied: every refresh
-    /// token of that device is revoked and the device must sign in again.
-    ///
-    /// One exception, for a client whose answer was lost: the token rotated last may be
-    /// presented again within [`REFRESH_GRACE`] of its rotation. It gets a new pair, and
-    /// the pair issued for it before is cut off — its refresh token counts as retired,
-    /// with no grace window of its own — so only one branch lives. The window is not
-    /// extended by such a retry. Presenting the token later, presenting an older one, or
-    /// presenting a cut-off one is reuse as above. The device row is locked first, then the
-    /// presented token's row and its successor's, so every change to a device's tokens is
-    /// serialised, and a revocation cannot miss a token a concurrent refresh issues.
-    pub async fn refresh(&self, refresh_token: &str) -> Result<Tokens, AuthError> {
-        let hash = refresh_hash(refresh_token);
-        let mut tx = self.pool.begin().await?;
-        let identity: Option<(Uuid, Uuid)> = sqlx::query_as(
-            "SELECT d.device_id, d.user_id FROM auth.refresh_token r \
-                           JOIN auth.device d USING (device_id) WHERE r.token_hash = $1",
-        )
-        .bind(hash.as_slice())
-        .fetch_optional(&mut *tx)
-        .await?;
-        let Some((device_id, account_id)) = identity else {
-            return Err(AuthError::Unauthorized);
-        };
-        self.lock_enabled_account(&mut tx, account_id).await?;
-        let device = sqlx::query(
-            "SELECT device.user_id, device.revoked_at IS NULL, device.session_expires_at, \
-             account.password_hash IS NOT NULL \
-             FROM auth.device AS device JOIN auth.user_account AS account USING (user_id) \
-             WHERE device.device_id = $1 FOR UPDATE OF device",
-        )
-        .bind(device_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let Some(device) = device else {
-            return Err(AuthError::Unauthorized);
-        };
-        let user_id: Uuid = device.get(0);
-        if !device.get::<bool, _>(1) {
-            return Err(AuthError::Unauthorized);
-        }
-        // An Entra-backed device past its maximum age signs in with Entra ID again; the
-        // device and its tokens stay as they are (spec D8).
-        let session: Option<i64> = device.get(2);
-        if session.is_some_and(|end| end <= unix_now()) {
-            return Err(AuthError::SessionExpired);
-        }
-        // Entra ID only: password sessions ended with the switch (spec D16). The sweep
-        // may not have reached this device (it skips rows that are locked, as this one is
-        // now), so it is revoked here, with `device.revoked` to close its connections.
-        if device.get::<bool, _>(3) && !self.password_enabled() {
-            revoke_devices(&mut tx, &[(user_id, device_id)]).await?;
-            tx.commit().await?;
-            return Err(AuthError::Unauthorized);
-        }
-        // Read again under the device lock: what the first look saw may have changed. The
-        // clock is the statement's, not the transaction's: the lock wait must not stretch
-        // the grace window.
-        let row = sqlx::query(
-            "SELECT rotated_to, revoked_at IS NULL AND expires_at > statement_timestamp(), \
-             rotated_at > statement_timestamp() - make_interval(secs => $3) \
-             FROM auth.refresh_token WHERE token_hash = $1 AND device_id = $2 FOR UPDATE",
-        )
-        .bind(hash.as_slice())
-        .bind(device_id)
-        .bind(REFRESH_GRACE.as_secs() as f64)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let Some(row) = row else {
-            return Err(AuthError::Unauthorized);
-        };
-        let rotated_to: Option<Vec<u8>> = row.get(0);
-        if !row.get::<bool, _>(1) {
-            return Err(AuthError::Unauthorized);
-        }
-        let Some(successor) = rotated_to else {
-            let tokens = self.issue(&mut tx, user_id, device_id, session).await?;
-            sqlx::query(
-                "UPDATE auth.refresh_token SET rotated_to = $2, rotated_at = statement_timestamp() \
-                 WHERE token_hash = $1",
-            )
-            .bind(hash.as_slice())
-            .bind(refresh_hash(&tokens.refresh_token).as_slice())
-            .execute(&mut *tx)
-            .await?;
-            tx.commit().await?;
-            return Ok(tokens);
-        };
-        let in_grace = row.get::<Option<bool>, _>(2) == Some(true);
-        let live_successor = in_grace
-            && sqlx::query(
-                "SELECT 1 FROM auth.refresh_token WHERE token_hash = $1 \
-                 AND rotated_to IS NULL AND revoked_at IS NULL AND expires_at > statement_timestamp() \
-                 FOR UPDATE",
-            )
-            .bind(&successor)
-            .fetch_optional(&mut *tx)
-            .await?
-            .is_some();
-        if !live_successor {
-            tracing::warn!(
-                target: "security",
-                event = "auth.refresh.reuse",
-                %user_id,
-                %device_id,
-                "a retired refresh token was used again; revoking the device's tokens"
-            );
-            revoke_refresh_tokens(&mut tx, device_id).await?;
-            tx.commit().await?;
-            return Err(AuthError::Unauthorized);
-        }
-        let tokens = self.issue(&mut tx, user_id, device_id, session).await?;
-        let new_hash = refresh_hash(&tokens.refresh_token);
-        sqlx::query(
-            "UPDATE auth.refresh_token SET rotated_to = $2, rotated_at = NULL \
-             WHERE token_hash = $1",
-        )
-        .bind(&successor)
-        .bind(new_hash.as_slice())
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query("UPDATE auth.refresh_token SET rotated_to = $2 WHERE token_hash = $1")
-            .bind(hash.as_slice())
-            .bind(new_hash.as_slice())
-            .execute(&mut *tx)
-            .await?;
         tx.commit().await?;
         Ok(tokens)
     }
