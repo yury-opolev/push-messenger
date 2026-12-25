@@ -139,6 +139,7 @@ async fn the_chat_list_carries_an_unseen_reaction_for_a_client_that_shows_it() {
     else {
         unreachable!("only the list ends the wait");
     };
+    assert_eq!(list.conversations[0].unseen_reactions, 1);
     let unseen = list.conversations[0].unseen_reaction.as_ref().unwrap();
     assert_eq!((unseen.user_id.clone(), unseen.rev), (id_bytes(bob.0), 1));
 }

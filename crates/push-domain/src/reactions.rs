@@ -72,6 +72,17 @@ pub struct ReactionChanges {
     pub more: bool,
 }
 
+/// The most unseen reactions that are counted for one conversation.
+pub const MAX_UNSEEN_REACTIONS: u32 = 100;
+
+/// What a person has not seen of the reactions in one conversation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unseen {
+    pub latest: Reaction,
+    /// One for each person and message, 1 to [`MAX_UNSEEN_REACTIONS`].
+    pub count: u32,
+}
+
 /// What reactions need of a [`Tx`]. A reaction to a deleted message is never returned.
 #[async_trait]
 pub trait ReactionTx: Send {
@@ -121,13 +132,13 @@ pub trait ReactionTx: Send {
         visible_from: i64,
         limit: u32,
     ) -> DomainResult<Vec<Reaction>>;
-    /// The latest unseen reaction of each of these conversations that `user` is a current
-    /// member of: set by somebody else, on a message of `user`'s that they may see.
+    /// The unseen reactions of each of these conversations that `user` is a current member of
+    /// and that has one: set by somebody else, on a message of `user`'s that they may see.
     async fn unseen_reactions(
         &mut self,
         user: UserId,
         conversations: &[ConversationId],
-    ) -> DomainResult<Vec<Reaction>>;
+    ) -> DomainResult<Vec<Unseen>>;
     /// Moves the user's mark forward to `rev`. Returns whether it moved.
     async fn mark_reactions_seen(
         &mut self,

@@ -499,6 +499,7 @@ pub(crate) fn summary(summary: ConversationSummary) -> v1::ConversationSummary {
         started_by_agent: summary.started_by_agent,
         audit: None,
         unseen_reaction: None,
+        unseen_reactions: 0,
     }
 }
 

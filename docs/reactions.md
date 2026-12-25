@@ -62,29 +62,41 @@ answer.
 
 ### Unseen reactions
 
-A client can show that somebody reacted to one of the person's own messages, for example with a
-heart in the chat list. This needs `CAPABILITY_REACTIONS_SEEN` (7) together with
-`CAPABILITY_REACTIONS`. `Ready` lists it when the server serves it and the client asked for both.
+A client can show how many reactions to the person's own messages are new, for example in the badge
+of a chat. The badge can add them to the unread messages: 2 unread messages and 3 unseen reactions
+show 5. This needs `CAPABILITY_REACTIONS_SEEN` (7) together with `CAPABILITY_REACTIONS`. `Ready`
+lists it when the server serves it and the client asked for both.
 
 | Frame | Meaning |
 |---|---|
 | `ConversationSummary.unseen_reaction` | The latest reaction by somebody else to a message of the caller's that the caller has not seen. Absent when there is none. |
+| `ConversationSummary.unseen_reactions` | How many of these reactions there are, at most 100. Show more than 99 as "99+". |
 | `SeeReactions` | The caller saw the reactions of the chat up to `rev`. The answer is `Done`. |
 | `ReactionsSeen` | The same, told to every device of the caller. |
 
 - The mark moves only forward. A `rev` above the latest change counts as the latest change.
 - A removed reaction, one to a deleted message and the person's own never count.
+- Each person counts once for each message. Three people on one message are 3, and one person on three
+  messages is 3. A changed emoji that is still unseen stays 1. A changed emoji that was seen is unseen again.
+- `unread` counts messages only. The number of reactions is never part of it.
+- `unseen_reaction` is there exactly when the number is above 0. When it is there and the number is 0,
+  the server is older than the number. Then count it as 1.
 - After each `Ready`, list the chats without `changed_since`. A reaction does not count as a change
   of the chat, so a list with `changed_since` can leave it out.
 - While connected, a `ReactionEvent` is unseen when `target_sender_id` is the person, `user_id` is
-  somebody else, `emoji` is not empty and `rev` is above the highest one seen.
-- When the shown reaction is removed, or its message is deleted, an older one may still be unseen.
-  List the chats again to learn of it.
+  somebody else, `emoji` is not empty and `rev` is above the highest one seen. It adds 1, unless the
+  same person already has an unseen reaction to that message.
+- The list has counted some events already. Ignore an event whose `rev` is not above the `rev` of the
+  listed `unseen_reaction`. If you cannot tell whether a later event adds 1, list the chats again. This
+  happens when the message is not loaded, because the event can be a changed emoji.
+- When a reaction is removed, or a message is deleted, the number can fall and an older reaction can be
+  the latest. List the chats again to learn of it.
 - Send `SeeReactions` when the person looks at the chat, with the highest `rev` shown to them.
   Wait a moment between two of them, and send only the highest `rev`. They share the limit of
   `SetReaction`, so one for each reaction could use up the person's own.
 - `ReactionsSeen` can arrive out of order. Keep the highest `rev`, and drop the sign when it reaches
-  the `rev` of the reaction shown.
+  the `rev` of the reaction shown. When it covers only a part of the unseen reactions, list the chats
+  again for the number that is left.
 
 It is only a sign in the app. It makes no sound, moves no chat and sends no push to a closed app.
 

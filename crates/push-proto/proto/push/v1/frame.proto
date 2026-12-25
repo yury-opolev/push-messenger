@@ -914,6 +914,10 @@ message ConversationSummary {
   // caller has not seen. Absent when there is none. A reaction does not count as a change for
   // changed_since: list without it to learn of every one.
   optional ReactionEvent unseen_reaction = 16;
+  // How many of these reactions there are, at most 100 ("99+"): one for each person and
+  // message. Not part of unread. Zero together with an unseen_reaction means that the server
+  // is older than this field.
+  uint32 unseen_reactions = 17;
 }
 
 // Hides a direct conversation from the caller's own listings, on all of the caller's

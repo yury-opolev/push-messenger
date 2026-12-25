@@ -82,6 +82,9 @@ Notable changes for consumers of push-messenger. Newest first.
   frames as before. message-svc gets migration 0038, and the previous version does not start on the
   new database without `PUSH_RUN_MIGRATIONS=false`; make a backup before the upgrade. See
   docs/reactions.md.
+- **The chat list says how many reactions the person has not seen.** `ConversationSummary` has the new
+  field `unseen_reactions`, at most 100, for clients with `CAPABILITY_REACTIONS_SEEN`. `unread` still
+  counts messages only. There is no migration. See [reactions](docs/reactions.md#unseen-reactions).
 - **Emoji reactions.** A member of a chat can put one emoji on a message, change it or remove it at
   any time. Everyone in the chat sees it live, and devices that were away catch up. A reaction is
   never unread, rings nobody and does not wake an agent. A client asks for them with
