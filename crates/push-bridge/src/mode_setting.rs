@@ -6,6 +6,7 @@
 use std::io::{BufRead, Read};
 use std::path::Path;
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -32,6 +33,8 @@ pub enum ModeProblem {
     BadConfig,
     /// Only Coda takes its mode from the bridge.
     NotCoda,
+    /// Only Claude has a setting for its tools.
+    NotClaude,
     /// `config.json` could not be written.
     Failed,
 }
@@ -39,7 +42,7 @@ pub enum ModeProblem {
 /// Writes the setting on `input` to the `config.json` of `dir`. A running bridge reads it at
 /// its next start.
 pub fn run(dir: &Path, input: &mut dyn BufRead) -> Result<(), ModeProblem> {
-    let setting = read(input).ok_or(ModeProblem::BadRequest)?;
+    let setting: ModeSetting = read(input).ok_or(ModeProblem::BadRequest)?;
     let loaded = Config::load(&dir.join(FILE_NAME));
     let mut config = loaded.map_err(|_| ModeProblem::BadConfig)?;
     if config.backend != BackendKind::Coda {
@@ -51,7 +54,8 @@ pub fn run(dir: &Path, input: &mut dyn BufRead) -> Result<(), ModeProblem> {
     write_config(dir, &config).map_err(|_| ModeProblem::Failed)
 }
 
-fn read(input: &mut dyn BufRead) -> Option<ModeSetting> {
+/// The one JSON object on `input`.
+pub(crate) fn read<T: DeserializeOwned>(input: &mut dyn BufRead) -> Option<T> {
     let mut text = String::new();
     input
         .take(MAX_REQUEST_BYTES)

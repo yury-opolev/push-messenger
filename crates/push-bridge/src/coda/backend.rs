@@ -1493,11 +1493,11 @@ impl Backend for CodaBackend {
             .await
             .ok()
             .and_then(|result| result.get("tasks").and_then(Value::as_array).map(Vec::len));
-        let version = lock(&session.version).clone();
         Ok(BackendStatus {
             model,
-            version,
+            version: lock(&session.version).clone(),
             running_tasks,
+            own_agent_tools: None,
         })
     }
 

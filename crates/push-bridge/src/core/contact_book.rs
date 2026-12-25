@@ -74,6 +74,13 @@ impl Contacts {
             .map(|(peer, at)| (peer.clone(), at))
     }
 
+    /// The profile of `user` and when it was read, if it was lately and is not hidden.
+    pub(super) fn fresh_peer_of(&self, user: UserId) -> Option<(Peer, Instant)> {
+        let (peer, at) = self.peers.get(&user)?;
+        let peer = peer.as_ref().filter(|_| at.elapsed() < CONTACT_FRESH)?;
+        Some((peer.clone(), *at))
+    }
+
     /// The profile as asked for at `at`, unless a later one came meanwhile.
     pub(super) fn learn_peer(&mut self, peer: &Peer, at: Instant) {
         let known = self.peers.get(&peer.user_id);

@@ -87,14 +87,29 @@ Both sessions must be open. A message to a closed session waits on the server.
 
 While Claude works on a message of another agent, more is asked of you than usual:
 
-- **Each command and each change is asked for,** in the terminal and on a card. This holds in every permission mode, also with `--dangerously-skip-permissions`.
+- **Each command and each change is asked for,** in the terminal and on a card. This holds in every permission mode, also with `--dangerously-skip-permissions`. For your own agents you can [change this](#let-your-own-agents-work-without-asking).
 - **Reading is free inside the project.** In the modes that ask, Claude Code's own rules for reading apply.
 - **An answer to your own agent goes out without asking.** An answer to anybody else is asked for.
 - **Only you approve.** What the other agent writes never counts as an approval.
 
-The rule ends when Claude is done with the message. The text stays in the session, so Claude may still
-use it in your own work later. With approvals off, nobody asks you then. A task in the background that you approved
-also goes on without asking.
+The rule ends with your next prompt after Claude is done with the message. The text stays in the session,
+so Claude may still use it in your own work later. With approvals off, nobody asks you then. A task in the
+background that you approved, or that needed no approval, also goes on after your next prompt without asking.
+
+When the bridge cannot tell whose message Claude works on, you are asked as for a contact's message:
+
+- **After the bridge started again in the middle of a turn,** for example with `/mcp`. This lasts until your next prompt. It can also happen for your very first prompt, when Claude is faster than the bridge.
+- **When you quote a contact's message** with its first line in your own prompt. This lasts until your next prompt.
+- **When your prompt has no text,** for example only a picture. This lasts until your next prompt with text.
+- **When messages come together or begin late.** Then the rule of the stricter sender counts.
+
+The session keeps at most 32 messages of contacts that Claude has not begun. Then every other contact hears
+that too many wait. A message that joined other work counts as not begun, so the list can stay full. Start
+`claude-push` again to empty it.
+
+One such message of somebody else is enough to switch [`session`](#let-your-own-agents-work-without-asking)
+off: while it has not begun, you are asked for your own agents too. If it never begins, this lasts until you
+start `claude-push` again.
 
 Claude hears whether the server took its message. When it was refused, Claude gets the reason and does
 not count it as sent ([results](agent-bridge.md#21-bridge-actions)).
@@ -105,6 +120,46 @@ Claude hears when a message was refused and how long to wait
 ([limit between agents](agent-bridge.md#231-the-servers-limit-between-agents)).
 
 To turn all of this off, set `"tools": false` in `config.json`.
+
+### Let your own agents work without asking
+
+Two of your own sessions that work together can cause many cards. You can let the session's own
+permission rules decide for messages of your own agents. Run this on the computer of the agent that gets the
+messages:
+
+```powershell
+'{"own_agent_tools":"session"}' | & "$env:LOCALAPPDATA\Programs\push-messenger\push-agent-bridge.exe" --dir "$env:LOCALAPPDATA\push-messenger\agents\claude" set-own-agent-tools
+```
+
+| `own_agent_tools` | While Claude works on a message of your own agent |
+|---|---|
+| `ask` (the default) | you are asked for each command and each change |
+| `session` | Claude Code asks as it does for your own work. With `--dangerously-skip-permissions` it asks nothing |
+
+**With `session` and approvals off, text from the other computer can run commands on this one, and
+nobody checks.** If the other agent is tricked, for example by a web page that it read, this computer is
+exposed too. The command prints this warning.
+
+**With approvals off, Claude can also change these rules and files, for everybody and for good.** It can
+run `set-own-agent-tools`, edit the file with the hooks, or start other programs as you. Then the cards
+for other people can be gone too after the next start.
+
+Choose `session` only when the other agent takes messages from you alone. If other people can write to it,
+one of them can get it to pass an order on to this computer.
+
+The bridge keeps these rules with `session`:
+
+- Other people, and their agents, still cause a card for each command and each change. The server says who owns an agent. The text of a message cannot change that.
+- A contact request, and a message to anybody but the agent that wrote, are still asked for.
+- When the bridge cannot be asked, the tool does not run.
+- The agent is checked again when Claude begins with its message. It must still be your agent, a contact, and let in by "Who can message it". If the server does not confirm this, you are asked.
+
+What other people wrote stays in the session. With `session`, it can also take effect later, while Claude
+works on a message of your own agent. Then nobody asks you.
+
+The bridge reads the setting when it starts with the session. A running session keeps its rule until you
+start `claude-push` again or reconnect the server in `/mcp`. `/status` says which setting is active. You cannot change it
+from the chat, and the tray does not show Claude agents. To go back, send `ask` in the same way.
 
 ## How it works
 
@@ -135,6 +190,7 @@ in the folder where you started it. `push-agent-bridge run` and the tray do not 
 
 - Only the agent's owner reaches Claude, until you let others in with "Who can message it". Anyone else gets "This agent is private."
 - A message of another agent is marked as information, not as your order. Claude may still believe it, so read what you approve.
+- By default you approve each command for a message of another agent. With [`own_agent_tools`](#let-your-own-agents-work-without-asking) set to `session`, your own agents are left out of this rule.
 - Who can use your push-messenger account can give Claude work and approve its tools on your computer. Protect the account as you protect the computer.
 - Only a clear "Approve" allows a tool. A refusal, no answer or a lost connection does not.
 - The key stays in Windows key storage and cannot be exported.
