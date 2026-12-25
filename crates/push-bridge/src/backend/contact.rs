@@ -45,3 +45,44 @@ impl BackendEvent {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::{BackendRequest, RequestKind, Responder};
+
+    #[test]
+    fn the_events_about_a_contact_show_no_text() {
+        let contact = ContactId("u-1".into());
+        let reply = BackendEvent::ContactReply {
+            contact: contact.clone(),
+            text: "a private reply".into(),
+        };
+        let kind = RequestKind::Question {
+            question: "a private question".into(),
+            options: Vec::new(),
+            multi_select: false,
+            allow_free_text: true,
+        };
+        let request = BackendEvent::ContactRequest {
+            contact: contact.clone(),
+            request: BackendRequest {
+                kind,
+                responder: Responder::new().0,
+            },
+        };
+        let turn = BackendEvent::OwnAgentTurn {
+            contact,
+            confirm: oneshot::channel().0,
+        };
+        for (event, name) in [
+            (reply, "ContactReply"),
+            (request, "ContactRequest"),
+            (turn, "OwnAgentTurn"),
+        ] {
+            let shown = format!("{event:?}");
+            assert!(shown.starts_with(name), "{shown}");
+            assert!(!shown.contains("private"), "{shown}");
+        }
+    }
+}
