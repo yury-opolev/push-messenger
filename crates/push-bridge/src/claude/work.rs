@@ -177,7 +177,7 @@ impl Work {
 
     fn has_stranger_waiting(&self) -> bool {
         let mut pushed = self.pushed.iter();
-        pushed.any(|pushed| !pushed.has_begun && !pushed.guest.is_own_agent)
+        pushed.any(|pushed| !pushed.has_begun && !pushed.guest.is_confirmed)
     }
 
     /// The contact whose message Claude works on, if the bridge knows them.

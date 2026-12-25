@@ -159,6 +159,20 @@ fn an_own_agent_s_rule_waits_for_a_stranger_s_message_to_begin() {
     assert_eq!(told(&work), (Some("@own"), true));
 }
 
+/// The check said no, so that sender counts like anybody else.
+#[test]
+fn a_message_that_was_not_confirmed_counts_as_a_stranger_s() {
+    let (mut work, doubted, own) = (at_rest(), text("doubted", true), text("own", true));
+    let guest = Guest {
+        is_confirmed: false,
+        ..doubted.guest.clone()
+    };
+    give_up(&mut work, &Text { guest, ..doubted });
+    work.push(&own.mark, own.guest.clone());
+    work.begin(&own.prompt);
+    assert_eq!(told(&work), (Some("@own"), false));
+}
+
 /// An end that is reported late or twice does not free what still runs.
 #[test]
 fn after_a_contact_s_turn_the_next_prompt_ends_the_rule() {

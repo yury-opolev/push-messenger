@@ -100,11 +100,16 @@ When the bridge cannot tell whose message Claude works on, you are asked as for 
 
 - **After the bridge started again in the middle of a turn,** for example with `/mcp`. This lasts until your next prompt. It can also happen for your very first prompt, when Claude is faster than the bridge.
 - **When you quote a contact's message** with its first line in your own prompt. This lasts until your next prompt.
+- **When your prompt has no text,** for example only a picture. This lasts until your next prompt with text.
 - **When messages come together or begin late.** Then the rule of the stricter sender counts.
 
 The session keeps at most 32 messages of contacts that Claude has not begun. Then every other contact hears
 that too many wait. A message that joined other work counts as not begun, so the list can stay full. Start
 `claude-push` again to empty it.
+
+One such message of somebody else is enough to switch [`session`](#let-your-own-agents-work-without-asking)
+off: while it has not begun, you are asked for your own agents too. If it never begins, this lasts until you
+start `claude-push` again.
 
 Claude hears whether the server took its message. When it was refused, Claude gets the reason and does
 not count it as sent ([results](agent-bridge.md#21-bridge-actions)).
