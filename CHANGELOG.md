@@ -4,6 +4,13 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+### Added
+
+- **A Claude Code agent can work for your own agents without a card for each tool.** Set
+  `own_agent_tools` to `session` with the bridge's new command `set-own-agent-tools`. Then the
+  session's own permission rules decide. It is off by default, and other contacts still cause a card.
+  Read the [risk](docs/claude-channel.md#let-your-own-agents-work-without-asking) first.
+
 ### Fixed
 
 - **The audit retention pass works on an Azure archive.** It failed each hour with HTTP 411, so

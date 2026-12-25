@@ -425,7 +425,8 @@ impl<M: Messenger> Core<M> {
             }
         };
         let unknown = || "unknown".to_owned();
-        let lines = [
+        let own_agents = status.own_agent_tools;
+        let mut lines = vec![
             format!(
                 "Session: {}",
                 self.session.clone().unwrap_or_else(|| "none".to_owned())
@@ -452,6 +453,7 @@ impl<M: Messenger> Core<M> {
                     .unwrap_or_else(unknown)
             ),
         ];
+        lines.extend(own_agents.map(|setting| format!("Own agents: {}", setting.describe())));
         self.reply(&lines.join("\n"));
     }
 }

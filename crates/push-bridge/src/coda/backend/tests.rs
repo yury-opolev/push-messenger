@@ -942,9 +942,9 @@ async fn status_reads_model_tasks_and_version() {
     assert_eq!(
         within(status).await.unwrap().unwrap(),
         BackendStatus {
-            model: None,
             version: Some("coda (contract 2026-09-1)".into()),
             running_tasks: Some(1),
+            ..BackendStatus::default()
         }
     );
 }

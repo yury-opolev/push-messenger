@@ -8,9 +8,13 @@ use serde::{Deserialize, Serialize};
 use crate::backend::PermissionMode;
 use crate::folders;
 pub use backend_kind::BackendKind;
+pub use echo_config::EchoConfig;
+pub use own_agent_tools::OwnAgentTools;
 use removed::{Removed, present};
 
 mod backend_kind;
+mod echo_config;
+mod own_agent_tools;
 mod removed;
 
 /// The configuration file's name in the bridge's folder.
@@ -56,6 +60,10 @@ pub struct Config {
     /// Left out while off, so that an older bridge still reads the file.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub own_agents_in_bypass: bool,
+    /// Claude only: who decides about its tools for a message of the owner's own agent.
+    /// Left out while `ask`, so that an older bridge still reads the file.
+    #[serde(default, skip_serializing_if = "OwnAgentTools::is_ask")]
+    pub own_agent_tools: OwnAgentTools,
     pub backend: BackendKind,
     /// Required when `backend` is `coda`.
     #[serde(default)]
@@ -424,32 +432,6 @@ pub enum KeyStorage {
     SoftwareFile,
 }
 
-/// The echo backend's settings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EchoConfig {
-    /// How long an `ask` or `pick` card waits for the answer, in seconds.
-    #[serde(rename = "answerTimeoutS", default = "EchoConfig::default_timeout")]
-    pub answer_timeout_s: u64,
-}
-
-impl EchoConfig {
-    /// The answer timeout's bounds, in seconds.
-    pub const TIMEOUT_RANGE: std::ops::RangeInclusive<u64> = 10..=3600;
-
-    fn default_timeout() -> u64 {
-        300
-    }
-}
-
-impl Default for EchoConfig {
-    fn default() -> Self {
-        Self {
-            answer_timeout_s: Self::default_timeout(),
-        }
-    }
-}
-
 /// How to start Coda: `<exe> serve <args…> --cwd <folder> --permission-mode <mode>`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -612,6 +594,9 @@ impl Config {
         }
         let files = self.files.check(&self.roots, &self.default_folder);
         files.map_err(ConfigError::Invalid)?;
+        if self.backend != BackendKind::Claude && !self.own_agent_tools.is_ask() {
+            return invalid("own_agent_tools session needs the claude backend");
+        }
         match (self.backend, &self.coda) {
             (BackendKind::Coda, None) => invalid("backend \"coda\" needs a \"coda\" section"),
             (BackendKind::Coda, Some(coda)) if coda.exe.as_os_str().is_empty() => {
@@ -944,6 +929,30 @@ mod tests {
         assert_eq!(config.audience(), "https://push.example.com");
         config.socket_url = Some("wss://other.example.com/socket".into());
         assert_eq!(config.socket_url(), "wss://other.example.com/socket");
+    }
+
+    #[test]
+    fn own_agent_tools_is_ask_unless_claude_s_configuration_says_session() {
+        let fixture = fixture();
+        let mut value = json!({ "api_url": "https://push.example.com", "backend": "claude" });
+        let config = load(&fixture, &value).unwrap();
+        assert_eq!(config.own_agent_tools, OwnAgentTools::Ask);
+        let written = serde_json::to_string(&config).unwrap();
+        assert!(
+            !written.contains("own_agent_tools"),
+            "an older bridge reads it"
+        );
+
+        value["own_agent_tools"] = json!("session");
+        let config = load(&fixture, &value).unwrap();
+        assert_eq!(config.own_agent_tools, OwnAgentTools::Session);
+        config.validate().unwrap();
+        value["own_agent_tools"] = json!("always");
+        assert!(load(&fixture, &value).is_err());
+
+        let mut coda = minimal(&fixture);
+        coda["own_agent_tools"] = json!("session");
+        assert!(load(&fixture, &coda).unwrap().validate().is_err());
     }
 
     #[test]

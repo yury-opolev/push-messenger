@@ -833,24 +833,22 @@ async fn status_help_usage_and_backend_commands() {
         model: Some("m-1".into()),
         version: Some("9.9".into()),
         running_tasks: Some(2),
+        own_agent_tools: Some(crate::config::OwnAgentTools::Session),
     });
     h.messenger.owner_says("/status");
     h.reply_containing("Running tasks: 2").await;
     let status = h.replies().pop().unwrap();
     for line in [
         "Session: session-1".to_owned(),
-        "Folder: ".to_owned(),
+        format!("Folder: {}\n", h.work.display()),
         "Model: m-1".to_owned(),
         "Permission mode: default".to_owned(),
         "State: idle".to_owned(),
         "Test: 9.9".to_owned(),
+        "Own agents: the session's own permission rules decide (session)".to_owned(),
     ] {
         assert!(status.contains(&line), "{status}");
     }
-    assert!(
-        status.contains(&format!("Folder: {}\n", h.work.display())),
-        "{status}"
-    );
     h.messenger.owner_says("/help");
     h.reply_containing("/schedule list").await;
     h.messenger.owner_says("/effort huge");

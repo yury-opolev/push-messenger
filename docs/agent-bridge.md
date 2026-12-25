@@ -227,6 +227,7 @@ Create `%LOCALAPPDATA%\push-messenger\coda-bridge\config.json`. Every field:
 | `default_folder` | yes (`echo`: no) | the folder a new bridge starts in: a real folder inside `roots`; a relative path is relative to the first root | |
 | `default_permission_mode` | no | the mode of each new session: `default`, `acceptEdits`, `plan` or, with `coda` only, `bypassPermissions` ([yolo as the default](#yolo-as-the-default)) | `default` |
 | `own_agents_in_bypass` | no | "Who can message it in yolo mode": `true` lets in your own agents too ([yolo as the default](#yolo-as-the-default)) | `false` |
+| `own_agent_tools` | no | with `claude` only: who decides about tools for a message of your own agent, `ask` or `session` ([details](claude-channel.md#let-your-own-agents-work-without-asking)) | `ask` |
 | `backend` | yes | `coda`, `claude` ([Claude Code](claude-channel.md)) or `echo` (the [echo test agent](#19-echo-backend)) | |
 | `echo.answerTimeoutS` | no | with `echo`: how long an `ask` or `pick` card waits, 10 to 3600 seconds | `300` |
 | `coda.exe` | with `coda` | the path to `coda.exe` (a bare name is looked up on `PATH`) | |
@@ -361,6 +362,7 @@ push-agent-bridge [--dir <folder>] <command>
 | `enroll [--code <code> \| --code -]` | enrolls with the owner's one-time code and registers this device. The code comes from `--code -` (one line of standard input), `--code <code>` or `PUSH_AGENT_ENROLL_CODE`. An option wins over the variable. Prefer standard input: other programs of the same user can read arguments |
 | `setup` | sets a new agent up from one JSON object on standard input: writes `config.json`, makes the key and enrolls. It prints one line of JSON ([details](#setup-from-one-json-object)) |
 | `set-mode` | changes how Coda asks before it uses a tool, from one JSON object on standard input. It prints one line of JSON ([yolo as the default](#yolo-as-the-default)) |
+| `set-own-agent-tools` | chooses who decides about Claude's tools for messages of your own agents, from one JSON object on standard input. It prints one line of JSON, and a warning on standard error for `session` ([details](claude-channel.md#let-your-own-agents-work-without-asking)) |
 | `run` | runs the bridge until Ctrl-C (what the logon task runs) |
 | `status` | prints the configuration path (and what is wrong with it), the key and its thumbprint, the agent user, the device, the folder, the sessions per folder, voice (`off (no calls section)`, `off (no calls.adapter)`, the voice adapter's state such as `adapter ready (…)`, or configured in a build without voice; [details](#build-with-voice)) and the log's path; no secrets |
 | `pause [--reason <text>] [--drain-timeout <seconds>]` | asks the running bridge (through its [control channel](#14-control-channel-for-other-tools)) to [pause Coda for an upgrade](#15-upgrade-mode): Coda finishes its work (600 s at most by default), saves its state and is stopped; prints "Coda is paused; its program is released." once its program can be replaced. The bridge starts Coda again with its state once the program file changed, and holds the owner's texts meanwhile |

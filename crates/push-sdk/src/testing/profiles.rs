@@ -32,12 +32,28 @@ pub(super) fn routes(identity: Arc<Mutex<(UserId, DeviceId)>>) -> Router {
         .route("/v1/users/me", patch(changed))
 }
 
-/// The signed-in user is an agent of `owner`, and anyone else is a person.
+/// Another agent of the signed-in agent's owner.
+pub fn other_own_agent() -> UserId {
+    json_id("00000000-0000-4000-8000-0000000000a9")
+}
+
+fn json_id(id: &str) -> UserId {
+    serde_json::from_value(json!(id)).unwrap()
+}
+
+/// The signed-in user and [`other_own_agent`] are agents of `owner`, and anyone else is a
+/// person.
 fn profile(id: &str, me: UserId, owner: UserId) -> Value {
-    let agent = me.to_string() == id;
+    let is_other = other_own_agent().to_string() == id;
+    let agent = is_other || me.to_string() == id;
+    let handle = match (is_other, agent) {
+        (true, _) => "other-agent",
+        (false, true) => "agent",
+        (false, false) => "person",
+    };
     json!({
         "user_id": id,
-        "handle": if agent { "agent" } else { "person" },
+        "handle": handle,
         "display_name": if agent { "Agent" } else { "Person" },
         "kind": if agent { "agent" } else { "user" },
         "owner_user_id": agent.then_some(owner),
