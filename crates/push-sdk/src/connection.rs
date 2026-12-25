@@ -443,10 +443,7 @@ impl Connection {
                 return Err(lost(AfterClose::Reconnect, None, token));
             }
         };
-        let identify = Body::Identify(Identify {
-            token: token.clone(),
-            capabilities,
-        });
+        let identify = Body::Identify(Identify::new(token.clone(), capabilities));
         if send_now(&mut socket, identify).await.is_err() {
             return Err(lost(AfterClose::Reconnect, None, token));
         }

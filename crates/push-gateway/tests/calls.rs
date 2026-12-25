@@ -344,10 +344,7 @@ async fn calls_sync(stack: &Stack, gateway: usize, user: Uuid, device: Uuid) -> 
     let (token, _) = stack.issuer.issue(user, device, now());
     send(
         &mut socket,
-        Body::Identify(Identify {
-            token,
-            capabilities: vec![Capability::Calls.into()],
-        }),
+        Body::Identify(Identify::new(token, vec![Capability::Calls.into()])),
     )
     .await;
     let Body::Ready(ready) = next(&mut socket).await else {
@@ -769,7 +766,7 @@ async fn no_capable_device_is_unreachable_at_once() {
         &mut plain_socket,
         Body::Identify(Identify {
             token,
-            capabilities: Vec::new(),
+            ..Identify::default()
         }),
     )
     .await;
@@ -1257,10 +1254,7 @@ async fn calls_are_not_offered_when_message_svc_has_them_off() {
     let (token, _) = stack.issuer.issue(caller, caller_device, now());
     send(
         &mut socket,
-        Body::Identify(Identify {
-            token,
-            capabilities: vec![Capability::Calls.into()],
-        }),
+        Body::Identify(Identify::new(token, vec![Capability::Calls.into()])),
     )
     .await;
     let Body::Ready(ready) = next(&mut socket).await else {

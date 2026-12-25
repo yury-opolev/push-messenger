@@ -10,6 +10,10 @@ Notable changes for consumers of push-messenger. Newest first.
   `own_agent_tools` to `session` with the bridge's new command `set-own-agent-tools`. Then the
   session's own permission rules decide. It is off by default, and other contacts still cause a card.
   Read the [risk](docs/claude-channel.md#let-your-own-agents-work-without-asking) first.
+- **The gateway's log says how each connection ended.** Every socket gets one line "connection ended"
+  with a fixed reason, and an id that joins its lines. An app can send a random id for a visit in the
+  new optional field `Identify.session_id`; it is for the log only. The line "too many frames" is gone:
+  the end line has it, with the frames by kind. See [connection logs](docs/connection-logs.md).
 
 ### Fixed
 

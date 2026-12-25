@@ -178,6 +178,7 @@ async fn ready(url: &str, token: &str) -> Socket {
                 Body::Identify(Identify {
                     token: token.to_owned(),
                     capabilities: vec![Capability::Calls.into()],
+                    ..Identify::default()
                 }),
             )
             .await;

@@ -98,6 +98,11 @@ message Identify {
   // What this client can do. List CAPABILITY_CALLS only if the client can take calls (it
   // has call UI or a media helper): only such connections ring and may send call frames.
   repeated Capability capabilities = 2;
+  // A random id the app makes for one visit and keeps in memory only. It joins the
+  // connections of that visit in the gateway's log, and a person can send it in with a
+  // problem (docs/connection-logs.md). 16 bytes. For the log only: nothing may be decided
+  // by it.
+  optional bytes session_id = 3;
   // 14 and 15 held the DEV ONLY ids that let a local gateway skip the token (Plans 4 to
   // 7); 16 is private_reads: the device does not reveal reads to others.
   reserved 14, 15, 16;
