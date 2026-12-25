@@ -311,6 +311,8 @@ async fn it_says_what_it_cannot_do() {
 async fn a_contact_s_message_is_a_turn_with_gated_tools() {
     let mut fixture = Fixture::new().await;
     assert!(fixture.backend.accepts_contacts());
+    assert_eq!(fixture.decision().await, "ask", "no hook has spoken");
+    fixture.hook(json!({ "state": "idle" })).await;
     assert_eq!(fixture.decision().await, Value::Null);
     let prompt = fixture.contact_prompt("which version?");
     let pushed = fixture.hears().await["params"].clone();
@@ -350,6 +352,8 @@ async fn a_contact_s_message_is_a_turn_with_gated_tools() {
     prompt.await.unwrap().unwrap();
     assert_eq!(fixture.event().await, "I told them.");
     assert_eq!(fixture.event().await, "ended false");
+    assert_eq!(fixture.decision().await, "ask", "something may still run");
+    fixture.works_on(&json!("the owner's next prompt")).await;
     assert_eq!(fixture.decision().await, Value::Null);
 }
 
@@ -365,6 +369,7 @@ async fn a_contact_s_message_in_the_middle_of_other_work_ends_a_little_after_it(
     fixture.hook(json!({ "state": "idle" })).await;
     assert_eq!(fixture.decision().await, "ask");
     prompt.await.unwrap().unwrap();
+    fixture.works_on(&json!("the owner's next prompt")).await;
     assert_eq!(fixture.decision().await, Value::Null);
 }
 
@@ -479,8 +484,30 @@ async fn an_own_agent_s_rule_is_only_for_its_own_message() {
     assert_eq!(fixture.decision().await, "ask", "nothing has begun");
     fixture.works_on(&others).await;
     assert_eq!(fixture.decision().await, "ask");
+    fixture.hook(json!({ "state": "idle" })).await;
     fixture.works_on(&own).await;
     assert_eq!(fixture.decision().await, Value::Null);
     fixture.works_on(&others).await;
     assert_eq!(fixture.decision().await, "ask");
+}
+
+/// Given up, then begun: the next message is not held up, and the late one is still asked
+/// about with the right name.
+#[tokio::test(start_paused = true)]
+async fn a_message_that_begins_after_it_was_given_up_is_asked_about() {
+    let mut fixture = Fixture::new().await;
+    fixture.hook(json!({ "state": "idle" })).await;
+    let given_up = fixture.contact_prompt("which version?");
+    let late = fixture.hears().await["params"]["content"].clone();
+    fixture.hook(json!({ "state": "idle" })).await;
+    given_up.await.unwrap().unwrap();
+    let _next = fixture.prompt("the owner's");
+    let content = fixture.begins().await;
+    assert_eq!(content, "the owner's");
+    assert_eq!(fixture.decision().await, Value::Null);
+    fixture.hook(json!({ "state": "idle" })).await;
+    fixture.works_on(&late).await;
+    assert_eq!(fixture.decision().await, "ask");
+    let guest = fixture.backend.shared.channel.guest();
+    assert_eq!(guest.unwrap().name(), "@bob");
 }

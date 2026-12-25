@@ -262,6 +262,20 @@ async fn only_an_own_agent_works_without_asking_and_only_from_the_session_s_star
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_bridge_that_starts_in_the_middle_of_a_turn_asks_until_the_next_prompt() {
+    let world = World::new("claude").await;
+    let mut session = Session::start_with(&world.folder, "1").await;
+    let tool = json!({ "tool": "Bash", "mode": "bypassPermissions" });
+    let said = |answer: Value| answer["content"][0]["text"].as_str().unwrap().to_owned();
+    let asked = said(session.calls("before_tool", tool.clone()).await);
+    assert!(asked.contains("\"ask\""), "{asked}");
+    let prompt = json!({ "state": "busy", "prompt": "build it" });
+    session.calls("session_state", prompt).await;
+    assert_eq!(said(session.calls("before_tool", tool).await), "{}");
+    assert_eq!(session.end().await, Some(0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_second_session_is_told_that_the_agent_is_in_use() {
     let world = World::new("claude").await;
     let first = Session::start(&world.folder).await;

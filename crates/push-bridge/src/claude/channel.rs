@@ -15,6 +15,7 @@ use super::gate::{self, Guest, ToolUse};
 use super::messages::{
     self, PermissionParams, ReplyArguments, Sender, SessionState, StateArguments, ToolCall,
 };
+use super::work::Work;
 use crate::actions::Action;
 use crate::config::OwnAgentTools;
 use crate::tools::endpoint::ActionSink;
@@ -75,18 +76,8 @@ struct State {
     /// The session's folder, when its hooks ask before each tool.
     project: Option<PathBuf>,
     own_agent_tools: OwnAgentTools,
-    guest: Option<GuestTurn>,
-}
-
-/// The time that Claude works on a contact's message.
-struct GuestTurn {
-    guest: Guest,
-    /// What only this message holds.
-    mark: String,
-    /// The hook said that Claude works on it. Until then a hook may be about other work.
-    has_begun: bool,
-    /// What Claude works on now is this message, and no other one that came late.
-    is_current: bool,
+    /// Whose message Claude works on.
+    work: Work,
 }
 
 struct Shared {
@@ -175,8 +166,12 @@ impl Channel {
 
     /// The contact whose message Claude works on.
     pub fn guest(&self) -> Option<Guest> {
-        let state = self.state();
-        state.guest.as_ref().map(|turn| turn.guest.clone())
+        self.state().work.guest().cloned()
+    }
+
+    /// So many contacts' messages wait to be begun that the session takes no more.
+    pub fn is_full(&self) -> bool {
+        self.state().work.is_full()
     }
 
     /// Claude Code's version, once it has said it.
@@ -209,15 +204,10 @@ impl Channel {
     }
 
     /// Gives Claude a contact's message, framed; `mark` is in no other text. Until Claude is
-    /// done with it, its tools are the `guest`'s ([`gate`]).
+    /// done with it, its tools are the `guest`'s ([`gate`]), also when it begins late.
     pub fn push_contact_text(&self, framed: &str, mark: &str, guest: Guest) {
         self.set_busy();
-        self.state().guest = Some(GuestTurn {
-            guest,
-            mark: mark.to_owned(),
-            has_begun: false,
-            is_current: false,
-        });
+        self.state().work.push(mark, guest);
         self.send(messages::message(framed, Sender::Contact, false));
         let (channel, mark) = (self.clone(), mark.to_owned());
         tokio::spawn(async move {
@@ -238,9 +228,7 @@ impl Channel {
 
     /// The message with `mark` was pushed, and no hook has spoken of it yet.
     fn is_waiting_for(&self, mark: &str) -> bool {
-        let state = self.state();
-        let turn = state.guest.as_ref();
-        turn.is_some_and(|turn| turn.mark == mark && !turn.has_begun)
+        self.state().work.is_waiting_for(mark)
     }
 
     /// Answers a [`PermissionQuestion`]. Claude Code ignores an answer that comes after
@@ -264,10 +252,7 @@ impl Channel {
         self.state().has_hooks = true;
         match said.state {
             SessionState::Busy => {
-                if let Some(turn) = &mut self.state().guest {
-                    turn.is_current = said.prompt.contains(&turn.mark);
-                    turn.has_begun |= turn.is_current;
-                }
+                self.state().work.begin(&said.prompt);
                 self.set_busy();
             }
             SessionState::Idle => self.on_idle(said.last_text()),
@@ -277,11 +262,7 @@ impl Channel {
     /// Claude is done. A contact's message that it has not begun may still be on its way,
     /// or was part of the work that ended: a little later it was.
     fn on_idle(&self, text: Option<String>) {
-        let waiting = {
-            let state = self.state();
-            let turn = state.guest.as_ref().filter(|turn| !turn.has_begun);
-            turn.map(|turn| turn.mark.clone())
-        };
+        let waiting = self.state().work.stop();
         let Some(mark) = waiting else {
             return self.end_guest_turn(text);
         };
@@ -294,9 +275,9 @@ impl Channel {
         });
     }
 
-    /// Claude is idle, and works for no contact any more.
+    /// Claude is idle, and the bridge waits for no contact's message any more.
     fn end_guest_turn(&self, text: Option<String>) {
-        self.state().guest = None;
+        self.state().work.close();
         if !self.forward(FromClaude::Idle { text }) {
             self.set_idle();
         }
@@ -305,13 +286,7 @@ impl Channel {
     /// The hook's answer before Claude uses a tool.
     fn before_tool(&self, tool: &ToolUse) -> Value {
         let state = self.state();
-        let turn = state.guest.as_ref();
-        let guest = turn.map(|turn| &turn.guest);
-        // Until Claude begins with the message, the tool may be for somebody else's.
-        let own_agents = match turn {
-            Some(turn) if turn.is_current => state.own_agent_tools,
-            _ => OwnAgentTools::Ask,
-        };
+        let (guest, own_agents) = state.work.rule(state.own_agent_tools);
         let project = state.project.clone().unwrap_or_default();
         let verdict = gate::verdict(tool, guest, &project, own_agents);
         tool_text(&gate::hook_output(verdict, guest).to_string(), false)

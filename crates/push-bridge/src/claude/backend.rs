@@ -98,7 +98,7 @@ impl ClaudeBackend {
     /// when the bridge stops.
     async fn take_turn<T>(
         &self,
-        prepare: impl Future<Output = T>,
+        prepare: impl Future<Output = Result<T, BackendError>>,
         begin: impl FnOnce(&Shared, T) -> oneshot::Receiver<()>,
     ) -> Result<(), BackendError> {
         let next = async {
@@ -111,7 +111,7 @@ impl ClaudeBackend {
             () = self.stopped() => return Err(not_running()),
             next = next => next,
         };
-        let _ = begin(&self.shared, prepared).await;
+        let _ = begin(&self.shared, prepared?).await;
         Ok(())
     }
 
@@ -277,6 +277,15 @@ fn not_running() -> BackendError {
     }
 }
 
+fn full() -> BackendError {
+    BackendError {
+        method: "contact_prompt".to_owned(),
+        code: "too_many_waiting".to_owned(),
+        message: "too many messages wait in this session; try again later".to_owned(),
+        kind: ErrorKind::Refused,
+    }
+}
+
 #[async_trait::async_trait]
 impl Backend for ClaudeBackend {
     fn name(&self) -> &str {
@@ -306,7 +315,13 @@ impl Backend for ClaudeBackend {
         text: &str,
         taken: Taken,
     ) -> Result<(), BackendError> {
-        let confirmed = self.shared.confirms(contact, &info);
+        let confirmed = async {
+            if self.shared.channel.is_full() {
+                tracing::warn!(event = "claude_contacts_full");
+                return Err(full());
+            }
+            Ok(self.shared.confirms(contact, &info).await)
+        };
         self.take_turn(confirmed, |shared, is_confirmed| {
             let ended = shared.begin_contact(&info, text, is_confirmed);
             drop(taken);
@@ -354,7 +369,7 @@ impl Backend for ClaudeBackend {
 
     async fn prompt(&self, text: &str) -> Result<(), BackendError> {
         let recorded = self.recorded.load(Ordering::Relaxed);
-        self.take_turn(async {}, |shared, ()| shared.begin(text, recorded))
+        self.take_turn(async { Ok(()) }, |shared, ()| shared.begin(text, recorded))
             .await
     }
 

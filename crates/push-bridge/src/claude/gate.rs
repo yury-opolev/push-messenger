@@ -45,6 +45,17 @@ impl From<&ContactInfo> for Guest {
 }
 
 impl Guest {
+    /// Somebody whose message this process did not give to Claude.
+    pub const UNKNOWN: &Self = &Self::unknown();
+
+    pub const fn unknown() -> Self {
+        Self {
+            handle: None,
+            is_own_agent: false,
+            is_confirmed: false,
+        }
+    }
+
     /// The session's own rules decide about Claude's tools for this guest.
     fn has_session_rules(&self, own_agents: OwnAgentTools) -> bool {
         self.is_confirmed && own_agents == OwnAgentTools::Session
