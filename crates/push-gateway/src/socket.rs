@@ -92,7 +92,10 @@ impl ClientSocket {
                 self.read_failed(error).await;
                 Err(Closed)
             }
-            None => Err(Closed),
+            None => {
+                self.lost();
+                Err(Closed)
+            }
         }
     }
 
@@ -100,7 +103,7 @@ impl ClientSocket {
     /// too big); other read errors end it without a word, the peer being gone or broken.
     async fn read_failed(&mut self, error: axum::Error) {
         let Ok(error) = error.into_inner().downcast::<SocketError>() else {
-            return;
+            return self.lost();
         };
         match *error {
             SocketError::Capacity(_) => {
@@ -112,13 +115,17 @@ impl ClientSocket {
                 close_with(self, close).await;
             }
             // The usual end of a client that lost its network.
-            SocketError::Protocol(ProtocolError::ResetWithoutClosingHandshake) => {}
+            SocketError::Protocol(ProtocolError::ResetWithoutClosingHandshake) => self.lost(),
             SocketError::Protocol(_) | SocketError::Utf8(_) => {
                 self.log
                     .end(EndedBy::Server, EndReason::PROTOCOL_ERROR, None);
             }
-            _ => {}
+            _ => self.lost(),
         }
+    }
+
+    fn lost(&mut self) {
+        self.log.end(EndedBy::Lost, EndReason::LOST, None);
     }
 }
 

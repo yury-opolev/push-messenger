@@ -408,7 +408,7 @@ async fn one_visit_id_gives_all_connections_of_the_visit_in_order() {
 }
 
 #[tokio::test]
-async fn the_lines_hold_no_text_of_the_client_and_no_address() {
+async fn a_search_for_a_visit_finds_no_text_of_the_client_and_no_address() {
     let stack = stack().await;
     let (alice, alice_device) = person(&stack).await;
     let (bob, _) = person(&stack).await;
@@ -437,7 +437,16 @@ async fn the_lines_hold_no_text_of_the_client_and_no_address() {
     let ended = endings(&visit, 1).await;
     let expected = end("ready", "client", "client_closed", Some(1000));
     assert_eq!(told(&ended[0]), expected);
-    for line in lines_with(&visit) {
+    // The security event of a refused token holds the address, so it must not be found.
+    let broken = Body::Identify(Identify {
+        token: "a very private token".to_owned(),
+        ..Identify::default()
+    });
+    let (mut refused, refused_visit) = identifying(&stack, broken).await;
+    assert_eq!(close_code(&mut refused).await, 4001);
+    endings(&refused_visit, 1).await;
+    let found = [lines_with(&visit), lines_with(&refused_visit)];
+    for line in found.into_iter().flatten() {
         let line = line.to_string();
         for secret in ["very private", token.as_str(), "127.0.0.1"] {
             assert!(!line.contains(secret), "{line}");

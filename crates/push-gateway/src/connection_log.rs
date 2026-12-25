@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use push_proto::v1::frame::Body;
 use tokio::time::Instant;
+use tracing::field::DisplayValue;
 use uuid::Uuid;
 
 /// Why a connection ended. Only the names below exist, so no free text gets into the log.
@@ -19,6 +20,8 @@ pub(crate) struct EndReason(&'static str);
 impl EndReason {
     pub const CLIENT_CLOSED: Self = Self("client_closed");
     pub const LOST: Self = Self("lost");
+    /// The gateway dropped the connection without an ending: a fault of its own.
+    pub const ABORTED: Self = Self("aborted");
     pub const IDENTIFY_TIMEOUT: Self = Self("identify_timeout");
     pub const NOT_IDENTIFY: Self = Self("not_identify");
     pub const BAD_TOKEN: Self = Self("bad_token");
@@ -179,9 +182,13 @@ fn call_kind(body: &Body) -> Option<&'static str> {
 }
 
 /// Bounds the end lines of sockets that never proved who they are: nothing else limits how
-/// often a stranger opens one. Clones share the count.
+/// often a stranger opens one. Clones share the count. Sockets that sent `Identify` have a
+/// count of their own, so that silent ones cannot hide an app whose token has expired.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct StrangerLines(Arc<Mutex<Second>>);
+pub(crate) struct StrangerLines {
+    silent: Arc<Mutex<Second>>,
+    refused: Arc<Mutex<Second>>,
+}
 
 #[derive(Debug, Default)]
 struct Second {
@@ -194,8 +201,12 @@ impl StrangerLines {
     pub const PER_SECOND: u32 = 10;
 
     /// Whether a line may be written now; if so, how many were left out before it.
-    fn take(&self) -> Option<u64> {
-        let mut second = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+    fn take(&self, phase: Phase) -> Option<u64> {
+        let count = match phase {
+            Phase::Opened => &self.silent,
+            Phase::Identifying | Phase::Ready => &self.refused,
+        };
+        let mut second = count.lock().unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
         let is_over = second
             .started
@@ -221,11 +232,12 @@ pub(crate) struct ConnectionLog {
     /// Only for the log. The id that decides a takeover is another one.
     connection: Uuid,
     opened_at: Instant,
-    span: tracing::Span,
     visit: Visit,
     user: Option<Uuid>,
     device: Option<Uuid>,
     phase: Phase,
+    /// Whether calls and attachments are active.
+    offer: (bool, bool),
     /// The line of the first ending is written.
     has_ended: bool,
     received: FrameCounts,
@@ -235,21 +247,14 @@ pub(crate) struct ConnectionLog {
 
 impl ConnectionLog {
     pub fn open(strangers: StrangerLines) -> Self {
-        let connection = Uuid::new_v4();
-        // At the highest level, so that the ids are there whatever `RUST_LOG` leaves out.
-        let span = tracing::error_span!(
-            "connection",
-            %connection,
-            session = tracing::field::Empty
-        );
         Self {
-            connection,
+            connection: Uuid::new_v4(),
             opened_at: Instant::now(),
-            span,
             visit: Visit::None,
             user: None,
             device: None,
             phase: Phase::Opened,
+            offer: (false, false),
             has_ended: false,
             received: FrameCounts::default(),
             sent: 0,
@@ -257,9 +262,15 @@ impl ConnectionLog {
         }
     }
 
-    /// Puts the connection's ids on every line that is written inside it.
-    pub fn span(&self) -> tracing::Span {
-        self.span.clone()
+    /// For the few other lines about this connection. Never on a line with an IP address:
+    /// a search for the visit would lead to it.
+    pub fn connection(&self) -> Uuid {
+        self.connection
+    }
+
+    /// The visit id, if the client sent a usable one; see [`Self::connection`].
+    pub fn session(&self) -> Option<DisplayValue<Uuid>> {
+        self.visit.id().map(tracing::field::display)
     }
 
     /// The client sent `frame`; `None` when it cannot be read.
@@ -268,9 +279,6 @@ impl ConnectionLog {
         if let (Some(Body::Identify(identify)), Phase::Opened) = (frame, self.phase) {
             self.phase = Phase::Identifying;
             self.visit = Visit::of(identify.session_id.as_deref());
-            if let Some(id) = self.visit.id() {
-                self.span.record("session", tracing::field::display(id));
-            }
         }
     }
 
@@ -284,12 +292,18 @@ impl ConnectionLog {
         self.device = Some(device);
     }
 
-    /// The device may connect.
-    pub fn connected(&mut self, calls_active: bool, attachments_active: bool) {
+    /// The device may connect, and this is what the connection can use.
+    pub fn offered(&mut self, calls_active: bool, attachments_active: bool) {
+        self.offer = (calls_active, attachments_active);
+    }
+
+    /// The client has its `Ready`.
+    pub fn connected(&mut self) {
         self.phase = Phase::Ready;
+        let (calls_active, attachments_active) = self.offer;
         tracing::info!(
             connection = %self.connection,
-            session = self.visit.id().map(tracing::field::display),
+            session = self.session(),
             session_id_usable = self.visit.usable(),
             user = self.user.map(tracing::field::display),
             device = self.device.map(tracing::field::display),
@@ -307,7 +321,7 @@ impl ConnectionLog {
         }
         let lines_left_out = match self.user {
             Some(_) => 0,
-            None => match self.strangers.take() {
+            None => match self.strangers.take(self.phase) {
                 Some(left_out) => left_out,
                 None => return,
             },
@@ -316,7 +330,7 @@ impl ConnectionLog {
         let frames = is_flood.then(|| self.received.by_kind());
         tracing::info!(
             connection = %self.connection,
-            session = self.visit.id().map(tracing::field::display),
+            session = self.session(),
             session_id_usable = self.visit.usable(),
             user = self.user.map(tracing::field::display),
             device = self.device.map(tracing::field::display),
@@ -336,7 +350,7 @@ impl ConnectionLog {
 
 impl Drop for ConnectionLog {
     fn drop(&mut self) {
-        self.end(EndedBy::Lost, EndReason::LOST, None);
+        self.end(EndedBy::Server, EndReason::ABORTED, None);
     }
 }
 

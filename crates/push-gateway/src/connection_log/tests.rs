@@ -47,15 +47,22 @@ fn open() -> ConnectionLog {
 }
 
 #[test]
-fn a_socket_without_an_ending_is_lost() {
-    let lines = lines_of(|| drop(open()));
+fn a_socket_that_the_gateway_drops_is_aborted_and_not_lost() {
+    let lines = lines_of(|| {
+        let log = open();
+        let fault = std::panic::AssertUnwindSafe(move || {
+            let _log = log;
+            std::panic::resume_unwind(Box::new("a fault"));
+        });
+        assert!(std::panic::catch_unwind(fault).is_err());
+    });
     assert_eq!(lines.len(), 1);
     let line = &lines[0];
     assert_eq!(line["message"], "connection ended");
     assert_eq!(line["phase"], "opened");
     assert_eq!(
         (&line["ended_by"], &line["reason"]),
-        (&"lost".into(), &"lost".into())
+        (&"server".into(), &"aborted".into())
     );
     for absent in [
         "session",
@@ -95,7 +102,7 @@ fn only_16_bytes_are_a_visit_id() {
             let mut log = open();
             log.received(Some(&identify(sent.clone())));
             log.identified(Uuid::nil(), Uuid::nil());
-            log.connected(false, false);
+            log.connected();
         });
         assert_eq!(lines.len(), 2);
         for line in &lines {
@@ -154,6 +161,12 @@ async fn strangers_get_ten_lines_a_second_and_the_next_line_counts_the_rest() {
     };
     let lines = lines_of(|| (0..15).for_each(|_| stranger()));
     assert_eq!(lines.len(), 10);
+    let refused = || {
+        let mut log = ConnectionLog::open(strangers.clone());
+        log.received(Some(&identify(None)));
+    };
+    let lines = lines_of(|| (0..12).for_each(|_| refused()));
+    assert_eq!(lines.len(), 10, "silent sockets do not use these up");
     assert_eq!(lines_of(known).len(), 1, "a known device is not a stranger");
     tokio::time::advance(Duration::from_secs(1)).await;
     let lines = lines_of(|| (0..2).for_each(|_| stranger()));

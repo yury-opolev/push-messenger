@@ -34,9 +34,9 @@ use tonic::metadata::{Ascii, MetadataValue};
 use tonic::service::Interceptor;
 use tonic::service::interceptor::InterceptedService;
 use tonic::transport::{Channel, Endpoint};
-use tracing::Instrument;
 use uuid::Uuid;
 
+mod opening;
 mod shown;
 
 use crate::activity::ActivityLimiter;
@@ -396,9 +396,8 @@ async fn upgrade(
         .max_frame_size(MAX_WEBSOCKET_FRAME)
         .on_upgrade(move |socket| {
             let log = ConnectionLog::open(app.strangers.clone());
-            let span = log.span();
             let socket = ClientSocket::new(socket, log);
-            sessions.track_future(connection(socket, app, ip).instrument(span))
+            sessions.track_future(connection(socket, app, ip))
         })
 }
 
@@ -486,7 +485,7 @@ async fn converse(
     app: &App,
     ready: Body,
 ) -> Option<KickReason> {
-    if send(&mut connected.socket, ready).await.is_err() || connected.deliver().await.is_err() {
+    if connected.open(ready).await.is_err() {
         return None;
     }
     if connected.session.calls_active() && connected.attach().await.is_err() {
@@ -530,7 +529,7 @@ async fn converse(
                     // A frame of a feature that the connection does not serve.
                     Signal::Frame(_) => Ok(()),
                     Signal::Kick(reason) => {
-                        tracing::info!(device = %connected.device, ?reason, "connection kicked");
+                        connected.log_kick(reason);
                         close_with(&mut connected.socket, kick_close(reason)).await;
                         return Some(reason);
                     }
@@ -720,7 +719,7 @@ async fn identify(
             );
             socket
                 .log
-                .connected(offer.calls_active, offer.attachments_active);
+                .offered(offer.calls_active, offer.attachments_active);
             Some(Admitted {
                 claims,
                 membership,
@@ -1229,6 +1228,8 @@ impl Connected {
                 let delay = self.attach_retry.failed();
                 self.attach_retry_at = Some(Instant::now() + delay);
                 tracing::warn!(
+                    connection = %self.socket.log.connection(),
+                    session = self.socket.log.session(),
                     device = %self.device,
                     code = ?status.code(),
                     retry_in = ?delay,
@@ -1248,13 +1249,12 @@ impl Connected {
         let request = self.call_device();
         let mut messaging = self.messaging.clone();
         let device = self.device;
-        let task = async move {
+        app.sessions.spawn(async move {
             let call = messaging.call_detach(request);
             if !matches!(tokio::time::timeout(DETACH_TIMEOUT, call).await, Ok(Ok(_))) {
                 tracing::warn!(%device, "could not detach a closed connection from calls");
             }
-        };
-        app.sessions.spawn(task.in_current_span());
+        });
     }
 
     /// Counts a write (`Send`, `Edit`, `Delete`) against the user's quota. Over it, the
@@ -1361,7 +1361,7 @@ impl Connected {
             };
             let mut messaging = self.messaging.clone();
             let device = self.device;
-            let task = async move {
+            app.sessions.spawn(async move {
                 let call = messaging.activity(request);
                 if !matches!(
                     tokio::time::timeout(IDLE_ON_CLOSE_TIMEOUT, call).await,
@@ -1369,8 +1369,7 @@ impl Connected {
                 ) {
                     tracing::warn!(%device, "could not announce idle for a closed connection");
                 }
-            };
-            app.sessions.spawn(task.in_current_span());
+            });
         }
     }
 
@@ -1453,6 +1452,8 @@ impl Connected {
                     let delay = self.retry.failed();
                     self.retry_at = Some(Instant::now() + delay);
                     tracing::warn!(
+                        connection = %self.socket.log.connection(),
+                        session = self.socket.log.session(),
                         code = ?status.code(),
                         message = status.message(),
                         retry_in = ?delay,
