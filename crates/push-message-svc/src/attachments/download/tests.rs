@@ -16,7 +16,8 @@ use push_domain::{
 };
 use push_proto::internal::v1::attachments_server::Attachments as _;
 use push_proto::internal::v1::{
-    DownloadHead, DownloadRequest, UploadPart, UploadStart, download_part, upload_part,
+    DownloadCaller, DownloadHead, DownloadRequest, UploadPart, UploadStart, download_part,
+    upload_part,
 };
 use push_proto::v1::{AttachmentKind as WireKind, ErrorCode};
 use push_proto::{error_from_status, id_bytes};
@@ -224,6 +225,63 @@ impl World {
             .filter(wanted)
             .collect()
     }
+}
+
+/// Alice's download with her access token.
+fn by_token(world: &World, attachment: AttachmentId) -> DownloadRequest {
+    let (user, device) = world.alice;
+    DownloadRequest {
+        attachment_id: id_bytes(attachment.0),
+        caller: Some(DownloadCaller {
+            user_id: id_bytes(user.0),
+            device_id: id_bytes(device.0),
+            issued_at: world.clock.now().timestamp(),
+        }),
+        ..DownloadRequest::default()
+    }
+}
+
+#[tokio::test]
+async fn a_download_with_a_token_records_its_user_and_gets_the_time_of_a_new_link() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = world(&directory.path().join("blocked"), true).await;
+    let id = world.shared_file("a.pdf", PDF).await;
+
+    let (head, bytes, ended) = world.fetch(by_token(&world, id)).await.unwrap();
+
+    assert_eq!(bytes, PDF);
+    assert!(ended.is_none());
+    let new_link = world.clock.now() + TimeDelta::minutes(5);
+    assert_eq!(head.link_expires_at, new_link.timestamp_micros());
+    let records = world.queued(RecordKind::AttachmentAccessed).await;
+    let readers: Vec<_> = records.iter().map(|record| record.actor.id).collect();
+    assert_eq!(readers, [world.alice.0.0]);
+}
+
+#[tokio::test]
+async fn a_download_with_a_token_is_refused_for_blocked_content_and_beside_a_link() {
+    let directory = tempfile::tempdir().unwrap();
+    let list = directory.path().join("blocked");
+    let world = world(&list, false).await;
+    let id = world.shared_file("a.pdf", PDF).await;
+    let both = DownloadRequest {
+        caller: by_token(&world, id).caller,
+        ..world.link(id)
+    };
+    let both = world.fetch(both).await.unwrap_err();
+    assert_eq!(both.code(), Code::InvalidArgument);
+    let nameless = DownloadRequest {
+        attachment_id: vec![1],
+        ..by_token(&world, id)
+    };
+    let nameless = world.fetch(nameless).await.unwrap_err();
+    assert_eq!(nameless.code(), Code::NotFound);
+
+    std::fs::write(&list, hex(&digest_of(PDF))).unwrap();
+    world.blocklist.reload().unwrap();
+    let blocked = world.fetch(by_token(&world, id)).await.unwrap_err();
+    let error = error_from_status(&blocked);
+    assert_eq!(error.code(), ErrorCode::AttachmentBlocked);
 }
 
 fn digest_of(bytes: &[u8]) -> Vec<u8> {

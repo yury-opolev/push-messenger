@@ -143,6 +143,8 @@ spec:
               value: {{ int64 .bytesPerDay | quote }}
             - name: PUSH_ATTACHMENT_LINK_TTL_S
               value: {{ int64 .linkTtlSeconds | quote }}
+            - name: PUSH_ATTACHMENT_DOWNLOAD_METHODS
+              value: {{ join "," .download.methods | quote }}
             - name: PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES
               value: {{ int64 .maxConcurrentDecodes | quote }}
             - name: PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS

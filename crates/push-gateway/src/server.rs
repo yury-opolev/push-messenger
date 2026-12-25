@@ -40,7 +40,7 @@ mod opening;
 mod shown;
 
 use crate::activity::ActivityLimiter;
-use crate::attachments::{Apis, Attachments, DOWNLOADS_PER_USER, UserDownloads};
+use crate::attachments::{Apis, Attachments};
 use crate::config::{Config, messaging_token};
 use crate::connection_log::{ConnectionLog, EndReason, EndedBy, StrangerLines};
 use crate::drain::Drain;
@@ -215,13 +215,8 @@ pub async fn serve(
         sessions.clone(),
     );
     let listen_addr = config.listen_addr;
-    let attachments = config.attachments.then(|| Attachments {
-        api: attachments_api,
-        verifier: verifier.clone(),
-        max_bytes: config.attachment_max_bytes,
-        max_concurrent_requests: config.attachment_max_concurrent_requests,
-        downloads: UserDownloads::new(DOWNLOADS_PER_USER),
-    });
+    let attachments =
+        (config.attachments).then(|| Attachments::new(&config, attachments_api, verifier.clone()));
     let app = App {
         limits: Limits::new(Arc::new(RedisCounter::new(
             publisher.clone(),

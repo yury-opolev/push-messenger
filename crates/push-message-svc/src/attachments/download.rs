@@ -1,5 +1,6 @@
-//! Downloads (docs/attachments.md): the link's signature, the attachment it names for the
-//! user it was issued to, and the stored bytes, checked against their digest as they stream.
+//! Downloads (docs/attachments.md): who asks (the user of a signed link, or the caller of an
+//! access token), the attachment they may read, and the stored bytes, checked against their
+//! digest as they stream.
 
 use std::ops::Range;
 
@@ -10,7 +11,9 @@ use push_domain::{
     ScanState, Store, UserId,
 };
 use push_media::files::{download_file_name, stored_extension};
-use push_proto::internal::v1::{DownloadHead, DownloadPart, DownloadRequest, download_part};
+use push_proto::internal::v1::{
+    DownloadCaller, DownloadHead, DownloadPart, DownloadRequest, download_part,
+};
 use push_proto::v1::{self, ErrorCode};
 use push_proto::{error_status, id};
 use tonic::{Code, Status};
@@ -19,25 +22,38 @@ use uuid::Uuid;
 use super::{
     AttachmentSettings, AttachmentsApi, DownloadStream, chunks, link_refused, not_found, wire,
 };
-use crate::convert::{domain_error, micros};
+use crate::convert::{domain_error, invalid, micros};
 use crate::verify_stream::verified;
 use range::Slice;
 
 mod range;
 
-/// The principals of a link whose signature holds.
-struct Link {
-    attachment: AttachmentId,
-    user: UserId,
+/// Whom a download is for.
+enum Reader {
+    /// The user a link was issued to.
+    Member(UserId),
     /// The owner of an agent that an owner link was issued for.
-    owner: Option<UserId>,
+    Owner { owner: UserId, agent: UserId },
+    /// The user of an access token.
+    SignedIn(UserId),
 }
 
-impl Link {
-    /// Who reads: the owner of an owner link, else the user the link was issued to.
-    fn reader(&self) -> UserId {
-        self.owner.unwrap_or(self.user)
+impl Reader {
+    /// Who reads, for the audit trail.
+    fn user(&self) -> UserId {
+        match self {
+            Self::Member(user) | Self::SignedIn(user) => *user,
+            Self::Owner { owner, .. } => *owner,
+        }
     }
+}
+
+/// A download that was let in.
+struct Grant {
+    attachment: AttachmentId,
+    reader: Reader,
+    /// When the link expires, in microseconds; for a token, when a link issued now would.
+    expires_at: i64,
 }
 
 /// An owner link's signature is `owner.<owner uuid>.<mac>`; any other is a member's.
@@ -51,7 +67,7 @@ fn split_signature(signature: &str) -> Result<(Option<UserId>, &str), Status> {
 }
 
 /// The link of `request`, when its signature holds under the keys of `settings`.
-fn signed_link(settings: &AttachmentSettings, request: &DownloadRequest) -> Result<Link, Status> {
+fn signed_link(settings: &AttachmentSettings, request: &DownloadRequest) -> Result<Grant, Status> {
     let (Ok(attachment), Ok(user)) = (id(&request.attachment_id), id(&request.user_id)) else {
         return Err(link_refused());
     };
@@ -67,10 +83,14 @@ fn signed_link(settings: &AttachmentSettings, request: &DownloadRequest) -> Resu
     if !signed {
         return Err(link_refused());
     }
-    Ok(Link {
+    let agent = UserId(user);
+    Ok(Grant {
         attachment: AttachmentId(attachment),
-        user: UserId(user),
-        owner,
+        reader: match owner {
+            Some(owner) => Reader::Owner { owner, agent },
+            None => Reader::Member(agent),
+        },
+        expires_at: request.expires_at,
     })
 }
 
@@ -139,19 +159,16 @@ where
     C: Clock + 'static,
     N: Notifier + 'static,
 {
-    /// The download `request` asks for, when its link holds, its attachment is the user's to
-    /// read and the content is not blocked. The bytes are hashed as they stream, so stored
+    /// The download `request` asks for, when its link or its caller holds, its attachment is
+    /// theirs to read and the content is not blocked. The bytes are hashed as they stream, so stored
     /// bytes that are not the ones that were checked in end the stream with an error.
     pub(super) async fn download_parts(
         &self,
         request: DownloadRequest,
     ) -> Result<DownloadStream, Status> {
         let settings = self.settings()?;
-        let link = signed_link(settings, &request)?;
-        if request.expires_at <= micros(self.messaging.now()) {
-            return Err(link_refused());
-        }
-        let target = self.target(&link).await?;
+        let grant = self.granted(settings, &request).await?;
+        let target = self.target(&grant).await?;
         if let Some(refused) = refusal(settings, &target) {
             return Err(refused);
         }
@@ -159,7 +176,7 @@ where
             AttachmentKind::File => Slice::of(&request.range, target.size),
             _ => Slice::Whole,
         };
-        let head = head(&target, request.expires_at, &slice);
+        let head = head(&target, grant.expires_at, &slice);
         if slice == Slice::Unsatisfiable {
             return Ok(parts(head, None));
         }
@@ -171,7 +188,7 @@ where
         }
         let read = self.open(target.id, slice.part()).await?;
         self.messaging
-            .record_attachment_access(link.reader(), &target)
+            .record_attachment_access(grant.reader.user(), &target)
             .await
             .map_err(domain_error)?;
         // A range cannot be hashed whole; the encryption authenticates the segments it reads.
@@ -182,20 +199,48 @@ where
         Ok(parts(head, Some(body)))
     }
 
-    /// The attachment the link may read: for an owner link, one the owner may read through
+    /// Who may ask: the caller of an access token, or the holder of a link that holds and has
+    /// not expired. Never both.
+    async fn granted(
+        &self,
+        settings: &AttachmentSettings,
+        request: &DownloadRequest,
+    ) -> Result<Grant, Status> {
+        let now = self.messaging.now();
+        let Some(caller) = &request.caller else {
+            let grant = signed_link(settings, request)?;
+            return if grant.expires_at <= micros(now) {
+                Err(link_refused())
+            } else {
+                Ok(grant)
+            };
+        };
+        if !request.signature.is_empty() {
+            return Err(invalid("a caller and a link"));
+        }
+        let user = self.caller_of(caller).await?;
+        Ok(Grant {
+            attachment: AttachmentId(id(&request.attachment_id).map_err(|_| not_found())?),
+            reader: Reader::SignedIn(user),
+            expires_at: micros(now + settings.link_ttl),
+        })
+    }
+
+    async fn caller_of(&self, caller: &DownloadCaller) -> Result<UserId, Status> {
+        self.signed_in(&caller.user_id, &caller.device_id, caller.issued_at)
+            .await
+    }
+
+    /// The attachment the reader may have: for an owner link, one the owner may read through
     /// the agent.
-    async fn target(&self, link: &Link) -> Result<Attachment, Status> {
-        let found = match link.owner {
-            Some(owner) => {
-                self.messaging
-                    .owner_download_target(owner, link.user, link.attachment)
-                    .await
+    async fn target(&self, grant: &Grant) -> Result<Attachment, Status> {
+        let (svc, attachment) = (&self.messaging, grant.attachment);
+        let found = match grant.reader {
+            Reader::Member(user) => svc.download_target(attachment, user).await,
+            Reader::Owner { owner, agent } => {
+                svc.owner_download_target(owner, agent, attachment).await
             }
-            None => {
-                self.messaging
-                    .download_target(link.attachment, link.user)
-                    .await
-            }
+            Reader::SignedIn(user) => svc.token_download_target(user, attachment).await,
         };
         found.map_err(domain_error)?.ok_or_else(not_found)
     }

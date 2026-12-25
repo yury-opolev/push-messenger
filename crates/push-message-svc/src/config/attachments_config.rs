@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use push_credentials::Rejected;
+use push_proto::{DOWNLOAD_METHODS_VARIABLE, DownloadMethods};
 
 use super::{ConfigError, flag, number_in, problem, redacted, seconds_in};
 use crate::files_config::FilesConfig;
@@ -24,6 +25,8 @@ pub struct AttachmentsConfig {
     pub bytes_per_day: u64,
     /// How long a download link works (`PUSH_ATTACHMENT_LINK_TTL_S`).
     pub link_ttl: Duration,
+    /// The forms of download that links are issued for (`PUSH_ATTACHMENT_DOWNLOAD_METHODS`).
+    pub download_methods: DownloadMethods,
     /// Images decoded at once by this process
     /// (`PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES`).
     pub max_concurrent_decodes: usize,
@@ -48,6 +51,7 @@ impl Default for AttachmentsConfig {
             uploads_per_hour: 60,
             bytes_per_day: 200 * 1024 * 1024,
             link_ttl: Duration::from_secs(300),
+            download_methods: DownloadMethods::default(),
             max_concurrent_decodes: 1,
             max_concurrent_uploads: 8,
             link_key: None,
@@ -67,6 +71,7 @@ impl std::fmt::Debug for AttachmentsConfig {
             .field("uploads_per_hour", &self.uploads_per_hour)
             .field("bytes_per_day", &self.bytes_per_day)
             .field("link_ttl", &self.link_ttl)
+            .field("download_methods", &self.download_methods)
             .field("max_concurrent_decodes", &self.max_concurrent_decodes)
             .field("max_concurrent_uploads", &self.max_concurrent_uploads)
             .field("link_key", &self.link_key.as_ref().map(|_| "<redacted>"))
@@ -113,6 +118,17 @@ fn link_keys(
     Ok((link_key, secondary))
 }
 
+fn download_methods(
+    lookup: &impl Fn(&str) -> Option<String>,
+) -> Result<DownloadMethods, ConfigError> {
+    let value = lookup(DOWNLOAD_METHODS_VARIABLE);
+    DownloadMethods::from_setting(value.as_deref()).map_err(|error| ConfigError::Invalid {
+        name: DOWNLOAD_METHODS_VARIABLE,
+        value: value.unwrap_or_default(),
+        reason: error.to_string(),
+    })
+}
+
 impl AttachmentsConfig {
     pub(super) fn from_lookup(
         lookup: &impl Fn(&str) -> Option<String>,
@@ -153,6 +169,7 @@ impl AttachmentsConfig {
                 1..=u64::MAX,
             )?,
             link_ttl: seconds_in(lookup, "PUSH_ATTACHMENT_LINK_TTL_S", 300, 30..=3600)?,
+            download_methods: download_methods(lookup)?,
             max_concurrent_decodes: number_in(
                 lookup,
                 "PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES",

@@ -125,8 +125,10 @@ impl AgentOwnerApi for Stub {
             "attachment_link {agent} {conversation} {message} {attachment}"
         ));
         Ok(push_proto::v1::AttachmentLinkReply {
-            url: "/v1/attachments/signed".into(),
             expires_at: 1_790_000_000_000_000,
+            url_without_signature: "/v1/attachments/unsigned".into(),
+            signature: "signature".into(),
+            ..Default::default()
         })
     }
     async fn calls(
@@ -785,7 +787,8 @@ async fn the_owner_gets_a_scoped_attachment_link() {
     assert_eq!(
         reply,
         json!({
-            "url": "/v1/attachments/signed",
+            "url_without_signature": "/v1/attachments/unsigned",
+            "signature": "signature",
             "expires_at": "2026-09-21T14:13:20.000Z",
         })
     );

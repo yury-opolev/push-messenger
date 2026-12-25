@@ -552,6 +552,58 @@ async fn an_unclaimed_upload_cannot_be_downloaded<B: Backend>(backend: &B) {
     );
 }
 
+async fn a_sign_in_alone_downloads_what_a_link_would<B: Backend>(backend: &B) {
+    let (world, alice, bob, chat, receipt, ids) = chat_with_images(backend).await;
+    let carol = world.person().await;
+    let svc = &world.svc;
+    for reader in [&alice, &bob] {
+        let found = svc.token_download_target(reader.user, ids[0]).await;
+        assert_eq!(found.unwrap().map(|found| found.id), Some(ids[0]));
+    }
+    let unclaimed = upload(&world, &alice).await;
+    for (reader, attachment) in [
+        (&carol, ids[0]),
+        (&alice, unclaimed),
+        (&alice, AttachmentId::new()),
+    ] {
+        let found = svc.token_download_target(reader.user, attachment).await;
+        assert_eq!(found, Ok(None));
+    }
+    svc.delete_message(delete(&alice, chat, MessageRef::Id(receipt.message_id)))
+        .await
+        .unwrap();
+    let found = svc.token_download_target(bob.user, ids[0]).await;
+    assert_eq!(found, Ok(None));
+}
+
+/// An owner of two agents in the chat has what either may see, and no other owner has.
+async fn an_owner_downloads_what_one_of_their_agents_may_see<B: Backend>(backend: &B) {
+    let world = World::with_attachments(backend).await;
+    let (owner, other) = (world.person().await, world.person().await);
+    let (one, two, chat) = world.agents_chat(&owner).await;
+    let image = upload(&world, &one).await;
+    let sent = world.svc.send_message(images(&one, chat, "", &[image]));
+    sent.await.unwrap();
+    let svc = &world.svc;
+    let target = async |user| {
+        let found = svc.token_download_target(user, image).await.unwrap();
+        found.is_some()
+    };
+    assert!(target(owner.user).await);
+    assert!(!target(other.user).await);
+
+    // The message is outside what the first agent sees, then outside both.
+    world.set_visibility(chat, one.user, 2, None).await;
+    assert!(target(owner.user).await);
+    world.set_visibility(chat, two.user, 2, None).await;
+    assert!(!target(owner.user).await);
+
+    world.set_visibility(chat, two.user, 1, None).await;
+    assert!(target(owner.user).await);
+    svc.user_deleted(two.user).await.unwrap();
+    assert!(!target(owner.user).await);
+}
+
 pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
     case_list![
         a_message_claims_its_uploads_in_order,
@@ -574,5 +626,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         a_link_is_for_a_visible_message_and_its_own_attachment,
         no_link_for_a_deleted_message,
         an_unclaimed_upload_cannot_be_downloaded,
+        a_sign_in_alone_downloads_what_a_link_would,
+        an_owner_downloads_what_one_of_their_agents_may_see,
     ]
 }

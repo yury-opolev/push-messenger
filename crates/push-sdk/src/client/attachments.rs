@@ -1,9 +1,9 @@
 //! Image attachments (docs/attachments.md): messages with images are queued with their
-//! images and sent once the outbox has uploaded them; full images come through
-//! short-lived links.
+//! images and sent once the outbox has uploaded them; full images are downloaded with the
+//! access token, or through a short-lived link where an app needs a plain URL.
 
 use push_domain::{AttachmentId, ConversationId, MessageId};
-use push_proto::v1::{AttachmentLink as LinkRequest, request, response};
+use push_proto::v1::{AttachmentLink as LinkRequest, AttachmentLinkReply, request, response};
 
 use super::Client;
 use super::requests::unexpected;
@@ -59,21 +59,17 @@ impl Client {
     /// A short-lived link to the full image of `attachment` on `message` (one the user
     /// can read), as an absolute URL on the gateway's origin. Anyone holding it can fetch
     /// the image until it expires (5 minutes by default): never log or share it. Ask
-    /// again once it expired or a download answers 403.
+    /// again once it expired or a download answers 403. Code that fetches the bytes itself
+    /// uses [`Self::download_attachment`], which needs no link. `not_available` when the server
+    /// takes no signature in a URL.
     pub async fn attachment_link(
         &self,
         message: MessageId,
         attachment: AttachmentId,
     ) -> Result<AttachmentLink, SdkError> {
-        let body = request::Body::AttachmentLink(LinkRequest {
-            message_id: bytes(message.0),
-            attachment_id: bytes(attachment.0),
-        });
-        let response::Body::AttachmentLink(link) = self.request(body).await? else {
-            return Err(unexpected());
-        };
-        if !link.url.starts_with('/') {
-            return Err(unexpected());
+        let link = self.new_link(message, attachment).await?;
+        if link.url.is_empty() {
+            return Err(attachments_not_available());
         }
         Ok(AttachmentLink {
             url: self.inner.attachments.absolute(&link.url),
@@ -81,9 +77,29 @@ impl Client {
         })
     }
 
-    /// The full image or file of `attachment` on `message`: through a new link, renewed once
-    /// if the download is refused with 403 (the link expired, or the key that signed it was
-    /// rotated). When the store holds the attachment's metadata, the bytes must match its
+    /// A new link as the server gives it: the parts of a form that is off are empty.
+    pub(super) async fn new_link(
+        &self,
+        message: MessageId,
+        attachment: AttachmentId,
+    ) -> Result<AttachmentLinkReply, SdkError> {
+        let body = request::Body::AttachmentLink(LinkRequest {
+            message_id: bytes(message.0),
+            attachment_id: bytes(attachment.0),
+        });
+        let response::Body::AttachmentLink(link) = self.request(body).await? else {
+            return Err(unexpected());
+        };
+        let is_ours = |url: &str| url.is_empty() || url.starts_with('/');
+        if !is_ours(&link.url) || !is_ours(&link.url_without_signature) {
+            return Err(unexpected());
+        }
+        Ok(link)
+    }
+
+    /// The full image or file of `attachment` on `message`, fetched with the access token, so
+    /// no URL carries a credential. A server too old for that gets a new link, renewed once if
+    /// it is refused with 403. When the store holds the attachment's metadata, the bytes must match its
     /// size and SHA-256, and the response's `Content-Digest` must match them too: otherwise
     /// it fails with `integrity_error` and the app never sees the bytes. A 404 (`not_found`)
     /// means the attachment is gone: its message was deleted. A file still being scanned
@@ -641,7 +657,7 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn an_image_downloads_through_an_absolute_link_renewed_once_on_403() {
+    async fn on_an_older_server_an_image_downloads_through_a_link_renewed_once_on_403() {
         let mut f = Auto::start().await;
         let conversation = f.conversation().await;
         let image = png(9);
@@ -668,6 +684,8 @@ pub(super) mod tests {
             .attachments[0]
             .id;
 
+        let gets = &f.gateway.attachments.gets;
+        gets.links_only.store(true, Ordering::SeqCst);
         let link = f.client.attachment_link(message, attachment).await.unwrap();
         let origin = f
             .gateway

@@ -1,7 +1,7 @@
 //! Image attachments (docs/attachments.md): the images an app sends, the metadata and
 //! thumbnails messages carry, and the gateway's HTTP side, where images are uploaded
-//! (`POST /v1/attachments` with the access token) and downloaded through short-lived
-//! signed links.
+//! (`POST /v1/attachments`) and downloaded with the access token. An app that needs a plain
+//! URL asks for a short-lived signed link.
 //!
 //! The outbox uploads a message's images before it sends the message: each finished upload
 //! is recorded, so a restart never uploads an image twice, and the message is sent with
@@ -232,6 +232,17 @@ impl Failure {
     /// The access token was refused as expired: a refresh may fix it.
     pub fn token_expired(&self) -> bool {
         self.status == Some(401) && matches!(self.code.as_str(), "invalid_token" | "token_expired")
+    }
+
+    /// The server takes no access token for a download: it has that form switched off, or it is
+    /// older than it and refuses the request as a link without its signature.
+    pub fn wants_link(&self) -> bool {
+        self.link_refused() || (self.status == Some(403) && self.code == "download_method_off")
+    }
+
+    /// The link expired, or the key that signed it was rotated.
+    pub fn link_refused(&self) -> bool {
+        self.status == Some(403) && self.code == "forbidden"
     }
 
     pub fn into_error(self) -> SdkError {

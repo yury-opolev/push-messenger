@@ -79,9 +79,21 @@ where
         if start.kind() == AttachmentKind::File && !settings.files.enabled {
             return Err(not_available());
         }
-        let user = parse_id(&start.user_id, "user_id", UserId)?;
-        let device = parse_id(&start.device_id, "device_id", DeviceId)?;
-        let issued_at = DateTime::from_timestamp(start.issued_at, 0)
+        self.signed_in(&start.user_id, &start.device_id, start.issued_at)
+            .await
+    }
+
+    /// The user of an access token issued at `issued_at` (seconds), when `Identify` would
+    /// take their device.
+    pub(in crate::attachments) async fn signed_in(
+        &self,
+        user: &[u8],
+        device: &[u8],
+        issued_at: i64,
+    ) -> Result<UserId, Status> {
+        let user = parse_id(user, "user_id", UserId)?;
+        let device = parse_id(device, "device_id", DeviceId)?;
+        let issued_at = DateTime::from_timestamp(issued_at, 0)
             .ok_or_else(|| invalid("issued_at is out of range"))?;
         self.messaging
             .identify(device, user, issued_at)

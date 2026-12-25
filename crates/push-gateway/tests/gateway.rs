@@ -258,6 +258,7 @@ async fn stack_from(
         attachments: false,
         attachment_max_bytes: 10 * 1024 * 1024,
         attachment_max_concurrent_requests: 64,
+        attachment_download_methods: Default::default(),
         reload: reload.map(|path| push_credentials::ReloadSettings {
             interval: Duration::from_secs(1),
             files: [("PUSH_MESSAGING_TOKEN", path)].into_iter().collect(),

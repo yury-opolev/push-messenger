@@ -19,7 +19,7 @@ pub(super) async fn link_to(socket: &mut Socket, message_id: Vec<u8>, attachment
 }
 
 /// Waits for the ack of alice's send and returns the id of the message.
-async fn acked(socket: &mut Socket) -> Vec<u8> {
+pub(super) async fn acked(socket: &mut Socket) -> Vec<u8> {
     let Body::SendAck(SendAck { message_id, .. }) =
         wait_for(socket, |frame| matches!(frame, Body::SendAck(_))).await
     else {

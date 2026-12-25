@@ -11,6 +11,43 @@ use tokio::io::AsyncWriteExt;
 use crate::SdkError;
 use crate::attachments::{AttachmentApi, Failure};
 
+/// What a download fetches, and what lets it in. No `Debug`: each holds a credential.
+#[derive(Clone)]
+pub(crate) struct Source {
+    pub url: String,
+    pub credential: Credential,
+}
+
+/// What a download sends beside its URL.
+#[derive(Clone)]
+pub(crate) enum Credential {
+    AccessToken(String),
+    /// The signature of a link whose URL is without it.
+    Signature(String),
+    /// Nothing: the URL is a whole link.
+    InUrl,
+}
+
+impl Source {
+    pub fn link(url: String) -> Self {
+        Self {
+            url,
+            credential: Credential::InUrl,
+        }
+    }
+
+    /// `request` with the credential.
+    pub fn authorize(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match &self.credential {
+            Credential::AccessToken(token) => request.bearer_auth(token),
+            Credential::Signature(signature) => {
+                request.header(push_proto::SIGNATURE_HEADER, signature)
+            }
+            Credential::InUrl => request,
+        }
+    }
+}
+
 /// What a download is checked against: the attachment as the message carries it, when held.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Known {
@@ -50,15 +87,15 @@ fn storage(error: &std::io::Error) -> Fetch {
     )))
 }
 
-/// Fetches `url` into `sink` and checks it.
+/// Fetches `source` into `sink` and checks it.
 async fn stream<S: Sink>(
     api: &AttachmentApi,
-    url: &str,
+    source: &Source,
     known: &Known,
     sink: &mut S,
 ) -> Result<(), Fetch> {
     let mut transfer = api
-        .download(url, known.size)
+        .download(source, known.size)
         .await
         .map_err(Fetch::Refused)?;
     while let Some(chunk) = transfer.next().await.map_err(Fetch::Refused)? {
@@ -69,14 +106,14 @@ async fn stream<S: Sink>(
         .map_err(Fetch::Failed)
 }
 
-/// The bytes of `url`, checked.
+/// The bytes of `source`, checked.
 pub(crate) async fn fetch_bytes(
     api: AttachmentApi,
-    url: String,
+    source: Source,
     known: Known,
 ) -> Result<Vec<u8>, Fetch> {
     let mut bytes = Vec::new();
-    stream(&api, &url, &known, &mut bytes).await?;
+    stream(&api, &source, &known, &mut bytes).await?;
     Ok(bytes)
 }
 
@@ -153,12 +190,12 @@ async fn open_part(directory: &Path) -> Result<(tokio::fs::File, PathBuf), Fetch
 /// Writes the download to a temporary file, then moves it over the reserved `path`.
 async fn write_part(
     api: &AttachmentApi,
-    (url, known): (&str, &Known),
+    (source, known): (&Source, &Known),
     path: &Path,
 ) -> Result<(), Fetch> {
     let directory = path.parent().unwrap_or_else(|| Path::new("."));
     let (mut file, part) = open_part(directory).await?;
-    let written = stream(api, url, known, &mut file).await;
+    let written = stream(api, source, known, &mut file).await;
     let finished = match written {
         Ok(()) => file.flush().await.map_err(|error| storage(&error)),
         Err(fetch) => Err(fetch),
@@ -175,16 +212,16 @@ async fn write_part(
     }
     moved
 }
-/// Saves `url` in the destination's directory under a name that is free, and returns the
+/// Saves `source` in the destination's directory under a name that is free, and returns the
 /// path. Nothing is left behind when the download fails or does not pass its checks.
 pub(crate) async fn fetch_file(
     api: AttachmentApi,
-    url: String,
+    source: Source,
     known: Known,
     destination: Destination,
 ) -> Result<PathBuf, Fetch> {
     let path = reserve(&destination).await?;
-    match write_part(&api, (&url, &known), &path).await {
+    match write_part(&api, (&source, &known), &path).await {
         Ok(()) => Ok(path),
         Err(fetch) => {
             let _ = tokio::fs::remove_file(&path).await;
@@ -280,9 +317,8 @@ mod tests {
             directory: directory.clone(),
             name: "report.pdf".to_owned(),
         };
-        let saved = fetch_file(api, format!("{origin}/ok"), hello(), destination)
-            .await
-            .unwrap();
+        let source = Source::link(format!("{origin}/ok"));
+        let saved = fetch_file(api, source, hello(), destination).await.unwrap();
         assert_eq!(std::fs::read(&saved).unwrap(), b"hello");
         assert_eq!(
             std::fs::read(directory.join("report.pdf.part")).unwrap(),
@@ -307,8 +343,8 @@ mod tests {
             name,
         };
         for _ in 0..2 {
-            let url = format!("{origin}/ok");
-            let saved = fetch_file(api.clone(), url, hello(), destination.clone()).await;
+            let source = Source::link(format!("{origin}/ok"));
+            let saved = fetch_file(api.clone(), source, hello(), destination.clone()).await;
             assert_eq!(std::fs::read(saved.unwrap()).unwrap(), b"hello");
         }
         assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 2);
@@ -327,7 +363,7 @@ mod tests {
         let api = api.with_idle(Duration::from_millis(400));
 
         let mut stalled = api
-            .download(&format!("{origin}/stall"), None)
+            .download(&Source::link(format!("{origin}/stall")), None)
             .await
             .unwrap();
         assert_eq!(stalled.next().await.unwrap().unwrap(), b"ab");
@@ -337,9 +373,8 @@ mod tests {
 
         // Slower overall than the idle limit, but never silent for that long.
         let started = tokio::time::Instant::now();
-        let bytes = fetch_bytes(api, format!("{origin}/slow"), Known::default())
-            .await
-            .unwrap();
+        let source = Source::link(format!("{origin}/slow"));
+        let bytes = fetch_bytes(api, source, Known::default()).await.unwrap();
         assert_eq!(bytes, b"ababababab");
         assert!(started.elapsed() > Duration::from_millis(400));
     }
@@ -357,8 +392,9 @@ mod tests {
         );
         let (api, origin) = serve(router).await;
         let api = api.with_idle(Duration::from_millis(300));
-        let url = format!("{origin}/refused");
-        let outcome = tokio::time::timeout(Duration::from_secs(5), api.download(&url, None)).await;
+        let source = Source::link(format!("{origin}/refused"));
+        let download = api.download(&source, None);
+        let outcome = tokio::time::timeout(Duration::from_secs(5), download).await;
         let failure = outcome.expect("the error body is bounded").err().unwrap();
         assert_eq!(failure.status(), Some(403));
     }

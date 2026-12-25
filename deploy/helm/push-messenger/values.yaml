@@ -353,6 +353,12 @@ attachments:
   bytesPerDay: 209715200
   # How long a download link works, 30 to 3600 seconds.
   linkTtlSeconds: 300
+  # The forms of download that are taken (docs/attachments.md): token (Authorization: Bearer),
+  # header (a signed link with its signature in a request header) and query (a signed link with
+  # its signature in the URL, which a plain <img src> needs). At least one. Without query, no
+  # URL carries a credential that a proxy could log. Another form is refused with 403.
+  download:
+    methods: [token, header, query]
   # Images each message-svc replica decodes at once, 1 to 64; further uploads wait their
   # turn. Each may hold up to 12 x maxPixels bytes (480 MB at 40 MP): keep
   # messageSvc.resources.limits.memory above maxConcurrentDecodes x 12 x maxPixels

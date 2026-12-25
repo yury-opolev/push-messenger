@@ -20,6 +20,7 @@ pub mod internal {
 }
 
 mod codec;
+mod download_methods;
 mod fallback;
 mod file_fallback;
 mod identify;
@@ -31,6 +32,9 @@ pub use codec::{
     ERROR_TYPE_URL, FrameError, InvalidId, MAX_AGENT_BATCH_BYTES, MAX_FRAME_BYTES, carried_error,
     decode_frame, encode_frame, error_from_status, error_status, id, id_bytes, kick_channel,
     notify_channel, presence_conns_key, presence_state_key,
+};
+pub use download_methods::{
+    DOWNLOAD_METHODS_VARIABLE, DownloadMethods, InvalidDownloadMethods, SIGNATURE_HEADER,
 };
 pub use fallback::fallback_text;
 pub use file_fallback::attachments_fallback_text;

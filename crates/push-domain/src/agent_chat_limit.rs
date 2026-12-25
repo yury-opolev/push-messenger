@@ -20,7 +20,7 @@ pub struct AgentChatLimits {
     pub per_hour: u32,
 }
 
-/// What the limit needs of a [`Tx`].
+/// What a [`Tx`] knows of the chats of agents.
 #[async_trait]
 pub trait AgentChatTx: Send {
     /// When the `nth` newest message of the conversation was stored, by `seq`; 1 is the
@@ -31,6 +31,13 @@ pub trait AgentChatTx: Send {
         conversation: ConversationId,
         nth: NonZeroU32,
     ) -> DomainResult<Option<DateTime<Utc>>>;
+    /// The agents of `owner` that are or were members of the conversation, sorted; deleted
+    /// ones too.
+    async fn owned_agents_in(
+        &mut self,
+        conversation: ConversationId,
+        owner: UserId,
+    ) -> DomainResult<Vec<UserId>>;
 }
 
 impl AgentChatLimits {

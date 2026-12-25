@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use axum::http::HeaderName;
 use push_credentials::{AzureConfig, ConfigProblem, RedisTarget, azure_for};
+use push_proto::{DOWNLOAD_METHODS_VARIABLE, DownloadMethods};
 
 /// How the gateway runs. Read from the environment by [`Config::from_env`]:
 ///
@@ -33,6 +34,7 @@ use push_credentials::{AzureConfig, ConfigProblem, RedisTarget, azure_for};
 /// | `PUSH_ATTACHMENTS_ENABLED` | `true` or `false`: serve image attachments (docs/attachments.md): mount `POST /v1/attachments` and `GET /v1/attachments/{id}` beside `/v1/socket` and offer them in `Ready` when message-svc serves them too; off, clients without them see `[image]` text instead | `false` |
 /// | `PUSH_ATTACHMENT_MAX_BYTES` | the largest upload body in bytes, refused with 413 before message-svc sees more; 1 to 104857600 | `10485760` |
 /// | `PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS` | attachment requests (uploads and downloads together) served at once, each until its response body is sent; one more is answered 503 with `Retry-After: 1`; 1 to 4096 | `64` |
+/// | `PUSH_ATTACHMENT_DOWNLOAD_METHODS` | the forms of download that are taken, one or more of `token` (`Authorization: Bearer`), `header` (a link with its signature in `X-Attachment-Signature`) and `query` (a link with its signature in the URL); another form is refused with 403. message-svc needs the same value | `token,header,query` |
 /// | `PUSH_SECRET_RELOAD` | `true` or `false`: read `PUSH_MESSAGING_TOKEN_FILE` again while running, so a rotation needs no restart (a mounted Secret's atomic update); the token must then come from its `_FILE`, and the health listener serves `/metrics` | `false` |
 /// | `PUSH_SECRET_RELOAD_INTERVAL_SECONDS` | reload only: how often the file is read, 1 to 3600 | `30` |
 ///
@@ -68,6 +70,8 @@ pub struct Config {
     pub attachment_max_bytes: u64,
     /// Attachment requests served at once.
     pub attachment_max_concurrent_requests: usize,
+    /// The forms of download that are taken.
+    pub attachment_download_methods: DownloadMethods,
     /// Runtime reload of the token file (`PUSH_SECRET_RELOAD`); none: read once.
     pub reload: Option<push_credentials::ReloadSettings>,
 }
@@ -98,6 +102,10 @@ impl std::fmt::Debug for Config {
                 "attachment_max_concurrent_requests",
                 &self.attachment_max_concurrent_requests,
             )
+            .field(
+                "attachment_download_methods",
+                &self.attachment_download_methods,
+            )
             .field("reload", &self.reload)
             .finish()
     }
@@ -113,6 +121,30 @@ pub enum ConfigError {
         value: String,
         reason: String,
     },
+}
+
+fn max_concurrent_requests(lookup: &impl Fn(&str) -> Option<String>) -> Result<usize, ConfigError> {
+    const NAME: &str = "PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS";
+    let requests: usize = parsed(lookup, NAME, 64)?;
+    if (1..=4096).contains(&requests) {
+        return Ok(requests);
+    }
+    Err(ConfigError::Invalid {
+        name: NAME,
+        value: requests.to_string(),
+        reason: "use 1 to 4096 requests".to_owned(),
+    })
+}
+
+fn download_methods(
+    lookup: &impl Fn(&str) -> Option<String>,
+) -> Result<DownloadMethods, ConfigError> {
+    let value = lookup(DOWNLOAD_METHODS_VARIABLE);
+    DownloadMethods::from_setting(value.as_deref()).map_err(|error| ConfigError::Invalid {
+        name: DOWNLOAD_METHODS_VARIABLE,
+        value: value.unwrap_or_default(),
+        reason: error.to_string(),
+    })
 }
 
 impl Config {
@@ -159,15 +191,6 @@ impl Config {
                 name: "PUSH_ATTACHMENT_MAX_BYTES",
                 value: attachment_max_bytes.to_string(),
                 reason: "use 1 to 104857600 bytes".to_owned(),
-            });
-        }
-        let attachment_max_concurrent_requests: usize =
-            parsed(&lookup, "PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS", 64)?;
-        if !(1..=4096).contains(&attachment_max_concurrent_requests) {
-            return Err(ConfigError::Invalid {
-                name: "PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS",
-                value: attachment_max_concurrent_requests.to_string(),
-                reason: "use 1 to 4096 requests".to_owned(),
             });
         }
         match lookup("PUSH_DEV_AUTH").as_deref() {
@@ -230,7 +253,8 @@ impl Config {
             call_attempts_per_hour,
             attachments: true_or_false(&lookup, "PUSH_ATTACHMENTS_ENABLED")?,
             attachment_max_bytes,
-            attachment_max_concurrent_requests,
+            attachment_max_concurrent_requests: max_concurrent_requests(&lookup)?,
+            attachment_download_methods: download_methods(&lookup)?,
             reload,
         })
     }
@@ -539,6 +563,23 @@ mod tests {
                 ),
                 "{value:?}"
             );
+        }
+    }
+
+    #[test]
+    fn every_form_of_download_is_taken_unless_fewer_are_listed() {
+        let with = |value| {
+            let mut variables = REQUIRED.to_vec();
+            variables.push(("PUSH_ATTACHMENT_DOWNLOAD_METHODS", value));
+            config(&variables)
+        };
+        let all = config(&REQUIRED).unwrap().attachment_download_methods;
+        assert_eq!(all, DownloadMethods::default());
+        let fewer = with("token,header").unwrap().attachment_download_methods;
+        assert!(fewer.token && fewer.header && !fewer.query);
+        for value in ["", "cookie"] {
+            let refused = with(value).unwrap_err().to_string();
+            assert!(refused.contains("PUSH_ATTACHMENT_DOWNLOAD_METHODS"));
         }
     }
 

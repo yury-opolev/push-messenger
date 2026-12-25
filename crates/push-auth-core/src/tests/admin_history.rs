@@ -172,6 +172,7 @@ impl AgentOwnerApi for Recording {
         Ok(push_proto::v1::AttachmentLinkReply {
             url: "/v1/attachments/signed".into(),
             expires_at: 1_790_000_000_000_000,
+            ..Default::default()
         })
     }
     async fn calls(
