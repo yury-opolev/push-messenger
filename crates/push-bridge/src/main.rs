@@ -165,8 +165,7 @@ async fn perform(dir: &Path, command: Command) -> Result<(), Failure> {
             let code = read_process_code(&code).map_err(Failure::general)?;
             enroll(dir, &code).await
         }
-        Command::Setup => json_commands::setup(dir).await,
-        Command::SetMode => json_commands::set_mode(dir),
+        Command::Json(command) => json_commands::run(dir, command).await,
         other => perform_service(dir, other).await,
     }
 }
@@ -191,8 +190,7 @@ async fn perform_service(dir: &Path, command: Command) -> Result<(), Failure> {
         | Command::Thumbprint
         | Command::Status
         | Command::Enroll { .. }
-        | Command::Setup
-        | Command::SetMode => Ok(()),
+        | Command::Json(_) => Ok(()),
     }
 }
 
@@ -445,7 +443,7 @@ async fn enroll(dir: &Path, code: &str) -> Result<(), Failure> {
 /// Runs the bridge; `claude` is the session that started it, for the Claude backend.
 async fn run(dir: &Path, claude: Option<Channel>) -> Result<(), Failure> {
     let config = load_config(dir, true)?;
-    claude_channel::check_backend(config.backend, claude.is_some())?;
+    claude_channel::prepare(&config, claude.as_ref())?;
     start_logging(dir)?;
     let key = open_key(&config.key, dir, false).map_err(Failure::key)?;
     let state = load_state(dir)?;

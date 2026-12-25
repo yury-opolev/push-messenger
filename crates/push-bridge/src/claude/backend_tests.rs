@@ -5,6 +5,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
 
 use super::*;
 use crate::backend::PermissionMode;
+use crate::config::OwnAgentTools;
 
 /// The backend with a session that says what a test tells it to.
 struct Fixture {
@@ -59,11 +60,19 @@ impl Fixture {
     }
 
     fn contact_prompt(&self, text: &str) -> tokio::task::JoinHandle<Result<(), BackendError>> {
+        self.prompt_of(true, text)
+    }
+
+    fn prompt_of(
+        &self,
+        is_own_agent: bool,
+        text: &str,
+    ) -> tokio::task::JoinHandle<Result<(), BackendError>> {
         let (backend, text) = (Arc::clone(&self.backend), text.to_owned());
         let info = ContactInfo {
             handle: Some("bob".into()),
             agent: true,
-            is_own_agent: true,
+            is_own_agent,
             recorded: false,
             undelivered: None,
         };
@@ -289,7 +298,11 @@ async fn it_says_what_it_cannot_do() {
     assert!(stop.to_string().contains("Press Esc in its terminal"));
     assert!(backend.steer("x").await.is_err());
     assert!(backend.command(BackendCommand::Compact).await.is_err());
-    assert_eq!(backend.status().await.unwrap(), BackendStatus::default());
+    let status = BackendStatus {
+        own_agent_tools: Some(OwnAgentTools::Ask),
+        ..BackendStatus::default()
+    };
+    assert_eq!(backend.status().await.unwrap(), status);
     let pending = backend.pending_messages(None, None).await.unwrap();
     assert!(pending == PendingMessages::default());
 }
@@ -298,6 +311,9 @@ async fn it_says_what_it_cannot_do() {
 async fn a_contact_s_message_is_a_turn_with_gated_tools() {
     let mut fixture = Fixture::new().await;
     assert!(fixture.backend.accepts_contacts());
+    assert_eq!(fixture.decision().await, "ask", "no hook has spoken");
+    fixture.works_on(&json!("the owner's")).await;
+    fixture.hook(json!({ "state": "idle" })).await;
     assert_eq!(fixture.decision().await, Value::Null);
     let prompt = fixture.contact_prompt("which version?");
     let pushed = fixture.hears().await["params"].clone();
@@ -337,6 +353,8 @@ async fn a_contact_s_message_is_a_turn_with_gated_tools() {
     prompt.await.unwrap().unwrap();
     assert_eq!(fixture.event().await, "I told them.");
     assert_eq!(fixture.event().await, "ended false");
+    assert_eq!(fixture.decision().await, "ask", "something may still run");
+    fixture.works_on(&json!("the owner's next prompt")).await;
     assert_eq!(fixture.decision().await, Value::Null);
 }
 
@@ -352,6 +370,7 @@ async fn a_contact_s_message_in_the_middle_of_other_work_ends_a_little_after_it(
     fixture.hook(json!({ "state": "idle" })).await;
     assert_eq!(fixture.decision().await, "ask");
     prompt.await.unwrap().unwrap();
+    fixture.works_on(&json!("the owner's next prompt")).await;
     assert_eq!(fixture.decision().await, Value::Null);
 }
 
@@ -388,4 +407,131 @@ async fn claude_writes_to_others_through_the_bridge() {
         .says(json!({ "id": 4, "method": "tools/call", "params": wrong }))
         .await;
     assert_eq!(fixture.hears().await["result"]["isError"], true);
+}
+
+impl Fixture {
+    fn chooses_session(&self) {
+        let channel = &self.backend.shared.channel;
+        channel.set_own_agent_tools(OwnAgentTools::Session);
+    }
+
+    /// The core's answer when a turn of an own agent begins.
+    async fn core_says(&mut self, is_confirmed: bool) {
+        loop {
+            let event = self.events.recv().await.unwrap();
+            if let BackendEvent::OwnAgentTurn { confirm, .. } = event {
+                return confirm.send(is_confirmed).unwrap();
+            }
+        }
+    }
+
+    /// Claude begins with the text that was pushed; the text.
+    async fn begins(&mut self) -> Value {
+        let content = self.hears().await["params"]["content"].clone();
+        self.works_on(&content).await;
+        content
+    }
+
+    async fn works_on(&mut self, content: &Value) {
+        self.hook(json!({ "state": "busy", "prompt": content }))
+            .await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn with_session_each_guest_still_has_its_own_rule() {
+    let mut fixture = Fixture::new().await;
+    fixture.chooses_session();
+    for (is_own_agent, is_confirmed, decision) in [
+        (true, true, Value::Null),
+        (true, false, json!("ask")),
+        (false, false, json!("ask")),
+    ] {
+        let prompt = fixture.prompt_of(is_own_agent, "which version?");
+        if is_own_agent {
+            fixture.core_says(is_confirmed).await;
+        }
+        fixture.begins().await;
+        assert_eq!(fixture.decision().await, decision);
+        fixture.hook(json!({ "state": "idle" })).await;
+        prompt.await.unwrap().unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_an_answer_of_the_core_an_own_agent_s_tools_ask() {
+    let mut fixture = Fixture::new().await;
+    fixture.chooses_session();
+    let _prompt = fixture.prompt_of(true, "which version?");
+    fixture.begins().await;
+    assert_eq!(fixture.decision().await, "ask");
+}
+
+/// Claude begins late with a message that the bridge gave up. It must not get the rule of
+/// the own agent whose message was pushed since.
+#[tokio::test(start_paused = true)]
+async fn an_own_agent_s_rule_is_only_for_its_own_message() {
+    let mut fixture = Fixture::new().await;
+    fixture.chooses_session();
+    fixture.hook(json!({ "state": "idle" })).await;
+    let given_up = fixture.prompt_of(false, "from somebody else");
+    let others = fixture.hears().await["params"]["content"].clone();
+    fixture.hook(json!({ "state": "idle" })).await;
+    given_up.await.unwrap().unwrap();
+
+    let _own = fixture.prompt_of(true, "from an own agent");
+    fixture.core_says(true).await;
+    let own = fixture.hears().await["params"]["content"].clone();
+    assert_eq!(fixture.decision().await, "ask", "nothing has begun");
+    fixture.works_on(&others).await;
+    assert_eq!(fixture.decision().await, "ask");
+    fixture.hook(json!({ "state": "idle" })).await;
+    fixture.works_on(&own).await;
+    assert_eq!(fixture.decision().await, Value::Null);
+    fixture.works_on(&others).await;
+    assert_eq!(fixture.decision().await, "ask");
+}
+
+/// Given up, then begun: the next message is not held up, and the late one is still asked
+/// about with the right name.
+#[tokio::test(start_paused = true)]
+async fn a_message_that_begins_after_it_was_given_up_is_asked_about() {
+    let mut fixture = Fixture::new().await;
+    fixture.hook(json!({ "state": "idle" })).await;
+    let given_up = fixture.contact_prompt("which version?");
+    let late = fixture.hears().await["params"]["content"].clone();
+    fixture.hook(json!({ "state": "idle" })).await;
+    given_up.await.unwrap().unwrap();
+    let _next = fixture.prompt("the owner's");
+    let content = fixture.begins().await;
+    assert_eq!(content, "the owner's");
+    assert_eq!(fixture.decision().await, Value::Null);
+    fixture.hook(json!({ "state": "idle" })).await;
+    fixture.works_on(&late).await;
+    assert_eq!(fixture.decision().await, "ask");
+    let guest = fixture.backend.shared.channel.guest();
+    assert_eq!(guest.unwrap().name(), "@bob");
+}
+
+/// The owner types in the terminal while the core is asked: the message waits for the end of
+/// that work, and the core is asked again.
+#[tokio::test(start_paused = true)]
+async fn a_message_does_not_join_work_that_began_during_the_check() {
+    let mut fixture = Fixture::new().await;
+    fixture.chooses_session();
+    let _prompt = fixture.prompt_of(true, "which version?");
+    let event = fixture.events.recv().await.unwrap();
+    let BackendEvent::OwnAgentTurn { confirm, .. } = event else {
+        panic!("{event:?}");
+    };
+    fixture.works_on(&json!("typed in the terminal")).await;
+    confirm.send(true).unwrap();
+    let early = tokio::time::timeout(Duration::from_secs(600), fixture.hears()).await;
+    assert!(early.is_err(), "Claude works for the owner");
+    assert_eq!(fixture.decision().await, Value::Null);
+
+    fixture.hook(json!({ "state": "idle" })).await;
+    fixture.core_says(true).await;
+    fixture.begins().await;
+    assert_eq!(fixture.decision().await, Value::Null);
 }

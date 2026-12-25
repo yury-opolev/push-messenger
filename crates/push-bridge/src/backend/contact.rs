@@ -1,6 +1,10 @@
 //! What the core tells a backend about an accepted contact and their text.
 
+use std::fmt;
+
 use tokio::sync::oneshot;
+
+use super::{BackendEvent, Length};
 
 /// An accepted contact the core passed to [`super::Backend::contact_prompt`]: an opaque id the
 /// backend hands back in its contact events.
@@ -25,4 +29,60 @@ pub struct ContactInfo {
     pub recorded: bool,
     /// One line about a message of the agent in this chat that was not delivered.
     pub undelivered: Option<String>,
+}
+
+impl BackendEvent {
+    /// The events about a contact for `Debug`, without their texts.
+    pub(super) fn fmt_contact_event(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ContactReply { text, .. } => {
+                write!(formatter, "ContactReply({:?})", Length(text))
+            }
+            Self::ContactRequest { request, .. } => {
+                write!(formatter, "ContactRequest({:?})", request.kind)
+            }
+            _ => formatter.write_str("OwnAgentTurn"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::{BackendRequest, RequestKind, Responder};
+
+    #[test]
+    fn the_events_about_a_contact_show_no_text() {
+        let contact = ContactId("u-1".into());
+        let reply = BackendEvent::ContactReply {
+            contact: contact.clone(),
+            text: "a private reply".into(),
+        };
+        let kind = RequestKind::Question {
+            question: "a private question".into(),
+            options: Vec::new(),
+            multi_select: false,
+            allow_free_text: true,
+        };
+        let request = BackendEvent::ContactRequest {
+            contact: contact.clone(),
+            request: BackendRequest {
+                kind,
+                responder: Responder::new().0,
+            },
+        };
+        let turn = BackendEvent::OwnAgentTurn {
+            contact,
+            confirm: oneshot::channel().0,
+        };
+        for (event, name) in [
+            (reply, "ContactReply"),
+            (request, "ContactRequest"),
+            (turn, "OwnAgentTurn"),
+        ] {
+            let shown = format!("{event:?}");
+            assert!(shown.starts_with(name), "{shown}");
+            assert!(!shown.contains("private"), "{shown}");
+        }
+    }
 }
