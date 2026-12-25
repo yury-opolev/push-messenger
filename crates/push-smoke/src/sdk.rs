@@ -315,13 +315,8 @@ pub(crate) async fn images(target: &Target, auth: &Auth<'_>) -> anyhow::Result<(
         downloaded.len()
     ));
 
-    let link = gus
-        .client
-        .attachment_link(message, attachment.id)
-        .await
-        .context("gus asks for a link to the image")?;
-    fetch_through_link(target, &link.url, &downloaded, "image/png").await?;
-    sdk_step("the image's link serves it as image/png with nosniff; a tampered link is refused");
+    let named = (message, attachment.id);
+    check_link(target, &gus, named, (&downloaded, "image/png")).await?;
     let _ = (fay.database, gus.database, fay.password, gus.password);
     Ok(())
 }
@@ -390,6 +385,29 @@ fn check_png(bytes: &[u8]) -> anyhow::Result<()> {
 fn sha256(bytes: &[u8]) -> Vec<u8> {
     use sha2::Digest;
     sha2::Sha256::digest(bytes).to_vec()
+}
+
+/// Asks for a link to the attachment and fetches it ([`fetch_through_link`]). A deployment may
+/// take no signature in a URL; then there is no such link to check.
+async fn check_link(
+    target: &Target,
+    app: &App,
+    (message, attachment): (push_sdk::MessageId, push_sdk::AttachmentId),
+    (bytes, media_type): (&[u8], &str),
+) -> anyhow::Result<()> {
+    let link = match app.client.attachment_link(message, attachment).await {
+        Ok(link) => link,
+        Err(error) if error.code() == "not_available" => {
+            sdk_step("links with a signature in the URL are off here: not checked");
+            return Ok(());
+        }
+        Err(error) => return Err(error).context("ask for a link to the attachment"),
+    };
+    fetch_through_link(target, &link.url, bytes, media_type).await?;
+    sdk_step(&format!(
+        "the link serves it as {media_type} with nosniff; a tampered link is refused"
+    ));
+    Ok(())
 }
 
 /// Fetches the attachment through `url` with no token, as a browser would: 200, its bytes,

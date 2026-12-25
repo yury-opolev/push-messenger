@@ -7,6 +7,7 @@
 //! message-svc holds the key: it issues links (`AttachmentLink`) and verifies them on
 //! download, so a download by link needs no bearer token. A download by access token has no
 //! link: the gateway names its caller.
+//! The gateway may take `sig` from a request header instead.
 //! Owner links use `sig=owner.<owner uuid>.<mac>`, authenticating the same fields plus
 //! `|owner|<owner uuid>`; downloads also recheck that ownership.
 
@@ -189,7 +190,13 @@ fn owner_mac(
 
 /// The relative reference of a link, resolved by clients against the gateway's origin.
 pub fn link_path(attachment: Uuid, expires_at: i64, user: Uuid, signature: &str) -> String {
-    format!("/v1/attachments/{attachment}?exp={expires_at}&u={user}&sig={signature}")
+    let unsigned = unsigned_path(attachment, expires_at, user);
+    format!("{unsigned}&sig={signature}")
+}
+
+/// [`link_path`] for a request that carries the signature in a header.
+pub(crate) fn unsigned_path(attachment: Uuid, expires_at: i64, user: Uuid) -> String {
+    format!("/v1/attachments/{attachment}?exp={expires_at}&u={user}")
 }
 
 pub use crate::attachment_settings::AttachmentSettings;

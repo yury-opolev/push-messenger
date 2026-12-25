@@ -350,6 +350,7 @@ text fallback in the body instead of attachments, and `send_images` fails at onc
   freed with `push_bytes_free`) fetches the image with the access token and checks it against
   the stored size and SHA-256. No URL carries a credential, so use this and not the link where
   you can. A server that does not take a token for downloads gets a link instead.
+  `attachment_link` fails with `not_available` when the server takes no signature in a URL.
 
 ### File attachments
 

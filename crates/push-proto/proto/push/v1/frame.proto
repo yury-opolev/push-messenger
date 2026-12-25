@@ -752,9 +752,16 @@ message AttachmentLinkReply {
   // A relative reference, `/v1/attachments/<uuid>?exp=<µs>&u=<user uuid>&sig=<base64url>`,
   // to resolve against the gateway's HTTP origin (the host serving /v1/socket). It needs
   // no token: the signature covers the user it was issued to. Valid 5 minutes by default.
+  // Empty when the server does not take a signature in the URL.
   string url = 1;
   // When the link stops working, microseconds by the server's clock.
   int64 expires_at = 2;
+  // The same link without its signature, for a request that sends `signature` in the header
+  // `X-Attachment-Signature`. A proxy that logs URLs then sees no credential. Both are empty
+  // when the server does not take that form, and from a server that is older than it.
+  string url_without_signature = 3;
+  // As secret as an access token: never log it.
+  string signature = 4;
 }
 
 // Proactive agents (spec 2026-11-09 proactive agents): what an agent starts on its own (a

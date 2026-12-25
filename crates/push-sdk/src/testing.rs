@@ -966,10 +966,7 @@ fn answer(request: Request, log: &Mutex<Log>, attachments: &FakeAttachments) -> 
             }
             attachments.links.fetch_add(1, Ordering::SeqCst);
             let expires_at = now_us() + 300_000_000;
-            response::Body::AttachmentLink(push_proto::v1::AttachmentLinkReply {
-                url: format!("/v1/attachments/{id}?exp={expires_at}&u=fake&sig=fake"),
-                expires_at,
-            })
+            response::Body::AttachmentLink(downloads::link(attachments, id, expires_at))
         }
         _ => return refuse(ErrorCode::Rejected, "the fake gateway does not answer this"),
     };

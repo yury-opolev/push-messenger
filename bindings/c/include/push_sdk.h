@@ -410,7 +410,8 @@ int32_t push_client_send_images(const PushClient *client,
 
 // A short-lived link to the full image of an attachment on a message, as `{"url",
 // "expiresAt"}`: an absolute URL that needs no token until it expires (5 minutes by
-// default). Never log or share it; ask again once it expired.
+// default). Never log or share it; ask again once it expired. `not_available`: the server
+// takes no signature in a URL.
 int32_t push_client_attachment_link(const PushClient *client,
                                     const char *message_id_text,
                                     const char *attachment_id_text,

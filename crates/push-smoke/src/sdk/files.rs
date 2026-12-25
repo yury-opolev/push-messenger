@@ -10,7 +10,7 @@ use push_sdk::{
     OutgoingFile,
 };
 
-use super::{App, become_contacts, fetch_through_link, sdk_step, sha256};
+use super::{App, become_contacts, check_link, sdk_step, sha256};
 use crate::auth::Auth;
 use crate::{STEP_TIMEOUT, Target};
 
@@ -194,16 +194,7 @@ async fn download_and_link(
         bail!("the downloaded file does not match what was sent");
     }
     sdk_step("ida downloaded the file: the bytes and the SHA-256 as sent");
-    let link = ida
-        .client
-        .attachment_link(message, info.id)
-        .await
-        .context("ida asks for a link to the file")?;
-    fetch_through_link(target, &link.url, pdf, &info.media_type).await?;
-    sdk_step(
-        "the file's link serves it as application/pdf with nosniff; a tampered link is refused",
-    );
-    Ok(())
+    check_link(target, ida, (message, info.id), (pdf, &info.media_type)).await
 }
 
 /// A file over the largest size is refused: before it is queued, with the limit `Ready`

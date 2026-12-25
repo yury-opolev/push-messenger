@@ -10,7 +10,7 @@ use reqwest::header::HeaderMap;
 use super::downloads::{acked, link_to};
 use super::*;
 
-const BOTH: [Capability; 2] = [Capability::Attachments, Capability::FileAttachments];
+pub(super) const BOTH: [Capability; 2] = [Capability::Attachments, Capability::FileAttachments];
 
 /// What alice sent to bob, and bob's links to it.
 struct Sent {
@@ -89,7 +89,7 @@ fn shared(headers: &HeaderMap) -> HeaderMap {
     headers
 }
 
-async fn refused(response: reqwest::Response) -> (u16, String) {
+pub(super) async fn refused(response: reqwest::Response) -> (u16, String) {
     (response.status().as_u16(), error_of(response).await)
 }
 
@@ -234,7 +234,7 @@ impl io::Write for Captured {
 }
 
 /// The log of every test of this program: the gateway and message-svc both run in it.
-fn log() -> &'static Arc<Mutex<Vec<u8>>> {
+pub(super) fn log() -> &'static Arc<Mutex<Vec<u8>>> {
     static LOG: OnceLock<Arc<Mutex<Vec<u8>>>> = OnceLock::new();
     LOG.get_or_init(|| {
         let buffer = Arc::new(Mutex::new(Vec::new()));

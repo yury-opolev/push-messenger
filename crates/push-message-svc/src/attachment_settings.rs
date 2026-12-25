@@ -6,10 +6,11 @@ use chrono::{DateTime, TimeDelta, Utc};
 use push_credentials::{ReloadableSecret, SecretReloader};
 use push_domain::{AttachmentId, Quota, UserId};
 use push_media::Limits;
+use push_proto::DownloadMethods;
 use push_proto::v1::AttachmentLinkReply;
 use tokio_util::sync::CancellationToken;
 
-use crate::attachments::{LinkKeys, link_path};
+use crate::attachments::{LinkKeys, link_path, unsigned_path};
 use crate::blocklist::HashBlocklist;
 use crate::config::AttachmentsConfig;
 use crate::convert::micros;
@@ -28,6 +29,8 @@ pub struct AttachmentSettings {
     pub quota: Quota,
     /// How long a link works.
     pub link_ttl: TimeDelta,
+    /// The forms of download that a link is issued for.
+    pub download_methods: DownloadMethods,
     /// Images decoded at once by this process.
     pub max_concurrent_decodes: usize,
     /// Upload bodies buffered at once by this process, each up to `max_bytes`.
@@ -48,6 +51,7 @@ impl AttachmentSettings {
             max_pixels: Limits::default().max_pixels,
             quota: Quota::default(),
             link_ttl: TimeDelta::seconds(300),
+            download_methods: DownloadMethods::default(),
             max_concurrent_decodes: 1,
             max_concurrent_uploads: 8,
             files: FilesConfig::default(),
@@ -83,10 +87,7 @@ impl AttachmentSettings {
     ) -> AttachmentLinkReply {
         let expires_at = micros(now + self.link_ttl);
         let signature = self.keys.current().sign(attachment.0, expires_at, user.0);
-        AttachmentLinkReply {
-            url: link_path(attachment.0, expires_at, user.0, &signature),
-            expires_at,
-        }
+        self.reply(attachment, user, (expires_at, signature))
     }
 
     pub(crate) fn owner_link(
@@ -101,10 +102,29 @@ impl AttachmentSettings {
             .keys
             .current()
             .sign_owner(attachment.0, expires_at, agent.0, owner.0);
-        AttachmentLinkReply {
-            url: link_path(attachment.0, expires_at, agent.0, &signature),
+        self.reply(attachment, agent, (expires_at, signature))
+    }
+
+    /// The link in the forms that are on. The parts of a form that is off are empty, so
+    /// nobody holds a credential that opens nothing.
+    fn reply(
+        &self,
+        attachment: AttachmentId,
+        user: UserId,
+        (expires_at, signature): (i64, String),
+    ) -> AttachmentLinkReply {
+        let mut reply = AttachmentLinkReply {
             expires_at,
+            ..AttachmentLinkReply::default()
+        };
+        if self.download_methods.query {
+            reply.url = link_path(attachment.0, expires_at, user.0, &signature);
         }
+        if self.download_methods.header {
+            reply.url_without_signature = unsigned_path(attachment.0, expires_at, user.0);
+            reply.signature = signature;
+        }
+        reply
     }
 }
 
@@ -136,6 +156,7 @@ pub(crate) fn attachment_settings(
             bytes_per_day: config.bytes_per_day,
         },
         link_ttl: crate::server::delta(config.link_ttl),
+        download_methods: config.download_methods,
         max_concurrent_decodes: config.max_concurrent_decodes,
         max_concurrent_uploads: config.max_concurrent_uploads,
         files: config.files.clone(),

@@ -11,17 +11,40 @@ use tokio::io::AsyncWriteExt;
 use crate::SdkError;
 use crate::attachments::{AttachmentApi, Failure};
 
-/// What a download fetches. No `Debug`: a link and a token both let their holder in.
+/// What a download fetches, and what lets it in. No `Debug`: each holds a credential.
 #[derive(Clone)]
 pub(crate) struct Source {
     pub url: String,
-    /// The access token to send; none for a link, which needs no other credential.
-    pub token: Option<String>,
+    pub credential: Credential,
+}
+
+/// What a download sends beside its URL.
+#[derive(Clone)]
+pub(crate) enum Credential {
+    AccessToken(String),
+    /// The signature of a link whose URL is without it.
+    Signature(String),
+    /// Nothing: the URL is a whole link.
+    InUrl,
 }
 
 impl Source {
     pub fn link(url: String) -> Self {
-        Self { url, token: None }
+        Self {
+            url,
+            credential: Credential::InUrl,
+        }
+    }
+
+    /// `request` with the credential.
+    pub fn authorize(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match &self.credential {
+            Credential::AccessToken(token) => request.bearer_auth(token),
+            Credential::Signature(signature) => {
+                request.header(push_proto::SIGNATURE_HEADER, signature)
+            }
+            Credential::InUrl => request,
+        }
     }
 }
 

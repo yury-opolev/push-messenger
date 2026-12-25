@@ -1,5 +1,6 @@
 //! How a download is let in: with the access token, so no URL carries a credential. A server
-//! that is older than that gets a signed link instead.
+//! that does not take it gets a signed link instead, with the signature in a header if the
+//! server takes that.
 
 use std::future::Future;
 
@@ -8,7 +9,8 @@ use push_domain::{AttachmentId, MessageId};
 use super::Client;
 use crate::SdkError;
 use crate::attachments::AttachmentApi;
-use crate::download::{Fetch, Known, Source};
+use crate::download::{Credential, Fetch, Known, Source};
+use crate::engine::attachments_not_available;
 
 /// The outcome of a download that is not tried again.
 fn settled<T>(outcome: Result<T, Fetch>) -> Result<T, SdkError> {
@@ -65,7 +67,7 @@ impl Client {
         let session = self.run(async move { credentials.fresh().await }).await?;
         let source = |token: &str| Source {
             url: url.clone(),
-            token: Some(token.to_owned()),
+            credential: Credential::AccessToken(token.to_owned()),
         };
         let outcome = fetch(source(&session.access_token)).await?;
         if !matches!(&outcome, Err(Fetch::Refused(failure)) if failure.token_expired()) {
@@ -90,14 +92,34 @@ impl Client {
     {
         let mut renewed = false;
         loop {
-            let link = self.attachment_link(message, attachment).await?;
-            match fetch(Source::link(link.url)).await? {
-                Err(Fetch::Refused(failure)) if failure.wants_link() && !renewed => {
+            let source = self.link_source(message, attachment).await?;
+            match fetch(source).await? {
+                Err(Fetch::Refused(failure)) if failure.link_refused() && !renewed => {
                     renewed = true;
                 }
                 outcome => return settled(outcome),
             }
         }
+    }
+
+    /// A new link in the best form that the server offers.
+    async fn link_source(
+        &self,
+        message: MessageId,
+        attachment: AttachmentId,
+    ) -> Result<Source, SdkError> {
+        let link = self.new_link(message, attachment).await?;
+        let absolute = |path: &str| self.inner.attachments.absolute(path);
+        if !link.signature.is_empty() {
+            return Ok(Source {
+                url: absolute(&link.url_without_signature),
+                credential: Credential::Signature(link.signature),
+            });
+        }
+        if link.url.is_empty() {
+            return Err(attachments_not_available());
+        }
+        Ok(Source::link(absolute(&link.url)))
     }
 }
 
@@ -174,6 +196,36 @@ mod tests {
         assert_eq!(shown.len(), 2);
         assert!(shown[0].authorization.is_some() && shown[0].query.is_none());
         assert!(shown[1].authorization.is_none() && shown[1].query.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_server_without_the_token_gets_the_signature_in_a_header() {
+        let (f, message, attachment) = with_a_file().await;
+        let gets = &f.gateway.attachments.gets;
+        gets.token_off.store(true, Ordering::SeqCst);
+        gets.takes_header.store(true, Ordering::SeqCst);
+
+        let bytes = f.client.download_attachment(message, attachment).await;
+
+        assert_eq!(bytes.unwrap(), pattern(2_000));
+        let shown = shown(&f);
+        assert_eq!(shown.len(), 2);
+        assert_eq!(shown[1].signature.as_deref(), Some("fake"));
+        assert_eq!(shown[1].authorization, None);
+        assert!(!shown[1].query.as_ref().unwrap().contains("sig"));
+    }
+
+    #[tokio::test]
+    async fn no_link_is_given_when_no_form_for_it_is_on() {
+        let (f, message, attachment) = with_a_file().await;
+        let gets = &f.gateway.attachments.gets;
+        gets.query_off.store(true, Ordering::SeqCst);
+
+        let link = f.client.attachment_link(message, attachment).await;
+        assert_eq!(link.unwrap_err().code(), "not_available");
+        gets.token_off.store(true, Ordering::SeqCst);
+        let bytes = f.client.download_attachment(message, attachment).await;
+        assert_eq!(bytes.unwrap_err().code(), "not_available");
     }
 
     #[tokio::test]

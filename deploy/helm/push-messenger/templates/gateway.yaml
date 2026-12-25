@@ -99,6 +99,8 @@ spec:
               value: {{ int64 .Values.attachments.maxBytes | quote }}
             - name: PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS
               value: {{ int64 .Values.attachments.maxConcurrentRequests | quote }}
+            - name: PUSH_ATTACHMENT_DOWNLOAD_METHODS
+              value: {{ join "," .Values.attachments.download.methods | quote }}
             {{- end }}
           ports:
             - name: http

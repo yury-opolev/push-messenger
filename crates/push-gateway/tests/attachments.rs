@@ -167,6 +167,7 @@ async fn stack_with(
         attachments: gateway_attachments,
         attachment_max_bytes: MAX_BYTES,
         attachment_max_concurrent_requests: 64,
+        attachment_download_methods: settings.download_methods,
         reload: None,
     };
     let shutdown = CancellationToken::new();
@@ -1059,6 +1060,8 @@ async fn a_file_needs_the_capability_on_the_connection_that_sends_it() {
     stack.stop().await;
 }
 
+#[path = "attachments/download_forms.rs"]
+mod download_forms;
 #[path = "attachments/downloads.rs"]
 mod downloads;
 #[path = "attachments/resumable.rs"]

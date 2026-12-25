@@ -538,7 +538,8 @@ pub unsafe extern "C" fn push_client_send_images(
 
 /// A short-lived link to the full image of an attachment on a message, as `{"url",
 /// "expiresAt"}`: an absolute URL that needs no token until it expires (5 minutes by
-/// default). Never log or share it; ask again once it expired.
+/// default). Never log or share it; ask again once it expired. `not_available`: the server
+/// takes no signature in a URL.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn push_client_attachment_link(
     client: *const PushClient,

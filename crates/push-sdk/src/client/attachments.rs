@@ -3,7 +3,7 @@
 //! access token, or through a short-lived link where an app needs a plain URL.
 
 use push_domain::{AttachmentId, ConversationId, MessageId};
-use push_proto::v1::{AttachmentLink as LinkRequest, request, response};
+use push_proto::v1::{AttachmentLink as LinkRequest, AttachmentLinkReply, request, response};
 
 use super::Client;
 use super::requests::unexpected;
@@ -60,12 +60,29 @@ impl Client {
     /// can read), as an absolute URL on the gateway's origin. Anyone holding it can fetch
     /// the image until it expires (5 minutes by default): never log or share it. Ask
     /// again once it expired or a download answers 403. Code that fetches the bytes itself
-    /// uses [`Self::download_attachment`], which needs no link.
+    /// uses [`Self::download_attachment`], which needs no link. `not_available` when the server
+    /// takes no signature in a URL.
     pub async fn attachment_link(
         &self,
         message: MessageId,
         attachment: AttachmentId,
     ) -> Result<AttachmentLink, SdkError> {
+        let link = self.new_link(message, attachment).await?;
+        if link.url.is_empty() {
+            return Err(attachments_not_available());
+        }
+        Ok(AttachmentLink {
+            url: self.inner.attachments.absolute(&link.url),
+            expires_at: link.expires_at,
+        })
+    }
+
+    /// A new link as the server gives it: the parts of a form that is off are empty.
+    pub(super) async fn new_link(
+        &self,
+        message: MessageId,
+        attachment: AttachmentId,
+    ) -> Result<AttachmentLinkReply, SdkError> {
         let body = request::Body::AttachmentLink(LinkRequest {
             message_id: bytes(message.0),
             attachment_id: bytes(attachment.0),
@@ -73,13 +90,11 @@ impl Client {
         let response::Body::AttachmentLink(link) = self.request(body).await? else {
             return Err(unexpected());
         };
-        if !link.url.starts_with('/') {
+        let is_ours = |url: &str| url.is_empty() || url.starts_with('/');
+        if !is_ours(&link.url) || !is_ours(&link.url_without_signature) {
             return Err(unexpected());
         }
-        Ok(AttachmentLink {
-            url: self.inner.attachments.absolute(&link.url),
-            expires_at: link.expires_at,
-        })
+        Ok(link)
     }
 
     /// The full image or file of `attachment` on `message`, fetched with the access token, so

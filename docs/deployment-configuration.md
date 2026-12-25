@@ -660,6 +660,7 @@ attachments off) and stop the service at start-up.
 | `attachments.uploadsPerHour` | `60` | "attachments.uploadsPerHour must be an integer from 1 to 4294967295" | message-svc `PUSH_ATTACHMENT_UPLOADS_PER_HOUR` (per user, rolling hour) |
 | `attachments.bytesPerDay` | `209715200` (200 MiB) | "attachments.bytesPerDay must be an integer from 1 to 1099511627776" | message-svc `PUSH_ATTACHMENT_BYTES_PER_DAY` (per user, rolling 24 hours) |
 | `attachments.linkTtlSeconds` | `300` | "attachments.linkTtlSeconds must be an integer from 30 to 3600" | message-svc `PUSH_ATTACHMENT_LINK_TTL_S` |
+| `attachments.download.methods` | `[token, header, query]` | "attachments.download.methods must list one or more of token, header and query" | `PUSH_ATTACHMENT_DOWNLOAD_METHODS` on message-svc and the gateway: the forms of download that are taken ([attachments.md](attachments.md#32-get-v1attachmentsid)). Leave out `query` when something in front of the gateway logs whole URLs |
 | `attachments.maxConcurrentDecodes` | `1` | "attachments.maxConcurrentDecodes must be an integer from 1 to 64" | message-svc `PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES` (per replica) |
 | `attachments.maxConcurrentUploads` | `8` | "attachments.maxConcurrentUploads must be an integer from 1 to 256" | message-svc `PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS` (per replica) |
 | `attachments.maxConcurrentRequests` | `64` | "attachments.maxConcurrentRequests must be an integer from 1 to 4096" | gateway `PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS` (per replica) |

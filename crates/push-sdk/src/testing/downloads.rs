@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use axum::extract::{Path, RawQuery};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use push_proto::v1::AttachmentLinkReply;
 use uuid::Uuid;
 
 use super::{FakeAttachments, attachment_error, files};
@@ -15,6 +16,11 @@ use super::{FakeAttachments, attachment_error, files};
 pub struct FakeDownloads {
     /// The server is older than downloads with a token: only links are taken.
     pub links_only: AtomicBool,
+    /// Which forms are switched off: the access token, and the signature in the URL.
+    pub token_off: AtomicBool,
+    pub query_off: AtomicBool,
+    /// The server takes the signature of a link in a header.
+    pub takes_header: AtomicBool,
     /// Downloads with a token refused `401 token_expired`.
     pub expire_tokens_next: AtomicUsize,
     /// What each download showed, in order.
@@ -26,6 +32,29 @@ pub struct FakeDownloads {
 pub struct Shown {
     pub authorization: Option<String>,
     pub query: Option<String>,
+    pub signature: Option<String>,
+}
+
+/// A link in the forms that are on.
+pub(super) fn link(
+    attachments: &FakeAttachments,
+    id: Uuid,
+    expires_at: i64,
+) -> AttachmentLinkReply {
+    let gets = &attachments.gets;
+    let unsigned = format!("/v1/attachments/{id}?exp={expires_at}&u=fake");
+    let mut link = AttachmentLinkReply {
+        expires_at,
+        ..AttachmentLinkReply::default()
+    };
+    if !gets.query_off.load(Ordering::SeqCst) {
+        link.url = format!("{unsigned}&sig=fake");
+    }
+    if gets.takes_header.load(Ordering::SeqCst) {
+        link.url_without_signature = unsigned;
+        link.signature = "fake".to_owned();
+    }
+    link
 }
 
 /// The parts of a download that the fake reads.
@@ -42,6 +71,10 @@ fn refused(attachments: &FakeAttachments, shown: &Shown) -> Option<Response> {
     if gets.links_only.load(Ordering::SeqCst) {
         return forbidden();
     }
+    if gets.token_off.load(Ordering::SeqCst) {
+        let status = StatusCode::FORBIDDEN;
+        return Some(attachment_error(status, "download_method_off"));
+    }
     if shown.authorization.is_none() {
         return Some(attachment_error(
             StatusCode::UNAUTHORIZED,
@@ -56,10 +89,14 @@ pub(super) fn answer(
     attachments: &FakeAttachments,
     (Path(id), RawQuery(query), headers): Asked,
 ) -> Response {
-    let authorization = headers.get(header::AUTHORIZATION);
+    let header = |name: &str| {
+        let value = headers.get(name);
+        value.map(|value| value.to_str().unwrap().to_owned())
+    };
     let shown = Shown {
-        authorization: authorization.map(|value| value.to_str().unwrap().to_owned()),
+        authorization: header(header::AUTHORIZATION.as_str()),
         query,
+        signature: header(push_proto::SIGNATURE_HEADER),
     };
     attachments.gets.shown.lock().unwrap().push(shown.clone());
     if let Some(refused) = refused(attachments, &shown) {

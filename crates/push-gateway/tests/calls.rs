@@ -231,6 +231,7 @@ async fn gateway(
         attachments: false,
         attachment_max_bytes: 10 * 1024 * 1024,
         attachment_max_concurrent_requests: 64,
+        attachment_download_methods: Default::default(),
         reload: None,
     };
     tokio::spawn(serve(config, listener, health, shutdown.clone()));

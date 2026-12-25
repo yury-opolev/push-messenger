@@ -234,9 +234,14 @@ impl Failure {
         self.status == Some(401) && matches!(self.code.as_str(), "invalid_token" | "token_expired")
     }
 
-    /// The server takes no access token for a download: it is older than that, and refuses the
-    /// request as a link without its signature. A newer server never answers this to a token.
+    /// The server takes no access token for a download: it has that form switched off, or it is
+    /// older than it and refuses the request as a link without its signature.
     pub fn wants_link(&self) -> bool {
+        self.link_refused() || (self.status == Some(403) && self.code == "download_method_off")
+    }
+
+    /// The link expired, or the key that signed it was rotated.
+    pub fn link_refused(&self) -> bool {
         self.status == Some(403) && self.code == "forbidden"
     }
 

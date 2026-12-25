@@ -160,11 +160,18 @@ pub(crate) async fn answer_attachment_link(
             path_user(&path.attachment_id)?,
         )
         .await?;
-    Ok(Json(json!({
-        "url": reply.url,
-        "expires_at": time(reply.expires_at)?,
-    }))
-    .into_response())
+    let mut answer = json!({ "expires_at": time(reply.expires_at)? });
+    // The parts of a form that the server does not take are empty: they are left out.
+    for (name, part) in [
+        ("url", reply.url),
+        ("url_without_signature", reply.url_without_signature),
+        ("signature", reply.signature),
+    ] {
+        if !part.is_empty() {
+            answer[name] = part.into();
+        }
+    }
+    Ok(Json(answer).into_response())
 }
 
 /// `GET /v1/agents/{agent_id}/calls?before=<cursor>&limit=N`: the agent's call history as

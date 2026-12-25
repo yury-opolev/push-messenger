@@ -24,6 +24,13 @@ Notable changes for consumers of push-messenger. Newest first.
   and ask an older server for a link. Signed links work as before, but a request with both is refused
   with 400, and one with neither with 401. See
   [attachments](docs/attachments.md#32-get-v1attachmentsid).
+- **The signature of a download link can come in a header.** Send it as `X-Attachment-Signature`.
+  `AttachmentLinkReply` has the new fields `url_without_signature` and `signature` for it, and so has
+  the owner's link route.
+- **Each form of download can be switched off.** `attachments.download.methods`
+  (`PUSH_ATTACHMENT_DOWNLOAD_METHODS`) lists the forms that are on: `token`, `header` and `query`, all
+  by default. Leave out `query`, and no URL carries a credential. Set the variable on message-svc and
+  the gateway if you do not use the chart. There is no migration.
 
 ### Fixed
 

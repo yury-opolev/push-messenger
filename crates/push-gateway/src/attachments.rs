@@ -6,7 +6,8 @@
 //!   `201 {"attachment_id", "expires_at"}`.
 //! - `GET /v1/attachments/{id}` streams an attachment back from `Attachments/Download`, for
 //!   the device of a bearer access token. With `?exp&u&sig` it takes no token: message-svc
-//!   checks the link's signature. The body must be sent within what is left of the link, from
+//!   checks the link's signature, which may come in a header instead. Each of the three forms
+//!   can be switched off (`PUSH_ATTACHMENT_DOWNLOAD_METHODS`). The body must be sent within what is left of the link, from
 //!   1 to 10 minutes; a token gets the time of a new link.
 //!
 //! At most `PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS` requests are served at once, each
@@ -35,7 +36,7 @@ use push_proto::internal::v1::attachments_client::AttachmentsClient;
 use push_proto::internal::v1::upload_sessions_client::UploadSessionsClient;
 use push_proto::internal::v1::{DownloadHead, DownloadPart, DownloadRequest, download_part};
 use push_proto::v1::ErrorCode;
-use push_proto::{error_from_status, id_bytes};
+use push_proto::{DownloadMethods, error_from_status, id_bytes};
 use tokio::sync::{Semaphore, mpsc};
 use tokio_stream::StreamExt as _;
 use tokio_stream::wrappers::ReceiverStream;
@@ -51,10 +52,11 @@ mod download_refused;
 mod resumable;
 mod upload_file;
 
+use crate::config::Config;
 use crate::server::{BearerToken, verify};
 use crate::tokens::{Claims, TokenError, Verifier};
 use body::{driven, pump, upload_chunk};
-use download_access::{Access, for_the_caller_only};
+use download_access::Access;
 use download_headers::{download_headers, download_status, requested_range, unsatisfiable};
 use download_refused::download_refused;
 use upload_file::UploadRequest;
@@ -98,8 +100,23 @@ pub(crate) struct Attachments {
     pub(crate) max_bytes: u64,
     /// The attachment requests served at once.
     pub(crate) max_concurrent_requests: usize,
+    /// The forms of download that are taken.
+    pub(crate) methods: DownloadMethods,
     /// The downloads each user is streaming.
     pub(crate) downloads: UserDownloads,
+}
+
+impl Attachments {
+    pub(crate) fn new(config: &Config, api: Apis, verifier: Verifier) -> Self {
+        Self {
+            api,
+            verifier,
+            max_bytes: config.attachment_max_bytes,
+            max_concurrent_requests: config.attachment_max_concurrent_requests,
+            methods: config.attachment_download_methods,
+            downloads: UserDownloads::new(DOWNLOADS_PER_USER),
+        }
+    }
 }
 
 /// The downloads in progress per user, each up to a maximum.
@@ -415,7 +432,7 @@ async fn download(
         return not_found();
     };
     let query = query.ok().map(|Query(query)| query);
-    let access = match Access::read(&attachments.verifier, &headers, query).await {
+    let access = match Access::read(&attachments, &headers, query).await {
         Ok(access) => access,
         Err(response) => return *response,
     };
@@ -425,11 +442,8 @@ async fn download(
         range: requested_range(&headers),
         ..DownloadRequest::default()
     };
-    if access.is_token() {
-        for_the_caller_only(downloaded(&attachments, access, request).await)
-    } else {
-        downloaded(&attachments, access, request).await
-    }
+    let form = access.form();
+    form.mark(downloaded(&attachments, access, request).await)
 }
 
 /// The answer to `request` of whoever `access` names.

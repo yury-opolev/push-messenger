@@ -236,19 +236,22 @@ The other refusals of [`POST /v1/attachments`](#31-post-v1attachments) apply at 
 
 ### 3.2 `GET /v1/attachments/{id}`
 
-There are two ways to ask. Both check the same rights and give the same bytes.
+There are three ways to ask. All check the same rights and give the same bytes.
 
-| | Access token | Signed link |
-|---|---|---|
-| Request | `/v1/attachments/<uuid>` with `Authorization: Bearer <access token>` | the URL from `AttachmentLinkReply.url`, with no token |
-| Use it for | code that fetches the bytes, such as an app that checks digests | what the browser loads by itself, such as `<img src>` |
-| In the URL | no credential | a credential that works until the link expires |
+| | `token` | `header` | `query` |
+|---|---|---|---|
+| Request | `/v1/attachments/<uuid>` with `Authorization: Bearer <access token>` | `AttachmentLinkReply.url_without_signature`, with `X-Attachment-Signature: <signature>` | `AttachmentLinkReply.url` alone |
+| Use it for | code that fetches the bytes, such as an app that checks digests | code that holds a link and no token, such as a shared viewer or a service | what the browser loads by itself, such as `<img src>` |
+| In the URL | no credential | no credential | a credential that works until the link expires |
 
 **Use the access token where you can.** A proxy, a CDN or a firewall in front of the gateway often
-logs whole URLs. Who reads such a log can fetch the file of a link until the link expires.
+logs whole URLs. Who reads such a log can fetch the file of a `query` link until it expires.
 
-A request with a token and any of `exp`, `u` and `sig` is refused with `400`, so it is always clear
-which one counts.
+A request in two forms at once is refused with `400`, so it is always clear which one counts.
+
+A deployment can switch each form off with `PUSH_ATTACHMENT_DOWNLOAD_METHODS`
+([§8.2](#82-image-processing-and-signed-link-settings)). A request in a form that is off is refused
+with `403` `download_method_off`, also with a link from before the change.
 
 #### With an access token
 
@@ -259,8 +262,8 @@ user gets an attachment in two cases:
 - They own an agent that can still see such a message. A link of the owner view
   ([§3.3](#33-agent-owner-message-attachments)) is not needed.
 
-A server that is older than this answers `403` `forbidden`. Then ask for a link. The SDK does this by
-itself.
+A server that is older than this answers `403` `forbidden`. Then ask for a link, as for
+`download_method_off`. The SDK does this by itself.
 
 #### With a signed link
 
@@ -282,6 +285,11 @@ URL can fetch the image until it expires, so do not log or share links. Owner-vi
 identities and downloads re-check current ownership and the agent's message visibility.
 Do not parse or construct either form of signature in clients.
 
+To keep the signature out of the URL, take `url_without_signature` and `signature` from the same
+answer. Send the signature in the header `X-Attachment-Signature`. It is the same value with the same
+check, for owner-view links too. The header is as secret as an access token, and the server never logs
+it.
+
 #### The answer
 
 Success is `200 OK`, the bytes streamed with these headers:
@@ -299,7 +307,8 @@ Success is `200 OK`, the bytes streamed with these headers:
 | `Cross-Origin-Resource-Policy` | `same-site` | `same-site` |
 
 A download with an access token has the same headers, except these two: `Cache-Control` is
-`private, no-store` for images too, and `Vary` is `Authorization`.
+`private, no-store` for images too, and `Vary` is `Authorization`. With the signature in a header,
+`Vary` is `x-attachment-signature`.
 
 The bytes hash to `Attachment.sha256`. A file downloads under its cleaned name, ending in the
 extension that fits its stored type: `invoice.pdf.hta` stored as text downloads as
@@ -325,10 +334,11 @@ Errors:
 
 | Status | `error` | When |
 |---|---|---|
-| `400` | `bad_request` | an access token came with a part of a link: send one of them |
+| `400` | `bad_request` | two forms at once: an access token with a part of a link, or the signature in the URL and in the header |
 | `401` | `unauthenticated` | neither an access token nor a link came |
 | `401` | `invalid_token`, `token_expired` | the access token does not verify, or has expired: refresh it and retry |
 | `401` | another `ERROR_CODE_*` name in snake case, such as `password_changed` | the sign-in of the token's device was refused (as `Identify` would) |
+| `403` | `download_method_off` | the server does not take downloads in this form |
 | `403` | `unknown_device` | the token's device was refused (as `Identify` would) |
 | `403` | `forbidden` | the signature is wrong, the link has expired, or a query parameter is missing or malformed: ask for a new link |
 | `403` | `blocked_content` | the SHA-256 is on the hash blocklist, or a scan quarantined the file. A hash added after the upload blocks the download |
@@ -363,8 +373,8 @@ no such line, because it asks auth-svc for nothing. With the audit trail on, bot
 
 Like the other agent-management routes, this is served by auth-svc; the resulting
 download URL is served by the gateway.
-Success is `200` with `{"url":"…","expires_at":1765400000000000}`, matching
-`AttachmentLinkReply`. Resolve `url` and download as in [§3.2](#32-get-v1attachmentsid);
+Success is `200` with `url`, `url_without_signature`, `signature` and `expires_at`, as in
+`AttachmentLinkReply`. The parts of a form that is off are left out. Resolve `url` and download as in [§3.2](#32-get-v1attachmentsid);
 the link is a bearer secret with the same short lifetime.
 The route binds the caller to the agent's owner and checks the conversation, message
 and attachment together. A non-owner, another agent's owner, a mismatched path, or a
@@ -412,6 +422,8 @@ message AttachmentLink {           // Request.attachment_link = 26
 message AttachmentLinkReply {      // Response.attachment_link = 15
   string url = 1;                  // relative: /v1/attachments/<uuid>?exp&u&sig
   int64 expires_at = 2;            // µs, server clock
+  string url_without_signature = 3; // relative: /v1/attachments/<uuid>?exp&u
+  string signature = 4;            // for X-Attachment-Signature
 }
 
 enum Capability {
@@ -534,9 +546,12 @@ separate expired and unknown messages above.
 
 `Request { request_id, attachment_link: { message_id, attachment_id } }` asks for a link
 to one attachment of a message the caller can read. The answer is
-`Response { request_id, attachment_link: { url, expires_at } }`:
+`Response { request_id, attachment_link: { url, expires_at, url_without_signature, signature } }`:
 
-- `url`: the relative reference of [§3.2](#32-get-v1attachmentsid), signed for the caller.
+- `url`: the relative reference of [§3.2](#32-get-v1attachmentsid), signed for the caller. Empty
+  when `query` is off.
+- `url_without_signature` and `signature`: the same link for a request that sends the signature in a
+  header. Both are empty when `header` is off, and from an older server.
 - `expires_at`: when it stops working, in microseconds by the server's clock. The lifetime
   is `PUSH_ATTACHMENT_LINK_TTL_S`, 5 minutes by default.
 
@@ -751,6 +766,7 @@ The Helm chart sets all of these from its `attachments` values, on by default:
 | `attachments.uploadsPerHour` | `60` | `PUSH_ATTACHMENT_UPLOADS_PER_HOUR` |
 | `attachments.bytesPerDay` | `209715200` | `PUSH_ATTACHMENT_BYTES_PER_DAY` |
 | `attachments.linkTtlSeconds` | `300` | `PUSH_ATTACHMENT_LINK_TTL_S` |
+| `attachments.download.methods` | `[token, header, query]` | `PUSH_ATTACHMENT_DOWNLOAD_METHODS`, on message-svc and the gateway |
 | `attachments.maxConcurrentDecodes` | `1` | `PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES` |
 | `attachments.maxConcurrentUploads` | `8` | `PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS` |
 | `attachments.maxConcurrentRequests` | `64` | the gateway's `PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS` |
@@ -929,10 +945,22 @@ or stopped local profile is an explicit blocker, not evidence of deployed accept
 | `PUSH_ATTACHMENT_UPLOADS_PER_HOUR` | uploads per user per rolling hour, at least 1 | `60` |
 | `PUSH_ATTACHMENT_BYTES_PER_DAY` | bytes received per user per rolling 24 hours, at least 1 | `209715200` (200 MiB) |
 | `PUSH_ATTACHMENT_LINK_TTL_S` | how long a download link works, 30 to 3600 seconds | `300` |
+| `PUSH_ATTACHMENT_DOWNLOAD_METHODS` | the forms of download that are on, with commas between them: `token`, `header`, `query` ([§3.2](#32-get-v1attachmentsid)). Set it on the gateway too, to the same value | `token,header,query` |
 | `PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES` | images decoded at once by this process, 1 to 64; each may hold up to 12 bytes per allowed pixel (480 MB at 40 MP), so size the pod's memory to this times that plus the uploads below | `1` |
 | `PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS` | upload bodies buffered at once by this process, 1 to 256, each up to `PUSH_ATTACHMENT_MAX_BYTES`; one more is refused `RESOURCE_EXHAUSTED` `RATE_LIMITED` with `retry_after_s` 1 (the gateway's `429`, `Retry-After: 1`) | `8` |
 | `PUSH_ATTACHMENT_LINK_KEY` (or `_FILE`) | the HMAC key of download links: base64 of at least 32 random bytes (`openssl rand -base64 32`) | required when attachments are enabled |
 | `PUSH_ATTACHMENT_LINK_KEY_SECONDARY` (or `_FILE`) | with `PUSH_SECRET_OVERLAP=true` only: the standby link key, same rules, different from the primary; links signed with it still verify | required with overlap and a link key, refused otherwise |
+
+**The forms of download.** The gateway refuses the forms that are off, and message-svc issues links
+without their parts. A service does not start with an empty list or an unknown name. A change needs a
+restart of both services and no migration.
+
+- **`token` alone** is the strictest: no link exists. The owner view works with the owner's token. An
+  admin who views the chats of an agent cannot open its files then, because only a link lets them in.
+- **Without `query`** no URL carries a credential. A plain `<img src>` to the server then does not work.
+  Load the image in code and show it from a `blob:` URL. The SDK's `attachment_link` answers
+  `not_available`.
+- **Without `token`** the SDK downloads through links, with the signature in a header if that is on.
 
 The link key is an application secret, `attachment-link-key`, held by message-svc only:
 message-svc signs links and verifies them on download, and the gateway never sees it.
@@ -953,6 +981,7 @@ It follows the same rotation rules as the internal tokens:
 | `PUSH_ATTACHMENTS_ENABLED` | `true` or `false`: mount `POST /v1/attachments` and `GET /v1/attachments/{id}` beside `/v1/socket` and offer `CAPABILITY_ATTACHMENTS` in `Ready` when message-svc serves attachments too; off, clients without them see `[image]` text instead | `false` |
 | `PUSH_ATTACHMENT_MAX_BYTES` | the largest upload body in bytes, refused with `413` before message-svc sees more; 1 to 104857600 | `10485760` (10 MiB) |
 | `PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS` | attachment requests (uploads and downloads together) served at once, each until its response body is sent; one more is answered `503` with `Retry-After: 1`; 1 to 4096 | `64` |
+| `PUSH_ATTACHMENT_DOWNLOAD_METHODS` | the forms of download that are taken, the same value as on message-svc; another form is refused with `403` `download_method_off` | `token,header,query` |
 
 The gateway reaches message-svc's `Attachments` gRPC API on the existing Messaging address
 with the existing `PUSH_MESSAGING_TOKEN`: there is nothing more to configure. On shutdown

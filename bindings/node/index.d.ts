@@ -425,7 +425,10 @@ export class Client {
    * `integrity_error` (nothing is left in the folder) when the bytes fail their SHA-256 or digest.
    */
   saveAttachment(messageId: string, attachmentId: string, directory: string): Promise<string>;
-  /** A short-lived link to the full image of an attachment (5 minutes by default); ask again once it expired. */
+  /**
+   * A short-lived link to the full image of an attachment (5 minutes by default); ask again once it
+   * expired. Rejects with `not_available` when the server takes no signature in a URL.
+   */
   attachmentLink(messageId: string, attachmentId: string): Promise<AttachmentLink>;
   /**
    * The full image (a Buffer), fetched with the access token, so no URL carries a credential, and
