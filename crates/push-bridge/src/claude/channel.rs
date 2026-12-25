@@ -16,6 +16,7 @@ use super::messages::{
     self, PermissionParams, ReplyArguments, Sender, SessionState, StateArguments, ToolCall,
 };
 use crate::actions::Action;
+use crate::config::OwnAgentTools;
 use crate::tools::endpoint::ActionSink;
 use crate::tools::mcp::{
     INVALID_PARAMS, MAX_INPUT, METHOD_NOT_FOUND, error, result, tool_result, tool_text,
@@ -73,6 +74,7 @@ struct State {
     busy_times: u64,
     /// The session's folder, when its hooks ask before each tool.
     project: Option<PathBuf>,
+    own_agent_tools: OwnAgentTools,
     guest: Option<GuestTurn>,
 }
 
@@ -150,6 +152,17 @@ impl Channel {
     /// The session's hooks ask before each tool ([`gate`]); it works in `project`.
     pub fn set_gated(&self, project: PathBuf) {
         self.state().project = Some(project);
+    }
+
+    /// Who decides about the tools for the owner's own agents. It is told once, when the
+    /// session starts, so a session cannot loosen its own rule.
+    pub fn set_own_agent_tools(&self, setting: OwnAgentTools) {
+        self.state().own_agent_tools = setting;
+    }
+
+    /// The setting that this session started with.
+    pub fn own_agent_tools(&self) -> OwnAgentTools {
+        self.state().own_agent_tools
     }
 
     /// Whether a contact's message can be given to Claude safely.
@@ -289,7 +302,7 @@ impl Channel {
         let state = self.state();
         let guest = state.guest.as_ref().map(|turn| &turn.guest);
         let project = state.project.clone().unwrap_or_default();
-        let verdict = gate::verdict(tool, guest, &project);
+        let verdict = gate::verdict(tool, guest, &project, state.own_agent_tools);
         tool_text(&gate::hook_output(verdict, guest).to_string(), false)
     }
 

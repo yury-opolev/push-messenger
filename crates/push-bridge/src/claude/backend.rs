@@ -350,6 +350,9 @@ impl Backend for ClaudeBackend {
     async fn status(&self) -> Result<BackendStatus, BackendError> {
         Ok(BackendStatus {
             version: self.shared.channel.version(),
+            own_agent_tools: self
+                .accepts_contacts()
+                .then(|| self.shared.channel.own_agent_tools()),
             ..BackendStatus::default()
         })
     }

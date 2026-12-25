@@ -5,6 +5,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
 
 use super::*;
 use crate::backend::PermissionMode;
+use crate::config::OwnAgentTools;
 
 /// The backend with a session that says what a test tells it to.
 struct Fixture {
@@ -59,11 +60,19 @@ impl Fixture {
     }
 
     fn contact_prompt(&self, text: &str) -> tokio::task::JoinHandle<Result<(), BackendError>> {
+        self.prompt_of(true, text)
+    }
+
+    fn prompt_of(
+        &self,
+        is_own_agent: bool,
+        text: &str,
+    ) -> tokio::task::JoinHandle<Result<(), BackendError>> {
         let (backend, text) = (Arc::clone(&self.backend), text.to_owned());
         let info = ContactInfo {
             handle: Some("bob".into()),
             agent: true,
-            is_own_agent: true,
+            is_own_agent,
             recorded: false,
             undelivered: None,
         };
@@ -289,7 +298,11 @@ async fn it_says_what_it_cannot_do() {
     assert!(stop.to_string().contains("Press Esc in its terminal"));
     assert!(backend.steer("x").await.is_err());
     assert!(backend.command(BackendCommand::Compact).await.is_err());
-    assert_eq!(backend.status().await.unwrap(), BackendStatus::default());
+    let status = BackendStatus {
+        own_agent_tools: Some(OwnAgentTools::Ask),
+        ..BackendStatus::default()
+    };
+    assert_eq!(backend.status().await.unwrap(), status);
     let pending = backend.pending_messages(None, None).await.unwrap();
     assert!(pending == PendingMessages::default());
 }
@@ -388,4 +401,20 @@ async fn claude_writes_to_others_through_the_bridge() {
         .says(json!({ "id": 4, "method": "tools/call", "params": wrong }))
         .await;
     assert_eq!(fixture.hears().await["result"]["isError"], true);
+}
+
+#[tokio::test(start_paused = true)]
+async fn with_session_each_guest_still_has_its_own_rule() {
+    let mut fixture = Fixture::new().await;
+    let channel = &fixture.backend.shared.channel;
+    channel.set_own_agent_tools(OwnAgentTools::Session);
+    for (is_own_agent, decision) in [(true, Value::Null), (false, json!("ask"))] {
+        let prompt = fixture.prompt_of(is_own_agent, "which version?");
+        let content = fixture.hears().await["params"]["content"].clone();
+        let begun = json!({ "state": "busy", "prompt": content });
+        fixture.hook(begun).await;
+        assert_eq!(fixture.decision().await, decision);
+        fixture.hook(json!({ "state": "idle" })).await;
+        prompt.await.unwrap().unwrap();
+    }
 }

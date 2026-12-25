@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use super::messages::{GATE_TOOL, REPLY_TOOL, SERVER_NAME, STATE_TOOL};
 use crate::backend::ContactInfo;
+use crate::config::OwnAgentTools;
 
 /// Claude Code's own tools that change nothing outside the session.
 const HARMLESS: [&str; 6] = [
@@ -41,6 +42,11 @@ impl From<&ContactInfo> for Guest {
 }
 
 impl Guest {
+    /// The session's own rules decide about Claude's tools for this guest.
+    fn has_session_rules(&self, own_agents: OwnAgentTools) -> bool {
+        self.is_own_agent && own_agents == OwnAgentTools::Session
+    }
+
     /// "@bob", or what to say without a handle.
     pub fn name(&self) -> &str {
         self.handle.as_deref().unwrap_or("a contact")
@@ -70,7 +76,13 @@ pub enum Verdict {
 }
 
 /// The verdict on `tool` while Claude works for `guest`, if for anybody, in `project`.
-pub fn verdict(tool: &ToolUse, guest: Option<&Guest>, project: &Path) -> Verdict {
+/// `own_agents` is the owner's setting for guests that are the owner's own agents.
+pub fn verdict(
+    tool: &ToolUse,
+    guest: Option<&Guest>,
+    project: &Path,
+    own_agents: OwnAgentTools,
+) -> Verdict {
     let own_tool = tool.tool.strip_prefix(&format!("mcp__{SERVER_NAME}__"));
     // Claude could end the guest's turn with them.
     if matches!(own_tool, Some(STATE_TOOL | GATE_TOOL)) {
@@ -79,6 +91,7 @@ pub fn verdict(tool: &ToolUse, guest: Option<&Guest>, project: &Path) -> Verdict
     match (guest, own_tool) {
         (None, _) => Verdict::Unchanged,
         (Some(guest), Some(name)) => own_verdict(name, &tool.to, guest),
+        (Some(guest), None) if guest.has_session_rules(own_agents) => Verdict::Unchanged,
         (Some(_), None) if is_harmless(tool, project) => Verdict::Unchanged,
         (Some(_), None) => Verdict::Ask,
     }
@@ -169,13 +182,18 @@ mod tests {
     }
 
     fn for_guest(tool: &ToolUse) -> Verdict {
-        verdict(tool, Some(&guest(true)), Path::new("."))
+        verdict(tool, Some(&guest(true)), Path::new("."), OwnAgentTools::Ask)
+    }
+
+    fn in_session(tool: &ToolUse, is_own_agent: bool) -> Verdict {
+        let guest = guest(is_own_agent);
+        verdict(tool, Some(&guest), Path::new("."), OwnAgentTools::Session)
     }
 
     #[test]
     fn the_owner_s_work_keeps_the_session_s_rules() {
         for tool in ["Bash", "Write", "mcp__push__send_message"] {
-            let verdict = verdict(&using(tool), None, Path::new("."));
+            let verdict = verdict(&using(tool), None, Path::new("."), OwnAgentTools::Ask);
             assert_eq!(verdict, Verdict::Unchanged, "{tool}");
         }
         assert_eq!(hook_output(Verdict::Unchanged, None), json!({}));
@@ -207,7 +225,8 @@ mod tests {
     fn claude_never_uses_the_hooks_tools() {
         for tool in ["mcp__push__session_state", "mcp__push__before_tool"] {
             assert_eq!(for_guest(&using(tool)), Verdict::Deny);
-            let verdict = verdict(&using(tool), None, Path::new("."));
+            assert_eq!(in_session(&using(tool), true), Verdict::Deny);
+            let verdict = verdict(&using(tool), None, Path::new("."), OwnAgentTools::Session);
             assert_eq!(verdict, Verdict::Deny);
         }
     }
@@ -220,8 +239,19 @@ mod tests {
         };
         assert_eq!(for_guest(&to("@Bob")), Verdict::Allow);
         assert_eq!(for_guest(&to("@eve")), Verdict::Ask);
-        let other = verdict(&to("@bob"), Some(&guest(false)), Path::new("."));
-        assert_eq!(other, Verdict::Ask);
+        assert_eq!(in_session(&to("@bob"), true), Verdict::Allow);
+        assert_eq!(in_session(&to("@eve"), true), Verdict::Ask);
+        assert_eq!(in_session(&to("@bob"), false), Verdict::Ask);
+    }
+
+    #[test]
+    fn with_session_an_own_agent_s_work_keeps_the_session_s_rules() {
+        for tool in ["Bash", "Write", "Edit", "Glob", "mcp__other__reply"] {
+            assert_eq!(in_session(&using(tool), true), Verdict::Unchanged, "{tool}");
+            assert_eq!(in_session(&using(tool), false), Verdict::Ask, "{tool}");
+        }
+        let request = using("mcp__push__request_contact");
+        assert_eq!(in_session(&request, true), Verdict::Ask);
     }
 
     #[test]
@@ -239,7 +269,7 @@ mod tests {
                 folder: path.into(),
                 ..using(tool)
             };
-            verdict(&tool, Some(&guest(true)), &project)
+            verdict(&tool, Some(&guest(true)), &project, OwnAgentTools::Ask)
         };
         let inside = project.join("in.txt").display().to_string();
         let outside = dir.path().join("out.txt").display().to_string();

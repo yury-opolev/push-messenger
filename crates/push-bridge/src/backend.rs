@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::actions::ActionRequest;
 pub use crate::commands::ScheduleWhen;
+use crate::config::OwnAgentTools;
 pub use contact::{ContactId, ContactInfo, Taken};
 pub use responder::{BackendRequest, Responder};
 pub use restart::{NotRestored, PrepareOptions, Prepared, Restored};
@@ -305,6 +306,8 @@ pub struct BackendStatus {
     pub model: Option<String>,
     pub version: Option<String>,
     pub running_tasks: Option<usize>,
+    /// Who decides about tools for the owner's own agents, where that can be chosen.
+    pub own_agent_tools: Option<OwnAgentTools>,
 }
 
 /// Background messages fetched again.

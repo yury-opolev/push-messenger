@@ -35,7 +35,7 @@ mod agent_server;
 mod audit;
 pub mod files;
 mod history;
-mod profiles;
+pub mod profiles;
 mod stored_wire;
 
 pub use agent_server::AgentServer;

@@ -332,9 +332,8 @@ impl Backend for EchoBackend {
 
     async fn status(&self) -> Result<BackendStatus, BackendError> {
         Ok(BackendStatus {
-            model: None,
             version: Some(env!("CARGO_PKG_VERSION").to_owned()),
-            running_tasks: None,
+            ..BackendStatus::default()
         })
     }
 

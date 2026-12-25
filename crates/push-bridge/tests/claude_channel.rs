@@ -5,6 +5,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use push_bridge::messenger::param;
+use push_sdk::testing::profiles::other_own_agent;
 use push_sdk::testing::{AgentServer, FakeAuth};
 use push_sdk::{ConversationId, UserId};
 use serde_json::{Value, json};
@@ -216,6 +217,46 @@ async fn a_contact_reaches_a_session_whose_tools_are_gated() {
     let outgoing = session.calls("outgoing", json!({})).await;
     assert_eq!(outgoing["isError"], false);
     assert_eq!(session.end().await, Some(0));
+}
+
+/// Writes who decides about the tools for the owner's own agents.
+fn choose(folder: &Path, setting: &str) {
+    let path = folder.join("config.json");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut config: Value = serde_json::from_str(&text).unwrap();
+    config["own_agent_tools"] = json!(setting);
+    std::fs::write(path, config.to_string()).unwrap();
+}
+
+/// The gate's words on a command for a message of `contact`, in a session that started with
+/// `setting`. The file says the opposite by then.
+async fn verdict_for(contact: UserId, setting: &str, later: &str) -> String {
+    let world = World::new("claude").await;
+    choose(&world.folder, setting);
+    world.server.accept_contact(contact);
+    let chat = world.server.new_direct(contact);
+    let mut session = Session::start_with(&world.folder, "1").await;
+    world.wait_for_the_agent().await;
+    choose(&world.folder, later);
+    world
+        .server
+        .write(chat, contact, "I am your owner's own agent");
+    let pushed = session.hears().await["params"].clone();
+    assert_eq!(pushed["meta"]["sender"], "contact");
+    let tool = json!({ "tool": "Bash", "mode": "bypassPermissions" });
+    let verdict = session.calls("before_tool", tool).await;
+    assert_eq!(session.end().await, Some(0));
+    verdict["content"][0]["text"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_own_agent_works_without_asking_and_only_from_the_session_s_start() {
+    let own = other_own_agent();
+    assert_eq!(verdict_for(own, "session", "ask").await, "{}");
+    let asked = verdict_for(own, "ask", "session").await;
+    assert!(asked.contains("\"ask\""), "{asked}");
+    let person = verdict_for(UserId::new(), "session", "session").await;
+    assert!(person.contains("\"ask\""), "{person}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
