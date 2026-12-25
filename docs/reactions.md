@@ -62,9 +62,10 @@ answer.
 
 ### Unseen reactions
 
-A client can show how many reactions to the person's own messages are new, for example in the badge of a
-chat. The badge can add them to the unread messages: 2 unread messages and 3 unseen reactions show 5. This needs `CAPABILITY_REACTIONS_SEEN` (7) together with
-`CAPABILITY_REACTIONS`. `Ready` lists it when the server serves it and the client asked for both.
+A client can show how many reactions to the person's own messages are new, for example in the badge
+of a chat. The badge can add them to the unread messages: 2 unread messages and 3 unseen reactions
+show 5. This needs `CAPABILITY_REACTIONS_SEEN` (7) together with `CAPABILITY_REACTIONS`. `Ready`
+lists it when the server serves it and the client asked for both.
 
 | Frame | Meaning |
 |---|---|
@@ -85,13 +86,17 @@ chat. The badge can add them to the unread messages: 2 unread messages and 3 uns
 - While connected, a `ReactionEvent` is unseen when `target_sender_id` is the person, `user_id` is
   somebody else, `emoji` is not empty and `rev` is above the highest one seen. It adds 1, unless the
   same person already has an unseen reaction to that message.
+- The list has counted some events already. Ignore an event whose `rev` is not above the `rev` of the
+  listed `unseen_reaction`. If you cannot tell whether a later event adds 1, list the chats again. This
+  happens when the message is not loaded, because the event can be a changed emoji.
 - When a reaction is removed, or a message is deleted, the number can fall and an older reaction can be
   the latest. List the chats again to learn of it.
 - Send `SeeReactions` when the person looks at the chat, with the highest `rev` shown to them.
   Wait a moment between two of them, and send only the highest `rev`. They share the limit of
   `SetReaction`, so one for each reaction could use up the person's own.
 - `ReactionsSeen` can arrive out of order. Keep the highest `rev`, and drop the sign when it reaches
-  the `rev` of the reaction shown.
+  the `rev` of the reaction shown. When it covers only a part of the unseen reactions, list the chats
+  again for the number that is left.
 
 It is only a sign in the app. It makes no sound, moves no chat and sends no push to a closed app.
 

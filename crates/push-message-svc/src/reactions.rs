@@ -103,7 +103,8 @@ pub(crate) async fn request<S: Store, C: Clock, N: Notifier>(
     }
 }
 
-/// Adds to each chat of a list its unseen reactions: the latest and their number. Any other answer stays as it is.
+/// Adds to each chat of a list its unseen reactions: the latest and their number. Any other
+/// answer stays as it is.
 pub(crate) async fn add_unseen<S: Store, C: Clock, N: Notifier>(
     messaging: &Messaging<S, C, N>,
     user: UserId,
