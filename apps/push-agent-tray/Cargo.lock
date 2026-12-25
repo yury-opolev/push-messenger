@@ -3443,7 +3443,7 @@ dependencies = [
 
 [[package]]
 name = "push-agent-tray"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "push-bridge-control",
  "push-tray-core",
@@ -3462,7 +3462,7 @@ dependencies = [
 
 [[package]]
 name = "push-audit"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -3475,7 +3475,7 @@ dependencies = [
 
 [[package]]
 name = "push-bridge-control"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3487,7 +3487,7 @@ dependencies = [
 
 [[package]]
 name = "push-mcp-connections"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "core-foundation 0.10.1",
@@ -3522,7 +3522,7 @@ dependencies = [
 
 [[package]]
 name = "push-tray-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "chrono",

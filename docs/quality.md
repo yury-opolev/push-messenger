@@ -18,7 +18,7 @@ The full check needs two tools. Install them once:
 The full check runs these steps in order and stops at the first one that fails:
 
 1. `cargo fmt --all -- --check`
-2. `cargo xtask static`: limits, the old list, silenced rules, copies and documents.
+2. `cargo xtask static`: limits, the old list, silenced rules, copies, documents and the version.
 3. `cargo clippy` for the workspace, then for `push-bridge` alone. The second run lints that crate without the `voice` feature that `push-smoke` turns on.
 4. `cargo llvm-cov`: all tests, with coverage. The report is `target/coverage.lcov`. Coverage keeps its own build folder, `target/llvm-cov-target`.
 5. `cargo xtask coverage`: the verdict on the report.
@@ -92,6 +92,8 @@ Code under `cfg(any(test, …))` is product code. Inline test code has its own l
 - A workspace without a `[workspace.lints]` table, and a package without `[lints] workspace = true`. Then the lints are not on.
 
 The key of a silenced rule names the crate folder, the rule, then in brackets `product` or `test` and `file` or `item`. A `#![...]` attribute and a settings file switch the rule off for the `file`. A `#[...]` attribute switches it off for one `item`.
+
+**The version** in `[workspace.package]` of `Cargo.toml` has three plain numbers. These places hold the same one: the Helm chart (`version` and `appVersion`), the tray (`Cargo.toml` and `tauri.conf.json`), the Node binding (`package.json` and `package-lock.json`) and our own packages in every `Cargo.lock`. A package with version 0.0.0 is not checked; the fuzz packages have it.
 
 **Documents** are Markdown files. Headings, code, tables, HTML and front matter are not counted. A list item is its own sentence. Inline code counts as one word. The banned words, with what to write instead, are in `xtask/src/banned_words.rs`. For example, write "use", not `utilize`. Run `cargo xtask docs <path>` to see every problem of a document, also the old ones.
 
