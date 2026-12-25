@@ -4,6 +4,13 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+### Added
+
+- **A renewal that is sent twice gives the same refresh token.** `POST /v1/auth/refresh` takes an
+  optional `request_id`. An app that lost the answer sends the same request again within 24 hours and
+  stays signed in. Without the field, the rule of 30 seconds holds as before. Migration 0014 adds two
+  empty columns; the version before works beside it. See [token renewal](docs/token-renewal.md).
+
 ### Fixed
 
 - **The audit retention pass works on an Azure archive.** It failed each hour with HTTP 411, so

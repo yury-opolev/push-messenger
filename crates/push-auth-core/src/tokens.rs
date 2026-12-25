@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use hmac::{Hmac, Mac};
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use rand::RngCore;
 use rand::distr::{Alphanumeric, SampleString};
@@ -222,6 +223,18 @@ pub fn new_refresh_token() -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
+/// The refresh token that follows `presented` when the request `request_id` rotates it with
+/// `salt`: 43 characters, as a random one. It takes all three, and the database holds only
+/// the hash of `presented`.
+pub(crate) fn derived_refresh_token(presented: &str, request_id: Uuid, salt: &[u8]) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(presented.as_bytes())
+        .expect("HMAC takes a key of any length");
+    mac.update(b"push refresh token v1\0");
+    mac.update(request_id.as_bytes());
+    mac.update(salt);
+    URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
+}
+
 /// The SHA-256 hash under which a refresh token is stored.
 pub fn refresh_hash(token: &str) -> [u8; 32] {
     Sha256::digest(token.as_bytes()).into()
@@ -429,5 +442,20 @@ mod tests {
         assert_ne!(first, second);
         assert_eq!(refresh_hash(&first), refresh_hash(&first));
         assert_ne!(refresh_hash(&first), refresh_hash(&second));
+    }
+
+    #[test]
+    fn a_derived_refresh_token_needs_the_token_the_request_and_the_salt() {
+        let (token, id, salt) = (new_refresh_token(), Uuid::new_v4(), [7; 32]);
+        let derived = derived_refresh_token(&token, id, &salt);
+        assert_eq!(derived.len(), 43);
+        assert_eq!(derived, derived_refresh_token(&token, id, &salt));
+        for other in [
+            derived_refresh_token(&new_refresh_token(), id, &salt),
+            derived_refresh_token(&token, Uuid::new_v4(), &salt),
+            derived_refresh_token(&token, id, &[8; 32]),
+        ] {
+            assert_ne!(derived, other);
+        }
     }
 }

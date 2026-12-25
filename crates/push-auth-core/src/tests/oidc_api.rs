@@ -429,6 +429,31 @@ async fn the_limit_for_each_address_is_one_count_with_entra() {
 }
 
 #[tokio::test]
+async fn a_renewal_takes_a_uuid_as_its_request_id() {
+    let (world, provider) = google_world().await;
+    let tokens = with_device(&world, "/v1/auth/google", &provider.token(SUBJECT)).await;
+    let renew = |id: Value| {
+        let body = json!({"refresh_token": tokens["refresh_token"], "request_id": id});
+        post(&world, "/v1/auth/refresh", body)
+    };
+    for wrong in [json!("not a uuid"), json!(""), json!(7)] {
+        let refused = renew(wrong).await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+        assert!(
+            refused.json["error"]["code"].is_string(),
+            "{}",
+            refused.json
+        );
+    }
+    // Nothing was rotated, so the token still works; and a repeat gets the same answer.
+    let id = json!(Uuid::new_v4());
+    let renewed = renew(id.clone()).await;
+    assert_eq!(renewed.status, StatusCode::OK, "{}", renewed.json);
+    let again = renew(id).await;
+    assert_eq!(again.json["refresh_token"], renewed.json["refresh_token"]);
+}
+
+#[tokio::test]
 async fn refresh_works_until_the_longest_session_of_the_provider_ends() {
     let (world, provider) = google_world().await;
     let before = unix_now();

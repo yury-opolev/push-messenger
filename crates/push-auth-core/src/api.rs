@@ -37,6 +37,7 @@ use uuid::Uuid;
 use crate::audit::{self, ErrorCode, Subject};
 use crate::call_routes::call_routes;
 use crate::calls::CallLog;
+use crate::devices::RefreshBody;
 use crate::devices::{Caller, Tokens};
 use crate::directory::Directory;
 use crate::error::AuthError;
@@ -544,16 +545,12 @@ async fn delete_agent(
     });
     Ok(response)
 }
-#[derive(Deserialize)]
-struct RefreshBody {
-    refresh_token: String,
-}
 
 async fn refresh(
     State(api): State<Api>,
     JsonBody(body): JsonBody<RefreshBody>,
 ) -> Result<Response, AuthError> {
-    let tokens = api.auth.refresh(&body.refresh_token).await?;
+    let tokens = api.auth.renew(&body.refresh_token, body.request_id).await?;
     Ok(tokens_response(StatusCode::OK, &tokens))
 }
 
