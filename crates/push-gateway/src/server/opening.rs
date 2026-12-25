@@ -8,13 +8,9 @@ use crate::socket::{Closed, send};
 
 impl Connected {
     pub(super) fn log_kick(&self, reason: KickReason) {
-        tracing::info!(
-            connection = %self.socket.log.connection(),
-            session = self.socket.log.session(),
-            device = %self.device,
-            ?reason,
-            "connection kicked"
-        );
+        let (connection, session) = self.socket.log.ids();
+        let device = self.device;
+        tracing::info!(%connection, session, %device, ?reason, "connection kicked");
     }
 
     /// Sends `ready`, and what waits for the device.

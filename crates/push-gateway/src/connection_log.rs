@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use push_proto::v1::frame::Body;
 use tokio::time::Instant;
-use tracing::field::DisplayValue;
+use tracing::field::{DisplayValue, display};
 use uuid::Uuid;
 
 /// Why a connection ended. Only the names below exist, so no free text gets into the log.
@@ -262,15 +262,14 @@ impl ConnectionLog {
         }
     }
 
-    /// For the few other lines about this connection. Never on a line with an IP address:
-    /// a search for the visit would lead to it.
-    pub fn connection(&self) -> Uuid {
-        self.connection
+    /// The connection id and the visit id, for the few other lines about this connection.
+    /// Never on a line with an IP address: a search for the visit would lead to it.
+    pub fn ids(&self) -> (Uuid, Option<DisplayValue<Uuid>>) {
+        (self.connection, self.visit.id().map(display))
     }
 
-    /// The visit id, if the client sent a usable one; see [`Self::connection`].
-    pub fn session(&self) -> Option<DisplayValue<Uuid>> {
-        self.visit.id().map(tracing::field::display)
+    fn holder(&self) -> (Option<DisplayValue<Uuid>>, Option<DisplayValue<Uuid>>) {
+        (self.user.map(display), self.device.map(display))
     }
 
     /// The client sent `frame`; `None` when it cannot be read.
@@ -301,16 +300,12 @@ impl ConnectionLog {
     pub fn connected(&mut self) {
         self.phase = Phase::Ready;
         let (calls_active, attachments_active) = self.offer;
+        let ((connection, session), (user, device)) = (self.ids(), self.holder());
+        let session_id_usable = self.visit.usable();
+        let ready_after_ms = milliseconds(self.opened_at.elapsed());
         tracing::info!(
-            connection = %self.connection,
-            session = self.session(),
-            session_id_usable = self.visit.usable(),
-            user = self.user.map(tracing::field::display),
-            device = self.device.map(tracing::field::display),
-            calls_active,
-            attachments_active,
-            ready_after_ms = milliseconds(self.opened_at.elapsed()),
-            "device connected"
+            %connection, session, session_id_usable, user, device, calls_active,
+            attachments_active, ready_after_ms, "device connected"
         );
     }
 
@@ -328,21 +323,16 @@ impl ConnectionLog {
         };
         let is_flood = reason == EndReason::TOO_MANY_FRAMES;
         let frames = is_flood.then(|| self.received.by_kind());
+        let ((connection, session), (user, device)) = (self.ids(), self.holder());
+        let session_id_usable = self.visit.usable();
+        let (phase, ended_by, reason) = (self.phase.name(), by.name(), reason.0);
+        let lasted_ms = milliseconds(self.opened_at.elapsed());
+        let (frames_in, frames_out) = (self.received.total(), self.sent);
+        let (close_code, frames) = (code, frames.as_deref());
+        let lines_left_out = (lines_left_out > 0).then_some(lines_left_out);
         tracing::info!(
-            connection = %self.connection,
-            session = self.session(),
-            session_id_usable = self.visit.usable(),
-            user = self.user.map(tracing::field::display),
-            device = self.device.map(tracing::field::display),
-            phase = self.phase.name(),
-            ended_by = by.name(),
-            reason = reason.0,
-            close_code = code,
-            lasted_ms = milliseconds(self.opened_at.elapsed()),
-            frames_in = self.received.total(),
-            frames_out = self.sent,
-            frames = frames.as_deref(),
-            lines_left_out = (lines_left_out > 0).then_some(lines_left_out),
+            %connection, session, session_id_usable, user, device, phase, ended_by, reason,
+            close_code, lasted_ms, frames_in, frames_out, frames, lines_left_out,
             "connection ended"
         );
     }

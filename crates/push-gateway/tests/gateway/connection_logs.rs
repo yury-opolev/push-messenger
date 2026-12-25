@@ -164,9 +164,9 @@ async fn a_socket_that_stays_silent_or_starts_wrongly_has_a_line_too() {
     let mut wrong = connect(&stack).await;
     send(&mut wrong, Body::Ping(Ping {})).await;
     assert_eq!(close_code(&mut wrong).await, 1002);
-    let ended = endings("\"not_identify\"", 1).await;
     let expected = end("opened", "server", "not_identify", Some(1002));
-    assert_eq!(told(&ended[0]), expected);
+    let wrong = fields_of("connection ended", "\"not_identify\"");
+    assert!(wrong.iter().any(|line| told(line) == expected), "{wrong:?}");
 
     assert_eq!(close_code(&mut silent).await, 1002);
     let timed_out = || fields_of("connection ended", "\"identify_timeout\"");
@@ -180,6 +180,46 @@ async fn a_socket_that_stays_silent_or_starts_wrongly_has_a_line_too() {
     let expected = end("opened", "server", "identify_timeout", Some(1002));
     assert_eq!(told(&ended), expected);
     assert!(ended["lasted_ms"].as_u64().unwrap() >= 4_900, "{ended}");
+}
+
+/// WebSocket pings are no frames, and a text message is one that nobody can read.
+#[tokio::test]
+async fn pings_and_text_messages_are_told_apart() {
+    let stack = stack().await;
+    let (user, device) = person(&stack).await;
+    let mut first = connect(&stack).await;
+    let ping = || Message::Ping(Vec::new().into());
+    first.send(ping()).await.unwrap();
+    let visit = Uuid::new_v4();
+    let frame = in_visit(identify(&stack, user, device), visit);
+    send(&mut first, frame).await;
+    assert!(matches!(next(&mut first).await, Body::Ready(_)));
+    first.send(ping()).await.unwrap();
+    first.send(Message::Text("hello".into())).await.unwrap();
+    let Body::Error(error) = next(&mut first).await else {
+        panic!("a text message was taken");
+    };
+    assert_eq!(error.code(), ErrorCode::BadFrame);
+    first.close(None).await.unwrap();
+    let ended = endings(&visit.to_string(), 1).await;
+    assert_eq!(ended[0]["frames_in"], 2);
+
+    let mut second = connect(&stack).await;
+    second.send(Message::Text("hello".into())).await.unwrap();
+    assert_eq!(close_code(&mut second).await, 1002);
+}
+
+#[tokio::test]
+async fn a_shutdown_ends_a_socket_that_has_not_identified() {
+    log();
+    let stack = stack().await;
+    let mut silent = connect(&stack).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    stack.shutdown.cancel();
+    assert_eq!(close_code(&mut silent).await, 4005);
+    let all = fields_of("connection ended", "\"shutting_down\"");
+    let expected = end("opened", "server", "shutting_down", Some(4005));
+    assert!(all.iter().any(|line| told(line) == expected), "{all:?}");
 }
 
 #[tokio::test]

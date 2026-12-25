@@ -1227,9 +1227,9 @@ impl Connected {
                 self.end_if_over(&status).await?;
                 let delay = self.attach_retry.failed();
                 self.attach_retry_at = Some(Instant::now() + delay);
+                let (connection, session) = self.socket.log.ids();
                 tracing::warn!(
-                    connection = %self.socket.log.connection(),
-                    session = self.socket.log.session(),
+                    %connection, session,
                     device = %self.device,
                     code = ?status.code(),
                     retry_in = ?delay,
@@ -1451,9 +1451,9 @@ impl Connected {
                     self.end_if_over(&status).await?;
                     let delay = self.retry.failed();
                     self.retry_at = Some(Instant::now() + delay);
+                    let (connection, session) = self.socket.log.ids();
                     tracing::warn!(
-                        connection = %self.socket.log.connection(),
-                        session = self.socket.log.session(),
+                        %connection, session,
                         code = ?status.code(),
                         message = status.message(),
                         retry_in = ?delay,
