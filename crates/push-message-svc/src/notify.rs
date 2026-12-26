@@ -1,8 +1,10 @@
 //! Publishing domain events to the gateways through Redis.
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use prost::Message;
-use push_domain::{Event, KickReason, Notifier, ReceiptUpdate};
+use push_domain::{Event, KickReason, NewMessage, Notifier, ReceiptUpdate};
 use push_proto::internal::v1::{
     self as internal, ContactChanged, DirectReceipt, EntriesAvailable, GroupReceipt, Kick,
     Notification, ReadPositionChanged, ReceiptChanged, notification::Kind, receipt_changed,
@@ -15,6 +17,7 @@ use crate::calls::RedisCalls;
 use crate::convert::{
     Viewer, activity_state_to_wire, agent_settings, contact_state, outgoing_action, presence,
 };
+use crate::message_push::MessageListener;
 use crate::presence::RedisPresence;
 
 /// Publishes each event as small [`Notification`]s on the Redis channels of the users it
@@ -28,6 +31,8 @@ use crate::presence::RedisPresence;
 #[derive(Clone)]
 pub struct RedisNotifier {
     connection: ConnectionManager,
+    /// Told of each stored message, when web push is on.
+    messages: Option<Arc<dyn MessageListener>>,
 }
 
 impl RedisNotifier {
@@ -44,7 +49,29 @@ impl RedisNotifier {
         let connection = connector
             .connection_manager(redis::aio::ConnectionManagerConfig::new())
             .await?;
-        Ok(Self { connection })
+        Ok(Self {
+            connection,
+            messages: None,
+        })
+    }
+
+    /// Also tells `messages` of each stored message.
+    #[must_use]
+    pub(crate) fn with_messages(mut self, messages: Arc<dyn MessageListener>) -> Self {
+        self.messages = Some(messages);
+        self
+    }
+
+    /// Lets the pushes about stored messages finish, for a few seconds at most.
+    pub(crate) async fn drain(&self) {
+        if let Some(messages) = &self.messages {
+            messages.drain().await;
+        }
+    }
+
+    /// The connection, for others who keep something in the same Redis.
+    pub(crate) fn connection(&self) -> ConnectionManager {
+        self.connection.clone()
     }
 
     /// The presence reader on this notifier's connection.
@@ -108,6 +135,12 @@ impl Notifier for RedisNotifier {
             );
             error.to_string()
         })
+    }
+
+    fn message_stored(&self, message: NewMessage) {
+        if let Some(messages) = &self.messages {
+            messages.stored(message);
+        }
     }
 }
 

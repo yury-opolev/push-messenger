@@ -1,13 +1,16 @@
-//! The call engine and its web pushes, put together from the configuration.
+//! The call engine and the web pushes, put together from the configuration.
 
 use std::sync::{Arc, OnceLock};
 
 use anyhow::Context;
 use push_domain::{Messaging, SystemClock};
 use push_store::PgStore;
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
 
 use crate::calls::{CallPush, CallService, RedisCalls};
 use crate::config::{Config, WebPushConfig};
+use crate::message_push::MessagePush;
 use crate::metrics::Metrics;
 use crate::notify::RedisNotifier;
 use crate::push_rpc::WebPushSettings;
@@ -60,16 +63,56 @@ impl CallParts<'_> {
     }
 
     fn push(&self, config: &WebPushConfig) -> anyhow::Result<CallPush<PgStore>> {
-        let client = PushClient::new(config.vapid.clone()).context("the web push client")?;
         tracing::info!(services = ?config.services, "web push is on");
         Ok(CallPush::new(
             self.store.clone(),
             &self.notifier.calls(),
-            client,
+            push_client(config)?,
             config.services.clone(),
             Arc::clone(self.metrics),
         ))
     }
+}
+
+/// `notifier`, which also tells devices of new messages by web push when that is on.
+pub(crate) fn with_message_push(
+    notifier: RedisNotifier,
+    store: &PgStore,
+    config: &Config,
+    metrics: &Arc<Metrics>,
+) -> anyhow::Result<RedisNotifier> {
+    let Some(config) = &config.web_push else {
+        return Ok(notifier);
+    };
+    let push = MessagePush::new(
+        store.clone(),
+        &notifier,
+        push_client(config)?,
+        config.services.clone(),
+        Arc::clone(metrics),
+    );
+    Ok(notifier.with_messages(Arc::new(push)))
+}
+
+/// Calls and messages have a client each, so that they share no connection.
+fn push_client(config: &WebPushConfig) -> anyhow::Result<PushClient> {
+    PushClient::new(config.vapid.clone()).context("the web push client")
+}
+
+/// Runs the sweeper of `calls`, if calls are on.
+pub(crate) fn spawn_sweeper<E: Send + 'static>(
+    servers: &mut JoinSet<Result<(), E>>,
+    calls: Option<Arc<CallEngine>>,
+    shutdown: &CancellationToken,
+) {
+    let Some(calls) = calls else {
+        return;
+    };
+    let shutdown = shutdown.clone();
+    servers.spawn(async move {
+        calls.run_sweeper(shutdown).await;
+        Ok(())
+    });
 }
 
 /// What the API for subscriptions needs; nothing while web push is off.

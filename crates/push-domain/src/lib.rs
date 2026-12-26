@@ -84,7 +84,9 @@ pub use model::{
     OutgoingPolicyChange, OutgoingState, Positions, PublisherOwner, Receipts, Role, SendReceipt,
     StoredTemplate, TemplateAction, TemplateEvent, TemplateStatus, direct_key,
 };
-pub use notify::{Event, KickReason, NoopNotifier, Notifier, ReceiptUpdate, RecordingNotifier};
+pub use notify::{
+    Event, KickReason, NewMessage, NoopNotifier, Notifier, ReceiptUpdate, RecordingNotifier,
+};
 pub use outgoing::{
     CALL_GRANT, CALLS_PER_DAY, CHATS_PER_DAY, GROUPS_PER_DAY, INVITES_PER_DAY, OUTGOING_EXPIRY,
     RESOLVED_KEPT, WAITING_ACTIONS_MAX,

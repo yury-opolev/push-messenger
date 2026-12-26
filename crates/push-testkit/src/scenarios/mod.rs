@@ -37,6 +37,7 @@ mod receipts;
 mod rich;
 mod send;
 mod stops;
+mod stored_messages;
 mod sync;
 mod templates;
 mod unseen_reactions;
@@ -79,6 +80,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         ("rich", rich::cases()),
         ("send", send::cases()),
         ("stops", stops::cases()),
+        ("stored_messages", stored_messages::cases()),
         ("sync", sync::cases()),
         ("templates", templates::cases()),
         ("unseen_reactions", unseen_reactions::cases()),

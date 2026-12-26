@@ -34,7 +34,7 @@ use crate::activity::ActivityState;
 use crate::attachments::Attachment;
 use crate::audit::AuditDisclosure;
 use crate::ids::{ConversationId, DeviceId, UserId};
-use crate::model::{AgentSettings, ContactState, Entry, OutgoingAction};
+use crate::model::{AgentSettings, ContactState, ContentType, Entry, OutgoingAction};
 use crate::presence::PresenceView;
 use crate::reactions::Reaction;
 
@@ -141,6 +141,18 @@ pub enum Event {
     },
 }
 
+/// A message that was stored for the first time, for whoever tells people whose app is closed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewMessage {
+    pub conversation: ConversationId,
+    pub sender: UserId,
+    /// Every other current member, sorted. Agents are among them.
+    pub recipients: Vec<UserId>,
+    pub content_type: ContentType,
+    /// The server's time of the message.
+    pub sent_at: DateTime<Utc>,
+}
+
 /// Why devices are kicked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KickReason {
@@ -195,6 +207,11 @@ pub trait Notifier: Send + Sync {
         self.publish(events).await;
         Ok(())
     }
+
+    /// A message was stored, and its transaction committed. Not called for a retry, an edit, a
+    /// deletion, a reaction or a system entry. The sender waits for this call, so whoever has
+    /// work to do must do it in the background.
+    fn message_stored(&self, _message: NewMessage) {}
 }
 
 /// Discards events.
@@ -210,6 +227,7 @@ impl Notifier for NoopNotifier {
 #[derive(Debug, Default)]
 pub struct RecordingNotifier {
     events: Mutex<Vec<Event>>,
+    messages: Mutex<Vec<NewMessage>>,
     failing_kicks: std::sync::atomic::AtomicBool,
 }
 
@@ -217,6 +235,11 @@ impl RecordingNotifier {
     /// Returns and clears every event published so far, in publication order.
     pub fn take(&self) -> Vec<Event> {
         std::mem::take(&mut *self.events.lock().expect("notifier lock poisoned"))
+    }
+
+    /// Returns and clears every stored message told so far, in order.
+    pub fn take_messages(&self) -> Vec<NewMessage> {
+        std::mem::take(&mut *self.messages.lock().expect("notifier lock poisoned"))
     }
 
     /// Makes kicks fail (and record nothing) until called again with `false`.
@@ -242,6 +265,11 @@ impl Notifier for RecordingNotifier {
         self.publish(events).await;
         Ok(())
     }
+
+    fn message_stored(&self, message: NewMessage) {
+        let mut messages = self.messages.lock().expect("notifier lock poisoned");
+        messages.push(message);
+    }
 }
 
 #[async_trait]
@@ -252,5 +280,9 @@ impl<T: Notifier + ?Sized> Notifier for Arc<T> {
 
     async fn kick(&self, events: &[Event]) -> Result<(), String> {
         (**self).kick(events).await
+    }
+
+    fn message_stored(&self, message: NewMessage) {
+        (**self).message_stored(message);
     }
 }

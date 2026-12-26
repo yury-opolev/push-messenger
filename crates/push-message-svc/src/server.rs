@@ -25,7 +25,7 @@ use crate::Listeners;
 use crate::attachment_settings::attachment_settings;
 use crate::attachment_tasks::spawn_attachment_tasks;
 use crate::attachments::{AttachmentsApi, attachment_routes};
-use crate::call_engine::{CallParts, subscription_settings};
+use crate::call_engine::{CallParts, spawn_sweeper, subscription_settings, with_message_push};
 use crate::calls::{CallHistory, CallsApi, RedisCalls};
 use crate::config::{Config, token_pair};
 use crate::directory_server::DirectoryApis;
@@ -181,6 +181,7 @@ pub async fn serve(
     };
     let presence = Arc::new(notifier.presence());
     let attachment_bytes = config.attachments.bytes.build(store.clone()).await?;
+    let notifier = with_message_push(notifier, &store, &config, &ready.metrics)?;
     let call_notifier = notifier.clone();
     let messaging = Arc::new(crate::audit::messaging(
         store.clone(),
@@ -336,14 +337,9 @@ pub async fn serve(
             Ok(())
         });
     }
-    if let Some(calls) = calls {
-        let shutdown = shutdown.clone();
-        servers.spawn(async move {
-            calls.run_sweeper(shutdown).await;
-            Ok(())
-        });
-    }
+    spawn_sweeper(&mut servers, calls, &shutdown);
     let result = supervise(servers, &shutdown).await;
+    call_notifier.drain().await;
     store.close().await;
     if let Some(reload_task) = reload_task {
         let _ = reload_task.await;

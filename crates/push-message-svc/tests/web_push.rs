@@ -2,7 +2,7 @@
 
 use push_message_svc::web_push::encrypt::{MAX_MESSAGE_BYTES, SubscriberKeys, seal};
 use push_message_svc::web_push::endpoint::{Endpoint, PushService, Services};
-use push_message_svc::web_push::send::{Message, Outcome, PushClient, Topic};
+use push_message_svc::web_push::send::{Message, Outcome, PushClient, Topic, Urgency};
 use push_message_svc::web_push::vapid::Vapid;
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
@@ -68,6 +68,7 @@ async fn the_client_sends_nothing_after_the_deadline() {
     let message = Message {
         payload: b"somebody calls",
         topic: &topic,
+        urgency: Urgency::High,
         expires_at: now,
         deadline: now,
     };

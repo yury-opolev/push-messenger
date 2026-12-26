@@ -26,13 +26,13 @@ struct Shared {
 }
 
 /// An empty database.
-pub(super) struct Database {
+pub(crate) struct Database {
     shared: Arc<Shared>,
     number: usize,
 }
 
 impl Database {
-    pub(super) async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         let mut running = SHARED.lock().await;
         let shared = match running.upgrade() {
             Some(shared) => shared,
@@ -45,16 +45,16 @@ impl Database {
         }
     }
 
-    pub(super) fn address(&self) -> String {
+    pub(crate) fn address(&self) -> String {
         self.shared.address.clone()
     }
 
-    pub(super) fn url(&self) -> String {
+    pub(crate) fn url(&self) -> String {
         self.url_at(&self.shared.address)
     }
 
     /// The URL of this database for somebody who connects to `address`.
-    pub(super) fn url_at(&self, address: &str) -> String {
+    pub(crate) fn url_at(&self, address: &str) -> String {
         format!("redis://{address}/{}", self.number)
     }
 }

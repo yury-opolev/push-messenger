@@ -17,16 +17,14 @@
 
 use std::time::Duration;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use push_domain::{DeviceId, UserId};
 use redis::RedisResult;
 use redis::aio::ConnectionManager;
-use ring::digest;
 use uuid::Uuid;
 
 use super::super::redis::{RedisCalls, Script, bounded, call_key};
 use super::notice::{Ending, NoticeId};
+use crate::web_push::names::pair_name;
 
 /// How long the hash outlives the ring deadline.
 const EXTRA_TTL_MS: i64 = 60_000;
@@ -42,9 +40,7 @@ fn push_key(call: Uuid) -> String {
 
 /// The two are hashed, so the name of the counter does not say who calls whom.
 fn cap_key(caller: UserId, callee: UserId) -> String {
-    let pair = [caller.0.into_bytes(), callee.0.into_bytes()].concat();
-    let hash = digest::digest(&digest::SHA256, &pair);
-    let name = URL_SAFE_NO_PAD.encode(&hash.as_ref()[..16]);
+    let name = pair_name(caller.0, callee.0);
     format!("calls:{{calls}}:push-cap:{name}")
 }
 

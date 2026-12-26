@@ -4,6 +4,17 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+## 0.1.2
+
+### Added
+
+- **A new message reaches a device whose web app is closed.** With web push on, each device that
+  subscribed with `messages` gets a push for a message of a person or an agent. It holds no text and
+  no name, and one conversation makes at most one push in 30 seconds. An app that already subscribes
+  with `messages: true` gets these pushes after the upgrade, so its service worker must know the new
+  kind `message`. The metric `push_web_push_messages_total` has the new label `kind` (`call` or
+  `message`). There is no new setting and no migration. See [web push](docs/web-push.md).
+
 ## 0.1.1
 
 ### Added

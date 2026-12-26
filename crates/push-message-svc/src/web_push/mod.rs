@@ -3,7 +3,10 @@
 //! [`encrypt`] seals a message so that only the subscribed browser can read it (RFC 8291),
 //! and [`vapid`] signs the header that names this server to the push service (RFC 8292).
 //!
-//! [`who`] tells the device who calls, in a form that only the device can read.
+//! [`who`] tells the device who calls or writes, in a form that only the device can read.
+//!
+//! [`courier`] finds the devices of a person and sends to them, and [`crew`] holds the limits for
+//! that work. Calls have one of each, and messages have another.
 //!
 //! A user chooses the address of a subscription, so this server could be made to call a
 //! machine it should not reach. Two guards stand against that. [`endpoint`] takes only names of
@@ -12,10 +15,14 @@
 
 mod address;
 pub(crate) mod counters;
+pub(crate) mod courier;
+pub(crate) mod crew;
 pub mod encrypt;
 pub mod endpoint;
+pub(crate) mod names;
 mod resolver;
 pub mod send;
+pub(crate) mod target;
 mod tokens;
 pub mod vapid;
 pub mod who;

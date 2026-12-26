@@ -4,18 +4,16 @@
 //! connected. The server cannot know better: a phone keeps its connection for up to 90 seconds
 //! after its page was frozen. A page that is visible stays silent by itself.
 //!
-//! **Nothing here delays a call.** Everything runs in the background, with limits (see [`crew`]).
-//! Only a call to a person without a connected device waits, for one database read and one
-//! counter in Redis, because the answer depends on them.
+//! **Nothing here delays a call.** Everything runs in the background, with limits (see
+//! [`crate::web_push::crew`]). Only a call to a person without a connected device waits, for one
+//! database read and one counter in Redis, because the answer depends on them.
 //!
 //! **Failures.** If Redis or the database fails, there is no push, and the call goes on as it
 //! would without web push. Nothing here logs a person, a device, a call or an address.
 
-mod crew;
 mod ledger;
 mod notice;
 mod send;
-mod target;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,16 +24,23 @@ use push_domain::{DeviceId, PushKind, PushSubscriptionStore, UserId};
 use tokio::sync::{Mutex, mpsc};
 use uuid::Uuid;
 
-use self::crew::{Crew, Place};
 use self::ledger::Ledger;
 use self::notice::Ending;
 use self::send::Sender;
-use self::target::Target;
 use super::redis::RedisCalls;
 use crate::metrics::Metrics;
+use crate::web_push::counters::About;
+use crate::web_push::courier::Courier;
+use crate::web_push::crew::{Place, Queue};
 use crate::web_push::endpoint::Services;
 use crate::web_push::send::PushClient;
+use crate::web_push::target::Target;
 
+/// Calls whose ring pushes are waiting or on their way.
+const MAX_RINGS: usize = 256;
+/// Ends that are waiting or on their way. More than rings, so a flood of calls leaves room for
+/// the ends of the calls before it.
+const MAX_ENDS: usize = 1024;
 /// How long an invite waits to learn whom it can push.
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(1);
 /// Calls that wait to be given up. More only ring to their deadline.
@@ -76,12 +81,10 @@ impl<S: PushSubscriptionStore + 'static> CallPush<S> {
     ) -> Self {
         let (give_up, given_up) = mpsc::channel(MAX_GIVEN_UP);
         let sender = Sender {
-            store,
+            courier: Courier::new(About::Calls, store, client, services, metrics),
             ledger: Ledger::new(redis),
-            client,
-            services,
-            metrics,
-            crew: Crew::new(),
+            rings: Queue::new(MAX_RINGS),
+            ends: Queue::new(MAX_ENDS),
             give_up,
         };
         Self {
@@ -116,12 +119,14 @@ impl<S: PushSubscriptionStore + 'static> CallPush<S> {
         };
         let sender = Arc::clone(&self.sender);
         match plan {
-            Some(RingPlan { targets, place }) => self.sender.crew.spawn(place, async move {
-                sender.ring_or_give_up(ringing, targets).await;
-            }),
+            Some(RingPlan { targets, place }) => {
+                self.sender.courier.crew.spawn(place, async move {
+                    sender.ring_or_give_up(ringing, targets).await;
+                })
+            }
             None => {
                 if let Some(place) = self.sender.ring_place() {
-                    self.sender.crew.spawn(place, async move {
+                    self.sender.courier.crew.spawn(place, async move {
                         sender.ring_beside_connected(ringing).await;
                     });
                 }
@@ -150,7 +155,7 @@ impl<S: PushSubscriptionStore + 'static> CallPush<S> {
         };
         let sender = Arc::clone(&self.sender);
         let (call, caller, callee) = (record.call_id, record.caller, record.callee);
-        self.sender.crew.spawn(place, async move {
+        self.sender.courier.crew.spawn(place, async move {
             let Some(pushed) = sender.end(call, ending, answering).await else {
                 return;
             };
@@ -170,7 +175,7 @@ impl<S: PushSubscriptionStore + 'static> CallPush<S> {
 
     /// Lets the pushes under way finish, for a few seconds at most.
     pub(super) async fn drain(&self) {
-        self.sender.crew.drain().await;
+        self.sender.courier.crew.drain().await;
     }
 }
 

@@ -1,7 +1,6 @@
-mod database;
+mod beside_messages;
 mod env;
 mod failures;
-mod gate;
 mod privacy;
 mod replicas;
 
@@ -294,6 +293,28 @@ async fn six_calls_in_ten_minutes_are_pushed_and_then_only_connected_devices_rin
     env.befriend(carol, bob).await;
     ring(&env.service, carol, bob).await;
     env.requests(13).await;
+}
+
+/// Calls that ring must not take the room of the ends of the calls before them.
+#[tokio::test]
+async fn a_full_queue_of_rings_leaves_room_for_ends() {
+    let env = Env::new().await;
+    let (alice, bob) = env.friends().await;
+    env.subscribe(bob, "phone", ALL).await;
+    let call = ring(&env.service, alice, bob).await;
+    env.requests(1).await;
+    let phone = env.subscribe(bob, "phone-again", ALL).await;
+    let sender = &env.service.push.as_ref().unwrap().sender;
+    let _rings: Vec<_> = (0..super::MAX_RINGS)
+        .map(|_| sender.ring_place().unwrap())
+        .collect();
+
+    assert!(sender.ring_place().is_none());
+    cancel(&env.service, alice, call).await;
+
+    assert_eq!(phone.read(&env.requests(2).await)["kind"], "ended");
+    env.counted("kind=\"call\",service=\"none\",outcome=\"queue_full\",status=\"none\"} 1\n")
+        .await;
 }
 
 #[tokio::test]
