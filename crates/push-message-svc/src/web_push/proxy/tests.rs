@@ -18,8 +18,15 @@ fn takes_a_host_and_a_port() {
         assert_eq!((proxy.host.as_str(), proxy.port), (host, port));
         assert_eq!(proxy.as_str(), address);
     }
-    let mixed = ProxyAddress::parse("http://Proxy.Example:4750").unwrap();
-    assert_eq!(mixed.as_str(), "http://proxy.example:4750");
+    for (written, normal) in [
+        ("http://Proxy.Example:4750", "http://proxy.example:4750"),
+        (
+            "http://[FD00:0:0:0:0:0:0:0007]:3128",
+            "http://[fd00::7]:3128",
+        ),
+    ] {
+        assert_eq!(ProxyAddress::parse(written).unwrap().as_str(), normal);
+    }
 }
 
 #[test]
@@ -48,6 +55,12 @@ fn takes_no_other_form() {
         "http://pro xy:4750",
         "http://pr%6fxy:4750",
         "http://10.7:4750",
+        "http://1234:4750",
+        "http://010.0.0.7:4750",
+        "http://10.0.0.256:4750",
+        "http://proxy.0x7f:4750",
+        "http://[:::]:3128",
+        "http://[fd00::7]x:3128",
         "http://fd00::7:3128",
         "http://a/b:4750",
     ] {

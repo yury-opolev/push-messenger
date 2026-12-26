@@ -174,7 +174,8 @@ def rules_of(docs, name):
 
 
 def a_proxy_is_the_only_way_out():
-    for url, port in ((PROXY, 4750), ("http://10.0.0.7:65535", 65535), ("http://[fd00::7]:80", 80)):
+    for url, port in ((PROXY, 4750), ("http://10.0.0.7:65535", 65535), ("http://[fd00::7]:80", 80),
+                      ("http://[FD00:0:0:0:0:0:0:0007]:3128", 3128), ("http://proxy.example.:4750", 4750)):
         docs = render(merge(ON, through(url, **egress())))
         found = environment(docs)
         assert list(found) == ["web-message-svc"], sorted(found)
@@ -234,7 +235,11 @@ def refusals():
     form = "webPush.proxy.url must be http://, a host and a port"
     for value in ("web-push-proxy:4750", "https://proxy:4750", "http://proxy", "http://proxy:0",
                   "http://proxy:65536", "http://proxy:4750/", "http://proxy:4750?a", "http://proxy:4750#a",
-                  "http://user@proxy:4750", "http://user:secret@proxy:4750", "http://proxy:$(A)", 4750):
+                  "http://user@proxy:4750", "http://user:secret@proxy:4750", "http://proxy:$(A)", 4750,
+                  # What message-svc refuses too, see web_push/proxy/tests.rs.
+                  "http://10.7:4750", "http://1234:4750", "http://010.0.0.7:4750", "http://10.0.0.256:4750",
+                  "http://proxy.0x7f:4750", "http://[:::]:3128", "http://[fd00::7]x:3128", "http://fd00::7:3128",
+                  "http://:4750", "http://pro xy:4750"):
         yield through(value), form
     peer = "webPush.proxy.peer needs namespaceSelector and podSelector"
     yield through(peer={}, **egress()), peer

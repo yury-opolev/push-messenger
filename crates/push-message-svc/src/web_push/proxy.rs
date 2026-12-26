@@ -34,10 +34,7 @@ impl ProxyAddress {
     pub fn parse(address: &str) -> Result<Self, InvalidProxy> {
         let place = address.strip_prefix(SCHEME).ok_or(InvalidProxy)?;
         let (host, port) = place.rsplit_once(':').ok_or(InvalidProxy)?;
-        let host = host.to_ascii_lowercase();
-        if !is_host(&host) {
-            return Err(InvalidProxy);
-        }
+        let host = host_of(host).ok_or(InvalidProxy)?;
         Ok(Self {
             url: format!("{SCHEME}{host}:{port}"),
             host,
@@ -50,11 +47,15 @@ impl ProxyAddress {
     }
 }
 
-/// Whether `host` is a name or an IP address in its normal form.
-fn is_host(host: &str) -> bool {
+/// A name, an IPv4 address or an IPv6 address in brackets, in its normal form. An IPv4 address with
+/// fewer or longer parts is refused, because programs read it in different ways.
+fn host_of(text: &str) -> Option<String> {
+    let text = text.to_ascii_lowercase();
     let is_plain = |byte: u8| byte.is_ascii_alphanumeric() || b".-[]:".contains(&byte);
-    let url = Url::parse(&format!("{SCHEME}{host}"));
-    host.bytes().all(is_plain) && url.is_ok_and(|url| url.host_str() == Some(host))
+    let url = Url::parse(&format!("{SCHEME}{text}")).ok()?;
+    let host = url.host_str()?;
+    let is_same = text.starts_with('[') || host == text;
+    (text.bytes().all(is_plain) && is_same).then(|| host.to_owned())
 }
 
 /// The port, written without a sign and without zeros in front.

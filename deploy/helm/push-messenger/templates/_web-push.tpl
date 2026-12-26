@@ -99,8 +99,19 @@ hold a password.
 {{- end -}}
 
 {{- define "push.checkWebPushProxyUrl" -}}
-{{- $form := "^http://([A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\]):[1-9][0-9]{0,4}$" -}}
-{{- if not (and (kindIs "string" .) (regexMatch $form (toString .)) (le (regexFind "[0-9]+$" (toString .) | int) 65535)) -}}
+{{- $url := toString . -}}
+{{- $port := regexFind ":[1-9][0-9]{0,4}$" $url -}}
+{{- $host := trimPrefix "http://" $url | trimSuffix $port -}}
+{{- $isHost := "" -}}
+{{- if regexMatch `^\[.*\]$` $host -}}
+{{- $isHost = include "push.ipv6Groups" ($host | trimPrefix "[" | trimSuffix "]") -}}
+{{- else if regexMatch `(^|\.)([0-9]+|0[xX][0-9A-Fa-f]*)\.?$` $host -}}
+{{- /* A last part like this makes it an IPv4 address, which has one spelling here. */ -}}
+{{- $isHost = eq (include "push.ipFamily" $host) "4" -}}
+{{- else -}}
+{{- $isHost = include "push.isDnsName" (trimSuffix "." $host) -}}
+{{- end -}}
+{{- if not (and (hasPrefix "http://" $url) $port (le (trimPrefix ":" $port | int) 65535) $isHost) -}}
 {{- fail "webPush.proxy.url must be http://, a host and a port, such as http://web-push-proxy.egress.svc.cluster.local:4750, without a path, a query, a user name or a password" -}}
 {{- end -}}
 {{- end -}}

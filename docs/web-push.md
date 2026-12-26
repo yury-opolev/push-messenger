@@ -124,7 +124,7 @@ service count as `unreachable` ([§7](#7-metrics)).
 Use `webPushCidrs`, not a wide `networkPolicy.egress.httpsCidrs`. The chart also accepts web push
 with `httpsCidrs` or `extra` alone, but then it does not check the ranges. `httpsCidrs` also opens
 them for the other application pods. With `egress.enabled: false`, the default, no pod has a limit.
-message-svc checks each address itself in every case.
+message-svc checks each address itself in every case, except behind [a proxy](#through-a-proxy).
 
 | Service | Host names |
 |---|---|
@@ -133,7 +133,8 @@ message-svc checks each address itself in every case.
 | `microsoft` | names below `notify.windows.com` |
 | `mozilla` | `updates.push.services.mozilla.com` |
 
-message-svc sends to these names only, and only to public addresses.
+message-svc sends to these names only. Without a proxy it connects only to public addresses. With
+one, the proxy has to see to that.
 
 ### Through a proxy
 
@@ -164,7 +165,7 @@ refused. With egress rules on, message-svc gets one rule to these pods on this p
 
 **Every push goes through the proxy, also when the proxy fails.** Then there are no pushes, and calls
 and messages go on. No other connection of message-svc uses the proxy. The variables `HTTPS_PROXY`,
-`ALL_PROXY` and `NO_PROXY` count for nothing, with and without this setting.
+`ALL_PROXY` and `NO_PROXY` count for nothing for web pushes, with and without this setting.
 
 **The proxy has a duty.** Without a proxy, message-svc itself refuses each address that is not public.
 With one, it no longer looks up the push service, so the proxy must do that. Set it up so that it:
