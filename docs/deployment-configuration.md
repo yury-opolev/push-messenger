@@ -640,7 +640,9 @@ that you add to the Secret first.
 | `webPush.enabled` | `false` | "webPush.enabled must be true or false"; "webPush.enabled needs calls.enabled…"; "webPush.enabled: the Secret … has no web-push-private-key…" (the chart's own Secret, looked up in the cluster) | message-svc `PUSH_WEB_PUSH_ENABLED`, `PUSH_WEB_PUSH_PRIVATE_KEY` or `PUSH_WEB_PUSH_PRIVATE_KEY_FILE` |
 | `webPush.subject` | none | "webPush.enabled needs webPush.subject…"; "webPush.subject must be an https: or a mailto: address…" | message-svc `PUSH_WEB_PUSH_SUBJECT` |
 | `webPush.services` | `[google, apple, microsoft]` | "webPush.services must be a list of google, apple, microsoft or mozilla, each at most once" | message-svc `PUSH_WEB_PUSH_SERVICES` |
-| `networkPolicy.egress.webPushCidrs` | `[]` | "networkPolicy.egress.webPushCidrs must hold CIDRs…"; "…must hold public ranges only…"; none, and no `httpsCidrs` or `extra` rules: "webPush.enabled with networkPolicy.egress.enabled…" | port 443 to these ranges, for message-svc only |
+| `webPush.proxy.url` | none | "webPush.proxy.url must be http://, a host and a port…"; "webPush.proxy.url and networkPolicy.egress.webPushCidrs exclude each other…" | message-svc `PUSH_WEB_PUSH_PROXY` ([web-push.md](web-push.md#through-a-proxy)) |
+| `webPush.proxy.peer` | none | "webPush.proxy.peer needs namespaceSelector and podSelector…", also when it is missing with `networkPolicy.egress.enabled`; "webPush.proxy.peer needs webPush.proxy.url…" | the egress rule of message-svc to these pods, on the port of the URL |
+| `networkPolicy.egress.webPushCidrs` | `[]` | "networkPolicy.egress.webPushCidrs must hold CIDRs…"; "…must hold public ranges only…"; none, and no `webPush.proxy`, `httpsCidrs` or `extra` rules: "webPush.enabled with networkPolicy.egress.enabled…" | port 443 to these ranges, for message-svc only |
 
 The push services see `webPush.subject`. Use the `https:` address of your site.
 

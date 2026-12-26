@@ -204,6 +204,13 @@ spec:
             matchLabels:
               app.kubernetes.io/instance: {{ $.Release.Name }}
               push-messenger/network-peer: {{ .peer }}
+        {{- else if .pods }}
+        - namespaceSelector:
+            matchLabels:
+              {{- toYaml .pods.namespaceSelector | nindent 14 }}
+          podSelector:
+            matchLabels:
+              {{- toYaml .pods.podSelector | nindent 14 }}
         {{- else }}
         - ipBlock:
             cidr: {{ .cidr }}

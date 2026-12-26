@@ -569,6 +569,14 @@ webPush:
   # The push services to use: google (Chrome), apple (Safari), microsoft (Edge), mozilla
   # (Firefox). A browser of another one cannot subscribe.
   services: [google, apple, microsoft]
+  # An egress proxy of your own that every push goes through (docs/web-push.md, "Through a proxy").
+  # The chart brings none. It takes the place of networkPolicy.egress.webPushCidrs.
+  proxy:
+    # http://host:port and nothing more. Empty: message-svc goes straight to the push services.
+    url: ""
+    # The pods of the proxy: namespaceSelector and podSelector, both non-empty label maps, like
+    # networkPolicy.ingressControllerPeers. Required with networkPolicy.egress.enabled.
+    peer: {}
 
 # Audit trail (docs/audit-trail.md). Off by default: nothing is recorded and deletes erase.
 # Change it through a reviewed deploy. The chart refuses the settings push-audit refuses.

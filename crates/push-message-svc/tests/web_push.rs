@@ -60,7 +60,7 @@ fn vapid() -> Vapid {
 /// has passed.
 #[tokio::test]
 async fn the_client_sends_nothing_after_the_deadline() {
-    let client = PushClient::new(vapid()).unwrap();
+    let client = PushClient::new(vapid(), None).unwrap();
     let services = Services::new([PushService::Google]);
     let endpoint = Endpoint::parse("https://fcm.googleapis.com/fcm/send/x", &services).unwrap();
     let topic = Topic::new("q83vEjRWeJCrze8SNFZ4kA").unwrap();

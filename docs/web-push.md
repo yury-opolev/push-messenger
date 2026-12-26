@@ -102,6 +102,7 @@ networkPolicy:
 | `webPush.enabled` | `false` | send calls and new messages to devices where the app is closed |
 | `webPush.subject` | none | your contact address, `https:` or `mailto:`, at most 256 characters |
 | `webPush.services` | `[google, apple, microsoft]` | the push services to use; `mozilla` is the fourth |
+| `webPush.proxy` | none | an egress proxy for every push, see [below](#through-a-proxy) |
 | `networkPolicy.egress.webPushCidrs` | `[]` | where message-svc may connect to on port 443 |
 | `secrets.files.web-push-private-key` | `web-push-private-key` | the file name in `secrets.volume` |
 
@@ -112,7 +113,9 @@ with a clear text:
 - web push while the chart's own Secret has no key;
 - a service that does not exist;
 - egress rules that give message-svc no way to a push service;
-- a range in `webPushCidrs` that holds a private address, such as `10.0.0.0/8` or `0.0.0.0/0`.
+- a range in `webPushCidrs` that holds a private address, such as `10.0.0.0/8` or `0.0.0.0/0`;
+- a proxy with a URL of another form, without its pods while egress rules are on, or together with
+  `webPushCidrs`.
 
 A NetworkPolicy knows addresses, not names, so `webPushCidrs` needs the ranges that the push
 services publish. They change from time to time. When a range is missing, the pushes to that
@@ -121,7 +124,7 @@ service count as `unreachable` ([§7](#7-metrics)).
 Use `webPushCidrs`, not a wide `networkPolicy.egress.httpsCidrs`. The chart also accepts web push
 with `httpsCidrs` or `extra` alone, but then it does not check the ranges. `httpsCidrs` also opens
 them for the other application pods. With `egress.enabled: false`, the default, no pod has a limit.
-message-svc checks each address itself in every case.
+message-svc checks each address itself in every case, except behind [a proxy](#through-a-proxy).
 
 | Service | Host names |
 |---|---|
@@ -130,7 +133,55 @@ message-svc checks each address itself in every case.
 | `microsoft` | names below `notify.windows.com` |
 | `mozilla` | `updates.push.services.mozilla.com` |
 
-message-svc sends to these names only, and only to public addresses.
+message-svc sends to these names only. Without a proxy it connects only to public addresses. With
+one, the proxy has to see to that.
+
+### Through a proxy
+
+Use an egress proxy when your egress rules are strict. A NetworkPolicy can only allow address ranges.
+They get old, and Microsoft gives none that fit well. A proxy can allow host names. message-svc then
+needs no way to the internet for web push, and all four push services work.
+
+The chart brings no proxy. Run a small forward proxy that knows `CONNECT`, and name it:
+
+```yaml
+webPush:
+  proxy:
+    url: http://web-push-proxy.egress.svc.cluster.local:4750
+    # The pods of the proxy. Required with networkPolicy.egress.enabled.
+    peer:
+      namespaceSelector:
+        kubernetes.io/metadata.name: egress
+      podSelector:
+        app: web-push-proxy
+networkPolicy:
+  egress:
+    webPushCidrs: []   # must be empty with a proxy
+```
+
+The URL is `http://`, a host and a port. A path, a slash at the end, a user name or a password is
+refused. With egress rules on, message-svc gets one rule to these pods on this port. A range in
+`httpsCidrs` that holds a push service would still be a direct way, but message-svc does not use it.
+
+**Every push goes through the proxy, also when the proxy fails.** Then there are no pushes, and calls
+and messages go on. No other connection of message-svc uses the proxy. The variables `HTTPS_PROXY`,
+`ALL_PROXY` and `NO_PROXY` count for nothing for web pushes, with and without this setting.
+
+**The proxy has a duty.** Without a proxy, message-svc itself refuses each address that is not public.
+With one, it no longer looks up the push service, so the proxy must do that. Set it up so that it:
+
+- allows `CONNECT` to the names in the table above and to nothing else, for the services you use;
+- allows port 443 only;
+- looks the name up itself, and then refuses private, link-local, loopback and cluster addresses;
+- takes connections from message-svc only. A NetworkPolicy at the proxy does that.
+
+| The proxy sees | It does not see |
+|---|---|
+| which push service gets a push, and when | the address of the subscription |
+| the address of message-svc, and the size | names, texts and ids |
+
+TLS runs from message-svc to the push service, and message-svc checks its certificate. So the proxy
+must not open the connection. The push services see the address of the proxy in place of yours.
 
 ### Without the chart
 
@@ -139,6 +190,7 @@ message-svc sends to these names only, and only to public addresses.
 | `PUSH_WEB_PUSH_ENABLED` | `true` or `false`; needs `PUSH_CALLS_ENABLED=1` | `false` |
 | `PUSH_WEB_PUSH_SUBJECT` | the contact address | required when enabled |
 | `PUSH_WEB_PUSH_SERVICES` | names separated by commas | `google,apple,microsoft` |
+| `PUSH_WEB_PUSH_PROXY` | an egress proxy as `http://host:port`, see [above](#through-a-proxy) | none |
 | `PUSH_WEB_PUSH_PRIVATE_KEY`, or `PUSH_WEB_PUSH_PRIVATE_KEY_FILE` | the text of the key file, or its path | required when enabled |
 
 message-svc does not start with a missing or wrong setting. The error names the variable. It
@@ -346,7 +398,7 @@ message-svc counts the messages at `GET /metrics` on its health port:
 | `gone` | the subscription no longer exists; it is deleted | nothing |
 | `busy` | the service had no time, also at the second try | wait |
 | `rejected` | the service refused it | after a new key this is normal; else check the key and the contact address |
-| `unreachable` | no connection | check DNS, `webPushCidrs` and your firewall |
+| `unreachable` | no connection, or the proxy refused it or gave no answer | check DNS, `webPushCidrs` and your firewall; with a proxy, check that it runs and allows the names |
 | `too_late` | the message lost its use before it could be sent | look for load on message-svc |
 | `not_sealed` | the message could not be encrypted or signed | report it |
 | `capped` | more than 6 calls in 10 minutes to one person, or another message of a conversation within 30 seconds | nothing |

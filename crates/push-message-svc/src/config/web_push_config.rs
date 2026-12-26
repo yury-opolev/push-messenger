@@ -1,13 +1,15 @@
-//! The settings of web push: whether calls ring on devices where the app is closed.
+//! The settings of web push: whether calls and messages reach devices where the app is closed.
 
 use super::{ConfigError, flag, problem, redacted};
 use crate::web_push::endpoint::{PushService, Services};
+use crate::web_push::proxy::ProxyAddress;
 use crate::web_push::vapid::{InvalidVapid, Vapid};
 
 const ENABLED: &str = "PUSH_WEB_PUSH_ENABLED";
 const SUBJECT: &str = "PUSH_WEB_PUSH_SUBJECT";
 const SERVICES: &str = "PUSH_WEB_PUSH_SERVICES";
 const PRIVATE_KEY: &str = "PUSH_WEB_PUSH_PRIVATE_KEY";
+const PROXY: &str = "PUSH_WEB_PUSH_PROXY";
 
 /// Web push as configured. Without `PUSH_WEB_PUSH_ENABLED=true` there is none.
 ///
@@ -17,12 +19,15 @@ const PRIVATE_KEY: &str = "PUSH_WEB_PUSH_PRIVATE_KEY";
 /// | `PUSH_WEB_PUSH_SUBJECT` | an `https:` or `mailto:` address at which a push service can reach the people who run this server; the push services see it | required when enabled |
 /// | `PUSH_WEB_PUSH_SERVICES` | the push services to use, separated by commas: `google`, `apple`, `microsoft`, `mozilla` | `google,apple,microsoft` |
 /// | `PUSH_WEB_PUSH_PRIVATE_KEY` (or `_FILE`) | the P-256 key that signs the pushes: PKCS#8 as PEM, read at start-up only | required when enabled |
+/// | `PUSH_WEB_PUSH_PROXY` | an egress proxy for every push, as `http://host:port`; no push goes another way then | none: straight to the push services |
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebPushConfig {
     /// The identity of this server for the push services.
     pub vapid: Vapid,
     /// The push services that are switched on.
     pub services: Services,
+    /// The proxy that every push goes through.
+    pub proxy: Option<ProxyAddress>,
 }
 
 impl WebPushConfig {
@@ -50,6 +55,7 @@ impl WebPushConfig {
             vapid: Vapid::from_pem(&private_key, &subject)
                 .map_err(|error| refused(error, subject))?,
             services: services(&lookup(SERVICES).unwrap_or_default())?,
+            proxy: proxy(&lookup(PROXY).unwrap_or_default())?,
         }))
     }
 }
@@ -64,6 +70,17 @@ fn refused(error: InvalidVapid, subject: String) -> ConfigError {
             reason: error.to_string(),
         },
     }
+}
+
+/// The proxy at `address`, or none when it is empty. A refused address is not shown, because it
+/// could hold a password.
+fn proxy(address: &str) -> Result<Option<ProxyAddress>, ConfigError> {
+    if address.is_empty() {
+        return Ok(None);
+    }
+    ProxyAddress::parse(address)
+        .map(Some)
+        .map_err(|error| redacted(PROXY, error.to_string()))
 }
 
 /// The services named in `list`, or the default ones when it is empty.

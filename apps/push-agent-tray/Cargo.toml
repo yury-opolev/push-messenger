@@ -8,7 +8,7 @@
 name = "push-agent-tray"
 description = "Tray app that supervises the push-agent-bridge instances on this machine."
 publish = false
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/yury-opolev/push-messenger"

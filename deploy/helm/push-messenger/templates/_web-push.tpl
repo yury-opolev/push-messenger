@@ -1,5 +1,5 @@
 {{/*
-Web push (webPush, docs/web-push.md): message-svc rings devices whose app is closed. Off
+Web push (webPush, docs/web-push.md): message-svc reaches devices whose app is closed. Off
 renders nothing at all.
 */}}
 {{- define "push.webPushEnabled" -}}
@@ -19,14 +19,24 @@ so each $ of the contact is written as $$.
   value: {{ .Values.webPush.subject | replace "$" "$$" | quote }}
 - name: PUSH_WEB_PUSH_SERVICES
   value: {{ join "," .Values.webPush.services | quote }}
+{{- with (.Values.webPush.proxy | default dict).url }}
+- name: PUSH_WEB_PUSH_PROXY
+  value: {{ . | quote }}
+{{- end }}
 {{- include "push.applicationEnv" (dict "root" . "name" "PUSH_WEB_PUSH_PRIVATE_KEY" "key" "web-push-private-key") }}
 {{- end -}}
 {{- end -}}
 
-{{/* The ranges message-svc alone may reach on 443, as a JSON list of egress peers. */}}
+{{/*
+Where message-svc alone may go for web push, as a JSON list of egress peers: the proxy on its
+port, or without a proxy the ranges of the push services on 443.
+*/}}
 {{- define "push.webPushEgress" -}}
 {{- $peers := list -}}
-{{- if include "push.webPushEnabled" . -}}
+{{- $proxy := .Values.webPush.proxy | default dict -}}
+{{- if and (include "push.webPushEnabled" .) $proxy.url -}}
+{{- $peers = list (dict "pods" $proxy.peer "port" (regexFind "[0-9]+$" $proxy.url | int)) -}}
+{{- else if include "push.webPushEnabled" . -}}
 {{- range .Values.networkPolicy.egress.webPushCidrs -}}
 {{- $peers = append $peers (dict "cidr" . "port" 443) -}}
 {{- end -}}
@@ -38,7 +48,7 @@ so each $ of the contact is written as $$.
 {{- define "push.checkWebPush" -}}
 {{- $webPush := .Values.webPush -}}
 {{- range keys $webPush | sortAlpha -}}
-{{- if not (has . (list "enabled" "subject" "services")) -}}
+{{- if not (has . (list "enabled" "subject" "services" "proxy")) -}}
 {{- fail (printf "webPush: unknown field %q" .) -}}
 {{- end -}}
 {{- end -}}
@@ -47,14 +57,72 @@ so each $ of the contact is written as $$.
 {{- end -}}
 {{- if $webPush.enabled -}}
 {{- if ne (toString .Values.calls.enabled) "true" -}}
-{{- fail "webPush.enabled needs calls.enabled: web push rings for calls only" -}}
+{{- fail "webPush.enabled needs calls.enabled" -}}
 {{- end -}}
 {{- include "push.checkWebPushSubject" $webPush.subject -}}
 {{- include "push.checkWebPushServices" $webPush.services -}}
 {{- if not (or .Values.secrets.existingSecret .Values.secrets.volume) -}}
 {{- include "push.checkWebPushKey" . -}}
 {{- end -}}
+{{- include "push.checkWebPushProxy" . -}}
 {{- include "push.checkWebPushEgress" . -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The proxy takes the place of webPushCidrs. A proxy that is set only in part would let pushes go
+another way than the operator thinks, or no way at all. No message repeats the URL, which could
+hold a password.
+*/}}
+{{- define "push.checkWebPushProxy" -}}
+{{- $proxy := .Values.webPush.proxy | default dict -}}
+{{- if not (kindIs "map" $proxy) -}}
+{{- fail "webPush.proxy must be a map with url and peer" -}}
+{{- end -}}
+{{- range keys $proxy | sortAlpha -}}
+{{- if not (has . (list "url" "peer")) -}}
+{{- fail (printf "webPush.proxy: unknown field %q" .) -}}
+{{- end -}}
+{{- end -}}
+{{- $peer := $proxy.peer | default dict -}}
+{{- if $proxy.url -}}
+{{- include "push.checkWebPushProxyUrl" $proxy.url -}}
+{{- if .Values.networkPolicy.egress.webPushCidrs -}}
+{{- fail "webPush.proxy.url and networkPolicy.egress.webPushCidrs exclude each other: with a proxy message-svc needs no way to the push services. Empty one of the two" -}}
+{{- end -}}
+{{- if or $peer .Values.networkPolicy.egress.enabled -}}
+{{- include "push.checkWebPushProxyPeer" $peer -}}
+{{- end -}}
+{{- else if $peer -}}
+{{- fail "webPush.proxy.peer needs webPush.proxy.url: without it no push goes through the proxy" -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "push.checkWebPushProxyUrl" -}}
+{{- $url := toString . -}}
+{{- $port := regexFind ":[1-9][0-9]{0,4}$" $url -}}
+{{- $host := trimPrefix "http://" $url | trimSuffix $port -}}
+{{- $isHost := "" -}}
+{{- if regexMatch `^\[.*\]$` $host -}}
+{{- $isHost = include "push.ipv6Groups" ($host | trimPrefix "[" | trimSuffix "]") -}}
+{{- else if regexMatch `(^|\.)([0-9]+|0[xX][0-9A-Fa-f]*)\.?$` $host -}}
+{{- /* A last part like this makes it an IPv4 address, which has one spelling here. */ -}}
+{{- $isHost = eq (include "push.ipFamily" $host) "4" -}}
+{{- else -}}
+{{- $isHost = include "push.isDnsName" (trimSuffix "." $host) -}}
+{{- end -}}
+{{- if not (and (hasPrefix "http://" $url) $port (le (trimPrefix ":" $port | int) 65535) $isHost) -}}
+{{- fail "webPush.proxy.url must be http://, a host and a port, such as http://web-push-proxy.egress.svc.cluster.local:4750, without a path, a query, a user name or a password" -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "push.checkWebPushProxyPeer" -}}
+{{- $error := "webPush.proxy.peer needs namespaceSelector and podSelector, both as non-empty label maps: they name the pods of the proxy for the egress rule of message-svc" -}}
+{{- if not (kindIs "map" .) -}}
+{{- fail $error -}}
+{{- end -}}
+{{- if or (not (kindIs "map" .namespaceSelector)) (not .namespaceSelector) (not (kindIs "map" .podSelector)) (not .podSelector) (ne (len .) 2) -}}
+{{- fail $error -}}
 {{- end -}}
 {{- end -}}
 
@@ -101,7 +169,8 @@ the account "default", which tells a cluster without the Secret from no cluster.
 
 {{/*
 A user chooses the address of a subscription. message-svc takes only known names and public
-addresses; this rule is the second lock, so no range of it may reach a private address.
+addresses; this rule is the second lock, so no range of it may reach a private address. A proxy
+is a way out too.
 */}}
 {{- define "push.checkWebPushEgress" -}}
 {{- $egress := .Values.networkPolicy.egress -}}
@@ -128,8 +197,8 @@ addresses; this rule is the second lock, so no range of it may reach a private a
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- if not (or $cidrs $egress.httpsCidrs $egress.extra) -}}
-{{- fail "webPush.enabled with networkPolicy.egress.enabled: message-svc must reach the push services. Set networkPolicy.egress.webPushCidrs (their network ranges), httpsCidrs or extra rules" -}}
+{{- if not (or $cidrs $egress.httpsCidrs $egress.extra (.Values.webPush.proxy | default dict).url) -}}
+{{- fail "webPush.enabled with networkPolicy.egress.enabled: message-svc must reach the push services. Set webPush.proxy, networkPolicy.egress.webPushCidrs (their network ranges), httpsCidrs or extra rules" -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

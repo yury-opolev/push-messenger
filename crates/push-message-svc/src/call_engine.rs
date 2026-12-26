@@ -63,7 +63,8 @@ impl CallParts<'_> {
     }
 
     fn push(&self, config: &WebPushConfig) -> anyhow::Result<CallPush<PgStore>> {
-        tracing::info!(services = ?config.services, "web push is on");
+        let has_proxy = config.proxy.is_some();
+        tracing::info!(services = ?config.services, has_proxy, "web push is on");
         Ok(CallPush::new(
             self.store.clone(),
             &self.notifier.calls(),
@@ -96,7 +97,7 @@ pub(crate) fn with_message_push(
 
 /// Calls and messages have a client each, so that they share no connection.
 fn push_client(config: &WebPushConfig) -> anyhow::Result<PushClient> {
-    PushClient::new(config.vapid.clone()).context("the web push client")
+    PushClient::new(config.vapid.clone(), config.proxy.as_ref()).context("the web push client")
 }
 
 /// Runs the sweeper of `calls`, if calls are on.
