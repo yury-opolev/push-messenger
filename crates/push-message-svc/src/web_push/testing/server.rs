@@ -65,7 +65,15 @@ impl PushServer {
     pub(crate) async fn start_with(
         reply: impl Fn(&Received) -> Reply + Send + Sync + 'static,
     ) -> Self {
-        let made = rcgen::generate_simple_self_signed([HOST.to_owned()]).unwrap();
+        Self::start_as(HOST, reply).await
+    }
+
+    /// [`Self::start_with`], with a certificate for `name`.
+    pub(crate) async fn start_as(
+        name: &str,
+        reply: impl Fn(&Received) -> Reply + Send + Sync + 'static,
+    ) -> Self {
+        let made = rcgen::generate_simple_self_signed([name.to_owned()]).unwrap();
         let certificate = Certificate::from_der(made.cert.der()).unwrap();
         let key = made.key_pair.serialize_der().try_into().unwrap();
         let config = ServerConfig::builder_with_provider(Arc::new(default_provider()))

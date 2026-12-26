@@ -1,8 +1,12 @@
 //! The client that hands a message to a push service (RFC 8030).
 //!
-//! It speaks only HTTPS, connects only to the public addresses of a name, follows no redirect,
-//! uses no proxy and reads nothing of an answer but its status and headers. An IP address in
+//! It speaks only HTTPS, connects only to the public addresses of a name, follows no redirect and
+//! reads nothing of an answer but its status and headers. An IP address in
 //! place of a name needs no lookup, so the client would not stop it: [`Endpoint::parse`] does.
+//!
+//! The proxy variables of the environment count for nothing. The operator can name an egress proxy
+//! in the settings of web push. Then the client connects to that alone, also when it fails.
+//!
 //! The log names the service and what happened, and never the address, the keys or the message.
 
 use std::sync::Arc;
@@ -15,11 +19,12 @@ use reqwest::dns::Resolve;
 use reqwest::header::{
     AUTHORIZATION, CONTENT_ENCODING, CONTENT_TYPE, HeaderMap, HeaderValue, RETRY_AFTER,
 };
-use reqwest::{Client, ClientBuilder, StatusCode, redirect};
+use reqwest::{Client, ClientBuilder, Proxy, StatusCode, redirect};
 use tokio::time::Instant;
 
 use super::encrypt::{SubscriberKeys, seal};
 use super::endpoint::Endpoint;
+use super::proxy::{ProxyAddress, ProxyResolver};
 use super::resolver::{PublicResolver, SystemResolver};
 use super::tokens::Tokens;
 use super::vapid::Vapid;
@@ -165,9 +170,14 @@ struct Answer {
 }
 
 impl PushClient {
-    /// A client that signs with `vapid`. Fails when TLS cannot be set up.
-    pub fn new(vapid: Vapid) -> reqwest::Result<Self> {
-        let http = http_client(PublicResolver(SystemResolver)).build()?;
+    /// A client that signs with `vapid` and sends through `proxy`, if there is one. Fails when TLS
+    /// cannot be set up.
+    pub fn new(vapid: Vapid, proxy: Option<&ProxyAddress>) -> reqwest::Result<Self> {
+        let http = match proxy {
+            None => http_client(PublicResolver(SystemResolver)),
+            Some(proxy) => proxied_client(proxy, ProxyResolver(proxy.clone()))?,
+        };
+        let http = http.build()?;
         Ok(Self {
             http,
             tokens: Tokens::new(vapid),
@@ -312,6 +322,15 @@ fn http_client(resolver: impl Resolve + 'static) -> ClientBuilder {
         .no_proxy()
         .redirect(redirect::Policy::none())
         .dns_resolver(Arc::new(resolver))
+}
+
+/// The same client, which asks `proxy` for each connection. `resolver` has to find the proxy only.
+fn proxied_client(
+    proxy: &ProxyAddress,
+    resolver: impl Resolve + 'static,
+) -> reqwest::Result<ClientBuilder> {
+    // After `no_proxy` in `http_client`, which removes every proxy set before it.
+    Ok(http_client(resolver).proxy(Proxy::https(proxy.as_str())?))
 }
 
 /// The time that a try may take now, or nothing when the deadline has passed.

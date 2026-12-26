@@ -40,6 +40,7 @@ fn it_is_off_without_settings_and_then_nothing_else_is_read() {
     assert_eq!(read(&[], true), Ok(None));
     assert_eq!(read(&[(ENABLED, "false")], false), Ok(None));
     assert_eq!(read(&[(PRIVATE_KEY, "not a key")], true), Ok(None));
+    assert_eq!(read(&[(PROXY, "not a proxy")], true), Ok(None));
 }
 
 #[test]
@@ -96,6 +97,34 @@ fn an_unknown_service_is_refused_with_the_names_that_exist() {
         assert!(
             error.contains("google, apple, microsoft, mozilla"),
             "{error}"
+        );
+    }
+}
+
+#[test]
+fn a_proxy_is_used_only_when_it_is_named() {
+    let proxy = |value| with(PROXY, value).unwrap().unwrap().proxy;
+
+    assert_eq!(read(&SETTINGS, true).unwrap().unwrap().proxy, None);
+    assert_eq!(proxy(""), None);
+    let address = "http://web-push-proxy.egress.svc.cluster.local:4750";
+    assert_eq!(proxy(address), ProxyAddress::parse(address).ok());
+}
+
+#[test]
+fn a_wrong_proxy_is_refused_and_never_shown() {
+    for address in [
+        "https://proxy:4750",
+        "http://gateway",
+        "http://user:pass-1@proxy:4750",
+    ] {
+        let error = with(PROXY, address).unwrap_err();
+        let shown = format!("{error} {error:?}");
+        assert!(shown.starts_with(PROXY), "{shown}");
+        assert!(shown.contains("a host and a port"), "{shown}");
+        assert!(
+            !shown.contains(address) && !shown.contains("pass-1"),
+            "{shown}"
         );
     }
 }

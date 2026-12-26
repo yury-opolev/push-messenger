@@ -159,6 +159,52 @@ def only_message_svc_gets_a_way_out():
         render(merge(ON, egress(**more)))
 
 
+PROXY = "http://web-push-proxy.egress.svc.cluster.local:4750"
+PEER = {"namespaceSelector": {"kubernetes.io/metadata.name": "egress"}, "podSelector": {"app": "web-push-proxy"}}
+
+
+def through(url=PROXY, peer=PEER, **more):
+    return merge({"webPush": {"proxy": {"url": url, "peer": peer}}}, more)
+
+
+def rules_of(docs, name):
+    """The egress rules of one policy, without the one for DNS."""
+    policy = next(doc for doc in docs if doc["kind"] == "NetworkPolicy" and doc["metadata"]["name"] == name)
+    return [rule for rule in policy["spec"]["egress"] if rule["ports"][0]["port"] != 53]
+
+
+def a_proxy_is_the_only_way_out():
+    for url, port in ((PROXY, 4750), ("http://10.0.0.7:65535", 65535), ("http://[fd00::7]:80", 80)):
+        docs = render(merge(ON, through(url, **egress())))
+        found = environment(docs)
+        assert list(found) == ["web-message-svc"], sorted(found)
+        assert found["web-message-svc"]["PUSH_WEB_PUSH_PROXY"]["value"] == url
+        rule = {
+            "ports": [{"protocol": "TCP", "port": port}],
+            "to": [{key: {"matchLabels": labels} for key, labels in PEER.items()}],
+        }
+        without = render(merge(ON, merge({"webPush": {"enabled": False}}, egress())))
+        for doc in (doc for doc in docs if doc["kind"] == "NetworkPolicy"):
+            name = doc["metadata"]["name"]
+            if name in ("web-postgres", "web-redis"):
+                continue
+            expected = rules_of(without, name) + ([rule] if name == "web-message-svc" else [])
+            assert rules_of(docs, name) == expected, name
+
+
+def a_proxy_needs_no_peer_without_egress_rules():
+    docs = render(merge(ON, through(peer={})))
+    assert environment(docs)["web-message-svc"]["PUSH_WEB_PUSH_PROXY"]["value"] == PROXY
+
+
+def an_empty_proxy_changes_nothing():
+    patch = egress(APPLE)
+    plain = render(merge(ON, patch))
+    for proxy in (None, {}, {"url": "", "peer": {}}):
+        assert render(merge(ON, merge(patch, {"webPush": {"proxy": proxy}}))) == plain
+    assert "PUSH_WEB_PUSH_PROXY" not in environment(plain)["web-message-svc"]
+
+
 def a_long_list_gets_a_way_out():
     docs = render(merge(ON, egress(*MANY)))
     for cidr in MANY:
@@ -185,6 +231,20 @@ def refusals():
     yield {"secrets": {"webPushPrivateKey": "x"}}, 'secrets: unknown field "webPushPrivateKey"'
     yield {"secrets": {"webPushPrivateKey": None}}, 'unknown field "webPushPrivateKey": remove it'
     yield egress(), "message-svc must reach the push services"
+    form = "webPush.proxy.url must be http://, a host and a port"
+    for value in ("web-push-proxy:4750", "https://proxy:4750", "http://proxy", "http://proxy:0",
+                  "http://proxy:65536", "http://proxy:4750/", "http://proxy:4750?a", "http://proxy:4750#a",
+                  "http://user@proxy:4750", "http://user:secret@proxy:4750", "http://proxy:$(A)", 4750):
+        yield through(value), form
+    peer = "webPush.proxy.peer needs namespaceSelector and podSelector"
+    yield through(peer={}, **egress()), peer
+    for value in ("proxy", {"podSelector": PEER["podSelector"]}, {**PEER, "namespaceSelector": {}},
+                  {**PEER, "podSelector": "proxy"}, {**PEER, "ipBlock": {"cidr": APPLE}}):
+        yield push(proxy={"url": PROXY, "peer": value}), peer
+    yield through(**egress(APPLE)), "webPush.proxy.url and networkPolicy.egress.webPushCidrs exclude each other"
+    yield through(""), "webPush.proxy.peer needs webPush.proxy.url"
+    yield push(proxy=PROXY), "webPush.proxy must be a map"
+    yield push(proxy={"address": PROXY}), 'webPush.proxy: unknown field "address"'
     yield {"networkPolicy": {"egress": {"enabled": True, "webPushCidrs": APPLE}}}, cidrs + " be a list"
     for value in ("fcm.googleapis.com", "17.0.0.0", "17.0.0.1/8", "17.0.0.0/33", 7):
         yield egress(value), cidrs + " hold CIDRs"
@@ -201,6 +261,8 @@ checks = [
     off_renders_nothing, only_message_svc_gets_the_settings, the_settings_reach_the_service,
     the_key_can_be_a_file, the_own_secret_of_the_chart_is_enough,
     only_message_svc_gets_a_way_out, a_long_list_gets_a_way_out,
+    a_proxy_is_the_only_way_out, a_proxy_needs_no_peer_without_egress_rules,
+    an_empty_proxy_changes_nothing,
 ]
 failures = []
 with ThreadPoolExecutor(max_workers=4) as pool:

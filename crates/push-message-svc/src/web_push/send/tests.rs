@@ -1,3 +1,5 @@
+mod proxied;
+
 use std::sync::Mutex;
 
 use ring::agreement::{ECDH_P256, EphemeralPrivateKey};
@@ -292,7 +294,7 @@ async fn does_not_connect_to_an_address_that_is_not_public() {
 /// The client as the service makes it, with the name lookup of this machine.
 #[tokio::test]
 async fn the_real_client_does_not_connect_to_this_machine() {
-    let client = PushClient::new(vapid()).unwrap();
+    let client = PushClient::new(vapid(), None).unwrap();
 
     let error = client.http.get("https://localhost/").send().await;
 
@@ -324,25 +326,29 @@ async fn speaks_only_https() {
     assert_eq!(server.connections(), 0);
 }
 
-/// The settings of a process cannot be changed safely in a test, so a child process runs
-/// another test of this file with a proxy that does not answer.
-#[test]
-fn uses_no_proxy_from_the_environment() {
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "web_push::send::tests::hands_a_message_to_the_push_service",
-        ])
-        .env("HTTPS_PROXY", DEAD_PROXY)
-        .env("ALL_PROXY", DEAD_PROXY)
-        .env_remove("NO_PROXY")
-        .env_remove("no_proxy")
-        .output()
-        .unwrap();
+/// The settings of a process cannot be changed safely in a test, so a child process runs `test` of
+/// this module, with a proxy that does not answer and `exceptions` from it.
+fn passes_beside_a_dead_proxy(test: &str, exceptions: Option<&str>) {
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command.args(["--exact", &format!("web_push::send::tests::{test}")]);
+    for name in ["HTTPS_PROXY", "ALL_PROXY", "HTTP_PROXY"] {
+        command.env(name, DEAD_PROXY);
+        command.env(name.to_lowercase(), DEAD_PROXY);
+    }
+    for name in ["NO_PROXY", "no_proxy"] {
+        command.env_remove(name);
+        command.envs(exceptions.map(|exceptions| (name, exceptions)));
+    }
+    let output = command.output().unwrap();
 
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{text}");
     assert!(text.contains("1 passed"), "{text}");
+}
+
+#[test]
+fn uses_no_proxy_from_the_environment() {
+    passes_beside_a_dead_proxy("hands_a_message_to_the_push_service", None);
 }
 
 #[tokio::test]

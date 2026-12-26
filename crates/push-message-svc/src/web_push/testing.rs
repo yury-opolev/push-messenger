@@ -3,6 +3,7 @@
 pub(crate) mod browser;
 pub(crate) mod database;
 pub(crate) mod gate;
+pub(crate) mod proxy;
 pub(crate) mod server;
 pub(crate) mod world;
 

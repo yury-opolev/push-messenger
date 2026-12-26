@@ -4,6 +4,17 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+## 0.1.3
+
+### Added
+
+- **Web pushes can go through an egress proxy.** Set `webPush.proxy.url` in the chart, or
+  `PUSH_WEB_PUSH_PROXY` without it. Then message-svc sends every push through this proxy and never
+  directly, so the way out can be limited by host name. With egress rules on, `webPush.proxy.peer`
+  names the pods of the proxy, and `webPushCidrs` must be empty. You run the proxy yourself, and it
+  has to refuse private addresses. Without the setting nothing changes. There is no migration. See
+  [web push](docs/web-push.md#through-a-proxy).
+
 ## 0.1.2
 
 ### Added
