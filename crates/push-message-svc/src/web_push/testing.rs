@@ -1,7 +1,10 @@
 //! What the tests of this module share.
 
 pub(crate) mod browser;
+pub(crate) mod database;
+pub(crate) mod gate;
 pub(crate) mod server;
+pub(crate) mod world;
 
 use std::net::SocketAddr;
 

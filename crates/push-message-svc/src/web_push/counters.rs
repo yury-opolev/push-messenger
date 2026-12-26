@@ -10,23 +10,41 @@ use super::send::Outcome;
 /// Stands for a push service or a status where there is none.
 const NONE: &str = "none";
 
-/// The labels of one line: the push service, the outcome and the class of the status.
-type Labels = (&'static str, &'static str, &'static str);
+/// What the messages of one crew are about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum About {
+    Calls,
+    Messages,
+}
 
-/// Counts by service, outcome and class of the status, and by nothing that could name a person,
-/// a device or a call.
+impl About {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Calls => "call",
+            Self::Messages => "message",
+        }
+    }
+}
+
+/// The labels of one line: what it is about, the push service, the outcome and the class of the
+/// status.
+type Labels = [&'static str; 4];
+
+/// Counts by kind, service, outcome and class of the status, and by nothing that could name a
+/// person, a device, a call or a conversation.
 #[derive(Debug, Default)]
 pub(crate) struct PushCounters(Mutex<BTreeMap<Labels, u64>>);
 
 impl PushCounters {
     /// A message for `service` had this outcome.
-    pub(crate) fn sent(&self, service: PushService, outcome: Outcome) {
-        self.add((service.name(), outcome.name(), outcome.status_class()));
+    pub(crate) fn sent(&self, about: About, service: PushService, outcome: Outcome) {
+        let (outcome, status) = (outcome.name(), outcome.status_class());
+        self.add([about.name(), service.name(), outcome, status]);
     }
 
     /// Messages were not made at all, for the reason `outcome`.
-    pub(crate) fn left_out(&self, outcome: &'static str) {
-        self.add((NONE, outcome, NONE));
+    pub(crate) fn left_out(&self, about: About, outcome: &'static str) {
+        self.add([about.name(), NONE, outcome, NONE]);
     }
 
     fn add(&self, labels: Labels) {
@@ -44,11 +62,11 @@ impl PushCounters {
         }
         out.push_str("# HELP push_web_push_messages_total Web push messages, by outcome.\n");
         out.push_str("# TYPE push_web_push_messages_total counter\n");
-        for ((service, outcome, status), count) in counts.iter() {
+        for ([kind, service, outcome, status], count) in counts.iter() {
             let _ = writeln!(
                 out,
-                "push_web_push_messages_total{{service=\"{service}\",outcome=\"{outcome}\",\
-                 status=\"{status}\"}} {count}"
+                "push_web_push_messages_total{{kind=\"{kind}\",service=\"{service}\",\
+                 outcome=\"{outcome}\",status=\"{status}\"}} {count}"
             );
         }
         out
@@ -65,21 +83,23 @@ mod tests {
     }
 
     #[test]
-    fn it_counts_by_service_outcome_and_status() {
+    fn it_counts_by_kind_service_outcome_and_status() {
         let counters = PushCounters::default();
-        counters.sent(PushService::Google, Outcome::Accepted);
-        counters.sent(PushService::Google, Outcome::Accepted);
-        counters.sent(PushService::Apple, Outcome::Gone);
-        counters.left_out("capped");
+        counters.sent(About::Calls, PushService::Google, Outcome::Accepted);
+        counters.sent(About::Calls, PushService::Google, Outcome::Accepted);
+        counters.sent(About::Calls, PushService::Apple, Outcome::Gone);
+        counters.sent(About::Messages, PushService::Google, Outcome::Accepted);
+        counters.left_out(About::Messages, "capped");
 
         let lines = counters.render();
 
         assert_eq!(
             lines.lines().skip(2).collect::<Vec<_>>(),
             [
-                "push_web_push_messages_total{service=\"apple\",outcome=\"gone\",status=\"4xx\"} 1",
-                "push_web_push_messages_total{service=\"google\",outcome=\"accepted\",status=\"2xx\"} 2",
-                "push_web_push_messages_total{service=\"none\",outcome=\"capped\",status=\"none\"} 1",
+                "push_web_push_messages_total{kind=\"call\",service=\"apple\",outcome=\"gone\",status=\"4xx\"} 1",
+                "push_web_push_messages_total{kind=\"call\",service=\"google\",outcome=\"accepted\",status=\"2xx\"} 2",
+                "push_web_push_messages_total{kind=\"message\",service=\"google\",outcome=\"accepted\",status=\"2xx\"} 1",
+                "push_web_push_messages_total{kind=\"message\",service=\"none\",outcome=\"capped\",status=\"none\"} 1",
             ]
         );
     }

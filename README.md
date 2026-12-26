@@ -317,7 +317,7 @@ at start-up.
 | `PUSH_CALLS_ENABLED` | `1` or `0`: run the call engine and offer calls ([docs/calls.md](docs/calls.md)); enable once every gateway and message-svc replica has calls | `0` |
 | `PUSH_CALLS_RING_SECONDS` | how long a call rings before it ends as missed, 10 to 120 | `45` |
 | `PUSH_CALLS_DISCONNECT_GRACE_SECONDS` | how long a party device may be gone before its call fails, 5 to 120 | `30` |
-| `PUSH_WEB_PUSH_*` | calls that ring while the web app is closed ([docs/web-push.md](docs/web-push.md)) | off |
+| `PUSH_WEB_PUSH_*` | calls that ring and messages that show while the web app is closed ([docs/web-push.md](docs/web-push.md)) | off |
 | `PUSH_ATTACHMENTS_ENABLED` | `true` or `false`: serve image attachments ([docs/attachments.md](docs/attachments.md), which lists the limits, quotas and link TTL variables) | `false` |
 | `PUSH_ATTACHMENT_LINK_KEY` (or `_FILE`) | base64 of at least 32 bytes, the HMAC key of attachment download links | required when attachments are enabled |
 | `PUSH_AUDIT_DRAIN_ROLE` | `push-message-svc migrate` only: the role of the audit sink writer, granted only reading and deleting `messaging.audit_outbox` and the drain lease; it must differ from `PUSH_DATABASE_RUNTIME_ROLE`, which keeps only `INSERT` on the outbox ([audit trail](docs/audit-trail.md#the-sink-writer)) | none |

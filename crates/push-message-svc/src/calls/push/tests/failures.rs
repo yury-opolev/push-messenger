@@ -176,7 +176,7 @@ async fn a_service_that_asks_to_wait_holds_up_nobody_else() {
     })
     .await;
     let (alice, bob) = env.friends().await;
-    env.subscribe_many(bob, "busy", 32).await;
+    env.subscribe_many(bob, "busy", 32, ALL).await;
     let (carol, dave) = env.friends().await;
     env.subscribe(dave, "good", ALL).await;
     ring(&env.service, alice, bob).await;
@@ -206,7 +206,7 @@ async fn a_second_try_needs_a_place_too() {
     let (alice, bob) = env.friends().await;
     env.subscribe(bob, "busy", ALL).await;
     let (carol, dave) = env.friends().await;
-    env.subscribe_many(dave, "slow", 32).await;
+    env.subscribe_many(dave, "slow", 32, ALL).await;
     ring(&env.service, alice, bob).await;
     env.arrived(1).await;
     let all_are_free = Instant::now();

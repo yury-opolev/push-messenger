@@ -4242,7 +4242,7 @@ dependencies = [
 
 [[package]]
 name = "push-admin"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "axum",
  "chrono",
@@ -4257,7 +4257,7 @@ dependencies = [
 
 [[package]]
 name = "push-agent-key"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
  "push-auth-core",
@@ -4270,7 +4270,7 @@ dependencies = [
 
 [[package]]
 name = "push-audit"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4284,7 +4284,7 @@ dependencies = [
 
 [[package]]
 name = "push-audit-svc"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -4336,7 +4336,7 @@ dependencies = [
 
 [[package]]
 name = "push-auth"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "push-auth-core",
@@ -4348,7 +4348,7 @@ dependencies = [
 
 [[package]]
 name = "push-auth-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "argon2",
@@ -4386,7 +4386,7 @@ dependencies = [
 
 [[package]]
 name = "push-blob"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm",
@@ -4420,7 +4420,7 @@ dependencies = [
 
 [[package]]
 name = "push-bridge"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4451,7 +4451,7 @@ dependencies = [
 
 [[package]]
 name = "push-bridge-control"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -4463,7 +4463,7 @@ dependencies = [
 
 [[package]]
 name = "push-credentials"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4493,7 +4493,7 @@ dependencies = [
 
 [[package]]
 name = "push-domain"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "bytes",
@@ -4513,7 +4513,7 @@ dependencies = [
 
 [[package]]
 name = "push-email"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "axum",
@@ -4531,7 +4531,7 @@ dependencies = [
 
 [[package]]
 name = "push-gateway"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4568,7 +4568,7 @@ dependencies = [
 
 [[package]]
 name = "push-load"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -4591,7 +4591,7 @@ dependencies = [
 
 [[package]]
 name = "push-mcp-connections"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "axum",
@@ -4631,7 +4631,7 @@ dependencies = [
 
 [[package]]
 name = "push-media"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "color_quant",
  "image",
@@ -4643,7 +4643,7 @@ dependencies = [
 
 [[package]]
 name = "push-message-svc"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4682,7 +4682,7 @@ dependencies = [
 
 [[package]]
 name = "push-proto"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "proptest",
  "prost",
@@ -4696,7 +4696,7 @@ dependencies = [
 
 [[package]]
 name = "push-sdk"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "argon2",
  "axum",
@@ -4731,7 +4731,7 @@ dependencies = [
 
 [[package]]
 name = "push-sdk-c"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "cbindgen",
  "cc",
@@ -4743,7 +4743,7 @@ dependencies = [
 
 [[package]]
 name = "push-sdk-ffi"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
  "push-sdk",
@@ -4754,7 +4754,7 @@ dependencies = [
 
 [[package]]
 name = "push-sdk-node"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "napi",
  "napi-build",
@@ -4767,7 +4767,7 @@ dependencies = [
 
 [[package]]
 name = "push-smoke"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4810,7 +4810,7 @@ dependencies = [
 
 [[package]]
 name = "push-store"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4832,7 +4832,7 @@ dependencies = [
 
 [[package]]
 name = "push-testkit"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4846,7 +4846,7 @@ dependencies = [
 
 [[package]]
 name = "push-tray-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4863,7 +4863,7 @@ dependencies = [
 
 [[package]]
 name = "push-voice-adapter-proto"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "proptest",
  "schemars 1.2.2",
@@ -4875,7 +4875,7 @@ dependencies = [
 
 [[package]]
 name = "push-voice-adapter-testkit"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "push-bridge-control",
  "push-voice-adapter-proto",
@@ -4887,7 +4887,7 @@ dependencies = [
 
 [[package]]
 name = "push-worker"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7747,7 +7747,7 @@ checksum = "66fee0b777b0f5ac1c69bb06d361268faafa61cd4682ae064a171c16c433e9e4"
 
 [[package]]
 name = "xtask"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "proc-macro2",

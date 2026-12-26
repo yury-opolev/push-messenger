@@ -1,4 +1,4 @@
-//! What a notification says. This is the only description of it, for the page too.
+//! What a notification about a call says. This is the only description of it, for the page too.
 //!
 //! ```text
 //! v           1
@@ -22,15 +22,11 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use push_domain::WhoKey;
-use ring::hmac;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::json;
 
+use crate::web_push::names::{self, ID_BYTES};
 use crate::web_push::send::Topic;
-
-const ID_BYTES: usize = 16;
-/// Separates the hash of a topic from any other use of the key.
-const TOPIC_DOMAIN: &[u8] = b"push-messenger:topic:v1\0";
 
 /// The random id of the notifications of one call. It says nothing about the call.
 #[derive(Clone, Copy)]
@@ -55,10 +51,7 @@ impl NoticeId {
 
     /// What the push service sees of this id at the device that has `key`.
     pub(super) fn topic(&self, key: &WhoKey) -> Topic {
-        let mut context = hmac::Context::with_key(&hmac::Key::new(hmac::HMAC_SHA256, &key.0));
-        context.update(TOPIC_DOMAIN);
-        context.update(&self.0);
-        Topic::from_hash(context.sign().as_ref())
+        names::topic(&self.0, key)
     }
 }
 

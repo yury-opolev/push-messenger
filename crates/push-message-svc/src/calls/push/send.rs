@@ -1,6 +1,5 @@
 //! Sending the pushes of a call and noting what became of them.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::join_all;
@@ -9,31 +8,25 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::crew::{Crew, Place};
 use super::ledger::{Ledger, Pushed};
 use super::notice::{Ending, News, NoticeId, notice};
-use super::target::Target;
 use super::{RINGS, Ringing, date};
-use crate::metrics::Metrics;
-use crate::web_push::endpoint::Services;
-use crate::web_push::send::{Message, Outcome, PushClient};
+use crate::web_push::courier::{self, Courier, not_noted};
+use crate::web_push::crew::{Place, Queue};
+use crate::web_push::send::{Outcome, Urgency};
+use crate::web_push::target::Target;
 use crate::web_push::who::who;
 
-/// How long to try to hand a message over. A ring that comes later is of little use, and a place
-/// in the queue is not held for long.
-const HAND_OVER: Duration = Duration::from_secs(20);
 /// How long a push service keeps the note of a missed call for a device that is switched off.
 const MISSED_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long it keeps any other end. That one only takes a ring away.
 const ENDED_LIFETIME: Duration = Duration::from_secs(5 * 60);
 
 pub(super) struct Sender<S> {
-    pub(super) store: S,
+    pub(super) courier: Courier<S>,
     pub(super) ledger: Ledger,
-    pub(super) client: PushClient,
-    pub(super) services: Services,
-    pub(super) metrics: Arc<Metrics>,
-    pub(super) crew: Crew,
+    pub(super) rings: Queue,
+    pub(super) ends: Queue,
     /// Takes the calls that nobody can hear.
     pub(super) give_up: mpsc::Sender<Uuid>,
 }
@@ -48,18 +41,20 @@ struct Letter<'a> {
 }
 
 impl<S: PushSubscriptionStore> Sender<S> {
+    /// A place for the ring pushes of one call.
     pub(super) fn ring_place(&self) -> Option<Place> {
-        self.or_full(self.crew.ring_place())
+        self.place(&self.rings)
     }
 
+    /// A place for the end pushes of one call.
     pub(super) fn end_place(&self) -> Option<Place> {
-        self.or_full(self.crew.end_place())
+        self.place(&self.ends)
     }
 
-    fn or_full(&self, place: Option<Place>) -> Option<Place> {
+    fn place(&self, queue: &Queue) -> Option<Place> {
+        let place = self.courier.place(queue);
         if place.is_none() {
             tracing::warn!("the queue of web pushes is full; one call is left out");
-            self.metrics.web_push.left_out("queue_full");
         }
         place
     }
@@ -71,18 +66,7 @@ impl<S: PushSubscriptionStore> Sender<S> {
         callee: UserId,
         now_ms: i64,
     ) -> Vec<Target> {
-        let stored = self
-            .store
-            .push_subscriptions_for(callee, RINGS, date(now_ms))
-            .await
-            .unwrap_or_else(|_| {
-                tracing::warn!("the web push subscriptions could not be read");
-                Vec::new()
-            });
-        let targets: Vec<Target> = stored
-            .iter()
-            .filter_map(|subscription| Target::new(subscription, &self.services))
-            .collect();
+        let targets = self.courier.targets(callee, RINGS, date(now_ms)).await;
         if targets.is_empty() || self.is_within_cap(caller, callee).await {
             targets
         } else {
@@ -94,7 +78,7 @@ impl<S: PushSubscriptionStore> Sender<S> {
         match self.ledger.is_within_cap(caller, callee).await {
             Ok(true) => true,
             Ok(false) => {
-                self.metrics.web_push.left_out("capped");
+                self.courier.left_out("capped");
                 false
             }
             Err(_) => {
@@ -199,9 +183,12 @@ impl<S: PushSubscriptionStore> Sender<S> {
     ) {
         let id = &pushed.id;
         let all = pushed.devices.iter().map(|device| async move {
-            let stored = self.store.push_subscription(*device, callee, date(now_ms));
+            let stored = self
+                .courier
+                .store
+                .push_subscription(*device, callee, date(now_ms));
             let stored = stored.await.ok().flatten()?;
-            let target = Target::new(&stored, &self.services)?;
+            let target = Target::new(&stored, self.courier.services())?;
             self.tell(&target, id, caller, ending).await;
             Some(())
         });
@@ -241,53 +228,15 @@ impl<S: PushSubscriptionStore> Sender<S> {
     where
         F: Future<Output = bool>,
     {
-        let service = target.endpoint.service();
-        let expires_at = started + letter.lifetime;
-        let deadline = expires_at.min(started + HAND_OVER);
-        let Some(turn) = self.crew.turn(service, deadline).await else {
-            self.metrics.web_push.sent(service, Outcome::TooLate);
-            return Outcome::TooLate;
-        };
-        if !is_wanted().await {
-            return Outcome::TooLate;
-        }
         let who = who(&target.who_key, letter.caller);
-        let payload = notice(letter.id, letter.news, &who, letter.expires_at_ms);
-        let topic = letter.id.topic(&target.who_key);
-        let message = Message {
-            payload: &payload,
-            topic: &topic,
-            expires_at,
-            deadline,
+        let ready = courier::Letter {
+            payload: &notice(letter.id, letter.news, &who, letter.expires_at_ms),
+            topic: &letter.id.topic(&target.who_key),
+            urgency: Urgency::High,
+            started,
+            lifetime: letter.lifetime,
         };
-        let (crew, is_wanted) = (&self.crew, &is_wanted);
-        // The turn goes to somebody else during the pause.
-        let pause = |delay| async move {
-            drop(turn);
-            if !crew.pause(delay).await {
-                return None;
-            }
-            let next_turn = crew.turn(service, deadline).await?;
-            is_wanted().await.then_some(next_turn)
-        };
-        let outcome = self
-            .client
-            .send_with(&target.endpoint, &target.keys, &message, pause)
-            .await;
-        self.metrics.web_push.sent(service, outcome);
-        if outcome == Outcome::Gone {
-            self.forget(target).await;
-        }
-        outcome
-    }
-
-    /// Deletes a subscription that the push service no longer knows.
-    async fn forget(&self, target: &Target) {
-        let endpoint = target.endpoint.as_str();
-        let deleted = self.store.delete_push_endpoint(target.device, endpoint);
-        if deleted.await.is_err() {
-            tracing::warn!("a dead web push subscription could not be deleted");
-        }
+        self.courier.send(target, &ready, is_wanted).await
     }
 }
 
@@ -297,9 +246,4 @@ fn is_for_good(outcome: Outcome) -> bool {
         Outcome::Gone | Outcome::Rejected(_) | Outcome::NotSealed => true,
         Outcome::Accepted | Outcome::Busy(_) | Outcome::Unreachable | Outcome::TooLate => false,
     }
-}
-
-/// The error of Redis could name a key, and a key holds ids. So it is not logged.
-fn not_noted() {
-    tracing::warn!("Redis did not answer for a web push");
 }

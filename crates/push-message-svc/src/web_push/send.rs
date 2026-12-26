@@ -60,10 +60,27 @@ impl Topic {
     }
 }
 
+/// Whether a device that saves power is woken for the message (RFC 8030, section 5.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Urgency {
+    Normal,
+    High,
+}
+
+impl Urgency {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::High => "high",
+        }
+    }
+}
+
 /// One message for one subscription. No `Debug`: the payload is private.
 pub struct Message<'a> {
     pub payload: &'a [u8],
     pub topic: &'a Topic,
+    pub urgency: Urgency,
     /// When the message is of no more use. A push service does not deliver it after this.
     pub expires_at: Instant,
     /// When to stop trying to hand it over.
@@ -255,7 +272,7 @@ impl PushClient {
             .header(CONTENT_TYPE, "application/octet-stream")
             .header("TTL", time_to_live.as_secs())
             .header("Topic", &prepared.message.topic.0)
-            .header("Urgency", "high")
+            .header("Urgency", prepared.message.urgency.as_str())
             .body(prepared.body.clone());
         match request.send().await {
             Ok(response) => Answer::from_response(response.status(), response.headers()),

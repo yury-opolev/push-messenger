@@ -631,8 +631,9 @@ credential counters at `GET /metrics` on its health port (8081) too.
 
 ### Web push
 
-A call can ring in a browser whose web app is closed ([web-push.md](web-push.md)). It is off by
-default and renders nothing then. It needs calls and a key that you add to the Secret first.
+A call can ring, and a new message can show, in a browser whose web app is closed
+([web-push.md](web-push.md)). It is off by default and renders nothing then. It needs calls and a key
+that you add to the Secret first.
 
 | Value | Default | Refused with | Renders |
 |---|---|---|---|

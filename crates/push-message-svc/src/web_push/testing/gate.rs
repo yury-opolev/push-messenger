@@ -7,16 +7,16 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
 /// Passes the commands on to Redis, but keeps them back while it is closed.
-pub(super) struct Gate {
+pub(crate) struct Gate {
     /// Where to connect instead.
-    pub(super) address: String,
+    pub(crate) address: String,
     is_open: Arc<watch::Sender<bool>>,
     is_waiting: watch::Receiver<bool>,
 }
 
 impl Gate {
     /// An open gate before the Redis at `address`.
-    pub(super) async fn start(address: &str) -> Self {
+    pub(crate) async fn start(address: &str) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let gate = listener.local_addr().unwrap().to_string();
         let is_open = Arc::new(watch::Sender::new(true));
@@ -35,16 +35,16 @@ impl Gate {
         }
     }
 
-    pub(super) fn close(&self) {
+    pub(crate) fn close(&self) {
         self.is_open.send_replace(false);
     }
 
     /// Waits until a command is kept back.
-    pub(super) async fn is_reached(&mut self) {
+    pub(crate) async fn is_reached(&mut self) {
         self.is_waiting.wait_for(|waits| *waits).await.unwrap();
     }
 
-    pub(super) fn open(&self) {
+    pub(crate) fn open(&self) {
         self.is_open.send_replace(true);
     }
 }

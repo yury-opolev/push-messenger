@@ -62,6 +62,7 @@ async fn send_useful_for(client: &PushClient, lifetime: Duration, time_left: Dur
     let message = Message {
         payload: PAYLOAD,
         topic: &topic,
+        urgency: Urgency::High,
         expires_at: now + lifetime,
         deadline: now + time_left,
     };
@@ -208,6 +209,7 @@ async fn the_caller_decides_whether_a_second_try_makes_sense() {
     let message = Message {
         payload: PAYLOAD,
         topic: &topic,
+        urgency: Urgency::High,
         expires_at: now + Duration::from_secs(60),
         deadline: now + Duration::from_secs(20),
     };
@@ -423,6 +425,7 @@ async fn sends_nothing_to_a_browser_with_a_bad_key() {
     let message = Message {
         payload: PAYLOAD,
         topic: &topic,
+        urgency: Urgency::High,
         expires_at: later,
         deadline: later,
     };

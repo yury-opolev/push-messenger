@@ -1,10 +1,11 @@
-# Web push: calls ring while the web app is closed
+# Web push: calls and messages while the web app is closed
 
-A browser can wake a web app that is not open. push-messenger uses this for calls. When
-somebody calls, each subscribed device of the called person gets a push. The device shows a
-notification, and a tap on it opens the app. Then the call goes on as in [calls.md](calls.md).
+A browser can wake a web app that is not open. push-messenger uses this for calls and for new
+messages. Each subscribed device of the person gets a push and shows a notification. A tap on it
+opens the app. Then a call goes on as in [calls.md](calls.md), and a message is read as always.
 
-Web push is off by default. It needs calls.
+Web push is off by default. It needs calls. One setting turns on both, and each person chooses
+calls, missed calls and messages for each device.
 
 - [1. What the push services learn](#1-what-the-push-services-learn)
 - [2. Set up](#2-set-up)
@@ -24,10 +25,12 @@ Microsoft for Edge, Mozilla for Firefox. The message is encrypted for the one br
 |---|---|
 | your server's address, your public key and the contact address you set | names, handles, texts |
 | which browser gets a push, when, and how urgent it is | the id of a person, a device, a call or a conversation |
-| a random value, the same for the ring and the end of one call on this browser | who calls |
+| a random value, the same for the ring and the end of one call on this browser | who calls or writes |
+| another value, the same for all messages of one conversation on this browser | which conversation it is, and how many messages there are |
 | how long to keep the message, and its size, which is always the same | what the message says |
 
-The service can guess that an urgent push is a call. That cannot be prevented. It can also tell a
+The service can guess that an urgent push is a call. It can also guess that a push which is not
+urgent means that the person got something, such as a message. That cannot be prevented. It can tell a
 missed call from other ends, because it keeps that message longer. We accept that, so that a
 phone that was off still shows a missed call and no old "call ended". A person can turn the
 notifications off for each device.
@@ -96,7 +99,7 @@ networkPolicy:
 
 | Value | Default | Meaning |
 |---|---|---|
-| `webPush.enabled` | `false` | ring on devices where the app is closed |
+| `webPush.enabled` | `false` | send calls and new messages to devices where the app is closed |
 | `webPush.subject` | none | your contact address, `https:` or `mailto:`, at most 256 characters |
 | `webPush.services` | `[google, apple, microsoft]` | the push services to use; `mozilla` is the fourth |
 | `networkPolicy.egress.webPushCidrs` | `[]` | where message-svc may connect to on port 443 |
@@ -154,8 +157,8 @@ it.
 
 1. Make a new key and put it in place of the old one, with the same command as before.
 2. Restart message-svc. It reads the key at start only, also with `secrets.reload`.
-3. Each device subscribes again when its app is opened. Until then it does not ring while the
-   app is closed. Its pushes count as `rejected`.
+3. Each device subscribes again when its app is opened. Until then it hears of no call and no
+   message while the app is closed. Its pushes count as `rejected`.
 
 There is no time with two keys, because a browser subscribes with one key only.
 
@@ -202,14 +205,14 @@ All requests go to `/v1/devices/current/push` on auth-svc with the access token 
   the key of the subscription you have, unsubscribe and subscribe again.
 - Repeat the `PUT` each time the app starts. A subscription that is not renewed for 30 days ends.
 - Call `DELETE` at sign-out. The server also deletes the subscription when the device is revoked.
-- `calls` and `missed_calls` are the person's choices. `messages` is stored for later and sends
-  nothing yet.
+- `calls`, `missed_calls` and `messages` are the person's choices. Send `messages: true` only when
+  your service worker knows the kind `message`.
 - A `PUT` can answer `503 unavailable` for up to 30 seconds after a password reset. A new device can
   get it too, until the server has passed the device on. Try again for about 35 seconds.
 
 ### The payload
 
-The payload is JSON. A push message always holds one of these two:
+The payload is JSON. A push always holds one of these three:
 
 ```json
 {"v": 1, "kind": "ring", "id": "q83vEjRWeJCrze8SNFZ4kA", "who": "O3hcvsVn7p-UwlC8gMs4nQ", "expires_at": 1767225600000}
@@ -219,14 +222,18 @@ The payload is JSON. A push message always holds one of these two:
 {"v": 1, "kind": "ended", "reason": "missed", "id": "q83vEjRWeJCrze8SNFZ4kA", "who": "O3hcvsVn7p-UwlC8gMs4nQ", "expires_at": 1767312000000}
 ```
 
+```json
+{"v": 1, "kind": "message", "id": "iEgTuK5M58XxWIhMZ_hLEw", "who": "O3hcvsVn7p-UwlC8gMs4nQ", "expires_at": 1767312000000}
+```
+
 | Field | Meaning |
 |---|---|
 | `v` | the version, `1`. Show a general text for another one. |
-| `kind` | `ring`: somebody calls. `ended`: the call no longer rings. |
+| `kind` | `ring`: somebody calls. `ended`: the call no longer rings. `message`: there is something new in a conversation. |
 | `reason` | only with `ended`, see below |
-| `id` | a random value, the same for the ring and the end of one call |
-| `who` | tells this device who calls |
-| `expires_at` | milliseconds since 1970. After this the message is of no more use. |
+| `id` | for a call: a random value, the same for its ring and its end. For a message: a value that stands for the conversation on this device, see [below](#which-conversation). |
+| `who` | tells this device who calls or who wrote |
+| `expires_at` | milliseconds since 1970. After this the push is of no more use. For a message it is 24 hours after the message. |
 
 | `reason` | When | Text, for example |
 |---|---|---|
@@ -243,13 +250,21 @@ Rules for the service worker:
   call. Do not let a ring replace an end with the same `id`.
 - On a tap, open the app or bring it to the front. It connects, and `CallSync` holds the call if
   it still rings. The payload does not hold the id of the call.
+- For a `message`, write that there is something new and from whom, for example "New message from
+  Anna". The payload holds no text and no number of messages. The next push of the same conversation
+  has the same `id`, so it replaces the notification.
+- On a tap on a `message`, open the conversation if the device knows its `id`, else the app.
+- A push also comes while the app is open and connected. When the person is looking at the app, show
+  a silent notification and close it.
+- When the person reads the conversation, close its notification. The server sends no push for that.
 
-### Who calls
+### Who calls or writes
 
-`who` is a hash of the caller's user id, made with `who_key`. Only the server and this one device
-know that key. Keep a list on the device from `who` to the name of each contact. Then the service
-worker can write "Anna is calling". Without a match, write "Someone is calling". Delete the list
-and the key at sign-out.
+`who` is a hash of the user id of the caller or of the sender, made with `who_key`. Only the server
+and this one device know that key. Keep a list on the device from `who` to the name of each contact.
+Then the service worker can write "Anna is calling". Without a match, write "Someone is calling". In
+a group, the sender of a message may be no contact, so a match can be missing. Delete the list and
+the key at sign-out.
 
 ```text
 who = base64url( first 16 bytes of HMAC-SHA-256( key, message ) )      22 characters, no "="
@@ -257,7 +272,7 @@ who = base64url( first 16 bytes of HMAC-SHA-256( key, message ) )      22 charac
 key      the 32 bytes of who_key, which the PUT answers in base64url
 message  the 21 bytes of the ASCII text  push-messenger:who:v1
          one zero byte
-         the 16 bytes of the caller's user id, in the order the UUID is written
+         the 16 bytes of that user id, in the order the UUID is written
 ```
 
 Check your code with these values:
@@ -267,6 +282,38 @@ who_key  AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8
 user id  0190e2a0-0000-7000-8000-000000000001
 who      O3hcvsVn7p-UwlC8gMs4nQ
 ```
+
+### Which conversation
+
+The `id` of a `message` is a hash of the conversation id, made with the same key. It is the same for
+each message of a conversation and differs between devices. Keep a list on the device from `id` to
+the conversation, and delete it at sign-out.
+
+```text
+id = base64url( first 16 bytes of HMAC-SHA-256( key, message ) )      22 characters, no "="
+
+key      the 32 bytes of who_key, as above
+message  the 25 bytes of the ASCII text  push-messenger:message:v1
+         one zero byte
+         the 16 bytes of the conversation id, in the order the UUID is written
+```
+
+Check your code with these values:
+
+```text
+who_key          AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8
+conversation id  0190e2a0-0000-7000-8000-000000000002
+id               iEgTuK5M58XxWIhMZ_hLEw
+```
+
+### Which messages make a push
+
+Each new message of a person or an agent makes one: a text, a card or attachments, in a direct chat
+or a group. It goes to every other current member who is a person.
+
+There is none for an edit, a deletion, a reaction, an answer to a card, a system entry, a receipt or
+a contact request. The sender's own devices get none. The server does not check whether a device is
+connected.
 
 ### What the caller sees
 
@@ -279,15 +326,19 @@ service is only busy or gives no answer, the call rings to its end.
 - One subscription for each device. One browser belongs to one device.
 - At most 6 calls in 10 minutes from one person to another are pushed. More calls ring only on
   connected devices.
+- At most one push in 30 seconds for one conversation and one person. Later messages in this time
+  send nothing, also not when it is over. The app gets them when it opens.
 - A push service keeps a ring until the ringing ends, a missed call for 24 hours and another end
-  for 5 minutes.
+  for 5 minutes. It keeps the push of a message for 24 hours, and only the last one of a conversation.
+- A message is stored and delivered as always when its push fails. The server does not try later.
+- Messages have a queue and requests of their own. So many messages do not hold up a call.
 - On an iPhone web push works only for an app on the Home Screen.
 
 ## 7. Metrics
 
 message-svc counts the messages at `GET /metrics` on its health port:
 
-`push_web_push_messages_total{service, outcome, status}`
+`push_web_push_messages_total{kind, service, outcome, status}`
 
 | `outcome` | Meaning | What to do |
 |---|---|---|
@@ -298,9 +349,9 @@ message-svc counts the messages at `GET /metrics` on its health port:
 | `unreachable` | no connection | check DNS, `webPushCidrs` and your firewall |
 | `too_late` | the message lost its use before it could be sent | look for load on message-svc |
 | `not_sealed` | the message could not be encrypted or signed | report it |
-| `capped` | more than 6 calls in 10 minutes to one person | nothing |
-| `queue_full` | too many calls at once | add a replica of message-svc |
+| `capped` | more than 6 calls in 10 minutes to one person, or another message of a conversation within 30 seconds | nothing |
+| `queue_full` | too many calls or messages at once | add a replica of message-svc |
 
-`service` is `google`, `apple`, `microsoft`, `mozilla` or `none`. `status` is the class of the
-answer, such as `2xx`, or `none`. No label names a person, a device or a call. The metric appears
-with the first message.
+`kind` is `call` or `message`. `service` is `google`, `apple`, `microsoft`, `mozilla` or `none`.
+`status` is the class of the answer, such as `2xx`, or `none`. No label names a person, a device, a
+call or a conversation. The metric appears with the first push.

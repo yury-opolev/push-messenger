@@ -36,6 +36,7 @@ mod directory_server;
 mod disclosure;
 mod grpc;
 mod listeners;
+mod message_push;
 mod metrics;
 mod migrate;
 mod notify;

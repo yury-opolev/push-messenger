@@ -557,8 +557,8 @@ calls:
         # The key with its auth token (default turn-twilio-token).
         authTokenSecret: ""
 
-# Web push (docs/web-push.md): a call also rings on devices where the web app is closed. Off by
-# default. Needs calls.enabled and the application secret web-push-private-key, which only
+# Web push (docs/web-push.md): calls and new messages also reach devices where the web app is
+# closed. Off by default. Needs calls.enabled and the application secret web-push-private-key, which only
 # message-svc gets. The chart never generates it. Add it to the Secret first, also to the one
 # that the chart makes (push-secrets), and then turn web push on.
 webPush:

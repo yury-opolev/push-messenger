@@ -11,7 +11,7 @@ use crate::model::{
     ContentType, Conversation, ConversationKind, Entry, EntryKind, GroupPositions, Member,
     SendReceipt,
 };
-use crate::notify::{Event, Notifier};
+use crate::notify::{Event, NewMessage, Notifier};
 use crate::read::{direct_receipt, group_positions_before, group_receipt};
 use crate::rich::{Content, check_answer, check_rich};
 use crate::send_attachments::Claim;
@@ -72,6 +72,7 @@ async fn checked_card<T: Tx>(
         Content::Answer(body) => Some(check_answer(tx, member, body).await?),
     })
 }
+
 /// An open transaction holding the conversation lock, allowed to append one entry at `seq`.
 pub(crate) struct Append<T> {
     pub(crate) tx: T,
@@ -241,13 +242,13 @@ where
         .await?;
         let group = group_receipt(&mut tx, &conversation, seq, group_before).await?;
         let mut shown = show_again(&mut tx, &conversation, self.moment_at(now)).await?;
-        let (audit, correlation) = (self.audit.as_deref(), command.correlation);
+        let (audit, correlation) = (self.audit.as_deref(), command.correlation.take());
         shown.extend(audit::sent(&mut tx, audit, &members, &receipt, correlation).await?);
         tx.commit().await?;
 
-        let mut events = vec![Event::EntriesAvailable {
-            users: current_member_ids(&members),
-        }];
+        let users = current_member_ids(&members);
+        self.tell_stored(&command, now, &users);
+        let mut events = vec![Event::EntriesAvailable { users }];
         events.extend(shown);
         if read_moved {
             events.push(Event::ReadPositionChanged {
@@ -260,6 +261,19 @@ where
         events.extend(group);
         self.publish(events).await;
         Ok(receipt)
+    }
+
+    /// Tells the notifier of the message of `command`, stored at `now` in a conversation of
+    /// `members`.
+    fn tell_stored(&self, command: &SendMessage, now: DateTime<Utc>, members: &[UserId]) {
+        let others = members.iter().filter(|member| **member != command.sender);
+        self.notifier.message_stored(NewMessage {
+            conversation: command.conversation,
+            sender: command.sender,
+            recipients: others.copied().collect(),
+            content_type: command.content_type,
+            sent_at: now,
+        });
     }
 
     /// The common start of every append (spec §4.2): checks the device, locks the
