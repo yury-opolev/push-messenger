@@ -109,7 +109,7 @@ padded base64 in the JSON (C); Node hands them over as Buffers.
 - **Attachment:** `{id, mediaType, size, width, height, thumbnail, sha256, kind, fileName,
   scanState}`; for an image `mediaType` is `image/png`, `image/jpeg`, `image/webp` or
   `image/gif`, `size` the full image's bytes, `width` and `height` its upright pixels,
-  `thumbnail` a WebP image (longest side at most 160 px) and `sha256` the full image's
+  `thumbnail` a WebP or JPEG image (longest side at most 160 px) and `sha256` the full image's
   32-byte SHA-256, both bytes. `kind` is `image` or `file`. A file has the cleaned
   `fileName` and no thumbnail. `scanState` is `none`, `pending`, `clean` or
   `quarantined` ([below](#file-attachments)).
@@ -338,7 +338,7 @@ text fallback in the body instead of attachments, and `send_images` fails at onc
   `already used` are final refusals, never an automatic re-upload trigger.
 - `Message.attachments` lists the images (`{id, mediaType, size, width, height,
   thumbnail, sha256}` in the bindings, `AttachmentInfo` in Rust; the thumbnail a WebP
-  image), on events, `messages` and
+  or JPEG image), on events, `messages` and
   `fetch_history`. The local store keeps their metadata and thumbnails, never the full
   images, and drops them when the message is deleted. The user's own message gets them
   when the server delivers it back.
@@ -459,7 +459,7 @@ const chat = await client.openDirect(bobUserId);
 await client.send(chat.id, 'hello');
 await client.sendImages(chat.id, [{ mediaType: 'image/png', data: fs.readFileSync('cat.png') }], 'my cat');
 // Later, for a message with attachments: the thumbnail at once, the full image on demand.
-const [image] = message.attachments; // image.thumbnail is a Buffer (WebP)
+const [image] = message.attachments; // image.thumbnail is a Buffer (WebP or JPEG)
 const full = await client.downloadAttachment(message.messageId, image.id); // a Buffer
 try {
   await client.redeemInvite(code);

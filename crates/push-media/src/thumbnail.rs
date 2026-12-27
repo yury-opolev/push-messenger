@@ -1,38 +1,33 @@
-//! The thumbnail: a lossless WebP of at most [`THUMBNAIL_MAX_SIDE`] px and
-//! [`THUMBNAIL_MAX_BYTES`] bytes.
+//! The thumbnail: a lossless WebP when that fits, or else a JPEG, of at most
+//! [`THUMBNAIL_MAX_SIDE`] px and [`THUMBNAIL_MAX_BYTES`] bytes.
 
-use color_quant::NeuQuant;
+use image::codecs::jpeg::JpegEncoder;
 use image::codecs::webp::WebPEncoder;
 use image::imageops::FilterType;
-use image::{DynamicImage, RgbaImage};
+use image::{DynamicImage, ImageResult, Rgb, RgbImage, RgbaImage};
 
 use crate::{MediaError, THUMBNAIL_MAX_BYTES, THUMBNAIL_MAX_SIDE};
 
-/// Palette sizes tried, in order, when the full-colour thumbnail is too large.
-const COLORS: [usize; 4] = [256, 64, 16, 4];
-/// Smaller sides tried, with the smallest palette, after that.
+/// JPEG qualities tried, in order, when the lossless thumbnail is too large.
+const QUALITIES: [u8; 5] = [85, 75, 60, 45, LOWEST_QUALITY];
+const LOWEST_QUALITY: u8 = 30;
+/// Smaller sides tried, with the lowest quality, after that.
 const SIDES: [u32; 5] = [120, 96, 64, 48, 32];
-/// NeuQuant's sampling factor: 1 is the best quality, 30 the fastest.
-const SAMPLE_FACTOR: i32 = 10;
 
-/// Encodes `image` (the first frame, oriented) as a thumbnail, walking down the quality
-/// ladder until it fits. The last step, 4 colours at 32 px, always fits.
+/// Encodes `image` (the first frame, oriented) as a thumbnail. Drawings and most
+/// transparent pictures fit as a lossless WebP; a photo becomes a JPEG, which keeps its
+/// colours. The last step, 32 px at the lowest quality, always fits.
 pub(crate) fn thumbnail(image: &DynamicImage) -> Result<Vec<u8>, MediaError> {
     let base = fit(image, THUMBNAIL_MAX_SIDE).to_rgba8();
-    let full = encode(&base)?;
-    if full.len() <= THUMBNAIL_MAX_BYTES {
-        return Ok(full);
+    let lossless = encode_webp(&base)?;
+    if lossless.len() <= THUMBNAIL_MAX_BYTES {
+        return Ok(lossless);
     }
-    for colors in COLORS {
-        let encoded = encode(&quantize(&base, colors))?;
-        if encoded.len() <= THUMBNAIL_MAX_BYTES {
-            return Ok(encoded);
-        }
-    }
-    let base = DynamicImage::ImageRgba8(base);
-    let fewest = COLORS[COLORS.len() - 1];
-    for side in SIDES {
-        let encoded = encode(&quantize(&fit(&base, side).to_rgba8(), fewest))?;
+    let opaque = DynamicImage::ImageRgb8(on_white(&base));
+    let full_size = QUALITIES.map(|quality| (THUMBNAIL_MAX_SIDE, quality));
+    let smaller = SIDES.map(|side| (side, LOWEST_QUALITY));
+    for (side, quality) in full_size.into_iter().chain(smaller) {
+        let encoded = encode_jpeg(&fit(&opaque, side), quality)?;
         if encoded.len() <= THUMBNAIL_MAX_BYTES {
             return Ok(encoded);
         }
@@ -58,42 +53,77 @@ fn fit(image: &DynamicImage, side: u32) -> DynamicImage {
     image.resize_exact(width, height, FilterType::Triangle)
 }
 
-fn quantize(image: &RgbaImage, colors: usize) -> RgbaImage {
-    let quantizer = NeuQuant::new(SAMPLE_FACTOR, colors, image.as_raw());
-    let mut out = image.clone();
-    for pixel in out.as_chunks_mut::<4>().0 {
-        quantizer.map_pixel(pixel);
-    }
-    out
+/// Puts `image` on a white background: a JPEG has no transparency.
+fn on_white(image: &RgbaImage) -> RgbImage {
+    RgbImage::from_fn(image.width(), image.height(), |x, y| {
+        let [red, green, blue, alpha] = image.get_pixel(x, y).0;
+        Rgb([red, green, blue].map(|value| over_white(value, alpha)))
+    })
 }
 
-fn encode(image: &RgbaImage) -> Result<Vec<u8>, MediaError> {
+fn over_white(value: u8, alpha: u8) -> u8 {
+    let (value, alpha) = (u32::from(value), u32::from(alpha));
+    let mixed = (value * alpha + 255 * (255 - alpha) + 127) / 255;
+    u8::try_from(mixed).unwrap_or(u8::MAX)
+}
+
+fn encode_webp(image: &RgbaImage) -> Result<Vec<u8>, MediaError> {
     let mut out = Vec::new();
-    DynamicImage::ImageRgba8(image.clone())
-        .write_with_encoder(WebPEncoder::new_lossless(&mut out))
-        .map_err(|e| MediaError::Undecodable(e.to_string()))?;
+    let image = DynamicImage::ImageRgba8(image.clone());
+    written(image.write_with_encoder(WebPEncoder::new_lossless(&mut out)))?;
     Ok(out)
+}
+
+/// The encoder writes only what it is given, the pixels: no EXIF, no comment.
+fn encode_jpeg(image: &DynamicImage, quality: u8) -> Result<Vec<u8>, MediaError> {
+    let mut out = Vec::new();
+    written(image.write_with_encoder(JpegEncoder::new_with_quality(&mut out, quality)))?;
+    Ok(out)
+}
+
+fn written(result: ImageResult<()>) -> Result<(), MediaError> {
+    result.map_err(|e| MediaError::Undecodable(e.to_string()))
 }
 
 #[cfg(test)]
 mod tests {
-    use image::{Rgba, RgbaImage};
+    use image::Rgba;
 
     use super::*;
 
-    /// The worst case for the last step: square noise, every pixel a different colour.
-    #[test]
-    fn the_last_step_always_fits() {
-        let side = SIDES[SIDES.len() - 1];
+    /// Square noise, every pixel a different colour: what compresses worst.
+    fn noise(side: u32) -> DynamicImage {
         let mut state = 0x9E37_79B9_u32;
-        let noise = RgbaImage::from_fn(side, side, |_, _| {
+        DynamicImage::ImageRgba8(RgbaImage::from_fn(side, side, |_, _| {
             state ^= state << 13;
             state ^= state >> 17;
             state ^= state << 5;
             Rgba(state.to_le_bytes())
-        });
-        let colors = COLORS[COLORS.len() - 1];
-        assert!(encode(&quantize(&noise, colors)).unwrap().len() <= THUMBNAIL_MAX_BYTES);
-        assert!(encode(&noise).unwrap().len() <= THUMBNAIL_MAX_BYTES);
+        }))
+    }
+
+    #[test]
+    fn the_last_step_always_fits() {
+        let noise = DynamicImage::ImageRgb8(noise(SIDES[SIDES.len() - 1]).to_rgb8());
+        let encoded = encode_jpeg(&noise, LOWEST_QUALITY).unwrap();
+        assert!(encoded.len() <= THUMBNAIL_MAX_BYTES);
+    }
+
+    #[test]
+    fn a_picture_too_large_at_every_quality_gets_a_smaller_side() {
+        let noise = DynamicImage::ImageRgb8(noise(THUMBNAIL_MAX_SIDE).to_rgb8());
+        let full_size = encode_jpeg(&noise, LOWEST_QUALITY).unwrap();
+        assert!(full_size.len() > THUMBNAIL_MAX_BYTES);
+        let encoded = thumbnail(&noise).unwrap();
+        assert!(encoded.len() <= THUMBNAIL_MAX_BYTES);
+        let side = image::load_from_memory(&encoded).unwrap().width();
+        assert!(SIDES.contains(&side), "{side} px");
+    }
+
+    #[test]
+    fn half_transparent_colours_mix_with_white() {
+        assert_eq!(over_white(0, 0), 255);
+        assert_eq!(over_white(200, 255), 200);
+        assert_eq!(over_white(0, 128), 127);
     }
 }

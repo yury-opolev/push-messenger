@@ -4,6 +4,20 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+## 0.1.4
+
+### Changed
+
+- **Thumbnails of photos keep their colours.** A thumbnail that does not fit in 8 KiB as a lossless
+  WebP is now a JPEG, not a WebP with few colours. So `Attachment.thumbnail` is `image/webp` or
+  `image/jpeg`, and its first bytes tell which. An app that names a fixed type for it should look at
+  them. The limits stay at 160 px and 8 KiB, and the thumbnail holds no metadata. Stored thumbnails
+  stay as they are. See [attachments](docs/attachments.md#5-validation-and-processing).
+- **The sender of a contact request sees whom they asked.** While the request waits,
+  `GET /v1/users?ids=` shows the sender the profile of the person it was sent to. Before, the name was
+  missing after a reload. Somebody who was blocked sees the same as any other sender. The sight ends
+  with the request. There is no migration.
+
 ## 0.1.3
 
 ### Added

@@ -55,7 +55,7 @@ are everything else a policy allows. They are stored as sent.
 
 1. **Upload.** The client posts the image bytes to `POST /v1/attachments` with its access
    token ([§3.1](#31-post-v1attachments)). message-svc checks the type from the bytes,
-   checks the dimensions, strips metadata, applies the EXIF orientation, makes a WebP
+   checks the dimensions, strips metadata, applies the EXIF orientation, makes a
    thumbnail and stores the result ([§5](#5-validation-and-processing)). The answer is an
    `attachment_id`, valid for 24 hours. The upload belongs to the uploader and to no
    message yet.
@@ -410,7 +410,7 @@ message Attachment {               // on Deliver.attachments = 18
   uint64 size = 3;                 // bytes of the stored image (metadata stripped)
   uint32 width = 4;                // pixels, orientation applied
   uint32 height = 5;
-  bytes thumbnail = 6;             // image/webp, longest side ≤ 160 px, ≤ 8 KiB
+  bytes thumbnail = 6;             // image/webp or image/jpeg, longest side ≤ 160 px, ≤ 8 KiB
   bytes sha256 = 7;                // SHA-256 of the stored image, 32 bytes
 }
 
@@ -520,8 +520,10 @@ separate expired and unknown messages above.
 
 - `Deliver.attachments` lists the message's images in the order they were sent, on the
   live path and in `FetchHistory` pages (a `HistoryPage` entry is a `Deliver`).
-- Show `Attachment.thumbnail` directly: it is a WebP image (a `data:image/webp;base64,…`
-  URL in a browser). Use `width` and `height` to reserve the full image's space.
+- Show `Attachment.thumbnail` directly. It is a WebP or a JPEG image, and its first bytes tell
+  which: `RIFF....WEBP` is `image/webp`, and `FF D8 FF` is `image/jpeg`. In a browser, use a
+  `data:` URL with that type ([§9.1](#91-browser)). Use `width` and `height` to reserve
+  the full image's space.
 - **Scan updates.** With scanning on ([§8.4](#84-content-scans-message-svc-only)), a verdict delivers
   the entry of the message again, with the same `seq`. `Attachment.scan_state` moves from `PENDING`
   to `CLEAN` or `QUARANTINED`. The entry goes to every current member who may see the message, on every
@@ -606,8 +608,11 @@ message-svc processes every upload in the `push-media` crate (no I/O, fuzzed; se
   12 bytes per allowed pixel; its re-encoded file is 8-bit. Animated images keep their
   frames; their orientation is ignored. `width` and `height` are those of the upright image.
 - **Thumbnail.** The first frame, upright, resized so its longest side is at most 160 px
-  and encoded as WebP of at most 8 KiB: lossless first, then quantised to 256, 64, 16 and
-  4 colours, then smaller (120, 96, 64, 48 and 32 px) until it fits.
+  and encoded in at most 8 KiB. A lossless WebP is used when it fits, so drawings, screenshots
+  and most transparent pictures stay exact. Otherwise it is a JPEG, so a photo keeps its
+  colours: at quality 85, 75, 60, 45 and 30, then smaller (120, 96, 64, 48 and 32 px) until it
+  fits. A JPEG has no transparency, so the picture is put on white. The thumbnail is made from
+  the pixels alone and holds no metadata. Thumbnails stored before version 0.1.4 stay WebP.
 - **Digest.** `sha256` is computed over the stored bytes, so a client can verify a
   download.
 
@@ -1184,10 +1189,16 @@ function base64(bytes) {
   return btoa(text);
 }
 
+// The thumbnail is a WebP or a JPEG: a JPEG starts with FF D8 FF.
+function thumbnailUrl(bytes) {
+  const type = bytes[0] === 0xff && bytes[1] === 0xd8 ? "image/jpeg" : "image/webp";
+  return `data:${type};base64,${base64(bytes)}`;
+}
+
 function renderAttachments(deliver, container) {
   for (const attachment of deliver.attachments ?? []) {
     const img = document.createElement("img");
-    img.src = `data:image/webp;base64,${base64(attachment.thumbnail)}`;
+    img.src = thumbnailUrl(attachment.thumbnail);
     img.width = Math.min(160, attachment.width);
     img.alt = "image";
     img.onclick = () => openFull(attachment);

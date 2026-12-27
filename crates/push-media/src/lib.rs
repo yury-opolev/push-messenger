@@ -3,7 +3,7 @@
 //! [`sniff`] recognises the type from magic numbers alone, [`probe`] reads the dimensions from
 //! the header and refuses oversized images before any pixel is decoded, and [`process`]
 //! decodes the whole image under limits, strips its metadata, applies its EXIF orientation
-//! and makes a small WebP thumbnail.
+//! and makes a small thumbnail, a WebP or a JPEG.
 
 use std::fmt;
 use std::str::FromStr;
@@ -120,7 +120,8 @@ pub struct Processed {
     pub width: u32,
     /// The stored (oriented) height.
     pub height: u32,
-    /// A lossless WebP, at most [`THUMBNAIL_MAX_SIDE`] px and [`THUMBNAIL_MAX_BYTES`] bytes.
+    /// A lossless WebP or, when that is too large, a JPEG: the first bytes tell. At most
+    /// [`THUMBNAIL_MAX_SIDE`] px and [`THUMBNAIL_MAX_BYTES`] bytes, without metadata.
     pub thumbnail: Vec<u8>,
     /// SHA-256 of `data`.
     pub sha256: [u8; 32],

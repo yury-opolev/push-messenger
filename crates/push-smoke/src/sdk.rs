@@ -233,7 +233,7 @@ const IMAGE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Runs the images scenario: Fay and Gus, apps opted in to attachments, become contacts;
 /// Fay sends a generated 640×480 PNG with a caption; Gus's app receives it with its
-/// metadata and a WebP thumbnail, downloads the image (its SHA-256 as announced), and
+/// metadata and a thumbnail, downloads the image (its SHA-256 as announced), and
 /// fetches it through a signed link as a browser would: 200 with the image's type and
 /// `nosniff`, and 403 once the signature is tampered with. A deployment that does not
 /// serve attachments fails it, saying so.
@@ -290,7 +290,7 @@ pub(crate) async fn images(target: &Target, auth: &Auth<'_>) -> anyhow::Result<(
     }
     let thumbnail = check_thumbnail(&attachment.thumbnail)?;
     sdk_step(&format!(
-        "fay sent a {IMAGE_WIDTH}x{IMAGE_HEIGHT} PNG ({} bytes) and gus's app received it with a {}x{} WebP thumbnail ({} bytes) after {} ms",
+        "fay sent a {IMAGE_WIDTH}x{IMAGE_HEIGHT} PNG ({} bytes) and gus's app received it with a {}x{} thumbnail ({} bytes) after {} ms",
         png.len(),
         thumbnail.0,
         thumbnail.1,
@@ -345,19 +345,20 @@ fn generated_png() -> anyhow::Result<Vec<u8>> {
     Ok(png)
 }
 
-/// A WebP thumbnail within the limits; its size.
+/// A WebP or JPEG thumbnail within the limits; its size.
 fn check_thumbnail(thumbnail: &[u8]) -> anyhow::Result<(u32, u32)> {
-    if thumbnail.len() > MAX_THUMBNAIL_BYTES
-        || !thumbnail.starts_with(b"RIFF")
-        || thumbnail.get(8..12) != Some(b"WEBP".as_slice())
-    {
+    let known = [image::ImageFormat::WebP, image::ImageFormat::Jpeg];
+    let format = image::guess_format(thumbnail)
+        .ok()
+        .filter(|format| known.contains(format) && thumbnail.len() <= MAX_THUMBNAIL_BYTES);
+    let Some(format) = format else {
         bail!(
-            "the thumbnail is not a WebP image of at most {MAX_THUMBNAIL_BYTES} bytes ({} bytes)",
+            "the thumbnail is not a WebP or JPEG image of at most {MAX_THUMBNAIL_BYTES} bytes ({} bytes)",
             thumbnail.len()
         );
-    }
-    let decoded = image::load_from_memory_with_format(thumbnail, image::ImageFormat::WebP)
-        .context("decode the thumbnail")?;
+    };
+    let decoded =
+        image::load_from_memory_with_format(thumbnail, format).context("decode the thumbnail")?;
     let (width, height) = (decoded.width(), decoded.height());
     if width == 0 || height == 0 || width.max(height) > MAX_THUMBNAIL_SIDE {
         bail!("the thumbnail is {width}x{height}, not at most {MAX_THUMBNAIL_SIDE} px a side");

@@ -455,8 +455,8 @@ async fn an_uploaded_image_is_sent_and_delivered_with_its_attachment() {
     assert_eq!(delivered.media_type, "image/png");
     assert_eq!((delivered.width, delivered.height), (64, 48));
     assert_eq!(delivered.size, stored.len() as u64);
-    assert_eq!(&delivered.thumbnail[..4], b"RIFF");
-    assert_eq!(&delivered.thumbnail[8..12], b"WEBP");
+    // Noise does not fit as a lossless WebP.
+    assert_eq!(&delivered.thumbnail[..3], [0xFF, 0xD8, 0xFF]);
     assert_eq!(delivered.sha256, Sha256::digest(&stored).to_vec());
 
     let history = world
