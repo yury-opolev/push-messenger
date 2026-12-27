@@ -162,7 +162,7 @@ async fn related_users_have_a_contact_row_of_the_user_or_share_a_conversation<B:
     assert_eq!(tx.related_users(alice, &[]).await, Ok(vec![]));
 }
 
-async fn an_outgoing_request_alone_makes_nobody_related<B: Backend>(backend: &B) {
+async fn an_outgoing_request_makes_the_asked_peer_related<B: Backend>(backend: &B) {
     let chat = conversation();
     let store = store_with(backend, chat.clone()).await;
     let [alice, bob, carol, dave, erin] = [(); 5].map(|()| UserId::new());
@@ -173,10 +173,11 @@ async fn an_outgoing_request_alone_makes_nobody_related<B: Backend>(backend: &B)
             .await
             .unwrap();
     }
-    tx.put_contact(alice, erin, ContactState::Accepted)
+    tx.put_contact(bob, erin, ContactState::RequestedOut)
         .await
         .unwrap();
-    // Carol shares a conversation with Alice besides the request; Dave left it.
+    // Carol shares a conversation with Alice besides the request; Dave left it. Erin, too,
+    // is asked, but only by Bob.
     tx.insert_member(member(chat.id, alice)).await.unwrap();
     tx.insert_member(member(chat.id, carol)).await.unwrap();
     let mut former = member(chat.id, dave);
@@ -188,9 +189,15 @@ async fn an_outgoing_request_alone_makes_nobody_related<B: Backend>(backend: &B)
         .await
         .unwrap();
     related.sort();
-    let mut expected = vec![carol, dave, erin];
+    let mut expected = vec![bob, carol, dave];
     expected.sort();
-    assert_eq!(related, expected, "Bob is only asked, never seen");
+    assert_eq!(related, expected, "whom Alice asked");
+    tx.delete_contact(alice, bob).await.unwrap();
+    assert_eq!(
+        tx.related_users(alice, &[bob]).await,
+        Ok(vec![]),
+        "the sight goes with the row"
+    );
 }
 
 async fn a_block_without_sight_of_the_peer_makes_nobody_related<B: Backend>(backend: &B) {
@@ -227,7 +234,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         an_invite_of_an_unknown_user_is_refused,
         update_invite_changes_only_uses_and_revocation,
         related_users_have_a_contact_row_of_the_user_or_share_a_conversation,
-        an_outgoing_request_alone_makes_nobody_related,
+        an_outgoing_request_makes_the_asked_peer_related,
         a_block_without_sight_of_the_peer_makes_nobody_related,
     ]
 }

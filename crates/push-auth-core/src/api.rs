@@ -724,8 +724,8 @@ struct IdsQuery {
 }
 
 /// `GET /v1/users?ids=…`: the profiles of the listed users that the caller shares a
-/// contact or a conversation with (message-svc decides), and the caller's own. Others are
-/// left out, as are unknown ids: the answer never tells which ids exist. A deleted account
+/// contact, a waiting request (sent or received) or a conversation with (message-svc
+/// decides), and the caller's own. Others are left out, and unknown ids look the same. A deleted account
 /// the caller may see is a tombstone: `deleted: true`, `state: "deleted"`, its `kind`, a
 /// neutral `display_name`, an empty `handle` and a null `owner_user_id`; live profiles carry
 /// `deleted: false`, `state: "active"`. An agent's profile names its owner

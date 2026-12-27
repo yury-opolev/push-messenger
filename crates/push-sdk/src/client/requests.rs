@@ -371,8 +371,9 @@ impl Client {
 
     // ----- auth-svc, signed in -----
 
-    /// The profiles among `ids` the user may see: themselves, contacts, and anyone they
-    /// share or shared a conversation with (spec §5.5).
+    /// The profiles among `ids` the user may see: themselves, contacts, whoever they sent a
+    /// waiting request to or got one from, and anyone they share or shared a conversation
+    /// with (spec §5.5).
     pub async fn profiles(&self, ids: Vec<UserId>) -> Result<Vec<Profile>, SdkError> {
         let inner = self.inner.clone();
         self.run(async move {

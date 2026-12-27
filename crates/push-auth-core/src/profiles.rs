@@ -1,5 +1,5 @@
 //! Profiles and handles (spec §5.5): the caller's own profile, finding a user by @handle,
-//! and the profiles of users the caller shares a contact or a conversation with. Emails
+//! and the profiles of users the caller shares a contact, a request or a conversation with. Emails
 //! are never shown to anyone but their owner.
 
 use sqlx::Row;

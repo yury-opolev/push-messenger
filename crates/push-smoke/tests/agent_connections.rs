@@ -73,6 +73,18 @@ async fn owner_call(
     (status, response.json().await.unwrap_or(Value::Null))
 }
 
+/// The profile of `user` as auth-svc shows it to `viewer`; null when it does not.
+async fn profile_of(http: &reqwest::Client, base: &str, viewer: &Account, user: Uuid) -> Value {
+    let answer = http
+        .get(format!("{base}/v1/users?ids={user}"))
+        .bearer_auth(&viewer.token)
+        .send()
+        .await
+        .unwrap();
+    let profiles: Value = answer.json().await.unwrap();
+    profiles["users"][0].clone()
+}
+
 async fn device(http: &reqwest::Client, base: &str, registration: &str, name: &str) -> Account {
     let device = post(
         http,
@@ -701,6 +713,9 @@ async fn agents_connect_under_their_owners_policy_and_the_owner_reads_their_chat
         requested(request(&mut owner_socket, 10, ask(friend.user)).await),
         ContactState::RequestedOut
     );
+    // While the request waits, the owner may read whom it was sent to.
+    let asked = profile_of(&http, &base, &owner, friend.user).await;
+    assert_eq!(asked["user_id"], friend.user.to_string(), "{asked}");
     request(
         &mut friend_socket,
         11,
@@ -726,16 +741,7 @@ async fn agents_connect_under_their_owners_policy_and_the_owner_reads_their_chat
 
     // The notice data: whoever sees Coda sees its owner.
     for viewer in [&friend, &echo] {
-        let profiles: Value = http
-            .get(format!("{base}/v1/users?ids={}", coda.user))
-            .bearer_auth(&viewer.token)
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        let profile = &profiles["users"][0];
+        let profile = profile_of(&http, &base, viewer, coda.user).await;
         assert_eq!(profile["kind"], "agent");
         assert_eq!(profile["owner_user_id"], owner.user.to_string());
         assert_eq!(profile["owner_handle"], "coda_owner");
