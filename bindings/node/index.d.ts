@@ -105,7 +105,7 @@ export interface Attachment {
   /** Pixels of the upright image. */
   width: number;
   height: number;
-  /** A WebP image, its longest side at most 160 px, to show at once. */
+  /** A WebP or JPEG image (its first bytes tell), at most 160 px a side, to show at once. */
   thumbnail: Uint8Array;
   /** The SHA-256 of the full image or file: 32 bytes. */
   sha256: Uint8Array;

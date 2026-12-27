@@ -302,7 +302,9 @@ where
         if previous != blocked {
             let sees_peer = matches!(
                 previous,
-                Some(ContactState::RequestedIn | ContactState::Accepted)
+                Some(
+                    ContactState::RequestedIn | ContactState::RequestedOut | ContactState::Accepted
+                )
             );
             tx.put_block(me, peer, sees_peer).await?;
             let step = ContactStep::new(me, peer, ContactChange::Blocked).owner_if(by_owner);
@@ -391,13 +393,15 @@ where
 
     /// The users among `candidates` whose profiles `user` may see (spec §5.5): `user`
     /// themselves, everyone they share or shared a conversation with, and the peers of
-    /// their contact rows as they see them: requests they received and accepted contacts,
-    /// and users they blocked, but only if they could see that user when they blocked them
-    /// (their row was a received request, an accepted contact or a block that counted).
-    /// Blocking a stranger grants nothing, or the stranger's own block would reveal
-    /// whoever blocked them. Their own pending request to someone grants nothing either.
-    /// Sorted, without duplicates. Someone who blocked `user` stays hidden unless they
-    /// share a conversation, so nobody learns of a block through it.
+    /// their contact rows as they see them: requests they received or sent and accepted
+    /// contacts, and users they blocked, but only if they could see that user when they
+    /// blocked them (their row was a waiting request, an accepted contact or a block that
+    /// counted). Blocking a stranger grants nothing, or the stranger's own block would
+    /// reveal whoever blocked them. Sorted, without duplicates.
+    ///
+    /// A sent request shows its receiver also when the receiver blocked `user` or an
+    /// agent's policy refused it silently: a missing name would tell of it. Without such a
+    /// request, someone who blocked `user` stays hidden unless they share a conversation.
     pub async fn visible_users(
         &self,
         user: UserId,

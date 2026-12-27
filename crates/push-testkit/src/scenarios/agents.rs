@@ -338,6 +338,11 @@ async fn refuse_all_looks_like_a_decline_to_the_requester<B: Backend>(backend: &
             Some(ContactState::RequestedOut)
         );
         assert_eq!(state(&world, &agent, requester).await, None);
+        assert_eq!(
+            world.svc.visible_users(requester.user, &[agent.user]).await,
+            Ok(vec![agent.user]),
+            "a missing name would tell of the refusal"
+        );
         // The requester hears of its own request, as always (and so does the requester's
         // own owner, for an agent); the agent and its owner hear nothing.
         let events = world.notifier.take();

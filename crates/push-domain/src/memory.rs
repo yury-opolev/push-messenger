@@ -539,9 +539,8 @@ impl Tx for InMemoryTx {
             .filter(|candidate| {
                 matches!(
                     self.work.contacts.get(&(user, *candidate)),
-                    Some(state) if *state != ContactState::RequestedOut
-                        && (*state != ContactState::Blocked
-                            || self.work.sighted_blocks.contains(&(user, *candidate)))
+                    Some(state) if *state != ContactState::Blocked
+                        || self.work.sighted_blocks.contains(&(user, *candidate))
                 ) || self.work.members.keys().any(|(conversation, member)| {
                     member == candidate && shared.contains(conversation)
                 })

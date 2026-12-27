@@ -168,11 +168,16 @@ async fn a_request_to_an_unknown_id_looks_pending_and_stores_nothing<B: Backend>
     let world = World::new(backend).await;
     let alice = world.person().await;
     world.notifier.take();
+    let unknown = UserId::new();
     assert_eq!(
-        world.svc.contact_request(alice.user, UserId::new()).await,
+        world.svc.contact_request(alice.user, unknown).await,
         Ok(ContactState::RequestedOut)
     );
     assert_eq!(world.svc.list_contacts(alice.user).await, Ok(Vec::new()));
+    assert_eq!(
+        world.svc.visible_users(alice.user, &[unknown]).await,
+        Ok(Vec::new())
+    );
     assert_eq!(world.notifier.take(), []);
 }
 
@@ -563,9 +568,10 @@ async fn profiles_are_visible_to_relations_and_conversation_members<B: Backend>(
         [alice.user],
         "a request Bob received"
     );
-    assert!(
-        visible(&alice, &[&bob]).await.is_empty(),
-        "Alice's own pending request grants nothing"
+    assert_eq!(
+        visible(&alice, &[&bob]).await,
+        [bob.user],
+        "a request Alice sent"
     );
     assert_eq!(
         visible(&carol, &[&dave, &carol, &stranger, &dave]).await,
@@ -583,9 +589,7 @@ async fn profiles_are_visible_to_relations_and_conversation_members<B: Backend>(
     assert!(visible(&stranger, &[&alice, &bob]).await.is_empty());
 }
 
-async fn a_blocked_user_who_sends_a_new_request_still_cannot_see_the_blocker<B: Backend>(
-    backend: &B,
-) {
+async fn a_blocked_user_who_sends_a_new_request_sees_what_any_sender_sees<B: Backend>(backend: &B) {
     let world = World::new(backend).await;
     let (alice, xavier) = (world.person().await, world.person().await);
     world
@@ -608,7 +612,11 @@ async fn a_blocked_user_who_sends_a_new_request_still_cannot_see_the_blocker<B: 
         Ok(Some(ContactState::RequestedOut))
     );
     let seen_by_xavier = world.svc.visible_users(xavier.user, &[alice.user]).await;
-    assert_eq!(seen_by_xavier, Ok(vec![]), "the new request grants nothing");
+    assert_eq!(
+        seen_by_xavier,
+        Ok(vec![alice.user]),
+        "a missing name would tell of the block"
+    );
     let seen_by_alice = world.svc.visible_users(alice.user, &[xavier.user]).await;
     assert_eq!(seen_by_alice, Ok(vec![xavier.user]), "Alice blocked Xavier");
 }
@@ -648,7 +656,7 @@ async fn blocking_someone_gives_no_sight_of_a_peer_the_blocker_never_saw<B: Back
         .await
         .unwrap();
     assert!(visible(&stranger, &alice).await.is_empty());
-    // Asking first and then blocking is no better: the pending request granted nothing.
+    // Asking first and then blocking keeps the sight that the waiting request gave.
     world
         .svc
         .contact_request(alice.user, stranger.user)
@@ -659,7 +667,34 @@ async fn blocking_someone_gives_no_sight_of_a_peer_the_blocker_never_saw<B: Back
         .contact_block(alice.user, stranger.user)
         .await
         .unwrap();
-    assert!(visible(&alice, &stranger).await.is_empty());
+    assert_eq!(visible(&alice, &stranger).await, [stranger.user]);
+}
+
+async fn the_sight_of_a_request_ends_with_the_request<B: Backend>(backend: &B) {
+    let world = World::new(backend).await;
+    let (alice, bob, carol) = (
+        world.person().await,
+        world.person().await,
+        world.person().await,
+    );
+    let (svc, me) = (&world.svc, alice.user);
+    let everybody = [bob.user, carol.user];
+    let sees = || async move { svc.visible_users(me, &everybody).await.unwrap() };
+    // Bob declines. Carol is asked, then blocked and unblocked: that takes a request back.
+    svc.contact_request(me, bob.user).await.unwrap();
+    assert_eq!(sees().await, [bob.user]);
+    svc.contact_decline(bob.user, me).await.unwrap();
+    assert!(sees().await.is_empty(), "declined");
+    svc.contact_request(me, carol.user).await.unwrap();
+    assert_eq!(sees().await, [carol.user]);
+    svc.contact_block(me, carol.user).await.unwrap();
+    svc.contact_unblock(me, carol.user).await.unwrap();
+    assert!(sees().await.is_empty(), "taken back");
+    // Bob's group shows Carol's name, whatever became of the request.
+    world.group(&bob, &[&alice, &carol]).await;
+    svc.contact_request(me, carol.user).await.unwrap();
+    svc.contact_decline(carol.user, me).await.unwrap();
+    assert!(sees().await.contains(&carol.user));
 }
 
 async fn a_block_keeps_the_sight_the_blocker_had<B: Backend>(backend: &B) {
@@ -757,8 +792,9 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         unblocking_someone_who_is_not_blocked_publishes_nothing,
         contacts_are_listed_from_the_owners_side_only,
         profiles_are_visible_to_relations_and_conversation_members,
-        a_blocked_user_who_sends_a_new_request_still_cannot_see_the_blocker,
+        a_blocked_user_who_sends_a_new_request_sees_what_any_sender_sees,
         blocking_someone_gives_no_sight_of_a_peer_the_blocker_never_saw,
+        the_sight_of_a_request_ends_with_the_request,
         a_block_keeps_the_sight_the_blocker_had,
     ]
 }

@@ -65,7 +65,8 @@ pub struct AttachmentInfo {
     /// Pixels of the upright image; zero for a file.
     pub width: u32,
     pub height: u32,
-    /// A WebP image, its longest side at most 160 px; empty for a file.
+    /// A WebP or JPEG image (its first bytes tell), its longest side at most 160 px; empty
+    /// for a file.
     pub thumbnail: Vec<u8>,
     /// The SHA-256 of the stored bytes: 32 bytes.
     pub sha256: Vec<u8>,

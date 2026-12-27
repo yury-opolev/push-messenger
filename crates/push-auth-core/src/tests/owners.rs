@@ -468,13 +468,13 @@ async fn the_owner_reads_and_sets_the_policy_and_acts_on_requests() {
         contacts: vec![
             (owner.user_id, "accepted"),
             (asking.user_id, "requested_in"),
-            (unseen.user_id, "requested_out"),
+            (unseen.user_id, "blocked"),
         ],
         owner: Mutex::new(Some(owner.user_id)),
         ..Stub::default()
     });
-    // The agent asked `unseen`, who never answered: the agent may not see their profile,
-    // so neither may its owner.
+    // The agent blocked `unseen`, a stranger: the agent may not see their profile, so
+    // neither may its owner.
     let api = with_owners_hiding(auth.clone(), stub.clone(), vec![unseen.user_id]);
     let token = owner.access_token.as_str();
     let base = format!("/v1/agents/{agent}");
@@ -527,7 +527,7 @@ async fn the_owner_reads_and_sets_the_policy_and_acts_on_requests() {
                "owner_user_id": null, "owner_display_name": null, "owner_handle": null,
                "deleted": false, "state": "hidden"})
     );
-    assert_eq!(contacts["contacts"][2]["state"], "requested_out");
+    assert_eq!(contacts["contacts"][2]["state"], "blocked");
 
     let requester = asking.user_id;
     for action in ["approve", "decline", "block"] {

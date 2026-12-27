@@ -448,7 +448,8 @@ message Attachment {
   // Pixels, after orientation was applied.
   uint32 width = 4;
   uint32 height = 5;
-  // An inline preview: image/webp, longest side at most 160 px, at most 8 KiB.
+  // An inline preview: image/webp or image/jpeg (the first bytes tell: "RIFF....WEBP" or
+  // FF D8 FF), longest side at most 160 px, at most 8 KiB, without metadata.
   bytes thumbnail = 6;
   // SHA-256 of the stored image, 32 bytes.
   bytes sha256 = 7;

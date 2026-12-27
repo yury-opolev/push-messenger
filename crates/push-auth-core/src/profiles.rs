@@ -1,5 +1,5 @@
 //! Profiles and handles (spec §5.5): the caller's own profile, finding a user by @handle,
-//! and the profiles of users the caller shares a contact or a conversation with. Emails
+//! and the profiles of users the caller shares a contact, a request or a conversation with. Emails
 //! are never shown to anyone but their owner.
 
 use sqlx::Row;
@@ -203,7 +203,8 @@ impl Auth {
     /// The profiles of the verified users among `users`, sorted by user id: a deleted
     /// (disabled) account as a tombstone ([`PublicProfile::tombstone`]). The caller checks
     /// first that they may be shown (`GET /v1/users?ids=…` asks message-svc), so a
-    /// tombstone only reaches someone who could see the account before it was deleted.
+    /// tombstone only reaches someone with a contact, a request or a conversation. It names
+    /// nobody, also to someone who sent a request after the deletion.
     pub async fn profiles(&self, users: &[Uuid]) -> Result<Vec<PublicProfile>, AuthError> {
         let rows = sqlx::query(&format!(
             "SELECT account.user_id, account.handle::text, account.display_name, account.kind, \

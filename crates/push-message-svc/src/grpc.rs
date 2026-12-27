@@ -609,7 +609,9 @@ fn same(presented: &[u8], expected: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use push_credentials::SecretReloader;
-    use push_domain::{Event, InMemoryStore, KickReason, RecordingNotifier, SystemClock};
+    use push_domain::{
+        ContactState, Event, InMemoryStore, KickReason, RecordingNotifier, SystemClock,
+    };
     use push_proto::internal::v1::accounts_server::Accounts as AccountsRpc;
     use push_proto::internal::v1::directory_server::Directory as DirectoryRpc;
     use push_proto::internal::v1::messaging_server::Messaging as MessagingRpc;
@@ -1304,6 +1306,21 @@ mod tests {
         let mut expected = vec![id_bytes(alice.user.0), id_bytes(bob.user.0)];
         expected.sort();
         assert_eq!(visible, expected);
+
+        // A request that waits shows the person it was sent to.
+        let asked = world
+            .messaging
+            .contact_request(alice.user, stranger.user)
+            .await;
+        assert_eq!(asked, Ok(ContactState::RequestedOut));
+        let visible = world
+            .directory
+            .visible_users(ask(&alice, vec![id_bytes(stranger.user.0)]))
+            .await
+            .unwrap()
+            .into_inner()
+            .user_ids;
+        assert_eq!(visible, [id_bytes(stranger.user.0)]);
 
         let status = world
             .directory

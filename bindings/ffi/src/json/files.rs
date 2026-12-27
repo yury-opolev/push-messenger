@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::{base64, from_base64};
 
 /// An attachment on a message: `{id, mediaType, size, width, height, thumbnail, sha256,
-/// kind, fileName, scanState}`. The thumbnail (a WebP image, empty for a file) and the
+/// kind, fileName, scanState}`. The thumbnail (a WebP or JPEG image, empty for a file) and the
 /// SHA-256 (32 bytes) are base64. `kind` is `"image"` or `"file"`; `fileName` is the
 /// cleaned name of a file (empty for an image); `scanState` is `"none"`, `"pending"`,
 /// `"clean"` or `"quarantined"`: only a file that is not pending or quarantined downloads.
