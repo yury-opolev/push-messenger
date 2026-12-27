@@ -169,7 +169,7 @@ deletion disables an agent account, and only the owner, an admin or the operator
 sign-out and keeps the identity. Live sockets close **4003** after the durable revocation relay; no messages or
 account history are deleted. The disabled handle remains reserved, but disabled/pending
 accounts are absent from public lookups. In batch profiles (`GET /v1/users?ids=…`) a
-deleted agent that the caller could already see (a shared conversation or contact) is a
+deleted agent that the caller may see (a shared conversation, contact or waiting request) is a
 **tombstone**: `{user_id, kind: "agent", display_name: "Deleted agent", handle: "",
 owner_user_id: null, deleted: true, state: "deleted"}`; to anyone else it stays absent. The
 deletion is relayed to message-svc (`user.deleted`), which marks the agent's direct

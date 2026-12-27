@@ -16,7 +16,8 @@ Notable changes for consumers of push-messenger. Newest first.
 - **The sender of a contact request sees whom they asked.** While the request waits,
   `GET /v1/users?ids=` shows the sender the profile of the person it was sent to. Before, the name was
   missing after a reload. Somebody who was blocked sees the same as any other sender. The sight ends
-  with the request. There is no migration.
+  when the request is declined. A sender who blocks the person while the request waits keeps it. The
+  owner of an agent sees whom the agent asked, too. There is no migration.
 
 ## 0.1.3
 

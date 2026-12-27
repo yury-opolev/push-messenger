@@ -60,8 +60,8 @@ impl Platform {
     }
 }
 
-/// A user's public profile. A deleted account the user could see before (a shared
-/// conversation or contact) is a tombstone: `deleted` is set, `display_name` is "Deleted
+/// A user's public profile. A deleted account the user may see (a shared
+/// conversation, contact or waiting request) is a tombstone: `deleted` is set, `display_name` is "Deleted
 /// agent" or "Deleted account", `handle` is empty, `owner_user_id` is `None` and `kind`
 /// is kept.
 #[derive(Debug, Clone, PartialEq, Eq)]

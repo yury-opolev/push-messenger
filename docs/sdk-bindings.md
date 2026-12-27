@@ -138,7 +138,7 @@ padded base64 in the JSON (C); Node hands them over as Buffers.
   displayName, kind, ownerUserId, ownerDisplayName, ownerHandle, deleted}`; an agent's
   `ownerDisplayName` and `ownerHandle` name its owner for the notice "Chats with <agent>
   are visible to its owner, <owner>" ([agent connections](superpowers/specs/2026-11-06-agent-connections-and-owner-view.md#7-client-guidance-notice));
-  a deleted account the user could already see is a
+  a deleted account the user may see is a
   tombstone: `deleted` true, `displayName` `Deleted agent` or `Deleted account`, `handle`
   empty, `ownerUserId`, `ownerDisplayName` and `ownerHandle` null. **Device:** `{deviceId, name, platform, createdAt, lastSeenAt, current}`.
 - **Error** (inside `sendFailed`): `{code, message, retryable, retryAfterS}`;
