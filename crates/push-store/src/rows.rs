@@ -57,7 +57,7 @@ macro_rules! outgoing_columns {
 }
 pub(crate) use outgoing_columns;
 
-fn decode_error(message: String) -> sqlx::Error {
+pub(crate) fn decode_error(message: String) -> sqlx::Error {
     sqlx::Error::Decode(message.into())
 }
 
