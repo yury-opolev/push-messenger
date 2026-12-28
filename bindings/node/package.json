@@ -1,6 +1,6 @@
 {
   "name": "@push-messenger/sdk",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "push-messenger's client SDK for Node.js: a binding of the Rust core (push-sdk).",
   "private": true,
   "license": "MIT",

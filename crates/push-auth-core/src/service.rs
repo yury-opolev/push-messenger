@@ -13,6 +13,7 @@ use push_credentials::ReloadableSecret;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use crate::browser_sessions::BrowserSessions;
 use crate::entra::EntraSignIn;
 use crate::error::AuthError;
 use crate::identity::{Admission, Authenticator};
@@ -61,6 +62,7 @@ pub struct Auth {
     pub(crate) oidc: Vec<Arc<OidcSignIn>>,
     pub(crate) agents_per_user: u32,
     join_policy: JoinPolicy,
+    pub(crate) browser_sessions: Option<BrowserSessions>,
 }
 
 /// Seconds since the Unix epoch.
@@ -99,6 +101,7 @@ impl Auth {
             oidc: Vec::new(),
             agents_per_user: 2,
             join_policy: JoinPolicy::default(),
+            browser_sessions: None,
         }
     }
 

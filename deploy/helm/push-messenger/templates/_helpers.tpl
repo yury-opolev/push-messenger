@@ -548,6 +548,7 @@ The admin listener is a boolean; its peers carry both label maps.
 {{- if not (has (toString .Values.auth.joinPolicy) (list "open" "invite")) -}}
 {{- fail "auth.joinPolicy must be open or invite" -}}
 {{- end -}}
+{{- include "push.checkBrowserSessions" . -}}
 {{- if not (kindIs "bool" .Values.auth.admin.enabled) -}}
 {{- fail "auth.admin.enabled must be a boolean" -}}
 {{- end -}}
@@ -828,6 +829,16 @@ token validator's variables come only with Entra sign-in and a validator URL.
   value: {{ int .Values.auth.agentsPerUser | quote }}
 - name: PUSH_AUTH_JOIN_POLICY
   value: {{ .Values.auth.joinPolicy | quote }}
+{{- with .Values.auth.browserSessions }}
+{{- if .enabled }}
+- name: PUSH_AUTH_BROWSER_SESSIONS
+  value: "true"
+- name: PUSH_AUTH_BROWSER_SESSION_IDLE_HOURS
+  value: {{ int .idleHours | quote }}
+- name: PUSH_AUTH_BROWSER_SESSION_LONGEST_HOURS
+  value: {{ int .longestHours | quote }}
+{{- end }}
+{{- end }}
 {{- if ne $providers "password" }}
 - name: PUSH_AUTH_PROVIDERS
   value: {{ $providers | quote }}

@@ -375,6 +375,9 @@ at start-up.
 | `PUSH_AUTH_AGENT_KEY_AUDIENCE` | with `agent-key`: the `aud` every key assertion must carry, 1 to 256 visible ASCII characters | `PUSH_AUTH_PUBLIC_URL` without a trailing `/` |
 | `PUSH_AUTH_AGENT_KEY_MAX_SESSION_HOURS` | with `agent-key`: maximum session age of a key-backed device, 1 to 720 hours | `24` |
 | `PUSH_AGENTS_PER_USER` | maximum active + unexpired pending agents per human owner, 0 to 100 (0 disables reservation and redemption); [self-service API](docs/entra-sign-in.md#enroll-and-operate-an-agent) | `2` |
+| `PUSH_AUTH_BROWSER_SESSIONS` | `true` or `false`: a web app may keep its refresh token in a protected cookie ([guide](docs/browser-sessions.md)) | `false` |
+| `PUSH_AUTH_BROWSER_SESSION_IDLE_HOURS` | such a session ends after this many hours without use, 1 to 2160 | `720` |
+| `PUSH_AUTH_BROWSER_SESSION_LONGEST_HOURS` | and this many hours after the sign-in in any case, up to 8760 and not less than the idle hours; an account closed at the provider is noticed then at the latest | `8760` |
 | `PUSH_AUTH_ADMIN_TOKEN` | the admin API's bearer token, 32 to 256 visible ASCII characters; with it, `POST /v1/admin/users/revoke-sessions` (sign a user out of every device by `user_id`, `handle`, `entra` tenant and object id, or `external` provider, issuer and subject) and the template review routes (`/v1/admin/templates…`) are served on `PUSH_AUTH_ADMIN_ADDR` only; unset: no admin listener ([guide](docs/entra-sign-in.md#admin-api)) | none |
 | `PUSH_AUTH_ADMIN_ADDR` | address of the admin listener; never route it publicly | `0.0.0.0:8082` |
 

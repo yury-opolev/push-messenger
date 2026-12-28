@@ -54,9 +54,12 @@ pub(crate) fn content_code(error: &AuthError) -> Option<&'static str> {
     Some(code)
 }
 
-/// The service itself and the services it calls: limits and outages.
+/// Browser sessions, the service itself and the services it calls: limits and outages.
 pub(crate) fn service_code(error: &AuthError) -> Option<&'static str> {
     let code = match error {
+        AuthError::NoSession => "no_session",
+        AuthError::ForbiddenOrigin => "forbidden_origin",
+        AuthError::BrowserSessionsDisabled => "browser_sessions_disabled",
         AuthError::RateLimited { .. } => "rate_limited",
         AuthError::Unavailable => "unavailable",
         AuthError::EntraUnavailable => "entra_unavailable",

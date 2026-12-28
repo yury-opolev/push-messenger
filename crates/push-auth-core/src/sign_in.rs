@@ -8,11 +8,12 @@ use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::api::{Api, JsonBody, bad_body, tokens_response};
+use crate::api::{Api, JsonBody, bad_body};
 use crate::audit::Subject;
 use crate::error::AuthError;
 use crate::external::NewAccount;
 use crate::identity::Principal;
+use crate::session_routes::tokens_response;
 
 #[derive(Deserialize)]
 pub(crate) struct SignInBody {
@@ -26,14 +27,16 @@ pub(crate) struct SignInBody {
     /// The invitation of a new person; ignored once the account exists.
     #[serde(default)]
     invitation_code: Option<String>,
+    /// `cookie`: the browser keeps the refresh token of the device in a cookie.
+    session: Option<String>,
 }
 
 /// `POST /v1/auth/{provider} {token?, handle?, device_id?, enrollment_code?,
-/// invitation_code?}` (spec 2026-10-19 Entra ID sign-in D10, pluggable identity D5), behind
+/// invitation_code?, session?}` (spec 2026-10-19 Entra ID sign-in D10, pluggable identity D5), behind
 /// the identity middleware, which put the principal here: without `device_id` a
 /// registration token, as `POST /v1/auth/login` answers; with it, new tokens for that
 /// active device and a new session. An enrollment code goes with neither a device nor an
-/// invitation.
+/// invitation. Without a device, `session` is only checked: the registration asks again.
 pub(crate) async fn sign_in(
     State(api): State<Api>,
     Extension(principal): Extension<Principal>,
@@ -48,6 +51,7 @@ pub(crate) async fn sign_in(
     {
         return Err(bad_body());
     }
+    let kind = api.auth.asked_session(body.session.as_deref())?;
     Ok(match body.device_id {
         None => {
             let signed_in = match body.enrollment_code.as_deref() {
@@ -69,9 +73,9 @@ pub(crate) async fn sign_in(
         Some(device_id) => {
             let tokens = api
                 .auth
-                .join_external_device(&principal, new_account, device_id)
+                .join_external_device_as(&principal, new_account, device_id, kind)
                 .await?;
-            tokens_response(StatusCode::OK, &tokens)
+            tokens_response(StatusCode::OK, kind, &tokens)
         }
     })
 }

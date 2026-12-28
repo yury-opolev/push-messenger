@@ -99,6 +99,31 @@ pub(crate) const EVENT_RULES: &[EventRule] = &[
     },
     EventRule {
         method: POST,
+        route: "/v1/auth/session/renew",
+        when: When::Ok,
+        event: None,
+    },
+    // A page also asks before the first sign-in.
+    EventRule {
+        method: POST,
+        route: "/v1/auth/session/renew",
+        when: When::Code("no_session"),
+        event: None,
+    },
+    EventRule {
+        method: POST,
+        route: "/v1/auth/session/renew",
+        when: When::Failed,
+        event: Some("auth.refresh.refused"),
+    },
+    EventRule {
+        method: DELETE,
+        route: "/v1/auth/session",
+        when: When::Ok,
+        event: Some("auth.device.revoked"),
+    },
+    EventRule {
+        method: POST,
         route: "/v1/auth/verify",
         when: When::Ok,
         event: Some("auth.email.verified"),

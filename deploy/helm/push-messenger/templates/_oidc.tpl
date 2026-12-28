@@ -80,7 +80,7 @@ Arguments: at (the place in the list), provider, seen (the ids before this one).
 {{- fail (printf "%s: id must be 1 to 32 lower-case letters, digits or -, and start with a letter" $at) -}}
 {{- end -}}
 {{- /* The built-in providers and the routes of auth-svc under /v1/auth/. */ -}}
-{{- if has $id (list "entra" "entra-app" "agent-key" "signup" "verify" "login" "password" "refresh" "jwks") -}}
+{{- if has $id (list "entra" "entra-app" "agent-key" "signup" "verify" "login" "password" "refresh" "session" "jwks") -}}
 {{- fail (printf "%s: id is taken by a part of this service: choose another" $at) -}}
 {{- end -}}
 {{- if hasKey .seen $id -}}

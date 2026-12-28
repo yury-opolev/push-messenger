@@ -4,6 +4,8 @@ An app holds two tokens. The access token works for 30 minutes. The refresh toke
 `POST /v1/auth/refresh`, and it can be used once. This page says what happens when the app sends the
 same renewal twice.
 
+A web app can keep the refresh token in a protected cookie instead. See [browser sessions](browser-sessions.md).
+
 ## The request
 
 ```json

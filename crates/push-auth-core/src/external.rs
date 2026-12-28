@@ -8,7 +8,8 @@ use serde_json::Map;
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
-use crate::devices::{Tokens, revoke_refresh_tokens, set_session};
+use crate::browser_sessions::SessionKind;
+use crate::devices::{Tokens, lock_active_device};
 use crate::entra::EntraIdentity;
 use crate::error::AuthError;
 use crate::identity::{
@@ -132,28 +133,28 @@ impl Auth {
         new_account: NewAccount<'_>,
         device_id: Uuid,
     ) -> Result<Tokens, AuthError> {
+        self.join_external_device_as(principal, new_account, device_id, SessionKind::Ordinary)
+            .await
+    }
+
+    /// [`Auth::join_external_device`] for a session of `kind`.
+    pub(crate) async fn join_external_device_as(
+        &self,
+        principal: &Principal,
+        new_account: NewAccount<'_>,
+        device_id: Uuid,
+        kind: SessionKind,
+    ) -> Result<Tokens, AuthError> {
         let (principal, max_session) = self.offered(principal)?;
         let account = self.external_account(&principal, new_account).await?;
-        let session = Some(unix_now() + max_session);
+        let now = unix_now();
+        let times = self.new_session(kind, now, Some(now + max_session))?;
         let mut tx = self.pool.begin().await?;
         self.lock_enabled_account(&mut tx, account.user_id).await?;
         // The account lock serializes disabling; the device lock orders token changes.
-        let active = sqlx::query(
-            "SELECT 1 FROM auth.device WHERE device_id = $1 AND user_id = $2 \
-             AND revoked_at IS NULL FOR UPDATE",
-        )
-        .bind(device_id)
-        .bind(account.user_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-        if active.is_none() {
-            return Err(AuthError::DeviceNotFound);
-        }
-        set_session(&mut tx, device_id, session).await?;
-        revoke_refresh_tokens(&mut tx, device_id).await?;
-        let tokens = self
-            .issue(&mut tx, account.user_id, device_id, session)
-            .await?;
+        let device = (account.user_id, device_id);
+        kind.check_platform(&lock_active_device(&mut tx, device).await?)?;
+        let tokens = self.start_session(&mut tx, device, times).await?;
         tx.commit().await?;
         Ok(tokens)
     }
