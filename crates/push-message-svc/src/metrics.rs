@@ -45,10 +45,11 @@ pub enum SignalFrame {
     Ice,
     Hangup,
     Renegotiate,
+    Camera,
 }
 
 impl SignalFrame {
-    const ALL: [SignalFrame; 7] = [
+    const ALL: [SignalFrame; 8] = [
         Self::Invite,
         Self::Accept,
         Self::Decline,
@@ -56,6 +57,7 @@ impl SignalFrame {
         Self::Ice,
         Self::Hangup,
         Self::Renegotiate,
+        Self::Camera,
     ];
 
     /// The label value.
@@ -68,6 +70,7 @@ impl SignalFrame {
             Self::Ice => "ice",
             Self::Hangup => "hangup",
             Self::Renegotiate => "renegotiate",
+            Self::Camera => "camera",
         }
     }
 

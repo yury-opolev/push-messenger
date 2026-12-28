@@ -6,14 +6,13 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::video::{Video, camera, renegotiate};
 use crate::ids::{DeviceId, UserId};
 
 /// At most this many `CallIce` frames per side per call (spec D15).
 pub const MAX_ICE_PER_SIDE: u32 = 200;
 /// At most this many caller candidates buffered before the answer (spec D8).
 pub const MAX_PENDING_ICE: usize = 32;
-/// At most this many `CallRenegotiate` frames per side per call (spec D15).
-pub const MAX_RENEGOTIATIONS: u32 = 20;
 
 /// The record format written in `v`.
 pub const RECORD_VERSION: u32 = 1;
@@ -121,6 +120,8 @@ pub struct CallRecord {
     /// rows are marked `started_by_agent`.
     #[serde(default)]
     pub by_agent: bool,
+    #[serde(default)]
+    pub video: Video,
     /// The next deadline: when the sweeper ticks the call.
     pub due_ms: i64,
 }
@@ -154,8 +155,12 @@ impl Default for Timing {
 /// joins the ringing).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallEvent {
-    /// `CallAccept`.
-    Accept { device: DeviceId, answer: String },
+    /// `CallAccept`; `video` when the device can take video.
+    Accept {
+        device: DeviceId,
+        answer: String,
+        video: bool,
+    },
     /// `CallDecline`; `busy` for `CALL_END_REASON_BUSY`.
     Decline { device: DeviceId, busy: bool },
     /// `CallCancel`.
@@ -173,6 +178,8 @@ pub enum CallEvent {
         sdp: String,
         offer: bool,
     },
+    /// `CallCamera`.
+    Camera { device: DeviceId, is_on: bool },
     /// A calls-active connection of `device` (of `user`) attached.
     Attach { user: UserId, device: DeviceId },
     /// The registered connection of `device` (of `user`) detached.
@@ -190,8 +197,10 @@ pub enum Refusal {
     NotFound,
     /// `ALREADY_ANSWERED`: an accept or cancel after the call was answered.
     AlreadyAnswered,
-    /// `CALL_LIMIT`: the ICE or renegotiation cap is reached.
+    /// `CALL_LIMIT`: the cap of this frame is reached.
     Limit,
+    /// `INVALID`: not both sides take video.
+    NoVideo,
 }
 
 /// A frame to publish, and the devices that get it.
@@ -204,6 +213,7 @@ pub enum Delivery {
         to: DeviceId,
         answer: String,
         device: DeviceId,
+        takes_video: bool,
     },
     /// `CallTaken` to the callee's other ringing devices.
     Taken { to: Vec<DeviceId> },
@@ -227,6 +237,12 @@ pub enum Delivery {
         sdp: String,
         offer: bool,
     },
+    /// `peer_call_camera` to the other party's device.
+    Camera {
+        user: UserId,
+        to: DeviceId,
+        is_on: bool,
+    },
 }
 
 /// The result of an accepted event.
@@ -241,33 +257,6 @@ pub struct Outcome {
     /// Whether the record changed (an ended call always did). The service skips the write
     /// otherwise, but still publishes `deliveries` (a repeated accept has one).
     pub changed: bool,
-}
-
-/// Whether a call is incoming or outgoing for the viewer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CallDirection {
-    In,
-    Out,
-}
-
-/// A call as one device sees it (`CallState` in `CallSync`, spec §4.2).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CallView {
-    pub call_id: Uuid,
-    pub peer: UserId,
-    pub direction: CallDirection,
-    pub status: CallState,
-    /// The offer: for the callee while ringing.
-    pub offer: Option<String>,
-    /// The ring deadline, while ringing.
-    pub expires_at_ms: Option<i64>,
-    /// Milliseconds left to ring, while ringing.
-    pub expires_in_ms: Option<u32>,
-    /// When the call was answered, once active.
-    pub answered_ms: Option<i64>,
-    /// Whether this device is the call's device on its side: the caller's device, a
-    /// ringing callee device, or the answering device.
-    pub this_device: bool,
 }
 
 /// A new ringing call (the `Invite, ok` row of spec §3.3): the record and the
@@ -309,6 +298,7 @@ pub fn start(
         reneg_callee: 0,
         pending_ice: Vec::new(),
         by_agent: false,
+        video: Video::default(),
         due_ms: ring_deadline_ms,
     };
     (record, deliveries)
@@ -335,54 +325,6 @@ pub fn transition(
     }
 }
 
-/// How `device` of `user` sees the call; `None` if `user` is not a participant.
-pub fn sync_view(
-    record: &CallRecord,
-    user: UserId,
-    device: DeviceId,
-    now_ms: i64,
-) -> Option<CallView> {
-    let ringing = record.state == CallState::Ringing;
-    let (peer, direction, this_device) = if user == record.caller {
-        (
-            record.callee,
-            CallDirection::Out,
-            device == record.caller_device,
-        )
-    } else if user == record.callee {
-        let this_device = if ringing {
-            record.ringing_devices.contains(&device)
-        } else {
-            record.callee_device == Some(device)
-        };
-        (record.caller, CallDirection::In, this_device)
-    } else {
-        return None;
-    };
-    let offer = if ringing && direction == CallDirection::In {
-        record.offer.clone()
-    } else {
-        None
-    };
-    let (expires_at_ms, expires_in_ms) = if ringing {
-        let left = (record.ring_deadline_ms - now_ms).clamp(0, i64::from(u32::MAX));
-        (Some(record.ring_deadline_ms), u32::try_from(left).ok())
-    } else {
-        (None, None)
-    };
-    Some(CallView {
-        call_id: record.call_id,
-        peer,
-        direction,
-        status: record.state,
-        offer,
-        expires_at_ms,
-        expires_in_ms,
-        answered_ms: if ringing { None } else { record.answered_ms },
-        this_device,
-    })
-}
-
 fn on_frame(
     record: &CallRecord,
     sender: UserId,
@@ -392,7 +334,11 @@ fn on_frame(
 ) -> Result<Outcome, Refusal> {
     let ringing = record.state == CallState::Ringing;
     match event {
-        CallEvent::Accept { device, answer } => {
+        CallEvent::Accept {
+            device,
+            answer,
+            video,
+        } => {
             if !ringing {
                 return if sender == record.callee && record.callee_device == Some(device) {
                     // A retry of the accept that answered (its reply was lost): the caller
@@ -403,6 +349,7 @@ fn on_frame(
                             to: record.caller_device,
                             answer,
                             device,
+                            takes_video: record.video.is_taken(),
                         }],
                         ended: None,
                         answered: false,
@@ -420,7 +367,9 @@ fn on_frame(
             if now_ms >= record.ring_deadline_ms {
                 return Ok(end(record, EndReason::Missed, now_ms));
             }
-            Ok(accept(record, device, answer, now_ms, timing))
+            let mut answered = record.clone();
+            answered.video.callee.is_able = video;
+            Ok(accept(answered, device, answer, now_ms, timing))
         }
         CallEvent::Decline { device, busy } => {
             if ringing && is_ringing_device(record, sender, device) {
@@ -499,44 +448,23 @@ fn on_frame(
             ))
         }
         CallEvent::Renegotiate { device, sdp, offer } => {
-            if ringing {
-                return Err(Refusal::NotFound);
-            }
-            let side = party_side(record, sender, device).ok_or(Refusal::NotFound)?;
-            let mut next = record.clone();
-            let sent = match side {
-                Side::Caller => &mut next.reneg_caller,
-                Side::Callee => &mut next.reneg_callee,
-            };
-            if *sent >= MAX_RENEGOTIATIONS {
-                return Err(Refusal::Limit);
-            }
-            *sent += 1;
-            let (user, to) = peer_of(record, side).ok_or(Refusal::NotFound)?;
-            Ok(continues(
-                next,
-                vec![Delivery::Renegotiate {
-                    user,
-                    to,
-                    sdp,
-                    offer,
-                }],
-            ))
+            renegotiate(record, sender, device, sdp, offer)
         }
+        CallEvent::Camera { device, is_on } => camera(record, sender, device, is_on),
         CallEvent::Attach { .. } | CallEvent::Detach { .. } | CallEvent::Tick { .. } => {
             Err(Refusal::NotFound)
         }
     }
 }
 
+/// `next` is the ringing call, with what the answering device can take.
 fn accept(
-    record: &CallRecord,
+    mut next: CallRecord,
     device: DeviceId,
     answer: String,
     now_ms: i64,
     timing: &Timing,
 ) -> Outcome {
-    let mut next = record.clone();
     let others: Vec<DeviceId> = next
         .ringing_devices
         .iter()
@@ -544,9 +472,10 @@ fn accept(
         .filter(|ringing| *ringing != device)
         .collect();
     let mut deliveries = vec![Delivery::Accepted {
-        to: record.caller_device,
+        to: next.caller_device,
         answer,
         device,
+        takes_video: next.video.is_taken(),
     }];
     if !others.is_empty() {
         deliveries.push(Delivery::Taken { to: others });
@@ -555,7 +484,7 @@ fn accept(
         std::mem::take(&mut next.pending_ice)
             .into_iter()
             .map(|candidate| Delivery::Ice {
-                user: record.callee,
+                user: next.callee,
                 to: device,
                 candidate,
             }),
@@ -720,7 +649,7 @@ pub(super) fn end(record: &CallRecord, reason: EndReason, now_ms: i64) -> Outcom
     }
 }
 
-fn continues(next: CallRecord, deliveries: Vec<Delivery>) -> Outcome {
+pub(super) fn continues(next: CallRecord, deliveries: Vec<Delivery>) -> Outcome {
     Outcome {
         record: Some(next),
         deliveries,
@@ -751,7 +680,7 @@ fn is_ringing_device(record: &CallRecord, user: UserId, device: DeviceId) -> boo
 }
 
 /// The side whose party device `device` of `user` is, in an active call.
-fn party_side(record: &CallRecord, user: UserId, device: DeviceId) -> Option<Side> {
+pub(super) fn party_side(record: &CallRecord, user: UserId, device: DeviceId) -> Option<Side> {
     if record.state != CallState::Active {
         None
     } else if is_caller_device(record, user, device) {
@@ -764,7 +693,7 @@ fn party_side(record: &CallRecord, user: UserId, device: DeviceId) -> Option<Sid
 }
 
 /// The other party's user and device, in an active call.
-fn peer_of(record: &CallRecord, side: Side) -> Option<(UserId, DeviceId)> {
+pub(super) fn peer_of(record: &CallRecord, side: Side) -> Option<(UserId, DeviceId)> {
     match side {
         Side::Caller => record.callee_device.map(|device| (record.callee, device)),
         Side::Callee => Some((record.caller, record.caller_device)),

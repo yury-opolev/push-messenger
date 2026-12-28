@@ -9,9 +9,9 @@ use push_proto::close;
 use push_proto::internal::v1::call_request;
 use push_proto::v1::frame::Body;
 use push_proto::v1::{
-    Ack, Activity, CallAccept, CallCancel, CallDecline, CallError, CallHangup, CallIce, CallInvite,
-    CallRenegotiate, Capability, Delete, Deliver, Edit, Error, ErrorCode, Pong, ReadUpTo, Ready,
-    Request, Send, request,
+    Ack, Activity, CallAccept, CallCamera, CallCancel, CallDecline, CallError, CallHangup, CallIce,
+    CallInvite, CallRenegotiate, Capability, Delete, Deliver, Edit, Error, ErrorCode, Pong,
+    ReadUpTo, Ready, Request, Send, request,
 };
 use push_proto::{FrameError, id_bytes};
 use uuid::Uuid;
@@ -69,6 +69,7 @@ pub enum CallFrame {
     Ice(CallIce),
     Hangup(CallHangup),
     Renegotiate(CallRenegotiate),
+    Camera(CallCamera),
 }
 
 impl CallFrame {
@@ -82,6 +83,7 @@ impl CallFrame {
             Self::Ice(frame) => &frame.call_id,
             Self::Hangup(frame) => &frame.call_id,
             Self::Renegotiate(frame) => &frame.call_id,
+            Self::Camera(frame) => &frame.call_id,
         }
     }
 
@@ -94,6 +96,7 @@ impl CallFrame {
             Self::Ice(_) => "Ice",
             Self::Hangup(_) => "Hangup",
             Self::Renegotiate(_) => "Renegotiate",
+            Self::Camera(_) => "Camera",
         }
     }
 }
@@ -114,6 +117,7 @@ impl From<CallFrame> for call_request::Frame {
             CallFrame::Ice(frame) => Self::Ice(frame),
             CallFrame::Hangup(frame) => Self::Hangup(frame),
             CallFrame::Renegotiate(frame) => Self::Renegotiate(frame),
+            CallFrame::Camera(frame) => Self::Camera(frame),
         }
     }
 }
@@ -128,6 +132,7 @@ fn call_frame(body: Body) -> Option<CallFrame> {
         Body::CallIce(frame) => Some(CallFrame::Ice(frame)),
         Body::CallHangup(frame) => Some(CallFrame::Hangup(frame)),
         Body::CallRenegotiate(frame) => Some(CallFrame::Renegotiate(frame)),
+        Body::CallCamera(frame) => Some(CallFrame::Camera(frame)),
         _ => None,
     }
 }
@@ -143,6 +148,7 @@ fn is_call_body(body: &Body) -> bool {
             | Body::CallSync(_)
             | Body::PeerCallIce(_)
             | Body::PeerCallRenegotiate(_)
+            | Body::PeerCallCamera(_)
             | Body::CallError(_)
             | Body::CallHistoryChanged(_)
     )
@@ -775,6 +781,7 @@ mod tests {
             Body::CallSync(CallSync::default()),
             Body::PeerCallIce(CallIce::default()),
             Body::PeerCallRenegotiate(CallRenegotiate::default()),
+            Body::PeerCallCamera(CallCamera::default()),
             Body::CallHistoryChanged(CallHistoryChanged::default()),
         ];
         let other = Body::Ready(Default::default());
@@ -853,6 +860,7 @@ mod tests {
             Body::CallSync(CallSync::default()),
             Body::PeerCallIce(CallIce::default()),
             Body::PeerCallRenegotiate(CallRenegotiate::default()),
+            Body::PeerCallCamera(CallCamera::default()),
             Body::CallHistoryChanged(CallHistoryChanged::default()),
         ] {
             assert_eq!(

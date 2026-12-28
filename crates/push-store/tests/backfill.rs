@@ -131,5 +131,15 @@ async fn migration_0011_marks_what_agents_started_before_it() {
             ("a3".to_owned(), "out".to_owned(), false),
         ]
     );
+    let media: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT media FROM messaging.call_history")
+            .fetch_all(&pool)
+            .await
+            .expect("read the media");
+    assert_eq!(
+        media,
+        ["audio"],
+        "no call from before 0039 was a video call"
+    );
     pool.close().await;
 }

@@ -89,6 +89,17 @@ fn accept(device: DeviceId) -> CallEvent {
     CallEvent::Accept {
         device,
         answer: "answer".into(),
+        video: false,
+    }
+}
+
+/// `CallAccepted` for the caller, in a call without video.
+fn call_accepted(device: DeviceId) -> Delivery {
+    Delivery::Accepted {
+        to: caller_dev(),
+        answer: "answer".into(),
+        device,
+        takes_video: false,
     }
 }
 
@@ -252,14 +263,7 @@ fn every_transition_of_the_spec() {
                     r.ringing_devices = Vec::new();
                     r.due_ms = ANSWERED + 15_000;
                 })),
-                deliveries: vec![
-                    Delivery::Accepted {
-                        to: caller_dev(),
-                        answer: "answer".into(),
-                        device: d1(),
-                    },
-                    Delivery::Taken { to: vec![d2()] },
-                ],
+                deliveries: vec![call_accepted(d1()), Delivery::Taken { to: vec![d2()] }],
                 answered: true,
             },
         },
@@ -280,11 +284,7 @@ fn every_transition_of_the_spec() {
             sender: Some(callee()),
             event: accept(d1()),
             now: ANSWERED + 1,
-            expect: Expect::Repeated(vec![Delivery::Accepted {
-                to: caller_dev(),
-                answer: "answer".into(),
-                device: d1(),
-            }]),
+            expect: Expect::Repeated(vec![call_accepted(d1())]),
         },
         Case {
             name: "active: accept from another callee device",
@@ -929,14 +929,7 @@ fn accepting_twice_from_the_same_device_repeats_the_accepted_frame() {
     assert!(!again.answered);
     assert_eq!(again.ended, None);
     assert_eq!(again.record, Some(record.clone()));
-    assert_eq!(
-        again.deliveries,
-        vec![Delivery::Accepted {
-            to: caller_dev(),
-            answer: "answer".into(),
-            device: d1(),
-        }]
-    );
+    assert_eq!(again.deliveries, vec![call_accepted(d1())]);
     // Only the answering device may repeat it; the caller may not.
     assert_eq!(
         transition(&record, Some(caller()), accept(d1()), ANSWERED, &timing()),
@@ -1316,11 +1309,7 @@ fn buffered_ice_reaches_the_answerer_in_order() {
     assert_eq!(
         accepted.deliveries,
         vec![
-            Delivery::Accepted {
-                to: caller_dev(),
-                answer: "answer".into(),
-                device: d2(),
-            },
+            call_accepted(d2()),
             Delivery::Taken { to: vec![d1()] },
             Delivery::Ice {
                 user: callee(),
@@ -1505,6 +1494,9 @@ fn each_device_sees_its_side_of_the_call() {
             expires_in_ms: Some(40_000),
             answered_ms: None,
             this_device: true,
+            is_video: false,
+            peer_camera_on: false,
+            takes_video: false,
         }
     );
     let incoming = sync_view(&ringing, callee(), d2(), now).unwrap();
@@ -1540,6 +1532,9 @@ fn each_device_sees_its_side_of_the_call() {
             expires_in_ms: None,
             answered_ms: Some(ANSWERED),
             this_device: true,
+            is_video: false,
+            peer_camera_on: false,
+            takes_video: false,
         }
     );
     assert!(

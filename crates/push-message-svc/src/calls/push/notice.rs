@@ -9,11 +9,13 @@
 //!             "ended"     anything else, such as a call that was declined, and a missed call
 //!                         on a device that does not want to hear of missed calls
 //! id          a random value. The ring and the end of one call have the same.
+//! video       true when the call was started as a video call; absent for an audio call
 //! who         tells this device who calls, see `web_push::who`
 //! expires_at  milliseconds since 1970. After this the notification is of no more use.
 //! ```
 //!
-//! It is JSON, encrypted for the one device, and filled up to the same size every time. It never
+//! It is JSON, encrypted for the one device, and filled up to the same size every time, so the push
+//! service cannot tell a video call from an audio call either. It never
 //! holds a name, a handle or the id of a person, a device, a call or a conversation. The push
 //! service sees only a topic, so that an end replaces a ring that still waits: a hash of the random
 //! id with the key of the device. So each device has another topic, and nobody without the key can
@@ -21,7 +23,8 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use push_domain::WhoKey;
+use push_domain::calls::CallRecord;
+use push_domain::{UserId, WhoKey};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::json;
 
@@ -89,8 +92,31 @@ pub(super) enum News {
     Over(Ending),
 }
 
+/// What a notification says about the call itself.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Facts {
+    pub(super) caller: UserId,
+    /// It was started as a video call.
+    pub(super) is_video: bool,
+}
+
+impl Facts {
+    pub(super) fn of(record: &CallRecord) -> Self {
+        Self {
+            caller: record.caller,
+            is_video: record.video.started,
+        }
+    }
+}
+
 /// The text of the notification.
-pub(super) fn notice(id: &NoticeId, news: News, who: &str, expires_at_ms: i64) -> Vec<u8> {
+pub(super) fn notice(
+    id: &NoticeId,
+    news: News,
+    who: &str,
+    is_video: bool,
+    expires_at_ms: i64,
+) -> Vec<u8> {
     let mut notice = json!({
         "v": 1,
         "kind": "ring",
@@ -102,6 +128,9 @@ pub(super) fn notice(id: &NoticeId, news: News, who: &str, expires_at_ms: i64) -
         notice["kind"] = "ended".into();
         notice["reason"] = ending.as_str().into();
     }
+    if is_video {
+        notice["video"] = true.into();
+    }
     notice.to_string().into_bytes()
 }
 
@@ -112,8 +141,13 @@ mod tests {
     use super::*;
 
     fn read(news: News) -> Value {
+        read_call(news, false)
+    }
+
+    fn read_call(news: News, is_video: bool) -> Value {
         let id = NoticeId::parse("q83vEjRWeJCrze8SNFZ4kA").unwrap();
-        serde_json::from_slice(&notice(&id, news, "O3hcvsVn7p-UwlC8gMs4nQ", 1_700)).unwrap()
+        let text = notice(&id, news, "O3hcvsVn7p-UwlC8gMs4nQ", is_video, 1_700);
+        serde_json::from_slice(&text).unwrap()
     }
 
     #[test]
@@ -144,6 +178,16 @@ mod tests {
             assert_eq!(Ending::from_name(reason), ending);
         }
         assert_eq!(Ending::from_name("from a newer version"), Ending::Ended);
+    }
+
+    #[test]
+    fn a_video_call_says_so_when_it_rings_and_when_it_is_over() {
+        for news in [News::Rings, News::Over(Ending::Missed)] {
+            let mut video = read_call(news, true);
+            assert_eq!(video["video"], true);
+            video.as_object_mut().unwrap().remove("video");
+            assert_eq!(video, read(news), "nothing else differs");
+        }
     }
 
     #[test]

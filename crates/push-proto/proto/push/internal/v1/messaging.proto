@@ -672,7 +672,11 @@ message CallRequest {
     push.v1.CallIce ice = 7;
     push.v1.CallHangup hangup = 8;
     push.v1.CallRenegotiate renegotiate = 9;
+    push.v1.CallCamera camera = 10;
   }
+  // The connection can show video: its Identify and its Ready both list CAPABILITY_VIDEO_CALLS.
+  // Unset by a gateway from before video.
+  bool video_active = 11;
 }
 
 message CallReply {
@@ -687,6 +691,8 @@ message CallDeviceRequest {
   bytes device_id = 2;
   // The id the gateway gave the connection (a UUIDv7): the one its presence lease names.
   bytes connection_id = 3;
+  // As CallRequest.video_active. Without it the CallSync says nothing about video.
+  bool video_active = 4;
 }
 
 message CallDetachResponse {}
@@ -777,7 +783,15 @@ message CallSignal {
     push.v1.CallRenegotiate renegotiate = 7;
     // The user's call history changed; sent to every calls-active device of the user.
     push.v1.CallHistoryChanged history_changed = 8;
+    // Sent to the device as peer_call_camera, if its connection can show video.
+    push.v1.CallCamera camera = 9;
   }
+  // Both only with incoming. The frame itself says nothing about video, so that a gateway from
+  // before video tells no client of it. The gateway adds it for a connection that can show it.
+  // The call was started as a video call.
+  bool started_as_video = 10;
+  // The caller's device can show video.
+  bool caller_takes_video = 11;
 }
 
 message EntriesAvailable {}
@@ -1013,6 +1027,9 @@ message CallHistoryEntry {
   push.v1.CallEndReason outcome = 8;
   // The caller was an agent (spec 2026-11-09 proactive agents D13).
   bool started_by_agent = 9;
+  // VIDEO when the call was started as a video call or a camera was on, else AUDIO.
+  // Unset by a message-svc from before video, which means AUDIO.
+  push.v1.CallMedia media = 10;
 }
 
 message CallHistoryPage {

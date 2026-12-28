@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use push_domain::calls::{CallDirection, CallHistoryRow, CallKeys, EndReason, HistoryCursor};
+use push_domain::calls::{CallHistoryRow, CallKeys, HistoryCursor};
 use push_domain::templates::TemplateRef;
 use push_domain::{
     AgentPolicy, AgentSettings, Attachment, AttachmentId, ClientMsgId, ContactState, Conversation,
@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use crate::agent_settings;
 use crate::attachments;
+use crate::call_rows::{call_history_row, direction};
 use crate::codes::{Code, decode, encode};
 use crate::error::store_error;
 use crate::locks;
@@ -2048,13 +2049,14 @@ impl Tx for PgTx {
             .collect::<DomainResult<Vec<i32>>>()?;
         let outcomes: Vec<&str> = rows.iter().map(|row| row.outcome.as_str()).collect();
         let by_agent: Vec<bool> = rows.iter().map(|row| row.started_by_agent).collect();
+        let media: Vec<&str> = rows.iter().map(|row| row.media.as_str()).collect();
         let stored: Vec<(Uuid, Uuid)> = sqlx::query_as(
             "INSERT INTO messaging.call_history \
              (user_id, call_id, peer_user_id, direction, started_at, answered_at, ended_at, \
-              duration_s, outcome, started_by_agent) \
+              duration_s, outcome, started_by_agent, media) \
              SELECT * FROM UNNEST($1::uuid[], $2::uuid[], $3::uuid[], $4::text[], \
                 $5::timestamptz[], $6::timestamptz[], $7::timestamptz[], $8::integer[], \
-                $9::text[], $10::boolean[]) \
+                $9::text[], $10::boolean[], $11::text[]) \
              ON CONFLICT (user_id, call_id) DO NOTHING RETURNING user_id, call_id",
         )
         .bind(users)
@@ -2067,6 +2069,7 @@ impl Tx for PgTx {
         .bind(durations)
         .bind(outcomes)
         .bind(by_agent)
+        .bind(media)
         .fetch_all(self.conn())
         .await
         .map_err(store_error)?;
@@ -2082,7 +2085,7 @@ impl Tx for PgTx {
     ) -> DomainResult<Vec<CallHistoryRow>> {
         let rows = sqlx::query(
             "SELECT user_id, call_id, peer_user_id, direction, started_at, answered_at, \
-                    ended_at, duration_s, outcome, started_by_agent \
+                    ended_at, duration_s, outcome, started_by_agent, media \
              FROM messaging.call_history \
              WHERE user_id = $1 AND hidden_at IS NULL \
                AND ($2::timestamptz IS NULL OR (ended_at, call_id) < ($2, $3::uuid)) \
@@ -2163,56 +2166,6 @@ impl Tx for PgTx {
     async fn delete_user_attachments(&mut self, user: UserId) -> DomainResult<()> {
         attachments::delete_of_user(self.conn(), user).await
     }
-}
-
-fn direction(direction: CallDirection) -> &'static str {
-    match direction {
-        CallDirection::In => "in",
-        CallDirection::Out => "out",
-    }
-}
-
-/// One row of `messaging.call_history`.
-fn call_history_row(row: &PgRow) -> Result<CallHistoryRow, sqlx::Error> {
-    let decode_error = |column: &str, value: &str| sqlx::Error::ColumnDecode {
-        index: column.to_owned(),
-        source: format!("unknown value {value:?}").into(),
-    };
-    let direction: String = row.try_get("direction")?;
-    let direction = match direction.as_str() {
-        "in" => CallDirection::In,
-        "out" => CallDirection::Out,
-        other => return Err(decode_error("direction", other)),
-    };
-    let outcome: String = row.try_get("outcome")?;
-    let outcome = [
-        EndReason::Completed,
-        EndReason::Missed,
-        EndReason::Declined,
-        EndReason::Cancelled,
-        EndReason::Busy,
-        EndReason::Failed,
-        EndReason::Unreachable,
-    ]
-    .into_iter()
-    .find(|reason| reason.as_str() == outcome)
-    .ok_or_else(|| decode_error("outcome", &outcome))?;
-    let duration_s: i32 = row.try_get("duration_s")?;
-    Ok(CallHistoryRow {
-        call_id: row.try_get("call_id")?,
-        user: UserId(row.try_get("user_id")?),
-        peer: UserId(row.try_get("peer_user_id")?),
-        direction,
-        started_at: row.try_get("started_at")?,
-        answered_at: row.try_get("answered_at")?,
-        ended_at: row.try_get("ended_at")?,
-        duration_s: u32::try_from(duration_s).map_err(|_| sqlx::Error::ColumnDecode {
-            index: "duration_s".to_owned(),
-            source: "negative".into(),
-        })?,
-        outcome,
-        started_by_agent: row.try_get("started_by_agent")?,
-    })
 }
 
 /// One row of the `conversation_overviews` query.

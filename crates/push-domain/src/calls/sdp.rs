@@ -1,7 +1,7 @@
 //! SDP and ICE candidate checks for call frames (spec D14, D15).
 //!
 //! The server never interprets SDP beyond these checks: it enforces size, line grammar
-//! and audio-only media, then relays the text as an opaque string. Error messages never
+//! and which media it names, then relays the text as an opaque string. Error messages never
 //! echo the input, so no SDP or candidate reaches a log through an error.
 
 /// The largest offer, answer or renegotiation SDP, in bytes.
@@ -35,11 +35,67 @@ pub enum CallInputError {
     BadCandidate(&'static str),
 }
 
-/// Checks an offer, answer or renegotiation SDP: at most [`MAX_SDP_BYTES`], lines of
+/// Checks the SDP of an invite or an answer: at most [`MAX_SDP_BYTES`], lines of
 /// `<lowercase letter>=<value>` separated by LF or CRLF (one trailing line break
 /// allowed), the first line exactly `v=0`, no control characters but tab, at least one
 /// `m=audio` and no other `m=` kind.
 pub fn check_sdp(sdp: &str) -> Result<(), CallInputError> {
+    check(sdp, 0)
+}
+
+/// Checks the SDP of a renegotiation: as [`check_sdp`], but one `m=video` may stand beside the
+/// audio. Whether the call takes video is for the call to say.
+pub fn check_sdp_with_video(sdp: &str) -> Result<(), CallInputError> {
+    check(sdp, 1)
+}
+
+/// Whether `sdp`, which passed a check, holds a video line.
+pub(super) fn has_video(sdp: &str) -> bool {
+    sdp.lines()
+        .filter_map(media_kind)
+        .any(|kind| kind == "video")
+}
+
+/// The kind of media that `line` names, if it is an `m=` line.
+fn media_kind(line: &str) -> Option<&str> {
+    line.strip_prefix("m=")?.split(' ').next()
+}
+
+/// The media lines met so far.
+#[derive(Default)]
+struct Media {
+    has_audio: bool,
+    videos: usize,
+}
+
+impl Media {
+    fn add(&mut self, kind: &str, max_videos: usize) -> Result<(), CallInputError> {
+        match kind {
+            "audio" => self.has_audio = true,
+            "video" if self.videos < max_videos => self.videos += 1,
+            "video" => return Err(CallInputError::Video),
+            other => {
+                return Err(CallInputError::NotAudio(
+                    other.chars().take(MAX_MEDIA_TOKEN_CHARS).collect(),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn check_line(line: &str) -> Result<(), CallInputError> {
+    let bytes = line.as_bytes();
+    if bytes.len() < 2 || !bytes[0].is_ascii_lowercase() || bytes[1] != b'=' {
+        return Err(CallInputError::NotSdp("a line is not <letter>=<value>"));
+    }
+    if line.chars().any(|c| c.is_control() && c != '\t') {
+        return Err(CallInputError::NotSdp("a line holds a control character"));
+    }
+    Ok(())
+}
+
+fn check(sdp: &str, max_videos: usize) -> Result<(), CallInputError> {
     if sdp.is_empty() {
         return Err(CallInputError::Empty);
     }
@@ -48,37 +104,19 @@ pub fn check_sdp(sdp: &str) -> Result<(), CallInputError> {
             limit: MAX_SDP_BYTES,
         });
     }
-    let mut lines: Vec<&str> = sdp.split('\n').collect();
-    if lines.last() == Some(&"") {
-        lines.pop();
-    }
-    let mut audio = false;
-    for (index, raw) in lines.into_iter().enumerate() {
+    let lines = sdp.strip_suffix('\n').unwrap_or(sdp).split('\n');
+    let mut media = Media::default();
+    for (index, raw) in lines.enumerate() {
         let line = raw.strip_suffix('\r').unwrap_or(raw);
-        let bytes = line.as_bytes();
-        if bytes.len() < 2 || !bytes[0].is_ascii_lowercase() || bytes[1] != b'=' {
-            return Err(CallInputError::NotSdp("a line is not <letter>=<value>"));
-        }
-        if line.chars().any(|c| c.is_control() && c != '\t') {
-            return Err(CallInputError::NotSdp("a line holds a control character"));
-        }
+        check_line(line)?;
         if index == 0 && line != "v=0" {
             return Err(CallInputError::NotSdp("the first line is not v=0"));
         }
-        if let Some(media) = line.strip_prefix("m=") {
-            let token = media.split(' ').next().unwrap_or_default();
-            match token {
-                "audio" => audio = true,
-                "video" => return Err(CallInputError::Video),
-                other => {
-                    return Err(CallInputError::NotAudio(
-                        other.chars().take(MAX_MEDIA_TOKEN_CHARS).collect(),
-                    ));
-                }
-            }
+        if let Some(kind) = media_kind(line) {
+            media.add(kind, max_videos)?;
         }
     }
-    if audio {
+    if media.has_audio {
         Ok(())
     } else {
         Err(CallInputError::NotSdp("no audio media"))

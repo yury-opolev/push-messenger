@@ -60,6 +60,7 @@ pub(crate) async fn identified<S: Store, C: Clock, N: Notifier>(
     ];
     if api.calls.is_some() {
         capabilities.push(Capability::Calls.into());
+        capabilities.push(Capability::VideoCalls.into());
     }
     if messaging.attachments_enabled() {
         capabilities.push(Capability::Attachments.into());

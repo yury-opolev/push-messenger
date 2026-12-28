@@ -27,7 +27,7 @@ Microsoft for Edge, Mozilla for Firefox. The message is encrypted for the one br
 | which browser gets a push, when, and how urgent it is | the id of a person, a device, a call or a conversation |
 | a random value, the same for the ring and the end of one call on this browser | who calls or writes |
 | another value, the same for all messages of one conversation on this browser | which conversation it is, and how many messages there are |
-| how long to keep the message, and its size, which is always the same | what the message says |
+| how long to keep the message, and its size, which is always the same | what the message says, also not whether a call is a video call |
 
 The service can guess that an urgent push is a call. It can also guess that a push which is not
 urgent means that the person got something, such as a message. That cannot be prevented. It can tell a
@@ -284,6 +284,7 @@ The payload is JSON. A push always holds one of these three:
 | `kind` | `ring`: somebody calls. `ended`: the call no longer rings. `message`: there is something new in a conversation. |
 | `reason` | only with `ended`, see below |
 | `id` | for a call: a random value, the same for its ring and its end. For a message: a value that stands for the conversation on this device, see [below](#which-conversation). |
+| `video` | `true` for a call that was started as a video call, with `ring` and with `ended`. An audio call does not have the field. |
 | `who` | tells this device who calls or who wrote |
 | `expires_at` | milliseconds since 1970. After this the push is of no more use. For a message it is 24 hours after the message. |
 

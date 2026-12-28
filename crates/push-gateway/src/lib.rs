@@ -4,6 +4,7 @@
 
 mod activity;
 mod attachments;
+mod call_frame;
 mod config;
 mod connection_log;
 mod drain;

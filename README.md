@@ -337,7 +337,7 @@ at start-up.
 | `PUSH_GROUPS` | `1` serves group requests; `0` refuses only the six group-management requests (create, add and remove members, leave, rename, set role) with `NOT_AVAILABLE`; groups that already exist (made while it was `1`, or directly through message-svc) still reach clients, and message-svc keeps serving them | `0` |
 | `PUSH_CLIENT_IP_HEADER` | header with the client's IP, set by the ingress (`x-real-ip`), for the per-IP limits on redeeming invites and contact requests; same trust assumption as auth-svc's | the peer address |
 | `PUSH_PRESENCE_GRACE_MS` | how long a closed connection still counts as online, so a reconnect within it (a network blip, a gateway rollout) is never shown offline; 0 to 120000 | `10000` |
-| `PUSH_CALLS_ENABLED` | `1` offers 1:1 audio calls ([docs/calls.md](docs/calls.md)) to clients that advertise them, when message-svc offers them too; `0` answers call frames `NOT_AVAILABLE` | `0` |
+| `PUSH_CALLS_ENABLED` | `1` offers 1:1 calls ([docs/calls.md](docs/calls.md)) to clients that advertise them, when message-svc offers them too; `0` answers call frames `NOT_AVAILABLE` | `0` |
 | `PUSH_CALLS_ATTEMPTS_PER_HOUR` | `CallInvite` frames a user may send per hour, refused or not; 1 to 1000 | `30` |
 | `PUSH_ATTACHMENTS_ENABLED` | `true` or `false`: serve `POST /v1/attachments` and `GET /v1/attachments/{id}` and offer image attachments when message-svc does too ([docs/attachments.md](docs/attachments.md), which lists the size and concurrency variables) | `false` |
 

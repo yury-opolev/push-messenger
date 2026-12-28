@@ -629,6 +629,7 @@ async fn the_owner_view_shows_the_agents_chats_and_has_no_write_path() {
             duration_s: 0,
             outcome: "missed",
             started_by_agent: true,
+            media: "video",
             cursor: CallCursor {
                 ended_at: 1_790_000_030_000_000,
                 call_id: chat,
@@ -712,17 +713,12 @@ async fn the_owner_view_shows_the_agents_chats_and_has_no_write_path() {
         "an image without a caption"
     );
     assert_eq!(page["entries"][1]["attachments"], 2);
-    let (status, calls) = call(
-        &api,
-        "GET",
-        &format!("{base}/calls?limit=10"),
-        token,
-        json!({}),
-    )
-    .await;
+    let path = format!("{base}/calls?limit=10");
+    let (status, calls) = call(&api, "GET", &path, token, json!({})).await;
     assert_eq!(status, StatusCode::OK, "{calls}");
     assert_eq!(calls["calls"][0]["call_id"], chat.to_string());
     assert_eq!(calls["calls"][0]["started_by_agent"], true);
+    assert_eq!(calls["calls"][0]["media"], "video");
     let (status, _) = call(
         &api,
         "GET",

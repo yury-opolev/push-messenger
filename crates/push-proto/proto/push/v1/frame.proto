@@ -40,6 +40,7 @@ message Frame {
     CallIce call_ice = 15;
     CallHangup call_hangup = 16;
     CallRenegotiate call_renegotiate = 17;
+    CallCamera call_camera = 18;
 
     // Server to client (spec §7.2).
     Ready ready = 32;
@@ -86,8 +87,11 @@ message Frame {
     // The caller saw reactions, on this device or another. Only connections that listed
     // CAPABILITY_REACTIONS_SEEN receive it.
     ReactionsSeen reactions_seen = 58;
+    // A CallCamera frame the other party's device sent for the call. Only connections that listed
+    // CAPABILITY_VIDEO_CALLS receive it.
+    CallCamera peer_call_camera = 59;
   }
-  // 18-31 are free for later client frames, 59-63 for later server frames.
+  // 19-31 are free for later client frames, 60-63 for later server frames.
 }
 
 // Must be the first frame, within 5 seconds of connecting. The gateway learns the user
@@ -172,7 +176,7 @@ enum AuditReason {
 // A feature a client advertises in Identify and a server offers in Ready.
 enum Capability {
   CAPABILITY_UNSPECIFIED = 0;
-  // 1:1 audio calls (docs/calls.md).
+  // 1:1 calls (docs/calls.md).
   CAPABILITY_CALLS = 1;
   // Image attachments (docs/attachments.md). In Identify: the client can show attachments
   // on Deliver. In Ready: the server takes uploads and serves attachments. Unless both
@@ -198,6 +202,10 @@ enum Capability {
   // Identify: the client shows them. In Ready: the server takes SeeReactions. Unless the
   // client lists it, it receives no ReactionsSeen and no unseen_reaction.
   CAPABILITY_REACTIONS_SEEN = 7;
+  // Video in calls (docs/calls.md), only together with CAPABILITY_CALLS. In Identify: the client
+  // can show video in calls. In Ready: the server takes video calls and CallCamera. Unless the
+  // client lists it, every call is an audio call for it.
+  CAPABILITY_VIDEO_CALLS = 8;
 }
 
 // A fresh access token for an identified connection (spec §7.3), sent after
@@ -1348,7 +1356,7 @@ message Error {
 
 // Calls (docs/calls.md: the guide for client developers, with a browser recipe).
 //
-// 1:1 WebRTC audio calls between accepted contacts (and between an agent and its owner).
+// 1:1 WebRTC calls between accepted contacts (and between an agent and its owner).
 // The server carries signalling only: SDP and ICE candidates travel through it, media
 // goes peer to peer and the server never sees it. Calls are available on a connection
 // only when its Identify and its Ready both list CAPABILITY_CALLS (a calls-active
@@ -1362,12 +1370,15 @@ message Error {
 // - A user has at most one call (ringing or active) across all their devices.
 // - Every refused call frame is answered by a CallError with its call_id, never by Error.
 // - Old clients never receive call frames: they do not advertise CAPABILITY_CALLS.
+// - Video: the first offer and answer are always audio only. When CallAccepted says takes_video,
+//   one CallRenegotiate adds the video line, and CallCamera says when a camera goes on or off.
 
 enum CallMedia {
   CALL_MEDIA_UNSPECIFIED = 0;
-  // Audio (Opus). The only media of this release.
+  // Audio (Opus). Every call has it.
   CALL_MEDIA_AUDIO = 1;
-  // Not available in this release: an invite listing it is refused with INVALID.
+  // The call was started as a video call. Only connections with CAPABILITY_VIDEO_CALLS send or
+  // see it.
   CALL_MEDIA_VIDEO = 2;
 }
 
@@ -1434,7 +1445,8 @@ message CallInvite {
   // The caller's SDP offer: at most 16384 bytes of UTF-8, audio only (at least one
   // m=audio line and no other m= line kind).
   string offer_sdp = 3;
-  // Exactly [CALL_MEDIA_AUDIO] in this release; CALL_MEDIA_VIDEO is refused with INVALID.
+  // Exactly [CALL_MEDIA_AUDIO], or exactly [CALL_MEDIA_AUDIO, CALL_MEDIA_VIDEO] for a video call.
+  // CALL_MEDIA_VIDEO is INVALID unless Identify and Ready both list CAPABILITY_VIDEO_CALLS.
   repeated CallMedia media = 4;
 }
 
@@ -1500,10 +1512,21 @@ message CallHangup {
 // per call (CALL_LIMIT after); while ringing it is CALL_NOT_FOUND.
 message CallRenegotiate {
   bytes call_id = 1;
-  // At most 16384 bytes of UTF-8, audio only.
+  // At most 16384 bytes of UTF-8. Audio, and at most one m=video line when CallAccepted said
+  // takes_video; otherwise a video line is INVALID.
   string sdp = 2;
   // CALL_SDP_TYPE_OFFER or CALL_SDP_TYPE_ANSWER.
   CallSdpType type = 3;
+}
+
+// The camera of this side is on or off. Relayed to the other party's device as peer_call_camera.
+// Both cameras are off when a call is answered. Send it after the answer if the camera is on, on
+// each change, and again after a reconnect. The same state sent again is not relayed. Only from a
+// party device of an active call (CALL_NOT_FOUND while ringing). INVALID when CallAccepted said no
+// takes_video. At most 200 per side per call (CALL_LIMIT after).
+message CallCamera {
+  bytes call_id = 1;
+  bool is_on = 2;
 }
 
 // A call rings. Sent to every calls-capable online device of the callee. A device that comes
@@ -1514,12 +1537,16 @@ message CallIncoming {
   bytes caller_user_id = 2;
   // The caller's SDP offer (audio only).
   string offer_sdp = 3;
-  // [CALL_MEDIA_AUDIO] in this release.
+  // [CALL_MEDIA_AUDIO, CALL_MEDIA_VIDEO] when the call was started as a video call, else
+  // [CALL_MEDIA_AUDIO]. Without CAPABILITY_VIDEO_CALLS always [CALL_MEDIA_AUDIO].
   repeated CallMedia media = 4;
   // When ringing times out: microseconds since the Unix epoch, server clock.
   int64 expires_at = 5;
   // How long ringing lasts from now, in milliseconds: use it for the local ringing timer.
   uint32 expires_in_ms = 6;
+  // The caller's device and this connection can both show video. This also holds for an audio
+  // call. It says nothing about a camera.
+  bool takes_video = 7;
 }
 
 // A callee device answered the call. Sent to the caller's device: apply answer_sdp as the
@@ -1531,6 +1558,8 @@ message CallAccepted {
   string answer_sdp = 2;
   // The callee device that answered.
   bytes answered_device_id = 3;
+  // Both devices can show video: the caller's client may add the video line now.
+  bool takes_video = 4;
 }
 
 // Another device of the user answered the call. Sent to the callee's other ringing
@@ -1585,7 +1614,7 @@ message CallState {
   CallDirection direction = 3;
   // RINGING (not answered yet) or ACTIVE (answered).
   CallStatus status = 4;
-  // [CALL_MEDIA_AUDIO] in this release.
+  // As CallIncoming.media, for the whole life of the call.
   repeated CallMedia media = 5;
   // An incoming ringing call only: the caller's SDP offer, to answer it.
   optional string offer_sdp = 6;
@@ -1598,6 +1627,11 @@ message CallState {
   // The call's device on this side is this device: the caller's device for an outgoing
   // call, the answering device for an active incoming one, or a ringing device.
   bool this_device = 10;
+  // Active only: the other party's camera is on. It may have changed while this device was away.
+  bool peer_camera_on = 11;
+  // Active: as CallAccepted.takes_video, for both parties. Ringing and incoming: as
+  // CallIncoming.takes_video. Ringing and outgoing: false. Without CAPABILITY_VIDEO_CALLS false.
+  bool takes_video = 12;
 }
 
 // The user's call history (GET /v1/calls on auth-svc) changed. Sent to every calls-active

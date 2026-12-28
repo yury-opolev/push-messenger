@@ -25,7 +25,7 @@ use tokio::sync::{Mutex, mpsc};
 use uuid::Uuid;
 
 use self::ledger::Ledger;
-use self::notice::Ending;
+use self::notice::{Ending, Facts};
 use self::send::Sender;
 use super::redis::RedisCalls;
 use crate::metrics::Metrics;
@@ -62,7 +62,7 @@ pub(super) struct RingPlan {
 #[derive(Clone, Copy)]
 struct Ringing {
     call: Uuid,
-    caller: UserId,
+    facts: Facts,
     callee: UserId,
     /// Now and the end of the ringing, both on Redis' clock.
     now_ms: i64,
@@ -112,7 +112,7 @@ impl<S: PushSubscriptionStore + 'static> CallPush<S> {
     pub(super) fn ring(&self, record: &CallRecord, plan: Option<RingPlan>, now_ms: i64) {
         let ringing = Ringing {
             call: record.call_id,
-            caller: record.caller,
+            facts: Facts::of(record),
             callee: record.callee,
             now_ms,
             deadline_ms: record.ring_deadline_ms,
@@ -154,14 +154,12 @@ impl<S: PushSubscriptionStore + 'static> CallPush<S> {
             return;
         };
         let sender = Arc::clone(&self.sender);
-        let (call, caller, callee) = (record.call_id, record.caller, record.callee);
+        let (call, facts, callee) = (record.call_id, Facts::of(record), record.callee);
         self.sender.courier.crew.spawn(place, async move {
             let Some(pushed) = sender.end(call, ending, answering).await else {
                 return;
             };
-            sender
-                .tell_end(pushed, caller, callee, ending, now_ms)
-                .await;
+            sender.tell_end(pushed, facts, callee, ending, now_ms).await;
         });
     }
 

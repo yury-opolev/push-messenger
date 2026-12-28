@@ -2,7 +2,9 @@
 //! paged newest first, deleted by age.
 
 use chrono::{DateTime, TimeDelta, Utc};
-use push_domain::calls::{CallDirection, CallHistoryRow, EndReason, HistoryCursor, ended_rows};
+use push_domain::calls::{
+    CallDirection, CallHistoryRow, EndReason, HistoryCursor, MediaKind, ended_rows, rows_of_kind,
+};
 use push_domain::{DomainError, Store, Tx, UserId};
 
 use super::{add_users, start};
@@ -57,6 +59,22 @@ async fn an_insert_reports_only_the_rows_it_stored<B: Backend>(backend: &B) {
     assert_eq!(tx.insert_call_history(&rows).await, Ok(Vec::new()));
     assert_eq!(tx.insert_call_history(&[]).await, Ok(Vec::new()));
     tx.rollback().await.unwrap();
+}
+
+/// Both participants read whether the call was audio or video.
+async fn a_row_keeps_the_media_of_its_call<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let (alice, bob) = (UserId::new(), UserId::new());
+    add_users(&store, &[alice, bob]).await;
+    let kinds = [MediaKind::Audio, MediaKind::Video];
+    for (minutes, kind) in (1..).zip(kinds) {
+        insert(&store, &rows_of_kind(missed(alice, bob, minutes), kind)).await;
+    }
+    for user in [alice, bob] {
+        let rows = history(&store, user, None, None, 10).await;
+        let read: Vec<MediaKind> = rows.iter().rev().map(|row| row.media).collect();
+        assert_eq!(read, kinds);
+    }
 }
 
 /// Each participant reads only their own row; hiding one changes nothing for the other
@@ -209,6 +227,7 @@ async fn a_row_of_an_unknown_user_is_refused<B: Backend>(backend: &B) {
 pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
     case_list![
         an_insert_reports_only_the_rows_it_stored,
+        a_row_keeps_the_media_of_its_call,
         history_is_private_and_hides_per_side,
         pages_are_newest_first_and_stable,
         retention_deletes_only_old_rows,

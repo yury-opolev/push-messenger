@@ -177,6 +177,7 @@ fn call_kind(body: &Body) -> Option<&'static str> {
         Body::CallIce(_) => Some("call_ice"),
         Body::CallHangup(_) => Some("call_hangup"),
         Body::CallRenegotiate(_) => Some("call_renegotiate"),
+        Body::CallCamera(_) => Some("call_camera"),
         _ => None,
     }
 }

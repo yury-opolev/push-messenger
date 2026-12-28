@@ -3,6 +3,7 @@ mod env;
 mod failures;
 mod privacy;
 mod replicas;
+mod video;
 
 use std::time::{Duration, Instant};
 

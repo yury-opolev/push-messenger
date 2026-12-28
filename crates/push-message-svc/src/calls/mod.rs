@@ -200,11 +200,16 @@ where
         let user = parse_id(&request.user_id, "user_id", UserId)?;
         let device = parse_id(&request.device_id, "device_id", DeviceId)?;
         let frame = request.frame.ok_or_else(|| invalid("frame is required"))?;
+        let video_active = request.video_active;
         let kind = frame.clone();
         let reply = match frame {
-            call_request::Frame::Invite(invite) => self.invite(user, device, invite).await?,
+            call_request::Frame::Invite(invite) => {
+                let invite = wire::invite(invite, video_active)?;
+                self.invite(user, device, invite).await?
+            }
             other => {
-                self.frame(user, device, other, received).await?;
+                let event = wire::frame_event(device, other, video_active)?;
+                self.frame(user, event, received).await?;
                 CallReply::default()
             }
         };
@@ -214,11 +219,9 @@ where
     async fn frame(
         &self,
         user: UserId,
-        device: DeviceId,
-        frame: call_request::Frame,
+        (call, event): (Uuid, CallEvent),
         received: Instant,
     ) -> Result<(), Status> {
-        let (call, event) = wire::frame_event(device, frame)?;
         for _ in 0..MAX_ATTEMPTS {
             let (stored, now) = self.redis.load(call).await.map_err(redis_failed)?;
             let Some((version, record)) = decode(call, stored) else {
@@ -244,6 +247,7 @@ where
         user: UserId,
         device: DeviceId,
         conn: Uuid,
+        video_active: bool,
     ) -> Result<CallSync, Status> {
         let stored = self
             .redis
@@ -274,7 +278,7 @@ where
             if self.commit(&record, version, outcome, now, None).await? {
                 let calls = next
                     .and_then(|next| sync_view(&next, user, device, now))
-                    .map(|view| wire::call_state(&view))
+                    .map(|view| wire::call_state(&view, video_active))
                     .into_iter()
                     .collect();
                 return Ok(CallSync { calls });
@@ -401,7 +405,8 @@ where
 
     async fn attach(&self, request: CallDeviceRequest) -> Result<CallSync, Status> {
         let (user, device, conn) = device_request(&request)?;
-        self.attach_device(user, device, conn).await
+        self.attach_device(user, device, conn, request.video_active)
+            .await
     }
 
     async fn detach(&self, request: CallDeviceRequest) -> Result<(), Status> {
@@ -526,6 +531,7 @@ fn refused(refusal: Refusal) -> Status {
             ErrorCode::CallLimit,
             "the call's frame limit is reached",
         ),
+        Refusal::NoVideo => wire::no_video(),
     }
 }
 
