@@ -27,6 +27,7 @@ use crate::tokens::AccessTokens;
 
 mod account_exists;
 mod offered;
+mod rehash;
 mod types;
 
 use account_exists::account_exists;
@@ -462,24 +463,10 @@ impl Auth {
         if !account.get::<bool, _>(2) {
             return Err(AuthError::EmailNotVerified);
         }
-        let mut current = stored;
         if rehash {
-            let new_hash = self.hash(password.to_owned()).await?;
-            // Only if the password did not change meanwhile.
-            let replaced = sqlx::query(
-                "UPDATE auth.user_account SET password_hash = $3 \
-                 WHERE user_id = $1 AND password_hash = $2",
-            )
-            .bind(user_id)
-            .bind(&current)
-            .bind(&new_hash)
-            .execute(&self.pool)
-            .await?;
-            if replaced.rows_affected() == 1 {
-                current = new_hash;
-            }
+            return Ok((user_id, self.rehashed(user_id, password, &stored).await?));
         }
-        Ok((user_id, current))
+        Ok((user_id, stored))
     }
 
     /// `POST /v1/auth/login {email, password}`: a registration token, which can only

@@ -11,7 +11,7 @@ Notable changes for consumers of push-messenger. Newest first.
 - **People can stay signed in in the browser.** A web app that signs in with `"session": "cookie"`
   gets its refresh token in a cookie that no script can read, and not in the JSON. It renews with
   `POST /v1/auth/session/renew` and signs out with `DELETE /v1/auth/session`. A renewal whose answer
-  was lost can be repeated until the session ends. By default such a session ends after 30 days without use, and 365 days after the sign-in at the latest. These times
+  was lost can be repeated until the old cookie ends. By default such a session ends after 30 days without use, and 365 days after the sign-in at the latest. These times
   replace the `maxSessionHours` of the provider, so an account that is closed there is noticed later.
   It is off until you set `auth.browserSessions.enabled` in the chart, or
   `PUSH_AUTH_BROWSER_SESSIONS` without it. Without the setting and the field nothing changes for

@@ -74,8 +74,11 @@ Content-Type: application/json
 The browser adds the cookie. The answer has a new access token, and `Set-Cookie` holds the next refresh
 token. `request_id` may be left out; the smallest body is `{}`. It works as in
 [token renewal](token-renewal.md): the same request again gives the same cookie. Here that is not
-limited to 24 hours. It works as long as the session lives and the new cookie was not used. So a page
-that was closed before the answer came can ask again days later.
+limited to 24 hours. It works as long as the browser has the old cookie and the new one was not used. So
+a page that was closed before the answer came can ask again days later.
+
+The old cookie keeps its old end. With `idleHours` of 720, a renewal 29 days after the one before leaves
+one day to ask again. After that the browser has no cookie, and the person signs in.
 
 | Status and code | The cookie | What the app does |
 |---|---|---|
@@ -111,7 +114,7 @@ when the person signs out. Each renewal starts the idle time again, up to `longe
 - **Another host of the same domain cannot set it.** Browsers take a name with `__Host-` only from the host itself. If the name comes twice, the server takes neither.
 - **The two kinds of token do not mix.** A token from a cookie is refused at `/v1/auth/refresh`, and a token from JSON is refused here. That refusal ends no session.
 - A token that was used is dead, and using it again later ends the session of the device, as for every other device.
-- **A lost answer can be asked for again until the session ends.** Who can do that has seen the old token and its `request_id`, and could have used the token itself. When a thief and the owner both have the new token, the second one to use it ends the session.
+- **A lost answer can be asked for again for more than a day,** until the old cookie ends. Who can do that has seen the old token and its `request_id`, and could have used the token itself. When a thief and the owner both have the new token, the second one to use it ends the session. Within 30 seconds that one gets another token instead, and the session ends when the first one renews again.
 - The token is in no log, no audit entry and no error.
 - The shorter `longestHours` is, the sooner a closed account is noticed. A smaller value also holds for sessions that began before, from their next renewal on.
 

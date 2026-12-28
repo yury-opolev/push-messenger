@@ -348,6 +348,24 @@ async fn a_sign_in_that_a_password_reset_overtakes_is_refused() {
     );
 }
 
+/// Two sign-ins at once replace an outdated hash; the slower one must not be refused.
+#[tokio::test]
+async fn a_hash_that_another_sign_in_replaced_still_counts() {
+    let world = world(720, 8760).await;
+    let user = password_user(&world.auth, &world.pool, "pat", 1).await[0].user_id;
+    let current: String = sqlx::query_scalar("SELECT password_hash FROM auth.user_account")
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    let outdated = "a hash that is gone";
+    let slower = world.auth.rehashed(user, "correct horse", outdated).await;
+    assert_eq!(slower, Ok(current.clone()));
+    let after_a_reset = world.auth.rehashed(user, "old password", outdated).await;
+    assert_eq!(after_a_reset, Err(AuthError::InvalidCredentials));
+    let replaced = world.auth.rehashed(user, "correct horse", &current).await;
+    assert_ne!(replaced, Ok(current));
+}
+
 #[tokio::test]
 async fn only_browsers_and_only_the_word_cookie_are_accepted() {
     let world = world(720, 8760).await;
@@ -431,13 +449,12 @@ async fn a_renewal_changes_the_token_and_its_repeat_gives_the_same_one() {
     assert_dead(&renew(&world, &next.token(), None).await, "unauthorized");
 }
 
-/// The page was closed before the new cookie came, and the person opens it days later. The
-/// first token was 29 days old then: its own end must not cut the repeat short.
+/// The page was closed before the new cookie came, and the person opens it days later.
 #[tokio::test]
-async fn a_lost_answer_can_be_asked_for_again_as_long_as_the_session_lives() {
+async fn a_lost_answer_can_be_asked_for_again_as_long_as_the_old_cookie_lives() {
     let world = world(720, 8760).await;
     let first = browser(&world, "ann").await;
-    later(&world, 29 * DAY).await;
+    later(&world, 5 * DAY).await;
     let id = Some(Uuid::now_v7());
     let lost = renew(&world, &first.token(), id).await;
     assert_eq!(lost.status, StatusCode::OK, "{}", lost.json);
@@ -458,12 +475,13 @@ async fn a_lost_answer_can_be_asked_for_again_as_long_as_the_session_lives() {
 }
 
 #[tokio::test]
-async fn a_lost_answer_ends_with_the_session_and_needs_its_request_id() {
+async fn a_lost_answer_ends_with_the_old_cookie_and_needs_its_request_id() {
     let world = world(720, 8760).await;
     let first = browser(&world, "ann").await;
     let id = Some(Uuid::now_v7());
+    later(&world, 5 * DAY).await;
     renew(&world, &first.token(), id).await;
-    later(&world, 31 * DAY).await;
+    later(&world, 26 * DAY).await;
     assert_dead(&renew(&world, &first.token(), id).await, "unauthorized");
 
     let second = browser(&world, "bob").await;
@@ -495,7 +513,7 @@ async fn signing_out_with_an_old_cookie_removes_only_its_device() {
     let world = world(720, 8760).await;
     let first = browser(&world, "ann").await;
     let other = browser(&world, "ann").await;
-    later(&world, 29 * DAY).await;
+    later(&world, 5 * DAY).await;
     renew(&world, &first.token(), Some(Uuid::now_v7())).await;
     renew(&world, &other.token(), None).await;
     later(&world, 20 * DAY).await;
