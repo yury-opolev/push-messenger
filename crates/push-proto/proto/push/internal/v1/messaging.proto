@@ -702,7 +702,8 @@ message CallDetachResponse {}
 // set share one cluster slot and the Lua scripts stay cluster-safe. Times are Redis `TIME`
 // in milliseconds.
 // - `calls:{calls}:call:<call uuid>`: a hash, `ver` (the compare-and-set counter) and
-//   `rec` (the JSON call record, `"v": 1`). Expires at the ring deadline + 60 s while
+//   `rec` (the JSON call record, `"v": 1`), and `video`, a copy of its video part that a
+//   message-svc from before video leaves alone. Expires at the ring deadline + 60 s while
 //   ringing, now + 120 s while active (refreshed by every write and liveness tick);
 //   deleted when the call ends.
 // - `calls:{calls}:user:<user uuid>`: a string, the user's call id (the busy lock: one

@@ -197,6 +197,7 @@ where
             call: record.call_id,
             expected: None,
             record: Some(&json),
+            video: encode(&record.video)?,
             ttl_ms: ttl(record, now),
             due_ms: record.due_ms,
             lock: vec![record.caller, record.callee],

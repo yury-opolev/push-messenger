@@ -531,7 +531,9 @@ history read only through `GET /v1/agents/{agent_id}/calls` ([agent connections]
 - With video the server knows three more facts: whether a call was started as a video call,
   whether each device can show video, and whether a camera is on. The last two are only in the
   call's Redis record. The history keeps one word, `audio` or `video`.
-- Camera changes are not logged, and the audit lines of a call do not mention video.
+- Camera changes are not logged, and the audit lines of a call do not mention video. When the
+  gateway closes a connection for too many frames, it logs how many of each kind came. It counts
+  `CallCamera` there as `call_renegotiate`.
 - `takes_video` tells the person who is called that the caller's app can show video. It says
   nothing about a camera.
 - It relays SDP and ICE candidates as opaque strings, after the contact policy, and only
@@ -1864,6 +1866,10 @@ This order was tried in Chromium. Firefox and Safari were not tried.
 ### 20.3 During an upgrade
 
 Old and new replicas can run side by side. `Ready` lists the capability only when both the gateway
-and message-svc of this connection serve it. An older gateway shows every call as an audio call. A
-call that an older message-svc writes to the history, or changes while it runs, can lose that it was a
-video call. Then `media` in the history is `audio`.
+and message-svc of this connection serve it. An older gateway shows every call as an audio call.
+
+A video call that runs keeps its video when an older message-svc handles something of it. Two things
+can still go wrong until every replica is new:
+
+- An older message-svc refuses a video line and `CallCamera`. Send the frame again a little later.
+- An older message-svc that writes the end of the call to the history writes `audio`.

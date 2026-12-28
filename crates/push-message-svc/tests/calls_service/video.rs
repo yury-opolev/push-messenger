@@ -242,41 +242,46 @@ async fn each_ringing_device_sees_the_call_as_it_can_show_it() {
     }
 }
 
+/// What the caller's device learns with the next answer.
+async fn next_answer(signals: &mut PubSub) -> bool {
+    let (_, _, frame) = next_signal(signals).await;
+    let call_signal::Frame::Accepted(accepted) = frame else {
+        panic!("not an answer: {frame:?}");
+    };
+    accepted.takes_video
+}
+
+async fn an_answered_call_takes_video(is_caller_able: bool, is_callee_able: bool) {
+    let two = Two::new().await;
+    let caller = Peer {
+        party: two.alice,
+        is_able: is_caller_able,
+    };
+    let callee = Peer {
+        party: two.bob,
+        is_able: is_callee_able,
+    };
+    let expected = is_caller_able && is_callee_able;
+    let mut signals = two.env.subscribe(&[two.alice.user]).await;
+
+    let call = two.talk(caller, callee).await;
+    assert_eq!(next_answer(&mut signals).await, expected);
+    // The answer came twice: its reply was lost.
+    two.send(callee, answer(call, ANSWER)).await.unwrap();
+    assert_eq!(next_answer(&mut signals).await, expected);
+
+    // Both learn it from CallSync too, in case they were away at the answer.
+    for viewer in [caller, callee] {
+        let state = two.synced(viewer).await;
+        assert_eq!((state.media, state.takes_video), (vec![AUDIO], expected));
+    }
+}
+
 #[tokio::test]
 async fn the_device_that_answers_decides_whether_the_call_takes_video() {
-    let two = Two::new().await;
-    let (alice, bob) = (two.alice, two.bob);
-    let mut signals = two.env.subscribe(&[alice.user]).await;
-    for (caller, callee) in [(true, true), (true, false), (false, true)] {
-        let caller = Peer {
-            party: alice,
-            is_able: caller,
-        };
-        let callee = Peer {
-            party: bob,
-            is_able: callee,
-        };
-        let expected = caller.is_able && callee.is_able;
-        let call = two.talk(caller, callee).await;
-        // The answer came twice: its reply was lost.
-        two.send(callee, answer(call, ANSWER)).await.unwrap();
-        for _ in 0..2 {
-            let (_, _, frame) = next_signal(&mut signals).await;
-            let call_signal::Frame::Accepted(accepted) = frame else {
-                panic!("not an answer: {frame:?}");
-            };
-            assert_eq!(accepted.takes_video, expected);
-        }
-        // Both learn it from CallSync too, in case they were away at the answer.
-        for viewer in [caller, callee] {
-            let state = two.synced(viewer).await;
-            assert_eq!((state.media, state.takes_video), (vec![AUDIO], expected));
-        }
-        two.send(caller, hangup(call)).await.unwrap();
-        for _ in ["the end", "the history"] {
-            next_signal(&mut signals).await;
-        }
-    }
+    an_answered_call_takes_video(true, true).await;
+    an_answered_call_takes_video(true, false).await;
+    an_answered_call_takes_video(false, true).await;
 }
 
 #[tokio::test]
@@ -377,4 +382,32 @@ async fn a_video_call_that_never_rang_is_in_the_history_as_one() {
             (EndReason::Busy, MediaKind::Video)
         );
     }
+}
+
+/// During an update a replica from before video ticks the call, writes the record as it knows it,
+/// and drops the rest.
+#[tokio::test]
+async fn a_running_video_call_survives_a_write_of_an_older_replica() {
+    let two = Two::new().await;
+    let (alice, bob) = (able(two.alice), able(two.bob));
+    let call = two.ring(alice, &[AUDIO, VIDEO]).await;
+    two.send(bob, answer(call, ANSWER)).await.unwrap();
+    two.send(alice, camera(call, true)).await.unwrap();
+
+    let key = format!("calls:{{calls}}:call:{call}");
+    let mut admin = two.env.admin.clone();
+    let mut read = redis::cmd("HGET");
+    read.arg(&key).arg("rec");
+    let record: String = read.query_async(&mut admin).await.unwrap();
+    let mut record: serde_json::Value = serde_json::from_str(&record).unwrap();
+    record.as_object_mut().unwrap().remove("video").unwrap();
+    let mut write = redis::cmd("HSET");
+    write.arg(&key).arg("rec").arg(record.to_string());
+    let _: () = write.query_async(&mut admin).await.unwrap();
+
+    let state = two.synced(bob).await;
+    assert_eq!(state.media, [AUDIO, VIDEO]);
+    assert!(state.takes_video && state.peer_camera_on);
+    let restart = offer_again(call, with_video(OFFER));
+    two.send(bob, restart).await.unwrap();
 }

@@ -444,7 +444,8 @@ fn ttl(record: &CallRecord, now: i64) -> i64 {
     }
 }
 
-fn encode(record: &CallRecord) -> Result<String, Status> {
+/// The JSON of a record or of a part of it.
+fn encode(record: &impl serde::Serialize) -> Result<String, Status> {
     serde_json::to_string(record).map_err(|error| {
         tracing::warn!(
             category = category(&error),

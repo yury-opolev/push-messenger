@@ -20,7 +20,7 @@ const DEVICES_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 /// How long one Redis operation of the call engine may take.
 const REDIS_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// A call's record hash: `ver` and `rec`.
+/// A call's record hash: `ver`, `rec`, and `video`, a copy of that part of the record.
 pub fn call_key(call: Uuid) -> String {
     format!("calls:{{calls}}:call:{call}")
 }
@@ -35,17 +35,17 @@ pub fn devices_key(user: UserId) -> String {
     format!("calls:{{calls}}:devices:{}", user.0)
 }
 
-/// `{ver or false, rec or false, now_ms}` of a call.
+/// `{ver or false, rec or false, now_ms, video or false}` of a call.
 const LOAD: &str = r"
 local t = redis.call('TIME'); local now = t[1]*1000 + math.floor(t[2]/1000)
-local v = redis.call('HMGET', KEYS[1], 'ver', 'rec')
-return {v[1], v[2], now}
+local v = redis.call('HMGET', KEYS[1], 'ver', 'rec', 'video')
+return {v[1], v[2], now, v[3]}
 ";
 
 /// Creates, updates or ends a call atomically. KEYS: the call, the due set, then user
 /// keys. ARGV: 1 the expected version ('' creates), 2 the new record ('' ends), 3 the TTL
 /// in ms, 4 the due score, 5 the call id, 6 how many user keys to lock (the caller first),
-/// 7 how many further user keys to release.
+/// 7 how many further user keys to release, 8 the video part of the record.
 const APPLY: &str = r"
 local ver = redis.call('HGET', KEYS[1], 'ver')
 if ARGV[1] == '' then
@@ -70,7 +70,8 @@ if ARGV[2] == '' then
   return 'OK'
 end
 local nv = (tonumber(ver) or 0) + 1
-redis.call('HSET', KEYS[1], 'ver', nv, 'rec', ARGV[2]); redis.call('PEXPIRE', KEYS[1], ARGV[3])
+redis.call('HSET', KEYS[1], 'ver', nv, 'rec', ARGV[2], 'video', ARGV[8])
+redis.call('PEXPIRE', KEYS[1], ARGV[3])
 for i = 1, nlock do
   local cur = redis.call('GET', KEYS[2 + i])
   -- An update refreshes the locks it still holds; it never takes another call's.
@@ -217,6 +218,9 @@ pub struct Write<'a> {
     pub expected: Option<u64>,
     /// The new JSON record; `None` ends the call (deletes it and its due entry).
     pub record: Option<&'a str>,
+    /// The JSON of the record's video part. A replica from before video drops it from the record,
+    /// and leaves this copy alone.
+    pub video: String,
     /// The record's and the locks' expiry from now.
     pub ttl_ms: i64,
     /// The call's next deadline (its due score).
@@ -226,6 +230,24 @@ pub struct Write<'a> {
     pub lock: Vec<UserId>,
     /// Users whose lock is deleted on an end when it names this call.
     pub release: Vec<UserId>,
+}
+
+/// The answer of [`LOAD`].
+type Loaded = (Option<String>, Option<String>, i64, Option<String>);
+
+/// `record` with its video part from the copy `video`, if a replica from before video wrote it
+/// last and dropped that part.
+fn with_video(record: String, video: Option<&str>) -> String {
+    let restored = || {
+        let video: serde_json::Value = serde_json::from_str(video?).ok()?;
+        let mut fields: serde_json::Map<_, _> = serde_json::from_str(&record).ok()?;
+        if fields.contains_key("video") {
+            return None;
+        }
+        fields.insert("video".to_owned(), video);
+        serde_json::to_string(&fields).ok()
+    };
+    restored().unwrap_or(record)
 }
 
 /// The call engine's Redis operations.
@@ -262,10 +284,12 @@ impl RedisCalls {
     /// The call's `(version, JSON record)` if it exists, and Redis time in ms.
     pub async fn load(&self, call: Uuid) -> RedisResult<(Option<(u64, String)>, i64)> {
         let keys = [call_key(call)];
-        let ((ver, rec, now), _): ((Option<String>, Option<String>, i64), bool) =
+        let ((ver, rec, now, video), _): (Loaded, bool) =
             bounded(self.load.run(&self.connection, &keys, &[])).await?;
         let stored = match (ver, rec) {
-            (Some(ver), Some(rec)) => Some((parse_version(&ver)?, rec)),
+            (Some(ver), Some(rec)) => {
+                Some((parse_version(&ver)?, with_video(rec, video.as_deref())))
+            }
             _ => None,
         };
         Ok((stored, now))
@@ -304,6 +328,7 @@ impl RedisCalls {
             write.call.to_string(),
             write.lock.len().to_string(),
             write.release.len().to_string(),
+            write.video.clone(),
         ];
         let (answer, retried): (String, bool) =
             match bounded(self.apply.run(&self.connection, &keys, &args)).await {

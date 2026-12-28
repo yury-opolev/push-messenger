@@ -46,50 +46,61 @@ pub fn sync_view(
     device: DeviceId,
     now_ms: i64,
 ) -> Option<CallView> {
-    let ringing = record.state == CallState::Ringing;
-    let (peer, direction, this_device, camera) = if user == record.caller {
-        let this_device = device == record.caller_device;
-        let camera = record.video.callee;
-        (record.callee, CallDirection::Out, this_device, camera)
+    let video = &record.video;
+    let view = if user == record.caller {
+        CallView {
+            peer: record.callee,
+            direction: CallDirection::Out,
+            this_device: device == record.caller_device,
+            peer_camera_on: video.callee.is_on,
+            ..common(record)
+        }
     } else if user == record.callee {
-        let this_device = if ringing {
-            record.ringing_devices.contains(&device)
-        } else {
-            record.callee_device == Some(device)
-        };
-        let camera = record.video.caller;
-        (record.caller, CallDirection::In, this_device, camera)
+        CallView {
+            this_device: record.ringing_devices.contains(&device)
+                || record.callee_device == Some(device),
+            ..common(record)
+        }
     } else {
         return None;
     };
-    let takes_video = if ringing {
-        direction == CallDirection::In && record.video.caller.is_able
-    } else {
-        record.video.is_taken()
-    };
-    let offer = if ringing && direction == CallDirection::In {
-        record.offer.clone()
-    } else {
-        None
-    };
-    let (expires_at_ms, expires_in_ms) = if ringing {
-        let left = (record.ring_deadline_ms - now_ms).clamp(0, i64::from(u32::MAX));
-        (Some(record.ring_deadline_ms), u32::try_from(left).ok())
-    } else {
-        (None, None)
-    };
-    Some(CallView {
-        call_id: record.call_id,
-        peer,
-        direction,
-        status: record.state,
-        offer,
-        expires_at_ms,
-        expires_in_ms,
-        answered_ms: if ringing { None } else { record.answered_ms },
-        this_device,
-        is_video: record.video.started,
-        peer_camera_on: camera.is_on,
-        takes_video,
+    Some(match record.state {
+        CallState::Ringing => ringing(view, record, now_ms),
+        CallState::Active => CallView {
+            answered_ms: record.answered_ms,
+            takes_video: video.is_taken(),
+            ..view
+        },
     })
+}
+
+/// The call as any device of the callee sees it, without what depends on its state.
+fn common(record: &CallRecord) -> CallView {
+    CallView {
+        call_id: record.call_id,
+        peer: record.caller,
+        direction: CallDirection::In,
+        status: record.state,
+        offer: None,
+        expires_at_ms: None,
+        expires_in_ms: None,
+        answered_ms: None,
+        this_device: false,
+        is_video: record.video.started,
+        peer_camera_on: record.video.caller.is_on,
+        takes_video: false,
+    }
+}
+
+/// `view` of a call that rings: only the callee gets the offer and learns of the caller's device.
+fn ringing(view: CallView, record: &CallRecord, now_ms: i64) -> CallView {
+    let left = (record.ring_deadline_ms - now_ms).clamp(0, i64::from(u32::MAX));
+    let is_incoming = view.direction == CallDirection::In;
+    CallView {
+        offer: record.offer.clone().filter(|_| is_incoming),
+        expires_at_ms: Some(record.ring_deadline_ms),
+        expires_in_ms: u32::try_from(left).ok(),
+        takes_video: is_incoming && record.video.caller.is_able,
+        ..view
+    }
 }
