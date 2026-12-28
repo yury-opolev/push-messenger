@@ -2,8 +2,8 @@
 //! its signature in the URL), each switched on and off, for a member and for the owner of an
 //! agent.
 
+use push_proto::SIGNATURE_HEADER;
 use push_proto::v1::AttachmentLinkReply;
-use push_proto::{DownloadMethods, SIGNATURE_HEADER};
 
 use super::downloads::acked;
 use super::token_downloads::{BOTH, log, refused};
@@ -29,7 +29,13 @@ struct Shared {
 
 impl Shared {
     async fn new(methods: DownloadMethods) -> Self {
-        let stack = stack_with(true, 60, |settings| settings.download_methods = methods).await;
+        Self::between(methods, methods).await
+    }
+
+    /// Behind a gateway that takes `gateway`, a message-svc that takes `methods`.
+    async fn between(gateway: DownloadMethods, methods: DownloadMethods) -> Self {
+        let tweak = |settings: &mut AttachmentSettings| settings.download_methods = methods;
+        let stack = stack_between(true, 60, Some(gateway), tweak).await;
         let (owner, sender) = (person(&stack).await, person(&stack).await);
         let agent = UserId::new();
         let svc = &stack.messaging;
@@ -190,6 +196,52 @@ async fn each_combination_of_forms_takes_what_is_on_and_refuses_the_rest() {
         })
         .await;
     }
+}
+
+/// The gateway still has every form on, as with a setting of its own or during an upgrade.
+#[tokio::test]
+async fn message_svc_refuses_a_form_that_only_the_gateway_takes() {
+    for bits in 1..8_u8 {
+        let methods = DownloadMethods {
+            token: bits & 1 != 0,
+            header: bits & 2 != 0,
+            query: bits & 4 != 0,
+        };
+        let shared = Shared::between(ALL, methods).await;
+        let member = (shared.sender, shared.whole_member_link());
+        let owner = (shared.owner, shared.owner_link(ALL).await);
+        for (reader, link) in [member, owner] {
+            let case = format!("{} {methods:?}", reader == shared.owner);
+            assert_taken(shared.by_token(reader).await, methods.token, &case).await;
+            assert_taken(shared.by_header(&link).await, methods.header, &case).await;
+            assert_taken(shared.by_query(&link).await, methods.query, &case).await;
+            let url = shared.stack.url(&link.url);
+            let head = reqwest::Client::new().head(&url).send().await.unwrap();
+            assert_eq!(head.status() == 200, methods.query, "{case}");
+            assert_eq!(head.status() == 403, !methods.query, "{case}");
+            let part = reqwest::Client::new()
+                .get(&url)
+                .header("range", "bytes=0-3");
+            assert_taken(part.send().await.unwrap(), methods.query, &case).await;
+        }
+        shared.stack.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn the_gateway_refuses_a_form_that_only_message_svc_takes() {
+    let only_token = DownloadMethods {
+        token: true,
+        header: false,
+        query: false,
+    };
+    let shared = Shared::between(only_token, ALL).await;
+    let link = shared.whole_member_link();
+    let case = "the gateway takes only the token";
+    assert_taken(shared.by_token(shared.sender).await, true, case).await;
+    assert_taken(shared.by_header(&link).await, false, case).await;
+    assert_taken(shared.by_query(&link).await, false, case).await;
+    shared.stack.stop().await;
 }
 
 #[tokio::test]

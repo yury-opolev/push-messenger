@@ -1,5 +1,5 @@
-//! The forms in which a download may be asked for (docs/attachments.md): the gateway takes
-//! only these, and message-svc issues links only for these.
+//! The forms in which a download may be asked for (docs/attachments.md): the gateway and
+//! message-svc each take only these, and message-svc issues links only for these.
 
 use std::str::FromStr;
 

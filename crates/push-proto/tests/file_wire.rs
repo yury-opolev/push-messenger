@@ -55,6 +55,7 @@ fn the_new_numbers_are_the_planned_ones() {
     assert_eq!(Capability::FileAttachments as i32, 5);
     assert_eq!(ErrorCode::AttachmentBlocked as i32, 38);
     assert_eq!(ErrorCode::ScanPending as i32, 39);
+    assert_eq!(ErrorCode::DownloadMethodOff as i32, 40);
     let settings = AgentSettings {
         files: InboundPolicy::Contacts.into(),
         ..AgentSettings::default()

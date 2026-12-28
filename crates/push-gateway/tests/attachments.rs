@@ -29,7 +29,7 @@ use push_proto::v1::{
     self, AttachmentRef, Capability, ContentType, Deliver, Identify, Send, SendAck, delete, edit,
     request, response,
 };
-use push_proto::{decode_frame, encode_frame, id_bytes};
+use push_proto::{DownloadMethods, decode_frame, encode_frame, id_bytes};
 use sha2::Digest as _;
 use testcontainers_modules::redis::Redis;
 use testcontainers_modules::testcontainers::runners::AsyncRunner;
@@ -86,6 +86,16 @@ async fn stack(gateway_attachments: bool, uploads_per_hour: u32) -> Stack {
 async fn stack_with(
     gateway_attachments: bool,
     uploads_per_hour: u32,
+    tweak: impl FnOnce(&mut AttachmentSettings),
+) -> Stack {
+    stack_between(gateway_attachments, uploads_per_hour, None, tweak).await
+}
+
+/// [`stack_with`], where the gateway may take other forms of download than message-svc.
+async fn stack_between(
+    gateway_attachments: bool,
+    uploads_per_hour: u32,
+    gateway_methods: Option<DownloadMethods>,
     tweak: impl FnOnce(&mut AttachmentSettings),
 ) -> Stack {
     let redis = Redis::default()
@@ -167,7 +177,7 @@ async fn stack_with(
         attachments: gateway_attachments,
         attachment_max_bytes: MAX_BYTES,
         attachment_max_concurrent_requests: 64,
-        attachment_download_methods: settings.download_methods,
+        attachment_download_methods: gateway_methods.unwrap_or(settings.download_methods),
         reload: None,
     };
     let shutdown = CancellationToken::new();

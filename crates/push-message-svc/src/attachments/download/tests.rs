@@ -28,6 +28,8 @@ use crate::attachments::{AttachmentSettings, AttachmentsApi, LinkKeys};
 use crate::blocklist::HashBlocklist;
 use crate::files_config::FilesConfig;
 
+mod forms;
+
 type Clocked = Arc<ManualClock>;
 
 const PDF: &[u8] = b"%PDF-1.7\n1 0 obj << >> endobj\n%%EOF\n";

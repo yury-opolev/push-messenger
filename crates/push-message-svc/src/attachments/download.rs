@@ -12,15 +12,16 @@ use push_domain::{
 };
 use push_media::files::{download_file_name, stored_extension};
 use push_proto::internal::v1::{
-    DownloadCaller, DownloadHead, DownloadPart, DownloadRequest, download_part,
+    DownloadCaller, DownloadHead, DownloadPart, DownloadRequest, LinkForm, download_part,
 };
 use push_proto::v1::{self, ErrorCode};
-use push_proto::{error_status, id};
+use push_proto::{DownloadMethods, error_status, id};
 use tonic::{Code, Status};
 use uuid::Uuid;
 
 use super::{
-    AttachmentSettings, AttachmentsApi, DownloadStream, chunks, link_refused, not_found, wire,
+    AttachmentSettings, AttachmentsApi, DownloadStream, chunks, link_refused, not_found, refused,
+    wire,
 };
 use crate::convert::{domain_error, invalid, micros};
 use crate::verify_stream::verified;
@@ -92,6 +93,28 @@ fn signed_link(settings: &AttachmentSettings, request: &DownloadRequest) -> Resu
         },
         expires_at: request.expires_at,
     })
+}
+
+/// Whether `request` comes in a form that is on. The gateway checks this too, but it may have
+/// another setting, or be of another version. One from before the field `link_form` does not
+/// say where the signature was: then either form of a link will do.
+fn is_taken(methods: DownloadMethods, request: &DownloadRequest) -> bool {
+    if request.caller.is_some() {
+        return methods.token;
+    }
+    match request.link_form() {
+        LinkForm::Header => methods.header,
+        LinkForm::Query => methods.query,
+        LinkForm::Unspecified => methods.header || methods.query,
+    }
+}
+
+fn switched_off() -> Status {
+    refused(
+        Code::PermissionDenied,
+        ErrorCode::DownloadMethodOff,
+        "this server does not take downloads in this form",
+    )
 }
 
 /// A refusal of content that is blocked, or that a scan has not cleared.
@@ -200,12 +223,15 @@ where
     }
 
     /// Who may ask: the caller of an access token, or the holder of a link that holds and has
-    /// not expired. Never both.
+    /// not expired. Never both, and only in a form that is on, which is looked at first.
     async fn granted(
         &self,
         settings: &AttachmentSettings,
         request: &DownloadRequest,
     ) -> Result<Grant, Status> {
+        if !is_taken(settings.download_methods, request) {
+            return Err(switched_off());
+        }
         let now = self.messaging.now();
         let Some(caller) = &request.caller else {
             let grant = signed_link(settings, request)?;

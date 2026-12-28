@@ -4,6 +4,17 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+## 0.1.6
+
+### Fixed
+
+- **message-svc refuses a form of download that is switched off, too.** Until now only the gateway
+  looked at `attachments.download.methods`. A gateway of an older version or with another setting could
+  still get a signed link served until it expired. Now each service checks its own setting, for `GET`,
+  `HEAD`, ranges and the links of owners, and answers `403` `download_method_off`. A gateway from before
+  0.1.6 passes this refusal on as `403` `forbidden`. With the default setting nothing changes. There is
+  no migration. See [attachments](docs/attachments.md#82-image-processing-and-signed-link-settings).
+
 ## 0.1.5
 
 ### Added

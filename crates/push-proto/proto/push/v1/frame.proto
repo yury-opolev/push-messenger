@@ -1325,6 +1325,8 @@ enum ErrorCode {
   // Download of a file whose content scan has no verdict yet. Try again shortly; the entry is
   // delivered again when the verdict comes. Servers before this code answer NOT_AVAILABLE.
   ERROR_CODE_SCAN_PENDING = 39;
+  // Download in a form that this server has switched off. Ask in another form.
+  ERROR_CODE_DOWNLOAD_METHOD_OFF = 40;
 }
 
 message Error {
