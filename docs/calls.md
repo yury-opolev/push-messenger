@@ -1868,8 +1868,11 @@ This order was tried in Chromium. Firefox and Safari were not tried.
 Old and new replicas can run side by side. `Ready` lists the capability only when both the gateway
 and message-svc of this connection serve it. An older gateway shows every call as an audio call.
 
-A video call that runs keeps its video when an older message-svc handles something of it. Two things
-can still go wrong until every replica is new:
+A video call that runs keeps its video when an older message-svc handles something of it. Three
+things can still go wrong until every replica is new:
 
-- An older message-svc refuses a video line and `CallCamera`. Send the frame again a little later.
+- A call that an older message-svc starts or answers takes no video until it ends. `takes_video` is
+  then false, as in a call with an older client.
+- An older message-svc refuses a video line and `CallCamera`. When `takes_video` was true, send the
+  frame again a little later.
 - An older message-svc that writes the end of the call to the history writes `audio`.
