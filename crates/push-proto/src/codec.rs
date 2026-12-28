@@ -306,11 +306,13 @@ mod tests {
                 media: audio.clone(),
                 expires_at: 1_700_000_045_000_000,
                 expires_in_ms: 45_000,
+                takes_video: true,
             }),
             Body::CallAccepted(CallAccepted {
                 call_id: call.clone(),
                 answer_sdp: sdp.to_owned(),
                 answered_device_id: id_bytes(Uuid::now_v7()),
+                takes_video: true,
             }),
             Body::CallTaken(CallTaken {
                 call_id: call.clone(),
@@ -340,6 +342,8 @@ mod tests {
                     expires_in_ms: Some(30_000),
                     answered_at: Some(1_700_000_001_000_000),
                     this_device: true,
+                    peer_camera_on: true,
+                    takes_video: true,
                 }],
             }),
             Body::PeerCallIce(ice),

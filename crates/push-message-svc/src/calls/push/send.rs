@@ -9,7 +9,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::ledger::{Ledger, Pushed};
-use super::notice::{Ending, News, NoticeId, notice};
+use super::notice::{Ending, Facts, News, NoticeId, notice};
 use super::{RINGS, Ringing, date};
 use crate::web_push::courier::{self, Courier, not_noted};
 use crate::web_push::crew::{Place, Queue};
@@ -35,7 +35,7 @@ pub(super) struct Sender<S> {
 struct Letter<'a> {
     id: &'a NoticeId,
     news: News,
-    caller: UserId,
+    facts: Facts,
     lifetime: Duration,
     expires_at_ms: i64,
 }
@@ -100,8 +100,9 @@ impl<S: PushSubscriptionStore> Sender<S> {
 
     /// Rings the subscribed devices of a person who also has a connected one.
     pub(super) async fn ring_beside_connected(&self, ringing: Ringing) {
-        let Ringing { caller, callee, .. } = ringing;
-        let targets = self.ring_targets(caller, callee, ringing.now_ms).await;
+        let Ringing { facts, callee, .. } = ringing;
+        let targets = self.ring_targets(facts.caller, callee, ringing.now_ms);
+        let targets = targets.await;
         self.ring(ringing, &targets).await;
     }
 
@@ -129,7 +130,7 @@ impl<S: PushSubscriptionStore> Sender<S> {
         let letter = Letter {
             id,
             news: News::Rings,
-            caller: ringing.caller,
+            facts: ringing.facts,
             lifetime,
             expires_at_ms: ringing.deadline_ms,
         };
@@ -149,7 +150,7 @@ impl<S: PushSubscriptionStore> Sender<S> {
             .await;
         match finished {
             Ok(Some(ending)) => {
-                self.tell(target, id, ringing.caller, ending).await;
+                self.tell(target, id, ringing.facts, ending).await;
             }
             Ok(None) => {}
             Err(_) => not_noted(),
@@ -176,7 +177,7 @@ impl<S: PushSubscriptionStore> Sender<S> {
     pub(super) async fn tell_end(
         &self,
         pushed: Pushed,
-        caller: UserId,
+        facts: Facts,
         callee: UserId,
         ending: Ending,
         now_ms: i64,
@@ -189,7 +190,7 @@ impl<S: PushSubscriptionStore> Sender<S> {
                 .push_subscription(*device, callee, date(now_ms));
             let stored = stored.await.ok().flatten()?;
             let target = Target::new(&stored, self.courier.services())?;
-            self.tell(&target, id, caller, ending).await;
+            self.tell(&target, id, facts, ending).await;
             Some(())
         });
         join_all(all).await;
@@ -197,7 +198,7 @@ impl<S: PushSubscriptionStore> Sender<S> {
 
     /// Tells one device that the call no longer rings. A device that does not want to hear of
     /// missed calls still has to stop ringing, so it is told only that the call is over.
-    async fn tell(&self, target: &Target, id: &NoticeId, caller: UserId, ending: Ending) {
+    async fn tell(&self, target: &Target, id: &NoticeId, facts: Facts, ending: Ending) {
         let ending = match ending {
             Ending::Missed if !target.wants_missed => Ending::Ended,
             other => other,
@@ -209,7 +210,7 @@ impl<S: PushSubscriptionStore> Sender<S> {
         let letter = Letter {
             id,
             news: News::Over(ending),
-            caller,
+            facts,
             lifetime,
             expires_at_ms: (chrono::Utc::now() + lifetime).timestamp_millis(),
         };
@@ -228,9 +229,11 @@ impl<S: PushSubscriptionStore> Sender<S> {
     where
         F: Future<Output = bool>,
     {
-        let who = who(&target.who_key, letter.caller);
+        let Facts { caller, is_video } = letter.facts;
+        let who = who(&target.who_key, caller);
+        let payload = notice(letter.id, letter.news, &who, is_video, letter.expires_at_ms);
         let ready = courier::Letter {
-            payload: &notice(letter.id, letter.news, &who, letter.expires_at_ms),
+            payload: &payload,
             topic: &letter.id.topic(&target.who_key),
             urgency: Urgency::High,
             started,

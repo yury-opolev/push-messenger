@@ -102,6 +102,7 @@ impl Env {
             user_id: id_bytes(party.user.0),
             device_id: id_bytes(party.device.0),
             connection_id: id_bytes(connection),
+            video_active: true,
         }
     }
 
@@ -152,6 +153,7 @@ async fn send(
         user_id: id_bytes(from.user.0),
         device_id: id_bytes(from.device.0),
         frame: Some(frame),
+        video_active: true,
     };
     service.call(request).await
 }
@@ -163,11 +165,20 @@ pub(super) async fn invite(
     to: Party,
     call: Uuid,
 ) -> Result<Option<v1::CallEndReason>, Status> {
+    invite_with(service, (from, to), call, &[CallMedia::Audio]).await
+}
+
+async fn invite_with(
+    service: &Service,
+    (from, to): (Party, Party),
+    call: Uuid,
+    media: &[CallMedia],
+) -> Result<Option<v1::CallEndReason>, Status> {
     let invite = v1::CallInvite {
         call_id: id_bytes(call),
         callee_user_id: id_bytes(to.user.0),
         offer_sdp: OFFER.to_owned(),
-        media: vec![CallMedia::Audio.into()],
+        media: media.iter().copied().map(i32::from).collect(),
     };
     let reply = send(service, from, call_request::Frame::Invite(invite)).await?;
     Ok(reply.ended.map(|ended| ended.reason()))
@@ -175,8 +186,19 @@ pub(super) async fn invite(
 
 /// Calls `to`, which must ring.
 pub(super) async fn ring(service: &Service, from: Party, to: Party) -> Uuid {
+    ring_with(service, from, to, &[CallMedia::Audio]).await
+}
+
+/// The same with these media.
+pub(super) async fn ring_with(
+    service: &Service,
+    from: Party,
+    to: Party,
+    media: &[CallMedia],
+) -> Uuid {
     let call = Uuid::now_v7();
-    assert_eq!(invite(service, from, to, call).await.unwrap(), None);
+    let reply = invite_with(service, (from, to), call, media).await;
+    assert_eq!(reply.unwrap(), None);
     call
 }
 

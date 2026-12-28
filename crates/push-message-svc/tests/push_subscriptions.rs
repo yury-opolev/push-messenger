@@ -163,6 +163,7 @@ impl Running {
             user_id: id_bytes(caller.user.0),
             device_id: id_bytes(caller.device.0),
             frame: Some(Frame::Invite(invite)),
+            video_active: false,
         });
         authorize(&mut request, MESSAGING_TOKEN);
         let client = MessagingClient::connect(self.messaging.clone()).await;

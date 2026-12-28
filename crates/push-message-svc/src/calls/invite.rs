@@ -1,9 +1,8 @@
 //! `CallInvite`: from the checks to a ringing call, or to an answer that it cannot ring.
 
-use push_domain::calls::{CallRecord, CallState, Delivery, EndReason, start};
+use push_domain::calls::{CallRecord, CallState, Delivery, EndReason, Video, start};
 use push_domain::{Clock, DeviceId, DomainError, Notifier, Store, UserId};
 use push_proto::internal::v1::CallReply;
-use push_proto::v1;
 use tonic::Status;
 use uuid::Uuid;
 
@@ -24,6 +23,7 @@ struct Attempt {
     offer: String,
     /// Whether the caller is an agent.
     by_agent: bool,
+    video: Video,
 }
 
 impl<S, C, N> CallService<S, C, N>
@@ -36,9 +36,8 @@ where
         &self,
         caller: UserId,
         device: DeviceId,
-        frame: v1::CallInvite,
+        invite: wire::Invite,
     ) -> Result<CallReply, Status> {
-        let invite = wire::invite(frame)?;
         let callee = invite.callee;
         if callee == caller {
             return Err(invalid("callee_user_id: a user cannot call themselves"));
@@ -55,6 +54,7 @@ where
             callee,
             offer: invite.offer,
             by_agent: self.check_permission(caller, callee).await?,
+            video: invite.video,
         };
         let now = self.redis.now().await.map_err(redis_failed)?;
         let ringing = self
@@ -165,6 +165,7 @@ where
             &self.timing,
         );
         record.by_agent = attempt.by_agent;
+        record.video = attempt.video;
         match self.create(&record, now).await? {
             Applied::Ok => {
                 self.started(&record, deliveries, now).await;
@@ -196,6 +197,7 @@ where
             call: record.call_id,
             expected: None,
             record: Some(&json),
+            video: encode(&record.video)?,
             ttl_ms: ttl(record, now),
             due_ms: record.due_ms,
             lock: vec![record.caller, record.callee],
@@ -230,6 +232,7 @@ where
             ended_ms: now,
             reason,
             by_agent: attempt.by_agent,
+            media: attempt.video.kind(),
         });
         CallReply {
             ended: Some(wire::ended(attempt.call, reason, None)),

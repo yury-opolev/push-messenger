@@ -1,6 +1,6 @@
 //! The end of a call: audit, metrics and the call history.
 
-use push_domain::calls::{CallRecord, CallState, EndReason, ended_rows};
+use push_domain::calls::{CallRecord, CallState, EndReason, MediaKind, ended_rows, rows_of_kind};
 use push_domain::{Clock, Notifier, Store, UserId};
 use uuid::Uuid;
 
@@ -18,6 +18,7 @@ pub(super) struct CallEnd {
     pub(super) reason: EndReason,
     /// Whether the caller is an agent.
     pub(super) by_agent: bool,
+    pub(super) media: MediaKind,
 }
 
 impl CallEnd {
@@ -65,6 +66,7 @@ where
             ended_ms: now,
             reason,
             by_agent: record.by_agent,
+            media: record.video.kind(),
         });
     }
 
@@ -83,6 +85,7 @@ where
             end.reason,
             end.by_agent,
         );
+        let rows = rows_of_kind(rows, end.media);
         self.history
             .record_in_background(end.call, rows, end.ended_ms);
     }

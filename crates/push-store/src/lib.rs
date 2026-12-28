@@ -97,4 +97,5 @@ pub async fn connect_pool(url: &str, options: &StoreOptions) -> Result<sqlx::PgP
     Connector::from_url(url)?.pool(options).await
 }
 mod blob;
+mod call_rows;
 pub use blob::PgBlobStore;

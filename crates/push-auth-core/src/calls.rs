@@ -10,7 +10,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
 use push_proto::internal::v1 as internal;
 use push_proto::internal::v1::calls_client::CallsClient;
-use push_proto::v1::{CallDirection, CallEndReason};
+use push_proto::v1::{CallDirection, CallEndReason, CallMedia};
 use push_proto::{id, id_bytes};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -75,6 +75,8 @@ pub struct CallEntry {
     pub outcome: &'static str,
     /// The caller was an agent (spec 2026-11-09 proactive agents, D13).
     pub started_by_agent: bool,
+    /// `video` when the call was started as a video call or a camera was on, else `audio`.
+    pub media: &'static str,
     pub cursor: CallCursor,
 }
 
@@ -90,6 +92,7 @@ impl CallEntry {
             "duration_s": self.duration_s,
             "outcome": self.outcome,
             "started_by_agent": self.started_by_agent,
+            "media": self.media,
             "cursor": self.cursor.encode(),
         });
         if let (Some(answered_at), Value::Object(fields)) = (self.answered_at, &mut answer) {
@@ -217,6 +220,14 @@ fn malformed(what: &str) -> AuthError {
     AuthError::Unavailable
 }
 
+fn media_name(media: CallMedia) -> &'static str {
+    match media {
+        CallMedia::Video => "video",
+        // A message-svc from before video calls does not say it.
+        CallMedia::Audio | CallMedia::Unspecified => "audio",
+    }
+}
+
 pub(crate) fn entry(entry: &internal::CallHistoryEntry) -> Result<CallEntry, AuthError> {
     let time =
         |micros: i64| DateTime::from_timestamp_micros(micros).ok_or_else(|| malformed("a time"));
@@ -246,6 +257,7 @@ pub(crate) fn entry(entry: &internal::CallHistoryEntry) -> Result<CallEntry, Aut
         duration_s: entry.duration_s,
         outcome,
         started_by_agent: entry.started_by_agent,
+        media: media_name(entry.media()),
         cursor: CallCursor {
             ended_at: entry.ended_at,
             call_id,
@@ -333,6 +345,7 @@ mod tests {
                     duration_s: 0,
                     outcome: CallEndReason::Missed.into(),
                     started_by_agent: true,
+                    media: CallMedia::Video.into(),
                 }],
             }))
         }
@@ -343,6 +356,25 @@ mod tests {
         ) -> Result<Response<internal::HideCallResponse>, Status> {
             authorised(&request)?;
             Ok(Response::new(internal::HideCallResponse {}))
+        }
+    }
+
+    #[test]
+    fn a_call_without_a_media_kind_is_an_audio_call() {
+        for (sent, shown) in [
+            (CallMedia::Unspecified, "audio"),
+            (CallMedia::Audio, "audio"),
+            (CallMedia::Video, "video"),
+        ] {
+            let stored = internal::CallHistoryEntry {
+                call_id: id_bytes(Uuid::now_v7()),
+                peer_user_id: id_bytes(Uuid::now_v7()),
+                direction: CallDirection::In.into(),
+                outcome: CallEndReason::Missed.into(),
+                media: sent.into(),
+                ..internal::CallHistoryEntry::default()
+            };
+            assert_eq!(entry(&stored).unwrap().media, shown);
         }
     }
 
@@ -374,6 +406,7 @@ mod tests {
                 duration_s: 0,
                 outcome: "missed",
                 started_by_agent: true,
+                media: "video",
                 cursor: before,
             }]
         );

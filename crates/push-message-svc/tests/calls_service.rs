@@ -14,11 +14,10 @@ use push_message_svc::{
     RedisNotifier,
 };
 use push_proto::internal::v1::calls_server::Calls as _;
-use push_proto::internal::v1::messaging_server::Messaging as MessagingRpc;
 use push_proto::internal::v1::{
     CallDeviceRequest, CallHistoryCursor, CallHistoryEntry, CallHistoryRequest, CallReply,
-    CallRequest, CallSignal, HideCallRequest, IdentifyRequest, Notification, call_request,
-    call_signal, notification::Kind,
+    CallRequest, CallSignal, HideCallRequest, Notification, call_request, call_signal,
+    notification::Kind,
 };
 use push_proto::v1::{self, CallEndReason, CallMedia, ErrorCode};
 use push_proto::{error_from_status, id_bytes, notify_channel, presence_conns_key};
@@ -156,6 +155,7 @@ impl Env {
                 user_id: id_bytes(from.user.0),
                 device_id: id_bytes(from.device.0),
                 frame: Some(frame),
+                video_active: false,
             })
             .await
     }
@@ -176,6 +176,7 @@ fn device_request(user: UserId, device: DeviceId, connection: Uuid) -> CallDevic
         user_id: id_bytes(user.0),
         device_id: id_bytes(device.0),
         connection_id: id_bytes(connection),
+        video_active: false,
     }
 }
 
@@ -195,6 +196,7 @@ async fn next_signal(subscriber: &mut PubSub) -> (String, Vec<Vec<u8>>, call_sig
     let Some(Kind::Call(CallSignal {
         mut device_ids,
         frame,
+        ..
     })) = notification.kind
     else {
         panic!("not a call signal");
@@ -318,6 +320,7 @@ async fn an_invite_rings_and_an_accept_connects() {
             call_id: id_bytes(call),
             answer_sdp: ANSWER.to_owned(),
             answered_device_id: id_bytes(bob.device.0),
+            takes_video: false,
         })
     );
     let (channel, to, frame) = next_signal(&mut signals).await;
@@ -681,49 +684,6 @@ async fn a_tick_that_finds_an_away_device_live_again_keeps_the_call() {
     );
     let (stored, _) = env.service.redis().load(call).await.unwrap();
     assert!(stored.unwrap().1.contains("\"callee_away_ms\":null"));
-}
-
-#[tokio::test]
-async fn identify_offers_calls_only_with_the_engine() {
-    let env = env(Timing::default()).await;
-    let alice = env.user().await;
-    let identify = || {
-        Request::new(IdentifyRequest {
-            user_id: id_bytes(alice.user.0),
-            device_id: id_bytes(alice.device.0),
-            issued_at: chrono::Utc::now().timestamp(),
-        })
-    };
-    let plain = MessagingApi::new(Arc::clone(&env.messaging));
-    let answer = plain.identify(identify()).await.unwrap().into_inner();
-    assert_eq!(answer.capabilities, [6, 7], "reactions");
-    let request = CallRequest {
-        user_id: id_bytes(alice.user.0),
-        device_id: id_bytes(alice.device.0),
-        frame: None,
-    };
-    let status = plain.call(Request::new(request.clone())).await.unwrap_err();
-    assert_eq!(
-        (status.code(), code(&status)),
-        (Code::FailedPrecondition, ErrorCode::NotAvailable)
-    );
-
-    let calls: Arc<dyn CallsApi> = env.service.clone();
-    let api = MessagingApi::new(Arc::clone(&env.messaging)).with_calls(calls);
-    let answer = api.identify(identify()).await.unwrap().into_inner();
-    assert_eq!(answer.capabilities, [6, 7, 1], "reactions and calls");
-    let status = api.call(Request::new(request)).await.unwrap_err();
-    assert_eq!(code(&status), ErrorCode::Invalid, "a frame is required");
-    let sync = api
-        .call_attach(Request::new(device_request(
-            alice.user,
-            alice.device,
-            Uuid::new_v4(),
-        )))
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(sync.calls.is_empty());
 }
 
 /// The next signal must be `CallHistoryChanged`: its channel, sorted devices and
@@ -1383,3 +1343,8 @@ async fn the_purge_deletes_only_rows_past_the_retention() {
     assert_eq!(history.purge(1).await.unwrap(), 2);
     assert!(history_of(&env, alice.user).await.is_empty());
 }
+
+#[path = "calls_service/offered.rs"]
+mod offered;
+#[path = "calls_service/video.rs"]
+mod video;

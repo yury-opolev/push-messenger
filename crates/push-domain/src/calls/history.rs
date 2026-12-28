@@ -4,7 +4,9 @@
 use chrono::{DateTime, TimeDelta, Utc};
 use uuid::Uuid;
 
-use super::machine::{CallDirection, EndReason};
+use super::machine::EndReason;
+use super::video::MediaKind;
+use super::view::CallDirection;
 use crate::audit;
 use crate::clock::Clock;
 use crate::error::DomainResult;
@@ -39,6 +41,7 @@ pub struct CallHistoryRow {
     pub outcome: EndReason,
     /// The caller was an agent (spec 2026-11-09 proactive agents, D13).
     pub started_by_agent: bool,
+    pub media: MediaKind,
 }
 
 impl CallHistoryRow {
@@ -62,7 +65,8 @@ pub struct HistoryCursor {
 /// The history rows of a call that ended: the caller's always, the callee's unless the
 /// call was `Unreachable` (the callee never saw it). Times are Redis-clock milliseconds;
 /// `answered_ms` is set for calls that were answered. `by_agent`: the caller is an agent
-/// (both rows are marked `started_by_agent`).
+/// (both rows are marked `started_by_agent`). The rows are those of an audio call; see
+/// [`rows_of_kind`].
 #[allow(clippy::too_many_arguments)]
 pub fn ended_rows(
     call_id: Uuid,
@@ -88,11 +92,18 @@ pub fn ended_rows(
         duration_s,
         outcome,
         started_by_agent: by_agent,
+        media: MediaKind::Audio,
     };
     let mut rows = vec![row(caller, callee, CallDirection::Out)];
     if outcome != EndReason::Unreachable {
         rows.push(row(callee, caller, CallDirection::In));
     }
+    rows
+}
+
+/// `rows` as those of a call of `media`: both participants see the same.
+pub fn rows_of_kind(mut rows: Vec<CallHistoryRow>, media: MediaKind) -> Vec<CallHistoryRow> {
+    rows.iter_mut().for_each(|row| row.media = media);
     rows
 }
 

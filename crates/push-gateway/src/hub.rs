@@ -39,7 +39,7 @@ use std::time::Duration;
 use prost::Message;
 use push_credentials::{AccessToken, RedisConnector};
 use push_proto::internal::v1::{
-    CallSignal, ContactChanged, Kick, KickReason, Notification, ReadPositionChanged, call_signal,
+    CallSignal, ContactChanged, Kick, KickReason, Notification, ReadPositionChanged,
     notification::Kind,
 };
 use push_proto::v1::frame::Body;
@@ -51,6 +51,7 @@ use tokio_stream::StreamExt;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::call_frame::call_frame;
 use crate::receipts;
 
 /// How long a joining connection waits for its channel's subscription to become active.
@@ -260,15 +261,8 @@ impl Hub {
         if devices.is_empty() {
             return;
         }
-        let frame = match frame {
-            call_signal::Frame::Incoming(incoming) => Body::CallIncoming(incoming),
-            call_signal::Frame::Accepted(accepted) => Body::CallAccepted(accepted),
-            call_signal::Frame::Taken(taken) => Body::CallTaken(taken),
-            call_signal::Frame::Ended(ended) => Body::CallEnded(ended),
-            call_signal::Frame::Ice(ice) => Body::PeerCallIce(ice),
-            call_signal::Frame::Renegotiate(renegotiate) => Body::PeerCallRenegotiate(renegotiate),
-            call_signal::Frame::HistoryChanged(changed) => Body::CallHistoryChanged(changed),
-        };
+        let video = (signal.started_as_video, signal.caller_takes_video);
+        let frame = call_frame(frame, video);
         self.forward_to(channel, &frame, |device| devices.contains(&device));
     }
 
@@ -708,6 +702,7 @@ async fn subscribe(
 #[cfg(test)]
 mod tests {
     use push_proto::id_bytes;
+    use push_proto::internal::v1::call_signal;
     use push_proto::internal::v1::{
         DirectReceipt, EntriesAvailable, ReceiptChanged, receipt_changed,
     };
@@ -1239,7 +1234,11 @@ mod tests {
         };
         let signal = |device_ids: Vec<Vec<u8>>, frame| {
             Notification {
-                kind: Some(Kind::Call(CallSignal { device_ids, frame })),
+                kind: Some(Kind::Call(CallSignal {
+                    device_ids,
+                    frame,
+                    ..CallSignal::default()
+                })),
             }
             .encode_to_vec()
         };

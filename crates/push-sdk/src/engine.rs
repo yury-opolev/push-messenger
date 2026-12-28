@@ -1799,11 +1799,13 @@ pub(crate) mod tests {
                 media: vec![v1::CallMedia::Audio.into()],
                 expires_at: 1_700_000_030_000_000,
                 expires_in_ms: 30_000,
+                takes_video: true,
             }),
             Body::CallAccepted(v1::CallAccepted {
                 call_id: id.clone(),
                 answer_sdp: "v=0\nm=audio 9\n".to_owned(),
                 answered_device_id: bytes(device.0),
+                takes_video: true,
             }),
             Body::CallTaken(v1::CallTaken {
                 call_id: id.clone(),
@@ -2054,7 +2056,7 @@ pub(crate) mod tests {
             Body::CallAccepted(v1::CallAccepted {
                 call_id: call.clone(),
                 answer_sdp: "v=0\n".to_owned(),
-                answered_device_id: Vec::new(),
+                ..Default::default()
             }),
             Body::CallTaken(v1::CallTaken { call_id: vec![] }),
             Body::CallEnded(v1::CallEnded {
@@ -2114,8 +2116,8 @@ pub(crate) mod tests {
             &mut f,
             Body::CallAccepted(v1::CallAccepted {
                 call_id: bytes(accepted.0),
-                answer_sdp: "v=0\n".to_owned(),
                 answered_device_id: bytes(DeviceId::new().0),
+                ..Default::default()
             }),
             0,
         );
@@ -2145,11 +2147,9 @@ pub(crate) mod tests {
             direction: v1::CallDirection::Out.into(),
             status: v1::CallStatus::Active.into(),
             media: vec![v1::CallMedia::Audio.into()],
-            offer_sdp: None,
-            expires_at: None,
-            expires_in_ms: None,
             answered_at: Some(1_700_000_000_123_999),
             this_device: true,
+            ..Default::default()
         };
         let listed_elsewhere = CallId::new();
         let ringing_here = v1::CallState {
@@ -2275,8 +2275,8 @@ pub(crate) mod tests {
             &mut f,
             Body::CallAccepted(v1::CallAccepted {
                 call_id: bytes(answered.0),
-                answer_sdp: "v=0\n".to_owned(),
                 answered_device_id: bytes(DeviceId::new().0),
+                ..Default::default()
             }),
             0,
         );

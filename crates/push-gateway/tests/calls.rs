@@ -2,9 +2,8 @@
 //! the call engine (on one shared in-memory store) and one real Redis (Docker must be
 //! running): call state lives in Redis, so a call's devices may sit on either replica.
 
-use std::io;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -35,6 +34,13 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+
+use self::logs::logs;
+
+#[path = "calls/logs.rs"]
+mod logs;
+#[path = "calls/video.rs"]
+mod video;
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 type Shared = Arc<Messaging<InMemoryStore, SystemClock, RedisNotifier>>;
@@ -71,40 +77,6 @@ struct Stack {
 impl Drop for Stack {
     fn drop(&mut self) {
         self.shutdown.cancel();
-    }
-}
-
-/// The log lines of every test of this binary, as JSON.
-fn logs() -> &'static Arc<Mutex<Vec<u8>>> {
-    static LOGS: OnceLock<Arc<Mutex<Vec<u8>>>> = OnceLock::new();
-    LOGS.get_or_init(|| {
-        let buffer = Arc::new(Mutex::new(Vec::new()));
-        let writer = Arc::clone(&buffer);
-        // Everything at TRACE, through the gateway's own filter as `init_logging` uses it.
-        let _ = tracing_subscriber::fmt()
-            .json()
-            .with_env_filter(push_gateway::log_filter(
-                tracing_subscriber::EnvFilter::new("trace"),
-            ))
-            .with_writer(move || Captured(Arc::clone(&writer)))
-            .try_init();
-        buffer
-    })
-}
-
-struct Captured(Arc<Mutex<Vec<u8>>>);
-
-impl io::Write for Captured {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
     }
 }
 
@@ -302,6 +274,7 @@ fn is_call(frame: &Body) -> bool {
             | Body::CallSync(_)
             | Body::PeerCallIce(_)
             | Body::PeerCallRenegotiate(_)
+            | Body::PeerCallCamera(_)
     )
 }
 
@@ -341,17 +314,25 @@ async fn connect(gateway: SocketAddr) -> Socket {
 /// Connects and identifies advertising calls; returns once `Ready` offered calls, with
 /// the device's `CallSync`.
 async fn calls_sync(stack: &Stack, gateway: usize, user: Uuid, device: Uuid) -> (Socket, CallSync) {
+    let calls = [Capability::Calls.into()];
+    sync_with(stack, gateway, (user, device), &calls).await
+}
+
+/// The same with these capabilities, which `Ready` must offer.
+async fn sync_with(
+    stack: &Stack,
+    gateway: usize,
+    (user, device): (Uuid, Uuid),
+    capabilities: &[i32],
+) -> (Socket, CallSync) {
     let mut socket = connect(stack.gateways[gateway]).await;
     let (token, _) = stack.issuer.issue(user, device, now());
-    send(
-        &mut socket,
-        Body::Identify(Identify::new(token, vec![Capability::Calls.into()])),
-    )
-    .await;
+    let identify = Identify::new(token, capabilities.to_vec());
+    send(&mut socket, Body::Identify(identify)).await;
     let Body::Ready(ready) = next(&mut socket).await else {
         panic!("expected Ready");
     };
-    assert_eq!(ready.capabilities, vec![i32::from(Capability::Calls)]);
+    assert_eq!(ready.capabilities, capabilities);
     let Body::CallSync(sync) = next_call(&mut socket).await else {
         panic!("expected CallSync");
     };

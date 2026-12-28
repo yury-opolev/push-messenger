@@ -98,6 +98,7 @@ impl Pair {
             user_id: id_bytes(self.bob.0.0),
             device_id: id_bytes(self.bob.1.0),
             connection_id: id_bytes(connection),
+            video_active: false,
         };
         self.service.attach(request).await.unwrap();
     }
@@ -107,6 +108,7 @@ impl Pair {
             user_id: id_bytes(from.0.0),
             device_id: id_bytes(from.1.0),
             frame: Some(frame),
+            video_active: false,
         };
         let reply = self.service.call(request).await.unwrap();
         assert!(reply.ended.is_none());

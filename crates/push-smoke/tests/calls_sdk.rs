@@ -4,6 +4,8 @@
 //! auth-svc, and fetch ICE servers in stun-only and TURN REST mode. Docker must be running.
 
 mod common;
+#[path = "calls_sdk/video.rs"]
+mod video;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};

@@ -27,6 +27,7 @@ fn end(answered_ms: Option<i64>, reason: EndReason) -> CallEnd {
         ended_ms: 9_900,
         reason,
         by_agent: false,
+        media: MediaKind::Audio,
     }
 }
 

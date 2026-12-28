@@ -4,6 +4,25 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+## 0.1.7
+
+### Added
+
+- **Video in 1:1 calls.** A call can start as a video call, and each person can switch their camera
+  on and off in any call between two devices that show video. The first offer and answer stay audio
+  only. One `CallRenegotiate` then adds the video line, and the new frame `CallCamera` says when a
+  camera goes on or off. Video goes from device to device like sound: the server never sees it.
+  - A client asks for it with `CAPABILITY_VIDEO_CALLS` (8), beside `CAPABILITY_CALLS`. Every other
+    client, push-sdk and the agents get the same frames as before.
+  - New on the wire: client frame 18 `call_camera`, server frame 59 `peer_call_camera`,
+    `CallIncoming.takes_video`, `CallAccepted.takes_video`, `CallState.peer_camera_on` and
+    `CallState.takes_video`. `CallInvite.media` can now be `[AUDIO, VIDEO]`.
+  - The web push of a call has `"video": true` for a video call. Its size stays the same.
+  - `GET /v1/calls` and `GET /v1/agents/{agent_id}/calls` return `"media"`: `"audio"` or `"video"`.
+  - Migration 0039 adds one column to the call history. The calls from before it are `audio`.
+  - Relayed calls with cameras use far more of the relay. Check `calls.turn.internal.quotas` if you
+    lowered it for sound. See [video in calls](docs/calls.md#20-video).
+
 ## 0.1.6
 
 ### Fixed

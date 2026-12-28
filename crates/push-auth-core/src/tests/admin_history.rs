@@ -199,6 +199,7 @@ impl AgentOwnerApi for Recording {
             duration_s: 0,
             outcome: "missed",
             started_by_agent: true,
+            media: "audio",
             cursor: CallCursor {
                 ended_at: 1_790_000_030_000_000,
                 call_id: self.conversation,

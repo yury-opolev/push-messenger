@@ -27,6 +27,8 @@ pub(crate) struct Offer {
     pub(crate) reactions_active: bool,
     /// The same for unseen reactions, which need reactions too.
     pub(crate) reactions_seen_active: bool,
+    /// Calls are active, and both sides serve video in them.
+    pub(crate) video_active: bool,
     /// The user's audit status for `Ready`, while message-svc records for the audit trail.
     pub(crate) audit: Option<AuditSelf>,
     /// The file size limit and the user's storage left, for Ready when files are offered.
@@ -69,6 +71,7 @@ pub(crate) fn offer(
     asked(Capability::AgentActions);
     let reactions_active = asked(Capability::Reactions);
     let reactions_seen_active = reactions_active && asked(Capability::ReactionsSeen);
+    let video_active = calls_active && asked(Capability::VideoCalls);
     Offer {
         capabilities,
         calls_active,
@@ -77,6 +80,7 @@ pub(crate) fn offer(
         audit_active: advertised.contains(&i32::from(Capability::AuditDisclosure)),
         reactions_active,
         reactions_seen_active,
+        video_active,
         audit: response.audit,
         file_limits: (
             response.attachment_max_file_bytes,
@@ -94,6 +98,7 @@ impl Offer {
             audit: self.audit_active,
             reactions: self.reactions_active,
             reactions_seen: self.reactions_seen_active,
+            video: self.video_active,
         }
     }
 
@@ -167,6 +172,34 @@ mod tests {
         assert!(gateway_off.capabilities.is_empty() && !gateway_off.attachments_active);
         let svc_off = offer(true, true, &IdentifyResponse::default(), &[images]);
         assert!(svc_off.capabilities.is_empty() && !svc_off.attachments_active);
+    }
+
+    #[test]
+    fn video_is_active_only_with_calls_and_when_both_sides_list_it() {
+        let ids = [Capability::Calls, Capability::VideoCalls].map(i32::from);
+        let [calls, video] = ids;
+        let served = |capabilities: &[i32]| IdentifyResponse {
+            capabilities: capabilities.to_vec(),
+            ..IdentifyResponse::default()
+        };
+        let new = offer(true, false, &served(&ids), &ids);
+        assert_eq!(
+            new.capabilities,
+            [Capability::Calls, Capability::VideoCalls]
+        );
+        assert!(new.shown().video);
+
+        let without: [(bool, &[i32], &[i32]); 4] = [
+            (true, &ids, &[calls]),
+            (true, &[calls], &ids),
+            (true, &ids, &[video]),
+            (false, &ids, &ids),
+        ];
+        for (enabled, served_ids, advertised) in without {
+            let old = offer(enabled, false, &served(served_ids), advertised);
+            assert!(!old.capabilities.contains(&Capability::VideoCalls));
+            assert!(!old.shown().video);
+        }
     }
 
     #[test]

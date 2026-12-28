@@ -255,5 +255,6 @@ pub(crate) fn entry(row: &CallHistoryRow) -> CallHistoryEntry {
         duration_s: row.duration_s,
         outcome: wire::end_reason(row.outcome).into(),
         started_by_agent: row.started_by_agent,
+        media: wire::media_kind(row.media).into(),
     }
 }

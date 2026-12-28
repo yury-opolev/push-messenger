@@ -5,7 +5,7 @@
 
 use push_proto::v1::frame::Body;
 use push_proto::v1::{
-    AttachmentKind, ContentType, Deliver, Error, ErrorCode, Send as SendFrame, response,
+    AttachmentKind, CallMedia, ContentType, Deliver, Error, ErrorCode, Send as SendFrame, response,
 };
 use push_proto::{attachments_fallback_text, id_bytes};
 use serde::Deserialize;
@@ -23,6 +23,8 @@ pub struct Shown {
     pub reactions: bool,
     /// The same for which reactions the person has seen.
     pub reactions_seen: bool,
+    /// Without it, every call is an audio call for the client.
+    pub video: bool,
 }
 
 impl Shown {
@@ -47,6 +49,7 @@ impl Shown {
         match body {
             Body::ReactionEvent(_) => self.reactions,
             Body::ReactionsSeen(_) => self.reactions_seen,
+            Body::PeerCallCamera(_) => self.video,
             _ => true,
         }
     }
@@ -56,6 +59,11 @@ impl Shown {
         match &mut body {
             Body::Deliver(deliver) => self.rewrite(deliver),
             Body::Response(response) => self.rewrite_answer(response.body.as_mut()),
+            Body::CallIncoming(incoming) if !self.video => {
+                incoming.media = vec![CallMedia::Audio.into()];
+                incoming.takes_video = false;
+            }
+            Body::CallAccepted(accepted) => accepted.takes_video &= self.video,
             _ => {}
         }
         body
@@ -171,6 +179,7 @@ mod tests {
         Attachment, AttachmentKind, AttachmentRef, ConversationList, ConversationSummary,
         EntryKind, HistoryPage, Reaction, ReactionEvent, ReactionsSeen, Response,
     };
+    use push_proto::v1::{CallAccepted, CallCamera, CallIncoming};
 
     use super::*;
 
@@ -239,6 +248,7 @@ mod tests {
             audit: true,
             reactions: true,
             reactions_seen: true,
+            video: false,
         };
         let Body::Deliver(deliver) = shown.apply(Body::Deliver(deliver)) else {
             panic!("still a deliver");
@@ -285,6 +295,7 @@ mod tests {
             audit: true,
             reactions: true,
             reactions_seen: true,
+            video: false,
         };
         let send = |count: usize| SendFrame {
             client_msg_id: vec![9; 16],
@@ -391,6 +402,7 @@ mod tests {
             audit: true,
             reactions: true,
             reactions_seen: true,
+            video: false,
         };
         let Body::Response(page) = shown.apply(Body::Response(page)) else {
             panic!("still a response");
@@ -446,6 +458,7 @@ mod tests {
             audit: true,
             reactions,
             reactions_seen: reactions,
+            video: false,
         };
         for (body, before) in with.iter().zip(before) {
             let old = push_proto::encode_frame(client(false).apply(body.clone()));
@@ -479,6 +492,7 @@ mod tests {
             audit: true,
             reactions: true,
             reactions_seen,
+            video: false,
         };
         let with = list(Some(ReactionEvent::default()), 3);
         let old = push_proto::encode_frame(client(false).apply(with.clone()));
@@ -511,6 +525,7 @@ mod tests {
             audit: false,
             reactions: true,
             reactions_seen: true,
+            video: false,
         };
         let Body::Deliver(text) = old.apply(Body::Deliver(system(RECORDED))) else {
             panic!("still a deliver");
@@ -535,6 +550,7 @@ mod tests {
             audit: true,
             reactions: true,
             reactions_seen: true,
+            video: false,
         };
         let original = Body::Deliver(system(RECORDED));
         assert_eq!(new.apply(original.clone()), original);
@@ -549,5 +565,41 @@ mod tests {
         }
         let other = Body::Pong(push_proto::v1::Pong {});
         assert_eq!(new.apply(other.clone()), other);
+    }
+
+    #[test]
+    fn a_client_without_video_gets_the_call_frames_from_before_it() {
+        let client = |video: bool| Shown {
+            attachments: true,
+            files: true,
+            audit: true,
+            reactions: true,
+            reactions_seen: true,
+            video,
+        };
+        let media = |kinds: &[CallMedia]| kinds.iter().copied().map(i32::from).collect();
+        let ring = |media, takes_video| {
+            Body::CallIncoming(CallIncoming {
+                media,
+                takes_video,
+                ..CallIncoming::default()
+            })
+        };
+        let answered = |takes_video| {
+            Body::CallAccepted(CallAccepted {
+                takes_video,
+                ..CallAccepted::default()
+            })
+        };
+        let video_ring = ring(media(&[CallMedia::Audio, CallMedia::Video]), true);
+        let sound_ring = ring(media(&[CallMedia::Audio]), false);
+
+        for frame in [video_ring.clone(), answered(true), answered(false)] {
+            assert_eq!(client(true).apply(frame.clone()), frame);
+        }
+        assert_eq!(client(false).apply(video_ring), sound_ring);
+        assert_eq!(client(false).apply(answered(true)), answered(false));
+        let camera = Body::PeerCallCamera(CallCamera::default());
+        assert!(client(true).takes(&camera) && !client(false).takes(&camera));
     }
 }

@@ -1,9 +1,9 @@
-# Voice calls
+# Voice and video calls
 
-1:1 WebRTC audio calls between accepted contacts (and between an owned agent and its
+1:1 WebRTC calls between accepted contacts (and between an owned agent and its
 owner), signalled over the existing `push.v1` WebSocket. The server carries signalling
-only: SDP offers and answers and ICE candidates travel through it, the audio goes peer to
-peer (Opus, DTLS-SRTP end to end) and the server never sees it. Design:
+only: SDP offers and answers and ICE candidates travel through it, sound and picture go peer to
+peer (DTLS-SRTP end to end) and the server never sees them. Design:
 [spec 2026-11-03](superpowers/specs/2026-11-03-voice-calls-design.md). Where this guide
 and the spec differ, this guide describes what the code does.
 
@@ -26,12 +26,14 @@ and the spec differ, this guide describes what the code does.
 - [17. Release notes and upgrade guide](#17-release-notes-and-upgrade-guide)
 - [18. push-sdk](#18-push-sdk)
 - [19. Media helper](#19-media-helper)
+- [20. Video](#20-video)
 
 ## 1. Status
 
 | Part | Status |
 |---|---|
 | Signalling (the frames below, the call engine in message-svc, the gateway relay) | available in this release, **off by default** |
+| Video: calls that start as video calls, and a camera that each person switches on and off ([§20](#20-video)) | available with calls, for clients that ask for it. Not in the example page, push-sdk or the agents. |
 | TURN credentials API (`GET /v1/calls/ice-servers`), the chart's coturn and `calls.turn` ([§13](#13-turn)) | available in this release, with calls |
 | Call history (`GET /v1/calls`, `DELETE /v1/calls/{call_id}`, `CallHistoryChanged`, retention) | available in this release ([§12](#12-call-history)) |
 | Browser recipe: a reference page ([`docs/examples/calls`](examples/calls)), its Playwright smoke test and the interoperability checklist ([§14](#14-browser-recipe), [§15](#15-testing-browser-smoke-interoperability-load)) | available in this release |
@@ -60,7 +62,7 @@ short, a browser client:
 lines ([§14](#14-browser-recipe)).
 
 Clients get their ICE servers (STUN and TURN, with short-lived credentials) from
-`GET /v1/calls/ice-servers` ([§13.1](#131-the-api)). Video, group calls and recording are
+`GET /v1/calls/ice-servers` ([§13.1](#131-the-api)). Group calls and recording are
 not available; the wire leaves room for them (spec §4.8).
 
 A call can also ring in a browser whose web app is closed. That is web push, it is off by
@@ -91,6 +93,9 @@ See [§10](#10-configuration) for the other values.
   with `CallEnded UNREACHABLE`. With [web push](web-push.md) on, a device that subscribed
   rings without a connection.
 - Old clients never receive call frames: they do not advertise the capability.
+- A client that can show video lists `CAPABILITY_VIDEO_CALLS` too. `Ready` lists it only for a client
+  that asked, and only when message-svc serves it. A connection with both is **video-active**
+  ([§20](#20-video)).
 
 ## 4. Wire frames
 
@@ -106,13 +111,14 @@ never by `Error`):
 
 | Frame | # | Sent by | Effect |
 |---|---|---|---|
-| `call_invite` (`CallInvite`) | 11 | the caller's device | calls a contact with an audio-only offer; rings their devices, or is answered `CallEnded BUSY`/`UNREACHABLE` |
+| `call_invite` (`CallInvite`) | 11 | the caller's device | calls a contact, as an audio or a video call, with an audio-only offer; rings their devices, or is answered `CallEnded BUSY`/`UNREACHABLE` |
 | `call_accept` (`CallAccept`) | 12 | a ringing callee device | answers with the SDP answer; the first accept wins |
 | `call_decline` (`CallDecline`) | 13 | a ringing callee device | refuses the call, reason `DECLINED` (default) or `BUSY` |
 | `call_cancel` (`CallCancel`) | 14 | the caller's device | withdraws a ringing call |
 | `call_ice` (`CallIce`) | 15 | a party device | one trickled candidate, or `end_of_candidates` |
 | `call_hangup` (`CallHangup`) | 16 | a party device | ends the call, reason `COMPLETED` (default) or `FAILED`; while ringing it cancels (caller) or declines (callee) |
-| `call_renegotiate` (`CallRenegotiate`) | 17 | a party device, active calls only | a new offer or answer (ICE restart, later media changes) |
+| `call_renegotiate` (`CallRenegotiate`) | 17 | a party device, active calls only | a new offer or answer (ICE restart, the video line) |
+| `call_camera` (`CallCamera`) | 18 | a party device, active calls that take video only | the camera of this side is on or off |
 
 Server to client (only calls-active connections receive them):
 
@@ -127,10 +133,12 @@ Server to client (only calls-active connections receive them):
 | `call_history_changed` (`CallHistoryChanged`) | 52 | every calls-active device of the user, when a call of theirs ended or they hid one ([§12](#12-call-history)) |
 | `peer_call_ice` (`CallIce`) | 50 | the other party's device: a candidate the peer sent, relayed as is |
 | `peer_call_renegotiate` (`CallRenegotiate`) | 51 | the other party's device: a renegotiation the peer sent, relayed as is |
+| `peer_call_camera` (`CallCamera`) | 59 | the other party's device, if it is video-active: the peer's camera went on or off |
 
 A `CallSync` lists `CallState` entries: `call_id`, `peer_user_id`, `direction` (`IN` or
 `OUT`), `status` (`RINGING` or `ACTIVE`), `media`, the offer (incoming ringing calls
-only), `expires_at`/`expires_in_ms` (ringing only), `answered_at` (active only) and
+only), `expires_at`/`expires_in_ms` (ringing only), `answered_at` (active only),
+`peer_camera_on` (active only), `takes_video` and
 `this_device` (the call's device on this side is this device: the caller's device for an
 outgoing call, the answering device for an active incoming one, or a ringing device).
 
@@ -147,7 +155,7 @@ fields can be absent, which is not the same as zero.
 | `CallInvite` | `call_id` (1) | bytes | a new UUIDv7 chosen by the caller |
 | | `callee_user_id` (2) | bytes | the user to call (not yourself) |
 | | `offer_sdp` (3) | string | the SDP offer, audio only, ≤ 16384 bytes |
-| | `media` (4) | `repeated CallMedia` | exactly `[CALL_MEDIA_AUDIO]` |
+| | `media` (4) | `repeated CallMedia` | exactly `[CALL_MEDIA_AUDIO]`, or exactly `[CALL_MEDIA_AUDIO, CALL_MEDIA_VIDEO]` for a video call from a video-active connection |
 | `CallAccept` | `call_id` (1), `answer_sdp` (2) | bytes, string | the SDP answer, audio only, ≤ 16384 bytes |
 | `CallDecline` | `call_id` (1), `reason` (2, optional) | bytes, `CallEndReason` | `DECLINED` (default) or `BUSY` |
 | `CallCancel` | `call_id` (1) | bytes | |
@@ -159,11 +167,14 @@ fields can be absent, which is not the same as zero.
 | | `username_fragment` (6, optional) | string | `RTCIceCandidate.usernameFragment`, ≤ 256 bytes; tells candidates of an ICE restart apart |
 | `CallHangup` | `call_id` (1), `reason` (2, optional) | bytes, `CallEndReason` | `COMPLETED` (default) or `FAILED` |
 | `CallRenegotiate` (also `peer_call_renegotiate`) | `call_id` (1), `sdp` (2), `type` (3) | bytes, string, `CallSdpType` | `CALL_SDP_TYPE_OFFER` or `CALL_SDP_TYPE_ANSWER` |
+| `CallCamera` (also `peer_call_camera`) | `call_id` (1), `is_on` (2) | bytes, bool | the camera of the sender's side |
 | `CallIncoming` | `call_id` (1), `caller_user_id` (2) | bytes | |
-| | `offer_sdp` (3), `media` (4) | string, `repeated CallMedia` | the caller's offer |
+| | `offer_sdp` (3), `media` (4) | string, `repeated CallMedia` | the caller's offer. `media` also has `CALL_MEDIA_VIDEO` when the call was started as a video call |
 | | `expires_at` (5) | int64 | ringing ends (µs since the epoch, server clock): display only |
 | | `expires_in_ms` (6) | uint32 | ringing lasts this long from receipt: use it for the timer |
+| | `takes_video` (7) | bool | the caller's device and this connection can both show video; also for an audio call |
 | `CallAccepted` | `call_id` (1), `answer_sdp` (2), `answered_device_id` (3) | bytes, string, bytes | the callee's answer and the device that gave it |
+| | `takes_video` (4) | bool | the caller's and the answering device can both show video |
 | `CallTaken` | `call_id` (1) | bytes | another device of yours answered |
 | `CallEnded` | `call_id` (1), `reason` (2), `duration_s` (3, optional) | bytes, `CallEndReason`, uint32 | `duration_s` only for answered calls |
 | `CallError` | `call_id` (1), `code` (2), `message` (3), `retryable` (4), `retry_after_s` (5, optional) | bytes, `ErrorCode`, string, bool, uint32 | [§5](#5-error-codes) |
@@ -173,13 +184,15 @@ fields can be absent, which is not the same as zero.
 | | `expires_at` (7), `expires_in_ms` (8) (optional) | int64, uint32 | ringing only |
 | | `answered_at` (9, optional) | int64 | active only |
 | | `this_device` (10) | bool | this device is the call's device on this side |
+| | `peer_camera_on` (11) | bool | active only: the other party's camera is on |
+| | `takes_video` (12) | bool | active: as in `CallAccepted`, for both parties. Ringing and incoming: as in `CallIncoming`. Ringing and outgoing: false |
 | `CallHistoryChanged` | `latest_ended_at` (1, optional) | int64 | [§12](#12-call-history) |
 
-Enums: `Capability` (`CAPABILITY_CALLS` = 1), `CallMedia` (`AUDIO` = 1; `VIDEO` = 2 is
-refused in this release), `CallEndReason` (`COMPLETED` 1, `MISSED` 2, `DECLINED` 3,
+Enums: `Capability` (`CAPABILITY_CALLS` = 1, `CAPABILITY_VIDEO_CALLS` = 8), `CallMedia`
+(`AUDIO` = 1, `VIDEO` = 2), `CallEndReason` (`COMPLETED` 1, `MISSED` 2, `DECLINED` 3,
 `CANCELLED` 4, `BUSY` 5, `FAILED` 6, `UNREACHABLE` 7), `CallSdpType` (`OFFER` 1, `ANSWER`
 2), `CallDirection` (`IN` 1, `OUT` 2), `CallStatus` (`RINGING` 1, `ACTIVE` 2). Treat
-unknown enum values and unknown frames as "ignore": later releases add values (video,
+unknown enum values and unknown frames as "ignore": later releases add values (such as
 group calls) without breaking older clients.
 
 ## 5. Error codes
@@ -191,12 +204,12 @@ group calls) without breaking older clients.
 | `ERROR_CODE_ALREADY_ANSWERED` | 27 | `CallAccept` or `CallCancel` after a callee device answered | no |
 | `ERROR_CODE_CALL_NOT_FOUND` | 28 | no such call for this device in this role: unknown, ended, another user's, or a frame the device may not send (for example `CallRenegotiate` while ringing, `CallIce` from a callee device before its accept). One answer for all: drop the call. It can overtake `CallEnded`: release the media, then wait briefly for the reason ([§7](#7-client-rules)) | no |
 | `ERROR_CODE_IN_CALL` | 29 | the caller already has a call, ringing or active, on any of their devices | no |
-| `ERROR_CODE_CALL_LIMIT` | 30 | the call's cap of `CallIce` or `CallRenegotiate` frames is reached ([§8](#8-limits)) | no |
+| `ERROR_CODE_CALL_LIMIT` | 30 | the call's cap of `CallIce`, `CallRenegotiate` or `CallCamera` frames is reached ([§8](#8-limits)) | no |
 | `ERROR_CODE_NOT_CONTACT` | 6 | not an accepted contact, a block either way, an agent rule, or no such user: indistinguishable | no |
 | `ERROR_CODE_NOT_ALLOWED` | 31 | a call between two agents that are accepted contacts: agents talk in messages and cards only ([agent connections](superpowers/specs/2026-11-06-agent-connections-and-owner-view.md), D8); agents that are not contacts get `NOT_CONTACT` like anyone else | no |
 | `ERROR_CODE_NOT_ALLOWED_BY_OWNER` | 34 | an owned agent's call to a person who is its accepted contact while its owner's call policy is `off` (the default) ([proactive agents](superpowers/specs/2026-11-09-proactive-agents.md)) | no: the owner changes the policy |
 | `ERROR_CODE_WAITING_FOR_OWNER` | 33 | the same under the `ask` policy: a waiting action is stored and `CallError.action_id` names it | once the owner approves it: the agent may ring that person once within 15 minutes |
-| `ERROR_CODE_INVALID` | 2 | malformed ids, a `call_id` that is not a UUIDv7, calling oneself, a bad or oversize SDP, video, a bad candidate, a reason the frame does not allow, the same `call_id` invited by another device | no |
+| `ERROR_CODE_INVALID` | 2 | malformed ids, a `call_id` that is not a UUIDv7, calling oneself, a bad or oversize SDP, video where it is not possible ([§20](#20-video)), a bad candidate, a reason the frame does not allow, the same `call_id` invited by another device | no |
 | `ERROR_CODE_RATE_LIMITED` | 23 | too many `CallInvite` per hour, with `retry_after_s` | yes, after `retry_after_s` |
 | `ERROR_CODE_NOT_AVAILABLE` | 24 | calls are not offered on this connection (not calls-active) | no |
 | `ERROR_CODE_UNAVAILABLE` | 9 | Redis or message-svc unavailable, or too many concurrent changes to the call | yes |
@@ -492,11 +505,12 @@ sequenceDiagram
 
 | Limit | Value | Refused with |
 |---|---|---|
-| SDP (offer, answer, renegotiation) | at most 16 KiB (16384 bytes) of UTF-8; lines `<letter>=<value>`, first line `v=0`; at least one `m=audio` and no other `m=` kind (audio only) | `INVALID` |
+| SDP (offer, answer, renegotiation) | at most 16 KiB (16384 bytes) of UTF-8; lines `<letter>=<value>`, first line `v=0`; at least one `m=audio` and no other `m=` kind. A renegotiation may also hold one `m=video` when the call takes video | `INVALID` |
 | ICE candidate | at most 512 bytes of printable ASCII starting with `candidate:` (or empty with `end_of_candidates`); `sdp_mid` at most 32 bytes, `username_fragment` at most 256 | `INVALID` |
 | `CallIce` per side per call | 200 | `CALL_LIMIT` |
 | Caller `CallIce` buffered before the answer | 32 | `CALL_LIMIT` |
 | `CallRenegotiate` per side per call | 20 | `CALL_LIMIT` |
+| `CallCamera` per side per call, also when the state is the same | 200 | `CALL_LIMIT` |
 | `CallInvite` per user per hour, refused or not | `calls.attemptsPerHour` (30) | `RATE_LIMITED` with `retry_after_s` |
 | Calls per user | one, ringing or active, across all devices | `IN_CALL` (caller) or `CallEnded BUSY` (callee) |
 
@@ -512,8 +526,16 @@ history read only through `GET /v1/agents/{agent_id}/calls` ([agent connections]
 
 ## 9. Privacy
 
-- The server never sees media: audio goes peer to peer, encrypted end to end by
+- The server never sees media: sound and picture go peer to peer, encrypted end to end by
   DTLS-SRTP.
+- With video the server knows three more facts: whether a call was started as a video call,
+  whether each device can show video, and whether a camera is on. The last two are only in the
+  call's Redis record. The history keeps one word, `audio` or `video`.
+- Camera changes are not logged, and the audit lines of a call do not mention video. When the
+  gateway closes a connection for too many frames, it logs how many of each kind came. It counts
+  `CallCamera` there as `call_renegotiate`.
+- `takes_video` tells the person who is called that the caller's app can show video. It says
+  nothing about a camera.
 - It relays SDP and ICE candidates as opaque strings, after the contact policy, and only
   to the call's devices: the offer to the callee's ringing devices (in `CallIncoming` and
   `CallSync`), the answer to the caller's device, the callee's candidates only after the
@@ -529,8 +551,8 @@ history read only through `GET /v1/agents/{agent_id}/calls` ([agent connections]
 - `iceTransportPolicy: "relay"` with the servers of `GET /v1/calls/ice-servers` keeps
   both sides' IP addresses from each other (the peer sees only the relay). TURN
   credentials name the user they were minted for and are never logged.
-- Call history holds ids, times, direction, duration and outcome only (never SDP,
-  candidates or addresses). Each participant has a row of their own; only they read or hide
+- Call history holds ids, times, direction, duration, outcome and `audio` or `video` only (never
+  SDP, candidates or addresses). Each participant has a row of their own; only they read or hide
   it ([§12](#12-call-history)). Rows are deleted after `calls.historyDays` (90 days).
 
 ## 10. Configuration
@@ -600,7 +622,7 @@ Labels are reasons, codes and frame kinds only, never call content.
 | `push_calls_ended_total` | counter | `reason`: completed, missed, declined, cancelled, busy, failed, unreachable |
 | `push_call_frames_refused_total` | counter | `code`: not_contact, call_not_found, invalid, already_answered, in_call, call_limit, unavailable |
 | `push_call_setup_seconds` | histogram | — (an accept received → `CallAccepted` published) |
-| `push_call_signal_seconds` | histogram | `frame`: invite, accept, decline, cancel, ice, hangup, renegotiate (time to handle and publish a call frame) |
+| `push_call_signal_seconds` | histogram | `frame`: invite, accept, decline, cancel, ice, hangup, renegotiate, camera (time to handle and publish a call frame) |
 | `push_calls_live` | gauge | — (calls ringing or active; absent while Redis does not answer) |
 | `push_call_history_rows_deleted_total` | counter | — (rows deleted by the retention purge; also with calls disabled) |
 | `push_call_history_write_failures_total` | counter | — (ended calls whose history rows could not be stored after 3 attempts; also with calls disabled) |
@@ -656,6 +678,7 @@ hide, **newest first** (by end time, then call id):
       "duration_s": 121,
       "outcome": "completed",
       "started_by_agent": false,
+      "media": "audio",
       "cursor": "MTc2MjE5MTc5MDg3NzAwMDowMTkzN2E0ZS0…"
     }
   ],
@@ -674,6 +697,7 @@ hide, **newest first** (by end time, then call id):
 | `duration_s` | whole seconds from the answer to the end; `0` for calls never answered |
 | `outcome` | `completed`, `missed`, `declined`, `cancelled`, `busy`, `failed` or `unreachable` (as `CallEnded.reason`) |
 | `started_by_agent` | `true` when the caller was an owned agent ([proactive agents](superpowers/specs/2026-11-09-proactive-agents.md)) |
+| `media` | `video` when the call was started as a video call, also when nobody answered, or when a camera was on during it. Else `audio`. Both participants see the same |
 | `cursor` | this call's position, for `before` and `since` |
 | `next` | present only when the page is full (`limit` calls): the last call's cursor; ask again with `before=<next>` for older calls |
 
@@ -727,8 +751,10 @@ change.
 ### Storage and privacy
 
 - The rows live in message-svc's database (`messaging.call_history`, migration
-  `0008_call_history.sql`, a new table only). They hold ids, times, direction, duration
-  and outcome: never SDP, candidates or IP addresses.
+  `0008_call_history.sql`, a new table only). They hold ids, times, direction, duration,
+  outcome and media: never SDP, candidates or IP addresses.
+- Migration `0039_call_media.sql` adds the column `media`. It does not rewrite the table. The
+  calls from before it are `audio`.
 - `GET` reads only the rows of the user in the access token; `DELETE` sets the hidden
   time on that user's row only. There is no way to name another user.
 - A failed write (the database unavailable) is retried three times, then logged with the
@@ -1002,6 +1028,11 @@ With `calls.enabled`, `mode: internal` and `internal.enabled`, the chart renders
   `deploy/docker/coturn.Dockerfile` (pushed to kind's local registry, pinned by digest:
   `-CoturnImage <ref> -CopyBinary $false`), installed without the copy init container;
   the upgrade switches to the init container path.
+
+**Room for video.** A relayed call with cameras uses far more than one with sound. Plan about
+300 kB/s each way for a camera at 720p, against about 10 kB/s for sound. This is an estimate, not a
+measurement. The default `quotas.maxBps` of 512000 leaves room for it. A value chosen for sound,
+such as 32000, does not.
 
 **Operating internal TURN.** The upstream image gives `/usr/bin/turnserver` the file
 capability `cap_net_bind_service=ep` (so it can bind ports below 1024 as a non-root
@@ -1474,7 +1505,7 @@ gathered, the pair selected, and bytes sent and received per direction.
 | Call ends `FAILED` after ~30 s while audio was fine | the signalling connection dropped and did not come back | the app must reconnect the WebSocket while in a call (and refresh its token); half-open sockets count from detection (up to 2.5 heartbeats) |
 | `CALL_LIMIT` | more than 200 ICE frames or 20 renegotiations per side | stop restarting in a loop; restarts need backoff |
 | `RATE_LIMITED` on invite | `calls.attemptsPerHour` reached | wait `retry_after_s` |
-| `INVALID` on invite or accept | SDP over 16 KiB, a video line, or a non-UUIDv7 id | audio-only tracks; trickle ICE keeps candidates out of the SDP |
+| `INVALID` on invite or accept | SDP over 16 KiB, a video line, or a non-UUIDv7 id | audio-only tracks, also for a video call ([§20](#20-video)); trickle ICE keeps candidates out of the SDP |
 
 ## 17. Release notes and upgrade guide
 
@@ -1771,3 +1802,77 @@ PUSH_CALLS_MEDIA=1 cargo test -p push-smoke --test calls_media -- --nocapture
 without running. push-sdk's own unit tests (run by `cargo test --workspace`) cover the
 resampler, Opus, the ICE server URLs, the STUN binding and two helpers talking over host
 candidates with an in-memory signalling wire.
+
+## 20. Video
+
+Two people can switch their cameras on and off in a call, and a call can start as a video call.
+Both need a client that lists `CAPABILITY_VIDEO_CALLS`. For every other client, and for agents, each
+call is an audio call as before.
+
+### 20.1 In short
+
+```mermaid
+sequenceDiagram
+    participant A as Caller (video-active)
+    participant S as Server
+    participant B as Callee (video-active)
+    A->>S: CallInvite (media AUDIO, VIDEO, audio-only offer)
+    S->>B: CallIncoming (media AUDIO, VIDEO, takes_video)
+    B->>S: CallAccept (audio-only answer)
+    S->>A: CallAccepted (takes_video)
+    A->>S: CallRenegotiate (offer with one video line)
+    S->>B: peer_call_renegotiate
+    B->>S: CallRenegotiate (answer)
+    S->>A: peer_call_renegotiate
+    A->>S: CallCamera (is_on)
+    S->>B: peer_call_camera (is_on)
+    Note over A,B: each camera goes on and off with replaceTrack and one CallCamera
+```
+
+1. **Start.** `media` is `[AUDIO, VIDEO]` for a video call. The first offer and the first answer are
+   audio only in every call, so an old client can always answer.
+2. **Ring.** Show a video call when `CallIncoming.media` has `VIDEO`. When `takes_video` is false,
+   do not open the camera: nobody would see it.
+3. **Add the video line once.** When `CallAccepted.takes_video` is true, the caller sends one
+   `CallRenegotiate` with one `m=video` line. Add a video transceiver without a track for it.
+4. **Switch a camera.** Give the track to the sender with `replaceTrack`, or take it away with
+   `replaceTrack(null)`, and send `CallCamera`. This needs no new offer.
+5. **Come back.** After a reconnect, `CallState` has `takes_video` and `peer_camera_on`. Send your own
+   `CallCamera` again.
+
+This order was tried in Chromium. Firefox and Safari were not tried.
+
+### 20.2 The rules
+
+- **Who takes video.** A call takes video when both the caller's device and the answering device are
+  video-active. The server decides it at the answer and keeps it with the call.
+- **Audio calls take video too.** `takes_video` does not depend on how the call was started.
+- **`media` never changes.** It says how the call was started, for the whole life of the call.
+- **Cameras are off at the answer.** Send `CallCamera` after the answer if yours is on.
+- **A repeated `CallCamera`** with the same state changes nothing and is not relayed. It still counts
+  towards the 200 frames of a side.
+- **A connection that is not video-active** always sees `[AUDIO]`, `takes_video` false and
+  `peer_camera_on` false. It gets no `peer_call_camera`.
+
+| Frame | When | Answer |
+|---|---|---|
+| `CallInvite` with `VIDEO` | the connection is not video-active | `INVALID`, "video is not available" |
+| `CallInvite` or `CallAccept` | the SDP has a video line | `INVALID`, "video is not available" |
+| `CallRenegotiate` | a video line in a call that does not take video, or two of them | `INVALID`, "video is not available" |
+| `CallCamera` | the call does not take video | `INVALID`, "video is not available" |
+| `CallCamera` | the call still rings, or the device is no party of it | `CALL_NOT_FOUND` |
+| `CallCamera` | the 201st of this side | `CALL_LIMIT` |
+
+### 20.3 During an upgrade
+
+Old and new replicas can run side by side. `Ready` lists the capability only when both the gateway
+and message-svc of this connection serve it. An older gateway shows every call as an audio call.
+
+A video call that runs keeps its video when an older message-svc handles something of it. Three
+things can still go wrong until every replica is new:
+
+- A call that an older message-svc starts or answers takes no video until it ends. `takes_video` is
+  then false, as in a call with an older client.
+- An older message-svc refuses a video line and `CallCamera`. When `takes_video` was true, send the
+  frame again a little later.
+- An older message-svc that writes the end of the call to the history writes `audio`.

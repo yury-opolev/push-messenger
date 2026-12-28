@@ -4,7 +4,8 @@
 use prost::Message;
 use push_domain::calls::{
     CallDirection, CallEvent, CallInputError, CallRecord, CallState, CallView, Candidate,
-    CandidateInput, Delivery, EndReason, check_candidate, check_sdp,
+    CandidateInput, Delivery, EndReason, MediaKind, Video, check_candidate, check_sdp,
+    check_sdp_with_video,
 };
 use push_domain::{DeviceId, UserId};
 use push_proto::internal::v1::{
@@ -24,33 +25,60 @@ pub(crate) struct Invite {
     pub call_id: Uuid,
     pub callee: UserId,
     pub offer: String,
+    pub video: Video,
 }
 
-/// Checks a `CallInvite`: a UUIDv7 call id, a callee id, exactly audio, an audio-only offer.
-pub(crate) fn invite(frame: v1::CallInvite) -> Result<Invite, Status> {
+/// Checks a `CallInvite`: a UUIDv7 call id, a callee id, the media and an audio-only offer. Only
+/// a `video_active` connection may start a video call.
+pub(crate) fn invite(frame: v1::CallInvite, video_active: bool) -> Result<Invite, Status> {
     let call_id = call_id(&frame.call_id)?;
     if call_id.get_version_num() != 7 {
         return Err(invalid("call_id: must be a UUIDv7"));
     }
     let callee = parse_id(&frame.callee_user_id, "callee_user_id", UserId)?;
-    if frame.media.contains(&(CallMedia::Video as i32)) {
-        return Err(invalid("video is not available"));
-    }
-    if frame.media != [CallMedia::Audio as i32] {
-        return Err(invalid("media: must be exactly [CALL_MEDIA_AUDIO]"));
-    }
+    let is_video = is_video(&frame.media, video_active)?;
     sdp("offer_sdp", &frame.offer_sdp)?;
     Ok(Invite {
         call_id,
         callee,
         offer: frame.offer_sdp,
+        video: Video::invited(is_video, video_active),
     })
 }
 
+/// Whether an invite with `media` starts a video call.
+fn is_video(media: &[i32], video_active: bool) -> Result<bool, Status> {
+    const AUDIO: i32 = CallMedia::Audio as i32;
+    const VIDEO: i32 = CallMedia::Video as i32;
+    match media {
+        [AUDIO] => Ok(false),
+        [AUDIO, VIDEO] if video_active => Ok(true),
+        media if media.contains(&VIDEO) && !video_active => Err(no_video()),
+        _ if video_active => Err(invalid(
+            "media: must be exactly [CALL_MEDIA_AUDIO] or [CALL_MEDIA_AUDIO, CALL_MEDIA_VIDEO]",
+        )),
+        _ => Err(invalid("media: must be exactly [CALL_MEDIA_AUDIO]")),
+    }
+}
+
+/// The refusal of anything with video where it is not served.
+pub(crate) fn no_video() -> Status {
+    invalid("video is not available")
+}
+
+/// The media of a call for a device that can show video.
+fn media(is_video: bool) -> Vec<i32> {
+    let video = is_video.then_some(CallMedia::Video);
+    let all = std::iter::once(CallMedia::Audio).chain(video);
+    all.map(i32::from).collect()
+}
+
 /// Checks a call frame other than `CallInvite` from `device`: its call id and the event.
+/// `video_active`: whether its connection can show video.
 pub(crate) fn frame_event(
     device: DeviceId,
     frame: call_request::Frame,
+    video_active: bool,
 ) -> Result<(Uuid, CallEvent), Status> {
     match frame {
         call_request::Frame::Invite(_) => Err(invalid("an invite is not a frame of a call")),
@@ -59,6 +87,7 @@ pub(crate) fn frame_event(
             let event = CallEvent::Accept {
                 device,
                 answer: accept.answer_sdp,
+                video: video_active,
             };
             Ok((call_id(&accept.call_id)?, event))
         }
@@ -105,21 +134,34 @@ pub(crate) fn frame_event(
                 CallEvent::Hangup { device, failed },
             ))
         }
-        call_request::Frame::Renegotiate(renegotiate) => {
-            let offer = match CallSdpType::try_from(renegotiate.r#type) {
-                Ok(CallSdpType::Offer) => true,
-                Ok(CallSdpType::Answer) => false,
-                _ => return Err(invalid("type: must be OFFER or ANSWER")),
-            };
-            sdp("sdp", &renegotiate.sdp)?;
-            let event = CallEvent::Renegotiate {
-                device,
-                sdp: renegotiate.sdp,
-                offer,
-            };
-            Ok((call_id(&renegotiate.call_id)?, event))
+        call_request::Frame::Renegotiate(frame) => renegotiation(device, frame),
+        call_request::Frame::Camera(camera) => {
+            let is_on = camera.is_on;
+            Ok((
+                call_id(&camera.call_id)?,
+                CallEvent::Camera { device, is_on },
+            ))
         }
     }
+}
+
+/// Checks a `CallRenegotiate`. Whether the call takes a video line is for the call to say.
+fn renegotiation(
+    device: DeviceId,
+    frame: v1::CallRenegotiate,
+) -> Result<(Uuid, CallEvent), Status> {
+    let offer = match CallSdpType::try_from(frame.r#type) {
+        Ok(CallSdpType::Offer) => true,
+        Ok(CallSdpType::Answer) => false,
+        _ => return Err(invalid("type: must be OFFER or ANSWER")),
+    };
+    check_sdp_with_video(&frame.sdp).map_err(|error| sdp_refused("sdp", error))?;
+    let event = CallEvent::Renegotiate {
+        device,
+        sdp: frame.sdp,
+        offer,
+    };
+    Ok((call_id(&frame.call_id)?, event))
 }
 
 /// The metric label of a frame.
@@ -132,6 +174,7 @@ pub(crate) fn signal_frame(frame: &call_request::Frame) -> SignalFrame {
         call_request::Frame::Ice(_) => SignalFrame::Ice,
         call_request::Frame::Hangup(_) => SignalFrame::Hangup,
         call_request::Frame::Renegotiate(_) => SignalFrame::Renegotiate,
+        call_request::Frame::Camera(_) => SignalFrame::Camera,
     }
 }
 
@@ -141,10 +184,14 @@ pub(crate) fn call_id(bytes: &[u8]) -> Result<Uuid, Status> {
 }
 
 fn sdp(field: &str, sdp: &str) -> Result<(), Status> {
-    check_sdp(sdp).map_err(|error| match error {
-        CallInputError::Video => invalid("video is not available"),
+    check_sdp(sdp).map_err(|error| sdp_refused(field, error))
+}
+
+fn sdp_refused(field: &str, error: CallInputError) -> Status {
+    match error {
+        CallInputError::Video => no_video(),
         other => invalid(format!("{field}: {other}")),
-    })
+    }
 }
 
 /// A reason on the wire.
@@ -157,6 +204,14 @@ pub(crate) fn end_reason(reason: EndReason) -> CallEndReason {
         EndReason::Busy => CallEndReason::Busy,
         EndReason::Failed => CallEndReason::Failed,
         EndReason::Unreachable => CallEndReason::Unreachable,
+    }
+}
+
+/// What a call was, on the wire.
+pub(crate) fn media_kind(kind: MediaKind) -> CallMedia {
+    match kind {
+        MediaKind::Audio => CallMedia::Audio,
+        MediaKind::Video => CallMedia::Video,
     }
 }
 
@@ -175,22 +230,20 @@ pub(crate) fn signal(record: &CallRecord, delivery: Delivery, now_ms: i64) -> (S
     let call_id = id_bytes(record.call_id);
     let (user, to, frame) = match delivery {
         Delivery::Incoming { to } => {
-            let left = (record.ring_deadline_ms - now_ms).clamp(0, i64::from(u32::MAX));
-            let incoming = v1::CallIncoming {
-                call_id,
-                caller_user_id: id_bytes(record.caller.0),
-                offer_sdp: record.offer.clone().unwrap_or_default(),
-                media: vec![CallMedia::Audio.into()],
-                expires_at: record.ring_deadline_ms * 1000,
-                expires_in_ms: u32::try_from(left).unwrap_or(u32::MAX),
-            };
+            let incoming = incoming(record, now_ms);
             (record.callee, to, call_signal::Frame::Incoming(incoming))
         }
-        Delivery::Accepted { to, answer, device } => {
+        Delivery::Accepted {
+            to,
+            answer,
+            device,
+            takes_video,
+        } => {
             let accepted = v1::CallAccepted {
                 call_id,
                 answer_sdp: answer,
                 answered_device_id: id_bytes(device.0),
+                takes_video,
             };
             (
                 record.caller,
@@ -218,14 +271,7 @@ pub(crate) fn signal(record: &CallRecord, delivery: Delivery, now_ms: i64) -> (S
             to,
             candidate,
         } => {
-            let ice = v1::CallIce {
-                call_id,
-                candidate: candidate.candidate,
-                sdp_mid: candidate.sdp_mid,
-                sdp_mline_index: candidate.sdp_mline_index,
-                end_of_candidates: candidate.end_of_candidates,
-                username_fragment: candidate.username_fragment,
-            };
+            let ice = ice(call_id, candidate);
             (user, vec![to], call_signal::Frame::Ice(ice))
         }
         Delivery::Renegotiate {
@@ -234,26 +280,61 @@ pub(crate) fn signal(record: &CallRecord, delivery: Delivery, now_ms: i64) -> (S
             sdp,
             offer,
         } => {
-            let kind = if offer {
-                CallSdpType::Offer
-            } else {
-                CallSdpType::Answer
-            };
             let renegotiate = v1::CallRenegotiate {
                 call_id,
                 sdp,
-                r#type: kind.into(),
+                r#type: sdp_type(offer).into(),
             };
             (user, vec![to], call_signal::Frame::Renegotiate(renegotiate))
         }
+        Delivery::Camera { user, to, is_on } => {
+            let camera = v1::CallCamera { call_id, is_on };
+            (user, vec![to], call_signal::Frame::Camera(camera))
+        }
     };
+    let is_ring = matches!(frame, call_signal::Frame::Incoming(_));
     let notification = Notification {
         kind: Some(Kind::Call(CallSignal {
+            started_as_video: is_ring && record.video.started,
+            caller_takes_video: is_ring && record.video.caller.is_able,
             device_ids: to.into_iter().map(|device| id_bytes(device.0)).collect(),
             frame: Some(frame),
         })),
     };
     (notify_channel(user.0), notification.encode_to_vec())
+}
+
+/// The ring of `record`. It says nothing about video: the signal does, beside it.
+fn incoming(record: &CallRecord, now_ms: i64) -> v1::CallIncoming {
+    let left = (record.ring_deadline_ms - now_ms).clamp(0, i64::from(u32::MAX));
+    v1::CallIncoming {
+        call_id: id_bytes(record.call_id),
+        caller_user_id: id_bytes(record.caller.0),
+        offer_sdp: record.offer.clone().unwrap_or_default(),
+        media: media(false),
+        expires_at: record.ring_deadline_ms * 1000,
+        expires_in_ms: u32::try_from(left).unwrap_or(u32::MAX),
+        takes_video: false,
+    }
+}
+
+fn ice(call_id: Vec<u8>, candidate: Candidate) -> v1::CallIce {
+    v1::CallIce {
+        call_id,
+        candidate: candidate.candidate,
+        sdp_mid: candidate.sdp_mid,
+        sdp_mline_index: candidate.sdp_mline_index,
+        end_of_candidates: candidate.end_of_candidates,
+        username_fragment: candidate.username_fragment,
+    }
+}
+
+fn sdp_type(offer: bool) -> CallSdpType {
+    if offer {
+        CallSdpType::Offer
+    } else {
+        CallSdpType::Answer
+    }
 }
 
 /// The `CallHistoryChanged` notification for `devices` of `user`: a call ended at
@@ -269,6 +350,7 @@ pub(crate) fn history_changed(
             frame: Some(call_signal::Frame::HistoryChanged(v1::CallHistoryChanged {
                 latest_ended_at: latest_ended_ms.map(|at| at * 1000),
             })),
+            ..CallSignal::default()
         })),
     };
     (notify_channel(user.0), notification.encode_to_vec())
@@ -282,8 +364,8 @@ pub(crate) fn direction(direction: CallDirection) -> v1::CallDirection {
     }
 }
 
-/// A call as `CallSync` lists it.
-pub(crate) fn call_state(view: &CallView) -> v1::CallState {
+/// A call as `CallSync` lists it. A connection that is not `video_active` sees an audio call.
+pub(crate) fn call_state(view: &CallView, video_active: bool) -> v1::CallState {
     let direction = direction(view.direction);
     let status = match view.status {
         CallState::Ringing => v1::CallStatus::Ringing,
@@ -294,12 +376,14 @@ pub(crate) fn call_state(view: &CallView) -> v1::CallState {
         peer_user_id: id_bytes(view.peer.0),
         direction: direction.into(),
         status: status.into(),
-        media: vec![CallMedia::Audio.into()],
+        media: media(video_active && view.is_video),
         offer_sdp: view.offer.clone(),
         expires_at: view.expires_at_ms.map(|at| at * 1000),
         expires_in_ms: view.expires_in_ms,
         answered_at: view.answered_ms.map(|at| at * 1000),
         this_device: view.this_device,
+        peer_camera_on: video_active && view.peer_camera_on,
+        takes_video: video_active && view.takes_video,
     }
 }
 
@@ -368,6 +452,7 @@ mod tests {
                 media: vec![CallMedia::Audio.into()],
                 expires_at: 1_045_000_000,
                 expires_in_ms: 35_000,
+                takes_video: false,
             }))
         );
 
@@ -378,6 +463,7 @@ mod tests {
                 to: record.caller_device,
                 answer: "answer".to_owned(),
                 device: answering,
+                takes_video: false,
             },
             0,
         );
@@ -390,6 +476,7 @@ mod tests {
                 call_id: id_bytes(record.call_id),
                 answer_sdp: "answer".to_owned(),
                 answered_device_id: id_bytes(answering.0),
+                takes_video: false,
             }))
         );
 
@@ -460,7 +547,8 @@ mod tests {
             end_of_candidates: false,
             username_fragment: Some("abcd".to_owned()),
         };
-        let (call, event) = frame_event(device, call_request::Frame::Ice(frame.clone())).unwrap();
+        let (call, event) =
+            frame_event(device, call_request::Frame::Ice(frame.clone()), false).unwrap();
         assert_eq!(call, record.call_id);
         let CallEvent::Ice {
             device: from,
@@ -486,7 +574,7 @@ mod tests {
             candidate: "not a candidate".to_owned(),
             ..v1::CallIce::default()
         };
-        let status = frame_event(device, call_request::Frame::Ice(bad)).unwrap_err();
+        let status = frame_event(device, call_request::Frame::Ice(bad), false).unwrap_err();
         assert_eq!(message_of(&status).0, ErrorCode::Invalid);
     }
 
@@ -499,7 +587,7 @@ mod tests {
             offer_sdp: OFFER.to_owned(),
             media: vec![CallMedia::Audio.into()],
         };
-        let checked = invite(good.clone()).unwrap();
+        let checked = invite(good.clone(), false).unwrap();
         assert_eq!(checked.callee, callee);
         assert_eq!(checked.offer, OFFER);
 
@@ -548,7 +636,7 @@ mod tests {
             ),
         ];
         for (frame, expected) in cases {
-            let status = invite(frame).unwrap_err();
+            let status = invite(frame, false).unwrap_err();
             assert_eq!(status.code(), tonic::Code::InvalidArgument);
             assert_eq!(
                 message_of(&status),
@@ -615,11 +703,12 @@ mod tests {
                 CallEvent::Accept {
                     device,
                     answer: OFFER.to_owned(),
+                    video: false,
                 },
             ),
         ];
         for (frame, expected) in cases {
-            assert_eq!(frame_event(device, frame).unwrap(), (call, expected));
+            assert_eq!(frame_event(device, frame, false).unwrap(), (call, expected));
         }
         let refused = [
             call_request::Frame::Decline(v1::CallDecline {
@@ -644,7 +733,7 @@ mod tests {
             }),
         ];
         for frame in refused {
-            let status = frame_event(device, frame).unwrap_err();
+            let status = frame_event(device, frame, false).unwrap_err();
             assert_eq!(message_of(&status).0, ErrorCode::Invalid);
         }
     }
@@ -654,7 +743,7 @@ mod tests {
         let (record, devices) = ringing();
         let view = sync_view(&record, record.callee, devices[0], 1_040_000).unwrap();
         assert_eq!(
-            call_state(&view),
+            call_state(&view, false),
             v1::CallState {
                 call_id: id_bytes(record.call_id),
                 peer_user_id: id_bytes(record.caller.0),
@@ -666,6 +755,8 @@ mod tests {
                 expires_in_ms: Some(5_000),
                 answered_at: None,
                 this_device: true,
+                peer_camera_on: false,
+                takes_video: false,
             }
         );
     }

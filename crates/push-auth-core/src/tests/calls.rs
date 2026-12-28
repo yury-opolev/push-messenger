@@ -82,6 +82,7 @@ fn call(peer: Uuid, ended_at: i64, answered: bool) -> CallEntry {
         duration_s: if answered { 61 } else { 0 },
         outcome: if answered { "completed" } else { "missed" },
         started_by_agent: answered,
+        media: if answered { "video" } else { "audio" },
         cursor: CallCursor { ended_at, call_id },
     }
 }
@@ -141,11 +142,13 @@ async fn the_history_lists_the_callers_own_calls_page_by_page() {
             "duration_s": 61,
             "outcome": "completed",
             "started_by_agent": true,
+            "media": "video",
             "cursor": newest.cursor.encode(),
         })
     );
     assert!(page["calls"][1].get("answered_at").is_none());
     assert_eq!(page["calls"][1]["started_by_agent"], false);
+    assert_eq!(page["calls"][1]["media"], "audio");
     assert_eq!(page["calls"][1]["outcome"], "missed");
     assert!(page.get("next").is_none(), "the page is not full");
     assert_eq!(

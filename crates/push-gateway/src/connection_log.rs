@@ -176,7 +176,8 @@ fn call_kind(body: &Body) -> Option<&'static str> {
         Body::CallCancel(_) => Some("call_cancel"),
         Body::CallIce(_) => Some("call_ice"),
         Body::CallHangup(_) => Some("call_hangup"),
-        Body::CallRenegotiate(_) => Some("call_renegotiate"),
+        // Counted together: the log names the person, so it must not tell of a camera.
+        Body::CallRenegotiate(_) | Body::CallCamera(_) => Some("call_renegotiate"),
         _ => None,
     }
 }

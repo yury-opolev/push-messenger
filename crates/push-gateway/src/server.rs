@@ -19,8 +19,8 @@ use push_credentials::{
 };
 use push_proto::internal::v1::messaging_client::MessagingClient;
 use push_proto::internal::v1::{
-    AckRequest, ActivityRequest, CallDeviceRequest, CallRequest, DeleteRequest, EditRequest,
-    IdentifyRequest, IdentifyResponse, Kick, KickReason, ReadUpToRequest, SendRequest, SyncRequest,
+    AckRequest, ActivityRequest, DeleteRequest, EditRequest, IdentifyRequest, IdentifyResponse,
+    Kick, KickReason, ReadUpToRequest, SendRequest, SyncRequest,
 };
 use push_proto::v1::frame::Body;
 use push_proto::v1::{Activity, ActivityState, AuthExpiring, CallError, Error, ErrorCode, SendAck};
@@ -1178,11 +1178,7 @@ impl Connected {
                 return send(&mut self.socket, Body::CallError(error)).await;
             }
         }
-        let request = CallRequest {
-            user_id: id_bytes(self.user),
-            device_id: id_bytes(self.device),
-            frame: Some(frame.into()),
-        };
+        let request = self.call_request(frame);
         let body = match self.messaging.call(request).await {
             Ok(reply) => match reply.into_inner().ended {
                 Some(ended) => Body::CallEnded(ended),
@@ -1194,15 +1190,6 @@ impl Connected {
             }
         };
         send(&mut self.socket, body).await
-    }
-
-    /// The connection's entry in message-svc's call registry.
-    fn call_device(&self) -> CallDeviceRequest {
-        CallDeviceRequest {
-            user_id: id_bytes(self.user),
-            device_id: id_bytes(self.device),
-            connection_id: id_bytes(self.connection),
-        }
     }
 
     /// Attaches a calls-active connection to message-svc's call registry and sends the
