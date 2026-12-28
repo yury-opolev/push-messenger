@@ -9,11 +9,14 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
 
+use super::agents::{principal, setup, wait_for_account_waiters};
 use super::{
     FakeIdentity, Offer, World, capture_logs, captured_logs, fake_token, password_user, routes,
     security_events, world_with,
 };
-use crate::browser_sessions::BrowserSessions;
+use crate::AuthError;
+use crate::browser_sessions::{BrowserSessions, SessionKind};
+use crate::devices::{Caller, NewDevice};
 use crate::entra::testing::unix_now;
 use crate::invitations::InvitationRequest;
 use crate::join_policy::JoinPolicy;
@@ -177,6 +180,27 @@ async fn signed_in_ago(world: &World, seconds: i64) {
         .unwrap();
 }
 
+/// Lets `seconds` pass for every token and session, and cleans up old tokens as the worker
+/// does.
+async fn later(world: &World, seconds: i64) {
+    for table in [
+        "UPDATE auth.refresh_token SET rotated_at = rotated_at - make_interval(secs => $1), \
+         expires_at = expires_at - make_interval(secs => $1)",
+        "UPDATE auth.device SET session_expires_at = session_expires_at - $1::bigint, \
+         cookie_signed_in_at = cookie_signed_in_at - $1::bigint",
+    ] {
+        sqlx::query(table)
+            .bind(seconds as f64)
+            .execute(&world.pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("SELECT auth.delete_expired_refresh_tokens(1000)")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+}
+
 fn is_about(seconds: i64, wanted: i64) -> bool {
     (wanted - 60..=wanted).contains(&seconds)
 }
@@ -202,6 +226,7 @@ async fn a_new_browser_gets_its_token_in_the_cookie_and_nowhere_else() {
              Max-Age={max_age}"
         )
     );
+    assert_eq!(answer.headers["cache-control"], "no-store");
     assert!(!answer.json.to_string().contains(&token));
     let fields: Vec<&String> = answer.json.as_object().unwrap().keys().collect();
     assert_eq!(
@@ -266,6 +291,61 @@ async fn a_password_sign_in_can_ask_for_the_cookie_too() {
         .await
         .unwrap();
     assert_eq!(end, None);
+}
+
+/// The rule is one of the account, so it holds for an app of Entra ID as well, whatever way
+/// its sign-in comes.
+#[tokio::test]
+async fn an_app_of_entra_gets_no_cookie_session() {
+    let (_world, auth, _, owner) = setup().await;
+    let sessions = BrowserSessions::new(720, 8760).unwrap();
+    let auth = auth.with_browser_sessions(Some(sessions));
+    let caller = Caller {
+        user_id: owner.user_id,
+        device_id: owner.device_id,
+    };
+    let reserved = auth.reserve_agent(caller, "helper", "Helper").await;
+    let app = principal(Uuid::new_v4());
+    let code = reserved.unwrap().enrollment_code;
+    let enrolled = auth.enroll_agent(&app, &code).await.unwrap();
+    let mut device = NewDevice {
+        registration_id: Uuid::now_v7(),
+        name: "App",
+        platform: "web",
+        kind: SessionKind::Cookie,
+    };
+    let token = &enrolled.registration.token;
+    let refused = auth.register(token, device).await;
+    assert!(matches!(refused, Err(AuthError::Invalid(_))), "{refused:?}");
+    device.kind = SessionKind::Ordinary;
+    let known = auth.register(token, device).await.unwrap().device_id;
+    let refused = auth
+        .join_external_device_as(&app, Default::default(), known, SessionKind::Cookie)
+        .await;
+    assert!(matches!(refused, Err(AuthError::Invalid(_))), "{refused:?}");
+}
+
+#[tokio::test]
+async fn a_sign_in_that_a_password_reset_overtakes_is_refused() {
+    let world = world(720, 8760).await;
+    let device = password_user(&world.auth, &world.pool, "pat", 1).await[0].device_id;
+    let mut reset = world.pool.begin().await.unwrap();
+    sqlx::query("UPDATE auth.user_account SET password_hash = 'new'")
+        .execute(&mut *reset)
+        .await
+        .unwrap();
+    let auth = world.auth.clone();
+    let sign_in = tokio::spawn(async move {
+        auth.login_device("pat@example.com", "correct horse", device)
+            .await
+    });
+    wait_for_account_waiters(&world.pool, 1).await;
+    reset.commit().await.unwrap();
+    assert_eq!(
+        sign_in.await.unwrap(),
+        Err(AuthError::InvalidCredentials),
+        "the old password was right only before the reset"
+    );
 }
 
 #[tokio::test]
@@ -349,6 +429,84 @@ async fn a_renewal_changes_the_token_and_its_repeat_gives_the_same_one() {
     // The first token was copied: everything of this device ends.
     assert_dead(&renew(&world, &first.token(), id).await, "unauthorized");
     assert_dead(&renew(&world, &next.token(), None).await, "unauthorized");
+}
+
+/// The page was closed before the new cookie came, and the person opens it days later. The
+/// first token was 29 days old then: its own end must not cut the repeat short.
+#[tokio::test]
+async fn a_lost_answer_can_be_asked_for_again_as_long_as_the_session_lives() {
+    let world = world(720, 8760).await;
+    let first = browser(&world, "ann").await;
+    later(&world, 29 * DAY).await;
+    let id = Some(Uuid::now_v7());
+    let lost = renew(&world, &first.token(), id).await;
+    assert_eq!(lost.status, StatusCode::OK, "{}", lost.json);
+    later(&world, 25 * HOUR).await;
+    let after_a_day = renew(&world, &first.token(), id).await;
+    assert_eq!(after_a_day.status, StatusCode::OK, "{}", after_a_day.json);
+    assert_eq!(after_a_day.token(), lost.token());
+    later(&world, 20 * DAY - 25 * HOUR).await;
+    let after_weeks = renew(&world, &first.token(), id).await;
+    assert_eq!(after_weeks.token(), lost.token());
+    let max_age = after_weeks.json["refresh_expires_in_s"].as_i64().unwrap();
+    assert!(is_about(max_age, 10 * DAY), "{max_age}");
+
+    let next = renew(&world, &lost.token(), None).await;
+    assert_eq!(next.status, StatusCode::OK, "{}", next.json);
+    assert_dead(&renew(&world, &first.token(), id).await, "unauthorized");
+    assert_dead(&renew(&world, &next.token(), None).await, "unauthorized");
+}
+
+#[tokio::test]
+async fn a_lost_answer_ends_with_the_session_and_needs_its_request_id() {
+    let world = world(720, 8760).await;
+    let first = browser(&world, "ann").await;
+    let id = Some(Uuid::now_v7());
+    renew(&world, &first.token(), id).await;
+    later(&world, 31 * DAY).await;
+    assert_dead(&renew(&world, &first.token(), id).await, "unauthorized");
+
+    let second = browser(&world, "bob").await;
+    let lost = renew(&world, &second.token(), id).await;
+    later(&world, 25 * HOUR).await;
+    let other = renew(&world, &second.token(), Some(Uuid::now_v7())).await;
+    assert_dead(&other, "unauthorized");
+    assert_dead(&renew(&world, &lost.token(), None).await, "unauthorized");
+}
+
+#[tokio::test]
+async fn an_ordinary_device_still_has_a_day_to_ask_again() {
+    let world = world(720, 8760).await;
+    let first = password_user(&world.auth, &world.pool, "pat", 1).await;
+    let id = Some(Uuid::now_v7());
+    let token = &first[0].refresh_token;
+    let lost = world.auth.renew(token, id).await.unwrap();
+    let again = world.auth.renew(token, id).await.unwrap();
+    assert_eq!(again.refresh_token, lost.refresh_token);
+    later(&world, 25 * HOUR).await;
+    assert_eq!(
+        world.auth.renew(token, id).await,
+        Err(AuthError::Unauthorized)
+    );
+}
+
+#[tokio::test]
+async fn signing_out_with_an_old_cookie_removes_only_its_device() {
+    let world = world(720, 8760).await;
+    let first = browser(&world, "ann").await;
+    let other = browser(&world, "ann").await;
+    later(&world, 29 * DAY).await;
+    renew(&world, &first.token(), Some(Uuid::now_v7())).await;
+    renew(&world, &other.token(), None).await;
+    later(&world, 20 * DAY).await;
+    let signed_out = sign_out(&world, &first.token()).await;
+    assert_eq!(signed_out.status, StatusCode::NO_CONTENT);
+    let left: Vec<Uuid> =
+        sqlx::query_scalar("SELECT device_id FROM auth.device WHERE revoked_at IS NULL")
+            .fetch_all(&world.pool)
+            .await
+            .unwrap();
+    assert_eq!(json!(left), json!([other.json["device_id"]]));
 }
 
 #[tokio::test]

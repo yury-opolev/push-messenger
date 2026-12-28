@@ -4,7 +4,7 @@ A web app has no safe place for its refresh token: every script of the page can 
 stores. With browser sessions, the server puts the token in a cookie that no script can read. People then
 stay signed in for a long time and do not see the sign-in page of their provider each day.
 
-This is off by default. Apps on phones and desktops, agents and bridges are not touched by it.
+This is off by default. Apps on phones and desktops, agents and bridges are not touched by it, and an agent cannot ask for it.
 
 ## Turn it on
 
@@ -57,7 +57,7 @@ only checks the field, so send it again with `POST /v1/devices`.
 | Status and code | Meaning |
 |---|---|
 | 400 `browser_sessions_disabled` | the setting is off. No device was made, and an invitation is still good |
-| 400 `invalid` | another word than `cookie`, or a device that is not `web` |
+| 400 `invalid` | another word than `cookie`, a device that is not `web`, or an agent |
 
 A sign-in without `session` makes the device an ordinary one again.
 
@@ -73,7 +73,9 @@ Content-Type: application/json
 
 The browser adds the cookie. The answer has a new access token, and `Set-Cookie` holds the next refresh
 token. `request_id` may be left out; the smallest body is `{}`. It works as in
-[token renewal](token-renewal.md): the same request again gives the same cookie.
+[token renewal](token-renewal.md): the same request again gives the same cookie. Here that is not
+limited to 24 hours. It works as long as the session lives and the new cookie was not used. So a page
+that was closed before the answer came can ask again days later.
 
 | Status and code | The cookie | What the app does |
 |---|---|---|
@@ -87,13 +89,13 @@ token. `request_id` may be left out; the smallest body is `{}`. It works as in
 
 `DELETE /v1/auth/session` with `X-Push-Session: 1` removes the device, as `DELETE /v1/devices/{id}`
 does. It needs no access token. The answer is 204 and deletes the cookie, also when the session was
-over already. After a 5xx the cookie stays, so the app can try again.
+over already. The cookie from before a lost answer removes the device too. After a 5xx the cookie stays, so the app can try again.
 
 ## Advice for authors of web apps
 
 - Keep the access token in memory only. After a reload, renew first.
 - Send one renewal at a time, over all tabs. The Web Locks API does this. Two tabs that renew at once can leave the browser with a token that no longer works.
-- Make the `request_id` before you send, and keep it until the answer is there. It is no secret.
+- Make the `request_id` before you send, and store it until the answer is there, also over a restart of the browser. `localStorage` is fine: it is no secret.
 - Ask for the cookie only when the person wants to stay signed in on this computer.
 
 ## What the cookie is for
@@ -109,6 +111,7 @@ when the person signs out. Each renewal starts the idle time again, up to `longe
 - **Another host of the same domain cannot set it.** Browsers take a name with `__Host-` only from the host itself. If the name comes twice, the server takes neither.
 - **The two kinds of token do not mix.** A token from a cookie is refused at `/v1/auth/refresh`, and a token from JSON is refused here. That refusal ends no session.
 - A token that was used is dead, and using it again later ends the session of the device, as for every other device.
+- **A lost answer can be asked for again until the session ends.** Who can do that has seen the old token and its `request_id`, and could have used the token itself. When a thief and the owner both have the new token, the second one to use it ends the session.
 - The token is in no log, no audit entry and no error.
 - The shorter `longestHours` is, the sooner a closed account is noticed. A smaller value also holds for sessions that began before, from their next renewal on.
 

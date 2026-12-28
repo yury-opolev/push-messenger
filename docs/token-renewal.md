@@ -5,6 +5,7 @@ An app holds two tokens. The access token works for 30 minutes. The refresh toke
 same renewal twice.
 
 A web app can keep the refresh token in a protected cookie instead. See [browser sessions](browser-sessions.md).
+There the 24 hours of this page do not hold: the same request can be repeated until the session ends.
 
 ## The request
 

@@ -6,7 +6,8 @@ use uuid::Uuid;
 
 use super::{Caller, MAX_ACTIVE_DEVICES, Tokens, revoke_devices, revoke_refresh_tokens};
 use crate::Auth;
-use crate::browser_sessions::{SessionKind, SessionTimes};
+use crate::agents::HUMAN_ACCOUNT;
+use crate::browser_sessions::{SessionKind, SessionTimes, not_for_agents};
 use crate::error::AuthError;
 use crate::tokens::{new_refresh_token, refresh_hash};
 
@@ -21,14 +22,18 @@ pub(crate) struct NewDevice<'a> {
 
 impl Auth {
     /// Starts the session of a sign-in on a device: its times are set, its earlier refresh
-    /// tokens are revoked and new tokens are given. The caller holds the lock of the device
-    /// row. A sign-in that asks for no cookie makes the device an ordinary one again.
+    /// tokens are revoked and new tokens are given. The caller holds the locks of the account
+    /// and the device row. A sign-in that asks for no cookie makes the device an ordinary one
+    /// again. Every cookie session starts here, so here an agent is refused one.
     pub(crate) async fn start_session(
         &self,
         connection: &mut PgConnection,
         holder: (Uuid, Uuid),
         times: SessionTimes,
     ) -> Result<Tokens, AuthError> {
+        if times.kind() == SessionKind::Cookie {
+            check_person(&mut *connection, holder.0).await?;
+        }
         set_session(&mut *connection, holder.1, times).await?;
         revoke_refresh_tokens(&mut *connection, holder.1).await?;
         self.issue_as(connection, holder, times, new_refresh_token())
@@ -125,6 +130,39 @@ pub(super) async fn insert_device(
     .execute(connection)
     .await?;
     Ok(device_id)
+}
+
+async fn check_person(connection: &mut PgConnection, user_id: Uuid) -> Result<(), AuthError> {
+    let is_person: bool = sqlx::query_scalar(&format!(
+        "SELECT EXISTS (SELECT 1 FROM auth.user_account a WHERE a.user_id = $1 \
+         AND {HUMAN_ACCOUNT})"
+    ))
+    .bind(user_id)
+    .fetch_one(connection)
+    .await?;
+    if is_person {
+        Ok(())
+    } else {
+        Err(not_for_agents())
+    }
+}
+
+/// Locks an account that still has this password. A reset that finished since the password
+/// was checked has signed every device out, and no sign-in with the old one may follow it.
+pub(super) async fn lock_password(
+    connection: &mut PgConnection,
+    user_id: Uuid,
+    password_hash: &str,
+) -> Result<(), AuthError> {
+    sqlx::query(
+        "SELECT 1 FROM auth.user_account WHERE user_id = $1 AND password_hash = $2 FOR UPDATE",
+    )
+    .bind(user_id)
+    .bind(password_hash)
+    .fetch_optional(connection)
+    .await?
+    .map(|_| ())
+    .ok_or(AuthError::InvalidCredentials)
 }
 
 /// Locks an active device of the account and returns its platform.

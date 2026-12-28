@@ -31,7 +31,7 @@ mod sessions;
 pub use renewal::REFRESH_REPEAT_WINDOW;
 pub(crate) use renewal::RefreshBody;
 pub(crate) use sessions::{NewDevice, lock_active_device};
-use sessions::{insert_device, registered_before};
+use sessions::{insert_device, lock_password, registered_before};
 
 /// How long after its rotation the refresh token rotated last may be presented again
 /// (spec §5.3), for a client whose refresh answer was lost.
@@ -228,9 +228,10 @@ impl Auth {
         device_id: Uuid,
         kind: SessionKind,
     ) -> Result<Tokens, AuthError> {
-        let (user_id, _) = self.sign_in(email, password).await?;
+        let (user_id, password_hash) = self.sign_in(email, password).await?;
         let times = self.new_session(kind, unix_now(), None)?;
         let mut tx = self.pool.begin().await?;
+        lock_password(&mut tx, user_id, &password_hash).await?;
         let device = (user_id, device_id);
         kind.check_platform(&lock_active_device(&mut tx, device).await?)?;
         let tokens = self.start_session(&mut tx, device, times).await?;

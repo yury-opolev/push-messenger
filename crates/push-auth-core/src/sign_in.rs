@@ -51,7 +51,9 @@ pub(crate) async fn sign_in(
     {
         return Err(bad_body());
     }
-    let kind = api.auth.asked_session(body.session.as_deref())?;
+    let kind = api
+        .auth
+        .asked_session_of(&principal.provider, body.session.as_deref())?;
     Ok(match body.device_id {
         None => {
             let signed_in = match body.enrollment_code.as_deref() {

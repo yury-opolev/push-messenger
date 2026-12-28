@@ -4,6 +4,7 @@
 //! `session_routes`.
 
 use crate::error::AuthError;
+use crate::identity::AGENT_PROVIDERS;
 use crate::rules::{Invalid, Platform};
 use crate::service::{Auth, unix_now};
 use crate::tokens::REFRESH_TOKEN_TTL;
@@ -69,6 +70,15 @@ impl SessionKind {
     }
 }
 
+/// The refusal of a cookie session for an agent. Its provider says how long an agent stays
+/// signed in, and an agent has no browser.
+pub(crate) fn not_for_agents() -> AuthError {
+    AuthError::Invalid(Invalid {
+        field: "session",
+        reason: "cookie is only for people, not for agents",
+    })
+}
+
 /// When the session of a device ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SessionTimes {
@@ -113,6 +123,20 @@ impl Auth {
     fn browser_sessions(&self) -> Result<BrowserSessions, AuthError> {
         self.browser_sessions
             .ok_or(AuthError::BrowserSessionsDisabled)
+    }
+
+    /// [`Auth::asked_session`] for a sign-in through `provider`. An agent is refused here
+    /// already, so that its enrollment code stays good.
+    pub(crate) fn asked_session_of(
+        &self,
+        provider: &str,
+        asked: Option<&str>,
+    ) -> Result<SessionKind, AuthError> {
+        let kind = self.asked_session(asked)?;
+        if kind == SessionKind::Cookie && AGENT_PROVIDERS.contains(&provider) {
+            return Err(not_for_agents());
+        }
+        Ok(kind)
     }
 
     /// The kind that the field `session` of a sign-in asks for. A handler asks this first, so

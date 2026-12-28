@@ -11,12 +11,12 @@ use uuid::Uuid;
 use super::sessions::set_session;
 use super::{REFRESH_GRACE, Tokens, revoke_devices, revoke_refresh_tokens, unix_now};
 use crate::Auth;
-use crate::browser_sessions::{SessionKind, SessionTimes};
+use crate::browser_sessions::{MAX_LONGEST_HOURS, SessionKind, SessionTimes};
 use crate::error::AuthError;
 use crate::tokens::{ACCESS_TOKEN_TTL, derived_refresh_token, refresh_hash};
 
 /// How long the same renewal may be repeated with its request id, while the token it gave
-/// has not been used.
+/// has not been used. In a cookie session it may be repeated until the session ends.
 pub const REFRESH_REPEAT_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// What a client sends.
@@ -50,7 +50,7 @@ struct Rotation {
     successor: Vec<u8>,
     /// Within [`REFRESH_GRACE`].
     in_grace: bool,
-    /// The request id and the salt, within [`REFRESH_REPEAT_WINDOW`].
+    /// The request id and the salt, while the request may be repeated.
     request: Option<(Uuid, Vec<u8>)>,
 }
 
@@ -69,6 +69,8 @@ impl Auth {
     ///
     /// - The same request again, known by its `request_id`, within [`REFRESH_REPEAT_WINDOW`]
     ///   gets the same refresh token. Nothing is rotated or cut off.
+    ///   In a cookie session this holds until the session ends: a phone may close the page
+    ///   before the new cookie came, and the person opens it again days later.
     /// - Any other request within [`REFRESH_GRACE`] gets a new pair, and the pair issued
     ///   before is cut off: its refresh token counts as retired, with no grace window of its
     ///   own, so only one branch lives. The window is not extended by such a retry, and the
@@ -214,14 +216,23 @@ impl Auth {
             _ => crate::tokens::new_refresh_token(),
         };
         let tokens = self.issue_renewed(&mut *tx, session, next).await?;
+        // The browser may still hold the old token when the answer is lost. So in a cookie
+        // session the token stays known as long as its successor. Null changes nothing.
+        let known_for = match presented.kind {
+            SessionKind::Ordinary => None,
+            SessionKind::Cookie => Some(tokens.refresh_expires_in_s as f64),
+        };
         sqlx::query(
             "UPDATE auth.refresh_token SET rotated_to = $2, rotated_at = statement_timestamp(), \
-             rotation_request_id = $3, rotation_salt = $4 WHERE token_hash = $1",
+             rotation_request_id = $3, rotation_salt = $4, \
+             expires_at = greatest(expires_at, now() + make_interval(secs => $5)) \
+             WHERE token_hash = $1",
         )
         .bind(presented.hash.as_slice())
         .bind(refresh_hash(&tokens.refresh_token).as_slice())
         .bind(presented.request_id)
         .bind(salt.as_ref().map(<[u8; 32]>::as_slice))
+        .bind(known_for)
         .execute(&mut *tx)
         .await?;
         // The presented token is used now, so the request that gave it cannot be repeated.
@@ -321,6 +332,11 @@ async fn rotation(
     presented: &Presented<'_>,
     device_id: Uuid,
 ) -> Result<Option<Rotation>, AuthError> {
+    let repeat_window = match presented.kind {
+        SessionKind::Ordinary => REFRESH_REPEAT_WINDOW,
+        // No session lives longer, so its own end is the limit.
+        SessionKind::Cookie => Duration::from_secs(u64::from(MAX_LONGEST_HOURS) * 3600),
+    };
     let row = sqlx::query(
         "SELECT rotated_to, \
          COALESCE(rotated_at > statement_timestamp() - make_interval(secs => $3), false), \
@@ -332,7 +348,7 @@ async fn rotation(
     .bind(presented.hash.as_slice())
     .bind(device_id)
     .bind(REFRESH_GRACE.as_secs() as f64)
-    .bind(REFRESH_REPEAT_WINDOW.as_secs() as f64)
+    .bind(repeat_window.as_secs() as f64)
     .fetch_optional(tx)
     .await?
     .ok_or(AuthError::Unauthorized)?;

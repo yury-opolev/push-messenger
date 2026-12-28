@@ -37,7 +37,12 @@ pub(super) async fn key_world() -> (World, Auth, Router) {
         )
         .unwrap(),
     );
-    let router = router(Api {
+    let router = key_router(&auth);
+    (world, auth, router)
+}
+
+fn key_router(auth: &Auth) -> Router {
+    router(Api {
         auth: auth.clone(),
         limits: Limits::new(Arc::new(MemoryCounter::default())),
         client_ip_header: None,
@@ -47,8 +52,7 @@ pub(super) async fn key_world() -> (World, Auth, Router) {
         agent_owners: Arc::new(crate::owners::NoAgentOwners),
         push_subscriptions: Arc::new(crate::NoPushSubscriptions),
         turn: Arc::new(crate::turn::Turn::disabled()),
-    });
-    (world, auth, router)
+    })
 }
 
 /// An assertion for [`KEY_AUDIENCE`] by `key` with the given `jti`.
@@ -321,6 +325,59 @@ async fn a_key_enrolls_signs_in_and_another_key_is_refused() {
         "the enrolled key's JWK signed by another key",
     );
     assert_eq!(world.accounts().await, accounts, "no account was created");
+}
+
+/// Its provider says how long an agent stays signed in, also where browsers have long
+/// sessions (docs/browser-sessions.md).
+#[tokio::test]
+async fn an_agent_gets_no_cookie_session() {
+    let (world, auth, _) = key_world().await;
+    let sessions = crate::BrowserSessions::new(720, 8760).unwrap();
+    let auth = auth.with_browser_sessions(Some(sessions));
+    let router = key_router(&auth);
+    let owner = password_user(&auth, &world.pool, "owner", 1)
+        .await
+        .remove(0);
+    let reservation = auth
+        .reserve_agent(caller(&owner), "key_agent", "Key agent")
+        .await
+        .unwrap();
+    let key = TestKey::generate();
+    let refused = |(status, body): (StatusCode, Value)| {
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let message = body["error"]["message"].as_str().unwrap().to_owned();
+        assert!(message.contains("not for agents"), "{message}");
+    };
+    let code = &reservation.enrollment_code;
+    let mut body = json!({
+        "token": key.assertion(KEY_AUDIENCE), "enrollment_code": code, "session": "cookie",
+    });
+    refused(post_key(&router, body).await);
+    // The code is still good.
+    let (status, enrolled) = enroll(&router, &key, code).await;
+    assert_eq!(status, StatusCode::OK, "{enrolled}");
+
+    let token = enrolled["registration_token"].as_str().unwrap();
+    body = json!({
+        "name": "Worker", "platform": "web", "registration_id": Uuid::now_v7(),
+        "session": "cookie",
+    });
+    refused(call(&router, "POST", "/v1/devices", token, body.clone()).await);
+    body.as_object_mut().unwrap().remove("session");
+    let (status, device) = call(&router, "POST", "/v1/devices", token, body).await;
+    assert_eq!(status, StatusCode::CREATED, "{device}");
+    let devices: i64 = sqlx::query_scalar("SELECT count(*) FROM auth.device WHERE user_id = $1")
+        .bind(reservation.user_id)
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(devices, 1, "the refused registration left nothing");
+
+    body = json!({
+        "token": key.assertion(KEY_AUDIENCE), "device_id": device["device_id"],
+        "session": "cookie",
+    });
+    refused(post_key(&router, body).await);
 }
 
 #[tokio::test]
